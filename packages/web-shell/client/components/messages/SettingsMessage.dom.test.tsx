@@ -14,6 +14,7 @@ import {
   type WebShellSettingsOptions,
 } from '../../settings';
 import { I18nProvider } from '../../i18n';
+import { WebShellPortalRootContext } from '../../portalRoot';
 import {
   SettingsMessage,
   type SettingsMessageSettingsState,
@@ -265,6 +266,12 @@ function renderPanel(
     onOutputLanguageChange: (language: string) => void;
     modelManagementSectionProps: ModelManagementProps;
     initialCategory: string;
+    initialScope: 'workspace' | 'user';
+    onNavigationChange: (next: {
+      category?: string;
+      scope?: 'workspace' | 'user';
+    }) => void;
+    onOpenDaemonStatus: () => void;
     presentation: WebShellSettingsOptions;
     connections: ReactNode;
     archivedSessions: ReactNode;
@@ -279,6 +286,9 @@ function renderPanel(
         settingsState={state}
         embedded
         initialCategory={overrides.initialCategory}
+        initialScope={overrides.initialScope}
+        onNavigationChange={overrides.onNavigationChange}
+        onOpenDaemonStatus={overrides.onOpenDaemonStatus}
         presentation={overrides.presentation}
         onLanguageChange={overrides.onLanguageChange ?? noop}
         onOutputLanguageChange={overrides.onOutputLanguageChange ?? noop}
@@ -2056,5 +2066,327 @@ describe('SettingsMessage user-scope editing', () => {
     expect(
       siblingExcluded.querySelector('[data-testid="connections-panel"]'),
     ).not.toBeNull();
+  });
+});
+
+describe('SettingsMessage mobile nav, portal combobox, URL sync, and category reorg', () => {
+  it('moves review.* settings into Review and merges privacy.usageStatisticsEnabled into General without breaking presentation filters', () => {
+    const descriptors: DaemonSettingDescriptor[] = [
+      {
+        ...boolSetting(),
+        key: 'general.enableAutoUpdate',
+        category: 'General',
+        label: 'Enable Auto Update',
+      },
+      {
+        ...boolSetting(),
+        key: 'review.attribution.enabled',
+        category: 'General',
+        label: 'Review Attribution',
+      },
+      {
+        ...boolSetting(),
+        key: 'privacy.usageStatisticsEnabled',
+        category: 'Privacy',
+        label: 'Usage Statistics',
+      },
+    ];
+    const container = renderPanel(makeState(descriptors, vi.fn()));
+    const navButtons = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    );
+    const navLabels = navButtons.map((btn) => btn.textContent ?? '');
+    expect(navLabels.some((label) => label.startsWith('General'))).toBe(true);
+    expect(navLabels.some((label) => label.startsWith('Review'))).toBe(true);
+    expect(navLabels.some((label) => label.startsWith('Privacy'))).toBe(false);
+
+    // General holds both its own row and the merged Privacy row, but not review.*.
+    expect(container.textContent).toContain('Enable Auto Update');
+    expect(container.textContent).toContain('Usage Statistics');
+    expect(container.textContent).not.toContain('Review Attribution');
+
+    const reviewButton = navButtons.find((btn) =>
+      btn.textContent?.startsWith('Review'),
+    );
+    act(() => reviewButton!.click());
+    expect(container.textContent).toContain('Review Attribution');
+    expect(container.textContent).not.toContain('Usage Statistics');
+
+    // Presentation exclusion by stable item ID still hides usage statistics.
+    const excluded = renderPanel(makeState(descriptors, vi.fn()), {
+      presentation: { excludeItems: ['setting:usage-statistics'] },
+    });
+    expect(excluded.textContent).toContain('Enable Auto Update');
+    expect(excluded.textContent).not.toContain('Usage Statistics');
+  });
+
+  it('scrolls the active category button into view on deep link, manual switch, and async load, and degrades safely without scrollIntoView', () => {
+    const scrollIntoView = vi.fn();
+    const originalScrollIntoView = HTMLElement.prototype.scrollIntoView;
+    HTMLElement.prototype.scrollIntoView = scrollIntoView;
+    try {
+      const container = document.createElement('div');
+      document.body.appendChild(container);
+      const root = createRoot(container);
+      mounted.push({ root, container });
+
+      const renderWithState = (
+        state: SettingsMessageSettingsState,
+        initialCategory?: string,
+      ) =>
+        act(() => {
+          root.render(
+            <I18nProvider language="en">
+              <SettingsMessage
+                settingsState={state}
+                onLanguageChange={vi.fn()}
+                onSubDialog={vi.fn()}
+                onThemeChange={vi.fn()}
+                chatWidthMode="1000"
+                onChatWidthModeChange={vi.fn()}
+                initialCategory={initialCategory}
+              />
+            </I18nProvider>,
+          );
+        });
+
+      // Async deep-link load: starts with only builtin categories, then loads review.*.
+      renderWithState(makeState([], vi.fn()), 'Review');
+      scrollIntoView.mockClear();
+
+      renderWithState(
+        makeState(
+          [
+            {
+              ...boolSetting(),
+              key: 'general.a',
+              category: 'General',
+              label: 'A',
+            },
+            {
+              ...boolSetting(),
+              key: 'review.strict',
+              category: 'General',
+              label: 'Strict Review',
+            },
+          ],
+          vi.fn(),
+        ),
+        'Review',
+      );
+      const reviewBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('nav button'),
+      ).find((btn) => btn.textContent?.startsWith('Review'));
+      expect(reviewBtn?.getAttribute('aria-current')).toBe('page');
+      expect(scrollIntoView).toHaveBeenCalledWith({
+        inline: 'center',
+        block: 'nearest',
+      });
+
+      scrollIntoView.mockClear();
+      const daemonBtn = Array.from(
+        container.querySelectorAll<HTMLButtonElement>('nav button'),
+      ).find((btn) => btn.textContent?.startsWith('Daemon'));
+      act(() => daemonBtn!.click());
+      expect(scrollIntoView).toHaveBeenCalledWith({
+        inline: 'center',
+        block: 'nearest',
+      });
+    } finally {
+      HTMLElement.prototype.scrollIntoView = originalScrollIntoView;
+    }
+
+    // Safe degradation when jsdom/host omits scrollIntoView.
+    const saved = HTMLElement.prototype.scrollIntoView;
+    // @ts-expect-error testing missing DOM method fallback
+    HTMLElement.prototype.scrollIntoView = undefined;
+    try {
+      expect(() =>
+        renderPanel(makeState([boolSetting()], vi.fn()), {
+          initialCategory: 'Daemon',
+        }),
+      ).not.toThrow();
+    } finally {
+      HTMLElement.prototype.scrollIntoView = saved;
+    }
+  });
+
+  it('portals OutputLanguageCombobox into WebShellPortalRoot and preserves touch tap selection when blur precedes click', async () => {
+    const portalRoot = document.createElement('div');
+    portalRoot.setAttribute('data-testid', 'portal-root');
+    document.body.appendChild(portalRoot);
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+    const onOutputLanguageChange = vi.fn();
+
+    try {
+      act(() => {
+        root.render(
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <I18nProvider language="en">
+              <SettingsMessage
+                settingsState={makeState(
+                  [outputLanguageSetting('French')],
+                  vi.fn(),
+                )}
+                onLanguageChange={vi.fn()}
+                onOutputLanguageChange={onOutputLanguageChange}
+                onSubDialog={vi.fn()}
+                onThemeChange={vi.fn()}
+                chatWidthMode="1000"
+                onChatWidthModeChange={vi.fn()}
+                initialScope="user"
+              />
+            </I18nProvider>
+          </WebShellPortalRootContext.Provider>,
+        );
+      });
+
+      const input = container.querySelector<HTMLInputElement>(
+        'input[name="general.outputLanguage"]',
+      );
+      expect(input).toBeTruthy();
+
+      act(() => {
+        input!.focus();
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!.call(input, 'Chi');
+        input!.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+
+      const listbox = portalRoot.querySelector<HTMLElement>('[role="listbox"]');
+      expect(listbox).toBeTruthy();
+      expect(container.querySelector('[role="listbox"]')).toBeNull();
+
+      const chineseOption = Array.from(
+        listbox!.querySelectorAll<HTMLElement>('[role="option"]'),
+      ).find((node) => node.textContent === '中文 (Chinese)');
+      expect(chineseOption).toBeTruthy();
+
+      // Simulate iOS Safari touch tap order: pointerdown on option -> input blur
+      // (before click) -> pointerup -> click on option. Blur must not close the
+      // popover or commit the partial "Chi" draft.
+      await act(async () => {
+        listbox!.dispatchEvent(new Event('pointerdown', { bubbles: true }));
+        input!.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+        await Promise.resolve();
+      });
+      expect(portalRoot.querySelector('[role="listbox"]')).toBeTruthy();
+      expect(onOutputLanguageChange).not.toHaveBeenCalled();
+
+      await act(async () => {
+        window.dispatchEvent(new Event('pointerup'));
+        chineseOption!.click();
+        await Promise.resolve();
+      });
+
+      expect(onOutputLanguageChange).toHaveBeenCalledTimes(1);
+      expect(onOutputLanguageChange).toHaveBeenCalledWith('Chinese');
+      expect(input?.value).toBe('Chinese');
+    } finally {
+      portalRoot.remove();
+    }
+  });
+
+  it('restores initialScope and emits onNavigationChange only on explicit user interaction', () => {
+    const onNavigationChange = vi.fn();
+    const container = renderPanel(
+      makeState(
+        [
+          {
+            ...boolSetting(),
+            key: 'general.a',
+            category: 'General',
+            label: 'A',
+          },
+          {
+            ...boolSetting(),
+            key: 'review.enabled',
+            category: 'General',
+            label: 'R',
+          },
+        ],
+        vi.fn(),
+      ),
+      {
+        initialCategory: 'Review',
+        initialScope: 'user',
+        onNavigationChange,
+      },
+    );
+
+    const userTab = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ).find((tab) => tab.textContent?.trim() === 'User');
+    expect(userTab?.getAttribute('data-state')).toBe('active');
+    // Mounting with defaults/deep-link does not emit synthetic URL writes.
+    expect(onNavigationChange).not.toHaveBeenCalled();
+
+    const daemonBtn = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((btn) => btn.textContent?.startsWith('Daemon'));
+    act(() => daemonBtn!.click());
+    expect(onNavigationChange).toHaveBeenCalledWith({ category: 'Daemon' });
+
+    const workspaceTab = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ).find((tab) => tab.textContent?.trim() === 'Workspace');
+    act(() => {
+      workspaceTab!.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0 }),
+      );
+      workspaceTab!.click();
+    });
+    expect(onNavigationChange).toHaveBeenCalledWith({ scope: 'workspace' });
+  });
+
+  it('renders Daemon cross-links to Connections and Daemon Status and respects builtin:local-control exclusion', () => {
+    const onOpenDaemonStatus = vi.fn();
+    const onNavigationChange = vi.fn();
+    const container = renderPanel(makeState([boolSetting()], vi.fn()), {
+      initialCategory: 'Daemon',
+      connections: <div data-testid="connections-panel">connections</div>,
+      onOpenDaemonStatus,
+      onNavigationChange,
+    });
+
+    const linksBar = container.querySelector(
+      '[data-testid="daemon-settings-links"]',
+    );
+    expect(linksBar).toBeTruthy();
+    const statusButton = Array.from(
+      linksBar!.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((btn) => btn.textContent?.includes('Daemon status'));
+    const connectionsButton = Array.from(
+      linksBar!.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((btn) => btn.textContent?.includes('Remote access & connections'));
+    expect(statusButton).toBeTruthy();
+    expect(connectionsButton).toBeTruthy();
+
+    act(() => statusButton!.click());
+    expect(onOpenDaemonStatus).toHaveBeenCalledTimes(1);
+
+    act(() => connectionsButton!.click());
+    expect(onNavigationChange).toHaveBeenCalledWith({
+      category: 'Connections',
+    });
+    expect(
+      container.querySelector('[data-testid="connections-panel"]'),
+    ).toBeTruthy();
+
+    // Excluding builtin:local-control suppresses the Daemon cross-links too.
+    const excluded = renderPanel(makeState([boolSetting()], vi.fn()), {
+      initialCategory: 'Daemon',
+      connections: <div data-testid="connections-panel">connections</div>,
+      onOpenDaemonStatus,
+      presentation: { excludeItems: ['builtin:local-control'] },
+    });
+    expect(
+      excluded.querySelector('[data-testid="daemon-settings-links"]'),
+    ).toBeNull();
   });
 });

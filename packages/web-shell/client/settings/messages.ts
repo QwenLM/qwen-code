@@ -67,6 +67,7 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.description.voiceModel':
     'Model used for voice transcription. Add a custom model with Voice transcription purpose, then select it here.',
 
+  'settings.category.Review': 'Review',
   'settings.category.Archived': 'Archived conversations',
   'settings.category.Desktop': 'Desktop',
   'desktopConversations.title': 'Conversations folder',
@@ -121,6 +122,9 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.localControl.maySleep': 'This Mac may sleep',
   'settings.localControl.urlRedacted':
     'The pairing URL is not shown here because this daemon has no bearer token. It was printed to the terminal where the daemon is running — pair from there.',
+  'settings.localControl.openDaemonStatus': 'Daemon status',
+  'settings.localControl.openConnections': 'Remote access & connections',
+  'settings.localControl.openInSettings': 'Open Local Control in Settings',
   'settings.models.title': 'Models',
   'settings.models.context': (v) => `Context: ${v?.tokens ?? ''} tokens`,
   'settings.models.credentialEnv': 'Key environment variable',
@@ -258,6 +262,9 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.localControl.maySleep': '这台 Mac 可能进入睡眠',
   'settings.localControl.urlRedacted':
     '由于该守护进程未配置 bearer token，配对 URL 不在此显示。它已打印到运行守护进程的终端，请到该终端获取配对 URL 完成配对。',
+  'settings.localControl.openDaemonStatus': '守护进程状态',
+  'settings.localControl.openConnections': '远程访问与连接',
+  'settings.localControl.openInSettings': '在设置中打开本地控制',
   'settings.models.title': '模型',
   'settings.models.context': (v) => `上下文：${v?.tokens ?? ''} Token`,
   'settings.models.credentialEnv': '密钥环境变量',
@@ -297,6 +304,7 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.option.ui.chatWidth.1000': '常规',
   'settings.option.ui.chatWidth.wide': '超宽',
   'settings.category.General': '通用',
+  'settings.category.Review': '代码评审',
   'settings.category.UI': '界面',
   'settings.category.Privacy': '隐私',
   'settings.category.Model': '模型',
@@ -720,6 +728,9 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.localControl.maySleep': 'Этот Mac может уснуть',
   'settings.localControl.urlRedacted':
     'URL сопряжения здесь не показан, потому что у этого демона нет bearer token. Он напечатан в терминале, где запущен демон — сопрягите оттуда.',
+  'settings.localControl.openDaemonStatus': 'Состояние демона',
+  'settings.localControl.openConnections': 'Удалённый доступ и подключения',
+  'settings.localControl.openInSettings': 'Открыть Local Control в настройках',
   'settings.models.title': 'Модели',
   'settings.models.context': (v) => `Контекст: ${v?.tokens ?? ''} токенов`,
   'settings.models.credentialEnv': 'Переменная окружения ключа',
@@ -772,6 +783,7 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.description.visionModel':
     'Модель с поддержкой изображений, используемая как мост зрения. Оставьте пустым для автовыбора.',
   'settings.category.General': 'Общие',
+  'settings.category.Review': 'Ревью',
   'settings.category.UI': 'Интерфейс',
   'settings.category.Privacy': 'Конфиденциальность',
   'settings.category.Model': 'Модель',
@@ -1124,6 +1136,9 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.localControl.maySleep': 'قد يدخل جهاز Mac هذا في وضع السكون',
   'settings.localControl.urlRedacted':
     'لا يُعرض رابط الاقتران هنا لأن هذا الخادم الخفي لا يملك bearer token. تم طباعته في الطرفية التي يعمل بها الخادم الخفي — أتمّ الاقتران من هناك.',
+  'settings.localControl.openDaemonStatus': 'حالة الخادم الخفي',
+  'settings.localControl.openConnections': 'الوصول عن بُعد والاتصالات',
+  'settings.localControl.openInSettings': 'فتح التحكم المحلي في الإعدادات',
   'settings.models.title': 'النماذج',
   'settings.models.context': (v) => `السياق: ${v?.tokens ?? ''} رمز`,
   'settings.models.credentialEnv': 'متغير بيئة المفتاح',
@@ -1159,6 +1174,7 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.option.ui.chatWidth.1000': 'عادي',
   'settings.option.ui.chatWidth.wide': 'عريض جداً',
   'settings.category.General': 'عام',
+  'settings.category.Review': 'المراجعة',
   'settings.category.UI': 'الواجهة',
   'settings.category.Privacy': 'الخصوصية',
   'settings.category.Model': 'النموذج',

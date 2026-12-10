@@ -3782,4 +3782,69 @@ describe('DaemonStatusDialog', () => {
     expect(container.textContent).toContain('GET /full-only');
     expect(container.textContent).not.toContain('GET /poll-fresh');
   });
+
+  it('shows the Local Control Settings link when onOpenDaemonSettings is provided and omits it otherwise', () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const onOpenDaemonSettings = vi.fn();
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog
+              initialTab="overview"
+              onOpenDaemonSettings={onOpenDaemonSettings}
+            />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    const linkButton = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) =>
+      button.textContent?.includes('Open Local Control in Settings'),
+    );
+    expect(linkButton).toBeTruthy();
+    act(() => {
+      linkButton!.click();
+    });
+    expect(onOpenDaemonSettings).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonConnectionsSettings
+              onOpenDaemonSettings={onOpenDaemonSettings}
+            />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    const connectionsLinkButton = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((button) =>
+      button.textContent?.includes('Open Local Control in Settings'),
+    );
+    expect(connectionsLinkButton).toBeTruthy();
+    act(() => {
+      connectionsLinkButton!.click();
+    });
+    expect(onOpenDaemonSettings).toHaveBeenCalledTimes(2);
+
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.textContent).not.toContain(
+      'Open Local Control in Settings',
+    );
+  });
 });

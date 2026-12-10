@@ -42,12 +42,19 @@ import {
   type WebShellMessageNavigationResult,
 } from './hooks/useMessageNavigation';
 import { ConversationSearch } from './components/ConversationSearch';
-import { useWebShellNavigation } from './navigation';
+import {
+  useWebShellNavigation,
+  type WebShellSettingsRouteOptions,
+} from './navigation';
 import {
   isCoarsePointerDevice,
   useIsTouchComposer,
 } from './hooks/useIsTouchComposer';
-import { isWebShellPage, type WebShellPage } from './utils/navigationUrl';
+import {
+  isWebShellPage,
+  type SettingsScope,
+  type WebShellPage,
+} from './utils/navigationUrl';
 import { getSourceEntries } from './components/sources/sourceEntries';
 import { openSourceEntry } from './components/panels/SourcesSection';
 import {
@@ -12010,7 +12017,18 @@ export function App({
   // overlay auto-close, openScheduledTasks, openSplitView, ...).
   const [settingsInitialCategory, setSettingsInitialCategory] = useState<
     string | undefined
-  >(initialConnectionsSettingsCategory);
+  >(
+    () =>
+      initialConnectionsSettingsCategory ??
+      (navigation?.route.page === 'settings'
+        ? navigation.route.category
+        : undefined),
+  );
+  const [settingsInitialScope, setSettingsInitialScope] = useState<
+    SettingsScope | undefined
+  >(() =>
+    navigation?.route.page === 'settings' ? navigation.route.scope : undefined,
+  );
   useEffect(() => {
     if (initialConnectionsSettingsCategory) {
       clearInitialConnectionsSettingsCategory();
@@ -12019,6 +12037,7 @@ export function App({
   useEffect(() => {
     if (activePanel !== 'settings') {
       setSettingsInitialCategory(undefined);
+      setSettingsInitialScope(undefined);
       setSettingsWorkspaceCwd(undefined);
     }
     if (activePanel !== 'plugins') {
@@ -12123,13 +12142,31 @@ export function App({
   // Status left the panel rendered behind the Scheduled Tasks overlay, looking
   // like the button did nothing.
   const openPanel = useCallback(
-    (panel: BuiltinActivePanel) => {
+    (
+      panel: BuiltinActivePanel,
+      settingsOptions?: WebShellSettingsRouteOptions,
+    ) => {
       pendingCustomPanelRef.current = null;
       splitClassificationGenerationRef.current += 1;
-      if (navigationRef.current && isWebShellPage(panel)) setMainView('chat');
+      const currentNavigation = navigationRef.current;
+      if (currentNavigation && isWebShellPage(panel)) setMainView('chat');
       else showChat();
       setActivePanel(panel);
-      if (isWebShellPage(panel)) navigationRef.current?.openPage(panel);
+      if (isWebShellPage(panel)) {
+        currentNavigation?.openPage(panel, settingsOptions);
+      } else if (currentNavigation) {
+        const leavesPage = currentNavigation.route.page !== 'chat';
+        if (
+          leavesPage ||
+          navigationAppliedRef.current !== currentNavigation.revision
+        ) {
+          pendingCustomPanelRef.current = {
+            panel,
+            revision: currentNavigation.revision + (leavesPage ? 1 : 0),
+          };
+        }
+        if (leavesPage) currentNavigation.reconcilePage(undefined);
+      }
     },
     [showChat],
   );
@@ -12433,7 +12470,7 @@ export function App({
   const navigationExpectedPageRef = useRef<WebShellPage | undefined>(undefined);
   const navigationSettledRef = useRef(false);
   const pendingCustomPanelRef = useRef<{
-    panel: CustomSidebarPageKey;
+    panel: BuiltinActivePanel | CustomSidebarPageKey;
     revision: number;
   } | null>(null);
   const visibleNavigationPage: WebShellPage | undefined =
@@ -12519,10 +12556,25 @@ export function App({
               ? 'artifacts'
               : 'chat',
     );
-    if (nextPage === 'settings') setSettingsInitialCategory(undefined);
+    if (nextPage === 'settings') {
+      setSettingsInitialCategory(
+        navigation.route.page === 'settings'
+          ? (navigation.route.category ??
+              (navigation.revision === 0
+                ? initialConnectionsSettingsCategory
+                : undefined))
+          : undefined,
+      );
+      setSettingsInitialScope(
+        navigation.route.page === 'settings'
+          ? navigation.route.scope
+          : undefined,
+      );
+    }
     if (!allowed) navigation.reconcilePage(undefined);
   }, [
     navigation,
+    initialConnectionsSettingsCategory,
     projectFeaturesAvailable,
     settingsAvailable,
     hostSidebar?.footer,
@@ -13159,9 +13211,30 @@ export function App({
     openPanel('sessions');
   }, [notifyControlledSplitClose, openPanel]);
   const handleOpenLocalControlSettings = useCallback(() => {
+    const scope = activePanel === 'settings' ? settingsInitialScope : undefined;
     setSettingsInitialCategory('Daemon');
-    openPanel('settings');
-  }, [openPanel]);
+    setSettingsInitialScope(scope);
+    openPanel('settings', { category: 'Daemon', ...(scope ? { scope } : {}) });
+  }, [activePanel, openPanel, settingsInitialScope]);
+  const handleSettingsNavigationChange = useCallback(
+    (next: WebShellSettingsRouteOptions) => {
+      if ('category' in next) setSettingsInitialCategory(next.category);
+      if ('scope' in next) setSettingsInitialScope(next.scope);
+      navigationRef.current?.replaceSettingsParams(next);
+    },
+    [],
+  );
+  const handleOpenDaemonStatus = useCallback(() => {
+    closeMobileDrawer();
+    setDaemonStatusTabRequest((prev) => ({
+      tab: 'overview',
+      key: prev.key + 1,
+    }));
+    openPanel('status');
+  }, [closeMobileDrawer, openPanel]);
+  const canOpenLocalControlSettings =
+    settingsAvailable &&
+    isItemVisible('builtin:local-control', settingsPresentation);
   // Built-in pane actions follow the same opt-ins as the chat header.
   // Hosts can override via `renderPaneHeaderActions` to replace or extend it.
   const defaultPaneHeaderActions = useCallback<PaneHeaderActionsRenderer>(
@@ -27928,14 +28001,7 @@ export function App({
                         }
                       : undefined
                   }
-                  onOpenDaemonStatus={() => {
-                    closeMobileDrawer();
-                    setDaemonStatusTabRequest((prev) => ({
-                      tab: 'overview',
-                      key: prev.key + 1,
-                    }));
-                    openPanel('status');
-                  }}
+                  onOpenDaemonStatus={handleOpenDaemonStatus}
                   onOpenScheduledTasks={() => {
                     closeMobileDrawer();
                     openScheduledTasks();
@@ -28733,6 +28799,11 @@ export function App({
                             presentation={settingsPresentation}
                             embedded
                             initialCategory={settingsInitialCategory}
+                            initialScope={settingsInitialScope}
+                            onNavigationChange={handleSettingsNavigationChange}
+                            onOpenDaemonStatus={
+                              !managedMode ? handleOpenDaemonStatus : undefined
+                            }
                             onLanguageChange={(nextLanguage, scope) =>
                               handleSettingsLanguageChange(
                                 nextLanguage,
@@ -28749,7 +28820,13 @@ export function App({
                             onChatWidthModeChange={handleChatWidthModeChange}
                             connections={
                               standalone ? (
-                                <DaemonConnectionsSettings />
+                                <DaemonConnectionsSettings
+                                  onOpenDaemonSettings={
+                                    canOpenLocalControlSettings
+                                      ? handleOpenLocalControlSettings
+                                      : undefined
+                                  }
+                                />
                               ) : undefined
                             }
                             archivedSessions={
@@ -28773,7 +28850,7 @@ export function App({
                                   }
                                 >
                                   <SelectTrigger
-                                    className="h-8 w-48"
+                                    className="h-8 w-48 max-md:w-full max-md:max-w-[180px] max-md:min-w-0"
                                     aria-label={t(
                                       'sidebar.workspaceSelectLabel',
                                     )}
@@ -28855,10 +28932,6 @@ export function App({
                               if (!isSettingVisible(key, settingsPresentation))
                                 return;
                               settingsDialogKeyRef.current = key;
-                              // Record the persist scope only for model settings —
-                              // the reset effect is gated on the dialog/fallback/auth
-                              // flags, so it never runs for the approvalMode dialog
-                              // and would leave a stale scope behind.
                               if (
                                 key === 'advisorModel' ||
                                 key === 'imageModel'
@@ -28882,9 +28955,6 @@ export function App({
                               } else if (key === 'modelFallbacks') {
                                 setModelSettingScope(scope);
                                 setShowFallbacksDialog(true);
-                              } else if (key === 'tools.approvalMode') {
-                                // Not a model setting — leave modelSettingScope alone.
-                                setShowApprovalModeDialog(true);
                               }
                             }}
                           />
@@ -28913,6 +28983,11 @@ export function App({
                         overloadHintSource={
                           overloadPaused && !managedMode
                             ? overloadHintSource
+                            : undefined
+                        }
+                        onOpenDaemonSettings={
+                          canOpenLocalControlSettings
+                            ? handleOpenLocalControlSettings
                             : undefined
                         }
                       />

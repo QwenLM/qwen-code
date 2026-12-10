@@ -2633,4 +2633,97 @@ describe('App session callbacks', () => {
       'Reused title',
     );
   });
+
+  it('hydrates /settings?category=Daemon&scope=user, syncs switches via replaceState, and cross-links Daemon Status and Settings', async () => {
+    window.history.replaceState(
+      null,
+      '',
+      '/settings?category=Daemon&scope=user',
+    );
+    try {
+      const { container } = renderApp({}, undefined, true, true);
+      await flush();
+      expect(
+        container.querySelector('[data-testid="settings-message"]'),
+      ).toBeTruthy();
+      expect(testState.latestSettingsInitialCategory).toBe('Daemon');
+      expect(testState.latestSettingsInitialScope).toBe('user');
+
+      const historyBefore = window.history.length;
+      await act(async () => {
+        testState.latestSettingsOnNavigationChange?.({ category: 'Review' });
+      });
+      expect(window.location.pathname).toBe('/settings');
+      expect(window.location.search).toBe('?category=Review&scope=user');
+      expect(window.history.length).toBe(historyBefore);
+
+      await act(async () => {
+        testState.latestSettingsOnNavigationChange?.({ scope: 'workspace' });
+      });
+      expect(window.location.search).toBe('?category=Review&scope=workspace');
+      expect(window.history.length).toBe(historyBefore);
+
+      // Jumping from Connections back to Daemon inside Settings preserves active scope in URL.
+      await act(async () => {
+        testState.latestSettingsOnNavigationChange?.({
+          category: 'Connections',
+        });
+      });
+      expect(window.location.search).toBe(
+        '?category=Connections&scope=workspace',
+      );
+      await act(async () => {
+        testState.latestDaemonConnectionsOnOpenDaemonSettings?.();
+      });
+      expect(window.location.search).toBe('?category=Daemon&scope=workspace');
+      expect(testState.latestSettingsInitialCategory).toBe('Daemon');
+      expect(testState.latestSettingsInitialScope).toBe('workspace');
+
+      // Jump from Settings -> Daemon Status.
+      expect(testState.latestSettingsOnOpenDaemonStatus).toBeDefined();
+      await act(async () => {
+        testState.latestSettingsOnOpenDaemonStatus?.();
+      });
+      await flush();
+      expect(
+        container.querySelector('[data-testid="daemon-status-dialog"]'),
+      ).toBeTruthy();
+      expect(testState.latestDaemonStatusOnOpenDaemonSettings).toBeDefined();
+
+      // Jump back from Daemon Status -> Settings -> Daemon.
+      await act(async () => {
+        testState.latestDaemonStatusOnOpenDaemonSettings?.();
+      });
+      await flush();
+      expect(
+        container.querySelector('[data-testid="settings-message"]'),
+      ).toBeTruthy();
+      expect(testState.latestSettingsInitialCategory).toBe('Daemon');
+      expect(window.location.pathname).toBe('/settings');
+      expect(window.location.search).toBe('?category=Daemon');
+    } finally {
+      window.history.replaceState(null, '', '/');
+    }
+  });
+
+  it('omits the Daemon Status -> Settings link when builtin:local-control is excluded', async () => {
+    const { container } = renderApp({
+      settings: { excludeItems: ['builtin:local-control'] },
+    });
+    await flush();
+
+    // Open Settings -> Daemon Status via command/sidebar callback.
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+    await act(async () => {
+      testState.latestSettingsOnOpenDaemonStatus?.();
+    });
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="daemon-status-dialog"]'),
+    ).toBeTruthy();
+    expect(testState.latestDaemonStatusOnOpenDaemonSettings).toBeUndefined();
+  });
 });
