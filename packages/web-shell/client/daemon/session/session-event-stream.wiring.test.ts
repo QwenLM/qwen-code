@@ -32,8 +32,8 @@ describe('reconnect superseded wiring', () => {
         waitAt + 1,
       ),
     ).toBe(-1);
-    // Anchor the whole clause to that wait, the same discipline as the second
-    // pin. Matching the branch shape alone is not enough anywhere in the file:
+    // Anchor the guard to that wait, the same discipline as the second pin.
+    // Matching the branch shape alone is not enough anywhere in the file:
     // folding the term into the pre-wait guard, moving the clause later, or
     // wrapping it in an invoked arrow helper at the same spot all keep a
     // text-only match green while the runner stops returning from the
