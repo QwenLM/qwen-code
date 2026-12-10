@@ -27,6 +27,7 @@ import type {
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
+import type { DaemonWorkspaceProviderModel } from './workspace-provider-model.js';
 
 export type {
   DaemonPendingInteraction,
@@ -3101,25 +3102,7 @@ export interface DaemonWorkspaceProviderCurrent {
   visionModelId?: string;
 }
 
-export interface DaemonWorkspaceProviderModel {
-  configurationKey?: string;
-  modelId: string;
-  baseModelId: string;
-  name: string;
-  description?: string | null;
-  contextLimit?: number;
-  modalities?: {
-    image?: boolean;
-    pdf?: boolean;
-    audio?: boolean;
-    video?: boolean;
-  };
-  baseUrl?: string;
-  envKey?: string;
-  isCurrent: boolean;
-  isRuntime: boolean;
-  configOptions?: unknown[];
-}
+export type { DaemonWorkspaceProviderModel } from './workspace-provider-model.js';
 
 export interface DaemonWorkspaceProviderStatus extends DaemonStatusCell {
   kind: 'model_provider';

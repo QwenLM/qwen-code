@@ -1,0 +1,27 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+export interface DaemonWorkspaceProviderModel {
+  configurationKey?: string;
+  /** Key of this route in the workspace model-preferences catalog. */
+  preferenceKey?: string;
+  modelId: string;
+  baseModelId: string;
+  name: string;
+  description?: string | null;
+  contextLimit?: number;
+  modalities?: {
+    image?: boolean;
+    pdf?: boolean;
+    audio?: boolean;
+    video?: boolean;
+  };
+  baseUrl?: string;
+  envKey?: string;
+  isCurrent: boolean;
+  isRuntime: boolean;
+  configOptions?: unknown[];
+}

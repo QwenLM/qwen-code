@@ -27,32 +27,23 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
     'Show interactive views from bundled Generated UI in supported local sessions, such as Web Shell. Enabled by default. Turning it off applies to running sessions at once; a session that started with it off must be recreated to turn it on.',
 
   'settings.models.editWindow': 'Provider window limit',
-  'settings.modelPreferences.title': 'Model defaults',
-  'settings.modelPreferences.name': 'Model name',
   'settings.modelPreferences.contextWindow': 'Context window',
   'settings.modelPreferences.tokens': 'tokens',
-  'settings.modelPreferences.limit': (v) => `Limit ${v?.tokens ?? ''}`,
   'settings.modelPreferences.invalidWindow': (v) =>
     `Enter a whole number from 1 to ${v?.tokens ?? ''}.`,
   'settings.modelPreferences.alwaysOn': 'Always on',
   'settings.modelPreferences.providerDefault': 'Model default',
-  'settings.modelPreferences.providerSettings': 'Provider configuration',
   'settings.modelPreferences.inherit': 'Reset to inherited',
-  'settings.modelPreferences.source.model': 'Model default',
   'settings.modelPreferences.source.system': 'Policy',
   'settings.modelPreferences.source.user': 'User',
   'settings.modelPreferences.source.workspace': 'Workspace',
   'settings.modelPreferences.appliesNextTurn':
     'These changes apply from the next turn in every task that follows the defaults, including existing tasks.',
-  'settings.modelPreferences.save': 'Save settings',
   'settings.modelPreferences.saveFailed': 'Could not save model preferences',
   'settings.modelPreferences.retry': 'Retry',
   'settings.modelPreferences.catalogChanged':
     'The model catalog changed. Reload models to review your edits.',
   'settings.modelPreferences.reload': 'Reload models',
-  'settings.modelPreferences.unavailableModel': (v) =>
-    `${v?.model ?? ''} is no longer available. Discard its edits to continue.`,
-  'settings.modelPreferences.discardEdits': 'Discard edits',
   'settings.models.windowHint':
     'Leave empty to infer the limit from the model ID. Existing sessions need a restart to use the new limit.',
   'settings.models.windowSaved': 'Saved. Restart existing sessions to apply.',
@@ -122,7 +113,25 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.localControl.urlRedacted':
     'The pairing URL is not shown here because this daemon has no bearer token. It was printed to the terminal where the daemon is running — pair from there.',
   'settings.models.title': 'Models',
-  'settings.models.context': (v) => `Context: ${v?.tokens ?? ''} tokens`,
+  'settings.models.count': (v) =>
+    v?.count === 1 ? '1 model' : `${v?.count ?? 0} models`,
+  'settings.models.currentSummary': (v) => `Current: ${v?.model ?? ''}`,
+  'settings.models.filter': 'Filter models',
+  'settings.models.noMatches': 'No models match the filter.',
+  'settings.models.actions': 'Model actions',
+  'settings.models.deleteTitle': (v) => `Delete ${v?.model ?? ''}?`,
+  'settings.models.deleteDescription':
+    'The model is removed from your configuration and can no longer be selected.',
+  'settings.models.on': 'On',
+  'settings.models.off': 'Off',
+  'settings.models.contextShort': (v) => `${v?.tokens ?? ''} context`,
+  'settings.models.endpoint': 'Endpoint',
+  'settings.models.edit': 'Edit',
+  'settings.models.save': 'Save',
+  'settings.modelPreferences.inheritedWindow': (v) =>
+    `${v?.tokens ?? ''} (inherited)`,
+  'settings.modelPreferences.windowHint': (v) =>
+    `Leave empty to use the inherited value. Limit ${v?.tokens ?? ''}.`,
   'settings.models.credentialEnv': 'Key environment variable',
   'settings.models.add': '+ Add Model',
   'settings.models.addDisabled': 'Adding models is disabled by the host.',
@@ -133,7 +142,6 @@ export const SETTINGS_MESSAGES_EN: Record<string, SettingsMessage> = {
   'settings.models.ambiguousWindow':
     'Multiple configurations share this route. Its context window cannot be edited here.',
   'settings.models.delete': 'Delete',
-  'settings.models.confirmDelete': 'Confirm',
   'settings.models.cancel': 'Cancel',
   'settings.models.empty': 'No configured models yet.',
   'settings.models.loading': 'Loading models…',
@@ -183,32 +191,23 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
     '在 Web Shell 等受支持的本地会话中，用内置 Generated UI 展示交互视图。默认开启。关闭后立即作用于运行中的会话；在关闭状态下启动的会话，需要重新创建才能开启。',
 
   'settings.models.editWindow': '供应商窗口上限',
-  'settings.modelPreferences.title': '模型默认设置',
-  'settings.modelPreferences.name': '模型名称',
   'settings.modelPreferences.contextWindow': '上下文窗口',
   'settings.modelPreferences.tokens': 'tokens',
-  'settings.modelPreferences.limit': (v) => `上限 ${v?.tokens ?? ''}`,
   'settings.modelPreferences.invalidWindow': (v) =>
     `请输入 1 至 ${v?.tokens ?? ''} 之间的整数。`,
   'settings.modelPreferences.alwaysOn': '始终开启',
   'settings.modelPreferences.providerDefault': '模型默认',
-  'settings.modelPreferences.providerSettings': '供应商配置',
   'settings.modelPreferences.inherit': '恢复继承',
-  'settings.modelPreferences.source.model': '模型默认',
   'settings.modelPreferences.source.system': '管理策略',
   'settings.modelPreferences.source.user': '用户设置',
   'settings.modelPreferences.source.workspace': '工作区设置',
   'settings.modelPreferences.appliesNextTurn':
     '这些设置从下一轮起对所有跟随默认值的任务生效，包括已有任务。',
-  'settings.modelPreferences.save': '保存设置',
   'settings.modelPreferences.saveFailed': '无法保存模型偏好',
   'settings.modelPreferences.retry': '重试',
   'settings.modelPreferences.catalogChanged':
     '模型列表已变更，请重新加载模型并检查你的修改。',
   'settings.modelPreferences.reload': '重新加载模型',
-  'settings.modelPreferences.unavailableModel': (v) =>
-    `${v?.model ?? ''} 已不可用。请放弃对该模型的修改后继续。`,
-  'settings.modelPreferences.discardEdits': '放弃修改',
   'settings.models.windowHint':
     '留空根据模型 ID 自动推断。已有会话需重启后使用新窗口大小。',
   'settings.models.windowSaved': '已保存，重启已有会话后生效。',
@@ -259,7 +258,23 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.localControl.urlRedacted':
     '由于该守护进程未配置 bearer token，配对 URL 不在此显示。它已打印到运行守护进程的终端，请到该终端获取配对 URL 完成配对。',
   'settings.models.title': '模型',
-  'settings.models.context': (v) => `上下文：${v?.tokens ?? ''} Token`,
+  'settings.models.count': (v) => `${v?.count ?? 0} 个模型`,
+  'settings.models.currentSummary': (v) => `当前：${v?.model ?? ''}`,
+  'settings.models.filter': '筛选模型',
+  'settings.models.noMatches': '没有匹配的模型。',
+  'settings.models.actions': '模型操作',
+  'settings.models.deleteTitle': (v) => `删除 ${v?.model ?? ''}？`,
+  'settings.models.deleteDescription': '该模型会从配置中移除，之后不能再选用。',
+  'settings.models.on': '开',
+  'settings.models.off': '关',
+  'settings.models.contextShort': (v) => `上下文 ${v?.tokens ?? ''}`,
+  'settings.models.endpoint': '端点',
+  'settings.models.edit': '修改',
+  'settings.models.save': '保存',
+  'settings.modelPreferences.inheritedWindow': (v) =>
+    `${v?.tokens ?? ''}（继承）`,
+  'settings.modelPreferences.windowHint': (v) =>
+    `留空则使用继承值。上限 ${v?.tokens ?? ''}。`,
   'settings.models.credentialEnv': '密钥环境变量',
   'settings.models.add': '+ 增加模型',
   'settings.models.addDisabled': '宿主已禁用添加模型。',
@@ -270,7 +285,6 @@ export const SETTINGS_MESSAGES_ZH: Record<string, SettingsMessage> = {
   'settings.models.ambiguousWindow':
     '多个配置共用此模型端点，无法在此修改窗口大小。',
   'settings.models.delete': '删除',
-  'settings.models.confirmDelete': '确认删除',
   'settings.models.cancel': '取消',
   'settings.models.empty': '暂无配置的模型。',
   'settings.models.loading': '正在加载模型…',
@@ -624,33 +638,24 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
     'Включить экспериментальные Mods из включённых расширений в доверенных локальных терминальных, headless и ACP сессиях. Требуется перезапуск.',
 
   'settings.models.editWindow': 'Лимит окна провайдера',
-  'settings.modelPreferences.title': 'Настройки моделей по умолчанию',
-  'settings.modelPreferences.name': 'Название модели',
   'settings.modelPreferences.contextWindow': 'Окно контекста',
   'settings.modelPreferences.tokens': 'токенов',
-  'settings.modelPreferences.limit': (v) => `Лимит: ${v?.tokens ?? ''}`,
   'settings.modelPreferences.invalidWindow': (v) =>
     `Введите целое число от 1 до ${v?.tokens ?? ''}.`,
   'settings.modelPreferences.alwaysOn': 'Всегда включено',
   'settings.modelPreferences.providerDefault': 'По умолчанию для модели',
-  'settings.modelPreferences.providerSettings': 'Конфигурация провайдера',
   'settings.modelPreferences.inherit': 'Восстановить унаследованное значение',
-  'settings.modelPreferences.source.model': 'По умолчанию для модели',
   'settings.modelPreferences.source.system': 'Политика',
   'settings.modelPreferences.source.user': 'Пользователь',
   'settings.modelPreferences.source.workspace': 'Рабочая область',
   'settings.modelPreferences.appliesNextTurn':
     'Со следующего запроса изменения применяются ко всем задачам, использующим настройки по умолчанию, включая уже созданные.',
-  'settings.modelPreferences.save': 'Сохранить настройки',
   'settings.modelPreferences.saveFailed':
     'Не удалось сохранить настройки моделей',
   'settings.modelPreferences.retry': 'Повторить',
   'settings.modelPreferences.catalogChanged':
     'Список моделей изменился. Обновите его и проверьте свои изменения.',
   'settings.modelPreferences.reload': 'Обновить список моделей',
-  'settings.modelPreferences.unavailableModel': (v) =>
-    `Модель «${v?.model ?? ''}» больше недоступна. Отмените изменения для этой модели, чтобы продолжить.`,
-  'settings.modelPreferences.discardEdits': 'Отменить изменения',
   'settings.models.windowHint':
     'Оставьте пустым, чтобы вывести лимит из ID модели. Существующим сессиям нужен перезапуск, чтобы использовать новый лимит.',
   'settings.models.windowSaved':
@@ -721,7 +726,24 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.localControl.urlRedacted':
     'URL сопряжения здесь не показан, потому что у этого демона нет bearer token. Он напечатан в терминале, где запущен демон — сопрягите оттуда.',
   'settings.models.title': 'Модели',
-  'settings.models.context': (v) => `Контекст: ${v?.tokens ?? ''} токенов`,
+  'settings.models.count': (v) => `Моделей: ${v?.count ?? 0}`,
+  'settings.models.currentSummary': (v) => `Текущая: ${v?.model ?? ''}`,
+  'settings.models.filter': 'Фильтр моделей',
+  'settings.models.noMatches': 'Нет моделей, соответствующих фильтру.',
+  'settings.models.actions': 'Действия с моделью',
+  'settings.models.deleteTitle': (v) => `Удалить ${v?.model ?? ''}?`,
+  'settings.models.deleteDescription':
+    'Модель будет удалена из конфигурации и больше не будет доступна для выбора.',
+  'settings.models.on': 'Вкл.',
+  'settings.models.off': 'Выкл.',
+  'settings.models.contextShort': (v) => `Контекст ${v?.tokens ?? ''}`,
+  'settings.models.endpoint': 'Конечная точка',
+  'settings.models.edit': 'Изменить',
+  'settings.models.save': 'Сохранить',
+  'settings.modelPreferences.inheritedWindow': (v) =>
+    `${v?.tokens ?? ''} (унаследовано)`,
+  'settings.modelPreferences.windowHint': (v) =>
+    `Оставьте пустым, чтобы использовать унаследованное значение. Лимит: ${v?.tokens ?? ''}.`,
   'settings.models.credentialEnv': 'Переменная окружения ключа',
   'settings.models.add': '+ Добавить модель',
   'settings.models.addDisabled': 'Хост отключил добавление моделей.',
@@ -732,7 +754,6 @@ export const SETTINGS_MESSAGES_RU: Record<string, SettingsMessage> = {
   'settings.models.ambiguousWindow':
     'Несколько конфигураций используют этот маршрут. Окно контекста здесь изменить нельзя.',
   'settings.models.delete': 'Удалить',
-  'settings.models.confirmDelete': 'Подтвердить',
   'settings.models.cancel': 'Отмена',
   'settings.models.empty': 'Настроенных моделей пока нет.',
   'settings.models.loading': 'Загрузка моделей…',
@@ -1125,7 +1146,24 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.localControl.urlRedacted':
     'لا يُعرض رابط الاقتران هنا لأن هذا الخادم الخفي لا يملك bearer token. تم طباعته في الطرفية التي يعمل بها الخادم الخفي — أتمّ الاقتران من هناك.',
   'settings.models.title': 'النماذج',
-  'settings.models.context': (v) => `السياق: ${v?.tokens ?? ''} رمز`,
+  'settings.models.count': (v) => `عدد النماذج: ${v?.count ?? 0}`,
+  'settings.models.currentSummary': (v) => `الحالي: ${v?.model ?? ''}`,
+  'settings.models.filter': 'تصفية النماذج',
+  'settings.models.noMatches': 'لا توجد نماذج مطابقة للتصفية.',
+  'settings.models.actions': 'إجراءات النموذج',
+  'settings.models.deleteTitle': (v) => `حذف ${v?.model ?? ''}؟`,
+  'settings.models.deleteDescription':
+    'ستتم إزالة النموذج من الإعدادات ولن يعود متاحًا للاختيار.',
+  'settings.models.on': 'تشغيل',
+  'settings.models.off': 'إيقاف',
+  'settings.models.contextShort': (v) => `السياق ${v?.tokens ?? ''}`,
+  'settings.models.endpoint': 'نقطة النهاية',
+  'settings.models.edit': 'تعديل',
+  'settings.models.save': 'حفظ',
+  'settings.modelPreferences.inheritedWindow': (v) =>
+    `${v?.tokens ?? ''} (موروث)`,
+  'settings.modelPreferences.windowHint': (v) =>
+    `اتركه فارغًا لاستخدام القيمة الموروثة. الحد ${v?.tokens ?? ''}.`,
   'settings.models.credentialEnv': 'متغير بيئة المفتاح',
   'settings.models.add': '+ إضافة نموذج',
   'settings.models.addDisabled': 'أوقف المضيف إضافة النماذج.',
@@ -1136,7 +1174,6 @@ export const SETTINGS_MESSAGES_AR: Record<string, SettingsMessage> = {
   'settings.models.ambiguousWindow':
     'تتشارك عدة تهيئات في هذا المسار. لا يمكن تعديل نافذة السياق هنا.',
   'settings.models.delete': 'حذف',
-  'settings.models.confirmDelete': 'تأكيد',
   'settings.models.cancel': 'إلغاء',
   'settings.models.empty': 'لا توجد نماذج مهيأة بعد.',
   'settings.models.loading': 'جارٍ تحميل النماذج…',

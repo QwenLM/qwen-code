@@ -172,6 +172,19 @@ describe('createWorkspaceProvidersStatusProvider', () => {
             key === getModelPreferenceKey('openai', 'shared', implicit),
         )?.contextLimit,
       ).toBe(200000);
+      const status = await createWorkspaceProvidersStatusProvider({
+        env: {
+          OPENAI_API_KEY: 'test-key',
+          ...(proxy ? { OPENAI_BASE_URL: proxy } : {}),
+        },
+      })(workspace, false);
+      expect(
+        new Set(
+          status.providers
+            .filter(({ authType }) => authType === 'openai')
+            .flatMap(({ models }) => models.map((m) => m.preferenceKey)),
+        ),
+      ).toEqual(new Set(rows.map(({ key }) => key)));
     },
   );
 

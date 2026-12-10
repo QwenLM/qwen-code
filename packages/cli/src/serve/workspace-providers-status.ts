@@ -381,19 +381,24 @@ function buildWorkspaceProvidersStatus(
         reasoningRouteBaseUrl: model.registryBaseUrl ?? null,
       };
       const opaqueRoute = modelId.startsWith(ACP_ROUTE_ID_PREFIX);
+      // The defaults catalog keys each route by this endpoint, so provider
+      // rows must resolve it the same way to carry a matching preferenceKey.
+      const preferenceBaseUrl = (fallback: () => string | undefined) =>
+        model.registryBaseUrl ??
+        resolveModelConfig({
+          authType: model.authType,
+          cli: { baseUrl: argv.openaiBaseUrl },
+          settings: { baseUrl: settings.security?.auth?.baseUrl },
+          env,
+        }).config.baseUrl ??
+        fallback();
       if (collectPreferenceModel) {
         if (!model.visionOnly) {
-          const baseUrl =
-            model.registryBaseUrl ??
-            resolveModelConfig({
-              authType: model.authType,
-              cli: { baseUrl: argv.openaiBaseUrl },
-              settings: { baseUrl: settings.security?.auth?.baseUrl },
-              env,
-            }).config.baseUrl ??
-            generation.baseUrl;
           collectPreferenceModel(
-            { ...generation, baseUrl },
+            {
+              ...generation,
+              baseUrl: preferenceBaseUrl(() => generation.baseUrl),
+            },
             model.label,
             isCurrent,
             opaqueRoute,
@@ -401,6 +406,17 @@ function buildWorkspaceProvidersStatus(
         }
         continue;
       }
+      const preferenceKey = model.visionOnly
+        ? undefined
+        : getModelPreferenceKey(
+            authType,
+            model.id,
+            preferenceBaseUrl(
+              () =>
+                modelsConfig.getResolvedModel(model.authType, model.id, null)
+                  ?.baseUrl,
+            ),
+          );
       const configOptions = buildModelReasoningRoutePreview(
         generation,
         resolveReasoningForModel(undefined, generation),
@@ -417,6 +433,7 @@ function buildWorkspaceProvidersStatus(
       );
       const providerModel: ServeWorkspaceProviderModel = {
         ...(configurationKey ? { configurationKey } : {}),
+        ...(preferenceKey ? { preferenceKey } : {}),
         modelId,
         baseModelId: parseAcpBaseModelId(effectiveModelId),
         name: model.label,

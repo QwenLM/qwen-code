@@ -6097,32 +6097,23 @@ export const ZH_TW: Record<string, MessageValue> = {
     '在 Web Shell 等受支援的本地會話中，用內建 Generated UI 展示互動檢視。預設開啟。關閉後立即作用於執行中的會話；在關閉狀態下啟動的會話，需要重新建立才能開啟。',
 
   'settings.models.editWindow': '供應商視窗上限',
-  'settings.modelPreferences.title': '模型預設設定',
-  'settings.modelPreferences.name': '模型名稱',
   'settings.modelPreferences.contextWindow': '上下文視窗',
   'settings.modelPreferences.tokens': 'tokens',
-  'settings.modelPreferences.limit': (v) => `上限 ${v?.tokens ?? ''}`,
   'settings.modelPreferences.invalidWindow': (v) =>
     `請輸入 1 至 ${v?.tokens ?? ''} 之間的整數。`,
   'settings.modelPreferences.alwaysOn': '一律開啟',
   'settings.modelPreferences.providerDefault': '模型預設',
-  'settings.modelPreferences.providerSettings': '供應商設定',
   'settings.modelPreferences.inherit': '恢復繼承',
-  'settings.modelPreferences.source.model': '模型預設',
   'settings.modelPreferences.source.system': '管理政策',
   'settings.modelPreferences.source.user': '使用者設定',
   'settings.modelPreferences.source.workspace': '工作區設定',
   'settings.modelPreferences.appliesNextTurn':
     '這些設定從下一輪起對所有跟隨預設值的任務生效，包括既有任務。',
-  'settings.modelPreferences.save': '儲存設定',
   'settings.modelPreferences.saveFailed': '無法儲存模型偏好',
   'settings.modelPreferences.retry': '重試',
   'settings.modelPreferences.catalogChanged':
     '模型清單已變更，請重新載入模型並檢查你的修改。',
   'settings.modelPreferences.reload': '重新載入模型',
-  'settings.modelPreferences.unavailableModel': (v) =>
-    `${v?.model ?? ''} 已無法使用。請放棄對該模型的修改後繼續。`,
-  'settings.modelPreferences.discardEdits': '放棄修改',
   'settings.models.windowHint':
     '留空根據模型 ID 自動推斷。已有會話需重啟後使用新視窗大小。',
   'settings.models.windowSaved': '已儲存，重啟已有會話後生效。',
@@ -6174,7 +6165,23 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.localControl.urlRedacted':
     '由於該守護程序未配置 bearer token，配對 URL 不在此顯示。它已列印到執行守護程序的終端，請到該終端獲取配對 URL 完成配對。',
   'settings.models.title': '模型',
-  'settings.models.context': (v) => `上下文：${v?.tokens ?? ''} Token`,
+  'settings.models.count': (v) => `${v?.count ?? 0} 個模型`,
+  'settings.models.currentSummary': (v) => `當前：${v?.model ?? ''}`,
+  'settings.models.filter': '篩選模型',
+  'settings.models.noMatches': '沒有符合的模型。',
+  'settings.models.actions': '模型操作',
+  'settings.models.deleteTitle': (v) => `刪除 ${v?.model ?? ''}？`,
+  'settings.models.deleteDescription': '該模型會從設定中移除，之後無法再選用。',
+  'settings.models.on': '開',
+  'settings.models.off': '關',
+  'settings.models.contextShort': (v) => `上下文 ${v?.tokens ?? ''}`,
+  'settings.models.endpoint': '端點',
+  'settings.models.edit': '修改',
+  'settings.models.save': '儲存',
+  'settings.modelPreferences.inheritedWindow': (v) =>
+    `${v?.tokens ?? ''}（繼承）`,
+  'settings.modelPreferences.windowHint': (v) =>
+    `留空則使用繼承值。上限 ${v?.tokens ?? ''}。`,
   'settings.models.credentialEnv': '金鑰環境變數',
   'settings.models.add': '+ 增加模型',
   'settings.models.addDisabled': '宿主已禁用新增模型。',
@@ -6185,7 +6192,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.models.ambiguousWindow':
     '多個配置共用此模型端點，無法在此修改視窗大小。',
   'settings.models.delete': '刪除',
-  'settings.models.confirmDelete': '確認刪除',
   'settings.models.cancel': '取消',
   'settings.models.empty': '暫無配置的模型。',
   'settings.models.loading': '正在載入模型…',
