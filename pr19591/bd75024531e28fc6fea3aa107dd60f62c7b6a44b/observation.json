@@ -1,0 +1,99 @@
+{
+  "schema": "local-pr-ui-evidence-v1",
+  "headSha": "bd75024531e28fc6fea3aa107dd60f62c7b6a44b",
+  "verdict": "PASS",
+  "scope": "Linux x64; real Chromium and xterm.js; no cross-OS/browser claim",
+  "beforeSummary": {
+    "status": "warning",
+    "issues": [
+      {
+        "code": "native_scanner_unavailable",
+        "severity": "warning",
+        "message": "Native session-scan helper (@qwen-code/native-linux-x64) is unavailable; falling back to JavaScript scanners."
+      }
+    ],
+    "nativeScanner": {
+      "available": false,
+      "disabled": false,
+      "sessionScanShipped": true,
+      "expectedPackage": "@qwen-code/native-linux-x64"
+    },
+    "pid": 2318380
+  },
+  "afterSummary": {
+    "status": "ok",
+    "issues": [],
+    "nativeScanner": {
+      "available": true,
+      "disabled": false,
+      "sessionScanShipped": true,
+      "expectedPackage": "@qwen-code/native-linux-x64"
+    },
+    "pid": 2318380
+  },
+  "beforeFull": {
+    "status": "warning",
+    "issues": [
+      {
+        "code": "native_scanner_unavailable",
+        "severity": "warning",
+        "message": "Native session-scan helper (@qwen-code/native-linux-x64) is unavailable; falling back to JavaScript scanners."
+      }
+    ],
+    "nativeScanner": {
+      "available": false,
+      "disabled": false,
+      "sessionScanShipped": true,
+      "expectedPackage": "@qwen-code/native-linux-x64"
+    },
+    "pid": 2318380
+  },
+  "afterFull": {
+    "status": "ok",
+    "issues": [],
+    "nativeScanner": {
+      "available": true,
+      "disabled": false,
+      "sessionScanShipped": true,
+      "expectedPackage": "@qwen-code/native-linux-x64"
+    },
+    "pid": 2318380
+  },
+  "updaterMessage": "Installed package is missing platform native package @qwen-code/native-linux-x64@0.29.7 (your npm registry mirror may not have synced it yet; wait for the mirror to sync, or point the scope at a registry that has it (`@qwen-code:registry=https://registry.npmjs.org`). If its packuments still name public tarball hosts, `replace-registry-host=never` is host-wide — it reroutes every package you install, not just @qwen-code — so prefer a single-install `npm_config_replace_registry_host=never` over persisting it in ~/.npmrc)",
+  "assertions": [
+    "real install is degraded without an env override",
+    "degradation is not the user opt-out",
+    "this target ships the native helper",
+    "the exact native package is named",
+    "summary emits exactly one native warning",
+    "summary is warning",
+    "full also carries the native warning",
+    "neither detail exposes scanner host paths",
+    "real Web Shell renders the missing-native warning",
+    "adopted binary is byte-identical to the published helper",
+    "default native adoption becomes visible without restarting",
+    "recovered summary is healthy",
+    "recovered native health retains its package identity",
+    "full drops the warning and reports the same healthy helper",
+    "the same daemon served both states",
+    "the same Web Shell clears the warning after hot adoption",
+    "ACP preheat settles before the test requests shutdown"
+  ],
+  "images": {
+    "daemon-missing": {
+      "width": 1440,
+      "height": 1100,
+      "sha256": "88211d96b491672bc8736f3eac5a2bb2309ca42c429cb7645ec8db7183be4a47"
+    },
+    "daemon-recovered": {
+      "width": 1440,
+      "height": 1100,
+      "sha256": "a6f953e05641d884d4c3f4acf4089954042a37265cff0bd89a00096955ecc2f2"
+    },
+    "updater-guidance": {
+      "width": 1520,
+      "height": 700,
+      "sha256": "beaec42f23ad962acf4c0986d0bd0f257df99b49ce1b952df8023ae0ac7d2beb"
+    }
+  }
+}
