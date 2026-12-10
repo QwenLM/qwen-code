@@ -85,7 +85,45 @@ export function listSessionScanSourceFiles(
       `Missing src/main.rs in session-scan crate directory: ${crateDir}`,
     );
   }
+  if (files.filter((f) => f.endsWith('.rs')).length < 2) {
+    throw new Error(
+      `expected modular Rust sources in session-scan crate directory: ${crateDir}`,
+    );
+  }
   return files;
+}
+
+// The digest identifies the shipped machine code, so it must not move when only
+// a test module changes. Every crate file keeps its tests in a single trailing
+// `#[cfg(test)] mod tests` at column 0; any other layout is refused rather than
+// silently hashed in full, so a layout change reds the build instead of quietly
+// widening the digest input again.
+export function sessionScanProductionSource(content, relPath) {
+  const lines = content.toString('utf8').split('\n');
+  const markers = [];
+  for (let i = 0; i < lines.length; i++) {
+    if (!lines[i].includes('#[cfg(test)]')) continue;
+    if (lines[i] !== '#[cfg(test)]') {
+      throw new Error(
+        `${relPath}: #[cfg(test)] must sit alone at column 0 to be excluded from the source digest`,
+      );
+    }
+    markers.push(i);
+  }
+  if (markers.length === 0) return content;
+  if (markers.length > 1) {
+    throw new Error(
+      `${relPath}: expected a single trailing #[cfg(test)] module, found ${markers.length}`,
+    );
+  }
+  const at = markers[0];
+  const next = lines.slice(at + 1).find((l) => l.trim() !== '');
+  if (!next || !/^(pub(\([^)]*\))? )?mod\s/.test(next)) {
+    throw new Error(
+      `${relPath}: #[cfg(test)] must be followed by a module declaration`,
+    );
+  }
+  return Buffer.from(lines.slice(0, at).join('\n'), 'utf8');
 }
 
 export function computeSessionScanSourceSha256(
@@ -94,7 +132,10 @@ export function computeSessionScanSourceSha256(
   const files = listSessionScanSourceFiles(crateDir);
   const hash = createHash('sha256');
   for (const relPath of files) {
-    const content = readFileSync(path.join(crateDir, relPath));
+    const raw = readFileSync(path.join(crateDir, relPath));
+    const content = relPath.endsWith('.rs')
+      ? sessionScanProductionSource(raw, relPath)
+      : raw;
     hash.update(relPath, 'utf8');
     hash.update('\0');
     hash.update(String(content.byteLength), 'utf8');
@@ -198,6 +239,14 @@ function isExecutedDirectly() {
 }
 
 function main() {
+  // Single source of truth for the digest: the helper-verification workflow
+  // asks for it here instead of re-deriving it with its own copy of the recipe.
+  if (process.argv[2] === '--print-source-sha256') {
+    process.stdout.write(
+      `${computeSessionScanSourceSha256(DEFAULT_SESSION_SCAN_CRATE_DIR)}\n`,
+    );
+    return;
+  }
   const targetKey = process.argv[2] ?? `${process.arch}-${process.platform}`;
   const spec = TARGETS[targetKey];
   if (!spec) {
