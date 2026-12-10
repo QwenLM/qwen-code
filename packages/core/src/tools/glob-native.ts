@@ -19,10 +19,10 @@ import type { FileDiscoveryService } from '../services/fileDiscoveryService.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { getErrorMessage } from '../utils/errors.js';
 import { findGitRoot } from '../utils/gitUtils.js';
-import { getQwenIgnoreFileNames } from '../utils/qwenIgnoreParser.js';
 import {
   isRipgrepThreadEagain,
   resolveHealthyRipgrep,
+  withSingleRipgrepThread,
 } from '../utils/ripgrepUtils.js';
 import { isPathWithinRoot } from '../utils/workspaceContext.js';
 import type { GlobDirectorySearch, GlobPath } from './glob-search.js';
@@ -34,6 +34,9 @@ const MAX_STDERR_BYTES = 64 * 1024;
 const RIPGREP_THREADS = '4';
 const LITERAL_DOT_SEGMENT_RE = /(?:^|[/\\])\.\.?(?:[/\\]|$)/;
 const WINDOWS_DRIVE_PREFIX_RE = /^[a-zA-Z]:/;
+// On Windows, a leading backslash starts a drive-relative root or UNC path
+// unless it is a glob metacharacter escape produced by `glob.escape()`.
+const WINDOWS_ROOT_BACKSLASH_RE = /^\\(?:$|[^#*?!()[\]{}@+])/;
 const GLOB_MAGIC_SEGMENT_RE = /[*?[\]{}()!\\]/;
 
 interface PreparedNativePattern {
@@ -116,8 +119,8 @@ export function prepareNativeGlobPattern(
   for (const expanded of matcher.globSet) {
     if (
       expanded.startsWith('/') ||
-      expanded.startsWith('\\') ||
-      WINDOWS_DRIVE_PREFIX_RE.test(expanded)
+      WINDOWS_DRIVE_PREFIX_RE.test(expanded) ||
+      (platform === 'win32' && WINDOWS_ROOT_BACKSLASH_RE.test(expanded))
     ) {
       return null;
     }
@@ -210,17 +213,10 @@ function hasSymlinkedLiteralDirPrefix(
   return false;
 }
 
-function collectQwenIgnoreFiles(
-  fileService: FileDiscoveryService,
-  projectRoot: string,
-  customIgnoreFiles: readonly string[] | undefined,
-): string[] {
-  const candidates =
-    fileService.getQwenIgnoreFilePaths?.() ??
-    getQwenIgnoreFileNames(customIgnoreFiles).map((ignoreFileName) =>
-      path.join(projectRoot, ignoreFileName),
-    );
-  return candidates.filter((filePath) => fs.existsSync(filePath));
+function collectQwenIgnoreFiles(fileService: FileDiscoveryService): string[] {
+  return fileService
+    .getQwenIgnoreFilePaths()
+    .filter((filePath) => fs.existsSync(filePath));
 }
 
 function buildNativeWalkPlan(
@@ -298,11 +294,7 @@ function buildNativeWalkPlan(
   if (!withinProjectRoot) {
     ignoreArgs.push('--no-ignore');
   } else {
-    const serviceRoot = fileService.getProjectRoot?.();
-    if (
-      serviceRoot !== undefined &&
-      path.resolve(serviceRoot) !== resolvedProjectRoot
-    ) {
+    if (path.resolve(fileService.getProjectRoot()) !== resolvedProjectRoot) {
       return null;
     }
 
@@ -382,11 +374,7 @@ function buildNativeWalkPlan(
         // Because --ignore-file has lower precedence than .gitignore and later
         // --ignore-file negations can override earlier ones, matched paths are
         // still verified by `shouldQwenIgnoreFile` to preserve OR semantics.
-        for (const ignoreFilePath of collectQwenIgnoreFiles(
-          fileService,
-          resolvedProjectRoot,
-          options.fileFilteringOptions.customIgnoreFiles,
-        )) {
+        for (const ignoreFilePath of collectQwenIgnoreFiles(fileService)) {
           ignoreArgs.push('--ignore-file', ignoreFilePath);
         }
       }
@@ -421,16 +409,18 @@ function buildNativeWalkPlan(
   };
 }
 
-function withSingleThread(args: readonly string[]): string[] | null {
-  const threadsIndex = args.findIndex(
-    (arg, index) => arg === '--threads' && args[index + 1] === RIPGREP_THREADS,
-  );
-  if (threadsIndex === -1) {
-    return null;
+function buildSanitizedRipgrepEnv(): NodeJS.ProcessEnv {
+  // Strip any case variant (for Windows env case-insensitivity) and pin
+  // RIPGREP_CONFIG_PATH empty so user-level rg configs cannot inject flags
+  // such as `--follow` or `--no-ignore`.
+  const env: NodeJS.ProcessEnv = {};
+  for (const [key, value] of Object.entries(process.env)) {
+    if (key.toUpperCase() !== 'RIPGREP_CONFIG_PATH') {
+      env[key] = value;
+    }
   }
-  const retryArgs = [...args];
-  retryArgs[threadsIndex + 1] = '1';
-  return retryArgs;
+  env['RIPGREP_CONFIG_PATH'] = '';
+  return env;
 }
 
 async function runRipgrepFileWalk(
@@ -457,6 +447,7 @@ async function runRipgrepFileWalk(
     try {
       child = spawn(command, rgArgs, {
         cwd: plan.cwd,
+        env: buildSanitizedRipgrepEnv(),
         stdio: ['ignore', 'pipe', 'pipe'],
       });
     } catch (error) {
@@ -757,7 +748,7 @@ export async function searchGlobDirectoryNative(
   );
 
   if (!outcome.ok && outcome.retrySingleThread && !signal.aborted) {
-    const retryArgs = withSingleThread(plan.rgArgs);
+    const retryArgs = withSingleRipgrepThread(plan.rgArgs, RIPGREP_THREADS);
     if (retryArgs) {
       outcome = await runRipgrepFileWalk(
         selection.command,

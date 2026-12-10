@@ -73,6 +73,18 @@ describe('prepareNativeGlobPattern', () => {
     expect(bang?.matcher.match('other.ts')).toBe(false);
   });
 
+  it('accepts backslash-escaped leading # and ! literals (glob 14.0.9+ escape output)', () => {
+    for (const platform of ['linux', 'darwin', 'win32'] as const) {
+      const hash = prepareNativeGlobPattern('\\#note\\[1\\].txt', platform);
+      const bang = prepareNativeGlobPattern('\\!report\\(1\\).txt', platform);
+      expect(hash).not.toBeNull();
+      expect(bang).not.toBeNull();
+      expect(hash?.maxDepth).toBe(1);
+      expect(hash?.matcher.match('#note[1].txt')).toBe(true);
+      expect(bang?.matcher.match('!report(1).txt')).toBe(true);
+    }
+  });
+
   it.each([
     '../web/*',
     'foo/../bar.ts',
@@ -96,10 +108,12 @@ describe('prepareNativeGlobPattern', () => {
     },
   );
 
-  it('rejects UNC backslash root paths on win32', () => {
+  it('rejects UNC and drive-relative backslash root paths on win32', () => {
     expect(
       prepareNativeGlobPattern('\\\\server\\share\\*.ts', 'win32'),
     ).toBeNull();
+    expect(prepareNativeGlobPattern('\\Windows\\*.ini', 'win32')).toBeNull();
+    expect(prepareNativeGlobPattern('\\', 'win32')).toBeNull();
   });
 });
 
@@ -589,9 +603,11 @@ describe('searchGlobDirectoryNative', () => {
     expect(sortedPaths(native!.entries)).toEqual(sortedPaths(js.entries));
   });
 
-  it.skipIf(process.platform === 'win32')(
-    'falls back to JS when ripgrep emits a filename that is not valid UTF-8',
+  it.skipIf(process.platform === 'win32' || process.platform === 'darwin')(
+    'falls back to JS when ripgrep emits a filename that is not valid UTF-8 on disk',
     async () => {
+      // APFS rejects non-UTF-8 filenames with EILSEQ at write time; the
+      // companion subprocess test below covers the production fallback on macOS.
       // A lossy decode would report a U+FFFD path that does not exist on disk.
       await fs.writeFile(
         Buffer.concat([
@@ -611,6 +627,64 @@ describe('searchGlobDirectoryNative', () => {
 
       expect(native).toBeNull();
       expect(sortedPaths(js.entries)).toEqual([readable]);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'falls back to JS when a ripgrep subprocess emits raw non-UTF-8 bytes (APFS-safe)',
+    async () => {
+      const shim = path.join(tmpDir, 'rg-nonutf8-shim.sh');
+      await fs.writeFile(
+        shim,
+        `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} -e "process.stdout.write(Buffer.from([0x2e,0x2f,0xff,0xfe,0x2e,0x74,0x73,0x00]))"\n`,
+        { mode: 0o755 },
+      );
+      vi.mocked(ripgrepUtils.resolveHealthyRipgrep).mockResolvedValueOnce({
+        mode: 'system',
+        command: shim,
+      });
+
+      const native = await searchGlobDirectoryNative(
+        makeSearch({ pattern: '*.ts' }),
+        new FileDiscoveryService(repoDir),
+        new AbortController().signal,
+      );
+      expect(native).toBeNull();
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'ignores ambient RIPGREP_CONFIG_PATH overrides such as --no-ignore and --follow',
+    async () => {
+      const outside = path.join(tmpDir, 'outside-config-target');
+      await put(outside, 'leaked.ts');
+      await put(repoDir, '.gitignore', 'secret.ts\n');
+      await put(repoDir, 'secret.ts');
+      const visible = await put(repoDir, 'visible.ts');
+      await fs.symlink(outside, path.join(repoDir, 'outward-link'), 'dir');
+
+      const rgConfigPath = path.join(tmpDir, 'user-ripgreprc');
+      await fs.writeFile(rgConfigPath, '--no-ignore\n--follow\n');
+
+      const previousConfig = process.env['RIPGREP_CONFIG_PATH'];
+      process.env['RIPGREP_CONFIG_PATH'] = rgConfigPath;
+      try {
+        const opts = makeSearch({ pattern: '**/*.ts' });
+        const fds = new FileDiscoveryService(repoDir);
+        const signal = new AbortController().signal;
+        const native = await searchGlobDirectoryNative(opts, fds, signal);
+        const js = await searchGlobDirectory(opts, fds, signal);
+
+        expect(native).not.toBeNull();
+        expect(sortedPaths(native!.entries)).toEqual([visible]);
+        expect(sortedPaths(native!.entries)).toEqual(sortedPaths(js.entries));
+      } finally {
+        if (previousConfig === undefined) {
+          delete process.env['RIPGREP_CONFIG_PATH'];
+        } else {
+          process.env['RIPGREP_CONFIG_PATH'] = previousConfig;
+        }
+      }
     },
   );
 

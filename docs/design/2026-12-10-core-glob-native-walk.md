@@ -32,7 +32,7 @@ While `RipGrepTool` (`grep_search`) already offloads file traversal to the bundl
 
 ### 1. Reuse Existing Ripgrep Resolution Infrastructure
 
-Export the existing internal helpers `RipgrepSelection`, `resolveHealthyRipgrep`, and `isRipgrepThreadEagain` from `packages/core/src/utils/ripgrepUtils.ts`. `GlobTool` respects both `config.getUseRipgrep()` (falling back to JS when `false`) and `config.getUseBuiltinRipgrep()`, inheriting PATH-vs-bundled selection, cached health probing, and executable-bit healing without duplicating binary management.
+Export the existing internal helpers `RipgrepSelection`, `resolveHealthyRipgrep`, `isRipgrepThreadEagain`, and `withSingleRipgrepThread` from `packages/core/src/utils/ripgrepUtils.ts`. `GlobTool` respects both `config.getUseRipgrep()` (falling back to JS when `false`) and `config.getUseBuiltinRipgrep()`, inheriting PATH-vs-bundled selection, cached health probing, executable-bit healing, and single-thread EAGAIN retry rewriting without duplicating binary management.
 
 ### 2. Native `rg --files` Walk + Streaming `Minimatch` Filtering (`packages/core/src/tools/glob-native.ts`)
 
@@ -42,7 +42,7 @@ Rather than passing `--iglob` to `rg` (which in `ripgrep` acts as an override th
    - Applies the same literal-path escaping as `glob-search.ts` (`fs.lstatSync` check + `escape()`), falling back to JS if the literal target or any ancestor of it is a symlink.
    - Rejects raw patterns with literal `.` or `..` segments before `Minimatch` `optimizationLevel: 2` can collapse `foo/../bar` or `./sub`.
    - Compiles a single `Minimatch` instance using `glob@14`'s exact options (`braceExpandMax: 10_000`, `dot: true`, `nocase: true`, `nocomment: true`, `nonegate: true`, `optimizationLevel: 2`, `platform`).
-   - Rejects any expanded pattern in `matcher.globSet` or `matcher.set` that starts with an absolute root (`/`, `\`, Windows drive letter, UNC prefix) or contains any `.`/`..` segment (including `[.][.]`, `\.\.`, `{.,..}`).
+   - Rejects any expanded pattern in `matcher.globSet` or `matcher.set` that starts with an absolute root (`/`, Windows drive letter, or a `win32` UNC / drive-relative backslash root while still allowing backslash-escaped leading glob literals such as `\#note\[1\].txt` from `glob 14.0.9+`) or contains any `.`/`..` segment (including `[.][.]`, `\.\.`, `{.,..}`).
    - Derives an exact case-insensitive-safe `--max-depth` whenever no row in `matcher.set` contains `GLOBSTAR` (`**`), bounding root-only (`*.json` -> `--max-depth 1`) and fixed-depth (`sub/*.md` -> `--max-depth 2`) walks.
    - Checks leading literal directory segments (`peek/*.ts`) for symlinks and falls back to JS when found, preserving `glob@14`'s literal-prefix symlink entry semantics.
 
@@ -56,7 +56,7 @@ Rather than passing `--iglob` to `rg` (which in `ripgrep` acts as an override th
    - **`respectQwenIgnore` inside `projectRoot`**: verifies that `fileService.getProjectRoot()` matches `projectRoot` (falling back to JS if an injected service is bound to a different root), then checks `fileService.getQwenIgnorePatterns()`. When non-empty, passes existing root ignore files reported by `fileService.getQwenIgnoreFilePaths()` (so injected services with custom ignore files such as `.cursorignore` never leak default `.agentignore` rules when `fileFilteringOptions` omits `customIgnoreFiles`) via `--ignore-file` for native subtree pruning, and verifies matched entries with `fileService.shouldQwenIgnoreFile(relFromProjectRoot)` to preserve exact per-file OR semantics even when `.gitignore` or a sibling custom ignore file contains a `!` negation.
 
 3. **Streaming Collection, Early Termination, Resilience, and Bounded `lstat`**:
-   - Spawns `rg --files --hidden --null --no-messages --path-separator / --threads 4 ... -- <targetArg>` off the main thread.
+   - Spawns `rg --files --hidden --null --no-messages --path-separator / --threads 4 ... -- <targetArg>` off the main thread with a sanitized environment that strips any case variant of `RIPGREP_CONFIG_PATH` and sets `RIPGREP_CONFIG_PATH=""`, preventing user-level `ripgrep` config files (`--follow`, `--no-ignore`, etc.) from overriding the walk plan.
    - Streams NUL-delimited (`\0`) paths chunk-by-chunk, matching against the compiled `Minimatch` instance and checking `entryLimit` before pushing each match (preserving exact `N` vs `N + 1` `hitLimit` semantics). Once `entryLimit` is exceeded, destroys stdio streams and sends `SIGKILL` immediately.
    - Treats exit codes `0`, `1` (empty/no matches), and `2` with empty stderr (unreadable subdirectories suppressed by `--no-messages`) as valid completions. Retries once with `--threads 1` on thread-creation `EAGAIN` (`os error 11`), and falls back to JS on any remaining non-abort error.
    - Propagates `AbortSignal` cancellations immediately by killing `rg` with `SIGKILL` and rejecting with `signal.reason` without falling back to JS.
@@ -84,6 +84,7 @@ Rather than passing `--iglob` to `rg` (which in `ripgrep` acts as an override th
 - **Root-only depth-1 queries (`*.json`):** Incur ~7 ms fixed child-process spawn overhead compared to in-process JS (~11.6 ms vs ~4.7 ms), while keeping event-loop lag lower (1.4 ms vs 2.5 ms).
 - **Negated character classes in ignore files (declared divergence):** For `.gitignore` rules such as `[!a]x.ts` or `[^a]x.ts`, `rg` and `git` read a negated class, while `ignore@7` (used by `GitIgnoreParser`) reads `[!a]` as a class containing `!` and `a`, inverting the rule. The native walk follows git — with `[!a]x.ts` it keeps `ax.ts` and drops `bx.ts`/`cx.ts`, whereas the JS reference does the opposite. Aligning `GitIgnoreParser` would change existing repo-wide behavior and is out of scope; a test pins the native arm to the git semantics and records the JS difference. No tracked ignore file in this repository uses a negated class.
 - **Subset identity at the collection cap:** When matches exceed `MAX_GLOB_COLLECTED_ENTRIES`, both arms return a nondeterministic subset (parallel `rg` workers; the JS walk was already unstable). The parity contract covers the collected count, the `hitLimit` flag, and the truncation message — not an identical subset across arms or across runs.
+- **Whole-query fallback on non-UTF-8 paths:** Any filename whose bytes are not valid UTF-8 encountered anywhere in the walked tree causes the native walk to return `null` and fall back to JS for the entire query, even if that filename would not match the active pattern (e.g., an invalid `.md` during a `*.ts` query). This prioritizes correctness over speed for trees containing undecodable paths.
 
 ## Validation Plan and Acceptance Criteria
 
@@ -175,3 +176,24 @@ Real-environment harnesses re-run on the rebuilt bundle:
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
 | Shipped CLI end-to-end       | 9/9 assertions PASS                                                                                                          |
 | Shared-process control plane | 5/5 assertions PASS — p50 365.1 → 3.1 ms, p95/max 1,120.4 → 49.6 ms, event-loop max 964.7 → 19.8 ms, both arms 1,000 matches |
+
+## Round 6 — Maintainer Review Fixes & Hardening (2026-12-10)
+
+Addressed all six inline findings from maintainer review on `c90258d4` plus verify report `I1`, after merging `origin/main` (`a213bbfbdd1`, zero conflicts):
+
+1. **macOS APFS fixture portability (P1):** Gated the on-disk non-UTF-8 filename fixture on `darwin` as well as `win32` (APFS rejects invalid UTF-8 filenames with `EILSEQ` at write time), and added an APFS-safe POSIX subprocess fixture emitting raw `0xff 0xfe` bytes so macOS still exercises the production `TextDecoder({ fatal: true })` fallback.
+2. **Ambient `RIPGREP_CONFIG_PATH` isolation (P2):** Sanitized the spawned `rg` environment by removing any case variant of `RIPGREP_CONFIG_PATH` and pinning `RIPGREP_CONFIG_PATH=""`, preventing user-level `ripgrep` config files (`--follow`, `--no-ignore`, etc.) from overriding the walk plan. Added a unit regression test and an end-to-end bundled-CLI check with a hostile config file.
+3. **Reuse `withSingleRipgrepThread` (P3):** Exported and parameterized `withSingleRipgrepThread(args, expectedThreads = '4')` from `ripgrepUtils.ts` and removed the duplicate helper from `glob-native.ts`.
+4. **Remove unreachable optional-call guards (P3):** Called `fileService.getProjectRoot()` and `fileService.getQwenIgnoreFilePaths()` directly, removing the unreachable `?.()` / `??` fallback and unused `getQwenIgnoreFileNames` import.
+5. **Forward compatibility with `glob 14.0.9+` leading escapes (P3):** Narrowed leading-backslash rejection in `prepareNativeGlobPattern` to `win32` non-escape roots (`/^\\(?:$|[^#*?!()[\]{}@+])/`), accepting backslash-escaped leading `#`/`!`/`[`/`(` literals across all platforms while still rejecting UNC and drive-relative roots (`\\server\share\*.ts`, `\Windows\*.ini`, `\`) on `win32`.
+6. **Pin `glob-search.ts` early-destroy `error` listener (P3, closes verify F2-R):** Added an `EventEmitter`-backed mock-stream regression test in `glob.test.ts` emitting `ERR_STREAM_DESTROYED` on `destroy()`.
+7. **Whole-query non-UTF-8 fallback scope (verify I1):** Documented explicitly in Constraints and Risks and in the PR body that encountering any non-UTF-8 path in the walked tree triggers a whole-query JS fallback even if that path does not match the active pattern.
+
+**Verification on the merged tree:** 8 core suites **298/298** (`glob.test.ts` 79, `glob-native.test.ts` 46, `glob-search-worker.test.ts` 7, `glob-dependency-security.test.ts` 3, `ripGrep.test.ts` 95, `fileDiscoveryService.test.ts` 15, `ripgrepUtils.test.ts` 49, `ripgrepUtils.real.test.ts` 4); 6/6 new mutation witnesses killed (including `RIPGREP_CONFIG_PATH=""`, `WINDOWS_ROOT_BACKSLASH_RE` both directions, `withSingleRipgrepThread`, `glob-search.ts` teardown `error` listener, and lossy decode killed by both the Linux on-disk and APFS-safe subprocess tests); 32/32 Round-6 adversarial checks passed; `packages/cli` `managed-context-worker.test.ts` **816 passed / 1 skipped**; full `npm run build`, `npm run bundle`, `npm run typecheck`, `oxlint`, `eslint`, and `prettier` clean.
+
+Real-environment harnesses on the merged rebuilt bundle:
+
+| Harness                                                     | Result                                                                                                                    |
+| ----------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------- |
+| Shipped CLI end-to-end (with hostile `RIPGREP_CONFIG_PATH`) | 11/11 assertions PASS (87/87 exact match, 0 leaks from `--no-ignore` / `--follow`)                                        |
+| Shared-process control plane                                | 5/5 assertions PASS — p50 687.3 → 2.6 ms, p95/max 1,807.5 → 91.8 ms, event-loop max 1,284.5 → 90.8 ms, both 1,000 matches |

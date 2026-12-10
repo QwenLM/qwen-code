@@ -32,7 +32,7 @@
 
 ### 1. 复用现有 Ripgrep 解析与健康检查基础设施
 
-从 `packages/core/src/utils/ripgrepUtils.ts` 导出已有的内部辅助符号 `RipgrepSelection`、`resolveHealthyRipgrep` 与 `isRipgrepThreadEagain`。`GlobTool` 同时遵循 `config.getUseRipgrep()`（为 `false` 时直接走 JS）与 `config.getUseBuiltinRipgrep()`，直接继承 PATH 与内置二进制选择、进程级健康探测缓存及可执行位自愈能力，不重复维护二进制查找逻辑。
+从 `packages/core/src/utils/ripgrepUtils.ts` 导出已有的内部辅助符号 `RipgrepSelection`、`resolveHealthyRipgrep`、`isRipgrepThreadEagain` 与 `withSingleRipgrepThread`。`GlobTool` 同时遵循 `config.getUseRipgrep()`（为 `false` 时直接走 JS）与 `config.getUseBuiltinRipgrep()`，直接继承 PATH 与内置二进制选择、进程级健康探测缓存、可执行位自愈以及单线程 EAGAIN 重试改写逻辑，不重复维护二进制管理代码。
 
 ### 2. 原生 `rg --files` 遍历 + 流式 `Minimatch` 匹配（`packages/core/src/tools/glob-native.ts`）
 
@@ -42,7 +42,7 @@
    - 复用与 `glob-search.ts` 一致的字面路径存在性转义逻辑（`fs.lstatSync` 检查 + `escape()`）；若字面目标本身或其上级目录段是符号链接，则回退到 JS。
    - 在 `Minimatch` 的 `optimizationLevel: 2` 折叠 `foo/../bar` 或 `./sub` 之前，先拒绝包含字面 `.` / `..` 段的原始模式。
    - 使用与 `glob@14` 完全一致的选项（`braceExpandMax: 10_000`、`dot: true`、`nocase: true`、`nocomment: true`、`nonegate: true`、`optimizationLevel: 2`、`platform`）单次编译 `Minimatch` 实例。
-   - 拒绝 `matcher.globSet` 或 `matcher.set` 中任何展开后以绝对根开头（`/`、`\`、Windows 盘符、UNC 前缀）或包含 `.`/`..` 段（包括 `[.][.]`、`\.\.`、`{.,..}`）的模式。
+   - 拒绝 `matcher.globSet` 或 `matcher.set` 中任何展开后以绝对根开头（`/`、Windows 盘符，或 `win32` 上的 UNC / 驱动器相对反斜杠根，同时继续允许 `glob 14.0.9+` 产出的前导反斜杠转义字面量如 `\#note\[1\].txt`）或包含 `.`/`..` 段（包括 `[.][.]`、`\.\.`、`{.,..}`）的模式。
    - 当 `matcher.set` 中所有行均不含 `GLOBSTAR`（`**`）时，自动推导严格大小写无关安全的 `--max-depth`（如 `*.json` → `--max-depth 1`、`sub/*.md` → `--max-depth 2`），限制 `rg` 遍历深度。
    - 检查模式前导字面目录段（如 `peek/*.ts`）是否存在符号链接；若为符号链接则回退到 JS，保留 `glob@14` 对字面目录前缀软链的进入语义。
 
@@ -56,7 +56,7 @@
    - **`projectRoot` 内的 `respectQwenIgnore`**：先核对 `fileService.getProjectRoot()` 与 `projectRoot` 一致（若注入服务绑定到不同根目录则回退 JS），再读取 `fileService.getQwenIgnorePatterns()`。非空时按 `fileService.getQwenIgnoreFilePaths()` 返回的实际配置路径将存在的根级忽略文件通过 `--ignore-file` 传给 `rg` 以在原生层剪枝被忽略子树（避免注入了 `.cursorignore` 等自定义忽略文件的服务在 `fileFilteringOptions` 未显式传 `customIgnoreFiles` 时误读默认 `.agentignore`），并对匹配到的条目执行 `fileService.shouldQwenIgnoreFile(relFromProjectRoot)` 校验，确保即使 `.gitignore` 或其他自定义忽略文件中包含 `!` 否定规则，仍严格保持按文件取 OR 的语义。
 
 3. **流式收集、早停、弹性重试与有界并发 `lstat`**：
-   - 在独立子进程中启动 `rg --files --hidden --null --no-messages --path-separator / --threads 4 ... -- <targetArg>`，完全脱离 Node.js 主线程。
+   - 在独立子进程中启动 `rg --files --hidden --null --no-messages --path-separator / --threads 4 ... -- <targetArg>`，完全脱离 Node.js 主线程，并以净化环境（按大小写无关移除全部 `RIPGREP_CONFIG_PATH` 变体并置为 `""`）防止用户级 `ripgrep` 配置文件注入 `--follow`、`--no-ignore` 等参数覆盖遍历计划。
    - 按 `\0` 分隔流式消费 stdout，用已编译的 `Minimatch` 匹配，并在写入每个命中前检查 `entryLimit`（保证恰好 `N` 条与 `N + 1` 条的 `hitLimit` 边界完全精确）。超过上限即销毁 stdio 并发送 `SIGKILL` 立即停止。
    - 将退出码 `0`、`1`（空目录/无匹配）以及 stderr 为空的 `2`（`--no-messages` 静默跳过的不可读子目录）视为正常完成；遇线程创建 `EAGAIN`（`os error 11`）时以 `--threads 1` 重试一次；其余非取消错误回退到 JS。
    - 收到 `AbortSignal` 时立即以 `SIGKILL` 终止 `rg` 并直接拒绝 `signal.reason`，绝不吞掉取消信号去跑 JS 回退。
@@ -84,6 +84,7 @@
 - **根级单层模式（`*.json`）：** 相比进程内 JS 多出约 7 ms 的子进程启动固定开销（约 11.6 ms vs 约 4.7 ms），但绝对耗时很低且主线程阻塞更小（1.4 ms vs 2.5 ms）。
 - **忽略文件中的否定字符类（已声明分歧）：** 对 `[!a]x.ts`、`[^a]x.ts` 这类 `.gitignore` 规则，`rg` 与 `git` 按否定字符类解释，而 `GitIgnoreParser` 使用的 `ignore@7` 把 `[!a]` 读成包含 `!` 和 `a` 的字符类，语义正好相反。原生路径跟随 git——配 `[!a]x.ts` 时保留 `ax.ts`、丢弃 `bx.ts`/`cx.ts`，JS 参考实现则相反。对齐 `GitIgnoreParser` 会改变全仓既有行为，超出本次范围；已用测试把原生臂钉在 git 语义上并记录 JS 侧差异。本仓库已跟踪的忽略文件中没有使用否定字符类。
 - **命中上限时的子集一致性：** 当匹配数超过 `MAX_GLOB_COLLECTED_ENTRIES` 时，两臂返回的子集都不确定（`rg` 并行 worker；JS 遍历本身也不稳定）。一致性契约覆盖收集条数、`hitLimit` 标志与截断提示，不覆盖跨臂或跨轮的相同子集。
+- **非 UTF-8 路径触发整查询回退：** 遍历到的目录树中任意位置出现非合法 UTF-8 字节文件名时，原生路径返回 `null` 并使整个查询回退至 JS 实现，即使该文件不匹配当前模式（例如 `*.ts` 查询遇到一个非法字节的 `.md`）。该策略在含不可解码路径的目录上优先保证正确性。
 
 ## 验证计划与验收标准
 
@@ -175,3 +176,24 @@
 | ----------------- | ----------------------------------------------------------------------------------------------------------------- |
 | 已打包 CLI 端到端 | 9/9 断言 PASS                                                                                                     |
 | 共享进程控制面    | 5/5 断言 PASS —— p50 365.1 → 3.1 ms，p95/max 1,120.4 → 49.6 ms，事件循环最大阻塞 964.7 → 19.8 ms，两臂均 1,000 条 |
+
+## 第 6 轮 —— 维护者评审修复与加固（2026-12-10）
+
+合入最新 `origin/main`（`a213bbfbdd1`，零冲突）后，一次性闭合 `c90258d4` 上全部 6 条维护者行内评审意见以及验证报告 `I1`：
+
+1. **macOS APFS 夹具可移植性（P1）：** 将磁盘非 UTF-8 文件名夹具门控扩展到 `darwin`（APFS 在写入阶段即报 `EILSEQ`），并新增 APFS 安全的 POSIX 子进程夹具直接输出原始 `0xff 0xfe` 字节流，使 macOS 同样覆盖生产 `TextDecoder({ fatal: true })` 回退逻辑。
+2. **环境 `RIPGREP_CONFIG_PATH` 隔离（P2）：** 启动 `rg` 前按大小写无关剥离全部 `RIPGREP_CONFIG_PATH` 变体并置空 `RIPGREP_CONFIG_PATH=""`，阻断用户级配置（`--follow`、`--no-ignore` 等）覆盖遍历计划；补齐单测及含敌意配置的已打包 CLI 端到端验证。
+3. **复用 `withSingleRipgrepThread`（P3）：** 从 `ripgrepUtils.ts` 导出参数化的 `withSingleRipgrepThread(args, expectedThreads = '4')`，删除 `glob-native.ts` 中的重复实现。
+4. **清理不可达的可选调用守卫（P3）：** 直接调用 `fileService.getProjectRoot()` 与 `fileService.getQwenIgnoreFilePaths()`，删除不可达的 `?.()` / `??` 兜底及未使用的 `getQwenIgnoreFileNames` 导入。
+5. **前向兼容 `glob 14.0.9+` 前导转义（P3）：** 将 `prepareNativeGlobPattern` 的前导反斜杠拒绝收窄为 `win32` 非转义根路径（`/^\\(?:$|[^#*?!()[\]{}@+])/`），全平台放行 `\#note\[1\].txt` 等前导元字符转义，同时在 `win32` 上继续拒绝 UNC 与驱动器相对根路径（`\\server\share\*.ts`、`\Windows\*.ini`、`\`）。
+6. **钉住 `glob-search.ts` 早停销毁 `error` 监听器（P3，闭合 verify F2-R）：** 在 `glob.test.ts` 新增基于 `EventEmitter` 的桩流回归测试，在 `destroy()` 时触发 `ERR_STREAM_DESTROYED`。
+7. **明确非 UTF-8 整查询回退范围（verify I1）：** 在「约束与风险」及 PR 正文中写明，遍历目录树任意位置遇到非合法 UTF-8 路径均会触发整查询回退至 JS（即便该文件不匹配当前模式）。
+
+**合并树验证：** core 8 个套件 **298/298**（`glob.test.ts` 79、`glob-native.test.ts` 46、`glob-search-worker.test.ts` 7、`glob-dependency-security.test.ts` 3、`ripGrep.test.ts` 95、`fileDiscoveryService.test.ts` 15、`ripgrepUtils.test.ts` 49、`ripgrepUtils.real.test.ts` 4）；6/6 新变异见证全部击杀（含 `RIPGREP_CONFIG_PATH=""`、`WINDOWS_ROOT_BACKSLASH_RE` 正反双向、`withSingleRipgrepThread`、`glob-search.ts` 销毁 `error` 监听器，以及有损解码被 Linux 磁盘用例与 APFS 安全子进程用例同时击杀）；第 6 轮 32/32 对抗检查全过；`packages/cli` `managed-context-worker.test.ts` **816 passed / 1 skipped**；全量 `npm run build`、`npm run bundle`、`npm run typecheck`、`oxlint`、`eslint`、`prettier` 全部干净。
+
+合并后重新打包产物上的真实环境夹具结果：
+
+| 夹具                                              | 结果                                                                                                                |
+| ------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------- |
+| 已打包 CLI 端到端（含敌意 `RIPGREP_CONFIG_PATH`） | 11/11 断言 PASS（87/87 精确一致，`--no-ignore` / `--follow` 零泄露）                                                |
+| 共享进程控制面                                    | 5/5 断言 PASS —— p50 687.3 → 2.6 ms，p95/max 1,807.5 → 91.8 ms，事件循环最大阻塞 1,284.5 → 90.8 ms，两臂均 1,000 条 |

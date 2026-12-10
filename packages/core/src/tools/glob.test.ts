@@ -8,6 +8,7 @@ import type { GlobToolParams, GlobPath } from './glob.js';
 import { GlobTool, sortFileEntries } from './glob.js';
 import type { ToolResult } from './tools.js';
 import { partListUnionToString } from '../core/llm-request.js';
+import { EventEmitter } from 'node:events';
 import path from 'node:path';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -694,6 +695,48 @@ describe('GlobTool', () => {
       expect(llmContent).toContain('Found at least');
       expect(llmContent).toContain('Narrow the pattern or path');
       expect(result.returnDisplay).toContain('(truncated)');
+    });
+
+    it('absorbs an ERR_STREAM_DESTROYED error emitted when stopping at the collection limit', async () => {
+      const emitter = new EventEmitter();
+      let yielded = 0;
+      const destroy = vi.fn(() => {
+        const err = Object.assign(
+          new Error('Cannot call write after a stream was destroyed'),
+          { code: 'ERR_STREAM_DESTROYED' },
+        );
+        emitter.emit('error', err);
+      });
+      const mockStream = Object.assign(emitter, {
+        destroy,
+        [Symbol.asyncIterator]: () => ({
+          next: async () => {
+            if (yielded >= 10_005) {
+              return { done: true as const, value: undefined };
+            }
+            yielded += 1;
+            return {
+              done: false as const,
+              value: {
+                fullpath: () =>
+                  path.join(tempRootDir, `burst${yielded}.streamlimit`),
+                mtimeMs: 1_700_000_000_000 + yielded,
+              } as GlobResultPath,
+            };
+          },
+        }),
+      });
+      vi.mocked(glob.globStream).mockReturnValueOnce(
+        mockStream as unknown as ReturnType<typeof glob.globStream>,
+      );
+
+      const result = await run({ pattern: '*.streamlimit' }, jsFallbackTool());
+
+      expect(destroy).toHaveBeenCalledOnce();
+      expect(result.error).toBeUndefined();
+      expect(partListUnionToString(result.llmContent)).toContain(
+        'Found at least',
+      );
     });
 
     it('should truncate results when more than 100 files are found', async () => {
