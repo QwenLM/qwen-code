@@ -4914,6 +4914,7 @@ export interface DaemonModelPreferenceRow {
   key: string;
   modelId: string;
   providerModelId?: string;
+  registryRouteKey?: string;
   authType: string;
   name: string;
   provider?: string;

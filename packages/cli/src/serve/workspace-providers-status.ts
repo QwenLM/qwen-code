@@ -83,6 +83,7 @@ export interface WorkspacePreferenceModel {
   key: string;
   modelId: string;
   providerModelId?: string;
+  registryRouteKey?: string;
   authType: string;
   name: string;
   provider?: string;
@@ -111,7 +112,7 @@ export function listWorkspacePreferenceModels(
     false,
     { env },
     loaded,
-    (generation, name, isCurrent, providerModelId) => {
+    (generation, name, isCurrent, providerModelId, registryRouteKey) => {
       const enforcedAuth = loaded.merged.security?.auth?.enforcedType;
       if (
         !generation.authType ||
@@ -177,6 +178,7 @@ export function listWorkspacePreferenceModels(
         key,
         modelId: generation.model,
         ...(providerModelId ? { providerModelId } : {}),
+        ...(registryRouteKey ? { registryRouteKey } : {}),
         authType: generation.authType,
         name,
         ...(provider ? { provider } : {}),
@@ -245,6 +247,7 @@ function buildWorkspaceProvidersStatus(
     name: string,
     isCurrent: boolean,
     providerModelId?: string,
+    registryRouteKey?: string,
   ) => void,
 ): ServeWorkspaceProvidersStatus {
   try {
@@ -398,6 +401,9 @@ function buildWorkspaceProvidersStatus(
             ? generation.baseUrl
             : modelsConfig.getResolvedModel(model.authType, model.id, null)
                 ?.baseUrl));
+      const registryRouteKey = model.visionOnly
+        ? undefined
+        : getModelPreferenceKey(authType, model.id, model.registryBaseUrl);
       if (collectPreferenceModel) {
         if (!model.visionOnly) {
           collectPreferenceModel(
@@ -405,6 +411,7 @@ function buildWorkspaceProvidersStatus(
             model.label,
             isCurrent,
             modelId,
+            registryRouteKey,
           );
         }
         continue;
@@ -433,6 +440,7 @@ function buildWorkspaceProvidersStatus(
       const providerModel: ServeWorkspaceProviderModel = {
         ...(configurationKey ? { configurationKey } : {}),
         ...(preferenceKey ? { preferenceKey } : {}),
+        ...(registryRouteKey ? { registryRouteKey } : {}),
         ...(endpointHost ? { endpointHost } : {}),
         modelId,
         baseModelId: parseAcpBaseModelId(effectiveModelId),

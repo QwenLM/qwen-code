@@ -491,6 +491,34 @@ describe('model defaults in the settings model list', () => {
     },
   );
 
+  it.each([true, false])(
+    'keeps defaults with the surviving configuration when it matches = %s',
+    (sameRoute) => {
+      const selected = {
+        ...chat,
+        name: 'Explicit route',
+        providerModelId: 'qwen-route:v1:explicit',
+        registryRouteKey: 'openai/chat#explicit',
+      };
+      const [provider] = providersFor([selected]);
+      const [remaining] = provider.models;
+      remaining.name = sameRoute ? 'Explicit route' : 'Implicit route';
+      remaining.registryRouteKey = sameRoute
+        ? selected.registryRouteKey
+        : 'openai/chat';
+      const view = render([selected], undefined, undefined, [provider]);
+      const rows = view.container.querySelectorAll('[data-slot="collapsible"]');
+      view.open(remaining.name);
+      const editor = rows[0].querySelector('[aria-label$=" · Context window"]');
+      if (sameRoute) {
+        expect(rows).toHaveLength(1);
+        expect(editor?.tagName).toBe('INPUT');
+      } else {
+        expect(editor).toBeNull();
+      }
+    },
+  );
+
   it('groups and filters models by the effective host before defaults load', () => {
     const others = Array.from({ length: 8 }, (_, index) => ({
       ...chat,

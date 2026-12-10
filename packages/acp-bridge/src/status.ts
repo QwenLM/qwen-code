@@ -676,6 +676,8 @@ export interface ServeWorkspaceProviderModel {
   configurationKey?: string;
   /** Key of this route in the workspace model-preferences catalog. */
   preferenceKey?: string;
+  /** Model route identity using the registered endpoint. */
+  registryRouteKey?: string;
   /** Effective endpoint host, including any inherited endpoint setting. */
   endpointHost?: string;
   modelId: string;

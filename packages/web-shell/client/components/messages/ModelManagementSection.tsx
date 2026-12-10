@@ -211,11 +211,14 @@ function buildEntries(
       let preferenceRow = model.preferenceKey
         ? byKey.get(model.preferenceKey)
         : undefined;
-      if (
-        preferenceRow?.providerModelId &&
-        preferenceRow.providerModelId !== model.modelId
-      ) {
-        preferenceRow = undefined;
+      if (preferenceRow) {
+        // The ACP selector can change when another route for this ID is removed.
+        const sameRoute =
+          preferenceRow.registryRouteKey && model.registryRouteKey
+            ? preferenceRow.registryRouteKey === model.registryRouteKey
+            : !preferenceRow.providerModelId ||
+              preferenceRow.providerModelId === model.modelId;
+        if (!sameRoute) preferenceRow = undefined;
       }
       // Refreshed subscription rows can be matched by their ACP model ID.
       if (
