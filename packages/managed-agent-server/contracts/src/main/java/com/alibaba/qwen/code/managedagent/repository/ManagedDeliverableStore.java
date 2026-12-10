@@ -80,7 +80,8 @@ public interface ManagedDeliverableStore {
 
     public record UpsertResult(
             DeliverableRecord deliverable,
-            String eventType) {
+            String eventType,
+            String obsoleteObjectKey) {
     }
 
     public record AttachContentCommand(

@@ -331,7 +331,7 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             events.appendPublicEventIfAbsent(tenantId, sessionId, turnId,
                     "artifact.created",
                     eventPayload("created", created), false, sourceKey);
-            return new UpsertResult(created, "artifact.created");
+            return new UpsertResult(created, "artifact.created", null);
         }
 
         RawDeliverable existing = existingOpt.get();
@@ -375,7 +375,8 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             events.appendPublicEventIfAbsent(tenantId, sessionId, turnId,
                     "artifact.created",
                     eventPayload("created", restored), false, sourceKey);
-            return new UpsertResult(restored, "artifact.created");
+            return new UpsertResult(restored, "artifact.created",
+                    existing.objectKey());
         }
 
         String nextDescription = command.description() != null
@@ -402,14 +403,14 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             if (turnId == null) {
                 DeliverableRecord unchanged = loadSingle(tenantId, sessionId,
                         existing.deliverableId());
-                return new UpsertResult(unchanged, null);
+                return new UpsertResult(unchanged, null, null);
             }
             boolean alreadyAttributed = hasTurnAttribution(tenantId, sessionId,
                     existing.deliverableId(), turnId);
             if (alreadyAttributed && Objects.equals(existing.latestTurnId(), turnId)) {
                 DeliverableRecord unchanged = loadSingle(tenantId, sessionId,
                         existing.deliverableId());
-                return new UpsertResult(unchanged, null);
+                return new UpsertResult(unchanged, null, null);
             }
             int updated = jdbc.update(
                     "UPDATE ma_session_deliverable SET latest_turn_id = ?,"
@@ -432,7 +433,7 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             events.appendPublicEventIfAbsent(tenantId, sessionId, turnId,
                     "artifact.updated",
                     eventPayload("referenced", referenced), false, sourceKey);
-            return new UpsertResult(referenced, "artifact.updated");
+            return new UpsertResult(referenced, "artifact.updated", null);
         }
 
         long nextRevision = existing.revision() + 1;
@@ -474,10 +475,11 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                 existing.deliverableId());
         String sourceKey = "deliverable:" + changed.deliverableId()
                 + ":rev:" + nextRevision + ":updated";
+        String obsoleteObjectKey = clearingObject ? existing.objectKey() : null;
         events.appendPublicEventIfAbsent(tenantId, sessionId, turnId,
                 "artifact.updated",
                 eventPayload("updated", changed), false, sourceKey);
-        return new UpsertResult(changed, "artifact.updated");
+        return new UpsertResult(changed, "artifact.updated", obsoleteObjectKey);
     }
 
     private void upsertTurnAttribution(String tenantId, String sessionId,
