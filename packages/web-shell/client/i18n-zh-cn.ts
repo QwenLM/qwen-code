@@ -2506,6 +2506,8 @@ export const ZH: Messages = {
     '跨源 iframe 中本地文件访问被禁用。请在独立的浏览器标签页中打开 Web Shell 再连接目录。',
   'localFiles.blocker.unsupportedBrowser':
     '当前浏览器没有 File System Access API。请使用 Chrome 或 Edge 连接本地目录。',
+  'localFiles.blocker.mobileUnsupported':
+    '移动浏览器无法挂载本地目录。请在桌面电脑上使用 Chrome 或 Edge 打开 Web Shell。',
   'localFiles.blocker.workspaceIneligible':
     '该会话的工作区不能托管本地目录（不受信任或 live 工作区）。请改用受信任的普通工作区中的会话。',
   'localFiles.blocker.workspaceResolving': '尚不能确定该会话所属的工作区。',

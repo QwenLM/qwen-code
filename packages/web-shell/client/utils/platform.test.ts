@@ -1,0 +1,126 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// @vitest-environment jsdom
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { isDesktopMacPlatform, isMobilePlatform } from './platform';
+
+function stubNavigator(nav: {
+  userAgent?: string;
+  platform?: string;
+  maxTouchPoints?: number;
+  userAgentData?: { platform?: string; mobile?: boolean };
+}): void {
+  vi.stubGlobal('navigator', {
+    userAgent: nav.userAgent ?? '',
+    platform: nav.platform ?? '',
+    maxTouchPoints: nav.maxTouchPoints ?? 0,
+    ...(nav.userAgentData === undefined
+      ? {}
+      : { userAgentData: nav.userAgentData }),
+  });
+}
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+});
+
+const MAC_CHROME = {
+  userAgent:
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  platform: 'MacIntel',
+  maxTouchPoints: 0,
+  userAgentData: { platform: 'macOS', mobile: false },
+};
+
+const MAC_SAFARI = {
+  userAgent:
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+  platform: 'MacIntel',
+  maxTouchPoints: 0,
+};
+
+const IPHONE = {
+  userAgent:
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+  platform: 'iPhone',
+  maxTouchPoints: 5,
+};
+
+const IPAD_DESKTOP_MODE = {
+  userAgent:
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+  platform: 'MacIntel',
+  maxTouchPoints: 5,
+};
+
+const ANDROID_CHROME = {
+  userAgent:
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
+  platform: 'Linux armv8l',
+  maxTouchPoints: 5,
+  userAgentData: { platform: 'Android', mobile: true },
+};
+
+const WINDOWS = {
+  userAgent:
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  platform: 'Win32',
+  maxTouchPoints: 0,
+  userAgentData: { platform: 'Windows', mobile: false },
+};
+
+const WINDOWS_TOUCH = { ...WINDOWS, maxTouchPoints: 10 };
+
+const LINUX = {
+  userAgent:
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  platform: 'Linux x86_64',
+  maxTouchPoints: 0,
+};
+
+describe('isMobilePlatform', () => {
+  it.each([
+    ['iPhone', IPHONE, true],
+    ['iPadOS desktop mode', IPAD_DESKTOP_MODE, true],
+    ['Android Chrome', ANDROID_CHROME, true],
+    ['macOS Chrome', MAC_CHROME, false],
+    ['macOS Safari', MAC_SAFARI, false],
+    ['Windows', WINDOWS, false],
+    ['Windows touch laptop', WINDOWS_TOUCH, false],
+    ['Linux', LINUX, false],
+  ] as const)('%s → %s', (_label, nav, expected) => {
+    stubNavigator(nav);
+    expect(isMobilePlatform()).toBe(expected);
+  });
+
+  it('is false when navigator is absent', () => {
+    vi.stubGlobal('navigator', undefined);
+    expect(isMobilePlatform()).toBe(false);
+  });
+});
+
+describe('isDesktopMacPlatform', () => {
+  it.each([
+    ['macOS Chrome', MAC_CHROME, true],
+    ['macOS Safari', MAC_SAFARI, true],
+    ['iPhone', IPHONE, false],
+    ['iPadOS desktop mode', IPAD_DESKTOP_MODE, false],
+    ['Android Chrome', ANDROID_CHROME, false],
+    ['Windows', WINDOWS, false],
+    ['Windows touch laptop', WINDOWS_TOUCH, false],
+    ['Linux', LINUX, false],
+  ] as const)('%s → %s', (_label, nav, expected) => {
+    stubNavigator(nav);
+    expect(isDesktopMacPlatform()).toBe(expected);
+  });
+
+  it('is false when navigator is absent', () => {
+    vi.stubGlobal('navigator', undefined);
+    expect(isDesktopMacPlatform()).toBe(false);
+  });
+});

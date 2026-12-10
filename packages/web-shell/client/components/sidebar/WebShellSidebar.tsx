@@ -167,6 +167,7 @@ import {
 } from './workspaceOverviewModel';
 import { writeClipboardText } from '../../utils/clipboard';
 import { isDesktopShell } from '../../utils/externalOpen';
+import { resolveDefaultFooterItems } from './footerDefaults';
 import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
 import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
@@ -629,27 +630,14 @@ export interface WebShellSidebarFooterOptions {
   render?: () => ReactNode;
 }
 
-export const DEFAULT_FOOTER_ITEMS: readonly WebShellSidebarFooterItem[] = [
-  'settings',
-  'update',
-  'version',
-  'theme',
-  'sessionsOverview',
-  'splitView',
-  'daemonStatus',
-  'localFiles',
-  'desktopRelay',
-  'collapse',
-];
-
-// The desktop shell always spawns its own loopback daemon, whose regular tools
-// already reach the local disk and desktop, so neither bridge has anything to
-// add there — and on WebKit webviews the local-files one could only ever render
-// a dead entry. An explicit `footer.items` still wins, so both stay reachable.
-export const DESKTOP_DEFAULT_FOOTER_ITEMS: readonly WebShellSidebarFooterItem[] =
-  DEFAULT_FOOTER_ITEMS.filter(
-    (item) => item !== 'localFiles' && item !== 'desktopRelay',
-  );
+// The footer defaults and their platform-aware resolver live in a helper module
+// so this file stays under its size-ratchet ceiling; re-exported to preserve the
+// sidebar's public surface.
+export {
+  DEFAULT_FOOTER_ITEMS,
+  DESKTOP_DEFAULT_FOOTER_ITEMS,
+  resolveDefaultFooterItems,
+} from './footerDefaults';
 
 export const DEFAULT_PRIMARY_NAV_ITEMS: readonly WebShellSidebarPrimaryNavItem[] =
   [
@@ -1687,12 +1675,7 @@ export function WebShellSidebar({
   const footerItems = useMemo(
     () =>
       new Set(
-        footer === false
-          ? []
-          : (footer?.items ??
-            (isDesktopShell()
-              ? DESKTOP_DEFAULT_FOOTER_ITEMS
-              : DEFAULT_FOOTER_ITEMS)),
+        footer === false ? [] : (footer?.items ?? resolveDefaultFooterItems()),
       ),
     [footer],
   );

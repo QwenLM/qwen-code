@@ -1,0 +1,151 @@
+# Web Shell 在不支持平台上的底栏入口
+
+[English](2026-12-10-web-shell-mobile-footer-entries.md) | [简体中文](2026-12-10-web-shell-mobile-footer-entries.zh-CN.md)
+
+> 状态：提案。范围仅限 Web Shell 客户端（`packages/web-shell/client`）。
+> 不改动 daemon、协议或桌面中继安装器。
+
+## 1. 问题
+
+侧边栏底栏（以及 rail 布局下的「更多」菜单）在所有非桌面壳平台上默认暴露两个
+浏览器本地桥：
+
+- **本地文件**（`LocalFilesControl`，`localFiles`）通过 File System Access API
+  （`window.showDirectoryPicker`）把查看者本机的一个目录挂载给会话。
+- **使用这台电脑**（`DesktopRelayControl`，`desktopRelay`）通过
+  `node-repl-mcp desktop-relay install` 安装的回环中继
+  `http://127.0.0.1:47821`，把查看者自己的桌面借给会话。
+
+两者在手机上都无法工作：
+
+- iOS/iPadOS 浏览器（全系 WebKit）与 Android 浏览器都没有面向真实用户目录的
+  `showDirectoryPicker`，因此本地文件总是落在 `unsupported-browser`（纯 http 下
+  则是 `insecure-context`）。现有文案让用户「使用 Chrome 或 Edge」，在手机上不可办——
+  iOS Chrome 同样是 WebKit。
+- 桌面中继安装器仅支持 macOS（`packages/node-repl/src/desktop-relay/cli.ts`
+  对 `process.platform !== 'darwin'` 直接拒绝），且 iOS 无法运行 Node + launchd
+  回环服务，也无法授予跨 App 屏幕控制。手机上该入口会一直探测
+  `127.0.0.1:47821`，并展示一条永远跑不通的 macOS `npx … install` 命令。
+  Windows 与 Linux 桌面同样装不上中继，存在相同的死入口。
+
+桌面壳已经隐藏了这两个入口（`DESKTOP_DEFAULT_FOOTER_ITEMS`），因为它自己的回环
+daemon 直接就能访问本地磁盘与桌面。同样的「不要渲染死入口」推理从未扩展到移动端
+或非 macOS 桌面。
+
+## 2. 现状（已在父提交核实）
+
+- `WebShellSidebar.tsx` 导出 `DEFAULT_FOOTER_ITEMS` 与
+  `DESKTOP_DEFAULT_FOOTER_ITEMS`（后者过滤掉 `localFiles` 与 `desktopRelay`）。
+  内部 `footerItems` memo 使用
+  `footer?.items ?? (isDesktopShell() ? DESKTOP_DEFAULT_FOOTER_ITEMS : DEFAULT_FOOTER_ITEMS)`。
+- `main.tsx`（独立壳）**显式物化默认列表**并作为 `sidebar.footer.items` 传入，
+  因此部署应用走的并不是侧边栏内部兜底分支。两个调用点必须共享同一个解析器。
+- `DesktopRelayControl` 由 `window.isSecureContext`、daemon 的
+  `client_mcp_over_ws` 特性与工作区路由计算 `blocker`，并在弹层打开或连接存活时
+  按间隔轮询 `probeDesktopRelay()`。`deriveDesktopRelayStatus` 把 blocker 映射为
+  `phase: 'unavailable'`。
+- `LocalFilesPanel` 是 prop 驱动的；`LocalFilesControl` 与
+  `ManagedLocalFilesControl` 都渲染它。insecure-context 阻断提供复制
+  `ssh -L …` 隧道命令。
+- 本地文件文案位于全局 i18n 目录（`i18n.tsx` 的 EN，加上 `i18n-zh-cn.ts`、
+  `i18n-zh-tw.ts`、`i18n-ru-part3.ts`、`i18n/ar-interactive.ts`）；
+  `LOCAL_FILES_MESSAGE_KEYS` 驱动 en↔zh 平价测试。桌面中继文案是
+  `DesktopRelayControl.tsx` 内部按语言内联的 `COPY` 记录。
+
+## 3. 目标与非目标
+
+目标：
+
+- 在功能永远无法工作的平台上，默认不渲染本地文件与使用这台电脑。
+- 当宿主在不支持的平台上显式强制某入口时，用准确的阻断态降级，而不是给出误导命令，
+  并停止无意义的探测。
+- 保持既有的显式 `footer.items` 覆盖契约不变。
+
+非目标：
+
+- 不改 daemon/协议，也不做跨设备「该会话已绑定中继」的可见性（手机查看一个 Mac
+  中继已在别处批准的会话）。那是独立功能。
+- 不改中继安装器、File System Access 桥、工具面、信任门禁或工作区路由。
+- 不用视口宽度或 `(pointer: coarse)` 来隐藏：桌面窄窗口或触摸屏 Windows 笔记本
+  必须保持桌面行为。
+
+## 4. 提议的变更
+
+### 4.1 平台检测（新增 `utils/platform.ts`）
+
+对 `navigator` 的两个纯读取，可注入以便测试：
+
+- `isMobilePlatform()`：iPhone/iPad/iPod UA、Android UA、
+  `userAgentData.mobile === true`，或 Mac 类 `platform` 且
+  `maxTouchPoints > 1`（iPadOS 桌面模式 Safari 报告 `MacIntel`）时为真。
+- `isDesktopMacPlatform()`：仅当非移动端且平台为 macOS
+  （`userAgentData.platform === 'macOS'`、`Mac` 平台字符串，或
+  `Macintosh`/`Mac OS X` UA）时为真。
+
+检测键于 OS/浏览器，绝不键于布局，因此桌面触摸笔记本与窄窗口不受影响。
+
+### 4.2 单一默认底栏解析器（`footerDefaults.ts`）
+
+把 `DEFAULT_FOOTER_ITEMS` / `DESKTOP_DEFAULT_FOOTER_ITEMS` 移入新增的
+`components/sidebar/footerDefaults.ts`，并在那里新增 `resolveDefaultFooterItems()`。
+此抽取让 `WebShellSidebar.tsx` 保持在其 TS 行数棘轮上限之下（棘轮只允许上限下调，
+并要求超限文件抽取 helper）。侧边栏重新导出这三个名字，公开面不变。
+
+`resolveDefaultFooterItems()`：
+
+- 桌面壳 → `DESKTOP_DEFAULT_FOOTER_ITEMS`（不变）；
+- 否则 `DEFAULT_FOOTER_ITEMS` 在 `isMobilePlatform()` 时去掉 `localFiles`，
+  在 `!isDesktopMacPlatform()` 时去掉 `desktopRelay`。
+
+在侧边栏 `footerItems` memo 兜底与 `main.tsx` 两处都使用它。宿主显式传入的
+`footer.items` 仍然优先，与今天完全一致。`footerDefaults.ts` 以纯类型导入从侧边栏
+取底栏条目类型，因此不存在运行时导入环。
+
+### 4.3 Managed 本地文件（`ManagedLocalFilesControl.tsx`）
+
+在 `isMobilePlatform()` 时返回 `null`（位于既有 hooks 之后，与 `!transport`
+守卫并列）。Managed 面没有底栏覆盖，因此那里的移动端收口是无条件的。
+
+### 4.4 桌面中继 unsupported-platform 阻断（`DesktopRelayControl.tsx`）
+
+- 给 `DesktopRelayBlocker` 增加 `'unsupported-platform'`，在
+  `!isDesktopMacPlatform()` 时最先选择（平台根本无法承载中继，比安全上下文或
+  daemon 特性检查更根本）。
+- 该阻断下把探测间隔强制为 `0`，不发出任何 `127.0.0.1:47821` 请求。
+- 给每个内联语言增加 `desktopRelay.blocker.unsupportedPlatform` 文案：中继只在
+  macOS 桌面运行，请使用 Mac。由于 phase 为 `unavailable`，面板本就只渲染阻断
+  段落——不会进入 `missing`/`unknown` 的安装与断开命令块。
+
+### 4.5 本地文件移动端文案（`LocalFilesPanel.tsx` + 目录）
+
+当 `isMobilePlatform()` 且阻断为 `unsupported-browser` 或 `insecure-context` 时，
+渲染一个新键 `localFiles.blocker.mobileUnsupported`（「移动浏览器无法挂载本地目录；
+请在桌面电脑上使用 Chrome 或 Edge」）取代桌面指引，并隐藏 SSH 隧道复制按钮
+（手机上不可办）。其他阻断保持既有文案。该键加入 EN 与全部四个非 EN 语言；
+派生的平价测试自动覆盖它。
+
+## 5. 受影响文件
+
+- `packages/web-shell/client/utils/platform.ts`（新增）+ `platform.test.ts`（新增）
+- `packages/web-shell/client/components/sidebar/footerDefaults.ts`（新增）
+- `packages/web-shell/client/components/sidebar/WebShellSidebar.tsx`
+- `packages/web-shell/client/main.tsx`
+- `packages/web-shell/client/components/ManagedLocalFilesControl.tsx`
+- `packages/web-shell/client/components/DesktopRelayControl.tsx`
+- `packages/web-shell/client/components/LocalFilesPanel.tsx`
+- `packages/web-shell/client/i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、
+  `i18n-ru-part3.ts`、`i18n/ar-interactive.ts`
+- 测试：`WebShellSidebar.local-files-footer.test.tsx`、
+  `DesktopRelayPanel.test.tsx`、`LocalFilesPanel.test.tsx`
+
+## 6. 验证
+
+带桩 `navigator` 的确定性 vitest 门禁覆盖：检测、默认解析器在 mac 桌面 / 非 mac
+桌面 / 移动端 / 桌面壳 / 显式覆盖各形态、中继阻断与不探测行为、移动端本地文件文案。
+既有桌面中继控制测试桩一个 macOS 桌面，使其探测断言仍然承重。浏览器级行为由既有
+移动端 Playwright 用例覆盖；真机 iPhone 检查为手工（见 E2E 测试计划）。
+
+## 7. 待定问题
+
+无。维护者已批准在所有非桌面 macOS 平台隐藏 `desktopRelay`，并在从 `origin/main`
+切出的干净分支上实施。

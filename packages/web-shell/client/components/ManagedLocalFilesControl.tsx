@@ -17,6 +17,7 @@ import {
 } from './LocalFilesPanel';
 import { requestToast } from './ToastHost';
 import { useWebShellPortalRoot } from '../portalRoot';
+import { isMobilePlatform } from '../utils/platform';
 import { Popover, PopoverContent, PopoverTrigger } from './ui/popover';
 import { cn } from '@/lib/utils';
 
@@ -56,7 +57,9 @@ export function ManagedLocalFilesControl({
     fetch: transport?.fetch ?? unavailableFetch,
   });
 
-  if (!transport) return null;
+  // Mobile browsers have no File System Access picker, so the bridge could only
+  // render a dead entry. The managed surface has no footer override to respect.
+  if (!transport || isMobilePlatform()) return null;
 
   const dotClass = getLocalFilesDotClass(status);
   const stateDescription = getLocalFilesTooltip(status, t);

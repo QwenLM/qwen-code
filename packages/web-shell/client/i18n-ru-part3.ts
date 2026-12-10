@@ -639,6 +639,8 @@ export const RU_PART3: Record<
     'Доступ к локальным файлам заблокирован во фрейме с другого источника. Откройте Web Shell в отдельной вкладке браузера, чтобы подключить каталог.',
   'localFiles.blocker.unsupportedBrowser':
     'В этом браузере нет File System Access API. Чтобы подключить локальный каталог, используйте Chrome или Edge.',
+  'localFiles.blocker.mobileUnsupported':
+    'Мобильные браузеры не могут подключить локальный каталог. Откройте Web Shell на настольном компьютере в Chrome или Edge.',
   'localFiles.blocker.workspaceIneligible':
     'Рабочая область этого диалога не может принять локальный каталог (нет доверия или live-область). Используйте сессию в доверенной обычной рабочей области.',
   'localFiles.blocker.workspaceResolving':

@@ -1993,6 +1993,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'الوصول إلى الملفات المحلية محجوب داخل إطار عبر مصدر مختلف. افتح Web Shell في علامة تبويب متصفح مستقلة لربط دليل.',
   'localFiles.blocker.unsupportedBrowser':
     'لا يدعم هذا المتصفح واجهة File System Access API. استخدم Chrome أو Edge لربط دليل محلي.',
+  'localFiles.blocker.mobileUnsupported':
+    'لا تستطيع المتصفحات المحمولة ربط دليل محلي. افتح Web Shell على حاسوب مكتبي باستخدام Chrome أو Edge.',
   'localFiles.blocker.workspaceIneligible':
     'لا تستطيع مساحة عمل هذه المحادثة استضافة دليل محلي (مساحة عمل غير موثوقة أو حية). استخدم جلسة في مساحة عمل عادية موثوقة بدلًا من ذلك.',
   'localFiles.blocker.workspaceResolving':

@@ -5,6 +5,7 @@
  */
 
 import { useI18n } from '../i18n';
+import { isMobilePlatform } from '../utils/platform';
 import type { LocalFilesBlocker } from '../local-files/capabilities';
 import type {
   LocalFilesPhase,
@@ -149,6 +150,13 @@ export function LocalFilesPanel({
   // The one transient blocker: pairing it with the permanent "Unavailable
   // here" header would assert impossibility next to a promise of progress.
   const resolving = status.blocker === 'workspace-resolving';
+  // On a phone neither desktop fix is actionable: there is no File System
+  // Access picker in any mobile browser, and an SSH tunnel cannot be run from
+  // the phone. Replace the desktop guidance and drop the tunnel affordance.
+  const mobileBlocked =
+    isMobilePlatform() &&
+    (status.blocker === 'unsupported-browser' ||
+      status.blocker === 'insecure-context');
   const connectLabel =
     status.phase === 'needs-gesture'
       ? t('localFiles.reconnect')
@@ -198,8 +206,11 @@ export function LocalFilesPanel({
         <div className="flex flex-col gap-2">
           <p className="text-xs text-muted-foreground">
             {t(
-              BLOCKER_KEY[status.blocker],
-              status.blocker === 'insecure-context' &&
+              mobileBlocked
+                ? 'localFiles.blocker.mobileUnsupported'
+                : BLOCKER_KEY[status.blocker],
+              !mobileBlocked &&
+                status.blocker === 'insecure-context' &&
                 tunnelLocalPort !== undefined
                 ? { localPort: tunnelLocalPort }
                 : undefined,
@@ -228,6 +239,7 @@ export function LocalFilesPanel({
             </Button>
           ) : null}
           {status.blocker === 'insecure-context' &&
+          !mobileBlocked &&
           onCopyCommand &&
           tunnelCommand ? (
             <Button

@@ -43,11 +43,9 @@ import {
 import { WebShellThemeId, type WebShellTheme } from './themeContext';
 import { DEFAULT_BRAND_NAME, type WebShellResolvedBrand } from './brandContext';
 import { inferStandaloneBasePath } from './utils/sessionPath';
-import { isDesktopShell } from './utils/externalOpen';
 import {
-  DEFAULT_FOOTER_ITEMS,
   DEFAULT_PRIMARY_NAV_ITEMS,
-  DESKTOP_DEFAULT_FOOTER_ITEMS,
+  resolveDefaultFooterItems,
 } from './components/sidebar/WebShellSidebar';
 
 import 'katex/dist/katex.min.css';
@@ -432,9 +430,7 @@ export function StandaloneApp({
                         items: DEFAULT_PRIMARY_NAV_ITEMS,
                       },
                       footer: {
-                        items: isDesktopShell()
-                          ? DESKTOP_DEFAULT_FOOTER_ITEMS
-                          : DEFAULT_FOOTER_ITEMS,
+                        items: resolveDefaultFooterItems(),
                       },
                     },
                     showToolCalls: true,

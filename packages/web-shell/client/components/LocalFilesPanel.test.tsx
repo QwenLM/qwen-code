@@ -54,6 +54,7 @@ afterEach(() => {
   container?.remove();
   root = null;
   container = null;
+  vi.unstubAllGlobals();
 });
 
 function text(): string {
@@ -547,5 +548,89 @@ describe('LocalFilesPanel usability affordances', () => {
     );
     expect(text()).not.toContain('localFiles.');
     expect(text()).toContain('复制启动命令');
+  });
+});
+
+describe('LocalFilesPanel mobile platform copy', () => {
+  const IPHONE = {
+    userAgent:
+      'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Mobile/15E148 Safari/604.1',
+    platform: 'iPhone',
+    maxTouchPoints: 5,
+  };
+  const LINUX = {
+    userAgent:
+      'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+    platform: 'Linux x86_64',
+    maxTouchPoints: 0,
+  };
+
+  function mountWith(
+    status: LocalFilesStatus,
+    extra: Partial<LocalFilesPanelProps> = {},
+    language: 'en' | 'zh-CN' = 'en',
+  ): void {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const handlers = {
+      onConnect: vi.fn(),
+      onDisconnect: vi.fn(),
+      onOpenInNewTab: vi.fn(),
+    };
+    act(() => {
+      root!.render(
+        <I18nProvider language={language}>
+          <LocalFilesPanel status={status} {...handlers} {...extra} />
+        </I18nProvider>,
+      );
+    });
+  }
+
+  it('replaces the unsupported-browser guidance on a phone', () => {
+    vi.stubGlobal('navigator', IPHONE);
+    mountWith({ phase: 'unavailable', blocker: 'unsupported-browser' });
+    expect(text()).toContain('Mobile browsers cannot mount');
+    expect(text()).not.toContain('File System Access API');
+    expect(text()).not.toContain('Use Chrome or Edge to connect');
+  });
+
+  it('localizes the mobile blocker in Chinese', () => {
+    vi.stubGlobal('navigator', IPHONE);
+    mountWith(
+      { phase: 'unavailable', blocker: 'unsupported-browser' },
+      {},
+      'zh-CN',
+    );
+    expect(text()).toContain('移动浏览器无法挂载本地目录');
+  });
+
+  it('drops the SSH tunnel affordance and desktop insecure-context copy on a phone', () => {
+    vi.stubGlobal('navigator', IPHONE);
+    mountWith(
+      { phase: 'unavailable', blocker: 'insecure-context' },
+      {
+        onCopyCommand: vi.fn(),
+        tunnelCommand: 'ssh -L 12170:localhost:4170 devbox',
+        tunnelLocalPort: 12170,
+      },
+    );
+    expect(text()).toContain('Mobile browsers cannot mount');
+    expect(text()).not.toContain('not a secure context');
+    expect(buttonByLabel('Copy SSH tunnel command')).toBeUndefined();
+  });
+
+  it('keeps the desktop insecure-context guidance and tunnel button off mobile', () => {
+    vi.stubGlobal('navigator', LINUX);
+    mountWith(
+      { phase: 'unavailable', blocker: 'insecure-context' },
+      {
+        onCopyCommand: vi.fn(),
+        tunnelCommand: 'ssh -L 12170:localhost:4170 devbox',
+        tunnelLocalPort: 12170,
+      },
+    );
+    expect(text()).toContain('not a secure context');
+    expect(buttonByLabel('Copy SSH tunnel command')).toBeDefined();
   });
 });
