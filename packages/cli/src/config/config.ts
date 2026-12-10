@@ -44,6 +44,7 @@ import {
   parsePositiveIntegerEnv,
   isSafeModeEnv,
   isToolEnabled,
+  parseRule,
   isTlsVerificationDisabled,
   resolveUsageStatisticsEnabled,
   SchemaValidator,
@@ -1733,8 +1734,16 @@ export async function loadCliConfig(
   // to preserve the original behaviour where "ShellTool", "Shell", and
   // "run_shell_command" are all accepted as the same tool.
   const isExplicitlyAllowed = (toolName: ToolName): boolean => {
-    // 1. Check permissions.allow / allowedTools rules.
-    if (mergedAllow.some((rule) => isToolEnabled(toolName, [rule], []))) {
+    // 1. Check permissions.allow / allowedTools rules (both canonical names and aliases like Bash/Write).
+    if (
+      mergedAllow.some((rule) => {
+        if (isToolEnabled(toolName, [rule], [])) {
+          return true;
+        }
+        const parsed = parseRule(rule);
+        return !parsed.invalid && parsed.toolName === toolName;
+      })
+    ) {
       return true;
     }
     // 2. Check coreTools whitelist (with alias matching).

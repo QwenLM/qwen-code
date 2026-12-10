@@ -1419,7 +1419,9 @@ function stripLeadingVariableAssignments(command: string): string {
   try {
     const tokens: string[] = [];
 
-    for (const token of parse(trimmed)) {
+    // Preserve `${...}` parameter expansions instead of collapsing them to empty strings
+    // so patterns like `Shell(${QWEN_CODE_CLI:-qwen} review:*)` match the real invocation.
+    for (const token of parse(trimmed, (name) => `\${${name}}`)) {
       if (typeof token === 'string') {
         tokens.push(token);
       } else if (

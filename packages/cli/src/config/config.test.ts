@@ -7861,6 +7861,25 @@ describe('loadCliConfig tool exclusions', () => {
     expect(config.getPermissionsDeny()).not.toContain('replace');
     expect(config.getPermissionsDeny()).not.toContain('write_file');
   });
+
+  it('should keep shell and write tools allowed in non-interactive default mode when allow rules use Bash/Write or Shell/WriteFile aliases', async () => {
+    process.stdin.isTTY = false;
+    process.argv = ['node', 'script.js', '-p', 'test'];
+    const argv = await parseArguments();
+    const config = await loadCliConfig(
+      {
+        permissions: {
+          allow: ['Bash(qwen review:*)', 'Write(./.qwen/**)'],
+        },
+      },
+      argv,
+      undefined,
+      [],
+    );
+    expect(config.getPermissionsDeny()).not.toContain('run_shell_command');
+    expect(config.getPermissionsDeny()).not.toContain('write_file');
+    expect(config.getPermissionsDeny()).toContain('edit');
+  });
 });
 
 describe('loadCliConfig interactive', () => {
