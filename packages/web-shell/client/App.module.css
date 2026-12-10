@@ -106,6 +106,28 @@
   background: var(--background);
 }
 
+.chatHeaderRowWithPrSubrow {
+  border-bottom-color: transparent;
+}
+
+.chatHeaderPrRow {
+  display: flex;
+  min-width: 0;
+  flex: 0 0 auto;
+  padding: 0 12px 8px;
+  border-bottom: 1px solid var(--border);
+  background: var(--background);
+}
+
+.app[data-compact-sidebar][data-visual-viewport-occluded]
+  .chatHeaderRowWithPrSubrow {
+  border-bottom-color: var(--border);
+}
+
+.app[data-compact-sidebar][data-visual-viewport-occluded] .chatHeaderPrRow {
+  display: none;
+}
+
 .customChatHeader {
   min-width: 0;
   flex: 1 1 auto;

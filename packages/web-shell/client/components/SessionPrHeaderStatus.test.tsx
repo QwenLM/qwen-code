@@ -132,6 +132,8 @@ describe('SessionPrHeaderStatus', () => {
     const { container, portalRoot, onOpen } = renderStatus({ session });
     const trigger = summary(container);
 
+    expect(trigger.hasAttribute('data-web-shell-pr-badge')).toBe(false);
+    expect(trigger.hasAttribute('data-pr-summary-terminal')).toBe(false);
     expect(trigger.textContent).toContain('#200 +1');
     expect(trigger.textContent).toContain('Merge conflict');
     expect(trigger.getAttribute('aria-label')).toContain('CI failing (1)');
@@ -159,24 +161,29 @@ describe('SessionPrHeaderStatus', () => {
     expect(dialog!.textContent).toContain('CI / unit');
   });
 
-  it('opens the same popover on compact layouts and restores summary focus', async () => {
+  it('opens the bottom action sheet on compact layouts and restores summary focus', async () => {
     const { container, portalRoot, onOpen } = renderStatus({ compact: true });
     const trigger = summary(container);
 
     act(() => trigger.click());
 
     expect(onOpen).toHaveBeenCalledTimes(1);
-    const details = portalRoot.querySelector(
-      '[data-web-shell-session-details-content]',
-    );
-    expect(details).not.toBeNull();
-    expect(details!.textContent).toContain('#42');
     expect(
-      portalRoot.querySelector('[data-web-shell-session-action-sheet]'),
+      portalRoot.querySelector('[data-web-shell-session-details-content]'),
     ).toBeNull();
+    const sheet = portalRoot.querySelector(
+      '[data-web-shell-session-action-sheet]',
+    );
+    expect(sheet).not.toBeNull();
+    expect(sheet!.textContent).toContain('#42');
+    expect(sheet!.textContent).not.toContain('Pin');
+    const close = Array.from(sheet!.querySelectorAll('button')).find(
+      (button) => button.getAttribute('aria-label') === 'close',
+    );
+    expect(close).toBeDefined();
 
     await act(async () => {
-      trigger.click();
+      close!.click();
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
@@ -184,7 +191,7 @@ describe('SessionPrHeaderStatus', () => {
     expect(document.activeElement).toBe(trigger);
   });
 
-  it('does not switch presentation implementations when crossing the compact boundary', () => {
+  it('closes the old presentation when crossing the compact boundary', () => {
     const { container, portalRoot, rerender, onOpen } = renderStatus();
     const trigger = summary(container);
     act(() => trigger.click());
@@ -195,49 +202,128 @@ describe('SessionPrHeaderStatus', () => {
     rerender({ compact: true });
 
     expect(
-      portalRoot.querySelectorAll('[data-web-shell-session-details-content]'),
-    ).toHaveLength(1);
+      portalRoot.querySelector('[data-web-shell-session-details-content]'),
+    ).toBeNull();
+    expect(
+      portalRoot.querySelector(
+        '[data-web-shell-session-action-sheet][data-state="open"]',
+      ),
+    ).toBeNull();
     expect(
       container.querySelectorAll('[data-web-shell-session-pr-summary]'),
     ).toHaveLength(1);
+    expect(onOpen).toHaveBeenCalledTimes(1);
+
+    // Crossing back to the original breakpoint must not resurrect the dismissed popover.
+    rerender({ compact: false });
     expect(
-      portalRoot.querySelector('[data-web-shell-session-action-sheet]'),
+      portalRoot.querySelector('[data-web-shell-session-details-content]'),
     ).toBeNull();
     expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
-  it('falls back to the lifecycle label when no attention item exists', () => {
+  it('does not resurrect a dismissed mobile sheet after compact -> wide -> compact round-trip', () => {
+    const { container, portalRoot, rerender, onOpen } = renderStatus({
+      compact: true,
+    });
+    act(() => summary(container).click());
+    expect(
+      portalRoot.querySelector('[data-web-shell-session-action-sheet]'),
+    ).not.toBeNull();
+
+    rerender({ compact: false });
+    expect(
+      portalRoot.querySelector('[data-web-shell-session-details-content]'),
+    ).toBeNull();
+
+    rerender({ compact: true });
+    expect(
+      portalRoot.querySelector(
+        '[data-web-shell-session-action-sheet][data-state="open"]',
+      ),
+    ).toBeNull();
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('falls back to a subdued lifecycle label when no attention item exists', () => {
     const { container } = renderStatus({
       session: makeSession([makePr(76, { state: 'merged' })]),
     });
 
-    expect(summary(container).textContent).toContain('#76');
+    const trigger = summary(container);
+    expect(trigger.textContent).toContain('#76');
+    expect(trigger.hasAttribute('data-pr-summary-terminal')).toBe(true);
     expect(
       container.querySelector('[data-pr-summary-status]')?.textContent,
     ).toBe('Merged');
   });
 
-  it('restores focus to the current summary after the original button is replaced', async () => {
+  it('restores focus to the current summary when the PR list updates while the sheet is open', async () => {
     const { container, portalRoot, rerender } = renderStatus({
       compact: true,
     });
-    const original = summary(container);
-    act(() => original.click());
+    const trigger = summary(container);
+    act(() => trigger.click());
     expect(
-      portalRoot.querySelector('[data-web-shell-session-details-content]'),
+      portalRoot.querySelector('[data-web-shell-session-action-sheet]'),
     ).not.toBeNull();
 
     rerender({ session: makeSession([makePr(43)]) });
-    const replacement = summary(container);
-    expect(replacement).not.toBe(original);
-    expect(original.isConnected).toBe(false);
+    const current = summary(container);
+    expect(current.textContent).toContain('#43');
 
+    const close = portalRoot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-action-sheet] button[aria-label="close"]',
+    );
+    expect(close).not.toBeNull();
     await act(async () => {
-      replacement.click();
+      close!.click();
       await new Promise((resolve) => setTimeout(resolve, 0));
     });
 
-    expect(document.activeElement).toBe(replacement);
+    expect(document.activeElement).toBe(current);
+  });
+
+  it('includes review_required, behind, and merge_blocked visible labels in aria-label and omits empty status spans', () => {
+    const { container, rerender } = renderStatus({
+      session: makeSession([
+        makePr(201, {
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'd'.repeat(40),
+            mergeable: 'mergeable',
+            mergeStateStatus: 'behind',
+            reviewDecision: 'review_required',
+          },
+        }),
+      ]),
+    });
+
+    const trigger = summary(container);
+    expect(trigger.textContent).toContain('Review required');
+    expect(trigger.getAttribute('aria-label')).toContain('Review required');
+    expect(trigger.getAttribute('aria-label')).toContain('Branch behind base');
+
+    rerender({
+      session: makeSession([
+        makePr(202, {
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'e'.repeat(40),
+            mergeable: 'mergeable',
+            mergeStateStatus: 'blocked',
+          },
+        }),
+      ]),
+    });
+    expect(summary(container).getAttribute('aria-label')).toContain(
+      'Blocked by merge rules',
+    );
+
+    rerender({ session: makeSession([makePr(203, { state: 'open' })]) });
+    expect(container.querySelector('[data-pr-summary-status]')).toBeNull();
   });
 
   it('does not acknowledge new comments or remote updates by opening details', () => {

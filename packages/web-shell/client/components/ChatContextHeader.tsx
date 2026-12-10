@@ -21,10 +21,8 @@ import {
 
 interface ChatContextHeaderProps {
   content: ReactNode;
-  /** Optional status content beside the title, or below it in compact layouts. */
+  /** Optional status content placed beside the title on wide layouts. */
   secondaryContent?: ReactNode;
-  /** Places secondary content on its own row instead of beside the title. */
-  secondaryContentBelowTitle?: boolean;
   /** Names where the chat runs, beside the actions; hidden when omitted. */
   location?: ReactNode;
   /**
@@ -80,7 +78,6 @@ interface ChatContextHeaderProps {
 export function ChatContextHeader({
   content,
   secondaryContent,
-  secondaryContentBelowTitle = false,
   location,
   workspaceName,
   workspacePath,
@@ -134,14 +131,7 @@ export function ChatContextHeader({
     : workspaceLabel;
 
   return (
-    <header
-      className={`${styles.header}${
-        secondaryContent && secondaryContentBelowTitle
-          ? ` ${styles.headerSecondaryBelowTitle}`
-          : ''
-      }`}
-      data-testid="chat-context-header"
-    >
+    <header className={styles.header} data-testid="chat-context-header">
       {!hideWorkspaceIcon && (
         <TooltipProvider delayDuration={300}>
           <Tooltip>
@@ -178,13 +168,11 @@ export function ChatContextHeader({
       )}
       <div
         className={`${styles.content}${
-          secondaryContent && !secondaryContentBelowTitle
-            ? ` ${styles.contentWithSecondary}`
-            : ''
+          secondaryContent ? ` ${styles.contentWithSecondary}` : ''
         }`}
       >
         <div className={styles.primaryContent}>{content}</div>
-        {secondaryContent && !secondaryContentBelowTitle ? (
+        {secondaryContent ? (
           <div className={styles.secondaryContent}>{secondaryContent}</div>
         ) : null}
       </div>
@@ -294,9 +282,6 @@ export function ChatContextHeader({
             </button>
           )}
       </div>
-      {secondaryContent && secondaryContentBelowTitle ? (
-        <div className={styles.secondaryRow}>{secondaryContent}</div>
-      ) : null}
     </header>
   );
 }

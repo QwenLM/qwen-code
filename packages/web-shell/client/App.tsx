@@ -304,8 +304,14 @@ import {
   type EnvironmentAgentTask,
 } from './components/panels/EnvironmentPanel';
 import { ChatContextHeader } from './components/ChatContextHeader';
-import { openableSessionPrs } from './components/SessionPrBadge';
-import { SessionPrHeaderStatus } from './components/SessionPrHeaderStatus';
+import {
+  resolveHeaderPrSession,
+  SessionPrHeaderStatus,
+} from './components/SessionPrHeaderStatus';
+import {
+  mergeSessionSummary,
+  useSessionPrHeaderSync,
+} from './hooks/use-session-pr-header-sync';
 import { WelcomeHeader } from './components/WelcomeHeader';
 import {
   useWelcomeSuggestions,
@@ -5248,10 +5254,6 @@ export function App({
   >(undefined);
   const currentSessionSummaryRef = useRef(currentSessionSummary);
   currentSessionSummaryRef.current = currentSessionSummary;
-  const [sessionStatusRefreshNonce, setSessionStatusRefreshNonce] = useState(0);
-  const refreshCurrentSessionStatus = useCallback(() => {
-    setSessionStatusRefreshNonce((value) => value + 1);
-  }, []);
   // Tracks the logical session from the latest effect run. In-flight fetches
   // compare their captured key against this ref on resolve: a match means
   // the response is still relevant and may set OR clear the worktree state;
@@ -5301,6 +5303,28 @@ export function App({
     connection.workspaceCwd,
     connection.sessionContext?.kind,
   ]);
+  const {
+    refresh: refreshCurrentSessionStatus,
+    worktreeResolvedSessionId,
+    setWorktreeResolvedSessionId,
+  } = useSessionPrHeaderSync({
+    client: workspace.client,
+    sessionId: connection.sessionId,
+    workspaceCwd: connection.workspaceCwd,
+    sessionContextKind: connection.sessionContext?.kind,
+    logicalSessionKey,
+    canRefresh:
+      connection.status === 'connected' &&
+      !connection.loadingTranscript &&
+      !connection.catchingUp,
+    sessionOwnerGuard,
+    sessionStatusRequestRef,
+    worktreeSessionKeyRef,
+    setCurrentSessionSummary,
+    setSessionWorktree,
+    setSessionBranch,
+    setSessionStatusDisplayName,
+  });
   // Restore worktree info from the server when switching to an existing
   // session. The effect intentionally does NOT cancel in-flight fetches on
   // cleanup: connection.sessionId can cycle through several sessions during
@@ -5315,6 +5339,7 @@ export function App({
     if (!sid) {
       setSessionWorktree(undefined);
       setSessionBranch(undefined);
+      setWorktreeResolvedSessionId(undefined);
       setSessionStatusDisplayName(undefined);
       setCurrentSessionSummary(undefined);
       return;
@@ -5326,61 +5351,38 @@ export function App({
     ) {
       return;
     }
+    const isCurrentRequest = () =>
+      sessionStatusRequestRef.current === requestId &&
+      worktreeSessionKeyRef.current === sessionKey &&
+      owner.isCurrent();
+    const applyStatusSummary = (
+      summary: DaemonSessionSummary,
+      withWorktree: boolean,
+    ) => {
+      setSessionWorktree(withWorktree ? summary.worktree : undefined);
+      setSessionBranch(withWorktree ? summary.branch : undefined);
+      setWorktreeResolvedSessionId(sid);
+      setSessionStatusDisplayName((prev) => summary.displayName ?? prev);
+      setCurrentSessionSummary((prev) =>
+        mergeSessionSummary(prev, summary, 'status'),
+      );
+    };
     if (connection.sessionContext?.kind === 'standalone') {
       workspace.client
         .getStandaloneSession(sid)
         .then((summary) => {
-          if (
-            'state' in summary ||
-            sessionStatusRequestRef.current !== requestId ||
-            worktreeSessionKeyRef.current !== sessionKey ||
-            !owner.isCurrent()
-          ) {
-            return;
-          }
-          setSessionWorktree(undefined);
-          setSessionBranch(undefined);
-          setSessionStatusDisplayName((prev) => summary.displayName ?? prev);
-          setCurrentSessionSummary(summary);
+          if ('state' in summary || !isCurrentRequest()) return;
+          applyStatusSummary(summary, false);
         })
-        .catch(() => {
-          if (
-            sessionStatusRequestRef.current === requestId &&
-            worktreeSessionKeyRef.current === sessionKey &&
-            owner.isCurrent()
-          ) {
-            // A failed refresh must not blank a title the catalog already
-            // resolved.
-          }
-        });
+        .catch(() => undefined);
       return;
     }
     workspace.client
       .sessionStatus(sid)
       .then((summary) => {
-        if (connection.sessionContext?.kind === 'live') {
-          if (
-            sessionStatusRequestRef.current === requestId &&
-            worktreeSessionKeyRef.current === sessionKey &&
-            owner.isCurrent()
-          ) {
-            setSessionWorktree(undefined);
-            setSessionBranch(undefined);
-            setSessionStatusDisplayName((prev) => summary.displayName ?? prev);
-            setCurrentSessionSummary(summary);
-          }
-          return;
-        }
-        if (
-          sessionStatusRequestRef.current === requestId &&
-          worktreeSessionKeyRef.current === sessionKey &&
-          owner.isCurrent()
-        ) {
-          setSessionWorktree(summary.worktree);
-          setSessionBranch(summary.branch);
-          setSessionStatusDisplayName((prev) => summary.displayName ?? prev);
-          setCurrentSessionSummary(summary);
-        }
+        const isLive = connection.sessionContext?.kind === 'live';
+        if (isCurrentRequest()) applyStatusSummary(summary, !isLive);
+        if (isLive) return;
         return loadSessionCatalogOnce(
           workspace.client,
           {
@@ -5391,13 +5393,7 @@ export function App({
           { fresh: true },
         )
           .then((page) => {
-            if (
-              worktreeSessionKeyRef.current !== sessionKey ||
-              sessionStatusRequestRef.current !== requestId ||
-              !owner.isCurrent()
-            ) {
-              return;
-            }
+            if (!isCurrentRequest()) return;
             const listedSession = page.sessions.find(
               (session) => session.sessionId === sid,
             );
@@ -5405,21 +5401,21 @@ export function App({
               (prev) =>
                 listedSession?.displayName ?? summary.displayName ?? prev,
             );
-            setCurrentSessionSummary(listedSession ?? summary);
+            setCurrentSessionSummary((prev) =>
+              mergeSessionSummary(
+                prev,
+                listedSession ?? summary,
+                listedSession ? 'catalog' : 'status',
+              ),
+            );
           })
           .catch(() => undefined);
       })
       .catch(() => {
-        if (
-          sessionStatusRequestRef.current === requestId &&
-          worktreeSessionKeyRef.current === sessionKey &&
-          owner.isCurrent()
-        ) {
-          // The live summary does not carry a history session's name, and a
-          // failed refresh must not blank a title the catalog already
-          // resolved.
+        if (isCurrentRequest()) {
           setSessionWorktree(undefined);
           setSessionBranch(undefined);
+          setWorktreeResolvedSessionId(undefined);
         }
       });
   }, [
@@ -5433,7 +5429,7 @@ export function App({
     logicalSessionKey,
     sessionOwnerGuard,
     sessionHasActivePrompt,
-    sessionStatusRefreshNonce,
+    setWorktreeResolvedSessionId,
     workspace.client,
   ]);
   // Active workspace: the connected workspace session's workspace, else the
@@ -5898,7 +5894,7 @@ export function App({
       '',
     connection.sessionId,
     connection.workspaceCwd &&
-      currentSessionSummary?.sessionId === connection.sessionId
+      worktreeResolvedSessionId === connection.sessionId
       ? (sessionWorktree?.path ?? connection.workspaceCwd)
       : connection.workspaceCwd
         ? undefined
@@ -27269,6 +27265,24 @@ export function App({
     ],
   );
 
+  const headerPrSession =
+    mainView === 'chat' && !isChatEmptyState
+      ? resolveHeaderPrSession(
+          currentSessionSummary,
+          connection.sessionId,
+          sessionHasActivePrompt,
+        )
+      : undefined;
+  const headerPrStatus = headerPrSession ? (
+    <SessionPrHeaderStatus
+      key={headerPrSession.sessionId}
+      session={headerPrSession}
+      label={sessionDisplayName ?? t('session.new')}
+      compact={compactShell}
+      onOpen={refreshCurrentSessionStatus}
+    />
+  ) : undefined;
+
   // BrandProvider sits above I18nProvider so portals and every pane see it. The
   // prettier-ignore keeps adding it from re-indenting the whole subtree, the
   // same reason WebShellPortalRootContext below carries one.
@@ -28286,7 +28300,17 @@ export function App({
                 (!isChatEmptyState || emptyStateChatHeader) &&
                 !activePanel &&
                 (mainView === 'chat' || mainView === 'cockpit') && (
-                <div className={styles.chatHeaderRow}>
+                <>
+                <div
+                  className={[
+                    styles.chatHeaderRow,
+                    compactShell && !renderChatHeader && headerPrStatus
+                      ? styles.chatHeaderRowWithPrSubrow
+                      : undefined,
+                  ]
+                    .filter(Boolean)
+                    .join(' ')}
+                >
                   {sidebarOptions.enabled &&
                     sidebarOptions.showCompactToggle && (
                       <button
@@ -28389,21 +28413,8 @@ export function App({
                           : null
                       }
                       secondaryContent={
-                        mainView === 'chat' &&
-                        !isChatEmptyState &&
-                        currentSessionSummary &&
-                        openableSessionPrs(currentSessionSummary.prs ?? [])
-                          .length > 0 ? (
-                          <SessionPrHeaderStatus
-                            key={currentSessionSummary.sessionId}
-                            session={currentSessionSummary}
-                            label={sessionDisplayName ?? t('session.new')}
-                            compact={compactShell}
-                            onOpen={refreshCurrentSessionStatus}
-                          />
-                        ) : undefined
+                        !compactShell ? headerPrStatus : undefined
                       }
-                      secondaryContentBelowTitle={compactShell}
                       workspaceName={headerWorkspaceName}
                       workspacePath={activeWorkspaceCwd}
                       hideWorkspaceIcon={isChatEmptyState && composerNamesWorkspace}
@@ -28506,6 +28517,15 @@ export function App({
                       </Button>
                     )}
                 </div>
+                {compactShell && !renderChatHeader && headerPrStatus ? (
+                  <div
+                    className={styles.chatHeaderPrRow}
+                    data-web-shell-chat-header-pr-row=""
+                  >
+                    {headerPrStatus}
+                  </div>
+                ) : null}
+                </>
               )}
               {!artifactPanelFullscreen &&
                 (managedMode ||

@@ -73,7 +73,7 @@ describe('ChatContextHeader', () => {
     expect(view.querySelectorAll('button')).toHaveLength(1);
   });
 
-  it('renders secondary content beside the title by default', () => {
+  it('renders secondary content beside the title when provided', () => {
     const view = mount({
       secondaryContent: <span data-testid="secondary">PR status</span>,
     });
@@ -82,24 +82,6 @@ describe('ChatContextHeader', () => {
 
     expect(secondary.textContent).toBe('PR status');
     expect(content.className).toContain(styles.contentWithSecondary);
-    expect(view.querySelector('header')!.className).not.toContain(
-      styles.headerSecondaryBelowTitle,
-    );
-  });
-
-  it('places secondary content below the title in compact layouts', () => {
-    const view = mount({
-      secondaryContent: <span data-testid="secondary">PR status</span>,
-      secondaryContentBelowTitle: true,
-    });
-    const header = view.querySelector('header')!;
-    const secondaryRow = view.querySelector(
-      '[data-testid="secondary"]',
-    )!.parentElement!;
-
-    expect(header.className).toContain(styles.headerSecondaryBelowTitle);
-    expect(secondaryRow.className).toContain(styles.secondaryRow);
-    expect(header.lastElementChild).toBe(secondaryRow);
   });
 
   it('renders the location slot only when provided', () => {

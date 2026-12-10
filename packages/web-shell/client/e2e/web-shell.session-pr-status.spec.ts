@@ -63,25 +63,45 @@ test('shows current PR status in the ordinary conversation header and refreshes 
     baseURL: String(testInfo.project.use.baseURL),
   });
   let statusRequestCount = 0;
+  let legacyCatalogRequestCount = 0;
   page.on('request', (request) => {
-    if (
-      request.method() === 'GET' &&
-      new URL(request.url()).pathname === `/session/${sessionId}/status`
-    ) {
+    if (request.method() !== 'GET') return;
+    const url = new URL(request.url());
+    if (url.pathname === `/session/${sessionId}/status`) {
       statusRequestCount += 1;
+    }
+    if (
+      url.pathname.endsWith('/sessions') &&
+      url.searchParams.get('size') === '200'
+    ) {
+      legacyCatalogRequestCount += 1;
     }
   });
   let failStatusRequests = false;
+  let updatedStatusPrs: DaemonSessionPrInfo[] | undefined = undefined;
   await page.route(`**/session/${sessionId}/status*`, async (route) => {
-    if (!failStatusRequests) {
-      await route.fallback();
+    if (failStatusRequests) {
+      await route.fulfill({
+        status: 503,
+        contentType: 'application/json',
+        body: JSON.stringify({ error: 'Injected refresh-only failure' }),
+      });
       return;
     }
-    await route.fulfill({
-      status: 503,
-      contentType: 'application/json',
-      body: JSON.stringify({ error: 'Injected refresh-only failure' }),
-    });
+    if (updatedStatusPrs) {
+      await route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify({
+          sessionId,
+          workspaceCwd,
+          displayName: 'Desktop session PR status',
+          prs: updatedStatusPrs,
+        }),
+      });
+      return;
+    }
+    await route.fallback();
   });
   await page.goto(`/session/${sessionId}?lang=en`);
   await daemon.sse.waitForConnection(sessionId);
@@ -96,6 +116,7 @@ test('shows current PR status in the ordinary conversation header and refreshes 
   await expect(summary).toBeVisible();
   await expect(summary).toContainText('#200 +1');
   await expect(summary).toContainText('Merge conflict');
+  await expect(summary).not.toHaveAttribute('data-web-shell-pr-badge');
   const primaryLabel = summary.locator('[data-pr-summary-status]');
   await expect(primaryLabel).toBeVisible();
   expect(
@@ -107,7 +128,11 @@ test('shows current PR status in the ordinary conversation header and refreshes 
   await expect(page.getByTestId('chat-context-header')).toContainText(
     'Desktop session PR status',
   );
+  // Wait for the initial session-load status + catalog settle before sampling.
+  await expect.poll(() => statusRequestCount).toBeGreaterThanOrEqual(1);
+  await expect.poll(() => legacyCatalogRequestCount).toBeGreaterThanOrEqual(1);
   const statusRequestsBefore = statusRequestCount;
+  const legacyCatalogBefore = legacyCatalogRequestCount;
 
   failStatusRequests = true;
   const failedRefresh = page.waitForResponse(
@@ -146,6 +171,7 @@ test('shows current PR status in the ordinary conversation header and refreshes 
     page.locator('[data-web-shell-session-action-sheet]'),
   ).toHaveCount(0);
   await expect.poll(() => statusRequestCount).toBe(statusRequestsBefore + 1);
+  expect(legacyCatalogRequestCount).toBe(legacyCatalogBefore);
   const desktopScreenshot = testInfo.outputPath('desktop-pr-status.png');
   await page.screenshot({ path: desktopScreenshot });
   await testInfo.attach('desktop-pr-status', {
@@ -155,7 +181,28 @@ test('shows current PR status in the ordinary conversation header and refreshes 
 
   await summary.click();
   await expect(details).toHaveCount(0);
+  const laterObservedAt = new Date(Date.now() + 60_000).toISOString();
+  updatedStatusPrs = [
+    prs[0]!,
+    {
+      ...prs[1]!,
+      activity: {
+        observedAt: laterObservedAt,
+        commentsObservedAt: laterObservedAt,
+        headSha: 'c'.repeat(40),
+        mergeable: 'mergeable',
+        mergeStateStatus: 'clean',
+        checks: 'passing',
+        reviewDecision: 'approved',
+        unresolvedReviewThreads: 0,
+      },
+    },
+  ];
   await summary.click();
   await expect(details).toBeVisible();
   await expect.poll(() => statusRequestCount).toBe(statusRequestsBefore + 2);
+  await expect(summary).toContainText('Ready to merge');
+  await expect(details).toContainText('Ready to merge');
+  // Opening details must not trigger extra 200-row legacy catalog scans.
+  expect(legacyCatalogRequestCount).toBe(legacyCatalogBefore);
 });

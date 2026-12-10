@@ -254,6 +254,7 @@ export class SessionCatalogStore {
     string,
     Set<() => void>
   >();
+  private readonly workspacePageListeners = new Map<string, Set<() => void>>();
   private activeRequests = 0;
   private activeBackgroundRequests = 0;
   private queueSequence = 0;
@@ -322,6 +323,62 @@ export class SessionCatalogStore {
       }
     }
     return displayName;
+  }
+
+  /**
+   * Reads a session summary the catalog already holds, scheduling nothing.
+   * Prefers non-stale pages so a retained stale legacy page never shadows a
+   * freshly synced sidebar page.
+   */
+  peekSessionSummary(
+    sessionId: string,
+    workspaceCwd: string | undefined,
+  ): DaemonSessionSummary | undefined {
+    if (!workspaceCwd) return undefined;
+    let summary: DaemonSessionSummary | undefined;
+    let bestFresh = false;
+    let updatedAt = -Infinity;
+    for (const entry of this.entries.values()) {
+      if (entry.query.workspaceCwd !== workspaceCwd) continue;
+      const candidate = entry.snapshot.page?.sessions.find(
+        (session) =>
+          session.sessionId === sessionId &&
+          (!session.workspaceCwd || session.workspaceCwd === workspaceCwd),
+      );
+      if (!candidate) continue;
+      const candidateFresh = entry.snapshot.stale !== true;
+      const candidateUpdatedAt = entry.snapshot.updatedAt ?? 0;
+      if (
+        !summary ||
+        (candidateFresh && !bestFresh) ||
+        (candidateFresh === bestFresh && candidateUpdatedAt >= updatedAt)
+      ) {
+        summary = candidate;
+        bestFresh = candidateFresh;
+        updatedAt = candidateUpdatedAt;
+      }
+    }
+    return summary;
+  }
+
+  subscribeWorkspacePages(
+    workspaceCwd: string,
+    listener: () => void,
+  ): () => void {
+    let listeners = this.workspacePageListeners.get(workspaceCwd);
+    if (!listeners) {
+      listeners = new Set();
+      this.workspacePageListeners.set(workspaceCwd, listeners);
+    }
+    listeners.add(listener);
+    return () => {
+      const current = this.workspacePageListeners.get(workspaceCwd);
+      if (!current) return;
+      current.delete(listener);
+      if (current.size === 0) {
+        this.workspacePageListeners.delete(workspaceCwd);
+      }
+    };
   }
 
   getEmptySnapshot(): SessionCatalogSnapshot {
@@ -633,10 +690,16 @@ export class SessionCatalogStore {
         return { ...session, ...patch };
       });
       if (!changed) continue;
-      this.setSnapshot(entry, {
-        ...entry.snapshot,
-        page: { ...entry.snapshot.page, sessions },
-      });
+      const notifiesSummaryMetadata =
+        'prs' in patch || 'prsUnreadable' in patch || 'displayName' in patch;
+      this.setSnapshot(
+        entry,
+        {
+          ...entry.snapshot,
+          page: { ...entry.snapshot.page, sessions },
+        },
+        { notifyWorkspacePages: notifiesSummaryMetadata },
+      );
     }
   }
 
@@ -1160,6 +1223,9 @@ export class SessionCatalogStore {
       for (const subscriber of entry.subscribers) subscriber.listener();
       this.resolveWaiters(entry, entry.snapshot.page ?? stagedPage.page);
     }
+    if (entries.length > 0) {
+      this.notifyWorkspacePageListeners(staged.workspaceCwd);
+    }
     return true;
   }
 
@@ -1198,6 +1264,7 @@ export class SessionCatalogStore {
     this.liveSessionsByWorkspace.clear();
     this.liveSessionListeners.clear();
     this.liveSessionObservationListeners.clear();
+    this.workspacePageListeners.clear();
     this.entries.clear();
     this.queue.length = 0;
     this.removeVisibilityListener();
@@ -1416,12 +1483,16 @@ export class SessionCatalogStore {
               entry.acceptedRevision = revision;
               entry.invalidated = false;
               entry.retryAt = undefined;
-              this.setSnapshot(entry, {
-                page,
-                loading: false,
-                stale: false,
-                updatedAt: Date.now(),
-              });
+              this.setSnapshot(
+                entry,
+                {
+                  page,
+                  loading: false,
+                  stale: false,
+                  updatedAt: Date.now(),
+                },
+                { notifyWorkspacePages: true },
+              );
               this.resolveWaiters(entry, page);
             }
           },
@@ -1563,14 +1634,25 @@ export class SessionCatalogStore {
   private setSnapshot(
     entry: CatalogEntry,
     snapshot: SessionCatalogSnapshot,
+    options: { notifyWorkspacePages?: boolean } = {},
   ): void {
     const next = this.applyPendingSessionTitles(
       entry.query.workspaceCwd,
       snapshot,
     );
     if (entry.snapshot === next) return;
+    const pageChanged = entry.snapshot.page !== next.page;
     entry.snapshot = next;
     for (const subscriber of entry.subscribers) subscriber.listener();
+    if (options.notifyWorkspacePages === true && pageChanged) {
+      this.notifyWorkspacePageListeners(entry.query.workspaceCwd);
+    }
+  }
+
+  private notifyWorkspacePageListeners(workspaceCwd: string): void {
+    const listeners = this.workspacePageListeners.get(workspaceCwd);
+    if (!listeners || listeners.size === 0) return;
+    for (const listener of [...listeners]) listener();
   }
 
   private applyPendingSessionTitles(
@@ -1798,5 +1880,29 @@ export function peekSessionCatalogDisplayName(
   return getSessionCatalogStore(client).peekSessionDisplayName(
     sessionId,
     workspaceCwd,
+  );
+}
+
+/** Sync read of a cached session summary; see `SessionCatalogStore.peekSessionSummary`. */
+export function peekSessionCatalogSummary(
+  client: DaemonClient,
+  sessionId: string | undefined,
+  workspaceCwd: string | undefined,
+): DaemonSessionSummary | undefined {
+  if (!sessionId) return undefined;
+  return getSessionCatalogStore(client).peekSessionSummary(
+    sessionId,
+    workspaceCwd,
+  );
+}
+
+export function subscribeSessionCatalogWorkspacePages(
+  client: DaemonClient,
+  workspaceCwd: string,
+  listener: () => void,
+): () => void {
+  return getSessionCatalogStore(client).subscribeWorkspacePages(
+    workspaceCwd,
+    listener,
   );
 }

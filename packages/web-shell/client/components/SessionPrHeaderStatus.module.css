@@ -36,7 +36,13 @@
 }
 
 .summaryCompact {
-  min-height: 34px;
+  min-height: 32px;
+  padding-inline: 10px;
+}
+
+.summaryTerminal {
+  border-color: color-mix(in srgb, var(--border) 55%, transparent);
+  background: transparent;
 }
 
 .summary svg {
@@ -50,6 +56,11 @@
   color: var(--foreground);
   font-variant-numeric: tabular-nums;
   font-weight: 600;
+}
+
+.summaryTerminal .number {
+  color: color-mix(in srgb, var(--foreground) 72%, var(--muted-foreground));
+  font-weight: 500;
 }
 
 .primaryLabel {

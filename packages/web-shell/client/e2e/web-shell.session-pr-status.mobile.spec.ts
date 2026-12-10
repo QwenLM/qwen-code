@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 import type {
   DaemonSessionPrInfo,
   DaemonSessionSummary,
@@ -44,27 +44,47 @@ async function openSession(
     },
   });
   const daemon = await installMockDaemon(page, scenario, { baseURL });
+  let statusRequests = 0;
+  let legacyCatalogRequests = 0;
+  page.on('request', (request) => {
+    if (request.method() !== 'GET') return;
+    const url = new URL(request.url());
+    if (url.pathname === `/session/${sessionId}/status`) {
+      statusRequests += 1;
+    }
+    if (
+      url.pathname.endsWith('/sessions') &&
+      url.searchParams.get('size') === '200'
+    ) {
+      legacyCatalogRequests += 1;
+    }
+  });
   await page.goto(`/session/${sessionId}?lang=en`);
   await daemon.sse.waitForConnection(sessionId);
   await daemon.sendEvent(
     replayCompleteEvent({ sessionId, replayedCount: scenario.events.length }),
   );
-  return daemon;
+  return {
+    daemon,
+    statusRequestCount: () => statusRequests,
+    legacyCatalogRequestCount: () => legacyCatalogRequests,
+  };
 }
 
-function statusRequestCount(
-  daemon: Awaited<ReturnType<typeof installMockDaemon>>,
-  sessionId: string,
-): number {
-  return daemon.requests.filter(
-    (request) =>
-      request.method === 'GET' &&
-      new URL(request.path, 'http://localhost').pathname ===
-        `/session/${sessionId}/status`,
-  ).length;
+async function waitForStableY(locator: Locator): Promise<void> {
+  let previousY: number | undefined;
+  await expect
+    .poll(async () => {
+      const box = await locator.boundingBox();
+      if (!box) return false;
+      const stable = previousY !== undefined && Math.abs(box.y - previousY) < 1;
+      previousY = box.y;
+      return stable;
+    })
+    .toBe(true);
 }
 
-test('opens complete PR details from the in-session header on touch @smoke', async ({
+test('opens complete PR details in the bottom sheet from the in-session header on touch @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -94,7 +114,7 @@ test('opens complete PR details from the in-session header on touch @smoke', asy
       },
     },
   ];
-  const daemon = await openSession(
+  const session = await openSession(
     page,
     String(testInfo.project.use.baseURL),
     sessionId,
@@ -105,6 +125,7 @@ test('opens complete PR details from the in-session header on touch @smoke', asy
   await expect(summary).toBeVisible();
   await expect(summary).toContainText('#200 +1');
   await expect(summary).toContainText('Merge conflict');
+  await expect(summary).not.toHaveAttribute('data-web-shell-pr-badge');
   const primaryLabel = summary.locator('[data-pr-summary-status]');
   await expect(primaryLabel).toBeVisible();
   expect(
@@ -112,87 +133,120 @@ test('opens complete PR details from the in-session header on touch @smoke', asy
       (element) => element.scrollWidth <= element.clientWidth + 1,
     ),
   ).toBe(true);
+
+  // Primary row controls — including the leading hamburger button — must stay
+  // vertically aligned on the first row while the PR strip sits in flow below.
   const lineMetrics = await page.evaluate(() => {
+    const hamburger = document
+      .querySelector('button[aria-label="Toggle menu"]')!
+      .getBoundingClientRect();
     const workspace = document
       .querySelector('[data-testid="chat-header-workspace"]')!
       .getBoundingClientRect();
     const action = document
       .querySelector('[data-web-shell-environment-toggle]')!
       .getBoundingClientRect();
-    const prSummary = document
-      .querySelector('[data-web-shell-session-pr-summary]')!
+    const prRow = document
+      .querySelector('[data-web-shell-chat-header-pr-row]')!
       .getBoundingClientRect();
+    const centerY = (rect: DOMRect) => rect.top + rect.height / 2;
     return {
-      workspaceTop: workspace.top,
-      actionTop: action.top,
-      primaryBottom: Math.max(workspace.bottom, action.bottom),
-      summaryTop: prSummary.top,
+      hamburgerCenterY: centerY(hamburger),
+      workspaceCenterY: centerY(workspace),
+      actionCenterY: centerY(action),
+      primaryBottom: Math.max(
+        hamburger.bottom,
+        workspace.bottom,
+        action.bottom,
+      ),
+      prRowTop: prRow.top,
     };
   });
   expect(
-    Math.abs(lineMetrics.workspaceTop - lineMetrics.actionTop),
-  ).toBeLessThan(1);
-  expect(lineMetrics.summaryTop).toBeGreaterThanOrEqual(
-    lineMetrics.primaryBottom,
+    Math.abs(lineMetrics.hamburgerCenterY - lineMetrics.workspaceCenterY),
+  ).toBeLessThan(2);
+  expect(
+    Math.abs(lineMetrics.workspaceCenterY - lineMetrics.actionCenterY),
+  ).toBeLessThan(2);
+  expect(lineMetrics.prRowTop).toBeGreaterThanOrEqual(
+    lineMetrics.primaryBottom - 1,
   );
-  const requestsBefore = statusRequestCount(daemon, sessionId);
+
+  await expect
+    .poll(() => session.statusRequestCount())
+    .toBeGreaterThanOrEqual(1);
+  await expect
+    .poll(() => session.legacyCatalogRequestCount())
+    .toBeGreaterThanOrEqual(1);
+  const requestsBefore = session.statusRequestCount();
+  const catalogBefore = session.legacyCatalogRequestCount();
 
   await summary.tap();
 
-  const details = page.locator('[data-web-shell-session-details-content]');
-  await expect(details).toBeVisible();
-  await expect(details).toContainText('#200');
-  await expect(details).toContainText('#100');
-  await expect(details).toContainText('CI failing (2)');
-  await expect(details).toContainText(
+  const sheet = page.locator('[data-web-shell-session-action-sheet]');
+  await expect(sheet).toBeVisible();
+  await waitForStableY(sheet);
+  await expect(sheet).toContainText('#200');
+  await expect(sheet).toContainText('#100');
+  await expect(sheet).toContainText('CI failing (2)');
+  await expect(sheet).toContainText(
     'CI / unit with a long readable check name',
   );
-  await expect(details).toContainText('3 unresolved review threads');
+  await expect(sheet).toContainText('3 unresolved review threads');
   await expect(
-    page.locator('[data-web-shell-session-action-sheet]'),
+    page.locator('[data-web-shell-session-details-content]'),
   ).toHaveCount(0);
   await expect
-    .poll(() => statusRequestCount(daemon, sessionId))
+    .poll(() => session.statusRequestCount())
     .toBe(requestsBefore + 1);
-  await details.evaluate((element) => {
-    element.scrollTop = element.scrollHeight;
-  });
-  await expect(
-    details.locator('[data-web-shell-session-id-copy]'),
-  ).toBeVisible();
-  const dialogBox = await details.boundingBox();
-  expect(dialogBox).not.toBeNull();
-  expect(dialogBox!.x).toBeGreaterThanOrEqual(0);
-  expect(dialogBox!.y).toBeGreaterThanOrEqual(0);
-  expect(dialogBox!.x + dialogBox!.width).toBeLessThanOrEqual(390);
-  expect(dialogBox!.y + dialogBox!.height).toBeLessThanOrEqual(844);
-  await expect(details).toHaveCSS('opacity', '1');
+  expect(session.legacyCatalogRequestCount()).toBe(catalogBefore);
+
+  // Opening the bottom sheet must keep the top PR conclusion visible instead
+  // of auto-scrolling down to the session-ID copy button.
+  const scroller = sheet.locator(
+    '[data-web-shell-session-action-sheet-scroll]',
+  );
+  expect(await scroller.evaluate((element) => element.scrollTop)).toBe(0);
+
+  const sheetBox = await sheet.boundingBox();
+  expect(sheetBox).not.toBeNull();
+  expect(sheetBox!.x).toBeGreaterThanOrEqual(0);
+  expect(sheetBox!.y).toBeGreaterThanOrEqual(0);
+  expect(sheetBox!.x + sheetBox!.width).toBeLessThanOrEqual(390);
+  expect(sheetBox!.y + sheetBox!.height).toBeLessThanOrEqual(844);
+  await expect(sheet).toHaveCSS('opacity', '1');
   expect(
     await page.evaluate(() => ({
       width: document.documentElement.clientWidth,
       scrollWidth: document.documentElement.scrollWidth,
     })),
   ).toEqual({ width: 390, scrollWidth: 390 });
-  const mobileDetailsScreenshot = testInfo.outputPath(
-    'mobile-pr-status-details.png',
+
+  const mobileSheetScreenshot = testInfo.outputPath(
+    'mobile-pr-status-sheet.png',
   );
-  await page.screenshot({ path: mobileDetailsScreenshot });
-  await testInfo.attach('mobile-pr-status-details', {
-    path: mobileDetailsScreenshot,
+  await page.screenshot({ path: mobileSheetScreenshot });
+  await testInfo.attach('mobile-pr-status-sheet', {
+    path: mobileSheetScreenshot,
     contentType: 'image/png',
   });
 
-  await summary.tap();
-  await expect(details).toHaveCount(0);
+  await scroller.evaluate((element) => {
+    element.scrollTop = element.scrollHeight;
+  });
+  await expect(sheet.locator('[data-web-shell-session-id-copy]')).toBeVisible();
+
+  await sheet.getByRole('button', { name: /^close$/i }).tap();
+  await expect(sheet).toHaveCount(0);
   await expect(summary).toBeFocused();
 });
 
-test('keeps pending status reachable across a compact-to-wide resize @smoke', async ({
+test('keeps pending status readable at 320px, hides when keyboard occludes, and switches cleanly to desktop popover @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 740 });
   const sessionId = 'session-pr-header-resize';
-  const daemon = await openSession(
+  const session = await openSession(
     page,
     String(testInfo.project.use.baseURL),
     sessionId,
@@ -214,6 +268,7 @@ test('keeps pending status reachable across a compact-to-wide resize @smoke', as
     ],
   );
   const summary = page.locator('[data-web-shell-session-pr-summary]');
+  const prRow = page.locator('[data-web-shell-chat-header-pr-row]');
   await expect(summary).toBeVisible();
   await expect(summary).toContainText('#201');
   await expect(summary).toContainText('Checks pending');
@@ -236,23 +291,53 @@ test('keeps pending status reachable across a compact-to-wide resize @smoke', as
     contentType: 'image/png',
   });
 
-  const requestsBefore = statusRequestCount(daemon, sessionId);
-  await summary.tap();
-  const details = page.locator('[data-web-shell-session-details-content]');
-  await expect(details).toBeVisible();
-  await expect(details).toContainText('Checks pending');
+  // Soft-keyboard occlusion hides the compact PR subrow to preserve space and
+  // restores the primary row's bottom border; dismissing restores the subrow.
+  const headerRow = page.locator('[class*="chatHeaderRow"]').first();
+  await expect(headerRow).toHaveCSS('border-bottom-color', 'rgba(0, 0, 0, 0)');
+  await page.evaluate(() => {
+    document
+      .querySelector('[data-web-shell-root]')!
+      .setAttribute('data-visual-viewport-occluded', '');
+  });
+  await expect(prRow).toBeHidden();
+  await expect(headerRow).not.toHaveCSS(
+    'border-bottom-color',
+    'rgba(0, 0, 0, 0)',
+  );
+  await page.evaluate(() => {
+    document
+      .querySelector('[data-web-shell-root]')!
+      .removeAttribute('data-visual-viewport-occluded');
+  });
+  await expect(prRow).toBeVisible();
+  await expect(headerRow).toHaveCSS('border-bottom-color', 'rgba(0, 0, 0, 0)');
+
   await expect
-    .poll(() => statusRequestCount(daemon, sessionId))
+    .poll(() => session.statusRequestCount())
+    .toBeGreaterThanOrEqual(1);
+  const requestsBefore = session.statusRequestCount();
+  await summary.tap();
+  const sheet = page.locator('[data-web-shell-session-action-sheet]');
+  await expect(sheet).toBeVisible();
+  await expect(sheet).toContainText('Checks pending');
+  await expect
+    .poll(() => session.statusRequestCount())
     .toBe(requestsBefore + 1);
+
+  // Resizing across the compact boundary dismisses the sheet and never leaves
+  // both overlays mounted together.
   await page.setViewportSize({ width: 1100, height: 800 });
-  await expect(summary).toBeVisible();
-  await expect(summary).toContainText('Checks pending');
-  await page.keyboard.press('Escape');
+  await expect(sheet).toHaveCount(0);
+  await expect(prRow).toHaveCount(0);
+  const details = page.locator('[data-web-shell-session-details-content]');
   await expect(details).toHaveCount(0);
 
+  await expect(summary).toBeVisible();
   await summary.click();
   await expect(details).toBeVisible();
   await expect(details).toContainText('Checks pending');
+  await expect(sheet).toHaveCount(0);
   await page.keyboard.press('Escape');
   await expect(details).toHaveCount(0);
   await expect(summary).toBeFocused();
@@ -285,22 +370,33 @@ test('keeps the original compact header when a session has no bound PR @smoke', 
 
   const header = page.getByTestId('chat-context-header');
   await expect(header).toBeVisible();
+  await expect(page.locator('[data-web-shell-chat-header-pr-row]')).toHaveCount(
+    0,
+  );
   await expect(page.locator('[data-web-shell-session-pr-summary]')).toHaveCount(
     0,
   );
-  expect(
-    await header.evaluate((element) => getComputedStyle(element).marginBottom),
-  ).toBe('0px');
   const lineMetrics = await page.evaluate(() => {
+    const hamburger = document
+      .querySelector('button[aria-label="Toggle menu"]')!
+      .getBoundingClientRect();
     const workspace = document
       .querySelector('[data-testid="chat-header-workspace"]')!
       .getBoundingClientRect();
     const action = document
       .querySelector('[data-web-shell-environment-toggle]')!
       .getBoundingClientRect();
-    return { workspaceTop: workspace.top, actionTop: action.top };
+    const centerY = (rect: DOMRect) => rect.top + rect.height / 2;
+    return {
+      hamburgerCenterY: centerY(hamburger),
+      workspaceCenterY: centerY(workspace),
+      actionCenterY: centerY(action),
+    };
   });
   expect(
-    Math.abs(lineMetrics.workspaceTop - lineMetrics.actionTop),
-  ).toBeLessThan(1);
+    Math.abs(lineMetrics.hamburgerCenterY - lineMetrics.workspaceCenterY),
+  ).toBeLessThan(2);
+  expect(
+    Math.abs(lineMetrics.workspaceCenterY - lineMetrics.actionCenterY),
+  ).toBeLessThan(2);
 });

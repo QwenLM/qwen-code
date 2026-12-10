@@ -11,6 +11,8 @@ import {
   getSessionCatalogQueryKey,
   loadSessionCatalogOnce,
   peekSessionCatalogDisplayName,
+  peekSessionCatalogSummary,
+  subscribeSessionCatalogWorkspacePages,
   type SessionCatalogQuery,
 } from './session-catalog-store';
 
@@ -464,6 +466,202 @@ describe('SessionCatalogStore', () => {
     expect(
       peekSessionCatalogDisplayName(client, undefined, '/work'),
     ).toBeUndefined();
+    expect(peekSessionCatalogSummary(client, 's1', '/work')?.displayName).toBe(
+      'Named',
+    );
+    expect(peekSessionCatalogSummary(client, 's1', '/other')).toBeUndefined();
+    expect(
+      peekSessionCatalogSummary(client, undefined, '/work'),
+    ).toBeUndefined();
+  });
+
+  it('notifies workspace page listeners only when a page changes and stops after unsubscribe', async () => {
+    const pageListener = vi.fn();
+    const otherWorkspaceListener = vi.fn();
+    const unsubscribe = store.subscribeWorkspacePages('/work', pageListener);
+    const unsubscribeOther = store.subscribeWorkspacePages(
+      '/other',
+      otherWorkspaceListener,
+    );
+
+    const first = deferred<DaemonSessionListPage>();
+    legacy.mockReturnValueOnce(first.promise);
+    const target = query('/work');
+    const unsubQuery = store.subscribe(target, vi.fn(), { autoLoad: true });
+    // Loading state flip without a page must not fire workspace page listeners.
+    expect(pageListener).not.toHaveBeenCalled();
+
+    first.resolve({
+      ...page('s1'),
+      sessions: [
+        {
+          sessionId: 's1',
+          workspaceCwd: '/work',
+          prs: [
+            {
+              number: 42,
+              url: 'https://github.com/example/repo/pull/42',
+              state: 'open',
+            },
+          ],
+        },
+      ],
+    });
+    await flushMicrotasks();
+    expect(pageListener).toHaveBeenCalledTimes(1);
+    expect(otherWorkspaceListener).not.toHaveBeenCalled();
+    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(42);
+
+    // Marking stale alone must not fire page listeners.
+    store.invalidateWorkspace('/work', { background: true });
+    expect(pageListener).toHaveBeenCalledTimes(1);
+
+    // Volatile live-state updates must not fire workspace page listeners
+    // either (otherwise unrelated active sessions would re-render App every 2s).
+    store.applyLiveState('/work', [
+      {
+        sessionId: 's1',
+        workspaceCwd: '/work',
+        clientCount: 2,
+        hasActivePrompt: true,
+        updatedAt: '2026-12-10T06:05:00.000Z',
+      },
+    ]);
+    expect(pageListener).toHaveBeenCalledTimes(1);
+
+    // Fresh non-stale pages take precedence over retained stale pages even when
+    // the stale page carries a strictly newer timestamp.
+    const freshTarget: SessionCatalogQuery = {
+      ...query('/work'),
+      options: { ...query('/work').options, pageSize: 20 },
+    };
+    legacy.mockResolvedValueOnce({
+      ...page('s1'),
+      sessions: [
+        {
+          sessionId: 's1',
+          workspaceCwd: '/work',
+          prs: [
+            {
+              number: 99,
+              url: 'https://github.com/example/repo/pull/99',
+              state: 'merged',
+            },
+          ],
+        },
+      ],
+    });
+    const unsubFresh = store.subscribe(freshTarget, vi.fn(), {
+      autoLoad: true,
+    });
+    await flushMicrotasks();
+    expect(pageListener).toHaveBeenCalledTimes(2);
+    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(99);
+
+    // Advance time, load a newer legacy page, and mark only that legacy page
+    // stale: peek must still prefer the older-timestamp non-stale page (#99).
+    await vi.advanceTimersByTimeAsync(1_000);
+    const newerStaleTarget: SessionCatalogQuery = {
+      ...query('/work'),
+      options: { ...query('/work').options, pageSize: 50 },
+    };
+    legacy.mockResolvedValueOnce({
+      ...page('s1'),
+      sessions: [
+        {
+          sessionId: 's1',
+          workspaceCwd: '/work',
+          prs: [
+            {
+              number: 88,
+              url: 'https://github.com/example/repo/pull/88',
+              state: 'open',
+            },
+          ],
+        },
+      ],
+    });
+    const unsubStale = store.subscribe(newerStaleTarget, vi.fn(), {
+      autoLoad: true,
+    });
+    await flushMicrotasks();
+    expect(pageListener).toHaveBeenCalledTimes(3);
+    // Before marking stale, the strictly newer fresh page (#88) wins.
+    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(88);
+    // Failing a refresh on newerStaleTarget marks ONLY that later-inserted,
+    // newer-timestamp entry stale while freshTarget stays fresh with an older
+    // updatedAt; peekSessionSummary must still prefer freshTarget (#99).
+    legacy.mockRejectedValueOnce(new Error('HTTP 503'));
+    await expect(store.refresh(newerStaleTarget)).rejects.toThrow('HTTP 503');
+    expect(store.getSnapshot(newerStaleTarget).stale).toBe(true);
+    expect(store.getSnapshot(freshTarget).stale).toBe(false);
+    expect(
+      (store.getSnapshot(newerStaleTarget).updatedAt ?? 0) >
+        (store.getSnapshot(freshTarget).updatedAt ?? 0),
+    ).toBe(true);
+    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(99);
+    unsubStale();
+    unsubFresh();
+
+    // Coordinated commitWorkspaceRefresh must notify listeners once.
+    const callsBeforeCommit = pageListener.mock.calls.length;
+    legacy.mockResolvedValue({
+      ...page('s1'),
+      sessions: [
+        {
+          sessionId: 's1',
+          workspaceCwd: '/work',
+          prs: [
+            {
+              number: 100,
+              url: 'https://github.com/example/repo/pull/100',
+              state: 'open',
+            },
+          ],
+        },
+      ],
+    });
+    const staged = await store.stageWorkspaceRefresh('/work', {
+      background: true,
+    });
+    expect(store.commitWorkspaceRefresh(staged)).toBe(true);
+    expect(pageListener).toHaveBeenCalledTimes(callsBeforeCommit + 1);
+    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(100);
+
+    unsubscribe();
+    unsubscribeOther();
+    unsubQuery();
+
+    const callsAfterUnsub = pageListener.mock.calls.length;
+    const second = deferred<DaemonSessionListPage>();
+    legacy.mockReturnValueOnce(second.promise);
+    const unsubQuery2 = store.subscribe(target, vi.fn(), { autoLoad: true });
+    second.resolve(page('s1'));
+    await flushMicrotasks();
+    expect(pageListener).toHaveBeenCalledTimes(callsAfterUnsub);
+    unsubQuery2();
+  });
+
+  it('delegates workspace page subscriptions through the client helper', async () => {
+    const client = {
+      listWorkspaceSessionsPage: vi.fn().mockResolvedValue(page('s2')),
+      workspaceByCwd: vi.fn(),
+    } as unknown as DaemonClient;
+    const onPage = vi.fn();
+    const unsubscribe = subscribeSessionCatalogWorkspacePages(
+      client,
+      '/work',
+      onPage,
+    );
+    const loaded = loadSessionCatalogOnce(client, query('/work'));
+    await vi.advanceTimersByTimeAsync(0);
+    await loaded;
+
+    expect(onPage).toHaveBeenCalledTimes(1);
+    expect(peekSessionCatalogSummary(client, 's2', '/work')?.sessionId).toBe(
+      's2',
+    );
+    unsubscribe();
   });
 
   it('shares an automatic request and preserves page metadata', async () => {
