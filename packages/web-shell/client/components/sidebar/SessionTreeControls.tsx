@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Fragment, useCallback, useMemo, type ReactNode } from 'react';
+import { Fragment, useCallback, useMemo, useRef, type ReactNode } from 'react';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -406,6 +406,11 @@ export function useHeaderParentSession(options: {
     ordinaryWorkspaces,
     onOpen,
   } = options;
+  // Callers pass an inline closure. Keeping it out of the memo deps avoids
+  // re-walking every cached catalog page on each parent render (streaming
+  // re-renders the app many times per second).
+  const onOpenRef = useRef(onOpen);
+  onOpenRef.current = onOpen;
   return useMemo(
     () =>
       resolveHeaderParentSession({
@@ -418,7 +423,8 @@ export function useHeaderParentSession(options: {
         lockedWorkspaceCwd,
         ordinaryWorkspaces,
         t,
-        onOpen,
+        onOpen: (sessionId, workspaceCwd, artifactCount) =>
+          onOpenRef.current(sessionId, workspaceCwd, artifactCount),
       }),
     [
       client,
@@ -428,7 +434,6 @@ export function useHeaderParentSession(options: {
       currentSessionSummary,
       enabled,
       lockedWorkspaceCwd,
-      onOpen,
       ordinaryWorkspaces,
       t,
     ],

@@ -10,6 +10,7 @@ import {
   SessionTreeToggleButton,
   canOpenParentWorkspace,
   resolveHeaderParentSession,
+  useHeaderParentSession,
   useParentSessionDetails,
 } from './SessionTreeControls';
 import { useSessionTree } from './useSessionTree';
@@ -515,5 +516,62 @@ describe('useParentSessionDetails workspace boundary', () => {
     expect(view.querySelector('button')!.getAttribute('data-openable')).toBe(
       'false',
     );
+  });
+});
+
+describe('useHeaderParentSession memo stability', () => {
+  const child = makeSession('child', {
+    workspaceCwd: '/ws-a',
+    parentSessionId: 'parent',
+  });
+  let latest: { label: string; onOpen: () => void } | undefined;
+  // Mirror production: the app memoizes both of these, so only the inline
+  // onOpen closure changes between renders.
+  const stableConnection = { sessionId: 'child', workspaceCwd: '/ws-a' };
+  const stableWorkspaces = [{ cwd: '/ws-a', trusted: true }];
+
+  function HeaderHarness({
+    onOpen,
+  }: {
+    onOpen: (
+      sessionId: string,
+      workspaceCwd: string | undefined,
+      artifactCount?: number,
+    ) => void;
+  }) {
+    latest = useHeaderParentSession({
+      enabled: true,
+      connection: stableConnection,
+      currentSessionSummary: child,
+      client: undefined,
+      lockedWorkspaceCwd: undefined,
+      ordinaryWorkspaces: stableWorkspaces,
+      onOpen,
+    });
+    return <span>{latest?.label}</span>;
+  }
+
+  it('keeps the resolved breadcrumb identity across renders with a fresh inline closure', () => {
+    const first = vi.fn();
+    mount(<HeaderHarness onOpen={first} />);
+    const firstResult = latest;
+    expect(firstResult?.label).toBe('Parent session');
+
+    // A new closure instance each render must not invalidate the memo, which
+    // would re-walk every cached catalog page on every app render.
+    const second = vi.fn();
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <HeaderHarness onOpen={second} />
+        </I18nProvider>,
+      );
+    });
+    expect(latest).toBe(firstResult);
+
+    // The stable wrapper must still dispatch to the newest closure.
+    act(() => latest!.onOpen());
+    expect(second).toHaveBeenCalledWith('parent', '/ws-a', undefined);
+    expect(first).not.toHaveBeenCalled();
   });
 });
