@@ -824,21 +824,20 @@ export async function removeWorkspaceManifestDeclarationEntry(params: {
   ) => string;
   onManifestUpdated?: (manifest: WorkspaceExtensionsManifest | null) => void;
 }): Promise<ExtensionStoreSnapshot | null> {
-  const { manifest } = readWorkspaceExtensionsManifest(params.workspacePath);
-  const found = findWorkspaceExtensionDeclaration(manifest, params.name);
-  if (!found) return null;
-  const id = params.resolveId(
-    found.name,
-    found.declaration,
+  // The manifest write is the commit point: remove the declaration first so a
+  // failed write preserves both the declaration and its host-local
+  // configuration, then clear the store overrides and workspace settings.
+  const removed = await removeWorkspaceExtensionDeclaration(
     params.workspacePath,
+    params.name,
   );
-  // Clear the store overrides before removing the declaration so a store
-  // mutation failure does not leave the selection permanently removed while
-  // the operation reports failure and stale host-local bindings remain.
+  if (!removed) return null;
+  const { name: removedName, declaration, manifest } = removed;
+  const id = params.resolveId(removedName, declaration, params.workspacePath);
   const snapshot =
     await params.extensionStore.clearDeclarationWorkspaceOverrides(
       id,
-      found.name,
+      removedName,
       params.workspacePath,
     );
   if (params.clearLocalSettings) {
@@ -847,16 +846,12 @@ export async function removeWorkspaceManifestDeclarationEntry(params: {
       params.workspacePath,
     );
     await fsp.rm(envPath, { force: true }).catch(() => undefined);
-    await clearWorkspaceExtensionSettings(found.name, id, {
+    await clearWorkspaceExtensionSettings(removedName, id, {
       workspaceDir: params.workspacePath,
       workspaceEnvFilePath: envPath,
     }).catch(() => undefined);
   }
-  const removed = await removeWorkspaceExtensionDeclaration(
-    params.workspacePath,
-    params.name,
-  );
-  params.onManifestUpdated?.(removed?.manifest ?? manifest);
+  params.onManifestUpdated?.(manifest);
   return snapshot;
 }
 

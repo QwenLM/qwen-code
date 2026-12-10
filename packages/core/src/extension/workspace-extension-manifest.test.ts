@@ -99,7 +99,7 @@ describe('workspace-extension-manifest', () => {
     expect(result.manifest).toEqual(manifest);
   });
 
-  it('keeps a declaration when the store mutation fails during uninstall', async () => {
+  it('removes the declaration before clearing store overrides, so a store mutation failure still removes the declaration', async () => {
     const ws = await makeTempDir('qwen-ws-uninstall-fail-');
     await writeWorkspaceExtensionsManifest(ws, {
       version: 1,
@@ -128,8 +128,34 @@ describe('workspace-extension-manifest', () => {
       }),
     ).rejects.toThrow('store write failed');
 
+    // The manifest write is the commit point, so a store mutation failure
+    // after it does not resurrect the declaration.
     const after = readWorkspaceExtensionsManifest(ws);
-    expect(after.manifest?.extensions['foo']).toBeDefined();
+    expect(after.manifest?.extensions['foo']).toBeUndefined();
+  });
+
+  it('leaves the store overrides untouched when there is no declaration to remove', async () => {
+    const ws = await makeTempDir('qwen-ws-uninstall-missing-');
+    await writeWorkspaceExtensionsManifest(ws, {
+      version: 1,
+      extensions: {},
+    });
+
+    const store = {
+      clearDeclarationWorkspaceOverrides: vi.fn(),
+    } as unknown as ExtensionStore;
+
+    const result = await removeWorkspaceManifestDeclarationEntry({
+      name: 'foo',
+      workspacePath: ws,
+      clearLocalSettings: true,
+      extensionStore: store,
+      resolveId: (_name, _declaration, _workspacePath) =>
+        'npm:default:foo@9.9.9',
+    });
+
+    expect(result).toBeNull();
+    expect(store.clearDeclarationWorkspaceOverrides).not.toHaveBeenCalled();
   });
 
   it('rejects embedded credentials, credentialPersistence, snapshot sources, unsupported versions, and duplicate names', () => {
