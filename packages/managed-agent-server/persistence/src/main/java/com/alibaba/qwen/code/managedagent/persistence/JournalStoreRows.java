@@ -236,7 +236,15 @@ final class JournalStoreRows {
     /** A committed resource of this transaction's Session, verified. */
     StoredResource storedResource(String tenantId,
             String workspaceId, String sessionId, String resourceId) {
-        ResourceRow resource = findResource(tenantId, sessionId, resourceId, LockMode.NONE);
+        return storedResource(tenantId, workspaceId, sessionId, resourceId, null);
+    }
+
+    // held is the row this transaction locked or inserted, which no other
+    // writer can change before it ends; without one the row is read.
+    StoredResource storedResource(String tenantId, String workspaceId,
+            String sessionId, String resourceId, ResourceRow held) {
+        ResourceRow resource = held != null ? held
+                : findResource(tenantId, sessionId, resourceId, LockMode.NONE);
         if (resource == null) {
             // The identity hash used to find a row whose tenant column was later
             // moved, and requireResourceScope refused it as a foreign Session.

@@ -18,6 +18,8 @@ import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -221,25 +223,27 @@ final class JournalResourceWrites {
                 request.byteLength(), request.digest());
     }
 
-    void commitResources(String tenantId,
+    // Answers each resource's row as this transaction holds it: locked when
+    // it already existed, or as inserted.
+    Map<String, JournalStoreRows.ResourceRow> commitResources(String tenantId,
             String sessionId, CommitTransactionRequest request,
             long revision, Timestamp now,
             List<ValidatedResource> resources) {
         String ownerRef = ManagedIdentityRefs.ref(ManagedIdentityRefs.OWNER_REF_BYTES, tenantId, sessionId);
-        Set<String> resourceIds = new HashSet<>();
+        // Commits of different Sessions run concurrently, and a locking read
+        // of a missing key would gap-lock the shared unique index so that two
+        // Sessions inserting into one gap deadlock. Probe first, all ids in
+        // one plain read; lock only a row that exists (a record lock), and let
+        // the unique key decide a racing insert.
+        Set<String> present = presentResourceIds(tenantId, sessionId, resources);
+        Map<String, JournalStoreRows.ResourceRow> held = new HashMap<>();
         for (ValidatedResource input : resources) {
             CommitResource resource = input.resource();
-            if (!resourceIds.add(resource.resourceId())) {
+            if (held.containsKey(resource.resourceId())) {
                 throw JournalStoreRows.invalid("resources contains a duplicate resourceId.");
             }
-            // Commits of different Sessions run concurrently, and a locking
-            // read of a missing key would gap-lock the shared unique index so
-            // that two Sessions inserting into one gap deadlock. Probe first;
-            // lock only a row that exists (a record lock), and let the unique
-            // key decide a racing insert.
-            JournalStoreRows.ResourceRow existing = storeRows.findResource(tenantId, sessionId,
-                    resource.resourceId(), LockMode.NONE);
-            if (existing != null || input.bytes() == null) {
+            JournalStoreRows.ResourceRow existing = null;
+            if (present.contains(resource.resourceId()) || input.bytes() == null) {
                 // A miss without bytes fails below and inserts nothing.
                 existing = storeRows.findResource(tenantId, sessionId, resource.resourceId());
             }
@@ -263,6 +267,12 @@ final class JournalResourceWrites {
                                     + " missing.");
                 }
                 existing = insertResource(tenantId, sessionId, request, now, input);
+                if (existing == null) {
+                    held.put(resource.resourceId(), new JournalStoreRows.ResourceRow(tenantId,
+                            request.workspaceId(), sessionId, resource.resourceId(), resource.kind(),
+                            resource.schemaVersion(), resource.byteLength(), resource.digest(), "MYSQL_INLINE",
+                            input.bytes(), null, null, null, "REFERENCED", null, null));
+                }
             }
             if (existing != null) {
                 JournalStoreRows.requireResourceScope(existing, tenantId,
@@ -278,6 +288,7 @@ final class JournalResourceWrites {
                             "A resourceId was reused with different"
                                     + " content metadata.");
                 }
+                held.put(resource.resourceId(), existing);
             }
             jdbc.update(
                     "INSERT INTO ma_resource_ref (owner_kind, owner_ref,"
@@ -293,6 +304,19 @@ final class JournalResourceWrites {
                     resource.resourceId(),
                     now.getTime());
         }
+        return held;
+    }
+
+    private Set<String> presentResourceIds(String tenantId, String sessionId,
+            List<ValidatedResource> resources) {
+        if (resources.isEmpty()) {
+            return Set.of();
+        }
+        List<Object> arguments = new ArrayList<>(List.of(tenantId, sessionId));
+        resources.forEach(input -> arguments.add(input.resource().resourceId()));
+        return new HashSet<>(jdbc.queryForList("SELECT resource_id FROM ma_resource WHERE tenant_id = ?"
+                + " AND session_id = ? AND resource_id IN (" + AgentStoreRows.placeholders(resources.size()) + ")",
+                String.class, arguments.toArray()));
     }
 
     // Inserts a new resource and answers null, or, when another writer
