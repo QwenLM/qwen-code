@@ -103,6 +103,9 @@ function makeVote(overrides: Partial<PermissionVote> = {}): PermissionVote {
     optionId: overrides.optionId ?? 'proceed_once',
     receivedAtMs: overrides.receivedAtMs ?? 1_000_010,
     fromLoopback: overrides.fromLoopback ?? false,
+    ...(overrides.rejectionReason !== undefined
+      ? { rejectionReason: overrides.rejectionReason }
+      : {}),
   };
 }
 
@@ -894,6 +897,45 @@ describe('MultiClientPermissionMediator — consensus', () => {
       tally: 2,
     });
   });
+
+  it.each([undefined, 'Ask the user first.'])(
+    'preserves a rejection reason at quorum (final reason: %s)',
+    async (finalReason) => {
+      const { mediator } = makeMediator(
+        'consensus',
+        new Set(['client_A', 'client_B']),
+      );
+      const pending = mediator.request(makeRecord(), 5_000);
+      const rejectionReason = 'Use a read-only operation.';
+      mediator.vote(
+        makeVote({
+          clientId: 'client_C',
+          optionId: 'reject_once',
+          rejectionReason: 'Ignore this ineligible vote.',
+        }),
+      );
+      mediator.vote(
+        makeVote({
+          clientId: 'client_A',
+          optionId: 'reject_once',
+          rejectionReason,
+        }),
+      );
+      mediator.vote(
+        makeVote({
+          clientId: 'client_B',
+          optionId: 'reject_once',
+          rejectionReason: finalReason,
+        }),
+      );
+
+      await expect(pending).resolves.toEqual({
+        kind: 'option',
+        optionId: 'reject_once',
+        rejectionReason: finalReason ?? rejectionReason,
+      });
+    },
+  );
 
   it('keeps the original vote on idempotent re-vote (no tally change, no partial_vote re-emit)', async () => {
     const { mediator, events } = makeMediator(

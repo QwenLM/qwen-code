@@ -439,6 +439,7 @@ describe('runAcpToolBatch', () => {
       setApprovalMode: vi.fn(),
       getLlmClient: () => ({ recordCompletedToolCall }),
       isEventBusAgentLoopEnabled,
+      getToolRegistry: () => ({ getTool: () => undefined }),
       getToolOutputBatchBudget,
     };
     host = {
@@ -1175,6 +1176,97 @@ describe('runAcpToolBatch', () => {
     expect(
       recordToolResult.mock.calls.map(([parts]) => parts).flat(),
     ).toContainEqual(parentResult);
+  });
+
+  it('preserves a nested rejection reason when reconstructing the parent result at the deadline', async () => {
+    vi.useFakeTimers();
+    const turn = new AbortController();
+    const rejected = deferred<void>();
+    const stalled = deferred<[]>();
+    const agent = {
+      ...read,
+      name: ToolNames.AGENT,
+      args: { subagent_type: 'explore' },
+    };
+    const eventEmitter = new EventEmitter();
+    const reason = 'Leave the workspace as is.';
+    requestPermission.mockResolvedValue({
+      outcome: { outcome: 'cancelled' },
+      _meta: { 'qwen-code/rejectionReason': reason },
+    });
+    batch.execute = async (_requests, signal, hooks) => {
+      hooks.beforeLaunch(agent, []);
+      batch.options.onToolCallsUpdate([
+        {
+          status: 'executing',
+          request: agent,
+          invocation: { ...invocation, eventEmitter },
+        },
+      ]);
+      const cancelled = new Promise<void>((resolve) =>
+        signal.addEventListener('abort', () => resolve(), { once: true }),
+      );
+      eventEmitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, {
+        subagentId: 'child',
+        round: 1,
+        callId: 'nested_call',
+        name: ToolNames.SHELL,
+        description: 'Shell permission',
+        args: {},
+        confirmationDetails: {
+          type: 'info',
+          title: 'Shell permission',
+          prompt: 'Allow shell?',
+        },
+        respond: vi.fn().mockResolvedValue(undefined),
+        timestamp: Date.now(),
+      });
+      await cancelled;
+      batch.options.onToolCallsUpdate([
+        {
+          status: 'cancelled',
+          request: agent,
+          response: response(agent, {
+            responseParts: [
+              {
+                functionResponse: {
+                  id: agent.callId,
+                  name: agent.name,
+                  response: { error: 'Agent cancelled.' },
+                },
+              },
+            ],
+          }),
+        },
+      ]);
+      rejected.resolve();
+      return stalled.promise;
+    };
+
+    const running = runOnKernel([agent], turn.signal);
+    try {
+      await Promise.race([
+        rejected.promise,
+        running.then(() => {
+          throw new Error('Batch returned before the nested rejection settled');
+        }),
+      ]);
+      turn.abort();
+      await vi.advanceTimersByTimeAsync(CANCEL_SETTLEMENT_CAP_MS);
+      const result = await running;
+      expect(result.stop).toBe('cancelled');
+      expect(result.parts[0]?.functionResponse?.response).toEqual({
+        error: `Agent cancelled.\nRejection reason: ${reason}`,
+      });
+      expect(
+        recordToolResult.mock.calls.map(([parts]) => parts).flat(),
+      ).toContainEqual(result.parts[0]);
+    } finally {
+      turn.abort();
+      stalled.resolve([]);
+      await running;
+      vi.useRealTimers();
+    }
   });
 
   it('stops the batch at a call whose plan approval went stale before its launch', async () => {

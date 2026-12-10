@@ -26999,7 +26999,7 @@ describe('createAcpSessionBridge', () => {
         label: 'control characters',
         metadata: {
           rejectionReason:
-            '  \u001b[31mUse read-only mode.\u001b[0m\n No writes.  ',
+            '  \u001b[31mUse read-only mode.\u001b[0m\r\nNo writes.  ',
         },
         expected: 'Use read-only mode. No writes.',
       },

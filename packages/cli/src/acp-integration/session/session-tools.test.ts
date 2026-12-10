@@ -4910,8 +4910,8 @@ describe('Session', () => {
         ]);
         expect(result.parts[0]?.functionResponse?.response).toEqual({
           error:
-            reason ??
-            `Tool "${core.ToolNames.SHELL}" was canceled by the user.`,
+            `Tool "${core.ToolNames.SHELL}" was canceled by the user.` +
+            (reason ? ` Reason: ${reason}` : ''),
         });
         expect(result.parts[1]?.functionResponse?.response).toEqual({
           error:

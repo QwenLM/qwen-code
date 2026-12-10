@@ -26,7 +26,9 @@ export function readPermissionRejectionReason(
     response._meta?.[PERMISSION_REJECTION_REASON_META_KEY] ??
     response._meta?.['rejectionReason'];
   const trimmed =
-    typeof reason === 'string' ? stripAnsiAndControl(reason).trim() : '';
+    typeof reason === 'string'
+      ? stripAnsiAndControl(reason.replace(/[\r\n\t]+/g, ' ')).trim()
+      : '';
   if (!trimmed) return undefined;
   if (trimmed.length <= MAX_PERMISSION_REJECTION_REASON_CHARS) return trimmed;
 

@@ -19623,18 +19623,23 @@ export class Session implements SessionContext {
               };
               const stopAfterPermissionCancel = (
                 message?: string,
-                opts?: { skipPersistence?: boolean },
+                opts?: {
+                  skipPersistence?: boolean;
+                  isRejectionReason?: boolean;
+                },
               ) => {
                 // Host refusals are automatic policy decisions, not user cancels.
                 const isHostRefusal =
                   this.config.getSessionSourceType?.() === 'agent-host';
                 if (!isHostRefusal) onStopAfterPermissionCancel?.();
+                const notice = isHostRefusal
+                  ? `Tool "${toolName}" requires approval, which is unavailable on this read-only Agent Host.`
+                  : `Tool "${toolName}" was canceled by the user.`;
                 return earlyErrorResponse(
                   new Error(
-                    message ??
-                      (isHostRefusal
-                        ? `Tool "${toolName}" requires approval, which is unavailable on this read-only Agent Host.`
-                        : `Tool "${toolName}" was canceled by the user.`),
+                    opts?.isRejectionReason && message !== undefined
+                      ? `${notice} Reason: ${message}`
+                      : (message ?? notice),
                   ),
                   toolName,
                   {
@@ -19893,7 +19898,10 @@ export class Session implements SessionContext {
                   // as an error.
                   return stopAfterPermissionCancel(
                     confirmationPayload?.cancelMessage,
-                    skipPersistence ? { skipPersistence: true } : undefined,
+                    {
+                      skipPersistence,
+                      isRejectionReason: rejectionReason !== undefined,
+                    },
                   );
                 }
                 case ToolConfirmationOutcome.ProceedOnce:

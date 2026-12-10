@@ -306,6 +306,7 @@ interface MediatorPending {
   readonly resolve: (resolution: PermissionResolution) => void;
   /** Per-option vote sets for `consensus`; empty for other policies. */
   readonly tallies: Map<string /*optionId*/, Set<string /*clientId*/>>;
+  readonly rejectionReasonsByOption: Map<string, string>;
   /** Snapshot of eligible voters for `consensus`; empty for others. */
   readonly votersAtIssue: ReadonlySet<string>;
   /** Mediator-internal — do not read or write from outside the class. */
@@ -441,6 +442,7 @@ export class MultiClientPermissionMediator implements PermissionMediator {
         timeoutMs,
         resolve,
         tallies: new Map(),
+        rejectionReasonsByOption: new Map(),
         votersAtIssue,
         timer: undefined,
         consensusQuorumCapNoted: false,
@@ -830,12 +832,25 @@ export class MultiClientPermissionMediator implements PermissionMediator {
 
     const quorum = this.consensusQuorumFor(pending);
     if (bucket.size >= quorum) {
-      return this.resolveWithVote(pending, vote, {
-        type: 'consensus-quorum',
-        resolvedOptionId: vote.optionId,
-        quorum,
-        tally: bucket.size,
-      });
+      return this.resolveWithVote(
+        pending,
+        vote,
+        {
+          type: 'consensus-quorum',
+          resolvedOptionId: vote.optionId,
+          quorum,
+          tally: bucket.size,
+        },
+        vote.rejectionReason ??
+          pending.rejectionReasonsByOption.get(vote.optionId),
+      );
+    }
+
+    if (
+      vote.rejectionReason !== undefined &&
+      !pending.rejectionReasonsByOption.has(vote.optionId)
+    ) {
+      pending.rejectionReasonsByOption.set(vote.optionId, vote.rejectionReason);
     }
 
     const outcome: PermissionVoteOutcome = {
@@ -934,6 +949,7 @@ export class MultiClientPermissionMediator implements PermissionMediator {
     pending: MediatorPending,
     vote: PermissionVote,
     decisionReason: PermissionDecisionReason,
+    rejectionReason = vote.rejectionReason,
   ): PermissionVoteOutcome {
     const outcome: PermissionVoteOutcome = {
       kind: 'resolved',
@@ -948,9 +964,7 @@ export class MultiClientPermissionMediator implements PermissionMediator {
         kind: 'option',
         optionId: vote.optionId,
         ...(vote.metadata ? { metadata: vote.metadata } : {}),
-        ...(vote.rejectionReason !== undefined
-          ? { rejectionReason: vote.rejectionReason }
-          : {}),
+        ...(rejectionReason !== undefined ? { rejectionReason } : {}),
       },
       decisionReason,
       vote.clientId,
