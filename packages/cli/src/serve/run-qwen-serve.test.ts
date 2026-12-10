@@ -7436,6 +7436,74 @@ exec ${JSON.stringify(realGit)} "$@"
       await handle.close();
     }
   });
+
+  it('triggers detached-session reclamation from the 5s metrics sampler in observe mode but not off mode', async () => {
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'qws-mp-')));
+    const baseMem = process.memoryUsage();
+    vi.spyOn(process, 'memoryUsage').mockReturnValue({
+      ...baseMem,
+      rss: 1024 * 1024 * 1024 * 1024,
+      heapUsed: baseMem.heapUsed,
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const observeRelease = vi.fn(async () => {});
+      const observeBridge = {
+        ...makeRuntimeBridge(),
+        releaseDetachedRetainedSessions: observeRelease,
+      };
+      const observeHandle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace: tmpDir,
+          maxSessions: 1,
+          memoryPressureMode: 'observe',
+          serveWebShell: false,
+        },
+        {
+          bridge: observeBridge,
+          daemonLogBaseDir: path.join(tmpDir, 'debug-observe'),
+        },
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(observeRelease).toHaveBeenCalled();
+      } finally {
+        await observeHandle.close();
+      }
+
+      const offRelease = vi.fn(async () => {});
+      const offBridge = {
+        ...makeRuntimeBridge(),
+        releaseDetachedRetainedSessions: offRelease,
+      };
+      const offHandle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace: tmpDir,
+          maxSessions: 1,
+          memoryPressureMode: 'off',
+          serveWebShell: false,
+        },
+        {
+          bridge: offBridge,
+          daemonLogBaseDir: path.join(tmpDir, 'debug-off'),
+        },
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(offRelease).not.toHaveBeenCalled();
+      } finally {
+        await offHandle.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('runQwenServe paired execution engines', () => {
@@ -15770,7 +15838,7 @@ describe('runQwenServe runtime startup failures', () => {
           writerIdleTimeoutMs: 60_000,
           channelIdleTimeoutMs: 0,
           sessionIdleTimeoutMs: 1_800_000,
-          sessionPromptSettledCloseGraceMs: 0,
+          sessionPromptSettledCloseGraceMs: 90_000,
           acpConnectionCap: null,
           memory: expect.objectContaining({ enforced: false }),
         },

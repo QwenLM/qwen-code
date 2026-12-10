@@ -95,6 +95,7 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // environment and the parity suites' spawned child env are unaffected.
   'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
   'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+  'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
   // The name-only lock is a deployment policy. A project that wants it sets
   // tools.workflowNameOnly, which a workspace may only turn on; a project
   // .env must not be able to unset the operator's exported value.
