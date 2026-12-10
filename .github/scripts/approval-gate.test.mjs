@@ -90,6 +90,25 @@ function extractIndentedMap(yaml, keyRegex) {
   return entries;
 }
 
+function extractStepEnv(yaml, stepName) {
+  const lines = yaml.split('\n');
+  const nameIdx = lines.findIndex((line) =>
+    line.includes(`name: '${stepName}'`),
+  );
+  assert.notEqual(nameIdx, -1, `missing step '${stepName}'`);
+  let endIdx = lines.length;
+  for (let i = nameIdx + 1; i < lines.length; i += 1) {
+    if (/^ {6}- /.test(lines[i])) {
+      endIdx = i;
+      break;
+    }
+  }
+  return extractIndentedMap(
+    lines.slice(nameIdx, endIdx).join('\n'),
+    /^ {8}env:\s*$/,
+  );
+}
+
 describe('isExcludedBot', () => {
   it('excludes qwen-*-bot accounts and GitHub Bots', () => {
     for (const user of [
@@ -1140,6 +1159,33 @@ describe('workflow wiring', () => {
     );
     assert.match(gateYml, /sparse-checkout: '\.github\/scripts'/);
     assert.match(gateYml, /persist-credentials: false/);
+    assert.match(gateYml, /set-safe-directory: false/);
+
+    // The checkout that fetches the trusted gate script now runs on the reused
+    // pool workspace. The reset above deletes .git, but a re-planted
+    // .git/config or a global ~/.gitconfig survives it, so the checkout itself
+    // must pin the same git/HOME hardening as the other credential-bearing
+    // pool lanes (qwen-pr-safety-precheck.yml).
+    const checkoutEnv = extractStepEnv(gateYml, 'Checkout trusted scripts');
+    assert.equal(
+      checkoutEnv.PATH,
+      "'/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'",
+    );
+    assert.equal(checkoutEnv.HOME, "'/dev/null'");
+    assert.equal(checkoutEnv.GIT_CONFIG_GLOBAL, "'/dev/null'");
+    assert.equal(checkoutEnv.GIT_CONFIG_SYSTEM, "'/dev/null'");
+    assert.equal(checkoutEnv.GIT_CONFIG_COUNT, "'3'");
+    assert.equal(checkoutEnv.GIT_CONFIG_KEY_0, "'core.hooksPath'");
+    assert.equal(checkoutEnv.GIT_CONFIG_VALUE_0, "'/dev/null'");
+    assert.equal(checkoutEnv.GIT_CONFIG_KEY_1, "'core.fsmonitor'");
+    assert.equal(checkoutEnv.GIT_CONFIG_VALUE_1, "'false'");
+    assert.equal(checkoutEnv.GIT_CONFIG_KEY_2, "'safe.directory'");
+    assert.equal(checkoutEnv.GIT_CONFIG_VALUE_2, "'${{ github.workspace }}'");
+    assert.equal(checkoutEnv.GIT_CONFIG_PARAMETERS, "''");
+    assert.equal(checkoutEnv.GIT_EXEC_PATH, "''");
+    assert.equal(checkoutEnv.GIT_TEMPLATE_DIR, "'/dev/null'");
+    assert.equal(checkoutEnv.GIT_DIR, "'${{ github.workspace }}/.git'");
+    assert.equal(checkoutEnv.GIT_WORK_TREE, "'${{ github.workspace }}'");
     assert.equal(
       runsOnExpression(gateYml),
       "${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]'') || fromJSON(''[\"ubuntu-latest\"]'') }}",
@@ -1155,7 +1201,7 @@ describe('workflow wiring', () => {
       `\${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'action_required' && (startsWith(github.event.workflow_run.display_title, 'Approval gate #') || github.event.workflow_run.pull_requests[0].number != null)) }}`,
     );
 
-    const stepEnv = extractIndentedMap(gateYml, /^ {8}env:\s*$/);
+    const stepEnv = extractStepEnv(gateYml, 'Post approval status');
     const scriptEnvReads = [
       ...new Set(
         [...scriptSrc.matchAll(/\bprocess\.env\.([A-Z0-9_]+)\b/g)].map(
