@@ -16463,9 +16463,47 @@ describe('LlmChat', async () => {
     it('should cap recovery attempts at MAX_OUTPUT_RECOVERY_ATTEMPTS (3)', async () => {
       // Every stream is text + MAX_TOKENS (no functionCall).
       streamMock().mockImplementation(async () => truncated('x'));
-      await drain(await sendPro('infinite loop test', 'prompt-recovery-cap'));
+      const events = await collect(
+        await sendPro('infinite loop test', 'prompt-recovery-cap'),
+      );
       // 1 initial + 1 escalation + 3 recovery.
       expectStreamCalls(5);
+      expect(events.at(-1)).toMatchObject({
+        type: StreamEventType.CHUNK,
+        value: { candidates: [{ finishReason: FinishReason.MAX_TOKENS }] },
+      });
+    });
+
+    it('discards deferred tool calls before retrying a recovery stream', async () => {
+      vi.useFakeTimers();
+      serveStreams(
+        truncated('initial'),
+        truncated('escalated'),
+        streamThenThrow(
+          [
+            modelChunk([
+              fnCall('read_file', { path: '/tmp/r.txt' }, 'abandoned-read'),
+            ]),
+          ],
+          new InvalidStreamError(
+            'Invalid continuation stream.',
+            'NO_FINISH_REASON',
+          ),
+        ),
+        textStream(' recovered'),
+      );
+
+      const events = await collectStreamWithFakeTimers(
+        await sendPro('essay', 'prompt-recovery-discard-tool'),
+        15_000,
+      );
+
+      expectStreamCalls(4);
+      expect(eventsOfType(events, StreamEventType.RETRY)).toHaveLength(3);
+      expect(
+        someChunk(events, (parts) => parts.some((part) => part.functionCall)),
+      ).toBe(false);
+      expect(hasChunkText(events, ' recovered')).toBe(true);
     });
 
     it('should pop dangling recovery message and preserve truncation when recovery throws', async () => {

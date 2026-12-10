@@ -583,6 +583,15 @@ describe('runNonInteractive', () => {
       vi.mocked(mockConfig.getOutputFormat).mockReturnValue(format);
       const turn = new Turn({} as LlmChat, 'truncated');
       turn.finishReason = FinishReason.MAX_TOKENS;
+      if (format === OutputFormat.TEXT) {
+        mockMonitorRegistry.setNotificationCallback.mockImplementation((cb) => {
+          cb?.('Monitor update', 'Monitor event', {
+            monitorId: 'mon-partial',
+            status: 'running',
+            eventCount: 1,
+          });
+        });
+      }
       mockLlmClient.sendMessageStream.mockReturnValueOnce(
         createStreamFromEvents(
           [
@@ -599,6 +608,12 @@ describe('runNonInteractive', () => {
         ),
       );
 
+      mockLlmClient.sendMessageStream.mockReturnValueOnce(
+        createStreamFromEvents([
+          { type: LlmEventType.Content, value: 'Monitor reply' },
+        ]),
+      );
+
       await expect(
         runNonInteractive(mockConfig, mockSettings, 'test', 'truncated'),
       ).resolves.toBe(1);
@@ -606,7 +621,8 @@ describe('runNonInteractive', () => {
       const message = 'Response truncated due to token limits.';
       if (format === OutputFormat.TEXT) {
         expect(processStderrSpy).toHaveBeenCalledWith(`${message}\n`);
-        expect(processStdoutSpy).not.toHaveBeenCalled();
+        expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
+        expect(processStdoutSpy.mock.calls).toEqual([['Partial answer\n']]);
       } else {
         const frames = processStdoutSpy.mock.calls.flatMap(
           ([chunk]) => JSON.parse(String(chunk)) as CLIMessage | CLIMessage[],
@@ -12771,6 +12787,48 @@ describe('runNonInteractive', () => {
       expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
     });
 
+    it.each([OutputFormat.TEXT, OutputFormat.JSON])(
+      'reports truncation instead of missing structured output in %s mode',
+      async (format) => {
+        setupMetricsMock();
+        vi.mocked(mockConfig.getJsonSchema).mockReturnValue({ type: 'object' });
+        vi.mocked(mockConfig.getOutputFormat).mockReturnValue(format);
+        const turn = new Turn({} as LlmChat, 'truncated-with-schema');
+        turn.finishReason = FinishReason.MAX_TOKENS;
+        mockLlmClient.sendMessageStream.mockReturnValueOnce(
+          createStreamFromEvents(
+            [{ type: LlmEventType.Content, value: 'Partial prose' }],
+            turn,
+          ),
+        );
+
+        await expect(
+          runNonInteractive(
+            mockConfig,
+            mockSettings,
+            'test',
+            'truncated-with-schema',
+          ),
+        ).resolves.toBe(1);
+
+        const message = 'Response truncated due to token limits.';
+        if (format === OutputFormat.TEXT) {
+          expect(processStdoutSpy).not.toHaveBeenCalled();
+          expect(processStderrSpy).toHaveBeenCalledWith(message + '\n');
+        } else {
+          const frames = JSON.parse(
+            String(processStdoutSpy.mock.calls.at(-1)?.[0]),
+          );
+          expect(frames.at(-1)).toMatchObject({
+            type: 'result',
+            is_error: true,
+            error: { message },
+          });
+          expect(frames.at(-1)).not.toHaveProperty('structured_result');
+        }
+      },
+    );
+
     it('reports truncation when structured_output succeeds in the truncated foreground round', async () => {
       useSharedLoopWithModToolHooks();
       vi.mocked(mockConfig.getJsonSchema).mockReturnValue({
@@ -13842,6 +13900,11 @@ describe('runNonInteractive', () => {
       // Two stream calls: main + drain reply. structured_output executed
       // exactly once (during drain).
       expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
+      const drainPromptId = mockLlmClient.sendMessageStream.mock.calls[1]?.[2];
+      expect(drainPromptId).toMatch(/^prompt-drain-struct\/automatic\//);
+      expect(endInteractionSpanSpy).toHaveBeenCalledWith('ok', {
+        promptId: drainPromptId,
+      });
       expect(mockCoreExecuteToolCall).toHaveBeenCalledTimes(1);
       const drainCallArg = mockCoreExecuteToolCall.mock.calls[0][1] as {
         name: string;

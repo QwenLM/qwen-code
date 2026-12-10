@@ -250,8 +250,10 @@ qwen -p "Write a Python script" --output-format stream-json --include-partial-me
 A one-shot headless run exits with code `1` if its final answer is cut off
 by the model’s output token limit and automatic recovery does not complete
 the answer. In text mode, the CLI reports
-`Response truncated due to token limits.` on stderr. JSON and stream-JSON
-report the same message in a terminal `result` with `is_error: true` and
+`Response truncated due to token limits.` on stderr. Any partial answer
+from the final foreground turn goes to stdout. With `--json-schema`,
+stdout stays empty in text mode. JSON and stream-JSON report the same
+message in a terminal `result` with `is_error: true` and
 `subtype: error_during_execution`. A successfully recovered answer exits
 with code `0`.
 

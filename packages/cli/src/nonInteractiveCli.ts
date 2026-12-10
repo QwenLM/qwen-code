@@ -94,7 +94,10 @@ import {
   type PartListUnion,
 } from '@google/genai';
 import type { CLIUserMessage, PermissionMode } from './nonInteractive/types.js';
-import type { JsonOutputAdapterInterface } from './nonInteractive/io/BaseJsonOutputAdapter.js';
+import {
+  extractTextFromBlocks,
+  type JsonOutputAdapterInterface,
+} from './nonInteractive/io/BaseJsonOutputAdapter.js';
 import { JsonOutputAdapter } from './nonInteractive/io/JsonOutputAdapter.js';
 import { StreamJsonOutputAdapter } from './nonInteractive/io/StreamJsonOutputAdapter.js';
 import type { ControlService } from './nonInteractive/control/ControlService.js';
@@ -1891,6 +1894,7 @@ export async function runNonInteractive(
       // text" error: the user/operator gets a hint of what the model
       // actually said instead of a static, context-free message.
       let plainTextPreview = '';
+      let foregroundRoundText = '';
       const PLAIN_TEXT_PREVIEW_LIMIT = 200;
       let loopDetected = false;
       let loopDetectedMessage = formatLoopDetectedMessage(undefined);
@@ -1907,6 +1911,7 @@ export async function runNonInteractive(
       // path already finalized monitors before reaching here.
       const emitStructuredResult = async (
         errorMessage: string | undefined,
+        { fromDrain = false }: { fromDrain?: boolean } = {},
       ): Promise<0 | 1> => {
         await modTurn?.complete();
         const isError = errorMessage !== undefined;
@@ -1930,8 +1935,10 @@ export async function runNonInteractive(
               'tool_call',
             );
           }
-          endActiveInteraction('ok');
         }
+        // A valid drain reply completed its own interaction even if the
+        // foreground truncation makes the overall command fail.
+        if (!isError || fromDrain) endActiveInteraction('ok');
         await failClosedActiveGoalTurn(
           'Headless Goal ended with structured output',
           GOAL_PAUSE_REASON_HEADLESS_RUN_ENDED,
@@ -2104,8 +2111,8 @@ export async function runNonInteractive(
        * directly (it's session-scoped on purpose: whichever turn
        * captures it terminates the run). The caller is responsible for
        * acting on a non-undefined `structuredSubmission` after the
-       * helper returns (main-turn → emitStructuredSuccess(); drain-turn
-       * → return so the post-drain code emits success).
+       * helper returns (the foreground and drain paths both use
+       * emitStructuredResult, including any foreground truncation).
        */
       // Fresh map per call today; copy so a future cached accessor cannot
       // turn this run's cross-turn recording into shared-state mutation.
@@ -2318,7 +2325,12 @@ export async function runNonInteractive(
             },
             onRoundEnd: () => {
               captureActiveInteractionOwner();
-              adapter.finalizeAssistantMessage();
+              const message = adapter.finalizeAssistantMessage();
+              if (scope.tracksPreview && outputFormat === OutputFormat.TEXT) {
+                foregroundRoundText = extractTextFromBlocks(
+                  message.message.content,
+                );
+              }
               totalApiDurationMs += Date.now() - roundStartedAt;
             },
             nextRound: scope.nextRound,
@@ -2428,6 +2440,7 @@ export async function runNonInteractive(
       // the rest of the run (R8-F2).
       let teammateTurnActive = false;
       let truncationError: string | undefined;
+      let truncatedForegroundText: string | undefined;
       while (true) {
         // Drain pending teammate messages into the conversation.
         // sendMessageStream only reads currentMessages[0].parts,
@@ -2653,6 +2666,8 @@ export async function runNonInteractive(
               result.turn?.finishReason === FinishReason.MAX_TOKENS
                 ? 'Response truncated due to token limits.'
                 : undefined;
+            truncatedForegroundText =
+              truncationError === undefined ? undefined : foregroundRoundText;
             if (truncationError !== undefined && !teammateTurnActive) {
               endActiveInteraction('error', {
                 errorMessage: truncationError,
@@ -3175,7 +3190,9 @@ export async function runNonInteractive(
           // foreground submissions, including any existing truncation error.
           if (structuredSubmission !== undefined) {
             // Awaited, so the run's finally closes the Mods after it.
-            return await emitStructuredResult(truncationError);
+            return await emitStructuredResult(truncationError, {
+              fromDrain: true,
+            });
           }
 
           // --json-schema contract: the model MUST terminate via the
@@ -3212,6 +3229,9 @@ export async function runNonInteractive(
             apiDurationMs: totalApiDurationMs,
             numTurns: turnCount,
             errorMessage,
+            ...(!config.getJsonSchema() && truncatedForegroundText
+              ? { partialText: truncatedForegroundText }
+              : {}),
             usage,
             stats,
           });

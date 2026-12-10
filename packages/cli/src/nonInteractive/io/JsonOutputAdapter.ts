@@ -122,6 +122,8 @@ export class JsonOutputAdapter
 
     if (this.config.getOutputFormat() === 'text') {
       if (resultMessage.is_error) {
+        if (options.partialText)
+          process.stdout.write(options.partialText + '\n');
         process.stderr.write(`${resultMessage.error?.message || ''}\n`);
       } else {
         process.stdout.write(`${resultMessage.result}\n`);
