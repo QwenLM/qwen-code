@@ -60,21 +60,23 @@ describe('verify-session-scan-helper triggers on its own parity battery', () => 
   // or a disabling `if` leaves every text assertion green while the battery
   // stops gating anything.
   it('runs the battery step as a blocking, unconditional step', () => {
-    const steps = Object.values(parsed.jobs).flatMap((job) => job.steps ?? []);
-    const batterySteps = steps.filter(
-      (step) =>
-        typeof step.run === 'string' && step.run.includes(`node ${BATTERY} `),
-    );
+    const jobs = Object.values(parsed.jobs);
+    const batterySteps = jobs
+      .flatMap((job) => job.steps ?? [])
+      .filter(
+        (step) =>
+          typeof step.run === 'string' && step.run.includes(`node ${BATTERY} `),
+      );
     expect(batterySteps).toHaveLength(1);
     const [step] = batterySteps;
-    expect(step['continue-on-error']).not.toBe(true);
-    const condition = step.if;
-    if (condition !== undefined) {
-      expect(String(condition).trim().toLowerCase()).not.toBe('false');
-      expect(String(condition).replace(/\s/g, '').toLowerCase()).not.toBe(
-        '${{false}}',
-      );
-    }
+    // Require the keys to be absent rather than testing for a falsy value:
+    // Actions evaluates `${{ true }}` and any real condition, and a job-level
+    // key makes the whole lane advisory just as a step-level one does.
+    expect(step['continue-on-error']).toBeUndefined();
+    expect(step.if).toBeUndefined();
+    const job = jobs.find((j) => (j.steps ?? []).includes(step));
+    expect(job['continue-on-error']).toBeUndefined();
+    expect(job.if).toBeUndefined();
   });
 
   it('carries no inline node -e payload in any run step', () => {
