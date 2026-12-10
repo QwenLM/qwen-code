@@ -21,6 +21,7 @@ import {
   mockGoalRuntime,
   boundGoalHost,
   mockConfirmingTool,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -126,6 +127,7 @@ describe('Session', () => {
     });
 
     it('requires explicit approval in YOLO even with an allow rule, then applies after acknowledgement exactly once', async () => {
+      pinLegacyLoop();
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
       mockConfig.getPermissionManager = vi.fn().mockReturnValue({
         isToolEnabled: vi.fn().mockResolvedValue(true),
@@ -204,6 +206,7 @@ describe('Session', () => {
     it.each(['plan', 'default'])(
       'revokes an approved Goal after entering Plan, even if the final mode is %s',
       async (finalMode) => {
+        pinLegacyLoop();
         const config = useRealApprovalState();
         mockChat.sendMessageStream = vi
           .fn()
@@ -261,6 +264,7 @@ describe('Session', () => {
     });
 
     it('pauses a Goal when Plan mode begins during creation persistence', async () => {
+      pinLegacyLoop();
       useRealApprovalState();
       mockGoalRuntime.dispatch.mockImplementationOnce(async () => {
         await session.setMode({ sessionId: 'test-session-id', modeId: 'plan' });
@@ -327,6 +331,7 @@ describe('Session', () => {
     });
 
     it('applies an approved proposal when a sibling permission is rejected', async () => {
+      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(
@@ -378,6 +383,7 @@ describe('Session', () => {
     it.each(['reject', 'cancel'] as const)(
       'does not create a Goal after permission %s',
       async (outcome) => {
+        pinLegacyLoop();
         vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
           outcome:
             outcome === 'reject'
@@ -395,6 +401,7 @@ describe('Session', () => {
     );
 
     it('discards approval when the acknowledgement fails', async () => {
+      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(proposalStream())
@@ -435,6 +442,7 @@ describe('Session', () => {
     });
 
     it('does not apply after cancellation while the Goal runtime loads', async () => {
+      pinLegacyLoop();
       let finishRuntimeLoad!: () => void;
       const runtimeLoad = new Promise<core.GoalRuntime>((resolve) => {
         finishRuntimeLoad = () =>
@@ -470,6 +478,7 @@ describe('Session', () => {
     });
 
     it('pauses a Goal if cancellation arrives while its creation is persisted', async () => {
+      pinLegacyLoop();
       let completeCreate!: () => void;
       const gate = new Promise<void>((resolve) => {
         completeCreate = resolve;
@@ -498,6 +507,7 @@ describe('Session', () => {
     });
 
     it('attributes a close during Goal creation to session disposal', async () => {
+      pinLegacyLoop();
       let completeCreate!: () => void;
       const gate = new Promise<void>((resolve) => {
         completeCreate = resolve;
@@ -528,6 +538,7 @@ describe('Session', () => {
     });
 
     it('reports when the approved proposal no longer matches the Goal', async () => {
+      pinLegacyLoop();
       mockGoalRuntime.getSnapshot.mockReturnValue({
         v: 2,
         activity: 'idle',
@@ -578,6 +589,7 @@ describe('Session', () => {
     });
 
     it('reports when applying the approved proposal fails', async () => {
+      pinLegacyLoop();
       mockGoalRuntime.dispatch.mockRejectedValueOnce(
         new Error('goal journal unavailable'),
       );
@@ -598,6 +610,7 @@ describe('Session', () => {
     });
 
     it('holds a cancelled Goal when pause persistence fails, then permits a user pause and resume', async () => {
+      pinLegacyLoop();
       const goal = {
         goalId: 'approved-goal',
         revision: 1,
@@ -707,6 +720,7 @@ describe('Session', () => {
     });
 
     it('does not settle a proposal owned by another turn', async () => {
+      pinLegacyLoop();
       mockConfig.setPendingGoalProposal = vi.fn((proposal) => {
         pending = { ...proposal, turnKey: 'another-turn' };
         return true;
@@ -717,6 +731,7 @@ describe('Session', () => {
     });
 
     it('does not start a Goal when a protective Stop-hook cap returns end_turn', async () => {
+      pinLegacyLoop();
       mockConfig.getStopHookBlockingCap = vi.fn().mockReturnValue(1);
       mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
       mockConfig.hasHooksForEvent = vi.fn((event) => event === 'Stop');
@@ -760,6 +775,7 @@ describe('Session', () => {
     });
 
     it('does not start a Goal when a queued prompt takes priority', async () => {
+      pinLegacyLoop();
       const internals = session as unknown as {
         todoStopGuardQueuedPromptPriority: boolean;
       };
@@ -801,6 +817,7 @@ describe('Session', () => {
     });
 
     it('does not start a Goal when an empty drain yields to a queued prompt', async () => {
+      pinLegacyLoop();
       const internals = session as unknown as {
         todoStopGuard: DaemonTodoStopGuard;
       };
@@ -832,6 +849,7 @@ describe('Session', () => {
     });
 
     it('does not start a Goal when a guard continuation yields to a queued prompt before sending', async () => {
+      pinLegacyLoop();
       const internals = session as unknown as {
         todoStopGuard: DaemonTodoStopGuard;
       };
@@ -884,6 +902,7 @@ describe('Session', () => {
     });
 
     it('does not start a Goal when a guard continuation stops on an unreliable queue drain', async () => {
+      pinLegacyLoop();
       const internals = session as unknown as {
         todoStopGuard: DaemonTodoStopGuard;
       };
@@ -924,6 +943,7 @@ describe('Session', () => {
     });
 
     it('does not start a Goal when a queued prompt claims the guard continuation at send time', async () => {
+      pinLegacyLoop();
       const internals = session as unknown as {
         todoStopGuard: DaemonTodoStopGuard;
       };
@@ -976,6 +996,7 @@ describe('Session', () => {
     });
 
     it('does not start a Goal when the Todo Stop Guard is exhausted', async () => {
+      pinLegacyLoop();
       const internals = session as unknown as {
         todoStopGuard: {
           decide: () => {
@@ -1001,6 +1022,7 @@ describe('Session', () => {
     });
 
     it('discards approval when new user input is injected after the tool result', async () => {
+      pinLegacyLoop();
       vi.mocked(mockClient.extMethod).mockImplementation(async (method) => {
         if (method === 'craft/drainMidTurnQueue' && pending) {
           return {
