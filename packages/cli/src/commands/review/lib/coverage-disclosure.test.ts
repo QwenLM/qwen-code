@@ -62,7 +62,15 @@ describe('coverage-disclosure helpers', () => {
     });
   });
 
-  it('emits no opener when nothing is certified and no gaps remain', () => {
+  it('emits no opener when coverage is certified and no gaps remain', () => {
     expect(buildCoverageOpener(false, false)).toBeUndefined();
+  });
+
+  it('lets nothing-certified win over partial gaps', () => {
+    expect(buildCoverageOpener(true, true)).toEqual({
+      keep: 1,
+      en: '⚠️ This run could not certify that any of this diff was reviewed.',
+      zh: '⚠️ 本次运行无法证明这个 diff 的任何部分经过了审查。',
+    });
   });
 });
