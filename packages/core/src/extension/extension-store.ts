@@ -573,21 +573,33 @@ function setLegacyPathActivation(
   policy.legacyPathRules = rules;
 }
 
-function clearWorkspaceActivation(
+function hasLegacyPathMatch(
   policy: ExtensionPolicy,
   workspacePath: string,
-  canonicalWorkspace = canonicalizeWorkspacePath(workspacePath),
-): void {
+  canonicalWorkspace: string,
+): boolean {
   const legacyCandidates = [
     normalizeRulePath(workspacePath),
     normalizeRulePath(canonicalWorkspace),
   ];
-  const legacyMatches = (policy.legacyPathRules ?? []).some((rule) => {
+  return (policy.legacyPathRules ?? []).some((rule) => {
     const override = Override.fromFileRule(rule);
     return legacyCandidates.some((candidate) =>
       override.matchesPath(candidate),
     );
   });
+}
+
+function clearWorkspaceActivation(
+  policy: ExtensionPolicy,
+  workspacePath: string,
+  canonicalWorkspace = canonicalizeWorkspacePath(workspacePath),
+): void {
+  const legacyMatches = hasLegacyPathMatch(
+    policy,
+    workspacePath,
+    canonicalWorkspace,
+  );
   const hadWorkspaceBinding = Object.hasOwn(
     policy.workspaceOverrides,
     canonicalWorkspace,
@@ -2302,7 +2314,23 @@ export class ExtensionStore {
     identity: ExtensionIdentity,
     workspacePath: string,
   ): Promise<ExtensionStoreSnapshot> {
+    assertIdentity(identity);
     const workspace = canonicalizeWorkspacePath(workspacePath);
+    const existing = await this.readSnapshot();
+    const policy = existing.extensions[identity.id];
+    if (policy && !policy.declarationOnly && policy.name === identity.name) {
+      const legacyMatches = hasLegacyPathMatch(
+        policy,
+        workspacePath,
+        workspace,
+      );
+      const alreadyCleared = legacyMatches
+        ? policy.workspaceOverrides[workspace] === 'inherit'
+        : !Object.hasOwn(policy.workspaceOverrides, workspace);
+      if (alreadyCleared) {
+        return existing;
+      }
+    }
     return await this.mutate(
       identity,
       (policy) => {

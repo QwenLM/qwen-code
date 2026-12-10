@@ -1769,4 +1769,53 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     );
     expect((await mgr.getExtensionStoreSnapshot()).extensions).toEqual({});
   });
+
+  it('keeps an idempotent sync read-only on the store even while a turn lease is active', async () => {
+    const { sourcesDir, wsMain, makeManager } = await setupHarness();
+    const src = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+    const mgr = await makeManager(wsMain);
+    await install(mgr, wsMain, src);
+
+    const before = await mgr.getExtensionStoreSnapshot();
+    const release = await mgr.acquireTurnExtensionLease(before.generation);
+    try {
+      const result = await mgr.syncWorkspaceExtensions();
+      expect(result.installed).toEqual([]);
+      expect(result.alreadyPresent).toEqual(['foo']);
+    } finally {
+      await release();
+    }
+    const after = await mgr.getExtensionStoreSnapshot();
+    expect(after.generation).toBe(before.generation);
+  });
+
+  it('rejects sync when a declared link resolves to an extension with a different name', async () => {
+    const { wsMain, makeManager } = await setupHarness();
+    const extDir = path.join(wsMain, 'plugins', 'actual-foo');
+    await fs.mkdir(extDir, { recursive: true });
+    await fs.writeFile(
+      path.join(extDir, 'qwen-extension.json'),
+      JSON.stringify({ name: 'actual-foo', version: '1.0.0' }),
+    );
+    await writeWorkspaceExtensionsManifest(wsMain, {
+      version: 1,
+      extensions: {
+        'declared-bar': {
+          source: { type: 'link', source: './plugins/actual-foo' },
+          versionKey: 'link:./plugins/actual-foo',
+        },
+      },
+    });
+
+    const mgr = await makeManager(wsMain);
+    await expect(mgr.syncWorkspaceExtensions()).rejects.toThrow(
+      /Integrity mismatch for "declared-bar"/i,
+    );
+    const snapshot = await mgr.getExtensionStoreSnapshot();
+    const committed = Object.values(snapshot.extensions).find(
+      (entry) => entry.name === 'actual-foo',
+    );
+    expect(committed?.declarationOwned).toBeUndefined();
+    expect(committed?.workspaceOverrides).toEqual({});
+  });
 });

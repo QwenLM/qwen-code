@@ -985,6 +985,12 @@ export async function syncWorkspaceManifestDeclarations<
     const expectedId = params.resolveExpectedId(name, metadata);
     let extension = loadedById.get(expectedId);
     if (extension) {
+      if (extension.name.toLowerCase() !== name.toLowerCase()) {
+        mismatch ??= new Error(
+          `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to extension "${extension.name}".`,
+        );
+        continue;
+      }
       alreadyPresent.push(name);
     } else {
       try {
@@ -995,7 +1001,10 @@ export async function syncWorkspaceManifestDeclarations<
       } catch (error) {
         const committed = params.extractCommittedWarnings(error);
         if (!committed) throw error;
-        if (committed.identity.id !== expectedId) {
+        if (
+          committed.identity.id !== expectedId ||
+          committed.identity.name.toLowerCase() !== name.toLowerCase()
+        ) {
           await rollbackMismatchedInstall(committed.identity);
           mismatch ??= new Error(
             `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to a different artifact.`,
@@ -1017,7 +1026,10 @@ export async function syncWorkspaceManifestDeclarations<
         if (committedExtension) installed.push(committedExtension);
         continue;
       }
-      if (extension.id !== expectedId) {
+      if (
+        extension.id !== expectedId ||
+        extension.name.toLowerCase() !== name.toLowerCase()
+      ) {
         await rollbackMismatchedInstall(extension);
         mismatch ??= new Error(
           `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to a different artifact.`,
