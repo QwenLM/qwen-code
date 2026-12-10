@@ -289,6 +289,7 @@ describe('Session', () => {
       });
 
       it('does not drop a route-B send using a stale route-A token count after a model switch (#9529)', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         // ACP model switches keep the same LlmChat instance, so only the
         // route identity changes — the chat-instance reset in the session's
@@ -468,6 +469,7 @@ describe('Session', () => {
       });
 
       it('does not drop a send using another route token count (#9529)', async () => {
+        pinLegacyLoop();
         mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
         let routeIdentity = 'route-a';
         mockConfig.getModelRouteIdentity = vi.fn(() => routeIdentity);
@@ -498,6 +500,7 @@ describe('Session', () => {
       });
 
       it('does not drop a runtime-scoped override using the active route count (#9529)', async () => {
+        pinLegacyLoop();
         const resolveForModel = setupVisionRouteOverrideMocks(mockConfig);
 
         mockLlmClient.tryCompressChat

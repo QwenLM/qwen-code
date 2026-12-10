@@ -1931,6 +1931,7 @@ describe('Session', () => {
     ])(
       'does not count a failed Guard compression status %s or block later automatic work',
       async (compressionStatus) => {
+        pinLegacyLoop();
         rebuildSessionWithGuard();
         installPendingTodoTool();
         queuePendingTodoThenNaturalStops();
@@ -1991,6 +1992,7 @@ describe('Session', () => {
     );
 
     it('keeps external Stop hook continuation when Guard compression throws', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();

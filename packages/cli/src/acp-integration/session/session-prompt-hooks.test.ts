@@ -678,6 +678,7 @@ describe('Session', () => {
         );
 
         it('blocks prompt when UserPromptSubmit hook returns blocking decision', async () => {
+          pinLegacyLoop();
           const messageBus = {
             request: vi.fn().mockResolvedValue({
               success: true,
