@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.service;
 import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeProvisionRequest;
+import com.alibaba.qwen.code.runtimebroker.RuntimeProvisioner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 
 import java.util.concurrent.CompletionStage;
@@ -17,8 +18,12 @@ import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.u
 final class RuntimeProvisionTracing {
     private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
-    void configureTracer(ManagedTracer value) {
-        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    void configureTracer(ManagedTracer value, RuntimeProvisioner provisioner) {
+        ManagedTracer resolved = value == null ? ManagedTracer.NOOP : value;
+        this.tracer = resolved;
+        if (provisioner != null) {
+            provisioner.configureTracer(resolved);
+        }
     }
 
     ManagedTracer tracer() {
@@ -32,7 +37,7 @@ final class RuntimeProvisionTracing {
                 .startDetached();
         return run(span, inParent, provision, (ignored, error) -> {
             if (error != null) {
-                span.recordError(unwrap(error));
+                span.setError(unwrap(error).getClass().getSimpleName(), null);
             }
         });
     }
