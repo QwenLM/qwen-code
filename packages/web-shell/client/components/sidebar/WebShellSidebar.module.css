@@ -316,6 +316,48 @@
   opacity: 0.8;
 }
 
+.overloadStrip + .overloadStrip {
+  margin-top: 4px;
+}
+
+.diskStripCritical {
+  background: var(--error-bg);
+  border-color: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 45%,
+    var(--border)
+  );
+  color: var(--error-color, var(--destructive));
+}
+
+.diskStripCritical:hover {
+  background: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 16%,
+    var(--error-bg)
+  );
+  border-color: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 65%,
+    var(--border)
+  );
+}
+
+.diskStripCritical:focus-visible {
+  background: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 16%,
+    var(--error-bg)
+  );
+  border-color: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 65%,
+    var(--border)
+  );
+  outline: 1px solid var(--error-color, var(--destructive));
+  outline-offset: -1px;
+}
+
 .newChatButton:hover:where(:not(:disabled)),
 .pluginButton:hover:where(:not(:disabled)),
 .pluginButton[data-web-shell-sidebar-custom-item][aria-current='page'],
@@ -3098,6 +3140,10 @@ button.livePendingSession:hover {
   justify-content: center;
   padding: 0;
   border-radius: 10px;
+}
+
+.railLayout .rail .overloadStrip + .overloadStrip {
+  margin-top: 0;
 }
 
 .railLayout
