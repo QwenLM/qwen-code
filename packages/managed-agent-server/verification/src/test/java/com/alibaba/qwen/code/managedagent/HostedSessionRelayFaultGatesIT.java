@@ -73,6 +73,7 @@ import java.util.function.Function;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
 import java.util.stream.LongStream;
+import java.util.stream.Stream;
 
 import static com.alibaba.qwen.code.managedagent.HostedGateTestSupport.camel;
 import static org.assertj.core.api.Assertions.assertThat;
@@ -1429,12 +1430,34 @@ class HostedSessionRelayFaultGatesIT {
     private long cancelRouteMillis(String session) throws IOException {
         Matcher route = Pattern.compile("route=POST /session/"
                 + Pattern.quote(session) + "/cancel .*durationMs=(\\d+)")
-                .matcher(Files.readString(harnessLog));
+                .matcher("");
         long longest = -1;
-        while (route.find()) {
-            longest = Math.max(longest, Long.parseLong(route.group(1)));
+        for (Path log : harnessRequestLogs()) {
+            route.reset(Files.readString(log));
+            while (route.find()) {
+                longest = Math.max(longest, Long.parseLong(route.group(1)));
+            }
         }
         return longest;
+    }
+
+    /** A routine access log record stays in the daemon log file while that
+     * sink is healthy, and a second daemon instance falls back to a
+     * per-run log, so the record can be in either place — or on stderr. */
+    private List<Path> harnessRequestLogs() throws IOException {
+        List<Path> logs = new ArrayList<>();
+        Path daemon = temporary.resolve("runtime").resolve("debug")
+                .resolve("daemon");
+        if (Files.isDirectory(daemon)) {
+            try (Stream<Path> files = Files.walk(daemon)) {
+                files.filter(Files::isRegularFile)
+                        .filter(path -> path.getFileName().toString()
+                                .equals("daemon.log"))
+                        .forEach(logs::add);
+            }
+        }
+        logs.add(harnessLog);
+        return logs;
     }
 
     private static String eventsPath(String session) {
