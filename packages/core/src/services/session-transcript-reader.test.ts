@@ -850,6 +850,42 @@ describe('SessionTranscriptReader', () => {
     expect(projection?.promptReconciliation?.outcome).toBe('unknown');
   });
 
+  it('reads runtime records outside model/metadata/replay sets when promptReconciliation is requested', async () => {
+    const prior = chain('older q1', 'older a1', 'older q2', 'older a2');
+    const compression = sys(
+      'c1',
+      prior.at(-1)!.uuid,
+      'chat_compression',
+      compressedTurn(),
+    );
+    const command = record('u3', compression.uuid, '/help');
+    const output = sys('slash', command.uuid, 'slash_command', {
+      phase: 'result',
+      rawCommand: '/help',
+      sentToModel: false,
+      outputHistoryItems: [{ type: 'assistant', text: 'Help' }],
+    });
+    await writeRecords([...prior, compression, command, output]);
+
+    const target = {
+      v: 1 as const,
+      promptId: 'local-slash-after-compression',
+      at: Date.parse(compression.timestamp),
+      tailUuid: compression.uuid,
+      latestOtherTerminalAt: 0,
+      wedgedOtherTerminal: false,
+    };
+    const projection = await coldProjection({
+      ...NONE,
+      promptReconciliation: target,
+    });
+
+    expect(projection?.promptReconciliation).toEqual({
+      ...target,
+      outcome: 'completed',
+    });
+  });
+
   /** Writes a chain of these texts and reads its first one-record page. */
   async function firstPage(...texts: string[]) {
     const filePath = await writeRecords(chain(...texts));

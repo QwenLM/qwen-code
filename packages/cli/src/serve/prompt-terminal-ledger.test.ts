@@ -357,6 +357,82 @@ describe('reconcileDanglingPromptTerminals', () => {
     });
   });
 
+  it.each<readonly [string, Partial<SessionPromptReconciliationTarget>]>([
+    ['promptId', { promptId: 'other-prompt' }],
+    ['at', { at: RECORD_BASE_MS - 500 }],
+    ['tailUuid', { tailUuid: 'u0' }],
+    [
+      'latestOtherTerminalAt',
+      { latestOtherTerminalAt: RECORD_BASE_MS - 1_500 },
+    ],
+    ['wedgedOtherTerminal', { wedgedOtherTerminal: true }],
+  ])(
+    'rejects a projected verdict when only %s mismatches the current ledger target',
+    async (_field, mismatch) => {
+      const fixture = makeFixture();
+      const baselineTarget: SessionPromptReconciliationTarget = {
+        v: 1,
+        promptId: 'p1',
+        at: RECORD_BASE_MS - 1_000,
+        tailUuid: 'u1',
+        latestOtherTerminalAt: RECORD_BASE_MS - 2_000,
+        wedgedOtherTerminal: false,
+      };
+      writeLedger(fixture, [
+        {
+          v: 1,
+          promptId: 'p0',
+          state: 'in_flight',
+          at: RECORD_BASE_MS - 3_000,
+        },
+        {
+          v: 1,
+          promptId: 'p0',
+          terminal: 'completed',
+          stopReason: 'end_turn',
+          at: baselineTarget.latestOtherTerminalAt,
+        },
+        {
+          v: 1,
+          promptId: baselineTarget.promptId,
+          state: 'in_flight',
+          tailUuid: baselineTarget.tailUuid,
+          at: baselineTarget.at,
+        },
+      ]);
+      writeTranscript(fixture, [
+        record(fixture, 'u1', null, 'question'),
+        record(fixture, 'a1', 'u1', 'answer'),
+      ]);
+      expect(
+        danglingPromptReconciliationTarget(
+          await readPromptLedgerRecordsAsync(fixture.ledgerPath),
+        ),
+      ).toEqual(baselineTarget);
+      const load = vi.spyOn(fixture.sessionService, 'loadSession');
+
+      await reconcileDanglingPromptTerminals(
+        fixture.sessionService,
+        fixture.sessionId,
+        projectedReconciliation('interrupted', {
+          ...baselineTarget,
+          ...mismatch,
+        }),
+      );
+
+      expect(load).toHaveBeenCalledTimes(1);
+      expect(
+        (await readPromptLedgerRecordsAsync(fixture.ledgerPath)).at(-1),
+      ).toEqual({
+        v: 1,
+        promptId: 'p1',
+        terminal: 'completed',
+        stopReason: 'reconstructed_from_transcript',
+        at: expect.any(Number),
+      });
+    },
+  );
+
   it('keeps an unknown cold restore verdict unsettled without a legacy load', async () => {
     const fixture = makeFixture();
     writeLedger(fixture, [{ v: 1, promptId: 'p1', state: 'in_flight', at: 1 }]);

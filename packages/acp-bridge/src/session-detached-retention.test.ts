@@ -95,12 +95,10 @@ describe('detached session retention', () => {
           workspaceCwd: WS_A,
           sessionId: `00000000-0000-4000-8000-${String(index).padStart(12, '0')}`,
         });
-        if (index < 4) {
-          await bridge.sendPrompt(session.sessionId, {
-            sessionId: session.sessionId,
-            prompt: [{ type: 'text' as const, text: `question ${index}` }],
-          });
-        }
+        await bridge.sendPrompt(session.sessionId, {
+          sessionId: session.sessionId,
+          prompt: [{ type: 'text' as const, text: `question ${index}` }],
+        });
         await bridge.detachClient(session.sessionId, session.clientId);
         sessions.push(session);
       }
