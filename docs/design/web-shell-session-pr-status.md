@@ -85,6 +85,7 @@ Existing PR derivation, `SessionDetailsContent`, `SessionActionSheet`, and daemo
 - At `320 px` and `390 px`, the single-row header (hamburger, workspace icon, readable title, compact PR action button, and sibling actions) must stay vertically aligned on one row (`<= 56 px`, identical height to no-PR sessions) with zero horizontal overflow.
 - When the desktop Home sidebar is expanded, the header must not render a duplicate PR pill; collapsing the sidebar must reveal it immediately, and re-expanding must remove it and dismiss any open popover.
 - Opening details must not trigger extra 200-row legacy catalog fetches.
+- The daemon omits `prs` for an empty binding list, so an empty sidecar is indistinguishable from an unreadable one on the wire. While a live bridge entry is still frozen at bind time, its `/status` response therefore continues to supply those bindings after the sidecar is emptied; the header clears once the live entry itself observes the unbind.
 - A multi-PR trigger still reflects only the latest binding; the details list all bindings newest first and must not imply that the latest status is an aggregate.
 - Stale or partial activity retains existing conservative semantics; missing observations, pending CI, or merge blockers must never display a green readiness signal.
 - Narrow viewport tests in desktop Chromium are not evidence of iOS touch behavior. Acceptance requires a `mobile-webkit` run and inspected WebKit screenshots.

@@ -87,14 +87,18 @@ async function waitForStableY(locator: Locator): Promise<void> {
 test('renders a single-row compact PR action button on touch with zero extra header height and opens bottom sheet @smoke', async ({
   page,
 }, testInfo) => {
-  await page.setViewportSize({ width: 390, height: 844 });
+  // A phone's usable height once browser chrome is excluded, so the sheet
+  // genuinely overflows and the scroll step below is load-bearing.
+  await page.setViewportSize({ width: 390, height: 600 });
   const sessionId = 'session-pr-header-touch';
   const prs: DaemonSessionPrInfo[] = [
-    {
-      number: 100,
-      url: 'https://github.com/example/repo/pull/100',
-      state: 'closed',
-    },
+    // Enough bindings that the sheet content genuinely overflows, so the
+    // scroll-to-the-copy-button step below exercises a real scroll.
+    ...[100, 101, 102, 103, 104, 105, 106, 107, 108].map((number) => ({
+      number,
+      url: `https://github.com/example/repo/pull/${number}`,
+      state: 'closed' as const,
+    })),
     {
       number: 200,
       url: 'https://github.com/example/repo/pull/200',
@@ -224,7 +228,7 @@ test('renders a single-row compact PR action button on touch with zero extra hea
   expect(sheetBox!.x).toBeGreaterThanOrEqual(0);
   expect(sheetBox!.y).toBeGreaterThanOrEqual(0);
   expect(sheetBox!.x + sheetBox!.width).toBeLessThanOrEqual(390);
-  expect(sheetBox!.y + sheetBox!.height).toBeLessThanOrEqual(844);
+  expect(sheetBox!.y + sheetBox!.height).toBeLessThanOrEqual(600);
   await expect(sheet).toHaveCSS('opacity', '1');
   expect(
     await page.evaluate(() => ({
@@ -242,8 +246,8 @@ test('renders a single-row compact PR action button on touch with zero extra hea
     contentType: 'image/png',
   });
 
-  // The sheet content must actually overflow, otherwise a scroll assertion
-  // would pass vacuously on a non-scrolling container.
+  // The content must really overflow, otherwise a scroll assertion would pass
+  // vacuously on a container that never scrolls.
   expect(
     await scroller.evaluate(
       (element) => element.scrollHeight > element.clientHeight,
