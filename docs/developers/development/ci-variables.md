@@ -137,17 +137,18 @@ all.
 The shard-2/2 rows of both tables are `pull_request` with coverage off, run about
 18 hours apart. `de66bf803a8` ran the CLI leg in 1653 s across 824 files on
 `ecs-qwen-hz8-18`; `a95c13c2b4e` ran it in 1137.8 s across 821 files on
-`ecs-qwen-hz10-11`. The suite size is essentially unchanged, so the 515 s gap is
-not a re-shard — it is host and tree variation that these two samples do not
-isolate. The older run had two main-lane legs and the newer three, yet the newer
-is cheaper: leg count is not what drives the cost.
+`ecs-qwen-hz10-11`. The suite size is essentially unchanged, so a re-shard does
+not explain the 515 s gap. The two runs differ in host and in tree, and this pair
+does not isolate which accounts for it. The older run had two main-lane legs and
+the newer three, yet the newer is cheaper — so leg count alone does not explain
+the cost either.
 
-**Neither `pull_request` shape is the pricing basis.** The ten minutes of
-headroom are priced against the coverage-bearing `push` lane: `fd77fae7a92` at
-41.1 min is the most expensive honest shape measured here, and it is the cost the
-`>= 41 + 10` floor in `scripts/tests/ci-platform-lanes.test.js` encodes. The
-cheaper `pull_request` runs are evidence that 45 was breachable, not a candidate
-baseline for the cap.
+**No `pull_request` shape is the pricing basis.** The ten minutes of headroom are
+priced against the coverage-bearing `push` lane: `fd77fae7a92` at 41.1 min is the
+most expensive honest shape measured here, and it is the cost the `>= 41 + 10`
+floor in `scripts/tests/ci-platform-lanes.test.js` encodes. The cheaper
+`pull_request` runs are evidence that 45 was breachable, not a candidate baseline
+for the cap.
 
 Why 45 was too low — six samples from 2026-12-09, when the main lane still had
 **two** legs (`serve` joined it later in #19554), all on shard 2/2:
