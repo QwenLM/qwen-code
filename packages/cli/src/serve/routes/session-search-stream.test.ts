@@ -227,7 +227,7 @@ describe('POST /sessions/search/stream', () => {
     expect(progress.at(-1)?.data['stage']).toBe('content');
   });
 
-  it('forwards bounded helper threads and never exceeds two concurrent workspaces', async () => {
+  it('forwards bounded helper threads and never exceeds three concurrent workspaces', async () => {
     const entries = ['/a', '/b', '/c', '/d'].map((cwd) => makeEntry(cwd));
     let active = 0;
     let peak = 0;
@@ -245,9 +245,9 @@ describe('POST /sessions/search/stream', () => {
     await request(makeApp(entries))
       .post('/sessions/search/stream')
       .send({ q: 'needle' });
-    expect(peak).toBeLessThanOrEqual(2);
+    expect(peak).toBeLessThanOrEqual(3);
     expect(peak).toBeGreaterThan(1);
-    expect(threads).toEqual([4, 4, 4, 4]);
+    expect(threads).toEqual([6, 6, 6, 6]);
   });
 
   it.each([
@@ -301,9 +301,9 @@ describe('POST /sessions/search/stream', () => {
       .post('/sessions/search/stream')
       .send({ q: 'needle', workspaces: ['/a'] });
     const frames = parseSse(res.text);
-    expect(frames.find((f) => f.event === 'start')?.data['totalWorkspaces']).toBe(
-      0,
-    );
+    expect(
+      frames.find((f) => f.event === 'start')?.data['totalWorkspaces'],
+    ).toBe(0);
     const done = frames.find((f) => f.event === 'workspace_done');
     expect((done?.data['error'] as Record<string, unknown>)['code']).toBe(
       'untrusted_workspace',

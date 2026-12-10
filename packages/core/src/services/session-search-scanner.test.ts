@@ -237,11 +237,23 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
           buf = buf.slice(nl + 1);
           if (line) {
             try {
-              const ev = JSON.parse(line) as { type?: unknown };
+              const ev = JSON.parse(line) as {
+                type?: unknown;
+                scannedFiles?: unknown;
+                totalFiles?: unknown;
+              };
               if (ev.type === 'header') sawHeader = true;
               else if (ev.type === 'done') sawDone = true;
               else if (ev.type === 'fallback') fallbackEvents += 1;
-              else if (ev.type !== 'match') sawInvalidLine = true;
+              else if (ev.type === 'progress') {
+                if (
+                  !Number.isSafeInteger(ev.scannedFiles) ||
+                  !Number.isSafeInteger(ev.totalFiles) ||
+                  (ev.scannedFiles as number) > (ev.totalFiles as number)
+                ) {
+                  sawInvalidLine = true;
+                }
+              } else if (ev.type !== 'match') sawInvalidLine = true;
             } catch {
               sawInvalidLine = true;
             }
@@ -670,24 +682,28 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
 
       setSessionSearchSpawnForTesting(fakeSpawn);
       expect(
-        (await searchSessionsWithRust({
-          chatsDir: chatsDir(),
-          lowerQuery: 'x',
-          maxFiles: 10,
-          maxResults: 5,
-          belongsToProject: async () => true,
-          binaryPath: fakeBin,
-        }))?.hits,
+        (
+          await searchSessionsWithRust({
+            chatsDir: chatsDir(),
+            lowerQuery: 'x',
+            maxFiles: 10,
+            maxResults: 5,
+            belongsToProject: async () => true,
+            binaryPath: fakeBin,
+          })
+        )?.hits,
       ).toBeUndefined();
       expect(
-        (await searchSessionsWithRust({
-          chatsDir: chatsDir(),
-          lowerQuery: 'x',
-          maxFiles: 10,
-          maxResults: 5,
-          belongsToProject: async () => true,
-          binaryPath: fakeBin,
-        }))?.hits,
+        (
+          await searchSessionsWithRust({
+            chatsDir: chatsDir(),
+            lowerQuery: 'x',
+            maxFiles: 10,
+            maxResults: 5,
+            belongsToProject: async () => true,
+            binaryPath: fakeBin,
+          })
+        )?.hits,
       ).toBeUndefined();
       return calls;
     };
@@ -758,14 +774,16 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     }) as unknown as SessionSearchSpawn;
 
     setSessionSearchSpawnForTesting(fakeSpawn);
-    const hits = (await searchSessionsWithRust({
-      chatsDir: chatsDir(),
-      lowerQuery: 'stale-offset-needle',
-      maxFiles: 10,
-      maxResults: 5,
-      belongsToProject: async () => true,
-      binaryPath: fakeBin,
-    }))?.hits;
+    const hits = (
+      await searchSessionsWithRust({
+        chatsDir: chatsDir(),
+        lowerQuery: 'stale-offset-needle',
+        maxFiles: 10,
+        maxResults: 5,
+        belongsToProject: async () => true,
+        binaryPath: fakeBin,
+      })
+    )?.hits;
     expect(hits).toHaveLength(1);
     expect(hits?.[0]?.sessionId).toBe(SESSION_1);
     expect(hits?.[0]?.snippet).toContain('stale-offset-needle');
@@ -825,14 +843,16 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     }) as unknown as SessionSearchSpawn;
 
     setSessionSearchSpawnForTesting(fakeSpawn);
-    const hits = (await searchSessionsWithRust({
-      chatsDir: chatsDir(),
-      lowerQuery: 'early-stop-needle',
-      maxFiles: 10,
-      maxResults: 1,
-      belongsToProject: async () => true,
-      binaryPath: fakeBin,
-    }))?.hits;
+    const hits = (
+      await searchSessionsWithRust({
+        chatsDir: chatsDir(),
+        lowerQuery: 'early-stop-needle',
+        maxFiles: 10,
+        maxResults: 1,
+        belongsToProject: async () => true,
+        binaryPath: fakeBin,
+      })
+    )?.hits;
     expect(killCalled).toBe(true);
     expect(hits).toHaveLength(1);
     expect(hits?.[0]?.sessionId).toBe(SESSION_1);
@@ -1520,14 +1540,16 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     // 1. Direct helper call must return undefined (fail closed), NOT []
     setSessionSearchSpawnForTesting(makeJunkSpawn(true));
     expect(
-      (await searchSessionsWithRust({
-        chatsDir: chatsDir(),
-        lowerQuery: 'junk-stream-needle',
-        maxFiles: 10,
-        maxResults: 5,
-        belongsToProject: async () => true,
-        binaryPath: fakeBin,
-      }))?.hits,
+      (
+        await searchSessionsWithRust({
+          chatsDir: chatsDir(),
+          lowerQuery: 'junk-stream-needle',
+          maxFiles: 10,
+          maxResults: 5,
+          belongsToProject: async () => true,
+          binaryPath: fakeBin,
+        })
+      )?.hits,
     ).toBeUndefined();
 
     // 2. Helper that stalls after junk until killed must be killed and rescued by JS

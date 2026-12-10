@@ -27,10 +27,19 @@ import type {
 const QUERY_MAX_LENGTH = 200;
 const MAX_RESULTS_LIMIT = 50;
 const MAX_REQUESTED_WORKSPACES = 64;
-/** Workspaces scanned at once. Each helper also caps its own threads below. */
-const WORKSPACE_CONCURRENCY = 2;
-/** Native helper workers per workspace, so 2 workspaces never spawn 32 threads. */
-const HELPER_THREADS = 4;
+/**
+ * Workspaces whose transcripts are scanned at once. Each helper also caps its
+ * own threads below, so the worst case is 18 native workers rather than the
+ * 96 that six concurrent default-thread helpers used to spawn.
+ */
+const WORKSPACE_CONCURRENCY = 3;
+const HELPER_THREADS = 6;
+/**
+ * Catalog paging is cheap cached I/O, not disk scanning, so it overlaps more
+ * widely than the content phase; serialising it dominated the warm-cache
+ * latency in measurement.
+ */
+const METADATA_CONCURRENCY = 6;
 const METADATA_PAGE_SIZE = 100;
 
 export interface RegisterSessionSearchStreamRoutesDeps {
@@ -294,49 +303,55 @@ export function registerSessionSearchStreamRoutes(
       });
 
       // Phase A: server-side metadata matching. The browser no longer pages
-      // every workspace to find a title, branch, or bound PR number.
-      for (const target of targets) {
-        if (controller.signal.aborted || stream.closed) return;
-        const runtime = target.runtime;
-        await reportProgress('metadata', runtime.workspaceCwd);
-        try {
-          let cursor: string | undefined;
-          const seenCursors = new Set<string>();
-          do {
-            const page = await listWorkspaceSessionsForResponse(
-              runtime.bridge,
-              runtime.workspaceCwd,
-              {
-                size: METADATA_PAGE_SIZE,
-                archiveState: 'active',
-                sortBy: 'recencyAt',
-                ...(cursor ? { cursor } : {}),
-              },
-              readOptionsFor(runtime),
-            );
+      // every workspace to find a title, branch, or bound PR number. Targets
+      // start in priority order but overlap, so the current workspace's hits
+      // are not held behind a slow neighbour's catalog.
+      await runWithConcurrency(
+        targets,
+        METADATA_CONCURRENCY,
+        async (target) => {
+          const runtime = target.runtime;
+          await reportProgress('metadata', runtime.workspaceCwd);
+          try {
+            let cursor: string | undefined;
+            const seenCursors = new Set<string>();
+            do {
+              const page = await listWorkspaceSessionsForResponse(
+                runtime.bridge,
+                runtime.workspaceCwd,
+                {
+                  size: METADATA_PAGE_SIZE,
+                  archiveState: 'active',
+                  sortBy: 'recencyAt',
+                  ...(cursor ? { cursor } : {}),
+                },
+                readOptionsFor(runtime),
+              );
+              if (controller.signal.aborted || stream.closed) return;
+              for (const session of page.sessions) {
+                if (!sessionMatchesMetadata(session, needle)) continue;
+                await send('metadata_hits', {
+                  workspaceCwd: runtime.workspaceCwd,
+                  session,
+                });
+              }
+              cursor = page.nextCursor;
+              if (!cursor || seenCursors.has(cursor)) break;
+              seenCursors.add(cursor);
+            } while (!controller.signal.aborted && !stream.closed);
+          } catch (error) {
             if (controller.signal.aborted || stream.closed) return;
-            for (const session of page.sessions) {
-              if (!sessionMatchesMetadata(session, needle)) continue;
-              await send('metadata_hits', {
-                workspaceCwd: runtime.workspaceCwd,
-                session,
-              });
-            }
-            cursor = page.nextCursor;
-            if (!cursor || seenCursors.has(cursor)) break;
-            seenCursors.add(cursor);
-          } while (!controller.signal.aborted && !stream.closed);
-        } catch (error) {
-          if (controller.signal.aborted || stream.closed) return;
-          await send('workspace_done', {
-            workspaceCwd: runtime.workspaceCwd,
-            error: {
-              code: 'session_search_failed',
-              message: error instanceof Error ? error.message : String(error),
-            },
-          });
-        }
-      }
+            await send('workspace_done', {
+              workspaceCwd: runtime.workspaceCwd,
+              error: {
+                code: 'session_search_failed',
+                message: error instanceof Error ? error.message : String(error),
+              },
+            });
+          }
+        },
+        { signal: controller.signal, shouldStop: () => stream.closed },
+      );
 
       // Phase B: transcript content search, bounded across workspaces and
       // bounded again inside each native helper.

@@ -103,10 +103,13 @@ issues those PRs close (with or without `#`), branch name, worktree branch, and
 worktree slug. This mirrors the browser's `sessionMatchesGitQuery` plus
 title/id matching, so the server finds exactly what the client used to find by
 crawling every page itself. Matches stream as `metadata_hits` immediately.
+Targets start in priority order but overlap (concurrency 6): catalog paging is
+cheap cached I/O, and serialising it dominated the warm-cache latency in the
+first measurement round.
 
-**Phase B — bounded content search.** `runWithConcurrency` scans at most 2
-workspaces at a time, each helper capped at `--threads 4`, so the worst case is
-8 native workers instead of 96. A workspace's hits stream as `content_hit`
+**Phase B — bounded content search.** `runWithConcurrency` scans at most 3
+workspaces at a time, each helper capped at `--threads 6`, so the worst case is
+18 native workers instead of 96. A workspace's hits stream as `content_hit`
 frames as soon as that workspace's enrichment finishes, so results arrive
 incrementally across workspaces rather than after the slowest one; the per-hit
 `getSessionListItem` lookups now run with the existing
@@ -205,6 +208,38 @@ catalogs alongside the existing `sidebar.search*` keys.
 - `npm run build`, `npm run typecheck`, `npm run lint`,
   `npm run check:serve-boundary`, `node scripts/ts-file-size-ratchet.mjs`, and
   `.github/scripts/verify-session-scan-helper-parity.cjs`.
+
+## Measured results
+
+Production daemon (24 trusted workspaces, 3,237 sessions), read-only pagination
+probe reproducing today's client path: **81 HTTP page requests, 4.44 s wall**
+before any content search; the `qwen-code` workspace alone is 38 pages / 1,884
+sessions / 4.44 s.
+
+Local A/B on one daemon built from this branch, 7 registered workspaces,
+2,822 sessions, query `worktree`, three rounds with the arm order alternated so
+neither systematically enjoys a warmer cache. The before arm mirrors today's
+client fan-out (full pagination plus one concurrent content search per
+workspace) and is _optimistic_: Node's fetch has no browser 6-connection cap.
+
+| Metric                                                              | Before (legacy client path)              | After (streaming route)          |
+| ------------------------------------------------------------------- | ---------------------------------------- | -------------------------------- |
+| HTTP requests per search                                            | 68 (61 pages + 7 searches)               | 1                                |
+| Metadata hits surfaced                                              | only after the client crawled every page | 8, streamed from 267 ms (median) |
+| Content hits                                                        | 99                                       | 99 (identical set)               |
+| Progress frames                                                     | 0                                        | 18                               |
+| First content hit                                                   | 304 ms (median, warm)                    | 3,334 ms (median, warm)          |
+| Total wall, warm cache                                              | 3,001 ms (median)                        | 3,628 ms (median)                |
+| Total wall, cold cache (first round of the earlier 6-workspace run) | 78,026 ms                                | 10,691 ms                        |
+
+Read honestly: on a **warm** cache the bounded scan is ~20% slower in total
+wall time than an unbounded 7-way fan-out of 16-thread helpers, because it
+deliberately caps disk parallelism at 18 workers. The wins are the cold-cache
+case (7.3×, and no single-threaded JavaScript rescan of 11 GB), 68→1 requests,
+metadata hits arriving while the scan is still running, and progress plus
+cancellation that did not exist before. The first content hit is later because
+phase A completes before phase B starts; metadata hits cover the title/branch/PR
+queries that previously required the full crawl.
 
 ## Open questions
 
