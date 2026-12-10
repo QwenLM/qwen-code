@@ -20,6 +20,46 @@
   white-space: nowrap;
 }
 
+.primaryContent {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.contentWithSecondary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.contentWithSecondary .primaryContent {
+  flex: 1 1 auto;
+}
+
+.secondaryContent {
+  display: flex;
+  min-width: 0;
+  max-width: 60%;
+  flex: 0 1 auto;
+  align-items: center;
+}
+
+.headerSecondaryBelowTitle {
+  position: relative;
+  margin-bottom: 42px;
+}
+
+.secondaryRow {
+  position: absolute;
+  inset-inline: 20px 12px;
+  top: 100%;
+  display: flex;
+  min-width: 0;
+  justify-content: center;
+  padding-top: 4px;
+}
+
 .actions {
   display: flex;
   flex: 0 0 auto;

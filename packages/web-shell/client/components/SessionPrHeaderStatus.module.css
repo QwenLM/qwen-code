@@ -1,0 +1,60 @@
+.summary {
+  display: inline-flex;
+  min-width: 0;
+  max-width: 100%;
+  min-height: 26px;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  padding: 2px 8px;
+  overflow: hidden;
+  border: 1px solid color-mix(in srgb, var(--border) 75%, transparent);
+  border-radius: 8px;
+  background: color-mix(in srgb, var(--muted) 55%, transparent);
+  color: var(--muted-foreground);
+  font: inherit;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 18px;
+  text-align: start;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.summary:hover,
+.summary:focus-visible,
+.summary[aria-expanded='true'] {
+  border-color: color-mix(in srgb, var(--foreground) 18%, transparent);
+  background: var(--accent);
+  color: var(--foreground);
+  outline: none;
+}
+
+.summary:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.summaryCompact {
+  min-height: 34px;
+}
+
+.summary svg {
+  width: 12px;
+  height: 12px;
+  flex-shrink: 0;
+}
+
+.number {
+  flex: 0 0 auto;
+  color: var(--foreground);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.primaryLabel {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}

@@ -2739,12 +2739,17 @@ async function handleDaemonRoute(
     const statusAlloc = scenario.allocatedSessions.find(
       (session) => session.sessionId === statusSessionId,
     );
+    // The daemon hydrates persisted bindings into this response as well.
+    const statusPrs = scenario.sessions?.find(
+      (session) => session.sessionId === statusSessionId,
+    )?.prs;
     await json(route, {
       sessionId: statusAlloc ? statusAlloc.sessionId : scenario.sessionId,
       workspaceCwd: statusAlloc
         ? statusAlloc.workspaceCwd
         : scenario.workspaceCwd,
       displayName: statusAlloc ? statusAlloc.displayName : scenario.displayName,
+      ...(statusPrs ? { prs: statusPrs } : {}),
     });
     return;
   }

@@ -304,6 +304,8 @@ import {
   type EnvironmentAgentTask,
 } from './components/panels/EnvironmentPanel';
 import { ChatContextHeader } from './components/ChatContextHeader';
+import { openableSessionPrs } from './components/SessionPrBadge';
+import { SessionPrHeaderStatus } from './components/SessionPrHeaderStatus';
 import { WelcomeHeader } from './components/WelcomeHeader';
 import {
   useWelcomeSuggestions,
@@ -5246,6 +5248,10 @@ export function App({
   >(undefined);
   const currentSessionSummaryRef = useRef(currentSessionSummary);
   currentSessionSummaryRef.current = currentSessionSummary;
+  const [sessionStatusRefreshNonce, setSessionStatusRefreshNonce] = useState(0);
+  const refreshCurrentSessionStatus = useCallback(() => {
+    setSessionStatusRefreshNonce((value) => value + 1);
+  }, []);
   // Tracks the logical session from the latest effect run. In-flight fetches
   // compare their captured key against this ref on resolve: a match means
   // the response is still relevant and may set OR clear the worktree state;
@@ -5345,7 +5351,6 @@ export function App({
           ) {
             // A failed refresh must not blank a title the catalog already
             // resolved.
-            setCurrentSessionSummary(undefined);
           }
         });
       return;
@@ -5415,7 +5420,6 @@ export function App({
           // resolved.
           setSessionWorktree(undefined);
           setSessionBranch(undefined);
-          setCurrentSessionSummary(undefined);
         }
       });
   }, [
@@ -5429,6 +5433,7 @@ export function App({
     logicalSessionKey,
     sessionOwnerGuard,
     sessionHasActivePrompt,
+    sessionStatusRefreshNonce,
     workspace.client,
   ]);
   // Active workspace: the connected workspace session's workspace, else the
@@ -28383,6 +28388,22 @@ export function App({
                           ? (sessionDisplayName ?? t('session.new'))
                           : null
                       }
+                      secondaryContent={
+                        mainView === 'chat' &&
+                        !isChatEmptyState &&
+                        currentSessionSummary &&
+                        openableSessionPrs(currentSessionSummary.prs ?? [])
+                          .length > 0 ? (
+                          <SessionPrHeaderStatus
+                            key={currentSessionSummary.sessionId}
+                            session={currentSessionSummary}
+                            label={sessionDisplayName ?? t('session.new')}
+                            compact={compactShell}
+                            onOpen={refreshCurrentSessionStatus}
+                          />
+                        ) : undefined
+                      }
+                      secondaryContentBelowTitle={compactShell}
                       workspaceName={headerWorkspaceName}
                       workspacePath={activeWorkspaceCwd}
                       hideWorkspaceIcon={isChatEmptyState && composerNamesWorkspace}
