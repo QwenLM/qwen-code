@@ -48,9 +48,11 @@ export const UNIFIED_SURFACE_DEFAULTS: Record<AgentLoopSurface, boolean> = {
 };
 
 // Surfaces whose legacy loop is removed (#17045 step 5): they always run the
-// shared loop, so the unified switch no longer applies to them.
+// shared loop, so the unified switch no longer applies to them. ACP's legacy
+// code stays until its unit tests no longer run it.
 export const LEGACY_LOOP_REMOVED: ReadonlySet<AgentLoopSurface> = new Set([
   'headless',
+  'acp',
   'ink',
   'agent-core',
 ]);
@@ -153,6 +155,43 @@ export function resolveAgentLoopSwitch(options: {
   if (override !== undefined) return override;
   if (options.setting !== undefined) return options.setting;
   return options.surfaceDefault;
+}
+
+export function resolveUnifiedAgentLoop(
+  setting: boolean | undefined,
+  surface: AgentLoopSurface,
+): boolean {
+  if (LEGACY_LOOP_REMOVED.has(surface)) return true;
+  return resolveAgentLoopSwitch({
+    env: process.env['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'],
+    setting,
+    surface,
+    surfaceDefault: UNIFIED_SURFACE_DEFAULTS[surface],
+    variable: 'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
+  });
+}
+
+export function resolveEventBusAgentLoop(
+  setting: boolean | undefined,
+  surface: AgentLoopSurface,
+): boolean {
+  return resolveAgentLoopSwitch({
+    env: process.env['QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP'],
+    setting,
+    surface,
+    surfaceDefault: EVENT_BUS_SURFACE_DEFAULTS[surface],
+    variable: 'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+  });
+}
+
+export function resolveStreamingToolDispatch(
+  setting: boolean | undefined,
+): boolean {
+  const rawEnv =
+    process.env['QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH']?.trim();
+  if (rawEnv === '1') return true;
+  if (rawEnv === '0') return false;
+  return setting === true;
 }
 
 /**
