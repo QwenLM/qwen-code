@@ -841,6 +841,39 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(mgrUntrusted.getLoadedExtensions()[0]!.id).toBe(v1.id);
   });
 
+  it('does not expose declared settings for a foreign workspace directory', async () => {
+    const { sourcesDir, wsMain, wsWorktree, makeManager } =
+      await setupHarness();
+    const src = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+
+    const mgr = await makeManager(wsMain);
+    const installed = await install(mgr, wsMain, src);
+
+    await writeWorkspaceExtensionsManifest(wsMain, {
+      version: 1,
+      extensions: {
+        foo: {
+          source: { type: 'local', source: src },
+          versionKey: installed.installMetadata!.versionKey!,
+          enabled: true,
+          settings: { API_BASE_URL: 'https://project.example.com' },
+        },
+      },
+    });
+    await mgr.refreshCache();
+
+    const ext = mgr.getLoadedExtensions()[0]!;
+    // The trusted, current workspace reads back its declared defaults.
+    expect(
+      mgr.getExtensionSettingsPathOptions(ext, wsMain).projectDefaults,
+    ).toEqual({ API_BASE_URL: 'https://project.example.com' });
+    // A foreign workspace directory must not read back those defaults even
+    // though the manager's cached manifest still carries them.
+    expect(
+      mgr.getExtensionSettingsPathOptions(ext, wsWorktree).projectDefaults,
+    ).toBeUndefined();
+  });
+
   it('fails closed on an invalid manifest instead of falling back to the global primary', async () => {
     const { sourcesDir, wsMain, wsWorktree, makeManager } =
       await setupHarness();
@@ -1517,6 +1550,12 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
             sensitive: false,
           },
           {
+            name: 'Region',
+            description: 'Region',
+            envVar: 'REGION',
+            sensitive: false,
+          },
+          {
             name: 'Secret',
             description: 'Token',
             envVar: 'API_TOKEN',
@@ -1580,12 +1619,23 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       ExtensionSettingScope.WORKSPACE,
       pathOpts,
     );
+    await updateSetting(
+      ext.config,
+      ext.id,
+      'REGION',
+      async () => 'eu-west',
+      ExtensionSettingScope.USER,
+      pathOpts,
+    );
 
     const env = await getEnvContents(ext.config, ext.id, pathOpts);
     // Project default beats user setting.
     expect(env['API_BASE_URL']).toBe('https://project.example.com');
     // Host-local workspace override beats project default.
     expect(env['MODE']).toBe('host-workspace-override');
+    // A user-scope setting without a declared default survives alongside the
+    // declared defaults: dropping the user layer from the merge would lose it.
+    expect(env['REGION']).toBe('eu-west');
     // Sensitive key declared in .qwen/extensions.json is never applied.
     expect(env['API_TOKEN']).not.toBe('leaked-in-repo');
   });
