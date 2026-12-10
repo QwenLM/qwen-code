@@ -31,6 +31,7 @@ import {
   makeWorkflowApproval,
   channelWorkflowOrigin,
   setTestSession,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -156,6 +157,7 @@ describe('Session', () => {
     });
 
     it('drains once: a second prompt delivers nothing', async () => {
+      pinLegacyLoop();
       installAsyncOutput('once only');
       await promptText('first');
       expect(hasAsyncBlock(lastSentParts())).toBe(true);
@@ -251,6 +253,7 @@ describe('Session', () => {
     });
 
     it('does not consume the block on a skipped send; the next send delivers it', async () => {
+      pinLegacyLoop();
       // The drain runs after the pre-send early exits, so a token-limit drop must
       // not consume the pending block (a drain before the exit would lose it).
       installAsyncOutput('survives a skipped send');
@@ -637,6 +640,7 @@ describe('Session', () => {
     it.each(['throw', 'no stream'])(
       'restores the original Retry entry when setup returns %s before pushing',
       async (failure) => {
+        pinLegacyLoop();
         const orphan: Content = {
           role: 'user',
           parts: [
@@ -767,6 +771,7 @@ describe('Session', () => {
     );
 
     it('prepares mode for an ordinary unknown-origin ACP request and forwards only the dispatch token', async () => {
+      pinLegacyLoop();
       const commit = vi.fn();
       mockConfig.prepareWorkflowMode = vi.fn(() => ({
         reminder: '<system-reminder>MODE_SENTINEL</system-reminder>',
@@ -3762,6 +3767,7 @@ describe('Session', () => {
 
   describe('shell execution config plumbing', () => {
     it('passes the shell execution settings and original command to the invocation', async () => {
+      pinLegacyLoop();
       const execute = vi.fn().mockResolvedValue({
         llmContent: 'hi',
         returnDisplay: 'hi',
@@ -3932,6 +3938,7 @@ describe('Session', () => {
     });
 
     it('adds the retry directive to repeated cut-off responses without stopping', async () => {
+      pinLegacyLoop();
       const execute = useTool(core.Kind.Edit, 'write_file');
       mockChat.sendMessageStream = vi
         .fn()

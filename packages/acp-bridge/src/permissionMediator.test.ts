@@ -302,6 +302,13 @@ describe('MultiClientPermissionMediator — voter cancel sentinel', () => {
       allowed: false,
     },
     {
+      policy: 'designated',
+      clientId: 'client_B',
+      fromLoopback: false,
+      withoutOriginator: true,
+      allowed: true,
+    },
+    {
       policy: 'consensus',
       clientId: 'client_B',
       fromLoopback: false,
@@ -327,9 +334,13 @@ describe('MultiClientPermissionMediator — voter cancel sentinel', () => {
     },
   ] as const)(
     'only preserves a cancel reason for an eligible $policy voter ($clientId, loopback=$fromLoopback)',
-    async ({ policy, clientId, fromLoopback, allowed }) => {
+    async (row) => {
+      const { policy, clientId, fromLoopback, allowed } = row;
       const { mediator } = makeMediator(policy);
-      const pending = mediator.request(makeRecord(), 5_000);
+      const record = makeRecord(
+        'withoutOriginator' in row ? { originatorClientId: undefined } : {},
+      );
+      const pending = mediator.request(record, 5_000);
       const rejectionReason = 'Use a read-only operation.';
 
       expect(

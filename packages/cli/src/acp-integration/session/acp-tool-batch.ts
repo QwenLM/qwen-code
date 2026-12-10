@@ -7,6 +7,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import type {
   AgentEventEmitter,
+  Config,
   ToolCallConfirmationDetails,
   ToolCallRequestInfo,
   ToolConfirmationPayload,
@@ -35,6 +36,8 @@ import { readPermissionRejectionReason } from '@qwen-code/acp-bridge/permission'
 import {
   createSchedulerExecutor,
   type AgentLoopDuplicateState,
+  type AgentLoopHost,
+  type AgentLoopRound,
   type AgentLoopStopReason,
   type AgentLoopToolResult,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
@@ -51,7 +54,10 @@ import type {
   SessionUpdate,
 } from '@agentclientprotocol/sdk';
 import type { Part } from '@google/genai';
-import type { SharedLoopRound } from '../../ui/hooks/shared-loop-round.js';
+import {
+  startSharedLoopRound,
+  type SharedLoopRound,
+} from '../../ui/hooks/shared-loop-round.js';
 import type { ToolCallEmitter } from './emitters/tool-call-emitter.js';
 import type { MessageEmitter } from './emitters/MessageEmitter.js';
 import {
@@ -938,4 +944,33 @@ function emitDuplicate(
       }),
     'duplicate tool update',
   );
+}
+
+/**
+ * Start a model round on the shared agent loop for an ACP session, configuring
+ * event-bus kernel opt-in, streaming read-only tool dispatch, and cancellation
+ * settlement policy for local vs managed runtimes.
+ */
+export function startAcpSharedLoopRound(options: {
+  config: Config;
+  request: AgentLoopRound;
+  signal: AbortSignal;
+  hasModToolHooks: boolean;
+  onModelEvent: NonNullable<AgentLoopHost['onModelEvent']>;
+}): SharedLoopRound {
+  const isLocalEngine =
+    options.config.getSessionExecutionEngine?.() !== 'managed';
+  return startSharedLoopRound(options.config.getLlmClient(), options.request, {
+    config: options.config,
+    signal: options.signal,
+    // Cancellation intent must settle before ACP decides whether an
+    // interrupted question batch belongs in the durable transcript.
+    deferRecording: options.config.getRestoreAskUserQuestion?.() === true,
+    useEventBus: options.config.isEventBusAgentLoopEnabled?.('acp') === true,
+    streamingToolDispatch: !options.hasModToolHooks && isLocalEngine,
+    // The next prompt waits for this one, so a cancelled batch's
+    // tools must stop first; a Managed session waits for its Runtime.
+    waitForCancelledToolBatch: isLocalEngine,
+    onModelEvent: options.onModelEvent,
+  });
 }

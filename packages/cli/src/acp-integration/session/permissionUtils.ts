@@ -6,6 +6,7 @@
 
 import type { ToolCallConfirmationDetails } from '@qwen-code/qwen-code-core';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
+import { ToolErrorType } from '@qwen-code/qwen-code-core/tools/tool-error.js';
 import type {
   AgentSideConnection,
   PermissionOption,
@@ -13,6 +14,36 @@ import type {
   RequestPermissionResponse,
   ToolCallContent,
 } from '@agentclientprotocol/sdk';
+
+export interface PermissionCancellationOptions {
+  skipPersistence?: boolean;
+  isRejectionReason?: boolean;
+}
+
+export function buildPermissionCancellation(
+  toolName: string,
+  isHostRefusal: boolean,
+  message?: string,
+  opts?: PermissionCancellationOptions,
+) {
+  const notice = isHostRefusal
+    ? `Tool "${toolName}" requires approval, which is unavailable on this read-only Agent Host.`
+    : `Tool "${toolName}" was canceled by the user.`;
+  return {
+    error: new Error(
+      opts?.isRejectionReason && message !== undefined
+        ? `${notice} Reason: ${message}`
+        : (message ?? notice),
+    ),
+    options: {
+      status: isHostRefusal ? ('error' as const) : ('cancelled' as const),
+      errorType: isHostRefusal ? ToolErrorType.EXECUTION_DENIED : undefined,
+      executionStatus: 'not_started' as const,
+      stopAfterPermissionCancel: !isHostRefusal,
+      ...(opts?.skipPersistence === true ? { skipPersistence: true } : {}),
+    },
+  };
+}
 
 const basicPermissionOptions = [
   {

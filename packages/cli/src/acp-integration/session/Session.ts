@@ -528,10 +528,7 @@ import {
   ReadSessionTool,
   resolveSessionReferences,
 } from './session-references.js';
-import {
-  startSharedLoopRound,
-  type SharedLoopRound,
-} from '../../ui/hooks/shared-loop-round.js';
+import type { SharedLoopRound } from '../../ui/hooks/shared-loop-round.js';
 import {
   ACP_ROUTE_ID_PREFIX,
   buildAcpModelOptions,
@@ -623,11 +620,14 @@ import { SubAgentTracker } from './SubAgentTracker.js';
 import {
   deferredToolUpdateContext,
   runAcpToolBatch,
+  startAcpSharedLoopRound,
   type AcpToolBatchHost,
 } from './acp-tool-batch.js';
 import {
+  buildPermissionCancellation,
   buildPermissionRequestContent,
   interactionMetaFields,
+  type PermissionCancellationOptions,
   type PermissionPersistencePolicy,
   requestPermissionWithAbort,
   resolvePermissionOutcome,
@@ -9145,25 +9145,13 @@ export class Session implements SessionContext {
           debugLogger.debug(
             `round in its own runAgentLoop call (prompt ${request.promptId})`,
           );
-          const loop = startSharedLoopRound(
-            this.config.getLlmClient(),
+          const loop = startAcpSharedLoopRound({
+            config: this.config,
             request,
-            {
-              config: this.config,
-              signal: roundSignal,
-              // Cancellation intent must settle before ACP decides whether an
-              // interrupted question batch belongs in the durable transcript.
-              deferRecording:
-                this.config.getRestoreAskUserQuestion?.() === true,
-              useEventBus:
-                this.config.isEventBusAgentLoopEnabled?.('acp') === true,
-              // The next prompt waits for this one, so a cancelled batch's
-              // tools must stop first; a Managed session waits for its Runtime.
-              waitForCancelledToolBatch:
-                this.config.getSessionExecutionEngine?.() !== 'managed',
-              onModelEvent: host.onModelEvent!,
-            },
-          );
+            signal: roundSignal,
+            hasModToolHooks: this.mods?.hasToolHooks === true,
+            onModelEvent: host.onModelEvent!,
+          });
           round.onLoop(loop);
           return loop.model;
         }
@@ -19623,37 +19611,19 @@ export class Session implements SessionContext {
               };
               const stopAfterPermissionCancel = (
                 message?: string,
-                opts?: {
-                  skipPersistence?: boolean;
-                  isRejectionReason?: boolean;
-                },
+                opts?: PermissionCancellationOptions,
               ) => {
                 // Host refusals are automatic policy decisions, not user cancels.
                 const isHostRefusal =
                   this.config.getSessionSourceType?.() === 'agent-host';
                 if (!isHostRefusal) onStopAfterPermissionCancel?.();
-                const notice = isHostRefusal
-                  ? `Tool "${toolName}" requires approval, which is unavailable on this read-only Agent Host.`
-                  : `Tool "${toolName}" was canceled by the user.`;
-                return earlyErrorResponse(
-                  new Error(
-                    opts?.isRejectionReason && message !== undefined
-                      ? `${notice} Reason: ${message}`
-                      : (message ?? notice),
-                  ),
+                const { error, options } = buildPermissionCancellation(
                   toolName,
-                  {
-                    status: isHostRefusal ? 'error' : 'cancelled',
-                    errorType: isHostRefusal
-                      ? ToolErrorType.EXECUTION_DENIED
-                      : undefined,
-                    executionStatus: 'not_started',
-                    stopAfterPermissionCancel: !isHostRefusal,
-                    ...(opts?.skipPersistence === true
-                      ? { skipPersistence: true }
-                      : {}),
-                  },
+                  isHostRefusal,
+                  message,
+                  opts,
                 );
+                return earlyErrorResponse(error, toolName, options);
               };
 
               let output: RequestPermissionResponse & {
