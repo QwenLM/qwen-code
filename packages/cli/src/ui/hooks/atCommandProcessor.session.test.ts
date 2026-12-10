@@ -7,21 +7,9 @@
 import type { Mock } from 'vitest';
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 
-const mockResolve = vi.fn();
+const mockReadSessionReferenceSource = vi.fn();
 const mockFindSessionsByTitle = vi.fn();
-
-vi.mock('@qwen-code/qwen-code-core', async (orig) => {
-  const actual = (await orig()) as Record<string, unknown>;
-  return {
-    ...actual,
-    SessionReferenceService: class {
-      resolve = mockResolve;
-    },
-    SessionService: class {
-      findSessionsByTitle = mockFindSessionsByTitle;
-    },
-  };
-});
+const mockReadSessionReferencePage = vi.fn();
 
 import { handleAtCommand } from './atCommandProcessor.js';
 import { ToolCallStatus } from '../types.js';
@@ -46,7 +34,8 @@ describe('handleAtCommand @session:', () => {
   let abortController: AbortController;
 
   beforeEach(async () => {
-    vi.clearAllMocks();
+    vi.resetAllMocks();
+    mockReadSessionReferenceSource.mockResolvedValue({ sourceType: 'default' });
     testRootDir = await fsPromises.mkdtemp(
       path.join(os.tmpdir(), 'at-session-test-'),
     );
@@ -54,6 +43,13 @@ describe('handleAtCommand @session:', () => {
     mockConfig = {
       getTargetDir: () => testRootDir,
       getProjectRoot: () => testRootDir,
+      getSessionId: () => 'current-session',
+      isTrustedFolder: () => true,
+      getSessionService: () => ({
+        readSessionReferenceSource: mockReadSessionReferenceSource,
+        findSessionsByTitle: mockFindSessionsByTitle,
+        readSessionReferencePage: mockReadSessionReferencePage,
+      }),
       isSandboxed: () => false,
       getFileService: () => new FileDiscoveryService(testRootDir),
       getFileFilteringOptions: () => ({
@@ -82,12 +78,7 @@ describe('handleAtCommand @session:', () => {
     await fsPromises.rm(testRootDir, { recursive: true, force: true });
   });
 
-  it('injects slimmed session text for a valid @session:<uuid>', async () => {
-    mockResolve.mockResolvedValue({
-      text: '--- Referenced session "s1" (slimmed, read-only) ---\nUser: hi',
-      meta: { sessionId: UUID, title: 's1', messageCount: 1, approxTokens: 5 },
-      truncated: false,
-    });
+  it('sends only the session ID and read instructions for a valid mention', async () => {
     const result = await handleAtCommand({
       query: `see @session:${UUID} please`,
       config: mockConfig,
@@ -98,7 +89,10 @@ describe('handleAtCommand @session:', () => {
     });
     expect(result.shouldProceed).toBe(true);
     const joined = JSON.stringify(result.processedQuery);
-    expect(joined).toContain('User: hi');
+    expect(joined).toContain('<qwen:session-references>');
+    expect(joined).toContain('Use read_session');
+    expect(joined).toContain('session_id');
+    expect(mockReadSessionReferencePage).not.toHaveBeenCalled();
     // @session: token kept verbatim in the prompt text
     expect(joined).toContain(`@session:${UUID}`);
     // a display card is emitted
@@ -109,16 +103,6 @@ describe('handleAtCommand @session:', () => {
 
   it('resolves a title to a single session', async () => {
     mockFindSessionsByTitle.mockResolvedValue([{ sessionId: UUID }]);
-    mockResolve.mockResolvedValue({
-      text: '--- Referenced session "My Chat" (slimmed, read-only) ---\nUser: hi',
-      meta: {
-        sessionId: UUID,
-        title: 'My Chat',
-        messageCount: 1,
-        approxTokens: 5,
-      },
-      truncated: false,
-    });
     const result = await handleAtCommand({
       // spaces in a title must be escaped, exactly like file paths
       query: '@session:My\\ Chat',
@@ -128,25 +112,37 @@ describe('handleAtCommand @session:', () => {
       messageId: 2,
       signal: abortController.signal,
     });
-    expect(mockFindSessionsByTitle).toHaveBeenCalledWith('My Chat');
-    expect(mockResolve).toHaveBeenCalledWith(UUID, { title: 'My Chat' });
-    expect(JSON.stringify(result.processedQuery)).toContain('User: hi');
+    expect(mockFindSessionsByTitle).toHaveBeenCalledWith('My Chat', {
+      signal: abortController.signal,
+    });
+    expect(mockReadSessionReferenceSource).toHaveBeenCalledWith(
+      UUID,
+      abortController.signal,
+    );
+    expect(JSON.stringify(result.processedQuery)).toContain(UUID);
+    expect(mockReadSessionReferencePage).not.toHaveBeenCalled();
+  });
+
+  it('keeps session mentions literal when the input came from automation', async () => {
+    const query = '@session:' + UUID;
+    const result = await handleAtCommand({
+      query,
+      config: mockConfig,
+      addItem: mockAddItem,
+      onDebugMessage: mockOnDebugMessage,
+      messageId: 2,
+      signal: abortController.signal,
+      skipSessionReferences: true,
+    });
+    expect(result.shouldProceed).toBe(true);
+    expect(result.processedQuery).toEqual([{ text: query }]);
+    expect(mockReadSessionReferenceSource).not.toHaveBeenCalled();
   });
 
   it.skipIf(process.platform === 'win32')(
     'preserves a literal escaped shell special after parsing',
     async () => {
       mockFindSessionsByTitle.mockResolvedValue([{ sessionId: UUID }]);
-      mockResolve.mockResolvedValue({
-        text: '--- Referenced session "a\\&b" (slimmed, read-only) ---',
-        meta: {
-          sessionId: UUID,
-          title: 'a\\&b',
-          messageCount: 1,
-          approxTokens: 5,
-        },
-        truncated: false,
-      });
 
       await handleAtCommand({
         query: '@session:a\\\\&b',
@@ -157,7 +153,9 @@ describe('handleAtCommand @session:', () => {
         signal: abortController.signal,
       });
 
-      expect(mockFindSessionsByTitle).toHaveBeenCalledWith('a\\&b');
+      expect(mockFindSessionsByTitle).toHaveBeenCalledWith('a\\&b', {
+        signal: abortController.signal,
+      });
     },
   );
 
@@ -166,16 +164,6 @@ describe('handleAtCommand @session:', () => {
       .spyOn(process, 'platform', 'get')
       .mockReturnValue('win32');
     mockFindSessionsByTitle.mockResolvedValue([{ sessionId: UUID }]);
-    mockResolve.mockResolvedValue({
-      text: '--- Referenced session "a&b" (slimmed, read-only) ---',
-      meta: {
-        sessionId: UUID,
-        title: 'a&b',
-        messageCount: 1,
-        approxTokens: 5,
-      },
-      truncated: false,
-    });
 
     try {
       const result = await handleAtCommand({
@@ -191,14 +179,16 @@ describe('handleAtCommand @session:', () => {
         ? result.processedQuery[0]
         : undefined;
       expect(firstPart).toEqual({ text: '@session:a&b' });
-      expect(mockFindSessionsByTitle).toHaveBeenCalledWith('a&b');
+      expect(mockFindSessionsByTitle).toHaveBeenCalledWith('a&b', {
+        signal: abortController.signal,
+      });
     } finally {
       platformSpy.mockRestore();
     }
   });
 
   it('falls back to literal text with an error card when not found', async () => {
-    mockResolve.mockResolvedValue({ notFound: true });
+    mockReadSessionReferenceSource.mockResolvedValue(undefined);
     const result = await handleAtCommand({
       query: `look @session:${UUID}`,
       config: mockConfig,
@@ -223,7 +213,7 @@ describe('handleAtCommand @session:', () => {
   it('reports an ambiguous title without guessing', async () => {
     mockFindSessionsByTitle.mockResolvedValue([
       { sessionId: UUID },
-      { sessionId: 'other' },
+      { sessionId: '3480a907-559c-406d-9854-e5ac15b97667' },
     ]);
     const result = await handleAtCommand({
       query: '@session:Ambiguous',
@@ -233,7 +223,7 @@ describe('handleAtCommand @session:', () => {
       messageId: 4,
       signal: abortController.signal,
     });
-    expect(mockResolve).not.toHaveBeenCalled();
+    expect(mockReadSessionReferencePage).not.toHaveBeenCalled();
     expect(result.shouldProceed).toBe(true);
     expect(JSON.stringify(result.processedQuery)).toContain(
       '@session:Ambiguous',
@@ -264,12 +254,12 @@ describe('handleAtCommand @session:', () => {
       (d) => d.name === 'Referenced Session',
     );
     expect(card).toBeDefined();
-    expect(card!.resultDisplay).toContain('EACCES');
-    expect(mockResolve).not.toHaveBeenCalled();
+    expect(card!.resultDisplay).toContain('unavailable');
+    expect(mockReadSessionReferenceSource).not.toHaveBeenCalled();
   });
 
-  it('survives a load error during session resolve', async () => {
-    mockResolve.mockRejectedValue(
+  it('survives a metadata read error during session resolution', async () => {
+    mockReadSessionReferenceSource.mockRejectedValue(
       Object.assign(new Error('corrupted JSONL'), { code: 'EIO' }),
     );
     const result = await handleAtCommand({
@@ -287,16 +277,11 @@ describe('handleAtCommand @session:', () => {
       (d) => d.name === 'Referenced Session',
     );
     expect(card).toBeDefined();
-    expect(card!.resultDisplay).toContain('corrupted JSONL');
+    expect(card!.resultDisplay).toContain('unavailable');
   });
 
   it('deduplicates cross-form refs (UUID + title) resolving to the same session', async () => {
     mockFindSessionsByTitle.mockResolvedValue([{ sessionId: UUID }]);
-    mockResolve.mockResolvedValue({
-      text: '--- Referenced session "s1" (slimmed, read-only) ---\nUser: hi',
-      meta: { sessionId: UUID, title: 's1', messageCount: 1, approxTokens: 5 },
-      truncated: false,
-    });
     const result = await handleAtCommand({
       query: `compare @session:${UUID} with @session:My\\ Chat`,
       config: mockConfig,
@@ -306,23 +291,14 @@ describe('handleAtCommand @session:', () => {
       signal: abortController.signal,
     });
     expect(result.shouldProceed).toBe(true);
-    // Both refs resolve to the same session id — resolve called only once
-    expect(mockResolve).toHaveBeenCalledTimes(1);
+    expect(mockReadSessionReferenceSource).toHaveBeenCalledTimes(1);
     const cards = result.toolDisplays?.filter(
       (d) => d.name === 'Referenced Session',
     );
     expect(cards).toHaveLength(1);
-    expect(mockOnDebugMessage).toHaveBeenCalledWith(
-      expect.stringContaining('already referenced'),
-    );
   });
 
   it('deduplicates identical session mentions', async () => {
-    mockResolve.mockResolvedValue({
-      text: '--- Referenced session "s1" (slimmed, read-only) ---\nUser: hi',
-      meta: { sessionId: UUID, title: 's1', messageCount: 1, approxTokens: 5 },
-      truncated: false,
-    });
     const result = await handleAtCommand({
       query: `compare @session:${UUID} with @session:${UUID}`,
       config: mockConfig,
@@ -332,7 +308,7 @@ describe('handleAtCommand @session:', () => {
       signal: abortController.signal,
     });
     expect(result.shouldProceed).toBe(true);
-    expect(mockResolve).toHaveBeenCalledTimes(1);
+    expect(mockReadSessionReferenceSource).toHaveBeenCalledTimes(1);
     const cards = result.toolDisplays?.filter(
       (d) => d.name === 'Referenced Session',
     );

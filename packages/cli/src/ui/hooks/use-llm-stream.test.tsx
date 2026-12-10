@@ -28,6 +28,10 @@ import {
   useLlmStream,
 } from './use-llm-stream.js';
 import * as atCommandProcessor from './atCommandProcessor.js';
+import {
+  createSessionReferencePart,
+  type ReadSessionTool,
+} from '../../runtime/session-references.js';
 import type {
   TrackedToolCall,
   TrackedCompletedToolCall,
@@ -21210,6 +21214,74 @@ describe('useLlmStream', () => {
     expect(preparationSignal?.aborted).toBe(true);
     expect(result.current.streamingState).toBe(StreamingState.Idle);
     expect(mockSendMessageStream).not.toHaveBeenCalled();
+  });
+
+  it('drops a stopped session reference submission after tool registration finishes', async () => {
+    const id = '550e8400-e29b-41d4-a716-446655440000';
+    const query = '@session:' + id;
+    handleAtCommandSpy.mockResolvedValueOnce({
+      processedQuery: [
+        { text: query },
+        createSessionReferencePart(mockConfig, [{ session_id: id }]),
+      ],
+      shouldProceed: true,
+    });
+    let tool: ReadSessionTool | undefined;
+    const registry = Object.assign(mockConfig.getToolRegistry(), {
+      getTool: () => tool,
+      registerTool: (registered: ReadSessionTool) => {
+        tool = registered;
+      },
+      unregisterTool: () => {
+        tool = undefined;
+      },
+    });
+    vi.mocked(mockConfig.getToolRegistry).mockReturnValue(registry);
+    mockConfig.isTrustedFolder = () => true;
+    let finishRegistration!: () => void;
+    const registration = new Promise<void>((resolve) => {
+      finishRegistration = resolve;
+    });
+    const setTools = vi
+      .fn()
+      .mockResolvedValue(undefined)
+      .mockReturnValueOnce(registration);
+    const client = Object.assign(mockConfig.getLlmClient(), { setTools });
+    vi.mocked(mockConfig.getLlmClient).mockReturnValue(client);
+    const { result } = renderTestHook([], client);
+    const requestStarted = vi.fn();
+    let stopped!: Promise<void>;
+    await act(async () => {
+      stopped = result.current.submitQuery(
+        query,
+        SendMessageType.UserQuery,
+        undefined,
+        {
+          onRequestStarted: requestStarted,
+        },
+      );
+    });
+    await waitFor(() => expect(setTools).toHaveBeenCalledOnce());
+    try {
+      act(() => {
+        expect(result.current.cancelOngoingRequest()).toBe(true);
+      });
+      let next!: Promise<void>;
+      await act(async () => {
+        next = result.current.submitQuery('follow-up');
+      });
+      await act(async () => {
+        finishRegistration();
+        await Promise.all([stopped, next]);
+      });
+      expect(requestStarted).not.toHaveBeenCalled();
+      expect(mockSendMessageStream).toHaveBeenCalledOnce();
+      expect(mockSendMessageStream.mock.calls[0]?.[0]).toBe('follow-up');
+      expect(tool).toBeUndefined();
+    } finally {
+      finishRegistration();
+      await stopped;
+    }
   });
 
   it('should process @include commands, adding user turn after processing to prevent race conditions', async () => {

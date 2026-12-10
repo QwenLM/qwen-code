@@ -23,6 +23,10 @@ import {
 } from './session-scanner.js';
 import { searchSessionContentInDir } from './session-search-scanner.js';
 import {
+  readSessionReferenceHead,
+  readSessionReferencePageRecords,
+} from './session-reference-service.js';
+import {
   ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
   getArtifactLibraryRetainedRecordsHookForTest,
   scanArtifactLibraryRecordsDualTrack,
@@ -350,6 +354,12 @@ export interface SessionListItem {
 }
 
 export type SessionArchiveState = 'active' | 'archived';
+
+interface SessionCreationMetadata {
+  parentSessionId?: string;
+  sourceType?: string;
+  sourceId?: string;
+}
 
 export type SessionLocation = SessionArchiveState | 'conflict' | undefined;
 
@@ -1512,11 +1522,9 @@ export class SessionService {
   }
 
   /** Reads immutable creation metadata for an active or archived session. */
-  async readCreationMetadata(sessionId: string): Promise<{
-    parentSessionId?: string;
-    sourceType?: string;
-    sourceId?: string;
-  }> {
+  async readCreationMetadata(
+    sessionId: string,
+  ): Promise<SessionCreationMetadata> {
     return (
       (await this.readCreationMetadataInternal(
         sessionId,
@@ -1530,29 +1538,65 @@ export class SessionService {
   async readCreationMetadataIfReadable(
     sessionId: string,
     state: SessionArchiveState,
-  ): Promise<
-    | {
-        parentSessionId?: string;
-        sourceType?: string;
-        sourceId?: string;
-      }
-    | undefined
-  > {
+  ): Promise<SessionCreationMetadata | undefined> {
     return this.readCreationMetadataInternal(sessionId, [state], true);
+  }
+
+  async readSessionReferenceSource(sessionId: string, signal: AbortSignal) {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
+    const filePath = this.getSessionFilePath(sessionId, 'active');
+    const head = await readSessionReferenceHead(
+      filePath,
+      MAX_PROMPT_SCAN_LINES,
+      signal,
+      (records, file) => ({
+        first: records[0],
+        source: this.extractCreationMetadataFromFile(
+          filePath,
+          records,
+          undefined,
+          false,
+          undefined,
+          file,
+        ),
+      }),
+    );
+    const first = head?.first;
+    if (
+      !head ||
+      typeof first?.sessionId !== 'string' ||
+      first.sessionId.toLowerCase() !== sessionId.toLowerCase() ||
+      typeof first.cwd !== 'string' ||
+      !(await this.sessionBelongsToCurrentProject(sessionId, first.cwd, signal))
+    ) {
+      return undefined;
+    }
+    return head.source;
+  }
+
+  async readSessionReferencePage(
+    sessionId: string,
+    cursor: string | undefined,
+    signal: AbortSignal,
+  ) {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) {
+      throw new RangeError('Invalid session ID');
+    }
+    return readSessionReferencePageRecords(
+      this.transcriptReader,
+      this.projectRoot,
+      sessionId,
+      cursor,
+      signal,
+      (cwd) => this.sessionBelongsToCurrentProject(sessionId, cwd, signal),
+    );
   }
 
   private async readCreationMetadataInternal(
     sessionId: string,
     states: readonly SessionArchiveState[],
     requireCompleteLines: boolean,
-  ): Promise<
-    | {
-        parentSessionId?: string;
-        sourceType?: string;
-        sourceId?: string;
-      }
-    | undefined
-  > {
+  ): Promise<SessionCreationMetadata | undefined> {
     for (const state of states) {
       const filePath = this.getSessionFilePath(sessionId, state);
       let handle: FileHandle | undefined;
@@ -2574,11 +2618,9 @@ export class SessionService {
    * within that window. No extra file open, unlike the title (which re-anchors
    * at EOF and needs its own tail-then-head scan).
    */
-  private extractCreationMetadataFromRecords(records: ChatRecord[]): {
-    parentSessionId?: string;
-    sourceType?: string;
-    sourceId?: string;
-  } {
+  private extractCreationMetadataFromRecords(
+    records: ChatRecord[],
+  ): SessionCreationMetadata {
     let parentSessionId: string | undefined;
     let sourceType: string | undefined;
     let sourceId: string | undefined;
@@ -2622,11 +2664,7 @@ export class SessionService {
     knownManaged?: boolean,
     catalogTailSource?: CatalogTranscriptMetadata['source'],
     verifiedFile?: { fd: number; size: number },
-  ): {
-    parentSessionId?: string;
-    sourceType?: string;
-    sourceId?: string;
-  } {
+  ): SessionCreationMetadata {
     const metadata = this.extractCreationMetadataFromRecords(records);
     if (metadata.sourceType !== undefined) return metadata;
 
@@ -6743,7 +6781,10 @@ export class SessionService {
    * @remarks Only searches active sessions. Archived title search is not
    * supported.
    */
-  async findSessionsByTitle(title: string): Promise<SessionListItem[]> {
+  async findSessionsByTitle(
+    title: string,
+    reference?: { signal: AbortSignal },
+  ): Promise<SessionListItem[]> {
     const normalizedTitle = title.toLowerCase().trim();
     const matches: SessionListItem[] = [];
     const chatsDir = this.getChatsDir();
@@ -6783,6 +6824,7 @@ export class SessionService {
 
     let filesProcessed = 0;
     for (const file of files) {
+      reference?.signal.throwIfAborted();
       if (filesProcessed >= MAX_FILES_TO_PROCESS) break;
       filesProcessed++;
 
@@ -6801,10 +6843,14 @@ export class SessionService {
       );
       if (titleInfo.title?.toLowerCase().trim() !== normalizedTitle) continue;
 
-      const records = await jsonl.readLines<ChatRecord>(
-        filePath,
-        MAX_PROMPT_SCAN_LINES,
-      );
+      const records = reference
+        ? ((await readSessionReferenceHead(
+            filePath,
+            MAX_PROMPT_SCAN_LINES,
+            reference.signal,
+            (head) => head,
+          )) ?? [])
+        : await jsonl.readLines<ChatRecord>(filePath, MAX_PROMPT_SCAN_LINES);
       if (records.length === 0) continue;
       const firstRecord = records[0];
 

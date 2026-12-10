@@ -7,7 +7,7 @@
 import { describe, it, expect, vi } from 'vitest';
 import type { Content, Part } from '@google/genai';
 import { SessionReferenceService } from './session-reference-service.js';
-import type { ResumedSessionData } from './sessionService.js';
+import type { ChatRecord } from './chatRecordingService.js';
 import {
   content,
   fnCall,
@@ -16,37 +16,15 @@ import {
   userText,
 } from '../test-utils/model-fixtures.js';
 
-function fakeResumed(messages: unknown[]): ResumedSessionData {
-  return {
-    conversation: {
-      sessionId: 's1',
-      projectHash: 'h',
-      startTime: '',
-      lastUpdated: '',
-      messages: messages as never,
-    },
-    filePath: '/tmp/s1.jsonl',
-    lastCompletedUuid: null,
-  } as ResumedSessionData;
-}
-
-function makeSvc(resumed: ResumedSessionData | undefined) {
-  const svc = new SessionReferenceService('/proj');
-  (svc as unknown as { loadSession: () => Promise<unknown> }).loadSession = vi
+async function resolveS1(messages: unknown[], nextCursor?: string) {
+  const readSessionReferencePage = vi
     .fn()
-    .mockResolvedValue(resumed);
-  return svc;
-}
-
-/** Resolves session `s1` holding `messages`; fails if it is not found. */
-async function resolveS1(
-  messages: unknown[],
-  opts?: { budgetTokens?: number; title?: string },
-) {
-  const svc = makeSvc(fakeResumed(messages));
-  const res = await svc.resolve('s1', opts);
-  if ('notFound' in res) throw new Error('unexpected');
-  return { res, svc };
+    .mockResolvedValue({ records: messages as ChatRecord[], nextCursor });
+  const svc = new SessionReferenceService({ readSessionReferencePage });
+  const signal = new AbortController().signal;
+  const res = await svc.readPage('s1', 'cursor', signal);
+  expect(readSessionReferencePage).toHaveBeenCalledWith('s1', 'cursor', signal);
+  return { res };
 }
 
 const user = (text: string) => ({ type: 'user', message: userText(text) });
@@ -62,24 +40,7 @@ const toolResult = (
   message: content('user', ...parts),
 });
 
-/** A custom_title system record; `systemPayload` only when a title is given. */
-const customTitle = (title?: string) => ({
-  type: 'system',
-  subtype: 'custom_title',
-  ...(title !== undefined ? { systemPayload: { customTitle: title } } : {}),
-  message: undefined,
-});
-
-/** 50 user turns of ~400 chars each: `turn 0 xxx…` to `turn 49 xxx…`. */
-const manyTurns = () =>
-  Array.from({ length: 50 }, (_, i) => user(`turn ${i} ` + 'x'.repeat(400)));
-
 describe('SessionReferenceService', () => {
-  it('returns notFound when session is missing', async () => {
-    const svc = makeSvc(undefined);
-    expect(await svc.resolve('missing')).toEqual({ notFound: true });
-  });
-
   it('keeps user + assistant text and drops thoughts', async () => {
     const { res } = await resolveS1([
       user('hi'),
@@ -92,7 +53,7 @@ describe('SessionReferenceService', () => {
     expect(res.text).not.toContain('reason');
   });
 
-  it('uses clean user display metadata for referenced text and title', async () => {
+  it('uses clean user display metadata for referenced text', async () => {
     const { res } = await resolveS1([
       {
         type: 'user',
@@ -114,12 +75,11 @@ describe('SessionReferenceService', () => {
       },
     ]);
 
-    expect(res.meta.title).toBe('raw @file prompt');
     expect(res.text).toContain('User: raw @file prompt');
     expect(res.text).not.toContain('hook-only context');
   });
 
-  it('keeps notification model text instead of its display label', async () => {
+  it('uses the visible notification label instead of its model envelope', async () => {
     const { res } = await resolveS1([
       {
         type: 'user',
@@ -129,8 +89,8 @@ describe('SessionReferenceService', () => {
       },
     ]);
 
-    expect(res.text).toContain('User: notification model text');
-    expect(res.text).not.toContain('Background agent completed');
+    expect(res.text).toContain('User: Background agent completed');
+    expect(res.text).not.toContain('notification model text');
   });
 
   it('collapses tool calls to one-line summaries without result bodies', async () => {
@@ -180,7 +140,7 @@ describe('SessionReferenceService', () => {
     // No functionResponse names to derive a tool line from; the record
     // contributes nothing to the slimmed output. Verify it does not throw
     // and the session still resolves.
-    expect(res.text).toContain('Referenced session');
+    expect(JSON.parse(res.text)).toMatchObject({ excerpt: '' });
   });
 
   it('keeps assistant text on a turn that ALSO calls a tool', async () => {
@@ -215,117 +175,37 @@ describe('SessionReferenceService', () => {
     expect(res.text).toContain('[tool: grep — ok]');
   });
 
-  it('retains the newest turn even when it alone exceeds the budget', async () => {
+  it('caps escaped UTF-8 output and retains the newest text and cursor', async () => {
     const { res } = await resolveS1(
       [
         user('old turn'),
-        assistant(modelText('huge newest turn ' + 'y'.repeat(4000))),
+        assistant(modelText('<大🙂'.repeat(6_000) + ' latest')),
       ],
-      { budgetTokens: 50, title: 's1' },
+      'older-page',
     );
+    expect(Buffer.byteLength(res.text)).toBeLessThanOrEqual(8_000);
     expect(res.truncated).toBe(true);
-    expect(res.text).toContain('[earlier turns omitted]');
-    // the newest turn is still present, not collapsed to just the marker
-    expect(res.text).toContain('huge newest turn');
+    expect(JSON.parse(res.text)).toMatchObject({
+      excerpt: expect.stringContaining('latest'),
+      next_cursor: 'older-page',
+      truncated: true,
+    });
     expect(res.text).not.toContain('old turn');
   });
 
-  it('tail-trims to budget and marks truncated', async () => {
-    const { res } = await resolveS1(manyTurns(), {
-      budgetTokens: 200,
-      title: 's1',
-    });
-    expect(res.truncated).toBe(true);
-    expect(res.text).toContain('[earlier turns omitted]');
-    expect(res.text).toContain('turn 49'); // newest retained
-    expect(res.text).not.toContain('turn 0 '); // oldest dropped
-  });
-
-  it('emits a placeholder when there is no textual content', async () => {
-    const { res } = await resolveS1([customTitle()]);
-    expect(res.text).toContain('(no textual content)');
-    expect(res.truncated).toBe(false);
-  });
-
-  it('includes header overhead in approxTokens', async () => {
-    const { res, svc } = await resolveS1([user('hello')], { title: 'Test' });
-    // approxTokens must account for the header overhead, not just the body.
-    const bodyOnly = svc['estimate'](['User: hello']);
-    expect(res.meta.approxTokens).toBeGreaterThan(bodyOnly);
-  });
-
-  it('excludes omission marker cost from approxTokens when not truncated', async () => {
-    const { res, svc } = await resolveS1([user('hello')], { title: 'Test' });
-    expect(res.truncated).toBe(false);
-    const header = '--- Referenced session "Test" (slimmed, read-only) ---';
-    const expected =
-      svc['estimate'](['User: hello']) + svc['estimate']([header]);
-    expect(res.meta.approxTokens).toBe(expected);
-  });
-
-  it('includes omission marker cost in approxTokens when truncated', async () => {
-    const { res, svc } = await resolveS1(manyTurns(), {
-      budgetTokens: 200,
-      title: 's1',
-    });
-    expect(res.truncated).toBe(true);
-    const header = '--- Referenced session "s1" (slimmed, read-only) ---';
-    const overhead = svc['estimate']([header, '[earlier turns omitted]']);
-    const kept = res.text
-      .replace(header + '\n', '')
-      .replace('[earlier turns omitted]\n', '')
-      .split('\n');
-    expect(res.meta.approxTokens).toBe(svc['estimate'](kept) + overhead);
-  });
-});
-
-describe('title derivation', () => {
-  it('derives title from first user message when no explicit title given', async () => {
+  it('returns a valid empty page for records with no visible text', async () => {
     const { res } = await resolveS1([
-      user('Fix the auth bug'),
-      assistant(modelText('Sure')),
+      { type: 'system', subtype: 'custom_title' },
     ]);
-    expect(res.meta.title).toBe('Fix the auth bug');
-    expect(res.text).toContain('Referenced session "Fix the auth bug"');
-  });
-
-  it('prefers a custom_title system record over the first user message', async () => {
-    const { res } = await resolveS1([
-      customTitle('Auth bug investigation'),
-      user('Fix the auth bug'),
-    ]);
-    expect(res.meta.title).toBe('Auth bug investigation');
-  });
-
-  it('uses the last custom_title when a session has been renamed', async () => {
-    const { res } = await resolveS1([
-      customTitle('Fix the auth bug'),
-      user('hello'),
-      customTitle('Auth investigation'),
-    ]);
-    expect(res.meta.title).toBe('Auth investigation');
-  });
-
-  it('truncates a long first user message to 80 chars', async () => {
-    const { res } = await resolveS1([user('A'.repeat(120))]);
-    expect(res.meta.title).toHaveLength(80);
-    expect(res.meta.title.endsWith('...')).toBe(true);
-  });
-
-  it('uses only the first line of a multi-line user message', async () => {
-    const { res } = await resolveS1([user('Short title\nLonger body text')]);
-    expect(res.meta.title).toBe('Short title');
-  });
-
-  it('falls back to sessionId when there are no user messages', async () => {
-    const { res } = await resolveS1([customTitle()]);
-    expect(res.meta.title).toBe('s1');
-  });
-
-  it('prefers an explicit title over derivation', async () => {
-    const { res } = await resolveS1([user('First message')], {
-      title: 'Custom Title',
+    expect(JSON.parse(res.text)).toMatchObject({
+      excerpt: '',
+      truncated: false,
     });
-    expect(res.meta.title).toBe('Custom Title');
+  });
+
+  it('rejects a cursor that cannot fit in a subsequent tool call', async () => {
+    await expect(resolveS1([user('hi')], 'a'.repeat(4_097))).rejects.toThrow(
+      'exceeds the page budget',
+    );
   });
 });

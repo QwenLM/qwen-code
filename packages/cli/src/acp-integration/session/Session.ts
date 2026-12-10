@@ -520,13 +520,12 @@ import {
 } from '../../ui/commands/types.js';
 import { extractAtPathCommands } from '../../ui/hooks/atCommandProcessor.js';
 import { SESSION_MENTION_PREFIX } from '../../ui/hooks/session-mention-ref.js';
-import { escapeJsonTagCharacters } from '@qwen-code/qwen-code-core/utils/formatters.js';
 import { raceWithAbort } from '@qwen-code/qwen-code-core/utils/race-with-abort.js';
 import {
-  READ_SESSION_TOOL_NAME,
-  ReadSessionTool,
+  createSessionReferencePart,
   resolveSessionReferences,
-} from './session-references.js';
+  SessionReferenceScope,
+} from '../../runtime/session-references.js';
 import {
   startSharedLoopRound,
   type SharedLoopRound,
@@ -2295,8 +2294,7 @@ export class Session implements SessionContext {
   private activeGoalProposalTurn?: AgentResponseCapture['goalProposalTurn'];
   private sessionReferenceScope?: {
     signal: AbortSignal;
-    tool: ReadSessionTool;
-    ids: Set<string>;
+    scope: SessionReferenceScope;
   };
   /**
    * Tracks the completion of the current prompt so that the next prompt
@@ -12868,84 +12866,32 @@ export class Session implements SessionContext {
       return;
 
     const references = await resolveSessionReferences(
-      text,
+      extractAtPathCommands(text),
       this.config,
       signal,
     );
     if (references.length === 0 || !ownsTurn() || signal.aborted) return;
 
-    let scope = this.sessionReferenceScope;
-    if (!scope) {
-      const registry = this.config.getToolRegistry();
-      const permissions = this.config.getPermissionManager?.();
-      const status = await permissions?.getToolRegistrationStatus(
-        READ_SESSION_TOOL_NAME,
-      );
-      if (
-        status === 'disabled' ||
-        !ownsTurn() ||
-        signal.aborted ||
-        registry.getAllToolNames().includes(READ_SESSION_TOOL_NAME)
-      )
-        return;
-
-      const ids = new Set<string>();
-      const tool = new ReadSessionTool(
-        this.config,
-        // Background tool calls can run in the same Session during this turn.
-        (id) =>
-          ownsTurn() && promptIdContext.getStore() === promptId && ids.has(id),
-        status === 'deferred',
-      );
-      registry.registerTool(tool);
-      if (registry.getTool(tool.name) !== tool) return;
-      scope = { signal: turnSignal, tool, ids };
-      this.sessionReferenceScope = scope;
-      try {
-        await this.config.getLlmClient().setTools({ skipHistoryReveal: true });
-      } catch (error) {
-        await this.#clearSessionReferenceTool(turnSignal);
-        debugLogger.warn(
-          'Failed to announce the session reference tool',
-          error,
-        );
-        return;
-      }
-    }
-
-    if (scope.signal !== turnSignal || !ownsTurn() || signal.aborted) return;
-    for (const { session_id } of references) scope.ids.add(session_id);
-    const tool =
-      this.config.getToolMode?.() === ToolMode.CodeModeOnly
-        ? 'tools.read_session via exec'
-        : READ_SESSION_TOOL_NAME;
-    return {
-      text: [
-        '<qwen:session-references>',
-        `These references are session identifiers. Use ${tool} with the session_id when you need the history.`,
-        escapeJsonTagCharacters(JSON.stringify(references)),
-        '</qwen:session-references>',
-      ].join('\n'),
-    };
+    const owner = (this.sessionReferenceScope ??= {
+      signal: turnSignal,
+      scope: new SessionReferenceScope(this.config, promptId, ownsTurn),
+    });
+    if (owner.signal !== turnSignal) return;
+    const prepared = await owner.scope.prepare([
+      createSessionReferencePart(this.config, references),
+    ]);
+    if (!prepared || !ownsTurn() || signal.aborted) return;
+    prepared.accept();
+    return Array.isArray(prepared.parts)
+      ? (prepared.parts[0] as Part | undefined)
+      : undefined;
   }
 
   async #clearSessionReferenceTool(signal: AbortSignal): Promise<void> {
     const scope = this.sessionReferenceScope;
     if (scope?.signal !== signal) return;
     this.sessionReferenceScope = undefined;
-    scope.ids.clear();
-    const registry = this.config.getToolRegistry();
-    if (registry.getTool(scope.tool.name) === scope.tool) {
-      registry.unregisterTool(scope.tool.name);
-    }
-    try {
-      await this.config.getLlmClient().setTools({ skipHistoryReveal: true });
-    } catch (error) {
-      debugLogger.warn(
-        'Failed to refresh tool declarations after a session reference',
-        error,
-      );
-    }
+    await scope.scope.close();
   }
 
   /**

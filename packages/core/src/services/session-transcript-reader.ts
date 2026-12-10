@@ -396,6 +396,7 @@ export interface SessionTranscriptReadPageOptions {
   limit?: number;
   maxBytes?: number;
   signal?: AbortSignal;
+  validateFirstRecord?: (record: ChatRecord) => boolean | Promise<boolean>;
 }
 
 export interface SessionTranscriptRecordPage {
@@ -7036,6 +7037,14 @@ export class SessionTranscriptReader {
       signal: options.signal,
     });
     options.signal?.throwIfAborted();
+    if (options.validateFirstRecord) {
+      const [first] = await readAggregatedRecords(physicalIndex, [
+        physicalIndex.firstRecordUuid,
+      ]);
+      if (!first || !(await options.validateFirstRecord(first))) {
+        throw makeSessionTranscriptNotFoundError(sessionId);
+      }
+    }
     // The physical lines of a Managed log are the authority's wrapper records,
     // so paging that index would hand a client those envelopes as if they were
     // the conversation. Page the projection instead, the way the restore and
