@@ -473,13 +473,38 @@ describe('getEnvironmentContext', () => {
     expect(parts[0].text).toContain('Qwen Code version: 9.9.9');
   });
 
-  it('omits the version line when the build version is unknown', async () => {
+  it('places the version between the date and the operating system', async () => {
+    mockConfig.getCliVersion = vi.fn().mockReturnValue('9.9.9');
+
+    const parts = await getEnvironmentContext(mockConfig as Config);
+    const text = parts[0].text ?? '';
+    const date = text.indexOf("Today's date is");
+    const version = text.indexOf('Qwen Code version:');
+    const os = text.indexOf('My operating system is:');
+
+    expect(date).toBeGreaterThanOrEqual(0);
+    expect(version).toBeGreaterThan(date);
+    expect(os).toBeGreaterThan(version);
+  });
+
+  it('omits the version line when the accessor yields no value', async () => {
     mockConfig.getCliVersion = vi.fn().mockReturnValue(undefined);
 
     const parts = await getEnvironmentContext(mockConfig as Config);
 
     expect(parts[0].text).not.toContain('Qwen Code version:');
     expect(parts[0].text).not.toContain('undefined');
+  });
+
+  // getCliVersion signals an unresolvable version with the truthy literal
+  // 'unknown', so that — not undefined — is the shape a session reaches.
+  it('omits the version line when the build version is unresolvable', async () => {
+    mockConfig.getCliVersion = vi.fn().mockReturnValue('unknown');
+
+    const parts = await getEnvironmentContext(mockConfig as Config);
+
+    expect(parts[0].text).not.toContain('Qwen Code version:');
+    expect(parts[0].text).not.toContain('unknown');
   });
 
   it('omits the local operating system for an execution environment', async () => {

@@ -262,8 +262,13 @@ export async function getEnvironmentContext(
   // still names the launcher and its package.json reports the version that
   // launcher was installed at — `ps` plus that file answers with a stale
   // number, and nothing else in the prelude contradicts it.
+  // getCliVersion signals an unresolvable version with the truthy literal
+  // 'unknown', so that sentinel is dropped rather than printed.
   const cliVersion = config.getCliVersion?.();
-  const version = cliVersion ? `Qwen Code version: ${cliVersion}\n` : '';
+  const version =
+    cliVersion && cliVersion !== 'unknown'
+      ? `Qwen Code version: ${cliVersion}\n`
+      : '';
   const directoryContext = await getDirectoryContextString(config);
 
   const context = `
