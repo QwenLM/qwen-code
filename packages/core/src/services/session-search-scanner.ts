@@ -29,10 +29,34 @@ import {
   clearSessionScanGateForBinary,
   type SessionScanOutcome,
 } from './session-scan-gate.js';
-import type {
-  SessionContentSearchHit,
-  SessionContentSearchOptions,
-} from './sessionService.js';
+import {
+  isSessionSearchTextCacheDisabled,
+  pruneSessionSearchTextCache,
+  resolveSessionSearchTextCacheDir,
+} from './session-search-text-cache.js';
+
+export interface SessionContentSearchOptions {
+  /**
+   * Hard cap on session files considered. When omitted, the raw-scan budget
+   * stays at 200 (the legacy default) while cached sessions are all considered,
+   * so coverage grows as the projection cache warms.
+   */
+  maxFiles?: number;
+  /** Maximum matching sessions to return, default 20. */
+  maxResults?: number;
+  signal?: AbortSignal;
+  /**
+   * False on a read-only runtime: cached projections may be read but never
+   * created or updated on disk.
+   */
+  allowSidecarWrite?: boolean;
+}
+
+export interface SessionContentSearchHit {
+  sessionId: string;
+  /** Short excerpt of the first matching message, ellipsized around the match. */
+  snippet: string;
+}
 
 export const RUST_SESSION_SEARCH_DEFAULT_MIN_FILES = 16;
 export const RUST_SESSION_SEARCH_DEFAULT_MIN_BYTES = 1024 * 1024;
@@ -562,6 +586,12 @@ function killHelperChild(child: ReturnType<SessionSearchSpawn>): void {
   }
 }
 
+interface SessionSearchTextCache {
+  dir: string;
+  /** Cap on files that still need a raw transcript scan this round. */
+  maxRawFiles: number;
+}
+
 interface SearchSessionsWithRustOptions {
   chatsDir: string;
   lowerQuery: string;
@@ -570,6 +600,7 @@ interface SearchSessionsWithRustOptions {
   belongsToProject: ProjectMembershipCheck;
   signal?: AbortSignal;
   binaryPath?: string;
+  textCache?: SessionSearchTextCache;
 }
 
 /**
@@ -591,13 +622,25 @@ async function runSearchSessionsAttempt(
   } = options;
   signal?.throwIfAborted();
 
-  const args = [
-    'search-sessions',
-    chatsDir,
-    '--query-stdin',
-    '--max-files',
-    String(Math.max(1, maxFiles)),
-  ];
+  const args = options.textCache
+    ? [
+        'search-sessions-text',
+        chatsDir,
+        '--query-stdin',
+        '--max-files',
+        String(Math.max(1, maxFiles)),
+        '--max-raw-files',
+        String(Math.max(1, options.textCache.maxRawFiles)),
+        '--text-cache-dir',
+        options.textCache.dir,
+      ]
+    : [
+        'search-sessions',
+        chatsDir,
+        '--query-stdin',
+        '--max-files',
+        String(Math.max(1, maxFiles)),
+      ];
 
   let child: ReturnType<SessionSearchSpawn>;
   try {
@@ -970,12 +1013,100 @@ export async function searchSessionsWithRust(
   }
 }
 
+const SESSION_SEARCH_TEXT_BUILD_THROTTLE_MS = 60_000;
+const SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS = 5 * 60_000;
+const sessionSearchTextBuildAt = new Map<string, number>();
+const sessionSearchTextBuildInFlight = new Set<string>();
+let sessionSearchTextBuildEnabled = true;
+
+export function setSessionSearchTextBuildForTesting(
+  enabled: boolean | undefined,
+): void {
+  sessionSearchTextBuildEnabled = enabled ?? true;
+}
+
+export function resetSessionSearchTextBuildForTesting(): void {
+  sessionSearchTextBuildAt.clear();
+  sessionSearchTextBuildInFlight.clear();
+  sessionSearchTextBuildEnabled = true;
+}
+
+/**
+ * Builds projections off the request path. A search never pays for extraction:
+ * it answers from a current sidecar or from the legacy matcher. This detached,
+ * throttled, byte-bounded build is what warms the cache, so the first search on
+ * a cold store costs exactly what it costs today.
+ */
+function maybeBuildSessionSearchTextCache(
+  chatsDir: string,
+  cacheDir: string,
+  maxFiles: number,
+  binaryPath?: string,
+): void {
+  const binary = resolveSessionScanner(binaryPath);
+  if (!binary || failedSearchBinaryPaths.has(binary)) return;
+  if (!sessionSearchTextBuildEnabled) return;
+  const now = Date.now();
+  const last = sessionSearchTextBuildAt.get(cacheDir);
+  if (
+    last !== undefined &&
+    now - last < SESSION_SEARCH_TEXT_BUILD_THROTTLE_MS
+  ) {
+    return;
+  }
+  if (sessionSearchTextBuildInFlight.has(cacheDir)) return;
+  sessionSearchTextBuildAt.set(cacheDir, now);
+  sessionSearchTextBuildInFlight.add(cacheDir);
+
+  const deadline = new AbortController();
+  const timer = setTimeout(
+    () => deadline.abort(),
+    SESSION_SEARCH_TEXT_BUILD_DEADLINE_MS,
+  );
+  timer.unref?.();
+  const release = () => {
+    clearTimeout(timer);
+    sessionSearchTextBuildInFlight.delete(cacheDir);
+  };
+
+  let child: ReturnType<SessionSearchSpawn>;
+  try {
+    child = spawnImpl(
+      binary,
+      [
+        'build-search-text',
+        chatsDir,
+        '--text-cache-dir',
+        cacheDir,
+        '--max-files',
+        String(Math.max(1, maxFiles)),
+      ],
+      { stdio: ['ignore', 'ignore', 'ignore'] },
+    );
+  } catch {
+    release();
+    return;
+  }
+  child.once('error', release);
+  child.once('close', release);
+  // Detached: a background build must never hold the process open.
+  child.unref?.();
+  deadline.signal.addEventListener(
+    'abort',
+    () => {
+      killHelperChild(child);
+    },
+    { once: true },
+  );
+}
+
 export async function searchSessionContentInDir(options: {
   chatsDir: string;
   query: string;
   searchOptions?: SessionContentSearchOptions;
   belongsToProject: ProjectMembershipCheck;
   binaryPath?: string;
+  runtimeBaseDir?: string;
 }): Promise<SessionContentSearchHit[]> {
   const {
     chatsDir,
@@ -983,8 +1114,14 @@ export async function searchSessionContentInDir(options: {
     searchOptions = {},
     belongsToProject,
     binaryPath,
+    runtimeBaseDir,
   } = options;
-  const { maxFiles = 200, maxResults = 20, signal } = searchOptions;
+  const {
+    maxFiles = 200,
+    maxResults = 20,
+    signal,
+    allowSidecarWrite,
+  } = searchOptions;
 
   // Normalize whitespace the same way snippets collapse it, so matching
   // and excerpting see the same text (`a  b` matches "a b" and the query
@@ -1015,6 +1152,14 @@ export async function searchSessionContentInDir(options: {
     maxFiles === Number.POSITIVE_INFINITY
       ? Math.max(1, sessionFileCount)
       : Math.min(Number.MAX_SAFE_INTEGER, Math.max(1, Math.trunc(maxFiles)));
+  // With a projection cache an unchanged transcript costs a stat plus a tiny
+  // sidecar read, so an uncapped search may consider every session. The raw
+  // scan budget stays at effectiveMaxFiles, which bounds the cold first build
+  // to exactly the work an uncached search does today.
+  const cachedMaxFiles =
+    searchOptions.maxFiles === undefined
+      ? Math.max(1, sessionFileCount)
+      : effectiveMaxFiles;
   const canTryRust =
     !isRustSessionSearchDisabled() &&
     !HAS_LONE_SURROGATE.test(lowerQuery) &&
@@ -1060,6 +1205,45 @@ export async function searchSessionContentInDir(options: {
   }
 
   if (shouldTryRust) {
+    const textCacheDir =
+      runtimeBaseDir !== undefined && !isSessionSearchTextCacheDisabled()
+        ? await resolveSessionSearchTextCacheDir(runtimeBaseDir, chatsDir, {
+            allowWrite: allowSidecarWrite !== false,
+            ...(signal ? { signal } : {}),
+          })
+        : undefined;
+    if (textCacheDir !== undefined) {
+      const cachedHits = await searchSessionsWithRust({
+        chatsDir,
+        lowerQuery,
+        maxFiles: cachedMaxFiles,
+        maxResults,
+        belongsToProject,
+        signal,
+        binaryPath,
+        textCache: {
+          dir: textCacheDir,
+          maxRawFiles: effectiveMaxFiles,
+        },
+      });
+      if (cachedHits !== undefined) {
+        if (allowSidecarWrite !== false) {
+          maybeBuildSessionSearchTextCache(
+            chatsDir,
+            textCacheDir,
+            cachedMaxFiles,
+            binaryPath,
+          );
+          void pruneSessionSearchTextCache(
+            chatsDir,
+            textCacheDir,
+            signal,
+          ).catch(() => {});
+        }
+        return cachedHits;
+      }
+      signal?.throwIfAborted();
+    }
     const rustHits = await searchSessionsWithRust({
       chatsDir,
       lowerQuery,

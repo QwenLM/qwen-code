@@ -27,7 +27,7 @@ use crate::platform::{
 // ---------- Subcommand: search-sessions ----------
 
 const SEARCH_READ_BUF_SIZE: usize = 256 * 1024;
-const MAX_SEARCH_LINE_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_SEARCH_LINE_BYTES: usize = 64 * 1024 * 1024;
 const PREFILTER_MAX_NEEDLE_BYTES: usize = 64;
 #[cfg(unix)]
 const SEARCH_PARALLEL_FILE_MIN_BYTES: u64 = 8 * 1024 * 1024;
@@ -79,7 +79,7 @@ fn fold_js_string_into(text: &str, out: &mut String, pending_space: &mut bool) {
     }
 }
 
-fn normalize_search_query(raw: &str) -> String {
+pub(crate) fn normalize_search_query(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut pending_space = false;
     fold_js_string_into(raw, &mut out, &mut pending_space);
@@ -728,7 +728,7 @@ fn tail_may_override_or_glue(tail: &[u8], use_avx2: bool) -> bool {
     tail_may_override_or_glue_swar(tail)
 }
 
-enum QueryPrefilter {
+pub(crate) enum QueryPrefilter {
     None {
         use_avx2: bool,
     },
@@ -743,7 +743,7 @@ enum QueryPrefilter {
 }
 
 impl QueryPrefilter {
-    fn from_folded_query(folded_query: &str) -> Self {
+    pub(crate) fn from_folded_query(folded_query: &str) -> Self {
         #[cfg(target_arch = "x86_64")]
         let use_avx2 = std::is_x86_feature_detected!("avx2");
         #[cfg(not(target_arch = "x86_64"))]
@@ -937,7 +937,7 @@ fn verify_disqualified_tail(b: &[u8], start: usize) -> bool {
 /// Mirrors `recoverObjectsFromLine` in `jsonl-utils.ts`: returns `false` only
 /// when no balanced top-level `{...}` object exists in `b`, guaranteeing that
 /// `jsonl.parseLineTolerant` yields `[]`.
-fn line_has_complete_top_level_object(b: &[u8]) -> bool {
+pub(crate) fn line_has_complete_top_level_object(b: &[u8]) -> bool {
     let mut depth: isize = 0;
     let mut in_string = false;
     let mut escape = false;
@@ -993,7 +993,7 @@ fn line_has_complete_top_level_object(b: &[u8]) -> bool {
 /// or records with `subtype`), which account for ~96% of real transcript bytes.
 /// Returns `true` only when the line cannot yield any searchable `user`/`assistant`
 /// record under `jsonl.parseLineTolerant`.
-fn try_fast_skip_non_searchable(trimmed: &[u8], use_avx2: bool) -> bool {
+pub(crate) fn try_fast_skip_non_searchable(trimmed: &[u8], use_avx2: bool) -> bool {
     if trimmed.len() < 2 || trimmed[0] != b'{' || trimmed[trimmed.len() - 1] != b'}' {
         return false;
     }
@@ -1069,9 +1069,9 @@ fn try_fast_skip_non_searchable(trimmed: &[u8], use_avx2: bool) -> bool {
 }
 
 #[derive(Default)]
-struct SearchRecord {
-    session_id: Option<String>,
-    cwd: Option<String>,
+pub(crate) struct SearchRecord {
+    pub(crate) session_id: Option<String>,
+    pub(crate) cwd: Option<String>,
     rec_type: Option<String>,
     has_subtype: bool,
     system_payload_is_object: bool,
@@ -1081,7 +1081,7 @@ struct SearchRecord {
     text_parts: Vec<(usize, SearchTextValue)>,
 }
 
-enum ParseSearchErr {
+pub(crate) enum ParseSearchErr {
     DepthLimit,
     Malformed,
 }
@@ -1238,7 +1238,7 @@ fn parse_search_message_parts(
     }
 }
 
-fn parse_search_record(line: &[u8]) -> Result<SearchRecord, ParseSearchErr> {
+pub(crate) fn parse_search_record(line: &[u8]) -> Result<SearchRecord, ParseSearchErr> {
     let mut p = JsonParser::new(line);
     let res = (|| -> Result<SearchRecord, ()> {
         p.skip_ws();
@@ -1377,22 +1377,27 @@ fn fold_search_text_value_and_check(
     }
 }
 
-fn search_record_matches(
+/// The text a record contributes to content search, selected exactly once so
+/// the matching fold and the projection fold can never drift apart.
+pub(crate) enum SearchTextSelection<'a> {
+    Display(&'a SearchTextValue),
+    Parts {
+        parts: &'a [(usize, SearchTextValue)],
+        strip_last: bool,
+    },
+}
+
+pub(crate) fn select_search_text(
     rec: &SearchRecord,
-    folded_query: &str,
-    folded_buf: &mut String,
-) -> Result<bool, ()> {
+) -> Result<Option<SearchTextSelection<'_>>, ()> {
     if rec.has_subtype {
-        return Ok(false);
+        return Ok(None);
     }
     let rec_type = match rec.rec_type.as_deref() {
         Some("user") => "user",
         Some("assistant") => "assistant",
-        _ => return Ok(false),
+        _ => return Ok(None),
     };
-
-    folded_buf.clear();
-    let mut pending_space = false;
 
     if rec_type == "user" {
         let has_final_hook_context = if rec.total_parts > 1 {
@@ -1412,46 +1417,118 @@ fn search_record_matches(
             && (rec.system_payload_has_hook_context_str || has_final_hook_context);
         if is_user_prompt_payload {
             if let Some(ref display_text) = rec.system_payload_display_text {
-                if fold_search_text_value_and_check(
-                    display_text,
-                    folded_query,
-                    folded_buf,
-                    &mut pending_space,
-                ) {
-                    return Ok(true);
-                }
-                return Ok(!folded_buf.is_empty() && folded_buf.contains(folded_query));
+                return Ok(Some(SearchTextSelection::Display(display_text)));
             }
         }
         let strip_last = !rec.system_payload_is_object && has_final_hook_context;
-        let parts_slice = if strip_last {
-            &rec.text_parts[..rec.text_parts.len() - 1]
-        } else {
-            &rec.text_parts[..]
-        };
-        for (idx, (_, t)) in parts_slice.iter().enumerate() {
-            if idx > 0 && !folded_buf.is_empty() {
-                pending_space = true;
-            }
-            if fold_search_text_value_and_check(t, folded_query, folded_buf, &mut pending_space) {
-                return Ok(true);
-            }
-        }
+        Ok(Some(SearchTextSelection::Parts {
+            parts: &rec.text_parts,
+            strip_last,
+        }))
     } else {
-        for (idx, (_, t)) in rec.text_parts.iter().enumerate() {
-            if idx > 0 && !folded_buf.is_empty() {
-                pending_space = true;
-            }
-            if fold_search_text_value_and_check(t, folded_query, folded_buf, &mut pending_space) {
+        Ok(Some(SearchTextSelection::Parts {
+            parts: &rec.text_parts,
+            strip_last: false,
+        }))
+    }
+}
+
+fn search_record_matches(
+    rec: &SearchRecord,
+    folded_query: &str,
+    folded_buf: &mut String,
+) -> Result<bool, ()> {
+    let Some(selection) = select_search_text(rec)? else {
+        return Ok(false);
+    };
+
+    folded_buf.clear();
+    let mut pending_space = false;
+
+    match selection {
+        SearchTextSelection::Display(display_text) => {
+            if fold_search_text_value_and_check(
+                display_text,
+                folded_query,
+                folded_buf,
+                &mut pending_space,
+            ) {
                 return Ok(true);
+            }
+            Ok(!folded_buf.is_empty() && folded_buf.contains(folded_query))
+        }
+        SearchTextSelection::Parts { parts, strip_last } => {
+            let parts_slice = if strip_last {
+                &parts[..parts.len() - 1]
+            } else {
+                parts
+            };
+            for (idx, (_, t)) in parts_slice.iter().enumerate() {
+                if idx > 0 && !folded_buf.is_empty() {
+                    pending_space = true;
+                }
+                if fold_search_text_value_and_check(t, folded_query, folded_buf, &mut pending_space)
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(!folded_buf.is_empty() && folded_buf.contains(folded_query))
+        }
+    }
+}
+
+/// Folds the complete searchable text of a record into `out`, reporting whether
+/// any text survived. Same selection and same fold as `search_record_matches`,
+/// minus the per-segment early exits, so the projection is a superset filter:
+/// it can over-report (TypeScript confirms against the raw line) but never
+/// under-report. Lone-surrogate segment boundaries become a space, which cannot
+/// hide a match because the native path only runs for surrogate-free queries.
+pub(crate) fn fold_search_record_text(rec: &SearchRecord, out: &mut String) -> Result<bool, ()> {
+    let Some(selection) = select_search_text(rec)? else {
+        return Ok(false);
+    };
+    out.clear();
+    let mut pending_space = false;
+    match selection {
+        SearchTextSelection::Display(value) => {
+            fold_search_text_value_complete(value, out, &mut pending_space);
+        }
+        SearchTextSelection::Parts { parts, strip_last } => {
+            let parts_slice = if strip_last {
+                &parts[..parts.len() - 1]
+            } else {
+                parts
+            };
+            for (idx, (_, t)) in parts_slice.iter().enumerate() {
+                if idx > 0 && !out.is_empty() {
+                    pending_space = true;
+                }
+                fold_search_text_value_complete(t, out, &mut pending_space);
             }
         }
     }
-
-    Ok(!folded_buf.is_empty() && folded_buf.contains(folded_query))
+    Ok(!out.is_empty())
 }
 
-enum FileSearchResult {
+fn fold_search_text_value_complete(
+    val: &SearchTextValue,
+    out: &mut String,
+    pending_space: &mut bool,
+) {
+    match val {
+        SearchTextValue::Clean(s) => fold_js_string_into(s, out, pending_space),
+        SearchTextValue::Segments(segs) => {
+            for (idx, seg) in segs.iter().enumerate() {
+                if idx > 0 && !out.is_empty() {
+                    *pending_space = true;
+                }
+                fold_js_string_into(seg, out, pending_space);
+            }
+        }
+    }
+}
+
+pub(crate) enum FileSearchResult {
     NoMatch,
     Fallback {
         name: String,
@@ -1478,7 +1555,7 @@ enum RangeScanOutcome {
     },
 }
 
-struct SearchWorkerScratch {
+pub(crate) struct SearchWorkerScratch {
     read_buf: Vec<u8>,
     line_buf: Vec<u8>,
     overlap_tail: Vec<u8>,
@@ -1486,7 +1563,7 @@ struct SearchWorkerScratch {
 }
 
 impl SearchWorkerScratch {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             read_buf: vec![0u8; SEARCH_READ_BUF_SIZE],
             line_buf: Vec::with_capacity(64 * 1024),
@@ -1937,7 +2014,7 @@ fn scan_search_range(
     RangeScanOutcome::NoMatch
 }
 
-fn scan_one_search_file(
+pub(crate) fn scan_one_search_file(
     chats_dir: &Path,
     name: String,
     folded_query: &str,
@@ -2157,7 +2234,7 @@ fn write_search_result_line(out: &mut impl Write, result: &FileSearchResult) -> 
     }
 }
 
-fn emit_search_file_result(
+pub(crate) fn emit_search_file_result(
     out_state: &Mutex<(
         BufWriter<io::Stdout>,
         usize,
@@ -3095,5 +3172,92 @@ mod tests {
                 "partition mismatch at chunk_size={chunk_size}"
             );
         }
+    }
+
+    /// The projection fold must be a superset of the matching fold: anything
+    /// `search_record_matches` reports has to survive in the cached text, or a
+    /// warm search would silently lose hits the raw scan finds.
+    #[test]
+    fn projection_fold_never_loses_a_match_the_raw_fold_reports() {
+        let sid = "11111111-1111-4111-8111-111111111111";
+        let user = |payload: &str| {
+            format!(
+                "{{\"sessionId\":\"{sid}\",\"cwd\":\"/p\",\"type\":\"user\",{payload}}}"
+            )
+        };
+        let assistant = |payload: &str| {
+            format!(
+                "{{\"sessionId\":\"{sid}\",\"cwd\":\"/p\",\"type\":\"assistant\",{payload}}}"
+            )
+        };
+        let parts = |texts: &[&str]| {
+            let inner: Vec<String> = texts
+                .iter()
+                .map(|t| format!("{{\"text\":\"{t}\"}}"))
+                .collect();
+            format!("\"message\":{{\"role\":\"user\",\"parts\":[{}]}}", inner.join(","))
+        };
+        let hook = "<qwen:user-prompt-submit-context>\\nhook body\\n</qwen:user-prompt-submit-context>";
+        let corpus = vec![
+            user(&parts(&["hello world"])),
+            user(&parts(&["  a  b  ", "c\\td"])),
+            user(&parts(&["中文搜索", "ΣΤΟς"])),
+            user(&parts(&["first", hook])),
+            user(&format!(
+                "{} ,\"systemPayload\":{{\"hookContext\":\"x\",\"displayText\":\"shown \\u4e2d\\u6587\"}}",
+                parts(&["hidden"])
+            )),
+            user(&format!(
+                "{} ,\"systemPayload\":{{\"displayText\":\"\"}}",
+                parts(&["fallback text"])
+            )),
+            user(&parts(&["quote \\\" inside", "back\\\\slash"])),
+            user(&parts(&["lone \\ud800 surrogate", "tail \\udfff end"])),
+            user(&parts(&["İstanbul", "Kelvin \\u212a"])),
+            assistant(&parts(&["assistant reply", "second part"])),
+            assistant(&parts(&["", "only second"])),
+            format!("{{\"sessionId\":\"{sid}\",\"cwd\":\"/p\",\"type\":\"user\",\"subtype\":\"x\",{}}}", parts(&["sub"])),
+            format!("{{\"sessionId\":\"{sid}\",\"cwd\":\"/p\",\"type\":\"tool_result\",{}}}", parts(&["tool"])),
+        ];
+        let queries = [
+            "hello", "world", "a b", "c d", "中文搜索", "στος", "σ", "first",
+            "hook body", "shown 中文", "hidden", "fallback text", "quote \" inside",
+            "back\\slash", "surrogate", "tail", "istanbul", "kelvin k", "assistant reply",
+            "second part", "only second", "sub", "tool", "zzz-absent",
+        ];
+        let mut checked = 0usize;
+        let mut matched = 0usize;
+        let mut hitting_queries = std::collections::BTreeSet::new();
+        for line in &corpus {
+            let rec = parse_search_record(line.as_bytes())
+                .ok()
+                .expect("fixture parses");
+            for raw_query in queries {
+                let folded_query = normalize_search_query(raw_query);
+                if folded_query.is_empty() {
+                    continue;
+                }
+                let mut buf = String::new();
+                let raw_hit =
+                    search_record_matches(&rec, &folded_query, &mut buf).expect("fold ok");
+                let mut projected = String::new();
+                let has_text =
+                    fold_search_record_text(&rec, &mut projected).expect("projection fold ok");
+                checked += 1;
+                if raw_hit {
+                    matched += 1;
+                    hitting_queries.insert(raw_query);
+                    assert!(
+                        has_text && projected.contains(&folded_query),
+                        "projection lost a match: query={raw_query:?} line={line} projected={projected:?}"
+                    );
+                }
+            }
+        }
+        // Guard against a vacuous pass: the corpus must actually produce hits,
+        // and they must span diverse query shapes rather than one easy needle.
+        assert!(checked >= 300, "checked={checked}");
+        assert!(matched >= 15, "matched={matched}");
+        assert!(hitting_queries.len() >= 12, "queries={hitting_queries:?}");
     }
 }

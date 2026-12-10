@@ -215,6 +215,11 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       args: readonly string[],
       spawnOpts: SpawnOptions,
     ) => {
+      // The detached projection builder is a separate background concern with
+      // its own suite; this harness pins the search attempt's spawn and stream.
+      if (args[0] !== 'search-sessions' && args[0] !== 'search-sessions-text') {
+        return spawn(command, args, spawnOpts);
+      }
       spawnCount += 1;
       const child = spawn(command, args, spawnOpts);
       const origKill = child.kill.bind(child);

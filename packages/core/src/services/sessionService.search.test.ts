@@ -254,7 +254,14 @@ describe.each(SEARCH_MODES)(
         args: readonly string[],
         spawnOpts: SpawnOptions,
       ) => {
-        spawnCount += 1;
+        // The detached projection builder is a separate background concern;
+        // this pins the search attempt's own spawn count.
+        if (
+          args[0] === 'search-sessions' ||
+          args[0] === 'search-sessions-text'
+        ) {
+          spawnCount += 1;
+        }
         return spawn(command, args, spawnOpts);
       }) as unknown as SessionSearchSpawn);
 
@@ -327,7 +334,14 @@ describe.each(SEARCH_MODES)(
         args: readonly string[],
         spawnOpts: SpawnOptions,
       ) => {
-        spawnCount += 1;
+        // The detached projection builder is a separate background concern;
+        // this pins the search attempt's own spawn count.
+        if (
+          args[0] === 'search-sessions' ||
+          args[0] === 'search-sessions-text'
+        ) {
+          spawnCount += 1;
+        }
         return spawn(command, args, spawnOpts);
       }) as unknown as SessionSearchSpawn);
 
