@@ -976,3 +976,48 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
     await expect(fs.access(snapshotPath(runIds[1]))).resolves.toBeUndefined();
   });
 });
+
+const dirLogStub = vi.hoisted(() => ({ warns: [] as string[] }));
+vi.mock('../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/debugLogger.js')>();
+  const real = actual.createDebugLogger('TEST');
+  return {
+    ...actual,
+    createDebugLogger: () => ({
+      ...real,
+      warn: (...args: unknown[]) => {
+        dirLogStub.warns.push(args.map(String).join(' '));
+      },
+    }),
+  };
+});
+
+describe('listWorkflowSnapshotsInDirDetailed failure logging', () => {
+  it('warns for real directory read failures and stays silent for absent dirs', async () => {
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      './workflow-snapshot.js'
+    );
+    const dirPath = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qws-dir-logging-'),
+    );
+    dirLogStub.warns.length = 0;
+    if (process.platform === 'win32' || process.getuid?.() === 0) return;
+    try {
+      await fs.chmod(dirPath, 0o000);
+      const failed = await listWorkflowSnapshotsInDirDetailed(dirPath);
+      expect(failed.readErrors).toBe(1);
+      expect(dirLogStub.warns.length).toBe(1);
+      expect(dirLogStub.warns[0]).toContain('skipping unreadable workflow dir');
+    } finally {
+      await fs.chmod(dirPath, 0o700);
+    }
+
+    dirLogStub.warns.length = 0;
+    // A genuinely absent directory is mapped to 'missing' upstream and must
+    // stay silent; a real readdir failure is the only thing worth logging.
+    const absent = path.join(dirPath, 'does-not-exist');
+    await listWorkflowSnapshotsInDirDetailed(absent);
+    expect(dirLogStub.warns).toEqual([]);
+  });
+});

@@ -365,10 +365,16 @@ export async function listWorkflowSnapshotsInDirDetailed(
   let files: string[];
   try {
     files = (await fs.readdir(dir)).filter((f) => f.endsWith('.json'));
-  } catch {
+  } catch (e) {
     // A failed directory read must never look like an empty directory: the
     // caller caches listings with no read errors, so reporting zero here
-    // would pin every workflow out of the task list until a rewrite.
+    // would pin every workflow out of the task list until a rewrite. Warn on
+    // real I/O failures, but keep the genuinely-absent dir silent (the
+    // signature stage already maps ENOENT/ENOTDIR to 'missing').
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      debugLogger.warn(`skipping unreadable workflow dir ${dir}: ${e}`);
+    }
     return { snapshots: [], readErrors: 1, invalid: 0 };
   }
   const snapshots: WorkflowSnapshot[] = [];
