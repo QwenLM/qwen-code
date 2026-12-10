@@ -375,6 +375,28 @@ describe('standalone session routes', () => {
     });
   });
 
+  it('tells pollers to revalidate the standalone list rather than reuse it', async () => {
+    const { app, service } = createHarness();
+
+    const first = await request(app).get('/standalone/sessions');
+    expect(first.status).toBe(200);
+    expect(first.headers['cache-control']).toBe('private, no-cache');
+
+    // The header must not displace the conditional GET this route already
+    // serves: a matching validator still answers an empty 304, and that
+    // response carries the header too.
+    const etag = first.headers['etag'] as string;
+    expect(etag).toBeTruthy();
+    const revalidated = await request(app)
+      .get('/standalone/sessions')
+      .set('If-None-Match', etag);
+    expect(revalidated.status).toBe(304);
+    expect(revalidated.text).toBe('');
+    expect(revalidated.headers['cache-control']).toBe('private, no-cache');
+    // Revalidation recomputes the listing; it is not a cached replay.
+    expect(service.list).toHaveBeenCalledTimes(2);
+  });
+
   it('aborts a standalone catalog scan when the request disconnects', async () => {
     const { app, service } = createHarness();
     let listSignal: AbortSignal | undefined;
