@@ -73,6 +73,14 @@ export type DaemonCleanupReason = 'scheduled' | 'pressure' | 'manual';
 
 const CATEGORY_SET: ReadonlySet<string> = new Set(DAEMON_CLEANUP_CATEGORIES);
 
+// These delete per-session data, so they require a complete live-session
+// exclusion set across every registered workspace.
+const SESSION_SCOPED_CATEGORIES: ReadonlySet<DaemonCleanupCategory> = new Set([
+  'file-history',
+  'debug-logs',
+  'subagents',
+]);
+
 export function isDaemonCleanupCategory(
   value: unknown,
 ): value is DaemonCleanupCategory {
@@ -234,6 +242,7 @@ function collectRuntimeContext(
   workspaceCwds: Set<string>;
   projectDirs: Set<string>;
   projectsDirsByBase: Set<string>;
+  sessionEnumerationComplete: boolean;
 } {
   const runtimes = workspaceRegistry.listAll?.() ?? workspaceRegistry.list();
   const trustedRuntimes: WorkspaceRuntime[] = [];
@@ -241,6 +250,7 @@ function collectRuntimeContext(
   const workspaceCwds = new Set<string>([primaryWorkspace]);
   const projectDirs = new Set<string>();
   const projectsDirsByBase = new Set<string>([Storage.getProjectsDir()]);
+  let sessionEnumerationComplete = true;
 
   for (const runtime of runtimes) {
     workspaceCwds.add(runtime.workspaceCwd);
@@ -258,7 +268,9 @@ function collectRuntimeContext(
         }
       }
     } catch {
-      // Best-effort collection; other registries still contribute exclusions.
+      // Without this workspace's live session ids the exclusion set is
+      // incomplete, so session-scoped sweeps must not run at all.
+      sessionEnumerationComplete = false;
     }
     try {
       runWithWorkspaceRuntimeStorage(runtime, () => {
@@ -283,6 +295,7 @@ function collectRuntimeContext(
     workspaceCwds,
     projectDirs,
     projectsDirsByBase,
+    sessionEnumerationComplete,
   };
 }
 
@@ -349,6 +362,21 @@ export function createDaemonHousekeepingController(
           errors: 0,
           skipped: true,
           skipReason: 'daemon_stopping',
+        });
+        continue;
+      }
+
+      if (
+        !ctx.sessionEnumerationComplete &&
+        SESSION_SCOPED_CATEGORIES.has(category)
+      ) {
+        reports.push({
+          category,
+          removed: 0,
+          reclaimedBytes: 0,
+          errors: 0,
+          skipped: true,
+          skipReason: 'session_enumeration_unavailable',
         });
         continue;
       }

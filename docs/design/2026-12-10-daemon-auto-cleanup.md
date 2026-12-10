@@ -60,7 +60,7 @@ This design covers Phase 1 (zero-data-loss automatic housekeeping, disk/inode mo
 `packages/cli/src/serve/daemon-housekeeping.ts` runs inside `registerDaemonControlRoutes` (skipped in `hosted-harness` profile):
 
 - Reads `serve.cleanup` and `general.cleanupPeriodDays` via `loadSettings(primaryWorkspace, { skipLoadEnvironment: true, skipWorkspaceSettings: true })` so untrusted workspace settings files cannot alter daemon-wide retention. If settings cannot be loaded or parsed, `resolveDaemonCleanupSettings` fails closed with `enabled: false` instead of silently enabling destructive sweeps.
-- Excludes all live session IDs across every registered workspace from `file-history`, `debug-logs`, and `subagents` sweeps, and excludes every registered workspace root and derived project directory from `empty-projects`.
+- Excludes all live session IDs across every registered workspace from `file-history`, `debug-logs`, and `subagents` sweeps, and excludes every registered workspace root and derived project directory from `empty-projects`. If any registered workspace cannot enumerate its live sessions, those three session-scoped categories are skipped entirely (`session_enumeration_unavailable`) rather than sweeping with an incomplete exclusion set.
 - Sweeps `agent-worktrees` only on **trusted** workspaces using each workspace's resolved `worktree.root`, preserving all existing fail-closed dirty/unmerged commit guards, and reports accurate reclaimed/reclaimable bytes via `cleanupStaleAgentWorktreesWithStats({ measureBytes: true })`.
 - Uses cross-process throttling (`.daemon-housekeeping` marker via `runThrottledOnce`) for scheduled ticks (default every 6h after a 60s boot delay), while manual runs and disk-pressure triggers (rate-limited by a 30-minute cooldown and the startup delay window) execute immediately with single-flight mutual exclusion (`DaemonCleanupInProgressError`).
 - Stops cleanly via `serveAppLifecycle.addAppDrain` and `app.locals['cleanupDaemonMaintenance']` during daemon shutdown, releasing its managed version lease.
@@ -73,7 +73,7 @@ This design covers Phase 1 (zero-data-loss automatic housekeeping, disk/inode mo
 
 ## Acceptance Criteria
 
-1. `GET /daemon/status` reports `runtime.disk` and `runtime.housekeeping`, emits `daemon_disk_pressure` only when disk space or inode usage exceeds thresholds, and renders the disk readout in Web Shell `DaemonStatusDialog`.
+1. `GET /daemon/status` reports `runtime.disk` on both the cold-bootstrap and ready-runtime responses, adds `runtime.housekeeping` once the runtime is ready (the bootstrap response precedes controller construction), emits `daemon_disk_pressure` only when disk space or inode usage exceeds thresholds, and renders the disk readout in Web Shell `DaemonStatusDialog`.
 2. Scheduled and disk-pressure-triggered housekeeping reclaims expired artifacts across all 7 categories while protecting active sessions, registered workspaces, active/pinned/live-leased/recent managed updates, and untrusted workspaces; settings read failures disable automatic deletion.
 3. `POST /daemon/cleanup` with `dryRun: true` reports accurate item counts and reclaimable bytes (including `agent-worktrees`) without deleting files or mutating `lastRun`.
 4. `qwen daemon cleanup` operates cleanly against authenticated and open local daemons and refuses to transmit persisted tokens to unverified listeners.

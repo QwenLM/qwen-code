@@ -60,7 +60,7 @@
 `packages/cli/src/serve/daemon-housekeeping.ts` 由 `registerDaemonControlRoutes` 装配（在 `hosted-harness` 模式下跳过）：
 
 - 通过 `loadSettings(primaryWorkspace, { skipLoadEnvironment: true, skipWorkspaceSettings: true })` 读取 `serve.cleanup` 与 `general.cleanupPeriodDays`，确保未受信任工作区配置无法篡改 Daemon 级保留策略。若配置无法加载或解析，`resolveDaemonCleanupSettings` 按 fail-closed 返回 `enabled: false`，绝不退化为默认开启删除。
-- 在 `file-history`、`debug-logs`、`subagents` 清理中自动排除全部已注册工作区的活跃 sessionId；在 `empty-projects` 清理中排除全部已注册工作区及其派生项目目录。
+- 在 `file-history`、`debug-logs`、`subagents` 清理中自动排除全部已注册工作区的活跃 sessionId；在 `empty-projects` 清理中排除全部已注册工作区及其派生项目目录。若任一已注册工作区无法枚举其活跃会话，这三类会话相关清理整体跳过（`session_enumeration_unavailable`），绝不带着不完整的排除集执行删除。
 - `agent-worktrees` 仅扫描**受信任**工作区并使用各自解析的 `worktree.root`，沿用 fail-closed 的脏工作区/未合并提交保护，并通过 `cleanupStaleAgentWorktreesWithStats({ measureBytes: true })` 准确报告回收/可回收字节数。
 - 定时任务（启动延迟 60 秒，默认每 6 小时）通过 `.daemon-housekeeping` marker（`runThrottledOnce`）跨进程节流；手动清理与磁盘压力触发（30 分钟冷却且遵守启动宽限期）立即执行，并通过单飞互斥锁（`DaemonCleanupInProgressError`）防止并发写清理重叠。
 - 停机时通过 `serveAppLifecycle.addAppDrain` 与 `app.locals['cleanupDaemonMaintenance']` 双路优雅排空并释放本进程的更新版本租约。
@@ -73,7 +73,7 @@
 
 ## 验收标准
 
-1. `GET /daemon/status` 返回 `runtime.disk` 与 `runtime.housekeeping`，仅当磁盘容量或 inode 超阈值时发出 `daemon_disk_pressure` 告警，并在 Web Shell `DaemonStatusDialog` 中渲染磁盘读数。
+1. `GET /daemon/status` 在冷启动 bootstrap 与运行时就绪两条响应上均返回 `runtime.disk`，并在运行时就绪后补充 `runtime.housekeeping`（bootstrap 响应早于控制器创建），仅当磁盘容量或 inode 超阈值时发出 `daemon_disk_pressure` 告警，并在 Web Shell `DaemonStatusDialog` 中渲染磁盘读数。
 2. 定时与磁盘压力触发的清理覆盖全部 7 个类别，同时完整保护活跃会话、已注册工作区、活跃/固定/存活租约/宽限期内的更新版本以及未受信任工作区；配置读取失败时禁用自动删除。
 3. `POST /daemon/cleanup` 在 `dryRun: true` 下准确统计可清理数量与字节数（包含 `agent-worktrees`），不删除任何文件且不改写 `lastRun`。
 4. `qwen daemon cleanup` 在鉴权与免鉴权本地 Daemon 下均正常工作，且拒绝向未校验身份的监听者发送持久化令牌。

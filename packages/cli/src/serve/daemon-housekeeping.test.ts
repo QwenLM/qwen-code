@@ -35,6 +35,7 @@ function makeFakeRegistry(
     trusted: boolean;
     activeSessionIds: string[];
     runtimeBaseDir: string;
+    snapshotThrows?: boolean;
   }>,
 ): WorkspaceRegistry {
   const runtimes = workspaces.map(
@@ -45,9 +46,14 @@ function makeFakeRegistry(
         trusted: ws.trusted,
         sessionRuntimeBaseDir: ws.runtimeBaseDir,
         bridge: {
-          getDaemonStatusSnapshot: () => ({
-            sessions: ws.activeSessionIds.map((sessionId) => ({ sessionId })),
-          }),
+          getDaemonStatusSnapshot: () => {
+            if (ws.snapshotThrows) {
+              throw new Error('bridge snapshot unavailable');
+            }
+            return {
+              sessions: ws.activeSessionIds.map((sessionId) => ({ sessionId })),
+            };
+          },
         },
       }) as unknown as WorkspaceRuntime,
   );
@@ -446,5 +452,51 @@ describe('createDaemonHousekeepingController', () => {
     fs.writeFileSync(path.join(qwenHome, 'settings.json'), '{broken-json');
     const resolved = resolveDaemonCleanupSettings(wsPrimary);
     expect(resolved.enabled).toBe(false);
+  });
+
+  it('skips session-scoped sweeps when a workspace cannot enumerate its live sessions', async () => {
+    // A workspace whose bridge cannot report sessions must not be swept with an
+    // incomplete exclusion set: its live session's backups could be deleted.
+    const fhRoot = path.join(qwenHome, 'file-history');
+    const liveDir = path.join(fhRoot, UUID_ACTIVE);
+    fs.mkdirSync(liveDir, { recursive: true });
+    fs.writeFileSync(path.join(liveDir, 'snap.txt'), 'live-session-data');
+    fs.utimesSync(liveDir, oldDate, oldDate);
+    const debugRoot = Storage.getGlobalDebugDir();
+    fs.mkdirSync(debugRoot, { recursive: true });
+    const liveLog = path.join(debugRoot, `${UUID_ACTIVE}.txt`);
+    fs.writeFileSync(liveLog, 'live-log');
+    fs.utimesSync(liveLog, oldDate, oldDate);
+
+    const registry = makeFakeRegistry([
+      {
+        cwd: wsPrimary,
+        primary: true,
+        trusted: true,
+        activeSessionIds: [UUID_ACTIVE],
+        runtimeBaseDir: qwenHome,
+        snapshotThrows: true,
+      },
+    ]);
+    const controller = createDaemonHousekeepingController({
+      primaryWorkspace: wsPrimary,
+      workspaceRegistry: registry,
+      isPrimaryWorkspaceTrusted: () => true,
+      readSettings: () => defaultSettings(),
+      now: () => nowMs,
+    });
+
+    const report = await controller.runCleanup({
+      categories: ['file-history', 'debug-logs'],
+    });
+    for (const entry of report.categories) {
+      expect(entry.skipped).toBe(true);
+      expect(entry.skipReason).toBe('session_enumeration_unavailable');
+      expect(entry.removed).toBe(0);
+    }
+    expect(fs.existsSync(liveDir)).toBe(true);
+    expect(fs.existsSync(liveLog)).toBe(true);
+
+    await controller.stop();
   });
 });
