@@ -7,6 +7,7 @@ import type {
   DaemonSessionSummary,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
+import { DaemonCapabilityMissingError } from '@qwen-code/sdk/daemon';
 import {
   RecentSessions,
   sortRecentSessions,
@@ -55,7 +56,8 @@ async function render(
   },
   extra?: {
     batchCatalogEnabled?: boolean;
-    pollIntervalMs?: number;
+    liveStateEnabled?: boolean;
+    liveStateWorkspaceCwds?: readonly string[];
     refreshKey?: number;
   },
 ) {
@@ -86,7 +88,8 @@ async function render(
         sourceMetadataEnabled
         organizationEnabled
         batchCatalogEnabled={extra?.batchCatalogEnabled}
-        pollIntervalMs={extra?.pollIntervalMs}
+        liveStateEnabled={extra?.liveStateEnabled}
+        liveStateWorkspaceCwds={extra?.liveStateWorkspaceCwds}
         currentSessionId={currentSessionId}
         refreshKey={extra?.refreshKey ?? 0}
         refreshPaused={refreshPaused}
@@ -525,7 +528,7 @@ describe('recent sessions', () => {
     expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
   });
 
-  it('chunks POST /sessions/catalog requests to at most 20 workspaces per call', async () => {
+  it('chunks POST /sessions/catalog requests to at most 20 workspaces per call and merges the tail chunk', async () => {
     const manyWorkspaces: DaemonWorkspaceCapability[] = Array.from(
       { length: 25 },
       (_, i) => ({
@@ -535,19 +538,24 @@ describe('recent sessions', () => {
         trusted: true,
       }),
     );
+    // Stamp by global workspace index so the tail chunk (ws-20…ws-24) holds
+    // the newest sessions: dropping tail members must change the rendered rows.
     listSessionsCatalog.mockImplementation(
       async (req: { workspaces: Array<{ workspace: string }> }) => ({
         v: 1,
-        workspaces: req.workspaces.map((member, idx) => ({
-          workspace: member.workspace,
-          cwd: member.workspace,
-          sessions: [
-            session(
-              `sess-${member.workspace.slice(1)}`,
-              `2026-10-${String(1 + (idx % 20)).padStart(2, '0')}T10:00:00Z`,
-            ),
-          ],
-        })),
+        workspaces: req.workspaces.map((member) => {
+          const index = Number(member.workspace.slice('/ws-'.length));
+          return {
+            workspace: member.workspace,
+            cwd: member.workspace,
+            sessions: [
+              session(
+                `sess-${member.workspace.slice(1)}`,
+                `2026-11-${String(index + 1).padStart(2, '0')}T10:00:00Z`,
+              ),
+            ],
+          };
+        }),
       }),
     );
 
@@ -561,10 +569,24 @@ describe('recent sessions', () => {
     );
 
     expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
-    expect(listSessionsCatalog.mock.calls[0]![0].workspaces).toHaveLength(20);
-    expect(listSessionsCatalog.mock.calls[1]![0].workspaces).toHaveLength(5);
+    expect(listSessionsCatalog.mock.calls[0]![0].workspaces).toEqual(
+      manyWorkspaces.slice(0, 20).map((workspace) => ({
+        workspace: workspace.cwd,
+      })),
+    );
+    expect(listSessionsCatalog.mock.calls[1]![0].workspaces).toEqual(
+      manyWorkspaces.slice(20).map((workspace) => ({
+        workspace: workspace.cwd,
+      })),
+    );
     expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
-    expect(buttons()).toHaveLength(5);
+    expect(buttons().map((button) => button.title)).toEqual([
+      'sess-ws-24 · ws-24',
+      'sess-ws-23 · ws-23',
+      'sess-ws-22 · ws-22',
+      'sess-ws-21 · ws-21',
+      'sess-ws-20 · ws-20',
+    ]);
   });
 
   it('continues batch pagination only for workspaces that still need more unexcluded sessions', async () => {
@@ -639,20 +661,16 @@ describe('recent sessions', () => {
       ],
     }));
 
-    await render(
-      undefined,
-      false,
-      undefined,
-      undefined,
-      {
-        workspaces: [
-          { id: 'p', cwd: '/project', primary: true, trusted: true },
-          { id: 'o', cwd: '/other', primary: false, trusted: true },
-        ],
-        includeStandalone: false,
-      },
-      { batchCatalogEnabled: true },
-    );
+    const scope = {
+      workspaces: [
+        { id: 'p', cwd: '/project', primary: true, trusted: true },
+        { id: 'o', cwd: '/other', primary: false, trusted: true },
+      ],
+      includeStandalone: false,
+    };
+    await render(undefined, false, undefined, undefined, scope, {
+      batchCatalogEnabled: true,
+    });
 
     expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
     expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
@@ -666,6 +684,18 @@ describe('recent sessions', () => {
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
     expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
     expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(4);
+
+    // Re-advertising the capability must clear the remembered unsupported
+    // client (same instance), so batching is attempted again instead of
+    // parking this session in the fan-out fallback forever.
+    await render(undefined, false, undefined, undefined, scope, {
+      batchCatalogEnabled: false,
+    });
+    await render(undefined, false, undefined, undefined, scope, {
+      batchCatalogEnabled: true,
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(0));
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
   });
 
   it('falls back only for a 413 member error and keeps transient 500 batch errors retryable via batch', async () => {
@@ -838,7 +868,7 @@ describe('recent sessions', () => {
     expect(buttons().map((button) => button.title)).toEqual(['p1 · project']);
   });
 
-  it('honors a lengthened idle pollIntervalMs while keeping explicit refreshKey updates immediate', async () => {
+  it('uses the 60s live-state idle cadence for a workspace-only list while keeping explicit refreshKey updates immediate', async () => {
     vi.useFakeTimers();
     listSessionsCatalog.mockResolvedValue({
       v: 1,
@@ -854,9 +884,13 @@ describe('recent sessions', () => {
       ],
       includeStandalone: false,
     };
-    await render(undefined, false, undefined, undefined, scope, {
+    const liveState = {
       batchCatalogEnabled: true,
-      pollIntervalMs: 60_000,
+      liveStateEnabled: true,
+      liveStateWorkspaceCwds: ['/project', '/other'],
+    };
+    await render(undefined, false, undefined, undefined, scope, {
+      ...liveState,
       refreshKey: 0,
     });
     expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
@@ -868,11 +902,40 @@ describe('recent sessions', () => {
     expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
 
     await render(undefined, false, undefined, undefined, scope, {
-      batchCatalogEnabled: true,
-      pollIntervalMs: 60_000,
+      ...liveState,
       refreshKey: 1,
     });
     expect(listSessionsCatalog).toHaveBeenCalledTimes(3);
+  });
+
+  it('keeps the 10s cadence when standalone rows are shown even if live-state covers every trusted workspace', async () => {
+    vi.useFakeTimers();
+    listSessionsCatalog.mockResolvedValue({
+      v: 1,
+      workspaces: [
+        { workspace: '/project', cwd: '/project', sessions: [] },
+        { workspace: '/other', cwd: '/other', sessions: [] },
+      ],
+    });
+    const scope = {
+      workspaces: [
+        { id: 'p', cwd: '/project', primary: true, trusted: true },
+        { id: 'o', cwd: '/other', primary: false, trusted: true },
+      ],
+      includeStandalone: true,
+    };
+    await render(undefined, false, undefined, undefined, scope, {
+      batchCatalogEnabled: true,
+      liveStateEnabled: true,
+      liveStateWorkspaceCwds: ['/project', '/other'],
+    });
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+    // Standalone sessions have no live-state channel: a second read must land
+    // at 10s, not wait for the 60s workspace-only idle cadence.
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+    expect(listStandaloneSessionsPage).toHaveBeenCalledTimes(2);
   });
 
   it('keeps single-workspace reads on GET listWorkspaceSessionsPage even when batchCatalogEnabled is true', async () => {
@@ -1040,6 +1103,194 @@ describe('recent sessions', () => {
     // Only the ordinary poll timer may produce the next read.
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
     expect(listSessionsCatalog).toHaveBeenCalledTimes(3);
+  });
+
+  it('stops paging when the daemon echoes back the same cursor', async () => {
+    vi.useFakeTimers();
+    listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [
+        session('pinned-loop', '2026-10-20T12:00:00Z', { isPinned: true }),
+      ],
+      nextCursor: 'echoed-cursor',
+    });
+    await render(undefined, false, undefined, undefined, {
+      workspaces: [{ id: 'p', cwd: '/project', primary: true, trusted: true }],
+      includeStandalone: false,
+    });
+    // The eligible-row exit is unreachable (the only row is pinned). The first
+    // request sends no cursor, the daemon echoes one back, and the guard must
+    // stop on the second request instead of looping forever on every poll.
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+    expect(listWorkspaceSessionsPage.mock.calls[1]![1].cursor).toBe(
+      'echoed-cursor',
+    );
+  });
+
+  it('sends the selected sortBy through the batched catalog and the per-workspace fallback', async () => {
+    listSessionsCatalog.mockResolvedValue({
+      v: 1,
+      workspaces: [
+        { workspace: '/project', cwd: '/project', sessions: [] },
+        { workspace: '/other', cwd: '/other', sessions: [] },
+      ],
+    });
+    const scope = {
+      workspaces: [
+        { id: 'p', cwd: '/project', primary: true, trusted: true },
+        { id: 'o', cwd: '/other', primary: false, trusted: true },
+      ],
+      includeStandalone: false,
+    };
+    await render(undefined, false, undefined, 'recencyAt', scope, {
+      batchCatalogEnabled: true,
+    });
+    expect(listSessionsCatalog.mock.calls[0]![0].options.sortBy).toBe(
+      'recencyAt',
+    );
+
+    await render(undefined, false, undefined, 'recencyAt', scope, {
+      batchCatalogEnabled: false,
+    });
+    expect(listWorkspaceSessionsPage).toHaveBeenCalled();
+    for (const call of listWorkspaceSessionsPage.mock.calls) {
+      expect(call[1].sortBy).toBe('recencyAt');
+    }
+  });
+
+  it('falls back to per-workspace reads when the SDK reports a missing batch capability', async () => {
+    listSessionsCatalog.mockRejectedValue(
+      new DaemonCapabilityMissingError(
+        'session_catalog_batch',
+        'upgrade the daemon',
+      ),
+    );
+    listWorkspaceSessionsPage.mockImplementation(async (cwd: string) => ({
+      sessions: [
+        session(
+          cwd === '/project' ? 'p1' : 'o1',
+          cwd === '/project' ? '2026-10-20T12:00:00Z' : '2026-10-20T11:00:00Z',
+        ),
+      ],
+    }));
+    await render(
+      undefined,
+      false,
+      undefined,
+      undefined,
+      {
+        workspaces: [
+          { id: 'p', cwd: '/project', primary: true, trusted: true },
+          { id: 'o', cwd: '/other', primary: false, trusted: true },
+        ],
+        includeStandalone: false,
+      },
+      { batchCatalogEnabled: true },
+    );
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+    expect(container.textContent).not.toContain('sidebar.loadFailed');
+    expect(buttons().map((button) => button.title)).toEqual([
+      'p1 · project',
+      'o1 · other',
+    ]);
+  });
+
+  it('keeps batched rows and offers retry when the standalone read fails in batch mode', async () => {
+    listSessionsCatalog.mockResolvedValue({
+      v: 1,
+      workspaces: [
+        {
+          workspace: '/project',
+          cwd: '/project',
+          sessions: [session('p1', '2026-10-20T12:00:00Z')],
+        },
+        {
+          workspace: '/other',
+          cwd: '/other',
+          sessions: [session('o1', '2026-10-20T11:00:00Z')],
+        },
+      ],
+    });
+    listStandaloneSessionsPage
+      .mockRejectedValueOnce(Object.assign(new Error('boom'), { status: 500 }))
+      .mockResolvedValue({
+        sessions: [
+          session('s1', '2026-10-20T13:00:00Z', { sourceType: 'standalone' }),
+        ],
+      });
+    await render(
+      undefined,
+      false,
+      undefined,
+      undefined,
+      {
+        workspaces: [
+          { id: 'p', cwd: '/project', primary: true, trusted: true },
+          { id: 'o', cwd: '/other', primary: false, trusted: true },
+        ],
+        includeStandalone: true,
+      },
+      { batchCatalogEnabled: true },
+    );
+    expect(buttons().map((button) => button.title)).toEqual([
+      'p1 · project',
+      'o1 · other',
+    ]);
+    const retry = [
+      ...container.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((button) => button.textContent === 'sidebar.loadFailed');
+    expect(retry).toBeDefined();
+    await click(retry!);
+    expect(buttons().map((button) => button.title)).toEqual([
+      's1 · sidebar.noWorkspace',
+      'p1 · project',
+      'o1 · other',
+    ]);
+    expect(container.textContent).not.toContain('sidebar.loadFailed');
+  });
+
+  it('refreshes immediately when the tab becomes visible while a read is still in flight', async () => {
+    vi.useFakeTimers();
+    let resolveFirst!: (value: unknown) => void;
+    const first = new Promise((resolve) => {
+      resolveFirst = resolve;
+    });
+    listSessionsCatalog
+      .mockReturnValueOnce(first)
+      .mockResolvedValue({ v: 1, workspaces: [] });
+    const scope = {
+      workspaces: [
+        { id: 'p', cwd: '/project', primary: true, trusted: true },
+        { id: 'o', cwd: '/other', primary: false, trusted: true },
+      ],
+      includeStandalone: false,
+    };
+    await render(undefined, false, undefined, undefined, scope, {
+      batchCatalogEnabled: true,
+    });
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+    setDocumentHidden(true);
+    await act(async () =>
+      document.dispatchEvent(new Event('visibilitychange')),
+    );
+    setDocumentHidden(false);
+    await act(async () =>
+      document.dispatchEvent(new Event('visibilitychange')),
+    );
+    // The read is still in flight, so returning to visible only records a
+    // pending refresh rather than starting a concurrent one.
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+    // Resolving while visible must replay that pending refresh immediately,
+    // without waiting a full poll interval.
+    await act(async () => {
+      resolveFirst({ v: 1, workspaces: [] });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
   });
 });
 

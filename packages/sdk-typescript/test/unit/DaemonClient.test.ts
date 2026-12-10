@@ -14752,6 +14752,21 @@ describe('message group deletion', () => {
       expect(secondQualified).toEqual(qualifiedPage);
       expect(calls[4]!.headers['if-none-match']).toBeUndefined();
       expect(calls[5]!.headers['if-none-match']).toBe('W/"q-1"');
+
+      // A payload delivered by a 304 must itself be a fresh clone: mutating it
+      // must not poison the retained entry that later 304 reads replay.
+      secondCaps.features.push('mutated-after-304');
+      const thirdCaps = await client.capabilities();
+      expect(thirdCaps).toEqual(capsPayload);
+      expect(calls[6]!.headers['if-none-match']).toBe('W/"caps-1"');
+
+      secondWs.sessions.push({
+        sessionId: 'mutated-after-304',
+        workspaceCwd: '/work/a',
+      });
+      const thirdWs = await client.listWorkspaceSessionsPage('/work/a');
+      expect(thirdWs).toEqual(wsPage);
+      expect(calls[7]!.headers['if-none-match']).toBe('W/"ws-1"');
     });
 
     it('updates cache on 200 with new ETag, drops cache when ETag disappears or on error, and rejects unsolicited 304', async () => {

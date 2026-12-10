@@ -96,26 +96,11 @@ async function readRecentPage(
 
 function isBatchCatalogUnsupportedError(error: unknown): boolean {
   if (!error || typeof error !== 'object') return false;
-  const record = error as {
-    name?: unknown;
-    status?: unknown;
-    code?: unknown;
-    body?: unknown;
-  };
-  if (
-    record.name === 'DaemonCapabilityMissingError' ||
-    record.name === 'DaemonUnsupportedCapabilityError'
-  ) {
-    return true;
-  }
-  if (record.status === 404 || record.status === 405 || record.status === 501) {
-    return true;
-  }
-  const bodyCode =
-    record.body && typeof record.body === 'object'
-      ? (record.body as { code?: unknown }).code
-      : undefined;
-  return (record.code ?? bodyCode) === 'unsupported_capability';
+  const record = error as { name?: unknown; status?: unknown };
+  if (record.name === 'DaemonCapabilityMissingError') return true;
+  return (
+    record.status === 404 || record.status === 405 || record.status === 501
+  );
 }
 
 function isBatchMemberTooLargeError(
@@ -309,7 +294,6 @@ interface RecentSessionsProps {
   sourceMetadataEnabled: boolean;
   organizationEnabled: boolean;
   batchCatalogEnabled?: boolean;
-  pollIntervalMs?: number;
   liveStateEnabled?: boolean;
   liveStateWorkspaceCwds?: readonly string[];
   currentSessionId?: string;
@@ -329,7 +313,6 @@ export function RecentSessions({
   sourceMetadataEnabled,
   organizationEnabled,
   batchCatalogEnabled = false,
-  pollIntervalMs,
   liveStateEnabled = false,
   liveStateWorkspaceCwds = NO_LIVE_STATE_WORKSPACES,
   currentSessionId,
@@ -376,8 +359,11 @@ export function RecentSessions({
     if (!expanded) setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
   }, [expanded]);
 
+  // Standalone rows have no live-state channel, so the lengthened idle cadence
+  // only applies to a workspace-only list; otherwise keep the 10s poll.
   const liveStateCoversWorkspaces =
     liveStateEnabled &&
+    !includeStandalone &&
     workspaces.some((workspace) => workspace.trusted) &&
     workspaces.every(
       (workspace) =>
@@ -392,11 +378,7 @@ export function RecentSessions({
     let pendingVisibleReload = false;
     const effectivePollIntervalMs = liveStateCoversWorkspaces
       ? LIVE_STATE_IDLE_POLL_INTERVAL_MS
-      : pollIntervalMs !== undefined &&
-          Number.isFinite(pollIntervalMs) &&
-          pollIntervalMs > 0
-        ? pollIntervalMs
-        : RECENT_POLL_INTERVAL_MS;
+      : RECENT_POLL_INTERVAL_MS;
     const isHidden = () => typeof document !== 'undefined' && document.hidden;
     const clearTimer = () => {
       if (timer !== undefined) {
@@ -550,7 +532,6 @@ export function RecentSessions({
     includeStandalone,
     sourceMetadataEnabled,
     organizationEnabled,
-    pollIntervalMs,
     liveStateCoversWorkspaces,
     sortBy,
     expanded,
