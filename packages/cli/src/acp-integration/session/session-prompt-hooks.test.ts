@@ -4316,6 +4316,9 @@ describe('Session', () => {
       });
 
       it('uses the Todo-capture reminder variant when both plan gates are on', async () => {
+        // The ACP session prepends the plan-mode reminder itself only on the
+        // legacy loop; on the shared loop LlmClient owns it (mocked here).
+        pinLegacyLoop();
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
         (
           mockConfig.isSessionWorkflowTodoContextActive as ReturnType<
@@ -4348,6 +4351,7 @@ describe('Session', () => {
         // The opt-in flag stays on, but a core-tools allowlist or deny rule
         // removed the tool from the registry: the reminder must not name a
         // tool the model cannot invoke.
+        pinLegacyLoop();
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
         (
           mockConfig.isSessionWorkflowTodoContextActive as ReturnType<
@@ -4376,6 +4380,7 @@ describe('Session', () => {
         // The tool stays registered and the workflow context stays active:
         // the opt-in flag is the only suppressor, so this test fails if the
         // flag guard is deleted and the gate reduces to the registry check.
+        pinLegacyLoop();
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.PLAN);
         (
           mockConfig.isSessionWorkflowTodoContextActive as ReturnType<
