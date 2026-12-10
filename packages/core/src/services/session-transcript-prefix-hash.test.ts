@@ -1190,5 +1190,34 @@ describe('session-transcript-prefix-hash', () => {
         allowRust: false,
       }),
     ).toBeUndefined();
+
+    // Tail-only tamper: an equal-length edit inside the trailing partial chunk
+    // leaves every full-chunk hash intact, so only the chunk-root comparison
+    // can reject it. This is the arm the fullChunkHashes check cannot cover.
+    const tailTampered = Buffer.concat([prefix, tail]);
+    tailTampered[PREFIX_CHUNK_SIZE + 10] ^= 0x01;
+    expect(
+      tailTampered
+        .subarray(0, PREFIX_CHUNK_SIZE)
+        .equals(prefix.subarray(0, PREFIX_CHUNK_SIZE)),
+    ).toBe(true);
+    fs.writeFileSync(filePath, tailTampered);
+    expect(
+      await verifyAndSeedOpenSslChunkHasherAsync({
+        filePath,
+        prefixSize: prefix.length,
+        serialized,
+        allowRust: false,
+      }),
+    ).toBeUndefined();
+    expect(
+      await verifyAndSeedOpenSslChunkHasherAsync({
+        filePath,
+        prefixSize: prefix.length,
+        serialized,
+        allowRust: true,
+        rustMinBytes: 0,
+      }),
+    ).toBeUndefined();
   });
 });

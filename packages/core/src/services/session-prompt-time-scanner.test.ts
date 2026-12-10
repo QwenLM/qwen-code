@@ -2226,6 +2226,58 @@ describeRealHelper(
       }
     });
 
+    it('evicts a warm prefix entry whose digest disagrees with the sidecar and fails closed', async () => {
+      const base = Buffer.from('{"uuid":"w0","type":"user"}\n'.repeat(200));
+      const t1 = Buffer.from('{"uuid":"w1","type":"assistant"}\n');
+      const t2 = Buffer.from('{"uuid":"w2","type":"assistant"}\n');
+      const filePath = path.join(tmpRoot, 'warm-digest-mismatch.jsonl');
+      await fs.writeFile(filePath, Buffer.concat([base, t1]));
+      const st1 = await fs.stat(filePath);
+      const fileIdentity = { dev: st1.dev, ino: st1.ino };
+      const baseSha = crypto.createHash('sha256').update(base).digest('hex');
+
+      process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'] = '0';
+      setPromptTimeChunkDigestMinBytesForTesting(0);
+      try {
+        // Seed a warm entry that describes exactly [0, st1.size).
+        const seeded = await verifyAndExtendPromptPrefix({
+          filePath,
+          fileIdentity,
+          prefixSize: base.length,
+          snapshotSize: st1.size,
+          expectedSha256: baseSha,
+          tailChunks: [t1],
+          tailBufferedBytes: t1.length,
+        });
+        expect(seeded.matched).toBe(true);
+        expect(seeded.nextWarmState?.snapshotSize).toBe(st1.size);
+        rememberWarmPromptPrefixState(filePath, seeded.nextWarmState!);
+        expect(getWarmPromptPrefixCacheStatsForTesting().entries).toBe(1);
+
+        // The transcript is untouched, so the warm chunk state still describes
+        // the real bytes. Only the warm/sidecar digest agreement guard can
+        // reject a sidecar that claims a different chunk root for that prefix.
+        await fs.appendFile(filePath, t2);
+        const st2 = await fs.stat(filePath);
+        const forged = await verifyAndExtendPromptPrefix({
+          filePath,
+          fileIdentity,
+          prefixSize: st1.size,
+          snapshotSize: st2.size,
+          expectedChunkDigest: {
+            ...seeded.nextPrefixChunkDigest!,
+            chunkRoot: 'd'.repeat(64),
+          },
+          tailChunks: [t2],
+          tailBufferedBytes: t2.length,
+        });
+        expect(forged.matched).toBe(false);
+        expect(getWarmPromptPrefixCacheStatsForTesting().entries).toBe(0);
+      } finally {
+        delete process.env['QWEN_PROMPT_TIME_SCAN_MIN_BYTES'];
+      }
+    });
+
     it('treats chunk-only sidecars as fast-path eligible and seeds ChatRecordingService state via Mode A / Mode B', async () => {
       const bloom = buildPromptUuidBloom(['u1', 'a1'], 2)!;
       const chunkDigest = {
