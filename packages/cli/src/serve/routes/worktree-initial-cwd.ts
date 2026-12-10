@@ -281,6 +281,60 @@ export async function ensureSessionInWorktree(options: {
 }
 
 /**
+ * A disconnect whose kill was refused keeps the session, so its checkout must
+ * carry the same ownership evidence the answered path writes — the marker and
+ * the sidecar are what the orphan reaper classifies by and a restart rebinds
+ * from. Without them "preserved" means permanently unremovable. The caller is
+ * gone, so the finalize step gets a response sink that writes nothing.
+ */
+export async function registerKeptWorktreeAfterDisconnect<
+  TWorktree extends WorktreeLogTarget,
+>(options: {
+  bridge: Pick<AcpSessionBridge, 'changeSessionCwd' | 'setSessionWorktree'>;
+  session: {
+    sessionId: string;
+    currentCwd?: string;
+    workspaceCwd?: string;
+    worktree?: TWorktree;
+  };
+  workspaceCwd: string;
+  worktreeMeta: TWorktree;
+  allowedRoots: string[] | undefined;
+  deleteOrphanSession: () => Promise<boolean>;
+  removeWorktree: () => Promise<WorktreeRemovalResult | void>;
+  persist: (meta: TWorktree) => Promise<void>;
+  daemonLog: DaemonLogger | undefined;
+}): Promise<TWorktree> {
+  const { worktreeMeta, session, persist, daemonLog } = options;
+  let canonical = worktreeMeta;
+  try {
+    const finalized = await finalizeWorktreeEntryAfterSpawn({
+      ...options,
+      res: { status: () => ({ json: () => {} }) },
+    });
+    if (finalized) {
+      canonical = finalized;
+      await persist(finalized);
+    }
+  } catch (registerError) {
+    daemonLog?.warn('kept worktree registration failed after disconnect', {
+      sessionId: session.sessionId,
+      slug: worktreeMeta.slug,
+      error:
+        registerError instanceof Error
+          ? registerError.message
+          : String(registerError),
+    });
+  }
+  logPreservedWorktreeWarning(
+    daemonLog,
+    'preserving worktree because the disconnected session is still in use',
+    { ...canonical, sessionId: session.sessionId },
+  );
+  return canonical;
+}
+
+/**
  * Verifies/relocates a freshly created worktree session after spawn, updating
  * bridge and response metadata on success or rolling back with 500 on failure.
  */

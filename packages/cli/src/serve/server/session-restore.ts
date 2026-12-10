@@ -77,6 +77,19 @@ export const ownershipLockKeyForWorktreeForTesting =
   ownershipLockKeyForWorktree;
 
 /**
+ * `isCancelled` is a general predicate — the scheduled-task drain passes
+ * "the runtime is stopping", not a disconnected caller — so these lines
+ * name the cancellation, not its cause, and a refused kill is never
+ * reported as a reap.
+ */
+const RESTORE_CLEANUP_MESSAGES = {
+  removed: 'restored session reaped (restore cancelled)',
+  kept: 'restored session kept (restore cancelled, still in use)',
+  detached: 'restored session detached (restore cancelled)',
+  failed: 'restored session cleanup failed',
+} as const;
+
+/**
  * Refuses a restore whose worktree checks would act on a checkout this
  * request does not hold the ownership lock for: a reset of that checkout
  * could move its ownership, or roll back its supersede link, while the
@@ -958,12 +971,15 @@ export async function restoreSessionCore(options: {
     // restored session in `byId` with no client holding its id.
     if (isCancelled()) {
       void cleanupRestoredSession().then((outcome) => {
-        daemonLog?.warn(
-          outcome === 'failed'
-            ? 'restored session cleanup failed'
-            : 'restored session reaped (caller disconnected)',
-          { sessionId, outcome },
-        );
+        if (!daemonLog) return;
+        const ctx = { sessionId, outcome };
+        if (outcome === 'removed' || outcome === 'detached') {
+          daemonLog.info(RESTORE_CLEANUP_MESSAGES[outcome], ctx, {
+            accessLog: true,
+          });
+        } else {
+          daemonLog.warn(RESTORE_CLEANUP_MESSAGES[outcome], ctx);
+        }
       });
       return { kind: 'cancelled' };
     }
