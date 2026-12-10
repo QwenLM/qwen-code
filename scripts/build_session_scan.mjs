@@ -85,7 +85,151 @@ export function listSessionScanSourceFiles(
       `Missing src/main.rs in session-scan crate directory: ${crateDir}`,
     );
   }
+  if (files.filter((f) => f.endsWith('.rs')).length < 2) {
+    throw new Error(
+      `expected modular Rust sources in session-scan crate directory: ${crateDir}`,
+    );
+  }
   return files;
+}
+
+// The digest identifies the shipped machine code, so it must not move when only
+// a test module changes. Every crate file keeps its tests in a single trailing
+// `#[cfg(test)] mod tests` at column 0; any other layout is refused rather than
+// silently hashed in full, so a layout change reds the build instead of quietly
+// widening the digest input again.
+export function sessionScanProductionSource(content, relPath) {
+  const text = content.toString('utf8');
+  // One lexical pass decides what is code. Both the marker search and the brace
+  // matching consult it, so a `#[cfg(test)]` written inside a string literal is
+  // neither a marker nor a brace — scanning raw line text accepted such a fake
+  // module and silently cut real production code out of the digest.
+  const code = rustCodeMask(text, relPath);
+  const lines = text.split('\n');
+  const markers = [];
+  let offset = 0;
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    if (line.includes('#[cfg(test)]') && code[offset]) {
+      if (line !== '#[cfg(test)]') {
+        throw new Error(
+          `${relPath}: #[cfg(test)] must sit alone at column 0 to be excluded from the source digest`,
+        );
+      }
+      markers.push(i);
+    }
+    offset += line.length + 1;
+  }
+  if (markers.length === 0) return content;
+  if (markers.length > 1) {
+    throw new Error(
+      `${relPath}: expected a single trailing #[cfg(test)] module, found ${markers.length}`,
+    );
+  }
+  const at = markers[0];
+  const cut = lines.slice(0, at + 1).join('\n').length;
+  const tail = text.slice(cut + 1);
+  const tailCode = code.slice(cut + 1);
+  const next = tail.split('\n').find((l) => l.trim() !== '');
+  if (!next || !/^(pub(\([^)]*\))? )?mod\s/.test(next)) {
+    throw new Error(
+      `${relPath}: #[cfg(test)] must be followed by a module declaration`,
+    );
+  }
+  // The brace must belong to the declaration itself: `mod tests;` declares an
+  // external module with no body here.
+  const declIdx = tail.split('\n').findIndex((l) => l.trim() !== '');
+  const declStart =
+    tail.split('\n').slice(0, declIdx).join('\n').length + (declIdx ? 1 : 0);
+  const declEnd = tail.indexOf('\n', declStart);
+  const declLine = tail.slice(declStart, declEnd < 0 ? undefined : declEnd);
+  const rel = declLine.indexOf('{');
+  if (rel < 0) {
+    throw new Error(
+      `${relPath}: #[cfg(test)] module must open a brace on its declaration line`,
+    );
+  }
+  const open = declStart + rel;
+  let depth = 0;
+  let close = -1;
+  for (let i = open; i < tail.length; i++) {
+    if (!tailCode[i]) continue;
+    if (tail[i] === '{') depth++;
+    else if (tail[i] === '}') {
+      depth--;
+      if (depth === 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  if (close < 0) {
+    throw new Error(`${relPath}: #[cfg(test)] module is not closed`);
+  }
+  // Rust is whitespace-insensitive, so an indented production item after the
+  // module is still top level; require the remainder to be blank.
+  if (tail.slice(close + 1).trim() !== '') {
+    throw new Error(
+      `${relPath}: #[cfg(test)] module must be the trailing item; found code after its closing brace`,
+    );
+  }
+  return Buffer.from(lines.slice(0, at).join('\n'), 'utf8');
+}
+
+// 1 where the byte is Rust code, 0 inside a comment, string, raw string or char
+// literal. Anything it cannot delimit confidently throws rather than guessing.
+function rustCodeMask(text, relPath) {
+  const mask = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) {
+    const two = text.slice(i, i + 2);
+    if (two === '//') {
+      const nl = text.indexOf('\n', i);
+      i = nl < 0 ? text.length : nl - 1;
+      continue;
+    }
+    if (two === '/*') {
+      let d = 1;
+      i += 2;
+      while (i < text.length && d > 0) {
+        if (text.slice(i, i + 2) === '/*') {
+          d++;
+          i += 2;
+        } else if (text.slice(i, i + 2) === '*/') {
+          d--;
+          i += 2;
+        } else i++;
+      }
+      if (d !== 0) throw new Error(`${relPath}: unterminated block comment`);
+      i--;
+      continue;
+    }
+    const raw = /^(b?r)(#*)"/.exec(text.slice(i, i + 64));
+    if (raw && (i === 0 || !/[A-Za-z0-9_]/.test(text[i - 1]))) {
+      const fence = `"${raw[2]}`;
+      const end = text.indexOf(fence, i + raw[0].length);
+      if (end < 0) throw new Error(`${relPath}: unterminated raw string`);
+      i = end + fence.length - 1;
+      continue;
+    }
+    if (text[i] === '"') {
+      i++;
+      while (i < text.length && text[i] !== '"') {
+        if (text[i] === '\\') i++;
+        i++;
+      }
+      if (i >= text.length) throw new Error(`${relPath}: unterminated string`);
+      continue;
+    }
+    if (text[i] === "'") {
+      const lit = /^'(\\.|[^\\'])'/.exec(text.slice(i, i + 12));
+      if (lit) {
+        i += lit[0].length - 1;
+        continue;
+      }
+    }
+    mask[i] = 1;
+  }
+  return mask;
 }
 
 export function computeSessionScanSourceSha256(
@@ -94,7 +238,10 @@ export function computeSessionScanSourceSha256(
   const files = listSessionScanSourceFiles(crateDir);
   const hash = createHash('sha256');
   for (const relPath of files) {
-    const content = readFileSync(path.join(crateDir, relPath));
+    const raw = readFileSync(path.join(crateDir, relPath));
+    const content = relPath.endsWith('.rs')
+      ? sessionScanProductionSource(raw, relPath)
+      : raw;
     hash.update(relPath, 'utf8');
     hash.update('\0');
     hash.update(String(content.byteLength), 'utf8');
@@ -198,6 +345,14 @@ function isExecutedDirectly() {
 }
 
 function main() {
+  // Single source of truth for the digest: the helper-verification workflow
+  // asks for it here instead of re-deriving it with its own copy of the recipe.
+  if (process.argv[2] === '--print-source-sha256') {
+    process.stdout.write(
+      `${computeSessionScanSourceSha256(DEFAULT_SESSION_SCAN_CRATE_DIR)}\n`,
+    );
+    return;
+  }
   const targetKey = process.argv[2] ?? `${process.arch}-${process.platform}`;
   const spec = TARGETS[targetKey];
   if (!spec) {

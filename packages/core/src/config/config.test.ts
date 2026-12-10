@@ -69,6 +69,7 @@ const ON_BY_DEFAULT: ReadonlySet<AgentLoopSurface> = new Set([
   'opentui',
   'agent-core',
   'speculation',
+  'hosted',
 ]);
 import { Storage } from './storage.js';
 import { ideContextStore } from '../ide/ideContext.js';
@@ -8102,7 +8103,7 @@ describe('Server Config (config.ts)', () => {
       });
       afterEach(() => vi.unstubAllEnvs());
 
-      it('defaults to on for every surface but the Hosted Harness', () => {
+      it('defaults to on for every surface', () => {
         for (const surface of AGENT_LOOP_SURFACES) {
           expect(makeConfig().isUnifiedAgentLoopEnabled(surface)).toBe(
             ON_BY_DEFAULT.has(surface),
@@ -8110,7 +8111,7 @@ describe('Server Config (config.ts)', () => {
         }
       });
 
-      it.each(['acp', 'opentui', 'speculation'] as const)(
+      it.each(['opentui', 'speculation'] as const)(
         'keeps %s on its own loop when the setting is false',
         (surface) => {
           expect(
@@ -8121,7 +8122,7 @@ describe('Server Config (config.ts)', () => {
         },
       );
 
-      it.each(['acp', 'opentui', 'speculation'] as const)(
+      it.each(['opentui', 'speculation'] as const)(
         'keeps %s on its own loop when the environment turns it off',
         (surface) => {
           vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', `${surface}=0`);
@@ -8148,12 +8149,12 @@ describe('Server Config (config.ts)', () => {
         expect(
           makeConfig({
             unifiedAgentLoopEnabled: true,
-          }).isUnifiedAgentLoopEnabled('acp'),
+          }).isUnifiedAgentLoopEnabled('hosted'),
         ).toBe(true);
         expect(
           makeConfig({
             unifiedAgentLoopEnabled: false,
-          }).isUnifiedAgentLoopEnabled('acp'),
+          }).isUnifiedAgentLoopEnabled('hosted'),
         ).toBe(false);
       });
 
@@ -8162,7 +8163,7 @@ describe('Server Config (config.ts)', () => {
         expect(
           makeConfig({
             unifiedAgentLoopEnabled: false,
-          }).isUnifiedAgentLoopEnabled('acp'),
+          }).isUnifiedAgentLoopEnabled('hosted'),
         ).toBe(true);
       });
 
@@ -8171,24 +8172,28 @@ describe('Server Config (config.ts)', () => {
         expect(
           makeConfig({
             unifiedAgentLoopEnabled: true,
-          }).isUnifiedAgentLoopEnabled('acp'),
+          }).isUnifiedAgentLoopEnabled('hosted'),
         ).toBe(false);
       });
 
       it('forces only the surfaces named in an env list', () => {
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'acp=0,opentui=0');
+        vi.stubEnv(
+          'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
+          'speculation=0,opentui=0',
+        );
         const config = makeConfig();
-        expect(config.isUnifiedAgentLoopEnabled('acp')).toBe(false);
+        expect(config.isUnifiedAgentLoopEnabled('speculation')).toBe(false);
         expect(config.isUnifiedAgentLoopEnabled('opentui')).toBe(false);
         // Unnamed surfaces fall back to their own defaults.
         expect(config.isUnifiedAgentLoopEnabled('ink')).toBe(true);
-        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(false);
+        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(true);
       });
 
       it('resolves each surface independently', () => {
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'hosted');
+        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'hosted=0');
         const config = makeConfig();
-        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(true);
+        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(false);
+        expect(config.isUnifiedAgentLoopEnabled('speculation')).toBe(true);
         vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'speculation=0');
         const off = makeConfig();
         expect(off.isUnifiedAgentLoopEnabled('speculation')).toBe(false);
@@ -8215,22 +8220,22 @@ describe('Server Config (config.ts)', () => {
         // table is flipped — re-merging the two tables reds this case.
         vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
         vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
-        UNIFIED_SURFACE_DEFAULTS.hosted = true;
+        UNIFIED_SURFACE_DEFAULTS.opentui = false;
         const config = makeConfig();
-        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(true);
-        expect(config.isEventBusAgentLoopEnabled('hosted')).toBe(
-          savedEventBus.hosted,
+        expect(config.isUnifiedAgentLoopEnabled('opentui')).toBe(false);
+        expect(config.isEventBusAgentLoopEnabled('opentui')).toBe(
+          savedEventBus.opentui,
         );
       });
 
       it('flipping an event-bus surface default does not flip the unified default', () => {
         vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', undefined);
         vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', undefined);
-        EVENT_BUS_SURFACE_DEFAULTS.hosted = true;
+        EVENT_BUS_SURFACE_DEFAULTS.opentui = false;
         const config = makeConfig();
-        expect(config.isEventBusAgentLoopEnabled('hosted')).toBe(true);
-        expect(config.isUnifiedAgentLoopEnabled('hosted')).toBe(
-          savedUnified.hosted,
+        expect(config.isEventBusAgentLoopEnabled('opentui')).toBe(false);
+        expect(config.isUnifiedAgentLoopEnabled('opentui')).toBe(
+          savedUnified.opentui,
         );
       });
     });
@@ -8242,7 +8247,7 @@ describe('Server Config (config.ts)', () => {
       });
       afterEach(() => vi.unstubAllEnvs());
 
-      it('defaults to the kernel for headless, ACP, both TUIs and AgentCore, shared for speculation, and legacy for Hosted Harness', () => {
+      it('defaults to the kernel for headless, ACP, both TUIs and AgentCore, and shared for speculation and the Hosted Harness', () => {
         for (const surface of AGENT_LOOP_SURFACES) {
           expect(makeConfig().getAgentLoopPath(surface)).toBe(
             KERNEL_BY_DEFAULT.has(surface)
@@ -8278,20 +8283,20 @@ describe('Server Config (config.ts)', () => {
 
       it('stays legacy when only the kernel switch is on', () => {
         expect(
-          makeConfig({ eventBusAgentLoopEnabled: true }).getAgentLoopPath(
-            'hosted',
-          ),
+          makeConfig({
+            unifiedAgentLoopEnabled: false,
+            eventBusAgentLoopEnabled: true,
+          }).getAgentLoopPath('hosted'),
         ).toBe('legacy');
       });
 
       it('follows the env overrides that drive the switches', () => {
-        // Hosted's shared loop is off by default and the setting turns the
-        // kernel off, so each env override shows.
-        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'hosted');
+        // The setting turns the kernel off, so each env override shows.
+        vi.stubEnv('QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP', 'hosted=0');
         vi.stubEnv('QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP', 'acp');
         const config = makeConfig({ eventBusAgentLoopEnabled: false });
         expect(config.getAgentLoopPath('acp')).toBe('kernel');
-        expect(config.getAgentLoopPath('hosted')).toBe('shared');
+        expect(config.getAgentLoopPath('hosted')).toBe('legacy');
         expect(config.getAgentLoopPath('opentui')).toBe('shared');
       });
 
@@ -11220,6 +11225,7 @@ describe('Server Config (config.ts)', () => {
     const { newChatsDir, from, to } = sessionArtifacts(config, [
       '.jsonl',
       '.prompt-time.json',
+      '.recency.json',
       '.runtime.json',
       '.worktree.json',
       '.pr.json',

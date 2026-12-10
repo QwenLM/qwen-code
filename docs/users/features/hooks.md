@@ -30,7 +30,7 @@ Hooks are user-defined scripts or programs that are automatically executed by Qw
 
 ### Browsing your hooks
 
-Run `/hooks` to open a read-only browser of configured and session hooks. It moves from events to matchers to the individual hooks under a matcher; events without matcher support go straight to their hooks. A hook's details show its type, where it comes from, whether it is enabled, its command, URL or prompt, and, when they are set, its timeout, status message, HTTP `if` condition and whether it runs once or in the background. A command hook in exec form is shown with its arguments. Ink marks a command hook whose `args` is not a list of strings as skipped in the handler list. Hooks registered for the current session by skills or the SDK are listed with the source Session.
+Run `/hooks` to open a read-only browser of configured and session hooks. It moves from events to matchers to the individual hooks under a matcher; events without matcher support go straight to their hooks. A hook's details show its type, where it comes from, whether it is enabled, its command, URL or prompt, and, when they are set, its timeout, status message, `if` condition and whether it runs once or in the background. A command hook in exec form is shown with its arguments. Ink marks a command hook whose `args` is not a list of strings as skipped in the handler list. Hooks registered for the current session by skills or the SDK are listed with the source Session.
 
 The browser never edits your configuration: to add, change or remove a hook, edit `settings.json`. It does re-read it. Opening the interactive menu reloads hook definitions from the user, workspace and system (System and SystemDefaults) settings files used by this session, including when the session runs in a worktree, so definitions you added, changed or removed since the session started take effect without a restart. If the user or workspace file cannot be read or parsed, both previous settings snapshots and the running hooks are retained, the files are left untouched, and an error is shown. If a system settings file cannot be read or parsed, the hooks from the system files stay as they were, your other edits still take effect, the file is left untouched, and an error names it.
 
@@ -85,6 +85,7 @@ Command hooks execute commands via child processes. Input JSON is passed through
 | `shell`         | `"bash" \| "powershell"` | No       | Shell to use; ignored with `args`           |
 | `statusMessage` | `string`                 | No       | Status message displayed during execution   |
 | `onFailure`     | `"continue" \| "block"`  | No       | Use the event's blocking behavior           |
+| `if`            | `string`                 | No       | Run only for matching tool calls            |
 
 `timeout` is in seconds for command, HTTP and prompt hooks; SDK-registered function hooks keep milliseconds. Command hook timeouts used to be written in milliseconds, so for command hooks a value of `1000` or more is still read as milliseconds and existing settings keep working. To migrate, look for command hooks whose `timeout` is `1000` or more and rewrite the value in seconds, for example `10000` as `10`. To give a command hook a timeout of 1000 seconds or more, keep writing it in milliseconds, for example `1800000` for 30 minutes. A command hook `timeout` that is not a positive number, such as `"30s"`, is ignored and the 60 second default applies. With debug logging enabled (`QWEN_DEBUG_LOG_FILE=1`), each command hook with a millisecond or ignored `timeout` is named once per session in that session's debug log.
 
@@ -151,6 +152,7 @@ HTTP hooks send hook input as POST requests to specified URLs. They support URL 
 | `statusMessage`  | `string`                 | No       | Status message displayed during execution                 |
 | `once`           | `boolean`                | No       | Execute only once per event per session (HTTP hooks only) |
 | `onFailure`      | `"continue" \| "block"`  | No       | Use the event's blocking behavior                         |
+| `if`             | `string`                 | No       | Run only for matching tool calls                          |
 
 **Security Features:**
 
@@ -315,6 +317,7 @@ Prompt hooks use an LLM to evaluate hook input and return a decision. This is us
 | `name`          | `string`   | No       | Hook name (for logging)                             |
 | `description`   | `string`   | No       | Hook description                                    |
 | `statusMessage` | `string`   | No       | Status message displayed during execution           |
+| `if`            | `string`   | No       | Run only for matching tool calls                    |
 
 **Response Format:**
 
@@ -418,6 +421,41 @@ Hooks fire at specific points during a Qwen Code session. Different events suppo
 | `TodoCompleted`       | When a todo item is marked as completed                                      | None (always fires)                                              |
 | `InstructionsLoaded`  | When a context file such as `QWEN.md`, or a file it imports, is loaded       | File path of the loaded file                                     |
 | `FileChanged`         | After an explicitly watched file is added, modified, or deleted              | Basename of the changed file                                     |
+
+### Filter tool hooks by their arguments with `if`
+
+`matcher` picks tools by name. To also pick by arguments, set `if` on an individual command, HTTP or prompt hook. It holds one permission rule, written the same way as an entry in `permissions.deny`, and the hook runs only for the tool calls that a deny rule with the same text would deny. A hook that does not match is not started at all.
+
+```json
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "^run_shell_command$",
+        "hooks": [
+          {
+            "type": "command",
+            "if": "Bash(rm *)",
+            "command": "~/.qwen/hooks/check-rm.sh"
+          }
+        ]
+      }
+    ]
+  }
+}
+```
+
+- Bash patterns are checked against every subcommand, after leading `VAR=value` assignments are removed, so `Bash(git *)` runs for `FOO=bar git push` and for `npm test && git push`, but not for `npm test`. A `Bash(...)` rule also covers `monitor`.
+- Rules do not look inside `$(...)` or backticks. A Bash or Monitor `if` therefore always matches a command that contains them, so `Bash(rm *)` runs for `echo $(date)` as well as for `echo $(rm -rf build)`.
+- Path rules follow the permission rules: `Edit(*.ts)` matches only TypeScript files in the project root, and `Edit(**/*.ts)` matches them at any depth. `Edit(...)` also covers `write_file`, and `Read(...)` also covers `grep_search`, `glob` and `list_directory`.
+- MCP rules match the tool's current name, such as `mcp__github__create_issue` or `mcp__github__*`. Unlike `permissions.deny`, they do not match a tool's earlier names or its server identity.
+- `if` is evaluated on `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest` and `PermissionDenied`. On any other event, including `PostToolBatch`, a hook with `if` never runs, and loading it prints a warning.
+- One rule per hook: there is no `&&`, `||` or list form. To run on several conditions, add one hook per condition. Copies of the same hook with different `if` values are kept apart, so each runs when its own condition matches.
+- An `if` that is not a permission rule, such as `"Bash(rm *"`, is ignored with a warning, and the hook runs as if it had no condition. An empty string also means no condition.
+- `if` decides only whether the hook starts. It is checked against the tool call's arguments as the hook receives them, before the tool resolves relative paths, symlinks, URLs or working directories, so a rule can miss a call whose resolved target it would cover, and a command can reach the same effect in a way the rule does not name. Use `permissions.deny` to forbid an action.
+- On `PermissionRequest`, a decision from a hook with `if` applies to the whole request, as it does for a hook without one. For a compound command the condition matches when any subcommand matches, so a hook that allows requests should check the full command it receives.
+- Hooks in skill frontmatter accept `if` the same way; a malformed `if` or one on an event without a tool is reported in the debug log.
+- Managed HTTP hooks run by `qwen serve` do not evaluate `if` yet and run for every call their matcher selects.
 
 ### Matcher Patterns
 
@@ -1705,7 +1743,7 @@ Async hooks are scoped to the Qwen process. On POSIX, Qwen reclaims a still-runn
 **Features:**
 
 - Cannot return decision control (the event continues as soon as the hook starts)
-- Output is delivered to the model: when an async hook completes, its `additionalContext`, `systemMessage`, plain `stdout` and `stderr` are drained into the next request as a `<qwen:async-hook-context>` block, on sessions whose model round sends through the main client (headless, the TUIs, and ACP with the unified agent loop enabled), and on the ACP default legacy round's own session-chat send. Hiding the block from the user-facing transcript projection and giving it resume provenance are follow-ups. The debug log also records that the hook started, completed or failed. The drained block is capped at 10,000 characters: notification messages (`systemMessage`, `stderr`, errors and warnings) are reserved first, and the `additionalContext` is truncated to the remaining budget — marked with a `[async hook context truncated]` notice. A message half that is itself too large is cut too, marked with a `[async hook message truncated]` notice, and a large message half can squeeze or even fully displace the context down to its notice. Output past the cap is discarded before the block is added to the request.
+- Output is delivered to the model: when an async hook completes, its `additionalContext`, `systemMessage`, plain `stdout` and `stderr` are drained into the next request as a `<qwen:async-hook-context>` block, on sessions whose model round sends through the main client (headless, the TUIs and ACP). Hiding the block from the user-facing transcript projection and giving it resume provenance are follow-ups. The debug log also records that the hook started, completed or failed. The drained block is capped at 10,000 characters: notification messages (`systemMessage`, `stderr`, errors and warnings) are reserved first, and the `additionalContext` is truncated to the remaining budget — marked with a `[async hook context truncated]` notice. A message half that is itself too large is cut too, marked with a `[async hook message truncated]` notice, and a large message half can squeeze or even fully displace the context down to its notice. Output past the cap is discarded before the block is added to the request.
 - Suitable for side effects such as auditing, logging and background tests that write their results somewhere you can read them
 - Occupies one of 10 concurrent async hook slots until it finishes or reaches its `timeout` (60 seconds by default). While all 10 slots are in use, a new async hook is skipped
 
@@ -2033,7 +2071,7 @@ Configure it for every tool:
 ### A hook does not fire
 
 1. **Event name.** The key must be one of the events in [Hook Events](#hook-events), spelled exactly, including case. An unknown event name is skipped with a warning that names it.
-2. **Configuration warnings.** The default Ink terminal UI and headless stderr report hook configuration problems at startup. The terminal UI also shows warnings when `/hooks` reloads the settings and when you approve project hooks. The `/hooks` text listing shows the configuration warnings when no hooks were loaded. Warnings identify the source, event and positions in the loaded list. For system hooks, entries from SystemDefaults come before entries from System settings. Qwen Code skips hooks with missing or unsupported types, hooks missing their required `command`, `url` or `prompt`, and command hooks whose `args` is not a list of strings. A command hook with `args` whose `command` is a bare name containing a space is loaded with a warning, because it cannot be found. Fields that are not supported yet, `asyncRewake`, `if` and `once` (except on HTTP hooks), are ignored with a warning, and the hook still runs. Explicit defaults `asyncRewake: false`, `if: ""` and `once: false` are accepted silently. See [Block the action when a hook fails](#block-the-action-when-a-hook-fails) for which hook sources report `onFailure` configuration warnings.
+2. **Configuration warnings.** The default Ink terminal UI and headless stderr report hook configuration problems at startup. The terminal UI also shows warnings when `/hooks` reloads the settings and when you approve project hooks. The `/hooks` text listing shows the configuration warnings when no hooks were loaded. Warnings identify the source, event and positions in the loaded list. For system hooks, entries from SystemDefaults come before entries from System settings. Qwen Code skips hooks with missing or unsupported types, hooks missing their required `command`, `url` or `prompt`, and command hooks whose `args` is not a list of strings. A command hook with `args` whose `command` is a bare name containing a space is loaded with a warning, because it cannot be found. An `if` that is not a permission rule is ignored with a warning, and the hook still runs. A hook that sets `if` on an event without a tool gets a warning because it never runs. Fields that are not supported yet, `asyncRewake` and `once` (except on HTTP hooks), are ignored with a warning, and the hook still runs. Explicit defaults `asyncRewake: false`, `if: ""` and `once: false` are accepted silently. See [Block the action when a hook fails](#block-the-action-when-a-hook-fails) for which hook sources report `onFailure` configuration warnings.
 3. **Matcher.** Tool events match the runtime tool id, such as `run_shell_command` or `write_file`, or an accepted alias such as Claude Code's `Bash` or `Write` (see [Matcher Patterns](#matcher-patterns)). On events without matcher support, `matcher` is ignored.
 4. **Folder trust or approval.** Hooks in a project's `.qwen/settings.json` run when you have approved the exact configuration (see [Approving project hooks](#approving-project-hooks)) or the folder is explicitly trusted: enable `security.folderTrust.enabled` in user settings and trust the directory, or grant workspace trust through your IDE (see [Trusted Folders](../configuration/trusted-folders.md)). With neither authority they stay withheld in every mode, headless included; with the trust feature on and the folder untrusted, workspace settings do not load at all — trust the folder first. User hooks load regardless of folder trust.
 5. **Hooks disabled.** `"disableAllHooks": true`, `--safe-mode` (or `QWEN_CODE_SAFE_MODE`) and `--bare` (or `QWEN_CODE_SIMPLE`) turn off all hooks, including user hooks.

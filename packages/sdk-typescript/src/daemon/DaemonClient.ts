@@ -19,9 +19,11 @@ import {
 import { CHANNEL_CONTROL_DEFAULT_TIMEOUT_MS } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
+import { DaemonEtagCache } from './etag-cache.js';
 import { isDaemonSessionPrInfo } from './session-pr.js';
 import {
   channelEventsQuerySuffix,
+  sessionListPageSuffix,
   sessionTasksSuffix,
   transcriptPageSuffix,
   turnIndexPageSuffix,
@@ -1058,6 +1060,7 @@ export class DaemonClient {
   private readonly capabilitiesCache = createCapabilitiesCacheState();
   private activeAttachmentUploads = 0;
   private readonly attachmentUploadQueue: Array<() => void> = [];
+  private readonly etagCache = new DaemonEtagCache();
   // In-flight dedup for workspace-providers reads, keyed on the
   // fully-resolved request URL so root and per-workspace scopes never alias
   // (#11604). Entries exist only while a request is pending: this is not a
@@ -1335,6 +1338,39 @@ export class DaemonClient {
     );
   }
 
+  private async fetchConditionalJson<T>(
+    url: string,
+    label: string,
+    opts: {
+      clientId?: string;
+      timeoutMs?: number;
+      mode?: 'transport' | 'rest';
+      signal?: AbortSignal;
+      validate?: (value: unknown) => T;
+    } = {},
+  ): Promise<T> {
+    const mode = opts.mode ?? 'transport';
+    const effectiveMode =
+      mode === 'rest' || this.transport.type === 'rest' ? 'rest' : 'transport';
+    const prepared = this.etagCache.prepare(`${effectiveMode}:${url}`);
+    return await this.fetchWithTimeout(
+      url,
+      {
+        headers: this.headers(prepared.extraHeaders, opts.clientId),
+        ...(opts.signal ? { signal: opts.signal } : {}),
+      },
+      (res) =>
+        this.etagCache.handleResponse(
+          res,
+          prepared,
+          (errRes) => this.failOnError(errRes, label),
+          opts.validate,
+        ),
+      opts.timeoutMs,
+      mode,
+    );
+  }
+
   private async jsonRequest<T>(
     path: string,
     label: string,
@@ -1345,9 +1381,26 @@ export class DaemonClient {
       timeoutMs?: number;
       mode?: 'transport' | 'rest';
       signal?: AbortSignal;
+      conditionalGet?: boolean;
     } = {},
   ): Promise<T> {
     const hasBody = opts.body !== undefined;
+    if (
+      opts.conditionalGet &&
+      !hasBody &&
+      (!opts.method || opts.method.toUpperCase() === 'GET')
+    ) {
+      return await this.fetchConditionalJson<T>(
+        `${this.baseUrl}${path}`,
+        label,
+        {
+          clientId: opts.clientId,
+          timeoutMs: opts.timeoutMs,
+          mode: opts.mode,
+          signal: opts.signal,
+        },
+      );
+    }
     return await this.fetchWithTimeout(
       `${this.baseUrl}${path}`,
       {
@@ -1380,6 +1433,7 @@ export class DaemonClient {
       timeoutMs?: number;
       mode?: 'transport' | 'rest';
       signal?: AbortSignal;
+      conditionalGet?: boolean;
     } = {},
   ): Promise<T> {
     return await this.jsonRequest<T>(
@@ -1566,13 +1620,9 @@ export class DaemonClient {
     const generation = ++cache.capabilitiesGeneration;
     const attachmentGeneration = ++cache.attachmentCapabilitiesGeneration;
     cache.capabilityFeatures = undefined;
-    const request = this.fetchWithTimeout(
+    const request = this.fetchConditionalJson<DaemonCapabilities>(
       `${this.baseUrl}/capabilities`,
-      { headers: this.headers() },
-      async (res) => {
-        if (!res.ok) throw await this.failOnError(res, 'GET /capabilities');
-        return (await res.json()) as DaemonCapabilities;
-      },
+      'GET /capabilities',
     );
     if (generation === cache.capabilitiesGeneration) {
       cache.capabilitiesRequest = request;
@@ -1643,7 +1693,8 @@ export class DaemonClient {
     let supported: boolean;
     if (
       capability === 'session_source_metadata' ||
-      capability === 'session_last_user_prompt_sort'
+      capability === 'session_last_user_prompt_sort' ||
+      capability === 'session_recency_sort'
     ) {
       const cache = this.capabilitiesCache;
       while (
@@ -3499,7 +3550,11 @@ export class DaemonClient {
     options: DaemonStandaloneSessionListOptions = {},
   ): Promise<DaemonStandaloneSessionListPage> {
     if (options?.sortBy !== undefined)
-      await this.requireCapability('session_last_user_prompt_sort');
+      await this.requireCapability(
+        options.sortBy === 'recencyAt'
+          ? 'session_recency_sort'
+          : 'session_last_user_prompt_sort',
+      );
     const query = new URLSearchParams();
     if (options?.sortBy !== undefined) query.set('sortBy', options.sortBy);
     if (options.cursor !== undefined) query.set('cursor', options.cursor);
@@ -3800,7 +3855,7 @@ export class DaemonClient {
   async listWorkspaceSessions(
     workspaceCwd: string,
     options?: {
-      sortBy?: 'updatedAt' | 'lastUserPromptAt';
+      sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
       pageSize?: number;
       archiveState?: DaemonSessionArchiveState;
       parentSessionId?: string;
@@ -3817,57 +3872,26 @@ export class DaemonClient {
     options?: DaemonSessionListPageOptions,
   ): Promise<DaemonSessionListPage> {
     if (options?.sortBy !== undefined)
-      await this.requireCapability('session_last_user_prompt_sort');
+      await this.requireCapability(
+        options.sortBy === 'recencyAt'
+          ? 'session_recency_sort'
+          : 'session_last_user_prompt_sort',
+      );
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.requireCapability('session_source_metadata');
     }
-    const requestedPageSize =
-      options?.pageSize ?? DEFAULT_SESSION_LIST_PAGE_SIZE;
-    const pageSize = Math.max(
-      1,
-      Math.min(
-        1000,
-        Math.round(
-          Number.isFinite(requestedPageSize)
-            ? requestedPageSize
-            : DEFAULT_SESSION_LIST_PAGE_SIZE,
-        ),
-      ),
+    const suffix = sessionListPageSuffix(
+      options,
+      DEFAULT_SESSION_LIST_PAGE_SIZE,
     );
-    const query = new URLSearchParams({ size: String(pageSize) });
-    if (options?.sortBy !== undefined) query.set('sortBy', options.sortBy);
-    if (options?.cursor !== undefined) {
-      query.set('cursor', options.cursor);
-    }
-    if (options?.archiveState !== undefined) {
-      query.set('archiveState', options.archiveState);
-    }
-    if (options?.view !== undefined) {
-      query.set('view', options.view);
-    }
-    if (options?.group !== undefined) {
-      query.set('group', options.group);
-    }
-    if (options?.parentSessionId !== undefined) {
-      query.set('parentSessionId', options.parentSessionId);
-    }
-    if (options?.sourceType !== undefined) {
-      query.set('sourceType', options.sourceType);
-    }
-    if (options?.sourceId !== undefined) {
-      query.set('sourceId', options.sourceId);
-    }
-    if (options?.liveOnly === true) {
-      query.set('liveOnly', '1');
-    }
     // The ACP session/list mapping carries neither liveOnly nor sortBy; force
     // native REST rather than silently serving a different result.
     return await this.jsonRequest<DaemonSessionListPage>(
-      `/workspace/${urlEncode(workspaceCwd)}/sessions?${query.toString()}`,
+      `/workspace/${urlEncode(workspaceCwd)}/sessions${suffix}`,
       'GET /workspace/sessions',
       options?.liveOnly === true || options?.sortBy !== undefined
-        ? { mode: 'rest' }
-        : {},
+        ? { mode: 'rest', conditionalGet: true }
+        : { conditionalGet: true },
     );
   }
 
@@ -3882,7 +3906,11 @@ export class DaemonClient {
     opts?: { signal?: AbortSignal; timeoutMs?: number },
   ): Promise<DaemonSessionCatalogResult> {
     if (request.options?.sortBy !== undefined)
-      await this.requireCapability('session_last_user_prompt_sort');
+      await this.requireCapability(
+        request.options.sortBy === 'recencyAt'
+          ? 'session_recency_sort'
+          : 'session_last_user_prompt_sort',
+      );
     const { pageSize, ...options } = request.options ?? {};
     return await this.jsonRequest<DaemonSessionCatalogResult>(
       '/sessions/catalog',
@@ -5509,20 +5537,26 @@ export class DaemonClient {
       );
     }
     const generation = ++cache.attachmentCapabilitiesGeneration;
-    const request = this.fetchWithTimeout(
+    // Keep the shared ETag cache entry in the raw /capabilities JSON shape:
+    // capabilities() reuses the same URL entry, and a 304 must revalidate the
+    // original payload rather than a preflight-only projection of it.
+    const request = this.fetchConditionalJson<DaemonCapabilities>(
       `${this.baseUrl}/capabilities`,
-      { headers: this.headers() },
-      async (res) => {
-        if (!res.ok) throw await this.failOnError(res, 'GET /capabilities');
-        const parsed = parseAttachmentChunkCapability(await res.json());
-        if (generation === cache.attachmentCapabilitiesGeneration) {
-          cache.attachmentCapabilities = parsed;
-        }
-        return parsed.chunked;
+      'GET /capabilities',
+      {
+        mode: 'rest',
+        validate: (body) => {
+          parseAttachmentChunkCapability(body);
+          return body as DaemonCapabilities;
+        },
       },
-      undefined,
-      'rest',
-    );
+    ).then((body) => {
+      const parsed = parseAttachmentChunkCapability(body);
+      if (generation === cache.attachmentCapabilitiesGeneration) {
+        cache.attachmentCapabilities = parsed;
+      }
+      return parsed.chunked;
+    });
     if (generation === cache.attachmentCapabilitiesGeneration) {
       cache.attachmentCapabilitiesRequest = request;
     }
@@ -8551,6 +8585,7 @@ export class DaemonClient {
    */
   dispose(): void {
     resetCapabilitiesCache(this.capabilitiesCache);
+    this.etagCache.clear();
     // Dropping in-flight entries makes the next workspace-providers call
     // start a fresh request, which the disposed transport rejects with
     // DaemonTransportClosedError — matching how every other post-dispose
@@ -10116,52 +10151,27 @@ export class WorkspaceDaemonClient {
     options?: DaemonSessionListPageOptions,
   ): Promise<DaemonSessionListPage> {
     if (options?.sortBy !== undefined)
-      await this.client.requireCapability('session_last_user_prompt_sort');
+      await this.client.requireCapability(
+        options.sortBy === 'recencyAt'
+          ? 'session_recency_sort'
+          : 'session_last_user_prompt_sort',
+      );
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.client.requireCapability('session_source_metadata');
     }
-    const requestedPageSize =
-      options?.pageSize ?? DEFAULT_SESSION_LIST_PAGE_SIZE;
-    const pageSize = Math.max(
-      1,
-      Math.min(
-        1000,
-        Math.round(
-          Number.isFinite(requestedPageSize)
-            ? requestedPageSize
-            : DEFAULT_SESSION_LIST_PAGE_SIZE,
-        ),
-      ),
+    const suffix = sessionListPageSuffix(
+      options,
+      DEFAULT_SESSION_LIST_PAGE_SIZE,
     );
-    const query = new URLSearchParams({ size: String(pageSize) });
-    if (options?.sortBy !== undefined) query.set('sortBy', options.sortBy);
-    if (options?.cursor !== undefined) query.set('cursor', options.cursor);
-    if (options?.archiveState !== undefined) {
-      query.set('archiveState', options.archiveState);
-    }
-    if (options?.view !== undefined) query.set('view', options.view);
-    if (options?.group !== undefined) query.set('group', options.group);
-    if (options?.parentSessionId !== undefined) {
-      query.set('parentSessionId', options.parentSessionId);
-    }
-    if (options?.sourceType !== undefined) {
-      query.set('sourceType', options.sourceType);
-    }
-    if (options?.sourceId !== undefined) {
-      query.set('sourceId', options.sourceId);
-    }
-    if (options?.liveOnly === true) {
-      query.set('liveOnly', '1');
-    }
     // The ACP session/list mapping carries neither liveOnly nor sortBy; force
     // native REST rather than silently serving a different result.
     return await this.client.workspaceJsonRequest<DaemonSessionListPage>(
       this.workspaceSelector,
-      `/sessions?${query.toString()}`,
+      `/sessions${suffix}`,
       'GET /workspaces/:workspace/sessions',
       options?.liveOnly === true || options?.sortBy !== undefined
-        ? { mode: 'rest' }
-        : {},
+        ? { mode: 'rest', conditionalGet: true }
+        : { conditionalGet: true },
     );
   }
 

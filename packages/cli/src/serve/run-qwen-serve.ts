@@ -161,6 +161,11 @@ import {
   type DaemonLogger,
 } from './daemon-logger.js';
 import {
+  applyDiskSpaceToIssues,
+  createManagedDiskSpaceSource,
+  type DiskSpaceSnapshot,
+} from './disk-space-monitor.js';
+import {
   getAdvertisedServeFeatures,
   getServeProtocolVersions,
   SERVE_CAPABILITY_REGISTRY,
@@ -246,12 +251,14 @@ import {
   resolveWriterIdleBudgetMs,
   sseListenerCapsForStatus,
   sseMaxConnections,
+  summarizeNativeScannerHealth,
   toDaemonStatusMemoryLimits,
   type DaemonStatusIssue,
   type DaemonPerfSnapshot,
   type DaemonStartupSnapshot,
   type DaemonStatusResponse,
 } from './daemon-status.js';
+import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { getSseOccupancy } from './sse-occupancy.js';
 import {
   buildDaemonPerfSnapshot,
@@ -2245,6 +2252,7 @@ export interface RunQwenServeDeps {
   updateRestartArgv?: readonly string[];
   /** Bridge instance; tests inject a fake. Defaults to a fresh real one. */
   bridge?: AcpSessionBridge;
+  getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   /** Test/embed override for the plain HTTP server constructor. */
   httpServerFactory?: (app: Application) => Server;
   /** Test override for resolving `localhost` before authority is derived. */
@@ -2802,6 +2810,7 @@ function createBootstrapServeApp(input: {
   >;
   getChannelWorkerSnapshots: () => ChannelWorkerGroupSnapshot[];
   getChannelRestoreFailures: () => readonly ChannelRestoreFailure[];
+  getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   onHealthServed?: () => void;
 }): Application {
   const {
@@ -2822,6 +2831,7 @@ function createBootstrapServeApp(input: {
     getChannelWorkerSnapshot,
     getChannelWorkerSnapshots,
     getChannelRestoreFailures,
+    getDiskSpaceSnapshot,
     onHealthServed,
   } = input;
   const app = express();
@@ -2968,11 +2978,21 @@ function createBootstrapServeApp(input: {
           'Daemon file logging is degraded; inspect full status for details.',
       });
     }
+    const nativeScannerStatus = summarizeNativeScannerHealth(
+      inspectSessionScannerHealth(),
+    );
+    if (nativeScannerStatus?.issue) {
+      issues.push(nativeScannerStatus.issue);
+    }
+    const disk = applyDiskSpaceToIssues(issues, getDiskSpaceSnapshot);
     const response: DaemonStatusResponse = {
       v: 1,
       detail: detail.detail,
       generatedAt: new Date().toISOString(),
-      status: runtimeFailed ? 'error' : 'warning',
+      status:
+        runtimeFailed || issues.some((e) => e.severity === 'error')
+          ? 'error'
+          : 'warning',
       issues,
       daemon: {
         pid: process.pid,
@@ -3084,6 +3104,10 @@ function createBootstrapServeApp(input: {
       runtime: {
         loading: runtimeError === undefined,
         ...(runtimeError ? { error: runtimeError } : {}),
+        ...(disk ? { diskSpace: disk } : {}),
+        ...(nativeScannerStatus
+          ? { nativeScanner: nativeScannerStatus.nativeScanner }
+          : {}),
         sessions: { active: 0 },
         permissions: {
           pending: 0,
@@ -5135,7 +5159,14 @@ async function runQwenServeImpl(
   // record whose pid is this process and whose process token verifies, so the
   // restarted timer re-adopts it and no second process can overlap.
   let stopPrWatchOnShutdown: (() => Promise<void>) | undefined;
+  let diskRegistry: WorkspaceRegistry | undefined;
+  const diskSpace = createManagedDiskSpaceSource(
+    deps.getDiskSpaceSnapshot,
+    boundWorkspace,
+    () => diskRegistry,
+  );
   serveAppLifecycle.addAppDrain(async () => {
+    diskSpace.dispose();
     await stopPrWatchOnShutdown?.();
   });
   let runtimeStartupError: string | undefined;
@@ -5153,42 +5184,28 @@ async function runQwenServeImpl(
   });
   void runtimeReady.catch(() => {});
   const disposeDaemonEventLoopMonitor = (): void => {
-    const eventLoopMonitor = daemonEventLoopMonitor;
+    const monitors = [
+      ['event loop monitor', daemonEventLoopMonitor],
+      ['metrics sampler', daemonMetricsSampler],
+      ['load admission monitor', loadAdmissionMonitor],
+    ] as const;
     daemonEventLoopMonitor = undefined;
-    const metricsSampler = daemonMetricsSampler;
     daemonMetricsSampler = undefined;
-    const loadMonitor = loadAdmissionMonitor;
     loadAdmissionMonitor = undefined;
     const prRefreshTimer = sessionPrRefreshTimer;
     sessionPrRefreshTimer = undefined;
     sessionPrRefreshGeneration += 1;
     prRefreshTimer?.dispose();
-    try {
-      eventLoopMonitor?.dispose();
-    } catch (err) {
-      daemonLog.warn(
-        `event loop monitor dispose error: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-    }
-    try {
-      metricsSampler?.dispose();
-    } catch (err) {
-      daemonLog.warn(
-        `metrics sampler dispose error: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-    }
-    try {
-      loadMonitor?.dispose();
-    } catch (err) {
-      daemonLog.warn(
-        `load admission monitor dispose error: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
+    for (const [label, target] of monitors) {
+      try {
+        target?.dispose();
+      } catch (err) {
+        daemonLog.warn(
+          `${label} dispose error: ${
+            err instanceof Error ? err.message : String(err)
+          }`,
+        );
+      }
     }
   };
   let channelWorkerManager: ChannelWorkerManager | undefined;
@@ -7804,6 +7821,7 @@ async function runQwenServeImpl(
         scanUnindexedOwners: deps.bridge !== undefined,
       });
     workspaceRegistryForPersistence.current = workspaceRegistry;
+    diskRegistry = workspaceRegistry;
     subSessionWorkspaces.register(
       workspaceRegistry.primary,
       subSessionLauncher,
@@ -9563,6 +9581,7 @@ async function runQwenServeImpl(
       getLoadAdmissionSnapshot: () =>
         loadAdmissionMonitor?.snapshot() ??
         runtime.DISABLED_LOAD_ADMISSION_SNAPSHOT,
+      getDiskSpaceSnapshot: diskSpace.getSnapshot,
       getChildHeapPolicySnapshot: () => managedChildHeapPolicy?.snapshot(),
       ...(childHeapPolicy
         ? {
@@ -9966,6 +9985,7 @@ async function runQwenServeImpl(
     getChannelWorkerSnapshot,
     getChannelWorkerSnapshots,
     getChannelRestoreFailures: () => channelRestoreFailures.list(),
+    getDiskSpaceSnapshot: diskSpace.getSnapshot,
     onHealthServed: deferRuntimeUntilFirstHealth
       ? () => startRuntimeAfterHealth?.()
       : undefined,
@@ -10705,6 +10725,7 @@ async function runQwenServeImpl(
         daemonLog.error('runtime startup failed', error);
         markRuntimeFailed(error);
         if (closeServerAfterChannelWorkerStartupFailure && server.listening) {
+          diskSpace.dispose();
           server.close((closeErr) => {
             if (closeErr) {
               daemonLog.error(
