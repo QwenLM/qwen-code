@@ -739,6 +739,14 @@ export function createDaemonWorkspaceActions({
       );
     },
 
+    async unsetWorkspaceSetting(scope: 'workspace' | 'user', key: string) {
+      const client = requireClient(getClient, 'Reset setting failed');
+      return withActionTimeout(
+        client.unsetWorkspaceSetting(scope, key),
+        'Reset setting timed out',
+      );
+    },
+
     async loadMemoryStatus(options) {
       const client = requireClient(getClient, 'Load memory failed');
       return withActionTimeout(

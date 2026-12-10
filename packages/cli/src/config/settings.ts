@@ -902,8 +902,12 @@ export class LoadedSettings {
       );
     }
     if (value === undefined) {
-      deleteNestedPropertySafe(settingsFile.settings, key);
-      deleteNestedPropertySafe(settingsFile.originalSettings, key);
+      deleteNestedPropertySafe(settingsFile.settings, key, {
+        pruneEmptyParents: true,
+      });
+      deleteNestedPropertySafe(settingsFile.originalSettings, key, {
+        pruneEmptyParents: true,
+      });
     } else {
       setNestedPropertySafe(settingsFile.settings, key, value);
       setNestedPropertySafe(settingsFile.originalSettings, key, value);
@@ -941,7 +945,9 @@ export class LoadedSettings {
           : write.value;
       const settingsFile = this.forScope(write.scope);
       if (value === undefined) {
-        deleteNestedPropertySafe(settingsFile.settings, write.key);
+        deleteNestedPropertySafe(settingsFile.settings, write.key, {
+          pruneEmptyParents: true,
+        });
       } else {
         setNestedPropertySafe(settingsFile.settings, write.key, value);
       }
@@ -968,6 +974,14 @@ export class LoadedSettings {
           this.reloadScopeFromDisk(uncommittedScope);
         }
         throw err;
+      }
+      const committedFile = this.forScope(scope);
+      for (const write of writes) {
+        if (write.scope === scope && write.value === undefined) {
+          deleteNestedPropertySafe(committedFile.originalSettings, write.key, {
+            pruneEmptyParents: true,
+          });
+        }
       }
       onScopeCommitted?.(scope);
     }

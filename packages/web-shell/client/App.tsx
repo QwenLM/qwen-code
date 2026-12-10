@@ -5070,6 +5070,7 @@ export function App({
   const {
     settings: loadedWorkspaceSettings,
     setValue: setWorkspaceSetting,
+    unsetValue: unsetWorkspaceSetting,
     reload: reloadWorkspaceSettings,
   } = workspaceSettingsState;
   const workspaceSettings = useMemo(
@@ -16988,6 +16989,32 @@ export function App({
       workspace.client,
     ],
   );
+  const unsetModelSetting = useCallback(
+    (
+      scope: 'workspace' | 'user',
+      key: 'visionModel' | 'visionBridgeTimeoutMs' | 'imageModel',
+    ) => {
+      if (
+        scope === 'user' ||
+        mainVoiceTarget?.route === 'legacy-primary' ||
+        (sessionIsStandalone && (key === 'visionModel' || key === 'imageModel'))
+      ) {
+        return unsetWorkspaceSetting(scope, key);
+      }
+      const client =
+        mainVoiceTarget &&
+        qualifiedWorkspaceClient(workspace.client, mainVoiceTarget);
+      if (!client) throw new Error(t('session.workspaceActionUnavailable'));
+      return client.unsetWorkspaceSetting('workspace', key);
+    },
+    [
+      mainVoiceTarget,
+      sessionIsStandalone,
+      t,
+      unsetWorkspaceSetting,
+      workspace.client,
+    ],
+  );
   const targetedWorkspaceSettingsState = {
     ...workspaceSettingsState,
     settings: targetedWorkspaceSettings,
@@ -16996,6 +17023,10 @@ export function App({
       isVisionBridgeSetting(key) || key === 'imageModel'
         ? writeModelSetting(scope, key, value)
         : setWorkspaceSetting(scope, key, value),
+    unsetValue: (scope: 'workspace' | 'user', key: string) =>
+      isVisionBridgeSetting(key) || key === 'imageModel'
+        ? unsetModelSetting(scope, key)
+        : unsetWorkspaceSetting(scope, key),
     liveSetup: liveSidebarEnabled ? undefined : liveSetup,
   };
   const themeSetting = workspaceSettings.find(

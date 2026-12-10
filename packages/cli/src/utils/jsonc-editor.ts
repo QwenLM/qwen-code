@@ -48,7 +48,14 @@ export function updateSettingsFilePreservingFormat(
   replacePath: readonly string[] = [],
 ): boolean {
   if (!fs.existsSync(filePath)) {
-    const content = JSON.stringify(updates, null, 2);
+    if (isPureDeletionObject(updates)) {
+      return true;
+    }
+    const content = JSON.stringify(
+      applyUpdates({}, updates, false, replacePath),
+      null,
+      2,
+    );
     writeWithBackupSync(filePath, content);
     return true;
   }
@@ -183,44 +190,72 @@ export function applyUpdates(
       !Array.isArray(value) &&
       Object.keys(value).length > 0;
     if (pathsEqual(nextPath, replacePath)) {
-      result[key] = valueIsObject
-        ? applyUpdates({}, value as Record<string, unknown>)
-        : value;
+      if (value === undefined) {
+        delete result[key];
+      } else {
+        result[key] = valueIsObject
+          ? applyUpdates({}, value as Record<string, unknown>)
+          : value;
+      }
+      continue;
+    }
+    if (value === undefined) {
+      delete result[key];
       continue;
     }
 
-    if (
-      valueIsObject &&
-      (typeof result[key] !== 'object' ||
-        result[key] === null ||
-        Array.isArray(result[key]))
-    ) {
-      result[key] = applyUpdates(
-        {},
-        value as Record<string, unknown>,
-        sync,
-        replacePath,
-        nextPath,
-      );
-    } else if (
-      valueIsObject &&
-      typeof result[key] === 'object' &&
-      result[key] !== null &&
-      !Array.isArray(result[key])
-    ) {
-      result[key] = applyUpdates(
-        result[key] as Record<string, unknown>,
-        value as Record<string, unknown>,
-        sync,
-        replacePath,
-        nextPath,
-      );
+    if (valueIsObject) {
+      const pureDeletion = isPureDeletionObject(value);
+      const existingIsObject =
+        typeof result[key] === 'object' &&
+        result[key] !== null &&
+        !Array.isArray(result[key]);
+      if (!existingIsObject) {
+        if (pureDeletion) {
+          continue;
+        }
+        result[key] = applyUpdates(
+          {},
+          value as Record<string, unknown>,
+          sync,
+          replacePath,
+          nextPath,
+        );
+      } else {
+        const updatedChild = applyUpdates(
+          result[key] as Record<string, unknown>,
+          value as Record<string, unknown>,
+          sync,
+          replacePath,
+          nextPath,
+        );
+        if (pureDeletion && Object.keys(updatedChild).length === 0) {
+          delete result[key];
+        } else {
+          result[key] = updatedChild;
+        }
+      }
     } else {
       result[key] = value;
     }
   }
 
   return result;
+}
+
+function isPureDeletionObject(value: unknown): boolean {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return false;
+  }
+  const keys = Object.getOwnPropertyNames(value).filter(
+    (key) =>
+      key !== '__proto__' && key !== 'constructor' && key !== 'prototype',
+  );
+  if (keys.length === 0) return false;
+  return keys.every((key) => {
+    const entry = (value as Record<string, unknown>)[key];
+    return entry === undefined || isPureDeletionObject(entry);
+  });
 }
 
 function stripBom(content: string): string {

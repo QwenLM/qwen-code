@@ -5800,6 +5800,59 @@ describe('Settings Loading and Merging', () => {
       expect(writtenContent.model.name).toBe('qwen3.6-27b-autoround');
     });
 
+    it('unsets a nested key and prunes empty parent objects on disk and in memory', () => {
+      const userSettingsContent = {
+        [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+        serve: {
+          maxSessions: 12,
+        },
+        ui: {
+          theme: 'dark',
+          hideTips: true,
+        },
+      };
+      let onDisk = JSON.stringify(userSettingsContent);
+      (mockFsExistsSync as Mock).mockImplementation(
+        (p: fs.PathLike) => p === USER_SETTINGS_PATH,
+      );
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) =>
+          p === USER_SETTINGS_PATH ? onDisk : '{}',
+      );
+
+      const settings = loadSettings(MOCK_WORKSPACE_DIR);
+      settings.setValue(SettingScope.User, 'serve.maxSessions', undefined);
+
+      const writeCall = (fs.writeFileSync as Mock).mock.calls.at(-1);
+      const written = JSON.parse(String(writeCall?.[1]));
+      expect(written).toEqual({
+        [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+        ui: { theme: 'dark', hideTips: true },
+      });
+      expect(settings.user.settings.serve).toBeUndefined();
+      expect(settings.user.originalSettings.serve).toBeUndefined();
+
+      onDisk = JSON.stringify(written);
+      settings.setValue(SettingScope.User, 'ui.hideTips', undefined);
+      const secondWriteCall = (fs.writeFileSync as Mock).mock.calls.at(-1);
+      expect(JSON.parse(String(secondWriteCall?.[1]))).toEqual({
+        [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+        ui: { theme: 'dark' },
+      });
+      expect(settings.user.settings.ui).toEqual({ theme: 'dark' });
+    });
+
+    it('does not create a nonexistent settings file when unsetting a key', () => {
+      (mockFsExistsSync as Mock).mockReturnValue(false);
+      (fs.readFileSync as Mock).mockImplementation(() => '{}');
+
+      const settings = loadSettings(MOCK_WORKSPACE_DIR);
+      (fs.writeFileSync as Mock).mockClear();
+
+      settings.setValue(SettingScope.Workspace, 'serve.maxSessions', undefined);
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+    });
+
     it('collapses stacked runtime snapshot prefixes before persisting model.name', () => {
       (mockFsExistsSync as Mock).mockReturnValue(true);
       (fs.readFileSync as Mock).mockImplementation(() => '{}');

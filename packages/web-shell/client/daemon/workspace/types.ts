@@ -804,6 +804,10 @@ export interface DaemonWorkspaceActions
       mcpServerMutation?: { operation: 'set' | 'remove'; name: string };
     },
   ): Promise<DaemonSettingUpdateResult>;
+  unsetWorkspaceSetting(
+    scope: 'workspace' | 'user',
+    key: string,
+  ): Promise<DaemonSettingUpdateResult>;
 
   // Memory
   loadMemoryStatus(options?: {

@@ -25,6 +25,7 @@ import {
   nextBooleanSettingValue,
   saveModifiedSettings,
   isDefaultValue,
+  deleteNestedPropertySafe,
   setNestedPropertySafe,
   setNestedPropertyForce,
   validateSettingValue,
@@ -811,6 +812,28 @@ describe('setNestedProperty prototype-pollution guards', () => {
       setNestedPropertyForce(obj, '__proto__.polluted', 'yes');
       assertNoPollution();
       expect(Object.keys(obj)).toEqual([]);
+    });
+  });
+
+  describe('deleteNestedPropertySafe', () => {
+    it('leaves empty parents by default and prunes them when pruneEmptyParents is true', () => {
+      const defaultObj: Record<string, unknown> = {
+        general: { checkpointing: { enabled: true } },
+      };
+      deleteNestedPropertySafe(defaultObj, 'general.checkpointing.enabled');
+      expect(defaultObj).toEqual({ general: { checkpointing: {} } });
+
+      const prunedObj: Record<string, unknown> = {
+        general: { checkpointing: { enabled: true } },
+        ui: { theme: 'dark', hideTips: true },
+      };
+      deleteNestedPropertySafe(prunedObj, 'general.checkpointing.enabled', {
+        pruneEmptyParents: true,
+      });
+      deleteNestedPropertySafe(prunedObj, 'ui.hideTips', {
+        pruneEmptyParents: true,
+      });
+      expect(prunedObj).toEqual({ ui: { theme: 'dark' } });
     });
   });
 });

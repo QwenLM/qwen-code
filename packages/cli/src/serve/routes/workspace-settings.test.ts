@@ -141,6 +141,9 @@ function makeApp(
     captureGenerationAssertion?: () => (() => void) | undefined;
     afterPersist?: () => void;
     imageSyncStatus?: 'applied' | 'deferred' | 'failed';
+    isWorkspaceTrusted?: () => boolean;
+    clientId?: string;
+    mutate?: (opts?: { strict?: boolean }) => express.RequestHandler;
     userSettings?: Record<string, unknown>;
     workspaceSettings?: Record<string, unknown>;
     generatedUiRuntimes?: (userScope: boolean) => ReadonlyArray<{
@@ -207,9 +210,22 @@ function makeApp(
   const broadcastSettingsChanged = vi.fn();
   const updateSiblingSessionWorkflows = vi.fn().mockResolvedValue(undefined);
 
+  const mutate =
+    overrides.mutate ??
+    vi.fn(
+      () =>
+        (
+          _req: express.Request,
+          _res: express.Response,
+          next: express.NextFunction,
+        ) =>
+          next(),
+    );
+
   registerWorkspaceSettingsRoutes(app, {
     boundWorkspace: '/workspace',
-    mutate: () => (_req, _res, next) => next(),
+    isWorkspaceTrusted: overrides.isWorkspaceTrusted,
+    mutate,
     safeBody: (req) =>
       req.body && typeof req.body === 'object' ? req.body : {},
     persistSetting,
@@ -217,7 +233,7 @@ function makeApp(
     updateSessionWorkflow,
     updateSiblingSessionWorkflows,
     broadcastSettingsChanged,
-    parseAndValidateClientId: () => undefined,
+    parseAndValidateClientId: () => overrides.clientId,
     captureGenerationAssertion: overrides.captureGenerationAssertion,
     generatedUiRuntimes: overrides.generatedUiRuntimes,
     includeLiveVoice: true,
@@ -225,6 +241,7 @@ function makeApp(
 
   return {
     app,
+    mutate,
     persistSetting,
     syncImageModel,
     updateSessionWorkflow,
@@ -2176,5 +2193,409 @@ describe('unset boolean settings', () => {
     );
     expect(descriptor).toBeDefined();
     expect(descriptor).not.toHaveProperty('unsetToggleValue');
+  });
+});
+
+describe('DELETE /workspace/settings', () => {
+  it('unsets a user-scope setting via query params and broadcasts settings_changed', async () => {
+    const { app, mutate, persistSetting, broadcastSettingsChanged } = makeApp({
+      clientId: 'client-1',
+    });
+    expect(mutate).toHaveBeenCalledWith({ strict: true });
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=user&key=ui.theme',
+    );
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      key: 'ui.theme',
+      scope: 'user',
+      unset: true,
+      requiresRestart: false,
+    });
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      'ui.theme',
+      undefined,
+    );
+    expect(broadcastSettingsChanged).toHaveBeenCalledWith(
+      'ui.theme',
+      undefined,
+      'user',
+      'client-1',
+    );
+  });
+
+  it('unsets a workspace-scope setting via JSON body', async () => {
+    const { app, persistSetting, broadcastSettingsChanged } = makeApp();
+    const res = await request(app).delete('/workspace/settings').send({
+      scope: 'workspace',
+      key: 'worktree.defaultForNewSessions',
+    });
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      key: 'worktree.defaultForNewSessions',
+      scope: 'workspace',
+      unset: true,
+      requiresRestart: false,
+    });
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.Workspace,
+      'worktree.defaultForNewSessions',
+      undefined,
+    );
+    expect(broadcastSettingsChanged).toHaveBeenCalledWith(
+      'worktree.defaultForNewSessions',
+      undefined,
+      'workspace',
+      undefined,
+    );
+  });
+
+  it('enforces workspace trust on workspace scope while allowing user scope', async () => {
+    const { app, persistSetting, broadcastSettingsChanged } = makeApp({
+      isWorkspaceTrusted: () => false,
+    });
+
+    const blocked = await request(app).delete(
+      '/workspace/settings?scope=workspace&key=ui.theme',
+    );
+    expect(blocked.status).toBe(403);
+    expect(blocked.body.code).toBe('untrusted_workspace');
+    expect(persistSetting).not.toHaveBeenCalled();
+    expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+
+    const allowed = await request(app).delete(
+      '/workspace/settings?scope=user&key=ui.theme',
+    );
+    expect(allowed.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      'ui.theme',
+      undefined,
+    );
+  });
+
+  it('rejects workspace-restricted keys at workspace scope and allows them at user scope', async () => {
+    const { app, persistSetting } = makeApp();
+
+    const wsRes = await request(app).delete(
+      '/workspace/settings?scope=workspace&key=tools.workflowsEnabled',
+    );
+    expect(wsRes.status).toBe(400);
+    expect(wsRes.body.code).toBe('workspace_restricted_setting');
+    expect(persistSetting).not.toHaveBeenCalled();
+
+    const userRes = await request(app).delete(
+      '/workspace/settings?scope=user&key=tools.workflowsEnabled',
+    );
+    expect(userRes.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      'tools.workflowsEnabled',
+      undefined,
+    );
+  });
+
+  it('rejects read-only, live-managed, unknown, disallowed, and malformed keys/scopes', async () => {
+    const { app, persistSetting } = makeApp();
+
+    const readOnly = await request(app).delete(
+      '/workspace/settings?scope=user&key=general.outputLanguage',
+    );
+    expect(readOnly.status).toBe(400);
+    expect(readOnly.body.code).toBe('disallowed_key');
+
+    const liveManaged = await request(app).delete(
+      '/workspace/settings?scope=user&key=experimental.liveVoice.enabled',
+    );
+    expect(liveManaged.status).toBe(400);
+    expect(liveManaged.body.code).toBe('live_managed_setting');
+
+    const unknown = await request(app).delete(
+      '/workspace/settings?scope=user&key=does.not.exist',
+    );
+    expect(unknown.status).toBe(400);
+    expect(unknown.body.code).toBe('disallowed_key');
+
+    const badScope = await request(app).delete(
+      '/workspace/settings?scope=system&key=ui.theme',
+    );
+    expect(badScope.status).toBe(400);
+    expect(badScope.body.code).toBe('invalid_scope');
+
+    const duplicateScope = await request(app).delete(
+      '/workspace/settings?scope=user&scope=workspace&key=ui.theme',
+    );
+    expect(duplicateScope.status).toBe(400);
+    expect(duplicateScope.body.code).toBe('invalid_scope');
+
+    const missingKey = await request(app).delete(
+      '/workspace/settings?scope=user',
+    );
+    expect(missingKey.status).toBe(400);
+    expect(missingKey.body.code).toBe('invalid_key');
+
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('syncs experimental.sessionWorkflow on unset and fans out siblings on user scope', async () => {
+    const {
+      app,
+      persistSetting,
+      updateSessionWorkflow,
+      updateSiblingSessionWorkflows,
+      broadcastSettingsChanged,
+    } = makeApp({
+      userSettings: { experimental: { sessionWorkflow: false } },
+      workspaceSettings: {},
+    });
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=user&key=experimental.sessionWorkflow',
+    );
+    expect(res.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      'experimental.sessionWorkflow',
+      undefined,
+    );
+    expect(updateSessionWorkflow).toHaveBeenCalledWith(false);
+    expect(updateSiblingSessionWorkflows).toHaveBeenCalledOnce();
+    expect(broadcastSettingsChanged).toHaveBeenCalledWith(
+      'experimental.sessionWorkflow',
+      undefined,
+      'user',
+      undefined,
+    );
+  });
+
+  it('reloads live Generated UI on unset and reflects restart status', async () => {
+    const invokeWorkspaceCommand = vi
+      .fn()
+      .mockResolvedValue({ restartRequired: false });
+    const runtime = {
+      workspaceCwd: '/workspace',
+      bridge: { sessionCount: 1, invokeWorkspaceCommand },
+    };
+    const { app, broadcastSettingsChanged } = makeApp({
+      generatedUiRuntimes: () => [runtime],
+    });
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=workspace&key=experimental.generatedUi',
+    );
+    expect(res.status).toBe(200);
+    expect(invokeWorkspaceCommand).toHaveBeenCalledWith(
+      SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      { cwd: '/workspace', generatedUiOnly: true },
+    );
+    expect(res.body).toEqual({
+      key: 'experimental.generatedUi',
+      scope: 'workspace',
+      unset: true,
+      requiresRestart: false,
+      restartCheckCoversAllWorkspaces: true,
+    });
+    expect(broadcastSettingsChanged).toHaveBeenCalledWith(
+      'experimental.generatedUi',
+      undefined,
+      'workspace',
+      undefined,
+    );
+  });
+
+  it('syncs imageModel on unset and sets requiresRestart when sync fails', async () => {
+    const { app, syncImageModel, broadcastSettingsChanged } = makeApp({
+      imageSyncStatus: 'failed',
+    });
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=user&key=imageModel',
+    );
+    expect(res.status).toBe(200);
+    expect(syncImageModel).toHaveBeenCalledWith(SettingScope.User);
+    expect(res.body).toEqual({
+      key: 'imageModel',
+      scope: 'user',
+      unset: true,
+      requiresRestart: true,
+    });
+    expect(broadcastSettingsChanged).toHaveBeenCalledWith(
+      'imageModel',
+      undefined,
+      'user',
+      undefined,
+    );
+  });
+
+  it('still broadcasts settings_changed when live Session Workflow push fails after unset', async () => {
+    const { app, updateSessionWorkflow, broadcastSettingsChanged } = makeApp();
+    updateSessionWorkflow.mockRejectedValueOnce(new Error('channel closed'));
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=workspace&key=experimental.sessionWorkflow',
+    );
+    expect(res.status).toBe(500);
+    expect(broadcastSettingsChanged).toHaveBeenCalledWith(
+      'experimental.sessionWorkflow',
+      undefined,
+      'workspace',
+      undefined,
+    );
+  });
+
+  it('returns 503 without broadcasting when generation closes during unset', async () => {
+    const { app, broadcastSettingsChanged } = makeApp({
+      captureGenerationAssertion: () => () => {
+        throw new WorkspaceGenerationClosedError();
+      },
+    });
+
+    const res = await request(app).delete(
+      '/workspace/settings?scope=workspace&key=ui.theme',
+    );
+    expect(res.status).toBe(503);
+    expect(broadcastSettingsChanged).not.toHaveBeenCalled();
+  });
+});
+
+describe('DELETE /workspaces/:workspace/settings', () => {
+  it('unsets a workspace-scope setting on a secondary workspace and broadcasts', async () => {
+    const {
+      app,
+      persistSetting,
+      invalidateServeFeaturesCache,
+      publishWorkspaceEvent,
+    } = makeQualifiedApp();
+
+    const res = await request(app).delete(
+      '/workspaces/secondary/settings?scope=workspace&key=ui.theme',
+    );
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({
+      key: 'ui.theme',
+      scope: 'workspace',
+      unset: true,
+      requiresRestart: false,
+    });
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/selected-workspace',
+      SettingScope.Workspace,
+      'ui.theme',
+      undefined,
+      expect.any(Function),
+    );
+    expect(invalidateServeFeaturesCache).toHaveBeenCalledOnce();
+    expect(publishWorkspaceEvent).toHaveBeenCalledWith({
+      type: 'settings_changed',
+      data: { key: 'ui.theme', value: undefined, scope: 'workspace' },
+    });
+  });
+
+  it('rejects user scope, untrusted workspace, workspace-restricted, read-only, and unknown keys', async () => {
+    const { app, persistSetting, invalidateServeFeaturesCache } =
+      makeQualifiedApp();
+
+    expect(
+      (
+        await request(app).delete(
+          '/workspaces/secondary/settings?scope=user&key=ui.theme',
+        )
+      ).status,
+    ).toBe(400);
+    expect(
+      (
+        await request(app).delete(
+          '/workspaces/secondary/settings?scope=workspace&key=tools.workflowsEnabled',
+        )
+      ).body.code,
+    ).toBe('workspace_restricted_setting');
+    expect(
+      (
+        await request(app).delete(
+          '/workspaces/secondary/settings?scope=workspace&key=general.outputLanguage',
+        )
+      ).body.code,
+    ).toBe('disallowed_key');
+    expect(
+      (
+        await request(app).delete(
+          '/workspaces/secondary/settings?scope=workspace&key=does.not.exist',
+        )
+      ).body.code,
+    ).toBe('disallowed_key');
+    expect(
+      (
+        await request(app).delete(
+          '/workspaces/missing/settings?scope=workspace&key=ui.theme',
+        )
+      ).body.code,
+    ).toBe('workspace_mismatch');
+    expect(persistSetting).not.toHaveBeenCalled();
+    expect(invalidateServeFeaturesCache).not.toHaveBeenCalled();
+
+    const untrusted = makeQualifiedApp({ trusted: false });
+    const untrustedRes = await request(untrusted.app).delete(
+      '/workspaces/secondary/settings?scope=workspace&key=ui.theme',
+    );
+    expect(untrustedRes.status).toBe(403);
+    expect(untrusted.persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('syncs sessionWorkflow, generatedUi, and imageModel on qualified unset', async () => {
+    const invokeWorkspaceCommand = vi.fn().mockImplementation((method) => {
+      if (method === SERVE_CONTROL_EXT_METHODS.workspaceReload) {
+        return Promise.resolve({ restartRequired: true });
+      }
+      return Promise.resolve(undefined);
+    });
+    const { app, reloadModelProviders, publishWorkspaceEvent } =
+      makeQualifiedApp({
+        sibling: 'local',
+        invokeWorkspaceCommand,
+      });
+
+    const swRes = await request(app).delete(
+      '/workspaces/secondary/settings?scope=workspace&key=experimental.sessionWorkflow',
+    );
+    expect(swRes.status).toBe(200);
+    expect(invokeWorkspaceCommand).toHaveBeenCalledWith(
+      SERVE_CONTROL_EXT_METHODS.workspaceSessionWorkflow,
+      { enabled: false },
+    );
+
+    const guiRes = await request(app).delete(
+      '/workspaces/secondary/settings?scope=workspace&key=experimental.generatedUi',
+    );
+    expect(guiRes.status).toBe(200);
+    expect(guiRes.body).toEqual({
+      key: 'experimental.generatedUi',
+      scope: 'workspace',
+      unset: true,
+      requiresRestart: true,
+    });
+    expect(invokeWorkspaceCommand).toHaveBeenCalledWith(
+      SERVE_CONTROL_EXT_METHODS.workspaceReload,
+      { cwd: '/selected-workspace', generatedUiOnly: true },
+    );
+
+    const imgRes = await request(app).delete(
+      '/workspaces/secondary/settings?scope=workspace&key=imageModel',
+    );
+    expect(imgRes.status).toBe(200);
+    expect(reloadModelProviders).toHaveBeenCalledWith({
+      route: 'DELETE /workspaces/:workspace/settings imageModel',
+      workspaceCwd: '/selected-workspace',
+    });
+    expect(publishWorkspaceEvent).toHaveBeenCalledWith({
+      type: 'settings_changed',
+      data: { key: 'imageModel', value: undefined, scope: 'workspace' },
+    });
   });
 });

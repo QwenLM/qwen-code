@@ -4893,10 +4893,17 @@ export interface DaemonWorkspaceSettingsStatus {
   settings: DaemonSettingDescriptor[];
 }
 
+export interface DaemonWorkspaceSettingWriteOptions {
+  clientId?: string;
+  mcpServerMutation?: { operation: 'set' | 'remove'; name: string };
+}
+
 export interface DaemonSettingUpdateResult {
   key: string;
   scope: 'workspace' | 'user';
-  value: unknown;
+  value?: unknown;
+  /** True when the setting override was removed from the target scope. */
+  unset?: boolean;
   requiresRestart: boolean;
   /** This Generated UI workspace write checked all local workspace runtimes. */
   restartCheckCoversAllWorkspaces?: boolean;

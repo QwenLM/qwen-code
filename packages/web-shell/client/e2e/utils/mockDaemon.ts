@@ -1003,7 +1003,7 @@ function isDaemonRoute(method: string, path: string): boolean {
   if (method === 'POST' && path === '/workspaces') return true;
   if (method === 'POST' && path === '/remote-workspaces') return true;
   if (
-    (method === 'GET' || method === 'POST') &&
+    (method === 'GET' || method === 'POST' || method === 'DELETE') &&
     path === '/workspace/settings'
   ) {
     return true;
@@ -1028,7 +1028,7 @@ function isDaemonRoute(method: string, path: string): boolean {
   if (method === 'GET' && path === '/workspace/mcp') return true;
   if (method === 'GET' && path === '/workspace/voice') return true;
   if (
-    (method === 'GET' || method === 'POST') &&
+    (method === 'GET' || method === 'POST' || method === 'DELETE') &&
     /^\/workspaces\/[^/]+\/settings\/?$/.test(path)
   ) {
     return true;
@@ -1614,6 +1614,18 @@ async function handleDaemonRoute(
     });
     return;
   }
+  if (method === 'DELETE' && path === '/workspace/settings') {
+    await json(route, {
+      key: searchParams.get('key') ?? getRecordValue(body, 'key') ?? 'unknown',
+      scope:
+        searchParams.get('scope') ??
+        getRecordValue(body, 'scope') ??
+        'workspace',
+      unset: true,
+      requiresRestart: false,
+    });
+    return;
+  }
   if (method === 'GET' && path === '/workspace/models') {
     await json(route, { models: [] });
     return;
@@ -1684,6 +1696,18 @@ async function handleDaemonRoute(
       key: getRecordValue(body, 'key') ?? 'unknown',
       scope: getRecordValue(body, 'scope') ?? 'workspace',
       value: getRecordValue(body, 'value'),
+      requiresRestart: false,
+    });
+    return;
+  }
+  if (method === 'DELETE' && /^\/workspaces\/[^/]+\/settings\/?$/.test(path)) {
+    await json(route, {
+      key: searchParams.get('key') ?? getRecordValue(body, 'key') ?? 'unknown',
+      scope:
+        searchParams.get('scope') ??
+        getRecordValue(body, 'scope') ??
+        'workspace',
+      unset: true,
       requiresRestart: false,
     });
     return;

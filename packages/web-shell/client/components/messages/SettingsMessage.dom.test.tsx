@@ -208,6 +208,7 @@ function makeState(
   settings: DaemonSettingDescriptor[],
   setValue: SettingsMessageSettingsState['setValue'],
   setup?: UseLiveVoiceSetupResult,
+  unsetValue?: SettingsMessageSettingsState['unsetValue'],
 ): SettingsMessageSettingsState {
   const status: DaemonWorkspaceSettingsStatus = { v: 1, settings };
   return {
@@ -217,6 +218,7 @@ function makeState(
     error: undefined,
     reload: vi.fn(async () => status),
     setValue,
+    ...(unsetValue ? { unsetValue } : {}),
     ...(setup ? { liveSetup: setup } : {}),
   };
 }
@@ -271,13 +273,14 @@ function renderPanel(
     workspaceDirectoriesSection: ReactNode;
     desktopConversationsSection: ReactNode;
     workspaceSettingsWritable: boolean;
+    embedded: boolean;
   }> = {},
 ): HTMLElement {
   return render(
     <I18nProvider language="en">
       <SettingsMessage
         settingsState={state}
-        embedded
+        embedded={overrides.embedded ?? true}
         initialCategory={overrides.initialCategory}
         presentation={overrides.presentation}
         onLanguageChange={overrides.onLanguageChange ?? noop}
@@ -1610,12 +1613,12 @@ describe('SettingsMessage user-scope editing', () => {
 
     clickUserTab(container);
 
-    // The fastModel sub-dialog Button is the only control button outside the
-    // scope tabs and the category nav.
-    const nav = container.querySelector('nav');
+    // The fastModel sub-dialog Button is the control button inside the
+    // settings content section.
+    const section = container.querySelector('section');
     const modelButton = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((b) => b.getAttribute('role') !== 'tab' && !nav?.contains(b));
+      section?.querySelectorAll<HTMLButtonElement>('button') ?? [],
+    ).find((b) => !b.hasAttribute('data-reset-setting'));
     if (!modelButton) throw new Error('sub-dialog button not found');
     act(() => modelButton.click());
 
@@ -2056,5 +2059,449 @@ describe('SettingsMessage user-scope editing', () => {
     expect(
       siblingExcluded.querySelector('[data-testid="connections-panel"]'),
     ).not.toBeNull();
+  });
+});
+
+describe('SettingsMessage search, modified filter, reset, scope clarity, and restart details', () => {
+  function setSearchValue(container: HTMLElement, value: string) {
+    const input = container.querySelector<HTMLInputElement>(
+      'input[role="searchbox"]',
+    );
+    if (!input) throw new Error('searchbox not found');
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, value);
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    return input;
+  }
+
+  function multiCategorySettings(): DaemonSettingDescriptor[] {
+    return [
+      {
+        key: 'general.cleanupPeriodDays',
+        type: 'number',
+        label: 'Session Cleanup Period',
+        description: 'Days to retain old conversation logs.',
+        category: 'General',
+        requiresRestart: false,
+        default: 30,
+        values: { effective: 14, workspace: 14 },
+      },
+      {
+        key: 'serve.maxSessions',
+        type: 'number',
+        label: 'Max Live Sessions',
+        description: 'Maximum concurrent daemon sessions.',
+        category: 'Daemon',
+        requiresRestart: true,
+        default: 8,
+        values: { effective: 12, user: 12 },
+      },
+      {
+        key: 'tools.modeChoice',
+        type: 'enum',
+        label: 'Execution Policy',
+        description: 'Controls how tool runs behave.',
+        category: 'Tools',
+        requiresRestart: false,
+        default: 'balanced',
+        options: [
+          { value: 'balanced', label: 'Balanced Mode' },
+          { value: 'strict-audit', label: 'Strict Audit' },
+        ],
+        values: { effective: 'balanced' },
+      },
+      {
+        key: 'fastModel',
+        type: 'string',
+        label: 'Fast Model',
+        description: 'Quick model for suggestions.',
+        category: 'Model',
+        requiresRestart: false,
+        default: '',
+        values: { effective: 'qwen-flash', workspace: 'qwen-flash' },
+      },
+    ];
+  }
+
+  it('searches across categories by label, description, key, enum option, and browser-local setting, supports clear and Escape', () => {
+    const container = renderPanel(makeState(multiCategorySettings(), vi.fn()));
+
+    // Match by raw schema key across categories.
+    setSearchValue(container, 'maxSessions');
+    expect(container.textContent).toContain('1 matching setting');
+    expect(container.textContent).toContain('Max Live Sessions');
+    expect(container.textContent).toContain('Daemon');
+    expect(container.textContent).not.toContain('Session Cleanup Period');
+
+    // Match by description text.
+    setSearchValue(container, 'conversation logs');
+    expect(container.textContent).toContain('Session Cleanup Period');
+    expect(container.textContent).not.toContain('Max Live Sessions');
+
+    // Match by enum option label.
+    setSearchValue(container, 'Strict Audit');
+    expect(container.textContent).toContain('Execution Policy');
+    expect(container.textContent).toContain('Tools');
+
+    // Match by browser-local setting (Chat width).
+    setSearchValue(container, 'chatWidth');
+    expect(container.textContent).toContain('Chat width');
+    expect(container.textContent).toContain('This browser');
+
+    // Match by theme option label when ui.theme is present.
+    const themeContainer = renderPanel(
+      makeState(
+        [
+          ...multiCategorySettings(),
+          {
+            key: 'ui.theme',
+            type: 'string',
+            label: 'Theme',
+            category: 'UI',
+            requiresRestart: false,
+            default: 'Qwen Dark',
+            values: { effective: 'Qwen Dark' },
+          },
+        ],
+        vi.fn(),
+      ),
+    );
+    setSearchValue(themeContainer, 'light');
+    expect(themeContainer.textContent).toContain('Theme');
+
+    // Match empty result -> shows empty state and Clear filters button.
+    const input = setSearchValue(container, 'no-such-setting-xyz');
+    expect(container.textContent).toContain(
+      'No settings match your current search or filter.',
+    );
+    const clearFiltersButton = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button'),
+    ).find((b) => b.textContent?.includes('Clear filters'));
+    expect(clearFiltersButton).toBeTruthy();
+    act(() => clearFiltersButton!.click());
+    expect(input.value).toBe('');
+    expect(container.textContent).toContain('Session Cleanup Period');
+
+    // Pressing Escape inside search clears query without bubbling to window.
+    const escapedBubbled = vi.fn();
+    window.addEventListener('keydown', escapedBubbled);
+    const activeInput = setSearchValue(container, 'maxSessions');
+    const escapeEvent = new KeyboardEvent('keydown', {
+      key: 'Escape',
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      activeInput.dispatchEvent(escapeEvent);
+    });
+    window.removeEventListener('keydown', escapedBubbled);
+    expect(activeInput.value).toBe('');
+    expect(escapeEvent.defaultPrevented).toBe(true);
+    expect(escapedBubbled).not.toHaveBeenCalled();
+
+    // Clear search button clears query.
+    setSearchValue(container, 'maxSessions');
+    const clearSearch = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Clear search"]',
+    );
+    expect(clearSearch).toBeTruthy();
+    act(() => clearSearch!.click());
+    expect(
+      container.querySelector<HTMLInputElement>('input[role="searchbox"]')
+        ?.value,
+    ).toBe('');
+  });
+
+  it('never exposes presentation-excluded items through search or modified-only filter', () => {
+    const container = renderPanel(makeState(multiCategorySettings(), vi.fn()), {
+      presentation: { excludeItems: ['setting:fast-model'] },
+    });
+
+    // Only general.cleanupPeriodDays has a workspace override after fastModel is excluded.
+    const filterButton = container.querySelector<HTMLButtonElement>(
+      '[data-filter-modified-only]',
+    );
+    expect(filterButton?.textContent).toContain('1');
+
+    setSearchValue(container, 'fastModel');
+    expect(container.textContent).toContain(
+      'No settings match your current search or filter.',
+    );
+    expect(container.textContent).not.toContain('Fast Model');
+
+    act(() => {
+      setSearchValue(container, '');
+      filterButton?.click();
+    });
+    expect(container.textContent).toContain('Session Cleanup Period');
+    expect(container.textContent).not.toContain('Fast Model');
+  });
+
+  it('filters to modified-only settings per active scope and clears filters on nav click', () => {
+    const container = renderPanel(makeState(multiCategorySettings(), vi.fn()));
+
+    const filterButton = container.querySelector<HTMLButtonElement>(
+      '[data-filter-modified-only]',
+    );
+    expect(filterButton?.getAttribute('aria-pressed')).toBe('false');
+    expect(filterButton?.textContent).toContain('2');
+
+    act(() => filterButton?.click());
+    expect(filterButton?.getAttribute('aria-pressed')).toBe('true');
+    expect(container.textContent).toContain('2 matching settings');
+    expect(container.textContent).toContain('Session Cleanup Period');
+    expect(container.textContent).toContain('Fast Model');
+    expect(container.textContent).not.toContain('Max Live Sessions');
+
+    // Switching to User tab keeps modified-only active and switches to User overrides.
+    clickUserTab(container);
+    expect(filterButton?.textContent).toContain('1');
+    expect(container.textContent).toContain('1 matching setting');
+    expect(container.textContent).toContain('Max Live Sessions');
+    expect(container.textContent).not.toContain('Session Cleanup Period');
+
+    // Clicking a nav category clears the filter and opens that category.
+    const toolsNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((b) => b.textContent?.includes('Tools'));
+    act(() => toolsNav?.click());
+    expect(filterButton?.getAttribute('aria-pressed')).toBe('false');
+    expect(container.textContent).toContain('Execution Policy');
+  });
+
+  it('resets a single overridden setting, reloads, updates restart details, and hides reset on read-only or non-overridden rows', async () => {
+    const unsetValue = vi.fn(async () => ({
+      key: 'serve.maxSessions',
+      scope: 'user' as const,
+      unset: true,
+      requiresRestart: true,
+    }));
+    const state = makeState(
+      [...multiCategorySettings(), outputLanguageSetting('English')],
+      vi.fn(),
+      undefined,
+      unsetValue,
+    );
+    const container = renderPanel(state);
+
+    // Workspace tab: cleanupPeriodDays is overridden -> shows Reset + Default hint;
+    // tools.modeChoice uses default -> shows Default badge and NO Reset button.
+    expect(
+      container.querySelector(
+        '[data-reset-setting="general.cleanupPeriodDays"]',
+      ),
+    ).not.toBeNull();
+    expect(container.textContent).toContain('Default: 30');
+
+    const toolsNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((b) => b.textContent?.includes('Tools'));
+    act(() => toolsNav?.click());
+    expect(
+      container.querySelector('[data-reset-setting="tools.modeChoice"]'),
+    ).toBeNull();
+    expect(container.textContent).toContain('Default');
+
+    // Workspace tab: serve.maxSessions is overridden only in User -> shows Inherited from User.
+    const daemonNavWs = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((b) => b.textContent?.includes('Daemon'));
+    act(() => daemonNavWs?.click());
+    expect(container.textContent).toContain('Inherited from User');
+
+    // Switch to User tab: outputLanguage is read-only -> never renders Reset.
+    clickUserTab(container);
+    const generalNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((b) => b.textContent?.includes('General'));
+    act(() => generalNav?.click());
+    expect(
+      container.querySelector('[data-reset-setting="general.outputLanguage"]'),
+    ).toBeNull();
+    // cleanupPeriodDays is overridden only in workspace -> User tab shows Overridden in Workspace.
+    expect(container.textContent).toContain('Overridden in Workspace');
+
+    // Switch to Daemon tab -> serve.maxSessions has a User override and requiresRestart.
+    const daemonNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((b) => b.textContent?.includes('Daemon'));
+    act(() => daemonNav?.click());
+    expect(container.textContent).toContain('Restart required');
+    expect(container.textContent).not.toContain(
+      'This change requires a restart to take effect.',
+    );
+
+    const resetBtn = container.querySelector<HTMLButtonElement>(
+      '[data-reset-setting="serve.maxSessions"]',
+    );
+    expect(resetBtn).not.toBeNull();
+    await act(async () => {
+      resetBtn!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(unsetValue).toHaveBeenCalledWith('user', 'serve.maxSessions');
+    expect(state.reload).toHaveBeenCalledOnce();
+    expect(container.textContent).toContain(
+      'This change requires a restart to take effect.',
+    );
+    expect(container.textContent).toContain('Pending: Max Live Sessions');
+  });
+
+  it('degrades gracefully when an older daemon returns 404 or 405 on unset, and surfaces non-404 errors', async () => {
+    const unsupportedError = Object.assign(new Error('Not Found'), {
+      status: 404,
+    });
+    const unsetUnsupported = vi.fn(async () => {
+      throw unsupportedError;
+    });
+    const container = renderPanel(
+      makeState(multiCategorySettings(), vi.fn(), undefined, unsetUnsupported),
+    );
+
+    const resetBtn = container.querySelector<HTMLButtonElement>(
+      '[data-reset-setting="general.cleanupPeriodDays"]',
+    );
+    await act(async () => {
+      resetBtn!.click();
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain(
+      'Resetting overrides requires a newer daemon.',
+    );
+    expect(
+      container.querySelector(
+        '[data-reset-setting="general.cleanupPeriodDays"]',
+      ),
+    ).toBeNull();
+
+    // Ordinary failure displays error message and keeps reset available to retry.
+    const unsetFailed = vi.fn(async () => {
+      throw new Error('Workspace is not trusted.');
+    });
+    const failContainer = renderPanel(
+      makeState(multiCategorySettings(), vi.fn(), undefined, unsetFailed),
+    );
+    const failResetBtn = failContainer.querySelector<HTMLButtonElement>(
+      '[data-reset-setting="general.cleanupPeriodDays"]',
+    );
+    await act(async () => {
+      failResetBtn!.click();
+      await Promise.resolve();
+    });
+    expect(failContainer.textContent).toContain('Workspace is not trusted.');
+    expect(
+      failContainer.querySelector(
+        '[data-reset-setting="general.cleanupPeriodDays"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('shows all scope distinctions, target file hints, and updates non-embedded subtitle dynamically', () => {
+    const container = renderPanel(
+      makeState(multiCategorySettings(), vi.fn(), liveSetup(true)),
+      { embedded: false },
+    );
+
+    // Non-embedded header subtitle starts on Workspace and shows workspace target file hint.
+    const subtitle = () =>
+      container.querySelector('h2')?.nextElementSibling?.textContent;
+    expect(subtitle()).toBe('Workspace');
+    expect(container.textContent).toContain(
+      'Saved to this workspace (.qwen/settings.json).',
+    );
+
+    // Switching to User tab updates non-embedded subtitle and target file hint.
+    clickUserTab(container);
+    expect(subtitle()).toBe('User');
+    expect(container.textContent).toContain(
+      'Saved globally for all workspaces (~/.qwen/settings.json).',
+    );
+
+    // UI category shows browser-local badge on Chat width.
+    const uiNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((b) => b.textContent?.includes('UI'));
+    act(() => uiNav?.click());
+    expect(container.textContent).toContain('This browser');
+
+    // Experimental category shows Daemon badge on Live Voice card.
+    const expNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((b) => b.textContent?.includes('Experimental'));
+    act(() => expNav?.click());
+    expect(container.textContent).toContain('Daemon');
+  });
+
+  it('lists every pending restart setting by name in the top banner and keeps it visible across categories', async () => {
+    const setValue = vi.fn(
+      async (scope: 'workspace' | 'user', key: string, value: unknown) => ({
+        key,
+        scope,
+        value,
+        requiresRestart: true,
+      }),
+    );
+    const settings: DaemonSettingDescriptor[] = [
+      {
+        key: 'general.alphaFlag',
+        type: 'boolean',
+        label: 'Alpha Restart Flag',
+        category: 'General',
+        requiresRestart: true,
+        default: false,
+        values: { effective: false },
+      },
+      {
+        key: 'general.betaFlag',
+        type: 'boolean',
+        label: 'Beta Restart Flag',
+        category: 'General',
+        requiresRestart: true,
+        default: false,
+        values: { effective: false },
+      },
+    ];
+    const container = renderPanel(makeState(settings, setValue), {
+      archivedSessions: <div data-testid="archive-slot">archived</div>,
+    });
+
+    const switches = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[role="switch"]'),
+    );
+    expect(switches).toHaveLength(2);
+
+    await act(async () => {
+      switches[0]!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      switches[1]!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).toContain(
+      'Pending: Alpha Restart Flag, Beta Restart Flag',
+    );
+
+    // Switching to Archived keeps the detailed pending restart notice visible.
+    const archivedNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((b) => b.textContent?.includes('Archived'));
+    act(() => archivedNav?.click());
+    expect(container.textContent).toContain(
+      'This change requires a restart to take effect.',
+    );
+    expect(container.textContent).toContain(
+      'Pending: Alpha Restart Flag, Beta Restart Flag',
+    );
   });
 });
