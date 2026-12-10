@@ -980,16 +980,15 @@ export class ExtensionManager {
       | 'installMetadata'
     >,
     workspaceDir = this.workspaceDir,
+    manifest: WorkspaceExtensionsManifest | null = this.workspaceManifest,
   ): ExtensionSettingsPathOptions {
     const options: ExtensionSettingsPathOptions = {
       workspaceDir,
       extensionDir: extension.installDir ?? extension.path,
     };
     const declaredSettings = this.isCurrentTrustedWorkspace(workspaceDir)
-      ? findWorkspaceExtensionDeclaration(
-          this.workspaceManifest,
-          extension.name,
-        )?.declaration.settings
+      ? findWorkspaceExtensionDeclaration(manifest, extension.name)?.declaration
+          .settings
       : undefined;
     if (declaredSettings) {
       options.projectDefaults = declaredSettings;
@@ -2042,14 +2041,16 @@ export class ExtensionManager {
     const dirFingerprintBeforeLoad =
       requestedNames.size === 0 ? this.extensionDirFingerprint() : undefined;
     const manifestResult = this.readTrustedWorkspaceManifest();
-    // Runtime resource hydration below reads the manifest for settings defaults.
-    this.workspaceManifest = manifestResult.manifest;
-    this.workspaceManifestError = manifestResult.error;
     const { value: extensions, snapshot } =
       await this.extensionStore.readConsistent(async () => {
         const loaded = await this.loadAllInstalledExtensions(
           this.workspaceDir,
-          requestedNames.size > 0 ? { names: requestedNames } : undefined,
+          {
+            ...(requestedNames.size > 0 ? { names: requestedNames } : {}),
+            // Hydration reads the candidate manifest for settings defaults
+            // without publishing it to manager state before the load settles.
+            workspaceManifest: manifestResult.manifest,
+          },
         );
         return {
           value: loaded,
@@ -2060,6 +2061,8 @@ export class ExtensionManager {
           })),
         };
       });
+    this.workspaceManifest = manifestResult.manifest;
+    this.workspaceManifestError = manifestResult.error;
     const nextCache = new Map<string, Extension>();
     extensions.forEach((extension) => {
       nextCache.set(extensionCacheKey(extension), extension);
@@ -2166,13 +2169,11 @@ export class ExtensionManager {
     extension: Extension | null;
   }> {
     const { manifest, error } = this.readTrustedWorkspaceManifest();
-    this.workspaceManifest = manifest;
-    this.workspaceManifestError = error;
     const { value: extensions, snapshot } =
       await this.extensionStore.readConsistent(async () => {
         const loaded = await this.loadAllInstalledExtensions(
           this.workspaceDir,
-          { detailName: name },
+          { detailName: name, workspaceManifest: manifest },
         );
         return {
           value: loaded,
@@ -2183,6 +2184,8 @@ export class ExtensionManager {
           })),
         };
       });
+    this.workspaceManifest = manifest;
+    this.workspaceManifestError = error;
     const [extension] = this.selectWorkspaceExtensions(
       extensions.filter(
         (entry) => entry.name.toLowerCase() === name.toLowerCase(),
@@ -2465,6 +2468,7 @@ export class ExtensionManager {
       manifestOnly?: boolean;
       detailName?: string;
       names?: ReadonlySet<string>;
+      workspaceManifest?: WorkspaceExtensionsManifest | null;
     } = {},
   ): Promise<Extension[]> {
     const [primary, versioned] = await Promise.allSettled([
@@ -2492,6 +2496,7 @@ export class ExtensionManager {
       manifestOnly?: boolean;
       detailName?: string;
       names?: ReadonlySet<string>;
+      workspaceManifest?: WorkspaceExtensionsManifest | null;
     } = {},
   ): Promise<Extension[]> {
     let extNames: string[];
@@ -2527,6 +2532,7 @@ export class ExtensionManager {
       manifestOnly?: boolean;
       detailName?: string;
       names?: ReadonlySet<string>;
+      workspaceManifest?: WorkspaceExtensionsManifest | null;
     },
   ): Promise<Extension[]> {
     const extensions: Extension[] = [];
@@ -2572,6 +2578,7 @@ export class ExtensionManager {
       manifestOnly?: boolean;
       detailName?: string;
       names?: ReadonlySet<string>;
+      workspaceManifest?: WorkspaceExtensionsManifest | null;
     } = {},
   ): Promise<Extension[]> {
     let subdirs: string[];
@@ -2722,6 +2729,7 @@ export class ExtensionManager {
       detailName?: string;
       names?: ReadonlySet<string>;
       versionSlot?: string;
+      workspaceManifest?: WorkspaceExtensionsManifest | null;
     } = {},
   ): Promise<Extension | null> {
     const { extensionDir } = context;
@@ -2773,6 +2781,7 @@ export class ExtensionManager {
             this.getExtensionSettingsPathOptions(
               extension,
               context.workspaceDir,
+              options.workspaceManifest,
             ),
           );
           const values = Object.fromEntries(

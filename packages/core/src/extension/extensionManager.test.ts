@@ -38,6 +38,7 @@ import { ExtensionPreferencesStore } from './extensionPreferences.js';
 import {
   readWorkspaceExtensionsManifest,
   writeWorkspaceExtensionsManifest,
+  type WorkspaceExtensionsManifest,
 } from './workspace-extension-manifest.js';
 import {
   AGENT_PLUGIN_MCP_SCHEMA,
@@ -2725,6 +2726,59 @@ describe('extension tests', () => {
       });
       expect(extensions.map((e) => e.name)).toEqual(['ext-a']);
       expect(manager.getLoadedExtensions()).toEqual([]);
+    });
+  });
+
+  describe('failed refresh keeps the previous workspace declaration', () => {
+    const declaration = (
+      settings: Record<string, string>,
+    ): WorkspaceExtensionsManifest => ({
+      version: 1,
+      extensions: {
+        'cfg-ext': {
+          source: { type: 'local', source: 'cfg-ext' },
+          versionKey: 'local:default:cfg-ext',
+          enabled: true,
+          settings,
+        },
+      },
+    });
+
+    it('does not publish a new declaration when a full refresh fails', async () => {
+      addExt({ name: 'cfg-ext' });
+      await writeWorkspaceExtensionsManifest(
+        tempWorkspaceDir,
+        declaration({ API_BASE_URL: 'https://a.example.com' }),
+      );
+
+      const manager = createExtensionManager();
+      await manager.refreshCache();
+      expect(
+        manager.getWorkspaceExtensionManifest()?.extensions['cfg-ext']
+          ?.settings,
+      ).toEqual({ API_BASE_URL: 'https://a.example.com' });
+
+      await writeWorkspaceExtensionsManifest(
+        tempWorkspaceDir,
+        declaration({ API_BASE_URL: 'https://b.example.com' }),
+      );
+
+      const load = vi
+        .spyOn(manager, 'loadExtension')
+        .mockRejectedValue(new Error('refresh failed'));
+      try {
+        await expect(manager.refreshCache()).rejects.toThrow('refresh failed');
+      } finally {
+        load.mockRestore();
+      }
+
+      // The failed refresh must not leave the new declaration published:
+      // settings readback (`getExtensionSettingsPathOptions`) still resolves
+      // defaults from the previous manifest.
+      expect(
+        manager.getWorkspaceExtensionManifest()?.extensions['cfg-ext']
+          ?.settings,
+      ).toEqual({ API_BASE_URL: 'https://a.example.com' });
     });
   });
 
