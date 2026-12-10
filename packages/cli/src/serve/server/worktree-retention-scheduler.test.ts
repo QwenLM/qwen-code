@@ -379,8 +379,8 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
       ),
     ).toBe('dirty-overlay\n');
 
-    // Verify the old anchor before the second eviction. Its replacement
-    // rescue anchor must survive the final record deletion.
+    // Verify the old anchor before the second eviction, then distinguish
+    // durable restore evidence from a consumerless ref at final deletion.
     const anchorRef = `refs/qwen-worktree-snapshots/${old.id}`;
     expect(
       git(target.repo, target.home, 'rev-parse', '--verify', anchorRef),
@@ -390,6 +390,11 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
       () => sweepWorktreeRetentionOnce(target.runtime, registry, coordinator),
     );
     expect(secondEviction.removed).toEqual([old.id]);
+    const rescueDir = path.dirname(old.sidecarPath);
+    expect(listSnapshots(rescueDir, old.id)).not.toEqual([]);
+    expect(
+      git(target.repo, target.home, 'rev-parse', '--verify', anchorRef),
+    ).toMatch(/^[0-9a-f]{40,64}$/);
     const service = createWorkspaceRuntimeSessionService(target.runtime);
     const deleted = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
       deleteDaemonSessions({
@@ -403,12 +408,18 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
       }),
     );
     expect(deleted.removed).toEqual([old.id]);
-    // Deleting after a live rebuild and second eviction preserves the new
-    // rescue snapshot and its newly anchored base commit; it is not an already
-    // obsolete artifact safe to unanchor.
+    // The same explicit record deletion removes the newly captured rescue
+    // pair. Once no artifact needs the base, release its now-consumerless ref.
+    expect(listSnapshots(rescueDir, old.id)).toEqual([]);
     expect(
-      git(target.repo, target.home, 'rev-parse', '--verify', anchorRef),
-    ).toMatch(/^[0-9a-f]{40,64}$/);
+      git(
+        target.repo,
+        target.home,
+        'for-each-ref',
+        '--format=%(refname)',
+        anchorRef,
+      ),
+    ).toBe('');
   });
 
   it('discovers a workspace registered mid-discovery in a fresh follow-up scope pass', async () => {

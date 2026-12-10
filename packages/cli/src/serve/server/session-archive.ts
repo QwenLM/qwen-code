@@ -4,6 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  WORKTREE_SNAPSHOT_ARCHIVE_SUFFIX,
+  WORKTREE_SNAPSHOT_META_SUFFIX,
+} from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
 import {
   readCronTasks,
   SessionIdCaseConflictError,
@@ -686,22 +692,43 @@ export async function deleteDaemonSessions(params: {
         mutateSession,
       );
       if (result.kind === 'removed') {
-        let keepAnchor = !ownership.ok;
         if (ownership.ok) {
           try {
             assertCanMutate?.();
-            const outcome = await executeWorktreeCleanup(cleanupPlan);
-            keepAnchor = outcome.snapshot !== undefined;
+            await executeWorktreeCleanup(cleanupPlan);
           } catch (error) {
             // The capture and its anchor may already be committed: a cleanup
             // failure must never delete the only restorable copy of work.
-            keepAnchor = true;
             logWorktreeCleanupPreserve(
               sessionId,
               `cleanup execution failed: ${errorMessage(error)}`,
             );
           }
         }
+        // removeSession has already run. An anchor is useful only while a
+        // snapshot artifact still references it; an unreadable directory
+        // cannot prove that all such artifacts are gone, so conservatively keep it.
+        const snapshotDirs = new Set(
+          (['active', 'archived'] as const)
+            .map((state) =>
+              service.getWorktreeSessionPathForArchiveState(sessionId, state),
+            )
+            .map((sidecarPath) => path.dirname(sidecarPath)),
+        );
+        const keepAnchor = [...snapshotDirs].some((directory) => {
+          try {
+            return fs
+              .readdirSync(directory)
+              .some(
+                (entry) =>
+                  entry.startsWith(`${sessionId}.`) &&
+                  (entry.endsWith(WORKTREE_SNAPSHOT_ARCHIVE_SUFFIX) ||
+                    entry.endsWith(WORKTREE_SNAPSHOT_META_SUFFIX)),
+              );
+          } catch (error) {
+            return (error as NodeJS.ErrnoException).code !== 'ENOENT';
+          }
+        });
         if (!keepAnchor) {
           const originalCwd = cleanupPlan.sidecar.originalCwd;
           const anchorRepo = runtimeWorkspaceCwd
@@ -710,8 +737,8 @@ export async function deleteDaemonSessions(params: {
                 const [workspaceRepo, originalRepo] = await Promise.all([
                   new GitWorktreeService(
                     await service.getProjectRoot?.(),
-                  ).getRepoTopLevel(),
-                  new GitWorktreeService(originalCwd).getRepoTopLevel(),
+                  ).getMainWorktreePath(),
+                  new GitWorktreeService(originalCwd).getMainWorktreePath(),
                 ]);
                 return workspaceRepo !== null &&
                   originalRepo !== null &&

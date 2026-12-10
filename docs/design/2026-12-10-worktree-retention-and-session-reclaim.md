@@ -205,14 +205,20 @@ snapshot formats:
    directories; other empty-directory drift, extra files, non-regular entries,
    and protected case variants still fail closed. A fresh detached restore
    remains a positive control.
-3. **Deletion and anchors:** Preserve a detached anchor when ownership is not
-   confirmed, cleanup fails after it may have captured and anchored work, or a
-   rescue snapshot is retained. Without an explicit runtime workspace cwd,
-   compare both repository roots before removing an anchor so the sidecar's
-   original cwd cannot redirect ref deletion into a different repository.
-   Unanchoring requires both roots to resolve successfully and be identical;
-   a null or failed probe cannot confirm identity. An owned clean deletion with
-   no rescue snapshot remains able to release its anchor.
+3. **Deletion and anchors:** After the session record removal and cleanup,
+   retain a detached anchor only while a matching active/archive snapshot
+   artifact still exists or the scan cannot establish that all artifacts are
+   gone. The delete operation removes available snapshot files even when
+   ownership is rejected; that rejection alone must not pin an otherwise
+   orphaned ref forever. A real rescue pair or an unreadable snapshot directory
+   still preserves its anchor. Without an explicit runtime workspace cwd,
+   compare both `getMainWorktreePath()` results before unanchoring. Both primary
+   repository paths must resolve and agree; linked-worktree roots or bare
+   checkout-top probes are not repository identity. An explicit runtime cwd
+   continues through its existing ownership-attested path without another
+   repository-root probe. Unknown or differing repository identity remains
+   fail-closed, while an owned clean deletion with no surviving snapshot can
+   release its anchor.
 4. **Scheduler and indexing contracts:** Keep registration bursts coalesced,
    discover a workspace registered mid-discovery in a fresh pass without first
    sweeping it against stale scopes, and clear the scope-log signature while all
@@ -231,3 +237,21 @@ snapshot formats:
    explicit deletion, conservative preservation after failed ownership checks,
    clean owned unanchoring, and one shared scope-log line. Direct platform
    validation is Linux-only; no Windows/macOS behavior change is claimed.
+6. **Review-driven anchor reclamation corrections:** The further review
+   distinguishes consumerless refs from anchors needed by actual rescue files.
+   A real archived record, orphan base and cleanup-generated pair verify that
+   ownership rejection followed by deletion of both snapshot files releases
+   the anchor. A second real-capture case throws after anchoring and confirms
+   that the surviving artifact still preserves its ref. A separate
+   directory-read fault confirms that unknown snapshot state cannot justify
+   unanchoring. A genuine linked-worktree sibling is accepted by main-worktree
+   identity comparison; different repositories and unavailable identity probes
+   remain fail-closed. Explicit runtime cwd has its own actual-unanchor assertion
+   with post-cleanup probe checks. The two focused suites pass 178/178, including
+   the eight anchor lifecycle cases; all seven scheduler cases also pass.
+   Its GC and byte-level restore assertions remain intact, while final explicit
+   deletion now requires the second rescue pair and ref to disappear together.
+   The old keep-on-ownership-failure branch fails both real-file scenarios.
+   All six targeted reversions of this correction are also killed. The file-read fault is explicitly test injection, not
+   a claim of mock-free daemon verification. Previously disclosed legacy
+   fallback paths and non-Linux platforms are not broadly declared fixed.
