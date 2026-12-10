@@ -43,9 +43,9 @@ function currentTurnText(
         .join('\n');
 }
 
-describe.skipIf(process.platform === 'win32').each([false, true])(
-  'DW04: daemon owner Workflow mode (shared=%s)',
-  (shared) => {
+describe.skipIf(process.platform === 'win32')(
+  'DW04: daemon owner Workflow mode',
+  () => {
     let root: string;
     let server: FakeOpenAIServer;
     let daemon: SpawnedDaemon;
@@ -65,7 +65,6 @@ describe.skipIf(process.platform === 'win32').each([false, true])(
         path.join(home, 'settings.json'),
         JSON.stringify({
           tools: { workflowsEnabled: true },
-          experimental: { unifiedAgentLoop: shared },
           security: {
             auth: { selectedType: 'openai' },
             folderTrust: { enabled: true },
@@ -107,9 +106,6 @@ describe.skipIf(process.platform === 'win32').each([false, true])(
             'trustedFolders.json',
           ),
           QWEN_CODE_DISABLE_WORKFLOWS: '0',
-          // Arm-dependent: an unconditional '0' would force the shared arm
-          // onto the legacy loop now that the env override beats the setting.
-          QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: shared ? '1' : '0',
           QWEN_DEBUG_LOG_FILE: '1',
           QWEN_CODE_DISABLE_CRON: '1',
           OPENAI_API_KEY: 'fake-key',
@@ -267,11 +263,9 @@ describe.skipIf(process.platform === 'win32').each([false, true])(
         expect(current).not.toContain(
           'Workflow mode is enabled for this session.',
         );
-        // The arm label must be real: the shared arm runs the shared loop,
-        // the legacy arm never calls runModelRound.
-        expect(sharedLoopRoundCount(path.join(root, 'runtime')) > 0).toBe(
-          shared,
-        );
+        expect(
+          sharedLoopRoundCount(path.join(root, 'runtime')),
+        ).toBeGreaterThan(0);
       } finally {
         transport.dispose();
       }

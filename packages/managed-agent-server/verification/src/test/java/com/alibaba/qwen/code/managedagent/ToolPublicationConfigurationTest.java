@@ -97,6 +97,6 @@ class ToolPublicationConfigurationTest {
     private ToolPublicationDataStore data(ManagedAgentProperties properties) {
         return new ToolPublicationConfiguration().toolPublicationDataStore(mock(JdbcTemplate.class),
                 mock(PlatformTransactionManager.class), mock(ToolPublicationStore.class),
-                mock(JdbcManagedSessionStore.class), mock(ToolPublicationObjectStore.class), properties);
+                mock(JdbcManagedSessionStore.class), mock(ToolPublicationObjectStore.class), properties, null);
     }
 }
