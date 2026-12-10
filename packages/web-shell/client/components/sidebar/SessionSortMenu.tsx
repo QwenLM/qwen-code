@@ -15,19 +15,40 @@ import {
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
 
-export type SessionSort = 'updatedAt' | 'lastUserPromptAt';
+export type SessionSort = 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
 export type SessionGroupBy = 'workspace' | 'activityDate';
 export type WorkspaceFilter = 'all' | 'standalone' | `workspace:${string}`;
 
-export function readSessionSort(host: string): SessionSort {
+export function readSessionSort(
+  host: string,
+  fallback: SessionSort = 'updatedAt',
+): SessionSort {
   try {
-    return localStorage.getItem(`web-shell:session-sort:${host}`) ===
-      'lastUserPromptAt'
-      ? 'lastUserPromptAt'
-      : 'updatedAt';
+    const stored = localStorage.getItem(`web-shell:session-sort:${host}`);
+    return stored === 'lastUserPromptAt' ||
+      stored === 'updatedAt' ||
+      stored === 'recencyAt'
+      ? stored
+      : fallback;
   } catch {
-    return 'updatedAt';
+    return fallback;
   }
+}
+
+export function resolveSessionSort(
+  host: string,
+  features: readonly string[] = [],
+  preference?: SessionSort,
+): SessionSort {
+  const recency = features.includes('session_recency_sort');
+  const preferred = preference ?? readSessionSort(host, 'recencyAt');
+  if (preferred === 'recencyAt' && !recency) return 'updatedAt';
+  if (
+    preferred === 'lastUserPromptAt' &&
+    !features.includes('session_last_user_prompt_sort')
+  )
+    return recency ? 'recencyAt' : 'updatedAt';
+  return preferred;
 }
 
 export function writeSessionSort(host: string, sort: SessionSort): void {
@@ -93,6 +114,8 @@ export function SessionSortMenu({
   groupEnabled,
   workspaces,
   sortEnabled = true,
+  recencyEnabled = false,
+  questionEnabled = true,
   triggerClassName = 'rounded-lg p-2 hover:bg-accent',
 }: {
   value: SessionSort;
@@ -104,13 +127,17 @@ export function SessionSortMenu({
   groupEnabled: boolean;
   workspaces: readonly DaemonWorkspaceCapability[];
   sortEnabled?: boolean;
+  recencyEnabled?: boolean;
+  questionEnabled?: boolean;
   triggerClassName?: string;
 }) {
   const { t } = useI18n();
   const sortLabel = t(
     value === 'lastUserPromptAt'
       ? 'sidebar.sortQuestion'
-      : 'sidebar.sortActivity',
+      : value === 'recencyAt'
+        ? 'sidebar.recentSessions'
+        : 'sidebar.sortActivity',
   );
   const groupLabel = t(
     groupValue === 'activityDate'
@@ -189,16 +216,27 @@ export function SessionSortMenu({
               <DropdownMenuRadioGroup
                 value={value}
                 onValueChange={(next) => {
-                  if (next === 'updatedAt' || next === 'lastUserPromptAt')
+                  if (
+                    next === 'updatedAt' ||
+                    next === 'lastUserPromptAt' ||
+                    next === 'recencyAt'
+                  )
                     onChange(next);
                 }}
               >
+                {recencyEnabled && (
+                  <DropdownMenuRadioItem value="recencyAt">
+                    {t('sidebar.recentSessions')}
+                  </DropdownMenuRadioItem>
+                )}
                 <DropdownMenuRadioItem value="updatedAt">
                   {t('sidebar.sortActivity')}
                 </DropdownMenuRadioItem>
-                <DropdownMenuRadioItem value="lastUserPromptAt">
-                  {t('sidebar.sortQuestion')}
-                </DropdownMenuRadioItem>
+                {questionEnabled && (
+                  <DropdownMenuRadioItem value="lastUserPromptAt">
+                    {t('sidebar.sortQuestion')}
+                  </DropdownMenuRadioItem>
+                )}
               </DropdownMenuRadioGroup>
             </DropdownMenuSubContent>
           </DropdownMenuSub>
@@ -258,7 +296,7 @@ export function SessionSortMenu({
           onSelect={() => {
             onGroupChange('workspace');
             onWorkspaceChange('all');
-            onChange('updatedAt');
+            onChange(recencyEnabled ? 'recencyAt' : 'updatedAt');
           }}
         >
           {t('sidebar.restoreDefaults')}

@@ -52,13 +52,13 @@ When `records.length > 0` inside the initial `64 KiB` window, `< MAX_PROMPT_SCAN
 
 Following the `packages/core/vendor/landlock-run/` layout:
 
-- Source: `packages/core/vendor/session-scan/src/qwen-session-scan.rs`
+- Source: `packages/core/vendor/session-scan/` — now a Cargo crate; the single `src/qwen-session-scan.rs` this design started from was split into `src/*.rs` modules by #19611.
 - Build script: `scripts/build_session_scan.mjs`
 - Prebuilt binaries: `packages/core/vendor/session-scan/<arch>-<platform>/qwen-session-scan[.exe]` (shipping `x64-linux`, `arm64-linux`, `riscv64-linux`, and `arm64-darwin`; other platforms automatically fall back to the JS track until built in CI/release).
 - Packaging & permissions:
   - `scripts/copy_bundle_assets.js` already copies `packages/core/vendor/` to `dist/vendor/`.
   - `packages/core/scripts/postinstall.js` and `packages/cli/src/utils/managed-npm-update.ts` restore `0o755` executable bits on `vendor/session-scan/*/qwen-session-scan` (and clear macOS quarantine when applicable), with lazy self-healing in `resolveSessionScanner()`, and `scripts/check-release-tarball-exec-bits.mjs` enforces `0111` in packed release tarballs.
-  - `scripts/build_session_scan.mjs` stamps each compiled helper with `QWEN_SESSION_SCAN_SOURCE_SHA256` (printed via `--source-sha256`) and remaps local checkout/home paths via `--remap-path-prefix`. `.github/workflows/verify-session-scan-helper.yml` rebuilds `x64-linux`, `arm64-linux`, `riscv64-linux` (cross-compiled static musl tested via `qemu-riscv64`), and `arm64-darwin`, checks `--source-sha256` against committed `qwen-session-scan.rs`, and verifies committed vs rebuilt behavioral parity on security/edge fixtures.
+  - `scripts/build_session_scan.mjs` stamps each compiled helper with `QWEN_SESSION_SCAN_SOURCE_SHA256` (printed via `--source-sha256`) and remaps local checkout/home paths via `--remap-path-prefix`. `.github/workflows/verify-session-scan-helper.yml` rebuilds `x64-linux`, `arm64-linux`, `riscv64-linux` (cross-compiled static musl tested via `qemu-riscv64`), and `arm64-darwin`, checks `--source-sha256` against the committed Cargo source-tree SHA-256 (`Cargo.toml`, `Cargo.lock`, `src/**/*.rs`), and verifies committed vs rebuilt behavioral parity on security/edge fixtures.
 
 #### CLI Subcommands & Wire Protocol
 
