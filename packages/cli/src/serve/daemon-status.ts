@@ -182,6 +182,37 @@ export interface DaemonStatusNativeScanner {
   retiredReason?: string;
 }
 
+export function summarizeNativeScannerHealth(
+  health?: DaemonStatusNativeScanner,
+):
+  | { nativeScanner: DaemonStatusNativeScanner; issue?: DaemonStatusIssue }
+  | undefined {
+  if (!health) return undefined;
+  const nativeScanner: DaemonStatusNativeScanner = {
+    available: health.available,
+    disabled: health.disabled,
+    sessionScanShipped: health.sessionScanShipped,
+    ...(health.expectedPackage
+      ? { expectedPackage: health.expectedPackage }
+      : {}),
+    ...(health.retired ? { retired: true } : {}),
+    ...(health.retiredReason ? { retiredReason: health.retiredReason } : {}),
+  };
+  if (!health.available && !health.disabled && health.sessionScanShipped) {
+    return {
+      nativeScanner,
+      issue: {
+        code: 'native_scanner_unavailable',
+        severity: 'warning',
+        message: health.expectedPackage
+          ? `Native session-scan helper (${health.expectedPackage}) is unavailable; falling back to JavaScript scanners.`
+          : 'Native session-scan helper is unavailable; falling back to JavaScript scanners.',
+      },
+    };
+  }
+  return { nativeScanner };
+}
+
 interface DaemonStatusSection<T> {
   status: SectionStatus;
   durationMs: number;
@@ -1018,22 +1049,13 @@ export async function buildDaemonStatusResponse(
         'Daemon file logging is degraded; inspect full status for details.',
     });
   }
-  const nativeScanner = input.getNativeScannerHealth?.();
-  if (
-    nativeScanner &&
-    !nativeScanner.available &&
-    !nativeScanner.disabled &&
-    nativeScanner.sessionScanShipped
-  ) {
+  const nativeScannerStatus = summarizeNativeScannerHealth(
+    input.getNativeScannerHealth?.(),
+  );
+  if (nativeScannerStatus?.issue) {
     // Keep SUMMARY_REDERIVED_ISSUE_CODES in the Web Shell DaemonStatusDialog
     // in sync with this code, so a summary poll clears it once healthy again.
-    issues.push({
-      code: 'native_scanner_unavailable',
-      severity: 'warning',
-      message: nativeScanner.expectedPackage
-        ? `Native session-scan helper (${nativeScanner.expectedPackage}) is unavailable; falling back to JavaScript scanners.`
-        : 'Native session-scan helper is unavailable; falling back to JavaScript scanners.',
-    });
+    issues.push(nativeScannerStatus.issue);
   }
 
   if (detail === 'full') {
@@ -1253,7 +1275,9 @@ export async function buildDaemonStatusResponse(
       ...(loadAdmissionSnapshot
         ? { loadAdmission: loadAdmissionSnapshot }
         : {}),
-      ...(nativeScanner ? { nativeScanner } : {}),
+      ...(nativeScannerStatus
+        ? { nativeScanner: nativeScannerStatus.nativeScanner }
+        : {}),
       process: process.memoryUsage(),
     },
     ...(full ? { full } : {}),

@@ -3137,16 +3137,11 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
       );
       const version = '2.0.0';
       fs.mkdirSync(cliRoot, { recursive: true });
-      fs.mkdirSync(nativeRoot, { recursive: true });
       fs.writeFileSync(
         path.join(cliRoot, 'package.json'),
         JSON.stringify({
           optionalDependencies: { [expectedPackage]: version },
         }),
-      );
-      fs.writeFileSync(
-        path.join(nativeRoot, 'package.json'),
-        JSON.stringify({ name: expectedPackage, version }),
       );
 
       const { poll } = captureStatusRoute();
@@ -3164,6 +3159,11 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
       ]);
       expect(degraded['status']).toBe('warning');
 
+      fs.mkdirSync(nativeRoot, { recursive: true });
+      fs.writeFileSync(
+        path.join(nativeRoot, 'package.json'),
+        JSON.stringify({ name: expectedPackage, version }),
+      );
       const helper = path.join(
         nativeRoot,
         'vendor',

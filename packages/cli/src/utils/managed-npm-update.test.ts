@@ -1572,28 +1572,92 @@ describe('scoped registry tarball routing with real npm', () => {
   );
 
   it.skipIf(!currentNativePkg)(
-    'completes a scoped recovery when the advertised registry accepts the tarballs',
+    'completes a scoped recovery through the public tarball proxy only with the single-install override',
     async () => {
       scrubNpmEnv();
-      const fixture = await createRegistryFixture(currentNativePkg!);
-      const originTarballs: string[] = [];
-      const origin = await listenLoopback(
-        serveRegistry(
-          fixture,
-          () => origin.baseUrl,
-          (url) => originTarballs.push(url),
-        ),
-      );
-      const mirror = await listenLoopback(
-        serveRegistry(fixture, () => origin.baseUrl),
-      );
+      let fixture = await createRegistryFixture(currentNativePkg!);
+      let mirrorLag = true;
+      let unsyncedNativeRequests = 0;
+      const publicTarballHost = 'http://registry.npmjs.org';
+      const serveScoped = (
+        req: http.IncomingMessage,
+        res: http.ServerResponse,
+      ) => {
+        const path = decodeURIComponent((req.url ?? '/').split('?')[0]!);
+        if (mirrorLag && path === fixture.nativeTarballPath) {
+          unsyncedNativeRequests += 1;
+          res.statusCode = 404;
+          res.end('native tarball has not synced');
+          return;
+        }
+        serveRegistry(fixture, () => publicTarballHost)(req, res);
+      };
+      const origin = await listenLoopback(serveScoped);
+      const mirror = await listenLoopback(serveScoped);
+      const publicTarballs: string[] = [];
+      const proxy = await listenLoopback((req, res) => {
+        const url = new URL(req.url ?? '/', publicTarballHost);
+        if (url.hostname !== 'registry.npmjs.org') {
+          res.statusCode = 403;
+          res.end('unexpected proxy destination');
+          return;
+        }
+        const target = new URL(origin.baseUrl);
+        const forwarded = http.request(
+          {
+            hostname: target.hostname,
+            port: target.port,
+            path: `${url.pathname}${url.search}`,
+            method: req.method,
+            headers: { ...req.headers, host: target.host },
+          },
+          (upstream) => {
+            res.writeHead(upstream.statusCode ?? 502, upstream.headers);
+            upstream.pipe(res);
+          },
+        );
+        forwarded.once('error', (error) => {
+          res.statusCode = 502;
+          res.end(error.message);
+        });
+        if (
+          url.pathname.startsWith('/@qwen-code/') ||
+          url.pathname.startsWith(`/${fixture.depName}/`)
+        ) {
+          publicTarballs.push(url.pathname);
+        }
+        req.pipe(forwarded);
+      });
       try {
         fixture.useUserConfig([
           `registry=${mirror.baseUrl}`,
           `@qwen-code:registry=${origin.baseUrl}`,
         ]);
-        // The public origin is another loopback server here, so the advised
-        // successful path remains deterministic and never contacts the Internet.
+        vi.stubEnv('HTTP_PROXY', proxy.baseUrl);
+        vi.stubEnv('HTTPS_PROXY', proxy.baseUrl);
+        vi.stubEnv('http_proxy', proxy.baseUrl);
+        vi.stubEnv('https_proxy', proxy.baseUrl);
+        vi.stubEnv('NO_PROXY', '127.0.0.1,localhost');
+        vi.stubEnv('no_proxy', '127.0.0.1,localhost');
+
+        await expect(
+          stageManagedNpmUpdate(
+            fixture.version,
+            fixture.bootstrap,
+            fixture.updateRoot,
+          ),
+        ).rejects.toThrow(
+          /missing platform native package|could not be installed/,
+        );
+        expect(unsyncedNativeRequests).toBeGreaterThan(0);
+        expect(publicTarballs).toEqual([]);
+
+        mirrorLag = false;
+        fixture = await createRegistryFixture(currentNativePkg!);
+        fixture.useUserConfig([
+          `registry=${mirror.baseUrl}`,
+          `@qwen-code:registry=${origin.baseUrl}`,
+        ]);
         vi.stubEnv('npm_config_replace_registry_host', 'never');
         const update = await stageManagedNpmUpdate(
           fixture.version,
@@ -1605,15 +1669,90 @@ describe('scoped registry tarball routing with real npm', () => {
           fixture.version,
           fixture.bootstrap,
         );
-        expect(originTarballs).toEqual(
+        expect(publicTarballs).toEqual(
           expect.arrayContaining([
             fixture.mainTarballPath,
             fixture.nativeTarballPath,
+            fixture.depTarballPath,
           ]),
         );
         expectNativeInstalled(fixture, update);
       } finally {
-        await closeServers(origin, mirror);
+        await closeServers(origin, mirror, proxy);
+      }
+    },
+    90_000,
+  );
+
+  it.skipIf(!currentNativePkg)(
+    'keeps a real native packument 404 fail-closed with the actionable mirror guidance',
+    async () => {
+      scrubNpmEnv();
+      const fixture = await createRegistryFixture(currentNativePkg!);
+      const requests: string[] = [];
+      const nativePackuments: string[] = [];
+      let egressConnects = 0;
+      const serveMirror = serveRegistry(fixture, () => mirror.baseUrl);
+      const mirror = await listenLoopback((req, res) => {
+        const url = decodeURIComponent((req.url ?? '/').split('?')[0]!);
+        requests.push(url);
+        if (url === `/@qwen-code/${fixture.nativeShort}`) {
+          nativePackuments.push(url);
+          res.statusCode = 404;
+          res.end('native packument has not synced');
+          return;
+        }
+        serveMirror(req, res);
+      });
+      const proxy = await listenLoopback((_req, res) => {
+        res.statusCode = 403;
+        res.end('egress denied');
+      });
+      proxy.server.on('connect', (_req, socket) => {
+        egressConnects += 1;
+        socket.end('HTTP/1.1 403 Forbidden\r\n\r\n');
+      });
+      try {
+        fixture.useUserConfig([`registry=${mirror.baseUrl}`]);
+        vi.stubEnv('HTTPS_PROXY', proxy.baseUrl);
+        vi.stubEnv('HTTP_PROXY', proxy.baseUrl);
+
+        let message = '';
+        try {
+          await stageManagedNpmUpdate(
+            fixture.version,
+            fixture.bootstrap,
+            fixture.updateRoot,
+          );
+        } catch (error) {
+          message = error instanceof Error ? error.message : String(error);
+        }
+        expect(message).toMatch(
+          /missing platform native package|could not be installed/,
+        );
+        expect(message).toContain(
+          'your npm registry mirror may not have synced it yet',
+        );
+        expect(message).toContain(
+          '@qwen-code:registry=https://registry.npmjs.org',
+        );
+        expect(message).toContain('host-wide');
+        expect(message).toContain('not just @qwen-code');
+        expect(message).toContain('npm_config_replace_registry_host=never');
+        expect(message).toContain('over persisting it in ~/.npmrc');
+        expect(nativePackuments.length).toBeGreaterThan(0);
+        expect(requests).toContain('/@qwen-code/qwen-code');
+        expect(requests).toContain(`/${fixture.depName}`);
+        expect(requests).not.toContain(fixture.nativeTarballPath);
+        expect(egressConnects).toBe(0);
+        const entries = fs.readdirSync(fixture.updateRoot, {
+          recursive: true,
+        });
+        expect(
+          entries.filter((entry) => entry.startsWith(`.${fixture.version}-`)),
+        ).toEqual([]);
+      } finally {
+        await closeServers(mirror, proxy);
       }
     },
     90_000,
