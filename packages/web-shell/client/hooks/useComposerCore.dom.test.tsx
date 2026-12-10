@@ -12,6 +12,8 @@ import {
   clearComposerDraftIfMatches,
   captureComposerDraftGuard,
   getInlineComposerTags,
+  isUnchangedBranchSelectionDraft,
+  seedSessionComposerDraft,
   useComposerCore,
   type UseComposerCoreOptions,
   type UseComposerCoreReturn,
@@ -4484,6 +4486,61 @@ it('late acceptance does not clear unrelated existing session draft', async () =
     expect(latest!.getText()).toBe('B draft');
   });
 });
+
+it('keeps an unedited branch quote local to its destination draft', async () => {
+  const source = 'branch-draft-source';
+  const child = 'branch-draft-child';
+  const quote = 'First line\nSecond line';
+  localStorage.setItem(getSessionDraftKey(source), 'Original draft');
+  seedSessionComposerDraft(source, 'Do not overwrite');
+  seedSessionComposerDraft(child, 'First line\r\nSecond line');
+
+  const mounted = await mount({ sessionId: source });
+  expect(latest!.getText()).toBe('Original draft');
+  expect(isUnchangedBranchSelectionDraft(source, quote)).toBe(false);
+
+  mounted.switchSession(child, undefined);
+  await act(async () => {});
+  expect(latest!.getText()).toBe(quote);
+  expect(isUnchangedBranchSelectionDraft(child, quote)).toBe(true);
+
+  mounted.switchSession(source, undefined);
+  await act(async () => {});
+  expect(isUnchangedBranchSelectionDraft(child, quote)).toBe(true);
+  expect(latest!.getText()).toBe('Original draft');
+
+  clearComposerDraftIfMatches(getSessionDraftKey(child), quote);
+  expect(isUnchangedBranchSelectionDraft(child, quote)).toBe(false);
+});
+
+it('declassifies a branch quote once the seeded draft is edited', async () => {
+  const sessionId = 'branch-draft-edited';
+  const quote = 'First line\nSecond line';
+  seedSessionComposerDraft(sessionId, quote);
+  const mounted = await mount({ sessionId });
+  expect(latest!.getText()).toBe(quote);
+  expect(isUnchangedBranchSelectionDraft(sessionId, quote)).toBe(true);
+
+  const edited = `${quote} edited`;
+  act(() => latest!.setText(edited));
+  mounted.switchSession('branch-draft-edited-other', undefined);
+  await act(async () => {});
+  expect(isUnchangedBranchSelectionDraft(sessionId, edited)).toBe(false);
+  expect(localStorage.getItem(getSessionDraftKey(sessionId))).toBe(edited);
+});
+
+it.each(['/help', '!ls'])(
+  'quotes an untouched command selection (%s)',
+  async (selection) => {
+    const sessionId = 'command-selection-draft';
+    seedSessionComposerDraft(sessionId, selection);
+    await mount({ sessionId });
+    expect(latest!.getText()).toBe(`> ${selection}`);
+    expect(isUnchangedBranchSelectionDraft(sessionId, `> ${selection}`)).toBe(
+      true,
+    );
+  },
+);
 
 describe('composer draft attachment races', () => {
   function seed(

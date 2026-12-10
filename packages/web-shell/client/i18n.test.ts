@@ -580,6 +580,63 @@ describe('web-shell i18n catalog', () => {
     }
   });
 
+  it('localizes selection explanations and preserves the serialized draft', () => {
+    const en = getTranslator('en');
+    const selection = JSON.stringify({
+      selection: 'side\n!say "hello"',
+      question: '/btw\n!compare these "examples"',
+    });
+    for (const language of WEB_SHELL_LANGUAGES) {
+      const t = getTranslator(language);
+      const args = { selection, hasSupplement: 1 };
+      const question = t('assistant.explainSelectionQuestion', args);
+      expect(question.split('\n').at(-1)).toBe(selection);
+      expect(question.split('\n')[0]).toContain('question');
+      const blank = t('assistant.explainSelectionQuestion', { selection });
+      expect(blank.split('\n')[0]).not.toContain('question');
+      if (language === 'en') continue;
+      expect(question).not.toBe(en('assistant.explainSelectionQuestion', args));
+      for (const key of [
+        'assistant.explainSelection',
+        'assistant.explainWithoutContext',
+        'assistant.explainSelectionSupplement',
+        'assistant.explainSelectionTooLong',
+      ]) {
+        expect(t(key)).not.toBe(en(key));
+      }
+    }
+  });
+
+  it.each([
+    'explain.title',
+    'explain.contextOff',
+    'explain.ask',
+    'explain.send',
+    'explain.stop',
+    'explain.retry',
+    'explain.failed',
+    'explain.loading',
+    'explain.stopped',
+    'explain.tooLong',
+    'assistant.selectionActions',
+    'assistant.branchSelection',
+    'assistant.branchSelectionBusy',
+    'assistant.branchSelectionPending',
+    'assistant.branchSelectionNoCheckpoint',
+    'assistant.branchSelectionUnavailable',
+    'assistant.explainSelectionQuoteTooLong',
+  ])('localizes selection action key %s in both Chinese catalogs', (key) => {
+    const english = getTranslator('en')(key);
+    expect(english.trim()).not.toBe('');
+    expect(english).not.toBe(key);
+    for (const language of ['zh-CN', 'zh-TW'] as const) {
+      const text = getTranslator(language)(key);
+      expect(text.trim()).not.toBe('');
+      expect(text).not.toBe(key);
+      expect(text).not.toBe(english);
+    }
+  });
+
   it('localizes the sidebar continuation badge in Arabic', () => {
     // The badge arrived from main after the Arabic catalog was split; a
     // missing entry falls back to EN inside an otherwise RTL label.
