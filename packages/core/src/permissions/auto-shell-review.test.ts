@@ -4,7 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, expect, it } from 'vitest';
+import os from 'node:os';
+import { describe, expect, it, vi } from 'vitest';
 import { ToolNames } from '../tools/tool-names.js';
 import { isAutoModeProtectedWritePath } from './autoMode.js';
 import { evaluateShellAutoReview } from './auto-shell-review.js';
@@ -299,6 +300,51 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
       shouldReview: true,
       reason: 'parse_error',
     });
+  });
+
+  it.each([
+    ['C:/Fixture/Profile/marker.txt', 'C:/Fixture/Profile/marker.txt'],
+    ['C:\\Fixture\\Profile\\marker.txt', 'C:/Fixture/Profile/marker.txt'],
+    [
+      'C:\\Fixture Profile\\notes\\..\\marker.txt',
+      'C:/Fixture Profile/marker.txt',
+    ],
+    [
+      '--source=C:\\Fixture\\Profile\\marker.txt',
+      'C:/Fixture/Profile/marker.txt',
+    ],
+  ])(
+    'checks drive-qualified paths in Windows shell arguments: %s',
+    async (arg, expected) => {
+      expect(
+        await review(`node -e 'void 0' '${arg}'`, {
+          cwd: 'D:/Fixture/Workspace',
+          explicitAllow: true,
+          isProtectedWritePath: (filePath) => filePath === expected,
+        }),
+      ).toEqual({ shouldReview: true, reason: 'protected_path' });
+    },
+  );
+
+  it('checks credential paths in Windows archive arguments', async () => {
+    const home = vi.spyOn(os, 'homedir').mockReturnValue('C:\\Fixture Profile');
+    try {
+      expect(
+        await review(
+          "zip archive.zip 'C:\\Fixture Profile\\.ssh\\test-config'",
+          {
+            cwd: 'D:/Fixture/Workspace',
+          },
+        ),
+      ).toEqual({ shouldReview: true, reason: 'protected_path' });
+      expect(
+        await review("zip archive.zip 'C:\\Fixture Profile\\notes.txt'", {
+          cwd: 'D:/Fixture/Workspace',
+        }),
+      ).toEqual({ shouldReview: false, reason: 'no_match' });
+    } finally {
+      home.mockRestore();
+    }
   });
 
   it.each(['rg marker ~/.ssh', 'cat ~/.git-credentials'])(

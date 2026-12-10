@@ -1154,11 +1154,20 @@ function containsProtectedPathFragment(
   // Strip URL schemes so protocol slashes (`https://host/...`) are never probed
   // as UNC network paths while still catching protected targets in URL params.
   const sanitized = text.replace(/\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\//g, ' ');
-  for (const candidate of sanitized.match(/[A-Za-z0-9_./~${}-]+/g) ?? []) {
+  const candidates: string[] =
+    sanitized.match(
+      /[A-Za-z]:[\\/][A-Za-z0-9_./\\~${}-]*|[A-Za-z0-9_./~${}-]+/g,
+    ) ?? [];
+  // Decoded arguments and redirect targets can contain spaces in a drive path.
+  const windowsPath = text.match(/^(?:[^=\s]+=|@)?([A-Za-z]:[\\/].*)$/)?.[1];
+  if (windowsPath) candidates.unshift(windowsPath);
+  for (const candidate of candidates) {
     const expanded = expandHomePrefix(candidate);
-    const resolved = path.isAbsolute(expanded)
-      ? expanded
-      : path.join(cwd, expanded);
+    const resolved = /^[A-Za-z]:[\\/]/.test(expanded)
+      ? path.win32.normalize(expanded).replaceAll('\\', '/')
+      : path.isAbsolute(expanded)
+        ? expanded
+        : path.join(cwd, expanded);
     if (isProtectedWritePath(resolved)) return true;
   }
   return false;
