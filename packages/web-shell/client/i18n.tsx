@@ -1186,6 +1186,10 @@ const EN: Messages = {
   'approval.goal.failed': 'Could not submit your choice. Please try again.',
   'approval.execQuestion': (v) => `Allow execution of: '${v?.tool ?? ''}'?`,
   'approval.changeQuestion': 'Apply this change?',
+  'approval.localOnly.hint':
+    'This daemon accepts approvals only on its own machine, so a choice made here may be refused.',
+  'approval.localOnly.refused':
+    'This daemon accepts approvals only on its own machine. Approve this request there; from here you can only reject it.',
   'approval.launchAgentQuestion': 'Launch this agent?',
   'approval.explain': 'Explain',
   'approval.explanation': 'Command explanation',

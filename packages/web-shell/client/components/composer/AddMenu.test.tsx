@@ -1398,13 +1398,22 @@ describe('mobile AddMenu', () => {
       portalRoot!.querySelector('[data-web-shell-mobile-add-menu]'),
     ).toBeNull();
   });
-  it('opens live voice from a tiled row after closing the drawer', async () => {
+  it('opens live voice from a tiled row after closing the drawer and prepares synchronously inside the tap gesture', async () => {
     const props = mobileProps();
+    const order: string[] = [];
+    const onPrepareLiveVoice = vi.fn(() => {
+      order.push('prepare');
+      expect(
+        portalRoot!.querySelector('[data-web-shell-mobile-add-menu]'),
+      ).not.toBeNull();
+    });
     const onLiveVoice = vi.fn(() => {
+      order.push('open');
       expect(
         portalRoot!.querySelector('[data-web-shell-mobile-add-menu]'),
       ).toBeNull();
     });
+    props.mobileActions!.onPrepareLiveVoice = onPrepareLiveVoice;
     props.mobileActions!.onLiveVoice = onLiveVoice;
     renderWith(props);
     await openMenu();
@@ -1415,7 +1424,9 @@ describe('mobile AddMenu', () => {
       row.querySelector(':scope > span[aria-hidden="true"] svg'),
     ).not.toBeNull();
     await tap('Open Live Voice');
+    expect(onPrepareLiveVoice).toHaveBeenCalledOnce();
     expect(onLiveVoice).toHaveBeenCalledOnce();
+    expect(order).toEqual(['prepare', 'open']);
   });
 
   it.each(['en', 'zh-CN'] as const)(
