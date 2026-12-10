@@ -514,6 +514,12 @@ export function createCreateTracker(
  * shared ref alone: a resync clears both before reconnecting, so it must not
  * read as a switch, while a switch or clear leaves the runner holding a session
  * the ref no longer points at.
+ *
+ * Used after the backoff wait to skip the metadata fan-out and pre-guard
+ * bookkeeping for an abandoned session. It is not what prevents a second SSE
+ * subscription: the load-bearing check is the older
+ * `sessionRef.current !== activeSession` guard immediately before the loop's
+ * only `activeSession.events(` call, which already returns on a takeover.
  */
 export function isReconnectSuperseded(
   runnerSession: DaemonSessionClient | undefined,
