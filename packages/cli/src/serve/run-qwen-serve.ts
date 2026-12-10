@@ -125,7 +125,11 @@ import {
   hostAssignsIpv6Loopback,
   isOwnInterfaceAddress,
 } from './local-bind-addresses.js';
-import { isLoopbackAddress, isLoopbackBind } from './loopback-binds.js';
+import {
+  isLoopbackAddress,
+  isLoopbackBind,
+  isWildcardBind,
+} from './loopback-binds.js';
 import { RUNTIME_STARTUP_CANCELLED_MESSAGE } from './runtime-startup-errors.js';
 import {
   installSelfOriginStripMiddleware,
@@ -328,8 +332,11 @@ import {
 } from './server/request-helpers.js';
 import {
   DAEMON_DISCOVERY_VERSION,
+  DAEMON_PREFERRED_PORT_ENV,
   currentPidNamespace,
   daemonDiscoveryUrl,
+  listenerIdentityVerified,
+  readDaemonDiscoveryRecord,
   removeDaemonDiscovery,
   removeDaemonToken,
   writeDaemonDiscovery,
@@ -3602,6 +3609,11 @@ async function runQwenServeImpl(
 ): Promise<RunHandle> {
   installServeBrokenPipeGuard();
   const runStartedAt = performance.now();
+  const launchEnv = getEnvironmentBeforeLoad();
+  const preferredPort =
+    process.env[DAEMON_PREFERRED_PORT_ENV] === '1' &&
+    (launchEnv === undefined || launchEnv[DAEMON_PREFERRED_PORT_ENV] === '1');
+  delete process.env[DAEMON_PREFERRED_PORT_ENV];
   // Embedded callers pass the credential through `optsIn`. Remove any ambient
   // copy before freezing runtime environments or starting auxiliary workers.
   delete process.env[EXTERNAL_TOOL_GUARD_TOKEN_ENV];
@@ -12339,7 +12351,69 @@ async function runQwenServeImpl(
         }
         onListening();
       };
-      const handleError = (err: NodeJS.ErrnoException): void => {
+      // Direct serve and explicitly requested daemon-start ports refuse a
+      // verified daemon on their initial port (#17479). A preferred port
+      // from daemon start/restart still allows the next-port fallback.
+      // Port 65535 also gets the holder diagnostic. Identity is
+      // positive-only — a missing or unverifiable record says nothing about
+      // who holds the port. Fallback candidates (attempt > 0) are ports the
+      // operator never named and keep the bump below.
+      const refuseNamedPortHolder = (address: string | undefined): boolean => {
+        if (preferredPort || opts.port === 0 || attempt !== 0) return false;
+        const holder = readDaemonDiscoveryRecord(attemptPort);
+        if (!holder) return false;
+        const bindIp = canonicalIpLiteral(address ?? listenHostname);
+        const holderIp = canonicalIpLiteral(holder.hostname);
+        // Different specific IP addresses can listen on the same port.
+        // A wildcard or an IPv4-mapped address can overlap another spelling.
+        if (
+          bindIp &&
+          holderIp &&
+          bindIp !== holderIp &&
+          !isWildcardBind(bindIp) &&
+          !isWildcardBind(holderIp) &&
+          !bindIp.startsWith('::ffff:') &&
+          !holderIp.startsWith('::ffff:')
+        ) {
+          return false;
+        }
+        if (!listenerIdentityVerified(holder)) return false;
+        // Identity is verified, so Date.parse is finite; normalise to ISO
+        // so record-derived text cannot carry terminal escape bytes to
+        // stderr.
+        const holderStartedAt = new Date(
+          Date.parse(holder.startedAt),
+        ).toISOString();
+        const stopCommand =
+          process.platform === 'win32'
+            ? `qwen daemon stop --port ${attemptPort} --force`
+            : `qwen daemon stop --port ${attemptPort}`;
+        // Callers print `qwen serve: ${err.message}`, so the message must
+        // not carry its own prefix or it is printed twice.
+        const holderError = new Error(
+          `port ${attemptPort} is held by a live qwen serve daemon ` +
+            `(pid ${holder.pid}, started at ${holderStartedAt}). ` +
+            `Stop it with '${stopCommand}' or choose a different --port.`,
+        );
+        removeCurrentServePidfile();
+        markServeAppStartupFailed(holderError);
+        void serveAppLifecycle.close().then(
+          () => reject(holderError),
+          (closeError: unknown) =>
+            reject(
+              closeError instanceof Error
+                ? new AggregateError(
+                    [holderError, closeError],
+                    holderError.message,
+                  )
+                : holderError,
+            ),
+        );
+        return true;
+      };
+      const handleError = (
+        err: NodeJS.ErrnoException & { address?: string },
+      ): void => {
         server.removeListener('listening', handleListening);
         const nextPort = attemptPort + 1;
         // The control plane names the Hosted Harness by its exact port, so a
@@ -12348,6 +12422,11 @@ async function runQwenServeImpl(
           writeStderrLine(
             `qwen serve: port ${attemptPort} is in use; --profile hosted-harness does not move to another port`,
           );
+        } else if (
+          err.code === 'EADDRINUSE' &&
+          refuseNamedPortHolder(err.address)
+        ) {
+          return;
         } else if (
           err.code === 'EADDRINUSE' &&
           opts.port !== 0 &&

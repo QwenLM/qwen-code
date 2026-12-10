@@ -229,8 +229,10 @@ const allowedProcessEnvAccesses = normalizeAllowances([
     'packages/cli/src/serve/daemon-discovery.ts',
     {
       reason:
-        'Embedded callers may omit the daemon-level environment argument.',
-      accesses: { whole: 1 },
+        'Embedded callers may omit the daemon-level environment argument. ' +
+        'The ps lookup forces the C locale through a copy of the process ' +
+        'environment so its output is parseable.',
+      accesses: { whole: 2 },
     },
   ],
   [
@@ -484,6 +486,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'daemon environment into the TLS trust probe child. NODE_TLS_REJECT_UNAUTHORIZED is read to skip the ' +
         'worker TLS trust check when it disables verification: workers inherit the variable unscrubbed and dial ' +
         'via fetch, which honors it, so the strict probe would flag an outage that never happens. ' +
+        'The private preferred-port marker belongs to the daemon launch and is deleted before runtime setup. ' +
         'The Hosted Harness capability digest is a process-scoped deployment contract fixed at daemon bootstrap. ' +
         'One more whole-object read resolves serve.sessionPrWatch: its two environment overrides are boot-time operator ' +
         'contracts, read once beside the settings they override rather than per tick. ' +
@@ -494,6 +497,7 @@ const allowedProcessEnvAccesses = normalizeAllowances([
         'for other profiles applies to the per-daemon base env copy, not process.env. ' +
         'QWEN_HOSTED_HARNESS_INSTANCE_ID is read once to log the process-scoped pool instance identity on pull-only startup.',
       accesses: {
+        'computed:DAEMON_PREFERRED_PORT_ENV': 2,
         'computed:EXTERNAL_TOOL_GUARD_TOKEN_ENV': 1,
         'computed:HOSTED_HARNESS_CAPABILITY_DIGEST_ENV': 1,
         'computed:QWEN_CODE_MANAGED_RUNTIME_ENV': 4,
