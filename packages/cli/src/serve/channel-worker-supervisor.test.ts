@@ -22,7 +22,7 @@ import {
   MAX_CHANNEL_DELIVERIES_IN_FLIGHT,
   type ChannelDeliveryRequest,
 } from '@qwen-code/serve/support/runtime/channel-delivery-ipc.js';
-import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
+import { expectWithinLatencyBudget } from '@qwen-code/serve/support/test-utils/latency-budget.js';
 
 // `tls.getCACertificates` arrives in Node 22.15, while engines still allow
 // 22.0: there the loader oracle answers `legacy` and the inspection throws,

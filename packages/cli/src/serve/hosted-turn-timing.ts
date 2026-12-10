@@ -6,12 +6,13 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { monitorEventLoopDelay, performance } from 'node:perf_hooks';
+import type { ManagedSessionJournalStore } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-storage.js';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import { isServeDebugMode } from './debug-mode.js';
 
 /** When the work poll received the prompt, in epoch milliseconds. */
 export const HOSTED_TURN_RECEIVED_HEADER = 'x-qwen-turn-received-at';
-const LOOP_DELAY_INTERVAL_MS = 10_000;
+const LOOP_DELAY_INTERVAL_MS = 5_000;
 
 interface HostedTiming {
   readonly kind: 'Turn' | 'cold open';
@@ -32,17 +33,23 @@ function reportLoopDelay(): void {
   loopDelayStarted = true;
   const delay = monitorEventLoopDelay({ resolution: 20 });
   delay.enable();
+  let loop = performance.eventLoopUtilization();
   const ms = (nanoseconds: number) => Math.round(nanoseconds / 1e6);
   setInterval(() => {
+    const now = performance.eventLoopUtilization();
     writeStderrLineSafe(
       `qwen serve debug: Hosted event loop delay ${JSON.stringify({
         at: Date.now(),
         p50: ms(delay.percentile(50)),
         p95: ms(delay.percentile(95)),
         max: ms(delay.max),
+        utilization: Number(
+          performance.eventLoopUtilization(now, loop).utilization.toFixed(3),
+        ),
       })}`,
     );
     delay.reset();
+    loop = now;
   }, LOOP_DELAY_INTERVAL_MS).unref();
 }
 
@@ -104,7 +111,11 @@ function mark(kind: HostedTiming['kind'], name: string): void {
     timing.marks[name] ??= Date.now() - timing.receivedAt;
 }
 
-function finish(kind: HostedTiming['kind'], name: string): void {
+function finish(
+  kind: HostedTiming['kind'],
+  name: string,
+  status?: number,
+): void {
   const timing = current.getStore();
   if (timing?.kind !== kind || timing.done) return;
   mark(kind, name);
@@ -116,6 +127,7 @@ function finish(kind: HostedTiming['kind'], name: string): void {
       sessionId,
       promptId,
       receivedAt,
+      status,
       marks,
       loopBusyMs: Math.round(loop.active),
       loopUtilization: Number(loop.utilization.toFixed(3)),
@@ -129,8 +141,30 @@ export const markHostedTurn = (name: string): void => mark('Turn', name);
 export const finishHostedTurnTiming = (name: string): void =>
   finish('Turn', name);
 export const markHostedOpen = (name: string): void => mark('cold open', name);
-export const finishHostedOpenTiming = (name: string): void =>
-  finish('cold open', name);
+export const finishHostedOpenTiming = (name: string, status?: number): void =>
+  finish('cold open', name, status);
+
+/**
+ * Marks `writer` when the store has opened the journal, and `journal` when the
+ * journal has first been read back, so the restore splits into its stages.
+ */
+export function timedHostedJournalStore(
+  store: ManagedSessionJournalStore,
+): ManagedSessionJournalStore {
+  return {
+    async open(request) {
+      const journal = await store.open(request);
+      markHostedOpen('writer');
+      const read = journal.read.bind(journal);
+      journal.read = async (options) => {
+        const scan = await read(options);
+        markHostedOpen('journal');
+        return scan;
+      };
+      return journal;
+    },
+  };
+}
 
 /** Adds the Session Store calls of the current Turn or open to its line. */
 export const hostedTurnStoreFetch: typeof fetch = async (input, init) => {

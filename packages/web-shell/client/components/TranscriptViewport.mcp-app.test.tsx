@@ -70,6 +70,7 @@ const observed = vi.hoisted(() => ({
   feedbackSession: undefined as string | undefined,
 }));
 vi.mock('../daemon/session/DaemonSessionProvider', () => ({
+  useDaemonConnection: () => ({ sessionId: 'session' }),
   useDaemonHistoryNavigationStore: () => observed.store,
   useOptionalDaemonHistoryNavigationStore: () => observed.store,
 }));
