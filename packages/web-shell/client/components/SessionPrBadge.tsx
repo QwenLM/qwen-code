@@ -109,6 +109,29 @@ export interface DescribedPrAttention {
   metaLines: string[];
 }
 
+const PRIMARY_ATTENTION_PRIORITY: PrAttentionSignalKind[] = [
+  'conflict',
+  'ci',
+  'changes_requested',
+  'unresolved_threads',
+  'behind',
+  'merge_blocked',
+  'ci_pending',
+  'review_required',
+  'ready_to_merge',
+  'approved',
+];
+
+export function selectPrimaryPrAttentionItem(
+  described: DescribedPrAttention,
+): PrAttentionDetailItem | undefined {
+  for (const kind of PRIMARY_ATTENTION_PRIORITY) {
+    const item = described.items.find((candidate) => candidate.kind === kind);
+    if (item) return item;
+  }
+  return undefined;
+}
+
 const SIGNAL_ICONS: Record<PrAttentionSignalKind, typeof CircleXIcon> = {
   conflict: TriangleAlertIcon,
   ci: CircleXIcon,
@@ -191,11 +214,30 @@ export function describePrAttention(
       label: ciTitle,
       ...(checksSummary ? { detail: checksSummary } : {}),
     });
-  } else if (attention.hasPendingCi) {
-    const label = t('sidebar.sessionPrCiPending');
-    ariaLabels.push(label);
-    detailLines.push(label);
-    items.push({ kind: 'ci_pending', tone: 'muted', label });
+  }
+  if (attention.hasPendingCi || attention.pendingChecksCount > 0) {
+    const ciTitle =
+      attention.pendingChecksCount > 0
+        ? t('sidebar.sessionPrCiPendingCount', {
+            count: attention.pendingChecksCount,
+          })
+        : t('sidebar.sessionPrCiPending');
+    ariaLabels.push(ciTitle);
+    const omittedChecks =
+      attention.pendingChecksCount - attention.pendingChecks.length;
+    const checksSummary =
+      attention.pendingChecks.length > 0
+        ? omittedChecks > 0
+          ? `${attention.pendingChecks.join(', ')} (${t('sidebar.sessionPrCiFailedMore', { count: omittedChecks })})`
+          : attention.pendingChecks.join(', ')
+        : '';
+    detailLines.push(checksSummary ? `${ciTitle}: ${checksSummary}` : ciTitle);
+    items.push({
+      kind: 'ci_pending',
+      tone: 'muted',
+      label: ciTitle,
+      ...(checksSummary ? { detail: checksSummary } : {}),
+    });
   }
   if (attention.unresolvedReviewThreadsCount > 0) {
     const threadsLabel = attention.unresolvedReviewThreadsTruncated
@@ -287,6 +329,13 @@ export function describePrAttention(
     detailLines.push(remoteLine);
     items.push({ kind: 'remote', tone: 'info', label: remoteLine });
   }
+  if (attention.headSha && !attention.hasRemoteUpdate) {
+    const headLine = t('sidebar.sessionPrRemoteUpdateSha', {
+      sha: attention.headSha.slice(0, 7),
+    });
+    detailLines.push(headLine);
+    metaLines.push(headLine);
+  }
   if (attention.observedAt) {
     const syncedTime =
       formatRelativeTime(attention.observedAt, t) || attention.observedAt;
@@ -318,6 +367,28 @@ export function describePrAttention(
   };
 }
 
+export function PrAttentionSignalRow({
+  item,
+}: {
+  item: PrAttentionDetailItem;
+}) {
+  const Icon = SIGNAL_ICONS[item.kind];
+  return (
+    <div className={styles.attentionDetailRow} data-pr-signal={item.kind}>
+      <Icon
+        className={`${styles.attentionDetailIcon} ${TONE_CLASS[item.tone]}`}
+        aria-hidden="true"
+      />
+      <span className={styles.attentionDetailText}>
+        <span className={styles.attentionDetailLabel}>{item.label}</span>
+        {item.detail ? (
+          <span className={styles.attentionDetailSub}>{item.detail}</span>
+        ) : null}
+      </span>
+    </div>
+  );
+}
+
 export function PrAttentionDetailList({
   described,
   className,
@@ -337,27 +408,9 @@ export function PrAttentionDetailList({
       }
       data-web-shell-pr-attention-details=""
     >
-      {described.items.map((item) => {
-        const Icon = SIGNAL_ICONS[item.kind];
-        return (
-          <div
-            key={item.kind}
-            className={styles.attentionDetailRow}
-            data-pr-signal={item.kind}
-          >
-            <Icon
-              className={`${styles.attentionDetailIcon} ${TONE_CLASS[item.tone]}`}
-              aria-hidden="true"
-            />
-            <span className={styles.attentionDetailText}>
-              <span className={styles.attentionDetailLabel}>{item.label}</span>
-              {item.detail ? (
-                <span className={styles.attentionDetailSub}>{item.detail}</span>
-              ) : null}
-            </span>
-          </div>
-        );
-      })}
+      {described.items.map((item) => (
+        <PrAttentionSignalRow key={item.kind} item={item} />
+      ))}
       {described.metaLines.length > 0 ? (
         <div className={styles.attentionMetaList} data-pr-meta="">
           {described.metaLines.map((line) => (
@@ -417,6 +470,9 @@ export function PrAttentionSignals({
           data-pr-signal="ci_pending"
         >
           <CiPendingIcon />
+          {attention.pendingChecksCount > 0
+            ? attention.pendingChecksCount
+            : null}
         </span>
       ) : null}
       {attention.unresolvedReviewThreadsCount > 0 ? (
