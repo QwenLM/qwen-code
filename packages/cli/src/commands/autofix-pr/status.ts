@@ -488,7 +488,6 @@ export async function runStatusAsync(args: {
   for (const root of scanRoots) {
     const tmp = join(root, '.qwen', 'tmp');
     let names: string[] = [];
-    let unreadable = false;
     try {
       names = await readdirAsync(tmp);
     } catch (err) {
@@ -496,9 +495,9 @@ export async function runStatusAsync(args: {
       if (code !== 'ENOENT' && root === primary) throw err;
       // A non-primary root is handed in only because the caller saw watch
       // state there. Failing to list it means this snapshot no longer matches
-      // that observation.
+      // that observation. `names` stays empty, so the pipeline below finds
+      // nothing and the missing-signature block records the refusal's evidence.
       if (root !== primary) cacheable = false;
-      unreadable = code !== 'ENOENT';
     }
     const expectedNames = args.preScanNames?.get(root);
     if (expectedNames) {
@@ -521,7 +520,6 @@ export async function runStatusAsync(args: {
         }
       }
     }
-    if (unreadable) continue;
     const found = names
       .map((name) => STATE_FILE_RE.exec(name)?.[1])
       .filter((n): n is string => n !== undefined)

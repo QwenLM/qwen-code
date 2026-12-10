@@ -22,6 +22,7 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as autofixPrState from '../../commands/autofix-pr/state.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
@@ -1706,9 +1707,10 @@ describe('autofix-pr watch routes', () => {
 
   // A sibling that was listable at pre-scan is selected for reading; if it
   // becomes unlistable exactly while the read runs, `runStatusAsync` skips it
-  // and contributes neither a watch nor a file signature. Caching that scan
-  // would hide the watch until the ceiling, because the next poll sees the
-  // same names and has no signature to compare.
+  // and contributes neither a watch nor a file signature. The reader-layer
+  // refusal (`cacheable === false`) is asserted directly here: the missing
+  // sentinel below covers the same shape on the next poll, so next-poll
+  // visibility alone cannot tell the two mechanisms apart.
   it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
     'refuses to cache a scan whose selected sibling could not be read mid-scan',
     async () => {
@@ -1728,11 +1730,14 @@ describe('autofix-pr watch routes', () => {
       );
       const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
       const origRunStatusAsync = autofixPrStatus.runStatusAsync;
+      let produced: { cacheable: boolean } | undefined;
       vi.spyOn(autofixPrStatus, 'runStatusAsync').mockImplementationOnce(
         async (args) => {
           chmodSync(linkedTmp, 0o300);
           try {
-            return await origRunStatusAsync(args);
+            const snapshot = await origRunStatusAsync(args);
+            produced = snapshot;
+            return snapshot;
           } finally {
             chmodSync(linkedTmp, 0o700);
           }
@@ -1742,6 +1747,7 @@ describe('autofix-pr watch routes', () => {
         const first = await listAutofixPrWatches(root);
         expect(first.watches.map((w) => w.pr)).toEqual([7]);
         expect(parseSpy).toHaveBeenCalledTimes(1);
+        expect(produced?.cacheable).toBe(false);
 
         const second = await listAutofixPrWatches(root);
         expect(second.watches.map((w) => w.pr)).toEqual([7, 42]);
@@ -1796,8 +1802,9 @@ describe('autofix-pr watch routes', () => {
 
   // The ENOENT twin of the unlistable-mid-read arm: the selected sibling's
   // directory is gone while the read runs, so it contributes no watch and no
-  // signature. Restored before the next poll, the names match again and only a
-  // refusal to cache keeps the watch from being hidden until the ceiling.
+  // signature. The reader-layer refusal is asserted directly, because the
+  // missing sentinel would also surface the watch on the next poll and the two
+  // mechanisms cannot be told apart from next-poll visibility alone.
   it('refuses to cache a scan whose selected sibling tmp directory vanished mid-read', async () => {
     const linked = join(dirname(root), `${basename(root)}-vanish`);
     git(root, 'worktree', 'add', '-q', '--detach', linked);
@@ -1816,11 +1823,14 @@ describe('autofix-pr watch routes', () => {
     const held = join(dirname(root), `${basename(root)}-held-tmp`);
     const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
     const origRunStatusAsync = autofixPrStatus.runStatusAsync;
+    let produced: { cacheable: boolean } | undefined;
     vi.spyOn(autofixPrStatus, 'runStatusAsync').mockImplementationOnce(
       async (args) => {
         renameSync(linkedTmp, held);
         try {
-          return await origRunStatusAsync(args);
+          const snapshot = await origRunStatusAsync(args);
+          produced = snapshot;
+          return snapshot;
         } finally {
           renameSync(held, linkedTmp);
         }
@@ -1830,6 +1840,7 @@ describe('autofix-pr watch routes', () => {
       const first = await listAutofixPrWatches(root);
       expect(first.watches.map((w) => w.pr)).toEqual([7]);
       expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(produced?.cacheable).toBe(false);
 
       const second = await listAutofixPrWatches(root);
       expect(second.watches.map((w) => w.pr)).toEqual([7, 42]);
@@ -2115,16 +2126,31 @@ describe('autofix-pr watch routes', () => {
 
   // The feature is motivated by clones with hundreds of worktrees. Two-worktree
   // fixtures cannot tell "validates every worktree" from "validates the first
-  // few", so pin both halves at a modest scale: churn in a middle sibling is
-  // ignored, and a watch in the last sibling is still seen.
+  // few", and a fixture below WORKTREE_SCAN_CONCURRENCY cannot tell it from
+  // "validates the first batch" either. Names are zero-padded because git lists
+  // worktrees lexicographically, so an unpadded "-19" sorts into the first
+  // batch; the arm asserts the watch sibling really lands past that batch.
   it('validates every worktree of a many-sibling clone', async () => {
+    const siblingCount = 20;
+    const scanConcurrency = 16;
     const siblings: string[] = [];
-    for (let i = 0; i < 10; i += 1) {
-      const wt = join(dirname(root), `${basename(root)}-scale-${i}`);
+    for (let i = 0; i < siblingCount; i += 1) {
+      const wt = join(
+        dirname(root),
+        `${basename(root)}-scale-${String(i).padStart(2, '0')}`,
+      );
       git(root, 'worktree', 'add', '-q', '--detach', wt);
       siblings.push(wt);
     }
-    const midTmp = join(siblings[4]!, '.qwen', 'tmp');
+    const lastSibling = siblings[siblingCount - 1]!;
+    const listedOrder = git(root, 'worktree', 'list', '--porcelain')
+      .split('\n')
+      .filter((line) => line.startsWith('worktree '))
+      .map((line) => line.slice('worktree '.length));
+    expect(listedOrder.indexOf(lastSibling)).toBeGreaterThanOrEqual(
+      scanConcurrency,
+    );
+    const midTmp = join(siblings[10]!, '.qwen', 'tmp');
     mkdirSync(midTmp, { recursive: true });
     writeFileSync(join(midTmp, 'scratch.log'), 'noise');
     const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
@@ -2138,15 +2164,15 @@ describe('autofix-pr watch routes', () => {
       expect(second.watches.map((w) => w.pr)).toEqual([7]);
       expect(parseSpy).toHaveBeenCalledTimes(1);
 
-      const lastTmp = join(siblings[9]!, '.qwen', 'tmp');
+      const lastTmp = join(lastSibling, '.qwen', 'tmp');
       mkdirSync(lastTmp, { recursive: true });
       writeFileSync(
         join(lastTmp, 'autofix-pr-42-state.json'),
         JSON.stringify(
           watchState({
             prNumber: 42,
-            branch: autofixPrPaths(siblings[9]!, 42).branch,
-            worktreePath: autofixPrPaths(siblings[9]!, 42).worktreePath,
+            branch: autofixPrPaths(lastSibling, 42).branch,
+            worktreePath: autofixPrPaths(lastSibling, 42).worktreePath,
           }),
         ),
       );
@@ -2212,10 +2238,43 @@ describe('autofix-pr watch routes', () => {
 
   // Mirrors AUTOFIX_PR_WATCHES_RELOAD_MS and
   // AUTOFIX_PR_WATCHES_BACKGROUND_RELOAD_MS in
-  // packages/web-shell/client/hooks/useAutofixPrWatches.ts, which pins them on
-  // its own side; packages/cli cannot import across packages.
+  // packages/web-shell/client/hooks/useAutofixPrWatches.ts. That hook is browser
+  // code pulling React and the daemon React SDK, so cli's composite TypeScript
+  // program must not list it; the parity arm below reads its exported literals
+  // instead, which is what keeps these mirrors honest.
   const WEB_SHELL_ACTIVE_CADENCE_MS = 15_000;
   const WEB_SHELL_AMBIENT_CADENCE_MS = 60_000;
+
+  // The mirrors above are only useful while they equal what the browser client
+  // actually polls at. Read the hook's exported literals through anchored,
+  // global matches (a commented-out or indented declaration cannot pose as the
+  // real one) and require exactly one of each, then pin the ceiling relation
+  // against the parsed values rather than against the local copies.
+  it('keeps the mirrored Web Shell cadences and the cache ceiling in step with the hook source', () => {
+    const hookPath = fileURLToPath(
+      new URL(
+        '../../../../web-shell/client/hooks/useAutofixPrWatches.ts',
+        import.meta.url,
+      ),
+    );
+    const source = readFileSync(hookPath, 'utf8');
+    const readCadence = (name: string): number => {
+      const matches = [
+        ...source.matchAll(
+          new RegExp(`^export const ${name} = ([0-9_]+);$`, 'gm'),
+        ),
+      ];
+      expect(matches).toHaveLength(1);
+      return Number(matches[0]![1]!.replace(/_/g, ''));
+    };
+    const active = readCadence('AUTOFIX_PR_WATCHES_RELOAD_MS');
+    const ambient = readCadence('AUTOFIX_PR_WATCHES_BACKGROUND_RELOAD_MS');
+
+    expect(active).toBe(WEB_SHELL_ACTIVE_CADENCE_MS);
+    expect(ambient).toBe(WEB_SHELL_AMBIENT_CADENCE_MS);
+    expect(active).toBeLessThan(ambient);
+    expect(AUTOFIX_PR_WATCHES_CACHE_TTL_MS).toBeGreaterThanOrEqual(5 * ambient);
+  });
 
   it.each([WEB_SHELL_ACTIVE_CADENCE_MS, WEB_SHELL_AMBIENT_CADENCE_MS])(
     'serves the %i ms Web Shell cadence from cache for a whole ceiling window, then expires at the absolute ceiling',

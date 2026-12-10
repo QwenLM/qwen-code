@@ -20,10 +20,10 @@ export const AUTOFIX_PR_WATCHES_RELOAD_MS = 15_000;
  * Slower ambient cadence for sidebar/hover badges while chatting elsewhere.
  * The daemon's watch-cache ceiling is sized against this value
  * (`AUTOFIX_PR_WATCHES_CACHE_TTL_MS` in
- * `packages/cli/src/serve/routes/autofix-pr-watches.ts`). That route's cadence
- * test mirrors this number locally rather than importing it — packages cannot
- * import across each other — so changing this value does not fail that test.
- * Keep the two in step by hand.
+ * `packages/cli/src/serve/routes/autofix-pr-watches.ts`). This hook is browser
+ * code, so cli's composite TypeScript program must not list it; that route's
+ * parity arm reads these exported literals from source instead and fails when
+ * either cadence or the ceiling relation drifts.
  */
 export const AUTOFIX_PR_WATCHES_BACKGROUND_RELOAD_MS = 60_000;
 
