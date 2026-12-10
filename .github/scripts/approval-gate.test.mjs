@@ -1051,12 +1051,76 @@ describe('workflow wiring', () => {
     assert.match(signalYml, /^permissions:\s*\{\}$/m);
     assert.equal(
       runsOnExpression(signalYml),
-      "${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''[\"OWNER\",\"MEMBER\",\"COLLABORATOR\"]''), github.event.pull_request.author_association))) && fromJSON(''[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]'') || fromJSON(''[\"ubuntu-latest\"]'') }}",
+      "${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event.pull_request.head.repo.full_name == github.repository || (github.event.pull_request.head.repo.full_name != null && contains(fromJSON(''[\"OWNER\",\"MEMBER\",\"COLLABORATOR\"]''), github.event.pull_request.author_association)))) && fromJSON(''[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]'') || fromJSON(''[\"ubuntu-latest\"]'') }}",
     );
     assert.equal(
       extractFoldedScalar(signalYml, /^ {4}if:\s*>-\s*$/),
       `\${{ github.event.action == 'dismissed' || ((github.event.review.state == 'approved' || github.event.review.state == 'changes_requested') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association)) }}`,
     );
+  });
+
+  it('pins the signal job step list to the single echo step', () => {
+    // The signal runs on the reused pool workspace with no fleet preamble, so
+    // its step list is the whole safety surface: any added checkout or gh call
+    // would run there unprotected. Pin the exact single-echo step list.
+    const stepNames = [
+      ...signalYml.matchAll(/^ {6}-\s*name:\s*'([^']+)'$/gm),
+    ].map((m) => m[1]);
+    assert.deepEqual(stepNames, ['Signal reviewed PR']);
+    assert.doesNotMatch(signalYml, /^ {6}-\s*uses:\s*/m);
+  });
+
+  it('keeps a deleted collaborator-authored fork on hosted runners', () => {
+    // The comment above runs-on promises "a deleted fork (head.repo absent)
+    // stays hosted". Evaluate the real expression with the routing terms
+    // substituted, so removing the `head.repo.full_name != null` guard reddens
+    // this test instead of silently re-admitting deleted forks to the pool.
+    const expr = runsOnExpression(signalYml);
+    const route = (headRepoFullName, authorAssociation) => {
+      let skeleton = expr.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '');
+      skeleton = skeleton.replace(
+        "github.repository == ''QwenLM/qwen-code''",
+        'true',
+      );
+      skeleton = skeleton.replace(
+        "vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true''",
+        'true',
+      );
+      skeleton = skeleton.replace(
+        'github.event.pull_request.head.repo.full_name == github.repository',
+        String(headRepoFullName === 'QwenLM/qwen-code'),
+      );
+      skeleton = skeleton.replace(
+        'github.event.pull_request.head.repo.full_name != null',
+        String(headRepoFullName !== null),
+      );
+      skeleton = skeleton.replace(
+        'contains(fromJSON(\'\'["OWNER","MEMBER","COLLABORATOR"]\'\'), github.event.pull_request.author_association)',
+        String(['OWNER', 'MEMBER', 'COLLABORATOR'].includes(authorAssociation)),
+      );
+      skeleton = skeleton.replace(/fromJSON\(''(\[[^\]]*\])''\)/g, '$1');
+      assert.doesNotMatch(
+        skeleton,
+        /github\.|vars\.|contains\(|fromJSON\(/,
+        `signal routing expression carries an unmodeled term: ${skeleton}`,
+      );
+      return new Function(`return (${skeleton});`)();
+    };
+    assert.deepEqual(route('QwenLM/qwen-code', 'NONE'), [
+      'self-hosted',
+      'linux',
+      'x64',
+      'ecs-qwen',
+    ]);
+    assert.deepEqual(route('alice/qwen-code', 'MEMBER'), [
+      'self-hosted',
+      'linux',
+      'x64',
+      'ecs-qwen',
+    ]);
+    // The regression the comment documents: a deleted fork (head.repo absent)
+    // must stay hosted even when its author is a collaborator.
+    assert.deepEqual(route(null, 'MEMBER'), ['ubuntu-latest']);
   });
 
   it('pins approval-gate.yml permissions, concurrency structure, job if, checkout, and env contract', () => {
@@ -1123,7 +1187,27 @@ describe('workflow wiring', () => {
     // `http_unix_socket` there would receive PERMISSION_TOKEN and could forge
     // the collaborator permission this gate counts approvals with. Same
     // preamble as qwen-code-pr-review.yml's authorize gate.
-    const postRun = extractFoldedScalar(gateYml, /^ {8}run:\s*\|\-\s*$/);
+    //
+    // The gate job now leads with the workspace-heal and git-reset steps (both
+    // `run: |-`), so the Post approval status run is no longer the unique
+    // `run: |-`. Locate it by its gate-script anchor instead.
+    const postRun = (() => {
+      const lines = gateYml.split('\n');
+      for (let i = 0; i < lines.length; i += 1) {
+        if (!/^ {8}run:\s*\|\-\s*$/.test(lines[i])) continue;
+        const body = [];
+        for (let j = i + 1; j < lines.length; j += 1) {
+          const line = lines[j];
+          if (line.trim() === '') break;
+          if (line.match(/^ */)[0].length <= 8) break;
+          body.push(line.trim());
+        }
+        if (body.join(' ').includes('node .github/scripts/approval-gate.mjs')) {
+          return body.join(' ').replace(/\s+/g, ' ').trim();
+        }
+      }
+      assert.fail('no gate run body invokes the gate script');
+    })();
     assert.match(postRun, /export GH_HOST=github\.com/);
     assert.match(postRun, /if ! GH_CONFIG_DIR="\$\(mktemp -d/);
     assert.match(postRun, /could not create gh config dir/);

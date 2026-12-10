@@ -64,10 +64,32 @@ jobs:
             || github.event.workflow_run.pull_requests[0].number != null)) }}
     # A handful of API calls: runner-queue time, not the work, dominates how
     # long an approval takes to merge. Route to the persistent ECS pool and
-    # keep hosted as the kill-switch fallback, like the triage jobs.
+    # keep hosted as the kill-switch fallback, like the triage jobs. The
+    # kill-switch only affects events that land after the flag flips; a dry
+    # label (zero registered ecs-qwen runners) leaves already-queued runs
+    # stuck, so recovery is cancel + re-run — the required check will not
+    # self-heal.
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     steps:
+      - name: 'Restore workspace ownership'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          set -uo pipefail
+          RUNNER_UID="$(id -u)"
+          RUNNER_GID="$(id -g)"
+          if [ "$RUNNER_UID" != "0" ]; then
+            chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chown -R "$RUNNER_UID:$RUNNER_GID" "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace ownership; checkout may fail on leftover root-owned files"
+          fi
+          chmod -R u+rwX "$GITHUB_WORKSPACE" 2>/dev/null || sudo -n chmod -R u+rwX "$GITHUB_WORKSPACE" || echo "::warning::could not restore workspace write permissions; checkout may fail on leftover read-only files"
+
+      - name: 'Recreate runner Git metadata'
+        if: "${{ runner.environment == 'self-hosted' }}"
+        run: |-
+          rm -rf -- "$GITHUB_WORKSPACE/.git"
+          echo "GIT_CONFIG_GLOBAL=/dev/null" >> "${GITHUB_ENV}"
+          echo "GIT_CONFIG_SYSTEM=/dev/null" >> "${GITHUB_ENV}"
+
       - name: 'Checkout trusted scripts'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
         with:

@@ -22,7 +22,7 @@ Qwen Triage 在默认分支接收 GitHub PR 事件，并调用同一提交中的
 
 ## 信任边界
 
-Actions 事件策略和 main 分支规则集继续生效。特权 job 沿用原有 runner 和令牌权限，生命周期调用只接收所需的具名密钥。入口直接传递 GitHub 的事件上下文，不接收 PR workflow 的制品或调度载荷。Approval gate 检出默认分支。评审沿用现有的 fork 预检、runner 路由和发布门控。清理使用原始关闭事件，验证取消流程会排除自身运行。
+Actions 事件策略和 main 分支规则集继续生效。特权 job 保留原有令牌权限，生命周期调用只接收所需的具名密钥。Approval gate 及其评审信号现改在维护者提供的 ECS 池上运行，受 `MAINTAINER_ECS_RUNNER_DISABLED` 开关控制（回落 hosted），并采用与其他池上持有凭据的 job 相同的工作区/git 重置和固定 `gh` 配置。入口直接传递 GitHub 的事件上下文，不接收 PR workflow 的制品或调度载荷。Approval gate 检出默认分支。评审沿用现有的 fork 预检、runner 路由和发布门控。清理使用原始关闭事件，验证取消流程会排除自身运行。
 
 ### Triage 授权
 

@@ -31,11 +31,12 @@ jobs:
         || ((github.event.review.state == 'approved'
             || github.event.review.state == 'changes_requested')
           && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association)) }}
-    # The `if:` above already limited this job to collaborator reviews; this
-    # guard additionally trusts the PR head before leaving hosted — an in-repo
-    # head or a fork head whose author is OWNER/MEMBER/COLLABORATOR. An
-    # untrusted fork author, or a deleted fork (head.repo absent), stays hosted.
-    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
+    # Independent of the reviewer `if:` above (dismissals bypass the
+    # reviewer-association test): this guard trusts the PR head before leaving
+    # hosted — an in-repo head, or a present fork head whose author is
+    # OWNER/MEMBER/COLLABORATOR. An untrusted fork author, or a deleted fork
+    # (head.repo absent), stays hosted.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event.pull_request.head.repo.full_name == github.repository || (github.event.pull_request.head.repo.full_name != null && contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association)))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     steps:
       - name: 'Signal reviewed PR'
