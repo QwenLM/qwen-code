@@ -4631,6 +4631,12 @@ export class ExtensionManager {
             cwd,
           );
           warnings.push(...error.warnings);
+          // The artifact is committed and loaded even when the install reports
+          // warnings; record it so callers do not report an empty sync.
+          const committedExtension = this.getAllLoadedExtensions().find(
+            (extension) => extension.id === expectedId,
+          );
+          if (committedExtension) installed.push(committedExtension);
           continue;
         }
         if (extension.id !== expectedId) {

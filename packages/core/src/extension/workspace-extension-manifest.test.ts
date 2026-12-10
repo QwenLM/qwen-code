@@ -910,7 +910,7 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
 
     try {
       const synced = await mgrWorktree.syncWorkspaceExtensions();
-      expect(synced.installed.map(({ name }) => name)).toEqual(['bar']);
+      expect(synced.installed.map(({ name }) => name)).toEqual(['foo', 'bar']);
       expect(synced.warnings).toEqual(warnings);
       const { extensions } = await mgrWorktree.getExtensionStoreSnapshot();
       const policies = Object.values(extensions);
@@ -921,6 +921,63 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       expect(
         policies.find(({ name }) => name === 'bar')?.declarationOwned,
       ).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('records every committed-with-warnings extension in the installed result', async () => {
+    const { sourcesDir, wsMain, wsWorktree, makeManager } =
+      await setupHarness();
+    const mgrMain = await makeManager(wsMain);
+    const extensions: WorkspaceExtensionsManifest['extensions'] = {};
+    for (const name of ['foo', 'bar']) {
+      const source = await createLocalSource(sourcesDir, name, '1.0.0');
+      const installed = await install(mgrMain, wsMain, source, 'local-only');
+      extensions[name] = {
+        source: { type: 'local', source },
+        versionKey: installed.installMetadata!.versionKey!,
+      };
+      await mgrMain.uninstallExtension(name, false, wsMain);
+    }
+    await mgrMain.pruneUnusedVersions();
+    await writeWorkspaceExtensionsManifest(wsWorktree, {
+      version: 1,
+      extensions,
+    });
+    const mgrWorktree = await makeManager(wsWorktree);
+    const realInstall = mgrWorktree.installExtension.bind(mgrWorktree);
+    const spy = vi
+      .spyOn(mgrWorktree, 'installExtension')
+      .mockImplementation(async (...args) => {
+        const extension = await realInstall(...args);
+        throw Object.assign(new Error('Committed with warnings'), {
+          code: 'extension_committed_with_warnings',
+          committed: true,
+          identity: { id: extension.id, name: extension.name },
+          warnings: [
+            {
+              code: 'extension_runtime_refresh_failed',
+              error: `simulated failure for ${extension.name}`,
+            },
+          ],
+        });
+      });
+
+    try {
+      const synced = await mgrWorktree.syncWorkspaceExtensions();
+      expect(synced.installed.map(({ name }) => name)).toEqual(['foo', 'bar']);
+      expect(synced.alreadyPresent).toEqual([]);
+      expect(synced.warnings).toEqual([
+        {
+          code: 'extension_runtime_refresh_failed',
+          error: 'simulated failure for foo',
+        },
+        {
+          code: 'extension_runtime_refresh_failed',
+          error: 'simulated failure for bar',
+        },
+      ]);
     } finally {
       spy.mockRestore();
     }
