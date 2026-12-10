@@ -38,7 +38,6 @@ import {
   SessionStorageEntryError,
   SessionTranscriptChangedError,
   SessionTranscriptIdentityUnavailableError,
-  SESSION_TRANSCRIPT_MAX_LIMIT,
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
   SessionTranscriptCursorCodec,
   SessionTranscriptReader,
@@ -92,7 +91,6 @@ import {
   translateAndCheckAbsoluteWorkspacePath,
 } from '@qwen-code/acp-bridge/workspacePaths';
 import {
-  isReservedLiveSessionSource,
   isReservedStandaloneSessionSource,
   readLoadableConversationSession,
   readLoadableLiveConversationMetadata,
@@ -149,6 +147,12 @@ import {
   parseTranscriptRecordBoundaryQuery,
   parseTranscriptTurnAnchorQuery,
 } from './session-transcript-query.js';
+import {
+  parseOptionalApprovalMode,
+  parseReplayMode,
+  parseRequestedSessionSource,
+  parseSessionRestoreFields,
+} from './session-request-parsers.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import type { LoadAdmissionSnapshot } from '../load-admission.js';
 import {
@@ -652,49 +656,6 @@ function sendSessionOrganizationError(res: Response, err: unknown): boolean {
   return true;
 }
 
-function parseHistoryPageSize(
-  body: Record<string, unknown>,
-  res: Response,
-): number | undefined | null {
-  const value = body['historyPageSize'];
-  if (value === undefined) return undefined;
-  if (
-    !Number.isSafeInteger(value) ||
-    (value as number) < 1 ||
-    (value as number) > SESSION_TRANSCRIPT_MAX_LIMIT
-  ) {
-    res.status(400).json({
-      error: `\`historyPageSize\` must be between 1 and ${SESSION_TRANSCRIPT_MAX_LIMIT}`,
-      code: 'invalid_transcript_limit',
-      maxLimit: SESSION_TRANSCRIPT_MAX_LIMIT,
-    });
-    return null;
-  }
-  return value as number;
-}
-
-function parseReplayMode(
-  body: Record<string, unknown>,
-  res: Response,
-  key: 'liveReplayMode' | 'compactedReplayMode' | 'eventDetailMode',
-): 'full' | 'summary' | undefined | null {
-  const value = body[key];
-  if (value === undefined) return undefined;
-  if (value !== 'full' && value !== 'summary') {
-    res.status(400).json({
-      error: `\`${key}\` must be \`full\` or \`summary\``,
-      code:
-        key === 'liveReplayMode'
-          ? 'invalid_live_replay_mode'
-          : key === 'compactedReplayMode'
-            ? 'invalid_compacted_replay_mode'
-            : 'invalid_event_detail_mode',
-    });
-    return null;
-  }
-  return value;
-}
-
 function workspaceTranscriptCursorExceedsLimit(
   cursor: string,
   maxBytes = WORKSPACE_TRANSCRIPT_CURSOR_MAX_BYTES,
@@ -725,115 +686,6 @@ function shouldPreserveTranscriptResolutionError(err: unknown): boolean {
     err instanceof SessionConflictError ||
     err instanceof SessionNotFoundError
   );
-}
-
-function parseOptionalApprovalMode(
-  body: Record<string, unknown>,
-  res: Response,
-): ApprovalMode | undefined | null {
-  const rawApprovalMode = body['approvalMode'];
-  if (rawApprovalMode === undefined) {
-    return undefined;
-  }
-  if (
-    typeof rawApprovalMode !== 'string' ||
-    !APPROVAL_MODES.includes(rawApprovalMode as ApprovalMode)
-  ) {
-    res.status(400).json({
-      error: '`approvalMode` must be a known approval mode when provided',
-      code: 'invalid_approval_mode',
-      allowed: APPROVAL_MODES,
-    });
-    return null;
-  }
-  return rawApprovalMode as ApprovalMode;
-}
-
-function parseRequestedSessionSource(
-  body: Record<string, unknown>,
-  res: Response,
-): { sourceType?: string; sourceId?: string } | null {
-  // Agent sessions are created by the session-agents orchestrator
-  // in-process, never through this route. Accepting the source here would let
-  // a client relabel a session it restores so a real run is sent into it.
-  if (
-    body['sourceType'] === AGENT_HOST_SESSION_SOURCE_TYPE ||
-    body['sourceType'] === AGENT_SESSION_SOURCE_TYPE
-  ) {
-    res.status(400).json({
-      error:
-        'The requested session source is reserved for daemon-owned agent sessions.',
-      code: 'reserved_session_source',
-    });
-    return null;
-  }
-  if (
-    isReservedStandaloneSessionSource({
-      sourceType:
-        typeof body['sourceType'] === 'string' ? body['sourceType'] : undefined,
-    })
-  ) {
-    res.status(400).json({
-      error:
-        'The requested session source is reserved for daemon-owned standalone sessions.',
-      code: 'reserved_session_source',
-    });
-    return null;
-  }
-  const source = parseSessionSource(body['sourceType'], body['sourceId']);
-  if ('error' in source) {
-    res.status(400).json({
-      error: source.error,
-      code: 'invalid_session_source',
-    });
-    return null;
-  }
-  if (isReservedLiveSessionSource(source)) {
-    res.status(400).json({
-      error:
-        'The requested session source is reserved for daemon-owned Live Voice sessions.',
-      code: 'reserved_session_source',
-    });
-    return null;
-  }
-  return source;
-}
-
-function parseSessionRestoreFields(
-  req: Request,
-  res: Response,
-  body: Record<string, unknown>,
-  action: 'load' | 'resume',
-): ParsedSessionRestoreFields | null {
-  const approvalMode = parseOptionalApprovalMode(body, res);
-  if (approvalMode === null) return null;
-  const historyPageSize =
-    action === 'load' ? parseHistoryPageSize(body, res) : undefined;
-  if (historyPageSize === null) return null;
-  // Resume restores the full journal and neither uses nor rejects load-only
-  // replay fields (see restore-request-fields.ts).
-  const liveReplayMode =
-    action === 'load'
-      ? parseReplayMode(body, res, 'liveReplayMode')
-      : undefined;
-  if (liveReplayMode === null) return null;
-  const compactedReplayMode =
-    action === 'load'
-      ? parseReplayMode(body, res, 'compactedReplayMode')
-      : undefined;
-  if (compactedReplayMode === null) return null;
-  const restoreSource = parseRequestedSessionSource(body, res);
-  if (restoreSource === null) return null;
-  const clientId = parseClientIdHeader(req, res);
-  if (clientId === null) return null;
-  return {
-    approvalMode,
-    historyPageSize,
-    liveReplayMode,
-    compactedReplayMode,
-    restoreSource,
-    clientId,
-  };
 }
 
 export type ResolveSubagentSessionRuntime = (
