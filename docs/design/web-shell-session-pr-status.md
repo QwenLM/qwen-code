@@ -2,7 +2,7 @@
 
 [English](web-shell-session-pr-status.md) | [简体中文](web-shell-session-pr-status.zh-CN.md)
 
-Status: implemented and locally verified on 2026-12-10. The installed global `qwen` 0.29.8 gap was reproduced before the change. Focused tests, existing App tests, desktop and mobile browser checks, and the repository build/typecheck/bundle pipeline passed. The remaining explicitly unexecuted late-response scenario and Linux-WebKit-versus-real-iOS limits are recorded in `.qwen/e2e-tests/web-shell-session-pr-status.md`. No commit or PR has been created.
+Status: implemented and locally verified on 2026-12-10. The installed global `qwen` 0.29.8 gap was reproduced before the change. Focused tests, existing App tests, desktop and mobile browser checks, and the repository build/typecheck/bundle pipeline passed. The remaining explicitly unexecuted late-response scenario and Linux-WebKit-versus-real-iOS limits are recorded in `.qwen/e2e-tests/web-shell-session-pr-status.md`. The completed feature and Merged-main verification were published in [PR #19800](https://github.com/QwenLM/qwen-code/pull/19800); its separate [verification report](https://github.com/QwenLM/qwen-code/pull/19800#issuecomment-7577535432) records the exact checks, screenshots, and disclosed platform limits.
 
 ## Problem and current state
 

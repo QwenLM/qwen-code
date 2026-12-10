@@ -2,7 +2,7 @@
 
 [English](web-shell-session-pr-status.md) | [简体中文](web-shell-session-pr-status.zh-CN.md)
 
-状态：2026-12-10 已实现并在本地验证。改动前已在全局安装的 `qwen` 0.29.8 Web Shell 复现缺口。聚焦单测、既有 App 测试、桌面和移动浏览器验证、仓库 build/typecheck/bundle 均通过。尚未单独执行的迟到响应场景与 Linux WebKit 不等于真实 iOS 的边界详见 `.qwen/e2e-tests/web-shell-session-pr-status.md`。尚未提交或创建 PR。
+状态：2026-12-10 已实现并在本地验证。改动前已在全局安装的 `qwen` 0.29.8 Web Shell 复现缺口。聚焦单测、既有 App 测试、桌面和移动浏览器验证、仓库 build/typecheck/bundle 均通过。尚未单独执行的迟到响应场景与 Linux WebKit 不等于真实 iOS 的边界详见 `.qwen/e2e-tests/web-shell-session-pr-status.md`。已完成的功能和合并最新 main 后的验证已发布于 [PR #19800](https://github.com/QwenLM/qwen-code/pull/19800)；独立[验证报告](https://github.com/QwenLM/qwen-code/pull/19800#issuecomment-7577535432)记录了逐项执行结果、截图及已声明的平台验证边界。
 
 ## 问题与现状
 
