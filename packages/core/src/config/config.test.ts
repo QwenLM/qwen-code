@@ -11220,6 +11220,7 @@ describe('Server Config (config.ts)', () => {
     const { newChatsDir, from, to } = sessionArtifacts(config, [
       '.jsonl',
       '.prompt-time.json',
+      '.recency.json',
       '.runtime.json',
       '.worktree.json',
       '.pr.json',
