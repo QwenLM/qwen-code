@@ -3888,74 +3888,95 @@ describe('serve fast path environment bootstrap', () => {
     }
   });
 
-  it('does not load core barrel, settings, server, or channel runtime before listen when deferRuntimeUntilFirstHealth is enabled', async () => {
-    const qwenHome = useTempQwenHome();
-    tempWorkspace = realpathSync(
-      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-prelisten-guard-')),
-    );
-    const logBaseDir = join(qwenHome, 'debug');
-    const previousExitCode = process.exitCode;
-    const loadedForbidden: string[] = [];
-    const forbiddenModules = [
-      '@qwen-code/qwen-code-core',
-      '../config/settings.js',
-      './server.js',
-      '../commands/channel/runtime.js',
-    ] as const;
-
-    vi.resetModules();
-    for (const specifier of forbiddenModules) {
-      vi.doMock(specifier, () => {
-        loadedForbidden.push(specifier);
-        throw new Error(
-          `Forbidden pre-listen module imported before listen(): ${specifier}`,
-        );
-      });
-    }
-
-    let handle: runQwenServeModule.RunHandle | undefined;
-    try {
-      const { runQwenServe: freshRunQwenServe } = await import(
-        './run-qwen-serve.js'
+  // Repeated --workspace is the shape this PR newly routes onto the fast path,
+  // and it takes pre-listen branches (multi-workspace capability gating,
+  // channel workspace grouping) the single-workspace arm never executes.
+  it.each([
+    ['single workspace', false],
+    ['repeated --workspace', true],
+  ])(
+    'does not load core barrel, settings, server, or channel runtime before listen (%s)',
+    async (_label, multiWorkspace) => {
+      const qwenHome = useTempQwenHome();
+      tempWorkspace = realpathSync(
+        mkdtempSync(join(os.tmpdir(), 'qws-fast-path-prelisten-guard-')),
       );
-      handle = await freshRunQwenServe(
-        {
-          port: 0,
-          hostname: '127.0.0.1',
-          mode: 'http-bridge',
-          workspace: tempWorkspace,
-          maxSessions: 1,
-          serveWebShell: false,
-        },
-        {
-          bootSettings: {},
-          daemonLogBaseDir: logBaseDir,
-          installSignalHandlers: false,
-          resolveOnListen: true,
-          deferRuntimeUntilFirstHealth: true,
-          runtimeStartupTimeoutMs: 0,
-        },
-      );
-      void handle.runtimeReady.catch(() => undefined);
+      const secondaryWorkspace = multiWorkspace
+        ? realpathSync(
+            mkdtempSync(
+              join(os.tmpdir(), 'qws-fast-path-prelisten-guard-second-'),
+            ),
+          )
+        : undefined;
+      const logBaseDir = join(qwenHome, 'debug');
+      const previousExitCode = process.exitCode;
+      const loadedForbidden: string[] = [];
+      const forbiddenModules = [
+        '@qwen-code/qwen-code-core',
+        '../config/settings.js',
+        './server.js',
+        '../commands/channel/runtime.js',
+      ] as const;
 
-      expect(loadedForbidden).toEqual([]);
-
-      const healthRes = await fetch(`${handle.url}/health`);
-      expect(healthRes.status).toBe(200);
-      expect(await healthRes.json()).toEqual({ status: 'ok' });
-      expect(loadedForbidden).toEqual([]);
-
-      await handle.close();
-      handle = undefined;
-    } finally {
-      if (handle) {
-        await handle.close().catch(() => undefined);
-      }
-      for (const specifier of forbiddenModules) {
-        vi.doUnmock(specifier);
-      }
       vi.resetModules();
-      process.exitCode = previousExitCode;
-    }
-  });
+      for (const specifier of forbiddenModules) {
+        vi.doMock(specifier, () => {
+          loadedForbidden.push(specifier);
+          throw new Error(
+            `Forbidden pre-listen module imported before listen(): ${specifier}`,
+          );
+        });
+      }
+
+      let handle: runQwenServeModule.RunHandle | undefined;
+      try {
+        const { runQwenServe: freshRunQwenServe } = await import(
+          './run-qwen-serve.js'
+        );
+        handle = await freshRunQwenServe(
+          {
+            port: 0,
+            hostname: '127.0.0.1',
+            mode: 'http-bridge',
+            workspace: secondaryWorkspace
+              ? [tempWorkspace, secondaryWorkspace]
+              : tempWorkspace,
+            maxSessions: 1,
+            serveWebShell: false,
+          },
+          {
+            bootSettings: {},
+            daemonLogBaseDir: logBaseDir,
+            installSignalHandlers: false,
+            resolveOnListen: true,
+            deferRuntimeUntilFirstHealth: true,
+            runtimeStartupTimeoutMs: 0,
+          },
+        );
+        void handle.runtimeReady.catch(() => undefined);
+
+        expect(loadedForbidden).toEqual([]);
+
+        const healthRes = await fetch(`${handle.url}/health`);
+        expect(healthRes.status).toBe(200);
+        expect(await healthRes.json()).toEqual({ status: 'ok' });
+        expect(loadedForbidden).toEqual([]);
+
+        await handle.close();
+        handle = undefined;
+      } finally {
+        if (handle) {
+          await handle.close().catch(() => undefined);
+        }
+        for (const specifier of forbiddenModules) {
+          vi.doUnmock(specifier);
+        }
+        vi.resetModules();
+        process.exitCode = previousExitCode;
+        if (secondaryWorkspace) {
+          rmSync(secondaryWorkspace, { recursive: true, force: true });
+        }
+      }
+    },
+  );
 });

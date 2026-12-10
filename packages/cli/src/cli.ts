@@ -666,9 +666,13 @@ export async function runCliEntry(
   if (route === 'serve' || route === 'default') {
     // The bin launcher only enables the cache for its in-process fast paths;
     // direct `node dist/cli.js serve` and default CLI launches pay for
-    // compiling every loaded chunk on each start without it.
+    // compiling every loaded chunk on each start without it. Publishing the
+    // directory also lets the ACP/tool children they spawn reuse the cache.
     const { default: nodeModule } = await import('node:module');
-    nodeModule.enableCompileCache?.();
+    const { enableCompileCacheForEntry } = await import(
+      './config/compile-cache.js'
+    );
+    enableCompileCacheForEntry(nodeModule);
   }
 
   if (route === 'serve') {

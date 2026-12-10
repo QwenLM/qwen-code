@@ -172,15 +172,14 @@ import {
   SERVE_CAPABILITY_REGISTRY,
 } from './capabilities.js';
 import { reclaimDetachedSessionsUnderMemoryPressure } from './daemon-memory-pressure.js';
-import { isNativeDirectoryPickerAvailable } from './native-directory-picker.js';
 import {
   getGitAvailability,
   primeGitAvailability,
 } from './git-availability.js';
 import {
-  isLocalPathOpenAvailable,
-  isLocalTerminalAvailable,
-} from './local-path-open.js';
+  createHostCapabilitiesProbe,
+  type HostCapabilities,
+} from './host-capabilities.js';
 import {
   EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
@@ -2529,12 +2528,6 @@ function sessionPromptSettledCloseGraceMs(value: number | undefined): number {
     : DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS;
 }
 
-type HostCapabilities = {
-  nativeDirectoryPickerAvailable: boolean;
-  localPathOpenAvailable: boolean;
-  localTerminalOpenAvailable: boolean;
-};
-
 function currentServeFeaturesForRunQwenServe(
   opts: ServeOptions,
   sessionShellCommandEnabled: boolean,
@@ -3205,8 +3198,12 @@ function createDelegatingServeApp(
           (await Promise.resolve(options.isPreAuthRequest?.(req)).catch(
             () => false,
           )) === true;
+        let webhookPassed = false;
         if (!preAuthExempted) {
-          if (webhookAuth && !(await webhookAuth(req, res))) return;
+          if (webhookAuth) {
+            webhookPassed = await webhookAuth(req, res);
+            if (!webhookPassed) return;
+          }
           if (authGate && !runSynchronousRequestGate(authGate, req, res, next))
             return;
         }
@@ -3217,10 +3214,11 @@ function createDelegatingServeApp(
         try {
           await options.runtimeReady;
         } catch {
-          if (preAuthExempted) {
+          if (preAuthExempted || webhookPassed) {
             // The bootstrap app serves the failure envelope only behind its
-            // bearer gate, which a pre-auth navigation cannot pass — answer
-            // here so the browser sees the startup failure, not a 401.
+            // bearer gate, which neither a pre-auth navigation nor a
+            // secret-authenticated webhook can pass — answer here so the
+            // caller sees the startup failure, not a 401.
             res.status(503).json(RUNTIME_STARTUP_FAILED_ENVELOPE);
             return;
           }
@@ -5530,13 +5528,7 @@ async function runQwenServeImpl(
     return { bootTrustSnapshot, trustedWorkspace };
   };
 
-  let hostCapabilitiesCache: HostCapabilities | undefined;
-  const getHostCapabilities = (): HostCapabilities =>
-    (hostCapabilitiesCache ??= {
-      nativeDirectoryPickerAvailable: isNativeDirectoryPickerAvailable(),
-      localPathOpenAvailable: isLocalPathOpenAvailable(),
-      localTerminalOpenAvailable: isLocalTerminalAvailable(),
-    });
+  const getHostCapabilities = createHostCapabilitiesProbe();
 
   const buildRuntime = async (): Promise<{
     app: Application;

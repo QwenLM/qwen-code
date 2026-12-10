@@ -69,11 +69,11 @@
 - **不在 `listen()` 时投机预取运行时 chunk：** 监听瞬间立即求值运行时模块图会与首次 `/health` 争抢主线程，破坏延迟启动隔离不变量。保留 `50 ms` 的 post-health 窗口可确保首次 `/health` 维持 25 ms 以内响应。
 - **在异步路径 `await getGitAvailability()` 而非在未落定时暂返 `false`：** bootstrap 的 `/capabilities` 与 `/daemon/status` 原本就是异步路由，`await` 单飞中的异步探测既不阻塞事件循环与 `listen()`，又能彻底杜绝 `git_workspace_clone` 瞬时误报。
 - **多工作区无 `/health` 场景下的 `listenToReadyMs` 权衡：** 修复前 23 工作区会退回 yargs 慢路径（`deferRuntimeUntilFirstHealth: false`），监听时立即构建运行时，代价是 `processToListenMs` 达 671–1,445 ms 且首次 `/health` 被阻塞至 260 ms；修复后 23 工作区命中 fast-path，`processToListenMs` 下降 47.5–62.0%，启动器探测 `/health` 场景下首次 `/health` 从 260.3 ms 降至 16.6 ms（且 `spawnToReadyMs` 也下降 15.1%）；仅在完全无 `/health` 探活的手动启动下会按设计等待 500 ms fallback 窗口。
-- **满足 TS 文件行数棘轮：** 将三项宿主能力收敛为 `HostCapabilities` 对象并将 `loadChannelWebhookConfigRuntime()` 归位至 `deferred-channel-webhook-auth.ts` 后，`run-qwen-serve.ts` 降至 12,340 行（低于上限 12,343），`server.ts` 维持 4,992 行（低于上限 5,001）。
+- **满足 TS 文件行数棘轮：** 将三项宿主能力收敛为 `HostCapabilities` 对象并将 `loadChannelWebhookConfigRuntime()` 归位至 `deferred-channel-webhook-auth.ts` 后，`run-qwen-serve.ts` 为 12,343 行——恰好等于其 12,343 上限、零余量；`server.ts` 维持 4,992 行（低于上限 5,001）。棘轮判据是 `lines > ceiling`，因此再加一行即失败。下文第 2 轮改动重新腾出了余量。
 
 ## 约束与风险
 
-- **TS 文件行数棘轮（`scripts/ts-file-size-ratchet.json`）：** `run-qwen-serve.ts`（上限 12,343）与 `server.ts`（上限 5,001）均受棘轮约束；实测分别为 12,340 与 4,992 行，全仓 0 违例。
+- **TS 文件行数棘轮（`scripts/ts-file-size-ratchet.json`）：** `run-qwen-serve.ts`（上限 12,343）与 `server.ts`（上限 5,001）均受棘轮约束，且上限只降不升。首个受审 head 实测为 12,343（等于上限、零余量）与 4,992 行；第 2 轮改动后为 12,335 与 4,992 行，全仓 0 违例。
 - **快速路径 bundle 闭包守卫（`scripts/check-serve-fast-path-bundle.js`）：** `deferred-channel-webhook-auth.ts` 仅静态依赖轻量模块（`node:crypto`、`@qwen-code/channel-base`、`stdioHelpers.js`）并动态导入 `commands/channel/runtime.ts`，已在 `DEV=true npm run bundle` 下通过闭包检查。
 - **Core subpath 迁移对单测 mock 的耦合：** 将 `channel/runtime.ts` 与 `channel/pidfile.ts` 迁出 core 根 barrel 后，同步更新了 `runtime.test.ts` 与 `pidfile.test.ts` 的 subpath mock；全部 37 个 channel 测试文件（803 条用例）均已运行通过。
 
@@ -130,3 +130,27 @@
 - [x] `git` 可用性探测在监听后非阻塞异步预热，异步 `/capabilities`、`/daemon/status` 与运行时共享结果，四项宿主能力探测全部透传复用至 `createServeApp()`。
 - [x] `FAST_PATH_RUNTIME_START_FALLBACK_MS` 收紧至 `500 ms`，全部既有延迟运行时测试通过。
 - [x] build、bundle、fast-path 闭包守卫、typecheck、lint、format、`ts-file-size-ratchet`、单测及双臂交错 A/B 基准全部通过。
+
+## 第 2 轮 — 评审跟进
+
+九条评审意见全部在本 PR 内落地：两条改变行为，一条修正本文档，六条补齐「回归能全绿通过」的覆盖缺口。
+
+**行为改动**
+
+- **编译缓存传递到子进程。** 第一轮丢弃了 `enableCompileCache()` 的返回值，因此直接 `node dist/cli.js serve` 只缓存了父进程，它派生的每个 ACP/工具子进程仍要重新编译整个模块图。`config/compile-cache.ts` 新增的 `enableCompileCacheForEntry()` 复刻 `scripts/cli-entry.js` 的启动器门控：仅当本次调用确实启用了缓存、返回了目录、且 `NODE_COMPILE_CACHE` 未设置时，才发布 `QWEN_CODE_PENDING_COMPILE_CACHE`；既有 `publishPendingCompileCache()` 消费方再把它转成子进程的 `NODE_COMPILE_CACHE`。该环境变量名现在只有一个归属方，不再出现第三处字面量副本。
+- **已通过密钥鉴权的 webhook 看到启动失败而非 401。** 延迟运行时 reject 时，已通过密钥校验的 webhook POST 会落到 bootstrap 的 bearer 墙上拿到 `401`，等于告诉一个凭证正确的 provider「你的凭证错了」。委托应用现在记录 `webhookPassed`，并与相邻的 pre-auth 分支完全一致地返回 `503` 与 `RUNTIME_STARTUP_FAILED_ENVELOPE`。bearer 已鉴权的请求仍然落到 bootstrap 应用，以保留其 host/CORS 门控。
+
+**棘轮余量**
+
+`run-qwen-serve.ts` 恰好停在 12,343 上限，webhook 修复无处可加。三项宿主探测及其单次运行缓存已移入 `serve/host-capabilities.ts`（`createHostCapabilitiesProbe()`），静态闭包不变——两个探测模块本来就在闭包内。该文件现为 12,335 行，低于上限 8 行；`server.ts` 维持 4,992 行。
+
+**覆盖补齐**
+
+- 预监听导入守卫同时跑单工作区与重复 `--workspace` 两臂，多工作区预监听分支也被钉住。
+- 编译缓存用例覆盖 `default` 路由、显式 `NODE_COMPILE_CACHE`、以及非 `ENABLED` 状态；在尚无 `module.enableCompileCache` 的 Node 22.0.x 上显式跳过而非静默全绿。
+- webhook 鉴权补齐「响应已提交」（`headersSent`、`writableEnded`）两臂，以及 loader 失败清理后重试与单飞共享。
+- `loadChannelsFromExtensions()` 用真实的扩展声明插件、不可解析入口、非激活/无 channel 扩展、以及扩展管理器失败四种情形驱动。
+- 新增无 git 宿主臂，断言两个 bootstrap 信封都不广告 `git_workspace_clone`。
+- 探针复用用例让 `git` 探测在 `listen()` 返回后才落定，因此把预热改成 await 或移到 `listen()` 之前会挂住启动而不是全绿。
+
+**文档更正：** 第一轮把 `run-qwen-serve.ts` 写成 12,340 行；该 head 的实测值是 12,343——等于上限而非低于上限。两个语言版本均已在上文更正。

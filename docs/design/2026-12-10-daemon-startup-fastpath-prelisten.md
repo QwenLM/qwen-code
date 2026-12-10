@@ -187,14 +187,18 @@ serve` launches that matched the fast path never enabled Node's compile
 - **TS file-size ratchet compliance:** Consolidating the three host capability
   booleans into `HostCapabilities` and co-locating
   `loadChannelWebhookConfigRuntime()` in `deferred-channel-webhook-auth.ts`
-  brings `run-qwen-serve.ts` to 12,340 lines (below the 12,343 ceiling) and
-  keeps `server.ts` at 4,992 lines (below the 5,001 ceiling).
+  brought `run-qwen-serve.ts` to 12,343 lines — exactly at its 12,343 pin, with
+  no headroom — and kept `server.ts` at 4,992 lines (below the 5,001 ceiling).
+  The ratchet compares `lines > ceiling`, so the first added line would fail.
+  Round 2 below buys that headroom back.
 
 ## Constraints & Risks
 
 - **File-size ratchet (`scripts/ts-file-size-ratchet.json`):** Both
   `run-qwen-serve.ts` (ceiling 12,343) and `server.ts` (ceiling 5,001) are
-  pinned. Verified at 12,340 and 4,992 lines respectively.
+  pinned, and ceilings only ever go down. At the first reviewed head they
+  measured 12,343 (at the pin, zero headroom) and 4,992 lines; after round 2
+  they measure 12,335 and 4,992.
 - **Fast-path bundle closure check (`scripts/check-serve-fast-path-bundle.js`):**
   `deferred-channel-webhook-auth.ts` statically imports only lightweight modules
   (`node:crypto`, `@qwen-code/channel-base`, `stdioHelpers.js`) and loads
@@ -283,3 +287,59 @@ capability and synchronous `git` probes.
       deferred-runtime tests passing.
 - [x] Build, bundle, fast-path bundle check, typecheck, lint, format,
       `ts-file-size-ratchet`, unit tests, and interleaved A/B benchmarks all pass.
+
+## Round 2 — review follow-ups
+
+Nine review findings landed in this PR. Two change behaviour, one corrects this
+document, and six close coverage gaps that let a regression pass green.
+
+**Behaviour**
+
+- **Compile cache reaches spawned children.** The first round discarded
+  `enableCompileCache()`'s result, so a direct `node dist/cli.js serve` cached
+  only the parent while every ACP/tool child recompiled the graph.
+  `enableCompileCacheForEntry()` in `config/compile-cache.ts` now mirrors the
+  launcher gate in `scripts/cli-entry.js` and publishes
+  `QWEN_CODE_PENDING_COMPILE_CACHE` only when this call enabled the cache, a
+  directory was returned, and `NODE_COMPILE_CACHE` is unset. The existing
+  `publishPendingCompileCache()` consumers turn that into `NODE_COMPILE_CACHE`
+  for children. The env key now has one owner instead of a third literal copy.
+- **A secret-authenticated webhook sees the startup failure, not a 401.** When
+  the deferred runtime rejected, a webhook POST that had already passed the
+  secret check fell through to the bootstrap bearer wall and got `401`, telling
+  a correctly authenticated provider its credentials were wrong. The delegating
+  app now tracks `webhookPassed` and answers `503` with
+  `RUNTIME_STARTUP_FAILED_ENVELOPE`, exactly as the adjacent pre-auth branch
+  does. Bearer-authenticated requests still fall through to the bootstrap app
+  so its host/CORS gates keep running.
+
+**Ratchet headroom**
+
+`run-qwen-serve.ts` sat exactly at its 12,343 pin, so the webhook fix had no
+room. The three host probes and their per-run cache moved into
+`serve/host-capabilities.ts` (`createHostCapabilitiesProbe()`), which keeps the
+same static closure — both probe modules were already in it. The file is now
+12,335 lines, 8 below the pin; `server.ts` stays at 4,992.
+
+**Coverage**
+
+- The pre-listen import guard runs for both a single workspace and repeated
+  `--workspace`, so the multi-workspace pre-listen branches are pinned too.
+- The compile-cache test covers the `default` route, an explicit
+  `NODE_COMPILE_CACHE`, and a non-`ENABLED` status, and skips visibly on Node
+  22.0.x where `module.enableCompileCache` does not exist yet.
+- The webhook authenticator has arms for an already-committed response
+  (`headersSent`, `writableEnded`) and for the loader's reject-clearing retry
+  and single-flight sharing.
+- `loadChannelsFromExtensions()` is exercised with a real extension-declared
+  plugin, an unresolvable entry, inactive/channel-less extensions, and a failing
+  extension manager.
+- A git-less host arm asserts neither bootstrap envelope advertises
+  `git_workspace_clone`.
+- The probe-reuse test holds the `git` probe pending until after `listen()`
+  resolves, so awaiting or moving the prime before `listen()` hangs the boot
+  instead of passing.
+
+**Documented correction:** the first round reported 12,340 lines for
+`run-qwen-serve.ts`; the measured value at that head was 12,343 — at the pin,
+not below it. Both language versions are corrected above.

@@ -5,7 +5,7 @@
  */
 
 import type { Request, Response } from 'express';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createDeferredChannelWebhookAuth,
   isChannelWebhookRequest,
@@ -25,12 +25,14 @@ function createMockRequest(
   } as unknown as Request;
 }
 
-function createMockResponse() {
+function createMockResponse(
+  flags: { headersSent?: boolean; writableEnded?: boolean } = {},
+) {
   const json = vi.fn();
   const status = vi.fn().mockReturnValue({ json });
   const res = {
-    headersSent: false,
-    writableEnded: false,
+    headersSent: flags.headersSent ?? false,
+    writableEnded: flags.writableEnded ?? false,
     status,
   } as unknown as Response;
   return { res, status, json };
@@ -154,5 +156,93 @@ describe('deferred-channel-webhook-auth', () => {
     } finally {
       stderrSpy.mockRestore();
     }
+  });
+
+  // The 401 write happens after an await, so a response already committed by
+  // someone else must be left alone instead of throwing ERR_HTTP_HEADERS_SENT.
+  it.each([
+    ['headersSent', { headersSent: true }],
+    ['writableEnded', { writableEnded: true }],
+  ])(
+    'drops the 401 silently when the response is already committed (%s)',
+    async (_label, flags) => {
+      const auth = createDeferredChannelWebhookAuth(
+        () => ({ workspaceCwd: '/tmp/ws' }),
+        vi.fn().mockResolvedValue({
+          loadChannelsConfig: () => ({ dingtalk: {} }),
+          parseChannelWebhookConfig: () => ({
+            sources: { 'github-ci': { secret: 'expected-secret' } },
+          }),
+        }),
+        { warn: vi.fn() },
+      );
+      const committed = createMockResponse(flags);
+
+      await expect(
+        auth(
+          createMockRequest(
+            '/channels/dingtalk/webhooks/github-ci',
+            'wrong-secret',
+          ),
+          committed.res,
+        ),
+      ).resolves.toBe(false);
+      expect(committed.status).not.toHaveBeenCalled();
+      expect(committed.json).not.toHaveBeenCalled();
+    },
+  );
+});
+
+describe('loadChannelWebhookConfigRuntime', () => {
+  afterEach(() => {
+    vi.doUnmock('../commands/channel/runtime.js');
+    vi.doUnmock('../commands/channel/config-utils.js');
+    vi.resetModules();
+  });
+
+  it('clears a rejected load so a later webhook retries instead of pinning the failure', async () => {
+    let attempts = 0;
+    vi.resetModules();
+    vi.doMock('../commands/channel/runtime.js', () => {
+      attempts += 1;
+      if (attempts === 1) throw new Error('chunk missing');
+      return { loadChannelsConfig: () => ({ dingtalk: {} }) };
+    });
+    vi.doMock('../commands/channel/config-utils.js', () => ({
+      parseChannelWebhookConfig: () => ({ sources: {} }),
+    }));
+    const { loadChannelWebhookConfigRuntime: load } = await import(
+      './deferred-channel-webhook-auth.js'
+    );
+
+    // vitest wraps a throwing mock factory, so pin the retry rather than the
+    // wrapper's message.
+    await expect(load()).rejects.toThrow();
+    expect(attempts).toBe(1);
+
+    const runtime = await load();
+    expect(typeof runtime.loadChannelsConfig).toBe('function');
+    expect(typeof runtime.parseChannelWebhookConfig).toBe('function');
+    expect(attempts).toBe(2);
+  });
+
+  it('shares one in-flight load across concurrent callers', async () => {
+    let attempts = 0;
+    vi.resetModules();
+    vi.doMock('../commands/channel/runtime.js', () => {
+      attempts += 1;
+      return { loadChannelsConfig: () => ({}) };
+    });
+    vi.doMock('../commands/channel/config-utils.js', () => ({
+      parseChannelWebhookConfig: () => ({ sources: {} }),
+    }));
+    const { loadChannelWebhookConfigRuntime: load } = await import(
+      './deferred-channel-webhook-auth.js'
+    );
+
+    const [first, second] = await Promise.all([load(), load()]);
+
+    expect(first).toBe(second);
+    expect(attempts).toBe(1);
   });
 });

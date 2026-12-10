@@ -16200,7 +16200,7 @@ describe('runQwenServe runtime startup failures', () => {
     },
   );
 
-  it('reuses bootstrap host capability probes and async git availability across bootstrap and runtime apps', async () => {
+  it('primes git after listen without blocking it and reuses bootstrap host probes', async () => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-host-probe-reuse-')),
     );
@@ -16213,12 +16213,23 @@ describe('runQwenServe runtime startup failures', () => {
     const terminalProbe = vi
       .spyOn(localPathOpen, 'isLocalTerminalAvailable')
       .mockReturnValue(true);
-    const asyncGitProbe = vi
-      .spyOn(gitAvailability, 'getGitAvailability')
-      .mockResolvedValue(true);
+    // A probe that stays pending until the test releases it: awaiting it before
+    // listen() (or moving the prime call there) hangs this boot instead of
+    // returning a handle, which is the regression this pins.
+    let gitSettled = false;
+    let releaseGit!: (value: boolean) => void;
+    const gitProbe = new Promise<boolean>((resolve) => {
+      releaseGit = (value) => {
+        gitSettled = true;
+        resolve(value);
+      };
+    });
     const primeGitProbe = vi
       .spyOn(gitAvailability, 'primeGitAvailability')
-      .mockResolvedValue(true);
+      .mockReturnValue(gitProbe);
+    const asyncGitProbe = vi
+      .spyOn(gitAvailability, 'getGitAvailability')
+      .mockReturnValue(gitProbe);
     const syncGitProbe = vi.spyOn(gitAvailability, 'isGitAvailable');
     const bridge = makeRuntimeBridge();
     vi.spyOn(acpBridge, 'createAcpSessionBridge').mockReturnValue(
@@ -16242,6 +16253,11 @@ describe('runQwenServe runtime startup failures', () => {
     );
 
     try {
+      expect(gitSettled).toBe(false);
+      expect(primeGitProbe).toHaveBeenCalledTimes(1);
+
+      releaseGit(true);
+
       const bootstrapCapabilities = (await (
         await fetch(`${handle.url}/capabilities`)
       ).json()) as { features: string[] };
@@ -16272,11 +16288,147 @@ describe('runQwenServe runtime startup failures', () => {
       expect(pickerProbe).toHaveBeenCalledTimes(1);
       expect(openProbe).toHaveBeenCalledTimes(1);
       expect(terminalProbe).toHaveBeenCalledTimes(1);
-      expect(primeGitProbe).toHaveBeenCalledTimes(1);
       expect(asyncGitProbe).toHaveBeenCalled();
       expect(syncGitProbe).not.toHaveBeenCalled();
     } finally {
+      releaseGit(true);
       await handle.close();
+    }
+  });
+
+  it('omits git_workspace_clone from both bootstrap envelopes on a git-less host', async () => {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-host-no-git-')),
+    );
+    vi.spyOn(gitAvailability, 'getGitAvailability').mockResolvedValue(false);
+    vi.spyOn(gitAvailability, 'primeGitAvailability').mockResolvedValue(false);
+    const bridge = makeRuntimeBridge();
+    vi.spyOn(acpBridge, 'createAcpSessionBridge').mockReturnValue(
+      bridge as ReturnType<typeof acpBridge.createAcpSessionBridge>,
+    );
+
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: tmpDir,
+        maxSessions: 1,
+        serveWebShell: false,
+      },
+      {
+        resolveOnListen: true,
+        deferRuntimeUntilFirstHealth: true,
+        runtimeStartupTimeoutMs: 0,
+      },
+    );
+
+    try {
+      const capabilities = (await (
+        await fetch(`${handle.url}/capabilities`)
+      ).json()) as { features: string[] };
+      expect(capabilities.features).toContain('health');
+      expect(capabilities.features).not.toContain('git_workspace_clone');
+
+      const status = (await (
+        await fetch(`${handle.url}/daemon/status`)
+      ).json()) as { capabilities: { features: string[] } };
+      expect(status.capabilities.features).toContain('health');
+      expect(status.capabilities.features).not.toContain('git_workspace_clone');
+    } finally {
+      await handle.close();
+    }
+  });
+
+  it('answers 503 for a secret-authenticated webhook when the deferred runtime fails', async () => {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qws-webhook-runtime-fail-')),
+    );
+    const logBaseDir = path.join(tmpDir, 'debug');
+    const previousQwenHome = process.env['QWEN_HOME'];
+    const tempHome = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qws-webhook-runtime-fail-home-'),
+    );
+    process.env['QWEN_HOME'] = tempHome;
+    settingsRuntime.resetHomeEnvBootstrapForTesting();
+    vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    fs.writeFileSync(
+      path.join(tempHome, 'settings.json'),
+      JSON.stringify({
+        channels: {
+          'dingtalk-main': {
+            type: 'dingtalk',
+            webhooks: {
+              sources: {
+                'github-ci': {
+                  secret: 'webhook-secret',
+                  targets: {
+                    default: {
+                      chatId: 'group-1',
+                      senderId: 'webhook:github-ci',
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      }),
+      'utf8',
+    );
+    vi.spyOn(serverModule, 'createServeApp').mockImplementation(() => {
+      throw new Error('runtime mount exploded');
+    });
+
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: tmpDir,
+        maxSessions: 1,
+        serveWebShell: false,
+        token: 'secret-token',
+      },
+      {
+        resolveOnListen: true,
+        deferRuntimeUntilFirstHealth: true,
+        runtimeStartupTimeoutMs: 0,
+        daemonLogBaseDir: logBaseDir,
+      },
+    );
+    void handle.runtimeReady.catch(() => undefined);
+
+    try {
+      const res = await fetch(
+        `${handle.url}/channels/dingtalk-main/webhooks/github-ci`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'x-qwen-webhook-secret': 'webhook-secret',
+          },
+          body: JSON.stringify({
+            eventType: 'ci_failed',
+            targetRef: 'default',
+            title: 'CI failed',
+          }),
+        },
+      );
+
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({
+        code: 'daemon_runtime_failed',
+      });
+    } finally {
+      await handle.close();
+      fs.rmSync(tempHome, { recursive: true, force: true });
+      if (previousQwenHome === undefined) {
+        delete process.env['QWEN_HOME'];
+      } else {
+        process.env['QWEN_HOME'] = previousQwenHome;
+      }
+      settingsRuntime.resetHomeEnvBootstrapForTesting();
     }
   });
 
