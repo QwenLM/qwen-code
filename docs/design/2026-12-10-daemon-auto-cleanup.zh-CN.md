@@ -51,7 +51,7 @@
 `packages/cli/src/utils/managed-npm-update.ts` 中的 `pruneManagedNpmUpdateVersions` 坚持 fail-closed 原则：
 
 - 始终保留 `active.json` 指向版本、当前进程固定版本（`QWEN_CODE_MANAGED_NPM_PIN`）、所有存活跨进程 PID 租约引用的版本、最新的 `keepVersions` 个 semver 版本（下限钳制为 `>= 1`，默认 `2`），以及修改时间在 `minAgeMs`（默认 24 小时宽限期）内的版本目录。
-- 长驻进程（Daemon、交互式 CLI、非交互式 ACP Agent）通过 `acquireManagedNpmVersionLease` / `ensureProcessManagedNpmVersionLease` 在 `<updateRoot>/<launcherId>/leases/<pid>.json` 原子写入按 PID 的租约文件并在退出时清理；GC 自动回收死 PID 租约，遇到无法读取或损坏的存活租约文件或 `active.json` 时直接跳过该 launcher。
+- 长驻进程（Daemon、交互式 CLI、非交互式 ACP Agent）通过 `acquireManagedNpmVersionLease` / `ensureProcessManagedNpmVersionLease` 在 `<updateRoot>/<launcherId>/leases/<pid>.json` 原子写入按 PID 的租约文件并在退出时清理；GC 自动回收死 PID 租约，在每个候选版本完成字节统计后、执行删除前即时复读 `active.json` 与 `leases/` 以保护删除循环中途新写入的租约；若 `leases` 为软链或非目录，或任一存活租约文件 / `active.json` 无法读取或损坏，均按 fail-closed 跳过或中止删除。
 - 与 `activateManagedNpmUpdate` 共用同一把 `active.json` 的 `proper-lockfile` 锁（遇 `ELOCKED` 争用直接跳过，锁失效时中止后续删除）。
 - 每次删除前均校验 `realpath` 严格位于 `updateRoot`、`versionsDir` 与 `leasesDir` 之内，并顺带清理死 PID 遗留的孤儿 `.staging` 目录。
 
@@ -63,7 +63,7 @@
 - 在 `file-history`、`debug-logs`、`subagents` 清理中自动排除全部已注册工作区的活跃 sessionId；在 `empty-projects` 清理中排除全部已注册工作区及其派生项目目录。若任一已注册工作区无法枚举其活跃会话，这三类会话相关清理整体跳过（`session_enumeration_unavailable`），绝不带着不完整的排除集执行删除。
 - `agent-worktrees` 仅扫描**受信任**工作区并使用各自解析的 `worktree.root`，沿用 fail-closed 的脏工作区/未合并提交保护，并通过 `cleanupStaleAgentWorktreesWithStats({ measureBytes: true })` 准确报告回收/可回收字节数。
 - 定时任务（启动延迟 60 秒，默认每 6 小时）通过 `.daemon-housekeeping` marker（`runThrottledOnce`）跨进程节流；手动清理与磁盘压力触发（30 分钟冷却且遵守启动宽限期）立即执行，并通过单飞互斥锁（`DaemonCleanupInProgressError`）防止并发写清理重叠。
-- 停机时通过 `serveAppLifecycle.addAppDrain` 与 `app.locals['cleanupDaemonMaintenance']` 双路优雅排空并释放本进程的更新版本租约。
+- 停机时通过 `serveAppLifecycle.addAppDrain` 优雅排空并释放本进程的更新版本租约。
 
 ### 5. 运维路由与 CLI 子命令
 

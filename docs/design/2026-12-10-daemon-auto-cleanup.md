@@ -51,7 +51,7 @@ This design covers Phase 1 (zero-data-loss automatic housekeeping, disk/inode mo
 `pruneManagedNpmUpdateVersions` in `packages/cli/src/utils/managed-npm-update.ts` enforces fail-closed invariants:
 
 - Always retains the version named by `active.json`, the currently pinned running process version (`QWEN_CODE_MANAGED_NPM_PIN`), any version referenced by an active cross-process PID lease, the newest `keepVersions` semver versions (clamped to `>= 1`, default `2`), and any version directory modified within `minAgeMs` (default `24h` grace window).
-- Long-lived processes (daemon, interactive CLI, non-interactive ACP agents) register an atomic per-PID lease file under `<updateRoot>/<launcherId>/leases/<pid>.json` (`acquireManagedNpmVersionLease` / `ensureProcessManagedNpmVersionLease`) and clean it on exit; pruner sweeps dead-PID leases and fails closed if any live lease file or `active.json` is unreadable or corrupt.
+- Long-lived processes (daemon, interactive CLI, non-interactive ACP agents) register an atomic per-PID lease file under `<updateRoot>/<launcherId>/leases/<pid>.json` (`acquireManagedNpmVersionLease` / `ensureProcessManagedNpmVersionLease`) and clean it on exit; pruner sweeps dead-PID leases, re-reads `active.json` and `leases/` immediately before each candidate removal (after byte measurement) so leases registered mid-pass are honored, and fails closed if `leases` is a symlink or non-directory or if any live lease file or `active.json` is unreadable or corrupt.
 - Acquires the same `proper-lockfile` lock on `active.json` used by `activateManagedNpmUpdate` (skipping cleanly on `ELOCKED` contention and aborting further removals if compromised).
 - Verifies `realpath` containment under `updateRoot`, `versionsDir`, and `leasesDir` before every removal and also reclaims orphaned `.staging` directories owned by dead PIDs.
 
@@ -63,7 +63,7 @@ This design covers Phase 1 (zero-data-loss automatic housekeeping, disk/inode mo
 - Excludes all live session IDs across every registered workspace from `file-history`, `debug-logs`, and `subagents` sweeps, and excludes every registered workspace root and derived project directory from `empty-projects`. If any registered workspace cannot enumerate its live sessions, those three session-scoped categories are skipped entirely (`session_enumeration_unavailable`) rather than sweeping with an incomplete exclusion set.
 - Sweeps `agent-worktrees` only on **trusted** workspaces using each workspace's resolved `worktree.root`, preserving all existing fail-closed dirty/unmerged commit guards, and reports accurate reclaimed/reclaimable bytes via `cleanupStaleAgentWorktreesWithStats({ measureBytes: true })`.
 - Uses cross-process throttling (`.daemon-housekeeping` marker via `runThrottledOnce`) for scheduled ticks (default every 6h after a 60s boot delay), while manual runs and disk-pressure triggers (rate-limited by a 30-minute cooldown and the startup delay window) execute immediately with single-flight mutual exclusion (`DaemonCleanupInProgressError`).
-- Stops cleanly via `serveAppLifecycle.addAppDrain` and `app.locals['cleanupDaemonMaintenance']` during daemon shutdown, releasing its managed version lease.
+- Stops cleanly via `serveAppLifecycle.addAppDrain` during daemon shutdown, releasing its managed version lease.
 
 ### 5. Operational Route & CLI Command
 

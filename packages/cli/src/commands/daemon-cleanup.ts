@@ -105,8 +105,12 @@ export function formatCleanupReportLines(
   );
   const worst = disk?.mounts[0];
   if (worst) {
+    const inodePart =
+      disk.source === 'inodes' && worst.inodeUsedRatio !== null
+        ? `, ${(worst.inodeUsedRatio * 100).toFixed(1)}% inodes`
+        : '';
     lines.push(
-      `Disk (${worst.path}): ${(worst.usedRatio * 100).toFixed(1)}% used, ` +
+      `Disk (${worst.path}): ${(worst.usedRatio * 100).toFixed(1)}% used${inodePart}, ` +
         `${formatDiskBytes(worst.freeBytes)} free [${disk.level}].`,
     );
   }

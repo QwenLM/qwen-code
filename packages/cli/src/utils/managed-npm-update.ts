@@ -736,15 +736,34 @@ export async function acquireManagedNpmVersionLease(
     pin.updateRoot ??
     process.env['QWEN_CODE_MANAGED_NPM_ROOT'] ??
     path.join(Storage.getGlobalQwenDir(), 'updates', 'npm');
-  const leasesDir = path.join(updateRoot, pin.launcherId, LEASES_DIR_NAME);
-  const leasePath = path.join(leasesDir, `${pid}.json`);
-  const tmpPath = path.join(
-    leasesDir,
-    `.tmp-${pid}-${randomBytes(4).toString('hex')}`,
-  );
+  const launcherRoot = path.join(updateRoot, pin.launcherId);
+  const leasesDir = path.join(launcherRoot, LEASES_DIR_NAME);
+  let leasePath = '';
+  let tmpPath = '';
 
   try {
-    await fsPromises.mkdir(leasesDir, { recursive: true, mode: 0o700 });
+    await fsPromises.mkdir(launcherRoot, { recursive: true, mode: 0o700 });
+    const realLauncherRoot = await fsPromises.realpath(launcherRoot);
+    try {
+      const existing = await fsPromises.lstat(leasesDir);
+      if (!existing.isDirectory() || existing.isSymbolicLink()) {
+        return null;
+      }
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+        return null;
+      }
+      await fsPromises.mkdir(leasesDir, { mode: 0o700 });
+    }
+    const realLeasesDir = await fsPromises.realpath(leasesDir);
+    if (!isStrictlyWithin(realLauncherRoot, realLeasesDir)) {
+      return null;
+    }
+    leasePath = path.join(realLeasesDir, `${pid}.json`);
+    tmpPath = path.join(
+      realLeasesDir,
+      `.tmp-${pid}-${randomBytes(4).toString('hex')}`,
+    );
     const payload = JSON.stringify({
       version: pin.version,
       pid,
@@ -753,7 +772,9 @@ export async function acquireManagedNpmVersionLease(
     await fsPromises.writeFile(tmpPath, payload, { mode: 0o600 });
     await fsPromises.rename(tmpPath, leasePath);
   } catch (error) {
-    await fsPromises.unlink(tmpPath).catch(() => {});
+    if (tmpPath) {
+      await fsPromises.unlink(tmpPath).catch(() => {});
+    }
     debugLogger.debug(`Failed to write managed npm version lease:`, error);
     return null;
   }
@@ -857,7 +878,7 @@ async function readActiveLeasesForPrune(
     return { status: 'unreadable' };
   }
   if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
-    return { status: 'ok', versions: [] };
+    return { status: 'unreadable' };
   }
   let realLeasesDir: string;
   try {
@@ -866,7 +887,7 @@ async function readActiveLeasesForPrune(
     return { status: 'unreadable' };
   }
   if (!isStrictlyWithin(realLauncherRoot, realLeasesDir)) {
-    return { status: 'ok', versions: [] };
+    return { status: 'unreadable' };
   }
 
   let entries: fs.Dirent[];
@@ -881,9 +902,11 @@ async function readActiveLeasesForPrune(
 
   const versions: string[] = [];
   for (const entry of entries) {
-    if (!entry.isFile() || entry.isSymbolicLink()) continue;
     const match = LEASE_FILE_RE.exec(entry.name);
     if (!match) continue;
+    if (!entry.isFile() || entry.isSymbolicLink()) {
+      return { status: 'unreadable' };
+    }
     const leasePath = path.join(realLeasesDir, entry.name);
     let realLeasePath: string;
     try {
@@ -893,7 +916,7 @@ async function readActiveLeasesForPrune(
       return { status: 'unreadable' };
     }
     if (!isStrictlyWithin(realLeasesDir, realLeasePath)) {
-      continue;
+      return { status: 'unreadable' };
     }
 
     if (processDoesNotExist(match[1])) {
@@ -1231,7 +1254,30 @@ export async function pruneManagedNpmUpdateVersions(
         try {
           const bytes = await measurePathBytes(realVersionDir);
           if (!dryRun) {
-            await fsPromises.rm(realVersionDir, {
+            const [freshActive, freshLeases] = await Promise.all([
+              readActiveVersionForPrune(activeFile),
+              readActiveLeasesForPrune(realLauncherRoot, false),
+            ]);
+            if (
+              freshActive.status === 'unreadable' ||
+              freshLeases.status === 'unreadable' ||
+              lockCompromised
+            ) {
+              debugLogger.warn(
+                `Stopping managed npm update prune for ${launcherEntry.name}: protection state unavailable before removing ${version}`,
+              );
+              break;
+            }
+            if (
+              (freshActive.status === 'active' &&
+                freshActive.version === version) ||
+              freshLeases.versions.includes(version)
+            ) {
+              protectedVersions.add(version);
+              result.kept++;
+              continue;
+            }
+            await fs.promises.rm(realVersionDir, {
               recursive: true,
               force: true,
             });

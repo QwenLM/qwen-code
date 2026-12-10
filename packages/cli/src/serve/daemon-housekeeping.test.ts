@@ -497,6 +497,12 @@ describe('createDaemonHousekeepingController', () => {
     expect(fs.existsSync(liveDir)).toBe(true);
     expect(fs.existsSync(liveLog)).toBe(true);
 
+    // Full forced run with skipped categories must NOT stamp the throttle marker.
+    await controller.runCleanup({ force: true });
+    expect(fs.existsSync(path.join(qwenHome, '.daemon-housekeeping'))).toBe(
+      false,
+    );
+
     await controller.stop();
   });
 });

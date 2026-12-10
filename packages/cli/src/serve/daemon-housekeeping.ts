@@ -658,7 +658,10 @@ export function createDaemonHousekeepingController(
         }
       } else {
         categoryReports = await executeCategories(categories, false, settings);
-        if (categories.length === DAEMON_CLEANUP_CATEGORIES.length) {
+        if (
+          categories.length === DAEMON_CLEANUP_CATEGORIES.length &&
+          categoryReports.every((entry) => entry.skipped !== true)
+        ) {
           const markerPath = path.join(
             Storage.getGlobalQwenDir(),
             DAEMON_HOUSEKEEPING_MARKER,

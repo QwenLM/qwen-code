@@ -133,7 +133,6 @@ export function registerDaemonControlRoutes(
     getHousekeepingSnapshot: handle.getHousekeepingSnapshot,
   });
 
-  app.locals['cleanupDaemonMaintenance'] = handle.stop;
   serveAppLifecycle.addAppDrain(handle.stop);
 
   diskMonitor.start();

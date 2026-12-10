@@ -8,7 +8,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import lockfile from 'proper-lockfile';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   acquireManagedNpmVersionLease,
   DEFAULT_MANAGED_NPM_MIN_AGE_MS,
@@ -290,5 +290,194 @@ describe('pruneManagedNpmUpdateVersions', () => {
     expect(fs.existsSync(lease!.leasePath)).toBe(true);
     await lease!.release();
     expect(fs.existsSync(lease!.leasePath)).toBe(false);
+  });
+
+  it('honors a live lease written mid-prune before deleting that version (F1)', async () => {
+    const root = mkTempRoot();
+    const launcherRoot = path.join(root, LAUNCHER_ID);
+    const versionsDir = path.join(launcherRoot, 'versions');
+    fs.mkdirSync(versionsDir, { recursive: true });
+    const oldDate = new Date(Date.now() - 10 * DAY_MS);
+
+    // Prune walks versions in descending semver order: 0.29.3 (kept),
+    // 0.29.2 (removed first), 0.29.1 (candidate removed second).
+    const v3 = writeVersion(versionsDir, '0.29.3', oldDate);
+    const v2 = writeVersion(versionsDir, '0.29.2', oldDate);
+    const v1 = writeVersion(versionsDir, '0.29.1', oldDate);
+    fs.writeFileSync(
+      path.join(launcherRoot, 'active.json'),
+      JSON.stringify({ version: '0.29.3' }),
+    );
+
+    const realRm = fs.promises.rm.bind(fs.promises);
+    const lateLeaseRef: {
+      current: Awaited<ReturnType<typeof acquireManagedNpmVersionLease>>;
+    } = { current: null };
+    const rmSpy = vi
+      .spyOn(fs.promises, 'rm')
+      .mockImplementation(async (targetPath, opts) => {
+        // While 0.29.2 is being deleted, a sibling process starts on 0.29.1
+        // and registers its live lease after the initial lease-dir scan.
+        if (String(targetPath).endsWith(`${path.sep}0.29.2`)) {
+          lateLeaseRef.current = await acquireManagedNpmVersionLease({
+            updateRoot: root,
+            launcherId: LAUNCHER_ID,
+            version: '0.29.1',
+            registerExitHandler: false,
+          });
+        }
+        return realRm(targetPath, opts);
+      });
+
+    try {
+      const res = await pruneManagedNpmUpdateVersions({
+        updateRoot: root,
+        keepVersions: 1,
+        minAgeMs: 0,
+        pinned: null,
+      });
+      expect(lateLeaseRef.current).not.toBeNull();
+      expect(res.removedVersions).toEqual(['0.29.2']);
+      expect(res.removed).toBe(1);
+      expect(res.kept).toBe(2);
+      expect(fs.existsSync(v3)).toBe(true);
+      expect(fs.existsSync(v2)).toBe(false);
+      expect(fs.existsSync(v1)).toBe(true);
+    } finally {
+      rmSpy.mockRestore();
+      await lateLeaseRef.current?.release();
+    }
+  });
+
+  it('fails closed when leases is a symlink, a regular file, or contains a symlinked lease file', async () => {
+    const oldDate = new Date(Date.now() - 10 * DAY_MS);
+
+    // Case 1: symlinked leases directory pointing outside launcherRoot
+    const root1 = mkTempRoot();
+    const externalLeases = mkTempRoot();
+    const launcher1 = path.join(root1, LAUNCHER_ID);
+    const versions1 = path.join(launcher1, 'versions');
+    fs.mkdirSync(versions1, { recursive: true });
+    const v1a = writeVersion(versions1, '0.29.1', oldDate);
+    writeVersion(versions1, '0.29.2', oldDate);
+    fs.writeFileSync(
+      path.join(launcher1, 'active.json'),
+      JSON.stringify({ version: '0.29.2' }),
+    );
+    fs.symlinkSync(externalLeases, path.join(launcher1, 'leases'));
+
+    const res1 = await pruneManagedNpmUpdateVersions({
+      updateRoot: root1,
+      keepVersions: 1,
+      minAgeMs: 0,
+      pinned: null,
+    });
+    expect(res1.removed).toBe(0);
+    expect(fs.existsSync(v1a)).toBe(true);
+    // acquireManagedNpmVersionLease also refuses to follow a symlinked leases dir
+    const refusedLease = await acquireManagedNpmVersionLease({
+      updateRoot: root1,
+      launcherId: LAUNCHER_ID,
+      version: '0.29.2',
+      registerExitHandler: false,
+    });
+    expect(refusedLease).toBeNull();
+    expect(fs.readdirSync(externalLeases)).toEqual([]);
+
+    // Case 2: leases path occupied by a regular file (blocks lease writes)
+    const root2 = mkTempRoot();
+    const launcher2 = path.join(root2, LAUNCHER_ID);
+    const versions2 = path.join(launcher2, 'versions');
+    fs.mkdirSync(versions2, { recursive: true });
+    const v2a = writeVersion(versions2, '0.29.1', oldDate);
+    writeVersion(versions2, '0.29.2', oldDate);
+    fs.writeFileSync(
+      path.join(launcher2, 'active.json'),
+      JSON.stringify({ version: '0.29.2' }),
+    );
+    fs.writeFileSync(path.join(launcher2, 'leases'), 'not-a-directory');
+
+    const res2 = await pruneManagedNpmUpdateVersions({
+      updateRoot: root2,
+      keepVersions: 1,
+      minAgeMs: 0,
+      pinned: null,
+    });
+    expect(res2.removed).toBe(0);
+    expect(fs.existsSync(v2a)).toBe(true);
+
+    // Case 3: symlinked <pid>.json file inside leases directory
+    const root3 = mkTempRoot();
+    const externalLeaseFile = path.join(mkTempRoot(), 'outside.json');
+    fs.writeFileSync(
+      externalLeaseFile,
+      JSON.stringify({ version: '0.29.1', pid: process.pid }),
+    );
+    const launcher3 = path.join(root3, LAUNCHER_ID);
+    const versions3 = path.join(launcher3, 'versions');
+    const leases3 = path.join(launcher3, 'leases');
+    fs.mkdirSync(versions3, { recursive: true });
+    fs.mkdirSync(leases3, { recursive: true });
+    const v3a = writeVersion(versions3, '0.29.1', oldDate);
+    writeVersion(versions3, '0.29.2', oldDate);
+    fs.writeFileSync(
+      path.join(launcher3, 'active.json'),
+      JSON.stringify({ version: '0.29.2' }),
+    );
+    fs.symlinkSync(
+      externalLeaseFile,
+      path.join(leases3, `${process.pid}.json`),
+    );
+
+    const res3 = await pruneManagedNpmUpdateVersions({
+      updateRoot: root3,
+      keepVersions: 1,
+      minAgeMs: 0,
+      pinned: null,
+    });
+    expect(res3.removed).toBe(0);
+    expect(fs.existsSync(v3a)).toBe(true);
+  });
+
+  it('stops fail-closed when a live lease becomes unreadable mid-prune', async () => {
+    const root = mkTempRoot();
+    const launcherRoot = path.join(root, LAUNCHER_ID);
+    const versionsDir = path.join(launcherRoot, 'versions');
+    const leasesDir = path.join(launcherRoot, 'leases');
+    fs.mkdirSync(versionsDir, { recursive: true });
+    fs.mkdirSync(leasesDir, { recursive: true });
+    const oldDate = new Date(Date.now() - 10 * DAY_MS);
+
+    writeVersion(versionsDir, '0.29.3', oldDate);
+    const v2 = writeVersion(versionsDir, '0.29.2', oldDate);
+    const v1 = writeVersion(versionsDir, '0.29.1', oldDate);
+    fs.writeFileSync(
+      path.join(launcherRoot, 'active.json'),
+      JSON.stringify({ version: '0.29.3' }),
+    );
+
+    const realRm = fs.promises.rm.bind(fs.promises);
+    const rmSpy = vi
+      .spyOn(fs.promises, 'rm')
+      .mockImplementation(async (targetPath, opts) => {
+        if (String(targetPath).endsWith(`${path.sep}0.29.2`)) {
+          fs.writeFileSync(path.join(leasesDir, `${process.pid}.json`), '{bad');
+        }
+        return realRm(targetPath, opts);
+      });
+
+    try {
+      const res = await pruneManagedNpmUpdateVersions({
+        updateRoot: root,
+        keepVersions: 1,
+        minAgeMs: 0,
+        pinned: null,
+      });
+      expect(res.removedVersions).toEqual(['0.29.2']);
+      expect(fs.existsSync(v2)).toBe(false);
+      expect(fs.existsSync(v1)).toBe(true);
+    } finally {
+      rmSpy.mockRestore();
+    }
   });
 });
