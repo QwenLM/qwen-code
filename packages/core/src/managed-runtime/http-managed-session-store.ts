@@ -234,7 +234,7 @@ export interface ManagedDeliverableRecordItem {
   readonly title: string;
   readonly kind?: string;
   readonly storage?: string;
-  readonly source?: 'tool' | 'hook' | 'client' | 'system';
+  readonly source?: 'tool' | 'hook' | 'client';
   readonly contentStatus?: 'none' | 'available' | 'oversized' | 'unavailable';
   readonly description?: string;
   readonly workspacePath?: string;

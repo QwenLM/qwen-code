@@ -9,6 +9,7 @@ import type { FunctionDeclaration } from '@google/genai';
 import { isToolArtifactLike } from '@qwen-code/qwen-code-core/hooks/types.js';
 import {
   ManagedSessionStoreHttpError,
+  type ManagedDeliverableRecord,
   type ManagedDeliverableRecordItem,
   type ManagedDeliverableStoreClient,
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
@@ -508,6 +509,20 @@ export class HostedDeliverablePublisher {
       return;
     }
 
+    // Probe updateOnly workspace edits before reading disk chunks so untracked
+    // source edits incur zero worker RPC or file-I/O overhead.
+    let probed: ManagedDeliverableRecord | undefined;
+    if (baseItem.updateOnly === true) {
+      const recorded = await this.store.recordDeliverables({
+        promptId: context.promptId,
+        deliverables: [baseItem],
+      });
+      probed = recorded.deliverables[0];
+      if (!probed) {
+        return;
+      }
+    }
+
     const first = await this.readChunk({
       path: baseItem.workspacePath,
       offset: 0,
@@ -548,21 +563,23 @@ export class HostedDeliverablePublisher {
     }
 
     const effectiveMimeType = baseItem.mimeType ?? first.mimeType;
-    const recorded = await this.store.recordDeliverables({
-      promptId: context.promptId,
-      deliverables: [
-        {
-          ...baseItem,
-          workspacePath: first.workspacePath,
-          sizeBytes: first.sizeBytes,
-          ...(effectiveMimeType ? { mimeType: effectiveMimeType } : {}),
-        },
-      ],
-    });
-    const saved = recorded.deliverables[0];
+    let saved = probed;
     if (!saved) {
-      // updateOnly=true for an untracked file creates no deliverable row.
-      return;
+      const recorded = await this.store.recordDeliverables({
+        promptId: context.promptId,
+        deliverables: [
+          {
+            ...baseItem,
+            workspacePath: first.workspacePath,
+            sizeBytes: first.sizeBytes,
+            ...(effectiveMimeType ? { mimeType: effectiveMimeType } : {}),
+          },
+        ],
+      });
+      saved = recorded.deliverables[0];
+      if (!saved) {
+        return;
+      }
     }
 
     try {

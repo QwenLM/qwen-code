@@ -307,7 +307,7 @@ describe('hosted-deliverable-publisher', () => {
     });
   });
 
-  it('skips upload when updateOnly=true returns no deliverable and swallows transient errors', async () => {
+  it('skips readChunk and upload when updateOnly=true targets an untracked file and swallows transient errors', async () => {
     const uploads = vi.fn();
     let callCount = 0;
     const store: ManagedDeliverableStoreClient = {
@@ -320,7 +320,7 @@ describe('hosted-deliverable-publisher', () => {
       },
       uploadDeliverableContent: uploads,
     };
-    const readChunk: HostedDeliverableChunkReader = async (input) => ({
+    const readChunk = vi.fn<HostedDeliverableChunkReader>(async (input) => ({
       status: 'ok',
       workspacePath: input.path,
       sizeBytes: 5,
@@ -328,7 +328,7 @@ describe('hosted-deliverable-publisher', () => {
       bytesBase64: Buffer.from('hello').toString('base64'),
       eof: true,
       fingerprint: 'fp-3',
-    });
+    }));
 
     const publisher = new HostedDeliverablePublisher(store, readChunk, 1024);
     await expect(
@@ -346,9 +346,9 @@ describe('hosted-deliverable-publisher', () => {
             url: 'https://example.com/1',
           },
           {
-            title: 'notes.txt',
+            title: 'app.ts',
             storage: 'workspace',
-            workspacePath: 'notes.txt',
+            workspacePath: 'src/app.ts',
             updateOnly: true,
           },
         ],
@@ -356,7 +356,112 @@ describe('hosted-deliverable-publisher', () => {
     ).resolves.toBeUndefined();
 
     expect(callCount).toBe(2);
+    expect(readChunk).not.toHaveBeenCalled();
     expect(uploads).not.toHaveBeenCalled();
+  });
+
+  it('probes updateOnly=true tracked deliverables, uploads changes, and downgrades to oversized when grown', async () => {
+    const recorded: ManagedDeliverableRecordItem[] = [];
+    const uploaded: Array<{ id: string; bytes: Buffer; revision?: number }> =
+      [];
+    const store: ManagedDeliverableStoreClient = {
+      async recordDeliverables(req) {
+        recorded.push(...req.deliverables);
+        return {
+          turnId: 'turn-2',
+          deliverables: req.deliverables.map((item) => ({
+            id:
+              item.workspacePath === 'src/tracked.ts'
+                ? 'deliv_tracked'
+                : 'deliv_grown',
+            revision: 2,
+            storage: 'workspace',
+            content_status: item.contentStatus ?? 'available',
+            workspace_path: item.workspacePath,
+            sha256: '0'.repeat(64),
+          })),
+        };
+      },
+      async uploadDeliverableContent(req) {
+        const bytes = await collectBody(req.body);
+        uploaded.push({
+          id: req.deliverableId,
+          bytes,
+          revision: req.expectedRevision,
+        });
+        return {
+          id: req.deliverableId,
+          revision: 3,
+          storage: 'workspace',
+          content_status: 'available',
+          size_bytes: bytes.byteLength,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+        };
+      },
+    };
+    const readChunk = vi.fn<HostedDeliverableChunkReader>(async (input) => {
+      if (input.path === 'src/grown.ts') {
+        return {
+          status: 'oversized',
+          workspacePath: 'src/grown.ts',
+          sizeBytes: 64 * 1024 * 1024,
+        };
+      }
+      return {
+        status: 'ok',
+        workspacePath: input.path,
+        sizeBytes: 12,
+        offset: 0,
+        bytesBase64: Buffer.from('export {};\n\n').toString('base64'),
+        eof: true,
+        fingerprint: 'fp-tracked',
+        mimeType: 'text/typescript',
+      };
+    });
+
+    const publisher = new HostedDeliverablePublisher(store, readChunk, 1024);
+    await publisher.publish(
+      {
+        promptId: 'prompt-2',
+        toolCallId: 'call-2',
+        toolName: 'edit',
+        source: 'tool',
+      },
+      [
+        {
+          title: 'tracked.ts',
+          storage: 'workspace',
+          workspacePath: 'src/tracked.ts',
+          updateOnly: true,
+        },
+        {
+          title: 'grown.ts',
+          storage: 'workspace',
+          workspacePath: 'src/grown.ts',
+          updateOnly: true,
+        },
+      ],
+    );
+
+    expect(readChunk).toHaveBeenCalledTimes(2);
+    expect(uploaded).toHaveLength(1);
+    expect(uploaded[0]!.id).toBe('deliv_tracked');
+    expect(uploaded[0]!.revision).toBe(2);
+    expect(uploaded[0]!.bytes.toString('utf8')).toBe('export {};\n\n');
+    expect(recorded).toHaveLength(3);
+    expect(recorded[0]).toMatchObject({
+      workspacePath: 'src/tracked.ts',
+      updateOnly: true,
+    });
+    expect(recorded[1]).toMatchObject({
+      workspacePath: 'src/grown.ts',
+      updateOnly: true,
+    });
+    expect(recorded[2]).toMatchObject({
+      workspacePath: 'src/grown.ts',
+      contentStatus: 'oversized',
+      sizeBytes: 64 * 1024 * 1024,
+    });
   });
 
   it('normalizes leading ./ workspace paths and drops out-of-workspace hook paths', async () => {
