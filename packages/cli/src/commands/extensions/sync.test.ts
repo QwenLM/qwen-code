@@ -144,4 +144,25 @@ describe('extensions sync command', () => {
     );
     expect(exitSpy).not.toHaveBeenCalled();
   });
+
+  it('prints warnings returned by a sync that still installed every declaration', async () => {
+    mockSyncWorkspaceExtensions.mockResolvedValue({
+      installed: [{ name: 'bar', version: '1.0.0' }],
+      alreadyPresent: [],
+      disabledCount: 0,
+      warnings: [
+        { code: 'extension_reload_failed', error: 'simulated reload failure' },
+      ],
+    });
+
+    await handleSync({ consent: true });
+
+    expect(mockWriteStderrLine).toHaveBeenCalledWith(
+      'Warning: extension_reload_failed: simulated reload failure',
+    );
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      'Synced workspace extension "bar" (1.0.0).',
+    );
+    expect(exitSpy).not.toHaveBeenCalled();
+  });
 });

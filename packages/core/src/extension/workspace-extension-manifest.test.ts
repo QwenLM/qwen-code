@@ -871,6 +871,61 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     );
   });
 
+  it('keeps synchronizing after adopting an install committed with warnings', async () => {
+    const { sourcesDir, wsMain, wsWorktree, makeManager } =
+      await setupHarness();
+    const mgrMain = await makeManager(wsMain);
+    const extensions: WorkspaceExtensionsManifest['extensions'] = {};
+    for (const name of ['foo', 'bar']) {
+      const source = await createLocalSource(sourcesDir, name, '1.0.0');
+      const installed = await install(mgrMain, wsMain, source, 'local-only');
+      extensions[name] = {
+        source: { type: 'local', source },
+        versionKey: installed.installMetadata!.versionKey!,
+      };
+      await mgrMain.uninstallExtension(name, false, wsMain);
+    }
+    await mgrMain.pruneUnusedVersions();
+    await writeWorkspaceExtensionsManifest(wsWorktree, {
+      version: 1,
+      extensions,
+    });
+    const mgrWorktree = await makeManager(wsWorktree);
+    const warnings = [
+      { code: 'extension_reload_failed', error: 'simulated reload failure' },
+    ];
+    const realInstall = mgrWorktree.installExtension.bind(mgrWorktree);
+    const spy = vi
+      .spyOn(mgrWorktree, 'installExtension')
+      .mockImplementation(async (...args) => {
+        const extension = await realInstall(...args);
+        if (extension.name !== 'foo') return extension;
+        throw Object.assign(new Error('Committed with warnings'), {
+          code: 'extension_committed_with_warnings',
+          committed: true,
+          identity: { id: extension.id, name: extension.name },
+          warnings,
+        });
+      });
+
+    try {
+      const synced = await mgrWorktree.syncWorkspaceExtensions();
+      expect(synced.installed.map(({ name }) => name)).toEqual(['bar']);
+      expect(synced.warnings).toEqual(warnings);
+      const { extensions } = await mgrWorktree.getExtensionStoreSnapshot();
+      const policies = Object.values(extensions);
+      expect(policies.find(({ name }) => name === 'foo')).toMatchObject({
+        declarationOwned: true,
+        workspaceOverrides: {},
+      });
+      expect(
+        policies.find(({ name }) => name === 'bar')?.declarationOwned,
+      ).toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('fails closed on a malformed manifest instead of reporting nothing declared', async () => {
     const { wsMain, makeManager } = await setupHarness();
     const manifestPath = getWorkspaceExtensionsManifestPath(wsMain);

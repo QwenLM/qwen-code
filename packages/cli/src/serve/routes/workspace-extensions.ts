@@ -2038,14 +2038,21 @@ export function registerWorkspaceExtensionRoutes(
             applied !== desiredGeneration
           )
             return;
+          const appliedRevision =
+            appliedManifestRevisionByWorkspaceId.get(runtime.workspaceId) ??
+            null;
+          // A skills-only refresh applies the store generation but not the
+          // manifest revision. Do not fold a pending manifest bump into the
+          // applied generation, or desired/applied generations become equal
+          // while the declaration is still unapplied.
+          const certifiedGeneration =
+            options.skillsOnly && appliedRevision !== desiredManifestRevision
+              ? desiredGeneration - 1
+              : desiredGeneration;
           onRuntimeReconciled(
             runtime,
-            desiredGeneration,
-            options.skillsOnly
-              ? (appliedManifestRevisionByWorkspaceId.get(
-                  runtime.workspaceId,
-                ) ?? null)
-              : desiredManifestRevision,
+            certifiedGeneration,
+            options.skillsOnly ? appliedRevision : desiredManifestRevision,
           );
         },
         captureDesiredState: desiredWorkspaceState,
