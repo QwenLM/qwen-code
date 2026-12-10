@@ -73,6 +73,11 @@ final class RuntimeBindingProvisioning {
         provisionTracing.configureTracer(tracer);
     }
 
+    /** The Broker's one tracer, which its other coordinators reach through this owner. */
+    ManagedTracer tracer() {
+        return provisionTracing.tracer();
+    }
+
     RuntimeBindingProvisioning(RuntimeBindingRegistry bindingRegistry,
             RuntimeBindingRepository bindingRepository,
             RuntimeSessionRepository sessionRepository,
