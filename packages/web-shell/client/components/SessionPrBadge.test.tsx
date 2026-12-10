@@ -24,6 +24,8 @@ import {
   SessionPrBadge,
   describePrAttention,
   openableSessionPrs,
+  selectPrimaryPrAttentionItem,
+  type DescribedPrAttention,
 } from './SessionPrBadge';
 import badgeStyles from './SessionPrBadge.module.css';
 import styles from './SessionPrStateIcon.module.css';
@@ -823,6 +825,8 @@ describe('SessionPrBadge', () => {
         headSha: 'c'.repeat(40),
         mergeable: 'mergeable',
         checks: 'pending',
+        pendingChecks: ['CI / e2e'],
+        pendingChecksTotal: 3,
         reviewDecision: 'approved',
       },
     };
@@ -857,6 +861,7 @@ describe('SessionPrBadge', () => {
         '[data-pr-signal="ci_pending"]',
       );
       expect(pendingSignal).not.toBeNull();
+      expect(pendingSignal?.textContent).toBe('3');
       expect(pendingSignal?.className).toContain(badgeStyles.attentionMuted);
       expect(
         pendingSignal
@@ -881,7 +886,8 @@ describe('SessionPrBadge', () => {
       const tooltipPendingRow = tooltip?.querySelector<HTMLElement>(
         '[data-pr-signal="ci_pending"]',
       );
-      expect(tooltipPendingRow?.textContent).toContain('Checks pending');
+      expect(tooltipPendingRow?.textContent).toContain('Checks pending (3)');
+      expect(tooltipPendingRow?.textContent).toContain('CI / e2e (+2 more)');
       expect(
         tooltipPendingRow
           ?.querySelector('svg')
@@ -892,6 +898,7 @@ describe('SessionPrBadge', () => {
           ?.querySelector('svg')
           ?.classList.contains(badgeStyles.attentionMuted),
       ).toBe(true);
+      expect(tooltip?.textContent).toContain('Remote head ccccccc');
       expect(tooltip?.textContent).toContain('Synced 2 min ago');
       act(() => {
         anchor.blur();
@@ -914,6 +921,8 @@ describe('SessionPrBadge', () => {
           ...pendingApproved.activity!,
           observedAt: '2026-12-01T10:10:00Z',
           checks: 'passing',
+          pendingChecks: undefined,
+          pendingChecksTotal: undefined,
         },
       });
       expect(
@@ -927,14 +936,16 @@ describe('SessionPrBadge', () => {
     }
   });
 
-  it('defensively prefers failing over pending CI on a synthetic PrAttentionState (unreachable from derivePrAttention today)', () => {
+  it('keeps compact failing priority while detailing pending checks beside a failure', () => {
     const both = {
       isDraft: false,
       hasConflict: false,
       hasFailingCi: true,
-      hasPendingCi: true,
+      hasPendingCi: false,
       failingChecksCount: 1,
       failingChecks: ['CI / unit'],
+      pendingChecksCount: 3,
+      pendingChecks: ['CI / e2e'],
       isMergeReady: false,
       isBehind: false,
       isMergeBlocked: false,
@@ -952,7 +963,72 @@ describe('SessionPrBadge', () => {
     expect(container.querySelector('[data-pr-signal="ci_pending"]')).toBeNull();
 
     const described = describePrAttention(both, (key) => key);
-    expect(described.items.map((item) => item.kind)).toEqual(['ci']);
+    expect(described.items.map((item) => item.kind)).toEqual([
+      'ci',
+      'ci_pending',
+    ]);
+    expect(described.ariaLabels).toEqual([
+      'sidebar.sessionPrCiFailedCount',
+      'sidebar.sessionPrCiPendingCount',
+    ]);
+  });
+
+  it('selects the mobile primary conclusion from described items without a second status derivation', () => {
+    const described: DescribedPrAttention = {
+      ariaLabels: [],
+      detailLines: [],
+      metaLines: [],
+      items: [
+        { kind: 'approved', tone: 'success', label: 'Approved' },
+        { kind: 'ci_pending', tone: 'muted', label: 'Checks pending' },
+        {
+          kind: 'changes_requested',
+          tone: 'warning',
+          label: 'Changes requested',
+        },
+      ],
+    };
+    expect(selectPrimaryPrAttentionItem(described)?.kind).toBe(
+      'changes_requested',
+    );
+    expect(
+      selectPrimaryPrAttentionItem({
+        ...described,
+        items: [
+          ...described.items,
+          { kind: 'ci', tone: 'danger', label: 'CI failing' } as const,
+        ],
+      })?.kind,
+    ).toBe('ci');
+    expect(
+      selectPrimaryPrAttentionItem({
+        ...described,
+        items: [
+          { kind: 'approved', tone: 'success', label: 'Approved' } as const,
+          {
+            kind: 'ready_to_merge',
+            tone: 'success',
+            label: 'Ready to merge',
+          } as const,
+        ],
+      })?.kind,
+    ).toBe('ready_to_merge');
+
+    for (const [priority, lower] of [
+      ['conflict', 'ci'],
+      ['changes_requested', 'unresolved_threads'],
+      ['ci_pending', 'review_required'],
+      ['review_required', 'ready_to_merge'],
+    ] as const) {
+      const ordered: DescribedPrAttention = {
+        ...described,
+        items: [
+          { kind: lower, tone: 'muted', label: lower },
+          { kind: priority, tone: 'muted', label: priority },
+        ],
+      };
+      expect(selectPrimaryPrAttentionItem(ordered)?.kind).toBe(priority);
+    }
   });
 
   it('renders pending CI independently alongside conflict and changes_requested', () => {
