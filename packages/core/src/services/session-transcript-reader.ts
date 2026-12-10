@@ -3259,6 +3259,12 @@ async function buildIndex(params: {
     if (!finalizedHash) {
       let jsVerifiedBase = verifiedBase;
       const deltaBytes = snapshotSize - scanStartOffset;
+      // Only midstate bases take this recovery. A chunk_only base is deliberately
+      // left on the incremental path: resetting it would drop its chunkState, so
+      // the persisted state would carry a linear SHA only and every later append
+      // would lose the parallel chunk-root verify for good. On scanner-less hosts
+      // a large delta therefore still hashes in pure JS — a known cost, bounded by
+      // shouldAvoidPureJsMidstateDelta, not a silent permanent downgrade.
       if (
         usedBase &&
         jsVerifiedBase?.kind === 'midstate' &&
@@ -3266,31 +3272,32 @@ async function buildIndex(params: {
       ) {
         // Mirror the base-side pure-JS size guard when the delta is both above
         // the cap and large enough relative to the base (delta*16 >= base) that
-        // re-verifying the base on native OpenSSL beats pure-JS double hashing.
-        const reverifyScheduler = new CooperativeReadScheduler();
-        if (usedBase.state.prefixSha256.length === PREFIX_SHA256_HEX_LENGTH) {
-          const nativeHash = await verifyPrefixSha256(
-            filePath,
-            scanStartOffset,
-            usedBase.state.prefixSha256,
-            signal,
-            (bytes, s) => reverifyScheduler.afterUnit(bytes, s),
+        // hashing natively beats pure-JS double hashing.
+        const resetToFull = (outcome: string): void => {
+          debugLogger.debug(
+            `index build large-delta native re-verify session=${sessionId} baseBytes=${scanStartOffset} deltaBytes=${deltaBytes} outcome=${outcome}`,
           );
-          if (nativeHash) {
-            debugLogger.debug(
-              `index build large-delta native re-verify session=${sessionId} baseBytes=${scanStartOffset} deltaBytes=${deltaBytes} outcome=legacy`,
-            );
-            jsVerifiedBase = { kind: 'legacy', hash: nativeHash };
-          } else {
-            debugLogger.debug(
-              `index build large-delta native re-verify session=${sessionId} baseBytes=${scanStartOffset} deltaBytes=${deltaBytes} outcome=reset_to_full`,
-            );
-            usedBase = undefined;
-            scanStartOffset = 0;
-            lastByte = -1;
-            acc = createScanAccumulators();
-            jsVerifiedBase = undefined;
-          }
+          usedBase = undefined;
+          scanStartOffset = 0;
+          lastByte = -1;
+          acc = createScanAccumulators();
+          jsVerifiedBase = undefined;
+        };
+        const reverifyScheduler = new CooperativeReadScheduler();
+        const nativeHash = await verifyPrefixSha256(
+          filePath,
+          scanStartOffset,
+          usedBase.state.prefixSha256,
+          signal,
+          (bytes, s) => reverifyScheduler.afterUnit(bytes, s),
+        );
+        if (nativeHash) {
+          debugLogger.debug(
+            `index build large-delta native re-verify session=${sessionId} baseBytes=${scanStartOffset} deltaBytes=${deltaBytes} outcome=legacy`,
+          );
+          jsVerifiedBase = { kind: 'legacy', hash: nativeHash };
+        } else {
+          resetToFull('reset_to_full');
         }
       }
       const deltaHasher = new TranscriptDeltaHasher(jsVerifiedBase);
