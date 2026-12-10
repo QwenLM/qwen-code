@@ -114,6 +114,18 @@ public interface ManagedTracer {
 
         /** Starts the span without activating a thread-local scope, for async completion chains. */
         SpanHandle startDetached();
+
+        /** Runs the work in the span. A failure is recorded by type only: its message may quote a payload. */
+        default <T> T call(Function<SpanHandle, T> work) {
+            try (SpanScope span = start()) {
+                try {
+                    return work.apply(span);
+                } catch (RuntimeException | Error failure) {
+                    span.setError(failure.getClass().getSimpleName(), null);
+                    throw failure;
+                }
+            }
+        }
     }
 
     interface Scope extends AutoCloseable {
