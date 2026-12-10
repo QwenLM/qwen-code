@@ -1442,22 +1442,10 @@ export class ExtensionStore {
   async commitArtifact(
     input: CommitExtensionArtifactInput,
   ): Promise<ExtensionStoreSnapshot> {
-    const lockWorkspace =
-      input.operation === 'install' &&
-      input.versionSlot !== undefined &&
-      input.initialActivation?.scope === 'workspace'
-        ? canonicalizeWorkspacePath(input.initialActivation.workspacePath)
-        : undefined;
-    return await this.withWritableLock(
-      this.artifactCommitOperation(input, lockWorkspace),
-      lockWorkspace,
-    );
+    return await this.withWritableLock(this.artifactCommitOperation(input));
   }
 
-  private artifactCommitOperation(
-    input: CommitExtensionArtifactInput,
-    lockWorkspace?: string,
-  ) {
+  private artifactCommitOperation(input: CommitExtensionArtifactInput) {
     assertIdentity(input.identity);
     if (
       input.versionSlot !== undefined &&
@@ -1545,7 +1533,7 @@ export class ExtensionStore {
           policy.defaultActivation = 'enabled';
         }
         targetSnapshot.generation = snapshot.generation + 1;
-        await this.writeSnapshotUnlocked(targetSnapshot, lockWorkspace);
+        await this.writeSnapshotUnlocked(targetSnapshot);
         return targetSnapshot;
       }
       const sameNamePolicies = Object.entries(snapshot.extensions).filter(
@@ -1828,7 +1816,7 @@ export class ExtensionStore {
         journal.phase = 'artifact_swapped';
         await this.writeJournalUnlocked(journalPath, journal);
 
-        await this.writeSnapshotUnlocked(targetSnapshot, lockWorkspace);
+        await this.writeSnapshotUnlocked(targetSnapshot);
         stateCommitted = true;
         journal.phase = 'state_committed';
         try {

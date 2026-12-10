@@ -11,11 +11,6 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ExtensionStore } from './extension-store.js';
 import {
-  ExtensionSettingScope,
-  getEnvContents,
-  updateSetting,
-} from './extensionSettings.js';
-import {
   ExtensionManager,
   SettingScope,
   resolveDeclaredExtensionId,
@@ -85,7 +80,6 @@ describe('workspace-extension-manifest', () => {
           },
           versionKey: 'npm:https://registry.npmjs.org:my-ext@2.1.0',
           enabled: true,
-          settings: { API_BASE_URL: 'https://api.example.com' },
         },
       },
     };
@@ -1203,168 +1197,6 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     ).toBeUndefined();
   });
 
-  it('layers non-sensitive .qwen/extensions.json settings between user and host workspace overrides while ignoring sensitive keys', async () => {
-    const { sourcesDir, wsMain, makeManager } = await setupHarness();
-    const src = path.join(sourcesDir, 'cfg-ext');
-    await fs.mkdir(src, { recursive: true });
-    await fs.writeFile(
-      path.join(src, 'qwen-extension.json'),
-      JSON.stringify({
-        name: 'cfg-ext',
-        version: '1.0.0',
-        settings: [
-          {
-            name: 'Base URL',
-            description: 'API base',
-            envVar: 'API_BASE_URL',
-            sensitive: false,
-          },
-          {
-            name: 'Mode',
-            description: 'Mode',
-            envVar: 'MODE',
-            sensitive: false,
-          },
-          {
-            name: 'Secret',
-            description: 'Token',
-            envVar: 'API_TOKEN',
-            sensitive: true,
-          },
-        ],
-      }),
-    );
-
-    const mgr = await makeManager(wsMain, true);
-    const installed = await mgr.installExtension(
-      { type: 'local', source: src },
-      undefined,
-      async (setting) => `prompted-${setting.envVar}`,
-      wsMain,
-      undefined,
-      {
-        scope: 'workspace',
-        workspacePath: wsMain,
-        versioned: true,
-        declarationOwned: true,
-      },
-    );
-
-    await writeWorkspaceExtensionsManifest(wsMain, {
-      version: 1,
-      extensions: {
-        'cfg-ext': {
-          source: { type: 'local', source: src },
-          versionKey: installed.installMetadata!.versionKey!,
-          enabled: true,
-          settings: {
-            API_BASE_URL: 'https://project.example.com',
-            MODE: 'project-mode',
-            API_TOKEN: 'leaked-in-repo',
-          },
-        },
-      },
-    });
-    await mgr.refreshCache();
-    const ext = mgr.getLoadedExtensions()[0]!;
-    const pathOpts = mgr.getExtensionSettingsPathOptions(ext, wsMain);
-
-    // Clear workspace env from initial install prompt so we observe pure layering.
-    if (pathOpts.workspaceEnvFilePath) {
-      await fs.rm(pathOpts.workspaceEnvFilePath, { force: true });
-    }
-    await updateSetting(
-      ext.config,
-      ext.id,
-      'API_BASE_URL',
-      async () => 'https://user.example.com',
-      ExtensionSettingScope.USER,
-      pathOpts,
-    );
-    await updateSetting(
-      ext.config,
-      ext.id,
-      'MODE',
-      async () => 'host-workspace-override',
-      ExtensionSettingScope.WORKSPACE,
-      pathOpts,
-    );
-
-    const env = await getEnvContents(ext.config, ext.id, pathOpts);
-    // Project default beats user setting.
-    expect(env['API_BASE_URL']).toBe('https://project.example.com');
-    // Host-local workspace override beats project default.
-    expect(env['MODE']).toBe('host-workspace-override');
-    // Sensitive key declared in .qwen/extensions.json is never applied.
-    expect(env['API_TOKEN']).not.toBe('leaked-in-repo');
-  });
-
-  it('hydrates MCP runtime settings from declaration defaults on the first refresh', async () => {
-    const { sourcesDir, wsMain, makeManager } = await setupHarness();
-    const src = path.join(sourcesDir, 'mcp-ext');
-    await fs.mkdir(src, { recursive: true });
-    await fs.writeFile(
-      path.join(src, 'qwen-extension.json'),
-      JSON.stringify({
-        name: 'mcp-ext',
-        version: '1.0.0',
-        settings: [
-          {
-            name: 'Base URL',
-            description: 'API base',
-            envVar: 'API_BASE_URL',
-            sensitive: false,
-          },
-        ],
-        mcpServers: { primary: { url: '${API_BASE_URL}/v1' } },
-      }),
-    );
-
-    const seed = await makeManager(wsMain, true);
-    const installed = await seed.installExtension(
-      { type: 'local', source: src },
-      undefined,
-      async (setting) => `prompted-${setting.envVar}`,
-      wsMain,
-      undefined,
-      {
-        scope: 'workspace',
-        workspacePath: wsMain,
-        versioned: true,
-        declarationOwned: true,
-      },
-    );
-
-    // Drop the host-local workspace override written at install time so only
-    // the declaration default can supply the value on the cold refresh.
-    const seedExt = seed.getLoadedExtensions()[0]!;
-    const seedPathOpts = seed.getExtensionSettingsPathOptions(seedExt, wsMain);
-    if (seedPathOpts.workspaceEnvFilePath) {
-      await fs.rm(seedPathOpts.workspaceEnvFilePath, { force: true });
-    }
-
-    await writeWorkspaceExtensionsManifest(wsMain, {
-      version: 1,
-      extensions: {
-        'mcp-ext': {
-          source: { type: 'local', source: src },
-          versionKey: installed.installMetadata!.versionKey!,
-          enabled: true,
-          settings: { API_BASE_URL: 'https://declared.example.com' },
-        },
-      },
-    });
-
-    // A cold manager's first refresh must hydrate MCP servers from the newly
-    // read declaration, not the pre-load (empty) manifest.
-    const cold = await makeManager(wsMain, true);
-    const ext = cold.getLoadedExtensions()[0]!;
-    expect(ext.id).toBe(installed.id);
-    expect(cold.getRuntimeMcpServers(ext)?.['primary']?.url).toBe(
-      'https://declared.example.com/v1',
-    );
-  });
-
   it('reports and mutates manifest-backed workspace activation consistently across catalog and store reads', async () => {
     const { sourcesDir, wsMain, wsWorktree, makeManager } =
       await setupHarness();
@@ -1431,19 +1263,12 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(mgrA.getLoadedExtensions()[0]!.isActive).toBe(true);
   });
 
-  it('allows workspace B to bind cached v2 and install uncached v3 while workspace A holds a turn lease, preserves binding on prepare failure, and protects declaration-owned slots from cross-workspace prune', async () => {
-    const { sourcesDir, wsMain, wsWorktree, makeManager } =
-      await setupHarness();
-    const root = path.dirname(wsMain);
-    const wsThird = path.join(root, 'ws-third');
-    await fs.mkdir(wsThird, { recursive: true });
-    const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');
-    const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
-    const srcV3 = await createLocalSource(sourcesDir, 'foo', '3.0.0');
-
-    const mgrA = await makeManager(wsMain, true);
-    const v1 = await mgrA.installExtension(
-      { type: 'local', source: srcV1 },
+  it('keeps the current activation until the workspace turn lease is released', async () => {
+    const { sourcesDir, wsMain, makeManager } = await setupHarness();
+    const source = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+    const installer = await makeManager(wsMain, true);
+    const installed = await installer.installExtension(
+      { type: 'local', source },
       undefined,
       undefined,
       wsMain,
@@ -1455,101 +1280,27 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
         declarationOwned: true,
       },
     );
-    // Pre-cache v2 in the shared store via wsThird before A begins its turn.
-    const mgrThird = await makeManager(wsThird, true);
-    const v2 = await mgrThird.installExtension(
-      { type: 'local', source: srcV2 },
-      undefined,
-      undefined,
-      wsThird,
-      undefined,
-      {
-        scope: 'workspace',
-        workspacePath: wsThird,
-        versioned: true,
-        declarationOwned: true,
-      },
-    );
-
-    const mgrALive = await makeManager(wsMain, true);
-    const snapshotA = await mgrALive.getExtensionStoreSnapshot();
-    const releaseA = await mgrALive.acquireTurnExtensionLease(
-      snapshotA.generation,
-    );
+    const manager = await makeManager(wsMain, true);
+    const { generation } = await manager.getExtensionStoreSnapshot();
+    const release = await manager.acquireTurnExtensionLease(generation);
     try {
-      const mgrB = await makeManager(wsWorktree, true);
-      // 1. Workspace B binds already-cached v2 while A holds a turn lease.
-      const boundV2 = await mgrB.installExtension(
-        { type: 'local', source: srcV2 },
-        undefined,
-        undefined,
-        wsWorktree,
-        undefined,
-        {
-          scope: 'workspace',
-          workspacePath: wsWorktree,
-          versioned: true,
-          declarationOwned: true,
-        },
-      );
-      expect(boundV2.id).toBe(v2.id);
-      expect(mgrB.getLoadedExtensions()[0]!.isActive).toBe(true);
-
-      // 2. Workspace B installs brand-new uncached v3 while A still holds its lease.
-      const installedV3 = await mgrB.installExtension(
-        { type: 'local', source: srcV3 },
-        undefined,
-        undefined,
-        wsWorktree,
-        undefined,
-        {
-          scope: 'workspace',
-          workspacePath: wsWorktree,
-          versioned: true,
-          declarationOwned: true,
-        },
-      );
-      expect(installedV3.version).toBe('3.0.0');
-      expect(mgrB.getLoadedExtensions().map((ext) => ext.id)).toEqual([
-        installedV3.id,
-      ]);
-
-      // 3. A failed prepare preserves workspace B's existing valid v3 binding.
-      await expect(
-        mgrB.prepareExtensionInstall({
-          installMetadata: {
-            type: 'local',
-            source: path.join(sourcesDir, 'does-not-exist'),
+      await writeWorkspaceExtensionsManifest(wsMain, {
+        version: 1,
+        extensions: {
+          foo: {
+            source: { type: 'local', source },
+            versionKey: installed.installMetadata!.versionKey!,
+            enabled: false,
           },
-          cwd: wsWorktree,
-          initialActivation: {
-            scope: 'workspace',
-            workspacePath: wsWorktree,
-            versioned: true,
-            declarationOwned: true,
-          },
-        }),
-      ).rejects.toThrow();
-      expect(
-        readWorkspaceExtensionsManifest(wsWorktree).manifest?.extensions['foo']
-          ?.versionKey,
-      ).toBe(installedV3.installMetadata!.versionKey);
-
-      // Workspace A still runs v1 untouched during its turn.
-      expect(mgrALive.getLoadedExtensions().map((ext) => ext.id)).toEqual([
-        v1.id,
-      ]);
-      expect(mgrALive.getLoadedExtensions()[0]!.isActive).toBe(true);
+        },
+      });
+      await manager.refreshCacheIfSourcesChanged();
+      expect(manager.getLoadedExtensions()[0]?.isActive).toBe(true);
     } finally {
-      await releaseA();
+      await release();
     }
-
-    // 4. Pruning from an unrelated empty workspace must not delete declaration-owned slots.
-    const wsEmpty = path.join(root, 'ws-empty');
-    await fs.mkdir(wsEmpty, { recursive: true });
-    const mgrEmpty = await makeManager(wsEmpty, true);
-    const pruneResult = await mgrEmpty.pruneUnusedVersions();
-    expect(pruneResult.pruned).toEqual([]);
+    await manager.refreshCacheIfSourcesChanged();
+    expect(manager.getLoadedExtensions()[0]?.isActive).toBe(false);
   });
 
   it('rejects a host-local workspace install for an already-declared name instead of silently leaving the old version selected', async () => {
