@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { ExtensionUpdateCheckFailure } from '@qwen-code/qwen-code-core/extension/extensionManager.js';
 import { checkExhaustive } from '../../utils/checks.js';
 
 export enum ExtensionUpdateState {
@@ -19,7 +20,12 @@ export enum ExtensionUpdateState {
   UNKNOWN = 'unknown',
 }
 
+export type ExtensionUpdateDisplayState =
+  | ExtensionUpdateState
+  | ExtensionUpdateCheckFailure;
+
 export interface ExtensionUpdateStatus {
+  reason?: ExtensionUpdateCheckFailure;
   status: ExtensionUpdateState;
   processed: boolean;
 }
@@ -37,7 +43,11 @@ export const initialExtensionUpdatesState: ExtensionUpdatesState = {
 export type ExtensionUpdateAction =
   | {
       type: 'SET_STATE';
-      payload: { name: string; state: ExtensionUpdateState };
+      payload: {
+        name: string;
+        state: ExtensionUpdateState;
+        reason?: ExtensionUpdateCheckFailure;
+      };
     }
   | {
       type: 'SET_PROCESSED';
@@ -53,12 +63,16 @@ export function extensionUpdatesReducer(
   switch (action.type) {
     case 'SET_STATE': {
       const existing = state.extensionStatuses.get(action.payload.name);
-      if (existing?.status === action.payload.state) {
+      if (
+        existing?.status === action.payload.state &&
+        existing.reason === action.payload.reason
+      ) {
         return state;
       }
       const newStatuses = new Map(state.extensionStatuses);
       newStatuses.set(action.payload.name, {
         status: action.payload.state,
+        ...(action.payload.reason && { reason: action.payload.reason }),
         processed: false,
       });
       return { ...state, extensionStatuses: newStatuses };

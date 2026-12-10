@@ -113,6 +113,24 @@ describe('ExtensionListStep Snapshots', () => {
     expect(lastFrame()).toMatchSnapshot();
   });
 
+  it('shows how to recover from a Git authentication failure', () => {
+    const { lastFrame } = render(
+      <KeypressProvider kittyProtocolEnabled={false}>
+        <ExtensionListStep
+          extensions={[createMockExtension('private', true)]}
+          extensionsUpdateState={
+            new Map([['private', 'git_credentials_required']])
+          }
+          {...baseProps}
+        />
+      </KeypressProvider>,
+    );
+
+    expect(lastFrame()).toContain(
+      'Check your Git credentials and retry the update.',
+    );
+  });
+
   it('should render with error status', () => {
     const extensions = [createMockExtension('error-extension', true)];
     const updateState = new Map([

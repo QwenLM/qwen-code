@@ -10,6 +10,7 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
+import { ExtensionUpdateState } from '../state/extensions.js';
 import {
   UiTelemetryService,
   EVENT_API_RESPONSE,
@@ -870,6 +871,25 @@ describe('projectAbout agent loop (slice 3 parity with AboutBox)', () => {
 });
 
 describe('projectExtensionsList resolved settings (R1-8)', () => {
+  it('projects a credential failure from the host update status', () => {
+    const config = {
+      getExtensions: () => [{ name: 'private', version: '1', isActive: true }],
+    } as unknown as Config;
+    const states = new Map([
+      [
+        'private',
+        {
+          status: ExtensionUpdateState.ERROR,
+          reason: 'git_credentials_required' as const,
+          processed: false,
+        },
+      ],
+    ]);
+    expect(projectExtensionsList(config, states)).toContain(
+      'private (v1) - active (Check your Git credentials and retry the update.)',
+    );
+  });
+
   it('lists resolved setting names and values from the array', () => {
     const config = {
       getExtensions: () => [

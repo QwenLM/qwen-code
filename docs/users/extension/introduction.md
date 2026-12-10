@@ -244,6 +244,8 @@ This is useful if you have an extension disabled at the top-level and only enabl
 
 ### Updating an extension
 
+If a startup update check reports that your Git credentials are needed, refresh the credentials for the extension’s repository (for example, `GITHUB_TOKEN`) or reinstall the extension with valid stored credentials, then retry the update.
+
 For extensions installed from a local path or archive, an archive URL, a git repository, or an npm registry, you can explicitly update to the latest version with `qwen extensions update extension-name`. For npm extensions installed without a version pin (e.g. `@scope/pkg`), updates check the `latest` dist-tag. For those installed with a specific dist-tag (e.g. `@scope/pkg@beta`), updates track that tag. Extensions pinned to an exact version (e.g. `@scope/pkg@1.2.0`) are always considered up-to-date.
 
 You can update all extensions with:

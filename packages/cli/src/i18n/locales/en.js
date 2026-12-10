@@ -816,6 +816,9 @@ export default {
   'up to date': 'up to date',
   'update available': 'update available',
   'checking...': 'checking...',
+  'update needs Git credentials': 'update needs Git credentials',
+  'Check your Git credentials and retry the update.':
+    'Check your Git credentials and retry the update.',
   'not updatable': 'not updatable',
   error: 'error',
 

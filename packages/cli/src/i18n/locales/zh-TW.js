@@ -748,6 +748,9 @@ export default {
   'up to date': '已是最新',
   'update available': '有可用更新',
   'checking...': '檢查中...',
+  'update needs Git credentials': '更新需要 Git 憑證',
+  'Check your Git credentials and retry the update.':
+    '請檢查 Git 憑證，然後重試更新。',
   'not updatable': '不可更新',
   error: '錯誤',
   'Get or set any setting by dot-path key':

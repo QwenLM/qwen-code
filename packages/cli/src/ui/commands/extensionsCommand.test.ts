@@ -7,6 +7,7 @@
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 import { setLanguageAsync } from '../../i18n/index.js';
 import { MessageType } from '../types.js';
+import { ExtensionUpdateState } from '../state/extensions.js';
 import { extensionsCommand } from './extensionsCommand.js';
 import { type CommandContext } from './types.js';
 import {
@@ -162,6 +163,38 @@ describe('extensionsCommand', () => {
         type: 'dialog',
         dialog: 'extensions_manage',
       });
+    });
+  });
+
+  it('shows the Git credential hint on the affected extension in /extensions list', async () => {
+    mockGetExtensions.mockReturnValue([
+      { name: 'private-agent', isActive: true },
+      { name: 'other-agent', isActive: true },
+    ]);
+    mockContext.ui.extensionsUpdateState.set('private-agent', {
+      status: ExtensionUpdateState.ERROR,
+      reason: 'git_credentials_required',
+      processed: false,
+    });
+    mockContext.ui.extensionsUpdateState.set('other-agent', {
+      status: ExtensionUpdateState.ERROR,
+      processed: false,
+    });
+    const list = extensionsCommand.subCommands!.find(
+      (command) => command.name === 'list',
+    )!;
+    const result = await list.action!(mockContext, '');
+    expect(result).toEqual({
+      type: 'message',
+      messageType: 'info',
+      content: [
+        '**Installed Extensions (2 total, 2 active)**',
+        '',
+        '- [✓] **private-agent**',
+        '  Check your Git credentials and retry the update.',
+        '- [✓] **other-agent**',
+        '',
+      ].join('\n'),
     });
   });
 

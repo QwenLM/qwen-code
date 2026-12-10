@@ -263,6 +263,7 @@ describe('createExtensionGitClient', () => {
     expect(environments).toHaveLength(2);
     for (const environment of environments) {
       expect(environment).toHaveProperty('GIT_TERMINAL_PROMPT', '0');
+      expect(environment).toHaveProperty('LC_ALL', 'C');
       // The rest of the allowlist must be unchanged by adding the guard.
       expect(environment).toHaveProperty('GIT_CONFIG_NOSYSTEM', '1');
       expect(environment).toHaveProperty('GIT_CONFIG_GLOBAL', '/dev/null');
