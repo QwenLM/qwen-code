@@ -103,6 +103,7 @@
 - **扫描时被 vouching 丢弃的持有监视的兄弟**：上一条的镜像形。扫描前名字对每个 worktree 都会捕获，但只有 vouch 通过的子集会被交给读取器，因此某兄弟在 repair 或 NFS 抖动期间读 `.git` 指针瞬态 `EACCES`/`ESTALE` 而 vouch 失败时，它既不贡献 watch 也不触发拒绝——列举失败标记只对读取器真正收到的根生效。它存下的名字仍能校验通过，于是列表最长一个上限内漏掉该 watch，而片刻后的冷扫描会列出它。同因既有；要闭合需要一条键于「有名字却被 vouching 丢弃」的拒绝，且不得对 `filterNonNestedRoots` 有意丢弃的嵌套根同样触发，否则这类 clone 将永不入缓存。
 - **连 stat 都失败的兄弟会拒绝每一次写入**：位于他人私有 home 下的 worktree、不可搜索的祖先目录、或返回 `ESTALE` 的 NFS 挂载，会让 `readdir` 与 `stat` 双双失败，扫描不可观测因而永不入缓存——实测每次轮询持续 1 次 `git` 子进程。列表仍正确，损失的只是缓存收益。这是既有且未变的行为：目录签名版本的 `statSigAsync` 在同样路径上抛错并以同样方式拒存。它是多用户 clone 上缓存的覆盖缺口，不是回归；此处有意保持 fail-closed 而不塌缩为「无名字」，因为既有的不可观测目录用例正钉住该拒绝。
 - **git 层失败对命中校验不可见**：命中不跑任何 git 命令，因此让 git 自身拒绝该仓的变化——对 `.git` 做 `chown` 触发 dubious-ownership、git 二进制被移除或损坏——不改动任何已记录签名，会继续端出缓存列表直到上限，而冷扫描会答 `available: false`。既有类别，由上限兜底；300 s 上限把它从 10 s 放宽。
+- **瞬时读取失败被当作持久的 `unreadable` 条目入缓存**：`recordSig` 已成功 lstat 状态文件，随后真正的读取可能瞬时失败（fd 压力下的 `EMFILE`/`ENFILE`、`EIO`、NFS `ESTALE`）。`readStateAsync` 把所有读取错误吞成同一句「不是普通文件」，读取器的 catch 只写 `unreadable` 而不改 `cacheable`，于是快照照常入缓存。压力消退后该文件的 inode、大小、mtime、ctime 全程未动，此后每次命中都校验通过并继续端出这条虚假 `unreadable`——把该 watch 隐藏并给出破坏性的 cleanup 提示——最长一个上限。这与粗粒度时间戳盲区不同：那里是内容变了而签名没变，这里是签名正确地没变而**观测**是瞬时的。既有形态，窗口由 10 s 放宽。要闭合需让 `readStateAsync`/`cursorOfAsync` 区分「文件形态拒绝」与「瞬时 I/O errno」并只把后者标记为不可缓存；把全部 `unreadable` 都标记不可缓存反而会让一个真正损坏的状态文件永久禁用该 clone 的缓存。
 - **TS 文件行数棘轮**：`packages/acp-bridge/src/session-control-plane.ts` 上限钉死在 18,364 行；将统计缓存实现独立放在 `packages/acp-bridge/src/session-stats-cache.ts` 将 control-plane 净增控制在 +21 行（18,307 / 18,364）。
 
 ## 验证计划与验收标准
