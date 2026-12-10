@@ -158,11 +158,11 @@ Three things follow, and all three matter to anyone re-pricing this cap:
 - **The measured factor belongs to the CLI leg only and does not compose.**
   The contended CLI samples are +13.0% (2053.8 vs 1818), +14.5% (2082 vs 1818)
   and +21.7% (2213.1 vs 1818) on push, and +26.3% (2088 vs 1653) on
-  pull*request. Multiplying any of them into a whole-lane total assumes the
+  `pull_request`. Multiplying any of them into a whole-lane total assumes the
   core leg contends equally, and row 4 refutes that: killed at 2700s with the
   CLI leg at 2088s, its core leg had ≤ 612s and still had not finished, against
   416s healthy — **≥ +47% and unbounded**. Composing the widest CLI range onto
-  the cheaper event gives 34.5 × 1.130–1.263 = 39.0–43.6 min, both \_below* the
+  the cheaper event gives 34.5 × 1.130–1.263 = 39.0–43.6 min, both _below_ the
   45 that row 4 already breached. So there is no measured whole-lane contended
   figure here; the pull_request tail is priced from row 4's observed **> 45 min**
   breach, not from a composed product. 55 buys ten minutes over the cap that
