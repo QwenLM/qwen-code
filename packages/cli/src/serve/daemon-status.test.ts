@@ -3116,11 +3116,7 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
     expect(retiredNativeScanner).not.toHaveProperty('resolvedPath');
   });
 
-  it.skipIf(
-    !['x64-linux', 'arm64-linux', 'riscv64-linux', 'arm64-darwin'].includes(
-      `${process.arch}-${process.platform}`,
-    ),
-  )(
+  it.skipIf(!inspectSessionScannerHealth().sessionScanShipped)(
     'raises and clears native_scanner_unavailable when the default native package appears',
     async () => {
       const expectedPackage = `@qwen-code/native-${process.platform}-${process.arch}`;
