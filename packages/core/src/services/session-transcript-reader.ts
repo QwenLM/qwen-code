@@ -10,6 +10,18 @@ import {
   restoreSessionSources,
   type SessionSourcesRestoreState,
 } from './session-sources.js';
+import type { GeneratedUiStateRestore } from './generated-ui-state.js';
+import {
+  clearSideRecordUnavailableCache,
+  forEachAggregatedRecordFromSegments as forEachAggregatedRecordFromSegmentsInFile,
+  getSideRecordUnavailableCacheStatsForTest,
+  readGeneratedUiStatesFromTranscript,
+  readSegmentRecords as readSegmentRecordsFromFile,
+  readSessionSourcesFromTranscript,
+  type CachedPhysicalLine,
+  type SideRecordFirstOwner,
+  type SideRecordReaderDeps,
+} from './session-transcript-side-records.js';
 
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
@@ -29,21 +41,27 @@ import {
   INDEX_ENTRY_BASE_BYTES,
   INDEX_HINT_BASE_BYTES,
   INDEX_MAP_ENTRY_BYTES,
+  clearWarmPromptPrefixCache,
   estimatePromptScanNodeBytes,
   estimateStringBytes,
   finalizePromptScanActiveChain,
   isPromptTimeSidecarEligibleForFastPath,
   parsePromptScanEnvelope,
+  rememberWarmPromptPrefixState,
+  resolvePromptChunkDigestFromIndexState,
+  setPromptTimeChunkDigestMinBytesForTesting,
+  shouldEmitPromptChunkDigest,
   tryScanPromptTimeWithRust,
-  verifyAndExtendPromptPrefixSha256,
+  verifyAndExtendPromptPrefix,
   type PrefetchedPromptTimeIdentity,
   type PromptScanNode,
   type PromptTimeScanLimits,
+  type WarmPromptPrefixState,
 } from './session-prompt-time-scanner.js';
 import {
-  encodeSerializedPrefixChunkDigest,
   estimatePrefixHashMetadataBytes,
   isValidPrefixChunkDigest,
+  OpenSslPrefixChunkHasher,
   openRegularTranscriptFile,
   PREFIX_SHA256_HEX_LENGTH,
   PREFIX_SHA256_PLACEHOLDER,
@@ -52,7 +70,6 @@ import {
   toPrefixChunkDigest,
   TranscriptDeltaHasher,
   tryRunRustTranscriptIndexPass,
-  verifyAndExtendSerializedChunkDigest,
   verifyByteIsNewline,
   verifyIncrementalBasePrefix,
   verifyPrefixSha256,
@@ -140,7 +157,7 @@ import {
   readSessionPromptTimeSidecarAsync,
   resolveSidecarLeaf,
   sessionPromptTimeSidecarPath,
-  writeSessionPromptTimeSidecar,
+  writeSessionPromptTimeSidecarIfFreshAsync,
   type SessionPromptTimeChunkDigest,
   type SessionPromptTimeSidecar,
   type SessionPromptTimeUuidBloom,
@@ -648,12 +665,6 @@ interface LastUserPromptReadOptions {
 interface LastUserPromptSnapshot {
   lastUserPromptAt?: string;
   firstRecordOwner?: Pick<ChatRecord, 'sessionId' | 'cwd'>;
-}
-
-interface CachedPhysicalLine {
-  offset: number;
-  length: number;
-  records: ChatRecord[];
 }
 
 interface AggregatedRecordReadContext {
@@ -2558,109 +2569,40 @@ async function forEachLineInSnapshot(
   }
 }
 
-async function readSegmentRecords(
+function readSegmentRecords(
   handle: fsp.FileHandle,
   filePath: string,
   segment: RecordSegment,
   uuid: string,
   lineCache: { value?: CachedPhysicalLine },
 ): Promise<ChatRecord[]> {
-  if (segment.length === 0) return [];
-  let records: ChatRecord[];
-  if (
-    lineCache.value?.offset === segment.offset &&
-    lineCache.value.length === segment.length
-  ) {
-    records = lineCache.value.records;
-  } else {
-    await selectedLineReadHookForTest?.(segment.offset, segment.length);
-    const buffer = Buffer.alloc(segment.length);
-    await handle.read(buffer, 0, segment.length, segment.offset);
-    const line = buffer.toString('utf8').trim();
-    if (line.length === 0) return [];
-    records = jsonl
-      .parseLineTolerant<unknown>(line, filePath)
-      .flatMap((value): ChatRecord[] => {
-        const record = validateTranscriptRecord(value).record;
-        return record ? [record as unknown as ChatRecord] : [];
-      });
-    lineCache.value = {
-      offset: segment.offset,
-      length: segment.length,
-      records,
-    };
-  }
-  const anomalySessionId = path.basename(filePath, '.jsonl');
-  const record = records[segment.fragmentIndex];
-  if (!record) {
-    debugLogger.warn(
-      `segment read anomaly: no fragment session=${anomalySessionId} ` +
-        `uuid=${uuid} offset=${segment.offset} fragment=${segment.fragmentIndex}`,
-    );
-    // The frozen snapshot changed under us (e.g. an in-place rewrite that kept
-    // the inode and byte length): the recorded offset no longer parses to the
-    // expected record. Surface it as snapshot-unavailable (→ 409) rather than
-    // silently dropping the record and returning a short/empty transcript.
-    throw new SessionTranscriptSnapshotUnavailableError(anomalySessionId);
-  }
-  if (record.uuid !== uuid) {
-    debugLogger.warn(
-      `segment read anomaly: uuid mismatch session=${anomalySessionId} ` +
-        `expected=${uuid} actual=${record.uuid} offset=${segment.offset}`,
-    );
-    throw new SessionTranscriptSnapshotUnavailableError(anomalySessionId);
-  }
-  if (record.sessionId !== anomalySessionId) {
-    debugLogger.warn(
-      `segment read anomaly: session mismatch session=${anomalySessionId} ` +
-        `recordSession=${record.sessionId} uuid=${uuid} offset=${segment.offset}`,
-    );
-    throw new SessionTranscriptSnapshotUnavailableError(anomalySessionId);
-  }
-  return [record];
+  return readSegmentRecordsFromFile(
+    handle,
+    filePath,
+    segment,
+    uuid,
+    lineCache,
+    (sessionId) => new SessionTranscriptSnapshotUnavailableError(sessionId),
+    selectedLineReadHookForTest,
+  );
 }
 
-async function forEachAggregatedRecordFromSegments(
+function forEachAggregatedRecordFromSegments(
   filePath: string,
   items: ReadonlyArray<{ uuid: string; segments: readonly RecordSegment[] }>,
   onRecord: (record: ChatRecord) => void | Promise<void>,
   signal?: AbortSignal,
 ): Promise<void> {
-  signal?.throwIfAborted();
-  const handle = await openRegularTranscriptFile(filePath, signal);
-  if (!handle) {
-    throw new SessionTranscriptSnapshotUnavailableError(
-      path.basename(filePath, '.jsonl'),
-    );
-  }
   const scheduler = new CooperativeReadScheduler();
-  const lineCache: { value?: CachedPhysicalLine } = {};
-  try {
-    for (const item of items) {
-      signal?.throwIfAborted();
-      const physicalRecords: ChatRecord[] = [];
-      for (const segment of item.segments) {
-        physicalRecords.push(
-          ...(await readSegmentRecords(
-            handle,
-            filePath,
-            segment,
-            item.uuid,
-            lineCache,
-          )),
-        );
-      }
-      if (physicalRecords.length > 0) {
-        await onRecord(aggregateTranscriptRecordFragments(physicalRecords));
-      }
-      await scheduler.afterUnit(
-        item.segments.reduce((total, segment) => total + segment.length, 0),
-        signal,
-      );
-    }
-  } finally {
-    await handle.close().catch(() => {});
-  }
+  return forEachAggregatedRecordFromSegmentsInFile(
+    filePath,
+    items,
+    onRecord,
+    (sessionId) => new SessionTranscriptSnapshotUnavailableError(sessionId),
+    (bytes, s) => scheduler.afterUnit(bytes, s),
+    selectedLineReadHookForTest,
+    signal,
+  );
 }
 
 async function forEachAggregatedRecord(
@@ -3256,12 +3198,12 @@ async function buildIndex(params: {
     if (!finalizedHash) {
       let jsVerifiedBase = verifiedBase;
       const deltaBytes = snapshotSize - scanStartOffset;
-      // Only midstate bases take this recovery. A chunk_only base is deliberately
-      // left on the incremental path: resetting it would drop its chunkState, so
-      // the persisted state would carry a linear SHA only and every later append
-      // would lose the parallel chunk-root verify for good. On scanner-less hosts
-      // a large delta therefore still hashes in pure JS — a known cost, bounded by
-      // shouldAvoidPureJsMidstateDelta, not a silent permanent downgrade.
+      // Only midstate bases take this recovery: resetting a chunk_only base would
+      // drop its chunkState, leaving a linear SHA only and losing the parallel
+      // chunk-root verify for every later append. On scanner-less hosts a large
+      // delta then still hashes in pure JS with no ceiling — the predicate below
+      // only flags the regime for the midstate arm, it caps nothing here. Keeping
+      // the digest is the deliberate trade-off, not a silent downgrade.
       if (
         usedBase &&
         jsVerifiedBase?.kind === 'midstate' &&
@@ -4485,6 +4427,7 @@ export class SessionTranscriptReader {
     let tailBufferedBytes = 0;
     let nextPrefixSha256: string | undefined;
     let nextPrefixChunkDigest: SessionPromptTimeChunkDigest | undefined;
+    let nextWarmPrefixState: WarmPromptPrefixState | undefined;
 
     const releaseBuild = await transcriptBuildSemaphore.acquire(signal);
     try {
@@ -4583,38 +4526,22 @@ export class SessionTranscriptReader {
       // Bloom checks, so early-invalidating rewinds never spend I/O hashing
       // the prefix.
       const hashScheduler = new CooperativeReadScheduler();
-      const afterHashUnit = hashScheduler.afterUnit.bind(hashScheduler);
-      if (sidecar.prefixSha256) {
-        const verified = await verifyAndExtendPromptPrefixSha256({
-          filePath,
-          prefixSize: sidecar.snapshotSize,
-          snapshotSize,
-          expectedSha256: sidecar.prefixSha256,
-          tailChunks,
-          tailBufferedBytes,
-          signal,
-          afterHashUnit,
-        });
-        if (!verified.matched) {
-          return undefined;
-        }
-        nextPrefixSha256 = verified.nextPrefixSha256;
-      } else if (sidecar.prefixChunkDigest) {
-        nextPrefixChunkDigest = await verifyAndExtendSerializedChunkDigest({
-          filePath,
-          baseSize: sidecar.snapshotSize,
-          snapshotSize,
-          serialized: sidecar.prefixChunkDigest,
-          tailChunks,
-          signal,
-          afterChunk: afterHashUnit,
-        });
-        if (!nextPrefixChunkDigest) {
-          return undefined;
-        }
-      } else {
-        return undefined;
-      }
+      const verified = await verifyAndExtendPromptPrefix({
+        filePath,
+        fileIdentity,
+        prefixSize: sidecar.snapshotSize,
+        snapshotSize,
+        expectedSha256: sidecar.prefixSha256,
+        expectedChunkDigest: sidecar.prefixChunkDigest,
+        tailChunks,
+        tailBufferedBytes,
+        signal,
+        afterHashUnit: hashScheduler.afterUnit.bind(hashScheduler),
+      });
+      if (!verified.matched) return undefined;
+      nextPrefixSha256 = verified.nextPrefixSha256;
+      nextPrefixChunkDigest = verified.nextPrefixChunkDigest;
+      nextWarmPrefixState = verified.nextWarmState;
     } catch (error) {
       if (isFileMissingError(error)) {
         throw new SessionTranscriptSnapshotUnavailableError(sessionId);
@@ -4641,6 +4568,9 @@ export class SessionTranscriptReader {
       ))
     ) {
       throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+    }
+    if (nextWarmPrefixState) {
+      rememberWarmPromptPrefixState(filePath, nextWarmPrefixState);
     }
     const nextBloom = encodePromptUuidBloom(bloom);
     return {
@@ -4693,6 +4623,7 @@ export class SessionTranscriptReader {
     let hasManagedHeader = false;
     let timestamp: string | undefined;
     let prefixSha256: string | undefined;
+    let prefixChunkDigest: SessionPromptTimeChunkDigest | undefined;
     let prefixUuidBloom: SessionPromptTimeUuidBloom | undefined;
 
     const releaseBuild = await transcriptBuildSemaphore.acquire(signal);
@@ -4772,6 +4703,9 @@ export class SessionTranscriptReader {
         let recordCount = 0;
         let sessionIdMismatch = false;
         const prefixHash = crypto.createHash('sha256');
+        const prefixChunkHasher = shouldEmitPromptChunkDigest(snapshotSize)
+          ? OpenSslPrefixChunkHasher.create()
+          : undefined;
         try {
           await forEachLineInSnapshot(
             filePath,
@@ -4856,7 +4790,10 @@ export class SessionTranscriptReader {
             {
               signal,
               onRawChunk: (chunk) => {
-                if (chunk.length > 0) prefixHash.update(chunk);
+                if (chunk.length > 0) {
+                  prefixHash.update(chunk);
+                  prefixChunkHasher?.update(chunk);
+                }
               },
             },
           );
@@ -4889,6 +4826,7 @@ export class SessionTranscriptReader {
           anchorLeafUuid = finalized.anchorLeafUuid;
           prefixUuidBloom = finalized.prefixUuidBloom;
           prefixSha256 = prefixHash.digest('hex');
+          prefixChunkDigest = prefixChunkHasher?.toSerializedDigest();
         }
 
         const finalHeapGrowth =
@@ -4936,6 +4874,7 @@ export class SessionTranscriptReader {
       leafUuid: leafUuid!,
       ...(anchorLeafUuid !== undefined ? { anchorLeafUuid } : {}),
       ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
+      ...(prefixChunkDigest !== undefined ? { prefixChunkDigest } : {}),
       ...(prefixUuidBloom !== undefined ? { prefixUuidBloom } : {}),
       managed: hasManagedHeader,
       shouldPersistSidecar: true,
@@ -5010,14 +4949,16 @@ export class SessionTranscriptReader {
         resolvedPrefixSha256.length === PREFIX_SHA256_HEX_LENGTH
           ? resolvedPrefixSha256
           : undefined;
-      const prefixChunkDigest =
-        managed || prefixSha256 !== undefined
-          ? undefined
-          : encodeSerializedPrefixChunkDigest(
-              indexIncrementalState?.chunkState ??
-                indexIncrementalState?.chunkDigest,
-              snapshotSize,
-            );
+      const prefixChunkDigest = resolvePromptChunkDigestFromIndexState({
+        filePath,
+        fileIdentity,
+        snapshotSize,
+        managed,
+        prefixSha256,
+        linearMidstate: indexIncrementalState?.linearMidstate,
+        chunkState: indexIncrementalState?.chunkState,
+        chunkDigest: indexIncrementalState?.chunkDigest,
+      });
       const prefixUuidBloom = managed
         ? undefined
         : buildPromptUuidBloom(index.byUuid.keys(), index.byUuid.size);
@@ -5147,26 +5088,15 @@ export class SessionTranscriptReader {
     if (promptTimeScope(filePath, this.workspaceCwd).get(key) !== entry) return;
     if (entry.pendingSidecar !== pending) return;
     entry.pendingSidecar = undefined;
-    if (
-      !currentStats ||
-      !sameFileIdentity(
-        fileIdentityFromStats(currentStats),
-        pending.fileIdentity,
-      ) ||
-      currentStats.size < pending.snapshotSize
-    ) {
-      return;
-    }
-    if (
-      existing &&
-      existing.fileIdentity.dev === pending.fileIdentity.dev &&
-      existing.fileIdentity.ino === pending.fileIdentity.ino &&
-      existing.snapshotSize > pending.snapshotSize &&
-      currentStats.size >= existing.snapshotSize
-    ) {
-      return;
-    }
-    if (!writeSessionPromptTimeSidecar(sidecarPath, pending)) {
+    const outcome = await writeSessionPromptTimeSidecarIfFreshAsync(
+      sidecarPath,
+      currentStats
+        ? { ...fileIdentityFromStats(currentStats), size: currentStats.size }
+        : undefined,
+      existing,
+      pending,
+    );
+    if (outcome === 'failed') {
       debugLogger.debug(
         `prompt-time sidecar write skipped session=${sessionId} path=${sidecarPath}`,
       );
@@ -6957,6 +6887,58 @@ export class SessionTranscriptReader {
     };
   }
 
+  private sideRecordDeps(
+    sessionId: string,
+    validateFirstRecord?: (
+      record: SideRecordFirstOwner,
+    ) => boolean | Promise<boolean>,
+  ): SideRecordReaderDeps {
+    return {
+      sessionId,
+      filePath: this.getSessionFilePath(sessionId),
+      runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+      allowPersistedIndexCache: this.allowPersistedIndexCache,
+      validateFirstRecord,
+      getCachedIndex,
+      forEachLineInSnapshot,
+      hasSnapshotSignature,
+      onSelectedLineRead: selectedLineReadHookForTest,
+      createSnapshotUnavailableError: (id) =>
+        new SessionTranscriptSnapshotUnavailableError(id),
+      isEmptyTranscriptError: (e) => e instanceof EmptySessionTranscriptError,
+      isSnapshotUnavailableError: (e) =>
+        e instanceof SessionTranscriptSnapshotUnavailableError,
+      isTooLargeError: (e) =>
+        e instanceof SessionTranscriptTooLargeError
+          ? { retryable: e.retryable === true }
+          : undefined,
+      isPageTooLargeError: (e) =>
+        e instanceof SessionTranscriptPageTooLargeError,
+    };
+  }
+
+  readSessionSources(
+    sessionId: string,
+    validateFirstRecord?: (
+      record: SideRecordFirstOwner,
+    ) => boolean | Promise<boolean>,
+  ): Promise<SessionSourcesRestoreState> {
+    return readSessionSourcesFromTranscript(
+      this.sideRecordDeps(sessionId, validateFirstRecord),
+    );
+  }
+
+  readGeneratedUiStates(
+    sessionId: string,
+    validateFirstRecord?: (
+      record: SideRecordFirstOwner,
+    ) => boolean | Promise<boolean>,
+  ): Promise<GeneratedUiStateRestore> {
+    return readGeneratedUiStatesFromTranscript(
+      this.sideRecordDeps(sessionId, validateFirstRecord),
+    );
+  }
+
   async readPage(
     sessionId: string,
     options: SessionTranscriptReadPageOptions = {},
@@ -7213,8 +7195,11 @@ export class SessionTranscriptReader {
 export function resetSessionTranscriptIndexCacheForTest(): void {
   lastUserPromptScopes.clear();
   lastUserPromptUpdates.clear();
+  clearWarmPromptPrefixCache();
+  setPromptTimeChunkDigestMinBytesForTesting(undefined);
   indexCache.clear();
   clearTurnProjectionCache();
+  clearSideRecordUnavailableCache();
   setTurnProjectionModeHookForTest(undefined);
   cursorHmacKeys.clear();
   indexCacheMaxBytesForTest = undefined;
@@ -7239,6 +7224,7 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
 }
 
 export {
+  getSideRecordUnavailableCacheStatsForTest as getSessionTranscriptSideRecordCacheStatsForTest,
   getTurnProjectionCacheStatsForTest as getSessionTranscriptTurnProjectionCacheStatsForTest,
   persistedTranscriptIndexCacheDir as getSessionTranscriptPersistedIndexCacheDirForTest,
   persistedTranscriptIndexCachePath as getSessionTranscriptPersistedIndexCachePathForTest,

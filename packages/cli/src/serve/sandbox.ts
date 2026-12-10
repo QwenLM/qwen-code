@@ -37,7 +37,7 @@ import {
   CUSTOM_SANDBOX_IMAGE_ENV_VAR,
   HOST_UPDATE_RELAUNCH_ENV_VAR,
   SKIP_UPDATE_CHECK_ENV_VAR,
-} from '../utils/processUtils.js';
+} from '@qwen-code/serve/support/utils/process-env-vars.js';
 import {
   QWEN_CODE_DESKTOP_ENV,
   QWEN_CODE_MANAGED_RUNTIME_ENV,
