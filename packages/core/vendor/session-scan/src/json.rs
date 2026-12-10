@@ -995,7 +995,7 @@ pub(crate) fn find_quote_or_backslash(b: &[u8], mut i: usize) -> usize {
 /// its own scan because it also rejects raw U+2028/U+2029.
 pub(crate) struct StringToken {
     pub(crate) token_start: usize,
-    pub(crate) str_end: usize,
+    str_end: usize,
     pub(crate) next: usize,
     pub(crate) has_escape: bool,
 }
