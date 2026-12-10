@@ -1,0 +1,376 @@
+import assert from 'node:assert/strict';
+import { readFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import test from 'node:test';
+import { fileURLToPath } from 'node:url';
+import {
+  BYPASS_LABEL,
+  HARD_LIMIT_LINES,
+  HARD_MAX_NET_GROWTH,
+  SOFT_LIMIT_LINES,
+  SOFT_MIN_NET_GROWTH,
+  countLogicalLines,
+  evaluateTestFileSizes,
+  hasBypassLabel,
+  isTrackedTestFile,
+  measure,
+  parseNameStatus,
+  renderAnnotations,
+  renderSummary,
+  suggestedSplitName,
+} from './check-test-file-size.mjs';
+
+const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+
+test('isTrackedTestFile matches test and spec files across packages and scripts', () => {
+  for (const path of [
+    'packages/core/src/ide/ide-client.test.ts',
+    'packages/cli/src/serve/server.test.ts',
+    'packages/acp-bridge/src/bridge.test.ts',
+    'packages/channels/base/src/ChannelBase.test.ts',
+    'packages/web-shell/client/App.test.tsx',
+    'packages/sdk-typescript/test/unit/DaemonClient.spec.ts',
+    'integration-tests/cli/smoke.test.ts',
+    'scripts/tests/ts-file-size-ratchet.test.js',
+    '.github/scripts/check-test-file-size.test.mjs',
+  ]) {
+    assert.equal(isTrackedTestFile(path), true, path);
+  }
+
+  for (const path of [
+    'packages/core/src/ide/ide-client.ts',
+    'packages/cli/src/serve/server.test-helpers.ts',
+    'packages/cli/src/serve/__snapshots__/server.test.ts.snap',
+    'packages/cli/dist/serve/server.test.js',
+    'packages/cli/node_modules/pkg/foo.test.js',
+    'packages/cli/src/foo.generated.ts',
+    'packages/cli/src/foo.test.d.ts',
+    'README.md',
+  ]) {
+    assert.equal(isTrackedTestFile(path), false, path);
+  }
+});
+
+test('countLogicalLines handles empty, trailing-newline, and non-terminated content', () => {
+  assert.equal(countLogicalLines(''), 0);
+  assert.equal(countLogicalLines('a\n'), 1);
+  assert.equal(countLogicalLines('a\nb\n'), 2);
+  assert.equal(countLogicalLines('a\nb'), 2);
+});
+
+test('parseNameStatus extracts status letters and paths', () => {
+  const statuses = parseNameStatus(
+    'A\tpackages/cli/src/a.test.ts\nM\tpackages/cli/src/b.test.ts\nD\tpackages/cli/src/c.test.ts\n',
+  );
+  assert.equal(statuses.get('packages/cli/src/a.test.ts'), 'A');
+  assert.equal(statuses.get('packages/cli/src/b.test.ts'), 'M');
+  assert.equal(statuses.get('packages/cli/src/c.test.ts'), 'D');
+});
+
+test('suggestedSplitName inserts a <topic> segment before test/spec suffix', () => {
+  assert.equal(
+    suggestedSplitName('packages/cli/src/serve/server.test.ts'),
+    'server.<topic>.test.ts',
+  );
+  assert.equal(
+    suggestedSplitName('packages/web-shell/client/App.spec.tsx'),
+    'App.<topic>.spec.tsx',
+  );
+  assert.equal(
+    suggestedSplitName('.github/scripts/check-test-file-size.test.mjs'),
+    'check-test-file-size.<topic>.test.mjs',
+  );
+});
+
+test('evaluateTestFileSizes enforces green, yellow, and red zones accurately', () => {
+  const result = evaluateTestFileSizes([
+    // Green: new file within soft limit
+    {
+      path: 'packages/core/src/small-new.test.ts',
+      status: 'A',
+      headLines: SOFT_LIMIT_LINES,
+      added: SOFT_LIMIT_LINES,
+      deleted: 0,
+    },
+    // Yellow: new file between soft and hard limit
+    {
+      path: 'packages/core/src/medium-new.test.ts',
+      status: 'A',
+      headLines: SOFT_LIMIT_LINES + 1,
+      added: SOFT_LIMIT_LINES + 1,
+      deleted: 0,
+    },
+    // Red: new file above hard limit
+    {
+      path: 'packages/core/src/huge-new.test.ts',
+      status: 'A',
+      headLines: HARD_LIMIT_LINES + 1,
+      added: HARD_LIMIT_LINES + 1,
+      deleted: 0,
+    },
+    // Green: existing yellow-zone file with small edit below soft growth threshold
+    {
+      path: 'packages/cli/src/mid-small-edit.test.ts',
+      status: 'M',
+      headLines: 1400,
+      added: SOFT_MIN_NET_GROWTH - 1,
+      deleted: 0,
+    },
+    // Yellow: existing yellow-zone file with substantial growth
+    {
+      path: 'packages/cli/src/mid-big-edit.test.ts',
+      status: 'M',
+      headLines: 1480,
+      added: SOFT_MIN_NET_GROWTH + 10,
+      deleted: 10,
+    },
+    // Green: existing oversized file with small assertion tweak (<= +30 net)
+    {
+      path: 'packages/cli/src/serve/server.test.ts',
+      status: 'M',
+      headLines: 57472,
+      added: HARD_MAX_NET_GROWTH + 5,
+      deleted: 5,
+    },
+    // Green: existing oversized file that shrank
+    {
+      path: 'packages/acp-bridge/src/bridge.test.ts',
+      status: 'M',
+      headLines: 49200,
+      added: 20,
+      deleted: 159,
+    },
+    // Red: existing oversized file grown past the +30 net buffer
+    {
+      path: 'packages/channels/base/src/ChannelBase.test.ts',
+      status: 'M',
+      headLines: 27862,
+      added: HARD_MAX_NET_GROWTH + 1,
+      deleted: 0,
+    },
+    // Red: existing file pushed across the 2,500-line ceiling by > +30 net lines
+    {
+      path: 'packages/cli/src/crossed-ceiling.test.ts',
+      status: 'M',
+      headLines: HARD_LIMIT_LINES + 15,
+      added: HARD_MAX_NET_GROWTH + 5,
+      deleted: 0,
+    },
+    // Ignored: deleted test file and non-test production file
+    {
+      path: 'packages/cli/src/deleted.test.ts',
+      status: 'D',
+      headLines: 0,
+      added: 0,
+      deleted: 3000,
+    },
+    {
+      path: 'packages/cli/src/serve/server.ts',
+      status: 'M',
+      headLines: 4000,
+      added: 500,
+      deleted: 0,
+    },
+  ]);
+
+  assert.deepEqual(
+    result.red.map((item) => item.path),
+    [
+      'packages/core/src/huge-new.test.ts',
+      'packages/channels/base/src/ChannelBase.test.ts',
+      'packages/cli/src/crossed-ceiling.test.ts',
+    ],
+  );
+  assert.deepEqual(
+    result.yellow.map((item) => item.path),
+    [
+      'packages/core/src/medium-new.test.ts',
+      'packages/cli/src/mid-big-edit.test.ts',
+    ],
+  );
+  assert.deepEqual(
+    result.green.map((item) => item.path),
+    [
+      'packages/core/src/small-new.test.ts',
+      'packages/cli/src/mid-small-edit.test.ts',
+      'packages/cli/src/serve/server.test.ts',
+      'packages/acp-bridge/src/bridge.test.ts',
+    ],
+  );
+});
+
+test('renderAnnotations and renderSummary reflect blocking, advisory, and bypassed states', () => {
+  const result = evaluateTestFileSizes([
+    {
+      path: 'packages/cli/src/serve/server.test.ts',
+      status: 'M',
+      headLines: 57500,
+      added: 60,
+      deleted: 0,
+    },
+    {
+      path: 'packages/core/src/medium.test.ts',
+      status: 'A',
+      headLines: 1300,
+      added: 1300,
+      deleted: 0,
+    },
+  ]);
+
+  const blocking = renderAnnotations(result);
+  assert.equal(blocking.length, 2);
+  assert.match(
+    blocking[0],
+    /^::error file=packages\/cli\/src\/serve\/server\.test\.ts,line=1,title=Test file size limit::.*server\.<topic>\.test\.ts/,
+  );
+  assert.match(
+    blocking[1],
+    /^::warning file=packages\/core\/src\/medium\.test\.ts,line=1,title=Large test file::.*medium\.<topic>\.test\.ts/,
+  );
+
+  const bypassed = renderAnnotations(result, { bypassed: true });
+  assert.match(
+    bypassed[0],
+    /^::warning file=packages\/cli\/src\/serve\/server\.test\.ts,line=1,title=Test file size limit \(bypassed\)::.*large-test-approved/,
+  );
+
+  const summary = renderSummary(result);
+  assert.match(
+    summary,
+    /\| Blocked \| `packages\/cli\/src\/serve\/server\.test\.ts` \|/,
+  );
+  assert.match(
+    summary,
+    /\| Advisory \| `packages\/core\/src\/medium\.test\.ts` \|/,
+  );
+
+  const bypassedSummary = renderSummary(result, { bypassed: true });
+  assert.match(bypassedSummary, /\| Bypassed \|/);
+  assert.match(bypassedSummary, new RegExp(BYPASS_LABEL));
+
+  assert.equal(renderSummary({ red: [], yellow: [], green: [] }), '');
+});
+
+test('measure fetches merge base with partial clone, cleans up filter, and evaluates only changed test files', async () => {
+  const mergeBase = 'deadbeef'.repeat(5);
+  const gitCalls = [];
+  const readCalls = [];
+
+  const { mergeBase: resolved, result } = await measure({
+    fetchJson: async () => ({ merge_base_commit: { sha: mergeBase } }),
+    runGit: async (...args) => {
+      gitCalls.push(args.join(' '));
+      if (args[0] === 'cat-file') throw new Error('missing');
+      if (args.includes('--name-status')) {
+        return [
+          'M\tpackages/cli/src/serve/server.test.ts',
+          'M\tpackages/cli/src/serve/server.ts',
+          'D\tpackages/cli/src/old.test.ts',
+        ].join('\n');
+      }
+      if (args.includes('--numstat')) {
+        return [
+          '90\t10\tpackages/cli/src/serve/server.test.ts',
+          '500\t0\tpackages/cli/src/serve/server.ts',
+          '0\t1200\tpackages/cli/src/old.test.ts',
+        ].join('\n');
+      }
+      return '';
+    },
+    readLines: (path) => {
+      readCalls.push(path);
+      return 3000;
+    },
+    repo: 'QwenLM/qwen-code',
+    baseSha: 'base',
+    headSha: 'head',
+  });
+
+  assert.equal(resolved, mergeBase);
+  assert.deepEqual(readCalls, ['packages/cli/src/serve/server.test.ts']);
+  assert.equal(result.red.length, 1);
+  assert.equal(result.red[0].netDelta, 80);
+  assert.equal(result.red[0].baseLines, 2920);
+  assert.equal(
+    gitCalls.at(-1),
+    'config --unset remote.origin.partialclonefilter',
+  );
+});
+
+test('hasBypassLabel checks live PR labels for large-test-approved', async () => {
+  assert.equal(
+    await hasBypassLabel({
+      fetchJson: async (path) => {
+        assert.equal(path, '/repos/o/r/issues/42/labels?per_page=100');
+        return [{ name: 'ci' }, { name: BYPASS_LABEL }];
+      },
+      repo: 'o/r',
+      prNumber: '42',
+    }),
+    true,
+  );
+  assert.equal(
+    await hasBypassLabel({
+      fetchJson: async () => [{ name: 'ci' }],
+      repo: 'o/r',
+      prNumber: '42',
+    }),
+    false,
+  );
+  assert.equal(
+    await hasBypassLabel({
+      fetchJson: async () => {
+        throw new Error('should not fetch');
+      },
+      repo: 'o/r',
+      prNumber: '',
+    }),
+    false,
+  );
+});
+
+test('ci.yml wires check-test-file-size in lint_and_static before incremental lint fetch', () => {
+  const ci = readFileSync(join(repoRoot, '.github/workflows/ci.yml'), 'utf8');
+  const jobStart = ci.indexOf('\n  lint_and_static:');
+  const jobEnd = ci.indexOf('\n  test_macos:', jobStart);
+  assert.ok(jobStart > 0 && jobEnd > jobStart, 'lint_and_static job not found');
+  const job = ci.slice(jobStart, jobEnd);
+
+  const growthStep = job.indexOf("- name: 'Report test growth'");
+  const sizeStep = job.indexOf("- name: 'Check test file size'");
+  const lintFetchStep = job.indexOf("- name: 'Fetch incremental lint history'");
+  assert.ok(sizeStep > growthStep && sizeStep < lintFetchStep);
+
+  const stepBlock = job.slice(
+    sizeStep,
+    job.indexOf('\n      - name:', sizeStep + 1),
+  );
+  assert.equal(
+    stepBlock.match(/^ {8}if: "(.*)"$/m)?.[1],
+    "${{ needs.classify_pr.outputs.skip_ci != 'true' && github.event_name == 'pull_request' }}",
+  );
+  assert.doesNotMatch(
+    stepBlock,
+    /continue-on-error:\s*true/,
+    'hard-limit violations must fail the step',
+  );
+  assert.ok(
+    stepBlock.includes('node .github/scripts/check-test-file-size.mjs'),
+  );
+  for (const pattern of [
+    /^ {10}GITHUB_TOKEN: '\$\{\{ secrets\.GITHUB_TOKEN \}\}'$/m,
+    /^ {10}BASE_SHA: '\$\{\{ github\.event\.pull_request\.base\.sha \}\}'$/m,
+    /^ {10}HEAD_SHA: '\$\{\{ github\.event\.pull_request\.head\.sha \}\}'$/m,
+    /^ {10}PR_NUMBER: '\$\{\{ github\.event\.pull_request\.number \}\}'$/m,
+  ]) {
+    assert.match(stepBlock, pattern);
+  }
+
+  for (const list of ['HELPER_TESTS_DEP_FREE', 'HELPER_TESTS']) {
+    const line = ci.split('\n').find((l) => l.trim().startsWith(`${list}:`));
+    assert.ok(
+      line?.includes('.github/scripts/check-test-file-size.test.mjs'),
+      `${list} must run this test`,
+    );
+  }
+});
