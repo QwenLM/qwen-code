@@ -3,11 +3,18 @@ import { PR_BINDING_ROLES } from '@qwen-code/channel-base';
 import {
   createBatchDedupeApplier,
   evictDispatchedComments,
+  inboundTaskSourceKey,
   isInboundTaskRecord,
+  isRecoverableInboundTask,
   pruneCommentTimes,
+  RECOVERY_YIELD_BUDGET,
+  selectLegacyBoundTargets,
+  selectRoleAwareBoundTargets,
   staticGroupDenialReason,
+  toAuthorExcludeSet,
   yieldToEventLoop,
   type CursorDedupeState,
+  type InboundTaskRecord,
 } from './inbound-task-helpers.js';
 
 describe('inbound-task-helpers', () => {
@@ -133,6 +140,26 @@ describe('inbound-task-helpers', () => {
       applier.flush();
       expect(cursor.dispatchedBodies).toEqual(['c', 'b']);
     });
+
+    it('re-syncs its seen set if cursor array is mutated in place mid-batch', () => {
+      const cursor: CursorDedupeState = {
+        lastProcessedAt: '2026-12-09T00:00:00.000Z',
+        dispatchedComments: ['C_1'],
+      };
+      const applier = createBatchDedupeApplier(
+        cursor,
+        10,
+        (list) => list,
+        () => {},
+      );
+      applier.apply({ dispatchedComments: ['C_2'] });
+      // Simulates re-entrant recordDispatched('dispatchedComments', 'C_mid')
+      // pushing in place while length <= MAX_DISPATCHED (same array reference).
+      cursor.dispatchedComments!.push('C_mid');
+      applier.apply({ dispatchedComments: ['C_mid', 'C_3'] });
+      applier.flush();
+      expect(cursor.dispatchedComments).toEqual(['C_1', 'C_2', 'C_mid', 'C_3']);
+    });
   });
 
   describe('isInboundTaskRecord', () => {
@@ -228,6 +255,88 @@ describe('inbound-task-helpers', () => {
           envelope: { ...envelope, isGroup: 'yes' },
         }),
       ).toBe(false);
+    });
+  });
+
+  describe('author exclusion and task helpers', () => {
+    it('excludes authors before selecting winners in both role-aware and legacy modes', () => {
+      expect(toAuthorExcludeSet(undefined)).toBeUndefined();
+      expect(toAuthorExcludeSet([])).toBeUndefined();
+      const exclude = toAuthorExcludeSet(['author-A']);
+      const followers = [
+        {
+          sessionId: 'author-A',
+          updatedAt: '2026-12-10T03:00:00.000Z',
+          role: 'fix' as const,
+        },
+        {
+          sessionId: 'fixer-B',
+          updatedAt: '2026-12-10T02:00:00.000Z',
+          role: 'fix' as const,
+        },
+      ];
+      // Both selectors must pick the next newest non-author follower instead
+      // of collapsing to author-A first and discarding fixer-B.
+      expect(
+        selectRoleAwareBoundTargets(
+          followers,
+          () => false,
+          () => true,
+          exclude,
+        ),
+      ).toEqual({
+        targets: [{ sessionId: 'fixer-B', role: 'fix' }],
+        followed: true,
+      });
+      expect(
+        selectLegacyBoundTargets(followers, () => false, false, exclude),
+      ).toEqual({
+        targets: [{ sessionId: 'fixer-B', role: 'fix' }],
+        followed: true,
+      });
+      // When only the excluded author remains, both report excludedByAuthor.
+      expect(
+        selectRoleAwareBoundTargets(
+          [followers[0]!],
+          () => false,
+          () => true,
+          exclude,
+        ),
+      ).toEqual({ targets: [], followed: true, excludedByAuthor: true });
+      expect(
+        selectLegacyBoundTargets([followers[0]!], () => false, false, exclude),
+      ).toEqual({ targets: [], followed: true, excludedByAuthor: true });
+    });
+
+    it('classifies recoverable tasks by state and attempt budget and formats source keys', () => {
+      const base: InboundTaskRecord = {
+        version: 1,
+        id: 'task-1',
+        createdAt: '2026-12-09T00:00:00.000Z',
+        updatedAt: '2026-12-09T00:00:00.000Z',
+        state: 'accepted',
+        issueNumber: 42,
+        source: { chatId: 'owner/repo', threadId: 'pr:42', messageId: 'IC_1' },
+        dedupe: {},
+      };
+      expect(RECOVERY_YIELD_BUDGET).toBe(256);
+      expect(isRecoverableInboundTask(base, 3)).toBe(true);
+      expect(isRecoverableInboundTask({ ...base, state: 'running' }, 3)).toBe(
+        true,
+      );
+      expect(
+        isRecoverableInboundTask({ ...base, state: 'failed', attempts: 2 }, 3),
+      ).toBe(true);
+      expect(
+        isRecoverableInboundTask({ ...base, state: 'failed', attempts: 3 }, 3),
+      ).toBe(false);
+      expect(isRecoverableInboundTask({ ...base, state: 'cancelled' }, 3)).toBe(
+        false,
+      );
+      expect(inboundTaskSourceKey(base)).toBe('owner/repo|pr:42|IC_1');
+      expect(
+        inboundTaskSourceKey({ ...base, source: { chatId: 'owner/repo' } }),
+      ).toBe('owner/repo||');
     });
   });
 });

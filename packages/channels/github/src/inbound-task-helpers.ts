@@ -49,9 +49,11 @@ export interface InboundTaskRecord {
     kind: 'bound-session';
     sessionId: string;
     /**
-     * The routing role this task serves (role-aware fan-out). Absent in
-     * legacy single-winner mode and for untyped winners; persisted so
-     * recovery and the gone-fallback stay inside the same role.
+     * Role carried by the binding entry that named this PR, including in
+     * legacy single-winner routing (where it selects the `Role:` prompt
+     * guidance without enabling fan-out); absent for untyped winners.
+     * Persisted so recovery re-validates it and the role-aware gone-fallback
+     * stays inside the role group (legacy fallbacks can land on another role).
      */
     role?: PrBindingRole;
   };
@@ -66,15 +68,16 @@ export interface InboundTaskRecord {
    * between target claims leaves only this task on disk; recovery
    * reconstructs the missing siblings from it BEFORE the survivor's
    * event-wide dedupe key can skip the re-listed comment, so no role
-   * permanently loses the event. Absent on single-target and watch tasks
-   * (the watch path reconstructs from its pending queue instead).
+   * permanently loses the event. Absent on single-target tasks (and retired
+   * `watch:` tasks, which recovery retires without replay).
    */
   fanout?: Array<{
     sessionId: string;
     role?: PrBindingRole;
     /**
      * Durable per-slot completion mark. The slot is the ROLE (one winner
-     * per role), set when the role's delivery is accepted under ANY
+     * per role), set at the role's terminal bound verdict (accepted delivery
+     * or local pre-POST retirement such as `preflight_rejected`) under ANY
      * session it retargeted to. Lives on the carrier task, so it survives
      * ring eviction and retargeting for exactly as long as a surviving
      * sibling can reconstruct the slot.
@@ -82,12 +85,17 @@ export interface InboundTaskRecord {
     completed?: boolean;
   }>;
   /**
-   * Set once the daemon accepted the bound prompt (202). Recovery retires a
-   * task carrying this mark without re-injecting: a crash between acceptance
-   * and task removal must not replay the same event into the session.
+   * Set at the terminal bound verdict — both accepted deliveries (202) and
+   * local pre-POST retirements such as `preflight_rejected`. Recovery
+   * retires any task carrying this mark without re-running it after a crash
+   * between the verdict and task removal; the mark itself is not evidence
+   * that a prompt was injected into the daemon.
    */
   deliveredAt?: number;
-  /** Consecutive backpressure deferrals (queue-full / unavailable). */
+  /**
+   * Consecutive backpressure deferrals (queue-full, unavailable, or an
+   * incomplete/failing binding snapshot).
+   */
   deferCount?: number;
   /**
    * True when the last failure was pure backpressure. Such tasks keep their
@@ -96,17 +104,18 @@ export interface InboundTaskRecord {
    */
   backpressure?: boolean;
   /**
-   * The comment reached the task only because the bound path waives the
-   * mention requirement. It never takes the public path: on an unbound
-   * thread the comment lane would have dropped it.
+   * Private-only bound task: never takes the public reply path. Set both for
+   * notification comments whose mention requirement was waived by a bound
+   * target and for comment-watch same-account comments/digests.
    */
   privateOnly?: boolean;
   /**
    * Sessions that authored this same-account comment and must never receive
-   * it (comment-watch authorship exclusion). Persisted so the delivery-time
-   * Gone fallback skips them too: the fallback re-resolves over the followers
-   * and would otherwise hand the comment back to its author when the primary
-   * target is Gone. Absent outside the comment watch.
+   * it (comment-watch authorship exclusion). Persisted and enforced across
+   * claim-time selection, fan-out reconstruction, backpressure retargeting,
+   * delivery-time revalidation, and the Gone fallback so retries cannot
+   * hand a watched comment back to its author. Absent outside the comment
+   * watch.
    */
   authorExclude?: string[];
   /**
@@ -140,10 +149,9 @@ function isOptionalStringArray(value: unknown): value is string[] | undefined {
 }
 
 /**
- * Runtime shape of a persisted bound delivery (task records and pending
- * watch events share it). The role is optional — legacy tasks and untyped
- * winners carry none — but a present role outside the closed vocabulary
- * fails the record closed like any other corruption.
+ * Runtime shape of a persisted bound delivery on an inbound task record. The
+ * role is optional — untyped winners carry none — but a present role outside
+ * the closed vocabulary fails the record closed like any other corruption.
  */
 function isBoundDeliveryShape(value: unknown): boolean {
   if (value === null || typeof value !== 'object') return false;
@@ -260,10 +268,127 @@ export function isInboundTaskRecord(
   );
 }
 
+export const RECOVERY_YIELD_BUDGET = 256;
+
 export function yieldToEventLoop(): Promise<void> {
   return new Promise((resolve) => {
     setImmediate(resolve);
   });
+}
+
+export interface BoundFollowerCandidate {
+  sessionId: string;
+  updatedAt?: string;
+  role?: PrBindingRole;
+  watching?: boolean;
+}
+
+export interface BoundTargetResolution {
+  targets: Array<{ sessionId: string; role?: PrBindingRole }>;
+  followed: boolean;
+  excludedByAuthor?: boolean;
+}
+
+export function selectLegacyBoundTargets(
+  followers: readonly BoundFollowerCandidate[],
+  watchGateExcludes: (
+    role: PrBindingRole | undefined,
+    watching: boolean | undefined,
+  ) => boolean,
+  requireBoundWatch: boolean,
+  excluded: ReadonlySet<string> | undefined,
+): BoundTargetResolution {
+  let best: BoundFollowerCandidate | undefined;
+  let excludedByAuthor = false;
+  for (const follower of followers) {
+    if (watchGateExcludes(follower.role, follower.watching)) continue;
+    if (excluded?.has(follower.sessionId)) {
+      excludedByAuthor = true;
+      continue;
+    }
+    if (!best || (follower.updatedAt ?? '') > (best.updatedAt ?? '')) {
+      best = follower;
+    }
+  }
+  if (best) {
+    return {
+      targets: [
+        {
+          sessionId: best.sessionId,
+          ...(best.role ? { role: best.role } : {}),
+        },
+      ],
+      followed: true,
+    };
+  }
+  return {
+    targets: [],
+    followed: followers.length > 0 && (excludedByAuthor || requireBoundWatch),
+    ...(excludedByAuthor ? { excludedByAuthor: true } : {}),
+  };
+}
+
+export function selectRoleAwareBoundTargets(
+  followers: readonly BoundFollowerCandidate[],
+  watchGateExcludes: (
+    role: PrBindingRole | undefined,
+    watching: boolean | undefined,
+  ) => boolean,
+  matchesTemplate: (role: PrBindingRole | undefined) => boolean,
+  excluded: ReadonlySet<string> | undefined,
+): BoundTargetResolution {
+  const byRole = new Map<string, BoundFollowerCandidate>();
+  let excludedByAuthor = false;
+  for (const follower of followers) {
+    if (watchGateExcludes(follower.role, follower.watching)) continue;
+    if (excluded?.has(follower.sessionId)) {
+      if (matchesTemplate(follower.role)) excludedByAuthor = true;
+      continue;
+    }
+    const groupKey = follower.role ?? '';
+    const existing = byRole.get(groupKey);
+    if (!existing || (follower.updatedAt ?? '') > (existing.updatedAt ?? '')) {
+      byRole.set(groupKey, follower);
+    }
+  }
+  const targets: Array<{ sessionId: string; role?: PrBindingRole }> = [];
+  for (const winner of byRole.values()) {
+    if (!matchesTemplate(winner.role)) continue;
+    targets.push({
+      sessionId: winner.sessionId,
+      ...(winner.role ? { role: winner.role } : {}),
+    });
+  }
+  return {
+    targets,
+    followed: followers.length > 0,
+    ...(targets.length === 0 && excludedByAuthor
+      ? { excludedByAuthor: true }
+      : {}),
+  };
+}
+
+export function toAuthorExcludeSet(
+  authorExclude: readonly string[] | undefined,
+): Set<string> | undefined {
+  return authorExclude && authorExclude.length > 0
+    ? new Set(authorExclude)
+    : undefined;
+}
+
+export function isRecoverableInboundTask(
+  task: InboundTaskRecord,
+  maxAttempts: number,
+): boolean {
+  return (
+    task.state === 'accepted' ||
+    task.state === 'running' ||
+    (task.state === 'failed' && (task.attempts ?? 0) < maxAttempts)
+  );
+}
+
+export function inboundTaskSourceKey(task: InboundTaskRecord): string {
+  return `${task.source.chatId}|${task.source.threadId ?? ''}|${task.source.messageId ?? ''}`;
 }
 
 export function staticGroupDenialReason(
@@ -294,10 +419,10 @@ export function evictDispatchedComments(
 }
 
 /**
- * Bound the time map: drop entries that are neither in the ring nor still
- * re-listable. Times for fetched-but-not-yet-dispatched comments survive
- * while their created_at is not before the cursor (they may be dispatched
- * later this poll), so eviction never loses a key's protection mid-poll.
+ * Bound the time map in two passes: first drop non-ring entries whose
+ * timestamp is before the cursor (entries at or after the cursor survive
+ * this floor pass), then trim any excess non-ring entries oldest-first down
+ * to `maxCommentTimes` (see `MAX_COMMENT_TIMES`). Ring keys are always kept.
  */
 export function pruneCommentTimes(
   cursor: CursorDedupeState,
@@ -343,18 +468,25 @@ export function createBatchDedupeApplier(
     'dispatchedComments',
     'dispatchedEvents',
   ];
-  const seen = new Map<Field, { ref: string[]; set: Set<string> }>();
+  const seen = new Map<
+    Field,
+    { ref: string[]; len: number; set: Set<string> }
+  >();
   const touched = new Set<Field>();
 
-  function ensureField(field: Field): { list: string[]; set: Set<string> } {
+  function ensureField(field: Field): {
+    ref: string[];
+    len: number;
+    set: Set<string>;
+  } {
     const list = (cursor[field] ??= []);
     const cached = seen.get(field);
-    if (cached && cached.ref === list) {
-      return { list, set: cached.set };
+    if (cached && cached.ref === list && cached.len === list.length) {
+      return cached;
     }
-    const set = new Set(list);
-    seen.set(field, { ref: list, set });
-    return { list, set };
+    const entry = { ref: list, len: list.length, set: new Set(list) };
+    seen.set(field, entry);
+    return entry;
   }
 
   return {
@@ -363,13 +495,14 @@ export function createBatchDedupeApplier(
         const keys = dedupe[field];
         if (!keys || keys.length === 0) continue;
         touched.add(field);
-        const { list, set } = ensureField(field);
+        const entry = ensureField(field);
         for (const key of keys) {
-          if (!set.has(key)) {
-            set.add(key);
-            list.push(key);
+          if (!entry.set.has(key)) {
+            entry.set.add(key);
+            entry.ref.push(key);
           }
         }
+        entry.len = entry.ref.length;
       }
     },
     flush() {
