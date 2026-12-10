@@ -7,8 +7,10 @@
 import { readSessionRecency, sessionRecencyPath } from './session-recency.js';
 
 import {
+  appendFileSync,
   mkdirSync,
   mkdtempSync,
+  readFileSync,
   rmSync,
   statSync,
   writeFileSync,
@@ -32,8 +34,9 @@ import {
 import {
   readSessionPromptTimeSidecarAsync,
   sessionPromptTimeSidecarPath,
-  writeSessionPromptTimeSidecar,
+  writeSessionPromptTimeSidecarAsync,
 } from './session-prompt-time-sidecar.js';
+import { OpenSslPrefixChunkHasher } from './session-transcript-prefix-hash.js';
 import { SessionService } from './sessionService.js';
 
 const SESSION_ID = '550e8400-e29b-41d4-a716-446655440000';
@@ -626,58 +629,37 @@ describe('ChatRecordingService - list title sidecar', () => {
     });
   });
 
-  it('leaves a digest-only prompt-time sidecar intact when a recorder without prefix state appends', async () => {
-    // The reader writes a chunk-digest-only sidecar after a chunk-only cold read.
-    // Re-stamping it at the new size would keep a bloom covering only
-    // [0, oldSize), hiding duplicate UUIDs in the gap, so the recorder must not
-    // rewrite it. The append goes through a second recorder instance: one that
-    // already hashed the prefix carries its own linear SHA and legitimately
-    // rewrites, which would not exercise the guard.
-    //
-    // Witness scope, measured: deleting the guard alone does NOT change the
-    // outcome, because catchUpPrefixStateFromSidecarAsync then throws on the
-    // undefined expected SHA and the best-effort catch swallows it. The combined
-    // mutation (guard removed AND catch-up tolerating an empty SHA) reproduces
-    // the real hazard — catch-up returns `unverified`, execution falls through to
-    // writeSessionPromptTimeSidecar, and the digest is dropped at the new size.
-    // This fixture is red under that combined mutation.
+  it('preserves a digest-only prompt-time sidecar when a fresh recorder appends past an incomplete tail', async () => {
     service.recordUserMessage([{ text: 'first prompt' }]);
     await service.flush();
-    const before = statSync(transcriptPath);
     const promptSidecarPath = sessionPromptTimeSidecarPath(
       path.join(projectDir, 'chats'),
       SESSION_ID,
     );
+    const first = await readSessionPromptTimeSidecarAsync(promptSidecarPath);
+    expect(first?.prefixUuidBloom).toBeDefined();
+    const { prefixSha256: _prefixSha256, ...checkpoint } = first!;
+    const hasher = OpenSslPrefixChunkHasher.create();
+    hasher.update(readFileSync(transcriptPath));
+    const prefixChunkDigest = hasher.toSerializedDigest();
+    expect(prefixChunkDigest).toBeDefined();
+    const digestOnly = { ...checkpoint, prefixChunkDigest };
     expect(
-      writeSessionPromptTimeSidecar(promptSidecarPath, {
-        fileIdentity: { dev: before.dev, ino: before.ino },
-        snapshotSize: before.size,
-        lastUpdated: new Date(before.mtimeMs).toISOString(),
-        lastUserPromptAt: null,
-        leafUuid: 'leaf-1',
-        firstRecordOwner: { sessionId: SESSION_ID, cwd: root },
-        prefixChunkDigest: {
-          chunkSize: 1024 * 1024,
-          chunkRoot: 'a'.repeat(64),
-          fullChunkHashes: '',
-        },
-        prefixUuidBloom: {
-          bits: Buffer.alloc(256).toString('base64'),
-          hashes: 7,
-          count: 1,
-        },
-      }),
+      await writeSessionPromptTimeSidecarAsync(promptSidecarPath, digestOnly),
     ).toBe(true);
 
+    // A partial JSONL record prevents catch-up from extending the UUID bloom.
+    appendFileSync(transcriptPath, '{"uuid":\n');
+    const sizeBeforeAppend = statSync(transcriptPath).size;
     const second = newService(
       makeConfig({ getSessionService: () => sessionService }),
     );
     second.recordUserMessage([{ text: 'second prompt' }]);
     await second.flush();
 
-    expect(statSync(transcriptPath).size).toBeGreaterThan(before.size);
-    const after = await readSessionPromptTimeSidecarAsync(promptSidecarPath);
-    expect(after?.snapshotSize).toBe(before.size);
-    expect(after?.prefixChunkDigest?.chunkRoot).toBe('a'.repeat(64));
+    expect(statSync(transcriptPath).size).toBeGreaterThan(sizeBeforeAppend);
+    expect(
+      await readSessionPromptTimeSidecarAsync(promptSidecarPath),
+    ).toStrictEqual(digestOnly);
   });
 });

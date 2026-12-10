@@ -307,7 +307,7 @@ public class HarnessPoolConnector implements HarnessConnector {
      */
     public void usePackagePreparationLinks(ToolPublicationObjectStore objects, long unclaimedMillis) {
         linkedPreparation = new LinkedPackagePreparation(requests, objects, waits, () -> demandListener.run(),
-                unclaimedMillis);
+                unclaimedMillis, () -> tracer);
     }
 
     /** One SDK client per pull holder process; its capabilities are negotiated through the channel too. */
