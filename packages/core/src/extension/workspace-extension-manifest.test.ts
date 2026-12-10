@@ -602,6 +602,55 @@ describe('workspace-extension-manifest', () => {
     expect(clearActivation).not.toHaveBeenCalled();
   });
 
+  it('adopts a declared slot whose resolved artifact name differs only by case', async () => {
+    const ws = await makeTempDir('qwen-ws-adopt-case-');
+    const manifest: WorkspaceExtensionsManifest = {
+      version: 1,
+      extensions: {
+        FOO: {
+          source: { type: 'npm', source: '@acme/foo' },
+          versionKey: 'npm:default:foo@1.0.0',
+        },
+      },
+    };
+    const snapshot = {
+      version: 2,
+      generation: 1,
+      legacyProjectionHash: '',
+      extensions: {
+        'npm:default:foo@1.0.0': {
+          name: 'foo',
+          versionSlot: 'npm:default:foo@1.0.0',
+          declarationOwned: false,
+          defaultActivation: 'disabled',
+          workspaceOverrides: {},
+        },
+      },
+    } as unknown as ExtensionStoreSnapshot;
+    const markOwned = vi.fn().mockResolvedValue(snapshot);
+    const clearActivation = vi.fn().mockResolvedValue(snapshot);
+    const store = {
+      markDeclarationOwned: markOwned,
+      clearWorkspaceActivation: clearActivation,
+    } as unknown as ExtensionStore;
+    const loaded = [{ id: 'npm:default:foo@1.0.0', name: 'foo' }];
+
+    await adoptDeclaredWorkspaceSlots({
+      isWorkspaceTrusted: true,
+      manifest,
+      loadedExtensions: loaded,
+      extensionStore: store,
+      snapshot,
+      workspacePath: ws,
+      resolveId: () => 'npm:default:foo@1.0.0',
+    });
+
+    // The declaration "FOO" differs from the resolved artifact name "foo" only
+    // by case, so the case-insensitive name check must still adopt the slot.
+    expect(markOwned).toHaveBeenCalledWith(loaded[0], ws);
+    expect(clearActivation).not.toHaveBeenCalled();
+  });
+
   it.each(['enabled', 'disabled'] as const)(
     'restores a pre-existing %s workspace activation when the declaration write fails',
     async (previousActivation) => {
