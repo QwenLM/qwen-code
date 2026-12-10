@@ -82,6 +82,7 @@ import {
   type ShellToolParams,
 } from './shell.js';
 import { detectBlockedSleepPattern } from './shell.js';
+import { ToolNames } from './tool-names.js';
 import { upsertSessionPrs } from '../services/session-pr-service.js';
 import {
   fetchAttributionRepoKeys,
@@ -360,6 +361,7 @@ describe('ShellTool', () => {
       getPermissionsAllow: vi.fn().mockReturnValue([]),
       getPermissionsAsk: vi.fn().mockReturnValue([]),
       getPermissionsDeny: vi.fn().mockReturnValue([]),
+      getDisabledTools: vi.fn().mockReturnValue(new Set()),
       getDebugMode: vi.fn().mockReturnValue(false),
       isRecordArtifactEnabled: vi.fn().mockReturnValue(true),
       getTargetDir: vi.fn().mockReturnValue('/test/dir'),
@@ -2385,6 +2387,32 @@ describe('ShellTool', () => {
       expect(shortReasonError).not.toContain('add a trailing comment like');
       expect(overCapError).toContain('foreground sleeps over 10 minutes');
       expect(overCapError).not.toContain('add a trailing comment like');
+    });
+
+    it('should omit the Monitor suggestion when Monitor is disabled', async () => {
+      (mockConfig.getDisabledTools as Mock).mockReturnValue(
+        new Set([ToolNames.MONITOR]),
+      );
+
+      const standaloneError = validate('sleep 30');
+      expect(standaloneError).toContain('is_background: true');
+      expect(standaloneError).not.toContain('Monitor');
+
+      const overCapError = validate(
+        'sleep 601s # intentional-sleep: wait for MCP rate limit reset',
+      );
+      expect(overCapError).toContain('is_background: true');
+      expect(overCapError).not.toContain('Monitor');
+    });
+
+    it('should suggest Monitor when Monitor is available', async () => {
+      expect(validate('sleep 30')).toContain('use the Monitor tool');
+
+      expect(
+        validate(
+          'sleep 601s # intentional-sleep: wait for MCP rate limit reset',
+        ),
+      ).toContain('or Monitor');
     });
 
     it('should allow sleep with a valid intentional sleep comment', async () => {

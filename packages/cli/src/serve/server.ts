@@ -71,7 +71,7 @@ import type {
   DeviceFlowProvider,
   DeviceFlowRegistry,
 } from './auth/device-flow.js';
-import { createBridgeFileSystemAdapter } from './bridge-file-system-adapter.js';
+import { createSameHostBridgeOptions } from './same-host-bridge-options.js';
 import { createDaemonStatusProvider } from './daemon-status-provider.js';
 import { createWorkspaceProvidersStatusProvider } from './workspace-providers-status.js';
 import { createWorkspaceSkillsStatusProvider } from './workspace-skills-status.js';
@@ -304,11 +304,9 @@ import {
   type TotalSessionAdmissionSnapshot,
 } from './total-session-admission.js';
 import {
-  createLoadAdmissionMonitor,
-  DISABLED_LOAD_ADMISSION_SNAPSHOT,
-  type LoadAdmissionMonitor,
-  type LoadAdmissionSnapshot,
-} from './load-admission.js';
+  createServeHealthMonitors,
+  type ServeHealthMonitorDeps,
+} from './server/health-monitors.js';
 import {
   sendBridgeError as sendBridgeErrorResponse,
   sendPermissionVoteError as sendPermissionVoteErrorResponse,
@@ -623,16 +621,11 @@ function getRuntimeEffectiveEnv(
   return metadata.effectiveEnv ?? {};
 }
 
-export interface ServeAppDeps {
+export interface ServeAppDeps extends ServeHealthMonitorDeps {
   managedLocalWeb?: ManagedLocalWebOptions;
   restartForUpdate?: (launcher: string) => Promise<void>;
   /** Bridge instance; tests inject a fake. Defaults to a fresh real one. */
   bridge?: AcpSessionBridge;
-  /**
-   * Load-monitor factory; tests inject a stub so constructing an app does
-   * not leak a real host sampler (histogram + interval) per test app.
-   */
-  createLoadAdmissionMonitor?: () => LoadAdmissionMonitor;
   /**
    * Enables resident management of scheduled-task-owned sessions: a periodic
    * keepalive (so their schedulers aren't idle-reaped) and a boot-time
@@ -759,7 +752,6 @@ export interface ServeAppDeps {
   /** Top recent slow HTTP routes for overload diagnostics. */
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
-  getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   managedChildProcesses?: {
     registry: ProcessRegistry;
@@ -1542,18 +1534,21 @@ export function createServeApp(
   const managedLocalJava = deps.managedLocalWeb
     ? parseManagedLocalJavaUrl(deps.managedLocalWeb.javaUrl)
     : undefined;
-  const loadAdmissionMonitor =
-    !deps.bridge && !injectedWorkspaceRegistry && opts.loadAdmission !== false
-      ? (deps.createLoadAdmissionMonitor ?? createLoadAdmissionMonitor)()
-      : undefined;
+  const healthMonitors = createServeHealthMonitors(
+    !deps.bridge && !injectedWorkspaceRegistry,
+    opts.loadAdmission !== false,
+    deps,
+    app.locals,
+    boundWorkspace,
+  );
   const totalSessionAdmission =
     !deps.bridge && !injectedWorkspaceRegistry
       ? createTotalSessionAdmissionController({
           maxTotalSessions: opts.maxTotalSessions,
           getBridges: () =>
             defaultBridgeForAdmission ? [defaultBridgeForAdmission] : [],
-          ...(loadAdmissionMonitor
-            ? { loadAdmission: loadAdmissionMonitor }
+          ...(healthMonitors.loadAdmission
+            ? { loadAdmission: healthMonitors.loadAdmission }
             : {}),
         })
       : undefined;
@@ -1669,19 +1664,19 @@ export function createServeApp(
         // Wire the production status provider so direct embeds / tests
         // that don't inject `deps.bridge` get daemon env + preflight cells.
         statusProvider,
-        delegateReadTextFileToClient: false,
-        // Final ACP text writes remain delegated. Workspace writes use WFS;
-        // marked same-host tool writes may use the factory's host writer.
-        // Unexpected delegated reads still fail closed at the WFS boundary.
-        fileSystem: createBridgeFileSystemAdapter(fsFactory, {
+        ...createSameHostBridgeOptions({
+          workspaceCwd: boundWorkspace,
+          fsFactory,
           allowSameHostToolWritesOutsideWorkspace: deps.fsFactory === undefined,
+          isWorkspaceTrusted: isPrimaryWorkspaceTrusted,
+          sessionRuntimeBaseDir: Storage.getRuntimeBaseDir(),
         }),
         // Reverse tool channel: answer the child's `client_mcp/message`
         // ext-method by reaching the WS connection that hosts the named server.
         clientMcpSender: clientMcpSenderRegistry.lookup,
       });
   } catch (error) {
-    loadAdmissionMonitor?.dispose();
+    healthMonitors.dispose();
     throw error;
   }
   if (!injectedWorkspaceRegistry && !deps.bridge) {
@@ -2827,6 +2822,16 @@ export function createServeApp(
     opts.profile === 'hosted-harness'
       ? createHostedHarnessContract(opts.hostedHarnessCapabilityDigest!)
       : undefined;
+  // Must precede the Hosted routes: a Hosted turn's trace parent is this span.
+  app.use(
+    daemonTelemetryMiddleware(
+      createDaemonTelemetryWorkspaceResolver(
+        workspaceRegistry,
+        primaryBoundWorkspace,
+      ),
+      deps.recordDaemonRequest,
+    ),
+  );
   installHostedHarnessContractMiddleware(app, hostedHarness);
   let stopHostedPackagePreparation: (() => Promise<void>) | undefined;
   let stopHostedWorkPoll: (() => Promise<void>) | undefined;
@@ -2996,16 +3001,6 @@ export function createServeApp(
     trustedLoopbackMode,
   });
 
-  app.use(
-    daemonTelemetryMiddleware(
-      createDaemonTelemetryWorkspaceResolver(
-        workspaceRegistry,
-        primaryBoundWorkspace,
-      ),
-      deps.recordDaemonRequest,
-    ),
-  );
-
   const buildWorkspaceCtx = createBuildWorkspaceCtx(primaryBoundWorkspace);
   registerSshWorkspaceBoundary(app, workspaceRegistry);
   const syncModelProvidersRuntime = async (
@@ -3102,10 +3097,8 @@ export function createServeApp(
     getSlowRoutes: deps.getSlowRoutes,
     getTotalSessionAdmissionSnapshot:
       deps.getTotalSessionAdmissionSnapshot ?? totalSessionAdmission?.snapshot,
-    getLoadAdmissionSnapshot:
-      deps.getLoadAdmissionSnapshot ??
-      (() =>
-        loadAdmissionMonitor?.snapshot() ?? DISABLED_LOAD_ADMISSION_SNAPSHOT),
+    getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
+    getDiskSpaceSnapshot: healthMonitors.getDiskSpaceSnapshot,
     getChildHeapPolicySnapshot: deps.managedChildProcesses
       ? () => deps.managedChildProcesses!.policy.snapshot()
       : deps.getChildHeapPolicySnapshot,
@@ -3967,10 +3960,7 @@ export function createServeApp(
     },
     mutate,
     sendBridgeError,
-    getLoadAdmissionSnapshot:
-      deps.getLoadAdmissionSnapshot ??
-      (() =>
-        loadAdmissionMonitor?.snapshot() ?? DISABLED_LOAD_ADMISSION_SNAPSHOT),
+    getLoadAdmissionSnapshot: healthMonitors.getLoadAdmissionSnapshot,
     daemonLog,
     sseAdmissionCaps,
     channelDeliveryAuthorizations: deps.channelDeliveryAuthorizations,
@@ -4891,10 +4881,9 @@ export function createServeApp(
     ]);
   };
   serveAppLifecycle.addAppDrain(disposeSkillsConfigStatus);
-  if (loadAdmissionMonitor) {
-    const monitor = loadAdmissionMonitor;
+  if (healthMonitors.loadAdmission || healthMonitors.diskSpace) {
     serveAppLifecycle.addAppDrain(async () => {
-      monitor.dispose();
+      healthMonitors.dispose();
     });
   }
   if (drainHostedHarness) {

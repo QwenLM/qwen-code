@@ -181,6 +181,10 @@ export const RU_PART2: Record<
   'approval.goal.failed': 'Не удалось отправить выбор. Повторите попытку.',
   'approval.execQuestion': (v) => `Разрешить выполнение: '${v?.tool ?? ''}'?`,
   'approval.changeQuestion': 'Применить это изменение?',
+  'approval.localOnly.hint':
+    'Этот демон принимает подтверждения только на своей машине, поэтому выбор здесь может быть отклонён.',
+  'approval.localOnly.refused':
+    'Этот демон принимает подтверждения только на своей машине. Одобрите запрос там; отсюда его можно только отклонить.',
   'approval.launchAgentQuestion': 'Запустить этого агента?',
   'approval.explain': 'Объяснить',
   'approval.explanation': 'Объяснение команды',
@@ -273,6 +277,7 @@ export const RU_PART2: Record<
   'composerMobile.caretDown': 'Курсор вниз',
   'composerMobile.caretRight': 'Курсор вправо',
   'composerMobile.insertSlash': 'Вставить слэш',
+  'composerMobile.insertAt': 'Вставить @',
   'composerMobile.stop': 'Стоп',
   'composerMobile.attachments': (v) => `Вложения/изображения: ${v?.count ?? 0}`,
   'composerAdd.emptyState': 'Здесь нет доступных действий добавления',

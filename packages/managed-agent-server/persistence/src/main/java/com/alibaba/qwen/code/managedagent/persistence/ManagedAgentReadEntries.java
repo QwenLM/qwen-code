@@ -15,6 +15,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarge
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayFloorTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionKey;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionLineage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionPage;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.TurnPage;
@@ -74,6 +75,14 @@ class ManagedAgentReadEntries {
 
     public Map<String, JdbcSessionWorktreeStore.Descriptor> findSessionWorktrees(String tenantId, List<String> sessionIds) {
         return sessionQueries.findSessionWorktrees(tenantId, sessionIds);
+    }
+
+    public String findChildWorkspaceCwd(String tenantId, String parentSessionId, String childRunId) {
+        return sessionQueries.findChildWorkspaceCwd(tenantId, parentSessionId, childRunId);
+    }
+
+    public SessionLineage findChildLineage(String tenantId, String sessionId) {
+        return sessionQueries.findChildLineage(tenantId, sessionId);
     }
 
     public SessionPage listSessions(String tenantId, String actorId,

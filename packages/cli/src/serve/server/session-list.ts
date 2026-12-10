@@ -9,6 +9,11 @@ import * as fs from 'node:fs/promises';
 import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { CATALOG_HEAD_WINDOW_BUF_SIZE } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import {
+  collectPromptTimeScanBatchCandidates,
+  runWithPromptTimeScanBatch,
+  startPromptTimeScanBatch,
+} from '@qwen-code/qwen-code-core/services/session-prompt-time-scanner.js';
+import {
   compareSessionStorageOrder,
   extractSessionCatalogIdFromFilename,
   formatSessionCursor,
@@ -26,8 +31,6 @@ import {
   readWorktreeSessionMarker,
   canonicalSessionPrUrl,
   readSessionPrsDetailed,
-  readSessionArtifactSummarySidecarAsync,
-  readSessionGoalSidecar,
   toSessionPrInfo,
   type SessionArchiveState,
   type SessionGroupPresetColor,
@@ -39,14 +42,16 @@ import {
 } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import type { SessionPrInfo } from '@qwen-code/acp-bridge/bridgeTypes';
-import {
-  isPromptLedgerTerminalRecord,
-  readPromptLedgerRecordsAsync,
-} from '@qwen-code/acp-bridge/promptLedger';
+import { isWorkspaceSubSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
 import type {
   AcpSessionBridge,
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
+import {
+  enrichArtifactSummaries,
+  enrichGoalSidecars,
+  enrichPromptContinuation,
+} from './session-list-sidecars.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
 import { preclassifyWorktreeCleanup } from './worktree-orphan-cleanup.js';
@@ -69,7 +74,7 @@ import { classifyTopLevelConversationSource } from '../../runtime/live-session-s
 import {
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
-} from '../../config/session-id.js';
+} from '@qwen-code/serve/support/config/session-id.js';
 import {
   HIDDEN_CATALOG_SOURCE_TYPES,
   isHiddenCatalogSource,
@@ -80,12 +85,14 @@ const MAX_SESSION_PAGE_SIZE = 100;
 const MAX_ORGANIZED_SESSIONS = 50_000;
 const PAGE_SIDECAR_CONCURRENCY = 8;
 const PROMPT_TIME_ENRICH_CONCURRENCY = 16;
+const RECENCY_ENRICH_CONCURRENCY = 16;
 // Bounds the emitted-identity list an activity cursor may carry; the cursor
 // travels as a query parameter, so it must stay well under URL/header limits.
 const MAX_EMITTED_CURSOR_SESSION_IDS = 64;
 const PERSISTED_SESSION_LIST_CACHE_TTL_MS = 2_000;
 const PERSISTED_SESSION_LIST_WATCHED_TTL_MS = 30_000;
 const PERSISTED_SIDECAR_TTL_MS = PERSISTED_SESSION_LIST_CACHE_TTL_MS;
+const WATCHED_PERSISTED_SIDECAR_TTL_MS = 15_000;
 const snapshotLowerSummaryIndex = new WeakMap<
   PersistedSessionListSnapshot,
   Map<string, Array<Readonly<BridgeSessionSummary>>>
@@ -134,9 +141,9 @@ const persistedSessionListCache = new PersistedSessionListCache(
     },
   },
 );
-// Row sidecars (PR, artifact, goal, worktree, continuation) expire on the
-// short 2s TTL even when the parent catalog snapshot stays cached for up to
-// 30s, so updated sidecars refresh without rescanning every transcript.
+// Row sidecars (PR, artifact, goal, worktree, continuation) expire on the 2s
+// TTL when unwatched; while a healthy directory watcher is active, individual
+// rows invalidate on write events with a 15s watchdog bound against silent drops.
 interface PersistedSidecarLoad extends SessionListLoad<BridgeSessionSummary> {
   completedAt?: number;
   worktreeLoad?: SessionListLoad<BridgeSessionSummary>;
@@ -144,6 +151,7 @@ interface PersistedSidecarLoad extends SessionListLoad<BridgeSessionSummary> {
 
 interface CachedCatalogSnapshot extends PersistedSessionListSnapshot {
   revalidateWorktree: boolean;
+  isWatcherHealthy: () => boolean;
 }
 
 const persistedSidecarLoads = new WeakMap<
@@ -152,7 +160,7 @@ const persistedSidecarLoads = new WeakMap<
 >();
 
 export interface ListWorkspaceSessionsOptions {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   cursor?: string;
   size?: number;
   archiveState?: SessionArchiveState;
@@ -256,6 +264,30 @@ export function invalidateWorkspaceSessionListCache(
       workspaceCwd: options.workspaceCwd,
       archiveState,
     });
+  }
+}
+
+export interface ReconcileWorkspaceSessionListCacheOptions {
+  runtimeBaseDir: string;
+  workspaceCwd: string;
+  archiveStates: readonly SessionArchiveState[];
+  sessionIds?: readonly string[];
+}
+
+export function reconcileWorkspaceSessionListCache(
+  options: ReconcileWorkspaceSessionListCacheOptions,
+): void {
+  for (const archiveState of options.archiveStates) {
+    persistedSessionListCache.reconcile(
+      {
+        runtimeBaseDir: options.runtimeBaseDir,
+        workspaceCwd: options.workspaceCwd,
+        archiveState,
+      },
+      options.sessionIds !== undefined
+        ? { sessionIds: options.sessionIds }
+        : undefined,
+    );
   }
 }
 
@@ -369,7 +401,7 @@ function parseSessionCursor(cursor: string): number | string | undefined {
 }
 
 interface OrganizedCursor {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   catalogKind?: 'organized';
   paginateMerged?: boolean;
   group: string;
@@ -413,7 +445,7 @@ function parseOrganizedCursor(
     group: string;
     archiveState: SessionArchiveState;
     paginateMerged: boolean;
-    sortBy?: 'updatedAt' | 'lastUserPromptAt';
+    sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
     sourceType?: string;
     sourceId?: string;
     conversationKind?: 'standalone-top-level';
@@ -470,7 +502,7 @@ function encodeOrganizedCursor(
   sourceId?: string,
   conversationKind?: 'standalone-top-level',
   emitted: readonly string[] = [],
-  sortBy?: 'updatedAt' | 'lastUserPromptAt',
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
 ): string {
   return Buffer.from(
     JSON.stringify({
@@ -520,7 +552,7 @@ function encodeLiveSessionCursor(last: LiveSessionCursorKey): string {
 
 /** Binds an opaque cursor to the metadata filter that produced it. */
 interface SessionMetadataFilter {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   parentSessionId?: string;
   sourceType?: string;
   sourceId?: string;
@@ -545,7 +577,9 @@ function matchesSessionMetadataSource(
     session.sourceType === filter.sourceType ||
     // Live-created tasks retain attribution while sharing the task catalog.
     (filter.sourceType === 'default' &&
-      (session.sourceType === undefined || session.sourceType === 'qwen-live'));
+      (session.sourceType === undefined ||
+        session.sourceType === 'qwen-live' ||
+        isWorkspaceSubSessionSourceType(session.sourceType)));
   return (
     sourceTypeMatches &&
     // Source identifiers remain exact within the selected catalog.
@@ -904,146 +938,6 @@ async function enrichPrSidecars(
   }
 }
 
-/**
- * Enrich persisted session summaries with the restorable artifact count from
- * the summary sidecar so the header entry can show it at click time. Same
- * best-effort pattern as {@link enrichPrSidecars}: a missing or unreadable
- * sidecar is an UNKNOWN count, not zero artifacts, and leaves the field
- * unset. Runs before the live merge; a live entry's own count supersedes it.
- */
-async function enrichArtifactSummaries(
-  bySessionId: Map<string, BridgeSessionSummary>,
-  sessionService: SessionService,
-  archiveState: SessionArchiveState,
-  signal?: AbortSignal,
-): Promise<void> {
-  for (const [sessionId, summary] of bySessionId) {
-    signal?.throwIfAborted();
-    let count: number | undefined;
-    try {
-      const sidecarPath = sessionService.getArtifactSummaryPathForArchiveState(
-        sessionId,
-        archiveState,
-      );
-      // Yield between reads so a cancelled page stops doing work promptly.
-      const sidecar = signal
-        ? await readSessionArtifactSummarySidecarAsync(sidecarPath, { signal })
-        : await readSessionArtifactSummarySidecarAsync(sidecarPath);
-      count = sidecar?.artifactCount;
-    } catch {
-      signal?.throwIfAborted();
-      count = undefined;
-    }
-    if (count !== undefined && count > 0) {
-      bySessionId.set(sessionId, { ...summary, artifactCount: count });
-    }
-  }
-}
-
-/**
- * Enrich persisted session summaries with the goal list projection from
- * sidecar files, so the sidebar marker survives daemon restarts and shows
- * for unloaded/archived sessions the live-only Goals listing cannot see.
- * Same pattern as {@link enrichPrSidecars}; disk-only, no IPC probes. An
- * absent or unreadable sidecar leaves `goal` unset (no marker).
- */
-async function enrichGoalSidecars(
-  bySessionId: Map<string, BridgeSessionSummary>,
-  sessionService: SessionService,
-  archiveState: SessionArchiveState,
-  signal?: AbortSignal,
-): Promise<void> {
-  for (const [sessionId, summary] of bySessionId) {
-    signal?.throwIfAborted();
-    let sidecar: Awaited<ReturnType<typeof readSessionGoalSidecar>>;
-    try {
-      const sidecarPath = sessionService.getGoalSessionPathForArchiveState(
-        sessionId,
-        archiveState,
-      );
-      sidecar = signal
-        ? await readSessionGoalSidecar(sidecarPath, { signal })
-        : await readSessionGoalSidecar(sidecarPath);
-    } catch {
-      signal?.throwIfAborted();
-      sidecar = null;
-    }
-    if (sidecar) {
-      bySessionId.set(sessionId, {
-        ...summary,
-        goal: {
-          status: sidecar.status,
-          objective: sidecar.objective,
-          updatedAt: new Date(sidecar.updatedAt).toISOString(),
-        },
-      });
-    }
-  }
-}
-
-/**
- * Teardown flush codes: `flushPromptTerminals` publishes an `error` terminal
- * with one of these codes for every still-pending prompt when the daemon
- * shuts down, the agent channel exits, or the session is closed/killed. The
- * turn was cut off by teardown, not by a model failure, so the session can
- * offer "Continue execution" on its next load.
- */
-const CONTINUATION_TEARDOWN_CODES = new Set([
-  'daemon_shutdown',
-  'channel_closed',
-  'session_closed',
-  'session_killed',
-]);
-
-/**
- * Only the ledger's last record decides, so a small tail window suffices;
- * the reader drops a torn final line and falls back to the previous record.
- */
-const CONTINUATION_LEDGER_TAIL_BYTES = 4 * 1024;
-
-/**
- * Enrich persisted summaries with prompt-ledger continuation evidence so the
- * sidebar can mark sessions whose latest prompt was cut off mid-flight. Same
- * pattern as {@link enrichPrSidecars}; active sessions only — the ledger path
- * is the active one, and archived conversations are closed. Fail-closed: an
- * unreadable ledger leaves the field absent.
- */
-async function enrichPromptContinuation(
-  bySessionId: Map<string, BridgeSessionSummary>,
-  sessionService: SessionService,
-  archiveState: SessionArchiveState,
-  signal?: AbortSignal,
-): Promise<void> {
-  if (archiveState !== 'active') return;
-  for (const [sessionId, summary] of bySessionId) {
-    signal?.throwIfAborted();
-    let records: Awaited<ReturnType<typeof readPromptLedgerRecordsAsync>>;
-    try {
-      records = await readPromptLedgerRecordsAsync(
-        sessionService.getPromptLedgerPath(sessionId),
-        {
-          tailBytes: CONTINUATION_LEDGER_TAIL_BYTES,
-          ...(signal ? { signal } : {}),
-        },
-      );
-    } catch {
-      signal?.throwIfAborted();
-      continue;
-    }
-    const last = records[records.length - 1];
-    if (!last) continue;
-    const cutOff = !isPromptLedgerTerminalRecord(last)
-      ? true // dangling admission: no terminal ever landed
-      : last.terminal === 'interrupted' ||
-        (last.terminal === 'error' &&
-          last.code !== undefined &&
-          CONTINUATION_TEARDOWN_CODES.has(last.code));
-    if (cutOff) {
-      bySessionId.set(sessionId, { ...summary, needsContinuation: true });
-    }
-  }
-}
-
 function toSummary(item: {
   sessionId: string;
   cwd: string;
@@ -1109,6 +1003,7 @@ function mergeLiveSessionSummary(
     sourceId:
       existing.sourceType !== undefined ? existing.sourceId : live.sourceId,
     updatedAt: laterActivityTimestamp(live.updatedAt, existing.updatedAt),
+    recencyAt: laterActivityTimestamp(live.recencyAt, existing.recencyAt),
     clientCount: live.clientCount,
     hasActivePrompt: live.hasActivePrompt,
     backgroundTurn: live.backgroundTurn,
@@ -1385,16 +1280,23 @@ function readPersistedSidecars(
   archiveState: SessionArchiveState,
   signal: AbortSignal | undefined,
   revalidateWorktree: boolean,
+  isWatcherHealthy: () => boolean,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
   sharedGetRuntimeRoots?: () => Promise<readonly string[]>,
 ): Promise<BridgeSessionSummary> {
   signal?.throwIfAborted();
   const cachedLoad = persistedSidecarLoads.get(session);
+  // Check live watcher health at read time: while healthy, onSidecarDirty
+  // evicts changed rows immediately and a 15s watchdog bounds silent misses;
+  // when unwatched or degraded, fall back immediately to the 2s TTL.
+  const sidecarTtlMs = isWatcherHealthy()
+    ? WATCHED_PERSISTED_SIDECAR_TTL_MS
+    : PERSISTED_SIDECAR_TTL_MS;
   const sidecarExpired =
     cachedLoad !== undefined &&
     cachedLoad.settled &&
     cachedLoad.completedAt !== undefined &&
-    Date.now() - cachedLoad.completedAt >= PERSISTED_SIDECAR_TTL_MS;
+    Date.now() - cachedLoad.completedAt >= sidecarTtlMs;
   let load = sidecarExpired ? undefined : cachedLoad;
   // A load created or still pending for this call already read the sidecar
   // in this request; revalidating it again would double every page read.
@@ -1501,6 +1403,7 @@ async function enrichCatalogPage(
   archiveState: SessionArchiveState,
   signal: AbortSignal | undefined,
   revalidateWorktree: boolean,
+  isWatcherHealthy: () => boolean,
   isSessionRetirementFenced?: (sessionId: string) => boolean,
 ): Promise<void> {
   const selectedIds = new Set(page.map((session) => session.sessionId));
@@ -1527,6 +1430,7 @@ async function enrichCatalogPage(
             archiveState,
             signal,
             revalidateWorktree,
+            isWatcherHealthy,
             isSessionRetirementFenced,
             getRuntimeRoots,
           ),
@@ -1880,21 +1784,25 @@ async function listAllPersistedSummaries(
 
   const snapshot = await lookup.promise;
   signal?.throwIfAborted();
+  const snapshotContentVersion = snapshot.truncated
+    ? undefined
+    : persistedSessionListCache.getSnapshotContentVersion(snapshot);
+  const currentVersions =
+    snapshotContentVersion !== undefined
+      ? persistedSessionListCache.getCurrentVersions(scope)
+      : undefined;
+  const matchedVersions =
+    snapshotContentVersion !== undefined &&
+    currentVersions !== undefined &&
+    currentVersions.contentVersion === snapshotContentVersion
+      ? currentVersions
+      : undefined;
   if (onCatalogVersionsObserved !== undefined) {
-    const snapshotContentVersion = snapshot.truncated
-      ? undefined
-      : persistedSessionListCache.getSnapshotContentVersion(snapshot);
-    const currentVersions =
-      snapshotContentVersion !== undefined
-        ? persistedSessionListCache.getCurrentVersions(scope)
-        : undefined;
     onCatalogVersionsObserved(
-      snapshotContentVersion !== undefined &&
-        currentVersions !== undefined &&
-        currentVersions.contentVersion === snapshotContentVersion
+      matchedVersions !== undefined
         ? {
-            contentVersion: snapshotContentVersion,
-            sidecarVersion: currentVersions.sidecarVersion,
+            contentVersion: snapshotContentVersion!,
+            sidecarVersion: matchedVersions.sidecarVersion,
           }
         : undefined,
     );
@@ -1921,27 +1829,40 @@ async function listAllPersistedSummaries(
       snapshot.catalogReadFallbacks ?? 0,
     );
   }
+  const isWatcherHealthy = (): boolean => {
+    if (snapshotContentVersion === undefined) return false;
+    const liveVersions = persistedSessionListCache.getCurrentVersions(scope);
+    return (
+      liveVersions !== undefined &&
+      liveVersions.contentVersion === snapshotContentVersion &&
+      liveVersions.hasHealthyWatcher
+    );
+  };
   return {
     ...snapshot,
     revalidateWorktree: lookup.status === 'cache_hit',
+    isWatcherHealthy,
   };
 }
 
 function getSummaryActivityTime(
   session: BridgeSessionSummary,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt',
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
 ): number {
   if (sortBy === 'lastUserPromptAt') {
     const time = Date.parse(session.lastUserPromptAt ?? '');
     return Number.isFinite(time) ? time : Number.MIN_SAFE_INTEGER;
   }
-  const time = Date.parse(session.updatedAt ?? session.createdAt);
+  const time = Date.parse(
+    (sortBy === 'recencyAt' ? session.recencyAt : session.updatedAt) ??
+      session.createdAt,
+  );
   return Number.isFinite(time) ? time : 0;
 }
 
 function getLiveSessionCursorKey(
   session: BridgeSessionSummary,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt',
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
 ): LiveSessionCursorKey {
   return {
     activityTime: getSummaryActivityTime(session, sortBy),
@@ -2188,7 +2109,8 @@ async function listOrganizedWorkspaceSessionsForResponse(
           // time yet, so it sorts last and would otherwise be unreachable.
           (isFirstPage ||
             readOptions.paginateMerged ||
-            options.sortBy === 'lastUserPromptAt') &&
+            options.sortBy === 'lastUserPromptAt' ||
+            options.sortBy === 'recencyAt') &&
           // `listAllPersistedSummaries` already scanned every persisted
           // session when the scan wasn't truncated, so a `sessionId` missing
           // from `bySessionId` is definitively new — no disk re-check
@@ -2253,6 +2175,15 @@ async function listOrganizedWorkspaceSessionsForResponse(
         session.sessionId,
         getSummaryActivityTime(session, options.sortBy),
       );
+  }
+  if (options.sortBy === 'recencyAt') {
+    const persistedRecency = await enrichRecencyTimes(
+      filtered,
+      sessionService,
+      archiveState,
+      readOptions,
+    );
+    for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
   }
   const activityTimeById = new Map(
     filtered.map((session) => [
@@ -2325,6 +2256,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
     archiveState,
     readOptions.signal,
     persisted.revalidateWorktree,
+    persisted.isWatcherHealthy,
     (id) => isBridgeSessionRetirementFenced(bridge, id),
   );
   return {
@@ -2495,6 +2427,15 @@ async function listWorkspaceSessionsByMetadataForResponse(
         getSummaryActivityTime(session, options.sortBy),
       );
   }
+  if (options.sortBy === 'recencyAt') {
+    const persistedRecency = await enrichRecencyTimes(
+      matches,
+      sessionService,
+      archiveState,
+      readOptions,
+    );
+    for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
+  }
   matches.sort((a, b) =>
     compareLiveSessionCursorKeys(
       getLiveSessionCursorKey(a, options.sortBy),
@@ -2553,6 +2494,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
     archiveState,
     readOptions.signal,
     persisted.revalidateWorktree,
+    persisted.isWatcherHealthy,
     (id) => isBridgeSessionRetirementFenced(bridge, id),
   );
   return {
@@ -2655,6 +2597,19 @@ export async function listWorkspaceSessionsForResponse(
       liveSessionIds,
     );
   }
+  if (options?.sortBy !== 'recencyAt') {
+    await enrichRecencyTimes(
+      result.sessions,
+      new SessionService(workspaceCwd, {
+        runtimeBaseDir,
+        ...(readOptions.worktreeRoot !== undefined
+          ? { worktreeRoot: readOptions.worktreeRoot }
+          : {}),
+      }),
+      archiveState,
+      readOptions,
+    );
+  }
   if (
     archiveState === 'active' &&
     readOptions.mergeLive !== false &&
@@ -2674,6 +2629,44 @@ export async function listWorkspaceSessionsForResponse(
     }
   }
   return result;
+}
+
+async function enrichRecencyTimes(
+  sessions: BridgeSessionSummary[],
+  service: SessionService,
+  archiveState: SessionArchiveState,
+  readOptions: Pick<
+    ListWorkspaceSessionsReadOptions,
+    'signal' | 'mergeLive' | 'allowSidecarWrite'
+  >,
+): Promise<Map<string, number>> {
+  const persistedTimes = new Map<string, number>();
+  const allowSidecarWrite =
+    readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false;
+  await runWithConcurrency(
+    sessions,
+    RECENCY_ENRICH_CONCURRENCY,
+    async (session) => {
+      let persisted: string | undefined;
+      try {
+        persisted = await service.getSessionRecencyAt(
+          session.sessionId,
+          archiveState,
+          {
+            allowSidecarWrite,
+            ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+          },
+        );
+      } catch {
+        readOptions.signal?.throwIfAborted();
+      }
+      persisted ??= session.createdAt;
+      persistedTimes.set(session.sessionId, Date.parse(persisted) || 0);
+      session.recencyAt = laterActivityTimestamp(session.recencyAt, persisted);
+    },
+    { signal: readOptions.signal },
+  );
+  return persistedTimes;
 }
 
 async function enrichPromptTimes(
@@ -2713,42 +2706,75 @@ async function enrichPromptTimes(
           ...(!allowSidecarWrite ? { allowSidecarWrite: false } : {}),
         }
       : undefined;
-  await runWithConcurrency(
-    toResolve,
-    PROMPT_TIME_ENRICH_CONCURRENCY,
-    async (session) => {
-      try {
-        const resolved = await waitForQuestionTime(
-          promptReadOptions
-            ? service.getLastUserPromptAt(
-                session.sessionId,
+  const batch =
+    toResolve.length > 1
+      ? startPromptTimeScanBatch(
+          await collectPromptTimeScanBatchCandidates(
+            toResolve.map((session) => session.sessionId),
+            (sessionId) =>
+              service.resolveColdPromptTimeScanCandidate(
+                sessionId,
                 archiveState,
-                promptReadOptions,
-              )
-            : service.getLastUserPromptAt(session.sessionId, archiveState),
-          readOptions.signal,
-        );
-        session.lastUserPromptAt = resolved;
-        if (
-          promptTimeCache !== undefined &&
-          !liveSessionIds?.has(session.sessionId)
-        ) {
-          promptTimeCache.set(session.sessionId, {
-            value: resolved,
-            persisted: allowSidecarWrite,
-            ...(allowSidecarWrite
-              ? { ignoreSidecarEchoUntil: Date.now() + 500 }
-              : {}),
-          });
+                {
+                  ...(preferCache ? { preferCache: true } : {}),
+                  ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+                },
+              ),
+            { signal: readOptions.signal },
+          ),
+          {
+            ...service.getPromptTimeScanLimits(),
+            ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+          },
+        )
+      : undefined;
+  readOptions.signal?.throwIfAborted();
+  const resolveAll = () =>
+    runWithConcurrency(
+      toResolve,
+      PROMPT_TIME_ENRICH_CONCURRENCY,
+      async (session) => {
+        try {
+          const resolved = await waitForQuestionTime(
+            promptReadOptions
+              ? service.getLastUserPromptAt(
+                  session.sessionId,
+                  archiveState,
+                  promptReadOptions,
+                )
+              : service.getLastUserPromptAt(session.sessionId, archiveState),
+            readOptions.signal,
+          );
+          session.lastUserPromptAt = resolved;
+          if (
+            promptTimeCache !== undefined &&
+            !liveSessionIds?.has(session.sessionId)
+          ) {
+            promptTimeCache.set(session.sessionId, {
+              value: resolved,
+              persisted: allowSidecarWrite,
+              ...(allowSidecarWrite
+                ? { ignoreSidecarEchoUntil: Date.now() + 500 }
+                : {}),
+            });
+          }
+        } catch {
+          // One unreadable transcript must not fail the page; abort still wins.
+          readOptions.signal?.throwIfAborted();
+          session.lastUserPromptAt = undefined;
         }
-      } catch {
-        // One unreadable transcript must not fail the page; abort still wins.
-        readOptions.signal?.throwIfAborted();
-        session.lastUserPromptAt = undefined;
-      }
-    },
-    { signal: readOptions.signal },
-  );
+      },
+      { signal: readOptions.signal },
+    );
+  if (!batch) {
+    await resolveAll();
+    return;
+  }
+  try {
+    await runWithPromptTimeScanBatch(batch.lookup, resolveAll);
+  } finally {
+    batch.dispose();
+  }
 }
 
 async function listWorkspaceSessionsForResponseInRuntime(
@@ -2778,6 +2804,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
   if (
     readOptions.paginateMerged ||
     options?.sortBy === 'lastUserPromptAt' ||
+    options?.sortBy === 'recencyAt' ||
     options?.parentSessionId !== undefined ||
     options?.sourceType !== undefined ||
     options?.conversationKind !== undefined
@@ -2878,6 +2905,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
         archiveState,
         readOptions.signal,
         cachedCatalog.revalidateWorktree,
+        cachedCatalog.isWatcherHealthy,
         (id) => isBridgeSessionRetirementFenced(bridge, id),
       );
       return {
@@ -2915,6 +2943,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
       archiveState,
       readOptions.signal,
       cachedCatalog.revalidateWorktree,
+      cachedCatalog.isWatcherHealthy,
       (id) => isBridgeSessionRetirementFenced(bridge, id),
     );
     mergedPage.sort((a, b) => {
@@ -3136,6 +3165,12 @@ export async function searchWorkspaceSessionsForResponse(
       readOptions.isSessionRetirementFenced,
     );
     readOptions.signal?.throwIfAborted();
+    await enrichRecencyTimes(
+      [...bySessionId.values()],
+      sessionService,
+      'active',
+      readOptions,
+    );
     const results: SearchWorkspaceSessionsResult['results'] = [];
     for (const hit of hits) {
       const session = bySessionId.get(hit.sessionId);
