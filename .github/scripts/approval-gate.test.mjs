@@ -1034,6 +1034,8 @@ describe('workflow wiring', () => {
     join(repoRoot, '.github/workflows/ci.yml'),
     'utf8',
   );
+  const runsOnExpression = (yml) =>
+    /^\s*runs-on:\s*'(.*)'$/m.exec(yml)?.[1];
 
   it('pins the signal run-name, permissions, and whole job if expression', () => {
     const runName = /^run-name:\s*'([^']+)'$/m.exec(signalYml)?.[1];
@@ -1048,7 +1050,10 @@ describe('workflow wiring', () => {
       '18864',
     );
     assert.match(signalYml, /^permissions:\s*\{\}$/m);
-    assert.match(signalYml, /^\s*runs-on:\s*'ubuntu-latest'$/m);
+    assert.equal(
+      runsOnExpression(signalYml),
+      "${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''[\"OWNER\",\"MEMBER\",\"COLLABORATOR\"]''), github.event.pull_request.author_association))) && fromJSON(''[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]'') || fromJSON(''[\"ubuntu-latest\"]'') }}",
+    );
     assert.equal(
       extractFoldedScalar(signalYml, /^ {4}if:\s*>-\s*$/),
       `\${{ github.event.action == 'dismissed' || ((github.event.review.state == 'approved' || github.event.review.state == 'changes_requested') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association)) }}`,
@@ -1072,7 +1077,10 @@ describe('workflow wiring', () => {
     );
     assert.match(gateYml, /sparse-checkout: '\.github\/scripts'/);
     assert.match(gateYml, /persist-credentials: false/);
-    assert.match(gateYml, /runs-on: 'ubuntu-latest'/);
+    assert.equal(
+      runsOnExpression(gateYml),
+      "${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]'') || fromJSON(''[\"ubuntu-latest\"]'') }}",
+    );
     assert.match(gateYml, /cancel-in-progress: false/);
 
     assert.equal(

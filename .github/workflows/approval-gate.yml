@@ -62,7 +62,10 @@ jobs:
           && github.event.workflow_run.conclusion != 'action_required'
           && (startsWith(github.event.workflow_run.display_title, 'Approval gate #')
             || github.event.workflow_run.pull_requests[0].number != null)) }}
-    runs-on: 'ubuntu-latest'
+    # A handful of API calls: runner-queue time, not the work, dominates how
+    # long an approval takes to merge. Route to the persistent ECS pool and
+    # keep hosted as the kill-switch fallback, like the triage jobs.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     steps:
       - name: 'Checkout trusted scripts'

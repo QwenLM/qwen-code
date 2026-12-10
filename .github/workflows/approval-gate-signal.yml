@@ -31,7 +31,10 @@ jobs:
         || ((github.event.review.state == 'approved'
             || github.event.review.state == 'changes_requested')
           && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association)) }}
-    runs-on: 'ubuntu-latest'
+    # Runs only on a review a collaborator submitted, and the base branch owns
+    # this file, so trusted heads can use the persistent ECS pool instead of
+    # waiting behind CI on hosted runners. Fork heads keep the hosted lane.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event.pull_request.head.repo.full_name == github.repository || contains(fromJSON(''["OWNER","MEMBER","COLLABORATOR"]''), github.event.pull_request.author_association))) && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 5
     steps:
       - name: 'Signal reviewed PR'
