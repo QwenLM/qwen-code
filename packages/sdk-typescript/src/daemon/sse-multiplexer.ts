@@ -1,0 +1,629 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { DaemonHttpError } from './DaemonHttpError.js';
+import {
+  DaemonTransportClosedError,
+  type DaemonTransportSubscribeOptions,
+} from './DaemonTransport.js';
+import { parseNamedSseStream } from './sse.js';
+import type { DaemonEvent } from './types.js';
+
+const DEFAULT_IDLE_CLOSE_MS = 1_500;
+const SSE_STREAM_ID_RE = /^[a-z0-9-]{1,64}$/i;
+const MUX_PATH = '/events/multiplex';
+const MUX_TOKEN_HEADER = 'X-Qwen-Mux-Stream-Token';
+
+export class SseMultiplexUnavailableError extends Error {
+  constructor() {
+    super('Mux SSE unavailable');
+    this.name = 'SseMultiplexUnavailableError';
+  }
+}
+
+export interface RestSseMultiplexerOptions {
+  idleCloseMs?: number;
+}
+
+export interface RestSseMultiplexer {
+  readonly isUnavailable: boolean;
+  resetAvailability(): void;
+  closeStream(): void;
+  dispose(): void;
+  subscribe(
+    sessionId: string,
+    opts?: DaemonTransportSubscribeOptions,
+  ): AsyncGenerator<DaemonEvent>;
+}
+
+interface MuxSub {
+  readonly id: string;
+  readonly buffer: DaemonEvent[];
+  ended: boolean;
+  error: unknown;
+  waiter: (() => void) | undefined;
+}
+
+interface MuxStream {
+  readonly id: string;
+  readonly token: string;
+  readonly ctrl: AbortController;
+  readonly subs: Map<string, MuxSub>;
+  pendingPosts: number;
+  closed: boolean;
+}
+
+let fallbackSubSeq = 0;
+
+function isRecord(v: unknown): v is Record<string, unknown> {
+  return typeof v === 'object' && v !== null && !Array.isArray(v);
+}
+
+function isValidEvent(v: unknown): v is DaemonEvent {
+  if (!isRecord(v) || v['v'] !== 1 || typeof v['type'] !== 'string') {
+    return false;
+  }
+  const id = v['id'];
+  return id === undefined || (Number.isSafeInteger(id) && (id as number) >= 1);
+}
+
+function isPageHidden(): boolean {
+  return (
+    (globalThis as { document?: { visibilityState?: string } }).document
+      ?.visibilityState === 'hidden'
+  );
+}
+
+function nextSubId(): string {
+  const uuid = (globalThis as { crypto?: { randomUUID?: () => string } }).crypto
+    ?.randomUUID;
+  if (typeof uuid === 'function') return uuid.call(globalThis.crypto);
+  return `sub-${Date.now().toString(36)}-${++fallbackSubSeq}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+function unref(t: ReturnType<typeof setTimeout>): void {
+  if (typeof t === 'object' && t && 'unref' in t) {
+    (t as { unref: () => void }).unref();
+  }
+}
+
+export function startConnectTimer(
+  ctrl: AbortController,
+  timeoutMs: number | undefined,
+): ReturnType<typeof setTimeout> | undefined {
+  if (!timeoutMs || !Number.isFinite(timeoutMs)) return undefined;
+  const t = setTimeout(
+    () =>
+      ctrl.abort(new DOMException('Initial connect timed out', 'TimeoutError')),
+    timeoutMs,
+  );
+  unref(t);
+  return t;
+}
+
+export async function toHttpError(
+  res: Response,
+  label: string,
+): Promise<{ error: DaemonHttpError; body: unknown }> {
+  let body: unknown;
+  try {
+    const text = await res.text();
+    try {
+      body = JSON.parse(text);
+    } catch {
+      body = text;
+    }
+  } catch {
+    /* unreadable */
+  }
+  const detail =
+    isRecord(body) && 'error' in body
+      ? String(body['error'])
+      : `HTTP ${res.status}`;
+  return {
+    error: new DaemonHttpError(res.status, body, `${label}: ${detail}`),
+    body,
+  };
+}
+
+export async function assertEventStream(
+  res: Response,
+  label: string,
+): Promise<ReadableStream<Uint8Array>> {
+  const ct = res.headers.get('content-type') ?? '';
+  if (!ct.toLowerCase().includes('text/event-stream')) {
+    try {
+      await res.body?.cancel();
+    } catch {
+      /* ignore */
+    }
+    throw new DaemonHttpError(
+      res.status,
+      ct,
+      `${label}: expected content-type text/event-stream, got "${ct}"`,
+    );
+  }
+  if (!res.body) throw new Error('No SSE body');
+  return res.body;
+}
+
+export function composeAbortSignals(signals: AbortSignal[]): AbortSignal {
+  const anyFn = (
+    AbortSignal as unknown as { any?: (s: AbortSignal[]) => AbortSignal }
+  ).any;
+  if (typeof anyFn === 'function') return anyFn.call(AbortSignal, signals);
+
+  const ctrl = new AbortController();
+  const cleanups: Array<() => void> = [];
+  const detach = () => {
+    while (cleanups.length > 0) cleanups.pop()?.();
+  };
+  for (const s of signals) {
+    if (s.aborted) {
+      ctrl.abort(s.reason);
+      detach();
+      return ctrl.signal;
+    }
+    const onAbort = () => {
+      ctrl.abort(s.reason);
+      detach();
+    };
+    s.addEventListener('abort', onAbort, { once: true });
+    cleanups.push(() => s.removeEventListener('abort', onAbort));
+  }
+  ctrl.signal.addEventListener('abort', detach, { once: true });
+  return ctrl.signal;
+}
+
+function wakeSub(sub: MuxSub): void {
+  const w = sub.waiter;
+  sub.waiter = undefined;
+  w?.();
+}
+
+function finishSub(sub: MuxSub, error?: unknown): void {
+  if (sub.ended) return;
+  sub.ended = true;
+  if (error !== undefined) sub.error = error;
+  wakeSub(sub);
+}
+
+function raceAbort<T>(
+  p: Promise<T>,
+  signal: AbortSignal | undefined,
+): Promise<T> {
+  if (!signal) return p;
+  if (signal.aborted) {
+    return Promise.reject(
+      signal.reason ?? new DOMException('Aborted', 'AbortError'),
+    );
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () =>
+      reject(signal.reason ?? new DOMException('Aborted', 'AbortError'));
+    signal.addEventListener('abort', onAbort, { once: true });
+    p.then(
+      (v) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(v);
+      },
+      (e) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(e);
+      },
+    );
+  });
+}
+
+/**
+ * Shares one `GET /events/multiplex` HTTP/1.1 SSE connection across all
+ * concurrent session event subscriptions owned by one `RestSseTransport`.
+ */
+export function createRestSseMultiplexer(
+  baseUrl: string,
+  token: string | undefined,
+  fetchFn: typeof globalThis.fetch,
+  options?: RestSseMultiplexerOptions,
+): RestSseMultiplexer {
+  const idleMs = options?.idleCloseMs ?? DEFAULT_IDLE_CLOSE_MS;
+  let stream: MuxStream | undefined;
+  let opening: Promise<MuxStream> | undefined;
+  let openCtrl: AbortController | undefined;
+  let openWaiters = 0;
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
+  let unavailable = false;
+  let disposed = false;
+
+  const authHeaders = (extra?: Record<string, string>) =>
+    token ? { ...extra, Authorization: `Bearer ${token}` } : { ...extra };
+
+  const clearIdle = () => {
+    if (idleTimer !== undefined) {
+      clearTimeout(idleTimer);
+      idleTimer = undefined;
+    }
+  };
+
+  const closeStream = () => {
+    clearIdle();
+    openCtrl?.abort();
+    openCtrl = undefined;
+    const s = stream;
+    stream = undefined;
+    if (s && !s.closed) {
+      s.closed = true;
+      s.ctrl.abort();
+      for (const sub of s.subs.values()) finishSub(sub);
+      s.subs.clear();
+    }
+  };
+
+  const isIdle = (s: MuxStream) =>
+    stream === s &&
+    !s.closed &&
+    s.subs.size === 0 &&
+    s.pendingPosts === 0 &&
+    openWaiters === 0;
+
+  const scheduleIdle = (s: MuxStream) => {
+    if (!isIdle(s)) return;
+    clearIdle();
+    if (idleMs <= 0 || isPageHidden()) {
+      closeStream();
+      return;
+    }
+    idleTimer = setTimeout(() => {
+      idleTimer = undefined;
+      if (isIdle(s)) closeStream();
+    }, idleMs);
+    unref(idleTimer);
+  };
+
+  const subBaseUrl = (s: MuxStream) =>
+    `${baseUrl}${MUX_PATH}/${encodeURIComponent(s.id)}/subscriptions`;
+
+  const unsub = (s: MuxStream, subId: string) => {
+    if (s.closed || disposed) return;
+    void fetchFn(`${subBaseUrl(s)}/${encodeURIComponent(subId)}`, {
+      method: 'DELETE',
+      headers: authHeaders({ [MUX_TOKEN_HEADER]: s.token }),
+    }).catch(() => {});
+  };
+
+  const pump = async (
+    s: MuxStream,
+    iter: AsyncGenerator<{ event?: string; data: Record<string, unknown> }>,
+  ) => {
+    let err: unknown;
+    try {
+      for await (const { data } of iter) {
+        if (s.closed) break;
+        const type = data['type'];
+        const subId = data['subscriptionId'];
+        if (typeof subId !== 'string') continue;
+        if (type === 'mux_event') {
+          const ev = data['event'];
+          const sub = s.subs.get(subId);
+          if (sub && !sub.ended && isValidEvent(ev)) {
+            sub.buffer.push(ev);
+            wakeSub(sub);
+          }
+        } else if (type === 'mux_subscription_closed') {
+          const sub = s.subs.get(subId);
+          if (sub) {
+            s.subs.delete(subId);
+            finishSub(
+              sub,
+              data['reason'] === 'iterator_error'
+                ? new Error(
+                    typeof data['error'] === 'string' && data['error']
+                      ? data['error']
+                      : 'Session event stream error',
+                  )
+                : undefined,
+            );
+            scheduleIdle(s);
+          }
+        }
+      }
+    } catch (e) {
+      if (!s.closed && !s.ctrl.signal.aborted) err = e;
+    } finally {
+      s.closed = true;
+      s.ctrl.abort();
+      if (stream === s) stream = undefined;
+      clearIdle();
+      for (const sub of s.subs.values()) finishSub(sub, err);
+      s.subs.clear();
+    }
+  };
+
+  const connect = async (timeoutMs: number | undefined): Promise<MuxStream> => {
+    const ctrl = new AbortController();
+    openCtrl = ctrl;
+    const timer = startConnectTimer(ctrl, timeoutMs);
+    let res: Response;
+    try {
+      res = await fetchFn(`${baseUrl}${MUX_PATH}`, {
+        headers: authHeaders({
+          Accept: 'text/event-stream',
+          'Cache-Control': 'no-cache',
+        }),
+        signal: ctrl.signal,
+      });
+    } finally {
+      if (timer !== undefined) clearTimeout(timer);
+      if (openCtrl === ctrl) openCtrl = undefined;
+    }
+
+    if (!res.ok) {
+      const { error } = await toHttpError(res, `GET ${MUX_PATH}`);
+      if (res.status === 404) {
+        unavailable = true;
+        throw new SseMultiplexUnavailableError();
+      }
+      throw error;
+    }
+
+    const body = await assertEventStream(res, `GET ${MUX_PATH}`);
+    const iter = parseNamedSseStream(body, ctrl.signal);
+    const hId = res.headers.get('x-qwen-sse-stream-id') ?? undefined;
+    let id = hId && SSE_STREAM_ID_RE.test(hId) ? hId.toLowerCase() : undefined;
+    let tok = res.headers.get('x-qwen-mux-stream-token') || undefined;
+
+    if (!id || !tok) {
+      const first = await iter.next();
+      const ready =
+        !first.done &&
+        first.value?.data['type'] === 'mux_ready' &&
+        isRecord(first.value.data['data'])
+          ? first.value.data['data']
+          : undefined;
+      const bId =
+        typeof ready?.['streamId'] === 'string' ? ready['streamId'] : undefined;
+      const bTok =
+        typeof ready?.['streamToken'] === 'string'
+          ? ready['streamToken']
+          : undefined;
+      if (bId && SSE_STREAM_ID_RE.test(bId)) id = bId.toLowerCase();
+      if (bTok) tok = bTok;
+      if (!id || !tok) {
+        ctrl.abort();
+        throw new Error('Missing mux_ready credentials');
+      }
+    }
+
+    if (disposed) {
+      ctrl.abort();
+      throw new DaemonTransportClosedError();
+    }
+
+    const s: MuxStream = {
+      id,
+      token: tok,
+      ctrl,
+      subs: new Map(),
+      pendingPosts: 0,
+      closed: false,
+    };
+    stream = s;
+    void pump(s, iter);
+    return s;
+  };
+
+  const acquireStream = async (
+    signal: AbortSignal | undefined,
+    timeoutMs: number | undefined,
+  ): Promise<MuxStream> => {
+    clearIdle();
+    if (stream && !stream.closed) {
+      stream.pendingPosts += 1;
+      return stream;
+    }
+    openWaiters += 1;
+    let acquired: MuxStream | undefined;
+    try {
+      if (!opening) {
+        const p = connect(timeoutMs);
+        opening = p;
+        const clear = () => {
+          if (opening === p) opening = undefined;
+        };
+        p.then(clear, clear);
+      }
+      acquired = await raceAbort(opening, signal);
+      acquired.pendingPosts += 1;
+      return acquired;
+    } finally {
+      openWaiters -= 1;
+      if (!acquired && stream) scheduleIdle(stream);
+    }
+  };
+
+  async function* subscribe(
+    sessionId: string,
+    opts: DaemonTransportSubscribeOptions = {},
+  ): AsyncGenerator<DaemonEvent> {
+    if (disposed) throw new DaemonTransportClosedError();
+    if (unavailable) throw new SseMultiplexUnavailableError();
+    if (opts.signal?.aborted) {
+      throw opts.signal.reason ?? new DOMException('Aborted', 'AbortError');
+    }
+
+    let bound: { s: MuxStream; sub: MuxSub; epoch?: string } | undefined;
+
+    for (let attempt = 0; attempt < 2; attempt += 1) {
+      const s = await acquireStream(opts.signal, opts.connectTimeoutMs);
+      if (disposed) {
+        s.pendingPosts -= 1;
+        throw new DaemonTransportClosedError();
+      }
+
+      const subId = nextSubId();
+      const sub: MuxSub = {
+        id: subId,
+        buffer: [],
+        ended: false,
+        error: undefined,
+        waiter: undefined,
+      };
+      // Register before POST so events pushed immediately after server-side
+      // EventBus attachment buffer in wire order without loss.
+      s.subs.set(subId, sub);
+
+      const postCtrl = new AbortController();
+      const postTimer = startConnectTimer(postCtrl, opts.connectTimeoutMs);
+      const postSignal = composeAbortSignals(
+        opts.signal
+          ? [opts.signal, s.ctrl.signal, postCtrl.signal]
+          : [s.ctrl.signal, postCtrl.signal],
+      );
+
+      const payload: Record<string, unknown> = {
+        subscriptionId: subId,
+        sessionId,
+        ...(opts.workspaceCwd ? { workspace: opts.workspaceCwd } : {}),
+        ...(opts.lastEventId !== undefined
+          ? {
+              lastEventId: opts.lastEventId,
+              ...(opts.epoch !== undefined ? { epoch: opts.epoch } : {}),
+            }
+          : {}),
+        ...(opts.maxQueued !== undefined ? { maxQueued: opts.maxQueued } : {}),
+        ...(opts.clientId ? { clientId: opts.clientId } : {}),
+        ...(opts.sseConnectReason
+          ? { connectReason: opts.sseConnectReason }
+          : {}),
+        ...(opts.previousSseStreamId
+          ? { previousStreamId: opts.previousSseStreamId }
+          : {}),
+      };
+
+      let res: Response;
+      let json: { eventEpoch?: unknown };
+      try {
+        try {
+          res = await fetchFn(subBaseUrl(s), {
+            method: 'POST',
+            headers: authHeaders({
+              'Content-Type': 'application/json',
+              [MUX_TOKEN_HEADER]: s.token,
+            }),
+            body: JSON.stringify(payload),
+            signal: postSignal,
+          });
+        } catch (e) {
+          s.subs.delete(subId);
+          if (opts.signal?.aborted) {
+            unsub(s, subId);
+            throw e;
+          }
+          if (s.closed && attempt === 0 && !disposed) continue;
+          throw e;
+        } finally {
+          if (postTimer !== undefined) clearTimeout(postTimer);
+        }
+
+        if (!res.ok) {
+          s.subs.delete(subId);
+          const { error, body } = await toHttpError(
+            res,
+            `POST ${MUX_PATH}/:streamId/subscriptions`,
+          );
+          if (
+            res.status === 404 &&
+            isRecord(body) &&
+            body['code'] === 'mux_stream_not_found' &&
+            attempt === 0
+          ) {
+            if (stream === s) closeStream();
+            continue;
+          }
+          throw error;
+        }
+
+        try {
+          json = (await res.json()) as { eventEpoch?: unknown };
+        } catch (e) {
+          s.subs.delete(subId);
+          unsub(s, subId);
+          throw e;
+        }
+      } finally {
+        s.pendingPosts -= 1;
+        scheduleIdle(s);
+      }
+
+      if (opts.signal?.aborted) {
+        s.subs.delete(subId);
+        unsub(s, subId);
+        scheduleIdle(s);
+        return;
+      }
+
+      bound = {
+        s,
+        sub,
+        epoch:
+          typeof json.eventEpoch === 'string' && json.eventEpoch
+            ? json.eventEpoch
+            : undefined,
+      };
+      break;
+    }
+
+    if (!bound) throw new Error('Mux SSE subscribe failed');
+
+    const { s, sub, epoch } = bound;
+    opts.onSseStreamAccepted?.(s.id);
+    if (epoch) opts.onEpoch?.(epoch);
+    opts.onEventStreamReady?.();
+
+    const onAbort = () => wakeSub(sub);
+    opts.signal?.addEventListener('abort', onAbort, { once: true });
+    try {
+      while (true) {
+        while (sub.buffer.length > 0) {
+          if (opts.signal?.aborted) return;
+          yield sub.buffer.shift()!;
+        }
+        if (opts.signal?.aborted) return;
+        if (sub.ended) {
+          if (sub.error !== undefined) throw sub.error;
+          return;
+        }
+        await new Promise<void>((resolve) => {
+          sub.waiter = resolve;
+        });
+      }
+    } finally {
+      opts.signal?.removeEventListener('abort', onAbort);
+      const stillOpen = s.subs.delete(sub.id);
+      if (isIdle(s) && isPageHidden()) {
+        closeStream();
+      } else {
+        if (stillOpen) unsub(s, sub.id);
+        scheduleIdle(s);
+      }
+    }
+  }
+
+  return {
+    get isUnavailable() {
+      return unavailable;
+    },
+    resetAvailability() {
+      unavailable = false;
+    },
+    closeStream,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      closeStream();
+    },
+    subscribe,
+  };
+}

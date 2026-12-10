@@ -183,6 +183,59 @@ describe('App session callbacks', () => {
     ).not.toBeNull();
   });
 
+  it('suspends the outer SSE stream while Split View mounts the outer session and resumes on exit or when outer session is absent from split', async () => {
+    const { container, rerender } = renderApp({
+      splitSessionIds: [mockConnection.sessionId!, 'other-pane'],
+    });
+    await flush();
+
+    // Outer session is mounted in Split View -> outer SSE is suspended to avoid
+    // duplicate subscription on the same session.
+    expect(testState.outerEventStreamSuspended).toBe(true);
+
+    // If the outer session is removed from the split panes while still in split
+    // view, outer SSE immediately resumes so background approvals stay visible.
+    await act(async () => {
+      rerender({
+        splitSessionIds: ['other-pane'],
+      });
+      await Promise.resolve();
+    });
+    expect(testState.outerEventStreamSuspended).toBe(false);
+
+    // Background outer approval still surfaces splitApprovalNotice when outer
+    // session is not mounted inside Split View.
+    await act(async () => {
+      testState.blocks = [makePendingPermissionBlock()];
+      rerender({
+        splitSessionIds: ['other-pane'],
+      });
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-testid="split-approval-notice"]'),
+    ).not.toBeNull();
+
+    // Re-adding the outer session suspends outer SSE again.
+    await act(async () => {
+      testState.blocks = [];
+      rerender({
+        splitSessionIds: [mockConnection.sessionId!, 'other-pane'],
+      });
+      await Promise.resolve();
+    });
+    expect(testState.outerEventStreamSuspended).toBe(true);
+
+    // Leaving Split View resumes outer SSE immediately.
+    await act(async () => {
+      rerender({
+        splitSessionIds: [],
+      });
+      await Promise.resolve();
+    });
+    expect(testState.outerEventStreamSuspended).toBe(false);
+  });
+
   it('auto-closes the split view when the screen shrinks below the breakpoint', async () => {
     let large = true;
     let changeHandler: ((event: { matches: boolean }) => void) | undefined;

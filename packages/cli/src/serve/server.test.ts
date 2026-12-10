@@ -938,6 +938,7 @@ const EXPECTED_STAGE1_FEATURES = [
   'session_mid_turn_send_now',
   'session_cancel',
   'session_events',
+  'session_events_multiplex',
   'session_artifacts',
   'slow_client_warning',
   'typed_event_schema',

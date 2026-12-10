@@ -1,0 +1,969 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import http from 'node:http';
+import type { AddressInfo } from 'node:net';
+import express from 'express';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  EventBus,
+  SubscriberLimitExceededError,
+  type BridgeEvent,
+} from '@qwen-code/acp-bridge/eventBus';
+import { SessionNotFoundError } from '../acp-session-bridge.js';
+import { getSseOccupancy } from '../sse-occupancy.js';
+import {
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from '../workspace-registry.js';
+import { registerSseEventsRoutes } from './sse-events.js';
+import {
+  MAX_SUBSCRIPTIONS_PER_MUX_STREAM,
+  MUX_STREAM_TOKEN_HEADER,
+} from './sse-events-multiplex.js';
+
+interface TestSessionBus {
+  readonly sessionId: string;
+  readonly bus: EventBus;
+  readonly epoch: string;
+  activeSubscribers: number;
+  subscribeCalls: Array<{
+    lastEventId?: number;
+    epoch?: string;
+    maxQueued?: number;
+    clientId?: string;
+  }>;
+}
+
+function createFakeRuntime(opts: {
+  workspaceCwd: string;
+  workspaceId: string;
+  primary?: boolean;
+  trusted?: boolean;
+  sessions?: Map<string, TestSessionBus>;
+  customSubscribe?: (
+    sessionId: string,
+    subOpts: { signal?: AbortSignal },
+  ) => AsyncIterable<BridgeEvent>;
+}): WorkspaceRuntime {
+  const sessions = opts.sessions ?? new Map<string, TestSessionBus>();
+  return {
+    workspaceCwd: opts.workspaceCwd,
+    workspaceId: opts.workspaceId,
+    sessionRuntimeBaseDir: opts.workspaceCwd,
+    primary: opts.primary === true,
+    trusted: opts.trusted !== false,
+    bridge: {
+      hasSession: (id: string) => sessions.has(id),
+      getSessionSummary: (id: string) => {
+        if (!sessions.has(id)) throw new SessionNotFoundError(id);
+        return { sessionId: id };
+      },
+      getSessionEventEpoch: (id: string) => {
+        const s = sessions.get(id);
+        if (!s) throw new SessionNotFoundError(id);
+        return s.epoch;
+      },
+      subscribeEvents: (
+        id: string,
+        subOpts?: {
+          signal?: AbortSignal;
+          lastEventId?: number;
+          epoch?: string;
+          maxQueued?: number;
+          clientId?: string;
+        },
+      ): AsyncIterable<BridgeEvent> => {
+        if (opts.customSubscribe) {
+          return opts.customSubscribe(id, subOpts ?? {});
+        }
+        const entry = sessions.get(id);
+        if (!entry) throw new SessionNotFoundError(id);
+        entry.subscribeCalls.push({
+          lastEventId: subOpts?.lastEventId,
+          epoch: subOpts?.epoch,
+          maxQueued: subOpts?.maxQueued,
+          clientId: subOpts?.clientId,
+        });
+        const upstream = entry.bus.subscribe({
+          signal: subOpts?.signal,
+          lastEventId: subOpts?.lastEventId,
+          epoch: subOpts?.epoch,
+          maxQueued: subOpts?.maxQueued,
+        });
+        entry.activeSubscribers += 1;
+        return {
+          [Symbol.asyncIterator]() {
+            const it = upstream[Symbol.asyncIterator]();
+            let decremented = false;
+            const release = () => {
+              if (decremented) return;
+              decremented = true;
+              entry.activeSubscribers = Math.max(
+                0,
+                entry.activeSubscribers - 1,
+              );
+            };
+            subOpts?.signal?.addEventListener('abort', release, { once: true });
+            return {
+              async next() {
+                try {
+                  const res = await it.next();
+                  if (res.done) release();
+                  return res;
+                } catch (err) {
+                  release();
+                  throw err;
+                }
+              },
+              async return() {
+                release();
+                return (
+                  (await it.return?.()) ?? { done: true, value: undefined }
+                );
+              },
+            };
+          },
+        };
+      },
+    },
+  } as unknown as WorkspaceRuntime;
+}
+
+function makeSessionBus(sessionId: string): TestSessionBus {
+  const bus = new EventBus(64, 16);
+  return {
+    sessionId,
+    bus,
+    epoch: bus.epoch,
+    activeSubscribers: 0,
+    subscribeCalls: [],
+  };
+}
+
+interface ParsedSseFrame {
+  raw: string;
+  data?: Record<string, unknown>;
+}
+
+async function openMuxStream(baseUrl: string): Promise<{
+  res: Response;
+  streamId: string;
+  streamToken: string;
+  controller: AbortController;
+  frames: ParsedSseFrame[];
+  waitForFrame: (
+    predicate: (frame: Record<string, unknown>) => boolean,
+    timeoutMs?: number,
+  ) => Promise<Record<string, unknown>>;
+  close: () => Promise<void>;
+}> {
+  const controller = new AbortController();
+  const res = await fetch(`${baseUrl}/events/multiplex`, {
+    headers: { Accept: 'text/event-stream' },
+    signal: controller.signal,
+  });
+  expect(res.status).toBe(200);
+  const streamId = res.headers.get('x-qwen-sse-stream-id') ?? '';
+  const streamToken =
+    res.headers.get(MUX_STREAM_TOKEN_HEADER.toLowerCase()) ?? '';
+  expect(streamId).toMatch(/^[a-f0-9-]{36}$/i);
+  expect(streamToken.length).toBeGreaterThanOrEqual(32);
+
+  const frames: ParsedSseFrame[] = [];
+  const waiters: Array<() => void> = [];
+  const reader = res.body!.getReader();
+  const decoder = new TextDecoder();
+
+  const pump = (async () => {
+    let buf = '';
+    try {
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        buf += decoder.decode(value, { stream: true }).replace(/\r\n/g, '\n');
+        let idx = buf.indexOf('\n\n');
+        while (idx !== -1) {
+          const raw = buf.slice(0, idx);
+          buf = buf.slice(idx + 2);
+          const dataLines = raw
+            .split('\n')
+            .filter((l) => l.startsWith('data:'))
+            .map((l) => l.slice(5).trimStart());
+          if (dataLines.length > 0) {
+            try {
+              const parsed = JSON.parse(dataLines.join('\n')) as Record<
+                string,
+                unknown
+              >;
+              frames.push({ raw, data: parsed });
+              for (const w of waiters.splice(0)) w();
+            } catch {
+              frames.push({ raw });
+            }
+          }
+          idx = buf.indexOf('\n\n');
+        }
+      }
+    } catch {
+      /* aborted */
+    }
+  })();
+
+  const waitForFrame = async (
+    predicate: (frame: Record<string, unknown>) => boolean,
+    timeoutMs = 3_000,
+  ): Promise<Record<string, unknown>> => {
+    const deadline = Date.now() + timeoutMs;
+    while (Date.now() < deadline) {
+      for (const f of frames) {
+        if (f.data && predicate(f.data)) return f.data;
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, 25);
+        waiters.push(() => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+    }
+    throw new Error(
+      `Timed out waiting for mux frame; saw ${frames.length} frames: ${JSON.stringify(frames.map((f) => f.data))}`,
+    );
+  };
+
+  const close = async () => {
+    controller.abort();
+    await reader.cancel().catch(() => {});
+    await pump.catch(() => {});
+  };
+
+  return {
+    res,
+    streamId,
+    streamToken,
+    controller,
+    frames,
+    waitForFrame,
+    close,
+  };
+}
+
+async function waitForCondition(
+  check: () => boolean,
+  timeoutMs = 3_000,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await new Promise((r) => setTimeout(r, 15));
+  }
+  throw new Error('Timed out waiting for condition');
+}
+
+describe('multiplexed REST SSE routes (/events/multiplex)', () => {
+  const cleanups: Array<() => Promise<void>> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()?.();
+    }
+  });
+
+  async function startServer(opts: {
+    runtimes: WorkspaceRuntime[];
+    maxSseConnections?: number;
+  }) {
+    const app = express();
+    app.use(express.json());
+    const registry = createWorkspaceRegistry(opts.runtimes);
+    registerSseEventsRoutes(app, {
+      bridge: registry.primary.bridge,
+      workspaceRegistry: registry,
+      sendBridgeError: (res, err) => {
+        if (err instanceof SessionNotFoundError) {
+          res.status(404).json({
+            error: err.message,
+            code: 'session_not_found',
+          });
+          return;
+        }
+        res.status(500).json({ error: String(err) });
+      },
+      resolveSubagentSessionRuntime: async () => undefined,
+      ...(opts.maxSseConnections !== undefined
+        ? {
+            admissionCaps: {
+              aggregate: opts.maxSseConnections,
+              byListener: {
+                'local-control': undefined,
+                primary: undefined,
+                'remote-access': undefined,
+              },
+            },
+          }
+        : {}),
+    });
+
+    const server = http.createServer(app);
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const port = (server.address() as AddressInfo).port;
+    const baseUrl = `http://127.0.0.1:${port}`;
+    cleanups.push(async () => {
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    });
+    return { baseUrl, registry, server };
+  }
+
+  it('multiplexes 6 concurrent sessions over 1 SSE slot, routes per-subscription frames, and cleans up occupancy on close', async () => {
+    const sessions = new Map<string, TestSessionBus>();
+    for (let i = 1; i <= 6; i += 1) {
+      sessions.set(`sess-${i}`, makeSessionBus(`sess-${i}`));
+    }
+    const primary = createFakeRuntime({
+      workspaceCwd: '/work/primary',
+      workspaceId: 'ws-primary',
+      primary: true,
+      trusted: true,
+      sessions,
+    });
+    const { baseUrl } = await startServer({ runtimes: [primary] });
+    const occupancyBefore = getSseOccupancy();
+
+    const mux = await openMuxStream(baseUrl);
+    cleanups.push(mux.close);
+
+    const ready = await mux.waitForFrame((f) => f['type'] === 'mux_ready');
+    expect((ready['data'] as Record<string, unknown>)['streamId']).toBe(
+      mux.streamId,
+    );
+
+    // Subscribe all 6 sessions onto the single physical stream.
+    for (let i = 1; i <= 6; i += 1) {
+      const subRes = await fetch(
+        `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+          },
+          body: JSON.stringify({
+            subscriptionId: `sub-${i}`,
+            sessionId: `sess-${i}`,
+            workspace: '/work/primary',
+          }),
+        },
+      );
+      expect(subRes.status).toBe(200);
+      const body = (await subRes.json()) as Record<string, unknown>;
+      expect(body['eventEpoch']).toBe(sessions.get(`sess-${i}`)!.epoch);
+    }
+
+    // 6 logical sessions consume exactly 1 SSE occupancy slot.
+    expect(getSseOccupancy().bySurface.restEvents).toBe(
+      occupancyBefore.bySurface.restEvents + 1,
+    );
+
+    // Publish one unique event per session and verify isolated delivery.
+    for (let i = 1; i <= 6; i += 1) {
+      sessions.get(`sess-${i}`)!.bus.publish({
+        type: 'message_chunk',
+        data: { pane: i },
+      });
+    }
+    for (let i = 1; i <= 6; i += 1) {
+      const frame = await mux.waitForFrame(
+        (f) =>
+          f['type'] === 'mux_event' &&
+          f['subscriptionId'] === `sub-${i}` &&
+          (f['event'] as Record<string, unknown>)['type'] === 'message_chunk',
+      );
+      expect(frame['sessionId']).toBe(`sess-${i}`);
+      expect(
+        (
+          (frame['event'] as Record<string, unknown>)['data'] as Record<
+            string,
+            unknown
+          >
+        )['pane'],
+      ).toBe(i);
+    }
+
+    // Unsubscribe session 3 dynamically; its subscriber drops immediately
+    // while sibling sessions keep receiving events.
+    const delRes = await fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions/sub-3`,
+      {
+        method: 'DELETE',
+        headers: { [MUX_STREAM_TOKEN_HEADER]: mux.streamToken },
+      },
+    );
+    expect(delRes.status).toBe(200);
+    expect(await delRes.json()).toEqual({
+      removed: true,
+      subscriptionId: 'sub-3',
+    });
+    await waitForCondition(
+      () => sessions.get('sess-3')!.activeSubscribers === 0,
+    );
+
+    // Duplicate DELETE is idempotent.
+    const delAgain = await fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions/sub-3`,
+      {
+        method: 'DELETE',
+        headers: { [MUX_STREAM_TOKEN_HEADER]: mux.streamToken },
+      },
+    );
+    expect(delAgain.status).toBe(200);
+    expect(await delAgain.json()).toEqual({
+      removed: false,
+      subscriptionId: 'sub-3',
+    });
+
+    // Sibling session 4 remains live on the same stream.
+    sessions.get('sess-4')!.bus.publish({
+      type: 'message_chunk',
+      data: { afterDelete: true },
+    });
+    await mux.waitForFrame(
+      (f) =>
+        f['type'] === 'mux_event' &&
+        f['subscriptionId'] === 'sub-4' &&
+        (
+          (f['event'] as Record<string, unknown>)['data'] as Record<
+            string,
+            unknown
+          >
+        )['afterDelete'] === true,
+    );
+
+    // Closing the physical stream tears down all remaining subscriptions and
+    // releases the single occupancy slot cleanly.
+    await mux.close();
+    await waitForCondition(
+      () =>
+        getSseOccupancy().bySurface.restEvents ===
+          occupancyBefore.bySurface.restEvents &&
+        Array.from(sessions.values()).every((s) => s.activeSubscribers === 0),
+    );
+  });
+
+  it('enforces multi-workspace isolation and never falls back to primary runtime', async () => {
+    const primarySessions = new Map([
+      ['s-primary', makeSessionBus('s-primary')],
+    ]);
+    const secondarySessions = new Map([
+      ['s-secondary', makeSessionBus('s-secondary')],
+    ]);
+    const untrustedSessions = new Map([
+      ['s-untrusted', makeSessionBus('s-untrusted')],
+    ]);
+
+    const primary = createFakeRuntime({
+      workspaceCwd: '/work/primary',
+      workspaceId: 'ws-primary',
+      primary: true,
+      trusted: true,
+      sessions: primarySessions,
+    });
+    const secondary = createFakeRuntime({
+      workspaceCwd: '/work/secondary',
+      workspaceId: 'ws-secondary',
+      primary: false,
+      trusted: true,
+      sessions: secondarySessions,
+    });
+    const untrusted = createFakeRuntime({
+      workspaceCwd: '/work/untrusted',
+      workspaceId: 'ws-untrusted',
+      primary: false,
+      trusted: false,
+      sessions: untrustedSessions,
+    });
+
+    const { baseUrl, registry } = await startServer({
+      runtimes: [primary, secondary, untrusted],
+    });
+    const baseEntries = registry.listEntries();
+    vi.spyOn(registry, 'listEntries').mockReturnValue([
+      ...baseEntries,
+      {
+        workspaceId: 'ws-transitioning',
+        workspaceCwd: '/work/transitioning',
+        primary: false,
+        removable: true,
+        internal: false,
+        registrationIds: ['reg-transitioning'],
+        lastGenerationId: 1,
+        state: 'transitioning',
+        configuredRevision: 'rev-1',
+        appliedRevision: null,
+      },
+      {
+        workspaceId: 'ws-draining',
+        workspaceCwd: '/work/draining',
+        primary: false,
+        removable: true,
+        internal: false,
+        registrationIds: ['reg-draining'],
+        lastGenerationId: 1,
+        state: 'draining',
+        configuredRevision: 'rev-1',
+        appliedRevision: 'rev-1',
+      },
+      {
+        workspaceId: 'ws-removed',
+        workspaceCwd: '/work/removed',
+        primary: false,
+        removable: true,
+        internal: false,
+        registrationIds: [],
+        lastGenerationId: 1,
+        state: 'removed',
+        configuredRevision: 'rev-1',
+        appliedRevision: 'rev-1',
+      },
+    ]);
+
+    const mux = await openMuxStream(baseUrl);
+    cleanups.push(mux.close);
+    await mux.waitForFrame((f) => f['type'] === 'mux_ready');
+
+    const postSub = (body: Record<string, unknown>) =>
+      fetch(`${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+        },
+        body: JSON.stringify(body),
+      });
+
+    // Cross-workspace subscription with secondary workspace selector succeeds.
+    const okSecondary = await postSub({
+      subscriptionId: 'sub-sec',
+      sessionId: 's-secondary',
+      workspace: '/work/secondary',
+    });
+    expect(okSecondary.status).toBe(200);
+
+    // Requesting a primary-only session with secondary workspace fails 404
+    // rather than falling back to the primary runtime.
+    const wrongWorkspace = await postSub({
+      subscriptionId: 'sub-wrong-ws',
+      sessionId: 's-primary',
+      workspace: '/work/secondary',
+    });
+    expect(wrongWorkspace.status).toBe(404);
+    expect(((await wrongWorkspace.json()) as { code: string }).code).toBe(
+      'session_not_found',
+    );
+
+    // Unknown workspace selector -> 400 workspace_mismatch (never primary).
+    const unknownWs = await postSub({
+      subscriptionId: 'sub-unknown-ws',
+      sessionId: 's-primary',
+      workspace: '/work/does-not-exist',
+    });
+    expect(unknownWs.status).toBe(400);
+    expect(((await unknownWs.json()) as { code: string }).code).toBe(
+      'workspace_mismatch',
+    );
+
+    // Transitioning, draining, and removed workspaces -> 503 workspace_runtime_unavailable.
+    for (const [id, cwd] of [
+      ['sub-trans', '/work/transitioning'],
+      ['sub-drain', '/work/draining'],
+      ['sub-removed', '/work/removed'],
+    ]) {
+      const inactiveWs = await postSub({
+        subscriptionId: id,
+        sessionId: 's-primary',
+        workspace: cwd,
+      });
+      expect(inactiveWs.status).toBe(503);
+      expect(((await inactiveWs.json()) as { code: string }).code).toBe(
+        'workspace_runtime_unavailable',
+      );
+    }
+
+    // Untrusted secondary workspace -> 403 untrusted_workspace.
+    const untrustedWs = await postSub({
+      subscriptionId: 'sub-untrusted',
+      sessionId: 's-untrusted',
+      workspace: '/work/untrusted',
+    });
+    expect(untrustedWs.status).toBe(403);
+    expect(((await untrustedWs.json()) as { code: string }).code).toBe(
+      'untrusted_workspace',
+    );
+
+    // Omitting workspace resolves via live-session-owner (finds secondary).
+    const liveOwner = await postSub({
+      subscriptionId: 'sub-live-owner',
+      sessionId: 's-secondary',
+    });
+    expect(liveOwner.status).toBe(200);
+  });
+
+  it('redacts workflows on untrusted primary workspace while allowing subscription', async () => {
+    const primarySessions = new Map([['s-1', makeSessionBus('s-1')]]);
+    const untrustedPrimary = createFakeRuntime({
+      workspaceCwd: '/work/untrusted-primary',
+      workspaceId: 'ws-primary',
+      primary: true,
+      trusted: false,
+      sessions: primarySessions,
+    });
+    const { baseUrl } = await startServer({ runtimes: [untrustedPrimary] });
+    const mux = await openMuxStream(baseUrl);
+    cleanups.push(mux.close);
+    await mux.waitForFrame((f) => f['type'] === 'mux_ready');
+
+    const res = await fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+        },
+        body: JSON.stringify({
+          subscriptionId: 'sub-primary',
+          sessionId: 's-1',
+          workspace: '/work/untrusted-primary',
+        }),
+      },
+    );
+    expect(res.status).toBe(200);
+
+    primarySessions.get('s-1')!.bus.publish({
+      type: 'session_update',
+      data: {
+        sessionUpdate: 'available_commands_update',
+        availableCommands: [
+          { name: 'help', description: 'Help' },
+          { name: 'workflows', description: 'Run workflow' },
+        ],
+      },
+    });
+
+    const frame = await mux.waitForFrame(
+      (f) =>
+        f['type'] === 'mux_event' &&
+        (f['event'] as Record<string, unknown>)['type'] === 'session_update',
+    );
+    const data = (frame['event'] as Record<string, unknown>)['data'] as Record<
+      string,
+      unknown
+    >;
+    expect(data['availableCommands']).toEqual([
+      { name: 'help', description: 'Help' },
+    ]);
+  });
+
+  it('enforces stream tokens, duplicate ids, subscription caps, and admission limits', async () => {
+    const sessions = new Map([['s-1', makeSessionBus('s-1')]]);
+    const primary = createFakeRuntime({
+      workspaceCwd: '/work/primary',
+      workspaceId: 'ws-primary',
+      primary: true,
+      trusted: true,
+      sessions,
+    });
+    const { baseUrl } = await startServer({
+      runtimes: [primary],
+      maxSseConnections: 1,
+    });
+
+    const mux = await openMuxStream(baseUrl);
+    cleanups.push(mux.close);
+    await mux.waitForFrame((f) => f['type'] === 'mux_ready');
+
+    // Second physical stream is rejected by maxSseConnections: 1.
+    const secondStream = await fetch(`${baseUrl}/events/multiplex`, {
+      headers: { Accept: 'text/event-stream' },
+    });
+    expect(secondStream.status).toBe(503);
+    expect(((await secondStream.json()) as { code: string }).code).toBe(
+      'sse_connection_limit_exceeded',
+    );
+
+    // Wrong token -> 403 on both POST and DELETE.
+    const badPost = await fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: 'wrong-token',
+        },
+        body: JSON.stringify({ subscriptionId: 'sub-1', sessionId: 's-1' }),
+      },
+    );
+    expect(badPost.status).toBe(403);
+
+    const badDel = await fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions/sub-1`,
+      {
+        method: 'DELETE',
+        headers: { [MUX_STREAM_TOKEN_HEADER]: 'wrong-token' },
+      },
+    );
+    expect(badDel.status).toBe(403);
+
+    // Missing stream -> 404 mux_stream_not_found.
+    const unknownStream = await fetch(
+      `${baseUrl}/events/multiplex/nonexistent/subscriptions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+        },
+        body: JSON.stringify({ subscriptionId: 'sub-1', sessionId: 's-1' }),
+      },
+    );
+    expect(unknownStream.status).toBe(404);
+    expect(((await unknownStream.json()) as { code: string }).code).toBe(
+      'mux_stream_not_found',
+    );
+
+    // Duplicate subscriptionId -> 409.
+    const firstSub = await fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+        },
+        body: JSON.stringify({ subscriptionId: 'dup-sub', sessionId: 's-1' }),
+      },
+    );
+    expect(firstSub.status).toBe(200);
+
+    const dupSub = await fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+        },
+        body: JSON.stringify({ subscriptionId: 'dup-sub', sessionId: 's-1' }),
+      },
+    );
+    expect(dupSub.status).toBe(409);
+    expect(((await dupSub.json()) as { code: string }).code).toBe(
+      'duplicate_subscription_id',
+    );
+  });
+
+  it('isolates per-subscription iterator errors and enforces MAX_SUBSCRIPTIONS_PER_MUX_STREAM', async () => {
+    const healthyBus = makeSessionBus('s-healthy');
+    const failingRuntime = createFakeRuntime({
+      workspaceCwd: '/work/primary',
+      workspaceId: 'ws-primary',
+      primary: true,
+      trusted: true,
+      sessions: new Map([['s-healthy', healthyBus]]),
+      customSubscribe: (sessionId, subOpts) => {
+        if (sessionId === 's-failing') {
+          return {
+            [Symbol.asyncIterator]() {
+              let yielded = false;
+              return {
+                async next() {
+                  if (!yielded) {
+                    yielded = true;
+                    throw new Error('simulated bus crash');
+                  }
+                  return { done: true, value: undefined };
+                },
+              };
+            },
+          };
+        }
+        if (sessionId === 's-limit') {
+          throw new SubscriberLimitExceededError(16);
+        }
+        return healthyBus.bus.subscribe({ signal: subOpts.signal });
+      },
+    });
+    // Allow getSessionEventEpoch for s-failing and s-healthy.
+    vi.spyOn(failingRuntime.bridge, 'getSessionEventEpoch').mockReturnValue(
+      'epoch-shared',
+    );
+
+    const { baseUrl } = await startServer({ runtimes: [failingRuntime] });
+    const mux = await openMuxStream(baseUrl);
+    cleanups.push(mux.close);
+    await mux.waitForFrame((f) => f['type'] === 'mux_ready');
+
+    const postSub = (subscriptionId: string, sessionId: string) =>
+      fetch(`${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+        },
+        body: JSON.stringify({ subscriptionId, sessionId }),
+      });
+
+    // SubscriberLimitExceededError maps to 429 + Retry-After.
+    const limitRes = await postSub('sub-limit', 's-limit');
+    expect(limitRes.status).toBe(429);
+    expect(limitRes.headers.get('retry-after')).toBe('5');
+
+    // Attach both a healthy subscription and a failing subscription on the same stream.
+    expect((await postSub('sub-ok', 's-healthy')).status).toBe(200);
+    expect((await postSub('sub-fail', 's-failing')).status).toBe(200);
+
+    // Failing subscription emits stream_error + mux_subscription_closed only for sub-fail.
+    await mux.waitForFrame(
+      (f) =>
+        f['type'] === 'mux_event' &&
+        f['subscriptionId'] === 'sub-fail' &&
+        (f['event'] as Record<string, unknown>)['type'] === 'stream_error',
+    );
+    await mux.waitForFrame(
+      (f) =>
+        f['type'] === 'mux_subscription_closed' &&
+        f['subscriptionId'] === 'sub-fail' &&
+        f['reason'] === 'iterator_error',
+    );
+
+    // Healthy sibling subscription keeps receiving events without interruption.
+    healthyBus.bus.publish({
+      type: 'message_chunk',
+      data: { stillAlive: true },
+    });
+    await mux.waitForFrame(
+      (f) =>
+        f['type'] === 'mux_event' &&
+        f['subscriptionId'] === 'sub-ok' &&
+        (
+          (f['event'] as Record<string, unknown>)['data'] as Record<
+            string,
+            unknown
+          >
+        )['stillAlive'] === true,
+    );
+
+    // Fill up to MAX_SUBSCRIPTIONS_PER_MUX_STREAM (sub-ok is already 1) and
+    // verify the 65th subscription is rejected with 429.
+    const extraBus = new EventBus(64, 128);
+    vi.spyOn(failingRuntime.bridge, 'subscribeEvents').mockImplementation(
+      (_id, subOpts) => extraBus.subscribe({ signal: subOpts?.signal }),
+    );
+    for (let i = 2; i <= MAX_SUBSCRIPTIONS_PER_MUX_STREAM; i += 1) {
+      const r = await postSub(`cap-${i}`, 's-healthy');
+      expect(r.status).toBe(200);
+    }
+    const overflow = await postSub('cap-overflow', 's-healthy');
+    expect(overflow.status).toBe(429);
+    expect(((await overflow.json()) as { code: string }).code).toBe(
+      'mux_subscription_limit_exceeded',
+    );
+  });
+
+  it('replays missed events via lastEventId and emits epoch_reset on epoch mismatch', async () => {
+    const sess = makeSessionBus('s-replay');
+    sess.bus.publish({ type: 'message_chunk', data: { seq: 1 } });
+    sess.bus.publish({ type: 'message_chunk', data: { seq: 2 } });
+    sess.bus.publish({ type: 'message_chunk', data: { seq: 3 } });
+
+    const primary = createFakeRuntime({
+      workspaceCwd: '/work/primary',
+      workspaceId: 'ws-primary',
+      primary: true,
+      trusted: true,
+      sessions: new Map([['s-replay', sess]]),
+    });
+    const { baseUrl } = await startServer({ runtimes: [primary] });
+    const mux = await openMuxStream(baseUrl);
+    cleanups.push(mux.close);
+    await mux.waitForFrame((f) => f['type'] === 'mux_ready');
+
+    // Incremental resume from lastEventId=1 with matching epoch replays id 2 & 3.
+    const res1 = await fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+        },
+        body: JSON.stringify({
+          subscriptionId: 'sub-resume',
+          sessionId: 's-replay',
+          lastEventId: 1,
+          epoch: sess.epoch,
+        }),
+      },
+    );
+    expect(res1.status).toBe(200);
+    const frame3 = await mux.waitForFrame(
+      (f) =>
+        f['type'] === 'mux_event' &&
+        f['subscriptionId'] === 'sub-resume' &&
+        (f['event'] as Record<string, unknown>)['id'] === 3,
+    );
+    expect(
+      (
+        (frame3['event'] as Record<string, unknown>)['data'] as Record<
+          string,
+          unknown
+        >
+      )['seq'],
+    ).toBe(3);
+    const sawId1 = mux.frames.some(
+      (f) =>
+        f.data?.['type'] === 'mux_event' &&
+        f.data['subscriptionId'] === 'sub-resume' &&
+        (f.data['event'] as Record<string, unknown>)['id'] === 1,
+    );
+    expect(sawId1).toBe(false);
+
+    // Mismatched epoch triggers state_resync_required (reason: epoch_reset).
+    const res2 = await fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+        },
+        body: JSON.stringify({
+          subscriptionId: 'sub-stale-epoch',
+          sessionId: 's-replay',
+          lastEventId: 2,
+          epoch: 'epoch-old',
+        }),
+      },
+    );
+    expect(res2.status).toBe(200);
+    await mux.waitForFrame(
+      (f) =>
+        f['type'] === 'mux_event' &&
+        f['subscriptionId'] === 'sub-stale-epoch' &&
+        (f['event'] as Record<string, unknown>)['type'] ===
+          'state_resync_required' &&
+        (
+          (f['event'] as Record<string, unknown>)['data'] as Record<
+            string,
+            unknown
+          >
+        )['reason'] === 'epoch_reset',
+    );
+  });
+});

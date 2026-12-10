@@ -35,6 +35,12 @@ export type DaemonSseConnectReason =
  * params, JSON-RPC params, etc.).
  */
 export interface DaemonTransportSubscribeOptions {
+  /**
+   * Optional workspace cwd/selector for workspace-scoped sessions. Forwarded
+   * on multiplexed SSE subscriptions so the daemon resolves the exact
+   * workspace runtime without falling back to the primary runtime.
+   */
+  workspaceCwd?: string;
   /** Resume from after this event id (`Last-Event-ID` for REST/SSE). */
   lastEventId?: number;
   /**

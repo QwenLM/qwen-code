@@ -1,0 +1,492 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+// @vitest-environment jsdom
+
+import {
+  createServer,
+  request as httpRequest,
+  type IncomingMessage,
+  type ServerResponse,
+} from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { Readable } from 'node:stream';
+import { Response as UndiciResponse } from 'undici';
+import { act, useState } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { DaemonEvent } from '@qwen-code/sdk/daemon';
+import {
+  DaemonSessionProvider,
+  useDaemonConnection,
+  useDaemonTranscriptBlocks,
+} from './DaemonSessionProvider.js';
+import { useSuspendDaemonSessionEventStream } from './session-event-stream.js';
+import type { DaemonConnectionState } from './types.js';
+
+interface RecordedStream {
+  lastEventId: number | undefined;
+  epoch: string | undefined;
+  sseConnectReason: string | undefined;
+  closed: boolean;
+  push: (event: DaemonEvent) => void;
+  end: () => void;
+}
+
+function createNodeHttpFetch(): typeof globalThis.fetch {
+  return (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url =
+      typeof input === 'string'
+        ? input
+        : input instanceof URL
+          ? input.toString()
+          : input.url;
+    const target = new URL(url);
+    const headers: Record<string, string> = {};
+    if (init?.headers) {
+      new Headers(init.headers).forEach((value, key) => {
+        headers[key] = value;
+      });
+    }
+    const bodyText =
+      typeof init?.body === 'string'
+        ? init.body
+        : init?.body instanceof Uint8Array
+          ? Buffer.from(init.body).toString('utf8')
+          : undefined;
+    if (bodyText !== undefined && !headers['content-length']) {
+      headers['content-length'] = String(Buffer.byteLength(bodyText));
+    }
+
+    return await new Promise<Response>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          hostname: target.hostname,
+          port: target.port,
+          path: `${target.pathname}${target.search}`,
+          method: init?.method ?? 'GET',
+          headers,
+        },
+        (res) => {
+          const responseHeaders = new Headers();
+          for (const [k, v] of Object.entries(res.headers)) {
+            if (Array.isArray(v)) {
+              for (const item of v) responseHeaders.append(k, item);
+            } else if (v !== undefined) {
+              responseHeaders.set(k, v);
+            }
+          }
+          const webStream = Readable.toWeb(res) as ReadableStream<Uint8Array>;
+          resolve(
+            new UndiciResponse(webStream, {
+              status: res.statusCode ?? 200,
+              headers: responseHeaders,
+            }) as unknown as Response,
+          );
+        },
+      );
+      req.on('error', reject);
+      const onAbort = () => {
+        req.destroy(
+          init?.signal?.reason instanceof Error
+            ? init.signal.reason
+            : new DOMException('Aborted', 'AbortError'),
+        );
+      };
+      if (init?.signal) {
+        if (init.signal.aborted) {
+          onAbort();
+          return;
+        }
+        init.signal.addEventListener('abort', onAbort, { once: true });
+        req.once('close', () => {
+          init.signal?.removeEventListener('abort', onAbort);
+        });
+      }
+      if (bodyText !== undefined) req.write(bodyText);
+      req.end();
+    });
+  }) as unknown as typeof globalThis.fetch;
+}
+
+async function startWireServer() {
+  let loadCount = 0;
+  let detachCount = 0;
+  const requests: string[] = [];
+  const streams: RecordedStream[] = [];
+  const openRes = new Set<ServerResponse>();
+
+  const server = createServer((req: IncomingMessage, res: ServerResponse) => {
+    const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+    const method = (req.method ?? 'GET').toUpperCase();
+    requests.push(`${method} ${url.pathname}`);
+
+    if (method === 'GET' && url.pathname === '/capabilities') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          v: 1,
+          features: ['session_load', 'session_events'],
+        }),
+      );
+      return;
+    }
+
+    if (method === 'POST' && /\/session\/[^/]+\/load$/.test(url.pathname)) {
+      loadCount += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          v: 1,
+          sessionId: 'sess-outer',
+          workspaceCwd: '/work/primary',
+          compactedReplay: [],
+          liveJournal: [],
+          lastEventId: 1,
+          eventEpoch: 'epoch-outer-1',
+          state: { sessionId: 'sess-outer', title: 'Outer Session' },
+        }),
+      );
+      return;
+    }
+
+    if (method === 'POST' && /\/session\/[^/]+\/detach$/.test(url.pathname)) {
+      detachCount += 1;
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+      return;
+    }
+
+    if (method === 'GET' && /\/session\/[^/]+\/events$/.test(url.pathname)) {
+      openRes.add(res);
+      res.writeHead(200, {
+        'Content-Type': 'text/event-stream; charset=utf-8',
+        'Cache-Control': 'no-cache',
+        Connection: 'keep-alive',
+        'X-Qwen-Event-Epoch': 'epoch-outer-1',
+      });
+      res.flushHeaders();
+      res.write(': heartbeat\n\n');
+      const lastHeader = req.headers['last-event-id'];
+      const rec: RecordedStream = {
+        lastEventId:
+          typeof lastHeader === 'string' ? Number(lastHeader) : undefined,
+        epoch:
+          typeof req.headers['x-qwen-event-epoch'] === 'string'
+            ? req.headers['x-qwen-event-epoch']
+            : undefined,
+        sseConnectReason: url.searchParams.get('connectReason') ?? undefined,
+        closed: false,
+        push(event: DaemonEvent) {
+          if (rec.closed || res.writableEnded) return;
+          res.write(`data: ${JSON.stringify(event)}\n\n`);
+        },
+        end() {
+          if (rec.closed) return;
+          rec.closed = true;
+          openRes.delete(res);
+          if (!res.writableEnded) res.end();
+        },
+      };
+      res.on('close', () => {
+        rec.closed = true;
+        openRes.delete(res);
+      });
+      streams.push(rec);
+      return;
+    }
+
+    if (method === 'GET' && /\/session\/[^/]+\/context$/.test(url.pathname)) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(
+        JSON.stringify({
+          v: 1,
+          sessionId: 'sess-outer',
+          workspaceCwd: '/work/primary',
+          state: { configOptions: [] },
+        }),
+      );
+      return;
+    }
+
+    if (
+      method === 'GET' &&
+      /\/session\/[^/]+\/supported-commands$/.test(url.pathname)
+    ) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ availableCommands: [], availableSkills: [] }));
+      return;
+    }
+
+    if (method === 'GET' && /\/session\/[^/]+\/goal$/.test(url.pathname)) {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ v: 2, goal: null, activity: 'idle' }));
+      return;
+    }
+
+    if (method === 'GET' && url.pathname === '/workspace/providers') {
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ v: 1, providers: [] }));
+      return;
+    }
+
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({}));
+  });
+
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+
+  return {
+    baseUrl: `http://127.0.0.1:${port}`,
+    requests,
+    streams,
+    get loadCount() {
+      return loadCount;
+    },
+    get detachCount() {
+      return detachCount;
+    },
+    async close() {
+      for (const r of openRes) r.destroy();
+      openRes.clear();
+      server.closeAllConnections?.();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    },
+  };
+}
+
+async function waitFor(
+  check: () => boolean,
+  timeoutMs = 4_000,
+  describeState?: () => string,
+): Promise<void> {
+  const deadline = Date.now() + timeoutMs;
+  while (Date.now() < deadline) {
+    if (check()) return;
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 15));
+    });
+  }
+  throw new Error(
+    `Timed out waiting for condition${describeState ? `: ${describeState()}` : ''}`,
+  );
+}
+
+describe('DaemonSessionProvider event stream suspension', () => {
+  let root: Root | null = null;
+  let container: HTMLDivElement | null = null;
+  let wire: Awaited<ReturnType<typeof startWireServer>> | null = null;
+  const originalFetch = globalThis.fetch;
+
+  afterEach(async () => {
+    if (root) {
+      await act(async () => {
+        root?.unmount();
+      });
+      root = null;
+    }
+    container?.remove();
+    container = null;
+    if (wire) {
+      await wire.close();
+      wire = null;
+    }
+    globalThis.fetch = originalFetch;
+    vi.restoreAllMocks();
+  });
+
+  it('suspends outer SSE via context hook without disconnecting or clearing store, then resumes via Last-Event-ID without reloading', async () => {
+    wire = await startWireServer();
+    globalThis.fetch = createNodeHttpFetch();
+
+    let latestConnection: DaemonConnectionState | undefined;
+    let latestBlockCount = 0;
+    let setSuspended!: (next: boolean) => void;
+
+    function Harness() {
+      const [suspended, setSup] = useState(false);
+      setSuspended = setSup;
+      useSuspendDaemonSessionEventStream(suspended);
+      latestConnection = useDaemonConnection();
+      latestBlockCount = useDaemonTranscriptBlocks().length;
+      return null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <DaemonSessionProvider
+          baseUrl={wire!.baseUrl}
+          workspaceCwd="/work/primary"
+          sessionId="sess-outer"
+          prefetchGitBranch={false}
+          prefetchSkills={false}
+        >
+          <Harness />
+        </DaemonSessionProvider>,
+      );
+    });
+
+    await waitFor(
+      () => wire!.streams.length === 1,
+      4_000,
+      () =>
+        `reqs=${JSON.stringify(wire!.requests)} streams=${wire!.streams.length} conn=${JSON.stringify(latestConnection)}`,
+    );
+    expect(wire.loadCount).toBe(1);
+
+    await act(async () => {
+      wire!.streams[0]!.push({
+        v: 1,
+        id: 2,
+        type: 'session_update',
+        data: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: 'hello before split' },
+        },
+      });
+    });
+    await waitFor(() => latestBlockCount >= 1);
+    expect(latestConnection?.status).toBe('connected');
+
+    // Suspend outer SSE (simulating outer session also opened in Split View).
+    await act(async () => {
+      setSuspended(true);
+    });
+    await waitFor(() => wire!.streams[0]!.closed);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 40));
+    });
+
+    expect(wire.streams).toHaveLength(1);
+    expect(wire.loadCount).toBe(1);
+    expect(wire.detachCount).toBe(0);
+    expect(latestConnection?.status).toBe('connected');
+    expect(latestBlockCount).toBeGreaterThanOrEqual(1);
+
+    // Resume outer SSE (simulating exiting Split View or closing that pane).
+    await act(async () => {
+      setSuspended(false);
+    });
+    await waitFor(
+      () => wire!.streams.length === 2,
+      4_000,
+      () =>
+        `streams=${wire!.streams.length} loadCount=${wire!.loadCount} conn=${JSON.stringify(latestConnection)}`,
+    );
+
+    expect(wire.loadCount).toBe(1);
+    expect(wire.streams[1]!.lastEventId).toBe(2);
+    expect(wire.streams[1]!.epoch).toBe('epoch-outer-1');
+    expect(wire.streams[1]!.sseConnectReason).toBe('resume');
+
+    await act(async () => {
+      wire!.streams[1]!.push({
+        v: 1,
+        id: 3,
+        type: 'session_update',
+        data: {
+          sessionUpdate: 'agent_message_chunk',
+          content: { type: 'text', text: ' resumed!' },
+        },
+      });
+    });
+    expect(latestConnection?.status).toBe('connected');
+  });
+
+  it('supports prop-driven suspendEventStream without opening an initial SSE stream until resumed', async () => {
+    wire = await startWireServer();
+    globalThis.fetch = createNodeHttpFetch();
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    const renderWith = (suspendEventStream: boolean) => (
+      <DaemonSessionProvider
+        baseUrl={wire!.baseUrl}
+        workspaceCwd="/work/primary"
+        sessionId="sess-outer"
+        suspendEventStream={suspendEventStream}
+        prefetchGitBranch={false}
+        prefetchSkills={false}
+      >
+        <div />
+      </DaemonSessionProvider>
+    );
+
+    await act(async () => {
+      root!.render(renderWith(true));
+    });
+
+    await waitFor(() => wire!.loadCount === 1);
+    await act(async () => {
+      await new Promise((r) => setTimeout(r, 50));
+    });
+    expect(wire.streams).toHaveLength(0);
+
+    await act(async () => {
+      root!.render(renderWith(false));
+    });
+    await waitFor(() => wire!.streams.length === 1);
+    expect(wire.loadCount).toBe(1);
+    expect(wire.streams[0]!.lastEventId).toBe(1);
+  });
+
+  it('auto-resumes when the child calling useSuspendDaemonSessionEventStream unmounts', async () => {
+    wire = await startWireServer();
+    globalThis.fetch = createNodeHttpFetch();
+
+    function Suspender() {
+      useSuspendDaemonSessionEventStream(true);
+      return null;
+    }
+
+    let setShowSuspender!: (v: boolean) => void;
+    function Wrapper() {
+      const [show, setShow] = useState(false);
+      setShowSuspender = setShow;
+      return show ? <Suspender /> : null;
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    await act(async () => {
+      root!.render(
+        <DaemonSessionProvider
+          baseUrl={wire!.baseUrl}
+          workspaceCwd="/work/primary"
+          sessionId="sess-outer"
+          prefetchGitBranch={false}
+          prefetchSkills={false}
+        >
+          <Wrapper />
+        </DaemonSessionProvider>,
+      );
+    });
+
+    await waitFor(() => wire!.streams.length === 1);
+
+    await act(async () => {
+      setShowSuspender(true);
+    });
+    await waitFor(() => wire!.streams[0]!.closed);
+    expect(wire.streams).toHaveLength(1);
+
+    await act(async () => {
+      setShowSuspender(false);
+    });
+    await waitFor(() => wire!.streams.length === 2);
+    expect(wire.loadCount).toBe(1);
+    expect(wire.streams[1]!.sseConnectReason).toBe('resume');
+  });
+});

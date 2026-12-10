@@ -1768,6 +1768,7 @@ export class DaemonSessionClient {
 
       for await (const event of this.client.subscribeEvents(this.sessionId, {
         ...subscribeOpts,
+        ...(this.workspaceCwd ? { workspaceCwd: this.workspaceCwd } : {}),
         lastEventId,
         ...(this.clientId ? { clientId: this.clientId } : {}),
         sseConnectReason,

@@ -9,6 +9,7 @@ import type {
   RegisterContextUsageControls,
 } from '../hooks/useContextUsageControls';
 import type { DaemonProductSessionContext } from '../daemon/session/types';
+import { DaemonSessionEventStreamSuspensionProvider } from '../daemon/session/session-event-stream.js';
 import { TurnNotificationNavigationContext } from '../daemon/session/turn-notification-context';
 
 import {
@@ -1249,6 +1250,7 @@ const {
         sessionWorkflowEnabled?: boolean;
         modelManagement?: WebShellModelManagementOptions;
       } | null,
+      outerEventStreamSuspended: false,
       latestSettingsInitialCategory: undefined as string | undefined,
       latestSettingsPresentation: undefined as
         | WebShellSettingsOptions
@@ -3689,6 +3691,10 @@ async function renderOpenSource(overrides: Partial<SessionSource> = {}) {
   return { ...view, source };
 }
 
+const setTestOuterEventStreamSuspended = (suspended: boolean) => {
+  testState.outerEventStreamSuspended = suspended;
+};
+
 function renderApp(
   props: React.ComponentProps<typeof App> = {},
   notificationTarget?: EventTarget,
@@ -3706,27 +3712,31 @@ function renderApp(
   const doRender = (nextProps: React.ComponentProps<typeof App> = props) => {
     act(() => {
       const content = (
-        <StandaloneContext.Provider value={standalone}>
-          <TurnNotificationNavigationContext.Provider
-            value={notificationTarget}
-          >
-            {urlNavigation ? (
-              <WebShellNavigationBoundary options={{}} externalTarget={{}}>
-                {(target, onChange) => (
-                  <App
-                    sidebar={{ enabled: true }}
-                    header={{}}
-                    {...nextProps}
-                    {...target}
-                    onSessionIdChange={onChange}
-                  />
-                )}
-              </WebShellNavigationBoundary>
-            ) : (
-              <App sidebar={{ enabled: true }} header={{}} {...nextProps} />
-            )}
-          </TurnNotificationNavigationContext.Provider>
-        </StandaloneContext.Provider>
+        <DaemonSessionEventStreamSuspensionProvider
+          value={setTestOuterEventStreamSuspended}
+        >
+          <StandaloneContext.Provider value={standalone}>
+            <TurnNotificationNavigationContext.Provider
+              value={notificationTarget}
+            >
+              {urlNavigation ? (
+                <WebShellNavigationBoundary options={{}} externalTarget={{}}>
+                  {(target, onChange) => (
+                    <App
+                      sidebar={{ enabled: true }}
+                      header={{}}
+                      {...nextProps}
+                      {...target}
+                      onSessionIdChange={onChange}
+                    />
+                  )}
+                </WebShellNavigationBoundary>
+              ) : (
+                <App sidebar={{ enabled: true }} header={{}} {...nextProps} />
+              )}
+            </TurnNotificationNavigationContext.Provider>
+          </StandaloneContext.Provider>
+        </DaemonSessionEventStreamSuspensionProvider>
       );
       root.render(
         availability ? (
@@ -4299,6 +4309,7 @@ beforeEach(() => {
   testState.latestArtifactLibraryProps = null;
   testState.latestWorkflowRunsProps = null;
   testState.latestSplitViewProps = null;
+  testState.outerEventStreamSuspended = false;
   testState.latestArtifactPanelProps = null;
   testState.artifactPanelExtra = null;
   testState.captureArtifactPanelOnly = false;
