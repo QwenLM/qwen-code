@@ -85,6 +85,6 @@ Parity verified across all 8 combinations (269.3 MiB and 447.6 MiB × `html`/`md
 
 ## Constraints, Risks & Follow-Up
 
-- **Cross-platform vendored binaries:** All four vendored helpers (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin`) are built from the same `qwen-session-scan.rs` source SHA-256 and verified by `verify-session-scan-helper.yml`, with Windows compilation verified via `rustc --target x86_64-pc-windows-msvc --emit=metadata`.
-- **Subtype table synchronization:** `qwen-session-scan.rs` mirrors `KNOWN_RECORD_SUBTYPES`, `NON_CONVERSATION_RECORD_SUBTYPES`, and `ARTIFACT_RECORD_SUBTYPES`. Unknown future subtypes fail closed to the JS oracle (never silently dropped), and `session-export-scanner.test.ts` imports those authoritative sets directly so any drift fails unit tests immediately.
+- **Cross-platform vendored binaries:** All four vendored helpers (`x64-linux`, `riscv64-linux`, `arm64-linux`, `arm64-darwin`) are built from the same Cargo source-tree SHA-256 (`Cargo.toml`, `Cargo.lock`, `src/**/*.rs`) and verified by `verify-session-scan-helper.yml`, with Windows compilation verified via `rustc --target x86_64-pc-windows-msvc --emit=metadata`.
+- **Subtype table synchronization:** `src/export.rs` mirrors `KNOWN_RECORD_SUBTYPES`, `NON_CONVERSATION_RECORD_SUBTYPES`, and `ARTIFACT_RECORD_SUBTYPES`. Unknown future subtypes fail closed to the JS oracle (never silently dropped), and `session-export-scanner.test.ts` imports those authoritative sets directly so any drift fails unit tests immediately.
 - **Follow-up:** Moving `qwen-session-scan` to multi-module Cargo layout / persistent native worker is tracked separately in `#19608`.

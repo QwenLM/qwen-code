@@ -123,18 +123,20 @@ jobs:
         if: "${{ matrix.target == 'x64-linux' }}"
         run: |-
           rustup target add x86_64-pc-windows-msvc
-          QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 rustc --edition=2021 -O -D warnings \
-            --target x86_64-pc-windows-msvc --emit=metadata \
-            -o "${RUNNER_TEMP}/qwen-session-scan-win-check.rmeta" \
-            packages/core/vendor/session-scan/src/qwen-session-scan.rs
+          QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 \
+            CARGO_ENCODED_RUSTFLAGS="-D$(printf '\x1f')warnings" \
+            cargo check --manifest-path packages/core/vendor/session-scan/Cargo.toml \
+            --release --frozen --target x86_64-pc-windows-msvc \
+            --target-dir "${RUNNER_TEMP}/qwen-session-scan-win-check"
 
       - name: 'Run Rust unit tests'
         if: "${{ matrix.rust_target == '' }}"
         run: |-
-          QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 rustc --edition=2021 -O -D warnings --test \
-            -o "${RUNNER_TEMP}/qwen-session-scan-tests" \
-            packages/core/vendor/session-scan/src/qwen-session-scan.rs
-          "${RUNNER_TEMP}/qwen-session-scan-tests"
+          QWEN_SESSION_SCAN_SOURCE_SHA256=000000000000 \
+            CARGO_ENCODED_RUSTFLAGS="-D$(printf '\x1f')warnings" \
+            cargo test --manifest-path packages/core/vendor/session-scan/Cargo.toml \
+            --release --frozen \
+            --target-dir "${RUNNER_TEMP}/qwen-session-scan-tests"
 
       - name: 'Upload rebuilt helper artifact'
         if: 'always()'
@@ -168,8 +170,41 @@ jobs:
               execPrefix
                 ? execFileSync(execPrefix, [bin, ...args], opts)
                 : execFileSync(bin, args, opts);
-            const srcPath = "packages/core/vendor/session-scan/src/qwen-session-scan.rs";
-            const expectedSha = crypto.createHash("sha256").update(fs.readFileSync(srcPath)).digest("hex");
+            const crateDir = "packages/core/vendor/session-scan";
+            const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+            const srcFiles = ["Cargo.toml", "Cargo.lock"];
+            for (const manifest of srcFiles) {
+              const mst = fs.lstatSync(path.join(crateDir, manifest));
+              assert.equal(mst.isSymbolicLink() || !mst.isFile(), false, `non-regular manifest ${manifest}`);
+            }
+            const srcRoot = path.join(crateDir, "src");
+            const srcRootSt = fs.lstatSync(srcRoot);
+            assert.equal(srcRootSt.isSymbolicLink() || !srcRootSt.isDirectory(), false, "src/ must be a regular directory");
+            const walkSrc = (absDir, relDir) => {
+              for (const entry of fs.readdirSync(absDir).sort(cmp)) {
+                const absPath = path.join(absDir, entry);
+                const relPath = `${relDir}/${entry}`;
+                const st = fs.lstatSync(absPath);
+                assert.equal(st.isSymbolicLink(), false, `symlink not allowed in ${relPath}`);
+                if (st.isDirectory()) walkSrc(absPath, relPath);
+                else if (st.isFile() && entry.endsWith(".rs")) srcFiles.push(relPath);
+              }
+            };
+            walkSrc(srcRoot, "src");
+            srcFiles.sort(cmp);
+            assert.ok(srcFiles.includes("src/main.rs"), "missing src/main.rs");
+            assert.ok(srcFiles.filter((f) => f.endsWith(".rs")).length > 1, "expected modular Rust sources");
+            const shaHash = crypto.createHash("sha256");
+            for (const relPath of srcFiles) {
+              const content = fs.readFileSync(path.join(crateDir, relPath));
+              shaHash.update(relPath, "utf8");
+              shaHash.update("\0");
+              shaHash.update(String(content.byteLength), "utf8");
+              shaHash.update("\0");
+              shaHash.update(content);
+              shaHash.update("\0");
+            }
+            const expectedSha = shaHash.digest("hex");
 
             const rebuiltSha = runHelper(rebuilt, ["--source-sha256"], { encoding: "utf8", timeout: helperTimeout }).trim();
             assert.equal(rebuiltSha, expectedSha, "rebuilt binary source sha256 mismatch");
@@ -496,7 +531,7 @@ jobs:
 
               // aggregate-token-ledger parity: auth normalization, non-object skip, invalid object dropped, FIFO non-blocking fallback, schema version pin, >1 MiB multi-threaded parity
               const tsSchemaSrc = fs.readFileSync("packages/core/src/services/tokenUsageService.ts", "utf8");
-              const rsSchemaSrc = fs.readFileSync("packages/core/vendor/session-scan/src/qwen-session-scan.rs", "utf8");
+              const rsSchemaSrc = fs.readFileSync("packages/core/vendor/session-scan/src/ledger.rs", "utf8");
               const tsSchemaMatch = tsSchemaSrc.match(/const SCHEMA_VERSION\s*=\s*(\d+);/);
               const rsSchemaMatch = rsSchemaSrc.match(/const LEDGER_SCHEMA_VERSION:\s*f64\s*=\s*(\d+)\.0;/);
               assert.ok(tsSchemaMatch && rsSchemaMatch, "SCHEMA_VERSION / LEDGER_SCHEMA_VERSION constants must exist");
@@ -581,6 +616,38 @@ jobs:
               const prRebuilt4 = runHelper(rebuilt, ["scan-pr-commands", "--files-stdin", "--threads", "4"], { input: prStdin, encoding: "utf8", timeout: helperTimeout });
               assert.deepEqual(parsePrFrames(prCommitted4), prByIdx, "committed scan-pr-commands --threads 4 diverges from --threads 1");
               assert.deepEqual(parsePrFrames(prRebuilt4), prByIdx, "rebuilt scan-pr-commands --threads 4 diverges from --threads 1");
+
+              // project-export parity: active-chain projection, identity/size guards, byte budgets.
+              const expId = "33333333-3333-4333-8333-333333333301";
+              const expPath = path.join(tmp, `${expId}.jsonl`);
+              fs.writeFileSync(expPath, [
+                JSON.stringify({ uuid: "u1", parentUuid: null, sessionId: expId, cwd: tmp, timestamp: "2026-12-09T00:00:00.000Z", version: "0.29.7", type: "user", message: { role: "user", parts: [{ text: "export parity" }] } }),
+                JSON.stringify({ uuid: "a1", parentUuid: "u1", sessionId: expId, cwd: tmp, timestamp: "2026-12-09T00:00:01.000Z", version: "0.29.7", type: "assistant", message: { role: "model", parts: [{ text: "reply" }] } }),
+                JSON.stringify({ uuid: "t1", parentUuid: "a1", sessionId: expId, cwd: tmp, timestamp: "2026-12-09T00:00:02.000Z", version: "0.29.7", type: "system", subtype: "ui_telemetry", systemPayload: { uiEvent: { "event.name": "qwen-code.api_response" } } }),
+              ].join("\n") + "\n");
+              const expSize = fs.statSync(expPath).size;
+              const expRaw = (bin, args) => {
+                try {
+                  return { status: 0, stdout: runHelper(bin, args, { encoding: "utf8", timeout: helperTimeout }), stderr: "" };
+                } catch (e) {
+                  return { status: e.status ?? null, stdout: e.stdout ?? "", stderr: String(e.stderr ?? "").replace(/qwen-session-scan/g, "helper") };
+                }
+              };
+              const expVariants = [
+                ["project-export", expPath],
+                ["project-export", expPath, "--expected-session-id", expId, "--expected-size", String(expSize)],
+                ["project-export", expPath, "--expected-session-id", "mismatch"],
+                ["project-export", expPath, "--expected-size", String(expSize + 1)],
+                ["project-export", expPath, "--max-bytes", "64"],
+                ["project-export", expPath, "--max-line-bytes", "32"],
+              ];
+              for (const args of expVariants) {
+                assert.deepEqual(expRaw(committed, args), expRaw(rebuilt, args), `project-export parity diverges for ${args.slice(2).join(" ")}`);
+              }
+              const expOk = expRaw(committed, ["project-export", expPath, "--expected-session-id", expId, "--expected-size", String(expSize)]);
+              assert.equal(expOk.status, 0, "project-export happy path must exit 0");
+              assert.ok(expOk.stdout.includes("export parity"), "active-chain user text must survive export");
+              assert.ok(!expOk.stdout.includes("ui_telemetry"), "internal telemetry must be stripped from export");
 
               // scan-prompt-time parity: active-chain/rewind/reanchor, offset normalization, SHA-256, Bloom, managed/empty/mismatch/fallback/symlink/FIFO, budgets, and >=4 MiB MT parity
               const ptDir = path.join(tmp, "pt-chats");
