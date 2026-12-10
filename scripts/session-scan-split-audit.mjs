@@ -157,8 +157,8 @@ function items(lines) {
     out.set(key, arr);
     stack = [];
   };
-  const pushContainer = (kind, name, braces, parens) => {
-    containers.push({ kind, name, braces, parens });
+  const pushContainer = (kind, name, braces, parens, delim) => {
+    containers.push({ kind, name, braces, parens, delim });
     tupleIdx = 0;
   };
   for (let i = 0; i < lines.length; i++) {
@@ -197,6 +197,7 @@ function items(lines) {
                 `${container.name}::${vm[1]}`,
                 braces,
                 parens,
+                'brace',
               );
               continue;
             }
@@ -207,7 +208,11 @@ function items(lines) {
           const fm = lines[i].match(FIELD_RE);
           if (fm) {
             record(`field ${container.name}::${fm[1]}`, i + 1, '');
-          } else if (l.endsWith(',') && TUPLE_FIELD_RE.test(lines[i])) {
+          } else if (
+            container.delim === 'paren' &&
+            l.endsWith(',') &&
+            TUPLE_FIELD_RE.test(lines[i])
+          ) {
             record(`field ${container.name}::${tupleIdx++}`, i + 1, '');
           } else if (l !== '') {
             stack = [];
@@ -230,7 +235,13 @@ function items(lines) {
         scanCodeLine(lines[i]);
       if (hasOpenBrace || hasOpenParen) {
         if (braces > 0 || parens > 0)
-          pushContainer(pending.kind, pending.name, braces, parens);
+          pushContainer(
+            pending.kind,
+            pending.name,
+            braces,
+            parens,
+            hasOpenBrace ? 'brace' : 'paren',
+          );
         pending = null;
         stack = [];
         continue;
@@ -246,11 +257,15 @@ function items(lines) {
     if (m) {
       record(`${m[2]} ${m[3]}`, i + 1, m[1]);
       if (m[2] === 'struct' || m[2] === 'enum' || m[2] === 'union') {
+        // Scan only what follows the item name: parentheses in a `pub(...)`
+        // visibility group are not the tuple-struct body.
+        const rest = lines[i].slice(m.index + m[0].length);
         const { braces, parens, hasOpenBrace, hasOpenParen, hasSemi } =
-          scanCodeLine(lines[i]);
-        if (hasOpenBrace || hasOpenParen) {
-          if (braces > 0 || parens > 0)
-            pushContainer(m[2], m[3], braces, parens);
+          scanCodeLine(rest);
+        if (hasOpenBrace) {
+          if (braces > 0) pushContainer(m[2], m[3], braces, parens, 'brace');
+        } else if (hasOpenParen) {
+          if (parens > 0) pushContainer(m[2], m[3], braces, parens, 'paren');
         } else if (!hasSemi) {
           pending = { kind: m[2], name: m[3] };
         }

@@ -862,6 +862,102 @@ describe('session-scan split audit', () => {
     }
   });
 
+  it('keys positional fields to tuple declarations, including a paren on the next line', () => {
+    // F1: a named struct's multi-line field type is not a tuple body. Wrapping
+    // the same type differently must not fabricate `field S::0/1/2` records.
+    const noPositional = (base, port) => {
+      const stats = {};
+      audit({
+        monolithLines: base,
+        moduleMap: new Map([['json.rs', port]]),
+        stats,
+      });
+      return stats.records.filter((r) => r.kind === 'attribute-stack');
+    };
+    expect(
+      noPositional(
+        [
+          'pub(crate) struct S {',
+          '    /// Wrapped field.',
+          '    pub(crate) map: HashMap<',
+          '        String,',
+          '        Vec<u8>,',
+          '    >,',
+          '}',
+        ],
+        [
+          'pub(crate) struct S {',
+          '    /// Wrapped field.',
+          '    pub(crate) map: HashMap<String, Vec<u8>>,',
+          '}',
+        ],
+      ),
+    ).toEqual([]);
+    // Same negative control for a wrapped fn-pointer type, which would also
+    // fool a rule keyed on live paren depth instead of the declaration delim.
+    expect(
+      noPositional(
+        [
+          'pub(crate) struct S {',
+          '    /// Callback.',
+          '    pub(crate) cb: fn(',
+          '        &str,',
+          '        usize,',
+          '    ) -> bool,',
+          '    /// Other.',
+          '    pub(crate) other: bool,',
+          '}',
+        ],
+        [
+          'pub(crate) struct S {',
+          '    /// Callback.',
+          '    pub(crate) cb: fn(&str, usize) -> bool,',
+          '    /// Other.',
+          '    pub(crate) other: bool,',
+          '}',
+        ],
+      ),
+    ).toEqual([]);
+
+    // F2: the paren may sit on the following line, with or without a
+    // `pub(...)` group (whose own parentheses are not the tuple body).
+    for (const decl of ['struct Pair', 'pub(crate) struct Pair']) {
+      const stats = {};
+      audit({
+        monolithLines: [
+          decl,
+          '(',
+          '    /// First.',
+          '    usize,',
+          '    /// Second.',
+          '    bool,',
+          ');',
+        ],
+        moduleMap: new Map([
+          [
+            'json.rs',
+            [
+              decl,
+              '(',
+              '    /// Second.',
+              '    usize,',
+              '    /// First.',
+              '    bool,',
+              ');',
+            ],
+          ],
+        ]),
+        stats,
+      });
+      expect(
+        stats.records
+          .filter((r) => r.kind === 'attribute-stack')
+          .map((r) => r.key)
+          .sort(),
+      ).toEqual(['field Pair::0', 'field Pair::1']);
+    }
+  });
+
   it('tracks generic impl blocks, const fn, and single-line fn bodies', () => {
     const mono = [
       '/// Releases held budget on drop.',
