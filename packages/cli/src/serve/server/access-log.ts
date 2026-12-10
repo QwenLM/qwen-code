@@ -35,8 +35,8 @@ const CLIENT_ID_MAX_BYTES = 256;
 // next poll after it elapses, so no timer is added to the daemon, and the
 // seal flushes whatever is left.
 const NOT_MODIFIED_WINDOW_MS = 60_000;
-// Distinct routes tracked per window. Beyond this the polls fold into one
-// overflow line, so a client walking unbounded paths cannot grow the map.
+// Distinct routes tracked per window. At saturation a new route evicts the
+// smallest counter into one overflow line, so unbounded paths cannot grow it.
 const NOT_MODIFIED_MAX_ROUTES = 32;
 const NOT_MODIFIED_OVERFLOW_ROUTE = '(other routes)';
 
@@ -144,9 +144,12 @@ export function installAccessLogMiddleware(
   let rejectRefillBaseline = refillBaseline;
   const suppressed = emptySuppressedCounts();
   const suppressedRejects = emptySuppressedCounts();
-  const notModified = new Map<string, number>();
+  const notModified = new Map<
+    string,
+    { polls: number; originalBytes?: number }
+  >();
   let notModifiedOverflow = 0;
-  let notModifiedWindowStart = monotonicNow();
+  let notModifiedWindowStart: number | undefined;
 
   const refill = (): void => {
     const now = Math.max(monotonicNow(), refillBaseline);
@@ -200,20 +203,33 @@ export function installAccessLogMiddleware(
     if (!daemonLog || (notModified.size === 0 && notModifiedOverflow === 0)) {
       return;
     }
+    // Detach counts before emission so a logger throw cannot replay them.
+    const pending = [...notModified];
+    const pendingOverflow = notModifiedOverflow;
+    notModified.clear();
+    notModifiedOverflow = 0;
     context.with(ROOT_CONTEXT, () => {
-      for (const [route, polls] of notModified) {
+      for (const [route, { polls, originalBytes }] of pending) {
         daemonLog.info(
           'access polls aggregated',
-          { route, polls, status: 304, windowMs },
+          {
+            route,
+            ...(originalBytes !== undefined
+              ? { routeOriginalBytes: originalBytes }
+              : {}),
+            polls,
+            status: 304,
+            windowMs,
+          },
           { accessLog: true },
         );
       }
-      if (notModifiedOverflow > 0) {
+      if (pendingOverflow > 0) {
         daemonLog.info(
           'access polls aggregated',
           {
             route: NOT_MODIFIED_OVERFLOW_ROUTE,
-            polls: notModifiedOverflow,
+            polls: pendingOverflow,
             status: 304,
             windowMs,
           },
@@ -221,8 +237,6 @@ export function installAccessLogMiddleware(
         );
       }
     });
-    notModified.clear();
-    notModifiedOverflow = 0;
   };
 
   const controller: AccessLogController = {
@@ -233,7 +247,9 @@ export function installAccessLogMiddleware(
         flushSuppressed(suppressed);
         flushSuppressed(suppressedRejects);
         flushNotModified(
-          Math.max(0, Math.round(monotonicNow() - notModifiedWindowStart)),
+          notModifiedWindowStart === undefined
+            ? 0
+            : Math.max(0, Math.round(monotonicNow() - notModifiedWindowStart)),
         );
       } catch {
         // Diagnostic logging must not prevent daemon shutdown.
@@ -271,20 +287,54 @@ export function installAccessLogMiddleware(
           flushPendingSuppressed();
           flushPendingRejects();
           const now = monotonicNow();
-          const elapsed = now - notModifiedWindowStart;
+          const elapsed =
+            notModifiedWindowStart === undefined
+              ? 0
+              : now - notModifiedWindowStart;
           if (elapsed >= NOT_MODIFIED_WINDOW_MS) {
-            flushNotModified(Math.round(elapsed));
+            notModifiedWindowStart = now;
+            try {
+              flushNotModified(Math.round(elapsed));
+            } catch {
+              // The old counts are already reset; count the triggering poll.
+            }
+          } else if (notModifiedWindowStart === undefined) {
             notModifiedWindowStart = now;
           }
           const pollRoute = truncateUtf8(
             `${method} ${reqPath}`,
             ROUTE_MAX_BYTES,
-          ).value;
-          const seen = notModified.get(pollRoute);
-          if (seen !== undefined) notModified.set(pollRoute, seen + 1);
-          else if (notModified.size < NOT_MODIFIED_MAX_ROUTES) {
-            notModified.set(pollRoute, 1);
-          } else notModifiedOverflow += 1;
+          );
+          const seen = notModified.get(pollRoute.value);
+          if (seen !== undefined) {
+            seen.polls += 1;
+            if (pollRoute.originalBytes !== undefined) {
+              seen.originalBytes = pollRoute.originalBytes;
+            }
+          } else {
+            if (notModified.size >= NOT_MODIFIED_MAX_ROUTES) {
+              // Keep frequent routes against one-shot paths; evicted counts
+              // join the existing overflow rather than a second record.
+              let victim:
+                | [string, { polls: number; originalBytes?: number }]
+                | undefined;
+              for (const entry of notModified) {
+                if (victim === undefined || entry[1].polls < victim[1].polls) {
+                  victim = entry;
+                }
+              }
+              if (victim !== undefined) {
+                notModified.delete(victim[0]);
+                notModifiedOverflow += victim[1].polls;
+              }
+            }
+            notModified.set(pollRoute.value, {
+              polls: 1,
+              ...(pollRoute.originalBytes !== undefined
+                ? { originalBytes: pollRoute.originalBytes }
+                : {}),
+            });
+          }
           return;
         }
         refill();

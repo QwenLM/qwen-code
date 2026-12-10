@@ -437,11 +437,14 @@ describe('installAccessLogMiddleware', () => {
     for (let i = 0; i < 80; i += 1) {
       h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
     }
-    h.begin({ path: '/operator', status: 200 }).response.emit('finish');
+    for (let i = 0; i < 60; i += 1) {
+      h.begin({ path: `/operator/${i}`, status: 200 }).response.emit('finish');
+    }
 
-    expect(h.logger.info).toHaveBeenCalledWith(
+    expect(h.logger.info).toHaveBeenCalledTimes(60);
+    expect(h.logger.info).toHaveBeenLastCalledWith(
       'request completed',
-      expect.objectContaining({ route: 'GET /operator', status: 200 }),
+      expect.objectContaining({ route: 'GET /operator/59', status: 200 }),
       { accessLog: true },
     );
     expect(h.logger.warn).not.toHaveBeenCalled();
@@ -467,6 +470,20 @@ describe('installAccessLogMiddleware', () => {
     expect(h.logger.info).toHaveBeenCalledTimes(1);
   });
 
+  it('anchors windowMs at the first poll, excluding idle time after mount', () => {
+    const h = harness();
+    h.setNow(41_000);
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+    h.setNow(46_000);
+
+    h.controller.sealAndFlushSuppressed();
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({ polls: 1, windowMs: 5_000 }),
+      { accessLog: true },
+    );
+  });
+
   it('bounds distinct 304 routes and folds the rest into one overflow line', () => {
     const h = harness();
     for (let i = 0; i < 40; i += 1) {
@@ -479,6 +496,82 @@ describe('installAccessLogMiddleware', () => {
     expect(h.logger.info).toHaveBeenCalledWith(
       'access polls aggregated',
       expect.objectContaining({ route: '(other routes)', polls: 8 }),
+      { accessLog: true },
+    );
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({ route: 'GET /r8', polls: 1 }),
+      { accessLog: true },
+    );
+  });
+
+  it('evicts the least-polled route into overflow when the map is full', () => {
+    const h = harness();
+    for (let i = 0; i < 32; i += 1) {
+      h.begin({ path: `/r${i}`, status: 304 }).response.emit('finish');
+    }
+    h.begin({ path: '/r0', status: 304 }).response.emit('finish');
+    h.begin({ path: '/r32', status: 304 }).response.emit('finish');
+    h.setNow(1_000 + 60_000);
+    h.begin({ path: '/trigger', status: 304 }).response.emit('finish');
+
+    expect(h.logger.info).toHaveBeenCalledTimes(33);
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({ route: 'GET /r0', polls: 2 }),
+      { accessLog: true },
+    );
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({ route: 'GET /r32', polls: 1 }),
+      { accessLog: true },
+    );
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({ route: '(other routes)', polls: 1 }),
+      { accessLog: true },
+    );
+  });
+
+  it('keeps counting a tracked route when the full map has overflow', () => {
+    const h = harness();
+    for (let i = 0; i < 33; i += 1) {
+      h.begin({ path: `/r${i}`, status: 304 }).response.emit('finish');
+    }
+    for (let i = 0; i < 2; i += 1) {
+      h.begin({ path: '/r1', status: 304 }).response.emit('finish');
+    }
+    h.setNow(1_000 + 60_000);
+    h.begin({ path: '/trigger', status: 304 }).response.emit('finish');
+
+    expect(h.logger.info).toHaveBeenCalledTimes(33);
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({ route: 'GET /r1', polls: 3 }),
+      { accessLog: true },
+    );
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({ route: '(other routes)', polls: 1 }),
+      { accessLog: true },
+    );
+  });
+
+  it('marks a truncated aggregate route with its original byte length', () => {
+    const h = harness();
+    const route = `/long/${'界'.repeat(700)}`;
+    const originalBytes = Buffer.byteLength(`GET ${route}`, 'utf8');
+    expect(originalBytes).toBeGreaterThan(2 * 1024);
+    h.begin({ path: route, status: 304 }).response.emit('finish');
+    h.setNow(1_000 + 60_000);
+    h.begin({ path: '/trigger', status: 304 }).response.emit('finish');
+
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({
+        routeOriginalBytes: originalBytes,
+        polls: 1,
+      }),
       { accessLog: true },
     );
   });
@@ -528,7 +621,6 @@ describe('installAccessLogMiddleware', () => {
       }).response.emit('finish');
     }
     expect(h.logger.warn).toHaveBeenCalledTimes(30);
-    const operatorRecords = vi.mocked(h.logger.info).mock.calls.length;
 
     // The reject budget refills at 1/s, so a full second is needed.
     h.setNow(2_000);
@@ -539,7 +631,15 @@ describe('installAccessLogMiddleware', () => {
       'access logs suppressed',
       expect.objectContaining({ suppressed: 10 }),
     );
-    expect(vi.mocked(h.logger.info).mock.calls).toHaveLength(operatorRecords);
+    for (let i = 0; i < 60; i += 1) {
+      h.begin({ path: `/operator/${i}`, status: 200 }).response.emit('finish');
+    }
+    expect(h.logger.info).toHaveBeenCalledTimes(60);
+    expect(h.logger.info).toHaveBeenLastCalledWith(
+      'request completed',
+      expect.objectContaining({ route: 'GET /operator/59', status: 200 }),
+      { accessLog: true },
+    );
   });
 
   it('reports the real span when a rollover flush is late', () => {
@@ -618,6 +718,13 @@ describe('installAccessLogMiddleware', () => {
       expect.objectContaining({ route: 'GET /operator' }),
       { accessLog: true },
     );
+
+    h.controller.sealAndFlushSuppressed();
+    expect(h.logger.info).toHaveBeenLastCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({ route: 'GET /capabilities', polls: 1 }),
+      { accessLog: true },
+    );
   });
 
   it('emits the poll summary in the root context', () => {
@@ -634,6 +741,46 @@ describe('installAccessLogMiddleware', () => {
       expect.any(Function),
     );
   });
+
+  it.each([2, 33])(
+    'does not replay a window when aggregate emission %i throws',
+    (failingCall) => {
+      const h = harness();
+      const routeCount = failingCall === 33 ? 33 : 3;
+      for (let i = 0; i < routeCount; i += 1) {
+        h.begin({ path: `/r${i}`, status: 304 }).response.emit('finish');
+      }
+      const info = vi.mocked(h.logger.info);
+      for (let i = 1; i < failingCall; i += 1) {
+        info.mockImplementationOnce(() => {});
+      }
+      info.mockImplementationOnce(() => {
+        throw new Error('aggregate sink failed');
+      });
+
+      h.setNow(1_000 + 60_000);
+      h.begin({ path: '/new', status: 304 }).response.emit('finish');
+      expect(info).toHaveBeenCalledTimes(failingCall);
+
+      h.setNow(1_000 + 61_000);
+      h.begin({ path: '/later', status: 304 }).response.emit('finish');
+      expect(info).toHaveBeenCalledTimes(failingCall);
+
+      h.controller.sealAndFlushSuppressed();
+      expect(info).toHaveBeenCalledTimes(failingCall + 2);
+      expect(
+        info.mock.calls
+          .slice(failingCall)
+          .map(([, ctx]) => (ctx as DaemonLogContext).route),
+      ).toEqual(['GET /new', 'GET /later']);
+      expect(info).toHaveBeenNthCalledWith(
+        failingCall + 1,
+        'access polls aggregated',
+        expect.objectContaining({ polls: 1, windowMs: 1_000 }),
+        { accessLog: true },
+      );
+    },
+  );
 
   it('keeps pending poll counts across an interleaved operator request', () => {
     const h = harness();
