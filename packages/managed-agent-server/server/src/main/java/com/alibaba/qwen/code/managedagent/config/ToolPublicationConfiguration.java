@@ -116,8 +116,9 @@ public class ToolPublicationConfiguration {
 
     @Bean
     public SessionResourceCollectionCollector sessionResourceCollectionCollector(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
-            @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager, ManagedAgentProperties properties) {
-        return new SessionResourceCollectionCollector(jdbc, manager, properties);
+            @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager,
+            ToolPublicationObjectStore objects, ManagedAgentProperties properties) {
+        return new SessionResourceCollectionCollector(jdbc, manager, properties, objects);
     }
 
     private static String required(String value, String label) {

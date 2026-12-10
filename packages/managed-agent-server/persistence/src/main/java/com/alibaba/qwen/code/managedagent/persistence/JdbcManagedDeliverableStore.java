@@ -233,10 +233,11 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                             || Objects.equals(existing.mimeType(), command.mimeType()))) {
                 DeliverableRecord record = loadSingle(tenantId, sessionId,
                         deliverableId);
-                return new AttachContentOutcome(record, true);
+                return new AttachContentOutcome(record, true, null);
             }
             long now = clock.millis();
-            boolean replacingExistingBytes = existing.objectKey() != null
+            String previousObjectKey = existing.objectKey();
+            boolean replacingExistingBytes = previousObjectKey != null
                     && !Objects.equals(existing.sha256(), command.sha256());
             long nextRevision = replacingExistingBytes
                     ? existing.revision() + 1 : existing.revision();
@@ -255,6 +256,12 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             if (updated == 0) {
                 throw new OptimisticConflictException();
             }
+            if (replacingExistingBytes && existing.latestTurnId() != null) {
+                upsertTurnAttribution(tenantId, sessionId, deliverableId,
+                        existing.latestTurnId(), "updated", nextRevision,
+                        existing.source(), existing.toolName(),
+                        existing.toolCallId(), existing.hookEventName(), now);
+            }
             DeliverableRecord record = loadSingle(tenantId, sessionId,
                     deliverableId);
             String sourceKey = "deliverable:" + deliverableId + ":rev:"
@@ -262,7 +269,7 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             events.appendPublicEventIfAbsent(tenantId, sessionId,
                     record.latestTurnId(), "artifact.updated",
                     eventPayload("updated", record), false, sourceKey);
-            return new AttachContentOutcome(record, false);
+            return new AttachContentOutcome(record, false, previousObjectKey);
         }));
     }
 
@@ -527,7 +534,7 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
         if ("oversized".equals(incoming) || "unavailable".equals(incoming)) {
             return incoming;
         }
-        if ("available".equals(existing)) {
+        if ("none".equals(incoming) && !"none".equals(existing)) {
             return existing;
         }
         return incoming;
@@ -545,7 +552,7 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
 
     private void lockLiveSession(String tenantId, String sessionId) {
         List<Map<String, Object>> rows = jdbc.queryForList(
-                "SELECT status, deleted_at FROM ma_session"
+                "SELECT status, deleted_at, retired_at FROM ma_session"
                         + " WHERE tenant_id = ? AND session_id = ?"
                         + " AND session_kind = 'PUBLIC' FOR UPDATE",
                 tenantId, sessionId);
@@ -555,7 +562,7 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
         }
         Map<String, Object> row = rows.getFirst();
         String status = (String) row.get("status");
-        if (row.get("deleted_at") != null
+        if (row.get("deleted_at") != null || row.get("retired_at") != null
                 || "DELETED".equals(status) || "DELETING".equals(status)) {
             throw new ManagedAgentException(404, "session_not_found",
                     "The Session was not found.");

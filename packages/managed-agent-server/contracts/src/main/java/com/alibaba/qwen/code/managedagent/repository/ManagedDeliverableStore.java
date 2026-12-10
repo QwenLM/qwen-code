@@ -93,7 +93,8 @@ public interface ManagedDeliverableStore {
 
     public record AttachContentOutcome(
             DeliverableRecord deliverable,
-            boolean replayed) {
+            boolean replayed,
+            String previousObjectKey) {
     }
 
     public List<UpsertResult> recordBatch(String tenantId, String sessionId,

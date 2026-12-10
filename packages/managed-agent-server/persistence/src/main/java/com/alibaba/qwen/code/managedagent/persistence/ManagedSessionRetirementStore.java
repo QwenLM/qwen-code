@@ -394,6 +394,18 @@ final class ManagedSessionRetirementStore {
                         + " AND owner_kind = 'RUNTIME_STAGE' LIMIT 1", tenant, session).isEmpty()) {
             throw new IllegalStateException("Runtime staging collection is incomplete");
         }
+        if (!jdbc.queryForList(
+                        "SELECT deliverable_id FROM ma_session_deliverable WHERE tenant_id = ?"
+                                + " AND session_id = ? LIMIT 1",
+                        tenant, session)
+                .isEmpty()
+                || !jdbc.queryForList(
+                        "SELECT deliverable_id FROM ma_session_deliverable_turn WHERE tenant_id = ?"
+                                + " AND session_id = ? LIMIT 1",
+                        tenant, session)
+                .isEmpty()) {
+            throw new IllegalStateException("Session deliverable collection is incomplete");
+        }
         var operations =
                 jdbc.queryForList(
                         "SELECT tenant_id, session_id, state FROM ma_operation"

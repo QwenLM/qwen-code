@@ -133,7 +133,7 @@ class ManagedDeliverableApiIntegrationTest {
         ManagedAgentProperties properties = new ManagedAgentProperties();
         properties.getSessionStore().setEnabled(true);
         properties.getSessionStore().setBindingKey(BINDING_KEY);
-        properties.getDeliverables().setMaxContentBytes(64L * 1024);
+        properties.getDeliverables().setMaxContentBytes(256L * 1024);
 
         publishedEvents = new CopyOnWriteArrayList<>();
         CommittedEventPublisher publisher = publishedEvents::addAll;
@@ -529,8 +529,39 @@ class ManagedDeliverableApiIntegrationTest {
         assertThat(htmlId).isNotBlank();
         assertThat(oversizedId).isNotBlank();
 
-        // Explicit upload exceeding 64 KiB cap returns 413 and writes nothing to object store
-        byte[] tooLarge = new byte[64 * 1024 + 1];
+        // Subsequent plain metadata re-record (default contentStatus=none) must preserve oversized status
+        mvc.perform(post("/internal/managed-session-store/v1/sessions/"
+                        + SESSION + "/deliverables:record")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                writerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "workspaceId": "%s",
+                                  "writerId": "%s",
+                                  "writerGeneration": %d,
+                                  "promptId": "prompt-1",
+                                  "deliverables": [
+                                    {
+                                      "title": "Huge Dump",
+                                      "storage": "workspace",
+                                      "source": "tool",
+                                      "workspacePath": "out/huge.bin",
+                                      "sizeBytes": 100000000
+                                    }
+                                  ]
+                                }
+                                """.formatted(WORKSPACE, WRITER_ID,
+                                writerGeneration)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliverables[0].id").value(oversizedId))
+                .andExpect(jsonPath("$.deliverables[0].content_status")
+                        .value("oversized"))
+                .andExpect(jsonPath("$.deliverables[0].revision").value(1));
+
+        // Explicit upload exceeding 256 KiB cap returns 413 and writes nothing to object store
+        byte[] tooLarge = new byte[256 * 1024 + 1];
         Arrays.fill(tooLarge, (byte) 'x');
         mvc.perform(post("/internal/managed-session-store/v1/sessions/"
                         + SESSION + "/deliverables/" + htmlId
@@ -576,6 +607,7 @@ class ManagedDeliverableApiIntegrationTest {
                 .satisfies(key -> assertThat(key)
                         .startsWith("managed-deliverables/")
                         .contains("/" + uploadedHtmlId + "/1/"));
+        String v1ObjectKey = objectStore.storedKeys().getFirst();
 
         // Retry with mismatched revision fails cleanly AND uses a distinct immutable key
         mvc.perform(post("/internal/managed-session-store/v1/sessions/"
@@ -593,11 +625,51 @@ class ManagedDeliverableApiIntegrationTest {
                 .andExpect(jsonPath("$.error.code")
                         .value("deliverable_revision_conflict"));
 
-        // Re-uploading different bytes on the same deliverable uses a brand-new immutable key
-        // without colliding with putIfAbsent and advances revision so old ETags remain immutable
-        byte[] htmlBytesV2 = "<html><body>v2</body></html>"
+        // Turn 2 records same-length metadata without material metadata change -> 'referenced' rev 1
+        // Then Turn 2 uploads different bytes of the same length -> bumps rev 2, upgrades turn-2 attribution
+        // to 'updated' at rev 2, writes a brand-new immutable key, and quietly deletes the superseded v1 key
+        byte[] htmlBytesV2 = "<html><body>updated-v2-same-length!!</body></html>"
+                .substring(0, htmlBytes.length)
                 .getBytes(StandardCharsets.UTF_8);
+        assertThat(htmlBytesV2).hasSize(htmlBytes.length);
+        assertThat(htmlBytesV2).isNotEqualTo(htmlBytes);
         String sha256V2 = DigestUtils.sha256Hex(htmlBytesV2);
+        mvc.perform(post("/internal/managed-session-store/v1/sessions/"
+                        + SESSION + "/deliverables:record")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                writerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "workspaceId": "%s",
+                                  "writerId": "%s",
+                                  "writerGeneration": %d,
+                                  "promptId": "prompt-2",
+                                  "deliverables": [
+                                    {
+                                      "title": "Interactive Report",
+                                      "kind": "html",
+                                      "storage": "workspace",
+                                      "source": "hook",
+                                      "workspacePath": "out/report.html",
+                                      "mimeType": "text/html",
+                                      "sizeBytes": %d,
+                                      "toolName": "edit",
+                                      "toolCallId": "call-2",
+                                      "hookEventName": "PostToolUse"
+                                    }
+                                  ]
+                                }
+                                """.formatted(WORKSPACE, WRITER_ID,
+                                writerGeneration, htmlBytes.length)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliverables[0].revision").value(1))
+                .andExpect(jsonPath("$.deliverables[0].turn_id").value("turn-2"))
+                .andExpect(jsonPath("$.deliverables[0].turn_attributions[1].turn_id").value("turn-2"))
+                .andExpect(jsonPath("$.deliverables[0].turn_attributions[1].action").value("referenced"))
+                .andExpect(jsonPath("$.deliverables[0].turn_attributions[1].revision").value(1));
+
         mvc.perform(post("/internal/managed-session-store/v1/sessions/"
                         + SESSION + "/deliverables/" + htmlId
                         + "/content:upload?workspaceId=" + WORKSPACE
@@ -611,9 +683,20 @@ class ManagedDeliverableApiIntegrationTest {
                         .content(htmlBytesV2))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.deliverable.revision").value(2))
-                .andExpect(jsonPath("$.deliverable.sha256").value(sha256V2));
+                .andExpect(jsonPath("$.deliverable.sha256").value(sha256V2))
+                .andExpect(jsonPath("$.deliverable.turn_attributions.length()").value(2))
+                .andExpect(jsonPath("$.deliverable.turn_attributions[0].turn_id").value("turn-1"))
+                .andExpect(jsonPath("$.deliverable.turn_attributions[0].action").value("created"))
+                .andExpect(jsonPath("$.deliverable.turn_attributions[0].revision").value(1))
+                .andExpect(jsonPath("$.deliverable.turn_attributions[1].turn_id").value("turn-2"))
+                .andExpect(jsonPath("$.deliverable.turn_attributions[1].action").value("updated"))
+                .andExpect(jsonPath("$.deliverable.turn_attributions[1].revision").value(2));
         assertThat(objectStore.pathPutCount).isEqualTo(2);
-        assertThat(objectStore.storedKeys()).hasSize(2);
+        assertThat(objectStore.storedKeys()).singleElement()
+                .satisfies(key -> assertThat(key)
+                        .startsWith("managed-deliverables/")
+                        .isNotEqualTo(v1ObjectKey));
+        assertThat(objectStore.deletedKeys).contains(v1ObjectKey);
 
         // Safe content download enforces octet-stream, nosniff, no-store/no-transform, attachment
         MvcResult fullDownload = mvc.perform(authed(
@@ -701,6 +784,83 @@ class ManagedDeliverableApiIntegrationTest {
                 .andExpect(status().isNotFound())
                 .andExpect(jsonPath("$.error.code")
                         .value("deliverable_content_not_found"));
+
+        // Multi-chunk (> 64 KiB) Range download streams cleanly in 64 KiB chunks
+        JsonNode largeRecorded = readJson(mvc.perform(
+                        post("/internal/managed-session-store/v1/sessions/"
+                                + SESSION + "/deliverables:record")
+                                .header(TenantContextFilter.HEADER, TENANT)
+                                .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                        writerToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("""
+                                        {
+                                          "workspaceId": "%s",
+                                          "writerId": "%s",
+                                          "writerGeneration": %d,
+                                          "promptId": "prompt-3",
+                                          "deliverables": [
+                                            {
+                                              "title": "Large Binary",
+                                              "storage": "workspace",
+                                              "source": "tool",
+                                              "workspacePath": "out/large.bin"
+                                            }
+                                          ]
+                                        }
+                                        """.formatted(WORKSPACE, WRITER_ID,
+                                        writerGeneration)))
+                .andExpect(status().isOk())
+                .andReturn());
+        String largeId = largeRecorded.path("deliverables").get(0).path("id").asText();
+        byte[] largeBytes = new byte[128 * 1024];
+        for (int index = 0; index < largeBytes.length; index++) {
+            largeBytes[index] = (byte) (index % 251);
+        }
+        mvc.perform(post("/internal/managed-session-store/v1/sessions/"
+                        + SESSION + "/deliverables/" + largeId
+                        + "/content:upload?workspaceId=" + WORKSPACE
+                        + "&writerId=" + WRITER_ID
+                        + "&writerGeneration=" + writerGeneration
+                        + "&expectedRevision=1")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                writerToken)
+                        .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                        .content(largeBytes))
+                .andExpect(status().isOk());
+
+        int rangeStart = 1024;
+        int rangeLength = 96 * 1024;
+        int rangeEnd = rangeStart + rangeLength - 1;
+        MvcResult streamedRange = mvc.perform(authed(
+                        get("/v1/agents/sessions/" + SESSION + "/deliverables/"
+                                + largeId + "/content")
+                                .header("Range", "bytes=" + rangeStart + "-" + rangeEnd),
+                        READER))
+                .andExpect(status().isPartialContent())
+                .andExpect(header().string("Content-Range",
+                        "bytes " + rangeStart + "-" + rangeEnd + "/" + largeBytes.length))
+                .andExpect(header().string("Content-Length", String.valueOf(rangeLength)))
+                .andExpect(header().string("Connection", "close"))
+                .andReturn();
+        assertThat(streamedRange.getResponse().getContentAsByteArray())
+                .isEqualTo(Arrays.copyOfRange(largeBytes, rangeStart, rangeEnd + 1));
+
+        // Truncated small Range stream fails closed with 503 before headers commit
+        objectStore.truncateRangeBy = 2;
+        try {
+            mvc.perform(authed(
+                            get("/v1/agents/sessions/" + SESSION + "/deliverables/"
+                                    + largeId + "/content")
+                                    .header("Range", "bytes=0-15"),
+                            READER))
+                    .andExpect(status().isServiceUnavailable())
+                    .andExpect(jsonPath("$.error.code")
+                            .value("deliverable_content_unavailable"));
+        } finally {
+            objectStore.truncateRangeBy = 0;
+        }
     }
 
     @Test
@@ -866,8 +1026,10 @@ class ManagedDeliverableApiIntegrationTest {
     static final class InMemoryPathObjectStore
             implements ToolPublicationObjectStore {
         private final Map<String, byte[]> data = new ConcurrentHashMap<>();
+        final List<String> deletedKeys = new CopyOnWriteArrayList<>();
         int pathPutCount;
         int byteArrayPutCount;
+        int truncateRangeBy;
 
         @Override
         public void putIfAbsent(String key, byte[] bytes) {
@@ -903,11 +1065,13 @@ class ManagedDeliverableApiIntegrationTest {
             if (bytes == null) {
                 throw new IllegalStateException("Missing object: " + key);
             }
-            return new ByteArrayInputStream(bytes, (int) offset, (int) length);
+            int effectiveLength = Math.max(0, (int) length - truncateRangeBy);
+            return new ByteArrayInputStream(bytes, (int) offset, effectiveLength);
         }
 
         @Override
         public void deleteIfPresent(String key) {
+            deletedKeys.add(key);
             data.remove(key);
         }
 

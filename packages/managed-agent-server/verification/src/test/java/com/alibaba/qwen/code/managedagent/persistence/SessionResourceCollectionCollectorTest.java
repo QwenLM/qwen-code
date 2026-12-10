@@ -1907,6 +1907,128 @@ public class SessionResourceCollectionCollectorTest extends ToolPublicationReten
         assertThat(ledger().get("collected_bytes")).isEqualTo(byteCount);
     }
 
+    @Test
+    void retiredSessionGcDeletesDeliverablesTurnsAndObjectsCrashSafely() {
+        initSession();
+        head(session);
+        String objectKey = "managed-deliverables/scope/dlv_obj/1/obj-uuid";
+        jdbc.update(
+                "INSERT INTO ma_session_deliverable (tenant_id, session_id, deliverable_id,"
+                        + " dedupe_key, kind, storage, source, status, content_status, title,"
+                        + " workspace_path, sha256, object_key, size_bytes, revision,"
+                        + " latest_turn_id, gmt_create, gmt_modified, version)"
+                        + " VALUES (?, ?, 'dlv_obj', ?, 'file', 'workspace', 'tool', 'available',"
+                        + " 'available', 'Report', 'out/report.csv', ?, ?, 12, 1, 'turn-1', 1, 1, 0)",
+                tenant, session, "a".repeat(64), "b".repeat(64), objectKey);
+        jdbc.update(
+                "INSERT INTO ma_session_deliverable (tenant_id, session_id, deliverable_id,"
+                        + " dedupe_key, kind, storage, source, status, content_status, title,"
+                        + " url, revision, latest_turn_id, gmt_create, gmt_modified, version)"
+                        + " VALUES (?, ?, 'dlv_meta', ?, 'link', 'external_url', 'client',"
+                        + " 'available', 'none', 'PR Link', 'https://example.com/pr/1', 1,"
+                        + " 'turn-1', 1, 1, 0)",
+                tenant, session, "c".repeat(64));
+        jdbc.update(
+                "INSERT INTO ma_session_deliverable_turn (tenant_id, session_id, deliverable_id,"
+                        + " turn_id, action, revision, source, occurred_at)"
+                        + " VALUES (?, ?, 'dlv_obj', 'turn-1', 'created', 1, 'tool', 1)",
+                tenant, session);
+        jdbc.update(
+                "INSERT INTO ma_session_deliverable_turn (tenant_id, session_id, deliverable_id,"
+                        + " turn_id, action, revision, source, occurred_at)"
+                        + " VALUES (?, ?, 'dlv_meta', 'turn-1', 'created', 1, 'client', 1)",
+                tenant, session);
+        jdbc.update("DELETE FROM ma_output_capture WHERE tenant_id = ? AND session_id = ?",
+                tenant, session);
+        retire();
+
+        // MySQL-only collector refuses to drop a session solely because of external deliverable objects.
+        var mysqlProps = new ManagedAgentProperties();
+        mysqlProps.getToolPublication().setDeletionGrace(Duration.ZERO);
+        var mysqlCollector = SessionResourceCollectionCollector.mysqlOnly(jdbc, manager, mysqlProps);
+        jdbc.update("UPDATE ma_operation SET available_at = 0 WHERE operation_kind = 'SESSION_RESOURCE_GC'");
+        assertThat(mysqlCollector.runOnce()).isFalse();
+        assertThat(ledger().get("gc_blocker")).isEqualTo("external_storage_present");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session_deliverable WHERE tenant_id = ?"
+                + " AND session_id = ?", Long.class, tenant, session)).isEqualTo(2);
+
+        // Full collector with object store retries cleanly after a transient object-delete failure.
+        var objects = org.mockito.Mockito.mock(
+                com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore.class);
+        org.mockito.Mockito.doThrow(new IllegalStateException("transient object delete outage"))
+                .doNothing()
+                .when(objects).deleteIfPresent(objectKey);
+        var fullProps = new ManagedAgentProperties();
+        fullProps.getToolPublication().setGcEnabled(true);
+        fullProps.getToolPublication().setDeletionGrace(Duration.ZERO);
+        var fullCollector = new SessionResourceCollectionCollector(jdbc, manager, fullProps, objects);
+        jdbc.update("UPDATE ma_operation SET available_at = 0, failure_code = NULL"
+                + " WHERE operation_kind = 'SESSION_RESOURCE_GC'");
+
+        // Pass 1 deletes deliverable turn attributions.
+        assertThat(fullCollector.runOnce()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session_deliverable_turn"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, tenant, session)).isZero();
+
+        // Pass 2 deletes metadata-only row, attempts object delete, fails transiently without dropping object row.
+        assertThatThrownBy(fullCollector::runOnce)
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessageContaining("transient object delete outage");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session_deliverable"
+                + " WHERE tenant_id = ? AND session_id = ? AND deliverable_id = 'dlv_obj'",
+                Long.class, tenant, session)).isEqualTo(1);
+        assertThat(jdbc.queryForObject("SELECT is_resource_gc_completed FROM ma_session"
+                + " WHERE tenant_id = ? AND session_id = ?", Boolean.class, tenant, session)).isFalse();
+
+        // Pass 3 retries object delete, removes object row, and settles session GC completely.
+        jdbc.update("UPDATE ma_operation SET available_at = 0, claim_until = NULL"
+                + " WHERE operation_kind = 'SESSION_RESOURCE_GC'");
+        assertThat(fullCollector.runOnce()).isTrue();
+        org.mockito.Mockito.verify(objects, org.mockito.Mockito.times(2)).deleteIfPresent(objectKey);
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session_deliverable"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, tenant, session)).isZero();
+        assertThat(fullCollector.runOnce()).isTrue();
+        assertThat(jdbc.queryForObject("SELECT is_resource_gc_completed FROM ma_session"
+                + " WHERE tenant_id = ? AND session_id = ?", Boolean.class, tenant, session)).isTrue();
+        assertThat(ledger().get("state")).isEqualTo("SUCCEEDED");
+    }
+
+    @Test
+    void mysqlOnlyGcDeletesMetadataOnlyDeliverables() {
+        initSession();
+        head(session);
+        jdbc.update(
+                "INSERT INTO ma_session_deliverable (tenant_id, session_id, deliverable_id,"
+                        + " dedupe_key, kind, storage, source, status, content_status, title,"
+                        + " url, revision, latest_turn_id, gmt_create, gmt_modified, version)"
+                        + " VALUES (?, ?, 'dlv_meta_only', ?, 'link', 'external_url', 'client',"
+                        + " 'available', 'none', 'Docs', 'https://example.com/docs', 1,"
+                        + " 'turn-1', 1, 1, 0)",
+                tenant, session, "d".repeat(64));
+        jdbc.update(
+                "INSERT INTO ma_session_deliverable_turn (tenant_id, session_id, deliverable_id,"
+                        + " turn_id, action, revision, source, occurred_at)"
+                        + " VALUES (?, ?, 'dlv_meta_only', 'turn-1', 'created', 1, 'client', 1)",
+                tenant, session);
+        jdbc.update("DELETE FROM ma_output_capture WHERE tenant_id = ? AND session_id = ?",
+                tenant, session);
+        retire();
+
+        var mysqlProps = new ManagedAgentProperties();
+        mysqlProps.getToolPublication().setDeletionGrace(Duration.ZERO);
+        var mysqlCollector = SessionResourceCollectionCollector.mysqlOnly(jdbc, manager, mysqlProps);
+        jdbc.update("UPDATE ma_operation SET available_at = 0 WHERE operation_kind = 'SESSION_RESOURCE_GC'");
+        for (int pass = 0; pass < 6 && !"SUCCEEDED".equals(ledger().get("state")); pass++) {
+            assertThat(mysqlCollector.runOnce()).isTrue();
+        }
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session_deliverable"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, tenant, session)).isZero();
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_session_deliverable_turn"
+                + " WHERE tenant_id = ? AND session_id = ?", Long.class, tenant, session)).isZero();
+        assertThat(jdbc.queryForObject("SELECT is_resource_gc_completed FROM ma_session"
+                + " WHERE tenant_id = ? AND session_id = ?", Boolean.class, tenant, session)).isTrue();
+    }
+
     private void commitMcp(ExtensionRecordJournal journal, String id, String domain,
             JsonNode record, List<ManagedSessionStoreModels.CommitResource> resources) {
         var request = journal.requestDomain(id, domain, record, resources, 1000);

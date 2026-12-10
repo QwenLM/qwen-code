@@ -306,16 +306,45 @@ public class ManagedDeliverableService {
             };
             try {
                 if (selection.partial()) {
+                    long expected = selection.length();
                     try (InputStream input = objects.openRange(record.objectKey(),
-                            selection.offset(), selection.length(), guard)) {
-                        byte[] bytes = input.readAllBytes();
-                        if (bytes.length != selection.length()) {
+                            selection.offset(), expected, guard)) {
+                        byte[] buffer = new byte[STREAM_BUFFER_BYTES];
+                        int initialTarget = (int) Math.min(buffer.length, expected);
+                        int firstRead = readUpTo(input, buffer, initialTarget);
+                        if (firstRead <= 0
+                                || (expected <= buffer.length && firstRead != expected)) {
+                            throw unavailable();
+                        }
+                        if (expected <= buffer.length && input.read() != -1) {
                             throw unavailable();
                         }
                         guard.run();
                         writeContentHeaders(response, record, etag, selection, size);
-                        response.getOutputStream().write(bytes);
-                        sent = bytes.length;
+                        if (expected > buffer.length) {
+                            response.flushBuffer();
+                        }
+                        OutputStream output = response.getOutputStream();
+                        output.write(buffer, 0, firstRead);
+                        sent = firstRead;
+                        while (sent < expected) {
+                            int toRead = (int) Math.min(buffer.length,
+                                    expected - sent);
+                            int count = input.read(buffer, 0, toRead);
+                            if (count == -1) {
+                                throw new IOException(
+                                        "Deliverable range stream truncated after "
+                                                + sent + " of " + expected + " bytes");
+                            }
+                            guard.run();
+                            output.write(buffer, 0, count);
+                            sent += count;
+                        }
+                        if (expected > buffer.length && input.read() != -1) {
+                            throw new IOException(
+                                    "Deliverable range stream exceeded expected "
+                                            + expected + " bytes");
+                        }
                     }
                 } else {
                     try (InputStream input = objects.open(record.objectKey(), guard)) {
@@ -433,6 +462,9 @@ public class ManagedDeliverableService {
             }
             if (outcome.replayed()) {
                 deleteQuietly(objectKey);
+            } else if (outcome.previousObjectKey() != null
+                    && !outcome.previousObjectKey().equals(objectKey)) {
+                deleteQuietly(outcome.previousObjectKey());
             }
             return toPublic(outcome.deliverable());
         } finally {
@@ -611,7 +643,7 @@ public class ManagedDeliverableService {
         response.setStatus(selection.partial() ? 206 : 200);
         response.setContentType("application/octet-stream");
         response.setContentLengthLong(selection.length());
-        if (!selection.partial()) {
+        if (!selection.partial() || selection.length() > STREAM_BUFFER_BYTES) {
             response.setHeader("Connection", "close");
         }
         response.setHeader("ETag", etag);
@@ -670,6 +702,19 @@ public class ManagedDeliverableService {
         } catch (IOException | IllegalArgumentException error) {
             throw badRequest("invalid_cursor", "Deliverable cursor is invalid.");
         }
+    }
+
+    private static int readUpTo(InputStream input, byte[] buffer, int maxBytes)
+            throws IOException {
+        int total = 0;
+        while (total < maxBytes) {
+            int count = input.read(buffer, total, maxBytes - total);
+            if (count == -1) {
+                break;
+            }
+            total += count;
+        }
+        return total;
     }
 
     private static ManagedAgentException badRequest(String code, String message) {
