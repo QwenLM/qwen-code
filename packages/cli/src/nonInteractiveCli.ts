@@ -686,6 +686,14 @@ export async function runNonInteractive(
         ...metadata,
       });
     };
+    const endTruncatedInteraction = (errorMessage: string | undefined) => {
+      if (errorMessage !== undefined) {
+        endActiveInteraction('error', {
+          errorMessage,
+          errorType: 'max_tokens',
+        });
+      }
+    };
 
     const llmClient = config.getLlmClient();
     const abortController = options.abortController ?? new AbortController();
@@ -901,6 +909,10 @@ export async function runNonInteractive(
     const cancelWorkflowRuns = () =>
       cancelAndSettleWorkflowRuns(config.getWorkflowRunRegistry());
     const exitForSessionTurnLimit = async (): Promise<never> => {
+      endActiveInteraction('error', {
+        errorMessage: 'max turns exhausted',
+        errorType: 'max_turns',
+      });
       await failClosedActiveGoalTurn(
         'Headless Goal stopped after the session turn limit',
       );
@@ -1722,6 +1734,9 @@ export async function runNonInteractive(
         continueSendType ??
         options.sendMessageType ??
         SendMessageType.UserQuery;
+      const tracksForegroundTruncation =
+        initialSendType === SendMessageType.UserQuery ||
+        options.continueInterrupted === true;
       if (
         !activeGoalTurn &&
         !commandReplied &&
@@ -2523,6 +2538,9 @@ export async function runNonInteractive(
         const roundOptions: SendMessageOptions = {
           type: sendType,
           modelOverride,
+          ...(tracksForegroundTruncation && {
+            deferTruncatedInteractionEnd: true,
+          }),
           ...(options.fromTool && { skipUserPromptSubmit: true }),
           workflowModeEligible:
             isFirstTurn &&
@@ -2659,8 +2677,7 @@ export async function runNonInteractive(
               result.reason === 'surface_ended' ||
               result.reason === 'hook_stopped' ||
               result.reason === 'tool_ended_turn') &&
-            ownsAdapter &&
-            initialSendType === SendMessageType.UserQuery
+            tracksForegroundTruncation
           ) {
             truncationError =
               result.turn?.finishReason === FinishReason.MAX_TOKENS
@@ -2668,15 +2685,10 @@ export async function runNonInteractive(
                 : undefined;
             truncatedForegroundText =
               truncationError === undefined ? undefined : foregroundRoundText;
-            if (truncationError !== undefined && !teammateTurnActive) {
-              endActiveInteraction('error', {
-                errorMessage: truncationError,
-                errorType: 'max_tokens',
-              });
-            }
           }
           switch (result.reason) {
             case 'surface_ended':
+              endTruncatedInteraction(truncationError);
               // Awaited, so the run's finally closes the Mods after it.
               return await emitStructuredResult(truncationError);
             case 'duplicate_provider_call':
@@ -2708,8 +2720,10 @@ export async function runNonInteractive(
               await finishGoalTurn(activeGoalTurn);
               activeGoalTurn = undefined;
               selectActiveInteraction(currentPromptId);
-              endActiveInteraction('ok');
               const nextGoalTurn = queuedGoalTurns.shift();
+              if (nextGoalTurn || truncationError === undefined) {
+                endActiveInteraction('ok');
+              }
               if (nextGoalTurn) {
                 teammateTurnActive = false;
                 activeGoalTurn = nextGoalTurn;
@@ -2746,8 +2760,10 @@ export async function runNonInteractive(
               activeGoalTurn = undefined;
             }
             selectActiveInteraction(currentPromptId);
-            endActiveInteraction('ok');
             const nextGoalTurn = queuedGoalTurns.shift();
+            if (nextGoalTurn || truncationError === undefined) {
+              endActiveInteraction('ok');
+            }
             if (nextGoalTurn) {
               activeGoalTurn = nextGoalTurn;
               markGoalTurnDelivered(nextGoalTurn);
@@ -2841,6 +2857,10 @@ export async function runNonInteractive(
           if (pendingTeammateMessages.length > 0) {
             continue;
           }
+
+          // No foreground continuation can replace this answer now. Close
+          // the foreground span before drain rounds select their own spans.
+          endTruncatedInteraction(truncationError);
 
           // Drain-turns count toward getMaxSessionTurns() for symmetry with the main
           // loop — otherwise a looping cron or a model that keeps replying to

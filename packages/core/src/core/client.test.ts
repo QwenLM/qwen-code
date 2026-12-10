@@ -9433,6 +9433,34 @@ Other open files:
       });
     });
 
+    it.each([false, true])(
+      'leaves the truncated interaction open for the headless terminal result (skip next speaker=%s)',
+      async (skipNextSpeaker) => {
+        ownerFor('headless-truncated');
+        vi.mocked(mockConfig.getSkipNextSpeakerCheck).mockReturnValue(
+          skipNextSpeaker,
+        );
+        requireSchema();
+        mockTurnRunFn.mockImplementationOnce(function (this: {
+          finishReason?: string;
+        }) {
+          this.finishReason = 'MAX_TOKENS';
+          return textTurn('partial answer');
+        });
+
+        await run(
+          [{ text: 'return structured output' }],
+          'headless-truncated',
+          {
+            type: SendMessageType.UserQuery,
+            deferTruncatedInteractionEnd: true,
+          },
+        );
+
+        expect(tel.endInteractionSpan).not.toHaveBeenCalled();
+      },
+    );
+
     it('marks a JSON Schema invocation as failed when no structured output is produced', async () => {
       requireSchema();
       mockTurnRunFn.mockReturnValue(textTurn('plain text'));

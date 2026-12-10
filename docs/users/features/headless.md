@@ -257,6 +257,10 @@ message in a terminal `result` with `is_error: true` and
 `subtype: error_during_execution`. A successfully recovered answer exits
 with code `0`.
 
+In a reusable stream-JSON session, truncation emits one error result for the
+affected user request or resumed turn. The session can still process the next
+input message.
+
 ### Managed Memory Completion
 
 Pending managed memory work does not delay the terminal `result` message in JSON or stream-JSON output. After writing its terminal output (a result message in JSON formats, or the final response or error in text output), the CLI normally waits for tracked extraction, dreaming, and scheduled skill-review tasks before finishing the invocation. A one-shot process may therefore remain running after its output is written. In a reusable stream-JSON session, the next serialized turn can also wait for those tasks while stdin remains open.

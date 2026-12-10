@@ -22,13 +22,14 @@ import {
 } from '../hooks/hook-execution-context.js';
 
 // External dependencies
-import type {
-  Content,
-  GenerateContentConfig,
-  GenerateContentResponse,
-  Part,
-  PartListUnion,
-  Tool,
+import {
+  FinishReason,
+  type Content,
+  type GenerateContentConfig,
+  type GenerateContentResponse,
+  type Part,
+  type PartListUnion,
+  type Tool,
 } from '@google/genai';
 import { buildAdvisorReminder } from './advisor-policy.js';
 import { isDeferredToolBridgeAvailable } from '../tools/tool-search.js';
@@ -482,6 +483,8 @@ export interface SendMessageOptions {
    * attempt it replaces. Spent by the first request.
    */
   historyPromptId?: string;
+  /** Leave a truncated interaction open for the headless host's terminal decision. */
+  deferTruncatedInteractionEnd?: true;
   /** Also yield `ToolCallPreparation` for calls the model starts streaming. */
   toolCallPreparations?: boolean;
   /**
@@ -4133,6 +4136,22 @@ export class LlmClient {
         ...(errorType ? { errorType } : {}),
       });
     };
+    let interactionEndDeferred = false;
+    const completeTurnInteraction = (
+      completedTurn: Turn,
+      status: 'ok' | 'cancelled' = 'ok',
+    ) => {
+      if (
+        status === 'ok' &&
+        options?.deferTruncatedInteractionEnd &&
+        completedTurn.finishReason === FinishReason.MAX_TOKENS
+      ) {
+        interactionEndDeferred = true;
+        this.interactionStartTypes.delete(prompt_id);
+        return;
+      }
+      endCurrentInteraction(status);
+    };
     if (
       messageType === SendMessageType.UserQuery ||
       messageType === SendMessageType.Cron ||
@@ -6033,7 +6052,10 @@ export class LlmClient {
           }
           hasToolCalls = steeredTurn.pendingToolCalls.length > 0;
           if (!hasToolCalls) {
-            endCurrentInteraction(signal.aborted ? 'cancelled' : 'ok');
+            completeTurnInteraction(
+              steeredTurn,
+              signal.aborted ? 'cancelled' : 'ok',
+            );
           }
           normalCompletion = true;
           return steeredTurn;
@@ -6130,7 +6152,7 @@ export class LlmClient {
             )) {
               yield goalEvent;
             }
-            endCurrentInteraction('ok');
+            completeTurnInteraction(turn);
             return turn;
           } else {
             for (const goalEvent of takePendingGoalEvents()) {
@@ -6184,7 +6206,10 @@ export class LlmClient {
             }
             hasToolCalls = hookTurn.pendingToolCalls.length > 0;
             if (!hasToolCalls) {
-              endCurrentInteraction(signal.aborted ? 'cancelled' : 'ok');
+              completeTurnInteraction(
+                hookTurn,
+                signal.aborted ? 'cancelled' : 'ok',
+              );
             }
             normalCompletion = true;
             return hookTurn;
@@ -6232,7 +6257,7 @@ export class LlmClient {
             for (const goalEvent of takePendingGoalEvents()) {
               yield goalEvent;
             }
-            endCurrentInteraction('ok');
+            completeTurnInteraction(turn);
             return turn;
           }
 
@@ -6285,7 +6310,10 @@ export class LlmClient {
           }
           hasToolCalls = hookTurn.pendingToolCalls.length > 0;
           if (!hasToolCalls) {
-            endCurrentInteraction(signal.aborted ? 'cancelled' : 'ok');
+            completeTurnInteraction(
+              hookTurn,
+              signal.aborted ? 'cancelled' : 'ok',
+            );
           }
           await this.settlePendingGoalProposal(
             !hasToolCalls,
@@ -6354,7 +6382,10 @@ export class LlmClient {
           );
           hasToolCalls = policyTurn.pendingToolCalls.length > 0;
           if (!hasToolCalls) {
-            endCurrentInteraction(signal.aborted ? 'cancelled' : 'ok');
+            completeTurnInteraction(
+              policyTurn,
+              signal.aborted ? 'cancelled' : 'ok',
+            );
           }
           await this.settlePendingGoalProposal(
             !hasToolCalls,
@@ -6387,7 +6418,7 @@ export class LlmClient {
         for (const goalEvent of takePendingGoalEvents()) {
           yield goalEvent;
         }
-        endCurrentInteraction('ok');
+        completeTurnInteraction(turn);
         normalCompletion = true;
         return turn;
       }
@@ -6417,7 +6448,7 @@ export class LlmClient {
           for (const goalEvent of takePendingGoalEvents()) {
             yield goalEvent;
           }
-          endCurrentInteraction('ok');
+          completeTurnInteraction(turn);
           return turn;
         }
 
@@ -6464,7 +6495,10 @@ export class LlmClient {
           }
           hasToolCalls = continueTurn.pendingToolCalls.length > 0;
           if (!hasToolCalls) {
-            endCurrentInteraction(signal.aborted ? 'cancelled' : 'ok');
+            completeTurnInteraction(
+              continueTurn,
+              signal.aborted ? 'cancelled' : 'ok',
+            );
           }
           await this.settlePendingGoalProposal(
             !hasToolCalls,
@@ -6502,7 +6536,7 @@ export class LlmClient {
       }
 
       if (!hasToolCalls) {
-        endCurrentInteraction(signal?.aborted ? 'cancelled' : 'ok');
+        completeTurnInteraction(turn, signal?.aborted ? 'cancelled' : 'ok');
       }
       // Reached the bottom of the try — this turn ended cleanly. If the
       // model did not request tool calls, no future ToolResult will arrive
@@ -6621,7 +6655,7 @@ export class LlmClient {
           signal?.aborted ? 'abort' : 'no_safe_delivery_point',
         );
       }
-      if (!normalCompletion) {
+      if (!normalCompletion && (!interactionEndDeferred || signal.aborted)) {
         endCurrentInteraction(
           signal?.aborted ? 'cancelled' : 'error',
           signal?.aborted ? undefined : 'unexpected exit',
