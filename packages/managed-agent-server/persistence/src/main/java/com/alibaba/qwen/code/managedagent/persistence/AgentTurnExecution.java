@@ -546,13 +546,13 @@ final class AgentTurnExecution {
         }
     }
 
-    void recordHarnessEvents(String tenantId, String sessionId,
-            String turnId, String owner, String eventEpoch,
-            List<HarnessEvent> events) {
+    void recordHarnessEvents(String tenantId, String sessionId, String turnId,
+            String owner, String eventEpoch, List<HarnessEvent> events) {
         if (events.isEmpty()) {
             return;
         }
-        var locked = storeRows.requireSessionTurnForUpdate(tenantId, sessionId, turnId);
+        var locked = storeRows.requireSessionTurnForUpdate(tenantId, sessionId, turnId,
+                events.stream().anyMatch(event -> event.projection() != null));
         SessionRecord session = locked.session();
         TurnRecord turn = locked.turn();
         if (!storeRows.holdsTurnLease(turn, owner)) {
