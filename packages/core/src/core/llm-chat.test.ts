@@ -16468,7 +16468,7 @@ describe('LlmChat', async () => {
       expectStreamCalls(5);
     });
 
-    it('should pop dangling recovery message and emit STOP chunk when recovery throws', async () => {
+    it('should pop dangling recovery message and preserve truncation when recovery throws', async () => {
       serveStreams(
         truncated('partial'),
         truncated('still partial'),
@@ -16479,12 +16479,12 @@ describe('LlmChat', async () => {
         await sendPro('recovery fails', 'prompt-recovery-fail'),
       );
 
-      // The last chunk is the catch's synthetic STOP chunk.
+      // The failed continuation must preserve the previous response's truncation.
       const lastChunk = eventsOfType(events, StreamEventType.CHUNK).at(-1)!;
       expect(
         (lastChunk as { value: GenerateContentResponse }).value.candidates?.[0]
           ?.finishReason,
-      ).toBe('STOP');
+      ).toBe(FinishReason.MAX_TOKENS);
       // No dangling recovery user message: roles alternate, so providers don't
       // reject the next turn as consecutive same-role content.
       const history = chat.getHistory();
@@ -16510,12 +16510,21 @@ describe('LlmChat', async () => {
           'synthetic recovery mid-tool_use cut',
         ),
       );
-      // The catch swallows the error and emits a synthetic STOP chunk.
-      await drain(
+      const events = await collect(
         await sendPro(
           'recovery throws after functionCall',
           'prompt-recovery-fc-throw',
         ),
+      );
+
+      expect(
+        someChunk(events, (parts) => parts.some((part) => part.functionCall)),
+      ).toBe(false);
+      const chunks = events.filter(
+        (event) => event.type === StreamEventType.CHUNK,
+      );
+      expect(chunks.at(-1)?.value.candidates?.[0]?.finishReason).toBe(
+        FinishReason.MAX_TOKENS,
       );
 
       const history = chat.getHistory();
@@ -16546,11 +16555,18 @@ describe('LlmChat', async () => {
         truncated('recovery 1 text'),
         truncatedWriteCall(),
       );
-      await drain(await sendPro('mixed recovery', 'prompt-recovery-mixed'));
+      const events = await collect(
+        await sendPro('mixed recovery', 'prompt-recovery-mixed'),
+      );
 
       // 1 initial + 1 escalation + 2 recovery; iteration 3 never calls.
       expectStreamCalls(4);
       expectEndsOnFunctionCall();
+      expect(
+        someChunk(events, (parts) =>
+          parts.some((part) => part.functionCall?.name === 'write_file'),
+        ),
+      ).toBe(true);
     });
 
     it('should coalesce successful recovery iterations into the preceding model turn', async () => {

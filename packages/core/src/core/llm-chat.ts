@@ -5997,6 +5997,10 @@ export class LlmChat {
               },
             };
 
+            // A failed continuation rolls back its tool calls. Defer tool
+            // chunks and the rest of that attempt so callers only see them
+            // after the recovery stream completes.
+            const deferredChunks: GenerateContentResponse[] = [];
             try {
               for await (const event of streamWithInvalidStreamRetries(
                 () => {
@@ -6015,18 +6019,30 @@ export class LlmChat {
                 { type: StreamEventType.RETRY, isContinuation: true },
               )) {
                 if (event.type === StreamEventType.RETRY) {
+                  deferredChunks.length = 0;
                   yield event;
                   continue;
                 }
                 const fr = event.value.candidates?.[0]?.finishReason;
                 if (fr) recoveryFinishReason = fr;
-                yield event;
+                if (
+                  deferredChunks.length > 0 ||
+                  event.value.functionCalls?.length ||
+                  getToolCallPreparations(event.value).length > 0
+                ) {
+                  deferredChunks.push(event.value);
+                } else {
+                  yield event;
+                }
               }
               // Iteration fully succeeded: both the user recovery turn and
               // the model continuation turn are now in history and can be
               // coalesced back into the preceding model entry after the loop.
               successfulRecoveries++;
               activeRecoveryUser = undefined;
+              for (const value of deferredChunks) {
+                yield { type: StreamEventType.CHUNK, value };
+              }
             } catch (recoveryError) {
               if (recoveryError instanceof LlmRequestPreparationError)
                 throw recoveryError;
@@ -6035,18 +6051,16 @@ export class LlmChat {
               debugLogger.warn(
                 `Recovery attempt ${recoveryCount} failed: ${recoveryError}`,
               );
-              // Emit a synthetic finish-reason chunk so the UI gets a
-              // terminal signal (Finished event) instead of a partial
-              // response with no end marker. Uses STOP because partial
-              // chunks from prior successful iterations are already in
-              // the transcript and represent the user-visible response.
+              // End the stream with the truncation that triggered recovery.
+              // Rolling back the failed attempt leaves that partial answer
+              // as the user-visible response.
               yield {
                 type: StreamEventType.CHUNK,
                 value: {
                   candidates: [
                     {
                       content: { role: 'model', parts: [] },
-                      finishReason: FinishReason.STOP,
+                      finishReason: FinishReason.MAX_TOKENS,
                     },
                   ],
                 } as unknown as GenerateContentResponse,

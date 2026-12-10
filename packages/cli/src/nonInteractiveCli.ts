@@ -2638,22 +2638,22 @@ export async function runNonInteractive(
               tracksPreview: true,
             },
           );
-          // Each completed Goal segment may replace the previous answer.
-          // Keep tool rounds and background notifications out of the decision.
+          // A Goal continuation or teammate-triggered leader reply can
+          // replace the final answer. Tool rounds and the notification drain
+          // do not decide the exit status.
           if (
             (result.reason === 'completed' ||
               result.reason === 'surface_ended' ||
               result.reason === 'hook_stopped' ||
               result.reason === 'tool_ended_turn') &&
             ownsAdapter &&
-            initialSendType === SendMessageType.UserQuery &&
-            !teammateTurnActive
+            initialSendType === SendMessageType.UserQuery
           ) {
             truncationError =
               result.turn?.finishReason === FinishReason.MAX_TOKENS
                 ? 'Response truncated due to token limits.'
                 : undefined;
-            if (truncationError !== undefined) {
+            if (truncationError !== undefined && !teammateTurnActive) {
               endActiveInteraction('error', {
                 errorMessage: truncationError,
                 errorType: 'max_tokens',

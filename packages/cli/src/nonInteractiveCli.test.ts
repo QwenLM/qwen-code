@@ -2299,6 +2299,66 @@ describe('runNonInteractive', () => {
     expect(thirdOptions.ledgerTurnKey).not.toBe(firstOptions.ledgerTurnKey);
   });
 
+  it.each([
+    [FinishReason.STOP, FinishReason.MAX_TOKENS, 1],
+    [FinishReason.MAX_TOKENS, FinishReason.STOP, 0],
+  ])(
+    'uses the teammate-triggered final answer for truncation (first=%s, final=%s, exit=%s)',
+    async (initial, final, expected) => {
+      setupMetricsMock();
+      let onLeaderMessage: ((message: string) => void) | null = null;
+      const teamManager = {
+        setLeaderMessageCallback: vi.fn(
+          (callback: ((message: string) => void) | null) => {
+            onLeaderMessage = callback;
+          },
+        ),
+        getEventEmitter: () => new EventEmitter(),
+        hasActiveTeammates: () => false,
+        drainLeaderInbox: vi.fn().mockResolvedValue(undefined),
+      };
+      vi.mocked(mockConfig.getTeamManager).mockReturnValue(
+        teamManager as never,
+      );
+      const stream = (reason: FinishReason, text: string) => {
+        const turn = new Turn({} as LlmChat, 'teammate-final-answer');
+        turn.finishReason = reason;
+        return createStreamFromEvents(
+          [
+            { type: LlmEventType.Content, value: text },
+            {
+              type: LlmEventType.Finished,
+              value: { reason, usageMetadata: undefined },
+            },
+          ],
+          turn,
+        );
+      };
+      mockLlmClient.sendMessageStream
+        .mockImplementationOnce(() => {
+          onLeaderMessage?.('The teammate finished the delegated task.');
+          return stream(initial, 'Initial answer');
+        })
+        .mockReturnValueOnce(stream(final, 'Final leader answer'));
+
+      const exitCode = await runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'Summarize the delegated work',
+        'teammate-final-answer',
+      );
+
+      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
+      expect(mockLlmClient.sendMessageStream.mock.calls[1]?.[3]).toMatchObject({
+        type: SendMessageType.Teammate,
+      });
+      if (exitCode === 0) {
+        expect(processStdoutSpy).toHaveBeenCalledWith('Final leader answer\n');
+      }
+      expect(exitCode).toBe(expected);
+    },
+  );
+
   it('keeps the teammate id for a teammate turn’s own ToolResult continuation (S3)', async () => {
     useSharedLoopWithModToolHooks();
     setupMetricsMock();
