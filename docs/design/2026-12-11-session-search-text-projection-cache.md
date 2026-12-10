@@ -217,7 +217,10 @@ cannot cancel it and it cannot outlive its budget.
 - Changing any `.rs` in the crate moves the embedded source digest, so every
   vendored target must be rebuilt with
   `node scripts/build_session_scan.mjs <target>` and verified by
-  `.github/scripts/verify-session-scan-helper-parity.cjs`.
+  `.github/scripts/verify-session-scan-helper-parity.cjs`. All four targets are
+  synced in this change: x86-64 Linux and riscv64 Linux rebuilt locally, the two
+  ARM64 targets taken from the verification lane artifacts after confirming each
+  embeds the current source digest and carries both new subcommands.
 - `packages/core/src/services/sessionService.ts` is pinned at its current line
   count by `scripts/ts-file-size-ratchet.json`. The two search interfaces moved to
   `session-search-scanner.ts` (which already consumed them) and are re-exported, so
@@ -269,6 +272,9 @@ cannot cancel it and it cannot outlive its budget.
   pruning, throttle and cap eviction; coverage past the 200-file ceiling; explicit
   `maxFiles` honored; kill switch; raw-scan and build byte budgets; abort;
   secondary-runtime isolation.
+- A route-level test searches an untrusted secondary workspace over HTTP and
+  asserts correct results with no cache directory created, with a trusted control
+  in the same test so the assertion is not vacuous.
 - Existing suites must stay green: `session-search-scanner.test.ts`,
   `sessionService.search.test.ts`, `session-search-probe-deadline.test.ts`,
   `session-scanner.test.ts`.

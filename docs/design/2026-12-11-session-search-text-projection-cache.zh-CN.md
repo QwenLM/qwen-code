@@ -176,7 +176,9 @@
 
 - 改动 crate 内任何 `.rs` 都会移动内嵌源码摘要，因此每个 vendored target 都必须用
   `node scripts/build_session_scan.mjs <target>` 重编，并由
-  `.github/scripts/verify-session-scan-helper-parity.cjs` 校验。
+  `.github/scripts/verify-session-scan-helper-parity.cjs` 校验。本次改动已同步全部
+  四个 target：x86-64 Linux 与 riscv64 Linux 在本机重编，两个 ARM64 target 取自校验
+  车道产物，落盘前逐个确认内嵌当前源码摘要且同时含两个新子命令。
 - `packages/core/src/services/sessionService.ts` 被
   `scripts/ts-file-size-ratchet.json` 钉在当前行数。两个搜索接口移到了本就消费它们的
   `session-search-scanner.ts` 并再导出，因此公开导入面不变，也不会超出钉值。
@@ -212,6 +214,8 @@
   改写；损坏侧车恢复；被植入软链的安全性；只读不写且不创建保证；Unicode 与投影相对
   JavaScript reader 的 parity；孤儿清理、限流与上限淘汰；越过 200 文件上限的覆盖；
   显式 `maxFiles` 被尊重；禁用开关；原始扫描与构建字节预算；中止；次要 runtime 隔离。
+- 一条路由级用例通过 HTTP 搜索不受信任的次要 workspace，断言结果正确且不创建缓存
+  目录，同一用例内的受信任对照证明该断言非空转。
 - 既有套件必须保持全绿：`session-search-scanner.test.ts`、
   `sessionService.search.test.ts`、`session-search-probe-deadline.test.ts`、
   `session-scanner.test.ts`。
