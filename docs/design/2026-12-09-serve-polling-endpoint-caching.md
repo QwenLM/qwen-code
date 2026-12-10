@@ -2,7 +2,7 @@
 
 [English](2026-12-09-serve-polling-endpoint-caching.md) | [简体中文](2026-12-09-serve-polling-endpoint-caching.zh-CN.md)
 
-- **Status:** Implemented
+- **Status:** Landed in `main` via [#19609](https://github.com/QwenLM/qwen-code/pull/19609) (`4de99ef4384`); review follow-ups in [#19670](https://github.com/QwenLM/qwen-code/pull/19670). The standalone-session listing slice remains deferred.
 - **Date:** 2026-12-09
 - **Tracking Issue:** [#19597](https://github.com/QwenLM/qwen-code/issues/19597)
 - **Related Routes / Modules:**
