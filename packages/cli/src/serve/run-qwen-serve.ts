@@ -150,11 +150,8 @@ import {
   PermissionAuditRing,
 } from './permission-audit.js';
 import { ClientMcpSenderRegistry } from './acp-http/client-mcp-sender-registry.js';
-import {
-  initDaemonLogger,
-  resolveDaemonLogBaseDir,
-  type DaemonLogger,
-} from './daemon-logger.js';
+import { initDaemonLogger, type DaemonLogger } from './daemon-logger.js';
+import { resolveDaemonLogBaseDirForRun } from './daemon-log-base-dir.js';
 import {
   createDeferredChannelWebhookAuth,
   isChannelWebhookRequest,
@@ -2363,33 +2360,6 @@ function loadLiveDiscoveryRuntime(): Promise<LiveDiscoveryRuntime> {
   return liveDiscoveryRuntimePromise;
 }
 
-async function resolveDaemonLogBaseDirForRun(input: {
-  deps: RunQwenServeDeps;
-  bootSettings: ServeFastPathSettings | undefined;
-  boundWorkspace: string;
-}): Promise<string> {
-  if (input.deps.daemonLogBaseDir) {
-    return input.deps.daemonLogBaseDir;
-  }
-  if (input.deps.bootSettings === undefined) {
-    const core = await loadCoreRuntime();
-    if (core.Storage.getRuntimeBaseDir() !== core.Storage.getGlobalQwenDir()) {
-      return core.Storage.getGlobalDebugDir();
-    }
-  }
-  if (input.bootSettings?.advanced?.runtimeOutputDir !== undefined) {
-    return resolveDaemonLogBaseDir(
-      input.bootSettings.advanced.runtimeOutputDir,
-      input.boundWorkspace,
-    );
-  }
-  if (input.deps.bootSettings !== undefined) {
-    return resolveDaemonLogBaseDir(undefined, input.boundWorkspace);
-  }
-  const core = await loadCoreRuntime();
-  return core.Storage.getGlobalDebugDir();
-}
-
 let settingsRuntimePromise:
   | Promise<{
       settings: SettingsRuntime;
@@ -4409,11 +4379,10 @@ async function runQwenServeImpl(
   );
   // Init daemon logger early so all subsequent lifecycle events
   // (bridge spawn diagnostics, shutdown errors) are captured to file.
-  const daemonLogBaseDir = await resolveDaemonLogBaseDirForRun({
-    deps,
-    bootSettings,
-    boundWorkspace,
-  });
+  const daemonLogBaseDir = await resolveDaemonLogBaseDirForRun(
+    { deps, bootSettings, boundWorkspace },
+    loadCoreRuntime,
+  );
   const daemonLog: DaemonLogger = await initDaemonLogger({
     boundWorkspace,
     baseDir: daemonLogBaseDir,
