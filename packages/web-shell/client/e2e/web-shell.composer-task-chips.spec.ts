@@ -1441,10 +1441,17 @@ async function openRtlSession(
     runtimeMs: 8_000,
   });
   const secondShell = shellTask({
-    ...firstShell,
     id: `${idPrefix}-2`,
     command: 'npm run build',
+    startTime: firstShell.startTime,
+    runtimeMs: firstShell.runtimeMs,
   });
+  // Spreading another task here would carry its label/description past the
+  // factory's `command` derivation and silently mislabel this shell.
+  for (const shell of [firstShell, secondShell]) {
+    expect(shell.label).toBe(shell.command);
+    expect(shell.description).toBe(shell.command);
+  }
   const events: DaemonEvent[] = [
     userTextEvent('Run background tasks in RTL.', { id: 1 }),
     toolCallEvent(
