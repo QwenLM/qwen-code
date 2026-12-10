@@ -158,10 +158,9 @@ breached 45 on both, including row 4's coverage-off `pull_request` run
 reason to leave `pull_request` at 45.
 
 **Current shape on a healthy host.** The three-leg lane was measured as well:
-one coverage-bearing `push` run from 2026-12-10, on shard 2/2, whose host stayed
-quiet for the whole step — peak five-minute load ratio 0.95, never at or above
-1.0 in any of its 229 samples, and at most 28 concurrent test processes on the
-host:
+one coverage-bearing `push` run from 2026-12-10, on shard 2/2, whose five-minute
+load ratio stayed below 1.0 for the whole step — peak 0.95, never at or above 1.0
+in any of its 229 samples, and at most 28 concurrent test processes on the host:
 
 | Run           | Commit        | Job            | Host              | Entry ratio | Peak 5-min ratio | CLI leg  | serve leg | core leg | Main lane | Step wall clock |
 | ------------- | ------------- | -------------- | ----------------- | ----------- | ---------------- | -------- | --------- | -------- | --------- | --------------- |
@@ -173,11 +172,11 @@ current healthy lane is **cheaper** than the two-leg anchor, so 55 leaves
 **17.1 min** over it and the ten-minute rule the floor encodes holds on the
 current shape too; 41.1 min remains the conservative anchor.
 
-**Current shape under contention — the first complete costs.** The four
-contended samples in the historical table below were killed at 45 and never
-reported a full lane cost. These three coverage-bearing `push` runs from
-2026-12-10, all on shard 2/2 with the same suite shape, completed with zero failed
-tests and zero `##[error]` lines:
+**Current shape under contention.** The four contended samples in the historical
+table below were killed at 45 and never reported a full lane cost, so that table
+carries only a breach. These three coverage-bearing `push` runs from 2026-12-10,
+all on shard 2/2 with the same suite shape, completed with zero failed tests and
+zero `##[error]` lines, so the record now carries whole-lane contended costs:
 
 | Run           | Commit        | Job            | Host               | Entry ratio | Peak 5-min ratio | Peak host tests | CLI leg  | serve leg | core leg | Main lane | Step wall clock |
 | ------------- | ------------- | -------------- | ------------------ | ----------- | ---------------- | --------------- | -------- | --------- | -------- | --------- | --------------- |
