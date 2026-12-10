@@ -1153,6 +1153,10 @@ export class HookRunner {
     ) => void,
     signal?: AbortSignal,
     context?: FunctionHookContext,
+    shouldRun?: (
+      config: HookConfig,
+      input: HookInput,
+    ) => boolean | Promise<boolean>,
   ): Promise<HookExecutionResult[]> {
     const results: HookExecutionResult[] = [];
     let currentInput = input;
@@ -1163,6 +1167,11 @@ export class HookRunner {
         break;
       }
       const config = hookConfigs[i];
+      if (shouldRun) {
+        const matches = await shouldRun(config, currentInput);
+        if (signal?.aborted) break;
+        if (!matches) continue;
+      }
       onHookStart?.(config, i);
       const result = await this.executeHook(
         config,

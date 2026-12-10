@@ -42,6 +42,8 @@ const V7_PARENT_ID = '01890a5d-ac96-774b-bcce-b302099a8057';
 const V7_CHILD_ID = '550e8400-e29b-41d4-a716-446655440017';
 const AGENT_PARENT_ID = `${LIVE_ID}-agent-worker`;
 const AGENT_CHILD_ID = '550e8400-e29b-41d4-a716-446655440018';
+const TOOL_CHILD_ID = '550e8400-e29b-41d4-a716-446655440019';
+const SENT_CHILD_ID = '550e8400-e29b-41d4-a716-446655440020';
 
 function createStore(
   records: ReadonlyMap<string, LiveSessionCreationMetadata>,
@@ -66,6 +68,9 @@ describe('conversation session source classification', () => {
     ],
     [ORPHAN_ID, { parentSessionId: DELETED_PARENT_ID }],
     [GRANDCHILD_ID, { parentSessionId: LEGACY_CHILD_ID }],
+    // Daemon-attributed workspace children keep their parent's lineage.
+    [TOOL_CHILD_ID, { parentSessionId: LEGACY_ID, sourceType: 'sub_session' }],
+    [SENT_CHILD_ID, { parentSessionId: LIVE_ID, sourceType: 'workspace_send' }],
     [
       ATTRIBUTED_CHILD_ID,
       {
@@ -179,6 +184,8 @@ describe('conversation session source classification', () => {
     [NIL_PARENT_STANDALONE_ID, 'standalone', 'explicit'],
     [V7_CHILD_ID, 'standalone', 'legacy'],
     [AGENT_CHILD_ID, 'live', 'legacy'],
+    [TOOL_CHILD_ID, 'standalone', 'legacy'],
+    [SENT_CHILD_ID, 'live', 'legacy'],
   ] as const)(
     'classifies %s as %s %s',
     async (sessionId, kind, persistence) => {

@@ -560,6 +560,8 @@ import {
   type WebShellSidebarPrimaryNavOptions,
   type WebShellSidebarSessionActionsOptions,
 } from './components/sidebar/WebShellSidebar';
+import { resolveMobileMenuAlert } from './components/sidebar/SidebarHealthStrips';
+import { getDaemonDiskCopy } from './components/dialogs/daemon-disk-copy';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { isSidebarToggleShortcut } from './components/sidebar/sidebarToggleShortcut';
@@ -11486,12 +11488,14 @@ export function App({
     paused: overloadPaused,
     pollOverloaded,
     loadAdmission: pollLoadAdmission,
+    diskSpace: pollDiskSpace,
     refusalMessage: overloadRefusalMessage,
   } = useDaemonOverloadPause({
     enabled: daemonAvailable,
     refusal: overloadRefusal,
     onRefusalExpired: clearOverloadRefusal,
   });
+  const activeDiskSpace = managedMode ? undefined : pollDiskSpace;
   const overloadDetail =
     pollOverloaded && pollLoadAdmission
       ? t('sidebar.overloadDetail', {
@@ -11506,11 +11510,39 @@ export function App({
       : overloadRefusalMessage
         ? 'refusal'
         : undefined;
-  // Stable onset announcement for poll-driven overload only: omits volatile
-  // 5 s numbers (R1-8) and mutable reason transitions (R3-7a), and stays empty
-  // on refusal-only pauses where pushToast already announces via ToastHost (R3-7b).
-  const overloadLiveAnnouncement =
-    pollOverloaded && !managedMode ? t('sidebar.overloadPaused') : '';
+  // Stable onset announcement for poll-driven overload and disk space alerts:
+  // omits volatile numbers and stays empty on refusal-only pauses where
+  // pushToast already announces via ToastHost (R1-8 / R3-7).
+  const diskLiveAnnouncement =
+    activeDiskSpace?.enabled && activeDiskSpace.level !== 'ok'
+      ? activeDiskSpace.level === 'critical'
+        ? getDaemonDiskCopy(selectedLanguage).liveOnsetCritical
+        : getDaemonDiskCopy(selectedLanguage).liveOnsetWarning
+      : '';
+  const overloadLiveAnnouncement = [
+    pollOverloaded && !managedMode ? t('sidebar.overloadPaused') : '',
+    diskLiveAnnouncement,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const mobileMenuAlert = resolveMobileMenuAlert({
+    baseLabel: t('sidebar.toggleMenu'),
+    enabled: !managedMode && !mobileDrawerOpen,
+    overloadPaused,
+    diskSpace: activeDiskSpace,
+    language: selectedLanguage,
+  });
+  const mobileMenuAlertDot = mobileMenuAlert.severity ? (
+    <span
+      aria-hidden="true"
+      data-web-shell-mobile-alert-badge={mobileMenuAlert.severity}
+      className={`${styles.mobileMenuAlertDot} ${
+        mobileMenuAlert.severity === 'error'
+          ? styles.mobileMenuAlertDotError
+          : styles.mobileMenuAlertDotWarning
+      }`}
+    />
+  ) : null;
   overloadPausedRef.current = overloadPaused;
   overloadDetailRef.current = overloadDetail;
   const [showRewindDialog, setShowRewindDialog] = useState(false);
@@ -28005,6 +28037,15 @@ export function App({
                     }));
                     openPanel('status');
                   }}
+                  diskSpace={activeDiskSpace}
+                  onInspectDiskSpace={() => {
+                    closeMobileDrawer();
+                    setDaemonStatusTabRequest((prev) => ({
+                      tab: 'overview',
+                      key: prev.key + 1,
+                    }));
+                    openPanel('status');
+                  }}
                   onOverloadRefused={() => {
                     pushToast(
                       'warning',
@@ -28291,7 +28332,7 @@ export function App({
                           setForceMobileDrawer(false);
                           setMobileDrawerOpen((open) => !open);
                         }}
-                        aria-label={t('sidebar.toggleMenu')}
+                        aria-label={mobileMenuAlert.ariaLabel}
                         aria-expanded={mobileDrawerOpen}
                       >
                         <svg
@@ -28307,6 +28348,7 @@ export function App({
                           <line x1="3" y1="12" x2="21" y2="12" />
                           <line x1="3" y1="18" x2="21" y2="18" />
                         </svg>
+                        {mobileMenuAlertDot}
                       </button>
                     )}
                   {renderChatHeader && mainView === 'chat' ? (
@@ -28531,7 +28573,7 @@ export function App({
                       setForceMobileDrawer(false);
                       setMobileDrawerOpen((open) => !open);
                     }}
-                    aria-label={t('sidebar.toggleMenu')}
+                    aria-label={mobileMenuAlert.ariaLabel}
                     aria-expanded={mobileDrawerOpen}
                   >
                     <svg
@@ -28547,6 +28589,7 @@ export function App({
                       <line x1="3" y1="12" x2="21" y2="12" />
                       <line x1="3" y1="18" x2="21" y2="18" />
                     </svg>
+                    {mobileMenuAlertDot}
                   </button>
                 )}
               {activePanel &&
@@ -30783,6 +30826,7 @@ export function App({
                           contextChipPlacement: isChatEmptyState
                             ? 'below'
                             : 'header',
+                          mobileControlsRow: isChatEmptyState,
                           tokenCount: contextUsageAvailable
                             ? (connection.tokenCount ?? 0)
                             : 0,

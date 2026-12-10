@@ -509,6 +509,8 @@ class RuntimeStageStoreTest {
         });
         assertThat(jdbc.queryForList("SELECT traceparent FROM ma_tool_execution", String.class))
                 .containsExactly(first);
+        assertThat(stageStore.findPullableRuns()).extracting(run -> run.trace().traceparent())
+                .containsExactly(first);
     }
 
     private void seedPreparedBackgroundProcess(String executionCallId) {
