@@ -463,6 +463,7 @@ describe('release workflow', () => {
       'integration_none',
       'integration_docker',
       'build_release',
+      'reconcile_failure',
     ]);
     for (const [id, job] of checkoutJobs) {
       const restoreIndex = job.steps.findIndex(
@@ -542,9 +543,7 @@ describe('release workflow', () => {
     for (const [id, job] of Object.entries(releaseYaml.jobs)) {
       if (!isPoolRouted(job)) continue;
       if (
-        !(job.steps ?? []).some((step) =>
-          String(step.uses ?? '').includes('actions/checkout'),
-        )
+        !(job.steps ?? []).some((step) => step.name === 'Install Dependencies')
       ) {
         continue;
       }
@@ -1861,6 +1860,8 @@ describe('release workflow', () => {
     const job = releaseYaml.jobs.reconcile_failure;
     // notify_failure is skipped the moment a re-run passes, so the close path
     // has to be a sibling gated on success rather than a step inside it.
+    expect(job['runs-on']).toContain('ecs-qwen-hk4-host');
+    expect(job['runs-on']).toContain('ubuntu-latest');
     expect(job.if).toContain('always()');
     expect(job.if).toContain("needs.publish.result == 'success'");
     expect(job.if).toContain("github.event.inputs.dry_run != 'true'");
@@ -6035,6 +6036,27 @@ describe('release lane runner routing', () => {
       'npm run build:sandbox -- -s ${prebuilt_args[@]+"${prebuilt_args[@]}"} --no-prune -i "$sandbox_image" 7>&- 8>&- 9>&-',
     );
   });
+  it('reuses quality_build outputs in integration jobs instead of rebuilding workspaces', () => {
+    for (const id of ['integration_none', 'integration_docker']) {
+      const job = releaseYaml.jobs[id];
+      expect(job.needs, id).toEqual(['prepare', 'quality_build']);
+      const steps = job.steps ?? [];
+      const downloadIndex = steps.findIndex(
+        (step) => step.name === 'Download Build Outputs',
+      );
+      const unpackIndex = steps.findIndex(
+        (step) => step.name === 'Unpack Build Outputs',
+      );
+      const bundleIndex = steps.findIndex(
+        (step) => step.name === 'Build Bundle',
+      );
+      expect(downloadIndex, id).toBeGreaterThan(0);
+      expect(unpackIndex, id).toBe(downloadIndex + 1);
+      expect(bundleIndex, id).toBeGreaterThan(unpackIndex);
+      expect(steps[bundleIndex].run, id).toBe('npm run bundle');
+    }
+  });
+
   it('passes the runner environment to integration test configuration', () => {
     for (const [name, expectedSteps] of [
       ['integration_none', 1],

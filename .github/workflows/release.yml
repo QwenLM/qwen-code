@@ -105,7 +105,7 @@ jobs:
       - &checkout_release_workflow_scripts
         name: 'Checkout release workflow scripts'
         uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
-        with:
+        with: &checkout_release_workflow_scripts_with
           ref: '${{ github.workflow_sha }}'
           fetch-depth: 1
           # Keep sparse checkout from fetching missing blobs after the
@@ -523,7 +523,9 @@ jobs:
     name: 'Integration Tests (No Sandbox - ${{ matrix.suite }})'
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen-hk4-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 120
-    needs: 'prepare'
+    needs:
+      - 'prepare'
+      - 'quality_build'
     if: |-
       ${{ github.event.inputs.force_skip_tests != 'true' }}
     strategy:
@@ -543,9 +545,11 @@ jobs:
       - *setup_release_node_self_hosted
       - *release_disk_floor_gate
       - *install_release_dependencies
+      - *download_release_build
+      - *unpack_release_build
 
       - name: 'Build Bundle'
-        run: 'npm run build && npm run bundle'
+        run: 'npm run bundle'
 
       - name: 'Run ${{ matrix.suite }} Integration Tests'
         env:
@@ -568,7 +572,9 @@ jobs:
     name: 'Integration Tests (Docker)'
     runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen-hk4-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 120
-    needs: 'prepare'
+    needs:
+      - 'prepare'
+      - 'quality_build'
     if: |-
       ${{ github.event.inputs.force_skip_tests != 'true' }}
     permissions:
@@ -591,9 +597,11 @@ jobs:
       - *setup_release_node_self_hosted
       - *release_disk_floor_gate
       - *install_release_dependencies
+      - *download_release_build
+      - *unpack_release_build
 
       - name: 'Build Bundle'
-        run: 'npm run build && npm run bundle'
+        run: 'npm run bundle'
 
       - name: 'Set up Docker'
         if: "${{ runner.environment != 'self-hosted' }}"
@@ -844,7 +852,10 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
-      - *checkout_release_workflow_scripts
+      - name: 'Checkout release workflow scripts'
+        if: "${{ needs.build_release.result == 'success' }}"
+        uses: 'actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10' # v6.0.3
+        with: *checkout_release_workflow_scripts_with
       - name: 'Download release handoff'
         if: "${{ needs.build_release.result == 'success' }}"
         uses: 'actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c' # v8.0.1
@@ -912,9 +923,6 @@ jobs:
       - *download_fresh_audio
 
       - *validate_audio
-
-      - *reset_release_workflow_scripts
-      - *checkout_release_workflow_scripts
 
       - name: 'Build Bundle and Prepare Package'
         # A resume rebuilds from the adopted commit through these two steps
@@ -1103,8 +1111,9 @@ jobs:
     name: 'Close Stale Release Failure Issue'
     # Success-gated sibling of notify_failure: that job is skipped the moment a
     # re-run passes, which is exactly why the issue it filed outlives the
-    # failure (#15705). Hosted for the same reason as the notifier.
-    runs-on: 'ubuntu-latest'
+    # failure (#15705). Runs on the ECS pool (falling back to hosted) since it
+    # only executes after publish succeeds and avoids hosted queue tail latency.
+    runs-on: '${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''["self-hosted", "linux", "x64", "ecs-qwen-hk4-host"]'') || fromJSON(''["ubuntu-latest"]'') }}'
     timeout-minutes: 10
     needs:
       - 'prepare'
@@ -1134,6 +1143,7 @@ jobs:
       issues: 'write'
 
     steps:
+      - *restore_release_workspace
       - *checkout_release_workflow_scripts
 
       - name: 'Close the issue an earlier attempt filed'
