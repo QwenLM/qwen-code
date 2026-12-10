@@ -123,20 +123,21 @@ export const LEGACY_ADOPTION_RELEASE_MESSAGES: Record<
 };
 
 export const BRANCH_RESTORE_RELEASE_MESSAGES: Record<
-  DisconnectReleaseOutcome | 'nothing',
+  DisconnectReleaseOutcome,
   string
 > = {
   removed: 'branch restore reaped (caller disconnected)',
   kept: 'branch restore kept (caller disconnected)',
   detached: 'branch restore detached (caller disconnected)',
   failed: 'branch restore release failed',
-  nothing: 'branch restore had nothing to release (caller disconnected)',
 };
 
 /**
  * The side-task twin of the post-spawn reap. A refused kill keeps the
  * transcript and the catalog entry; a successful kill still has to remove the
  * persisted directory and bump the catalog, or the caller leaves both behind.
+ * Side tasks only accept `name` — they never allocate a worktree or a branch
+ * reservation.
  */
 export function releaseDisconnectedSideTask(
   runtime: WorkspaceRuntime,
@@ -144,57 +145,84 @@ export function releaseDisconnectedSideTask(
   daemonLog: DaemonLogger | undefined,
 ): void {
   if (result.attached) {
-    void runtime.bridge
-      .detachClient(result.sessionId, result.clientId)
-      .then(() => {
+    void (async () => {
+      try {
+        await runtime.bridge.detachClient(result.sessionId, result.clientId);
         logReleaseOutcome(
           daemonLog,
           'side task detached (caller disconnected)',
           { sessionId: result.sessionId, outcome: 'detached' },
           'detached',
         );
-      })
-      .catch((detachError: unknown) => {
+      } catch (detachError: unknown) {
         daemonLog?.warn('side task detach failed', {
           sessionId: result.sessionId,
+          outcome: 'failed',
           error:
             detachError instanceof Error
               ? detachError.message
               : String(detachError),
         });
-      });
+      }
+    })();
     return;
   }
-  void runtime.bridge
-    .killSession(result.sessionId, { requireZeroAttaches: true })
-    .then(async (killed) => {
-      if (!killed) {
-        daemonLog?.warn('side task kept (caller disconnected)', {
-          sessionId: result.sessionId,
-          outcome: 'kept',
-          clientCount: readClientCount(runtime, result.sessionId),
-        });
-        return;
-      }
+  void (async () => {
+    let killed: boolean;
+    try {
+      killed = await runtime.bridge.killSession(result.sessionId, {
+        requireZeroAttaches: true,
+      });
+    } catch (killError: unknown) {
+      daemonLog?.warn('side task kill failed (caller disconnected)', {
+        sessionId: result.sessionId,
+        outcome: 'failed',
+        error:
+          killError instanceof Error ? killError.message : String(killError),
+      });
+      return;
+    }
+    if (!killed) {
+      daemonLog?.warn('side task kept (caller disconnected)', {
+        sessionId: result.sessionId,
+        outcome: 'kept',
+        clientCount: readClientCount(runtime, result.sessionId),
+      });
+      return;
+    }
+    // The child is already dead. Keep transcript removal in its own boundary so
+    // a storage error is never confused with a failed kill (which leaves the
+    // child alive), and never log a kept transcript under the plain reap line.
+    try {
       const removed = await createWorkspaceRuntimeSessionService(
         runtime,
       ).removeSession(result.sessionId);
-      if (removed) runtime.bridge.markSessionCatalogChanged();
-      logReleaseOutcome(
-        daemonLog,
-        'side task reaped (caller disconnected)',
+      if (removed) {
+        runtime.bridge.markSessionCatalogChanged();
+        logReleaseOutcome(
+          daemonLog,
+          'side task reaped (caller disconnected)',
+          { sessionId: result.sessionId, outcome: 'removed' },
+          'removed',
+        );
+      } else {
+        daemonLog?.warn(
+          'side task killed but transcript kept (caller disconnected)',
+          { sessionId: result.sessionId, outcome: 'transcript-kept' },
+        );
+      }
+    } catch (removeError: unknown) {
+      daemonLog?.warn(
+        'side task killed but transcript removal failed (caller disconnected)',
         {
           sessionId: result.sessionId,
-          outcome: removed ? 'removed' : 'transcript-kept',
+          outcome: 'transcript-removal-failed',
+          error:
+            removeError instanceof Error
+              ? removeError.message
+              : String(removeError),
         },
-        removed ? 'removed' : 'transcript-kept',
       );
-    })
-    .catch((reapError: unknown) => {
-      daemonLog?.warn('side task cleanup failed', {
-        sessionId: result.sessionId,
-        error:
-          reapError instanceof Error ? reapError.message : String(reapError),
-      });
-    });
+    }
+  })();
 }

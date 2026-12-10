@@ -333,7 +333,6 @@ import {
   redactWorkflowsFromSupportedCommands,
 } from '../workflow-session-gate.js';
 import {
-  type DisconnectReleaseOutcome,
   BRANCH_RESTORE_RELEASE_MESSAGES,
   LEGACY_ADOPTION_RELEASE_MESSAGES,
   LIVE_BRANCH_RELEASE_MESSAGES,
@@ -3867,6 +3866,8 @@ export function registerSessionRoutes(
       // The marker and the sidecar are the ownership evidence the orphan
       // reaper and a restart rebind read, so every path that keeps the
       // session must write them — not just the one that answers the caller.
+      // Does not assert generation-open: a drain closing the runtime is one of
+      // the reasons the kept arm runs, and the sidecar still needs to land.
       const persistWorktreeOwnership = async (
         meta: NonNullable<typeof worktreeMeta>,
       ): Promise<void> => {
@@ -3892,9 +3893,6 @@ export function registerSessionRoutes(
             carriedEntries: worktreeCarriedEntries,
           },
         );
-        assertRuntimeGenerationOpen?.();
-        session.worktreeState = 'persisted-v1';
-        worktreeDurablyAttached = true;
       };
       if (daemonLog) {
         daemonLog.info(
@@ -3963,11 +3961,11 @@ export function registerSessionRoutes(
                     workspaceCwd,
                     worktreeMeta,
                     allowedRoots: worktreeAllowedRoots,
-                    deleteOrphanSession: () =>
-                      deleteCreatedSession(session.sessionId),
-                    removeWorktree: () =>
-                      removeCreatedWorktree(worktreeMeta!.slug),
-                    persist: persistWorktreeOwnership,
+                    persist: async (meta) => {
+                      await persistWorktreeOwnership(meta);
+                      session.worktreeState = 'persisted-v1';
+                      worktreeDurablyAttached = true;
+                    },
                     daemonLog,
                   },
                 );
@@ -4075,6 +4073,9 @@ export function registerSessionRoutes(
 
         try {
           await persistWorktreeOwnership(worktreeMeta);
+          assertRuntimeGenerationOpen?.();
+          session.worktreeState = 'persisted-v1';
+          worktreeDurablyAttached = true;
         } catch (persistErr) {
           daemonLog?.warn('worktree persistence failed after relocation', {
             sessionId: session.sessionId,
@@ -7096,12 +7097,10 @@ export function registerSessionRoutes(
                 }
                 await clearBranchWorktreeJournalDurable(journalPath);
               };
-              const releaseRestored = (): Promise<
-                DisconnectReleaseOutcome | 'nothing'
-              > =>
+              const releaseRestored = (): Promise<unknown> =>
                 restored
                   ? releaseDisconnectedSession(runtime, restored)
-                  : Promise.resolve('nothing');
+                  : Promise.resolve();
 
               try {
                 // Pre-commit load check: a worktree branch always runs a cold
@@ -7344,11 +7343,15 @@ export function registerSessionRoutes(
                 restored.currentCwd = changed.newCwd;
                 restored.worktree = worktree;
                 if (isClientDisconnected(res)) {
-                  const outcome = await releaseRestored();
-                  logReleaseOutcome(
+                  const outcome = await releaseDisconnectedSession(
+                    runtime,
+                    restored,
+                  );
+                  logDisconnectRelease(
                     daemonLog,
-                    BRANCH_RESTORE_RELEASE_MESSAGES[outcome],
-                    { sessionId: targetSessionId, outcome },
+                    runtime,
+                    BRANCH_RESTORE_RELEASE_MESSAGES,
+                    targetSessionId,
                     outcome,
                   );
                   return;
@@ -7595,6 +7598,8 @@ export function registerSessionRoutes(
           throw error;
         }
         if (isClientDisconnected(res)) {
+          // Side tasks take only `name`, so there is no worktree or branch
+          // reservation to roll back here.
           releaseDisconnectedSideTask(runtime, result, daemonLog);
           return;
         }

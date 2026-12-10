@@ -280,12 +280,48 @@ export async function ensureSessionInWorktree(options: {
   return landedCwd;
 }
 
+async function relocateAndAttachWorktree<
+  TWorktree extends WorktreeLogTarget,
+>(options: {
+  bridge: Pick<AcpSessionBridge, 'changeSessionCwd' | 'setSessionWorktree'>;
+  session: {
+    sessionId: string;
+    currentCwd?: string;
+    workspaceCwd?: string;
+    worktree?: TWorktree;
+  };
+  workspaceCwd: string;
+  worktreeMeta: TWorktree;
+  allowedRoots: string[] | undefined;
+}): Promise<TWorktree> {
+  const { bridge, session, workspaceCwd, worktreeMeta, allowedRoots } = options;
+  const expectedWorktreePath = await realpathAsync(worktreeMeta.path);
+  const landedCwd = await ensureSessionInWorktree({
+    bridge,
+    session,
+    workspaceCwd,
+    targetPath: worktreeMeta.path,
+    expectedCanonicalPath: expectedWorktreePath,
+    allowedRoots,
+    mismatchMessage: 'Worktree relocation returned an unexpected path',
+  });
+  const canonicalMeta: TWorktree = {
+    ...worktreeMeta,
+    path: expectedWorktreePath,
+  };
+  bridge.setSessionWorktree(session.sessionId, canonicalMeta);
+  session.worktree = canonicalMeta;
+  session.currentCwd = landedCwd;
+  return canonicalMeta;
+}
+
 /**
  * A disconnect whose kill was refused keeps the session, so its checkout must
  * carry the same ownership evidence the answered path writes — the marker and
  * the sidecar are what the orphan reaper classifies by and a restart rebinds
- * from. Without them "preserved" means permanently unremovable. The caller is
- * gone, so the finalize step gets a response sink that writes nothing.
+ * from. Unlike the answered path, a relocation or persistence failure here
+ * must never delete the surviving session or its checkout, and must not write
+ * to the closed response.
  */
 export async function registerKeptWorktreeAfterDisconnect<
   TWorktree extends WorktreeLogTarget,
@@ -300,26 +336,18 @@ export async function registerKeptWorktreeAfterDisconnect<
   workspaceCwd: string;
   worktreeMeta: TWorktree;
   allowedRoots: string[] | undefined;
-  deleteOrphanSession: () => Promise<boolean>;
-  removeWorktree: () => Promise<WorktreeRemovalResult | void>;
   persist: (meta: TWorktree) => Promise<void>;
   daemonLog: DaemonLogger | undefined;
 }): Promise<TWorktree> {
   const { worktreeMeta, session, persist, daemonLog } = options;
   let canonical = worktreeMeta;
   try {
-    const finalized = await finalizeWorktreeEntryAfterSpawn({
-      ...options,
-      res: { status: () => ({ json: () => {} }) },
-    });
-    if (finalized) {
-      canonical = finalized;
-      await persist(finalized);
-    }
+    canonical = await relocateAndAttachWorktree(options);
+    await persist(canonical);
   } catch (registerError) {
     daemonLog?.warn('kept worktree registration failed after disconnect', {
       sessionId: session.sessionId,
-      slug: worktreeMeta.slug,
+      slug: canonical.slug,
       error:
         registerError instanceof Error
           ? registerError.message
@@ -357,35 +385,15 @@ export async function finalizeWorktreeEntryAfterSpawn<
   daemonLog: DaemonLogger | undefined;
 }): Promise<TWorktree | undefined> {
   const {
-    bridge,
     session,
-    workspaceCwd,
     worktreeMeta,
-    allowedRoots,
     deleteOrphanSession,
     removeWorktree,
     res,
     daemonLog,
   } = options;
   try {
-    const expectedWorktreePath = await realpathAsync(worktreeMeta.path);
-    const landedCwd = await ensureSessionInWorktree({
-      bridge,
-      session,
-      workspaceCwd,
-      targetPath: worktreeMeta.path,
-      expectedCanonicalPath: expectedWorktreePath,
-      allowedRoots,
-      mismatchMessage: 'Worktree relocation returned an unexpected path',
-    });
-    const canonicalMeta: TWorktree = {
-      ...worktreeMeta,
-      path: expectedWorktreePath,
-    };
-    bridge.setSessionWorktree(session.sessionId, canonicalMeta);
-    session.worktree = canonicalMeta;
-    session.currentCwd = landedCwd;
-    return canonicalMeta;
+    return await relocateAndAttachWorktree(options);
   } catch (cdErr) {
     daemonLog?.warn('worktree cd failed, rolling back', {
       sessionId: session.sessionId,

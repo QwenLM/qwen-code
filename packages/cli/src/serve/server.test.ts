@@ -27,6 +27,7 @@ import {
   resetHomeEnvBootstrapForTesting,
 } from '../config/settings.js';
 import { updateModelContextWindow } from './model-configuration.js';
+import { preclassifyWorktreeCleanup } from './server/worktree-orphan-cleanup.js';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
@@ -18241,6 +18242,13 @@ describe('createServeApp', () => {
             if (kill === 'failed') throw new Error('bridge refused the kill');
             return kill === 'removed';
           },
+          summaryImpl: (sessionId) => ({
+            sessionId,
+            workspaceCwd: WS_BOUND,
+            createdAt: '2026-01-01T00:00:00.000Z',
+            clientCount: 0,
+            hasActivePrompt: false,
+          }),
           loadImpl: async (req) => {
             loadStarted();
             await gate;
@@ -18314,11 +18322,17 @@ describe('createServeApp', () => {
               daemonLog,
               {
                 removed: 'restored session reaped (restore cancelled)',
-                kept: 'restored session kept (restore cancelled, still in use)',
+                kept: 'restored session kept (restore cancelled)',
                 detached: 'restored session detached (restore cancelled)',
                 failed: 'restored session cleanup failed',
               }[outcome],
-              { sessionId: 'restored-cancel', outcome },
+              outcome === 'kept'
+                ? {
+                    sessionId: 'restored-cancel',
+                    outcome,
+                    clientCount: 0,
+                  }
+                : { sessionId: 'restored-cancel', outcome },
               outcome,
             ),
           );
@@ -18473,11 +18487,11 @@ describe('createServeApp', () => {
       // Without the marker and the sidecar the surviving session owns a
       // checkout the orphan reaper cannot classify and a restart cannot
       // rebind — "preserved" would mean permanently unremovable.
-      const repo = await fsp.mkdtemp(
-        path.join(os.tmpdir(), 'qwen-kept-reg-repo-'),
+      const repo = await fsp.realpath(
+        await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-kept-reg-repo-')),
       );
-      const runtimeDir = await fsp.mkdtemp(
-        path.join(os.tmpdir(), 'qwen-kept-reg-runtime-'),
+      const runtimeDir = await fsp.realpath(
+        await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-kept-reg-runtime-')),
       );
       const slug = 'kept-reg';
       const worktreePath = path.join(repo, '.qwen', 'worktrees', slug);
@@ -18514,10 +18528,34 @@ describe('createServeApp', () => {
         const { stdout } = await execFileAsync('git', ['rev-parse', 'HEAD'], {
           cwd: repo,
         });
-        const createMarker = vi.fn(async () => {});
-        const writeSidecar = vi.fn(async () => {});
+        const actualGitWorktree = await vi.importActual<
+          typeof import('@qwen-code/qwen-code-core/services/gitWorktreeService.js')
+        >('@qwen-code/qwen-code-core/services/gitWorktreeService.js');
+        const actualWorktreeSession = await vi.importActual<
+          typeof import('@qwen-code/qwen-code-core/services/worktreeSessionService.js')
+        >('@qwen-code/qwen-code-core/services/worktreeSessionService.js');
+        const createMarker = vi.fn((...args: unknown[]) =>
+          (
+            actualGitWorktree.createWorktreeSessionMarkerExclusive as (
+              ...a: unknown[]
+            ) => Promise<void>
+          )(...args),
+        );
+        const writeSidecar = vi.fn((...args: unknown[]) =>
+          (
+            actualWorktreeSession.writeWorktreeSession as (
+              ...a: unknown[]
+            ) => Promise<void>
+          )(...args),
+        );
         mockWt.createMarker = createMarker;
         mockWt.writeSidecar = writeSidecar;
+        mockWt.readSidecarStrict = (...args: unknown[]) =>
+          (
+            actualWorktreeSession.readWorktreeSessionStrict as (
+              ...a: unknown[]
+            ) => Promise<unknown>
+          )(...args);
         mockWt.impl = () => ({
           isGitRepository: async () => true,
           getRepoTopLevel: async () => repo,
@@ -18536,8 +18574,15 @@ describe('createServeApp', () => {
             };
           },
         });
+        // Close the runtime generation when killSession refuses — the exact
+        // drain shape where a kept checkout still needs its marker and sidecar
+        // to land so the reaper can classify it on restart.
+        const generationGuard = createWorkspaceGenerationGuard();
         const bridge = fakeBridge({
-          killImpl: async () => false,
+          killImpl: async () => {
+            generationGuard.close();
+            return false;
+          },
           summaryImpl: (sessionId) => ({
             sessionId,
             workspaceCwd: repo,
@@ -18560,6 +18605,7 @@ describe('createServeApp', () => {
           sessionRuntimeBaseDir: runtimeDir,
           primary: true,
           bridge,
+          generationGuard,
         });
         const app = createServeApp(
           { ...baseOpts, workspace: repo },
@@ -18608,21 +18654,34 @@ describe('createServeApp', () => {
               },
             ),
           );
-          // The marker and the sidecar are the reaper's ownership evidence.
-          // Both writers are module doubles here, so the witness is the call
-          // with its exact target — dropping the registration reds it.
-          expect(createMarker).toHaveBeenCalledWith(worktreePath, keptId);
+          const canonicalWorktree = await fsp.realpath(worktreePath);
+          expect(createMarker).toHaveBeenCalledWith(canonicalWorktree, keptId);
+          expect(
+            (
+              await fsp.readFile(
+                path.join(canonicalWorktree, '.qwen-session'),
+                'utf8',
+              )
+            ).trim(),
+          ).toBe(keptId);
           expect(writeSidecar).toHaveBeenCalledTimes(1);
-          const [sidecarPath, sidecar] = writeSidecar.mock.calls[0] as [
-            string,
-            { slug?: string; worktreePath?: string },
-          ];
-          expect(sidecarPath).toContain(`${keptId}.worktree.json`);
-          expect(sidecar.slug).toBe(slug);
-          expect(sidecar.worktreePath).toBe(worktreePath);
           expect(daemonLog.warn.mock.calls.map((c) => c[0])).not.toContain(
             'kept worktree registration failed after disconnect',
           );
+          // Drive the real orphan reaper classifier against the on-disk
+          // sidecar to prove the kept checkout is genuinely reclaimable.
+          const sessionService = new SessionService(repo, {
+            runtimeBaseDir: runtimeDir,
+          });
+          const plan = await preclassifyWorktreeCleanup(
+            sessionService,
+            keptId!,
+            repo,
+          );
+          expect(plan).toBeDefined();
+          expect(plan?.sidecar.slug).toBe(slug);
+          expect(plan?.sidecar.worktreePath).toBe(canonicalWorktree);
+          expect(plan?.lockKey).toBe(canonicalWorktree);
         } finally {
           releaseSpawn();
           await new Promise((resolve) => server.close(resolve));
@@ -18631,8 +18690,129 @@ describe('createServeApp', () => {
         mockWt.impl = undefined;
         mockWt.createMarker = undefined;
         mockWt.writeSidecar = undefined;
+        mockWt.readSidecarStrict = undefined;
         await fsp.rm(repo, { recursive: true, force: true });
         await fsp.rm(runtimeDir, { recursive: true, force: true });
+      }
+    });
+
+    it('preserves the kept checkout without deleting it when relocation fails after disconnect', async () => {
+      // Adversarial case for the kept arm: if relocation fails for a session
+      // whose kill was already refused, the kept helper must NOT reuse the
+      // answered path's catch block (which kills the session and removes the
+      // checkout it was supposed to preserve).
+      const daemonLog = fakeDaemonLog();
+      const removeUserWorktree = vi.fn(async () => ({ success: true }));
+      const wtPath = `${WS_BOUND}/.qwen/worktrees/kept-reloc-fail`;
+      const bridge = fakeBridge({
+        killImpl: async () => false,
+        summaryImpl: (sessionId) => ({
+          sessionId,
+          workspaceCwd: WS_BOUND,
+          createdAt: '2026-01-01T00:00:00.000Z',
+          clientCount: 1,
+          hasActivePrompt: false,
+        }),
+      });
+      bridge.changeSessionCwd = vi.fn(async () => {
+        throw new Error('relocation refused');
+      });
+      let spawnStarted!: () => void;
+      const started = new Promise<void>((r) => {
+        spawnStarted = r;
+      });
+      let releaseSpawn!: () => void;
+      const gate = new Promise<void>((r) => {
+        releaseSpawn = r;
+      });
+      const origSpawn = bridge.spawnOrAttach.bind(bridge);
+      vi.spyOn(bridge, 'spawnOrAttach').mockImplementation(async (req) => {
+        const spawned = await origSpawn(req);
+        spawnStarted();
+        await gate;
+        // Leave currentCwd on workspaceCwd so ensureSessionInWorktree falls
+        // back to changeSessionCwd and hits the relocation failure.
+        return { ...spawned, currentCwd: WS_BOUND };
+      });
+      const app = createServeApp(
+        { ...baseOpts, workspace: WS_BOUND },
+        undefined,
+        { bridge, daemonLog },
+      );
+      mockWt.impl = () => ({
+        isGitRepository: () => Promise.resolve(true),
+        getCurrentBranch: () => Promise.resolve('main'),
+        getRepoTopLevel: () => Promise.resolve(WS_BOUND),
+        createUserWorktree: () =>
+          Promise.resolve({
+            success: true,
+            worktree: { path: wtPath, branch: 'worktree-kept-reloc-fail' },
+          }),
+        removeUserWorktree,
+      });
+      mockWt.realpath = (p) => p;
+      const server = app.listen(0, '127.0.0.1');
+      await new Promise<void>((resolve) => server.once('listening', resolve));
+      const port = (server.address() as AddressInfo).port;
+      let responseClosed!: () => void;
+      const closed = new Promise<void>((r) => {
+        responseClosed = r;
+      });
+      server.on('request', (_req, res) => {
+        res.once('close', () => responseClosed());
+      });
+
+      try {
+        const http = await import('node:http');
+        const body = JSON.stringify({ worktree: { slug: 'kept-reloc-fail' } });
+        const httpReq = http.request({
+          host: '127.0.0.1',
+          port,
+          method: 'POST',
+          path: '/session',
+          headers: {
+            'content-type': 'application/json',
+            'content-length': Buffer.byteLength(body),
+            host: `127.0.0.1:${baseOpts.port}`,
+          },
+        });
+        httpReq.on('error', () => {});
+        httpReq.write(body);
+        httpReq.end();
+        await started;
+        httpReq.destroy();
+        await closed;
+        releaseSpawn();
+        await vi.waitFor(() =>
+          expect(daemonLog.warn).toHaveBeenCalledWith(
+            'session kept (client disconnected)',
+            {
+              sessionId: expect.any(String),
+              outcome: 'kept',
+              clientCount: 1,
+            },
+          ),
+        );
+        expect(removeUserWorktree).not.toHaveBeenCalled();
+        // Only the initial orphan-reap attempt should have called killSession;
+        // the relocation catch must not re-attempt a kill.
+        expect(bridge.killCalls).toHaveLength(1);
+        const warnMessages = daemonLog.warn.mock.calls.map((c) => c[0]);
+        expect(warnMessages).toContain(
+          'kept worktree registration failed after disconnect',
+        );
+        expect(warnMessages).toContain(
+          'preserving worktree because the disconnected session is still in use',
+        );
+        expect(warnMessages).not.toContain('worktree cd failed, rolling back');
+        expect(warnMessages).not.toContain(
+          'preserving worktree after relocation failure because session cleanup was inconclusive',
+        );
+      } finally {
+        releaseSpawn();
+        mockWt.realpath = undefined;
+        mockWt.impl = undefined;
+        await new Promise((resolve) => server.close(resolve));
       }
     });
 
@@ -35678,41 +35858,65 @@ describe('createServeApp', () => {
       {
         label: 'fresh child',
         attached: false,
-        killed: true,
-        removed: true,
+        killMode: 'true' as const,
+        removeMode: 'true' as const,
         outcome: 'removed',
+        expectedMessage: 'side task reaped (caller disconnected)',
       },
       {
         label: 'still in use',
         attached: false,
-        killed: false,
-        removed: true,
+        killMode: 'false' as const,
+        removeMode: 'true' as const,
         outcome: 'kept',
+        expectedMessage: 'side task kept (caller disconnected)',
+      },
+      {
+        label: 'kill threw',
+        attached: false,
+        killMode: 'throw' as const,
+        removeMode: 'true' as const,
+        outcome: 'failed',
+        expectedMessage: 'side task kill failed (caller disconnected)',
       },
       {
         label: 'transcript kept',
         attached: false,
-        killed: true,
-        removed: false,
+        killMode: 'true' as const,
+        removeMode: 'false' as const,
         outcome: 'transcript-kept',
+        expectedMessage:
+          'side task killed but transcript kept (caller disconnected)',
+      },
+      {
+        label: 'transcript removal threw',
+        attached: false,
+        killMode: 'true' as const,
+        removeMode: 'throw' as const,
+        outcome: 'transcript-removal-failed',
+        expectedMessage:
+          'side task killed but transcript removal failed (caller disconnected)',
       },
       {
         label: 'attached caller',
         attached: true,
-        killed: true,
-        removed: true,
+        killMode: 'true' as const,
+        removeMode: 'true' as const,
         outcome: 'detached',
+        expectedMessage: 'side task detached (caller disconnected)',
       },
     ])(
       'reaps a side task ($label) when the caller disconnects mid-create',
-      async ({ attached, killed, removed, outcome }) => {
+      async ({ attached, killMode, removeMode, outcome, expectedMessage }) => {
         // Same predicate as the post-spawn reap. A fresh child is killed,
         // removed and dropped from the catalog; an already-attached caller
         // is detached instead, so its attach ref does not stay registered
         // forever. A refused kill means the task is still in use — adopted
         // in the window, or the runtime is draining — so its transcript and
-        // catalog entry must survive; a refused removal keeps the transcript
-        // without bumping the catalog.
+        // catalog entry must survive; a refused or throwing removal after a
+        // successful kill keeps the transcript without bumping the catalog and
+        // names the stage that failed rather than claiming a reap or a failed
+        // kill.
         let createStarted!: () => void;
         const started = new Promise<void>((r) => {
           createStarted = r;
@@ -35723,7 +35927,10 @@ describe('createServeApp', () => {
         });
         const daemonLog = fakeDaemonLog();
         const bridge = fakeBridge({
-          killImpl: async () => killed,
+          killImpl: async () => {
+            if (killMode === 'throw') throw new Error('bridge kill boom');
+            return killMode === 'true';
+          },
           // A refused kill with nobody attached is the drain shape: the
           // record must not claim a second client.
           summaryImpl: (sessionId) => ({
@@ -35760,7 +35967,10 @@ describe('createServeApp', () => {
         const revisionBefore = bridge.getSessionCatalogVersion().revision;
         const removeSpy = vi
           .spyOn(SessionService.prototype, 'removeSession')
-          .mockResolvedValue(removed);
+          .mockImplementation(async () => {
+            if (removeMode === 'throw') throw new Error('store write boom');
+            return removeMode === 'true';
+          });
         const server = app.listen(0, '127.0.0.1');
         await new Promise<void>((resolve) => server.once('listening', resolve));
         const port = (server.address() as AddressInfo).port;
@@ -35806,7 +36016,7 @@ describe('createServeApp', () => {
                 'side-task-disconnected',
               ),
             );
-            if (killed) {
+            if (killMode === 'true') {
               // The kill alone is not the cleanup: the persisted directory
               // must go too, or a disconnected caller leaves it behind.
               await vi.waitFor(() =>
@@ -35818,30 +36028,32 @@ describe('createServeApp', () => {
           }
           // The outcome line is the last step of every arm, so waiting on it
           // also settles the assertions below that expect nothing happened.
+          const expectedCtx: Record<string, unknown> = {
+            sessionId: 'side-task-disconnected',
+            outcome,
+          };
+          if (outcome === 'kept') expectedCtx['clientCount'] = 0;
+          if (outcome === 'failed') expectedCtx['error'] = 'bridge kill boom';
+          if (outcome === 'transcript-removal-failed') {
+            expectedCtx['error'] = 'store write boom';
+          }
           await vi.waitFor(() =>
             expectReleaseRecord(
               daemonLog,
-              outcome === 'kept'
-                ? 'side task kept (caller disconnected)'
-                : outcome === 'detached'
-                  ? 'side task detached (caller disconnected)'
-                  : 'side task reaped (caller disconnected)',
-              outcome === 'kept'
-                ? {
-                    sessionId: 'side-task-disconnected',
-                    outcome,
-                    clientCount: 0,
-                  }
-                : { sessionId: 'side-task-disconnected', outcome },
+              expectedMessage,
+              expectedCtx,
               outcome,
             ),
           );
-          if (outcome === 'detached') {
+          if (outcome !== 'removed') {
+            expect(daemonLog.info.mock.calls.map((c) => c[0])).not.toContain(
+              'side task reaped (caller disconnected)',
+            );
             expect(daemonLog.warn.mock.calls.map((c) => c[0])).not.toContain(
               'side task reaped (caller disconnected)',
             );
           }
-          if (!killed && !attached) {
+          if (killMode !== 'true' && !attached) {
             expect(removeSpy).not.toHaveBeenCalled();
           }
           expect(bridge.getSessionCatalogVersion().revision).toBe(

@@ -24,6 +24,10 @@ import {
 } from '../acp-session-bridge.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
+  type DisconnectReleaseOutcome,
+  logDisconnectRelease,
+} from './disconnect-release.js';
+import {
   assertSessionRestorable,
   resolveSessionIdForRestore,
   type SessionArchiveCoordinator,
@@ -82,12 +86,12 @@ export const ownershipLockKeyForWorktreeForTesting =
  * name the cancellation, not its cause, and a refused kill is never
  * reported as a reap.
  */
-const RESTORE_CLEANUP_MESSAGES = {
+const RESTORE_CLEANUP_MESSAGES: Record<DisconnectReleaseOutcome, string> = {
   removed: 'restored session reaped (restore cancelled)',
-  kept: 'restored session kept (restore cancelled, still in use)',
+  kept: 'restored session kept (restore cancelled)',
   detached: 'restored session detached (restore cancelled)',
   failed: 'restored session cleanup failed',
-} as const;
+};
 
 /**
  * Refuses a restore whose worktree checks would act on a checkout this
@@ -971,15 +975,13 @@ export async function restoreSessionCore(options: {
     // restored session in `byId` with no client holding its id.
     if (isCancelled()) {
       void cleanupRestoredSession().then((outcome) => {
-        if (!daemonLog) return;
-        const ctx = { sessionId, outcome };
-        if (outcome === 'removed' || outcome === 'detached') {
-          daemonLog.info(RESTORE_CLEANUP_MESSAGES[outcome], ctx, {
-            accessLog: true,
-          });
-        } else {
-          daemonLog.warn(RESTORE_CLEANUP_MESSAGES[outcome], ctx);
-        }
+        logDisconnectRelease(
+          daemonLog,
+          runtime,
+          RESTORE_CLEANUP_MESSAGES,
+          sessionId,
+          outcome,
+        );
       });
       return { kind: 'cancelled' };
     }
