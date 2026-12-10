@@ -53,7 +53,7 @@ Access-Control-Expose-Headers: Retry-After, ETag, X-Qwen-Event-Epoch, X-Qwen-SSE
 Read-only catalog surfaces publish a validator so clients can revalidate instead of re-downloading an unchanged payload:
 
 - `GET /capabilities` returns `ETag` with `Cache-Control: no-cache`.
-- `GET /workspace/:workspace/sessions` and `GET /workspaces/:workspace/sessions` return a weak `ETag` (`W/"sl-…"`) with `Cache-Control: private, no-cache` on both the `200` and the `304` response.
+- `GET /workspace/:id/sessions` and `GET /workspaces/:workspace/sessions` return a weak `ETag` (`W/"sl-…"`) with `Cache-Control: private, no-cache` on both the `200` and the `304` response.
 
 A client that retained a payload and its validator sends `If-None-Match: <etag>` on the next read. When the validator still matches, the daemon answers `304 Not Modified` with an empty body and the same `Cache-Control` directive; the client must reuse its retained payload rather than treat the empty body as an empty catalog. When the catalog changed, the daemon answers `200` with a fresh body and a new validator. `private, no-cache` means a shared cache must not store the response and any cache must revalidate before reuse — it does not forbid the client from keeping its own copy for `If-None-Match`.
 
