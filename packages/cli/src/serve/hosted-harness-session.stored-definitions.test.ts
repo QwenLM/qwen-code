@@ -533,41 +533,90 @@ describe('Hosted Harness stored definitions', () => {
     });
   });
 
-  it('deletes a cold-loaded session whose legacy hook pin cannot be registered', async () => {
-    vi.spyOn(HostedWorkspaceBroker.prototype, 'warm').mockResolvedValue();
-    vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockResolvedValue();
-    const control = vi.spyOn(HostedWorkspaceBroker.prototype, 'hookControl');
-    const definition = {
-      managedSessionStore: store(),
-      toolProfile: 'hosted-workspace-files/1',
-      hookCatalog: {
-        catalogId: 'deployment',
-        catalogRevision: Number.MAX_SAFE_INTEGER,
-        definitionDigest: 'c'.repeat(64),
-      },
-    };
-    const first = await app(true);
-    const created = await headers(supertest(first).post('/session'))
-      .send({
-        ...definition,
-        sessionId: SESSION_ID,
-        sessionScope: 'thread',
-      })
-      .expect(200);
-    await headers(supertest(first).post(`/session/${SESSION_ID}/detach`))
-      .set('X-Qwen-Client-Id', created.body.clientId)
-      .expect(204);
-    const replacement = await app(true);
-    const loaded = await headers(
-      supertest(replacement).post(`/session/${SESSION_ID}/load`),
-    )
-      .send(definition)
-      .expect(200);
-    await headers(supertest(replacement).delete(`/session/${SESSION_ID}`))
-      .set('X-Qwen-Client-Id', loaded.body.clientId)
-      .expect(204);
-    expect(control).not.toHaveBeenCalled();
-  });
+  it.each(['direct delete', 'close', 'delete'] as const)(
+    'handles %s for a cold-loaded session whose legacy hook pin cannot be registered',
+    async (kind) => {
+      vi.spyOn(HostedWorkspaceBroker.prototype, 'warm').mockResolvedValue();
+      vi.spyOn(HostedWorkspaceBroker.prototype, 'release').mockResolvedValue();
+      vi.spyOn(
+        HostedWorkspaceBroker.prototype,
+        'authorizeLifecycle',
+      ).mockResolvedValue();
+      vi.spyOn(
+        HostedWorkspaceBroker.prototype,
+        'activeHoldRuntimeSessionIds',
+      ).mockResolvedValue([]);
+      const control = vi.spyOn(HostedWorkspaceBroker.prototype, 'hookControl');
+      const definition = {
+        managedSessionStore: store(),
+        toolProfile: 'hosted-workspace-files/1',
+        hookCatalog: {
+          catalogId: 'deployment',
+          catalogRevision: Number.MAX_SAFE_INTEGER,
+          definitionDigest: 'c'.repeat(64),
+        },
+      };
+      const openHarness = () =>
+        app(true, undefined, true, undefined, undefined, [
+          definition.toolProfile,
+        ]);
+      const first = await openHarness();
+      const created = await headers(supertest(first).post('/session'))
+        .send({
+          ...definition,
+          sessionId: SESSION_ID,
+          sessionScope: 'thread',
+        })
+        .expect(200);
+      await headers(supertest(first).post(`/session/${SESSION_ID}/detach`))
+        .set('X-Qwen-Client-Id', created.body.clientId)
+        .expect(204);
+      const replacement = await openHarness();
+      const loaded = await headers(
+        supertest(replacement).post(`/session/${SESSION_ID}/load`),
+      )
+        .send(definition)
+        .expect(200);
+      if (kind === 'direct delete') {
+        await headers(supertest(replacement).delete(`/session/${SESSION_ID}`))
+          .set('X-Qwen-Client-Id', loaded.body.clientId)
+          .expect(204);
+      } else {
+        const authority = { operationId: randomUUID(), claimGeneration: 1 };
+        const sessionKey = {
+          tenantId: 'tenant',
+          workspaceId: 'workspace',
+          sessionId: SESSION_ID,
+        };
+        const operation = {
+          protocolVersion: 2,
+          phase: 'effects',
+          toolProfile: definition.toolProfile,
+          kind,
+          sessionKey,
+        };
+        const result = await headers(
+          supertest(replacement).post(`/session/${SESSION_ID}/lifecycle`),
+        )
+          .set('X-Qwen-Client-Id', loaded.body.clientId)
+          .send({ ...operation, authority })
+          .expect(200);
+        expect(result.body).toMatchObject({
+          ...operation,
+          operationId: authority.operationId,
+          effects: [],
+        });
+        expect(result.body.definitionRef.kind).toBe('managed-definition');
+        await headers(
+          supertest(replacement).post(`/session/${SESSION_ID}/detach`),
+        )
+          .set('X-Qwen-Client-Id', loaded.body.clientId)
+          .send({ authority })
+          .expect(204);
+      }
+      expect(control).not.toHaveBeenCalled();
+    },
+  );
 
   // #16891: a definition persisted before AgentDefinitionExtensions bounded
   // pins can hold 2^53-1. Every body that replays such a pin — load and
