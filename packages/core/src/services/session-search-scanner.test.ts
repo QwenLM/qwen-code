@@ -157,6 +157,9 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     };
   }
 
+  // `search-sessions` stdout is metadata-only (match events carry offsets and
+  // lengths, fallback events a name), so the default maxBuffer is the right
+  // fail-fast ceiling even for oversized-line fixtures.
   function runSearchCli(query: string, threads: number): string {
     return execFileSync(
       resolveSessionScanner()!,
@@ -169,7 +172,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         '--threads',
         String(threads),
       ],
-      { input: query, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+      { input: query, encoding: 'utf8' },
     );
   }
 
@@ -2490,6 +2493,13 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         }),
       );
 
+      // Single source of the giant-record shape, shared by every case below so
+      // a future shape edit cannot silently diverge A/B from C-F.
+      const giantPrefix = (uuid: string) =>
+        `{"uuid":"${uuid}","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"`;
+      const giantLine = (uuid: string, text: string) =>
+        `${giantPrefix(uuid)}${text}"}]}}`;
+
       // Case A: a non-matching giant line followed by a matching record. The
       // default parity options pin fallbackEvents == 0 and openCalls == hits,
       // so a resync off-by-one that drops the record right after the discarded
@@ -2498,7 +2508,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         SESSION_1,
         [
           header,
-          `{"uuid":"giant","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"${giantFiller}"}]}}`,
+          giantLine('giant', giantFiller),
           JSON.stringify(
             makeRecord(SESSION_1, {
               uuid: 'after',
@@ -2523,10 +2533,9 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       // require the needle inside the first 64 MiB, which Case C pins.
       writeRawSession(
         SESSION_1,
-        [
-          header,
-          `{"uuid":"giantm","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"${giantFiller}oversized-match-hit"}]}}`,
-        ].join('\n') + '\n',
+        [header, giantLine('giantm', `${giantFiller}oversized-match-hit`)].join(
+          '\n',
+        ) + '\n',
       );
       const oversized = await runParity('oversized-match-hit', undefined, {
         expectHelperFallback: true,
@@ -2552,10 +2561,6 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
           .filter(
             (l) => (JSON.parse(l) as { type?: string }).type === 'fallback',
           ).length;
-      const giantPrefix = (uuid: string) =>
-        `{"uuid":"${uuid}","parentUuid":null,"sessionId":"${SESSION_1}","timestamp":"2026-12-04T00:01:00Z","cwd":${JSON.stringify(cwd)},"version":"test","type":"assistant","message":{"role":"model","parts":[{"text":"`;
-      const giantLine = (uuid: string, text: string) =>
-        `${giantPrefix(uuid)}${text}"}]}}`;
       // Read the two constants from the helper source instead of mirroring
       // them, so a change to SEARCH_READ_BUF_SIZE moves the grid and the
       // on-disk straddle check below goes red rather than silently un-testing
@@ -2564,7 +2569,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       const helperSource = fs.readFileSync(
         path.resolve(
           path.dirname(fileURLToPath(import.meta.url)),
-          '../../vendor/session-scan/src/qwen-session-scan.rs',
+          '../../vendor/session-scan/src/search.rs',
         ),
         'utf8',
       );
@@ -2617,6 +2622,9 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
           Buffer.byteLength(giantPrefix(uuid));
         const before = grid - (needleBytes - 1) - textStart;
         expect(before).toBeGreaterThan(cap);
+        // Slicing the retained filler avoids a fresh ~64 MiB allocation per
+        // fixture; guard the length because slice would silently truncate.
+        expect(before).toBeLessThanOrEqual(giantFiller.length);
         if (arm === 'mid-buffer') {
           expect(tailBytes).toBeGreaterThan(readBuf);
         } else {
@@ -2628,7 +2636,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
             header,
             giantLine(
               uuid,
-              `${'x'.repeat(before)}${needle}${'x'.repeat(tailBytes)}`,
+              `${giantFiller.slice(0, before)}${needle}${'x'.repeat(tailBytes)}`,
             ),
           ].join('\n') + '\n',
         );
@@ -2693,6 +2701,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       const tailF = 64;
       const beforeF = textLenF - Buffer.byteLength(needleF) - tailF;
       expect(beforeF).toBeGreaterThan(cap);
+      expect(beforeF).toBeLessThanOrEqual(giantFiller.length);
       expect(terminatorAt).toBeLessThan(capGrid + readBuf);
       writeRawSession(
         SESSION_1,
@@ -2700,7 +2709,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
           header,
           giantLine(
             'giantd',
-            `${'x'.repeat(beforeF)}${needleF}${'x'.repeat(tailF)}`,
+            `${giantFiller.slice(0, beforeF)}${needleF}${'x'.repeat(tailF)}`,
           ),
         ].join('\n') + '\n',
       );
