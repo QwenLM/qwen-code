@@ -509,10 +509,14 @@ describe('getEnvironmentContext', () => {
 
   it('omits the local operating system for an execution environment', async () => {
     mockConfig.getExecutionEnvironment = vi.fn().mockReturnValue({});
+    mockConfig.getCliVersion = vi.fn().mockReturnValue('9.9.9');
 
     const parts = await getEnvironmentContext(mockConfig as Config);
 
     expectContains(parts[0].text, "Today's date is", 'Use workspace tools');
+    // The build running the session is local even when commands run remotely,
+    // so it survives the gating that drops the OS and shell lines.
+    expect(parts[0].text).toContain('Qwen Code version: 9.9.9');
     expect(parts[0].text).not.toContain('My operating system is:');
     // The command runs in the remote environment, not under the local shell.
     expect(parts[0].text).not.toContain('Shell commands run under:');
