@@ -114,9 +114,7 @@ function isUnconditionalExit(stmt: ts.Statement): boolean {
   );
 }
 
-function enclosingFunction(
-  node: ts.Node,
-): ts.FunctionLikeDeclaration | undefined {
+function enclosingFunction(node: ts.Node): ts.SignatureDeclaration | undefined {
   for (let cur = node.parent; cur; cur = cur.parent) {
     if (ts.isFunctionLike(cur)) {
       return cur;
@@ -127,7 +125,7 @@ function enclosingFunction(
 
 function enclosingWhileInFunction(
   node: ts.Node,
-  fn: ts.FunctionLikeDeclaration,
+  fn: ts.SignatureDeclaration,
 ): ts.WhileStatement | undefined {
   for (let cur = node.parent; cur && cur !== fn; cur = cur.parent) {
     if (ts.isFunctionLike(cur)) {
@@ -339,17 +337,21 @@ function ancestorBlocksInLoop(
 }
 
 function findReconnectRunner(): {
-  runnerFn: ts.FunctionLikeDeclaration;
+  runnerFn: ts.SignatureDeclaration;
+  waitCall: ts.CallExpression;
   reconnectLoop: ts.WhileStatement;
   loopBody: ts.Block;
   eventsCall: ts.CallExpression;
 } {
-  // Resolve the reconnect runner by its `while` loop that directly owns an
-  // `activeSession.events(...)` call, then scope uniqueness assertions to that
-  // runner so an unrelated call elsewhere in the 7,648-line provider does not
-  // break these pins.
+  // Select the reconnect runner among `while` loops owning an
+  // `activeSession.events(...)` call by the unique-in-runner presence of
+  // `waitForSessionEventStreamReconnect(...)`, the identifying trait of this
+  // retry loop. Unrelated streaming runners in other loops are not candidates.
+  // Uniqueness is then enforced on the selected runner rather than the whole
+  // file: a duplicate subscription or backoff wait inside it still turns red.
   const candidates: Array<{
-    runnerFn: ts.FunctionLikeDeclaration;
+    runnerFn: ts.SignatureDeclaration;
+    waitCall: ts.CallExpression;
     reconnectLoop: ts.WhileStatement;
     loopBody: ts.Block;
     eventsCall: ts.CallExpression;
@@ -364,8 +366,14 @@ function findReconnectRunner(): {
     if (!loop || !ts.isBlock(loop.statement)) {
       continue;
     }
+    const waitCalls = findCalls(fn, 'waitForSessionEventStreamReconnect');
+    if (waitCalls.length !== 1) {
+      continue;
+    }
+    const waitCall = waitCalls[0];
     candidates.push({
       runnerFn: fn,
+      waitCall,
       reconnectLoop: loop,
       loopBody: loop.statement,
       eventsCall: call,
@@ -376,25 +384,21 @@ function findReconnectRunner(): {
   const resolved = candidates[0];
   if (!resolved) {
     throw new Error(
-      'reconnect runner loop with activeSession.events not found',
+      'reconnect runner (while loop with activeSession.events and waitForSessionEventStreamReconnect) not found or ambiguous',
     );
   }
   expect(findCalls(resolved.runnerFn, 'activeSession.events').length).toBe(1);
+  expect(
+    enclosingWhileInFunction(resolved.waitCall, resolved.runnerFn) ===
+      resolved.reconnectLoop,
+  ).toBe(true);
   return resolved;
 }
 
 describe('reconnect superseded wiring', () => {
   it('returns from the post-backoff guard on the superseded predicate', () => {
-    const { runnerFn, reconnectLoop, loopBody, eventsCall } =
+    const { runnerFn, reconnectLoop, loopBody, eventsCall, waitCall } =
       findReconnectRunner();
-
-    const waitCalls = findCalls(runnerFn, 'waitForSessionEventStreamReconnect');
-    expect(waitCalls.length).toBe(1);
-    const waitCall = waitCalls[0];
-    expect(waitCall !== undefined).toBe(true);
-    if (!waitCall) {
-      return;
-    }
 
     // The wait call and its guard must sit directly in the reconnect loop of
     // the same runner function: hoisting either or both into an awaited helper
