@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import process from 'node:process';
 import eslint from '@eslint/js';
 import tseslint from 'typescript-eslint';
 import reactPlugin from 'eslint-plugin-react';
@@ -82,6 +83,10 @@ const filterDelegatedUnusedDisablesProcessor = {
     messages.filter((message) => !isDelegatedUnusedDisableDirective(message)),
   supportsAutofix: true,
 };
+
+// The previous glob matcher also treated backslashes as separators on Windows.
+const servePathSeparator =
+  process.platform === 'win32' ? String.raw`[/\\]` : '/';
 
 export default tseslint.config(
   {
@@ -173,7 +178,15 @@ export default tseslint.config(
         {
           patterns: [
             {
-              group: ['**/serve', '**/serve/**'],
+              // A `serve` path segment anywhere, except under the serve
+              // package's support/ directory: a module that serve needs moves
+              // there from the CLI and leaves a re-export at its old path,
+              // which for an acp-integration module is in this directory
+              // (#19476). A gitignore-style `!` negation cannot do this,
+              // because `**/serve` already excludes the parent directory.
+              // The dev loader resolves parent segments with either kind of
+              // separator and also decodes percent-encoded dots.
+              regex: String.raw`^(?!@qwen-code/serve/support/(?!(?:.*[/\\])?(?:\.|%2e){2}(?:[/\\]|$)))(?:.*${servePathSeparator})?serve(?:${servePathSeparator}.*)?$`,
               message:
                 'acp-integration must not import serve/ internals. Put shared, lifecycle-free logic in packages/cli/src/runtime/ instead (#8084).',
             },
