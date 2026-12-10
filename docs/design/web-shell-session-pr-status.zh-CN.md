@@ -72,7 +72,7 @@
 ## 涉及文件
 
 - `packages/web-shell/client/session-catalog/session-catalog-store.ts` 及其测试：新增按提交序号排序的 `peekSessionSummary` 和 `subscribeWorkspacePages`。
-- `packages/web-shell/client/hooks/use-session-pr-header-sync.ts` 及其测试：实现 workspace 目录预读、后台订阅、无倒退状态合并、standalone 刷新与轻量单会话刷新。
+- `packages/web-shell/client/hooks/use-session-pr-header-sync.ts` 及其测试：实现 workspace 目录预读、后台订阅、无倒退状态合并、standalone 刷新与轻量单会话刷新。同时承载 `restoreSessionStatusSummary`——`App.tsx` 的状态 effect 调用它完成会话载入时的恢复，使请求代际、逻辑会话键与 owner 守卫与它们保护的合并规则同处一个模块。
 - `packages/web-shell/client/customization.tsx`、`packages/web-shell/client/main.tsx` 与 `packages/web-shell/client/App.tsx`：在 `WebShellChatHeaderItem` 与 `ChatHeaderRenderInfo` 中纳入 `'sessionPr'`，接入 `useSessionPrHeaderSync`，按 `mainView === 'chat'`、`'sessionPr'` 与侧栏可见性门控内置顶栏 PR 展示，桌面折叠态走 `secondaryContent`，移动端走 `renderLeadingAction`（`App.module.css` 零改动）。
 - `packages/web-shell/client/components/ChatContextHeader.tsx` 及其 CSS/测试：支持宽布局标题旁的 `secondaryContent` 且不裁切焦点环，并在窄屏（`<= 420 px`）收紧水平内边距与按钮间距以保证 `320 px` 标题可读。
 - `packages/web-shell/client/components/SessionPrHeaderStatus.tsx` 及其 CSS/测试：实现移动端单图标按钮与优先级状态点、桌面折叠态共享优先级摘要胶囊、终态降噪样式、桌面 Popover 与紧凑底部 Sheet。
