@@ -11,6 +11,7 @@ import {
   MANAGED_SESSION_HEADER_SUBTYPE,
   MANAGED_SESSION_LIMITS,
   ManagedSessionRecordError,
+  createManagedSessionEventInterner,
   managedSessionEventsDigest,
   managedSessionKeysEqual,
   parseManagedSessionCommitMarker,
@@ -29,6 +30,20 @@ export class ManagedSessionCommitRejectedError extends ManagedSessionRecordError
     super(cause.message);
     this.cause = cause;
     this.name = 'ManagedSessionCommitRejectedError';
+  }
+}
+
+/**
+ * Store refused a commit because `(operation, commandId)` already exists in
+ * the durable command index with a different envelope (e.g., when retrying a
+ * command whose receipt was evicted from memory). The attempt was rolled back
+ * without mutating the journal, so the authority can resolve replay vs conflict
+ * via `lookupTransaction`.
+ */
+export class ManagedSessionIdempotencyConflictError extends ManagedSessionCommitRejectedError {
+  constructor(cause: Error) {
+    super(cause);
+    this.name = 'ManagedSessionIdempotencyConflictError';
   }
 }
 
@@ -105,6 +120,29 @@ export interface ManagedSessionCommitProof {
   readonly committedPrefixHash: string;
 }
 
+export interface ManagedSessionParkedTurn {
+  readonly promptId: string;
+  readonly wakeAt: number;
+  readonly approvalRevision?: number;
+  /** A wake-started Turn, which only the wake-recovery scan can resume. */
+  readonly owner?: 'wake';
+}
+
+/** What the wake pump would pick from the committed prefix at suspension. */
+export interface ManagedSessionWakeStamp {
+  /** Whether a deliverable wake input remains. */
+  readonly pending: boolean;
+  /** When the earliest deliverable wake input is due; 0 when one is due now. */
+  readonly dueAt: number;
+  /**
+   * Whether every unsettled run and owed cleanup of this prefix is a verified
+   * background hold. Only the writer can run that per-run evidence check, so
+   * the seal certifies it for the control plane's recovery view.
+   */
+  readonly backgroundHeld?: boolean;
+  readonly parkedTurn?: ManagedSessionParkedTurn;
+}
+
 /**
  * Physical writer for one Managed Session journal.
  *
@@ -115,6 +153,24 @@ export interface ManagedSessionCommitProof {
 export interface ManagedSessionJournalHandle
   extends ManagedSessionJournalReader {
   appendTransaction(records: readonly unknown[]): Promise<void>;
+  /**
+   * Reads committed events after `afterSequence` (up to `limit`) directly from
+   * the durable store. Present when the store can serve evicted events (such as
+   * settled `message.delta` records) on demand.
+   */
+  readCommittedEvents?(options: {
+    readonly afterSequence?: number;
+    readonly limit?: number;
+  }): Promise<readonly ManagedSessionEvent[]>;
+  /**
+   * Looks up one previously committed transaction by `(operation, commandId)`
+   * from the durable store's canonical command index. Present when the
+   * authority may bound ordinary in-memory transaction receipts.
+   */
+  lookupTransaction?(
+    operation: string,
+    commandId: string,
+  ): Promise<ManagedSessionCommittedTransaction | undefined>;
   /** Undefined means the store requires event-based activation renewal. */
   renewActivation?(request: {
     readonly activationId: string;
@@ -138,7 +194,14 @@ export interface ManagedSessionJournalHandle
       | 'BLOCKED_EXECUTION';
     readonly detailCode: string;
   }): Promise<void>;
-  seal(commit: ManagedSessionCommitProof): Promise<void>;
+  /**
+   * `wake` is a clean suspension's wake projection of the committed prefix
+   * it seals; a store that consumes it certifies that prefix's wake state.
+   */
+  seal(
+    commit: ManagedSessionCommitProof,
+    wake?: ManagedSessionWakeStamp,
+  ): Promise<void>;
   /**
    * True once the seal committed. A `seal()` rejection before that point
    * left the writer open and still able to append, so durability decisions
@@ -161,8 +224,26 @@ export interface ManagedSessionJournalStore {
 }
 
 export interface ManagedSessionResourceStore {
-  publish(kind: string, bytes: Buffer): Promise<ManagedSessionDurableRef>;
+  /**
+   * An explicit resourceId republishes bytes another owner already named
+   * (a worker-owned delivery entry carries its complete refs); omitting it
+   * mints a fresh identity.
+   *
+   * `nestedRefs`, when given, must be exactly the refs the commit closure
+   * would read from `bytes`. A store may use them instead of parsing those
+   * bytes, including when a later transaction commits the resource again, or
+   * ignore them.
+   */
+  publish(
+    kind: string,
+    bytes: Buffer,
+    resourceId?: string,
+    nestedRefs?: readonly ManagedSessionDurableRef[],
+  ): Promise<ManagedSessionDurableRef>;
   read(ref: ManagedSessionDurableRef): Promise<Buffer>;
+  readMessageBodies?(
+    refs: readonly ManagedSessionDurableRef[],
+  ): Promise<Buffer[]>;
 }
 
 export function managedSessionCommandKey(
@@ -222,8 +303,63 @@ export function scanManagedSessionJournal(
   const lines = text.split('\n');
   const tornTail = lines[lines.length - 1] !== '' ? 1 : 0;
   lines.pop();
+  return scanJournalLines(
+    lines.length,
+    (index) => {
+      const line = lines[index]!;
+      if (line === '') {
+        throw new ManagedSessionRecordError(
+          `session log line ${index + 1} is blank.`,
+        );
+      }
+      return {
+        byteLength: Buffer.byteLength(line, 'utf8'),
+        record: parseManagedSessionRecordJson(
+          line,
+          MANAGED_SESSION_LIMITS.maxEventBytes,
+        ),
+      };
+    },
+    sessionKey,
+    Buffer.byteLength(text, 'utf8'),
+    tornTail,
+  );
+}
 
+/** One complete journal line, already parsed by `parseManagedSessionRecordJson`. */
+export interface ManagedSessionJournalLine {
+  readonly record: unknown;
+  readonly byteLength: number;
+}
+
+/**
+ * The same scan over complete lines a reader has already parsed, so a reader
+ * that checked each transaction's records does not parse them again.
+ */
+export function scanManagedSessionJournalLines(
+  lines: readonly ManagedSessionJournalLine[],
+  sessionKey: ManagedSessionKey,
+): ManagedSessionJournalScan {
+  let bytes = 0;
+  for (const line of lines) bytes += line.byteLength + 1;
+  return scanJournalLines(
+    lines.length,
+    (index) => lines[index]!,
+    sessionKey,
+    bytes,
+    0,
+  );
+}
+
+function scanJournalLines(
+  count: number,
+  lineAt: (index: number) => ManagedSessionJournalLine,
+  sessionKey: ManagedSessionKey,
+  textBytes: number,
+  tornTail: number,
+): ManagedSessionJournalScan {
   let header: ManagedSessionHeader | undefined;
+  const intern = createManagedSessionEventInterner(sessionKey);
   const events: ManagedSessionEvent[] = [];
   const transactions = new Map<string, ManagedSessionCommittedTransaction>();
   let committed = 0;
@@ -237,18 +373,9 @@ export function scanManagedSessionJournal(
   let engineRecords = 0;
   let pending: ManagedSessionEvent[] = [];
 
-  for (let index = 0; index < lines.length; index++) {
-    const line = lines[index];
-    if (line === '') {
-      throw new ManagedSessionRecordError(
-        `session log line ${index + 1} is blank.`,
-      );
-    }
-    scanned += Buffer.byteLength(line, 'utf8') + 1;
-    const record = parseManagedSessionRecordJson(
-      line,
-      MANAGED_SESSION_LIMITS.maxEventBytes,
-    );
+  for (let index = 0; index < count; index++) {
+    const { record, byteLength } = lineAt(index);
+    scanned += byteLength + 1;
     if (
       record === null ||
       typeof record !== 'object' ||
@@ -288,9 +415,7 @@ export function scanManagedSessionJournal(
       // reader's own stricter header cap applies here: the value is
       // spec-pinned in managed-session-record-foundation.md, but no
       // shared contract or writer enforces it.
-      if (
-        Buffer.byteLength(line, 'utf8') > MANAGED_SESSION_LIMITS.maxHeaderBytes
-      ) {
+      if (byteLength > MANAGED_SESSION_LIMITS.maxHeaderBytes) {
         throw new ManagedSessionRecordError(
           `record exceeds ${MANAGED_SESSION_LIMITS.maxHeaderBytes} UTF-8 bytes.`,
         );
@@ -310,7 +435,7 @@ export function scanManagedSessionJournal(
       );
     }
     if (subtype === MANAGED_SESSION_EVENT_SUBTYPE) {
-      const event = parseManagedSessionEvent(body);
+      const event = parseManagedSessionEvent(body, intern);
       if (!managedSessionKeysEqual(event.sessionKey, sessionKey)) {
         throw new ManagedSessionRecordError(
           `session log line ${index + 1} belongs to a different session.`,
@@ -393,7 +518,7 @@ export function scanManagedSessionJournal(
     activation,
     committedBytes,
     headerBytes,
-    uncommittedBytes: Buffer.byteLength(text, 'utf8') - committedBytes,
+    uncommittedBytes: textBytes - committedBytes,
     uncommitted: pending.length + tornTail,
     foreignRecords,
     engineRecords,

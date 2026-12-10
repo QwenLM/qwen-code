@@ -2,10 +2,10 @@
 
 [English](2026-10-23-unified-agent-loop.md) | [简体中文](2026-10-23-unified-agent-loop.zh-CN.md)
 
-- **状态**：已在 #15343 中通过。headless（PR 1，#15369）、ACP（PR 2，#15509–#16190）、Ink TUI（PR 3，#16206–#16704）与 OpenTUI（PR 4，#16743–#16820）的迁移均已合入；各 surface 的默认开启按[迁移计划](#迁移计划)中的阶梯进行，headless 是第一个。PR 5（AgentCore）正在进行：5a（#16880）和 5b（#17035）已合入。其余步骤在 #17045 中跟踪。PR 6a（speculation 的模型轮，#17029）已合入。
+- **状态**：已在 #15343 中通过。headless（PR 1，#15369）、ACP（PR 2，#15509–#16190）、Ink TUI（PR 3，#16206–#16704）与 OpenTUI（PR 4，#16743–#16820）的迁移均已合入；各 surface 的默认开启按[迁移计划](#迁移计划)中的阶梯进行，headless 是第一个。PR 5（AgentCore）正在进行：5a（#16880）、5b（#17035）和 5c（#17059）已合入。其余步骤在 #17045 中跟踪；它留出的工作由后续 issue #17284 承载。PR 6a（speculation 的模型轮，#17029）已合入，PR 6b 记录了 speculation 保留自有工具步的决策（#17324），speculation 的模型轮也已默认运行在共享 loop 上（PR 6c 的翻转），Hosted Harness 的模型轮同样如此。headless、AgentCore 和 Ink TUI 已删除各自的当前 loop（第 5 步）。
 - **日期**：2026-10-23，基于 upstream `779a4d5d0d`。
 - **相关**：
-  - 跟踪 issue #15327，以及剩余步骤、灰度和能力台账的跟踪 issue #17045；
+  - 跟踪 issue #15327，剩余步骤、灰度和能力台账的跟踪 issue #17045，以及承载其留出工作的后续 issue #17284；
   - [Agent loop 能力台账](2026-11-15-loop-capability-ledger.zh-CN.md) —— 1.0 loop 的每项行为与 main 的对照，以及对 main 没有的部分的决定；
   - 早先的提案 #8775，它从 AgentCore 和 headless 入手；本设计把它的目标扩展到全部七份 loop，其中 AgentCore 这一步是 PR 5；
   - 对比各 loop 时发现的缺陷：#15324、#15325、#15326；
@@ -74,7 +74,7 @@ agent loop 指这样一个循环：发送提示、流式接收回复、执行模
 
 目标：
 
-- 在 `packages/core` 中只保留一份 loop 实现，涵盖模型轮、工具批、续发和带类型的结果，所有入口共用。
+- 在 `packages/core` 中只保留一份 loop 实现，涵盖模型轮、工具批、续发和带类型的结果。所有入口共用其模型轮；记录在案的保留自有决策会保留特化的工具步与循环（speculation、Hosted Harness）。
 - 通过一个设置分阶段、可选择地引入。设置关闭时，每个入口保留现有 loop，行为不变。
 - 只有当对拍测试证明某个入口的请求和输出都与它现有的 loop 一致（列出的差异除外），这个入口才算完成迁移。
 - 为 loop 层行为提供唯一的接入点，例如 hook、Mod、loop protection、记录和遥测。
@@ -217,7 +217,7 @@ if (config.isUnifiedAgentLoopEnabled('headless')) {
 
 现有 loop 作为 `else` 分支保留，在该设置存在期间不做重构。尚未迁移的入口忽略这个设置，设置的说明会列出它覆盖的入口。`qwen serve` 启动的 ACP 子进程读取同一份设置，所以对已迁移的 ACP 轮次，daemon 和 Web Shell 也会遵循这个设置。从 PR 2a 起，Web Shell 设置面板会列出这个设置。
 
-按入口解析已在 #17045（B 块）落地：环境变量指向该入口时优先，否则用被设置的显式设置，再否则用该入口的内置默认值（headless 和 Ink TUI 是 `true`，其他入口都是 `false`）。设置在运行时是三态——未设置与显式关闭不同——headless 的默认值翻转后，schema 不再有默认值；设置对话框对未设置值的第一次切换写入 `true`。解析规则与灰度阶梯见 `2026-11-12-loop-rollout-switches.md`。
+按入口解析已在 #17045（B 块）落地：环境变量指向该入口时优先，否则用被设置的显式设置，再否则用该入口的内置默认值（headless、ACP、两个 TUI 和 AgentCore 是 `true`，其他入口都是 `false`）。设置在运行时是三态——未设置与显式关闭不同——headless 的默认值翻转后，schema 不再有默认值；设置对话框对未设置值的第一次切换写入 `true`。解析规则与灰度阶梯见 `2026-11-12-loop-rollout-switches.md`。
 
 ### Headless 迁到共享 loop（PR 1）
 
@@ -245,20 +245,20 @@ if (config.isUnifiedAgentLoopEnabled('headless')) {
 
 PR 2 分步迁移 ACP。PR 2a 迁移全新用户 prompt 的模型轮：不是 retry、continue 或 restore，也不是 Goal、channel 或 Goal 提案审批轮次的 prompt（除 Goal 轮次由 PR 2c-3 迁移外，其余都由 PR 2c-2 迁移）。模型轮就是共享 loop 自己的 `runModelRound`：一次 `LlmClient.sendMessageStream` 调用，事件交给 ACP，终止事件变成停止原因。ACP 保留自己的工具步骤（`runToolCalls`、工具之后的下一条消息、daemon 工具循环守卫）以及轮次前后的全部逻辑。PR 2b 把这些轮次的工具批迁到 scheduler 上，PR 2c-1 把它们的 stop 点迁到 client 的链上。PR 2c-2 到 2c-4 再迁移其他轮次，因此 ACP 的每份 loop 主体只改动一次。
 
-| ACP 现在                                                                    | 设置开启后                                                                                                                                                                                      |
-| --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 通过 `#sendMessageStreamWithAutoCompression` 调用 `chat.sendMessageStream`  | 通过 `runModelRound` 调用 `LlmClient.sendMessageStream`：第一轮是 `UserQuery`，工具之后的一轮是 `ToolResult`，回复流式输出期间收到的输入是 `Steer`                                              |
-| 原始 chunk：文本、thought、usage、函数调用、工具调用准备                    | client 的事件：`Content`、带原始 `text` 的 `Thought`、`Finished` 上的 usage、带来源 `functionCall` 的 `ToolCallRequest`、`ToolCallPreparation`                                                  |
-| 经 message bus 触发 UserPromptSubmit                                        | `admitUserPrompt`，输入和时机都不变；第一轮应用这个结果，被拦截的 prompt 由这一轮报告，不发请求                                                                                                 |
-| 用户消息记录、todo 工作链和文件历史快照                                     | ACP 经 core 的 `recordUserTurn` 在原有边界写入自己的记录；第一轮通过 `userTurn` 携带 `promptId`，让 core 不再自行记录，并携带 todo 工作链和快照信息                                             |
-| 记忆召回、plan、arena 与 output-style 提醒、workflow intent、MessageDisplay | 由 client 处理                                                                                                                                                                                  |
-| 发送前压缩及其提示；session token 限制                                      | client 在发送过程中压缩，收到 `ChatCompressed` 时显示同样的提示；限制由 client 检查，报告方式不变（`max_tokens`）                                                                               |
-| 外部 Stop hook、它的上限和续发                                              | 仍由 ACP 的 Stop 循环处理，这个循环也负责 Todo Stop Guard 和当前轮次的后台结果；模型轮用 `stopHookRunByHost` 告知 client，直到 PR 2c-1 把 stop 点迁到 client 的链上                             |
-| 请求失败时的 StopFailure hook 和 429 映射                                   | 仍由 ACP 处理，流中的 `Error` 事件也一样，抛出的是 provider 原本抛出的错误                                                                                                                      |
-| 轮次结束后的托管记忆任务                                                    | 轮次按现有条件结束时由 ACP 通过 client 的 `runManagedAutoMemoryBackgroundTasks` 安排；PR 2c-1 之前，在 `stopHookRunByHost` 下 client 不安排，因为 ACP 的 Stop 循环还可能继续这个轮次            |
-| interaction span                                                            | ACP 开始和结束 span；模型轮通过 `interactionSpan` 传入供 client 加入                                                                                                                            |
-| daemon 工具循环守卫：每轮工具调用上限、重复调用、探索提醒                   | 由 client 处理（新 prompt 的工具批自 PR 2b 起，所有会话种类自 PR 2d 起，该 PR 删除了 `toolLoopGuardsByHost`）；ACP 只保留别处没有的停止作为自己的策略                                           |
-| 没有内容和 thought 循环启发式检测，也没有会话轮数上限                       | `model.skipLoopDetection` 为 false 时启用 client 的内容和 thought 启发式检测，它的 `LoopDetected` 以循环为由拒绝这个 prompt（`LOOP_DETECTED`）；`MaxSessionTurns` 以 `max_turn_requests` 结束它 |
+| ACP 现在                                                                    | 设置开启后                                                                                                                                                                                                                                           |
+| --------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 通过 `#sendMessageStreamWithAutoCompression` 调用 `chat.sendMessageStream`  | 通过 `runModelRound` 调用 `LlmClient.sendMessageStream`：第一轮是 `UserQuery`，工具之后的一轮是 `ToolResult`，回复流式输出期间收到的输入是 `Steer`                                                                                                   |
+| 原始 chunk：文本、thought、usage、函数调用、工具调用准备                    | client 的事件：`Content`、带原始 `text` 的 `Thought`、`Finished` 上的 usage、带来源 `functionCall` 的 `ToolCallRequest`、`ToolCallPreparation`                                                                                                       |
+| 经 message bus 触发 UserPromptSubmit                                        | `admitUserPrompt`，输入和时机都不变；第一轮应用这个结果，被拦截的 prompt 由这一轮报告，不发请求                                                                                                                                                      |
+| 用户消息记录、todo 工作链和文件历史快照                                     | ACP 经 core 的 `recordUserTurn` 在原有边界写入自己的记录；第一轮通过 `userTurn` 携带 `promptId`，让 core 不再自行记录，并携带 todo 工作链和快照信息                                                                                                  |
+| 记忆召回、plan、arena 与 output-style 提醒、workflow intent、MessageDisplay | 由 client 处理                                                                                                                                                                                                                                       |
+| 发送前压缩及其提示；session token 限制                                      | client 在发送过程中压缩，收到 `ChatCompressed` 时显示同样的提示；限制由 client 检查，报告方式不变（`max_tokens`）                                                                                                                                    |
+| 外部 Stop hook、它的上限和续发                                              | 仍由 ACP 的 Stop 循环处理，这个循环也负责 Todo Stop Guard 和当前轮次的后台结果；模型轮用 `stopHookRunByHost` 告知 client，直到 PR 2c-1 把 stop 点迁到 client 的链上                                                                                  |
+| 请求失败时的 StopFailure hook 和 429 映射                                   | 仍由 ACP 处理，流中的 `Error` 事件也一样，抛出的是 provider 原本抛出的错误                                                                                                                                                                           |
+| 轮次结束后的托管记忆任务                                                    | 轮次按现有条件结束时由 ACP 通过 client 的 `runManagedAutoMemoryBackgroundTasks` 安排；PR 2c-1 之前，在 `stopHookRunByHost` 下 client 不安排，因为 ACP 的 Stop 循环还可能继续这个轮次                                                                 |
+| interaction span                                                            | ACP 开始和结束 span；模型轮通过 `interactionSpan` 传入供 client 加入                                                                                                                                                                                 |
+| daemon 工具循环守卫：每轮工具调用上限、重复调用、探索提醒                   | 由 client 处理（新 prompt 的工具批自 PR 2b 起，所有会话种类自 PR 2d 起，该 PR 删除了 `toolLoopGuardsByHost`）；ACP 只保留别处没有的停止作为自己的策略。重复调用守卫和探索提醒后来已移除（[移除循环检测](2026-11-25-remove-loop-detection.zh-CN.md)） |
+| 没有内容和 thought 循环启发式检测，也没有会话轮数上限                       | `model.skipLoopDetection` 为 false 时启用 client 的内容和 thought 启发式检测，它的 `LoopDetected` 以循环为由拒绝这个 prompt（`LOOP_DETECTED`）；`MaxSessionTurns` 以 `max_turn_requests` 结束它                                                      |
 
 这一步对 core 的改动都是增量的，不使用它们的调用方不受影响：
 
@@ -370,7 +370,7 @@ prompt 循环里的共享模型轮改为三个循环共用的方法。prompt 循
 
 #17045 的第 3 步让 ACP 轮次的每次模型请求和它的工具批在一次 `runAgentLoop` 调用中运行，prompt、Goal、cron 和后台通知轮次都是如此，与两个 TUI 相同。同时开启 `experimental.eventBusAgentLoop` 时，调用走事件总线内核。轮次仍通过会话的回调报告每个事件，之后做什么仍由轮次决定。工具批在 `onRoundEnd` 中等待，直到轮次交出会话的调度器、历史中已应答的调用、这一批自己的工具 signal、启动检查和结果回调；与之前相同，工具批自己记录它的结果。轮次如果在交接之前离开（因为模型轮结束了轮次，或轮次被取消），就在它的 `finally` 中关闭这一轮的调用，工具批随之跳过。工具批的工具在交接时的 async 上下文中运行，其中带有轮次的 prompt ID、todo 工作链和整轮模型覆盖。模型轮仍在排队输入会中止的 signal 下运行：排队输入会截断响应，或在 stop 点把轮次留给会话。内核把这两种情况都当作取消，模型轮的结束方式与过程式 loop 相同，都在上限之内。这个 signal 只在没有调用的响应前后中止，所以工具批运行时它只会随轮次一起中止，只有被取消的轮次的工具批才可能触及上限。被 UserPromptSubmit 拦下的 prompt 的第一轮不发送任何内容，也在它自己的一次调用中运行。从 PR 2d 起，带 live tools 的会话和只读的 Agent Host 会话也走共享工具批。ACP 对拍套件把每个场景在两个设置都开启时再跑一次，并按 prompt ID 把事件总线适配器的日志与会话的轮次对应起来。
 
-取消达到内核的收尾上限时，ACP 对已结算的工具响应应用输出预算，并只记录一次。这条路径使用已有的输出和恢复文件。尚未完成的调用由现有的历史修复处理。客户端恢复读取后，已结算调用的工具卡片更新可以继续发送。即使这些更新或审批处理仍在等待，ACP 也会释放轮次。
+Managed 会话之外，内核上被取消的轮次会越过收尾上限等待正在执行的工具批，和过程式 loop 一样，这样批内工具仍在运行时下一条提示不会开始。取消仍然达到收尾上限时（例如在 Managed 会话中），ACP 对已结算的工具响应应用输出预算，并只记录一次。这条路径使用已有的输出和恢复文件。尚未完成的调用由现有的历史修复处理。客户端恢复读取后，已结算调用的工具卡片更新可以继续发送。即使这些更新或审批处理仍在等待，ACP 也会释放轮次。
 
 ### Ink TUI 迁到共享 loop（PR 3）
 
@@ -439,7 +439,9 @@ Ctrl+Y 的重试已经走共享轮次，并从 PR 3b-2b 起等待自己的工具
 
 PR 3c-2 覆盖 TUI 自己发起的轮次：Goal 的续发、后台任务的通知、cron 触发和 teammate 的报告。每一种都是 TUI 的空闲调度以自己的发送类型发起的一次 `submitQuery` 调用，因此都已经走共享轮次和共享工具批，并且从 PR 3c-1 起由轮次发出工具批之后接着的那一轮。这些轮次外围的调度仍归 TUI，和其他入口一样。PR 3c-2 在 Ink 对拍套件中为每种轮次加入一个场景，轮次里都有一个工具批。这些场景无需改动即通过，因此 TUI 的代码不变。
 
-#17045 的第 3 步让 Ink TUI 的每次模型请求和工具批在一次 `runAgentLoop` 调用中运行，与 OpenTUI 相同。同时开启 `experimental.eventBusAgentLoop` 时，调用走事件总线内核。轮次仍通过处理器的回调报告每个事件，这一轮的调用如何处理仍由处理器决定：重复的重放会停止轮次，只有重放的回复由 TUI 自己应答，其余回复作为共享工具批运行。工具批在 `onRoundEnd` 中等待，直到处理器交出调度器、历史中已应答的调用和结果回调；处理器如果什么也不交出（因为它结束了轮次，或自己应答了重放），就把这一轮留给调用方，由调用方关闭它并跳过工具批，重放也不处理。模型轮在 Esc 中止的 signal 下运行，工具批的工具在轮次的 signal 下运行，Goal 轮次被抢占时也会中止后者，与之前相同。TUI 对拍套件把每个 Ink 场景在两个设置都开启时再跑一次，包括 TUI 自己发起的轮次，并按 prompt ID 把事件总线适配器的日志与 TUI 的轮次对应起来。
+#17045 的第 3 步让 Ink TUI 的每次模型请求和工具批在一次 `runAgentLoop` 调用中运行，与 OpenTUI 相同。同时开启 `experimental.eventBusAgentLoop` 时，调用走事件总线内核。轮次仍通过处理器的回调报告每个事件，这一轮的调用如何处理仍由处理器决定：重复的重放会停止轮次，只有重放的回复由 TUI 自己应答，其余回复作为共享工具批运行。工具批在 `onRoundEnd` 中等待，直到处理器交出调度器、历史中已应答的调用和结果回调；处理器如果什么也不交出（因为它结束了轮次，或自己应答了重放），就把这一轮留给调用方，由调用方关闭它并跳过工具批，重放也不处理。模型轮在 Esc 中止的 signal 下运行，工具批的工具在轮次的 signal 下运行，Goal 轮次被抢占时也会中止后者，与之前相同。TUI 对拍套件还在两个设置都开启时运行每个 Ink 场景，包括 TUI 自己发起的轮次，并按 prompt ID 把事件总线适配器的日志与 TUI 的轮次对应起来。
+
+第 5 步删除 Ink TUI 的当前 loop：每个模型轮都在共享 loop 上运行，`experimental.unifiedAgentLoop` 对这个 TUI 不再生效。工具调度器自己的完成回调保留下来，用于人发起的工具，以及 loop 放弃的工具批的迟到结果。loop 只在轮次被取消时放弃工具批，所以这些结果在历史中应答各自的调用（去重，或替换修复时补的占位符），不会再发起新的一轮。删除之前，hook 的单元测试已经迁到内核上的共享 loop（#19406、#19508）。
 
 ### OpenTUI 迁到共享 loop（PR 4）
 
@@ -483,7 +485,7 @@ PR 4c 覆盖轮次的其余部分。实时轮次已经会发出工具批接着�
 
 因此轮次的代码不变。PR 4c 在共享路径上为这些情况加入单测；新轮次和重试用例对照两条路径，其余用例只检查共享路径。对拍套件已经在 OpenTUI 上运行它的重试场景和工具运行期间排队输入的场景。
 
-#17045 的第 3 步让 OpenTUI 的每次模型请求和工具批在一次 `runAgentLoop` 调用中运行。同时开启 `experimental.eventBusAgentLoop` 时，调用走事件总线内核。轮次逐个读取事件，并自行驱动下一轮。两种循环实现都会把本轮的调用和停止原因传给 `onRoundEnd`，并等待它返回。OpenTUI 通知调用方模型流已结束，再等待交接调度器。交接后才开始处理工具批，包括重放和结果收尾。交接前关闭轮次会跳过整个工具批。重试续发在工具批开始前把已配对的结果加入重放记账。TUI 对拍套件比较两种循环，并根据事件总线适配器的日志和 prompt ID 验证 OpenTUI 轮次。
+#17045 的第 3 步让 OpenTUI 的每次模型请求和工具批在一次 `runAgentLoop` 调用中运行。同时开启 `experimental.eventBusAgentLoop` 时，调用走事件总线内核。轮次逐个读取事件，并自行驱动下一轮。两种循环实现都会把本轮的调用和停止原因传给 `onRoundEnd`，并等待它返回。OpenTUI 通知调用方模型流已结束，再等待交接调度器。交接后才开始处理工具批，包括重放和结果收尾。交接前关闭轮次会跳过整个工具批。重试续发在工具批开始前把已配对的结果加入重放记账。TUI 对拍套件比较两种循环，并根据事件总线适配器的日志和 prompt ID 验证 OpenTUI 轮次。在内核上，被取消的轮次会越过截止时间等待正在运行的工具批，与过程式 loop 相同，因此下一条 prompt 不会在工具批的工具仍在运行时开始。
 
 ### AgentCore 迁到共享 loop（PR 5）
 
@@ -519,7 +521,7 @@ PR 5b 把一轮的调用作为 loop 的 `runToolBatch` 的一个工具批，在 
 
 scheduler 及其事件、审批和 hook 仍是 agent 自己的，因此延后审批照旧恢复 agent 的四个 async-local 上下文帧。工具批不记录结果，因为结果进入 agent 的 chat，而不是会话记录。它保留被中止的工具批的结果，让运行像现在一样在下一轮的中止检查处结束。流中重复的调用 ID 仍只运行并应答一次。headless 套件在调试日志中统计共享 loop 上的子代理工具批，TUI 套件在 TUI 中应答子代理的审批。
 
-PR 5c 让每一轮，即它的模型请求和工具批，在一次 `runAgentLoop` 调用中运行，调用在工具批之后返回，与 headless 主轮次逐轮运行的方式相同。开启 `experimental.eventBusAgentLoop` 时，AgentCore 使用事件总线内核。OpenTUI 是继 headless 和 AgentCore 后的第三个入口。轮与轮之间仍由 agent 自己驱动：在结果之后加入父 agent 的消息、循环提醒和按结果判断的循环守卫、等待和要求最终结果，以及把停止映射到 `terminateMode`。把整个运行交给 loop、不再自己驱动，留给 #17045 的后续 issue。loop 的选项有如下变化，过程式路径和事件总线路径都支持：
+PR 5c 让每一轮，即它的模型请求和工具批，在一次 `runAgentLoop` 调用中运行，调用在工具批之后返回，与 headless 主轮次逐轮运行的方式相同。开启 `experimental.eventBusAgentLoop` 时，AgentCore 使用事件总线内核。OpenTUI 是继 headless 和 AgentCore 后的第三个入口。轮与轮之间仍由 agent 自己驱动：在结果之后加入父 agent 的消息、循环提醒和按结果判断的循环守卫、等待和要求最终结果，以及把停止映射到 `terminateMode`。把整个运行交给 loop、不再自己驱动，留给 #17045 的后续 issue #17284。loop 的选项有如下变化，过程式路径和事件总线路径都支持：
 
 - `runAgentLoop` 接收工具批选项 `keepCancelledResults`、`deferRecording` 和 `duplicateStateForCall`，并按调用返回工具批的结果；
 - 它可以用 `ModelRoundSource` 代替 client；在轮次来源上运行的 loop，其调用不计入会话的工具调用数；
@@ -533,7 +535,7 @@ PR 5c 让每一轮，即它的模型请求和工具批，在一次 `runAgentLoop
 | 流结束后发出这一轮的文本、计数、检查时间上限并记录用量       | 在 `onRoundEnd` 中做同样的事；超过时间上限时它停止 loop，工具批不再运行                      |
 | 它的工具步骤把这一轮的调用作为一个 `runToolBatch` 工具批运行 | 同一个工具批在这次调用中运行，调用返回它的结果                                               |
 
-headless 套件把每个子代理场景在两个设置都开启时再跑一次，并与共享 loop 上的运行比较；调试日志会标出跑在内核上的每个子代理轮次。agent 工具步骤和运行的单元测试覆盖当前 loop、共享 loop 和内核三种情况。
+headless 套件把每个子代理场景在两个设置都开启时再跑一次，并与共享 loop 上的运行比较；调试日志会标出跑在内核上的每个子代理轮次。agent 工具步骤和运行的单元测试覆盖共享 loop 和内核；在 AgentCore 删除当前 loop 之前，它们也覆盖当前 loop。
 
 ### speculation 迁到共享 loop（PR 6）
 
@@ -548,7 +550,7 @@ speculation 的 `runSpeculativeLoop`（`speculation.ts`）在用户确认前，�
 | 无 name 的 function call 被丢弃                       | 同样丢弃：守卫读原始 name，而非 `Turn` 的 `undefined_tool_name` 占位 |
 | 请求不带 abort 信号；取消时返回迭代器                 | 请求带上 abort 信号，取消同时中止在飞请求                            |
 
-`speculation.test.ts` 的单元套件以设置开/关各跑一次纯文本轮、单调用、双调用批与 thought part，比较所得的历史、工具执行与状态；分支标记钉住共享轮仅在开启设置时运行。事件接缝测试覆盖全新重试、不带标志的重试、续传重试、模型回退、失败请求（两臂均 aborted 且清理 overlay）、无 name 调用、无 id 调用、双文本 part 的 chunk，以及请求体（先是建议、后是工具结果）、prompt id 与 abort 信号。speculation 目前在集成对拍套件中尚无条目；该运行在其准备默认开启时加入。
+`speculation.test.ts` 的单元套件以设置开/关各跑一次纯文本轮、单调用、双调用批与 thought part，比较所得的历史、工具执行与状态；分支标记钉住共享轮仅在开启设置时运行。事件接缝测试覆盖全新重试、不带标志的重试、续传重试、模型回退、失败请求（两臂均 aborted 且清理 overlay）、无 name 调用、无 id 调用、双文本 part 的 chunk，以及请求体（先是建议、后是工具结果）、prompt id 与 abort 信号。speculation 在集成对拍套件中没有条目：它的门槛是单元对拍套件（[PR 6b 决策](2026-11-15-speculation-tool-step.zh-CN.md)，#17324）。
 
 ## 迁移计划
 
@@ -601,7 +603,6 @@ PR 6b 是 speculation 的工具步决策（保留自有工具步）；PR 6c 是�
 
 - 该设置已在正式版中发布；
 - 在设置开启的情况下运行该入口集成测试的 nightly 组，已在 main 上连续通过 14 晚，其中至少 7 晚在该入口最后一次修改其共享路径（修复除外）之后；
-- 它的对拍测试在不重试的情况下连续通过 20 次，因为 nightly 组会重试失败的测试；
 - 该入口在[宿主自持的发送选项](#宿主自持的发送选项)中没有未关闭的行；
 - release notes 列出了它在[兼容性](#兼容性)中的有意差异，以及切回的方法；
 - 对 AgentCore 和 ACP，[Managed 任务](2026-11-14-managed-loop-ci.zh-CN.md)在设置开启时通过。
@@ -609,16 +610,15 @@ PR 6b 是 speculation 的工具步决策（保留自有工具步）；PR 6c 是�
 第 4 步需要：
 
 - 在两个设置都开启的情况下运行该入口集成测试的 nightly 组，自它的第 3 步以及内核的取消和有界收尾合入（#17145）以来连续通过 7 晚；
-- 它的对拍测试在比较内核开和关时，不重试连续通过 20 次；
 - 对 AgentCore 和 ACP，Managed 任务在两个设置都开启时通过。
 
-删除要在它所跟随的默认值修改之后等 14 天：一个入口的第 5 步在它的第 2 步之后；所有入口都完成第 5 步、且第 4 步都已开启满 14 天之后，再删除分开调用的模型轮和工具批、`runAgentLoop` 的过程式路径，以及两个设置。有归因于新路径的回归未关闭时，删除不合入。在一个入口完成第 5 步之前，把 `experimental.unifiedAgentLoop` 设为 `false` 可以让它回到现有 loop。
+删除要在它所跟随的默认值修改之后等 14 天：一个入口的第 5 步在它的第 2 步之后；所有入口都完成第 5 步、且第 4 步都已开启满 14 天之后，再删除分开调用的模型轮和工具批、`runAgentLoop` 的过程式路径，以及两个设置。有归因于新路径的回归未关闭时，删除不合入。在一个入口完成第 5 步之前，把 `experimental.unifiedAgentLoop` 设为 `false` 可以让它回到现有 loop。有记录在案的保留自有决策的入口只删除其迁移所替换的路径：speculation 的第 5 步删除其现有模型轮，而非其投机循环或工具步（见 [PR 6b 决策](2026-11-15-speculation-tool-step.zh-CN.md)）。
 
 ## 对拍测试
 
 `integration-tests/fake-openai-server.ts` 已经会记录每个请求体。
 
-**运行方式。** 对拍测试把每个脚本化场景在同一入口上跑两次：一次强制关闭共享 loop，一次强制开启——ACP 与 TUI 套件按臂把 `QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP` 设为 `0` 和 `1`，headless 套件按臂强制设置——因此某个入口的默认值开启后，off 臂不会跑到新路径上。比较两样东西：
+**运行方式。** 对拍测试把每个脚本化场景在同一入口上跑两次：一次强制关闭共享 loop，一次强制开启——ACP 与 TUI 套件按臂把 `QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP` 设为 `0` 和 `1`，headless 套件的当前 loop 已删除，改为比较内核关闭和开启——因此某个入口的默认值开启后，off 臂不会跑到新路径上。比较两样东西：
 
 - 模型看到的请求序列，比较前去掉时间戳、日期提醒、各类 id 和耗时；
 - 入口的输出：headless 是 stream-json 帧；ACP 是 `session/update` 通知和每个 prompt 的停止原因，但不含按自己时机到达的 `available_commands_update`。
@@ -651,7 +651,7 @@ PR 6b 是 speculation 的工具步决策（保留自有工具步）；PR 6c 是�
 - 在一次响应中，子代理在一次读取之外调用了它不能使用的工具（PR 5b）；
 - 模型失败的子代理。
 
-从 PR 5c 起，每个子代理场景还会在开启 `experimental.eventBusAgentLoop` 时运行，并且必须与共享 loop 上的运行一致。现在每个 headless 场景都会这样运行：两个设置都开启的运行必须与共享 loop 上的运行一致，事件总线适配器的调试标记必须为主会话的每一轮记下一次 `runAgentLoop` 调用；不开内核的两次运行不能有这条标记。
+从 PR 5c 起，每个子代理场景还会在开启 `experimental.eventBusAgentLoop` 时运行，并且必须与共享 loop 上的运行一致。现在每个 headless 场景都会这样运行：两个设置都开启的运行必须与共享 loop 上的运行一致，事件总线适配器的调试标记必须为主会话的每一轮记下一次 `runAgentLoop` 调用；不开内核的那次运行不能有这条标记。headless 删除当前 loop 后，套件不再在关闭共享 loop 时运行场景，所以子代理场景也不再比较 AgentCore 的当前 loop。AgentCore 随后也删除了当前 loop，因此在 ACP 和 TUI 套件关闭共享 loop 的那次运行里，会话的子代理也跑共享 loop。
 
 **ACP 场景**（`integration-tests/cli/acp-agent-loop-parity.test.ts`）：
 
@@ -674,7 +674,7 @@ PR 6b 是 speculation 的工具步决策（保留自有工具步）；PR 6c 是�
 
 续发请求在现有 loop 上使用自己的 prompt id，在共享 loop 上沿用这一轮的 prompt id；对拍测试把两者视为相同。
 
-**TUI 场景**（`integration-tests/interactive/tui-agent-loop-parity.test.ts`）。`QWEN_E2E_RENDERER` 选定的 TUI（Ink 或 OpenTUI）在伪终端里对着假服务器运行。测试比较两次运行实际发送的请求体（包括 system prompt、提供的工具和每条消息的 `reasoning_content`）以及会话的聊天记录（包括 usage）。它还检查每次运行的请求数，并通过 debug 日志确认只有开启设置的那次运行在共享 loop 上发送模型轮、运行工具批，且数目等于场景规定的数目。对于既不发送也不记录任何内容的场景（例如被拦截的 prompt），改为检查每次运行最后屏幕上的提示；除此之外不比较屏幕，因为屏幕按定时器重绘：
+**TUI 场景**（`integration-tests/interactive/tui-agent-loop-parity.test.ts`）。`QWEN_E2E_RENDERER` 选定的 TUI（Ink 或 OpenTUI）在伪终端里对着假服务器运行。测试比较两次运行实际发送的请求体（包括 system prompt、提供的工具和每条消息的 `reasoning_content`）以及会话的聊天记录（包括 usage）。它还检查每次运行的请求数，并通过 debug 日志确认只有开启设置的那次运行在共享 loop 上发送模型轮、运行工具批，且数目等于场景规定的数目。Ink TUI 删除当前 loop 之后，Ink 场景只在共享 loop 和内核上运行；OpenTUI 仍保留关闭设置的那次运行。对于既不发送也不记录任何内容的场景（例如被拦截的 prompt），改为检查每次运行最后屏幕上的提示；除此之外不比较屏幕，因为屏幕按定时器重绘：
 
 - 纯文本，以及带 thought 的流式文本；
 - 先有 thought 再调用工具，第二个请求会回传这段 reasoning；
@@ -795,13 +795,13 @@ PR 6b 是 speculation 的工具步决策（保留自有工具步）；PR 6c 是�
 
 | 指标                                         | 现在                                      | 目标 |
 | -------------------------------------------- | ----------------------------------------- | ---- |
-| agent loop 实现数                            | 7 份，另加 headless 与 ACP 内部的额外副本 | 1    |
+| agent loop 实现数                            | 7 份，另加 headless 与 ACP 内部的额外副本 | 3    |
 | 直接调用 `LlmChat.sendMessageStream` 的 loop | 3                                         | 0    |
 | 在 `turn.ts` 之外解析流式 chunk 的 loop      | 3                                         | 0    |
-| 调用 `finalizeToolResponses` 的 loop         | 6                                         | 1    |
-| 会话轮数上限的算法                           | 3                                         | 1    |
+| 调用 `finalizeToolResponses` 的 loop         | 6                                         | 2    |
+| 会话轮数上限的算法                           | 3                                         | 2    |
 
-这些目标假设全部入口完全迁移。保留自有的决策会留下特化副本：speculation 保留其投机循环与自己的 `finalizeToolResponses` 调用（`speculation.ts:607`；见 [PR 6b 决策](2026-11-15-speculation-tool-step.zh-CN.md)），Hosted Harness 保留其 journal 化循环与工具步（见[迁移评估](2026-11-14-hosted-harness-loop-evaluation.zh-CN.md)）。因此「agent loop 实现数」与「调用 `finalizeToolResponses` 的 loop」最终为共享实现加上这些决策保留的副本（speculation 的 finalizer 与共享批在 `agent-loop.ts:715` 的调用并存）；确切数字由 follow-up #17284 调和。
+这些目标假设全部入口完全迁移。保留自有的决策会留下特化副本：speculation 保留其投机循环与自己的 `finalizeToolResponses` 调用（`speculation.ts:607`；见 [PR 6b 决策](2026-11-15-speculation-tool-step.zh-CN.md)），Hosted Harness 保留其 journal 化循环与工具步（见[迁移评估](2026-11-14-hosted-harness-loop-evaluation.zh-CN.md)）。因此「agent loop 实现数」与「调用 `finalizeToolResponses` 的 loop」最终为共享实现加上这些决策保留的副本（speculation 的 finalizer 与共享批在 `agent-loop.ts:715` 的调用并存）；上表目标列已按这些副本计数，其中轮数上限一行保留 Hosted 外层循环的公式与调和后的公式并存（见[迁移评估](2026-11-14-hosted-harness-loop-evaluation.zh-CN.md)）。
 
 ## 待定问题
 
@@ -813,3 +813,4 @@ PR 6b 是 speculation 的工具步决策（保留自有工具步）；PR 6c 是�
 
 - 会话层调度：用同一处逻辑决定通知、cron、Goal 轮次或 teammate 消息何时启动一轮 loop。
 - Hosted Harness 评估：它写日志的调度是否可以变成符合同一 `schedule` 契约的 scheduler。已由[迁移评估](2026-11-14-hosted-harness-loop-evaluation.md)回答：journal 化派发保留，仅模型轮可迁到共享轮。
+- #17045 留出的工作——整轮交给 loop、流式派发、speculation 的门控步骤与调和项、能力台账行：由其后续 issue #17284 跟踪。

@@ -1,4 +1,7 @@
-import { nextFireTime, parseCron } from '@qwen-code/qwen-code-core';
+import {
+  nextFireTime,
+  parseCron,
+} from '@qwen-code/qwen-code-core/utils/cronParser.js';
 import type {
   ChannelLoopController,
   ChannelLoopStore,

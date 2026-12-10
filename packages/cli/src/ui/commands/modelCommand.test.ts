@@ -9,6 +9,7 @@ import { modelCommand, isPickerOnlyModelInvocation } from './modelCommand.js';
 import { type CommandContext } from './types.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 import { SettingScope } from '../../config/settings.js';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
 import {
   AuthType,
   type ContentGeneratorConfig,
@@ -24,14 +25,26 @@ function createMockConfig(
 ): Partial<Config> {
   return {
     getContentGeneratorConfig: vi.fn().mockReturnValue(contentGeneratorConfig),
+    getVisionBridgeTimeoutMs: vi.fn().mockReturnValue(undefined),
   };
 }
 
 function createMockSettings(setValue = vi.fn()): Partial<LoadedSettings> {
+  const user = { settings: {}, originalSettings: {} };
+  const workspace = { settings: {}, originalSettings: {} };
   return {
     merged: {},
-    user: { settings: {} },
-    workspace: { settings: {} },
+    user,
+    workspace,
+    system: { settings: {}, originalSettings: {} },
+    systemDefaults: { settings: {}, originalSettings: {} },
+    forScope: (scope: SettingScope) =>
+      scope === SettingScope.Workspace
+        ? workspace
+        : scope === SettingScope.User
+          ? user
+          : { settings: {}, originalSettings: {} },
+    recomputeMerged: vi.fn(),
     isTrusted: false,
     setValue,
   } as unknown as Partial<LoadedSettings>;
@@ -99,7 +112,7 @@ describe('modelCommand', () => {
     'should keep dual-role models eligible for --%s completion',
     async (mode) => {
       mockContext.services.config = {
-        getAvailableModels: vi.fn().mockReturnValue([
+        getAllConfiguredModels: vi.fn().mockReturnValue([
           {
             id: 'qwen-dual-role',
             authType: AuthType.USE_OPENAI,
@@ -117,9 +130,33 @@ describe('modelCommand', () => {
     },
   );
 
+  it.each(['image', 'voice'] as const)(
+    'completes subscription %s scenes without exposing them as main models',
+    async (scene) => {
+      const model = {
+        id: `qwen-${scene}`,
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        subscriptionChatModel: false,
+        subscriptionScenes: [scene],
+        ...(scene === 'image'
+          ? { imageOnly: true, supportsImageGeneration: true }
+          : { voiceOnly: true }),
+      };
+      mockContext.services.config = {
+        getAvailableModels: vi.fn().mockReturnValue([]),
+        getAllConfiguredModels: vi.fn().mockReturnValue([model]),
+      } as unknown as Config;
+
+      expect(
+        await modelCommand.completion!(mockContext, `--${scene} qwen`),
+      ).toEqual([model.id]);
+      expect(await modelCommand.completion!(mockContext, 'qwen')).toEqual([]);
+    },
+  );
+
   it('should complete compaction-eligible models for --compaction flag', async () => {
     mockContext.services.config = {
-      getAvailableModels: vi.fn().mockReturnValue([
+      getAllConfiguredModels: vi.fn().mockReturnValue([
         {
           id: 'qwen-max',
           authType: AuthType.USE_OPENAI,
@@ -228,21 +265,6 @@ describe('modelCommand', () => {
     const mockConfig = createMockConfig({
       model: 'test-model',
       authType: 'UNSUPPORTED_AUTH_TYPE' as AuthType,
-    });
-    mockContext.services.config = mockConfig as Config;
-
-    const result = await modelCommand.action!(mockContext, '');
-
-    expect(result).toEqual({
-      type: 'dialog',
-      dialog: 'model',
-    });
-  });
-
-  it('should handle undefined auth type', async () => {
-    const mockConfig = createMockConfig({
-      model: 'test-model',
-      authType: undefined,
     });
     mockContext.services.config = mockConfig as Config;
 
@@ -1688,7 +1710,8 @@ describe('modelCommand', () => {
       type: 'message',
       messageType: 'info',
       content:
-        'Current vision model: qwen-vl-max (https://vision.example.com/v1)\nUse "/model --vision <model-id>" to set the vision bridge model.',
+        'Current vision model: qwen-vl-max (https://vision.example.com/v1)\nUse "/model --vision <model-id>" to set the vision bridge model.' +
+        '\nVision bridge timeout: 30s (default)\nUse "/model --vision --timeout <seconds>" to change it.',
     });
   });
 
@@ -1716,7 +1739,8 @@ describe('modelCommand', () => {
       type: 'message',
       messageType: 'info',
       content:
-        'Current vision model: qwen-vl-max (https://vision.example.com/v1)\nUse "/model --vision <model-id>" to set the vision bridge model.',
+        'Current vision model: qwen-vl-max (https://vision.example.com/v1)\nUse "/model --vision <model-id>" to set the vision bridge model.' +
+        '\nVision bridge timeout: 30s (default)\nUse "/model --vision --timeout <seconds>" to change it.',
     });
   });
 
@@ -1771,7 +1795,318 @@ describe('modelCommand', () => {
       type: 'message',
       messageType: 'info',
       content:
-        'Current vision model: \\0https://vision.example.com/v1\nUse "/model --vision <model-id>" to set the vision bridge model.',
+        'Current vision model: \\0https://vision.example.com/v1\nUse "/model --vision <model-id>" to set the vision bridge model.' +
+        '\nVision bridge timeout: 30s (default)\nUse "/model --vision --timeout <seconds>" to change it.',
+    });
+  });
+
+  describe('--vision --timeout', () => {
+    function timeoutContext(
+      overrides: {
+        executionMode?: CommandContext['executionMode'];
+        models?: Array<Record<string, unknown>>;
+        higherPriorityTimeoutMs?: number;
+      } = {},
+    ) {
+      const setValue = vi.fn();
+      const setTopLevelValues = vi.fn<LoadedSettings['setTopLevelValues']>();
+      const setVisionModel = vi.fn();
+      let runtimeTimeoutMs: number | undefined =
+        overrides.higherPriorityTimeoutMs ?? 45_000;
+      const setVisionBridgeTimeoutMs = vi.fn(
+        (timeoutMs: number | undefined) => {
+          runtimeTimeoutMs = timeoutMs;
+        },
+      );
+      const context = createMockCommandContext({
+        executionMode: overrides.executionMode ?? 'interactive',
+        services: {
+          config: {
+            getContentGeneratorConfig: vi.fn().mockReturnValue({
+              model: 'qwen-plus',
+              authType: AuthType.USE_OPENAI,
+            }),
+            getAllConfiguredModels: vi.fn().mockReturnValue(
+              overrides.models ?? [
+                {
+                  id: 'qwen-vl-max',
+                  label: 'qwen-vl-max',
+                  authType: AuthType.USE_OPENAI,
+                  modalities: { image: true },
+                },
+              ],
+            ),
+            isCurrentPrimaryModel: (m: { id: string }) => m.id === 'qwen-plus',
+            setVisionModel,
+            setVisionBridgeTimeoutMs,
+            getVisionBridgeTimeoutMs: vi.fn(() => runtimeTimeoutMs),
+            getAvailableModels: vi
+              .fn()
+              .mockReturnValue([{ id: 'qwen-vl-max' }, { id: 'qwen-plus' }]),
+          },
+          settings: { ...createMockSettings(setValue), setTopLevelValues },
+        },
+      });
+      setTopLevelValues.mockImplementation((_scope, values) => {
+        context.services.settings.merged.visionBridgeTimeoutMs =
+          overrides.higherPriorityTimeoutMs ?? values.visionBridgeTimeoutMs;
+      });
+      return {
+        context,
+        setValue,
+        setTopLevelValues,
+        setVisionModel,
+        setVisionBridgeTimeoutMs,
+      };
+    }
+
+    it.each([
+      ['--vision --timeout 60', 60_000, '60s'],
+      ['--vision --timeout 60s', 60_000, '60s'],
+      ['--vision --timeout 90000ms', 90_000, '90s'],
+      ['--vision --timeout 1500ms', 1_500, '1500ms'],
+      ['--timeout 120 --vision', 120_000, '120s'],
+    ])(
+      '%j sets only the timeout without opening the picker',
+      async (args, timeoutMs, shown) => {
+        const {
+          context,
+          setTopLevelValues,
+          setVisionModel,
+          setVisionBridgeTimeoutMs,
+        } = timeoutContext();
+
+        const result = await modelCommand.action!(context, args);
+
+        expect(setTopLevelValues).toHaveBeenCalledExactlyOnceWith(
+          SettingScope.User,
+          { visionBridgeTimeoutMs: timeoutMs },
+        );
+        expect(setVisionBridgeTimeoutMs).toHaveBeenCalledWith(timeoutMs);
+        expect(setVisionModel).not.toHaveBeenCalled();
+        expect(result).toEqual({
+          type: 'message',
+          messageType: 'info',
+          content: `Vision bridge timeout: ${shown}`,
+        });
+      },
+    );
+
+    it('persists the timeout to the requested scope', async () => {
+      const { context, setTopLevelValues } = timeoutContext();
+
+      const result = await modelCommand.action!(
+        context,
+        '--global --vision --timeout 90',
+      );
+
+      expect(setTopLevelValues).toHaveBeenCalledExactlyOnceWith(
+        SettingScope.User,
+        { visionBridgeTimeoutMs: 90_000 },
+      );
+      expect(result).toMatchObject({
+        content: 'Vision bridge timeout: 90s (global)',
+      });
+    });
+
+    it('sets the vision model and the timeout together', async () => {
+      const {
+        context,
+        setValue,
+        setTopLevelValues,
+        setVisionModel,
+        setVisionBridgeTimeoutMs,
+      } = timeoutContext();
+
+      const result = await modelCommand.action!(
+        context,
+        '--vision qwen-vl-max --timeout 45',
+      );
+
+      expect(setValue).not.toHaveBeenCalled();
+      expect(setTopLevelValues).toHaveBeenCalledExactlyOnceWith(
+        SettingScope.User,
+        {
+          visionModel: 'openai:qwen-vl-max',
+          visionBridgeTimeoutMs: 45_000,
+        },
+      );
+      expect(setVisionModel).toHaveBeenCalledWith('openai:qwen-vl-max');
+      expect(setVisionBridgeTimeoutMs).toHaveBeenCalledWith(45_000);
+      expect(result).toEqual({
+        type: 'message',
+        messageType: 'info',
+        content: 'Vision Model: qwen-vl-max\nVision bridge timeout: 45s',
+      });
+    });
+
+    it.each([
+      ['--vision --timeout 60 --global', { visionBridgeTimeoutMs: 60_000 }, ''],
+      [
+        '--vision qwen-vl-max --timeout 60 --global',
+        { visionBridgeTimeoutMs: 60_000, visionModel: 'openai:qwen-vl-max' },
+        'Vision Model: qwen-vl-max\n',
+      ],
+    ])(
+      'keeps the effective higher-priority timeout for %j',
+      async (args, writes, prefix) => {
+        const { context, setTopLevelValues, setVisionBridgeTimeoutMs } =
+          timeoutContext({ higherPriorityTimeoutMs: 30_000 });
+
+        const result = await modelCommand.action!(context, args);
+
+        expect(setTopLevelValues).toHaveBeenCalledExactlyOnceWith(
+          SettingScope.User,
+          writes,
+        );
+        expect(setVisionBridgeTimeoutMs).toHaveBeenCalledExactlyOnceWith(
+          30_000,
+        );
+        expect(result).toMatchObject({
+          content:
+            prefix +
+            'Saved vision bridge timeout 60s (global). A higher-priority setting keeps the effective timeout at 30s.',
+        });
+      },
+    );
+
+    it.each(['--vision --timeout 45', '--vision qwen-vl-max --timeout 45'])(
+      'leaves the active model and timeout alone when saving %j fails',
+      async (args) => {
+        const {
+          context,
+          setValue,
+          setTopLevelValues,
+          setVisionModel,
+          setVisionBridgeTimeoutMs,
+        } = timeoutContext();
+        setTopLevelValues.mockImplementation(() => {
+          throw new Error('settings write failed');
+        });
+
+        await expect(modelCommand.action!(context, args)).rejects.toThrow(
+          'settings write failed',
+        );
+
+        expect(setValue).not.toHaveBeenCalled();
+        expect(setVisionModel).not.toHaveBeenCalled();
+        expect(setVisionBridgeTimeoutMs).not.toHaveBeenCalled();
+      },
+    );
+
+    it('does not write the timeout when the vision model is rejected', async () => {
+      const { context, setValue, setTopLevelValues, setVisionBridgeTimeoutMs } =
+        timeoutContext();
+
+      const result = await modelCommand.action!(
+        context,
+        '--vision missing-model --timeout 45',
+      );
+
+      expect(result).toMatchObject({ type: 'message', messageType: 'error' });
+      expect(setValue).not.toHaveBeenCalled();
+      expect(setTopLevelValues).not.toHaveBeenCalled();
+      expect(setVisionBridgeTimeoutMs).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['--vision --timeout', ''],
+      ['--vision --timeout --global', ''],
+      ['--vision --timeout abc', 'abc'],
+      ['--vision --timeout 0', '0'],
+      ['--vision --timeout 1.5', '1.5'],
+      ['--vision --timeout 60m', '60m'],
+      ['--vision --timeout 2147484', '2147484'],
+      ['--vision qwen-vl-max --timeout -5', '-5'],
+    ])('rejects %j without writing anything', async (args, value) => {
+      const {
+        context,
+        setValue,
+        setTopLevelValues,
+        setVisionModel,
+        setVisionBridgeTimeoutMs,
+      } = timeoutContext();
+
+      const result = await modelCommand.action!(context, args);
+
+      expect(result).toEqual({
+        type: 'message',
+        messageType: 'error',
+        content: `Invalid --timeout value "${value}". Use a positive whole number of seconds, such as 60, 60s or 90000ms.`,
+      });
+      expect(setValue).not.toHaveBeenCalled();
+      expect(setTopLevelValues).not.toHaveBeenCalled();
+      expect(setVisionModel).not.toHaveBeenCalled();
+      expect(setVisionBridgeTimeoutMs).not.toHaveBeenCalled();
+    });
+
+    it.each(['--timeout 60', '--fast --timeout 60', '--global --timeout 60'])(
+      'rejects %j without --vision',
+      async (args) => {
+        const { context, setValue, setTopLevelValues } = timeoutContext();
+
+        const result = await modelCommand.action!(context, args);
+
+        expect(result).toEqual({
+          type: 'message',
+          messageType: 'error',
+          content: '--timeout can only be used with --vision.',
+        });
+        expect(setValue).not.toHaveBeenCalled();
+        expect(setTopLevelValues).not.toHaveBeenCalled();
+      },
+    );
+
+    it('keeps a literal --timeout inside an inline prompt', async () => {
+      mockContext = createMockCommandContext({
+        services: {
+          config: {
+            getContentGeneratorConfig: vi.fn().mockReturnValue({
+              model: 'qwen-plus',
+              authType: AuthType.QWEN_OAUTH,
+            }),
+            getAvailableModelsForAuthType: vi
+              .fn()
+              .mockReturnValue([{ id: 'qwen-max', label: 'Qwen Max' }]),
+          },
+          settings: createMockSettings(),
+        },
+      });
+
+      const result = await modelCommand.action!(
+        mockContext,
+        'qwen-max what does --timeout 60 do',
+      );
+
+      expect(result).toEqual({
+        type: 'submit_prompt',
+        content: 'what does --timeout 60 do',
+        modelOverride: 'qwen-max',
+      });
+    });
+
+    it('reports the current timeout outside interactive mode', async () => {
+      const { context } = timeoutContext({ executionMode: 'non_interactive' });
+
+      const result = await modelCommand.action!(context, '--vision');
+
+      expect(result).toEqual({
+        type: 'message',
+        messageType: 'info',
+        content:
+          'Current vision model: not set\nUse "/model --vision <model-id>" to set the vision bridge model.\nVision bridge timeout: 45s\nUse "/model --vision --timeout <seconds>" to change it.',
+      });
+    });
+
+    it('completes model ids after a --timeout value', async () => {
+      const { context } = timeoutContext();
+
+      const result = await modelCommand.completion!(
+        context,
+        '--vision --timeout 60 qwen-vl',
+      );
+
+      expect(result).toEqual(['qwen-vl-max']);
     });
   });
 
@@ -2029,7 +2364,7 @@ describe('modelCommand', () => {
     expect(setValue).toHaveBeenCalledWith(
       expect.any(String),
       'voiceModel',
-      'qwen3-asr-flash',
+      'openai:qwen3-asr-flash\0https://dashscope.example/v1',
     );
     expect(switchModel).not.toHaveBeenCalled();
     expect(setValue).not.toHaveBeenCalledWith(
@@ -2045,8 +2380,37 @@ describe('modelCommand', () => {
     expect(result).toEqual({
       type: 'message',
       messageType: 'info',
-      content: 'Voice Model: qwen3-asr-flash',
+      content:
+        'Voice Model: openai:qwen3-asr-flash (https://dashscope.example/v1)',
     });
+  });
+
+  it('does not write a credential-bearing voice endpoint to project settings', async () => {
+    const setValue = vi.fn();
+    mockContext = createMockCommandContext({
+      services: {
+        config: {
+          getAllConfiguredModels: vi.fn().mockReturnValue([
+            {
+              id: 'qwen3-asr-flash',
+              authType: AuthType.USE_OPENAI,
+              baseUrl: 'https://user:secret@asr.example/v1',
+            },
+          ]),
+        },
+        settings: { ...createMockSettings(setValue), isTrusted: true },
+      },
+    });
+    const result = await modelCommand.action!(
+      mockContext,
+      '--voice --project qwen3-asr-flash',
+    );
+    expect(setValue).toHaveBeenCalledWith(
+      SettingScope.Workspace,
+      'voiceModel',
+      'openai:qwen3-asr-flash',
+    );
+    expect(JSON.stringify(result)).not.toContain('secret');
   });
 
   it('should reject unavailable voice models', async () => {
@@ -2219,7 +2583,7 @@ describe('modelCommand', () => {
     });
   });
 
-  it('should treat colon-containing voice model values as literal ids', async () => {
+  it('accepts an auth-qualified voice selector', async () => {
     const setValue = vi.fn();
     mockContext = createMockCommandContext({
       invocation: {
@@ -2238,6 +2602,7 @@ describe('modelCommand', () => {
               id: 'qwen3-asr-flash',
               label: 'qwen3-asr-flash',
               authType: AuthType.USE_OPENAI,
+              baseUrl: 'https://dashscope.example/v1',
             },
           ]),
         },
@@ -2250,13 +2615,15 @@ describe('modelCommand', () => {
       '--voice openai:qwen3-asr-flash',
     );
 
-    expect(setValue).not.toHaveBeenCalled();
+    expect(setValue).toHaveBeenCalledWith(
+      expect.any(String),
+      'voiceModel',
+      'openai:qwen3-asr-flash\0https://dashscope.example/v1',
+    );
     expect(result).toMatchObject({
       type: 'message',
-      messageType: 'error',
-      content: expect.stringContaining(
-        "Voice model 'openai:qwen3-asr-flash' is not configured.",
-      ),
+      messageType: 'info',
+      content: expect.stringContaining('Voice Model: openai:qwen3-asr-flash'),
     });
   });
 
@@ -3394,4 +3761,185 @@ it('reports catalog permission failures when explicitly selecting a subscription
     messageType: 'error',
     content: 'Your account cannot access this model catalog.',
   });
+});
+
+it.each(['image', 'voice'] as const)(
+  'saves the selected subscription %s route alongside its selector',
+  async (scene) => {
+    const setValue = vi.fn();
+    const id =
+      scene === 'image' ? 'qwen-image-3.0' : 'qwen-audio-3.0-asr-flash';
+    const model = {
+      id,
+      label: id,
+      authType: AuthType.QWEN_SUBSCRIPTION,
+      baseUrl: 'https://api.qwen.ai/compatible-mode/v1',
+      subscriptionScenes: [scene],
+      subscriptionChatModel: false,
+      ...(scene === 'image'
+        ? { imageOnly: true, supportsImageGeneration: true }
+        : { voiceOnly: true }),
+    };
+    const config = {
+      getAllConfiguredModels: vi.fn().mockReturnValue([model]),
+      getAvailableModelsForAuthType: vi.fn().mockReturnValue([model]),
+      refreshSubscriptionScenes: vi
+        .fn()
+        .mockResolvedValue({ scenes: { [scene]: [{ id }] }, cached: false }),
+      resolveImageGenerationModel: vi.fn().mockReturnValue({
+        model: id,
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        baseUrl: 'https://api.qwen.ai/api/v1',
+      }),
+      setImageModel: vi.fn().mockResolvedValue(undefined),
+    };
+    const context = createMockCommandContext({
+      services: { config, settings: createMockSettings(setValue) },
+    });
+    const result = await modelCommand.action!(
+      context,
+      `--${scene} qwen-subscription:${id}`,
+    );
+    expect(result).toMatchObject({ type: 'message', messageType: 'info' });
+    expect(setValue).toHaveBeenCalledWith(
+      expect.any(String),
+      'modelProviders.qwen-subscription',
+      [
+        expect.objectContaining({
+          id,
+          subscriptionScenes: [scene],
+          subscriptionChatModel: false,
+        }),
+      ],
+    );
+    expect(setValue).toHaveBeenCalledWith(
+      expect.any(String),
+      `${scene === 'image' ? 'image' : 'voice'}Model`,
+      `qwen-subscription:${id}`,
+    );
+  },
+);
+
+it.each(['image', 'voice'] as const)(
+  'does not select a saved subscription %s model absent from fresh discovery',
+  async (scene) => {
+    const id =
+      scene === 'image' ? 'qwen-image-3.0' : 'qwen-audio-3.0-asr-flash';
+    const model = {
+      id,
+      label: id,
+      authType: AuthType.QWEN_SUBSCRIPTION,
+      subscriptionScenes: [scene],
+      subscriptionChatModel: false,
+      ...(scene === 'image'
+        ? { imageOnly: true, supportsImageGeneration: true }
+        : { voiceOnly: true }),
+    };
+    const setValue = vi.fn();
+    const setImageModel = vi.fn();
+    const config = {
+      getAllConfiguredModels: vi.fn(() => [model]),
+      getAvailableModelsForAuthType: vi.fn(() => [model]),
+      getSubscriptionModelIds: vi.fn(() => []),
+      setImageModel,
+    };
+    const context = createMockCommandContext({
+      services: { config, settings: createMockSettings(setValue) },
+    });
+    for (let i = 0; i < 2; i++) {
+      expect(
+        await modelCommand.action!(
+          context,
+          `--${scene} qwen-subscription:${id}`,
+        ),
+      ).toMatchObject({ type: 'message', messageType: 'error' });
+    }
+    expect(setValue).not.toHaveBeenCalled();
+    expect(setImageModel).not.toHaveBeenCalled();
+  },
+);
+
+it.each(['fast', 'compaction'] as const)(
+  'stores the current subscription %s definition for a bare ID shared with an API Key provider',
+  async (scene) => {
+    const setValue = vi.fn();
+    const model = {
+      id: 'shared',
+      label: 'Shared',
+      authType: AuthType.QWEN_SUBSCRIPTION,
+      baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+      subscriptionChatModel: false,
+      subscriptionScenes: [scene],
+    };
+    const models = [model, { ...model, authType: AuthType.USE_OPENAI }];
+    const config = {
+      getContentGeneratorConfig: () => ({
+        authType: AuthType.QWEN_SUBSCRIPTION,
+        model: 'main',
+      }),
+      getAllConfiguredModels: () => models,
+      getAvailableModelsForAuthType: (auth: AuthType) =>
+        models.filter((m) => m.authType === auth),
+      getSubscriptionModelIds: () => ['shared'],
+      setFastModel: vi.fn(),
+      setCompactionModel: vi.fn(),
+    };
+    const context = createMockCommandContext({
+      services: { config, settings: createMockSettings(setValue) },
+    });
+    expect(
+      await modelCommand.action!(context, `--${scene} shared`),
+    ).toMatchObject({ messageType: 'info' });
+    expect(setValue).toHaveBeenCalledWith(
+      SettingScope.User,
+      'modelProviders.qwen-subscription',
+      [expect.objectContaining({ id: 'shared', subscriptionScenes: [scene] })],
+    );
+    expect(setValue).toHaveBeenCalledWith(
+      SettingScope.User,
+      `${scene}Model`,
+      'shared',
+    );
+  },
+);
+
+it('rejects a shadowed subscription primary definition before switching the runtime', async () => {
+  const model = {
+    id: 'selected',
+    label: 'Selected',
+    authType: AuthType.QWEN_SUBSCRIPTION,
+    baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+    subscriptionChatModel: true,
+  };
+  const switchModel = vi.fn();
+  const setValue = vi.fn();
+  const settings = createMockSettings(setValue) as LoadedSettings;
+  const forScope = settings.forScope;
+  settings.forScope = (scope) =>
+    scope === SettingScope.System
+      ? ({
+          settings: { modelProviders: { 'qwen-subscription': [] } },
+          originalSettings: {},
+          path: '/mock/settings.json',
+        } as ReturnType<LoadedSettings['forScope']>)
+      : forScope(scope);
+  const config = {
+    getAllConfiguredModels: () => [model],
+    getAvailableModelsForAuthType: () => [model],
+    getSubscriptionModelIds: () => [model.id],
+    refreshSubscriptionModels: vi
+      .fn()
+      .mockResolvedValue({ models: [model.id] }),
+    getContentGeneratorConfig: () => ({
+      authType: AuthType.USE_OPENAI,
+      model: 'previous',
+    }),
+    switchModel,
+  };
+  const context = createMockCommandContext({ services: { config, settings } });
+  await expect(
+    modelCommand.action!(context, 'selected(qwen-subscription)'),
+  ).rejects.toThrow('higher-precedence');
+  expect(switchModel).not.toHaveBeenCalled();
+  expect(setValue).not.toHaveBeenCalled();
 });

@@ -39,20 +39,28 @@ export const AGENT_LOOP_SURFACES: readonly AgentLoopSurface[] = [
 // otherwise.
 export const UNIFIED_SURFACE_DEFAULTS: Record<AgentLoopSurface, boolean> = {
   headless: true,
-  acp: false,
+  acp: true,
   ink: true,
-  opentui: false,
-  'agent-core': false,
-  speculation: false,
-  hosted: false,
+  opentui: true,
+  'agent-core': true,
+  speculation: true,
+  hosted: true,
 };
 
+// Surfaces whose legacy loop is removed (#17045 step 5): they always run the
+// shared loop, so the unified switch no longer applies to them.
+export const LEGACY_LOOP_REMOVED: ReadonlySet<AgentLoopSurface> = new Set([
+  'headless',
+  'ink',
+  'agent-core',
+]);
+
 export const EVENT_BUS_SURFACE_DEFAULTS: Record<AgentLoopSurface, boolean> = {
-  headless: false,
-  acp: false,
-  ink: false,
-  opentui: false,
-  'agent-core': false,
+  headless: true,
+  acp: true,
+  ink: true,
+  opentui: true,
+  'agent-core': true,
   speculation: false,
   hosted: false,
 };
@@ -159,10 +167,9 @@ const entryLogger = createDebugLogger('LOOP');
 /**
  * Records the loop path a surface resolved to at its loop entry, including
  * the legacy path, which otherwise logs nothing. Most surfaces log once per
- * turn; ink and opentui read the switch per model round, so they log per
- * round. The wording is deliberately distinct from the shared-loop
- * round/batch markers the parity suites count, so this line cannot inflate
- * their counts.
+ * turn; ink and opentui log once per model round. The wording is
+ * deliberately distinct from the shared-loop round/batch markers the parity
+ * suites count, so this line cannot inflate their counts.
  */
 export function logAgentLoopEntry(
   config: { getAgentLoopPath?: (surface: AgentLoopSurface) => AgentLoopPath },

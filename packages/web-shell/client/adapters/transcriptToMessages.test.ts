@@ -19,7 +19,93 @@ import {
   assistantBlockRendersAsSystemNotice,
   transcriptBlocksToDaemonMessages,
 } from './transcriptToMessages.js';
-import { getToolDescription } from '../components/messages/toolFormatting';
+import {
+  getToolDescription,
+  isMachineToolDescription,
+} from '../components/messages/toolFormatting';
+import { modReplyRows } from '../components/messages/mod-rows';
+
+it('keeps title provenance across status-only ACP updates, never across replacement titles', () => {
+  let state = createDaemonTranscriptState();
+  const emit = (update: Record<string, unknown>) => {
+    state = reduceDaemonTranscriptEvents(
+      state,
+      normalizeDaemonEvent({
+        v: 1,
+        type: 'session_update',
+        data: { sessionId: 'test', update: { toolCallId: 'edit', ...update } },
+      }),
+    );
+  };
+  const expectTitle = (title: string, titleIsMachine: boolean | undefined) => {
+    for (const safeToolProjection of [false, true]) {
+      const messages = transcriptBlocksToDaemonMessages(state.blocks, {
+        safeToolProjection,
+      });
+      expect(messages).toMatchObject([{ tools: [{ title, titleIsMachine }] }]);
+      const message = messages[0];
+      if (message?.role !== 'tool_group')
+        throw new Error('Missing tool message');
+      const tool = message.tools[0]!;
+      expect(isMachineToolDescription(tool, getToolDescription(tool))).toBe(
+        titleIsMachine === true,
+      );
+    }
+  };
+
+  const title = 'Edit: Create مجلد/ملف.ts';
+  emit({
+    sessionUpdate: 'tool_call',
+    title,
+    rawInput: { file_path: 'مجلد/ملف.ts' },
+    _meta: { toolName: 'edit', titleIsMachine: true },
+  });
+  expectTitle(title, true);
+  emit({
+    sessionUpdate: 'tool_call_update',
+    status: 'in_progress',
+    _meta: { titleIsMachine: false },
+  });
+  expectTitle(title, true);
+  emit({
+    sessionUpdate: 'tool_call_update',
+    title,
+    _meta: { titleIsMachine: false },
+  });
+  expectTitle(title, false);
+  emit({ sessionUpdate: 'tool_call_update', title: 'شرح رصد المشروع' });
+  expectTitle('شرح رصد المشروع', undefined);
+});
+
+it('does not replace a canonical title with permission display metadata', () => {
+  const title = 'Edit: Create مجلد/ملف.ts';
+  const state = reduceDaemonTranscriptEvents(createDaemonTranscriptState(), [
+    {
+      type: 'tool.update',
+      toolCallId: 'edit',
+      toolName: 'edit',
+      title,
+      titleIsMachine: true,
+    },
+    {
+      type: 'permission.request',
+      requestId: 'approval',
+      title: 'Create مجلد/ملف.ts',
+      options: [],
+      toolCall: {
+        toolCallId: 'edit',
+        title: 'Create مجلد/ملف.ts',
+        _meta: { toolName: 'edit' },
+      },
+    },
+    { type: 'permission.resolved', requestId: 'approval', outcome: 'accepted' },
+  ]);
+  for (const safeToolProjection of [false, true]) {
+    expect(
+      transcriptBlocksToDaemonMessages(state.blocks, { safeToolProjection }),
+    ).toMatchObject([{ tools: [{ title, titleIsMachine: true }] }]);
+  }
+});
 
 it('preserves marked quota data when projecting a terminal error', () => {
   const subscriptionQuota = { type: 'subscription_quota', memberType: 'pro' };
@@ -123,8 +209,15 @@ it('preserves literal slash-command output and artifact references when a direct
   expect(messages[0]).toMatchObject({
     role: 'assistant',
     content: text,
+    // Not the model's reply, so no Mod row.
+    source: 'slash_command',
     reportedArtifacts: [descriptor],
   });
+  expect(
+    transcriptBlocksToDaemonMessages([
+      textBlock('answer', 'assistant', 'The answer', 1),
+    ])[0],
+  ).not.toHaveProperty('source');
 });
 
 it('retains slash-command insight cards when no export descriptor is reported', () => {
@@ -565,6 +658,37 @@ describe('transcriptBlocksToDaemonMessages', () => {
     });
   });
 
+  it('shows the normalized sending session beside reference annotations', () => {
+    const reference = {
+      type: 'reference' as const,
+      start: 0,
+      end: 5,
+      text: '@file',
+      reference: { id: 'file', serialized: '@file' },
+    };
+    const source = {
+      type: 'source' as const,
+      sessionId: 'caller',
+      workspaceCwd: '/work/a',
+      title: 'Caller',
+    };
+    const messages = transcriptBlocksToDaemonMessages([
+      textBlock('user-1', 'user', '@file look', 1, false, {
+        meta: { sourceAnnotation: source, inputAnnotations: [reference] },
+      }),
+      textBlock('user-2', 'user', 'plain', 2, false, {
+        meta: { sourceAnnotation: source },
+      }),
+    ]);
+
+    expect(messages[0]).toMatchObject({
+      sentFrom: source,
+      inputAnnotations: [reference],
+    });
+    expect(messages[1]).toMatchObject({ sentFrom: source });
+    expect(messages[1]).not.toHaveProperty('inputAnnotations');
+  });
+
   it('renders live background task notifications as system messages', () => {
     const messages = transcriptBlocksToDaemonMessages([
       textBlock(
@@ -655,6 +779,35 @@ describe('transcriptBlocksToDaemonMessages', () => {
         role: 'assistant',
         content: 'Normal reply',
         isStreaming: false,
+        timestamp: 2,
+      },
+    ]);
+  });
+
+  it('keeps Stop hook notices separate from assistant output', () => {
+    const answer = '{"ok":true}';
+    const stopReason = 'Model switched: verification still required';
+    expect(
+      transcriptBlocksToDaemonMessages([
+        textBlock('reply', 'assistant', answer, 1),
+        statusBlock('stop-notice', stopReason, 2, {
+          source: 'stop_hook_notice',
+        }),
+      ]),
+    ).toEqual([
+      {
+        id: 'reply',
+        role: 'assistant',
+        content: answer,
+        isStreaming: false,
+        timestamp: 1,
+      },
+      {
+        id: 'stop-notice',
+        role: 'system',
+        content: stopReason,
+        variant: 'info',
+        source: 'stop_hook_notice',
         timestamp: 2,
       },
     ]);
@@ -905,6 +1058,7 @@ describe('transcriptBlocksToDaemonMessages', () => {
           role: 'assistant',
           content:
             'Compression instructions were truncated to 2000 characters.\nContext compressed (263195 -> 99799).',
+          source: 'slash_command',
           isStreaming: false,
           timestamp: 1,
         },
@@ -929,6 +1083,7 @@ describe('transcriptBlocksToDaemonMessages', () => {
           id: 'compression',
           role: 'assistant',
           content: 'Context compressed.',
+          source: 'slash_command',
           isStreaming: false,
           timestamp: 1,
         },
@@ -1703,6 +1858,29 @@ describe('transcriptBlocksToDaemonMessages', () => {
     ]);
   });
 
+  it('preserves source and streaming when splitting /insight output', () => {
+    const messages = transcriptBlocksToDaemonMessages([
+      textBlock(
+        'insight-1',
+        'assistant',
+        'Generating insights... {"insight_progress":{"stage":"scan","progress":0.5,"detail":"reading"}}',
+        1,
+        true,
+        { meta: { source: 'slash_command' } },
+      ),
+    ]);
+
+    expect(messages).toMatchObject([
+      {
+        role: 'assistant',
+        content: 'Generating insights...',
+        source: 'slash_command',
+        isStreaming: true,
+      },
+      { role: 'insight_progress', stage: 'scan' },
+    ]);
+  });
+
   it('renders terminal insight messages with surrounding text', () => {
     const messages = transcriptBlocksToDaemonMessages([
       textBlock(
@@ -1718,6 +1896,7 @@ describe('transcriptBlocksToDaemonMessages', () => {
         id: 'insight-1-t-0',
         role: 'assistant',
         content: 'before',
+        isStreaming: false,
         timestamp: 1,
       },
       {
@@ -1730,6 +1909,7 @@ describe('transcriptBlocksToDaemonMessages', () => {
         id: 'insight-1-t-2',
         role: 'assistant',
         content: 'middle',
+        isStreaming: false,
         timestamp: 1,
       },
       {
@@ -1742,6 +1922,7 @@ describe('transcriptBlocksToDaemonMessages', () => {
         id: 'insight-1-t-4',
         role: 'assistant',
         content: 'after',
+        isStreaming: false,
         timestamp: 1,
       },
     ]);
@@ -1776,6 +1957,103 @@ describe('transcriptBlocksToDaemonMessages', () => {
     expect(messages).toMatchObject([
       { id: 'insight-1', role: 'assistant', content },
     ]);
+  });
+
+  it('keeps an incomplete-history warning out of the model reply rows', () => {
+    const warning = 'Some earlier messages are unavailable.';
+    const messages = transcriptBlocksToDaemonMessages([
+      textBlock('gap', 'assistant', warning, 1, false, {
+        segmentId: 'record:0',
+        meta: { source: 'history_gap' },
+      }),
+      textBlock('answer', 'assistant', 'Model reply', 2, false, {
+        segmentId: 'record:1',
+      }),
+    ]);
+
+    expect(messages).toMatchObject([
+      { id: 'gap', role: 'assistant', content: warning, source: 'history_gap' },
+      { id: 'answer', role: 'assistant', content: 'Model reply' },
+    ]);
+    expect([...modReplyRows(messages)]).toEqual([['answer', true]]);
+  });
+
+  it('keeps assistant text from a missing parent separate from the model reply', () => {
+    const parentToolCallId = 'missing-call';
+    const messages = transcriptBlocksToDaemonMessages([
+      textBlock('first', 'assistant', 'Model before', 1),
+      textBlock('nested', 'assistant', 'Subagent', 2, false, {
+        parentToolCallId,
+      }),
+      textBlock('nested-continuation', 'assistant', ' output', 3, false, {
+        parentToolCallId,
+      }),
+      textBlock('answer', 'assistant', 'Model after', 4),
+    ]);
+
+    expect(messages).toMatchObject([
+      { id: 'first', role: 'assistant', content: 'Model before' },
+      {
+        id: 'nested',
+        role: 'assistant',
+        content: 'Subagent output',
+        parentToolCallId,
+      },
+      { id: 'answer', role: 'assistant', content: 'Model after' },
+    ]);
+    expect([...modReplyRows(messages)]).toEqual([
+      ['first', true],
+      ['answer', true],
+    ]);
+  });
+
+  it("keeps a thought from a missing parent apart from the model's thought", () => {
+    const parentToolCallId = 'missing-call';
+    const messages = transcriptBlocksToDaemonMessages([
+      textBlock('own', 'thought', 'Model thought', 1),
+      textBlock('nested', 'thought', 'Subagent', 2, false, {
+        parentToolCallId,
+      }),
+      textBlock('nested-continuation', 'thought', ' thought', 3, false, {
+        parentToolCallId,
+      }),
+      textBlock('answer', 'assistant', 'Model reply', 4),
+    ]);
+
+    expect(messages).toMatchObject([
+      { id: 'own', role: 'thinking', content: 'Model thought' },
+      {
+        id: 'nested',
+        role: 'thinking',
+        content: 'Subagent thought',
+        parentToolCallId,
+      },
+      { id: 'answer', role: 'assistant', content: 'Model reply' },
+    ]);
+    expect(messages[0]).not.toHaveProperty('parentToolCallId');
+  });
+
+  it('keeps the parent on assistant text split around an insight', () => {
+    const parentToolCallId = 'missing-call';
+    const messages = transcriptBlocksToDaemonMessages([
+      textBlock(
+        'nested',
+        'assistant',
+        'Before {"insight_ready":{"path":"/tmp/report.md"}} after',
+        1,
+        false,
+        { parentToolCallId },
+      ),
+      textBlock('answer', 'assistant', 'Model reply', 2),
+    ]);
+
+    expect(messages).toMatchObject([
+      { role: 'assistant', content: 'Before', parentToolCallId },
+      { role: 'insight_ready', path: '/tmp/report.md' },
+      { role: 'assistant', content: 'after', parentToolCallId },
+      { id: 'answer', role: 'assistant', content: 'Model reply' },
+    ]);
+    expect([...modReplyRows(messages)]).toEqual([['answer', true]]);
   });
 
   it('keeps parented assistant chunks inside a subagent', () => {
@@ -2355,6 +2633,24 @@ describe('transcriptBlocksToDaemonMessages', () => {
         timestamp: 1,
       },
     ]);
+  });
+
+  it('keeps adjacent slash-command output and model replies separate', () => {
+    const messages = transcriptBlocksToDaemonMessages([
+      textBlock('a1', 'assistant', 'Earlier model text.', 1),
+      textBlock('command', 'assistant', 'Skill notice.', 2, false, {
+        meta: { source: 'slash_command' },
+      }),
+      textBlock('a2', 'assistant', 'Model reply.', 3, true),
+    ]);
+
+    expect(messages).toMatchObject([
+      { role: 'assistant', content: 'Earlier model text.' },
+      { role: 'assistant', content: 'Skill notice.', source: 'slash_command' },
+      { role: 'assistant', content: 'Model reply.', isStreaming: true },
+    ]);
+    expect(messages[0]).not.toHaveProperty('source');
+    expect(messages[2]).not.toHaveProperty('source');
   });
 
   it('keeps identity-tagged assistant segments as separate messages', () => {
@@ -4438,7 +4734,12 @@ describe('transcriptBlocksToDaemonMessages', () => {
     };
 
     const [withCause] = transcriptBlocksToDaemonMessages(
-      [loopError({ loopType: 'turn_tool_call_cap', loopReason: 'backstop' })],
+      [
+        loopError({
+          loopType: 'turn_tool_call_cap',
+          loopReason: 'explicit_cap',
+        }),
+      ],
       { labels },
     );
     const [unknownCause] = transcriptBlocksToDaemonMessages(
@@ -4449,7 +4750,7 @@ describe('transcriptBlocksToDaemonMessages', () => {
       labels,
     });
 
-    expect(withCause.content).toBe('Cause: backstop');
+    expect(withCause.content).toBe('Cause: explicit_cap');
     expect(unknownCause.content).toBe('Generic loop guidance.');
     expect(noLoop.content).toBe('Generic loop guidance.');
   });
@@ -5838,6 +6139,67 @@ describe('background execution identity', () => {
       });
     },
   );
+  it.each(['completion', 'notification', 'none'])(
+    'reads the replying session from %s metadata',
+    (source) => {
+      const fromSession = { sessionId: 'kid', workspaceCwd: '/w/b' };
+      const task = {
+        taskId: 'task-1',
+        kind: source === 'none' ? 'shell' : 'agent',
+        status: 'completed',
+        ...(source === 'none' ? {} : { fromSession }),
+      };
+      const turn = { ...backgroundTurn, toolUseId: undefined };
+      const messages = transcriptBlocksToDaemonMessages([
+        ...(source !== 'notification'
+          ? [
+              textBlock(
+                'completed',
+                'assistant',
+                'Task mentioned [a session](qwen-session://other%id).',
+                5,
+                false,
+                {
+                  meta: {
+                    source: 'background_task_completed',
+                    qwenDiscreteMessage: true,
+                    backgroundTask: task,
+                  },
+                },
+              ),
+            ]
+          : []),
+        textBlock('start', 'assistant', 'Continue', 10, false, {
+          meta: {
+            source: 'background_notification_turn_started',
+            backgroundTurn: turn,
+          },
+        }),
+        ...(source === 'notification'
+          ? [
+              textBlock('notice', 'assistant', 'Task notified', 11, false, {
+                meta: {
+                  source: 'background_notification',
+                  qwenDiscreteMessage: true,
+                  backgroundTurn: turn,
+                  backgroundTask: task,
+                },
+              }),
+            ]
+          : []),
+        textBlock('answer', 'assistant', 'It said MARIGOLD.', 12, false, {
+          backgroundTurn: turn,
+        }),
+      ]);
+      const marker = messages.find(
+        (message) => message.source === 'background_notification_turn_started',
+      );
+      expect(
+        (marker?.data as { backgroundTask?: { fromSession?: unknown } })
+          ?.backgroundTask?.fromSession,
+      ).toEqual(source === 'none' ? undefined : fromSession);
+    },
+  );
   it.each([false, true])(
     'reconciles a persisted daemon notification before completion and automatic reply (tool first: %s)',
     (toolFirst) => {
@@ -6402,5 +6764,190 @@ describe('session agent messages', () => {
     });
     expect(messages[1]).not.toHaveProperty('author');
     expect(messages[3]).not.toHaveProperty('agentMessage');
+  });
+
+  it('correlates historical shell background turns with launching tool blocks for label, toolUseId, and duration', () => {
+    const launchBlock: DaemonTranscriptBlock = {
+      id: 'tool-launch-1',
+      kind: 'tool',
+      toolCallId: 'call_stage20',
+      toolName: 'run_shell_command',
+      title: 'run_shell_command: Capture review-pr completion (stage 20)',
+      status: 'completed',
+      rawInput: {
+        command: 'sleep 590 && gh run view 46228674086',
+        description: 'Capture review-pr completion (stage 20)',
+        is_background: true,
+      },
+      rawOutput: 'Background shell bg_ec44372e started (pid 52803).',
+      serverTimestamp: 1_795_941_120_000,
+      clientReceivedAt: 1_795_941_120_000,
+      createdAt: 1_795_941_120_000,
+      updatedAt: 1_795_941_120_000,
+      streaming: false,
+    } as unknown as DaemonTranscriptBlock;
+    const backgroundTurn = {
+      turnId: 'session########notification20',
+      taskId: 'bg_ec44372e',
+      kind: 'shell' as const,
+      startedAt: 1_795_941_717_000,
+    };
+    const notifBlock = textBlock(
+      'notif-20',
+      'assistant',
+      'Background shell completed.',
+      1_795_941_717_000,
+      false,
+      {
+        backgroundTurn,
+        meta: {
+          source: 'background_notification',
+          backgroundTurn,
+          backgroundTask: {
+            taskId: 'bg_ec44372e',
+            kind: 'shell',
+            status: 'completed',
+            commandLabel: 'sleep 590 && gh run view 46228674086',
+          },
+        },
+      },
+    );
+    const replyBlock = textBlock(
+      'reply-20',
+      'assistant',
+      '仍 in_progress',
+      1_795_941_718_000,
+      false,
+      { backgroundTurn },
+    );
+
+    const messages = transcriptBlocksToDaemonMessages([
+      launchBlock,
+      notifBlock,
+      replyBlock,
+    ]);
+    const marker = messages.find(
+      (m) =>
+        m.role === 'system' &&
+        m.source === 'background_notification_turn_started',
+    );
+    expect(marker).toMatchObject({
+      content: 'Capture review-pr completion (stage 20)',
+      backgroundTurn: {
+        turnId: 'session########notification20',
+        taskId: 'bg_ec44372e',
+        kind: 'shell',
+        label: 'Capture review-pr completion (stage 20)',
+        toolUseId: 'call_stage20',
+      },
+      data: {
+        durationMs: 597_000,
+      },
+    });
+  });
+
+  it('falls back to backgroundTask.commandLabel when shell launch block is outside the loaded page', () => {
+    const backgroundTurn = {
+      turnId: 'session########notification-page-edge',
+      taskId: 'bg_earlier',
+      kind: 'shell' as const,
+      startedAt: 1_795_941_717_000,
+    };
+    const notifBlock = textBlock(
+      'notif-edge',
+      'assistant',
+      'Background shell completed.',
+      1_795_941_717_000,
+      false,
+      {
+        backgroundTurn,
+        meta: {
+          source: 'background_notification',
+          backgroundTurn,
+          backgroundTask: {
+            taskId: 'bg_earlier',
+            kind: 'shell',
+            status: 'completed',
+            commandLabel: 'sleep 590 && gh run view',
+          },
+        },
+      },
+    );
+    const messages = transcriptBlocksToDaemonMessages([notifBlock]);
+    expect(messages[0]).toMatchObject({
+      source: 'background_notification_turn_started',
+      content: 'sleep 590 && gh run view',
+      backgroundTurn: {
+        label: 'sleep 590 && gh run view',
+      },
+    });
+  });
+
+  it('unwraps bridged tool_call argument envelopes when correlating historical shell launch descriptions', () => {
+    const launchBlock: DaemonTranscriptBlock = {
+      id: 'tool-launch-bridged',
+      kind: 'tool',
+      toolCallId: 'call_bridged_stage5',
+      toolName: 'tool_call',
+      title: 'run_shell_command',
+      status: 'completed',
+      rawInput: {
+        name: 'run_shell_command',
+        arguments: {
+          command: 'sleep 590 && gh run view 123',
+          description: 'Capture review-pr completion (stage 5)',
+          is_background: true,
+        },
+      },
+      rawOutput: 'Background shell bg_bridged5 started (pid 9911).',
+      serverTimestamp: 1_795_941_000_000,
+      clientReceivedAt: 1_795_941_000_000,
+      createdAt: 1_795_941_000_000,
+      updatedAt: 1_795_941_000_000,
+      streaming: false,
+    } as unknown as DaemonTranscriptBlock;
+    const backgroundTurn = {
+      turnId: 'session########notification-bridged5',
+      taskId: 'bg_bridged5',
+      kind: 'shell' as const,
+      startedAt: 1_795_941_600_000,
+    };
+    const notifBlock = textBlock(
+      'notif-bridged5',
+      'assistant',
+      'Background shell completed.',
+      1_795_941_600_000,
+      false,
+      {
+        backgroundTurn,
+        meta: {
+          source: 'background_notification',
+          backgroundTurn,
+          backgroundTask: {
+            taskId: 'bg_bridged5',
+            kind: 'shell',
+            status: 'completed',
+            commandLabel: 'sleep 590 && gh run view 123',
+          },
+        },
+      },
+    );
+
+    const messages = transcriptBlocksToDaemonMessages([
+      launchBlock,
+      notifBlock,
+    ]);
+    const marker = messages.find(
+      (m) =>
+        m.role === 'system' &&
+        m.source === 'background_notification_turn_started',
+    );
+    expect(marker).toMatchObject({
+      content: 'Capture review-pr completion (stage 5)',
+      backgroundTurn: {
+        label: 'Capture review-pr completion (stage 5)',
+        toolUseId: 'call_bridged_stage5',
+      },
+    });
   });
 });

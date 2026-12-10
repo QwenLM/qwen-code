@@ -119,6 +119,7 @@ export type {
   DaemonGoal,
   DaemonGoalList,
   DaemonAutofixPrWatch,
+  DaemonAutofixPrWatchBatchEntry,
   DaemonAutofixPrWatchList,
   DaemonScheduledTask,
   DaemonScheduledTaskGateStatus,
@@ -135,6 +136,7 @@ export type {
   DaemonUsageDashboardOptions,
   DaemonWorkspaceActions,
   DaemonWorkspaceContextValue,
+  DaemonInitialCapabilities,
   DaemonWorkspaceProviderProps,
   DaemonWorkspaceStatus,
   ResourceResult,
@@ -162,6 +164,7 @@ export {
 export { DAEMON_APPROVAL_MODES } from '@qwen-code/sdk/daemon';
 export type {
   DaemonApprovalMode,
+  DaemonCapabilities,
   DaemonAuthProviderBaseUrlOption,
   DaemonAuthProviderCatalog,
   DaemonAuthProviderDescriptor,
@@ -195,6 +198,7 @@ export type {
   DaemonStatusReportSection,
   DaemonStatusReportSession,
   DaemonMetricsSeriesBucket,
+  DaemonSlowRouteSummary,
   DaemonWorkspaceAgentDetail,
   DaemonWorkspaceAgentSummary,
   DaemonWorkspaceGenerationEvent,
@@ -242,4 +246,9 @@ export type {
   DaemonChannelPairingRevocationResult,
   DaemonModelDeleteRequest,
   DaemonModelDeleteResult,
+  DaemonArtifactLibraryMemberError,
+  DaemonArtifactLibrarySessionEnvelope,
+  DaemonArtifactLibrarySessionMetadata,
+  DaemonWorkspaceArtifactLibraryResult,
+  DaemonWorkspaceArtifactLibraryStreamEvent,
 } from '@qwen-code/sdk/daemon';

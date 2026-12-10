@@ -135,10 +135,16 @@ function hasAutoLoadSubscriber(entry: CatalogEntry): boolean {
   );
 }
 
-// Mirrors the server's getSummaryActivityTime: activity is updatedAt with a
-// createdAt lower bound fallback, and an unparsable stamp sorts last.
-function getSessionActivityTime(session: DaemonSessionSummary): number {
-  const time = Date.parse(session.updatedAt ?? session.createdAt ?? '');
+// Keep live reordering consistent with the requested server sort and cursor.
+function getSessionActivityTime(
+  session: DaemonSessionSummary,
+  sortBy?: DaemonSessionListPageOptions['sortBy'],
+): number {
+  const time = Date.parse(
+    (sortBy === 'recencyAt' ? session.recencyAt : session.updatedAt) ??
+      session.createdAt ??
+      '',
+  );
   return Number.isFinite(time) ? time : 0;
 }
 
@@ -146,12 +152,14 @@ function compareSessionsByActivity(
   organized: boolean,
   a: DaemonSessionSummary,
   b: DaemonSessionSummary,
+  sortBy?: DaemonSessionListPageOptions['sortBy'],
 ): number {
   if (organized) {
     const byPinned = Number(b.isPinned === true) - Number(a.isPinned === true);
     if (byPinned !== 0) return byPinned;
   }
-  const byTime = getSessionActivityTime(b) - getSessionActivityTime(a);
+  const byTime =
+    getSessionActivityTime(b, sortBy) - getSessionActivityTime(a, sortBy);
   if (byTime !== 0) return byTime;
   return a.sessionId.localeCompare(b.sessionId);
 }
@@ -184,7 +192,8 @@ function liveSessionSnapshotsEqual(
       prior.isWaitingForPermission !== session.isWaitingForPermission ||
       prior.isWaitingForUserQuestion !== session.isWaitingForUserQuestion ||
       prior.hasTurnError !== session.hasTurnError ||
-      prior.updatedAt !== session.updatedAt
+      prior.updatedAt !== session.updatedAt ||
+      prior.recencyAt !== session.recencyAt
     ) {
       return false;
     }
@@ -869,12 +878,29 @@ export class SessionCatalogStore {
         const liveActivityTime =
           liveUpdatedAt !== undefined ? Date.parse(liveUpdatedAt) : Number.NaN;
         if (Number.isFinite(liveActivityTime)) absorbed.add(session.sessionId);
-        const updatedAt =
+        const activityAdvances =
           liveUpdatedAt !== undefined &&
           Number.isFinite(liveActivityTime) &&
-          liveActivityTime > getSessionActivityTime(session)
-            ? liveUpdatedAt
-            : session.updatedAt;
+          liveActivityTime > getSessionActivityTime(session);
+        const updatedAt = activityAdvances ? liveUpdatedAt : session.updatedAt;
+        const liveRecencyAt =
+          acceptsActivity && session.isArchived !== true
+            ? live?.recencyAt
+            : undefined;
+        const recencyAdvances =
+          liveRecencyAt !== undefined &&
+          Number.isFinite(Date.parse(liveRecencyAt)) &&
+          Date.parse(liveRecencyAt) >
+            getSessionActivityTime(session, 'recencyAt');
+        const recencyAt = recencyAdvances ? liveRecencyAt : session.recencyAt;
+        // A terminal observed in the current bridge that is newer than the
+        // row's persisted activity supersedes the cut-off hint: the
+        // continuation (or a fresh prompt) already settled, so the stale
+        // ledger evidence must not wait for the rate-limited full catalog
+        // reconcile to clear.
+        const needsContinuation = activityAdvances
+          ? undefined
+          : session.needsContinuation;
         if (
           session.clientCount === clientCount &&
           session.hasActivePrompt === hasActivePrompt &&
@@ -886,12 +912,19 @@ export class SessionCatalogStore {
           session.isWaitingForPermission === isWaitingForPermission &&
           session.isWaitingForUserQuestion === isWaitingForUserQuestion &&
           session.hasTurnError === hasTurnError &&
-          session.updatedAt === updatedAt
+          session.needsContinuation === needsContinuation &&
+          session.updatedAt === updatedAt &&
+          session.recencyAt === recencyAt
         ) {
           return session;
         }
         changed = true;
-        if (session.updatedAt !== updatedAt) activityAdvanced = true;
+        if (
+          entry.query.options.sortBy === 'recencyAt'
+            ? session.recencyAt !== recencyAt
+            : session.updatedAt !== updatedAt
+        )
+          activityAdvanced = true;
         return {
           ...session,
           clientCount,
@@ -902,7 +935,9 @@ export class SessionCatalogStore {
           isWaitingForPermission,
           isWaitingForUserQuestion,
           hasTurnError,
+          needsContinuation,
           ...(updatedAt !== undefined ? { updatedAt } : {}),
+          ...(recencyAt !== undefined ? { recencyAt } : {}),
         };
       });
       if (!changed) continue;
@@ -915,6 +950,7 @@ export class SessionCatalogStore {
             entry.query.options.view === 'organized',
             a,
             b,
+            entry.query.options.sortBy,
           ),
         );
       }

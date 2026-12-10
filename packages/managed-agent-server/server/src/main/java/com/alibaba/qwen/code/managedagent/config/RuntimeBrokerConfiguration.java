@@ -1,12 +1,22 @@
 package com.alibaba.qwen.code.managedagent.config;
 
 import com.alibaba.qwen.code.managedagent.config.runtime.EmbeddedRuntimeBroker;
+import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.RuntimeWarmer;
-import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
+import com.alibaba.qwen.code.managedagent.extensions.ManagedExtensionPackageService;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcJournalPacks;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcWorkspaceExecutionStore;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedExtensionCommandVerifier;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationDataStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationStore;
+import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceTerminalRelayService;
+import com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceUserShellService;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
@@ -15,33 +25,25 @@ import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeBindingReposit
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcRuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository;
 import com.alibaba.qwen.code.runtimebroker.security.SecretProtector;
+import com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.transaction.PlatformTransactionManager;
 
 import javax.sql.DataSource;
 
+import java.net.http.HttpClient;
 import java.util.concurrent.CompletableFuture;
 
 @Configuration
 public class RuntimeBrokerConfiguration {
-    @Bean
-    @ConditionalOnProperty(prefix = "qwen.managed-agent", name = {"session-store.enabled", "runtime-broker.enabled"}, havingValue = "true")
-    public com.alibaba.qwen.code.managedagent.persistence.WorkspaceCsiApplicationStore workspaceCsiApplicationStore(
-            @Qualifier("managedJdbcTemplate") org.springframework.jdbc.core.JdbcTemplate jdbc, @Qualifier("managedAgentTransactionManager") org.springframework.transaction.PlatformTransactionManager manager,
-            JdbcManagedSessionStore nativeStore,
-            RuntimeBindingRepository bindings, RuntimeSessionRepository sessions,
-            org.springframework.beans.factory.ObjectProvider<com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore> objects) {
-        if (!(bindings instanceof JdbcRuntimeBindingRepository jdbcBindings)
-                || !(sessions instanceof JdbcRuntimeSessionRepository jdbcSessions)) {
-            throw new IllegalStateException("Original JDBC repositories are required for CSI retirement");
-        }
-        return new com.alibaba.qwen.code.managedagent.persistence.WorkspaceCsiApplicationStore(jdbc, manager, nativeStore, jdbcBindings, jdbcSessions, new com.alibaba.qwen.code.runtimebroker.adapter.HttpRuntimeTransport(), objects.getIfAvailable());
-    }
-
     @Bean
     @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
             name = "enabled", havingValue = "true")
@@ -63,16 +65,19 @@ public class RuntimeBrokerConfiguration {
             name = "enabled", havingValue = "true")
     public RuntimeBindingRepository runtimeBindingRepository(
             @Qualifier("managedAgentDataSource") DataSource dataSource, SecretProtector secretProtector,
-            @Qualifier("managedJdbcTemplate") org.springframework.jdbc.core.JdbcTemplate jdbc,
-            org.springframework.beans.factory.ObjectProvider<com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore> objects,
-            org.springframework.beans.factory.ObjectProvider<com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings> settings) {
+            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            ObjectProvider<ToolPublicationObjectStore> objects,
+            ObjectProvider<ManagedAgentSettings> settings,
+            ObjectProvider<ManagedTracer> tracer) {
         // Same bundle construction as JdbcManagedSessionStore: without session-resource
         // settings the bundle stays null and CSI admission keeps its fail-closed behavior.
         var sessionResourceSettings = settings.getIfAvailable();
-        return new JdbcRuntimeBindingRepository(dataSource, secretProtector,
+        var bindings = new JdbcRuntimeBindingRepository(dataSource, secretProtector,
                 sessionResourceSettings == null ? null
-                        : new com.alibaba.qwen.code.managedagent.persistence.JdbcJournalPacks(
+                        : new JdbcJournalPacks(
                                 jdbc, objects.getIfAvailable(), sessionResourceSettings));
+        bindings.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
+        return bindings;
     }
 
     @Bean
@@ -101,19 +106,21 @@ public class RuntimeBrokerConfiguration {
             RuntimeSessionRepository sessionRepository,
             ToolExecutionRepository executionRepository,
             JdbcWorkspaceExecutionStore workspaceExecutionStore,
-            org.springframework.beans.factory.ObjectProvider<ToolPublicationStore> publications,
-            org.springframework.beans.factory.ObjectProvider<ToolPublicationDataStore> publicationData,
-            @Qualifier("managedJdbcTemplate") org.springframework.jdbc.core.JdbcTemplate jdbc,
-            @Qualifier("managedAgentTransactionManager") org.springframework.transaction.PlatformTransactionManager manager,
-            com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService ssh,
-            com.alibaba.qwen.code.managedagent.extensions.ManagedExtensionPackageService extensions,
-            com.alibaba.qwen.code.managedagent.persistence.ManagedExtensionCommandVerifier extensionCommands) {
+            ObjectProvider<ToolPublicationStore> publications,
+            ObjectProvider<ToolPublicationDataStore> publicationData,
+            @Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
+            @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager,
+            SshWorkspaceService ssh,
+            ManagedExtensionPackageService extensions,
+            ManagedExtensionCommandVerifier extensionCommands,
+            ObjectProvider<ManagedTracer> tracer) {
         var broker = new EmbeddedRuntimeBroker(store, properties,
                 bindingRepository, sessionRepository, executionRepository,
                 workspaceExecutionStore, publications.getIfAvailable(),
                 publicationData.getIfAvailable(), jdbc, manager, ssh);
         broker.configureExtensions(extensions);
         broker.service().configureExtensionCommandVerifier(extensionCommands);
+        broker.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
         return broker;
     }
 
@@ -124,7 +131,7 @@ public class RuntimeBrokerConfiguration {
     @Bean(destroyMethod = "")
     @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
             name = "enabled", havingValue = "true")
-    public com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerService runtimeBrokerService(
+    public RuntimeBrokerService runtimeBrokerService(
             EmbeddedRuntimeBroker broker) {
         return broker.service();
     }
@@ -137,9 +144,22 @@ public class RuntimeBrokerConfiguration {
     @Bean
     @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
             name = "enabled", havingValue = "true")
-    public com.alibaba.qwen.code.managedagent.workspace.runtime.WorkspaceRuntimeResolver workspaceRuntimeResolver(
+    public WorkspaceRuntimeResolver workspaceRuntimeResolver(
             EmbeddedRuntimeBroker broker) {
         return broker.workspaceRuntimeResolver();
+    }
+
+    @Bean
+    @ConditionalOnProperty(prefix = "qwen.managed-agent.runtime-broker",
+            name = "enabled", havingValue = "true")
+    public WorkspaceUserShellService workspaceUserShellService(
+            ManagedAgentService sessions,
+            RuntimeBrokerService broker,
+            WorkspaceTerminalRelayService terminal,
+            @Qualifier("managedAgentObjectMapper") ObjectMapper json,
+            ObjectProvider<HttpClient> httpClient) {
+        return new WorkspaceUserShellService(sessions, broker, terminal, json,
+                httpClient.getIfAvailable());
     }
 
     @Bean

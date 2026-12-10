@@ -5,19 +5,19 @@
  */
 
 import { closeSync, openSync, readSync, statSync } from 'node:fs';
+import type { ResumedSessionData } from '@qwen-code/qwen-code-core';
+import { buildSessionHistoryFromConversation } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
-  buildSessionHistoryFromConversation,
   classifySessionPromptReconciliation,
-  SessionService,
-  type ResumedSessionData,
   type SessionPromptReconciliationResult,
   type SessionPromptReconciliationTarget,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/services/session-prompt-reconciliation.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import {
   appendPromptLedgerRecord,
   danglingInFlightPromptIds,
   isPromptLedgerTerminalRecord,
-  readPromptLedgerRecords,
+  readPromptLedgerRecordsAsync,
   recentPromptTerminalRecords,
   type PromptLedgerInFlightRecord,
   type PromptLedgerRecord,
@@ -25,6 +25,8 @@ import {
 } from '@qwen-code/acp-bridge/promptLedger';
 import type { PromptLedgerSink } from '@qwen-code/acp-bridge/bridgeOptions';
 import type { BridgeRestoredSession } from '@qwen-code/acp-bridge/bridgeTypes';
+import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
+import { notifyRestartRecoveryLedgerChanged } from './restart-recovery-cache.js';
 
 /**
  * Serve-layer assembly of the bridge's ledger sink: the bridge only calls
@@ -40,10 +42,9 @@ export function createPromptLedgerSink(
   });
   return {
     appendSync(sessionId, record) {
-      appendPromptLedgerRecord(
-        sessionService.getPromptLedgerPath(sessionId),
-        record,
-      );
+      const ledgerPath = sessionService.getPromptLedgerPath(sessionId);
+      appendPromptLedgerRecord(ledgerPath, record);
+      notifyRestartRecoveryLedgerChanged(ledgerPath);
     },
     transcriptTailUuid(sessionId) {
       return readTranscriptTailUuid(
@@ -142,17 +143,42 @@ export function danglingPromptReconciliationTarget(
   };
 }
 
-export function readDanglingPromptReconciliationTarget(
+export async function readDanglingPromptReconciliationTarget(
   sessionService: SessionService,
   sessionId: string,
-): SessionPromptReconciliationTarget | undefined {
+): Promise<SessionPromptReconciliationTarget | undefined> {
   try {
     return danglingPromptReconciliationTarget(
-      readPromptLedgerRecords(sessionService.getPromptLedgerPath(sessionId)),
+      await readPromptLedgerRecordsAsync(
+        sessionService.getPromptLedgerPath(sessionId),
+        { maxBytes: RECONCILE_LEDGER_MAX_BYTES },
+      ),
     );
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Maximum ledger size reconciled on cold `POST /session/:id/load`. Both the
+ * initial read and the TOCTOU refetch fail closed above this ceiling so an
+ * unbounded or planted `.ledger.jsonl` cannot drive a large allocation while
+ * keeping exact whole-ledger dangling-prompt and length-equality TOCTOU
+ * semantics intact for normal sessions (1 MiB holds ~5,000–10,000 records).
+ */
+export const RECONCILE_LEDGER_MAX_BYTES = 1024 * 1024;
+
+function warnIfLedgerOversized(
+  error: unknown,
+  sessionId: string,
+  phase: 'initial' | 'refetch',
+): void {
+  if ((error as NodeJS.ErrnoException | undefined)?.code !== 'EFBIG') {
+    return;
+  }
+  writeStderrLineSafe(
+    `qwen serve: skipped prompt-ledger reconciliation (${phase} read exceeded ${RECONCILE_LEDGER_MAX_BYTES} bytes, session=${sessionId})`,
+  );
 }
 
 /**
@@ -189,9 +215,12 @@ export async function reconcileDanglingPromptTerminals(
   const ledgerPath = sessionService.getPromptLedgerPath(sessionId);
   let records: PromptLedgerRecord[];
   try {
-    records = readPromptLedgerRecords(ledgerPath);
-  } catch {
-    return; // Unreadable ledger: no evidence, fail-closed.
+    records = await readPromptLedgerRecordsAsync(ledgerPath, {
+      maxBytes: RECONCILE_LEDGER_MAX_BYTES,
+    });
+  } catch (error) {
+    warnIfLedgerOversized(error, sessionId, 'initial');
+    return; // Unreadable or oversized ledger: no evidence, fail-closed.
   }
   const snapshotLength = records.length;
   const dangling = danglingInFlightPromptIds(records);
@@ -240,8 +269,9 @@ export async function reconcileDanglingPromptTerminals(
     projectedReconciliation.promptId === target
   ) {
     if (projectedReconciliation.outcome === 'unknown') return;
-    appendReconciledTerminal(
+    await appendReconciledTerminal(
       ledgerPath,
+      sessionId,
       snapshotLength,
       target,
       projectedReconciliation.outcome,
@@ -266,21 +296,31 @@ export async function reconcileDanglingPromptTerminals(
     completedToolCallIds,
   });
   if (outcome === 'unknown') return;
-  appendReconciledTerminal(ledgerPath, snapshotLength, target, outcome);
+  await appendReconciledTerminal(
+    ledgerPath,
+    sessionId,
+    snapshotLength,
+    target,
+    outcome,
+  );
 }
 
-function appendReconciledTerminal(
+async function appendReconciledTerminal(
   ledgerPath: string,
+  sessionId: string,
   snapshotLength: number,
   promptId: string,
   outcome: 'completed' | 'interrupted',
-): void {
+): Promise<void> {
   // An unchanged length proves no newer input landed during restore, so the
   // precomputed verdict cannot be stamped onto a different prompt's tail.
   let refetch: PromptLedgerRecord[];
   try {
-    refetch = readPromptLedgerRecords(ledgerPath);
-  } catch {
+    refetch = await readPromptLedgerRecordsAsync(ledgerPath, {
+      maxBytes: RECONCILE_LEDGER_MAX_BYTES,
+    });
+  } catch (error) {
+    warnIfLedgerOversized(error, sessionId, 'refetch');
     return;
   }
   if (refetch.length !== snapshotLength) return;
@@ -302,6 +342,7 @@ function appendReconciledTerminal(
         };
   try {
     appendPromptLedgerRecord(ledgerPath, record);
+    notifyRestartRecoveryLedgerChanged(ledgerPath);
   } catch {
     // Best-effort: the dangling prompt stays unknown.
   }
@@ -323,15 +364,16 @@ const RECENT_TERMINALS_TAIL_BYTES = 256 * 1024;
  * when there is no ledger evidence (field omitted entirely — old clients
  * and no-ledger sessions see the exact pre-existing response shape).
  */
-export function readRecentPromptTerminals(
+export async function readRecentPromptTerminals(
   sessionService: SessionService,
   sessionId: string,
-): PromptLedgerTerminalRecord[] | undefined {
+): Promise<PromptLedgerTerminalRecord[] | undefined> {
   try {
     const terminals = recentPromptTerminalRecords(
-      readPromptLedgerRecords(sessionService.getPromptLedgerPath(sessionId), {
-        tailBytes: RECENT_TERMINALS_TAIL_BYTES,
-      }),
+      await readPromptLedgerRecordsAsync(
+        sessionService.getPromptLedgerPath(sessionId),
+        { tailBytes: RECENT_TERMINALS_TAIL_BYTES },
+      ),
     );
     return terminals.length > 0 ? terminals : undefined;
   } catch {

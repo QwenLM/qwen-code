@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.workspace;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionQueryStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceException;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorkspaceProvider;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.ChildWorktreeOperations;
@@ -10,6 +11,7 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ChildWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.repository.ChildWorkspaceStore.Row;
 import com.alibaba.qwen.code.managedagent.repository.WorkspaceExecutionStore;
+import com.alibaba.qwen.code.managedagent.session.LeaseRenewalRunner;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -19,6 +21,7 @@ import jakarta.annotation.PreDestroy;
 import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Service;
 
@@ -26,11 +29,9 @@ import java.nio.file.Files;
 import java.nio.file.LinkOption;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.Map;
 import java.util.UUID;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
-import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
@@ -87,15 +88,17 @@ public class ChildWorkspaceService {
     private final WorkspaceExecutionStore leases;
     private final RuntimeWarmer warmer;
     private final Supplier<Long> clock;
+    private final LeaseRenewalRunner runner;
     private final String owner;
     private final long renewMillis;
-    private final ScheduledExecutorService renewals = Executors.newSingleThreadScheduledExecutor(task -> {
-        Thread thread = new Thread(task, "child-workspace-renewal");
-        thread.setDaemon(true);
-        return thread;
-    });
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
-    @org.springframework.beans.factory.annotation.Autowired
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value;
+    }
+
+    @Autowired
     public ChildWorkspaceService(SessionQueryStore sessions, ChildWorkspaceStore store,
             WorkspaceExecutionStore leases, RuntimeWarmer warmer) {
         this(sessions, store, leases, warmer, System::currentTimeMillis,
@@ -110,13 +113,14 @@ public class ChildWorkspaceService {
         this.leases = leases;
         this.warmer = warmer;
         this.clock = clock;
-        this.owner = owner;
+        this.runner = new LeaseRenewalRunner(owner, "child-workspace-renewal");
+        this.owner = this.runner.owner();
         this.renewMillis = renewMillis;
     }
 
     @PreDestroy
     void stopRenewals() {
-        renewals.shutdownNow();
+        runner.close();
     }
 
     /**
@@ -475,7 +479,7 @@ public class ChildWorkspaceService {
                     result != null && !merged);
             return null;
         });
-        java.util.Map<String, Object> discarded = columns("outcome_code",
+        Map<String, Object> discarded = columns("outcome_code",
                 claimed.outcomeCode() == null ? "discarded" : claimed.outcomeCode());
         if (pinFailure.get() != null) {
             // The row itself records that a pin was owed and could not be
@@ -498,7 +502,7 @@ public class ChildWorkspaceService {
     private <T> T held(ChildWorkspaceProvider provider, Row claimed, Function<Path, T> work) {
         AtomicBoolean live = new AtomicBoolean(true);
         AtomicLong renewed = new AtomicLong(clock.get());
-        ScheduledFuture<?> renewal = renewals.scheduleWithFixedDelay(() -> {
+        ScheduledFuture<?> renewal = runner.scheduleWithFixedDelay(() -> {
             try {
                 if (store.renew(claimed, owner, clock.get() + LEASE_MS, clock.get())) {
                     renewed.set(clock.get());
@@ -513,7 +517,7 @@ public class ChildWorkspaceService {
                 }
                 LOG.warn("child workspace claim renewal failed run={}", claimed.childRunId(), error);
             }
-        }, renewMillis, renewMillis, TimeUnit.MILLISECONDS);
+        }, renewMillis);
         try {
             ContextBinding storage = new ContextBinding(claimed.tenantId(), claimed.workspaceId(),
                     claimed.workspaceGeneration(), claimed.storageId(), ".",
@@ -522,7 +526,13 @@ public class ChildWorkspaceService {
             String execution = leases.holdForMaintenance(storage, claimed.childWorkspaceId(), claimed.claimGeneration());
             boolean stopped = true;
             try {
-                return provider.git().runWhileLive(live::get, () -> work.apply(root));
+                return tracer.spanBuilder("managed_agent.child_workspace.git").root()
+                        .attribute("managed_agent.tenant_id", claimed.tenantId())
+                        .attribute("session.id", claimed.parentSessionId())
+                        .attribute("managed_agent.child_run_id", claimed.childRunId())
+                        .attribute("managed_agent.child_workspace_state", claimed.state())
+                        .attribute("managed_agent.attempt", claimed.attempts() + 1L)
+                        .call(span -> provider.git().runWhileLive(live::get, () -> work.apply(root)));
             } catch (ChildWorkspaceException error) {
                 stopped = !ChildWorkspaceException.STOP_UNVERIFIED.equals(error.code());
                 throw error;
@@ -536,7 +546,7 @@ public class ChildWorkspaceService {
         }
     }
 
-    private void advance(Row claimed, String toState, java.util.Map<String, Object> columns) {
+    private void advance(Row claimed, String toState, Map<String, Object> columns) {
         if (!store.transition(claimed, owner, toState, columns, clock.get())) {
             throw new ManagedAgentException(409, "child_workspace_claim_lost",
                     "The child Workspace moved on under another claim.");
@@ -588,7 +598,7 @@ public class ChildWorkspaceService {
     private void end(Row latest, String state, String code, String message) {
         boolean landed = APPLIED.equals(latest.state()) || "merged".equals(latest.outcomeCode());
         String outcome = landed ? "merged" : latest.outcomeCode() != null ? latest.outcomeCode() : code;
-        java.util.Map<String, Object> columns = columns("outcome_code", outcome,
+        Map<String, Object> columns = columns("outcome_code", outcome,
                 "last_error", StringUtils.truncate(message, 1024));
         if (DISCARDING.equals(latest.state())) {
             columns.put("finish_request", null);

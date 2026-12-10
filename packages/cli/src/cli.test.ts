@@ -42,6 +42,7 @@ import {
 const mocks = vi.hoisted(() => ({
   main: vi.fn(),
   tryRunServeFastPath: vi.fn(),
+  installBundledChunkResolver: vi.fn(),
   initStartupProfiler: vi.fn(),
   initializeAcpStartupProfiler: vi.fn(),
   markAcpStartup: vi.fn(),
@@ -81,11 +82,15 @@ vi.mock('./llm.js', () => ({
   main: mocks.main,
 }));
 
+vi.mock('./utils/bundled-chunk-resolver.js', () => ({
+  installBundledChunkResolver: mocks.installBundledChunkResolver,
+}));
+
 vi.mock('./serve/fast-path.js', () => ({
   tryRunServeFastPath: mocks.tryRunServeFastPath,
 }));
 
-vi.mock('./utils/startupProfiler.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/startupProfiler.js', () => ({
   initStartupProfiler: mocks.initStartupProfiler,
 }));
 
@@ -294,9 +299,9 @@ describe('resolveBootstrapRoute', () => {
   });
 
   it('keeps hidden boolean flags on the help fast path', () => {
-    // The hidden boolean options registered inline in config.ts are part of
-    // the known-safe grammar, so they must not demote a plain help argv to
-    // the slow path (base served these on the fast path).
+    // The hidden boolean options registered inline in parse-arguments.ts are
+    // part of the known-safe grammar, so they must not demote a plain help argv
+    // to the slow path (base served these on the fast path).
     expect(resolveBootstrapRoute(['--experimental-acp', '--help'])).toBe(
       'help',
     );
@@ -980,9 +985,10 @@ describe('runCliEntry', () => {
     expect(helpText).toContain(
       '"openai", "openai-responses", "anthropic", "qwen-oauth", "qwen-subscription", "gemini", "vertex-ai"',
     );
-    // The fast path mirrors config.ts and wraps help at the terminal width;
-    // in a non-TTY (columns unset) that disables wrapping, so a description
-    // longer than yargs' 80-column fallback renders on one unbroken line.
+    // The fast path mirrors parse-arguments.ts and wraps help at the terminal
+    // width; in a non-TTY (columns unset) that disables wrapping, so a
+    // description longer than yargs' 80-column fallback renders on one unbroken
+    // line.
     expect(helpText).toContain(
       'Maximum cumulative tool calls executed during the run (success or ' +
         'failure; `structured_output` under --json-schema is exempt).',
@@ -1186,6 +1192,49 @@ describe('runCliEntry', () => {
     expect(mocks.main).not.toHaveBeenCalled();
   });
 
+  it('installs the chunk resolver once before the serve fast path runs', async () => {
+    mocks.tryRunServeFastPath.mockImplementationOnce(async () => {
+      expect(mocks.installBundledChunkResolver).toHaveBeenCalledTimes(1);
+      return true;
+    });
+
+    await runCliEntry(['serve']);
+
+    expect(mocks.installBundledChunkResolver).toHaveBeenCalledTimes(1);
+    expect(mocks.main).not.toHaveBeenCalled();
+  });
+
+  it('does not install the chunk resolver twice when serve with ACP falls through', async () => {
+    await runCliEntry(['serve', '--acp']);
+
+    expect(mocks.tryRunServeFastPath).toHaveBeenCalledTimes(1);
+    expect(mocks.installBundledChunkResolver).toHaveBeenCalledTimes(1);
+    expect(mocks.main).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(['--acp', '--experimental-acp'])(
+    'installs the chunk resolver once before the full %s startup',
+    async (flag) => {
+      mocks.main.mockImplementationOnce(async () => {
+        expect(mocks.installBundledChunkResolver).toHaveBeenCalledTimes(1);
+      });
+
+      await runCliEntry([flag]);
+
+      expect(mocks.installBundledChunkResolver).toHaveBeenCalledTimes(1);
+      expect(mocks.main).toHaveBeenCalledTimes(1);
+    },
+  );
+
+  it.each([[], ['--help'], ['--version'], ['--acp=false']])(
+    'does not install the chunk resolver for %j',
+    async (...argv) => {
+      await runCliEntry(argv);
+
+      expect(mocks.installBundledChunkResolver).not.toHaveBeenCalled();
+    },
+  );
+
   it('initializes profilers once when the serve fast path falls back', async () => {
     mocks.tryRunServeFastPath.mockResolvedValue(false);
 
@@ -1357,6 +1406,19 @@ describe('stampCliEntryEnv', () => {
 });
 
 describe('bootstrap import boundaries', () => {
+  it('installs the chunk resolver before importing the serve fast path', () => {
+    // Runtime mocks observe the call, not module evaluation; pin the import
+    // boundary too so moving installation after the import cannot pass.
+    const source = readFileSync('src/cli.ts', 'utf8');
+    const install = source.indexOf(
+      'installBundledChunkResolver(import.meta.url)',
+    );
+    const fastPathImport = source.indexOf("import('./serve/fast-path.js')");
+
+    expect(install).toBeGreaterThan(-1);
+    expect(fastPathImport).toBeGreaterThan(install);
+  });
+
   it('keeps fast-path-only dependencies out of static imports', () => {
     const source = readFileSync('src/cli.ts', 'utf8');
 
@@ -1925,7 +1987,7 @@ describe('bootstrap import boundaries', () => {
   });
 
   it('keeps bootstrap top-level help commands aligned with config registrations', () => {
-    const configSource = readFileSync('src/config/config.ts', 'utf8');
+    const configSource = readFileSync('src/config/parse-arguments.ts', 'utf8');
     const commandNameByIdentifier = new Map([
       ['autofixPrCommand', 'autofix-pr'],
       ['reviewCommand', 'review'],

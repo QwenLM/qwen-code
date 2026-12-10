@@ -324,6 +324,7 @@ function makeInboundTaskRecord(overrides: Record<string, unknown> = {}) {
     text: 'please fix this',
     isGroup: true,
     isMentioned: true,
+    isExplicitMention: true,
     isReplyToBot: false,
     metadata: 'Trigger: mention.',
   };
@@ -8721,6 +8722,127 @@ describe('GithubChannel', () => {
     });
   });
 
+  describe('machine-authored comments', () => {
+    it('skips an unmentioned machine-authored comment on the aggregate lane', async () => {
+      await initWithoutLoop();
+      mockOctokit.paginate
+        .mockResolvedValueOnce([makeNotification({ reason: 'author' })])
+        .mockResolvedValueOnce([
+          makeComment({
+            id: 1001,
+            body: '<!-- qwen-managed-agent-ci-failure:45378558634 -->\n### `Managed Agent gate` failed',
+            user: { id: 20001, login: 'github-actions[bot]', type: 'Bot' },
+          }),
+        ]);
+
+      await pollOnce();
+
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+      expect(mockOctokit.rest.issues.createComment).not.toHaveBeenCalled();
+      expect(
+        readChannelEvents().filter((row) => row['reason'] === 'machine_author'),
+      ).toEqual([
+        expect.objectContaining({
+          outcome: 'skipped',
+          messageId: 'C_1001',
+          actor: 'github-actions[bot]',
+        }),
+      ]);
+    });
+
+    it('keeps a machine-authored comment that names the bot', async () => {
+      await initWithoutLoop();
+      mockOctokit.paginate
+        .mockResolvedValueOnce([makeNotification({ reason: 'comment' })])
+        .mockResolvedValueOnce([
+          makeComment({
+            body: '@test-bot the gate is red, please look',
+            user: { id: 20001, login: 'github-actions[bot]', type: 'Bot' },
+          }),
+        ]);
+
+      await pollOnce();
+
+      expect(channel.inboundEnvelopes).toHaveLength(1);
+      expect(channel.inboundEnvelopes[0]).toMatchObject({
+        senderId: 'github-actions[bot]',
+        isExplicitMention: true,
+      });
+    });
+
+    it('skips an unmentioned machine-authored comment on the pairing lane', async () => {
+      await initWithoutLoop({
+        groupPolicy: 'pairing',
+        senderPolicy: 'allowlist',
+        allowedUsers: [],
+      });
+      channel.usePreflight = true;
+      const store = new PairingStore('test-github', '/tmp/test');
+      const created = store.createGroupRequest(
+        'owner/repo',
+        'owner/repo',
+        'alice',
+        'Alice',
+      );
+      if (!('code' in created)) {
+        throw new Error(`expected a pairing code, got ${created.rejected}`);
+      }
+      store.approve(created.code);
+      mockOctokit.paginate
+        .mockResolvedValueOnce([
+          makeNotification({
+            reason: 'comment',
+            last_read_at: '2026-07-01T12:00:00.000Z',
+          }),
+        ])
+        .mockResolvedValueOnce([
+          makeComment({
+            id: 1001,
+            body: '### CI failed',
+            user: { id: 20001, login: 'github-actions[bot]', type: 'Bot' },
+          }),
+          makeComment({ id: 1002, body: 'please take a look' }),
+        ]);
+
+      await pollOnce();
+
+      expect(channel.inboundEnvelopes).toHaveLength(1);
+      expect(channel.inboundEnvelopes[0]).toMatchObject({
+        senderId: 'alice',
+        isExplicitMention: false,
+      });
+      expect(
+        readChannelEvents().filter((row) => row['reason'] === 'machine_author'),
+      ).toHaveLength(1);
+    });
+
+    it('drops the CI notice from a mixed batch', async () => {
+      await initWithoutLoop();
+      mockOctokit.paginate
+        .mockResolvedValueOnce([makeNotification({ reason: 'author' })])
+        .mockResolvedValueOnce([
+          makeComment({
+            id: 1001,
+            body: '<!-- qwen-managed-agent-ci-failure:45378558634 -->\n### `Managed Agent gate` failed',
+            user: { id: 41898282, login: 'github-actions[bot]', type: 'Bot' },
+          }),
+          makeComment({ id: 1002, body: 'the build broke again' }),
+        ]);
+
+      await pollOnce();
+
+      expect(channel.inboundEnvelopes).toHaveLength(1);
+      expect(channel.inboundEnvelopes[0]!.text).not.toContain(
+        'Managed Agent gate',
+      );
+      expect(channel.inboundEnvelopes[0]!.isExplicitMention).toBe(false);
+      expect(mockOctokit.rest.issues.createComment).not.toHaveBeenCalled();
+      expect(
+        readChannelEvents().filter((row) => row['reason'] === 'machine_author'),
+      ).toHaveLength(1);
+    });
+  });
+
   describe('error handling', () => {
     it('attributes the error comment when a named inbound turn fails', async () => {
       channel.handleInboundError = new Error('agent down');
@@ -8739,6 +8861,25 @@ describe('GithubChannel', () => {
           body: '\\[review\\_\\*\\]\n⚠️ Failed to process this request. Please re-mention the bot to retry.',
         }),
       );
+    });
+
+    it('posts no error comment for an unmentioned batch that keeps failing', async () => {
+      channel.handleInboundError = new Error('agent down');
+      await initWithoutLoop();
+      mockOctokit.paginate
+        .mockResolvedValueOnce([makeNotification({ reason: 'comment' })])
+        .mockResolvedValueOnce([
+          makeComment({ body: 'the build broke again' }),
+        ]);
+      await pollOnce();
+      mockOctokit.paginate.mockResolvedValue([]);
+      await pollOnce();
+      await pollOnce();
+
+      expect(mockOctokit.rest.issues.createComment).not.toHaveBeenCalled();
+      expect(readInboundTasks()).toEqual([
+        expect.objectContaining({ state: 'failed' }),
+      ]);
     });
 
     it('keeps a failed inbound task recoverable and leaves the notification unread', async () => {
@@ -9808,7 +9949,7 @@ describe('GithubChannel', () => {
       expect(existsSync(inboundTaskPath())).toBe(false);
     });
 
-    it('posts one error comment per failed dispatch on a new thread', async () => {
+    it('posts an error comment only for a dispatch that names the bot', async () => {
       channel.handleInboundError = new Error('agent down');
       await initWithoutLoop();
       mockOctokit.paginate
@@ -9826,8 +9967,9 @@ describe('GithubChannel', () => {
 
       await pollOnce();
 
-      // The comment and the first-contact body are independent dispatches;
-      // each posts its own error comment exactly once, on its last attempt.
+      // The comment and the first-contact body are independent dispatches,
+      // but only the body names the bot: the unmentioned comment leaves no
+      // receipt, and the body posts exactly one, on its last attempt.
       const errorComments = () =>
         mockOctokit.rest.issues.createComment.mock.calls.filter(
           (call: Array<{ body?: string }>) =>
@@ -9837,9 +9979,9 @@ describe('GithubChannel', () => {
       mockOctokit.paginate.mockResolvedValue([]);
       await pollOnce();
       await pollOnce();
-      expect(errorComments()).toHaveLength(2);
+      expect(errorComments()).toHaveLength(1);
       await pollOnce();
-      expect(errorComments()).toHaveLength(2);
+      expect(errorComments()).toHaveLength(1);
     });
 
     it('continues processing comments after one dispatch failure', async () => {
@@ -11725,6 +11867,602 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
       expect(commentFetches()).toBe(before);
       release();
       await channel.whenPublicTasksIdle();
+    });
+
+    it('yields to the event loop between synchronously-settling queued tasks so heartbeats fire', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: {
+            'owner/repo': {
+              senders: 'allowlist',
+              allowedUsers: ['only-alice'],
+            },
+          },
+        },
+        { boundSessions },
+      );
+      channel.usePreflight = true;
+
+      const taskCount = 6;
+      const tasks = Array.from({ length: taskCount }, (_, index) => {
+        const issueNumber = index + 1;
+        return makeInboundTaskRecord({
+          id: `sync-reject-${issueNumber}`,
+          issueNumber,
+          source: {
+            chatId: 'owner/repo',
+            threadId: `issue:${issueNumber}`,
+            messageId: `issue-body-${issueNumber}`,
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'blocked-bob',
+            senderName: 'blocked-bob',
+            chatId: 'owner/repo',
+            threadId: `issue:${issueNumber}`,
+            messageId: `issue-body-${issueNumber}`,
+            text: `body ${issueNumber}`,
+            isGroup: true,
+            isMentioned: true,
+            isExplicitMention: true,
+            isReplyToBot: false,
+            metadata: 'Trigger: subscribed.',
+          },
+          dedupe: { dispatchedBodies: [`owner/repo|issue:${issueNumber}`] },
+        });
+      });
+      writeInboundTasks(tasks);
+
+      let started = 0;
+      let timerFiredMidDrain = false;
+      let immediateFiredMidDrain = false;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      channel.handleInboundHook = () => {
+        started += 1;
+        if (started === 1) {
+          setImmediate(() => {
+            if (started < taskCount) immediateFiredMidDrain = true;
+          });
+          timer = setTimeout(() => {
+            if (started < taskCount) timerFiredMidDrain = true;
+          }, 1);
+        }
+        // Hold each synchronous rejection past the 1ms timer floor so the next
+        // libuv turn deterministically enters the timers phase.
+        const end = performance.now() + 3;
+        while (performance.now() < end) {
+          // intentional sync work mimicking large inbound-task JSON rewrites
+        }
+      };
+
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+      } finally {
+        if (timer) clearTimeout(timer);
+        stderr.mockRestore();
+      }
+
+      expect(started).toBe(taskCount);
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+      expect(immediateFiredMidDrain).toBe(true);
+      expect(timerFiredMidDrain).toBe(true);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+    });
+  });
+
+  describe('static groupPolicy filtering and backlog recovery', () => {
+    it('skips non-allowlisted notifications before fetching comments or persisting tasks', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/allowed': {} },
+        },
+        { boundSessions },
+      );
+
+      const noiseNotifications = Array.from({ length: 22 }, (_, index) =>
+        makeNotification({
+          id: `noise-${index + 1}`,
+          reason: 'subscribed',
+          updated_at: `2026-07-02T10:00:${String(index).padStart(2, '0')}.000Z`,
+          subject: {
+            title: `Noise ${index + 1}`,
+            url: `https://api.github.com/repos/noise/archive/issues/${index + 1}`,
+            type: 'Issue',
+          },
+        }),
+      );
+      const allowedNotification = makeNotification({
+        id: 'allowed-1',
+        reason: 'mention',
+        updated_at: '2026-07-02T10:01:00.000Z',
+        subject: {
+          title: 'Allowed Issue',
+          url: 'https://api.github.com/repos/OWNER/Allowed/issues/77',
+          type: 'Issue',
+        },
+      });
+      mockOctokit.paginate
+        .mockResolvedValueOnce([...noiseNotifications, allowedNotification])
+        .mockResolvedValueOnce([
+          makeComment({ id: 7701, body: '@test-bot please check' }),
+        ]);
+
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      try {
+        await pollOnce();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
+
+      // Only the allowlisted repository (matched case-insensitively) was fetched.
+      const commentCalls = mockOctokit.paginate.mock.calls.filter(
+        (call) => call[0] === mockOctokit.rest.issues.listComments,
+      );
+      expect(commentCalls).toHaveLength(1);
+      expect(commentCalls[0]![1]).toMatchObject({
+        owner: 'OWNER',
+        repo: 'Allowed',
+        issue_number: 77,
+      });
+      expect(mockOctokit.rest.issues.get).not.toHaveBeenCalled();
+      expect(channel.inboundEnvelopes.map((env) => env.chatId)).toEqual([
+        'OWNER/Allowed',
+      ]);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+
+      // Summary warning emitted once rather than 22 per-notification warnings.
+      const skipWarnings = stderrLines.filter((line) =>
+        line.includes('excluded by groupPolicy (group_not_allowlisted)'),
+      );
+      expect(skipWarnings).toEqual([
+        '[Channel:test-github] skipped 22 notification(s) excluded by groupPolicy (group_not_allowlisted)\n',
+      ]);
+
+      // Journal bounds individual rows at 20 and collapses the excess 2.
+      const skippedEvents = readChannelEvents().filter(
+        (event) => event['reason'] === 'group_not_allowlisted',
+      );
+      expect(skippedEvents).toHaveLength(21);
+      expect(skippedEvents[20]).toMatchObject({
+        type: 'inbound',
+        outcome: 'skipped',
+        reason: 'group_not_allowlisted',
+        detail: { filtered: 2 },
+      });
+    });
+
+    it('skips all notifications under groupPolicy disabled without API fetches', async () => {
+      await initChannel({ groupPolicy: 'disabled' }, { boundSessions });
+      mockOctokit.paginate.mockResolvedValueOnce([
+        makeNotification({
+          subject: {
+            title: 'Disabled Repo',
+            url: 'https://api.github.com/repos/owner/repo/issues/5',
+            type: 'Issue',
+          },
+        }),
+      ]);
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      try {
+        await pollOnce();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
+
+      expect(mockOctokit.paginate).toHaveBeenCalledTimes(1);
+      expect(mockOctokit.rest.issues.get).not.toHaveBeenCalled();
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+      expect(stderrLines).toContain(
+        '[Channel:test-github] skipped 1 notification(s) excluded by groupPolicy (group_disabled)\n',
+      );
+      expect(
+        readChannelEvents().filter(
+          (event) => event['reason'] === 'group_disabled',
+        ),
+      ).toHaveLength(1);
+    });
+
+    it('keeps repo_filter and reason_filter precedence over groupPolicy skip', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/allowed': {} },
+          repoFilterMode: 'blocklist',
+          repoFilter: ['noise/blocked'],
+          reasonFilter: ['mention'],
+        },
+        { boundSessions },
+      );
+      mockOctokit.paginate.mockResolvedValueOnce([
+        makeNotification({
+          id: '1',
+          reason: 'subscribed',
+          subject: {
+            title: 'Blocked Repo',
+            url: 'https://api.github.com/repos/noise/blocked/issues/1',
+            type: 'Issue',
+          },
+        }),
+        makeNotification({
+          id: '2',
+          reason: 'subscribed',
+          subject: {
+            title: 'Wrong Reason',
+            url: 'https://api.github.com/repos/noise/other/issues/2',
+            type: 'Issue',
+          },
+        }),
+      ]);
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        await pollOnce();
+      } finally {
+        stderr.mockRestore();
+      }
+      const reasons = readChannelEvents()
+        .filter((event) => event['outcome'] === 'skipped')
+        .map((event) => event['reason']);
+      expect(reasons).toEqual(['repo_filter', 'reason_filter']);
+    });
+
+    it('batch-prunes pre-existing non-allowlisted public backlog tasks in recovery while preserving allowlisted and reply_pending tasks', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/allowed': {} },
+        },
+        { boundSessions },
+      );
+      const noiseTasks = Array.from({ length: 22 }, (_, index) => {
+        const issueNumber = index + 1;
+        return makeInboundTaskRecord({
+          id: `noise-task-${issueNumber}`,
+          issueNumber,
+          source: {
+            chatId: 'noise/archive',
+            threadId: `issue:${issueNumber}`,
+            messageId: `issue-body-${issueNumber}`,
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'bob',
+            senderName: 'bob',
+            chatId: 'noise/archive',
+            threadId: `issue:${issueNumber}`,
+            messageId: `issue-body-${issueNumber}`,
+            text: `noise body ${issueNumber}`,
+            isGroup: true,
+            isMentioned: false,
+            isReplyToBot: false,
+            metadata: 'Trigger: subscribed.',
+          },
+          dedupe: { dispatchedBodies: [`noise/archive|issue:${issueNumber}`] },
+        });
+      });
+      const pendingReplyTask = makeInboundTaskRecord({
+        id: 'noise-reply-pending',
+        issueNumber: 500,
+        source: {
+          chatId: 'noise/archive',
+          threadId: 'issue:500',
+          messageId: 'msg-500',
+        },
+        envelope: {
+          channelName: 'test-github',
+          senderId: 'bob',
+          senderName: 'bob',
+          chatId: 'noise/archive',
+          threadId: 'issue:500',
+          messageId: 'msg-500',
+          text: 'already answered before policy changed',
+          isGroup: true,
+          isMentioned: true,
+          isReplyToBot: false,
+          metadata: 'Trigger: mention.',
+        },
+        dedupe: { dispatchedComments: ['C_500'] },
+      });
+      const allowedTask = makeInboundTaskRecord({
+        id: 'allowed-task-1',
+        issueNumber: 99,
+        source: {
+          chatId: 'owner/allowed',
+          threadId: 'issue:99',
+          messageId: 'msg-99',
+        },
+        envelope: {
+          channelName: 'test-github',
+          senderId: 'alice',
+          senderName: 'alice',
+          chatId: 'owner/allowed',
+          threadId: 'issue:99',
+          messageId: 'msg-99',
+          text: 'real task',
+          isGroup: true,
+          isMentioned: true,
+          isReplyToBot: false,
+          metadata: 'Trigger: mention.',
+        },
+        dedupe: { dispatchedComments: ['C_99'] },
+      });
+      writeInboundTasks([...noiseTasks, pendingReplyTask, allowedTask]);
+
+      const pendingPath = inboundTaskPath().replace(
+        'github-inbound-tasks.json',
+        'github-pending-deliveries.json',
+      );
+      writeFileSync(
+        pendingPath,
+        `${JSON.stringify([
+          {
+            id: 'delivery-500',
+            createdAt: '2026-07-02T10:00:00.000Z',
+            chatId: 'noise/archive',
+            threadId: 'issue:500',
+            fullText: 'pending reply text',
+            sessionId: 'sess-500',
+            sourceMessageId: 'msg-500',
+          },
+        ])}\n`,
+        'utf-8',
+      );
+
+      const writeSpy = vi.spyOn(
+        channel as unknown as { writeInboundTasks: (r: unknown[]) => void },
+        'writeInboundTasks',
+      );
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      let writeCount = 0;
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+        writeCount = writeSpy.mock.calls.length;
+      } finally {
+        writeSpy.mockRestore();
+        stderr.mockRestore();
+      }
+
+      // 1 write for reply_pending + 1 batched write pruning all 22 noise tasks
+      // + 2 writes for the single allowlisted task (running + removal).
+      expect(writeCount).toBe(4);
+
+      // Only the allowlisted task executed.
+      expect(channel.inboundEnvelopes.map((env) => env.messageId)).toEqual([
+        'msg-99',
+      ]);
+      // Pending final delivery was preserved as reply_pending, not pruned.
+      const remaining = readInboundTasks();
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0]).toMatchObject({
+        id: 'noise-reply-pending',
+        state: 'reply_pending',
+      });
+      // Dedupe keys of pruned tasks were still applied to the cursor.
+      const cursor = (
+        channel as unknown as { cursor: { dispatchedBodies?: string[] } }
+      ).cursor;
+      expect(cursor.dispatchedBodies).toContain('noise/archive|issue:1');
+      expect(cursor.dispatchedBodies).toContain('noise/archive|issue:22');
+      // One summary stderr line + bounded journal (20 individual + 1 collapsed).
+      expect(
+        stderrLines.filter((line) =>
+          line.includes('pruned 22 persisted inbound task(s)'),
+        ),
+      ).toHaveLength(1);
+      expect(
+        stderrLines.filter((line) => line.includes('preflight rejected')),
+      ).toHaveLength(0);
+      const prunedEvents = readChannelEvents().filter(
+        (event) => event['reason'] === 'group_not_allowlisted',
+      );
+      expect(prunedEvents).toHaveLength(21);
+      expect(prunedEvents[20]).toMatchObject({
+        reason: 'group_not_allowlisted',
+        detail: { filtered: 2 },
+      });
+    });
+
+    it('fails closed without logging pruned rows or enqueueing public tasks when batch prune write fails', async () => {
+      await initChannel(
+        {
+          groupPolicy: 'allowlist',
+          groups: { 'owner/allowed': {} },
+        },
+        { boundSessions },
+      );
+      writeInboundTasks([
+        makeInboundTaskRecord({
+          id: 'noise-1',
+          issueNumber: 1,
+          source: {
+            chatId: 'noise/archive',
+            threadId: 'issue:1',
+            messageId: 'issue-body-1',
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'bob',
+            senderName: 'bob',
+            chatId: 'noise/archive',
+            threadId: 'issue:1',
+            messageId: 'issue-body-1',
+            text: 'noise',
+            isGroup: true,
+            isMentioned: false,
+            isReplyToBot: false,
+          },
+          dedupe: { dispatchedBodies: ['noise/archive|issue:1'] },
+        }),
+        makeInboundTaskRecord({
+          id: 'allowed-1',
+          issueNumber: 2,
+          source: {
+            chatId: 'owner/allowed',
+            threadId: 'issue:2',
+            messageId: 'msg-2',
+          },
+          envelope: {
+            channelName: 'test-github',
+            senderId: 'alice',
+            senderName: 'alice',
+            chatId: 'owner/allowed',
+            threadId: 'issue:2',
+            messageId: 'msg-2',
+            text: 'allowed',
+            isGroup: true,
+            isMentioned: true,
+            isReplyToBot: false,
+          },
+          dedupe: { dispatchedComments: ['C_2'] },
+        }),
+      ]);
+
+      const writeSpy = vi
+        .spyOn(
+          channel as unknown as { writeInboundTasks: () => void },
+          'writeInboundTasks',
+        )
+        .mockImplementation(() => {
+          throw new Error('disk full');
+        });
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      try {
+        await expect(
+          (
+            channel as unknown as { recoverInboundTasks: () => Promise<void> }
+          ).recoverInboundTasks(),
+        ).rejects.toThrow('disk full');
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        writeSpy.mockRestore();
+        stderr.mockRestore();
+      }
+
+      expect(channel.inboundEnvelopes).toHaveLength(0);
+      expect(
+        stderrLines.filter((line) => line.includes('pruned')),
+      ).toHaveLength(0);
+      expect(
+        readChannelEvents().filter(
+          (event) => event['reason'] === 'group_not_allowlisted',
+        ),
+      ).toHaveLength(0);
+    });
+
+    it('emits one prune summary and enforces the per-poll journal bound when denied public tasks interleave with bound-session tasks', async () => {
+      await initChannel(
+        {
+          deliverToBoundSessions: true,
+          groupPolicy: 'allowlist',
+          groups: { 'owner/repo': {} },
+        },
+        { boundSessions },
+      );
+
+      const pairCount = 25;
+      const interleaved: Array<ReturnType<typeof makeInboundTaskRecord>> = [];
+      for (let i = 1; i <= pairCount; i++) {
+        interleaved.push(
+          makeInboundTaskRecord({
+            id: `noise-interleaved-${i}`,
+            issueNumber: i,
+            source: {
+              chatId: 'noise/archive',
+              threadId: `issue:${i}`,
+              messageId: `issue-body-${i}`,
+            },
+            envelope: {
+              channelName: 'test-github',
+              senderId: 'bob',
+              senderName: 'bob',
+              chatId: 'noise/archive',
+              threadId: `issue:${i}`,
+              messageId: `issue-body-${i}`,
+              text: `noise ${i}`,
+              isGroup: true,
+              isMentioned: false,
+              isReplyToBot: false,
+              metadata: 'Trigger: subscribed.',
+            },
+            dedupe: { dispatchedBodies: [`noise/archive|issue:${i}`] },
+          }),
+          makeInboundTaskRecord({
+            id: `bound-interleaved-${i}`,
+            issueNumber: 42,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `bound-msg-${i}`,
+            },
+            envelope: {
+              channelName: 'test-github',
+              senderId: 'alice',
+              senderName: 'alice',
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: `bound-msg-${i}`,
+              text: `bound comment ${i}`,
+              isGroup: true,
+              isMentioned: true,
+              isExplicitMention: true,
+              isReplyToBot: false,
+              metadata: 'Trigger: mention.',
+            },
+            delivery: { kind: 'bound-session', sessionId: 'bound-session' },
+            dedupe: { dispatchedComments: [`IC_bound_${i}`] },
+          }),
+        );
+      }
+      writeInboundTasks(interleaved);
+
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      let stderrLines: string[] = [];
+      try {
+        await (
+          channel as unknown as { recoverInboundTasks: () => Promise<void> }
+        ).recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
+
+      expect(boundSessions.deliverPrompt).toHaveBeenCalledTimes(pairCount);
+      expect(existsSync(inboundTaskPath())).toBe(false);
+
+      const pruneSummaries = stderrLines.filter((line) =>
+        line.includes('persisted inbound task(s) excluded by groupPolicy'),
+      );
+      expect(pruneSummaries).toEqual([
+        `[Channel:test-github] pruned ${pairCount} persisted inbound task(s) excluded by groupPolicy (group_not_allowlisted)\n`,
+      ]);
+
+      const prunedEvents = readChannelEvents().filter(
+        (event) => event['reason'] === 'group_not_allowlisted',
+      );
+      expect(prunedEvents).toHaveLength(21);
+      expect(prunedEvents[20]).toMatchObject({
+        type: 'inbound',
+        outcome: 'skipped',
+        reason: 'group_not_allowlisted',
+        detail: { filtered: pairCount - 20 },
+      });
     });
   });
 
