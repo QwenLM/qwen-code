@@ -1,0 +1,122 @@
+{
+  "schema": "local-pr-ui-evidence-v1",
+  "headSha": "ac4a2f7e9b4de697f8402bbdab776521bfad08ba",
+  "verdict": "PASS",
+  "scope": "Linux x64; real Chromium and xterm.js; no cross-OS/browser claim",
+  "bootstrapSummary": {
+    "status": "warning",
+    "issues": [
+      {
+        "code": "daemon_runtime_starting",
+        "severity": "warning",
+        "message": "Daemon runtime is still starting."
+      },
+      {
+        "code": "native_scanner_unavailable",
+        "severity": "warning",
+        "message": "Native session-scan helper (@qwen-code/native-linux-x64) is unavailable; falling back to JavaScript scanners."
+      }
+    ],
+    "nativeScanner": {
+      "available": false,
+      "disabled": false,
+      "sessionScanShipped": true,
+      "expectedPackage": "@qwen-code/native-linux-x64"
+    },
+    "pid": 3436873
+  },
+  "beforeSummary": {
+    "status": "warning",
+    "issues": [
+      {
+        "code": "native_scanner_unavailable",
+        "severity": "warning",
+        "message": "Native session-scan helper (@qwen-code/native-linux-x64) is unavailable; falling back to JavaScript scanners."
+      }
+    ],
+    "nativeScanner": {
+      "available": false,
+      "disabled": false,
+      "sessionScanShipped": true,
+      "expectedPackage": "@qwen-code/native-linux-x64"
+    },
+    "pid": 3436873
+  },
+  "afterSummary": {
+    "status": "ok",
+    "issues": [],
+    "nativeScanner": {
+      "available": true,
+      "disabled": false,
+      "sessionScanShipped": true,
+      "expectedPackage": "@qwen-code/native-linux-x64"
+    },
+    "pid": 3436873
+  },
+  "beforeFull": {
+    "status": "warning",
+    "issues": [
+      {
+        "code": "native_scanner_unavailable",
+        "severity": "warning",
+        "message": "Native session-scan helper (@qwen-code/native-linux-x64) is unavailable; falling back to JavaScript scanners."
+      }
+    ],
+    "nativeScanner": {
+      "available": false,
+      "disabled": false,
+      "sessionScanShipped": true,
+      "expectedPackage": "@qwen-code/native-linux-x64"
+    },
+    "pid": 3436873
+  },
+  "afterFull": {
+    "status": "ok",
+    "issues": [],
+    "nativeScanner": {
+      "available": true,
+      "disabled": false,
+      "sessionScanShipped": true,
+      "expectedPackage": "@qwen-code/native-linux-x64"
+    },
+    "pid": 3436873
+  },
+  "updaterMessage": "Installed package is missing platform native package @qwen-code/native-linux-x64@0.29.8 (your npm registry mirror may not have synced it yet; wait for the mirror to sync, or point the scope at a registry that has it (`@qwen-code:registry=https://registry.npmjs.org`). If its packuments still name public tarball hosts, `replace-registry-host=never` is host-wide — it reroutes every package you install, not just @qwen-code — so prefer a single-install `npm_config_replace_registry_host=never` over persisting it in ~/.npmrc)",
+  "assertions": [
+    "real bootstrap carries native health and the degraded warning",
+    "real install is degraded without an env override",
+    "degradation is not the user opt-out",
+    "this target ships the native helper",
+    "the exact native package is named",
+    "summary emits exactly one native warning",
+    "summary is warning",
+    "full also carries the native warning",
+    "neither detail exposes scanner host paths",
+    "real Web Shell renders the missing-native warning",
+    "adopted binary is byte-identical to the published helper",
+    "default native adoption becomes visible without restarting",
+    "recovered summary is healthy",
+    "recovered native health retains its package identity",
+    "full drops the warning and reports the same healthy helper",
+    "the same daemon served both states",
+    "the same Web Shell clears the warning after hot adoption",
+    "ACP preheat settles before the test requests shutdown"
+  ],
+  "images": {
+    "daemon-missing": {
+      "width": 1440,
+      "height": 1100,
+      "sha256": "74c26d4f84452f5eec8731244b28b67c43cedaa1288cb0109770121f67bf44f3"
+    },
+    "daemon-recovered": {
+      "width": 1440,
+      "height": 1100,
+      "sha256": "ee16207b30ceb9f98ff6e59922fc16952aafce1bfac56010a39476357bbeed28"
+    },
+    "updater-guidance": {
+      "width": 1520,
+      "height": 700,
+      "sha256": "1e0c92fc6b63befa95747a93b6a4117d6bee4d26550e1b51092c562b855d826e"
+    }
+  }
+}
