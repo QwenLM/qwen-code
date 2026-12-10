@@ -21,10 +21,12 @@ import {
   SessionTranscriptReader,
   getSessionTranscriptIndexCacheStatsForTest,
   getSessionTranscriptSideRecordCacheStatsForTest,
+  getSessionTranscriptTurnProjectionCacheStatsForTest,
   resetSessionTranscriptIndexCacheForTest,
   setSessionTranscriptAvailableHeapBudgetForTest,
   setSessionTranscriptMaxIndexEstimateBytesForTest,
   setSessionTranscriptMaxLineBytesForTest,
+  setSessionTranscriptPersistedIndexCacheMinBytesForTest,
   setSessionTranscriptReadStreamBytesHookForTest,
   setSessionTranscriptSelectedLineReadHookForTest,
   type TranscriptReadStreamBytesEvent,
@@ -885,5 +887,108 @@ describe('session transcript side records (readSessionSources & readGeneratedUiS
         process.env['QWEN_DEBUG_LOG_FILE'] = prevDebugLogEnv;
       }
     }
+  });
+
+  it('deduplicates first-record and side-record preads when the first physical record is a sources snapshot', async () => {
+    const snap = makeSourceSnapshot(
+      SESSION_ID,
+      1,
+      'https://example.com/first-rec',
+    );
+    await writeLines([
+      sysRec('first-src', null, 'session_sources_snapshot', snap),
+      userRec('u1', null, 'hello'),
+      assistantRec('a1', 'u1', 'reply'),
+    ]);
+    await service.readRestoreProjection(SESSION_ID, {
+      replay: { kind: 'recent', limit: 2, hideInheritedHistory: false },
+    });
+
+    const selectedReads: Array<{ offset: number; length: number }> = [];
+    setSessionTranscriptSelectedLineReadHookForTest((offset, length) => {
+      selectedReads.push({ offset, length });
+    });
+
+    expect(await service.readSessionSources(SESSION_ID)).toEqual({
+      sourcesSnapshot: snap,
+    });
+    expect(selectedReads).toHaveLength(1);
+
+    const foreignChatsDir = path.join(
+      new Storage(foreignProjectDir, runtimeDir).getProjectDir(),
+      'chats',
+    );
+    await fs.mkdir(foreignChatsDir, { recursive: true });
+    await fs.copyFile(
+      transcriptPath,
+      path.join(foreignChatsDir, `${SESSION_ID}.jsonl`),
+    );
+    await expect(foreignService.readSessionSources(SESSION_ID)).rejects.toThrow(
+      'Source session workspace does not match',
+    );
+  });
+
+  it('invalidates index, turn-projection, and negative caches on a same-inode same-size in-place rewrite', async () => {
+    setSessionTranscriptPersistedIndexCacheMinBytesForTest(1);
+    const snap1 = makeSourceSnapshot(SESSION_ID, 1, 'https://example.com/1111');
+    const snap2 = makeSourceSnapshot(SESSION_ID, 2, 'https://example.com/2222');
+    const badSnap = { ...snap1, version: 9 };
+    const contentBad =
+      [
+        JSON.stringify(userRec('u1', null, 'prompt-alpha')),
+        JSON.stringify(assistantRec('a1', 'u1', 'reply-1')),
+        JSON.stringify(sysRec('s1', 'a1', 'session_sources_snapshot', badSnap)),
+      ].join('\n') + '\n';
+    const contentGood =
+      [
+        JSON.stringify(userRec('u1', null, 'prompt-bravo')),
+        JSON.stringify(assistantRec('a1', 'u1', 'reply-2')),
+        JSON.stringify(sysRec('s1', 'a1', 'session_sources_snapshot', snap2)),
+      ].join('\n') + '\n';
+    expect(Buffer.byteLength(contentBad, 'utf8')).toBe(
+      Buffer.byteLength(contentGood, 'utf8'),
+    );
+
+    await fs.writeFile(transcriptPath, contentBad, 'utf8');
+    const stBefore = await fs.stat(transcriptPath);
+
+    // Warm all three caches sharing makeTranscriptSnapshotCacheKey:
+    // turn-projection cache, index cache, and side-record negative cache.
+    const turnsBefore = await reader.readTurnIndexPage(SESSION_ID);
+    expect(turnsBefore.turns[0]?.label).toContain('prompt-alpha');
+    expect(await service.readSessionSources(SESSION_ID)).toEqual({
+      sourcesUnavailable: true,
+    });
+    expect(await service.readSessionSources(SESSION_ID)).toEqual({
+      sourcesUnavailable: true,
+    });
+    expect(getSessionTranscriptTurnProjectionCacheStatsForTest().entries).toBe(
+      1,
+    );
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
+    expect(getSessionTranscriptSideRecordCacheStatsForTest()).toMatchObject({
+      sourcesSize: 1,
+      sourcesHits: 1,
+    });
+
+    // Overwrite in place preserving inode and byte length, bumping mtime by 2s.
+    const handle = await fs.open(transcriptPath, 'r+');
+    try {
+      const buf = Buffer.from(contentGood, 'utf8');
+      await handle.write(buf, 0, buf.length, 0);
+    } finally {
+      await handle.close();
+    }
+    const bumped = new Date(stBefore.mtimeMs + 2000);
+    await fs.utimes(transcriptPath, bumped, bumped);
+    const stAfter = await fs.stat(transcriptPath);
+    expect(stAfter.ino).toBe(stBefore.ino);
+    expect(stAfter.size).toBe(stBefore.size);
+
+    const turnsAfter = await reader.readTurnIndexPage(SESSION_ID);
+    expect(turnsAfter.turns[0]?.label).toContain('prompt-bravo');
+    expect(await service.readSessionSources(SESSION_ID)).toEqual({
+      sourcesSnapshot: snap2,
+    });
   });
 });

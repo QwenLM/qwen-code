@@ -17,10 +17,11 @@ import {
   type SessionSourcesRestoreState,
 } from './session-sources.js';
 import { openRegularTranscriptFile } from './session-transcript-prefix-hash.js';
-import type {
-  PersistedPhysicalRecordHint,
-  PersistedRecordSegment,
-  PersistedTranscriptFileIdentity,
+import {
+  makeTranscriptSnapshotCacheKey,
+  type PersistedPhysicalRecordHint,
+  type PersistedRecordSegment,
+  type PersistedTranscriptFileIdentity,
 } from './session-transcript-index-cache.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import type { HistoryGap } from '../utils/conversation-chain.js';
@@ -151,19 +152,6 @@ export function getSideRecordUnavailableCacheStatsForTest(): {
     sourcesHits: unavailableCacheHits.sources,
     generatedUiHits: unavailableCacheHits.generatedUi,
   };
-}
-
-export function makeTranscriptSnapshotCacheKey(
-  filePath: string,
-  fileIdentity: PersistedTranscriptFileIdentity,
-  snapshotSize: number,
-  lastUpdated: string,
-): string {
-  // `lastUpdated` (file mtime) is part of the key so an in-place rewrite that
-  // preserves the inode AND byte length (e.g. `rsync --inplace`, a redaction
-  // pass) still invalidates the cached index instead of serving a stale one
-  // whose byte offsets now point at different records.
-  return `${filePath}:${fileIdentity.dev}:${fileIdentity.ino}:${snapshotSize}:${lastUpdated}`;
 }
 
 function getUnavailableCacheEntry(
@@ -380,6 +368,17 @@ async function isSnapshotStillExact(
   }
 }
 
+function isExpectedSideRecordReadError(
+  deps: SideRecordReaderDeps,
+  error: unknown,
+): boolean {
+  return (
+    isFileNotFoundError(error) ||
+    deps.isSnapshotUnavailableError(error) ||
+    deps.isPageTooLargeError(error)
+  );
+}
+
 async function readFirstRecordOwnerFromHead(
   deps: SideRecordReaderDeps,
   snapshotSize: number,
@@ -410,11 +409,7 @@ async function readFirstRecordOwnerFromHead(
       },
     );
   } catch (error) {
-    if (
-      !isFileNotFoundError(error) &&
-      !deps.isSnapshotUnavailableError(error) &&
-      !deps.isPageTooLargeError(error)
-    ) {
+    if (!isExpectedSideRecordReadError(deps, error)) {
       debugLogger.warn(
         `unexpected error reading first record owner session=${deps.sessionId} path=${deps.filePath}:`,
         error,
@@ -451,10 +446,7 @@ async function readTargetedSegments(
   try {
     handle = await openRegularTranscriptFile(deps.filePath);
   } catch (error) {
-    if (
-      !isFileNotFoundError(error) &&
-      !deps.isSnapshotUnavailableError(error)
-    ) {
+    if (!isExpectedSideRecordReadError(deps, error)) {
       debugLogger.warn(
         `unexpected error opening transcript for side-record read session=${deps.sessionId} path=${deps.filePath}:`,
         error,
@@ -481,10 +473,7 @@ async function readTargetedSegments(
     }
     return results;
   } catch (error) {
-    if (
-      !isFileNotFoundError(error) &&
-      !deps.isSnapshotUnavailableError(error)
-    ) {
+    if (!isExpectedSideRecordReadError(deps, error)) {
       debugLogger.warn(
         `unexpected error reading targeted side-record segment session=${deps.sessionId} path=${deps.filePath}:`,
         error,
@@ -677,6 +666,10 @@ async function readSideRecordSnapshot<T>(
             headOwner,
           );
           return callbacks.unavailableResult();
+        }
+        if (isFileNotFoundError(error)) {
+          if (attempt === 0) continue;
+          return callbacks.emptyResult();
         }
         debugLogger.warn(
           `unexpected error indexing transcript for side-record read session=${deps.sessionId} path=${deps.filePath}:`,
