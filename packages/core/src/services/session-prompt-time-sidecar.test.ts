@@ -14,12 +14,15 @@ import {
   createPromptUuidBloom,
   decodePromptUuidBloom,
   encodePromptUuidBloom,
+  isSameOrRicherPromptTimeSidecar,
   moveSessionPromptTimeSidecar,
   promptUuidBloomMayContain,
   readSessionPromptTimeSidecarAsync,
   removeSessionPromptTimeSidecar,
   sessionPromptTimeSidecarPath,
   writeSessionPromptTimeSidecar,
+  writeSessionPromptTimeSidecarAsync,
+  writeSessionPromptTimeSidecarIfFreshAsync,
 } from './session-prompt-time-sidecar.js';
 
 describe('session-prompt-time-sidecar', () => {
@@ -415,5 +418,86 @@ describe('session-prompt-time-sidecar', () => {
 
     removeSessionPromptTimeSidecar(dst);
     expect(fs.existsSync(dst)).toBe(false);
+  });
+
+  it('skips redundant rewrites for identical/richer sidecars while persisting upgrades asynchronously', async () => {
+    const sidecarPath = sessionPromptTimeSidecarPath(tmpDir, 'sess-async');
+    const bloom = buildPromptUuidBloom(['u1', 'a1'], 2)!;
+    const base = {
+      fileIdentity: { dev: 7, ino: 42 },
+      snapshotSize: 1024,
+      lastUpdated: '2026-12-10T00:00:00.000Z',
+      lastUserPromptAt: '2026-12-10T00:00:00.000Z',
+      leafUuid: 'a1',
+      firstRecordOwner: { sessionId: 'sess-async', cwd: '/repo' },
+      prefixSha256: 'a'.repeat(64),
+      prefixUuidBloom: bloom,
+    };
+    const chunkDigest = {
+      chunkSize: 1024 * 1024,
+      chunkRoot: 'b'.repeat(64),
+      fullChunkHashes: '',
+    };
+
+    expect(await writeSessionPromptTimeSidecarAsync(sidecarPath, base)).toBe(
+      true,
+    );
+    const existing = await readSessionPromptTimeSidecarAsync(sidecarPath);
+    expect(existing).toBeDefined();
+    expect(isSameOrRicherPromptTimeSidecar(existing!, base)).toBe(true);
+    // Pending adds prefixChunkDigest (upgrade) -> must NOT be treated as redundant.
+    const upgraded = { ...base, prefixChunkDigest: chunkDigest };
+    expect(isSameOrRicherPromptTimeSidecar(existing!, upgraded)).toBe(false);
+
+    // Identical snapshot skips rewriting the file on disk (inode preserved).
+    const statBeforeSkip = fs.statSync(sidecarPath);
+    expect(
+      await writeSessionPromptTimeSidecarIfFreshAsync(
+        sidecarPath,
+        { dev: 7, ino: 42, size: 1024 },
+        existing,
+        base,
+      ),
+    ).toBe('skipped');
+    expect(fs.statSync(sidecarPath).ino).toBe(statBeforeSkip.ino);
+
+    // Upgrade with prefixChunkDigest writes a new atomic snapshot.
+    expect(
+      await writeSessionPromptTimeSidecarIfFreshAsync(
+        sidecarPath,
+        { dev: 7, ino: 42, size: 1024 },
+        existing,
+        upgraded,
+      ),
+    ).toBe('written');
+    const afterUpgrade = await readSessionPromptTimeSidecarAsync(sidecarPath);
+    expect(afterUpgrade?.prefixChunkDigest).toEqual(chunkDigest);
+
+    // Existing already carries both sha256 + chunkDigest: a chunk-only pending
+    // for the same snapshot is not richer and must skip rewriting.
+    expect(
+      isSameOrRicherPromptTimeSidecar(afterUpgrade!, {
+        ...upgraded,
+        prefixSha256: undefined,
+      }),
+    ).toBe(true);
+    expect(
+      await writeSessionPromptTimeSidecarIfFreshAsync(
+        sidecarPath,
+        { dev: 7, ino: 42, size: 1024 },
+        afterUpgrade,
+        { ...upgraded, prefixSha256: undefined },
+      ),
+    ).toBe('skipped');
+
+    // A stale pending whose snapshotSize is behind existing on disk skips.
+    expect(
+      await writeSessionPromptTimeSidecarIfFreshAsync(
+        sidecarPath,
+        { dev: 7, ino: 42, size: 2048 },
+        afterUpgrade,
+        { ...base, snapshotSize: 512 },
+      ),
+    ).toBe('skipped');
   });
 });

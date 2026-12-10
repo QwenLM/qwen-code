@@ -88,9 +88,15 @@ import {
   readSessionPromptTimeSidecarAsync,
   removeSessionPromptTimeSidecar,
   sessionPromptTimeSidecarPath,
-  writeSessionPromptTimeSidecar,
+  writeSessionPromptTimeSidecarAsync,
   type PromptUuidBloomState,
+  type SessionPromptTimeChunkDigest,
 } from './session-prompt-time-sidecar.js';
+import {
+  seedVerifiedPromptPrefixStateAsync,
+  shouldEmitPromptChunkDigest,
+} from './session-prompt-time-scanner.js';
+import { OpenSslPrefixChunkHasher } from './session-transcript-prefix-hash.js';
 import type {
   ChatCompressionInfo,
   ToolCallResponseInfo,
@@ -1303,6 +1309,7 @@ export class ChatRecordingService {
   private prefixUuidBloom: PromptUuidBloomState | undefined;
   private prefixUuidBloomPath: string | undefined;
   private prefixHash: Hash | undefined;
+  private prefixChunkHasher: OpenSslPrefixChunkHasher | undefined;
   private prefixHashOffset = 0;
   private prefixExpectedSize = 0;
   private prefixFileIdentity: { dev: number; ino: number } | undefined;
@@ -1723,12 +1730,29 @@ export class ChatRecordingService {
     this.prefixUuidBloom = undefined;
     this.prefixUuidBloomPath = undefined;
     this.prefixHash = undefined;
+    this.prefixChunkHasher = undefined;
     this.prefixHashOffset = 0;
     this.prefixExpectedSize = 0;
     this.prefixFileIdentity = undefined;
     this.prefixExpectedMtimeMs = undefined;
     this.prefixBloomNeedsResize = false;
     this.rejectedSidecarSignature = undefined;
+  }
+
+  private snapshotPrefixDigests(targetSize: number): {
+    prefixSha256?: string;
+    prefixChunkDigest?: SessionPromptTimeChunkDigest;
+  } {
+    const prefixSha256 = this.prefixHash?.copy().digest('hex');
+    const prefixChunkDigest =
+      this.prefixChunkHasher &&
+      (prefixSha256 === undefined || shouldEmitPromptChunkDigest(targetSize))
+        ? this.prefixChunkHasher.toSerializedDigest()
+        : undefined;
+    return {
+      ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
+      ...(prefixChunkDigest !== undefined ? { prefixChunkDigest } : {}),
+    };
   }
 
   private matchesExpectedPrefixFile(stats: fs.Stats | undefined): boolean {
@@ -1753,7 +1777,8 @@ export class ChatRecordingService {
     transcriptPath: string,
     existing: {
       snapshotSize: number;
-      prefixSha256: string;
+      prefixSha256?: string;
+      prefixChunkDigest?: SessionPromptTimeChunkDigest;
       prefixUuidBloom: { bits: string; hashes: number; count: number };
     },
     targetStats: fs.Stats,
@@ -1761,13 +1786,14 @@ export class ChatRecordingService {
     'caught_up' | 'bloom_ceiling' | 'verified_prefix_only' | 'unverified'
   > {
     const targetSize = targetStats.size;
-    const hash = await this.seedVerifiedPrefixHashAsync(
-      transcriptPath,
-      existing.snapshotSize,
-      existing.prefixSha256,
-      true,
-    );
-    if (!hash) return 'unverified';
+    const seeded = await seedVerifiedPromptPrefixStateAsync({
+      filePath: transcriptPath,
+      prefixSize: existing.snapshotSize,
+      expectedSha256: existing.prefixSha256,
+      expectedChunkDigest: existing.prefixChunkDigest,
+      requireTrailingNewline: true,
+    });
+    if (!seeded) return 'unverified';
     const bloom = decodePromptUuidBloom(existing.prefixUuidBloom);
     if (!bloom) return 'unverified';
 
@@ -1809,7 +1835,8 @@ export class ChatRecordingService {
       for await (const chunk of stream) {
         const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
         if (buffer.length > 0) {
-          hash.update(buffer);
+          seeded.linearHash?.update(buffer);
+          seeded.chunkHasher.update(buffer);
           tailBytes += buffer.length;
           const text = remainder + decoder.write(buffer);
           const lines = text.split('\n');
@@ -1850,7 +1877,8 @@ export class ChatRecordingService {
 
     this.prefixUuidBloom = bloom;
     this.prefixUuidBloomPath = transcriptPath;
-    this.prefixHash = hash;
+    this.prefixHash = seeded.linearHash;
+    this.prefixChunkHasher = seeded.chunkHasher;
     this.prefixHashOffset = targetSize;
     this.prefixExpectedSize = targetStats.size;
     this.prefixFileIdentity = { dev: targetStats.dev, ino: targetStats.ino };
@@ -1864,45 +1892,6 @@ export class ChatRecordingService {
       }
     }
     return 'caught_up';
-  }
-
-  private async seedVerifiedPrefixHashAsync(
-    transcriptPath: string,
-    prefixSize: number,
-    expectedSha256: string,
-    requireTrailingNewline = false,
-  ): Promise<Hash | undefined> {
-    if (prefixSize <= 0 || expectedSha256.length !== 64) return undefined;
-    const hash = createHash('sha256');
-    let bytesHashed = 0;
-    let lastByte = -1;
-    const stream = fs.createReadStream(transcriptPath, {
-      start: 0,
-      end: prefixSize - 1,
-      highWaterMark: 256 * 1024,
-    });
-    try {
-      for await (const chunk of stream) {
-        const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
-        if (buffer.length > 0) {
-          hash.update(buffer);
-          bytesHashed += buffer.length;
-          lastByte = buffer[buffer.length - 1]!;
-        }
-      }
-    } catch {
-      return undefined;
-    } finally {
-      stream.destroy();
-    }
-    if (
-      bytesHashed !== prefixSize ||
-      (requireTrailingNewline && lastByte !== 0x0a) ||
-      hash.copy().digest('hex') !== expectedSha256
-    ) {
-      return undefined;
-    }
-    return hash;
   }
 
   private async resizePrefixUuidBloomFromFileAsync(
@@ -2027,7 +2016,10 @@ export class ChatRecordingService {
         !this.matchesExpectedPrefixFile(stats)
       ) {
         this.clearPrefixUuidBloom();
-      } else if (this.prefixUuidBloom && this.prefixHash) {
+      } else if (
+        this.prefixUuidBloom &&
+        (this.prefixHash || this.prefixChunkHasher)
+      ) {
         return undefined;
       }
     }
@@ -2037,6 +2029,7 @@ export class ChatRecordingService {
         this.prefixUuidBloom = createPromptUuidBloom(1024);
         this.prefixUuidBloomPath = transcriptPath;
         this.prefixHash = createHash('sha256');
+        this.prefixChunkHasher = OpenSslPrefixChunkHasher.create();
         this.prefixHashOffset = 0;
         this.prefixExpectedSize = 0;
         this.prefixFileIdentity = stats
@@ -2091,7 +2084,7 @@ export class ChatRecordingService {
       if (
         !sidecar ||
         sidecar.managed ||
-        !sidecar.prefixSha256 ||
+        (!sidecar.prefixSha256 && !sidecar.prefixChunkDigest) ||
         !sidecar.prefixUuidBloom ||
         sidecar.fileIdentity.dev !== stats.dev ||
         sidecar.fileIdentity.ino !== stats.ino ||
@@ -2108,19 +2101,22 @@ export class ChatRecordingService {
         this.rejectedSidecarSignature = sidecarSignature;
         return;
       }
-      const hash = await this.seedVerifiedPrefixHashAsync(
-        transcriptPath,
-        stats.size,
-        sidecar.prefixSha256,
-      );
-      if (!hash) {
+      const seeded = await seedVerifiedPromptPrefixStateAsync({
+        filePath: transcriptPath,
+        prefixSize: stats.size,
+        expectedSha256: sidecar.prefixSha256,
+        expectedChunkDigest: sidecar.prefixChunkDigest,
+        requireTrailingNewline: false,
+      });
+      if (!seeded) {
         this.clearPrefixUuidBloom();
         this.rejectedSidecarSignature = sidecarSignature;
         return;
       }
       this.prefixUuidBloom = decodedBloom;
       this.prefixUuidBloomPath = transcriptPath;
-      this.prefixHash = hash;
+      this.prefixHash = seeded.linearHash;
+      this.prefixChunkHasher = seeded.chunkHasher;
       this.prefixHashOffset = stats.size;
       this.prefixExpectedSize = stats.size;
       this.prefixFileIdentity = { dev: stats.dev, ino: stats.ino };
@@ -2137,9 +2133,15 @@ export class ChatRecordingService {
   private async advancePrefixHashToAsync(
     transcriptPath: string,
     targetSize: number,
-  ): Promise<string | undefined> {
+  ): Promise<
+    | {
+        prefixSha256?: string;
+        prefixChunkDigest?: SessionPromptTimeChunkDigest;
+      }
+    | undefined
+  > {
     if (
-      !this.prefixHash ||
+      (!this.prefixHash && !this.prefixChunkHasher) ||
       this.prefixUuidBloomPath !== transcriptPath ||
       targetSize < this.prefixHashOffset
     ) {
@@ -2158,7 +2160,8 @@ export class ChatRecordingService {
         for await (const chunk of stream) {
           const buffer = Buffer.isBuffer(chunk) ? chunk : Buffer.from(chunk);
           if (buffer.length > 0) {
-            this.prefixHash.update(buffer);
+            this.prefixHash?.update(buffer);
+            this.prefixChunkHasher?.update(buffer);
             bytesHashed += buffer.length;
           }
         }
@@ -2174,7 +2177,11 @@ export class ChatRecordingService {
       }
       this.prefixHashOffset = targetSize;
     }
-    return this.prefixHash.copy().digest('hex');
+    const digests = this.snapshotPrefixDigests(targetSize);
+    return digests.prefixSha256 !== undefined ||
+      digests.prefixChunkDigest !== undefined
+      ? digests
+      : undefined;
   }
 
   private recordUuidForPrefixBloom(record: ChatRecord): void {
@@ -2253,14 +2260,16 @@ export class ChatRecordingService {
           stats.size,
         );
       }
-      let prefixSha256 =
+      const advanced =
         stats.size > 0 &&
-        this.prefixHash &&
+        (this.prefixHash || this.prefixChunkHasher) &&
         this.prefixUuidBloomPath === transcriptPath
           ? await this.advancePrefixHashToAsync(transcriptPath, stats.size)
           : undefined;
+      let prefixSha256 = advanced?.prefixSha256;
+      let prefixChunkDigest = advanced?.prefixChunkDigest;
       let prefixUuidBloom =
-        prefixSha256 !== undefined &&
+        (prefixSha256 !== undefined || prefixChunkDigest !== undefined) &&
         this.prefixUuidBloom &&
         this.prefixUuidBloomPath === transcriptPath
           ? encodePromptUuidBloom(this.prefixUuidBloom)
@@ -2274,7 +2283,7 @@ export class ChatRecordingService {
       // mid-turn list read healed at S0 and assistant output grew the file
       // before this prompt), avoiding repeated full-prefix re-hashing or
       // clobbering tail-extension state with a prefix-less checkpoint.
-      if (prefixSha256 === undefined) {
+      if (prefixSha256 === undefined && prefixChunkDigest === undefined) {
         const existing = await readSessionPromptTimeSidecarAsync(sidecarPath);
         if (
           existing &&
@@ -2287,25 +2296,24 @@ export class ChatRecordingService {
           existing.firstRecordOwner.sessionId === record.sessionId &&
           existing.snapshotSize < stats.size
         ) {
-          // A digest-only record's bloom covers [0, snapshotSize) only, so
-          // re-stamping its digest at the new size without extending the bloom
-          // would hide UUIDs in the gap. Leave it to the reader's tail extension.
-          if (!existing.prefixSha256) return;
           const catchUp = await this.catchUpPrefixStateFromSidecarAsync(
             transcriptPath,
             {
               snapshotSize: existing.snapshotSize,
               prefixSha256: existing.prefixSha256,
+              prefixChunkDigest: existing.prefixChunkDigest,
               prefixUuidBloom: existing.prefixUuidBloom,
             },
             stats,
           );
           if (
             catchUp === 'caught_up' &&
-            this.prefixHash &&
+            (this.prefixHash || this.prefixChunkHasher) &&
             this.prefixUuidBloom
           ) {
-            prefixSha256 = this.prefixHash.copy().digest('hex');
+            const caughtUpDigests = this.snapshotPrefixDigests(stats.size);
+            prefixSha256 = caughtUpDigests.prefixSha256;
+            prefixChunkDigest = caughtUpDigests.prefixChunkDigest;
             prefixUuidBloom = encodePromptUuidBloom(this.prefixUuidBloom);
             firstRecordOwner = existing.firstRecordOwner;
           } else if (catchUp === 'verified_prefix_only') {
@@ -2314,7 +2322,7 @@ export class ChatRecordingService {
         }
       }
       if (
-        !writeSessionPromptTimeSidecar(sidecarPath, {
+        !(await writeSessionPromptTimeSidecarAsync(sidecarPath, {
           fileIdentity: { dev: stats.dev, ino: stats.ino },
           snapshotSize: stats.size,
           lastUpdated: new Date(stats.mtimeMs).toISOString(),
@@ -2322,8 +2330,9 @@ export class ChatRecordingService {
           leafUuid: record.uuid,
           firstRecordOwner,
           ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
+          ...(prefixChunkDigest !== undefined ? { prefixChunkDigest } : {}),
           ...(prefixUuidBloom !== undefined ? { prefixUuidBloom } : {}),
-        })
+        }))
       ) {
         debugLogger.debug(
           `prompt-time sidecar write skipped session=${record.sessionId} path=${sidecarPath}`,
