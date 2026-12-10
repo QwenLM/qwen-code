@@ -150,6 +150,31 @@ export function gzipJsonResponses(
       ) {
         return passthrough();
       }
+      // This branch ends the response itself, so Express's `res.send` never
+      // runs — and with it neither the ETag generation nor the `req.fresh`
+      // 304 branch that live inside it. Without mirroring both here a
+      // compressed response carries no validator and can never answer a
+      // conditional GET, which turns `no-cache` into a full transfer per poll.
+      if (res.getHeader('ETag') === undefined) {
+        const etagFn = req.app.get('etag fn') as
+          | ((body: Buffer, encoding?: string) => string | undefined)
+          | undefined;
+        const tag =
+          typeof etagFn === 'function' ? etagFn(payload, 'utf8') : undefined;
+        // Only a weak tag may label the gzip representation; a strong one is
+        // representation-specific, so leave it to the strip below.
+        if (typeof tag === 'string' && tag.startsWith('W/')) {
+          res.setHeader('ETag', tag);
+        }
+      }
+      if (req.fresh) {
+        res.status(304);
+        res.removeHeader('Content-Type');
+        res.removeHeader('Content-Length');
+        res.removeHeader('Transfer-Encoding');
+        res.end();
+        return res;
+      }
       // Z_DEFAULT_COMPRESSION keeps the CPU/size balance the zlib authors
       // tuned for text payloads (see the doc comment above).
       gzip(
