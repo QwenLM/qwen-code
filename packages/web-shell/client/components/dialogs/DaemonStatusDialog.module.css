@@ -685,3 +685,48 @@
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
 }
+
+.diskCardCritical {
+  border-color: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 52%,
+    var(--border)
+  );
+  background: color-mix(
+    in srgb,
+    var(--error-color, var(--destructive)) 7%,
+    transparent
+  );
+}
+
+.diskIconCritical {
+  color: var(--error-color, var(--destructive));
+  flex: 0 0 auto;
+}
+
+.diskMountPath {
+  font-family: var(--font-mono, monospace);
+  direction: ltr;
+  unicode-bidi: isolate;
+  text-align: left;
+  word-break: break-all;
+}
+
+.diskMountMeta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
+
+.diskMountTargets {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  margin-top: 2px;
+  font-size: 11px;
+  color: var(--muted-foreground);
+}
