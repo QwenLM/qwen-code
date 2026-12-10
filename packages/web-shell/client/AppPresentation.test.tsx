@@ -6327,4 +6327,29 @@ describe('App mobile composer collapse', () => {
     });
     expect(mockSessionActions.clearSession).toHaveBeenCalled();
   });
+
+  it('keeps the New chat header action off wide non-touch session headers', async () => {
+    seedPopulatedMessages();
+    const { container } = renderApp();
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="chat-header-new-session"]'),
+    ).toBeNull();
+  });
+
+  it('shows the New chat header action in a narrow non-touch window', async () => {
+    const matchMedia = window.matchMedia;
+    vi.spyOn(window, 'matchMedia').mockImplementation((query) => ({
+      ...matchMedia(query),
+      matches: query === '(max-width: 459px)' || matchMedia(query).matches,
+    }));
+    seedPopulatedMessages();
+    const { container } = renderApp();
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="chat-header-new-session"]'),
+    ).not.toBeNull();
+  });
 });

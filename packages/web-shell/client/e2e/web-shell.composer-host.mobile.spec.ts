@@ -116,6 +116,48 @@ test('context menus and unconfirmed Git input survive responsive placement @smok
   await expect(page.getByRole('menu')).toHaveCount(0);
 });
 
+test('a tap during a sheet exit animation reaches the adjacent control @smoke', async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  await go(page, 'interactive-git');
+  const workspace = page.getByRole('button', {
+    name: 'Workspace',
+    exact: true,
+  });
+  await page.getByTestId('git-mode-chip').tap();
+  await expect(page.locator('[data-web-shell-git-mode-sheet]')).toBeVisible();
+  await page.keyboard.press('Escape');
+  // Vaul keeps the closed sheet and its full-viewport overlay mounted for the
+  // exit animation, and sets inline `pointer-events: auto` on it. Playwright's
+  // own tap retries past the overlay, so the load-bearing witness is the hit
+  // test at the trigger's centre while that overlay is still on screen.
+  const hit = await page.evaluate(() => {
+    const trigger = Array.from(document.querySelectorAll('button')).find(
+      (button) => button.getAttribute('aria-label') === 'Workspace',
+    );
+    const rect = trigger?.getBoundingClientRect();
+    const target = rect
+      ? document.elementFromPoint(
+          rect.left + rect.width / 2,
+          rect.top + rect.height / 2,
+        )
+      : null;
+    return {
+      closedOverlayMounted: Boolean(
+        document.querySelector(
+          '[data-slot="drawer-overlay"][data-state="closed"]',
+        ),
+      ),
+      hitsTrigger: Boolean(trigger && target && trigger.contains(target)),
+    };
+  });
+  expect(hit.closedOverlayMounted).toBe(true);
+  expect(hit.hitsTrigger).toBe(true);
+  await workspace.tap();
+  await expect(page.locator('[data-web-shell-workspace-sheet]')).toBeVisible();
+});
+
 test('narrow below-composer context buttons receive their first top-edge tap @smoke', async ({
   page,
 }) => {

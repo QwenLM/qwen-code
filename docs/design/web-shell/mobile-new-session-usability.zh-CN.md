@@ -23,7 +23,7 @@
 - 修复 iOS 上 Git 分支输入框的输入体验（禁用自动大写与自动纠错、`spellCheck={false}`、`enterKeyHint="done"`、16 px 触控字号）。
 - 在移动端会话页顶栏增加一键「新建会话」入口，并将 `ChatContextHeader` 与侧栏 `.newChatButton` 在粗指针设备上的命中区提升至 44 px。
 - 在空态通过工作区选择器切换仓库且目标工作区无既有待发草稿时，自动将未发草稿迁移到目标工作区，且绝不覆盖目标工作区已有的待发草稿。
-- 完整保持桌面端、中/宽屏平板（480 px 及以上）和已有会话页的原有行为。
+- 完整保持宽屏桌面（640 px 及以上）与已有会话页的原有行为，并在 480 px 及以上保持 composer 自身上下文行的位置不变（顶栏上下文条只在 460 px 以下接管）。640 px 以下时三个选择器沿用模型选择器既有的 `MODEL_SHEET_QUERY` 门控，因此窄屏鼠标窗口同样使用抽屉——见方案设计 §2。
 
 ## 非目标
 
@@ -43,10 +43,11 @@
   - 隐藏重复的前置静态文件夹图标（`hideWorkspaceIcon={true}`）。
   - 向 `ChatEditor` 传入 `contextChipPlacement="external"`，令 `resolveMobileComposerRows` 不再在输入框下方重复渲染上下文行（`mobileBelowContextRowVisible: false`）。
 - 由于 `.chatHeaderRow` 位于 `.chatPane` 与 `visualViewport` 底部预留区之外，无论是否聚焦输入或弹起软键盘，工作区与 Git 模式都稳定停靠在屏幕顶部。
+- 顶栏内的触控尺寸：工作区与 Git 模式触发器保持 44×44 px。Git 重置（`✕`）是刻意例外，宽 28 px × 高 44 px——它相对两个选择器是次要操作，给到 44 px 宽会在 320–390 px 下挤占工作区与分支标签的空间。容器宽度低于 150 px 时两个标签收起，触发器仍保持 44 px 命中区。
 
 ### 2. 移动端统一底部抽屉（`MODEL_SHEET_QUERY`）
 
-三个选择器统一复用与模型选择器相同的 `useIsLargeScreen(MODEL_SHEET_QUERY)` 门控以及 `@media (hover: none) and (pointer: coarse)` 44 px 触控尺寸约束：
+三个选择器统一复用与模型选择器相同的 `useIsLargeScreen(MODEL_SHEET_QUERY)` 门控以及 `@media (hover: none) and (pointer: coarse)` 44 px 触控尺寸约束。`MODEL_SHEET_QUERY` 即 `(hover: none) and (pointer: coarse), (max-width: 639px)`，是模型选择器在 #19689 就已采用的门控：窄屏鼠标窗口下锚定浮层放不进 composer 旁边，因此抽屉同样取代桌面浮层。只有 44 px 尺寸下限按指针门控，浮层形态的选择不按指针门控。
 
 - **审批模式（`ChatEditor.tsx` / `ChatEditor.module.css`）**：
   - 移除 `mobileSheet` 上的 `&& !modePopover` 排除条件。
@@ -67,22 +68,25 @@
 ### 3. 移动端会话页顶栏一键「新建会话」与 44 px 触控区
 
 - 为 `ChatContextHeader` 新增可选属性 `onNewSession?: () => void`，渲染与侧栏一致的 `SquarePenIcon` 图标按钮（`data-testid="chat-header-new-session"`、`aria-label={t('sidebar.newChat')}`）。
-- 在 `App.tsx` 中仅于紧凑/触控移动端已有会话页传入 `onNewSession`（`!isChatEmptyState && mainView === 'chat' && !managedMode && (sidebarOptions.showCompactToggle || isTouchComposer)`）；点击后调用 `createNewSession({ kind: 'inherit', leaveLive: true })`，默认沿用当前会话所在工作区新建草稿，同时用户可在新建页顶栏一键切换其他仓库。`createNewSession` 改为调度 `focusChatAfterNavigation`，避免触屏设备在非用户手势栈中对 textarea 调用 `.focus()`（规避 iOS Safari 抢占焦点却不弹键盘的卡死现象），桌面细指针仍保持自动聚焦编辑器。
+- 在 `App.tsx` 中仅于触控或窄屏已有会话页传入 `onNewSession`（`!isChatEmptyState && mainView === 'chat' && !managedMode && !approvalOverlayActive && (isTouchComposer || isNarrowMobileViewport)`）。这里刻意不把侧栏自身的 `showCompactToggle` 选项纳入门控：它对所有宿主默认为 true，据此判断会让宽屏桌面顶栏也出现这个移动端按钮；点击后调用 `createNewSession({ kind: 'inherit', leaveLive: true })`，默认沿用当前会话所在工作区新建草稿，同时用户可在新建页顶栏一键切换其他仓库。`createNewSession` 改为调度 `focusChatAfterNavigation`，避免触屏设备在非用户手势栈中对 textarea 调用 `.focus()`（规避 iOS Safari 抢占焦点却不弹键盘的卡死现象），桌面细指针仍保持自动聚焦编辑器。
 - 在 `@media (hover: none) and (pointer: coarse)` 下，将 `ChatContextHeader` 的 `.workspaceIcon` 与 `.action` 高度提升至 44 px（次要辅助图标 `min-width: 32px`，核心 `chat-header-new-session` 按钮保持 `44px × 44px`，避免在 390 px 屏宽下挤压会话标题），并将侧栏 `WebShellSidebar` 的 `.newChatButton` 高度提升至 44 px。
 
 ### 4. 空态切换工作区时自动迁移未发草稿
 
-- 在 `EditorHandle` 上暴露 `carryDraftToWorkspace?(nextScopeKey: string | undefined)`，把草稿迁移逻辑收敛到 `useComposerCore` 自身的存储键切换 effect 中（且仅在存储键真实变化时消费挂载目标，避免旧存储键在重渲染时被回写或被同键重渲染提前吞掉）。
-- 当 `App.tsx` 在空态新建会话中切换工作区或切换到无工作区模式（`!connectionRef.current.sessionId` 且目标发生变化）时，先对下一作用域键（目标工作区 `cwd` 或 `'standalone'`）挂载迁移请求，再更新 `selectedWorkspaceCwd` / `pendingSessionContext`。
+- 在 `EditorHandle` 上暴露 `carryDraftToWorkspace?(nextScopeKey: string | undefined): Promise<void>`，把草稿迁移逻辑收敛到 `useComposerCore` 自身的存储键切换 effect 中（且仅在存储键真实变化时消费挂载目标，避免旧存储键在重渲染时被回写或被同键重渲染提前吞掉）。
+- 挂载迁移前先读取目标键在 IndexedDB 中的持久化附件。内存里的 `ComposerDraftSession` 映射只保存本页挂载过的 composer，因此「本页从未打开过」或「刷新前打开过」的目标工作区即便存有附件也会被误判为空。该读取只要返回任何图片或文件就不挂载迁移；读取返回后重新校验会话与存储键前提，使 await 期间发生的提交或作用域变更取消这次挂载。
+- 当 `App.tsx` 在空态新建会话中切换工作区或切换到无工作区模式（`!connectionRef.current.sessionId` 且目标发生变化）时，先 await 对下一作用域键（目标工作区 `cwd` 或 `'standalone'`）的挂载，再更新 `selectedWorkspaceCwd` / `pendingSessionContext`。
 - 在 `useComposerCore` 的存储键切换 effect 中：
   - 仅在非历史浏览/搜索态且目标键与已挂载迁移目标一致时生效；
-  - 若目标工作区已存在非空草稿（文本、引用标签或已缓存待发附件），则**不覆盖**，保持各自工作区草稿独立；
+  - 若目标工作区已存在非空草稿（文本、引用标签，或共享草稿会话中可见的附件），则**不覆盖**，保持各自工作区草稿独立；这条同步检查是上述持久化读取之后的第二道防线；
   - 若目标工作区为空且当前存在非空草稿（文本或待发附件），则将文本与待发附件写入目标键、清空原工作区键及其附件，并清除仅属于原仓库的文件标签，同时原样保留编辑器中的文本、选区与附件。
 
 ## 约束与风险
 
 - **文件行数棘轮**：`App.tsx`、`ChatEditor.tsx`、`useComposerCore.ts` 与 `WebShellSidebar.tsx` 受 `scripts/ts-file-size-ratchet.mjs` 约束；新增顶栏上下文条与工作区抽屉样式独立成模块（`MobileNewSessionHeaderContext.tsx`、`WorkspaceSelector.module.css`），确保受控文件净增量远低于上限。
-- **Portal 作用域与 React 18/19 兼容**：全部底部抽屉复用共享 `Drawer` / `DrawerContent` 原语，天然挂载到 `useWebShellPortalRoot()`、保持 `forwardRef` 兼容，默认开启 `noBodyStyles = true` 防止 Vaul 在 iOS Safari 上把 `document.body` 改成 `position: fixed; height: auto` 导致全屏背景输入区上跳，并在 `DrawerOverlay` 与 `DrawerContent` 上添加 `data-[state=closed]:pointer-events-none!`，避免关闭抽屉后的 500 ms 退场动画期间吞掉紧随其后对相邻控件的点击。
+- **Portal 作用域与 React 18/19 兼容**：全部底部抽屉复用共享 `Drawer` / `DrawerContent` 原语，天然挂载到 `useWebShellPortalRoot()`、保持 `forwardRef` 兼容。这里改动了两处原语级默认值，它们作用于**壳内所有基于抽屉的面板**——包括会话操作抽屉、artifact 抽屉与 `+` 加号菜单，而不只是本设计新增的几个选择器：
+  - 默认开启 `noBodyStyles = true`，防止 Vaul 在 iOS Safari 上把 `document.body` 改成 `position: fixed; height: auto` 导致全屏背景输入区上跳。所有调用方本就传入 `shouldScaleBackground={false}`，因此没有任何面板失去原有的背景缩放。
+  - 在 `DrawerOverlay` 与 `DrawerContent` 上添加 `data-[state=closed]:pointer-events-none!`，避免关闭抽屉后的 500 ms 退场动画期间吞掉紧随其后对相邻控件的点击。
 - **按指针门控触控尺寸**：所有 44 px 触控放大规则均保留在 `@media (hover: none) and (pointer: coarse)` 内，避免窄桌面鼠标窗口变得臃肿。
 - **既有 E2E 同步更新**：`web-shell.composer.mobile.spec.ts` 中此前针对窄屏空态断言 `[data-web-shell-mode-popover]` 或 `[data-web-shell-composer-context-row]` 的用例需同步更新为验证顶栏上下文条与底部抽屉，同时保持 480 px+ 平板/分屏用例不变。
 
@@ -93,7 +97,8 @@
    - `GitModePopover`：移动端底部抽屉渲染、分支输入框属性（`autoCapitalize="none"`、`autoCorrect="off"`、`spellCheck={false}`）、确认/重置行为及桌面弹层保持不变。
    - `ChatEditor` 与 `toolbarDropdown`：审批模式底部抽屉（`[data-web-shell-mode-sheet]`）打开、点选即关，以及 `contextChipPlacement="external"` 抑制下方/行内上下文行。
    - `ChatContextHeader`：`onNewSession` 按钮渲染/点击及 CSS 粗指针 44 px 门禁检查。
-   - `useComposerCore`：空态切工作区在目标为空时带走文本/附件且清空旧键、目标非空时不覆盖既有草稿，以及移动端 `<textarea>` 的 `pagehide` 刷盘见证。
+   - `App`：顶栏按钮在触控设备与窄屏非触控窗口渲染，在宽屏非触控会话顶栏保持缺席（门控的每个子句各配一条夹具）。
+   - `useComposerCore`：空态切工作区在目标为空时带走文本/附件且清空旧键、目标非空时不覆盖既有草稿（含目标仅有 IndexedDB 持久化附件的情形，并配空记录正对照），以及移动端 `<textarea>` 的 `pagehide` 刷盘见证。
    - `MobileNewSessionHeaderContext`：触摸按下防失焦守卫在聚焦态不丢点击。
 2. 全量构建（`npm run build`）、类型检查（`npm run typecheck`）、Lint、格式化与 TS 行数棘轮检查。
 3. 运行 Playwright 移动端 E2E（`web-shell.composer.mobile.spec.ts`），并采集 Chromium 与 WebKit（iPhone 13 引擎）截图，覆盖新建页顶栏上下文条（常态与聚焦态）、审批模式抽屉、工作区抽屉、Git 模式抽屉及会话页顶栏新建按钮。

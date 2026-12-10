@@ -84,6 +84,9 @@
     min-height: 44px;
   }
 
+  /* Deliberate exception to the 44px floor: the reset affordance is secondary
+     to the two pickers, and a 44px-wide button here would eat the workspace and
+     branch label width at 320-390px. It keeps the 44px height from .gitSlot. */
   .gitSlot button[data-testid='git-mode-clear'] {
     width: 28px;
     min-width: 28px;

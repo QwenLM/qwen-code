@@ -333,6 +333,7 @@ import type {
 } from './components/managed/managed-agent-provider';
 import type { WorkspaceSelectorOption } from './components/WorkspaceSelector';
 import { MobileNewSessionHeaderContext } from './components/MobileNewSessionHeaderContext';
+import { composerWorkspaceSelectorProps } from './composerWorkspaceSelector';
 import {
   Select,
   SelectContent,
@@ -19082,7 +19083,7 @@ export function App({
           pendingSessionContextRef.current?.kind === 'standalone';
         if (!sameTarget) pendingManualTitleRef.current = undefined;
         if (changingTarget && targetCwd) {
-          editorRef.current?.carryDraftToWorkspace?.(targetCwd);
+          await editorRef.current?.carryDraftToWorkspace?.(targetCwd);
         }
         const subscriptionDraft = subscriptionDraftModelRef.current;
         if (
@@ -19508,7 +19509,7 @@ export function App({
     },
     [closeMobileDrawer, returnToChat],
   );
-  const handleSelectComposerStandalone = useCallback(() => {
+  const handleSelectComposerStandalone = useCallback(async () => {
     if (connectionRef.current.sessionId) {
       void createNewSession({ kind: 'global' });
       return;
@@ -19516,7 +19517,7 @@ export function App({
     const sameTarget = pendingSessionContextRef.current?.kind === 'standalone';
     if (!sameTarget) {
       pendingManualTitleRef.current = undefined;
-      editorRef.current?.carryDraftToWorkspace?.('standalone');
+      await editorRef.current?.carryDraftToWorkspace?.('standalone');
     }
     composerSourceVersionRef.current += 1;
     selectedWorkspaceCwdRef.current = undefined;
@@ -26540,49 +26541,50 @@ export function App({
       onSelect: () => handleSelectManagedWorkspace(item.workspaceId),
       label: `${item.displayName} · ${t('managed.managedMode')}`,
     }));
-  const composerWorkspaceSelectorProps = {
-    workspaces: composerWorkspaceSelectEnabled ? composerWorkspaces : undefined,
-    workspaceSelectorAlwaysVisible:
-      Boolean(managedAgentProvider) && composerWorkspaceSelectEnabled,
-    workspaceMenuItems: composerWorkspaceMenuItems,
-    selectedWorkspaceCwd: workspaceContextActive
-      ? connection.sessionId
-        ? ordinaryWorkspaces.find(
-            (entry) => entry.cwd === connection.workspaceCwd && !entry.primary,
-          )?.cwd
-        : selectedWorkspaceCwd
-      : undefined,
-    workspaceSelectionDisabled: !composerWorkspaceSelectEnabled,
-    onSelectWorkspace: composerWorkspaceSelectEnabled
-      ? handleSelectComposerWorkspace
-      : undefined,
-    onSelectHostedWorkspace: composerWorkspaceSelectEnabled
-      ? handleSelectHostedWorkspace
-      : undefined,
-    standaloneTargetSupported:
-      composerWorkspaceSelectEnabled &&
-      standaloneSessionsSupported &&
-      !lockedWorkspaceCwd,
-    selectedStandaloneTarget: effectiveSessionContext?.kind === 'standalone',
-    onSelectStandaloneTarget: composerWorkspaceSelectEnabled
-      ? handleSelectComposerStandalone
-      : undefined,
-    scratchWorkspaceSupported:
-      composerWorkspaceSelectEnabled && scratchWorkspaceRegistrationSupported,
-    existingFolderWorkspaceSupported:
-      composerWorkspaceSelectEnabled && dynamicWorkspaceRegistrationSupported,
+  const composerWorkspaceSelector = composerWorkspaceSelectorProps({
+    enabled: composerWorkspaceSelectEnabled,
+    workspaces: composerWorkspaces,
+    menuItems: composerWorkspaceMenuItems,
+    hasManagedProvider: Boolean(managedAgentProvider),
+    workspaceContextActive,
+    hasSession: Boolean(connection.sessionId),
+    sessionWorkspaceCwd: connection.workspaceCwd,
+    ordinaryWorkspaces,
+    selectedWorkspaceCwd,
+    sessionContextKind: effectiveSessionContext?.kind,
+    standaloneSessionsSupported,
+    lockedWorkspaceCwd,
+    scratchWorkspaceRegistrationSupported,
+    dynamicWorkspaceRegistrationSupported,
     workspaceMutationBusy,
-    onCreateScratchWorkspace: composerWorkspaceSelectEnabled
-      ? handleCreateComposerScratchWorkspace
-      : undefined,
-    onOpenExistingWorkspace: composerWorkspaceSelectEnabled
-      ? handleOpenExistingWorkspace
-      : undefined,
-  };
+    onSelectWorkspace: handleSelectComposerWorkspace,
+    onSelectHostedWorkspace: handleSelectHostedWorkspace,
+    onSelectStandaloneTarget: handleSelectComposerStandalone,
+    onCreateScratchWorkspace: handleCreateComposerScratchWorkspace,
+    onOpenExistingWorkspace: handleOpenExistingWorkspace,
+  });
   const headerGitBranchEligible =
     workspaceContextActive &&
     Boolean(activeGitBranch) &&
     visibleComposerToolbarActions.includes('gitBranch');
+  const mobileHeaderGitContext =
+    headerGitBranchEligible && gitModeEligible
+      ? {
+          branch: activeGitBranch,
+          status: selectedWorkspaceGitStatus,
+          intent: gitModeIntent,
+          onIntentChange: handleGitModeIntentChange,
+          worktreeRoot: effectiveWorktreeRoot,
+        }
+      : undefined;
+  const headerNewSessionAction =
+    !isChatEmptyState &&
+    mainView === 'chat' &&
+    !managedMode &&
+    !approvalOverlayActive &&
+    (isTouchComposer || isNarrowMobileViewport)
+      ? () => void createNewSession({ kind: 'inherit', leaveLive: true })
+      : undefined;
   const mobileEmptyHeaderContextActive =
     isChatEmptyState &&
     chatHeaderEnabled &&
@@ -28506,32 +28508,8 @@ export function App({
                       content={
                         mobileEmptyHeaderContextActive ? (
                           <MobileNewSessionHeaderContext
-                            {...composerWorkspaceSelectorProps}
-                            gitBranch={
-                              headerGitBranchEligible && gitModeEligible
-                                ? activeGitBranch
-                                : undefined
-                            }
-                            gitStatus={
-                              headerGitBranchEligible && gitModeEligible
-                                ? selectedWorkspaceGitStatus
-                                : undefined
-                            }
-                            gitModeIntent={
-                              headerGitBranchEligible && gitModeEligible
-                                ? gitModeIntent
-                                : undefined
-                            }
-                            onGitModeIntentChange={
-                              headerGitBranchEligible && gitModeEligible
-                                ? handleGitModeIntentChange
-                                : undefined
-                            }
-                            gitWorktreeRoot={
-                              headerGitBranchEligible && gitModeEligible
-                                ? effectiveWorktreeRoot
-                                : undefined
-                            }
+                            {...composerWorkspaceSelector}
+                            git={mobileHeaderGitContext}
                           />
                         ) : titleHeaderItemVisible && !isChatEmptyState ? (
                           (sessionDisplayName ?? t('session.new'))
@@ -28543,20 +28521,7 @@ export function App({
                         mobileEmptyHeaderContextActive ||
                         (isChatEmptyState && composerNamesWorkspace)
                       }
-                      onNewSession={
-                        !isChatEmptyState &&
-                        mainView === 'chat' &&
-                        !managedMode &&
-                        !approvalOverlayActive &&
-                        (sidebarOptions.showCompactToggle || isTouchComposer)
-                          ? () => {
-                              void createNewSession({
-                                kind: 'inherit',
-                                leaveLive: true,
-                              });
-                            }
-                          : undefined
-                      }
+                      onNewSession={headerNewSessionAction}
                       environmentOpen={environmentPanelVisible}
                       environmentAvailable={
                         !isChatEmptyState &&
@@ -30997,7 +30962,7 @@ export function App({
                               : welcomeReasoningPreview && !sessionWriteBlocked
                                 ? handleWelcomeReasoningEffort
                                 : undefined,
-                          ...composerWorkspaceSelectorProps,
+                          ...composerWorkspaceSelector,
                           attachmentsEnabled: composerAttachmentsEnabled,
                           onChatWidthModeChange: handleChatWidthModeChange,
                           sessionId: connection.sessionId,

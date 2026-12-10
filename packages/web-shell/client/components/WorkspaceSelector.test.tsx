@@ -157,6 +157,40 @@ describe('WorkspaceSelector', () => {
     expect(locked?.getAttribute('data-disabled')).not.toBeNull();
   });
 
+  it('resets the nested New workspace submenu when the desktop menu closes', async () => {
+    const element = renderSelector();
+    const trigger = element.querySelector('button')!;
+    const openMenu = async () => {
+      await act(async () => {
+        trigger.dispatchEvent(
+          new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+        );
+      });
+    };
+    await openMenu();
+    await act(async () => {
+      document
+        .querySelector('[data-slot="dropdown-menu-sub-trigger"]')!
+        .dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+        );
+    });
+    expect(document.body.textContent).toContain('Start from scratch');
+
+    await act(async () => {
+      document.body.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true, button: 0 }),
+      );
+    });
+    expect(document.querySelector('[role="menu"]')).toBeNull();
+
+    await openMenu();
+    expect(
+      document.querySelector('[data-slot="dropdown-menu-sub-trigger"]'),
+    ).not.toBeNull();
+    expect(document.body.textContent).not.toContain('Start from scratch');
+  });
+
   it('offers the projectless target and reports selecting it', async () => {
     const onSelectStandalone = vi.fn();
     const element = renderSelector({

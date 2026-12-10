@@ -7,6 +7,15 @@ import {
 } from './WorkspaceSelector';
 import styles from './MobileNewSessionHeaderContext.module.css';
 
+/** Git slot inputs, assembled by the caller only when the header owns git. */
+export interface MobileNewSessionHeaderGitContext {
+  branch?: string;
+  status?: DaemonWorkspaceGitStatus;
+  intent?: SessionGitIntent;
+  onIntentChange?: (intent: SessionGitIntent) => void;
+  worktreeRoot?: string;
+}
+
 export interface MobileNewSessionHeaderContextProps {
   workspaces?: WorkspaceSelectorOption[];
   selectedWorkspaceCwd?: string;
@@ -26,11 +35,7 @@ export interface MobileNewSessionHeaderContextProps {
   onSelectStandaloneTarget?: () => void;
   onCreateScratchWorkspace?: () => void;
   onOpenExistingWorkspace?: () => void;
-  gitBranch?: string;
-  gitStatus?: DaemonWorkspaceGitStatus;
-  gitModeIntent?: SessionGitIntent;
-  onGitModeIntentChange?: (intent: SessionGitIntent) => void;
-  gitWorktreeRoot?: string;
+  git?: MobileNewSessionHeaderGitContext;
 }
 
 export function MobileNewSessionHeaderContext({
@@ -49,16 +54,10 @@ export function MobileNewSessionHeaderContext({
   onSelectStandaloneTarget,
   onCreateScratchWorkspace,
   onOpenExistingWorkspace,
-  gitBranch,
-  gitStatus,
-  gitModeIntent,
-  onGitModeIntentChange,
-  gitWorktreeRoot,
+  git,
 }: MobileNewSessionHeaderContextProps) {
   const showWorkspace = Boolean(workspaces && onSelectWorkspace);
-  const showGitMode = Boolean(
-    gitBranch && gitModeIntent && onGitModeIntentChange,
-  );
+  const showGitMode = Boolean(git?.branch && git.intent && git.onIntentChange);
   if (!showWorkspace && !showGitMode) return null;
 
   return (
@@ -84,15 +83,15 @@ export function MobileNewSessionHeaderContext({
           onOpenExistingFolder={onOpenExistingWorkspace ?? (() => {})}
         />
       )}
-      {showGitMode && gitBranch && gitModeIntent && onGitModeIntentChange && (
+      {git?.branch && git.intent && git.onIntentChange && (
         <span className={styles.gitSlot}>
           <GitModePopover
-            branch={gitBranch}
-            status={gitStatus}
+            branch={git.branch}
+            status={git.status}
             showDetails={false}
-            intent={gitModeIntent}
-            onIntentChange={onGitModeIntentChange}
-            worktreeRoot={gitWorktreeRoot}
+            intent={git.intent}
+            onIntentChange={git.onIntentChange}
+            worktreeRoot={git.worktreeRoot}
           />
         </span>
       )}

@@ -2757,8 +2757,8 @@ describe('mobile pending draft handoff across workspace switches', () => {
     // Still inside the 2s debounce window — not flushed to localStorage yet.
     expect(localStorage.getItem(pendingKey('/work/a'))).toBeNull();
 
-    act(() => {
-      latest!.handle.carryDraftToWorkspace?.('/work/b');
+    await act(async () => {
+      await latest!.handle.carryDraftToWorkspace?.('/work/b');
     });
     mounted.switchSession(undefined, '/work/b');
 
@@ -2775,8 +2775,8 @@ describe('mobile pending draft handoff across workspace switches', () => {
     const mounted = await mount({ atWorkspaceCwd: '/work/a' });
     typeText('unsent a draft');
 
-    act(() => {
-      latest!.handle.carryDraftToWorkspace?.('/work/b');
+    await act(async () => {
+      await latest!.handle.carryDraftToWorkspace?.('/work/b');
     });
     mounted.switchSession(undefined, '/work/b');
 
@@ -2785,6 +2785,61 @@ describe('mobile pending draft handoff across workspace switches', () => {
       'existing b draft',
     );
     expect(localStorage.getItem(pendingKey('/work/a'))).toBe('unsent a draft');
+  });
+
+  it('does not carry into a target whose only saved draft is a persisted attachment', async () => {
+    mockTouchDevice();
+    const fake = createFakeIndexedDB();
+    vi.stubGlobal('indexedDB', fake.factory);
+    const file = {
+      name: 'b-notes.txt',
+      media_type: 'text/plain',
+      text: 'target attachment',
+    };
+    // Never mounted in this page: the attachment lives only in IndexedDB, so
+    // the in-memory draft session map cannot see it.
+    fake.db.seed('attachments', pendingKey('/work/b'), {
+      images: [],
+      files: [file],
+    });
+    const mounted = await mount({ atWorkspaceCwd: '/work/a' });
+    typeText('unsent a draft');
+
+    await act(async () => {
+      await latest!.handle.carryDraftToWorkspace?.('/work/b');
+    });
+    mounted.switchSession(undefined, '/work/b');
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+
+    expect(latest!.pastedFiles).toEqual([file]);
+    expect(latest!.getText()).toBe('');
+    expect(localStorage.getItem(pendingKey('/work/b'))).toBeNull();
+    expect(localStorage.getItem(pendingKey('/work/a'))).toBe('unsent a draft');
+  });
+
+  it('still carries into a target whose persisted attachment record is empty', async () => {
+    mockTouchDevice();
+    const fake = createFakeIndexedDB();
+    vi.stubGlobal('indexedDB', fake.factory);
+    fake.db.seed('attachments', pendingKey('/work/b'), {
+      images: [],
+      files: [],
+    });
+    const mounted = await mount({ atWorkspaceCwd: '/work/a' });
+    typeText('carry past an empty record');
+
+    await act(async () => {
+      await latest!.handle.carryDraftToWorkspace?.('/work/b');
+    });
+    mounted.switchSession(undefined, '/work/b');
+
+    expect(latest!.getText()).toBe('carry past an empty record');
+    expect(localStorage.getItem(pendingKey('/work/b'))).toBe(
+      'carry past an empty record',
+    );
+    expect(localStorage.getItem(pendingKey('/work/a'))).toBeNull();
   });
 
   it('flushes an unsent mobile textarea draft immediately on pagehide', async () => {
@@ -2806,8 +2861,8 @@ describe('mobile pending draft handoff across workspace switches', () => {
     const mounted = await mount({ atWorkspaceCwd: '/work/a' });
     typeText('survive same-scope rerender');
 
-    act(() => {
-      latest!.handle.carryDraftToWorkspace?.('/work/b');
+    await act(async () => {
+      await latest!.handle.carryDraftToWorkspace?.('/work/b');
     });
     // Same storage scope rerender must not consume the armed transfer target.
     mounted.switchSession(undefined, '/work/a');

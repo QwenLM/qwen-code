@@ -764,9 +764,11 @@ export interface EditorHandle extends WebShellComposerApi {
   ): Promise<T>;
   /**
    * Arms carrying an unsent session-less draft across the next workspace scope
-   * change when the target workspace has no stored draft of its own.
+   * change when the target workspace has no stored draft of its own. Resolves
+   * once the target's persisted attachments have been read, so callers must
+   * await it before switching scope.
    */
-  carryDraftToWorkspace?(nextScopeKey: string | undefined): void;
+  carryDraftToWorkspace?(nextScopeKey: string | undefined): Promise<void>;
   clearText(): void;
   focus(): void;
   getText(): string;
@@ -7179,14 +7181,24 @@ export function useComposerCore(
     [],
   );
   const carryDraftToWorkspace = useCallback(
-    (nextScopeKey: string | undefined) => {
+    async (nextScopeKey: string | undefined) => {
       if (composerIdentityRef.current.sessionId !== undefined) return;
       const nextKey = getComposerDraftStorageKey(undefined, nextScopeKey);
-      if (nextKey && nextKey !== composerIdentityRef.current.draftStorageKey) {
-        pendingDraftTransferTargetRef.current = nextKey;
+      if (!nextKey || nextKey === composerIdentityRef.current.draftStorageKey)
+        return;
+      // Persisted attachments only reach the in-memory draft session when that
+      // workspace's composer mounts, which is after the transfer decision. Read
+      // them here so an attachment-only target is never treated as empty.
+      if (draftAttachmentStore) {
+        const stored = await draftAttachmentStore.load(nextKey);
+        if (stored && (stored.images.length > 0 || stored.files.length > 0))
+          return;
+        if (composerIdentityRef.current.sessionId !== undefined) return;
+        if (nextKey === composerIdentityRef.current.draftStorageKey) return;
       }
+      pendingDraftTransferTargetRef.current = nextKey;
     },
-    [],
+    [draftAttachmentStore],
   );
   const handle = useMemo<EditorHandle>(() => {
     return {

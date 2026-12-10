@@ -80,15 +80,17 @@ describe('MobileNewSessionHeaderContext', () => {
         },
       ],
       onSelectWorkspace,
-      gitBranch: 'main',
-      gitStatus: {
-        v: 2,
-        workspaceCwd: '/repo/a',
+      git: {
         branch: 'main',
-        conflicted: 1,
+        status: {
+          v: 2,
+          workspaceCwd: '/repo/a',
+          branch: 'main',
+          conflicted: 1,
+        },
+        intent: { mode: 'current' },
+        onIntentChange: onGitModeIntentChange,
       },
-      gitModeIntent: { mode: 'current' },
-      onGitModeIntentChange,
     });
 
     const bar = view.querySelector(
