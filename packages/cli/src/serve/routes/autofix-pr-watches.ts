@@ -22,7 +22,7 @@ import {
   type WatchTimeInputs,
 } from '../../commands/autofix-pr/status.js';
 import * as autofixPrState from '../../commands/autofix-pr/state.js';
-import { sanitizedGitEnv } from '../../commands/review/lib/worktree.js';
+import { sanitizedGitEnv } from '@qwen-code/serve/support/commands/review/lib/sanitized-git-env.js';
 import { runWithConcurrency } from '../concurrency.js';
 import { setBoundedLru, statSigAsync, touchLru } from '../stat-cache-utils.js';
 import {

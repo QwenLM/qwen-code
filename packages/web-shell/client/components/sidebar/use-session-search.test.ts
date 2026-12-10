@@ -121,6 +121,30 @@ describe('useSessionSearch', () => {
     },
   );
 
+  it('requests recency ordering for capable servers and keeps late output below newer turns', async () => {
+    const older = {
+      ...session('older'),
+      recencyAt: '2026-08-17T00:00:01Z',
+      updatedAt: '2026-08-17T00:00:05Z',
+    };
+    const newer = {
+      ...session('newer'),
+      recencyAt: '2026-08-17T00:00:02Z',
+      updatedAt: '2026-08-17T00:00:02Z',
+    };
+    listWorkspaceSessionsPage.mockResolvedValue({ sessions: [newer, older] });
+    await render({ workspaces: [{ cwd: '/a' }], recencySortSupported: true });
+    await advance();
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledWith(
+      '/a',
+      expect.objectContaining({ sortBy: 'recencyAt' }),
+    );
+    expect(result.entries.map((entry) => entry.session.sessionId)).toEqual([
+      'newer',
+      'older',
+    ]);
+  });
+
   it('does not fall back to a legacy route when a qualified workspace fails', async () => {
     const requests: string[] = [];
     const actualClient = new DaemonClient({
