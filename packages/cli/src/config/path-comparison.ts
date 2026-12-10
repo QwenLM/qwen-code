@@ -9,8 +9,7 @@ import * as path from 'node:path';
 import { isContainedRelative } from '../utils/path-containment.js';
 
 export function isWithinRoot(childPath: string, parentPath: string): boolean {
-  const relativePath = path.relative(parentPath, childPath);
-  return relativePath === '' || isContainedRelative(relativePath);
+  return isContainedRelative(path.relative(parentPath, childPath));
 }
 
 export function getPathComparisonVariants(rawPath: string): Set<string> {
