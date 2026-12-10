@@ -606,7 +606,13 @@ export class MultiClientPermissionMediator implements PermissionMediator {
       );
       this.resolveEntry(
         pending,
-        { kind: 'cancelled', reason: 'agent_cancelled' },
+        {
+          kind: 'cancelled',
+          reason: 'agent_cancelled',
+          ...(vote.rejectionReason !== undefined
+            ? { rejectionReason: vote.rejectionReason }
+            : {}),
+        },
         {
           type: 'voter-cancelled',
           resolverClientId: vote.clientId,

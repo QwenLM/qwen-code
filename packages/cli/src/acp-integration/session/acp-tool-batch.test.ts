@@ -973,56 +973,60 @@ describe('runAcpToolBatch', () => {
     expect(request.toolCall._meta).not.toHaveProperty('titleIsMachine');
   });
 
-  it('stops the rest of the batch when the user cancels an approval', async () => {
-    requestPermission.mockResolvedValue({ outcome: { outcome: 'cancelled' } });
-    const onConfirm = vi.fn().mockResolvedValue(undefined);
-    let toolSignal: AbortSignal | undefined;
-    batch.run = async (shared) => {
-      toolSignal = shared.toolSignal;
-      batch.options.onToolCallsUpdate([
-        {
-          status: 'awaiting_approval',
-          request: write,
-          tool: { kind: 'edit' },
-          invocation,
-          confirmationDetails: editDetails(onConfirm),
-        },
-      ]);
-      await vi.waitFor(() => expect(onConfirm).toHaveBeenCalled());
-      batch.options.onToolCallsUpdate([
-        {
-          status: 'cancelled',
-          request: write,
-          response: response(write, {
-            executionStatus: 'not_started',
-            responseParts: [],
-          }),
-        },
-      ]);
-      return { parts: [] };
-    };
+  it.each([undefined, 'Keep the original file.'])(
+    'stops the rest of the batch when the user cancels an approval (reason: %s)',
+    async (rejectionReason) => {
+      requestPermission.mockResolvedValue({
+        outcome: { outcome: 'cancelled' },
+        ...(rejectionReason ? { _meta: { rejectionReason } } : {}),
+      });
+      const cancelMessage =
+        rejectionReason ?? 'Tool "write_file" was canceled by the user.';
+      const onConfirm = vi.fn().mockResolvedValue(undefined);
+      let toolSignal: AbortSignal | undefined;
+      batch.run = async (shared) => {
+        toolSignal = shared.toolSignal;
+        batch.options.onToolCallsUpdate([
+          {
+            status: 'awaiting_approval',
+            request: write,
+            tool: { kind: 'edit' },
+            invocation,
+            confirmationDetails: editDetails(onConfirm),
+          },
+        ]);
+        await vi.waitFor(() => expect(onConfirm).toHaveBeenCalled());
+        batch.options.onToolCallsUpdate([
+          {
+            status: 'cancelled',
+            request: write,
+            response: response(write, {
+              executionStatus: 'not_started',
+              responseParts: [],
+            }),
+          },
+        ]);
+        return { parts: [] };
+      };
 
-    const result = await runAcpToolBatch(host, {
-      requests: [write],
-      loop,
-      signal: new AbortController().signal,
-      duplicates: { handled: new Map(), responded: new Set() },
-    });
+      const result = await runAcpToolBatch(host, {
+        requests: [write],
+        loop,
+        signal: new AbortController().signal,
+        duplicates: { handled: new Map(), responded: new Set() },
+      });
 
-    expect(onConfirm).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel, {
-      cancelMessage: 'Tool "write_file" was canceled by the user.',
-    });
-    expect(toolSignal?.aborted).toBe(true);
-    expect(result.stopAfterPermissionCancel).toBe(true);
-    expect(log.at(-1)).toEqual([
-      'error',
-      [
-        'call_write',
-        'write_file',
-        new Error('Tool "write_file" was canceled by the user.'),
-      ],
-    ]);
-  });
+      expect(onConfirm).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel, {
+        cancelMessage,
+      });
+      expect(toolSignal?.aborted).toBe(true);
+      expect(result.stopAfterPermissionCancel).toBe(true);
+      expect(log.at(-1)).toEqual([
+        'error',
+        ['call_write', 'write_file', new Error(cancelMessage)],
+      ]);
+    },
+  );
 
   it('stops the batch at a call whose plan approval went stale before its launch', async () => {
     const exitPlan: ToolCallRequestInfo = {

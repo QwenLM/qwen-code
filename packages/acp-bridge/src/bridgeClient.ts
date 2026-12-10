@@ -104,7 +104,10 @@ import {
   parseSessionSource,
   SCHEDULED_TASK_RUN_SOURCE_TYPE,
 } from './session-source.js';
-import type { PermissionMediator } from './permission.js';
+import {
+  PERMISSION_REJECTION_REASON_META_KEY,
+  type PermissionMediator,
+} from './permission.js';
 import type {
   PermissionRequestRecord,
   PermissionResolution,
@@ -666,6 +669,9 @@ function resolutionToAcpResponse(
     outcome: { outcome: 'cancelled' },
     _meta: {
       [DAEMON_PERMISSION_CANCEL_REASON_META_KEY]: resolution.reason,
+      ...(resolution.rejectionReason !== undefined
+        ? { [PERMISSION_REJECTION_REASON_META_KEY]: resolution.rejectionReason }
+        : {}),
     },
   };
 }

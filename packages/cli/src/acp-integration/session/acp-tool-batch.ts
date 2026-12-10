@@ -31,6 +31,7 @@ import {
   DAEMON_PERMISSION_CANCEL_REASON_META_KEY,
   USER_CANCEL_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { readPermissionRejectionReason } from '@qwen-code/acp-bridge/permission';
 import {
   createSchedulerExecutor,
   type AgentLoopDuplicateState,
@@ -401,7 +402,8 @@ export async function runAcpToolBatch(
       await cancel(
         state,
         details,
-        `Tool "${request.name}" was canceled by the user.`,
+        readPermissionRejectionReason(output) ??
+          `Tool "${request.name}" was canceled by the user.`,
       );
       return;
     }

@@ -2240,6 +2240,16 @@ describe('Session', () => {
             optionId: core.ToolConfirmationOutcome.Cancel,
           },
         }),
+      [undefined],
+    ],
+    [
+      'cancelled with a reason',
+      () =>
+        vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
+          outcome: { outcome: 'cancelled' },
+          _meta: { rejectionReason: 'Keep the workflow read-only.' },
+        }),
+      [{ cancelMessage: 'Keep the workflow read-only.' }],
     ],
     [
       'failed',
@@ -2247,10 +2257,11 @@ describe('Session', () => {
         vi
           .mocked(mockClient.requestPermission)
           .mockRejectedValueOnce(new Error('client gone')),
+      [],
     ],
   ])(
     'ends a %s background workflow approval with its background meta',
-    async (label, arrange) => {
+    async (_label, arrange, expectedPayload) => {
       arrange();
       mockToolRegistry.getTool.mockReturnValue(undefined);
       const callback = mockWorkflowRunRegistry.setApprovalRequestCallback.mock
@@ -2269,7 +2280,7 @@ describe('Session', () => {
         'wf_1',
         'wfap_2',
         core.ToolConfirmationOutcome.Cancel,
-        ...(label === 'denied' ? [undefined] : []),
+        ...expectedPayload,
       );
       expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
         sessionId: 'test-session-id',

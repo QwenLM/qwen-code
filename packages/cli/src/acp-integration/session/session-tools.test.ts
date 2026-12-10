@@ -4853,65 +4853,91 @@ describe('Session', () => {
       }
     });
 
-    it('skips later tools after non-question permission cancellation', async () => {
-      const cancelledExecute = vi.fn();
-      const laterExecute = vi.fn().mockResolvedValue({
-        llmContent: 'should not execute',
-        returnDisplay: 'should not execute',
-      });
-      mockToolRegistry.getTool.mockImplementation((name: string) =>
-        name === core.ToolNames.SHELL
-          ? mockConfirmingTool(name, cancelledExecute, 'exec')
-          : mockAllowedTool(name, laterExecute),
-      );
-      vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
-        outcome: { outcome: 'cancelled' },
-      });
+    it.each([
+      { label: 'without a reason', meta: undefined, reason: undefined },
+      {
+        label: 'with a reason',
+        meta: { rejectionReason: '  Use a read-only command instead.  ' },
+        reason: 'Use a read-only command instead.',
+      },
+      {
+        label: 'with a blank reason',
+        meta: { rejectionReason: '  ' },
+        reason: undefined,
+      },
+      {
+        label: 'with a non-string reason',
+        meta: { rejectionReason: 42 },
+        reason: undefined,
+      },
+    ])(
+      'skips later tools after permission cancellation $label',
+      async ({ meta, reason }) => {
+        const cancelledExecute = vi.fn();
+        const laterExecute = vi.fn().mockResolvedValue({
+          llmContent: 'should not execute',
+          returnDisplay: 'should not execute',
+        });
+        mockToolRegistry.getTool.mockImplementation((name: string) =>
+          name === core.ToolNames.SHELL
+            ? mockConfirmingTool(name, cancelledExecute, 'exec')
+            : mockAllowedTool(name, laterExecute),
+        );
+        vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
+          outcome: { outcome: 'cancelled' },
+          ...(meta ? { _meta: meta } : {}),
+        });
 
-      const result = await (
-        session as unknown as ToolCallInternals
-      ).runToolCalls(new AbortController().signal, 'prompt-shell-cancel', [
-        {
-          id: 'shell_call',
-          name: core.ToolNames.SHELL,
-          args: { command: 'echo denied' },
-        },
-        {
-          id: 'read_call',
-          name: core.ToolNames.READ_FILE,
-          args: { file_path: '/tmp/should-not-run' },
-        },
-      ]);
+        const result = await (
+          session as unknown as ToolCallInternals
+        ).runToolCalls(new AbortController().signal, 'prompt-shell-cancel', [
+          {
+            id: 'shell_call',
+            name: core.ToolNames.SHELL,
+            args: { command: 'echo denied' },
+          },
+          {
+            id: 'read_call',
+            name: core.ToolNames.READ_FILE,
+            args: { file_path: '/tmp/should-not-run' },
+          },
+        ]);
 
-      expect(result.stopAfterPermissionCancel).toBe(true);
-      expect(result.parts.map((part) => part.functionResponse?.id)).toEqual([
-        'shell_call',
-        'read_call',
-      ]);
-      expect(result.parts[1]?.functionResponse?.response).toEqual({
-        error:
-          'Skipped because a permission request was cancelled before the user answered; user input is required before continuing.',
-      });
-      expect(cancelledExecute).not.toHaveBeenCalled();
-      expect(laterExecute).not.toHaveBeenCalled();
-      expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
-        [result.parts[0]],
-        expect.objectContaining({
-          callId: 'shell_call',
-          status: 'cancelled',
-          executionStatus: 'not_started',
-          error: undefined,
-          errorType: undefined,
-        }),
-      );
-      expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
-        [result.parts[1]],
-        expect.objectContaining({
-          callId: 'read_call',
-          executionStatus: 'not_started',
-        }),
-      );
-    });
+        expect(result.stopAfterPermissionCancel).toBe(true);
+        expect(result.parts.map((part) => part.functionResponse?.id)).toEqual([
+          'shell_call',
+          'read_call',
+        ]);
+        expect(result.parts[0]?.functionResponse?.response).toEqual({
+          error:
+            reason ??
+            `Tool "${core.ToolNames.SHELL}" was canceled by the user.`,
+        });
+        expect(result.parts[1]?.functionResponse?.response).toEqual({
+          error:
+            'Skipped because a permission request was cancelled before the user answered; user input is required before continuing.',
+        });
+        expect(cancelledExecute).not.toHaveBeenCalled();
+        expect(laterExecute).not.toHaveBeenCalled();
+        expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
+          [result.parts[0]],
+          expect.objectContaining({
+            callId: 'shell_call',
+            status: 'cancelled',
+            executionStatus: 'not_started',
+            error: undefined,
+            errorType: undefined,
+          }),
+        );
+        expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
+          [result.parts[1]],
+          expect.objectContaining({
+            callId: 'read_call',
+            executionStatus: 'not_started',
+          }),
+        );
+      },
+    );
 
     it('skips later pre-loop tools after non-question permission cancellation', async () => {
       const cancelledExecute = vi.fn();

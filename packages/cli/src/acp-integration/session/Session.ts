@@ -423,6 +423,7 @@ import {
   USER_CANCEL_ABORT_REASON,
   INTERRUPTED_PROMPT_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import { readPermissionRejectionReason } from '@qwen-code/acp-bridge/permission';
 import { isReservedStandaloneSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
 import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
 import {
@@ -3494,13 +3495,16 @@ export class Session implements SessionContext {
         response,
         offeredPermissionOptions,
       );
+      const rejectionReason = readPermissionRejectionReason(response);
       const resolved = await registry.resolvePendingApproval(
         runId,
         approval.approvalId,
         outcome === ToolConfirmationOutcome.ProceedOnce
           ? outcome
           : ToolConfirmationOutcome.Cancel,
-        undefined,
+        rejectionReason !== undefined
+          ? { cancelMessage: rejectionReason }
+          : undefined,
       );
       await this.#finishWorkflowApprovalToolCall(
         params.toolCall,
@@ -19727,8 +19731,12 @@ export class Session implements SessionContext {
                 );
               }
 
+              const rejectionReason = readPermissionRejectionReason(output);
               let confirmationPayload: ToolConfirmationPayload | undefined = {
                 answers: output.answers,
+                ...(rejectionReason !== undefined
+                  ? { cancelMessage: rejectionReason }
+                  : {}),
                 ...(output.expectedPlanExecutionMode !== undefined
                   ? {
                       expectedPlanExecutionMode:

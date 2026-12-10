@@ -22,6 +22,7 @@ import { TOOL_LIFECYCLE_DRAIN_MS } from '@qwen-code/qwen-code-core/telemetry/too
 import { AgentEventType } from '@qwen-code/qwen-code-core/agents/runtime/agent-events.js';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { readPermissionRejectionReason } from '@qwen-code/acp-bridge/permission';
 
 import type { AgentIdentity, SessionContext, SubagentMeta } from './types.js';
 import { ROOT_AGENT_IDENTITY, deriveSubagentIdentity } from './types.js';
@@ -385,12 +386,16 @@ export class SubAgentTracker {
           output,
           offeredPermissionOptions,
         );
+        const rejectionReason = readPermissionRejectionReason(output);
         // Respond to subagent with the outcome
         await event.respond(outcome, {
           answers:
             'answers' in output
               ? (output.answers as Record<string, string> | undefined)
               : undefined,
+          ...(rejectionReason !== undefined
+            ? { cancelMessage: rejectionReason }
+            : {}),
         });
         if (
           outcome === ToolConfirmationOutcome.Cancel &&

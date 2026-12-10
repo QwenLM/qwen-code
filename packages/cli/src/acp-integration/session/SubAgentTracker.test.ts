@@ -1062,9 +1062,10 @@ describe('SubAgentTracker', () => {
       );
     });
 
-    it('notifies when a non-question subagent tool is cancelled', async () => {
+    it('forwards a rejection reason before stopping for a nested tool cancellation', async () => {
       requestPermissionSpy.mockResolvedValue({
         outcome: { outcome: 'cancelled' },
+        _meta: { rejectionReason: 'Leave the workspace as is.' },
       });
       const onPermissionCancel = vi.fn();
       tracker = new SubAgentTracker(
@@ -1091,6 +1092,7 @@ describe('SubAgentTracker', () => {
           ToolConfirmationOutcome.Cancel,
           {
             answers: undefined,
+            cancelMessage: 'Leave the workspace as is.',
           },
         );
       });

@@ -26975,6 +26975,57 @@ describe('createAcpSessionBridge', () => {
     }
 
     it.each([
+      {
+        sent: '  Use a read-only operation.  ',
+        expected: 'Use a read-only operation.',
+      },
+      { sent: undefined, expected: undefined },
+      { sent: 42, expected: undefined },
+    ])(
+      'round-trips optional rejection reasons on cancellation ($sent)',
+      async ({ sent, expected }) => {
+        const { bridge, session, conn } = await setupForPermission();
+        const signal = new AbortController();
+        try {
+          const events = bridge.subscribeEvents(session.sessionId, {
+            signal: signal.signal,
+          });
+          const pending = conn.requestPermission({
+            sessionId: session.sessionId,
+            toolCall: { toolCallId: 'tool-rejection', title: 'Write a file' },
+            options: [{ optionId: 'allow', name: 'Allow', kind: 'allow_once' }],
+          });
+          const event = (await events[Symbol.asyncIterator]().next()).value!;
+          expect(event.type).toBe('permission_request');
+          const { requestId } = event.data as { requestId: string };
+          expect(
+            bridge.respondToSessionPermission(session.sessionId, requestId, {
+              outcome: { outcome: 'cancelled' },
+              ...(sent !== undefined
+                ? {
+                    _meta: {
+                      rejectionReason: sent,
+                      'qwen.daemon.permissionCancelReason': 'timeout',
+                    },
+                  }
+                : {}),
+            }),
+          ).toBe(true);
+          await expect(pending).resolves.toEqual({
+            outcome: { outcome: 'cancelled' },
+            _meta: {
+              'qwen.daemon.permissionCancelReason': 'agent_cancelled',
+              ...(expected !== undefined ? { rejectionReason: expected } : {}),
+            },
+          });
+        } finally {
+          signal.abort();
+          await bridge.shutdown();
+        }
+      },
+    );
+
+    it.each([
       'lifecycle close',
       'user close',
       'runtime stop',

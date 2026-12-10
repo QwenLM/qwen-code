@@ -4,6 +4,20 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type { RequestPermissionResponse } from '@agentclientprotocol/sdk';
+
+export const PERMISSION_REJECTION_REASON_META_KEY = 'rejectionReason';
+
+export function readPermissionRejectionReason(
+  response: RequestPermissionResponse,
+): string | undefined {
+  if (response.outcome.outcome !== 'cancelled') {
+    return undefined;
+  }
+  const reason = response._meta?.[PERMISSION_REJECTION_REASON_META_KEY];
+  return typeof reason === 'string' ? reason.trim() || undefined : undefined;
+}
+
 /**
  * `PermissionMediator` — interface contract for daemon permission flow.
  * `MultiClientPermissionMediator` in `permissionMediator.ts` owns the
@@ -95,6 +109,7 @@ export interface PermissionVote {
   /** Opaque metadata forwarded from the voter's response body to
    * the resolution (e.g. AskUserQuestion answers). */
   readonly metadata?: Readonly<Record<string, unknown>>;
+  readonly rejectionReason?: string;
 }
 
 /**
@@ -139,6 +154,7 @@ export type PermissionResolution =
   | {
       readonly kind: 'cancelled';
       readonly reason: 'timeout' | 'session_closed' | 'agent_cancelled';
+      readonly rejectionReason?: string;
     };
 
 /**
