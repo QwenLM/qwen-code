@@ -90,11 +90,69 @@ function readSourceFiles(dir, hint = '') {
   return files;
 }
 
-// Top-level items with their attached attribute AND doc-comment stack. Dropping
-// a `///` contract comment is as much a port slip as dropping a `#[cfg]` gate.
+const VIS_RE = '(?:pub(?:\\([^)]*\\))?\\s+)?';
+const MOD_RE =
+  '(?:default\\s+)?(?:const\\s+)?(?:async\\s+)?(?:unsafe\\s+)?(?:extern(?:\\s+"[^"]*")?\\s+)?';
+const ITEM_RE = new RegExp(
+  `^(\\s*)${VIS_RE}${MOD_RE}(fn|const|static|struct|enum|type|mod|trait|impl|union|macro_rules!)(?:<[^>]*>)?\\s+([A-Za-z0-9_]+)`,
+);
+const FN_RE = new RegExp(
+  `^(\\s*)${VIS_RE}${MOD_RE}fn\\s+([A-Za-z0-9_]+)\\s*(<[^>]*>)?\\(`,
+);
+const FIELD_RE = new RegExp(`^\\s*${VIS_RE}([A-Za-z0-9_]+)\\s*:(?!:)`);
+const VARIANT_RE = /^\s*([A-Za-z0-9_]+)\s*(?:[,({=]|$)/;
+
+function scanCodeLine(line) {
+  let braces = 0;
+  let parens = 0;
+  let hasOpenBrace = false;
+  let hasSemi = false;
+  let inStr = false;
+  let esc = false;
+  for (let i = 0; i < line.length; i++) {
+    const ch = line[i];
+    if (inStr) {
+      if (esc) esc = false;
+      else if (ch === '\\') esc = true;
+      else if (ch === '"') inStr = false;
+    } else if (ch === '"') {
+      inStr = true;
+    } else if (ch === "'") {
+      // Skip Rust char literals ('{', '"', '\'') without touching lifetimes ('a).
+      if (line[i + 1] === '\\' && line[i + 3] === "'") i += 3;
+      else if (line[i + 2] === "'") i += 2;
+    } else if (ch === '/' && line[i + 1] === '/') {
+      break;
+    } else if (ch === '{') {
+      braces++;
+      hasOpenBrace = true;
+    } else if (ch === '}') {
+      braces--;
+    } else if (ch === '(') {
+      parens++;
+    } else if (ch === ')') {
+      parens--;
+    } else if (ch === ';') {
+      hasSemi = true;
+    }
+  }
+  return { braces, parens, hasOpenBrace, hasSemi };
+}
+
+// Declarations (top-level, nested, struct/union fields, enum variants) with
+// their attached attribute AND doc-comment stack. Dropping or swapping a `///`
+// contract comment is as much a port slip as dropping a `#[cfg]` gate.
 function items(lines) {
   const out = new Map();
   let stack = [];
+  let pending = null;
+  let container = null;
+  const record = (key, line, indent) => {
+    const arr = out.get(key) ?? [];
+    arr.push({ attrs: stack.slice(), line, indent });
+    out.set(key, arr);
+    stack = [];
+  };
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i].trim();
     if (l.startsWith('#[')) {
@@ -113,15 +171,62 @@ function items(lines) {
     // Plain `//` section/boilerplate comments differ legitimately between a
     // monolith and a module; their presence is covered by the line multiset.
     if (l.startsWith('//')) continue;
-    const m = lines[i].match(
-      /^(\s*)(?:pub(?:\(crate\))?\s+)?(?:unsafe\s+)?(?:const\s+)?(fn|const|static|struct|enum|type|mod|trait|impl)(?:<[^>]*>)?\s+([A-Za-z0-9_]+)/,
-    );
+
+    if (container) {
+      const { braces, parens } = scanCodeLine(lines[i]);
+      if (
+        container.braces === 1 &&
+        container.parens === 0 &&
+        !l.startsWith('}')
+      ) {
+        const mm =
+          container.kind === 'enum'
+            ? lines[i].match(VARIANT_RE)
+            : lines[i].match(FIELD_RE);
+        if (mm) {
+          const prefix = container.kind === 'enum' ? 'variant' : 'field';
+          record(`${prefix} ${container.name}::${mm[1]}`, i + 1, '');
+        } else if (l !== '') {
+          stack = [];
+        }
+      } else if (l !== '') {
+        stack = [];
+      }
+      container.braces += braces;
+      container.parens += parens;
+      if (container.braces <= 0) container = null;
+      continue;
+    }
+
+    if (pending) {
+      const { braces, parens, hasOpenBrace, hasSemi } = scanCodeLine(lines[i]);
+      if (hasOpenBrace) {
+        if (braces > 0) container = { ...pending, braces, parens };
+        pending = null;
+        stack = [];
+        continue;
+      }
+      if (hasSemi) {
+        pending = null;
+        stack = [];
+        continue;
+      }
+    }
+
+    const m = lines[i].match(ITEM_RE);
     if (m) {
-      const key = `${m[2]} ${m[3]}`;
-      const arr = out.get(key) ?? [];
-      arr.push({ attrs: stack.slice(), line: i + 1, indent: m[1] });
-      out.set(key, arr);
-      stack = [];
+      record(`${m[2]} ${m[3]}`, i + 1, m[1]);
+      if (m[2] === 'struct' || m[2] === 'enum' || m[2] === 'union') {
+        const { braces, parens, hasOpenBrace, hasSemi } = scanCodeLine(
+          lines[i],
+        );
+        if (hasOpenBrace) {
+          if (braces > 0)
+            container = { kind: m[2], name: m[3], braces, parens };
+        } else if (!hasSemi) {
+          pending = { kind: m[2], name: m[3] };
+        }
+      }
     } else if (l !== '') {
       stack = [];
     }
@@ -134,9 +239,7 @@ function items(lines) {
 function fnBodies(lines) {
   const out = new Map();
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(
-      /^(\s*)(?:pub(?:\(crate\))?\s+)?(?:unsafe\s+)?(?:const\s+)?fn\s+([A-Za-z0-9_]+)\s*(<[^>]*>)?\(/,
-    );
+    const m = lines[i].match(FN_RE);
     if (!m) continue;
     if (!lines[i].includes('{') && lines[i].trimEnd().endsWith(';')) continue;
     let j = i;
@@ -369,8 +472,12 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
     // Single-stack drift is already reported above with its exact file; report
     // missing baseline stacks when multiplicity drops or a multi-variant item
     // (such as #[cfg(unix)] / #[cfg(not(unix))] siblings) loses a variant.
+    // Only net `exempted` against a single-stack baseline (e.g. fn parse_key);
+    // for multi-variant items an item exemption cannot excuse dropping a
+    // different sibling variant.
+    const netted = upCounts.size === 1 ? exempted : 0;
     if (
-      totalMissing > exempted &&
+      totalMissing > netted &&
       (upCounts.size > 1 || totalMissing > drifted + exempted)
     ) {
       for (const [s, deficit] of missingStacks)
@@ -485,6 +592,16 @@ export function runCli(
 ) {
   const args = parseArgs(argv, root);
   const baseline = args.monolithDir ?? args.rev;
+  const srcDir = path.join(args.crateDir, 'src');
+  if (
+    args.monolithDir &&
+    fs.existsSync(args.monolithDir) &&
+    fs.existsSync(srcDir) &&
+    fs.realpathSync(args.monolithDir) === fs.realpathSync(srcDir)
+  )
+    throw new Error(
+      `--monolith-dir resolves to the crate under test (${srcDir}); pass the baseline crate's src/ directory`,
+    );
   const monolith = args.monolithDir
     ? readSourceFiles(
         args.monolithDir,
@@ -497,7 +614,6 @@ export function runCli(
         encoding: 'utf8',
         maxBuffer: 256 * 1024 * 1024,
       }).split('\n');
-  const srcDir = path.join(args.crateDir, 'src');
   const moduleMap = new Map();
   for (const f of readSourceFiles(srcDir))
     moduleMap.set(f, fs.readFileSync(path.join(srcDir, f), 'utf8').split('\n'));

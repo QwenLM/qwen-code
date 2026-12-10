@@ -650,6 +650,133 @@ describe('session-scan split audit', () => {
     expect(recordsOf('/// First.')).not.toEqual(recordsOf('/// Second.'));
   });
 
+  it('does not let an item exemption absorb a dropped sibling variant', () => {
+    // Two-variant item with identical bodies: dropping #[cfg(not(unix))] while
+    // adding an exempted #[cfg(windows)] variant must still report the missing
+    // baseline stack, even when #[cfg(not(unix))] exists elsewhere in the crate.
+    const baseline = [
+      '#[cfg(unix)]',
+      'fn file_stamp() -> usize { 1 }',
+      '#[cfg(not(unix))]',
+      'fn file_stamp() -> usize { 1 }',
+    ];
+    const ported = [
+      '#[cfg(unix)]',
+      'fn file_stamp() -> usize { 1 }',
+      '#[cfg(windows)]',
+      'fn file_stamp() -> usize { 1 }',
+      '#[cfg(not(unix))]',
+      'fn other() -> usize { 2 }',
+    ];
+    const allow = [
+      {
+        kind: 'item',
+        key: 'fn file_stamp',
+        file: 'platform.rs',
+        stack: '#[cfg(windows)]',
+        reason: 'new windows variant',
+      },
+    ];
+    const stats = {};
+    const findings = audit({
+      monolithLines: baseline,
+      moduleMap: new Map([['platform.rs', ported]]),
+      allow,
+      stats,
+    });
+    expect(findings.length).toBeGreaterThan(0);
+    expect(stats.records).toContainEqual({
+      kind: 'attribute-stack',
+      key: 'fn file_stamp',
+      file: null,
+      stack: '#[cfg(not(unix))]',
+      missing: 1,
+    });
+  });
+
+  it('tracks Rust visibility/modifier forms, macros, enum variants, and struct fields', () => {
+    const decls = [
+      ['pub(super) fn a() -> usize { 1 }', 'fn a'],
+      ['pub(in crate::json) fn b() -> usize { 1 }', 'fn b'],
+      ['pub(crate) async fn c() -> usize { 1 }', 'fn c'],
+      ['pub(crate) extern "C" fn d() -> usize { 1 }', 'fn d'],
+      ['pub(crate) const unsafe fn e() -> usize { 1 }', 'fn e'],
+      ['pub(crate) async unsafe fn f() -> usize { 1 }', 'fn f'],
+      ['macro_rules! m { () => {}; }', 'macro_rules! m'],
+      ['union U { x: u32, y: f32 }', 'union U'],
+    ];
+    for (const [decl, key] of decls) {
+      const stats = {};
+      audit({
+        monolithLines: ['/// Contract.', decl],
+        moduleMap: new Map([['json.rs', [decl]]]),
+        stats,
+      });
+      expect(
+        stats.records.some(
+          (r) =>
+            r.kind === 'attribute-stack' &&
+            r.key === key &&
+            r.file === 'json.rs',
+        ),
+      ).toBe(true);
+    }
+
+    // Swapping docs between two enum variants (including a char literal '{'
+    // in a sibling variant) or between two struct fields must be reported.
+    const types = [
+      'pub(crate) enum Step {',
+      '    /// First variant.',
+      "    Quote = b'\"' as isize,",
+      '    /// Second variant.',
+      "    Brace = b'{' as isize,",
+      '}',
+      'pub(crate) struct Row {',
+      '    /// First field.',
+      '    pub(crate) a: Option<usize>,',
+      '    /// Second field.',
+      '    pub(crate) b: bool,',
+      '}',
+    ];
+    const swapVariants = types
+      .join('\n')
+      .replace('/// First variant.', '/// __TMP__')
+      .replace('/// Second variant.', '/// First variant.')
+      .replace('/// __TMP__', '/// Second variant.')
+      .split('\n');
+    const sv = {};
+    audit({
+      monolithLines: types,
+      moduleMap: new Map([['json.rs', swapVariants]]),
+      stats: sv,
+    });
+    expect(
+      sv.records
+        .filter((r) => r.kind === 'attribute-stack')
+        .map((r) => r.key)
+        .sort(),
+    ).toEqual(['variant Step::Brace', 'variant Step::Quote']);
+
+    const swapFields = types
+      .join('\n')
+      .replace('/// First field.', '/// __TMP__')
+      .replace('/// Second field.', '/// First field.')
+      .replace('/// __TMP__', '/// Second field.')
+      .split('\n');
+    const sf = {};
+    audit({
+      monolithLines: types,
+      moduleMap: new Map([['usage.rs', swapFields]]),
+      stats: sf,
+    });
+    expect(
+      sf.records
+        .filter((r) => r.kind === 'attribute-stack')
+        .map((r) => r.key)
+        .sort(),
+    ).toEqual(['field Row::a', 'field Row::b']);
+  });
+
   it('tracks generic impl blocks, const fn, and single-line fn bodies', () => {
     const mono = [
       '/// Releases held budget on drop.',
@@ -1011,6 +1138,68 @@ describe('session-scan split audit', () => {
       fs.rmSync(emptyBase, { recursive: true, force: true });
       fs.rmSync(emptyCrate, { recursive: true, force: true });
       fs.rmSync(fCrate, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a tautological --monolith-dir pointing at the crate under test', () => {
+    const script = path.join(repoRoot, 'scripts/session-scan-split-audit.mjs');
+    const opts = { cwd: repoRoot, encoding: 'utf8' };
+    const lines = headJson();
+    const crate = cliCrate(lines);
+    const otherCopy = cliCrate(lines);
+    const symParent = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-sym-'),
+    );
+    const sym = path.join(symParent, 'src-link');
+    fs.symlinkSync(path.join(crate, 'src'), sym);
+    try {
+      const direct = spawnSync(
+        process.execPath,
+        [
+          script,
+          '--monolith-dir',
+          path.join(crate, 'src'),
+          '--crate-dir',
+          crate,
+          '--json',
+        ],
+        opts,
+      );
+      expect(direct.status).not.toBe(0);
+      expect(direct.stderr).toContain('resolves to the crate under test');
+
+      const viaSymlink = spawnSync(
+        process.execPath,
+        [script, '--monolith-dir', sym, '--crate-dir', crate, '--json'],
+        opts,
+      );
+      expect(viaSymlink.status).not.toBe(0);
+      expect(viaSymlink.stderr).toContain('resolves to the crate under test');
+
+      // An independent directory with byte-identical contents is a genuine
+      // clean reverse run and must still exit 0.
+      const genuine = spawnSync(
+        process.execPath,
+        [
+          script,
+          '--monolith-dir',
+          path.join(otherCopy, 'src'),
+          '--crate-dir',
+          crate,
+          '--json',
+        ],
+        opts,
+      );
+      expect(genuine.status).toBe(0);
+      expect(JSON.parse(genuine.stdout)).toEqual({
+        findings: [],
+        used: [],
+        unused: [],
+      });
+    } finally {
+      fs.rmSync(crate, { recursive: true, force: true });
+      fs.rmSync(otherCopy, { recursive: true, force: true });
+      fs.rmSync(symParent, { recursive: true, force: true });
     }
   });
 
