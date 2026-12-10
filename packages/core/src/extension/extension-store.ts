@@ -48,6 +48,13 @@ export interface ExtensionPolicy {
   versionSlot?: string;
   artifactGeneration?: number;
   declarationOnly?: true;
+  /**
+   * The slot is owned by a workspace `.qwen/extensions.json` declaration rather
+   * than by host-global workspace references. Pruning must not reclaim it from
+   * reference counting, because the store cannot enumerate every workspace that
+   * may still reference the declaration.
+   */
+  declarationOwned?: true;
   preserveActivationOnNextInstall?: true;
   defaultActivation: ExtensionActivation;
   workspaceOverrides: Record<string, WorkspaceActivation>;
@@ -687,6 +694,8 @@ function parseState(
           parsed.artifactGeneration >= 0)) &&
       (parsed.declarationOnly === undefined ||
         parsed.declarationOnly === true) &&
+      (parsed.declarationOwned === undefined ||
+        parsed.declarationOwned === true) &&
       (parsed.preserveActivationOnNextInstall === undefined ||
         parsed.preserveActivationOnNextInstall === true) &&
       (parsed.defaultActivation === 'enabled' ||
@@ -1508,9 +1517,9 @@ export class ExtensionStore {
         throw new Error('install requires a staging directory.');
       }
       if (isIdempotentReuse) {
+        const initial = input.initialActivation!;
         const targetSnapshot = structuredClone(snapshot);
         const policy = targetSnapshot.extensions[input.identity.id]!;
-        const initial = input.initialActivation!;
         if (initial.scope === 'workspace') {
           const canonicalWs = canonicalizeWorkspacePath(initial.workspacePath);
           this.setWorkspacePolicyActivation(
@@ -1988,12 +1997,30 @@ export class ExtensionStore {
   }
 
   /**
+   * Marks an installed slot as owned by a workspace `.qwen/extensions.json`
+   * declaration so `pruneUnusedVersions` never reclaims it from reference
+   * counting. Used when a declaration adopts an already-cached artifact.
+   */
+  async markDeclarationOwned(
+    identity: ExtensionIdentity,
+  ): Promise<ExtensionStoreSnapshot> {
+    const existing = await this.readSnapshot();
+    if (existing.extensions[identity.id]?.declarationOwned) {
+      return existing;
+    }
+    return await this.mutate(identity, (policy) => {
+      policy.declarationOwned = true;
+    });
+  }
+
+  /**
    * Reclaims unreferenced versioned slots under `versionsDir`.
    * An uninstall only detaches the current workspace and keeps the artifact.
    * Never removes primary non-versioned extensions under `extensionsDir`.
    */
   async pruneUnusedVersions(
     options: PruneUnusedVersionsOptions = {},
+    protectedIds?: ReadonlySet<string>,
   ): Promise<PruneUnusedVersionsResult> {
     return await this.withWritableLock(async () => {
       const snapshot =
@@ -2071,7 +2098,13 @@ export class ExtensionStore {
       const pruned: PrunedExtensionVersion[] = [];
       for (const [id, policy] of Object.entries(targetSnapshot.extensions)) {
         if (uninstall) continue;
-        if (!policy.versionSlot || policy.declarationOnly) continue;
+        if (
+          !policy.versionSlot ||
+          policy.declarationOnly ||
+          policy.declarationOwned
+        )
+          continue;
+        if (protectedIds?.has(id)) continue;
         const hasWorkspaceRefs =
           Object.keys(policy.workspaceOverrides).length > 0;
         const hasSkillWorkspaceRefs = Object.values(
@@ -2259,6 +2292,52 @@ export class ExtensionStore {
       (policy) => clearWorkspaceActivation(policy, workspacePath, workspace),
       false,
     );
+  }
+
+  async clearDeclarationWorkspaceOverrides(
+    id: string,
+    name: string,
+    workspacePath: string,
+  ): Promise<ExtensionStoreSnapshot> {
+    const snapshot = await this.readSnapshot();
+    const workspace = canonicalizeWorkspacePath(workspacePath);
+    const declared = snapshot.extensions[id];
+    // The declared artifact can already be absent (a declaration whose source
+    // was removed); still detach a sibling slot's stale binding using the
+    // declaration name so an older host-local version cannot resurrect.
+    const declaredName = (declared?.name ?? name).toLowerCase();
+    // Detach the declaration's own host-local activation binding, plus any
+    // sibling slot's host-local 'enabled' binding (which would otherwise
+    // resurrect an older version). A sibling's deliberate 'disabled' override
+    // is preserved.
+    const staleBindings = Object.entries(snapshot.extensions)
+      .filter(([pid, policy]) => {
+        if (pid === id)
+          return Object.hasOwn(policy.workspaceOverrides, workspace);
+        if (policy.name.toLowerCase() !== declaredName) return false;
+        return policy.workspaceOverrides[workspace] === 'enabled';
+      })
+      .map(([pid, policy]) => ({ id: pid, name: policy.name }));
+    // Skill overrides are only detached for the declaration's own slot; a
+    // sibling slot's skill state is not a resurrection risk.
+    const staleSkillBindings =
+      declared &&
+      Object.hasOwn(declared.skillWorkspaceOverrides ?? {}, workspace)
+        ? [{ id, name: declared.name }]
+        : [];
+    if (staleBindings.length > 0) {
+      await this.clearWorkspaceActivations(staleBindings, workspacePath);
+    }
+    if (staleSkillBindings.length > 0) {
+      await this.mutateMany(
+        staleSkillBindings,
+        (policy) => clearSkillWorkspaceOverrides(policy, workspace),
+        false,
+      );
+    }
+    return staleBindings.length > 0 || staleSkillBindings.length > 0
+      ? await this.readSnapshot()
+      : snapshot;
   }
 
   async setLegacyPathActivation(
