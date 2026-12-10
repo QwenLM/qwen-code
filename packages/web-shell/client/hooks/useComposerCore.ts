@@ -762,6 +762,11 @@ export interface EditorHandle extends WebShellComposerApi {
   retainDraftDuringSessionCreation<T>(
     operation: (onSessionAllocated: (sessionId: string) => void) => Promise<T>,
   ): Promise<T>;
+  /**
+   * Arms carrying an unsent session-less draft across the next workspace scope
+   * change when the target workspace has no stored draft of its own.
+   */
+  carryDraftToWorkspace?(nextScopeKey: string | undefined): void;
   clearText(): void;
   focus(): void;
   getText(): string;
@@ -1657,6 +1662,7 @@ export function useComposerCore(
   const draftSessionAssignmentRef = useRef<ComposerDraftAssignment | undefined>(
     undefined,
   );
+  const pendingDraftTransferTargetRef = useRef<string | undefined>(undefined);
   const unscopedDraftEditedRef = useRef(false);
   const saveCurrentDraftRef = useRef<() => void>(() => undefined);
   const scheduleDraftSaveRef = useRef<() => void>(() => undefined);
@@ -5500,18 +5506,65 @@ export function useComposerCore(
       return;
     }
 
-    if (draftStorageChanged) resetImageIngestion(true, keepUploads);
-    endBrowseAndSearch();
-
+    const pendingTransferTarget = draftStorageChanged
+      ? pendingDraftTransferTargetRef.current
+      : undefined;
+    if (draftStorageChanged) {
+      pendingDraftTransferTargetRef.current = undefined;
+    }
     const currentText = view
       ? view.state.doc.toString()
       : mobileTextRef.current;
+    const storedReferenceDraft =
+      draftStorageChanged && (view || isTouchComposer)
+        ? loadComposerDraftData(
+            composerDraftStorageKey,
+            isTouchComposer && persistFileReferencesRef.current,
+          )
+        : null;
+    const storedDraft = storedReferenceDraft?.text ?? null;
+    const targetSharedAttachments =
+      draftStorageChanged && composerDraftStorageKey !== undefined
+        ? findComposerDraftSession(composerDraftStorageKey)?.attachments
+        : undefined;
+    const targetHasStoredDraft = Boolean(
+      (storedReferenceDraft &&
+        (storedReferenceDraft.text.length > 0 ||
+          storedReferenceDraft.inlineTags.length > 0 ||
+          storedReferenceDraft.tags.length > 0)) ||
+        (targetSharedAttachments &&
+          (targetSharedAttachments.images.length > 0 ||
+            targetSharedAttachments.files.length > 0)),
+    );
+    const currentHasDraft =
+      currentText.length > 0 ||
+      previousAttachments.images.length > 0 ||
+      previousAttachments.files.length > 0;
+    const transferDraftToTarget =
+      draftStorageChanged &&
+      pendingTransferTarget !== undefined &&
+      pendingTransferTarget === composerDraftStorageKey &&
+      !wasBrowsingHistory &&
+      !wasSearchingHistory &&
+      previousDraftIdentity.sessionId === undefined &&
+      sessionId === undefined &&
+      currentHasDraft &&
+      !targetHasStoredDraft;
+
+    if (draftStorageChanged) resetImageIngestion(true, keepUploads);
+    endBrowseAndSearch();
+
     if (draftStorageChanged && !wasBrowsingHistory && !wasSearchingHistory) {
-      saveComposerDraft(
-        previousDraftIdentity.storageKey,
-        currentText,
-        previousReferences,
-      );
+      if (transferDraftToTarget) {
+        saveComposerDraft(previousDraftIdentity.storageKey, '');
+        forgetDraftAttachments(previousDraftIdentity.storageKey);
+      } else {
+        saveComposerDraft(
+          previousDraftIdentity.storageKey,
+          currentText,
+          previousReferences,
+        );
+      }
     }
     if (draftStorageChanged) {
       draftIdentityRef.current = {
@@ -5525,11 +5578,6 @@ export function useComposerCore(
 
     if (!draftStorageChanged || (!view && !isTouchComposer)) return;
 
-    const storedReferenceDraft = loadComposerDraftData(
-      composerDraftStorageKey,
-      isTouchComposer && persistFileReferencesRef.current,
-    );
-    const storedDraft = storedReferenceDraft?.text ?? null;
     const resolvingUnscopedDraft =
       !wasBrowsingHistory &&
       !wasSearchingHistory &&
@@ -5542,37 +5590,41 @@ export function useComposerCore(
       resolvingUnscopedDraft &&
       (unscopedDraftEditedRef.current || storedDraft === null);
     unscopedDraftEditedRef.current = false;
-    const nextText = adoptUnscopedInMemoryDraft
-      ? currentText
-      : (storedDraft ?? '');
-    if (adoptUnscopedInMemoryDraft) {
+    const carryCurrentDraft =
+      adoptUnscopedInMemoryDraft || transferDraftToTarget;
+    const nextText = carryCurrentDraft ? currentText : (storedDraft ?? '');
+    if (carryCurrentDraft) {
       saveComposerDraft(
         composerDraftStorageKey,
         currentText,
-        referenceDraft(view),
+        adoptUnscopedInMemoryDraft ? referenceDraft(view) : undefined,
       );
     }
 
-    if (view && !adoptUnscopedInMemoryDraft && composerDraftStorageKey) {
+    if (view && !carryCurrentDraft && composerDraftStorageKey) {
       restoreDraftAttachments(
         composerDraftStorageKey,
         storedReferenceDraft ?? { text: '', inlineTags: [], tags: [] },
       );
     } else {
       const nextTags =
-        persistFileReferencesRef.current && !adoptUnscopedInMemoryDraft
+        persistFileReferencesRef.current && !carryCurrentDraft
           ? (storedReferenceDraft?.tags ?? [])
           : [];
       setComposerTags(nextTags);
       if (view && !adoptUnscopedInMemoryDraft) {
         view.dispatch({
-          changes: { from: 0, to: view.state.doc.length, insert: nextText },
+          changes: transferDraftToTarget
+            ? undefined
+            : { from: 0, to: view.state.doc.length, insert: nextText },
           effects: clearInlineTagsEffect.of(),
-          selection: { anchor: nextText.length },
+          selection: transferDraftToTarget
+            ? undefined
+            : { anchor: nextText.length },
         });
       } else if (!view) {
         setMobileText(nextText);
-        if (!adoptUnscopedInMemoryDraft) {
+        if (!carryCurrentDraft) {
           mobileSelectionRef.current = [nextText.length, nextText.length];
           pendingMobileCaretRef.current = null;
           setSlashMenu(null);
@@ -5580,7 +5632,7 @@ export function useComposerCore(
       }
       restoreDraftAttachments(composerDraftStorageKey);
     }
-    if (resolvingUnscopedDraft) {
+    if (resolvingUnscopedDraft || transferDraftToTarget) {
       // Read first so in-memory additions merge with an attachment-only archive.
       if (
         previousAttachments.images.length > 0 ||
@@ -7126,6 +7178,16 @@ export function useComposerCore(
     },
     [],
   );
+  const carryDraftToWorkspace = useCallback(
+    (nextScopeKey: string | undefined) => {
+      if (composerIdentityRef.current.sessionId !== undefined) return;
+      const nextKey = getComposerDraftStorageKey(undefined, nextScopeKey);
+      if (nextKey && nextKey !== composerIdentityRef.current.draftStorageKey) {
+        pendingDraftTransferTargetRef.current = nextKey;
+      }
+    },
+    [],
+  );
   const handle = useMemo<EditorHandle>(() => {
     return {
       clearText,
@@ -7145,11 +7207,13 @@ export function useComposerCore(
       restoreFiles,
       restoreInputAnnotations,
       retainDraftDuringSessionCreation,
+      carryDraftToWorkspace,
       submit,
       selectFollowupChip,
     };
   }, [
     addTags,
+    carryDraftToWorkspace,
     clear,
     clearText,
     focus,

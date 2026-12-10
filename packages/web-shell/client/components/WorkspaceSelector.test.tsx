@@ -449,4 +449,200 @@ describe('WorkspaceSelector', () => {
         ?.getAttribute('data-side'),
     ).toBe(expectedSide);
   });
+
+  describe('mobile bottom sheet', () => {
+    const originalMatchMedia = window.matchMedia;
+
+    afterEach(() => {
+      window.matchMedia = originalMatchMedia;
+    });
+
+    function mockMobileSheetMedia() {
+      window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+        matches:
+          query.includes('pointer: coarse') ||
+          query.includes('max-width: 639px'),
+        media: query,
+        onchange: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+        addListener: vi.fn(),
+        removeListener: vi.fn(),
+        dispatchEvent: vi.fn(),
+      }));
+    }
+
+    it('opens a bottom sheet with flat workspace creation actions and selects a workspace', async () => {
+      mockMobileSheetMedia();
+      const onSelectWorkspace = vi.fn();
+      const onCreateScratch = vi.fn();
+      const onOpenExistingFolder = vi.fn();
+      const element = renderSelector({
+        workspaces: [
+          {
+            id: 'primary',
+            cwd: '/primary',
+            label: 'primary',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'secondary',
+            cwd: '/secondary',
+            label: 'secondary',
+            primary: false,
+            trusted: true,
+          },
+        ],
+        onSelectWorkspace,
+        onCreateScratch,
+        onOpenExistingFolder,
+      });
+
+      const trigger = element.querySelector<HTMLButtonElement>('button')!;
+      await act(async () => trigger.click());
+
+      const sheet = document.querySelector('[data-web-shell-workspace-sheet]');
+      expect(sheet).not.toBeNull();
+      expect(
+        document.querySelector('[data-slot="dropdown-menu-content"]'),
+      ).toBeNull();
+      // Search input is omitted below the 5-item threshold.
+      expect(
+        sheet!.querySelector('[data-testid="workspace-sheet-search"]'),
+      ).toBeNull();
+
+      // Flat creation buttons appear directly without a hover submenu.
+      const scratch = sheet!.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-sheet-new-scratch"]',
+      );
+      const existing = sheet!.querySelector<HTMLButtonElement>(
+        '[data-testid="workspace-sheet-new-existing"]',
+      );
+      expect(scratch).not.toBeNull();
+      expect(existing).not.toBeNull();
+
+      const options = sheet!.querySelectorAll<HTMLButtonElement>(
+        '[role="menuitemradio"]',
+      );
+      expect(options).toHaveLength(2);
+      await act(async () => options[1]!.click());
+      expect(onSelectWorkspace).toHaveBeenCalledExactlyOnceWith('/secondary');
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).toBeNull();
+
+      // Reopen and trigger flat creation action.
+      await act(async () => trigger.click());
+      await act(async () =>
+        document
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="workspace-sheet-new-existing"]',
+          )!
+          .click(),
+      );
+      expect(onOpenExistingFolder).toHaveBeenCalledOnce();
+      expect(
+        document.querySelector('[data-web-shell-workspace-sheet]'),
+      ).toBeNull();
+    });
+
+    it('shows a search filter at 5+ workspaces and renders structured menuItems', async () => {
+      mockMobileSheetMedia();
+      const onExtraSelect = vi.fn();
+      const workspaces = Array.from({ length: 5 }, (_, index) => ({
+        id: `ws-${index}`,
+        cwd: `/repos/project-${index}`,
+        label: `project-${index}`,
+        primary: index === 0,
+        trusted: true,
+      }));
+      const element = renderSelector({
+        workspaces,
+        scratchSupported: false,
+        existingFolderSupported: false,
+        menuItems: [
+          {
+            key: 'managed-a',
+            label: 'Managed Alpha',
+            searchText: 'Managed Alpha',
+            onSelect: onExtraSelect,
+          },
+        ],
+      });
+
+      await act(async () =>
+        element.querySelector<HTMLButtonElement>('button')!.click(),
+      );
+      const sheet = document.querySelector('[data-web-shell-workspace-sheet]')!;
+      const search = sheet.querySelector<HTMLInputElement>(
+        '[data-testid="workspace-sheet-search"]',
+      )!;
+      expect(search).not.toBeNull();
+      expect(search.getAttribute('autocapitalize')).toBe('off');
+      expect(search.getAttribute('autocorrect')).toBe('off');
+      expect(search.getAttribute('enterkeyhint')).toBe('search');
+
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!;
+        setter.call(search, 'project-3');
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const filtered = sheet.querySelectorAll('[role="menuitemradio"]');
+      expect(filtered).toHaveLength(1);
+      expect(filtered[0]!.textContent).toContain('project-3');
+
+      await act(async () => {
+        const setter = Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!;
+        setter.call(search, 'Managed');
+        search.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      const extraBtn = sheet.querySelector<HTMLButtonElement>(
+        'button[role="menuitem"]',
+      )!;
+      expect(extraBtn.textContent).toContain('Managed Alpha');
+      await act(async () => extraBtn.click());
+      expect(onExtraSelect).toHaveBeenCalledOnce();
+    });
+
+    it('guards touch-down mousedown against blurring a focused composer while leaving mouse presses alone', () => {
+      mockMobileSheetMedia();
+      const element = renderSelector();
+      const trigger = element.querySelector<HTMLButtonElement>('button')!;
+
+      // Touch sequence prevents compatibility mousedown default.
+      act(() => {
+        trigger.dispatchEvent(new Event('touchstart', { bubbles: true }));
+      });
+      const touchMouseDown = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        trigger.dispatchEvent(touchMouseDown);
+      });
+      expect(touchMouseDown.defaultPrevented).toBe(true);
+
+      // Mouse pointerdown resets the guard so desktop mouse presses are untouched.
+      act(() => {
+        const mousePointer = new MouseEvent('pointerdown', { bubbles: true });
+        Object.defineProperty(mousePointer, 'pointerType', { value: 'mouse' });
+        trigger.dispatchEvent(mousePointer);
+      });
+      const realMouseDown = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        trigger.dispatchEvent(realMouseDown);
+      });
+      expect(realMouseDown.defaultPrevented).toBe(false);
+    });
+  });
 });

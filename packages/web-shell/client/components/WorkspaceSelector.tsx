@@ -1,13 +1,31 @@
-import { Fragment, useEffect, useRef, useState } from 'react';
-import type { ReactNode } from 'react';
 import {
+  Fragment,
+  isValidElement,
+  useEffect,
+  useRef,
+  useState,
+  type MouseEvent as ReactMouseEvent,
+  type PointerEvent as ReactPointerEvent,
+  type ReactNode,
+} from 'react';
+import {
+  CheckIcon,
   CircleDashedIcon,
   FolderClosedIcon,
+  FolderOpenIcon,
   FolderPlusIcon,
   Globe2Icon,
   LockIcon,
 } from 'lucide-react';
 import { useI18n } from '../i18n';
+import {
+  isCoarsePointerDevice,
+  MODEL_SHEET_QUERY,
+} from '../hooks/useIsTouchComposer';
+import { useIsLargeScreen } from '../hooks/useIsLargeScreen';
+import { cn } from '../lib/utils';
+import { Button } from './ui/button';
+import { Drawer, DrawerContent, DrawerTitle, DrawerTrigger } from './ui/drawer';
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -21,6 +39,7 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from './ui/dropdown-menu';
+import { Input } from './ui/input';
 import {
   Tooltip,
   TooltipContent,
@@ -28,6 +47,7 @@ import {
   TooltipTrigger,
 } from './ui/tooltip';
 import { HostLabel } from './workspaces/HostLabel';
+import styles from './WorkspaceSelector.module.css';
 
 export interface WorkspaceSelectorOption {
   id: string;
@@ -39,13 +59,59 @@ export interface WorkspaceSelectorOption {
   hostOrigin?: string;
 }
 
+export type WorkspaceSelectorMenuItem =
+  | { kind: 'separator'; key: string }
+  | {
+      kind?: 'item';
+      key: string;
+      label: ReactNode;
+      searchText?: string;
+      title?: string;
+      disabled?: boolean;
+      onSelect: () => void;
+    };
+
+export type WorkspaceSelectorMenuItems =
+  | ReactNode
+  | readonly WorkspaceSelectorMenuItem[];
+
+function isWorkspaceSelectorMenuItem(
+  value: unknown,
+): value is WorkspaceSelectorMenuItem {
+  if (
+    typeof value !== 'object' ||
+    value === null ||
+    isValidElement(value) ||
+    !('key' in value) ||
+    typeof (value as { key?: unknown }).key !== 'string'
+  ) {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  if (candidate['kind'] === 'separator') return true;
+  return (
+    (candidate['kind'] === undefined || candidate['kind'] === 'item') &&
+    typeof candidate['onSelect'] === 'function' &&
+    'label' in candidate
+  );
+}
+
+export function isWorkspaceSelectorMenuItemList(
+  value: WorkspaceSelectorMenuItems | undefined,
+): value is readonly WorkspaceSelectorMenuItem[] {
+  return (
+    Array.isArray(value) &&
+    value.every((entry) => isWorkspaceSelectorMenuItem(entry))
+  );
+}
+
 interface WorkspaceSelectorProps {
   workspaces: WorkspaceSelectorOption[];
   selectedWorkspaceCwd?: string;
   disabled?: boolean;
   busy?: boolean;
   alwaysVisible?: boolean;
-  menuItems?: ReactNode;
+  menuItems?: WorkspaceSelectorMenuItems;
   scratchSupported: boolean;
   existingFolderSupported: boolean;
   /** Offer a projectless (standalone) target alongside the workspaces. */
@@ -75,6 +141,17 @@ interface WorkspaceSelectorProps {
 
 /** Radio-group value that stands for the projectless target. */
 const STANDALONE_OPTION_ID = '__standalone__';
+const WORKSPACE_SHEET_SEARCH_THRESHOLD = 5;
+
+function getExtraItemSearchText(
+  item: Extract<WorkspaceSelectorMenuItem, { onSelect: () => void }>,
+): string {
+  if (item.searchText) return item.searchText;
+  const parts: string[] = [];
+  if (typeof item.label === 'string') parts.push(item.label);
+  if (item.title) parts.push(item.title);
+  return parts.join('\n');
+}
 
 /**
  * Composer workspace menu. Capability-gated creation actions and disabled
@@ -117,8 +194,11 @@ export function WorkspaceSelector({
     setInternalNewWorkspaceOpen(value);
     onNewWorkspaceOpenChange?.(value);
   };
+  const [searchQuery, setSearchQuery] = useState('');
   const [tooltipOpen, setTooltipOpen] = useState(false);
   const triggerRef = useRef<HTMLButtonElement | null>(null);
+  const sheetBodyRef = useRef<HTMLDivElement | null>(null);
+  const pressWasTouchRef = useRef(false);
   const subMountSettledRef = useRef(false);
   useEffect(() => {
     let active = true;
@@ -135,6 +215,29 @@ export function WorkspaceSelector({
   menuOpenRef.current = menuOpen;
   const suppressTooltipRef = useRef(false);
   const pointerDismissedRef = useRef(false);
+
+  const structuredMenuItems = isWorkspaceSelectorMenuItemList(menuItems)
+    ? menuItems
+    : null;
+  const hasOpaqueMenuItems = Boolean(menuItems) && structuredMenuItems === null;
+  const hasStructuredItems = Boolean(
+    structuredMenuItems && structuredMenuItems.length > 0,
+  );
+  const hasExtraMenuItems = hasStructuredItems || hasOpaqueMenuItems;
+  const wantsMobileSheet = useIsLargeScreen(MODEL_SHEET_QUERY);
+  const mobileSheet = wantsMobileSheet && !hasOpaqueMenuItems;
+
+  useEffect(() => {
+    if (!menuOpen) setSearchQuery('');
+  }, [menuOpen]);
+
+  useEffect(() => {
+    if (!mobileSheet || !menuOpen) return;
+    queueMicrotask(() => {
+      sheetBodyRef.current?.focus();
+    });
+  }, [mobileSheet, menuOpen]);
+
   const selected = workspaces.find((workspace) =>
     selectedWorkspaceCwd
       ? workspace.cwd === selectedWorkspaceCwd
@@ -146,7 +249,7 @@ export function WorkspaceSelector({
   );
   if (
     !alwaysVisible &&
-    !menuItems &&
+    !hasExtraMenuItems &&
     workspaces.length <= 1 &&
     !canCreate &&
     !standaloneSelectable
@@ -171,6 +274,392 @@ export function WorkspaceSelector({
   const triggerLabel = selectedStandalone
     ? t('sidebar.noWorkspace')
     : (selected?.label ?? t('sidebar.workspaceSelectLabel'));
+
+  const handleSelectOptionId = (id: string) => {
+    if (standaloneSelectable && id === STANDALONE_OPTION_ID) {
+      onSelectStandalone?.();
+      return;
+    }
+    const next = workspaces.find((workspace) => workspace.id === id);
+    if (!next?.trusted) return;
+    const cwd = next.primary ? undefined : next.cwd;
+    if (onSelectHostedWorkspace) {
+      onSelectHostedWorkspace(next.hostOrigin ?? pageOrigin, cwd);
+    } else {
+      onSelectWorkspace(cwd);
+    }
+  };
+
+  // Keep a focused touch composer from blurring before click fires.
+  const triggerTouchDownGuard = {
+    onTouchStart: () => {
+      pressWasTouchRef.current = true;
+    },
+    onPointerDown: (event: ReactPointerEvent<HTMLButtonElement>) => {
+      pressWasTouchRef.current =
+        event.pointerType === 'touch' || event.pointerType === 'pen';
+    },
+    onMouseDown: (event: ReactMouseEvent<HTMLButtonElement>) => {
+      if (pressWasTouchRef.current) event.preventDefault();
+    },
+  };
+
+  if (mobileSheet) {
+    const normalizedQuery = searchQuery.trim().toLocaleLowerCase();
+    const matchesQuery = (text: string) =>
+      !normalizedQuery || text.toLocaleLowerCase().includes(normalizedQuery);
+    const filteredGroups = groups
+      .map((group) => ({
+        hostOrigin: group.hostOrigin,
+        items: group.items.filter((workspace) => {
+          const remoteHost =
+            workspace.hostOrigin && workspace.hostOrigin !== pageOrigin
+              ? workspace.hostOrigin
+              : '';
+          return matchesQuery(
+            `${workspace.label}\n${workspace.cwd}\n${remoteHost}`,
+          );
+        }),
+      }))
+      .filter((group) => group.items.length > 0);
+    const showStandaloneRow =
+      standaloneSelectable && matchesQuery(t('sidebar.noWorkspace'));
+    const filteredExtraItems = (structuredMenuItems ?? []).filter((entry) => {
+      if (entry.kind === 'separator') return !normalizedQuery;
+      return matchesQuery(getExtraItemSearchText(entry));
+    });
+    const selectableTotal =
+      workspaces.length +
+      (standaloneSelectable ? 1 : 0) +
+      (structuredMenuItems?.filter((entry) => entry.kind !== 'separator')
+        .length ?? 0);
+    const showSearch = selectableTotal >= WORKSPACE_SHEET_SEARCH_THRESHOLD;
+    const touchSearchField = isCoarsePointerDevice();
+    const hasVisibleOptions =
+      filteredGroups.length > 0 ||
+      showStandaloneRow ||
+      filteredExtraItems.some((entry) => entry.kind !== 'separator');
+    const selectedId = selectedStandalone ? STANDALONE_OPTION_ID : selected?.id;
+
+    return (
+      <Drawer
+        open={menuOpen}
+        onOpenChange={(open) => {
+          menuOpenRef.current = open;
+          setMenuOpen(open);
+          if (!open) setNewWorkspaceOpen(false);
+        }}
+        shouldScaleBackground={false}
+      >
+        <DrawerTrigger ref={triggerRef} asChild disabled={disabled || busy}>
+          <button
+            type="button"
+            className={className}
+            aria-label={t('sidebar.workspaceSelectLabel')}
+            disabled={disabled || busy}
+            {...triggerTouchDownGuard}
+          >
+            {selectedStandalone ? (
+              <CircleDashedIcon size={16} strokeWidth={1.2} />
+            ) : (
+              <FolderClosedIcon size={16} strokeWidth={1.2} />
+            )}
+            <span data-slot="select-value">{triggerLabel}</span>
+          </button>
+        </DrawerTrigger>
+        <DrawerContent
+          aria-describedby={undefined}
+          data-web-shell-workspace-sheet
+          className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))] pb-[max(1rem,env(safe-area-inset-bottom))]"
+          onClick={(event) => event.stopPropagation()}
+          onOpenAutoFocus={(event) => event.preventDefault()}
+          onCloseAutoFocus={(event) => {
+            event.preventDefault();
+            triggerRef.current?.focus();
+          }}
+        >
+          <DrawerTitle className="sr-only">
+            {t('sidebar.workspaceSelectLabel')}
+          </DrawerTitle>
+          <div
+            ref={sheetBodyRef}
+            tabIndex={-1}
+            className={styles.sheetBody}
+            data-vaul-no-drag
+          >
+            <div className={styles.sheetHeader}>
+              <span className={styles.sheetTitle}>
+                {t('sidebar.workspaceSelectLabel')}
+              </span>
+            </div>
+            {showSearch && (
+              <Input
+                type="search"
+                value={searchQuery}
+                aria-label={t('common.search')}
+                placeholder={t('common.search')}
+                autoComplete="off"
+                data-testid="workspace-sheet-search"
+                className={
+                  touchSearchField
+                    ? 'h-11 min-h-11 text-base md:text-base'
+                    : undefined
+                }
+                autoCapitalize={touchSearchField ? 'off' : undefined}
+                autoCorrect={touchSearchField ? 'off' : undefined}
+                spellCheck={touchSearchField ? false : undefined}
+                enterKeyHint={touchSearchField ? 'search' : undefined}
+                onChange={(event) => setSearchQuery(event.target.value)}
+              />
+            )}
+            <div
+              role="menu"
+              aria-label={t('sidebar.workspaceSelectLabel')}
+              className={styles.sheetList}
+            >
+              {filteredGroups.map((group, groupIndex) => (
+                <Fragment key={group.hostOrigin}>
+                  {groupedByHost && (
+                    <>
+                      {groupIndex > 0 && (
+                        <div className={styles.sheetSeparator} />
+                      )}
+                      <div
+                        className={cn(
+                          styles.sheetGroupLabel,
+                          'flex items-center gap-1.5',
+                        )}
+                        title={group.hostOrigin}
+                      >
+                        <HostLabel origin={group.hostOrigin} />
+                      </div>
+                    </>
+                  )}
+                  {group.items.map((workspace) => {
+                    const remoteHost =
+                      workspace.hostOrigin &&
+                      workspace.hostOrigin !== pageOrigin
+                        ? workspace.hostOrigin
+                        : undefined;
+                    const isSelected = selectedId === workspace.id;
+                    const showPathMeta =
+                      Boolean(workspace.cwd) &&
+                      workspace.cwd !== workspace.label &&
+                      workspace.cwd !== workspace.id;
+                    return (
+                      <button
+                        key={workspace.id}
+                        type="button"
+                        role="menuitemradio"
+                        aria-checked={isSelected}
+                        disabled={!workspace.trusted}
+                        title={
+                          remoteHost
+                            ? `${remoteHost} — ${workspace.cwd}`
+                            : workspace.cwd
+                        }
+                        className={cn(
+                          styles.sheetItem,
+                          isSelected && styles.sheetItemSelected,
+                        )}
+                        onClick={() => {
+                          if (!workspace.trusted) return;
+                          setMenuOpen(false);
+                          handleSelectOptionId(workspace.id);
+                        }}
+                      >
+                        {remoteHost ? (
+                          <span
+                            className="relative inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground"
+                            data-testid="remote-workspace-folder-icon"
+                          >
+                            <FolderClosedIcon
+                              className="size-4"
+                              strokeWidth={1.4}
+                              aria-hidden="true"
+                            />
+                            <Globe2Icon
+                              className="absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full bg-popover text-[var(--agent-blue-500)]"
+                              strokeWidth={2}
+                              aria-hidden="true"
+                            />
+                          </span>
+                        ) : (
+                          <FolderClosedIcon
+                            className="size-4 shrink-0 text-muted-foreground"
+                            strokeWidth={1.4}
+                            aria-hidden="true"
+                          />
+                        )}
+                        <span className={styles.sheetItemContent}>
+                          <span className={styles.sheetItemLabel}>
+                            {workspace.label}
+                          </span>
+                          {!workspace.trusted ? (
+                            <span
+                              className={cn(
+                                styles.sheetItemMeta,
+                                'inline-flex items-center gap-1',
+                              )}
+                            >
+                              <LockIcon className="size-3" aria-hidden="true" />
+                              {t('sidebar.workspaceUntrusted')}
+                            </span>
+                          ) : remoteHost ? (
+                            <span className={styles.sheetItemMeta}>
+                              {new URL(remoteHost).host}
+                              {showPathMeta ? ` · ${workspace.cwd}` : ''}
+                            </span>
+                          ) : showPathMeta ? (
+                            <span className={styles.sheetItemMeta}>
+                              {workspace.cwd}
+                            </span>
+                          ) : null}
+                        </span>
+                        {isSelected && (
+                          <CheckIcon
+                            className={styles.sheetItemCheck}
+                            aria-hidden="true"
+                          />
+                        )}
+                      </button>
+                    );
+                  })}
+                </Fragment>
+              ))}
+              {showStandaloneRow && (
+                <button
+                  type="button"
+                  role="menuitemradio"
+                  aria-checked={selectedId === STANDALONE_OPTION_ID}
+                  className={cn(
+                    styles.sheetItem,
+                    selectedId === STANDALONE_OPTION_ID &&
+                      styles.sheetItemSelected,
+                  )}
+                  onClick={() => {
+                    setMenuOpen(false);
+                    handleSelectOptionId(STANDALONE_OPTION_ID);
+                  }}
+                >
+                  <CircleDashedIcon
+                    className="size-4 shrink-0 text-muted-foreground"
+                    strokeWidth={1.4}
+                    aria-hidden="true"
+                  />
+                  <span className={styles.sheetItemContent}>
+                    <span className={styles.sheetItemLabel}>
+                      {t('sidebar.noWorkspace')}
+                    </span>
+                  </span>
+                  {selectedId === STANDALONE_OPTION_ID && (
+                    <CheckIcon
+                      className={styles.sheetItemCheck}
+                      aria-hidden="true"
+                    />
+                  )}
+                </button>
+              )}
+              {filteredExtraItems.length > 0 && (
+                <>
+                  {(filteredGroups.length > 0 || showStandaloneRow) && (
+                    <div className={styles.sheetSeparator} />
+                  )}
+                  {filteredExtraItems.map((entry) =>
+                    entry.kind === 'separator' ? (
+                      <div key={entry.key} className={styles.sheetSeparator} />
+                    ) : (
+                      <button
+                        key={entry.key}
+                        type="button"
+                        role="menuitem"
+                        disabled={entry.disabled}
+                        title={entry.title}
+                        className={styles.sheetItem}
+                        onClick={() => {
+                          if (entry.disabled) return;
+                          setMenuOpen(false);
+                          entry.onSelect();
+                        }}
+                      >
+                        <span className="flex min-w-0 flex-1 items-center gap-2">
+                          {entry.label}
+                        </span>
+                      </button>
+                    ),
+                  )}
+                </>
+              )}
+              {!hasVisibleOptions && (
+                <div className={styles.sheetEmpty} role="status">
+                  {t('common.noResults')}
+                </div>
+              )}
+              {canCreate && (
+                <>
+                  <div className={styles.sheetSeparator} />
+                  <div className={styles.sheetGroupLabel}>
+                    {t('sidebar.newWorkspace')}
+                  </div>
+                  {scratchSupported && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={busy}
+                      data-testid="workspace-sheet-new-scratch"
+                      className={styles.sheetItem}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onCreateScratch();
+                      }}
+                    >
+                      <FolderPlusIcon
+                        className="size-4 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                      <span className={styles.sheetItemLabel}>
+                        {t('sidebar.startFromScratch')}
+                      </span>
+                    </button>
+                  )}
+                  {existingFolderSupported && (
+                    <button
+                      type="button"
+                      role="menuitem"
+                      disabled={busy}
+                      data-testid="workspace-sheet-new-existing"
+                      className={styles.sheetItem}
+                      onClick={() => {
+                        setMenuOpen(false);
+                        onOpenExistingFolder();
+                      }}
+                    >
+                      <FolderOpenIcon
+                        className="size-4 shrink-0 text-muted-foreground"
+                        aria-hidden="true"
+                      />
+                      <span className={styles.sheetItemLabel}>
+                        {t('sidebar.useExistingFolder')}
+                      </span>
+                    </button>
+                  )}
+                </>
+              )}
+            </div>
+          </div>
+          <div className={styles.sheetFooter}>
+            <Button
+              className="w-full"
+              data-web-shell-workspace-sheet-done
+              onClick={() => setMenuOpen(false)}
+            >
+              {t('common.done')}
+            </Button>
+          </div>
+        </DrawerContent>
+      </Drawer>
+    );
+  }
 
   return (
     <TooltipProvider delayDuration={300}>
@@ -201,6 +690,7 @@ export function WorkspaceSelector({
                 type="button"
                 className={className}
                 aria-label={t('sidebar.workspaceSelectLabel')}
+                {...triggerTouchDownGuard}
                 onPointerEnter={() => {
                   if (!menuOpenRef.current) {
                     suppressTooltipRef.current = false;
@@ -247,20 +737,7 @@ export function WorkspaceSelector({
         >
           <DropdownMenuRadioGroup
             value={selectedStandalone ? STANDALONE_OPTION_ID : selected?.id}
-            onValueChange={(id) => {
-              if (standaloneSelectable && id === STANDALONE_OPTION_ID) {
-                onSelectStandalone?.();
-                return;
-              }
-              const next = workspaces.find((workspace) => workspace.id === id);
-              if (!next?.trusted) return;
-              const cwd = next.primary ? undefined : next.cwd;
-              if (onSelectHostedWorkspace) {
-                onSelectHostedWorkspace(next.hostOrigin ?? pageOrigin, cwd);
-              } else {
-                onSelectWorkspace(cwd);
-              }
-            }}
+            onValueChange={handleSelectOptionId}
           >
             {groups.map((group) => (
               <Fragment key={group.hostOrigin}>
@@ -391,12 +868,32 @@ export function WorkspaceSelector({
               </DropdownMenuSub>
             </>
           )}
-          {menuItems && (
-            <>
-              <DropdownMenuSeparator />
-              {menuItems}
-            </>
-          )}
+          {structuredMenuItems
+            ? structuredMenuItems.length > 0 && (
+                <>
+                  <DropdownMenuSeparator />
+                  {structuredMenuItems.map((entry) =>
+                    entry.kind === 'separator' ? (
+                      <DropdownMenuSeparator key={entry.key} />
+                    ) : (
+                      <DropdownMenuItem
+                        key={entry.key}
+                        disabled={entry.disabled}
+                        title={entry.title}
+                        onSelect={entry.onSelect}
+                      >
+                        {entry.label}
+                      </DropdownMenuItem>
+                    ),
+                  )}
+                </>
+              )
+            : menuItems && (
+                <>
+                  <DropdownMenuSeparator />
+                  {menuItems}
+                </>
+              )}
         </DropdownMenuContent>
       </DropdownMenu>
     </TooltipProvider>

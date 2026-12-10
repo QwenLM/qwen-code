@@ -162,6 +162,7 @@ import { FileTypeIcon } from './FileTypeIcon';
 import { FileAttachmentContent } from './FileAttachmentContent';
 import {
   WorkspaceSelector,
+  type WorkspaceSelectorMenuItems,
   type WorkspaceSelectorOption,
 } from './WorkspaceSelector';
 import {
@@ -347,7 +348,7 @@ interface ChatEditorProps {
    * to the chat header, which shows it as a leading icon, and keeps git in the
    * toolbar.
    */
-  contextChipPlacement?: 'toolbar' | 'below' | 'header';
+  contextChipPlacement?: 'toolbar' | 'below' | 'header' | 'external';
   mobileControlsRow?: boolean;
   /** Current context-window occupancy for the `contextUsage` toolbar ring. */
   tokenCount?: number;
@@ -383,7 +384,7 @@ interface ChatEditorProps {
   selectedWorkspaceCwd?: string;
   workspaceSelectionDisabled?: boolean;
   workspaceSelectorAlwaysVisible?: boolean;
-  workspaceMenuItems?: ReactNode;
+  workspaceMenuItems?: WorkspaceSelectorMenuItems;
   onSelectWorkspace?: (workspaceCwd: string | undefined) => void;
   /** Host-aware variant; see WorkspaceSelector. */
   onSelectHostedWorkspace?: (
@@ -1059,9 +1060,9 @@ function ToolbarPopover({
   const { t, isRtl } = useI18n();
   const [searchQuery, setSearchQuery] = useState('');
   const [submenuOpen, setSubmenuOpen] = useState(false);
-  // Touch and narrow viewports have no room beside the popover for the model
-  // list, so the whole control becomes a bottom sheet with inline sections.
-  const mobileSheet = useIsLargeScreen(MODEL_SHEET_QUERY) && !modePopover;
+  // Touch and narrow viewports open toolbar pickers (model and approval mode)
+  // as bottom sheets instead of anchored popovers.
+  const mobileSheet = useIsLargeScreen(MODEL_SHEET_QUERY);
   const [collisionBoundary, setCollisionBoundary] =
     useState<HTMLElement | null>(null);
   const selectionRef = useRef(false);
@@ -1156,8 +1157,8 @@ function ToolbarPopover({
           hasCheckItems={hasCheckItems}
           onSelect={(id) => {
             selectionRef.current = true;
-            if (mobileSheet) {
-              // Keep the sheet open so reasoning controls stay reachable;
+            if (mobileSheet && !modePopover) {
+              // Keep the model sheet open so reasoning controls stay reachable;
               // only the floating model card collapses on selection.
               returningFromSubmenuRef.current = true;
               setSubmenuOpen(false);
@@ -1244,8 +1245,9 @@ function ToolbarPopover({
         </DrawerTrigger>
         <DrawerContent
           aria-describedby={undefined}
-          data-web-shell-model-sheet
-          className="pb-[max(1rem,env(safe-area-inset-bottom))]"
+          data-web-shell-model-sheet={modePopover ? undefined : ''}
+          data-web-shell-mode-sheet={modePopover ? '' : undefined}
+          className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))] pb-[max(1rem,env(safe-area-inset-bottom))]"
           onClick={(event) => event.stopPropagation()}
           onOpenAutoFocus={(event) => event.preventDefault()}
           onCloseAutoFocus={(event) => {
@@ -1267,7 +1269,9 @@ function ToolbarPopover({
           }}
         >
           <DrawerTitle className="sr-only">
-            {submenu?.sectionLabel ?? t('model.select')}
+            {modePopover
+              ? t('status.mode')
+              : (submenu?.sectionLabel ?? t('model.select'))}
           </DrawerTitle>
           <div
             ref={sheetBodyRef}
@@ -1322,7 +1326,8 @@ function ToolbarPopover({
           <div className="px-3 pt-2">
             <Button
               className="w-full"
-              data-web-shell-model-sheet-done
+              data-web-shell-model-sheet-done={modePopover ? undefined : ''}
+              data-web-shell-mode-sheet-done={modePopover ? '' : undefined}
               onClick={() => onOpenChange(false)}
             >
               {t('common.done')}
@@ -3456,7 +3461,9 @@ export const ChatEditor = memo(
     const workspaceChipInToolbar =
       workspaceSelectVisible && contextChipPlacement === 'toolbar';
     const gitChipInToolbar =
-      gitBranchVisible && contextChipPlacement !== 'below';
+      gitBranchVisible &&
+      contextChipPlacement !== 'below' &&
+      contextChipPlacement !== 'external';
     const contextRowVisible =
       contextChipPlacement === 'below' &&
       (workspaceSelectVisible ||
@@ -3633,16 +3640,19 @@ export const ChatEditor = memo(
       !isSimple &&
       !mobileVoiceActive &&
       workspaceSelectVisible &&
-      contextChipPlacement !== 'header';
+      contextChipPlacement !== 'header' &&
+      contextChipPlacement !== 'external';
     const gitModeContextAvailable =
       !isSimple &&
       !mobileVoiceActive &&
       gitBranchVisible &&
+      contextChipPlacement !== 'external' &&
       Boolean(gitModeIntent && onGitModeIntentChange);
     const branchPickerContextAvailable =
       !isSimple &&
       !mobileVoiceActive &&
       gitBranchVisible &&
+      contextChipPlacement !== 'external' &&
       !(gitModeIntent && onGitModeIntentChange) &&
       Boolean(BranchPickerPopoverComponent);
 
@@ -5418,7 +5428,9 @@ export const ChatEditor = memo(
                   >
                     {workspaceControls(false, {
                       compactGit: mobileLayoutTier === 'medium',
-                      includeWorkspace: contextChipPlacement !== 'header',
+                      includeWorkspace:
+                        contextChipPlacement !== 'header' &&
+                        contextChipPlacement !== 'external',
                     })}
                   </div>
                 )}
@@ -5849,7 +5861,9 @@ export const ChatEditor = memo(
           >
             {isMobile ? (
               workspaceControls(false, {
-                includeWorkspace: contextChipPlacement !== 'header',
+                includeWorkspace:
+                  contextChipPlacement !== 'header' &&
+                  contextChipPlacement !== 'external',
               })
             ) : (
               <>

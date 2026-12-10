@@ -5,9 +5,19 @@ import { cn } from '@/lib/utils';
 import { useWebShellPortalRoot } from '../../portalRoot';
 
 function Drawer({
+  // Vaul sets `body { position: fixed; height: auto }` on iOS/Safari unless
+  // opted out, which collapses full-viewport `height: 100%` app shells and
+  // jumps the background composer ~240px upward whenever a sheet opens.
+  noBodyStyles = true,
   ...props
 }: React.ComponentProps<typeof DrawerPrimitive.Root>) {
-  return <DrawerPrimitive.Root data-slot="drawer" {...props} />;
+  return (
+    <DrawerPrimitive.Root
+      data-slot="drawer"
+      noBodyStyles={noBodyStyles}
+      {...props}
+    />
+  );
 }
 
 const DrawerTrigger: React.ForwardRefExoticComponent<

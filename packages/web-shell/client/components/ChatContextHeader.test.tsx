@@ -1,7 +1,10 @@
 // @vitest-environment jsdom
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import postcss from 'postcss';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider, type WebShellLanguage } from '../i18n';
 import { ChatContextHeader } from './ChatContextHeader';
@@ -447,5 +450,83 @@ describe('ChatContextHeader', () => {
     expect(
       empty.querySelector('[data-web-shell-scheduled-tasks-entry]'),
     ).toBeNull();
+  });
+
+  it('renders a direct new-session header action only when onNewSession is provided', () => {
+    const withoutNew = mount();
+    expect(
+      withoutNew.querySelector('[data-testid="chat-header-new-session"]'),
+    ).toBeNull();
+
+    const onNewSession = vi.fn();
+    const withNew = mount({ onNewSession });
+    const button = withNew.querySelector<HTMLButtonElement>(
+      '[data-testid="chat-header-new-session"]',
+    );
+    expect(button).not.toBeNull();
+    expect(button?.getAttribute('aria-label')).toBe('New chat');
+    act(() => button!.click());
+    expect(onNewSession).toHaveBeenCalledOnce();
+  });
+
+  it('raises header and sidebar new-chat targets to 44px only under coarse pointers', () => {
+    const headerCss = postcss.parse(
+      readFileSync(
+        resolve(__dirname, './ChatContextHeader.module.css'),
+        'utf8',
+      ),
+    );
+    let headerCoarseHeight44 = false;
+    let newSessionCoarseWidth44 = false;
+    headerCss.walkRules((rule) => {
+      const parent = rule.parent;
+      if (
+        parent?.type === 'atrule' &&
+        parent.name === 'media' &&
+        parent.params === '(hover: none) and (pointer: coarse)'
+      ) {
+        const decls = new Map<string, string>();
+        rule.walkDecls((decl) => decls.set(decl.prop, decl.value));
+        if (
+          rule.selector.includes('.workspaceIcon') &&
+          rule.selector.includes('.action') &&
+          decls.get('min-height') === '44px'
+        ) {
+          headerCoarseHeight44 = true;
+        }
+        if (
+          rule.selector.includes("data-testid='chat-header-new-session'") &&
+          decls.get('min-width') === '44px'
+        ) {
+          newSessionCoarseWidth44 = true;
+        }
+      }
+    });
+    expect(headerCoarseHeight44).toBe(true);
+    expect(newSessionCoarseWidth44).toBe(true);
+
+    const sidebarCss = postcss.parse(
+      readFileSync(
+        resolve(__dirname, './sidebar/WebShellSidebar.module.css'),
+        'utf8',
+      ),
+    );
+    let sidebarNewChatCoarse44 = false;
+    sidebarCss.walkRules((rule) => {
+      const parent = rule.parent;
+      if (
+        parent?.type === 'atrule' &&
+        parent.name === 'media' &&
+        parent.params === '(hover: none) and (pointer: coarse)' &&
+        rule.selector.includes('.newChatButton')
+      ) {
+        rule.walkDecls((decl) => {
+          if (decl.prop === 'min-height' && decl.value === '44px') {
+            sidebarNewChatCoarse44 = true;
+          }
+        });
+      }
+    });
+    expect(sidebarNewChatCoarse44).toBe(true);
   });
 });

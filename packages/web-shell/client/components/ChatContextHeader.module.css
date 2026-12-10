@@ -171,3 +171,23 @@ button.workspaceIcon {
     animation: none;
   }
 }
+
+@media (hover: none) and (pointer: coarse) {
+  .header {
+    padding-inline: 8px 10px;
+  }
+
+  .actions {
+    gap: 2px;
+  }
+
+  .workspaceIcon,
+  .action {
+    min-width: 32px;
+    min-height: 44px;
+  }
+
+  .action[data-testid='chat-header-new-session'] {
+    min-width: 44px;
+  }
+}

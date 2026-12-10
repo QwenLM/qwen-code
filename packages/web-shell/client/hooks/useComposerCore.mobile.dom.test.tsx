@@ -2745,3 +2745,78 @@ describe('mobile textarea height resync', () => {
     }
   });
 });
+
+describe('mobile pending draft handoff across workspace switches', () => {
+  const pendingKey = (scope: string) =>
+    `qwen-web-shell-pending-task-draft:${encodeURIComponent(scope)}`;
+
+  it('carries an unsent mobile draft to an empty target workspace and clears the old slot', async () => {
+    mockTouchDevice();
+    const mounted = await mount({ atWorkspaceCwd: '/work/a' });
+    typeText('investigate flaky test');
+    // Still inside the 2s debounce window — not flushed to localStorage yet.
+    expect(localStorage.getItem(pendingKey('/work/a'))).toBeNull();
+
+    act(() => {
+      latest!.handle.carryDraftToWorkspace?.('/work/b');
+    });
+    mounted.switchSession(undefined, '/work/b');
+
+    expect(latest!.getText()).toBe('investigate flaky test');
+    expect(localStorage.getItem(pendingKey('/work/b'))).toBe(
+      'investigate flaky test',
+    );
+    expect(localStorage.getItem(pendingKey('/work/a'))).toBeNull();
+  });
+
+  it('does not overwrite an existing draft in the target workspace', async () => {
+    mockTouchDevice();
+    localStorage.setItem(pendingKey('/work/b'), 'existing b draft');
+    const mounted = await mount({ atWorkspaceCwd: '/work/a' });
+    typeText('unsent a draft');
+
+    act(() => {
+      latest!.handle.carryDraftToWorkspace?.('/work/b');
+    });
+    mounted.switchSession(undefined, '/work/b');
+
+    expect(latest!.getText()).toBe('existing b draft');
+    expect(localStorage.getItem(pendingKey('/work/b'))).toBe(
+      'existing b draft',
+    );
+    expect(localStorage.getItem(pendingKey('/work/a'))).toBe('unsent a draft');
+  });
+
+  it('flushes an unsent mobile textarea draft immediately on pagehide', async () => {
+    mockTouchDevice();
+    await mount({ atWorkspaceCwd: '/work/a' });
+    typeText('typed right before backgrounding');
+    expect(localStorage.getItem(pendingKey('/work/a'))).toBeNull();
+
+    act(() => {
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    expect(localStorage.getItem(pendingKey('/work/a'))).toBe(
+      'typed right before backgrounding',
+    );
+  });
+
+  it('keeps an armed draft transfer across an intervening rerender on the same workspace', async () => {
+    mockTouchDevice();
+    const mounted = await mount({ atWorkspaceCwd: '/work/a' });
+    typeText('survive same-scope rerender');
+
+    act(() => {
+      latest!.handle.carryDraftToWorkspace?.('/work/b');
+    });
+    // Same storage scope rerender must not consume the armed transfer target.
+    mounted.switchSession(undefined, '/work/a');
+    mounted.switchSession(undefined, '/work/b');
+
+    expect(latest!.getText()).toBe('survive same-scope rerender');
+    expect(localStorage.getItem(pendingKey('/work/b'))).toBe(
+      'survive same-scope rerender',
+    );
+    expect(localStorage.getItem(pendingKey('/work/a'))).toBeNull();
+  });
+});

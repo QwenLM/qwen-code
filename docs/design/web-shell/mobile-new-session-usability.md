@@ -1,0 +1,96 @@
+# Web Shell Mobile New-Session Usability
+
+[中文版本](./mobile-new-session-usability.zh-CN.md)
+
+Status: In progress
+
+## Problem
+
+On narrow touch viewports (especially iPhone Safari in portrait, 320–440 px wide), starting a new session still has several high-friction gaps even after the dedicated narrow-screen approval-mode and model controls row (#19689):
+
+1. **Workspace and Git mode vanish while typing**: `resolveMobileComposerRows` hides `mobileBelowContextRow` whenever the textarea is focused (`!mobileFocused || contextMenuOpen`), and the empty-state header hides its workspace icon (`hideWorkspaceIcon`). Mid-prompt, the user cannot verify which repository or Git mode (current branch / new branch / worktree) will receive the prompt and must dismiss the keyboard before switching.
+2. **Inconsistent picker ergonomics**: Model selection and the `+` AddMenu already open as bottom sheets (`Drawer`) with safe-area padding and 44 px coarse-pointer touch targets, while three core new-session selectors still open desktop overlays:
+   - **Approval mode** explicitly opts out of the mobile sheet (`!modePopover`).
+   - **WorkspaceSelector** uses a desktop `DropdownMenu` with compact rows, no search filter, and a horizontal `DropdownMenuSub` for "New workspace" that is cramped and hoverless on phones.
+   - **GitModePopover** uses a fixed `310px` `Popover` without `max-height` or scrolling (clipped when the software keyboard rises), has small portal-scoped buttons, and omits `autoCapitalize="none"` / `autoCorrect="off"` on the branch name `<input>`.
+3. **Deep entry point from an existing session**: The mobile session header has no direct "New chat" action; users must reach the top-left hamburger button to open the drawer and tap a `32px`-tall button inside the sidebar.
+4. **Draft discontinuity on workspace switch**: Pending drafts are keyed by workspace `cwd`. If a user writes a prompt in an empty session and then switches to another workspace whose pending draft is empty, the just-typed text disappears into the previous workspace's storage slot.
+
+## Goals
+
+- Keep workspace and Git mode visible and tappable throughout typing on narrow mobile new-session screens by hosting them in the empty-state header bar.
+- Unify approval mode, workspace, and Git mode pickers on mobile (`MODEL_SHEET_QUERY`) onto the shared `Drawer` bottom sheet with safe-area clearance, coarse-pointer 44 px targets, keyboard-safe scrolling, and flat workspace creation actions (no `DropdownMenuSub` on mobile).
+- Fix Git branch input ergonomics on iOS (`autoCapitalize="none"`, `autoCorrect="off"`, `spellCheck={false}`, `enterKeyHint="done"`, 16 px touch font).
+- Add a direct "New chat" action in the mobile session header and raise coarse-pointer hit targets on `ChatContextHeader` and sidebar `.newChatButton` to 44 px.
+- Carry an unsent empty-state draft across a composer workspace switch when the target workspace has no existing pending draft, without overwriting an existing draft in the target workspace.
+- Preserve existing desktop, medium/wide tablet (480 px+), and non-empty session behavior.
+
+## Non-goals
+
+- Redesigning the welcome header, suggestions layout, or empty-state vertical alignment.
+- Replacing `AddWorkspaceDialog` directory entry with a mobile filesystem browser.
+- Changing per-workspace draft isolation when the target workspace already holds a saved pending draft.
+- Modifying `useComposerCore`'s existing `visibilitychange` / `pagehide` draft flush mechanism (already present for both CodeMirror and the mobile textarea).
+
+## Design
+
+### 1. Narrow mobile new-session header context bar
+
+- Scope: empty-state chat (`isChatEmptyState && !managedMode && mainView === 'chat' && !activePanel && !renderChatHeader`), touch composer (`isTouchComposer`), narrow mobile viewport (`(max-width: 459px)`, matching the `< 420px` composer width threshold once the 20 px side padding is subtracted, covering all portrait iPhones 320–440 px while leaving 480 px+ split/tablet layouts untouched), whenever at least one of the workspace selector or Git mode selector is active.
+- When active:
+  - Render the built-in header row (`emptyStateChatHeader` becomes true so the header replaces the floating hamburger button).
+  - Mount a compact `MobileNewSessionHeaderContext` component inside `ChatContextHeader`'s `content` slot containing `WorkspaceSelector` and `GitModePopover`, both wired with the same touch-down blur guard so tapping them while the textarea is focused does not lose the click to keyboard dismissal.
+  - Hide the duplicate leading folder icon (`hideWorkspaceIcon={true}`).
+  - Pass `contextChipPlacement="external"` to `ChatEditor` so `resolveMobileComposerRows` suppresses the duplicate below-composer context row (`mobileBelowContextRowVisible: false`).
+- Because `.chatHeaderRow` sits outside `.chatPane` above the `visualViewport`-padded region, workspace and Git mode stay anchored at the top of the screen regardless of focus or software keyboard occlusion.
+
+### 2. Unified mobile bottom sheets (`MODEL_SHEET_QUERY`)
+
+All three selectors adopt the same `useIsLargeScreen(MODEL_SHEET_QUERY)` gate and `@media (hover: none) and (pointer: coarse)` 44 px sizing discipline used by the model sheet:
+
+- **Approval mode (`ChatEditor.tsx` / `ChatEditor.module.css`)**:
+  - Remove `&& !modePopover` from `mobileSheet`.
+  - Tag the mode drawer with `data-web-shell-mode-sheet` (leaving desktop `[data-web-shell-mode-popover]` unchanged and separate from `[data-web-shell-model-sheet]`).
+  - Selecting a mode inside the mode sheet closes the sheet immediately (unlike the model sheet, which stays open for reasoning controls).
+  - Apply coarse-pointer 44 px row/button floors and label wrapping to `[data-web-shell-mode-sheet]`.
+- **Workspace selector (`WorkspaceSelector.tsx` / `WorkspaceSelector.module.css`)**:
+  - Support structured `WorkspaceSelectorMenuItem[]` in `menuItems` (while keeping opaque `ReactNode` backward-compatible on desktop and falling back safely when an external caller passes raw Radix menu items).
+  - In mobile sheet mode, render a `DrawerContent[data-web-shell-workspace-sheet]` with `role="menu"` and `role="menuitemradio"` buttons, safe-area bottom padding, scrollable list capped to the visible viewport above the keyboard, an optional search input (`type="search"`, 16 px font, auto-capitalize/auto-correct disabled, shown when selectable items reach 5 or more, never auto-focused), and a flat "New workspace" section at the bottom ("Start from scratch" / "Open existing folder") instead of `DropdownMenuSub`.
+- **Git mode selector (`GitModePopover.tsx` / `GitModePopover.module.css`)**:
+  - In mobile sheet mode, render `DrawerContent[data-web-shell-git-mode-sheet]` with safe-area bottom padding and a scrollable body capped to `min(85dvh, calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px) - 16px))`.
+  - Add `autoCapitalize="none"`, `autoCorrect="off"`, `spellCheck={false}`, `autoComplete="off"`, and `enterKeyHint="done"` to the branch `<input>` across both desktop and mobile.
+  - Size coarse-pointer options, branch input (16 px / 44 px height), and confirm button to 44 px inside `[data-web-shell-git-mode-sheet]`, and add `max-height` + `overflow-y: auto` to the desktop `.popover` as well.
+
+### 3. Direct mobile "New chat" header button and 44 px touch targets
+
+- Add an optional `onNewSession?: () => void` prop to `ChatContextHeader` rendering a `SquarePenIcon` action button (`data-testid="chat-header-new-session"`, `aria-label={t('sidebar.newChat')}`).
+- In `App.tsx`, pass `onNewSession` only on compact/touch mobile session views (`!isChatEmptyState && mainView === 'chat' && !managedMode && (sidebarOptions.showCompactToggle || isTouchComposer)`). Tapping it starts a new session inheriting the current workspace context (`createNewSession({ kind: 'inherit', leaveLive: true })`), so a user viewing a repository session lands directly in a new draft for that repository (and can still switch workspace in one tap via the header bar).
+- Under `@media (hover: none) and (pointer: coarse)`, raise `ChatContextHeader` `.workspaceIcon` and `.action` height to 44 px (`min-width: 32px` on secondary icons and `min-width: 44px` on the primary `chat-header-new-session` button so 390 px session headers keep readable title width) and raise `WebShellSidebar` `.newChatButton` height to 44 px.
+
+### 4. Draft handoff across empty-state workspace switch
+
+- Expose `carryDraftToWorkspace?(nextScopeKey: string | undefined)` on `EditorHandle` (keeping the storage-key transition inside `useComposerCore`'s own effect so the previous storage key is never re-populated with the moved draft, and only consuming the armed target when the storage key actually changes).
+- When `App.tsx` switches workspaces or standalone target from an empty session (`!connectionRef.current.sessionId` and the target actually changes), it arms the transfer for the next scope key (target workspace `cwd` or `'standalone'`) before updating `selectedWorkspaceCwd` / `pendingSessionContext`.
+- Inside `useComposerCore`'s draft-scope transition effect:
+  - Only when not browsing/searching history and the armed target matches the new `composerDraftStorageKey`:
+  - If the target key already has a non-empty stored draft (text, reference tags, or cached draft attachments), do **not** overwrite it; keep per-workspace isolation intact.
+  - Otherwise, if the current editor has non-empty content (text or draft attachments), write the text and attachments to the target key, clear the previous key (and its draft attachments), clear repository-specific file tags, and preserve the editor text, selection, and attachments in place.
+
+## Constraints & Risks
+
+- **File-size ratchet**: `App.tsx`, `ChatEditor.tsx`, `useComposerCore.ts`, and `WebShellSidebar.tsx` are tracked by `scripts/ts-file-size-ratchet.mjs`. New UI chrome and helpers live in dedicated modules (`MobileNewSessionHeaderContext.tsx`, `WorkspaceSelector.module.css`) so existing tracked files stay well below their ceilings.
+- **Portal scoping & React 18/19 compatibility**: All sheets use the shared `Drawer` / `DrawerContent` primitive (which mounts into `useWebShellPortalRoot()`, forwards refs cleanly, and defaults `noBodyStyles = true` so Vaul does not force `body { position: fixed; height: auto }` and jump the full-viewport background composer upward on iOS Safari).
+- **Pointer-gated touch floors**: Coarse-pointer 44 px sizing rules remain inside `@media (hover: none) and (pointer: coarse)` so narrow mouse-driven desktop windows keep compact density.
+- **Existing E2E tests**: Narrow mobile E2E assertions in `web-shell.composer.mobile.spec.ts` that previously expected `[data-web-shell-mode-popover]` or `[data-web-shell-composer-context-row]` on narrow empty sessions are updated to assert the new header context bar and bottom sheets while preserving 480 px+ medium/iPad assertions.
+
+## Acceptance Criteria & Verification Plan
+
+1. Unit tests covering:
+   - `WorkspaceSelector`: mobile sheet rendering, search filtering at 5+ items, flat new-workspace buttons without `DropdownMenuSub`, structured `menuItems`, and desktop `DropdownMenu` preservation.
+   - `GitModePopover`: mobile sheet rendering, branch input attributes (`autoCapitalize="none"`, `autoCorrect="off"`, `spellCheck={false}`), confirm/reset behavior, and desktop popover preservation.
+   - `ChatEditor` & `toolbarDropdown`: approval mode mobile sheet (`[data-web-shell-mode-sheet]`) opening, selecting & auto-closing, and `contextChipPlacement="external"` suppressing below/inline context rows.
+   - `ChatContextHeader`: `onNewSession` button rendering/click and CSS coarse-pointer 44 px floor checks.
+   - `useComposerCore`: carrying unsent draft text/attachments across empty-state workspace switch when target is empty, preserving target's own draft when non-empty, clearing old key so no duplicate lingers, and verifying `pagehide` flush on mobile textarea.
+   - `MobileNewSessionHeaderContext`: touch-down blur guard preventing focus loss before click.
+2. Full build (`npm run build`), typecheck (`npm run typecheck`), lint, formatting, and TS file-size ratchet check.
+3. Playwright mobile E2E (`web-shell.composer.mobile.spec.ts`) plus Chromium and WebKit (iPhone 13 engine) screenshots showing the narrow new-session header context bar (idle and focused), approval mode sheet, workspace sheet, Git mode sheet, and session header new-chat button.

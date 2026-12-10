@@ -5914,4 +5914,29 @@ describe('useComposerCore prepareSubmit gate', () => {
       process.off('unhandledRejection', onUnhandled);
     }
   });
+
+  it('carries an unsent empty-state draft to an empty target workspace and preserves an occupied target draft', async () => {
+    const mounted = await mount({ atWorkspaceCwd: '/work/a' });
+    act(() => latest!.setText('carry me'));
+
+    act(() => latest!.handle.carryDraftToWorkspace?.('/work/b'));
+    mounted.switchSession(undefined, '/work/b');
+    expect(latest!.getText()).toBe('carry me');
+    expect(localStorage.getItem(getPendingTaskDraftKey('/work/b'))).toBe(
+      'carry me',
+    );
+    expect(localStorage.getItem(getPendingTaskDraftKey('/work/a'))).toBeNull();
+
+    // Switching into a workspace that already has a draft preserves both.
+    localStorage.setItem(getPendingTaskDraftKey('/work/c'), 'draft c');
+    act(() => latest!.handle.carryDraftToWorkspace?.('/work/c'));
+    mounted.switchSession(undefined, '/work/c');
+    expect(latest!.getText()).toBe('draft c');
+    expect(localStorage.getItem(getPendingTaskDraftKey('/work/b'))).toBe(
+      'carry me',
+    );
+    expect(localStorage.getItem(getPendingTaskDraftKey('/work/c'))).toBe(
+      'draft c',
+    );
+  });
 });

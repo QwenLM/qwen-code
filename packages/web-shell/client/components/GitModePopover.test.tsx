@@ -329,3 +329,128 @@ describe('validateBranchName', () => {
     expect(validateBranchName('a'.repeat(200))).toBe(true);
   });
 });
+
+describe('GitModePopover mobile bottom sheet and branch input attributes', () => {
+  const originalMatchMedia = window.matchMedia;
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    window.matchMedia = originalMatchMedia;
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  function mockMobileSheetMedia() {
+    window.matchMedia = vi.fn().mockImplementation((query: string) => ({
+      matches:
+        query.includes('pointer: coarse') || query.includes('max-width: 639px'),
+      media: query,
+      onchange: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+  }
+
+  it('opens as a bottom sheet on mobile, disables iOS autocapitalize/autocorrect on branch input, and confirms', async () => {
+    mockMobileSheetMedia();
+    const onIntentChange = vi.fn();
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <GitModePopover
+            branch="main"
+            intent={{ mode: 'current' }}
+            onIntentChange={onIntentChange}
+          />
+        </I18nProvider>,
+      );
+    });
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="git-mode-chip"]')!
+        .click();
+    });
+    const sheet = document.querySelector('[data-web-shell-git-mode-sheet]');
+    expect(sheet).not.toBeNull();
+    expect(document.querySelector('[data-slot="popover-content"]')).toBeNull();
+
+    const newBranchOption = Array.from(
+      sheet!.querySelectorAll<HTMLButtonElement>('[role="radio"]'),
+    ).find((button) => button.textContent?.includes('New branch'))!;
+    await act(async () => newBranchOption.click());
+
+    const input = sheet!.querySelector<HTMLInputElement>(
+      '[data-testid="git-mode-branch-input"]',
+    )!;
+    expect(input).not.toBeNull();
+    expect(input.getAttribute('autocapitalize')).toBe('none');
+    expect(input.getAttribute('autocorrect')).toBe('off');
+    expect(input.getAttribute('spellcheck')).toBe('false');
+    expect(input.getAttribute('autocomplete')).toBe('off');
+    expect(input.getAttribute('enterkeyhint')).toBe('done');
+
+    await act(async () => {
+      const setter = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!;
+      setter.call(input, 'feat/mobile-sheet');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const confirm = sheet!.querySelector<HTMLButtonElement>(
+      '[data-testid="git-mode-confirm-branch"]',
+    )!;
+    expect(confirm.disabled).toBe(false);
+    await act(async () => confirm.click());
+
+    expect(onIntentChange).toHaveBeenCalledExactlyOnceWith({
+      mode: 'branch',
+      name: 'feat/mobile-sheet',
+    });
+    expect(
+      document.querySelector('[data-web-shell-git-mode-sheet]'),
+    ).toBeNull();
+  });
+
+  it('gates mobile sheet 44px touch sizing behind the coarse-pointer media query and bounds desktop popover scrolling', () => {
+    const cssRoot = postcss.parse(
+      readFileSync(resolve(__dirname, './GitModePopover.module.css'), 'utf8'),
+    );
+    let popoverHasMaxHeight = false;
+    let popoverHasOverflowY = false;
+    const sheetSizingAts: string[] = [];
+    cssRoot.walkRules((rule) => {
+      if (rule.selector === '.popover') {
+        rule.walkDecls((decl) => {
+          if (decl.prop === 'max-height') popoverHasMaxHeight = true;
+          if (decl.prop === 'overflow-y' && decl.value === 'auto') {
+            popoverHasOverflowY = true;
+          }
+        });
+      }
+      if (rule.selector.includes('[data-web-shell-git-mode-sheet]')) {
+        const parent = rule.parent;
+        const at =
+          parent?.type === 'atrule' ? `@${parent.name} ${parent.params}` : '';
+        sheetSizingAts.push(at);
+      }
+    });
+    expect(popoverHasMaxHeight).toBe(true);
+    expect(popoverHasOverflowY).toBe(true);
+    expect(sheetSizingAts.length).toBeGreaterThanOrEqual(3);
+    expect(sheetSizingAts).toEqual(
+      sheetSizingAts.map(() => '@media (hover: none) and (pointer: coarse)'),
+    );
+  });
+});
