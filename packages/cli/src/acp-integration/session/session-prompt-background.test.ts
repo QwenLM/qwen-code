@@ -1348,6 +1348,8 @@ describe('Session', () => {
         prompt: [{ type: 'text', text: 'start background work' }],
       });
 
+      mockChatRecordingService.recordTurnStarted.mockClear();
+
       const callback = mockBackgroundTaskRegistry.setNotificationCallback.mock
         .calls[0][0] as (
         displayText: string,
@@ -1402,6 +1404,7 @@ describe('Session', () => {
         mockChat.sendMessageStream as ReturnType<typeof vi.fn>
       ).mock.calls.slice(1);
       expect(notificationSends.length).toBeGreaterThanOrEqual(2);
+      expect(mockChatRecordingService.recordTurnStarted).toHaveBeenCalledOnce();
       for (const send of notificationSends) {
         expect(send[4]).toMatchObject({ isSessionTurn: false });
       }
