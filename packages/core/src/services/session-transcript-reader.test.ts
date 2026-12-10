@@ -13599,8 +13599,13 @@ describe('Rust transcript index dual-track parity and fallback', () => {
         const jsIndexSidecar = JSON.parse(
           await fs.readFile(sidecarPath, 'utf8'),
         );
-        expect(jsIndexSidecar.prefixSha256).toBe(icSidecar.prefixSha256);
-        expect(jsIndexSidecar.prefixChunkDigest).toBeUndefined();
+        // Compare every field, not just the digests: lastUpdated derives from
+        // mtime and legitimately differs after the transcript was rewritten.
+        const withoutMtime = (s: Record<string, unknown>) => {
+          const { lastUpdated: _lastUpdated, ...rest } = s;
+          return rest;
+        };
+        expect(withoutMtime(jsIndexSidecar)).toEqual(withoutMtime(icSidecar));
 
         // 2b) The JS cold prompt-time scan (no cached index) DOES emit a chunk
         //     digest alongside the linear one, and both agree on the linear SHA.
@@ -13823,6 +13828,14 @@ describe('Rust transcript index dual-track parity and fallback', () => {
         setPersistedTranscriptIndexCacheMinBytesForTest(0);
         setPromptTimeChunkDigestMinBytesForTesting(0);
         await readerA.readPage(sid, { limit: 10 });
+        // Non-vacuity floor: the persisted index must actually exist on disk,
+        // otherwise "did not hydrate" would hold trivially.
+        const persistedIndexPath =
+          getSessionTranscriptPersistedIndexCachePathForTest(
+            runtimeBaseDir,
+            filePath,
+          );
+        await expect(fs.stat(persistedIndexPath)).resolves.toBeDefined();
 
         // Fresh process: in-memory index AND warm prefix state are gone. The
         // prompt-time path reads only the in-memory index map, so it does NOT
