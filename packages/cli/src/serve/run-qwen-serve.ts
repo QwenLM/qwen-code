@@ -7080,6 +7080,7 @@ async function runQwenServeImpl(
       contextFilename: contextFilenameForInit ?? 'QWEN.md',
       statusProvider,
       workspaceProvidersStatusProvider,
+      workspaceModelPreferences,
       workspaceSkillsStatusProvider,
       skillInstallEnv: runtimeEffectiveEnv,
       voiceEnv: runtimeEffectiveEnv,
@@ -7099,8 +7100,8 @@ async function runQwenServeImpl(
           { metadata: primaryRuntimeEnv, replace: replaceRuntimeEffectiveEnv },
           assertGenerationOpen,
         ),
-      queryWorkspaceStatus: (method, idle) =>
-        bridge.queryWorkspaceStatus(method, idle),
+      queryWorkspaceStatus: (method, idle, params) =>
+        bridge.queryWorkspaceStatus(method, idle, params),
       invokeWorkspaceCommand: (method, params, invokeOpts) =>
         bridge.invokeWorkspaceCommand(method, params, invokeOpts),
       refreshExtensionsForAllSessions: (sessionIds) =>
@@ -7647,6 +7648,7 @@ async function runQwenServeImpl(
         assertGenerationOpen: () => secondaryGenerationGuard.assertOpen(),
         contextFilename: secondaryContextFilename,
         statusProvider: secondaryStatusProvider,
+        workspaceModelPreferences,
         workspaceProvidersStatusProvider:
           runtime.createWorkspaceProvidersStatusProvider({
             env: secondaryEnv.effectiveEnv,
@@ -7771,8 +7773,8 @@ async function runQwenServeImpl(
             secondaryEnv,
             assertGenerationOpen,
           ),
-        queryWorkspaceStatus: (method, idle) =>
-          secondaryBridge.queryWorkspaceStatus(method, idle),
+        queryWorkspaceStatus: (method, idle, params) =>
+          secondaryBridge.queryWorkspaceStatus(method, idle, params),
         invokeWorkspaceCommand: (method, params, invokeOpts) =>
           secondaryBridge.invokeWorkspaceCommand(method, params, invokeOpts),
         refreshExtensionsForAllSessions: (sessionIds) =>
@@ -8725,6 +8727,8 @@ async function runQwenServeImpl(
         throw err;
       }
       wsBridgeRef = wsBridge;
+      const enableWorkspaceModelPreferences =
+        workspaceModelPreferences && provenance !== 'live-conversation';
       let wsService: ReturnType<typeof runtime.createDaemonWorkspaceService>;
       try {
         wsService = runtime.createDaemonWorkspaceService({
@@ -8735,12 +8739,12 @@ async function runQwenServeImpl(
           statusProvider: runtime.createDaemonStatusProvider({
             env: wsEnv.effectiveEnv,
           }),
+          workspaceModelPreferences: enableWorkspaceModelPreferences,
           workspaceProvidersStatusProvider:
             runtime.createWorkspaceProvidersStatusProvider({
               env: wsEnv.effectiveEnv,
               workspaceTrusted: trusted,
-              workspaceModelPreferences:
-                workspaceModelPreferences && provenance !== 'live-conversation',
+              workspaceModelPreferences: enableWorkspaceModelPreferences,
             }),
           workspaceSkillsStatusProvider:
             runtime.createWorkspaceSkillsStatusProvider({
@@ -8864,8 +8868,8 @@ async function runQwenServeImpl(
               wsEnv,
               assertGenerationOpen,
             ),
-          queryWorkspaceStatus: (method, idle) =>
-            wsBridge.queryWorkspaceStatus(method, idle),
+          queryWorkspaceStatus: (method, idle, params) =>
+            wsBridge.queryWorkspaceStatus(method, idle, params),
           invokeWorkspaceCommand: (method, params, invokeOpts) =>
             wsBridge.invokeWorkspaceCommand(method, params, invokeOpts),
           refreshExtensionsForAllSessions: (sessionIds) =>
