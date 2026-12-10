@@ -21,7 +21,6 @@
     "packages/core/src/core/client.ts": 6899,
     "packages/core/src/core/coreToolScheduler.ts": 9591,
     "packages/core/src/core/llm-chat.ts": 8530,
-    "packages/core/src/extension/extensionManager.ts": 5145,
     "packages/core/src/managed-runtime/managed-session-authority.ts": 5281,
     "packages/core/src/services/chatRecordingService.ts": 5854,
     "packages/core/src/services/gitWorktreeService.ts": 6079,
