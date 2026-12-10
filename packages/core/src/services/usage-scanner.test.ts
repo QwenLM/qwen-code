@@ -4202,7 +4202,7 @@ describe('usage-scanner client resilience & schema invariants (binary-independen
       'utf8',
     );
     const rsSrc = fs.readFileSync(
-      path.join(coreRoot, 'vendor/session-scan/src/qwen-session-scan.rs'),
+      path.join(coreRoot, 'vendor/session-scan/src/ledger.rs'),
       'utf8',
     );
     const tsMatch = tsSrc.match(/const SCHEMA_VERSION\s*=\s*(\d+);/);
