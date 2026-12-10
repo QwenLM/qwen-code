@@ -20,18 +20,24 @@ risk-blacklist review policy aligned with Qwen Code Next:
    - Edits/writes targeting outside the workspace (`external_write`) and shell
      calls whose working directory is outside the workspace
      (`external_directory`) fall back to manual approval.
-   - Third-party MCP tools (`mcp__*`), including servers marked `trust: true`,
-     and cross-agent/scheduling tools (`send_message`, `cron_create`) continue
-     to route through the classifier unless allowed by a tool-level
-     `permissions.allow` rule.
+   - Third-party MCP tools (`mcp__*`) go through the classifier unless a
+     tool-level `permissions.allow` rule applies. In a trusted workspace,
+     tools from a server marked `trust: true` still go through the classifier
+     even with that rule.
+   - Cross-agent and scheduling tools (`send_message`, `cron_create`,
+     `loop_wakeup`), MCP resource reads (`read_mcp_resource`), and worktree
+     removal (`exit_worktree`) go through the classifier when the tool's
+     default permission asks for approval and no explicit allow rule applies.
    - Writes targeting protected configuration, instruction, or persistence
      surfaces (`AGENTS.md`, `QWEN.md`, `QWEN.local.md`, configured context
      filenames, `.git/`, `.husky/`, `.vscode/`, `.idea/`, `.mcp.json`, `.npmrc`,
      `.gitconfig`, `.gitmodules`, `.ripgreprc`, shell rc/profile files, global
      `~/.qwen/` / `QWEN_HOME` config and extensibility directories, and
-     project `.qwen/` config files outside `commands/`, `agents/`, `skills/`,
-     `worktrees/`, `memory/`, and `plans/`) route through the classifier.
-     Symlinks resolving to protected paths are caught too.
+     project `.qwen/` config files) route through the classifier. The project
+     `.qwen/` rule exempts `commands/`, `agents/`,
+     `skills/`, `worktrees/`, `memory/`, `agent-memory/`, `agent-memory-local/`,
+     `plans/`, `todo.md`, and `projects/*/memory/`. Symlinks resolving to
+     protected paths are caught too.
 2. **Shell risk screening & destructive guards** — Shell commands
    (`run_shell_command` and `monitor`) keep deterministic pre-classifier guards
    for destructive Git/IaC commands (`git reset --hard`, `git checkout -- .`,
@@ -325,13 +331,10 @@ tightened over time.
   For commands or tools you're sure should never run, put them in
   `permissions.deny` (or `permissions.ask` to always require confirmation).
 - **MCP tools are judged on their arguments, not verified behaviour.**
-  Third-party MCP tools (`mcp__*`) are never on the fast-path; every call goes
-  to the classifier, including calls to a server marked `trust: true` (server
-  trust skips confirmation prompts in other modes, but it also covers tools the
-  server adds later, so Auto Mode still reviews them). If you trust a specific
-  MCP tool, add `permissions.allow: ["mcp__server__tool"]` so it bypasses the
-  classifier; if you want the classifier to see only the tool name, set
-  `permissions.autoMode.mcp.forwardArguments: false`.
+  In a trusted workspace, Auto Mode still reviews calls to servers marked
+  `trust: true` because server trust also covers tools the server adds later.
+  With `permissions.autoMode.mcp.forwardArguments: false`, the classifier
+  sees only the tool name. Expect most MCP calls it reviews to be blocked.
 
 ## FAQ
 
@@ -357,8 +360,7 @@ tool's `toAutoClassifierInput` projection exposes:
 - `mcp__*` tools: the server name, tool name, unverified annotations, and a
   bounded copy of the arguments (controlled by
   `permissions.autoMode.mcp.forwardArguments`).
-- Other tools (when explicitly routed to review): bounded projections per tool
-  (for example `web_fetch` forwards the URL only).
+- Other tools routed to review can expose tool-specific fields.
 
 Tool results (the actual content returned by tools) are stripped from
 the classifier transcript entirely.

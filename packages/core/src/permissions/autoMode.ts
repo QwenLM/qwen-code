@@ -20,6 +20,7 @@ import path from 'node:path';
 import type { Content } from '@google/genai';
 import type { TrustedUserAnswerSnapshot } from './trusted-user-answers.js';
 import { ApprovalMode, type Config } from '../config/config.js';
+import { Storage } from '../config/storage.js';
 import {
   getAllMemoryFilenames,
   LOCAL_CONTEXT_FILENAME,
@@ -75,13 +76,15 @@ const SHELL_LIKE_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
 ]);
 
 /**
- * Built-in non-shell tools that can inject instructions into another running
- * agent or schedule persistent future prompts, so they continue routing through
- * the classifier rather than taking the non-shell fast-path.
+ * Built-in non-shell tools that still require classification when their
+ * permission decision is `ask`.
  */
 const NON_SHELL_REVIEW_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   ToolNames.SEND_MESSAGE,
   ToolNames.CRON_CREATE,
+  ToolNames.LOOP_WAKEUP,
+  ToolNames.READ_MCP_RESOURCE,
+  ToolNames.EXIT_WORKTREE,
 ]);
 
 /**
@@ -193,9 +196,9 @@ let globalQwenPrefixesCacheKey: string | undefined;
 let globalQwenPrefixesCache: string[] | undefined;
 
 function getNormalizedGlobalQwenPrefixes(): string[] {
-  const qwenHome = process.env['QWEN_HOME'];
-  const defaultGlobalQwen = path.join(os.homedir(), '.qwen');
-  const cacheKey = `${defaultGlobalQwen}\0${qwenHome ?? ''}`;
+  const defaultGlobalQwen = path.resolve(os.homedir(), '.qwen');
+  const globalQwen = Storage.getGlobalQwenDir();
+  const cacheKey = `${defaultGlobalQwen}\0${globalQwen}`;
   if (
     globalQwenPrefixesCacheKey === cacheKey &&
     globalQwenPrefixesCache !== undefined
@@ -203,15 +206,10 @@ function getNormalizedGlobalQwenPrefixes(): string[] {
     return globalQwenPrefixesCache;
   }
 
-  const rawRoots = qwenHome
-    ? [defaultGlobalQwen, qwenHome]
-    : [defaultGlobalQwen];
-  const candidates = new Set<string>();
-  for (const root of rawRoots) {
+  const roots = new Set([defaultGlobalQwen, globalQwen]);
+  const candidates = new Set(roots);
+  for (const root of roots) {
     candidates.add(path.resolve(root));
-    if (root.startsWith('/') || /^[A-Za-z]:[\\/]/.test(root)) {
-      candidates.add(root);
-    }
     try {
       candidates.add(fs.realpathSync.native(root));
     } catch {

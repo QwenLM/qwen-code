@@ -51,14 +51,14 @@ Web Shell（经由 `qwen serve` daemon 以及 `packages/core` / `packages/cli` �
 ### 3. 非 Shell 快路径、既有核心守卫与受保护路径（`autoMode.ts`）
 
 - `evaluateAutoMode` 判定顺序：
-  1. 非 Shell 工具 → 若命中 `pmForcedAsk` 返回 `{ via: 'fallback', reason: 'ask_rule' }`；若编辑/写入/Notebook 工具目标位于工作区外，返回 `{ via: 'fallback', reason: 'external_write' }`；否则除 `forceReview`（`invocation.requiresAutoReviewOnAllow?.() === true`）、MCP 工具（`mcp__*` 或携带 `ctx.mcpIdentity`）、`send_message`/`cron_create` 或编辑/写入/Notebook 工具命中 `isAutoModeProtectedWritePath` 外，其余工作区内内置非 Shell 工具返回 `{ via: 'fast-path:non-shell' }`。
+  1. 非 Shell 工具 → 若命中 `pmForcedAsk` 返回 `{ via: 'fallback', reason: 'ask_rule' }`；若编辑/写入/Notebook 工具目标位于工作区外，返回 `{ via: 'fallback', reason: 'external_write' }`；否则除 `forceReview`（`invocation.requiresAutoReviewOnAllow?.() === true`）、MCP 工具（`mcp__*` 或携带 `ctx.mcpIdentity`）、`send_message`、`cron_create`、`loop_wakeup`、`read_mcp_resource`、`exit_worktree` 或编辑/写入/Notebook 工具命中 `isAutoModeProtectedWritePath` 外，其余工作区内内置非 Shell 工具返回 `{ via: 'fast-path:non-shell' }`。
   2. Shell 类工具（`run_shell_command`、`monitor`）→ 仅解析一次 AST 命令头并执行保留的分类器前确定性守卫（`isDestructiveCommand` → `blocked:destructive-command`，达阈值升级人工确认且 `requiresHumanDecision: true`；可执行 `git commit --amend` → 仅限人工确认的 `safety_check` 回退），解析失败时 fail-closed，惰性文本不再误报；随后检查 `pmForcedAsk`（`ask_rule`）和工作区外 `cwd`（`external_directory`）；除非设置了 `forceReview`（如 `requiresAutoReviewOnAllow()` 或 Plan 模式下路由到 AUTO 的未知 Shell 命令），否则复用已解析的命令头调用 `evaluateShellAutoReview`，未命中风险条件时返回 `{ via: 'fast-path:shell-no-match' }`。
   3. 其余需要送审的调用检查 `skipClassifierReason` 后调用 `classifyAction`。
 - 受保护写入路径（`isAutoModeProtectedWritePath`）：
   - 保留 Next 的 `DANGEROUS_FILES`（`.gitconfig`、`.gitmodules`、`.bashrc`、`.bash_profile`、`.zshrc`、`.zprofile`、`.profile`、`.ripgreprc`、`.mcp.json`）加 `.npmrc`，以及 `DANGEROUS_DIRECTORIES`（`.git`、`.vscode`、`.idea`、`.husky`、`.qwen`）。
   - 继续保护指令/上下文文件（`AGENTS.md`、`QWEN.md`、`QWEN.local.md` 及配置的上下文文件名）和 `.qwen/` 核心配置（`.qwen/settings*.json`、`.qwen/hooks/`、`.qwen/rules/`、`.qwen/fork-profiles/`），并在豁免检查前归一化 `..` 路径段。
   - 将 `.qwen/{commands,agents,skills,worktrees,memory,agent-memory,agent-memory-local,plans}/`、`.qwen/todo.md` 与 `.qwen/projects/*/memory/` 豁免**仅限定在项目级 `.qwen/`**；全局 `~/.qwen` 与 `QWEN_HOME` 仍继续保护 `settings*.json`、`QWEN.local.md`、`.mcp.json`、`rules/`、`commands/`、`agents/`、`skills/`、`hooks/` 与 `fork-profiles/`。继续保留基于 `fs.realpathSync.native` 的符号链接解析保护。
-- 保留 `DiscoveredMCPToolInvocation.requiresAutoReviewOnAllow()`（#19379），使可信与不可信 MCP 服务器在未命中工具级 `permissions.allow` 规则时继续经由分类器审查。
+- 保留 `DiscoveredMCPToolInvocation.requiresAutoReviewOnAllow()`（#19379）。在受信任工作区中，标记为 `trust: true` 的 MCP 服务器工具即使命中工具级 `permissions.allow` 规则，仍会送分类器审查。其他 MCP 服务器的工具命中工具级允许规则时可跳过分类器。
 
 ## 风险与权衡
 

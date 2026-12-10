@@ -236,7 +236,7 @@ describe('isAutoModeProtectedWritePath', () => {
   it('protects global config/extensibility surfaces under QWEN_HOME while allowing runtime subdirs', () => {
     const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'auto-mode-home-'));
     const prev = process.env['QWEN_HOME'];
-    process.env['QWEN_HOME'] = tmp;
+    process.env['QWEN_HOME'] = `${tmp}${path.sep}missing${path.sep}..`;
     try {
       expect(
         isAutoModeProtectedWritePath(path.join(tmp, 'settings.json')),
@@ -260,6 +260,25 @@ describe('isAutoModeProtectedWritePath', () => {
       if (prev === undefined) delete process.env['QWEN_HOME'];
       else process.env['QWEN_HOME'] = prev;
       fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('protects settings under a home-relative QWEN_HOME', () => {
+    const dir = 'auto-mode-home-test';
+    vi.stubEnv('QWEN_HOME', `~/${dir}`);
+    try {
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(os.homedir(), dir, 'settings.json'),
+        ),
+      ).toBe(true);
+      expect(
+        isAutoModeProtectedWritePath(
+          path.join(os.homedir(), '.qwen', 'commands', 'example.md'),
+        ),
+      ).toBe(true);
+    } finally {
+      vi.unstubAllEnvs();
     }
   });
 
@@ -483,6 +502,18 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
       expect(classifyAction).toHaveBeenCalledTimes(1);
     }
   });
+
+  it.each([
+    ToolNames.LOOP_WAKEUP,
+    ToolNames.READ_MCP_RESOURCE,
+    ToolNames.EXIT_WORKTREE,
+  ])(
+    'reviews %s when default permissions require approval',
+    async (toolName) => {
+      expect(await evaluate({ toolName })).toMatchObject({ via: 'classifier' });
+      expect(classifyAction).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('routes edits to protected paths (including AGENTS.md and .qwen/settings.json) to the classifier', async () => {
     for (const filePath of [
