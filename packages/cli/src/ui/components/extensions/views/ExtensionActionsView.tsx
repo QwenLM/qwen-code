@@ -18,6 +18,7 @@ import {
   checkForExtensionUpdate,
 } from '@qwen-code/qwen-code-core';
 import { getErrorMessage } from '../../../../utils/errors.js';
+import { getExtensionUpdateErrorMessage } from '../../../../commands/extensions/update-error.js';
 import { ExtensionUpdateState } from '../../../state/extensions.js';
 import {
   PluginDetailView,
@@ -295,7 +296,10 @@ export const ExtensionActionsView = ({
             break;
         }
       } catch (error) {
-        onStatus({ type: 'error', text: getErrorMessage(error) });
+        onStatus({
+          type: 'error',
+          text: getExtensionUpdateErrorMessage(error),
+        });
       }
     },
     [

@@ -6,6 +6,7 @@
 
 import { getErrorMessage } from '../../utils/errors.js';
 import { MessageType } from '../types.js';
+import { getExtensionUpdateFailure } from '../state/extensions.js';
 import {
   type CommandContext,
   type SlashCommand,
@@ -190,8 +191,9 @@ async function listTextAction(context: CommandContext, _args: string) {
     const capsStr = caps.length > 0 ? ` [${caps.join(', ')}]` : '';
     output += `- [${status}] **${displayLabel}**${capsStr}\n`;
     if (
-      context.ui.extensionsUpdateState.get(ext.name)?.reason ===
-      'git_credentials_required'
+      getExtensionUpdateFailure(
+        context.ui.extensionsUpdateState.get(ext.name),
+      ) === 'git_credentials_required'
     ) {
       output += `  ${t('Check your Git credentials and retry the update.')}\n`;
     }

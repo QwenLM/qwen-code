@@ -30,6 +30,12 @@ export interface ExtensionUpdateStatus {
   processed: boolean;
 }
 
+export function getExtensionUpdateFailure(update?: ExtensionUpdateStatus) {
+  return update?.status === ExtensionUpdateState.ERROR
+    ? update.reason
+    : undefined;
+}
+
 export interface ExtensionUpdatesState {
   extensionStatuses: Map<string, ExtensionUpdateStatus>;
   batchChecksInProgress: number;

@@ -6,6 +6,7 @@
 
 import type { CommandModule } from 'yargs';
 import { getErrorMessage } from '../../utils/errors.js';
+import { getExtensionUpdateErrorMessage } from './update-error.js';
 import { writeStdoutLine, writeStderrLine } from '../../utils/stdioHelpers.js';
 import {
   checkForExtensionUpdate,
@@ -103,7 +104,7 @@ export async function handleUpdate(args: UpdateArgs) {
       const warnings = updateWarningOutput(updatedExtensionInfo);
       if (warnings) writeStderrLine(warnings);
     } catch (error) {
-      writeStderrLine(getErrorMessage(error));
+      writeStderrLine(getExtensionUpdateErrorMessage(error));
     }
   }
   if (args.all) {

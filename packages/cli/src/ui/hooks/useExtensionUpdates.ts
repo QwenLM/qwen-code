@@ -11,6 +11,7 @@ import { getErrorMessage } from '../../utils/errors.js';
 import {
   ExtensionUpdateState,
   extensionUpdatesReducer,
+  getExtensionUpdateFailure,
   initialExtensionUpdatesState,
   type ExtensionUpdateDisplayState,
 } from '../state/extensions.js';
@@ -382,7 +383,7 @@ export const useExtensionUpdates = (
       key,
       value,
     ] of extensionsUpdateState.extensionStatuses.entries()) {
-      result.set(key, value.reason ?? value.status);
+      result.set(key, getExtensionUpdateFailure(value) ?? value.status);
     }
     return result;
   }, [extensionsUpdateState]);

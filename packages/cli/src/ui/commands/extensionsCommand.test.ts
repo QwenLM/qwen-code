@@ -170,6 +170,7 @@ describe('extensionsCommand', () => {
     mockGetExtensions.mockReturnValue([
       { name: 'private-agent', isActive: true },
       { name: 'other-agent', isActive: true },
+      { name: 'current-agent', isActive: true },
     ]);
     mockContext.ui.extensionsUpdateState.set('private-agent', {
       status: ExtensionUpdateState.ERROR,
@@ -180,6 +181,11 @@ describe('extensionsCommand', () => {
       status: ExtensionUpdateState.ERROR,
       processed: false,
     });
+    mockContext.ui.extensionsUpdateState.set('current-agent', {
+      status: ExtensionUpdateState.UP_TO_DATE,
+      reason: 'git_credentials_required',
+      processed: true,
+    });
     const list = extensionsCommand.subCommands!.find(
       (command) => command.name === 'list',
     )!;
@@ -188,11 +194,12 @@ describe('extensionsCommand', () => {
       type: 'message',
       messageType: 'info',
       content: [
-        '**Installed Extensions (2 total, 2 active)**',
+        '**Installed Extensions (3 total, 3 active)**',
         '',
         '- [✓] **private-agent**',
         '  Check your Git credentials and retry the update.',
         '- [✓] **other-agent**',
+        '- [✓] **current-agent**',
         '',
       ].join('\n'),
     });

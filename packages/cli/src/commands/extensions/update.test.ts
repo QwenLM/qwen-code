@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { updateCommand, handleUpdate } from './update.js';
 import yargs from 'yargs';
 import { ExtensionUpdateState } from '@qwen-code/qwen-code-core';
+import { setLanguageAsync } from '../../i18n/index.js';
 
 const mockGetLoadedExtensions = vi.hoisted(() => vi.fn());
 const mockUpdateExtension = vi.hoisted(() => vi.fn());
@@ -26,13 +27,9 @@ vi.mock('./utils.js', () => ({
   }),
 }));
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
   checkForExtensionUpdate: mockCheckForExtensionUpdate,
-  ExtensionUpdateState: {
-    UPDATE_AVAILABLE: 'update available',
-    UP_TO_DATE: 'up to date',
-    ERROR: 'error',
-  },
 }));
 
 vi.mock('../../utils/errors.js', () => ({
@@ -120,6 +117,26 @@ describe('handleUpdate', () => {
       expect(mockWriteStdoutLine).toHaveBeenCalledWith(
         'Extension "test-extension" is already up to date.',
       );
+    });
+
+    it('reports credential failures in the selected language', async () => {
+      mockGetLoadedExtensions.mockReturnValueOnce([
+        { name: 'private', installMetadata: { type: 'git' } },
+      ]);
+      mockCheckForExtensionUpdate.mockRejectedValueOnce(
+        Object.assign(new Error('Git authentication failed.'), {
+          code: 'extension_credential_unavailable',
+        }),
+      );
+      await setLanguageAsync('zh');
+      try {
+        await handleUpdate({ name: 'private' });
+        expect(mockWriteStderrLine).toHaveBeenCalledWith(
+          '请检查 Git 凭据，然后重试更新。',
+        );
+      } finally {
+        await setLanguageAsync('en');
+      }
     });
 
     it('should update extension when update is available', async () => {

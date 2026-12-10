@@ -3748,24 +3748,49 @@ describe('extension tests', () => {
     it.each([
       [
         "fatal: Authentication failed for 'https://git.example.com/repo'",
+        true,
         ['git_credentials_required'],
       ],
       [
         "fatal: could not read Username for 'https://git.example.com': terminal prompts disabled",
+        true,
         ['git_credentials_required'],
       ],
       [
         "fatal: unable to access 'https://git.example.com/repo': The requested URL returned error: 401",
+        true,
         ['git_credentials_required'],
       ],
-      ['fatal: unable to connect to git.example.com', []],
+      [
+        "fatal: unable to access 'https://git.example.com/repo': The requested URL returned error: 401 Unauthorized",
+        true,
+        ['git_credentials_required'],
+      ],
+      [
+        "fatal: unable to access 'https://git.example.com/repo': The requested URL returned error: 401 Unauthorized",
+        false,
+        [],
+      ],
+      [
+        "fatal: could not read Username for 'https://git.example.com': terminal prompts disabled",
+        false,
+        [],
+      ],
+      [
+        "fatal: could not read Password for 'https://git.example.com': terminal prompts disabled",
+        false,
+        [],
+      ],
+      ['fatal: unable to connect to git.example.com', true, []],
     ] as const)(
-      'reports the startup update state for %s',
-      async (message, expected) => {
+      'reports the startup update state for %s (credential supplied: %s)',
+      async (message, hasCredential, expected) => {
+        vi.stubEnv('GITHUB_TOKEN', hasCredential ? 'test-token' : undefined);
+        mockGit.env.mockReturnValue(mockGit);
         addExt({
           installMetadata: {
             type: 'git',
-            source: 'https://git.example.com/team/extension.git',
+            source: 'https://github.com/team/extension.git',
             gitCommit: 'local-hash',
           },
         });

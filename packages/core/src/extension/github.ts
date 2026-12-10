@@ -789,16 +789,18 @@ export async function checkForExtensionUpdate(
         .catch((error: unknown) => {
           signal?.throwIfAborted();
           const message = getErrorMessage(error);
+          // Some hosts also challenge anonymous requests for missing repositories.
           if (
-            /^fatal: (?:authentication failed(?: for |$)|could not read (?:username|password) for )/im.test(
+            effectiveCredential &&
+            (/^fatal: (?:authentication failed(?: for |$)|could not read (?:username|password) for )/im.test(
               message,
             ) ||
-            /^fatal: unable to access .+: The requested URL returned error: 401$/im.test(
-              message,
-            )
+              /^fatal: unable to access .+: The requested URL returned error: 401(?:[ \t]|$)/im.test(
+                message,
+              ))
           ) {
             throw new ExtensionCredentialUnavailableError(
-              'Check your Git credentials and retry the update.',
+              'Git authentication failed during the extension update check.',
             );
           }
           throw error;

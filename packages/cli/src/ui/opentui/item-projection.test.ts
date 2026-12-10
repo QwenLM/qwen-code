@@ -10,6 +10,7 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
+import { setLanguageAsync } from '../../i18n/index.js';
 import { ExtensionUpdateState } from '../state/extensions.js';
 import {
   UiTelemetryService,
@@ -871,24 +872,47 @@ describe('projectAbout agent loop (slice 3 parity with AboutBox)', () => {
 });
 
 describe('projectExtensionsList resolved settings (R1-8)', () => {
-  it('projects a credential failure from the host update status', () => {
-    const config = {
-      getExtensions: () => [{ name: 'private', version: '1', isActive: true }],
-    } as unknown as Config;
-    const states = new Map([
-      [
-        'private',
-        {
-          status: ExtensionUpdateState.ERROR,
-          reason: 'git_credentials_required' as const,
-          processed: false,
-        },
-      ],
-    ]);
-    expect(projectExtensionsList(config, states)).toContain(
-      'private (v1) - active (Check your Git credentials and retry the update.)',
-    );
-  });
+  it.each([
+    [
+      ExtensionUpdateState.ERROR,
+      'en',
+      'active (Check your Git credentials and retry the update.)',
+    ],
+    [ExtensionUpdateState.UP_TO_DATE, 'en', 'active (up to date)'],
+    [
+      ExtensionUpdateState.ERROR,
+      'zh',
+      '已启用 (请检查 Git 凭据，然后重试更新。)',
+    ],
+    [ExtensionUpdateState.UP_TO_DATE, 'zh', '已启用 (已是最新)'],
+  ] as const)(
+    'projects a credential reason with update status %s in %s',
+    async (status, language, expected) => {
+      const config = {
+        getExtensions: () => [
+          { name: 'private', version: '1', isActive: true },
+        ],
+      } as unknown as Config;
+      const states = new Map([
+        [
+          'private',
+          {
+            status,
+            reason: 'git_credentials_required' as const,
+            processed: false,
+          },
+        ],
+      ]);
+      await setLanguageAsync(language);
+      try {
+        expect(projectExtensionsList(config, states)).toContain(
+          `private (v1) - ${expected}`,
+        );
+      } finally {
+        await setLanguageAsync('en');
+      }
+    },
+  );
 
   it('lists resolved setting names and values from the array', () => {
     const config = {
