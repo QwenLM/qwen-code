@@ -16,6 +16,7 @@ import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
 import org.apache.commons.codec.digest.DigestUtils;
+import org.apache.commons.lang3.StringUtils;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -2397,8 +2398,8 @@ public final class ToolPublicationDataStore {
                 .kind(ManagedTracer.SpanKind.CLIENT)
                 .attribute("managed_agent.publication_id", publicationId)
                 .attribute("managed_agent.byte_length", bytes.length)
-                .attribute("managed_agent.tenant_id", nonBlank(text(key, "tenantId")))
-                .attribute("session.id", nonBlank(text(key, "sessionId")))
+                .attribute("managed_agent.tenant_id", StringUtils.stripToNull(text(key, "tenantId")))
+                .attribute("session.id", StringUtils.stripToNull(text(key, "sessionId")))
                 .call(span -> {
                     retention.put(key, scope, publicationId, objectKey, bytes, objects);
                     return null;
@@ -2411,8 +2412,8 @@ public final class ToolPublicationDataStore {
                 .kind(ManagedTracer.SpanKind.INTERNAL)
                 .attribute("managed_agent.publication_id", publicationId)
                 .attribute("managed_agent.byte_length", length)
-                .attribute("managed_agent.tenant_id", nonBlank(text(key, "tenantId")))
-                .attribute("session.id", nonBlank(text(key, "sessionId")))
+                .attribute("managed_agent.tenant_id", StringUtils.stripToNull(text(key, "tenantId")))
+                .attribute("session.id", StringUtils.stripToNull(text(key, "sessionId")))
                 .call(span -> {
                     verify(scope, publicationId, objectKey, length, digest);
                     return null;
@@ -2427,12 +2428,8 @@ public final class ToolPublicationDataStore {
                 .link(trace)
                 .attribute("managed_agent.publication_id", publicationId)
                 .attribute("managed_agent.operation_id", operationId)
-                .attribute("managed_agent.tenant_id", nonBlank(text(key, "tenantId")))
-                .attribute("session.id", nonBlank(text(key, "sessionId")));
-    }
-
-    private static String nonBlank(String value) {
-        return value == null || value.isBlank() ? null : value;
+                .attribute("managed_agent.tenant_id", StringUtils.stripToNull(text(key, "tenantId")))
+                .attribute("session.id", StringUtils.stripToNull(text(key, "sessionId")));
     }
 
     private record Submission(long epoch, String objectKey, JsonNode response) {}

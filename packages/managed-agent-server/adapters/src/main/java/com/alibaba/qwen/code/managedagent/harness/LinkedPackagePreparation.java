@@ -77,7 +77,7 @@ final class LinkedPackagePreparation {
     PreparedPackage prepare(Map<String, Object> metadata, InputStream source, Instant callerDeadline) {
         checkDeadline(callerDeadline);
         String requestId = UUID.randomUUID().toString();
-        ManagedTracer active = activeTracer();
+        ManagedTracer active = tracer.get();
         return startSpan(active, "prepare", requestId, metadata).call(span -> {
             boolean returned = false;
             try {
@@ -117,21 +117,16 @@ final class LinkedPackagePreparation {
 
     Map<String, Object> inspect(Map<String, Object> metadata, InputStream source) {
         String requestId = UUID.randomUUID().toString();
-        ManagedTracer active = activeTracer();
+        ManagedTracer active = tracer.get();
         return startSpan(active, "inspect", requestId, metadata)
                 .call(span -> run(active, span, "inspect", 200, requestId, metadata, source, null));
     }
 
     Map<String, Object> preview(Map<String, Object> metadata, InputStream source) {
         String requestId = UUID.randomUUID().toString();
-        ManagedTracer active = activeTracer();
+        ManagedTracer active = tracer.get();
         return startSpan(active, "preview", requestId, metadata)
                 .call(span -> run(active, span, "preview", 200, requestId, metadata, source, null));
-    }
-
-    private ManagedTracer activeTracer() {
-        ManagedTracer current = tracer.get();
-        return current == null ? ManagedTracer.NOOP : current;
     }
 
     private static ManagedTracer.SpanBuilder startSpan(ManagedTracer active, String action, String requestId,
