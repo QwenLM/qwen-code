@@ -174,6 +174,10 @@ import {
 import { nonEmptyCwd } from '../utils/autofixPrWatches';
 import { PaneHeaderActions } from './PaneHeaderActions';
 import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
+import {
+  createSessionPrRefreshAction,
+  resolveSessionPrWorkspaceScope,
+} from './sidebar/session-pr-refresh';
 import styles from './ChatPane.module.css';
 import accentStyles from './WorkspaceAccent.module.css';
 
@@ -2185,6 +2189,50 @@ export function ChatPane({
     : undefined;
   const showComposerStatus =
     !readOnly && (queuedPrompts.length > 0 || liveGoalSnapshot?.goal);
+  const headerPrWorkspaces =
+    workspace.capabilities?.workspaces ?? connection.capabilities?.workspaces;
+  const headerPrFeatures =
+    workspace.capabilities?.features ?? connection.capabilities?.features;
+  const headerPrRefreshAction = useMemo(() => {
+    if (!showSessionDetails || !sessionSummary || hidden || readOnly) {
+      return undefined;
+    }
+    return createSessionPrRefreshAction(
+      {
+        scope: resolveSessionPrWorkspaceScope({
+          sessionWorkspaceCwd:
+            nonEmptyCwd(sessionSummary.workspaceCwd) ??
+            nonEmptyCwd(paneWorkspaceCwd),
+          workspaces: headerPrWorkspaces,
+          primaryWorkspaceCwd:
+            headerPrWorkspaces?.find((entry) => entry.primary)?.cwd ??
+            workspace.capabilities?.workspaceCwd ??
+            connection.capabilities?.workspaceCwd ??
+            workspace.workspaceCwd,
+        }),
+        client: workspace.client,
+        workspaceQualifiedRestCoreEnabled:
+          headerPrFeatures?.includes('workspace_qualified_rest_core') === true,
+        standalone: connection.sessionContext?.kind === 'standalone',
+        refreshWorkspace: sessionCatalogController.refreshWorkspace,
+      },
+      sessionSummary.sessionId,
+    );
+  }, [
+    connection.capabilities?.workspaceCwd,
+    connection.sessionContext?.kind,
+    headerPrFeatures,
+    headerPrWorkspaces,
+    hidden,
+    paneWorkspaceCwd,
+    readOnly,
+    sessionCatalogController.refreshWorkspace,
+    sessionSummary,
+    showSessionDetails,
+    workspace.capabilities?.workspaceCwd,
+    workspace.client,
+    workspace.workspaceCwd,
+  ]);
 
   return (
     <section
@@ -2252,6 +2300,7 @@ export function ChatPane({
               completedUnread={false}
               workspaceLabel={workspaceLabel}
               readOnly={connection.sessionContext?.kind === 'standalone'}
+              onRefreshPr={headerPrRefreshAction}
               side="bottom"
             >
               <span className={styles.title}>{headerLabel}</span>

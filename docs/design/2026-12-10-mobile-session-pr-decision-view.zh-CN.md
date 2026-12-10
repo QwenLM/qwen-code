@@ -91,9 +91,9 @@ pending 字段独立于聚合 `checks` 持久化。因此，新观察可以在 `
 
 在现有 workspace 限定的会话元数据方法附近增加 `WorkspaceDaemonClient.refreshSessionPr(sessionId, number)`。它调用新路由，并用 SDK 运行时守卫校验返回的 PR。
 
-`SessionDetailsContent` 增加逐 PR 刷新回调和刷新状态，`SessionDetailsTooltip` 与 `SessionActionSheet` 共用同一实现。sidebar 负责构造回调，因为它持有选定的 workspace client 与目录控制器：
+`SessionDetailsContent` 增加逐 PR 刷新回调和刷新状态，`SessionDetailsTooltip` 与 `SessionActionSheet` 共用同一实现。共享的刷新动作工厂将该回调接入全部三处 Web Shell 详情入口——侧栏（桌面悬停浮层与移动端操作表）、会话页头部详情浮层以及会话总览详情浮层，各自使用所属宿主选定的 workspace client 与目录控制器：
 
-- 仅对属于 workspace 且 daemon 声明 `workspace_qualified_rest_core` 的会话调用 `workspaceByCwd(session.workspaceCwd).refreshSessionPr(...)`；standalone 行和旧 daemon 不提供该操作；
+- 仅对属于可信 workspace 且 daemon 声明 `workspace_qualified_rest_core` 的会话调用 `workspaceByCwd(session.workspaceCwd).refreshSessionPr(...)`；standalone 行、不受信任/未注册 workspace、只读面板和旧 daemon 不提供该操作；
 - 请求进行期间禁用该 PR 的刷新控件，并提供可读 busy 标签；
 - 成功后重协调该 workspace 的会话目录，使共享详情展示已提交快照；
 - 失败时保持 Sheet/浮层打开，保留旧快照与原时间戳，并通过现有通知方式展示简短错误。
@@ -102,17 +102,17 @@ pending 字段独立于聚合 `checks` 持久化。因此，新观察可以在 `
 
 ## 主要集成点
 
-| 层               | 现有扩展点                                                                                                                                       |
-| ---------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| GitHub 解析      | `packages/core/src/utils/github-prs.ts`：`latestRollupEntries()`、`parseGhPrView()`、`rollupEntryLabel()`                                        |
-| Sidecar 契约     | `packages/core/src/services/session-pr-service.ts`：activity 校验、`sameActivity()`、`toSessionPrInfo()`                                         |
-| Watch 观察与存储 | `packages/cli/src/serve/server/pr-watch-observation.ts`、`pr-watch-store.ts`                                                                     |
-| 刷新协调器       | `packages/cli/src/serve/server/session-pr-refresh.ts`、`pr-watch-deps.ts`，以及 `run-qwen-serve.ts` 的 app-locals 晚绑定                         |
-| HTTP 路由        | 使用 `resolveWorkspaceRuntimeFromParam()`、可信 runtime/session-storage helper 和 strict mutation 鉴权的 workspace 限定会话路由                  |
-| SDK              | `packages/sdk-typescript/src/daemon/types.ts`、`session-pr.ts`、`DaemonClient.ts`                                                                |
-| ACP/live 目录    | `packages/acp-bridge/src/bridgeTypes.ts`、`session-control-plane.ts`；activity 仍由服务端派生，不加入 volatile live-state                        |
-| Web Shell        | `prAttention.ts`、`SessionPrBadge.tsx`、`pr-attention-messages.ts`、`SessionDetailsTooltip.tsx`、`SessionActionSheet.tsx`、`WebShellSidebar.tsx` |
-| 测试             | core/CLI/SDK/Web Shell 的 colocated 单测、`web-shell.pr-attention-signals.spec.ts`，以及聚焦的路由/协调器测试                                    |
+| 层               | 现有扩展点                                                                                                                                                                                                            |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub 解析      | `packages/core/src/utils/github-prs.ts`：`latestRollupEntries()`、`parseGhPrView()`、`rollupEntryLabel()`                                                                                                             |
+| Sidecar 契约     | `packages/core/src/services/session-pr-service.ts`：activity 校验、`sameActivity()`、`toSessionPrInfo()`                                                                                                              |
+| Watch 观察与存储 | `packages/cli/src/serve/server/pr-watch-observation.ts`、`pr-watch-store.ts`                                                                                                                                          |
+| 刷新协调器       | `packages/cli/src/serve/server/session-pr-refresh.ts`、`pr-watch-deps.ts`，以及 `run-qwen-serve.ts` 的 app-locals 晚绑定                                                                                              |
+| HTTP 路由        | 使用 `resolveWorkspaceRuntimeFromParam()`、可信 runtime/session-storage helper 和 strict mutation 鉴权的 workspace 限定会话路由                                                                                       |
+| SDK              | `packages/sdk-typescript/src/daemon/types.ts`、`session-pr.ts`、`DaemonClient.ts`                                                                                                                                     |
+| ACP/live 目录    | `packages/acp-bridge/src/bridgeTypes.ts`、`session-control-plane.ts`；activity 仍由服务端派生，不加入 volatile live-state                                                                                             |
+| Web Shell        | `prAttention.ts`、`SessionPrBadge.tsx`、`pr-attention-messages.ts`、`session-pr-refresh.ts`、`SessionDetailsTooltip.tsx`、`SessionActionSheet.tsx`、`WebShellSidebar.tsx`、`ChatPane.tsx`、`SessionOverviewPanel.tsx` |
+| 测试             | core/CLI/SDK/Web Shell 的 colocated 单测、`web-shell.pr-attention-signals.spec.ts`，以及聚焦的路由/协调器测试                                                                                                         |
 
 ## 约束与失败语义
 

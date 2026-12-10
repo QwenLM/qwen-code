@@ -283,6 +283,11 @@ beforeEach(() => {
         errors: [],
       })),
       updateSessionMetadata: vi.fn(async () => ({ displayName: 'Renamed' })),
+      refreshSessionPr: vi.fn(async (_sessionId: string, prNumber: number) => ({
+        number: prNumber,
+        url: `https://github.com/o/r/pull/${prNumber}`,
+        state: 'open' as const,
+      })),
       workspaceGitHubPullRequests: vi.fn(async () => ({
         v: 1,
         workspaceCwd: cwd,
@@ -5589,6 +5594,185 @@ describe('worktree snapshot restore in the session overview', () => {
     rerender();
     expect(
       container!.querySelector('[data-web-shell-session-restore-worktree]'),
+    ).toBeNull();
+  });
+});
+
+describe('SessionOverviewPanel PR refresh in session details', () => {
+  it('refreshes open GitHub PRs for trusted primary and secondary sessions and withholds standalone, untrusted, and legacy daemons', async () => {
+    const refreshPrimary = vi.fn(async () => ({
+      number: 11,
+      url: 'https://github.com/o/r/pull/11',
+      state: 'open' as const,
+    }));
+    const refreshSecondary = vi.fn(async () => ({
+      number: 22,
+      url: 'https://github.com/o/r/pull/22',
+      state: 'open' as const,
+    }));
+    const originalByCwd =
+      workspaceClient.workspaceByCwd.getMockImplementation()!;
+    workspaceClient.workspaceByCwd.mockImplementation((cwd: string) => ({
+      ...originalByCwd(cwd),
+      refreshSessionPr: cwd === '/wsB' ? refreshSecondary : refreshPrimary,
+    }));
+
+    connectionState.capabilities = {
+      features: [
+        'session_archive',
+        'workspace_qualified_rest_core',
+        'standalone_sessions_v1',
+      ],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w-p', cwd: '/w', primary: true, trusted: true },
+        { id: 'w-b', cwd: '/wsB', primary: false, trusted: true },
+        { id: 'w-u', cwd: '/wsUntrusted', primary: false, trusted: false },
+      ],
+    };
+    sessionsState.sessions = [
+      session('s-primary', {
+        displayName: 'Primary PR',
+        workspaceCwd: '/w',
+        prs: [
+          {
+            number: 11,
+            url: 'https://github.com/o/r/pull/11',
+            state: 'open',
+          },
+        ],
+      }),
+      session('s-untrusted', {
+        displayName: 'Untrusted PR',
+        workspaceCwd: '/wsUntrusted',
+        prs: [
+          {
+            number: 33,
+            url: 'https://github.com/o/r/pull/33',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    otherWorkspaceSessions = {
+      '/wsB': [
+        session('s-secondary', {
+          displayName: 'Secondary PR',
+          workspaceCwd: '/wsB',
+          prs: [
+            {
+              number: 22,
+              url: 'https://github.com/o/r/pull/22',
+              state: 'open',
+            },
+          ],
+        }),
+      ],
+    };
+    standalonePages = [
+      {
+        sessions: [
+          standaloneSession('s-standalone', {
+            displayName: 'Standalone PR',
+            prs: [
+              {
+                number: 44,
+                url: 'https://github.com/o/r/pull/44',
+                state: 'open',
+              },
+            ],
+          }),
+        ],
+      },
+    ];
+
+    render({ includeOtherWorkspaces: true });
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    const rowByLabel = (label: string) =>
+      rows().find((row) => row.textContent?.includes(label))!;
+
+    // Trusted primary session refreshes via /w and reconciles primary catalog.
+    sessionsReload.mockClear();
+    sessionCatalogController.refreshWorkspace.mockClear();
+    await act(async () =>
+      click(
+        rowActionButton(rowByLabel('Primary PR'), 'Details for Primary PR'),
+      ),
+    );
+    const primaryBtn = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-pr-refresh]',
+    );
+    expect(primaryBtn).not.toBeNull();
+    await act(async () => {
+      click(primaryBtn!);
+      await Promise.resolve();
+    });
+    expect(refreshPrimary).toHaveBeenCalledWith('s-primary', 11);
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
+      '/w',
+    );
+    expect(sessionsReload).toHaveBeenCalled();
+
+    // Trusted secondary session refreshes via /wsB and reconciles /wsB.
+    sessionCatalogController.refreshWorkspace.mockClear();
+    await act(async () =>
+      click(
+        rowActionButton(rowByLabel('Secondary PR'), 'Details for Secondary PR'),
+      ),
+    );
+    const secondaryBtn = document.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-pr-refresh]',
+    );
+    expect(secondaryBtn).not.toBeNull();
+    await act(async () => {
+      click(secondaryBtn!);
+      await Promise.resolve();
+    });
+    expect(refreshSecondary).toHaveBeenCalledWith('s-secondary', 22);
+    expect(sessionCatalogController.refreshWorkspace).toHaveBeenCalledWith(
+      '/wsB',
+    );
+
+    // Untrusted workspace withholds refresh.
+    await act(async () =>
+      click(
+        rowActionButton(rowByLabel('Untrusted PR'), 'Details for Untrusted PR'),
+      ),
+    );
+    expect(
+      document.querySelector('[data-web-shell-session-pr-refresh]'),
+    ).toBeNull();
+
+    // Standalone session withholds refresh.
+    await act(async () =>
+      click(
+        rowActionButton(
+          rowByLabel('Standalone PR'),
+          'Details for Standalone PR',
+        ),
+      ),
+    );
+    expect(
+      document.querySelector('[data-web-shell-session-pr-refresh]'),
+    ).toBeNull();
+
+    // Older daemon lacking workspace_qualified_rest_core withholds refresh.
+    connectionState.capabilities = {
+      ...connectionState.capabilities,
+      features: ['session_archive', 'standalone_sessions_v1'],
+    };
+    rerender({ includeOtherWorkspaces: true });
+    await act(async () =>
+      click(
+        rowActionButton(rowByLabel('Primary PR'), 'Details for Primary PR'),
+      ),
+    );
+    expect(
+      document.querySelector('[data-web-shell-session-pr-refresh]'),
     ).toBeNull();
   });
 });

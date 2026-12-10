@@ -11,6 +11,40 @@ export type SessionPrWorkspaceScope =
   | { kind: 'untrusted'; cwd: string; workspace: DaemonWorkspaceCapability }
   | { kind: 'unknown'; cwd: string };
 
+export function resolveSessionPrWorkspaceScope(options: {
+  sessionWorkspaceCwd?: string;
+  workspaces?: readonly DaemonWorkspaceCapability[];
+  primaryWorkspaceCwd?: string;
+}): SessionPrWorkspaceScope {
+  const explicitCwd = options.sessionWorkspaceCwd?.trim() || undefined;
+  const workspaces = options.workspaces;
+  const workspaceCatalogAdvertised = workspaces !== undefined;
+  const primaryCwd =
+    options.primaryWorkspaceCwd?.trim() ||
+    workspaces?.find((entry) => entry.primary)?.cwd ||
+    '';
+  const cwd = explicitCwd || primaryCwd;
+  const workspaceEntry = workspaces?.find((entry) => entry.cwd === cwd);
+
+  if (explicitCwd && !workspaceEntry) {
+    if (!workspaceCatalogAdvertised && cwd === primaryCwd) {
+      return { kind: 'primary', cwd };
+    }
+    return { kind: 'unknown', cwd };
+  }
+  if (workspaceEntry && !workspaceEntry.trusted) {
+    return { kind: 'untrusted', cwd, workspace: workspaceEntry };
+  }
+  if (
+    workspaceEntry?.primary ||
+    (!workspaceCatalogAdvertised && !explicitCwd && cwd === primaryCwd)
+  ) {
+    return { kind: 'primary', cwd };
+  }
+  if (!workspaceEntry) return { kind: 'unknown', cwd };
+  return { kind: 'restricted', cwd, workspace: workspaceEntry };
+}
+
 interface SessionPrRefreshOptions {
   scope: SessionPrWorkspaceScope;
   client: Pick<DaemonClient, 'workspaceByCwd'>;

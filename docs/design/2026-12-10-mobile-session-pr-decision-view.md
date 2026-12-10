@@ -91,9 +91,9 @@ The refresh coordinator participates in `stopWatch()`, runtime-generation dispos
 
 Add `WorkspaceDaemonClient.refreshSessionPr(sessionId, number)` beside the existing workspace-qualified session metadata methods. It calls the new route and validates the returned PR with the SDK runtime guards.
 
-`SessionDetailsContent` accepts a per-PR refresh callback and refresh state. `SessionDetailsTooltip` and `SessionActionSheet` use the same implementation. The sidebar owns the callback because it has the selected workspace client and catalog controller:
+`SessionDetailsContent` accepts a per-PR refresh callback and refresh state. `SessionDetailsTooltip` and `SessionActionSheet` use the same implementation. The shared refresh-action factory wires this callback into all three Web Shell detail entry points — the sidebar (desktop hover popover and mobile action sheet), the chat pane header tooltip, and the sessions overview details popover — using each host’s selected workspace client and catalog controller:
 
-- call `workspaceByCwd(session.workspaceCwd).refreshSessionPr(...)` only for a workspace-bound session whose daemon advertises `workspace_qualified_rest_core`; standalone rows and older daemons do not receive this action;
+- call `workspaceByCwd(session.workspaceCwd).refreshSessionPr(...)` only for a trusted workspace-bound session whose daemon advertises `workspace_qualified_rest_core`; standalone rows, untrusted/unregistered workspaces, read-only panes, and older daemons do not receive this action;
 - disable the clicked PR’s refresh control while its request is in flight and expose an accessible busy label;
 - reconcile that workspace’s session catalog after success so the shared detail view renders the committed snapshot;
 - keep the sheet/popover open on failure, retain the old snapshot and original timestamp, and surface a concise error through the existing notification pattern.
@@ -102,17 +102,17 @@ The browser never receives GitHub credentials and never calls GitHub directly. N
 
 ## Main integration points
 
-| Layer                   | Existing extension points                                                                                                                        |
-| ----------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| GitHub parsing          | `packages/core/src/utils/github-prs.ts`: `latestRollupEntries()`, `parseGhPrView()`, `rollupEntryLabel()`                                        |
-| Sidecar contract        | `packages/core/src/services/session-pr-service.ts`: activity validation, `sameActivity()`, `toSessionPrInfo()`                                   |
-| Watch observation/store | `packages/cli/src/serve/server/pr-watch-observation.ts`, `pr-watch-store.ts`                                                                     |
-| Refresh coordinator     | `packages/cli/src/serve/server/session-pr-refresh.ts`, `pr-watch-deps.ts`, and the app-locals late binding in `run-qwen-serve.ts`                |
-| HTTP route              | Workspace-qualified session routes using `resolveWorkspaceRuntimeFromParam()`, trusted-runtime/session-storage helpers, and strict mutation auth |
-| SDK                     | `packages/sdk-typescript/src/daemon/types.ts`, `session-pr.ts`, `DaemonClient.ts`                                                                |
-| ACP/live catalog        | `packages/acp-bridge/src/bridgeTypes.ts`, `session-control-plane.ts`; activity stays server-derived and is not added to volatile live-state      |
-| Web Shell               | `prAttention.ts`, `SessionPrBadge.tsx`, `pr-attention-messages.ts`, `SessionDetailsTooltip.tsx`, `SessionActionSheet.tsx`, `WebShellSidebar.tsx` |
-| Tests                   | Collocated core/CLI/SDK/Web Shell unit tests and `web-shell.pr-attention-signals.spec.ts` plus focused route/coordinator tests                   |
+| Layer                   | Existing extension points                                                                                                                                                                                             |
+| ----------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| GitHub parsing          | `packages/core/src/utils/github-prs.ts`: `latestRollupEntries()`, `parseGhPrView()`, `rollupEntryLabel()`                                                                                                             |
+| Sidecar contract        | `packages/core/src/services/session-pr-service.ts`: activity validation, `sameActivity()`, `toSessionPrInfo()`                                                                                                        |
+| Watch observation/store | `packages/cli/src/serve/server/pr-watch-observation.ts`, `pr-watch-store.ts`                                                                                                                                          |
+| Refresh coordinator     | `packages/cli/src/serve/server/session-pr-refresh.ts`, `pr-watch-deps.ts`, and the app-locals late binding in `run-qwen-serve.ts`                                                                                     |
+| HTTP route              | Workspace-qualified session routes using `resolveWorkspaceRuntimeFromParam()`, trusted-runtime/session-storage helpers, and strict mutation auth                                                                      |
+| SDK                     | `packages/sdk-typescript/src/daemon/types.ts`, `session-pr.ts`, `DaemonClient.ts`                                                                                                                                     |
+| ACP/live catalog        | `packages/acp-bridge/src/bridgeTypes.ts`, `session-control-plane.ts`; activity stays server-derived and is not added to volatile live-state                                                                           |
+| Web Shell               | `prAttention.ts`, `SessionPrBadge.tsx`, `pr-attention-messages.ts`, `session-pr-refresh.ts`, `SessionDetailsTooltip.tsx`, `SessionActionSheet.tsx`, `WebShellSidebar.tsx`, `ChatPane.tsx`, `SessionOverviewPanel.tsx` |
+| Tests                   | Collocated core/CLI/SDK/Web Shell unit tests and `web-shell.pr-attention-signals.spec.ts` plus focused route/coordinator tests                                                                                        |
 
 ## Constraints and failure semantics
 
