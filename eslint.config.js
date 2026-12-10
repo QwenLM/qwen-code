@@ -173,7 +173,13 @@ export default tseslint.config(
         {
           patterns: [
             {
-              group: ['**/serve', '**/serve/**'],
+              // A `serve` path segment anywhere, except under the serve
+              // package's support/ directory: a module that serve needs moves
+              // there from the CLI and leaves a re-export at its old path,
+              // which for an acp-integration module is in this directory
+              // (#19476). A gitignore-style `!` negation cannot do this,
+              // because `**/serve` already excludes the parent directory.
+              regex: '^(?!@qwen-code/serve/support/)(?:.*/)?serve(?:/.*)?$',
               message:
                 'acp-integration must not import serve/ internals. Put shared, lifecycle-free logic in packages/cli/src/runtime/ instead (#8084).',
             },

@@ -123,8 +123,9 @@ layer (block T) can be set up the same way.
 
 `acp-integration` keeps importing moved modules through the re-exports at their
 old paths. Its lint rule from #8084 rejects every specifier with a `serve`
-segment, `@qwen-code/serve/...` included, so importing the package from there
-first needs an exception for `support/`.
+segment but lets static imports and re-exports from `@qwen-code/serve/support/`
+through, so a module of `acp-integration` that serve needs moves like any other
+and leaves its re-export in that directory.
 
 ### Order of the work
 

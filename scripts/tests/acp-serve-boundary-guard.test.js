@@ -101,3 +101,28 @@ it('allows neutral runtime/ contracts from acp-integration', async () => {
     ),
   ).toHaveLength(0);
 });
+
+// A module that serve needs moves to packages/serve/src/support and leaves a
+// re-export at its old path (#19476). For a module of acp-integration that
+// re-export lives here, so support/ is allowed; the rest of the package, which
+// will hold the daemon itself, is not.
+it('allows the serve package support/ modules from acp-integration', async () => {
+  for (const statement of [
+    `export * from '@qwen-code/serve/support/acp-integration/managed-tool-media.js';`,
+    `import { x } from '@qwen-code/serve/support/runtime/agent-session-source.js';`,
+    `import type { X } from '@qwen-code/serve/support/runtime/agent-session-source.js';`,
+  ]) {
+    expect(await restrictedReports(statement), statement).toHaveLength(0);
+  }
+});
+
+it('still blocks the rest of the serve package from acp-integration', async () => {
+  for (const statement of [
+    `import { x } from '@qwen-code/serve';`,
+    `import { x } from '@qwen-code/serve/routes/session.js';`,
+    `export * from '@qwen-code/serve/supportive.js';`,
+    `import type { X } from '@qwen-code/serve/support';`,
+  ]) {
+    expect(await restrictedReports(statement), statement).toHaveLength(1);
+  }
+});
