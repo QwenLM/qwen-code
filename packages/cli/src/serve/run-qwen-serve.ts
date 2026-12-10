@@ -246,12 +246,14 @@ import {
   resolveWriterIdleBudgetMs,
   sseListenerCapsForStatus,
   sseMaxConnections,
+  summarizeNativeScannerHealth,
   toDaemonStatusMemoryLimits,
   type DaemonStatusIssue,
   type DaemonPerfSnapshot,
   type DaemonStartupSnapshot,
   type DaemonStatusResponse,
 } from './daemon-status.js';
+import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { getSseOccupancy } from './sse-occupancy.js';
 import {
   buildDaemonPerfSnapshot,
@@ -2968,6 +2970,12 @@ function createBootstrapServeApp(input: {
           'Daemon file logging is degraded; inspect full status for details.',
       });
     }
+    const nativeScannerStatus = summarizeNativeScannerHealth(
+      inspectSessionScannerHealth(),
+    );
+    if (nativeScannerStatus?.issue) {
+      issues.push(nativeScannerStatus.issue);
+    }
     const response: DaemonStatusResponse = {
       v: 1,
       detail: detail.detail,
@@ -3084,6 +3092,9 @@ function createBootstrapServeApp(input: {
       runtime: {
         loading: runtimeError === undefined,
         ...(runtimeError ? { error: runtimeError } : {}),
+        ...(nativeScannerStatus
+          ? { nativeScanner: nativeScannerStatus.nativeScanner }
+          : {}),
         sessions: { active: 0 },
         permissions: {
           pending: 0,

@@ -106,9 +106,10 @@ final class JournalLifecycleAuthorization {
         // tenant-wide guard rows stay with lifecycle/publication paths, or
         // any long holder of them wedges unrelated Sessions (#13800). The
         // Session root is locked before the drain admission reads the head
-        // row, keeping the root-then-head order of every other writer.
-        ToolPublicationRetentionStore.lockSessionRoot(jdbc, tenantId, sessionId);
-        fencing.requirePlacement(tenantId, request.workspaceId(), sessionId, writerToken, request.writerId(), false);
+        // row, keeping the root-then-head order of every other writer. The
+        // root row it returns also answers the placement and retirement checks.
+        var root = fencing.lockRegisteredRoot(tenantId, sessionId);
+        fencing.requirePlacement(root, tenantId, request.workspaceId(), sessionId, writerToken, request.writerId());
         if (!"legacy-close".equals(request.kind()) || !JdbcWorkspaceLifecycleStore.legacyClose(jdbc, tenantId, sessionId)) {
             fencing.requireOrdinaryAdmission(tenantId, sessionId);
         }
@@ -122,7 +123,7 @@ final class JournalLifecycleAuthorization {
         } else {
             ManagedConfigStore.requireOpen(jdbc, tenantId, sessionId);
         }
-        JournalStoreRows.HeadRow head = storeRows.requireHeadForUpdate(tenantId, sessionId);
+        JournalStoreRows.HeadRow head = fencing.requireHeadUnderRoot(root, tenantId, sessionId);
         storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
         fencing.requireWriter(head, request.writerId(), request.writerGeneration(), writerToken, storeRows.databaseNow(), true);
     }

@@ -55,6 +55,18 @@ class RuntimeBrokerHttpProtocolTraceTest {
                 .isEqualTo("/internal/runtime-broker/v1/tool-sessions/{id}:release");
         assertThat(RuntimeBrokerHttpProtocol.classifyRoute("/internal/runtime-broker/v1/runtimes:warm"))
                 .isEqualTo("/internal/runtime-broker/v1/runtimes:warm");
+        String executions = "/internal/runtime-broker/v1/executions";
+        for (String started : List.of(executions, executions + ":prepare", executions + "/{id}:start")) {
+            assertThat(RuntimeBrokerHttpProtocol.spanName("POST", started))
+                    .isEqualTo("managed_agent.runtime.tool_execute");
+        }
+        assertThat(RuntimeBrokerHttpProtocol.spanName("GET", executions + "/{id}"))
+                .isEqualTo("managed_agent.runtime.broker_request");
+        for (String control : List.of(executions + ":read-batch", executions + "/{id}:cancel",
+                executions + "/{id}:acknowledge")) {
+            assertThat(RuntimeBrokerHttpProtocol.spanName("POST", control))
+                    .isEqualTo("managed_agent.runtime.broker_request");
+        }
 
         InMemorySpanExporter exporter = InMemorySpanExporter.create();
         new ApplicationContextRunner()
@@ -126,7 +138,7 @@ class RuntimeBrokerHttpProtocolTraceTest {
                     context.getBean(SdkTracerProvider.class).forceFlush().join(5, TimeUnit.SECONDS);
                     List<SpanData> spans = exporter.getFinishedSpanItems();
                     SpanData brokerSpan = spans.stream()
-                            .filter(s -> "managed_agent.runtime.tool_execute".equals(s.getName()))
+                            .filter(s -> "managed_agent.runtime.broker_request".equals(s.getName()))
                             .findFirst().orElseThrow();
                     assertThat(brokerSpan.getKind()).isEqualTo(SpanKind.SERVER);
                     assertThat(brokerSpan.getTraceId()).isEqualTo(TRACE_ID);

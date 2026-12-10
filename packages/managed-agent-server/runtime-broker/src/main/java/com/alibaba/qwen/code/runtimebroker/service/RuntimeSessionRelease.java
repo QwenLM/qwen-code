@@ -7,12 +7,16 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRecord;
 import com.alibaba.qwen.code.runtimebroker.RuntimeSessionRepository;
 import com.alibaba.qwen.code.runtimebroker.RuntimeTransport;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
+import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.BindingContext;
 import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.SessionContext;
 
 import java.time.Instant;
 import java.util.HashSet;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
+import java.util.function.BooleanSupplier;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.MAX_CAS_ATTEMPTS;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
@@ -34,6 +38,7 @@ final class RuntimeSessionRelease {
     private final RuntimeProvisioner provisioner;
     private final RuntimeTransport transport;
     private final RuntimeBindingRegistry bindingRegistry;
+    private final RuntimeBindingProvisioning bindingProvisioning;
     private final RuntimeExecutionRecovery executionRecovery;
 
     RuntimeSessionRelease(RuntimeBindingRepository bindingRepository,
@@ -42,6 +47,7 @@ final class RuntimeSessionRelease {
             RuntimeProvisioner provisioner,
             RuntimeTransport transport,
             RuntimeBindingRegistry bindingRegistry,
+            RuntimeBindingProvisioning bindingProvisioning,
             RuntimeExecutionRecovery executionRecovery) {
         this.bindingRepository = bindingRepository;
         this.sessionRepository = sessionRepository;
@@ -49,7 +55,87 @@ final class RuntimeSessionRelease {
         this.provisioner = provisioner;
         this.transport = transport;
         this.bindingRegistry = bindingRegistry;
+        this.bindingProvisioning = bindingProvisioning;
         this.executionRecovery = executionRecovery;
+    }
+
+    CompletionStage<Boolean> reclaimParkedMcp(String bindingId, long generation,
+            String runtimeSessionId, BooleanSupplier parked) {
+        RuntimeBindingRecord binding = bindingRepository.findById(bindingId);
+        BindingContext live = binding == null || binding.getGeneration() != generation
+                ? null : bindingRegistry.matchingLiveBinding(binding);
+        RuntimeSessionRecord saved = live == null
+                ? null : sessionRepository.findById(binding.getRequest().getScope(), runtimeSessionId);
+        if (saved == null || saved.getState() != RuntimeSessionRecord.State.READY
+                || !bindingId.equals(saved.getBindingId()) || saved.getRuntimeGeneration() != generation) {
+            return CompletableFuture.completedFuture(false);
+        }
+        return bindingProvisioning.tracing().traceMcpReclaim(binding, saved.getSession(), () -> {
+            Executor inReclaim = bindingProvisioning.tracing().tracer().inCurrentContext();
+            CompletableFuture<SessionContext> adopted = new CompletableFuture<>();
+            var existing = bindingRegistry.registerSession(runtimeSessionId, adopted);
+            if (existing == null) {
+                safeStage(() -> executionRecovery.scanExecutions(
+                        new SessionContext(saved.getSession(), binding, live.lease()), saved, null))
+                        .whenComplete((context, error) -> {
+                            if (error == null) {
+                                adopted.complete(context);
+                            } else {
+                                bindingRegistry.removeSession(runtimeSessionId, adopted);
+                                adopted.completeExceptionally(unwrap(error));
+                            }
+                        });
+            }
+            return (existing == null ? adopted : existing).thenComposeAsync(
+                    context -> context.binding().sameIdentity(binding)
+                            ? reclaimParkedMcp(context, parked, inReclaim)
+                            : CompletableFuture.completedFuture(false),
+                    inReclaim);
+        });
+    }
+
+    // Connections close before the mount is handed back, so a stdio server
+    // never writes to storage it no longer holds. A successor's acquire
+    // replaces this claim, which makes the handback refuse.
+    private CompletionStage<Boolean> reclaimParkedMcp(
+            SessionContext context, BooleanSupplier parked, Executor inReclaim) {
+        String claim = UUID.randomUUID().toString();
+        String previous;
+        context.lock();
+        try {
+            previous = context.mountClaim();
+            context.mountClaim(claim);
+        } finally {
+            context.unlock();
+        }
+        // Background work owns the mount until it ends. The observe-only sweep
+        // settles runs that already ended (without the observation capability
+        // nothing else does), then a row still active refuses BEFORE the
+        // transport closes any connection, so a live run keeps its stdio
+        // servers and its storage.
+        CompletionStage<Boolean> reclaimed = !parked.getAsBoolean()
+                ? CompletableFuture.completedFuture(false)
+                : safeStage(() -> executionRecovery.settleUnprovenBackgroundRows(context, false))
+                        .thenComposeAsync(swept -> executionRepository.hasActiveByRuntimeSession(
+                                context.binding().getBindingId(), context.binding().getGeneration(),
+                                context.session().getRuntimeSessionId())
+                                ? CompletableFuture.completedFuture(false)
+                                : safeStage(() -> transport.reclaimMcp(context.lease(), context.session()))
+                                        .thenComposeAsync(ignored -> !parked.getAsBoolean()
+                                                ? CompletableFuture.completedFuture(false)
+                                                : executionRecovery.releaseMountAfterSweep(context, claim,
+                                                        context.session().getRuntimeSessionId()), inReclaim),
+                                inReclaim);
+        return reclaimed.whenComplete((released, error) -> {
+            context.lock();
+            try {
+                if (!Boolean.TRUE.equals(released) && claim.equals(context.mountClaim())) {
+                    context.mountClaim(previous);
+                }
+            } finally {
+                context.unlock();
+            }
+        });
     }
 
     CompletionStage<Boolean> releaseSession(

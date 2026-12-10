@@ -209,6 +209,8 @@ CREATE TABLE ma_turn (
 
 CREATE INDEX idx_ma_turn_dispatch ON ma_turn (status, dispatch_lease_until, gmt_modified);
 
+CREATE INDEX idx_ma_turn_session_created ON ma_turn (tenant_id, session_id, gmt_create, turn_id);
+
 CREATE TABLE ma_session_head (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',
     workspace_id VARCHAR(512) COMMENT 'Workspace identity within the tenant.',
@@ -434,6 +436,8 @@ CREATE TABLE ma_message (
 CREATE INDEX idx_ma_message_history ON ma_message (tenant_id, session_id, first_sequence, item_id);
 
 CREATE INDEX idx_ma_message_execution ON ma_message (execution_call_id, item_id);
+
+CREATE INDEX idx_ma_message_turn ON ma_message (tenant_id, session_id, turn_id);
 
 CREATE TABLE ma_session_record (
     tenant_id VARCHAR(36) NOT NULL COMMENT 'Tenant identity used for isolation.',

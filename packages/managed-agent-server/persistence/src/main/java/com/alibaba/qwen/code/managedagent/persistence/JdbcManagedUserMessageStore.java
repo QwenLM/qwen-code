@@ -208,7 +208,17 @@ public class JdbcManagedUserMessageStore
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public List<Message> claim(String tenant, String session, String promptId, boolean initialOnly) {
-        lock(tenant, session);
+        String status = lockSession(tenant, session);
+        // With no queued or claimed message the pass below claims and answers
+        // nothing. Every writer of those states takes this Session row first,
+        // so none can add one before this claim ends. A queue pause that
+        // reconcile would set here is set by the next queue command, read or
+        // dispatch before it acts on the flag.
+        if ("ACTIVE".equals(status) && jdbc.queryForList("SELECT 1 FROM ma_user_message WHERE tenant_id = ?"
+                + " AND session_id = ? AND state IN ('queued', 'claimed') LIMIT 1", tenant, session).isEmpty()) {
+            return List.of();
+        }
+        requireActiveAndEnsureQueue(tenant, session, status);
         reconcile(tenant, session);
         if (initialOnly) {
             return read(tenant, session, "state = 'claimed' AND prompt_id = ?", promptId);

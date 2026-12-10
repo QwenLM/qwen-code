@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::thread;
 
 use crate::json::{
-    JsonParser, contains_bytes_anchored, find_line_break, find_quote_backslash_or_e2, find_quote_or_backslash, has_unicode_line_sep, parse_strict_iso8601_ms, trim_js_line_bytes, write_json_f64, write_json_str,
+    Depth1, Depth1Step, JsonParser, contains_bytes_anchored, find_line_break, find_quote_backslash_or_e2, has_unicode_line_sep, parse_strict_iso8601_ms, scan_string_token, trim_js_line_bytes, write_json_f64, write_json_str,
 };
 use crate::platform::{file_stamp, open_regular_nofollow, FileStamp, SafeOpen};
 #[cfg(not(unix))]
@@ -68,43 +68,24 @@ fn line_fork_check(trimmed: &[u8]) -> ForkCheck {
     }
     let len = trimmed.len();
     let mut i = 1usize;
-    let mut brace_depth: usize = 1;
-    let mut bracket_depth: usize = 0;
-    let mut expect_key = true;
+    let mut d = Depth1::new(true);
     let mut forked = false;
     while i < len {
         let c = trimmed[i];
         if c == b'"' {
-            let token_start = i;
-            let str_start = i + 1;
-            i += 1;
-            let mut has_escape = false;
-            let mut closed = false;
-            while i < len {
-                i = find_quote_or_backslash(trimmed, i);
-                if i >= len {
-                    break;
-                }
-                if trimmed[i] == b'"' {
-                    closed = true;
-                    break;
-                }
-                has_escape = true;
-                i += 2;
-            }
-            if !closed {
-                return ForkCheck::Fallback;
-            }
-            let str_end = i;
-            i += 1;
-            if brace_depth == 1 && bracket_depth == 0 && expect_key {
-                expect_key = false;
-                if !has_escape && &trimmed[str_start..str_end] == b"forkedFrom" {
+            let tok = match scan_string_token(trimmed, i) {
+                Some(t) => t,
+                None => return ForkCheck::Fallback,
+            };
+            i = tok.next;
+            if d.at_key() {
+                d.expect_key = false;
+                if !tok.has_escape && tok.key(trimmed) == b"forkedFrom" {
                     // Match JS hasTopLevelForkedFrom strictly: preceded by `{`
                     // or `,` (with optional spaces/tabs) and followed by `:`.
                     // A malformed >64 KiB line failing this check is kept by
                     // JS, so fall back rather than dropping it.
-                    let mut before = token_start;
+                    let mut before = tok.token_start;
                     while before > 0 && matches!(trimmed[before - 1], b' ' | b'\t') {
                         before -= 1;
                     }
@@ -125,43 +106,20 @@ fn line_fork_check(trimmed: &[u8]) -> ForkCheck {
             }
             continue;
         }
-        match c {
-            b'{' => {
-                brace_depth += 1;
+        match d.step(c) {
+            Depth1Step::Continue => i += 1,
+            Depth1Step::Closed => {
                 i += 1;
-            }
-            b'}' => {
-                brace_depth -= 1;
-                i += 1;
-                if brace_depth == 0 {
-                    if bracket_depth != 0 || i != len {
-                        return ForkCheck::Fallback;
-                    }
-                    return if forked {
-                        ForkCheck::Forked
-                    } else {
-                        ForkCheck::Fallback
-                    };
-                }
-            }
-            b'[' => {
-                bracket_depth += 1;
-                i += 1;
-            }
-            b']' => {
-                if bracket_depth == 0 {
+                if !d.clean_close(i, len) {
                     return ForkCheck::Fallback;
                 }
-                bracket_depth -= 1;
-                i += 1;
+                return if forked {
+                    ForkCheck::Forked
+                } else {
+                    ForkCheck::Fallback
+                };
             }
-            b',' if brace_depth == 1 && bracket_depth == 0 => {
-                expect_key = true;
-                i += 1;
-            }
-            _ => {
-                i += 1;
-            }
+            Depth1Step::Malformed => return ForkCheck::Fallback,
         }
     }
     ForkCheck::Fallback
@@ -269,9 +227,7 @@ fn scan_usage_line_fast(trimmed: &[u8], check_top_forked: bool) -> Result<FastUs
     }
     let len = trimmed.len();
     let mut i = 1usize;
-    let mut brace_depth: usize = 1;
-    let mut bracket_depth: usize = 0;
-    let mut expect_key = true;
+    let mut d = Depth1::new(true);
     let mut top_timestamp: Option<String> = None;
     let mut row_ts_differs = false;
     let mut seen_subtype = false;
@@ -314,8 +270,8 @@ fn scan_usage_line_fast(trimmed: &[u8], check_top_forked: bool) -> Result<FastUs
             let str_end = i;
             i += 1;
 
-            if brace_depth == 1 && bracket_depth == 0 && expect_key {
-                expect_key = false;
+            if d.at_key() {
+                d.expect_key = false;
                 if has_escape {
                     return Err(());
                 }
@@ -392,7 +348,7 @@ fn scan_usage_line_fast(trimmed: &[u8], check_top_forked: bool) -> Result<FastUs
                         return Err(());
                     }
                 }
-            } else if brace_depth == 1 && bracket_depth == 0 && !has_escape {
+            } else if d.at_depth1() && !has_escape {
                 let key = &trimmed[str_start..str_end];
                 if key == b"timestamp" || (check_top_forked && key == b"forkedFrom") {
                     // Corrupt depth-1 `"timestamp":` or `"forkedFrom":`
@@ -412,59 +368,36 @@ fn scan_usage_line_fast(trimmed: &[u8], check_top_forked: bool) -> Result<FastUs
         if c >= 0x80 {
             return Err(());
         }
-        match c {
-            b'{' => {
-                brace_depth += 1;
+        match d.step(c) {
+            Depth1Step::Continue => i += 1,
+            Depth1Step::Closed => {
                 i += 1;
-            }
-            b'}' => {
-                brace_depth -= 1;
-                i += 1;
-                if brace_depth == 0 {
-                    if bracket_depth != 0 || i != len {
-                        return Err(());
-                    }
-                    if seen_top_forked {
-                        return Ok(FastUsageLine::Forked);
-                    }
-                    if top_timestamp.is_none() {
-                        row_ts_differs = contains_bytes_anchored(trimmed, b"\"timestamp\"", 3);
-                    } else if row_ts_differs && trimmed.len() <= FORK_PARSE_UTF8_BOUND {
-                        // When a nested `"timestamp"` precedes the top-level
-                        // one and the line can fall within JS's 64 KiB UTF-16
-                        // parse threshold (at most 3 UTF-8 bytes per UTF-16
-                        // code unit), JS `parseLineTolerant` rejects syntax
-                        // errors elsewhere on the line and falls back to
-                        // `lastTsFallback`. Verify full JSON syntax so corrupt
-                        // lines defer to JS instead of diverging on endTs.
-                        let mut vp = JsonParser::new(trimmed);
-                        vp.skip_value(0)?;
-                        vp.ensure_eof()?;
-                    }
-                    return Ok(FastUsageLine::NonTelemetry {
-                        top_timestamp,
-                        row_ts_differs,
-                    });
-                }
-            }
-            b'[' => {
-                bracket_depth += 1;
-                i += 1;
-            }
-            b']' => {
-                if bracket_depth == 0 {
+                if !d.clean_close(i, len) {
                     return Err(());
                 }
-                bracket_depth -= 1;
-                i += 1;
+                if seen_top_forked {
+                    return Ok(FastUsageLine::Forked);
+                }
+                if top_timestamp.is_none() {
+                    row_ts_differs = contains_bytes_anchored(trimmed, b"\"timestamp\"", 3);
+                } else if row_ts_differs && trimmed.len() <= FORK_PARSE_UTF8_BOUND {
+                    // When a nested `"timestamp"` precedes the top-level
+                    // one and the line can fall within JS's 64 KiB UTF-16
+                    // parse threshold (at most 3 UTF-8 bytes per UTF-16
+                    // code unit), JS `parseLineTolerant` rejects syntax
+                    // errors elsewhere on the line and falls back to
+                    // `lastTsFallback`. Verify full JSON syntax so corrupt
+                    // lines defer to JS instead of diverging on endTs.
+                    let mut vp = JsonParser::new(trimmed);
+                    vp.skip_value(0)?;
+                    vp.ensure_eof()?;
+                }
+                return Ok(FastUsageLine::NonTelemetry {
+                    top_timestamp,
+                    row_ts_differs,
+                });
             }
-            b',' if brace_depth == 1 && bracket_depth == 0 => {
-                expect_key = true;
-                i += 1;
-            }
-            _ => {
-                i += 1;
-            }
+            Depth1Step::Malformed => return Err(()),
         }
     }
     Err(())
@@ -2491,6 +2424,135 @@ pub(crate) fn cmd_summarize_usage(
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn depth1_rejects_bracket_open_at_root_close_usage() {
+        // `clean_close` must require bracket == 0: a root object closed while a
+        // bracket is still open is malformed, and JS falls back on it.
+        assert!(scan_usage_line_fast(br#"{"a":[1}"#, false).is_err());
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom":"p","a":[1}"#),
+            ForkCheck::Fallback
+        ));
+    }
+
+    #[test]
+    fn depth1_rejects_stray_close_bracket_usage() {
+        // A `]` with no bracket open must bail rather than underflow the depth.
+        // The fork fixture keeps the key's framing valid and re-opens a bracket
+        // afterwards, so a wrapping decrement would land back at zero and pass
+        // `clean_close` — only the stray-`]` guard rejects this line.
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom":"p","a"]:[1}"#),
+            ForkCheck::Fallback
+        ));
+        assert!(scan_usage_line_fast(br#"{"a"]:[}"#, false).is_err());
+    }
+
+    #[test]
+    fn depth1_rejects_stray_close_bracket_without_reopen_usage() {
+        // The fixtures above re-open a bracket, so `clean_close` rejects them
+        // even when the stray-`]` bail is skipped instead of underflowing.
+        // With no bracket left open the walk reaches a clean close, so only
+        // the bail itself rejects these lines.
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom":"p","a"]:1}"#),
+            ForkCheck::Fallback
+        ));
+        assert!(scan_usage_line_fast(br#"{"a"]:1}"#, false).is_err());
+    }
+
+    #[test]
+    fn shared_string_scan_skips_the_escaped_byte_usage() {
+        // An escaped quote inside a value must not close the token: skipping
+        // only the backslash would read it as the closing quote and desync
+        // every later token on the line. Pinned through both callers of the
+        // shared scan — since #19618 the usage walk has its own scan, so a
+        // fixture routed only through it would leave the helper unpinned.
+        assert!(matches!(
+            line_fork_check(br#"{"text":"a\"b","forkedFrom":"p"}"#),
+            ForkCheck::Forked
+        ));
+        assert_eq!(
+            scan_usage_line_fast(br#"{"type":"user","text":"a\"b","timestamp":"t"}"#, false),
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: Some("t".to_string()),
+                row_ts_differs: false,
+            })
+        );
+    }
+
+    #[test]
+    fn shared_scan_callers_pin_none_mapping_and_key_consumption_usage() {
+        // The two callers of the shared scan each wire two things the helper
+        // cannot pin for them: what an unterminated string maps to, and the
+        // key-consumption reset. Without these a `None => Forked` / `None =>
+        // true` mapping, or a dropped reset, keeps the whole suite green.
+        assert!(matches!(
+            line_fork_check(br#"{"forkedFrom":"p","x":"y}"#),
+            ForkCheck::Fallback
+        ));
+        // A value that spells a key must not be read as one: the reset is what
+        // disarms key position after the preceding key was consumed.
+        assert!(matches!(
+            line_fork_check(br#"{"text":"forkedFrom","forkedFrom":"p"}"#),
+            ForkCheck::Forked
+        ));
+    }
+
+    #[test]
+    fn comma_only_arms_a_key_at_depth_one() {
+        // A comma inside a nested object must not arm key position: the
+        // depth-1 `"timestamp"` that follows a missing comma has to stay a
+        // non-key string and fall back, not be parsed as a top-level key.
+        assert!(
+            scan_usage_line_fast(br#"{"payload":{"a":1,"b":2} "timestamp":"t"}"#, false).is_err()
+        );
+    }
+
+    #[test]
+    fn depth_one_excludes_strings_inside_a_top_level_array() {
+        // `at_depth1` must require bracket == 0 as well as brace == 1: a
+        // `"timestamp"` string sitting inside a top-level array is not a
+        // depth-1 token, so it must not reach the corrupt-key fallback.
+        assert!(scan_usage_line_fast(br#"{"a":["timestamp":1]}"#, false).is_ok());
+    }
+
+    #[test]
+    fn key_position_requires_depth_one_not_a_nested_open() {
+        // `expect_key` stays armed across `{` and `[`, so `at_key` must test the
+        // depth itself: a key-shaped token inside a nested open is not a
+        // top-level key. Both of its depth conjuncts are load-bearing here.
+        assert!(matches!(
+            line_fork_check(br#"{[,"forkedFrom":"p"]}"#),
+            ForkCheck::Fallback
+        ));
+        assert_eq!(
+            scan_usage_line_fast(br#"{{"timestamp":"t"}}"#, false),
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: None,
+                row_ts_differs: true,
+            })
+        );
+        assert_eq!(
+            scan_usage_line_fast(br#"{"a":1,["timestamp":"t"]}"#, false),
+            Ok(FastUsageLine::NonTelemetry {
+                top_timestamp: None,
+                row_ts_differs: true,
+            })
+        );
+    }
+
+    #[test]
+    fn comma_inside_a_top_level_array_does_not_arm_a_key() {
+        // The comma arm needs its bracket conjunct as well as its brace one:
+        // a comma inside a top-level array must not arm key position, or the
+        // missing-comma `"timestamp"` after the array would be parsed as a
+        // top-level key instead of falling back.
+        assert!(
+            scan_usage_line_fast(br#"{"a":["x","y"] "timestamp":"t"}"#, false).is_err()
+        );
+    }
+
     use super::*;
     use crate::test_support::RecordingWriter;
 

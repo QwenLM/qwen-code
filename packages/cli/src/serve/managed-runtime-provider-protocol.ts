@@ -31,7 +31,7 @@ import { isShellResultDisplay } from '@qwen-code/qwen-code-core/utils/shell-resu
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { ToolConfirmationPayload } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { ManagedToolConfirmationPhase } from '@qwen-code/qwen-code-core/tools/managed-tool-runtime.js';
-import { managedToolResponseMediaBytes } from '../acp-integration/managed-tool-media.js';
+import { managedToolResponseMediaBytes } from '@qwen-code/serve/support/acp-integration/managed-tool-media.js';
 
 export const MANAGED_RUNTIME_PROVIDER_PROTOCOL = 'managed-runtime-provider/1';
 export const MAX_PROVIDER_INLINE_MEDIA_BASE64_BYTES = 768 * 1024;

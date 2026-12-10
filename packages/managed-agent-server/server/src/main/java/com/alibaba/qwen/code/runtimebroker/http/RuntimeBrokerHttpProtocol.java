@@ -52,6 +52,9 @@ import java.util.function.Function;
  */
 final class RuntimeBrokerHttpProtocol implements AutoCloseable {
     static final String ROUTE_PREFIX = "/internal/runtime-broker/v1";
+    /** The routes that admit or start a tool call; reads and controls of one are ordinary requests. */
+    private static final Set<String> EXECUTION_ROUTES = Set.of(ROUTE_PREFIX + "/executions",
+            ROUTE_PREFIX + "/executions:prepare", ROUTE_PREFIX + "/executions/{id}:start");
     private static final int MAXIMUM_REQUEST_BYTES = 8 * 1024 * 1024;
     private static final int MAXIMUM_HTTP_THREADS = 32;
     private static final int MAXIMUM_QUEUED_REQUESTS = 64;
@@ -84,9 +87,7 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
 
     void accept(BrokerHttpExchange exchange) {
         String route = requestRoute(exchange);
-        String spanName = route.startsWith(ROUTE_PREFIX + "/executions")
-                ? "managed_agent.runtime.tool_execute"
-                : "managed_agent.runtime.broker_request";
+        String spanName = spanName(exchange.getRequestMethod(), route);
         TraceContext current = tracer.currentContext().orElse(null);
         TraceContext parent = current != null
                 ? current : tracer.extract(exchange::getRequestHeader);
@@ -1117,6 +1118,12 @@ final class RuntimeBrokerHttpProtocol implements AutoCloseable {
         } finally {
             exchange.close();
         }
+    }
+
+    static String spanName(String method, String route) {
+        return "POST".equals(method) && EXECUTION_ROUTES.contains(route)
+                ? "managed_agent.runtime.tool_execute"
+                : "managed_agent.runtime.broker_request";
     }
 
     /** A malformed URI only loses its route label here; handle() authorizes and answers the request. */

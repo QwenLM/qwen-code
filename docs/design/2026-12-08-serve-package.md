@@ -6,7 +6,8 @@ Status: in progress, tracked in #19476. Done: the boundary check
 (`scripts/check-serve-boundary.mjs`) and its rules for moved modules (#19509);
 the split of the argument parser out of `packages/cli/src/config/config.ts`
 (#19477); the package with its first module (#19498); nine modules of
-`runtime/` (#19537). In progress: block L, moving leaf modules in batches. The
+`runtime/` (#19537). In progress: block L, moving leaf modules in batches, and
+block T, starting with the settings layer's references to the terminal UI. The
 rest is proposed.
 
 ## Problem
@@ -123,8 +124,9 @@ layer (block T) can be set up the same way.
 
 `acp-integration` keeps importing moved modules through the re-exports at their
 old paths. Its lint rule from #8084 rejects every specifier with a `serve`
-segment, `@qwen-code/serve/...` included, so importing the package from there
-first needs an exception for `support/`.
+segment but lets static imports and re-exports from `@qwen-code/serve/support/`
+through, so a module of `acp-integration` that serve needs moves like any other
+and leaves its re-export in that directory.
 
 ### Order of the work
 
@@ -164,7 +166,8 @@ cut along that line:
   package and its list of exceptions names CLI files only, and the package root
   needs builds of core's workspace dependencies, which the package's tests
   otherwise do without. A module that re-exports core's root, such as
-  `utils/deferred-core-runtime.ts`, stays until it is rewritten.
+  `utils/deferred-core-runtime.ts`, does not move: serve imports the module
+  of core that defines the symbol instead.
 - A third-party package that a moved module imports is declared in the
   package's manifest, at the version the CLI declares.
 - The pull request that moves a module also moves the CI paths that covered it,
