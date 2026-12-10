@@ -25,8 +25,7 @@ a tool call is replayed from the start.
 
 - A stream that keeps delivering content is not cut before a much higher
   ceiling.
-- A stream that keeps arriving but delivers little or no content from the
-  start is still cut, no later than today.
+- Detect stalls on streams that keep sending chunks with little or no content.
 - No stream that completes under today's 15-minute cap is cut by the change.
 - No new setting.
 
@@ -38,13 +37,11 @@ below); stopping a model that runs away while producing content.
 
 ### Two rules instead of one
 
-1. **Progress window (Chat Completions only).** Every 3000 characters of new
-   content must arrive within 15 minutes of upstream wait. The count restarts
-   as soon as it reaches 3000; a stream that spends 15 minutes of upstream
-   wait without reaching it is cut. The floor is about 3.3 characters per
-   second, and a stall is caught at most 15 minutes after the last progress,
-   whatever came before it. The window is as long as today's cap, so a stream
-   that completes under that cap never fills a window without completing.
+1. **Progress window (Chat Completions only).** On each chunk, add its content
+   to the window. Reaching 3000 characters starts a new window. If the count
+   is still below 3000 and the current window has accumulated at least
+   15 minutes of upstream wait, cut the stream on that chunk. A stream that
+   completes under the old cap still completes.
 2. **Ceiling (all wires).** The accumulated upstream wait may not exceed
    30 minutes (was 15).
 
@@ -56,20 +53,19 @@ the failure on the safe side: a field that is not counted would make a
 healthy stream look stalled. SSE comment lines never reach the guard; a
 stream that sends only those stays the idle watchdog's case.
 
-The window is checked only when a chunk arrives, after its characters are
-added. A stream that sends nothing is the idle watchdog's case, and a buffered
-argument that lands after a long silence (when a user raised the idle timeout)
-counts as the progress it is.
+The idle watchdog and total cap bound the wait for the next chunk. A late
+chunk can start a new window if its content brings the count to 3000. This
+allows buffered arguments to count when they arrive after a long silence.
 
-| Stream                               | Rate                | Today                  | With this change                     |
-| ------------------------------------ | ------------------- | ---------------------- | ------------------------------------ |
-| chunks without content               | 0 chars             | cut at 15 min          | cut at 15 min                        |
-| #8597-style drip                     | ~2 chars/s          | cut at 15 min          | cut 15 min after the last 3000 chars |
-| content first, then a drip           | —                   | cut at 15 min          | cut 15 min after the drip starts     |
-| very slow local model (~2 tokens/s)  | ~8 chars/s          | cut at 15 min          | passes until 30 min                  |
-| cloud model, reasoning and arguments | hundreds of chars/s | cut at 15 min          | passes until 30 min                  |
-| any stream that completes by 15 min  | —                   | completes              | completes                            |
-| nothing at all                       | —                   | idle watchdog at 240 s | idle watchdog at 240 s, unchanged    |
+| Stream                               | Rate                | Today                  | With this change                          |
+| ------------------------------------ | ------------------- | ---------------------- | ----------------------------------------- |
+| chunks without content               | 0 chars             | cut at 15 min          | cut on the first chunk at or after 15 min |
+| #8597-style incremental drip         | ~2 chars/s          | cut at 15 min          | cut on the first chunk at or after 15 min |
+| content first, then a drip           | —                   | cut at 15 min          | same check from the last window reset     |
+| very slow local model (~2 tokens/s)  | ~8 chars/s          | cut at 15 min          | passes until 30 min                       |
+| cloud model, reasoning and arguments | hundreds of chars/s | cut at 15 min          | passes until 30 min                       |
+| any stream that completes by 15 min  | —                   | completes              | completes                                 |
+| nothing at all                       | —                   | idle watchdog at 240 s | idle watchdog at 240 s, unchanged         |
 
 ### Wires
 
@@ -85,21 +81,19 @@ guard, now 30 minutes.
 (default 1800000). `0` turns off both the ceiling and the progress window. The
 window length and the character floor are constants.
 
-A window cut raises the same `StreamLifetimeExceededError` (`ETIMEDOUT`) with
-the character count, so retries, classification and telemetry are unchanged;
-the CLI recognises stream timeouts by code, not by text. Its message says the
-stream delivered N characters of new content in its last 15 minutes and that
-`QWEN_STREAM_MAX_LIFETIME_MS=0` turns the check off; raising the variable does
-not change the window.
+A window cut raises `StreamLifetimeExceededError` (`ETIMEDOUT`). The message
+reports the character count for the window and shows how to disable the check
+with `QWEN_STREAM_MAX_LIFETIME_MS=0`.
 
 ## Risks
 
 - **Longer worst case per request.** A stream timeout gets two retries, so a
   request that runs into the ceiling every time can take 3 × 30 minutes
   (today 3 × 15).
-- **A stall after real progress is caught later than today.** A stream that
-  produced content for a while and then stalls is cut 15 minutes after its
-  last progress, not 15 minutes after it started; the ceiling bounds it.
+- **A stall can be caught later than the old cap.** Even with no progress, a
+  stream can pass 15 minutes while waiting for its next chunk. Reaching 3000
+  characters starts a new window, which can also delay detection. The idle
+  watchdog and total cap bound the wait.
 - A model that runs away while producing content, for example inside a tool
   argument that now streams (#18528), passes every window and ends only at
   `max_tokens` or the 30-minute ceiling, per attempt.
@@ -111,13 +105,11 @@ not change the window.
 
 ## Validation
 
-Unit tests on the shared guard through the Chat pipeline: content-less chunks
-and a slow drip are cut at the window; content followed by a drip is cut one
-window after the drip starts; a content-less stream that completes just
-before 15 minutes completes; a steady stream passes the old 15-minute mark and
-stops at the ceiling; a long silence followed by one large chunk passes; `0`
-disables both; the chunk counter counts every content field. The Anthropic
-wire keeps the ceiling only.
+Chat pipeline unit tests cover empty chunks and an incremental drip,
+including after a window reset. They also cover a sparse stream completing
+before 15 minutes, steady output reaching the new cap, a large chunk after
+a long silence, the `0` setting, and the chunk content counter. The
+Anthropic test covers its new default cap.
 
 End to end against a mock (default guards): content-less chunks, a drip, and a
 steady stream that finishes after 16 minutes, on the latest release and on
