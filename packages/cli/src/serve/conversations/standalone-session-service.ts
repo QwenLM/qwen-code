@@ -34,6 +34,7 @@ import {
 } from '@qwen-code/acp-bridge/status';
 import {
   isScheduledTaskRunSource,
+  isWorkspaceSubSessionSourceType,
   STANDALONE_SESSION_SOURCE_TYPE,
 } from '@qwen-code/acp-bridge/sessionSource';
 import {
@@ -2337,7 +2338,8 @@ export class StandaloneSessionService {
               requiredPersistence === 'legacy' &&
               existing.sourceId === undefined &&
               (existing.sourceType === undefined ||
-                existing.sourceType === 'default') &&
+                existing.sourceType === 'default' ||
+                isWorkspaceSubSessionSourceType(existing.sourceType)) &&
               normalizeSessionIdForLookup(existing.parentSessionId ?? '') ===
                 normalizeSessionIdForLookup(
                   durable.source.metadata.parentSessionId ?? '',

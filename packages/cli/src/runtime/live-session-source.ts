@@ -4,7 +4,10 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { STANDALONE_SESSION_SOURCE_TYPE } from '@qwen-code/acp-bridge/sessionSource';
+import {
+  isWorkspaceSubSessionSourceType,
+  STANDALONE_SESSION_SOURCE_TYPE,
+} from '@qwen-code/acp-bridge/sessionSource';
 import { normalizeSessionIdForLookup } from '../config/session-id.js';
 
 export const LIVE_SESSION_SOURCE_PREFIX = 'realtime_voice:';
@@ -180,7 +183,11 @@ export async function readLoadableConversationSession(
     };
   }
 
-  if (metadata.sourceType !== undefined || metadata.sourceId !== undefined) {
+  if (
+    (metadata.sourceType !== undefined &&
+      !isWorkspaceSubSessionSourceType(metadata.sourceType)) ||
+    metadata.sourceId !== undefined
+  ) {
     return undefined;
   }
 
