@@ -10,6 +10,7 @@ import * as path from 'node:path';
 import lockfile from 'proper-lockfile';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
+  acquireManagedNpmVersionLease,
   DEFAULT_MANAGED_NPM_MIN_AGE_MS,
   pruneManagedNpmUpdateVersions,
 } from './managed-npm-update.js';
@@ -195,5 +196,99 @@ describe('pruneManagedNpmUpdateVersions', () => {
     expect(res.kept).toBe(1);
     expect(fs.existsSync(v2)).toBe(true);
     expect(fs.existsSync(path.join(externalVictim, 'keep.txt'))).toBe(true);
+  });
+
+  it('protects versions referenced by live cross-process leases and sweeps dead leases', async () => {
+    const root = mkTempRoot();
+    const launcherRoot = path.join(root, LAUNCHER_ID);
+    const versionsDir = path.join(launcherRoot, 'versions');
+    const leasesDir = path.join(launcherRoot, 'leases');
+    fs.mkdirSync(versionsDir, { recursive: true });
+    fs.mkdirSync(leasesDir, { recursive: true });
+    const oldDate = new Date(Date.now() - 10 * DAY_MS);
+    const v1 = writeVersion(versionsDir, '0.29.1', oldDate);
+    writeVersion(versionsDir, '0.29.2', oldDate);
+    writeVersion(versionsDir, '0.29.3', oldDate);
+    fs.writeFileSync(
+      path.join(launcherRoot, 'active.json'),
+      JSON.stringify({ version: '0.29.3' }),
+    );
+
+    // Live lease for an older version outside newest-1 and grace window.
+    fs.writeFileSync(
+      path.join(leasesDir, `${process.pid}.json`),
+      JSON.stringify({ version: '0.29.1', pid: process.pid }),
+    );
+    // Dead lease should be swept.
+    const deadLeasePath = path.join(leasesDir, '99999999.json');
+    fs.writeFileSync(
+      deadLeasePath,
+      JSON.stringify({ version: '0.29.2', pid: 99999999 }),
+    );
+
+    const preview = await pruneManagedNpmUpdateVersions({
+      updateRoot: root,
+      keepVersions: 1,
+      minAgeMs: 0,
+      dryRun: true,
+      pinned: null,
+    });
+    expect(preview.removed).toBe(1);
+    expect(preview.removedVersions).toEqual(['0.29.2']);
+    expect(fs.existsSync(v1)).toBe(true);
+    expect(fs.existsSync(deadLeasePath)).toBe(true);
+
+    const actual = await pruneManagedNpmUpdateVersions({
+      updateRoot: root,
+      keepVersions: 1,
+      minAgeMs: 0,
+      dryRun: false,
+      pinned: null,
+    });
+    expect(actual.removed).toBe(1);
+    expect(fs.existsSync(v1)).toBe(true);
+    expect(fs.existsSync(deadLeasePath)).toBe(false);
+  });
+
+  it('fails closed on corrupt live lease files and supports acquire/release', async () => {
+    const root = mkTempRoot();
+    const launcherRoot = path.join(root, LAUNCHER_ID);
+    const versionsDir = path.join(launcherRoot, 'versions');
+    const leasesDir = path.join(launcherRoot, 'leases');
+    fs.mkdirSync(versionsDir, { recursive: true });
+    fs.mkdirSync(leasesDir, { recursive: true });
+    const oldDate = new Date(Date.now() - 10 * DAY_MS);
+    const v1 = writeVersion(versionsDir, '0.29.1', oldDate);
+    writeVersion(versionsDir, '0.29.2', oldDate);
+    fs.writeFileSync(
+      path.join(launcherRoot, 'active.json'),
+      JSON.stringify({ version: '0.29.2' }),
+    );
+    fs.writeFileSync(path.join(leasesDir, `${process.pid}.json`), '{broken');
+
+    const blocked = await pruneManagedNpmUpdateVersions({
+      updateRoot: root,
+      keepVersions: 1,
+      minAgeMs: 0,
+      pinned: null,
+    });
+    expect(blocked.removed).toBe(0);
+    expect(fs.existsSync(v1)).toBe(true);
+
+    fs.writeFileSync(
+      path.join(leasesDir, `${process.pid}.json`),
+      JSON.stringify({ version: '0.29.1' }),
+    );
+    const lease = await acquireManagedNpmVersionLease({
+      updateRoot: root,
+      launcherId: LAUNCHER_ID,
+      version: '0.29.1',
+      registerExitHandler: false,
+    });
+    expect(lease).not.toBeNull();
+    expect(lease!.version).toBe('0.29.1');
+    expect(fs.existsSync(lease!.leasePath)).toBe(true);
+    await lease!.release();
+    expect(fs.existsSync(lease!.leasePath)).toBe(false);
   });
 });

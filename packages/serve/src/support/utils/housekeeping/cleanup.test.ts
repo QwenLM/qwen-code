@@ -710,4 +710,13 @@ describe('cleanupOldDebugLogs', () => {
     });
     expect(fs.existsSync(oldSessionDir)).toBe(true);
   });
+
+  it('clamps oversized retention periods and defends against non-finite nowMs', () => {
+    const clamped = getCutoffDate(1e18, 1_000_000);
+    expect(clamped.getTime()).toBe(-8_640_000_000_000_000);
+    expect(Number.isFinite(getCutoffDate(30, Number.NaN).getTime())).toBe(true);
+    expect(
+      Number.isFinite(getCutoffDate(30, Number.POSITIVE_INFINITY).getTime()),
+    ).toBe(true);
+  });
 });

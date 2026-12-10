@@ -41,8 +41,12 @@ import {
 } from './daemon-memory-pressure.js';
 import {
   buildDiskPressureIssueMessage,
+  DEFAULT_DISK_PRESSURE_THRESHOLDS,
+  sampleDaemonDiskPressure,
   type DaemonDiskPressureSnapshot,
 } from './daemon-disk-pressure.js';
+import { resolveDaemonLogBaseDir } from './daemon-logger.js';
+import * as path from 'node:path';
 import type { DaemonHousekeepingSnapshot } from './daemon-housekeeping.js';
 import { isLoopbackBind } from './loopback-binds.js';
 import type { RateLimiterInstance, RateLimitTier } from './rate-limit.js';
@@ -193,6 +197,35 @@ export function summarizeDaemonDiskPressure(
         }
       : {}),
   };
+}
+
+/**
+ * Lightweight cold-bootstrap disk status sampler that stays inside the serve
+ * fast-path bundle (zero settings/housekeeping imports).
+ */
+export async function sampleBootstrapDaemonDiskStatus(
+  boundWorkspace: string,
+  hostedHarness: boolean,
+  runtimeOutputDir?: string,
+): Promise<
+  { disk: DaemonDiskPressureSnapshot; issue?: DaemonStatusIssue } | undefined
+> {
+  if (hostedHarness) return undefined;
+  try {
+    const qwenHome = path.dirname(
+      resolveDaemonLogBaseDir(runtimeOutputDir, boundWorkspace),
+    );
+    const disk = await sampleDaemonDiskPressure(
+      [
+        { path: qwenHome, label: 'qwenHome' },
+        { path: boundWorkspace, label: 'workspace' },
+      ],
+      DEFAULT_DISK_PRESSURE_THRESHOLDS,
+    );
+    return summarizeDaemonDiskPressure(disk);
+  } catch {
+    return undefined;
+  }
 }
 
 export interface DaemonStatusNativeScanner {

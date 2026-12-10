@@ -1664,6 +1664,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'daemon.runtime.channelWorker': '通道 Worker',
   'daemon.runtime.channelWorkerRestarts': 'Worker 重啟次數',
   'daemon.runtime.memory': '記憶體 (RSS / 堆)',
+  'daemon.runtime.disk': '磁碟 (已用 / 可用)',
   'daemon.transport.title': '傳輸',
   'daemon.transport.restSse': 'REST SSE 流',
   'daemon.transport.acpDisabled': 'ACP 傳輸未啟用',

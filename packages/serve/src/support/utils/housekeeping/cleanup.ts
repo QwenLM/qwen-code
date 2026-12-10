@@ -144,9 +144,10 @@ export function getCutoffDate(
   cleanupPeriodDays: number,
   nowMs: number = Date.now(),
 ): Date {
+  const safeNowMs = Number.isFinite(nowMs) ? nowMs : Date.now();
   const periodMs =
     cleanupPeriodDays > 0 ? cleanupPeriodDays * MS_PER_DAY : MS_PER_HOUR;
-  return new Date(Math.max(nowMs - periodMs, MIN_DATE_MS));
+  return new Date(Math.max(safeNowMs - periodMs, MIN_DATE_MS));
 }
 
 // Shared session-dir sweeper: removes immediate child dirs of `root` whose

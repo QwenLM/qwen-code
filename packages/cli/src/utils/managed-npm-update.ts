@@ -10,9 +10,10 @@ import {
   nativePlatformPackageName,
   resolveNativePlatformPackageRoot,
 } from '@qwen-code/qwen-code-core/utils/native-platform-package.js';
+import { DEFAULT_MANAGED_NPM_KEEP_VERSIONS } from '@qwen-code/serve/support/config/serve-cleanup-defaults.js';
 import { measurePathBytes } from '@qwen-code/serve/support/utils/housekeeping/cleanup.js';
 import { execFile, execFileSync, spawn } from 'node:child_process';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
@@ -640,10 +641,162 @@ export async function cleanupManagedNpmUpdate(
     .catch(() => {});
 }
 
-export const DEFAULT_MANAGED_NPM_KEEP_VERSIONS = 2;
+export { DEFAULT_MANAGED_NPM_KEEP_VERSIONS };
 export const DEFAULT_MANAGED_NPM_MIN_AGE_MS = 24 * 60 * 60 * 1000;
 const LAUNCHER_ID_RE = /^[0-9a-f]{16}$/;
 const ORPHAN_STAGING_RE = /^\.(.+)-([1-9]\d*)-[A-Za-z0-9]{6}$/;
+const LEASE_FILE_RE = /^([1-9]\d*)\.json$/;
+const LEASES_DIR_NAME = 'leases';
+
+export interface ManagedNpmVersionLease {
+  leasePath: string;
+  version: string;
+  release: () => Promise<void>;
+}
+
+export interface AcquireManagedNpmVersionLeaseOptions {
+  updateRoot?: string;
+  launcherId?: string;
+  version?: string;
+  pid?: number;
+  registerExitHandler?: boolean;
+}
+
+function readPinnedLauncherInfo(): {
+  launcherId: string;
+  version: string;
+  updateRoot?: string;
+} | null {
+  const raw = process.env['QWEN_CODE_MANAGED_NPM_PIN'];
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as {
+      bootstrap?: unknown;
+      version?: unknown;
+      updateRoot?: unknown;
+    };
+    if (
+      typeof parsed.bootstrap !== 'string' ||
+      typeof parsed.version !== 'string' ||
+      semver.valid(parsed.version) !== parsed.version
+    ) {
+      return null;
+    }
+    let resolvedBootstrap = parsed.bootstrap;
+    try {
+      resolvedBootstrap = fs.realpathSync(parsed.bootstrap);
+    } catch {
+      // Fall back to the recorded bootstrap string if the entry moved.
+    }
+    return {
+      launcherId: launcherId(resolvedBootstrap),
+      version: parsed.version,
+      ...(typeof parsed.updateRoot === 'string' && parsed.updateRoot.length > 0
+        ? { updateRoot: parsed.updateRoot }
+        : {}),
+    };
+  } catch {
+    return null;
+  }
+}
+
+/**
+ * Registers a per-PID lease file under `<updateRoot>/<launcherId>/leases/<pid>.json`
+ * so concurrent `pruneManagedNpmUpdateVersions` passes in another process keep
+ * this process's running managed version even if it stays alive past 24h and
+ * falls outside the newest-N window.
+ */
+export async function acquireManagedNpmVersionLease(
+  options: AcquireManagedNpmVersionLeaseOptions = {},
+): Promise<ManagedNpmVersionLease | null> {
+  const pin =
+    options.launcherId && options.version
+      ? {
+          launcherId: options.launcherId,
+          version: options.version,
+          updateRoot: options.updateRoot,
+        }
+      : readPinnedLauncherInfo();
+  if (
+    !pin ||
+    !LAUNCHER_ID_RE.test(pin.launcherId) ||
+    semver.valid(pin.version) !== pin.version
+  ) {
+    return null;
+  }
+
+  const pid =
+    typeof options.pid === 'number' &&
+    Number.isInteger(options.pid) &&
+    options.pid > 0
+      ? options.pid
+      : process.pid;
+  const updateRoot =
+    options.updateRoot ??
+    pin.updateRoot ??
+    process.env['QWEN_CODE_MANAGED_NPM_ROOT'] ??
+    path.join(Storage.getGlobalQwenDir(), 'updates', 'npm');
+  const leasesDir = path.join(updateRoot, pin.launcherId, LEASES_DIR_NAME);
+  const leasePath = path.join(leasesDir, `${pid}.json`);
+  const tmpPath = path.join(
+    leasesDir,
+    `.tmp-${pid}-${randomBytes(4).toString('hex')}`,
+  );
+
+  try {
+    await fsPromises.mkdir(leasesDir, { recursive: true, mode: 0o700 });
+    const payload = JSON.stringify({
+      version: pin.version,
+      pid,
+      startedAt: new Date().toISOString(),
+    });
+    await fsPromises.writeFile(tmpPath, payload, { mode: 0o600 });
+    await fsPromises.rename(tmpPath, leasePath);
+  } catch (error) {
+    await fsPromises.unlink(tmpPath).catch(() => {});
+    debugLogger.debug(`Failed to write managed npm version lease:`, error);
+    return null;
+  }
+
+  let released = false;
+  const onExit = () => {
+    if (released) return;
+    released = true;
+    try {
+      fs.unlinkSync(leasePath);
+    } catch {
+      // Best-effort exit cleanup; dead-PID leases are swept during prune.
+    }
+  };
+  if (options.registerExitHandler !== false) {
+    process.once('exit', onExit);
+  }
+
+  return {
+    leasePath,
+    version: pin.version,
+    release: async () => {
+      if (released) return;
+      released = true;
+      if (options.registerExitHandler !== false) {
+        process.off('exit', onExit);
+      }
+      await fsPromises.unlink(leasePath).catch(() => {});
+    },
+  };
+}
+
+let processLeasePromise: Promise<ManagedNpmVersionLease | null> | undefined;
+
+/**
+ * Ensures the current process holds at most one managed npm version lease.
+ */
+export function ensureProcessManagedNpmVersionLease(): Promise<ManagedNpmVersionLease | null> {
+  if (!processLeasePromise) {
+    processLeasePromise = acquireManagedNpmVersionLease().catch(() => null);
+  }
+  return processLeasePromise;
+}
 
 export interface PruneManagedNpmUpdatesOptions {
   /** Managed npm updates root; defaults to `QWEN_CODE_MANAGED_NPM_ROOT` or `~/.qwen/updates/npm`. */
@@ -684,33 +837,95 @@ function readPinnedLauncherVersion(): {
   launcherId: string;
   version: string;
 } | null {
-  const raw = process.env['QWEN_CODE_MANAGED_NPM_PIN'];
-  if (!raw) return null;
+  const info = readPinnedLauncherInfo();
+  if (!info) return null;
+  return { launcherId: info.launcherId, version: info.version };
+}
+
+async function readActiveLeasesForPrune(
+  realLauncherRoot: string,
+  dryRun: boolean,
+): Promise<{ status: 'ok'; versions: string[] } | { status: 'unreadable' }> {
+  const leasesDir = path.join(realLauncherRoot, LEASES_DIR_NAME);
+  let dirStat: fs.Stats;
   try {
-    const parsed = JSON.parse(raw) as {
-      bootstrap?: unknown;
-      version?: unknown;
-    };
-    if (
-      typeof parsed.bootstrap !== 'string' ||
-      typeof parsed.version !== 'string' ||
-      semver.valid(parsed.version) !== parsed.version
-    ) {
-      return null;
+    dirStat = await fsPromises.lstat(leasesDir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { status: 'ok', versions: [] };
     }
-    let resolvedBootstrap = parsed.bootstrap;
-    try {
-      resolvedBootstrap = fs.realpathSync(parsed.bootstrap);
-    } catch {
-      // Fall back to the recorded bootstrap string if the entry moved.
-    }
-    return {
-      launcherId: launcherId(resolvedBootstrap),
-      version: parsed.version,
-    };
-  } catch {
-    return null;
+    return { status: 'unreadable' };
   }
+  if (!dirStat.isDirectory() || dirStat.isSymbolicLink()) {
+    return { status: 'ok', versions: [] };
+  }
+  let realLeasesDir: string;
+  try {
+    realLeasesDir = await fsPromises.realpath(leasesDir);
+  } catch {
+    return { status: 'unreadable' };
+  }
+  if (!isStrictlyWithin(realLauncherRoot, realLeasesDir)) {
+    return { status: 'ok', versions: [] };
+  }
+
+  let entries: fs.Dirent[];
+  try {
+    entries = await fsPromises.readdir(realLeasesDir, { withFileTypes: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { status: 'ok', versions: [] };
+    }
+    return { status: 'unreadable' };
+  }
+
+  const versions: string[] = [];
+  for (const entry of entries) {
+    if (!entry.isFile() || entry.isSymbolicLink()) continue;
+    const match = LEASE_FILE_RE.exec(entry.name);
+    if (!match) continue;
+    const leasePath = path.join(realLeasesDir, entry.name);
+    let realLeasePath: string;
+    try {
+      realLeasePath = await fsPromises.realpath(leasePath);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      return { status: 'unreadable' };
+    }
+    if (!isStrictlyWithin(realLeasesDir, realLeasePath)) {
+      continue;
+    }
+
+    if (processDoesNotExist(match[1])) {
+      if (!dryRun) {
+        await fsPromises.unlink(realLeasePath).catch(() => {});
+      }
+      continue;
+    }
+
+    let raw: string;
+    try {
+      raw = await fsPromises.readFile(realLeasePath, 'utf8');
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
+      return { status: 'unreadable' };
+    }
+    try {
+      const parsed = JSON.parse(raw) as { version?: unknown };
+      if (
+        typeof parsed.version === 'string' &&
+        semver.valid(parsed.version) === parsed.version
+      ) {
+        versions.push(parsed.version);
+      } else {
+        return { status: 'unreadable' };
+      }
+    } catch {
+      return { status: 'unreadable' };
+    }
+  }
+
+  return { status: 'ok', versions };
 }
 
 async function readActiveVersionForPrune(
@@ -901,6 +1116,17 @@ export async function pruneManagedNpmUpdateVersions(
         continue;
       }
 
+      const leasesRead = await readActiveLeasesForPrune(
+        realLauncherRoot,
+        dryRun,
+      );
+      if (leasesRead.status === 'unreadable') {
+        debugLogger.warn(
+          `Skipping managed npm update prune for ${launcherEntry.name}: unreadable live lease`,
+        );
+        continue;
+      }
+
       let entries: fs.Dirent[];
       try {
         entries = await fsPromises.readdir(realVersionsDir, {
@@ -964,6 +1190,9 @@ export async function pruneManagedNpmUpdateVersions(
       }
       if (pinned && pinned.launcherId === launcherEntry.name) {
         protectedVersions.add(pinned.version);
+      }
+      for (const leasedVersion of leasesRead.versions) {
+        protectedVersions.add(leasedVersion);
       }
 
       for (const version of validVersions) {

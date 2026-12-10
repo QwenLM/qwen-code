@@ -31,6 +31,7 @@ import {
 } from '@qwen-code/serve/support/utils/housekeeping/cleanup.js';
 import { runThrottledOnce } from '@qwen-code/serve/support/utils/housekeeping/throttledOnce.js';
 import { msSinceLastInteraction } from '../../utils/housekeeping/lastInteractionAt.js';
+import { ensureProcessManagedNpmVersionLease } from '../../utils/managed-npm-update.js';
 
 const debugLogger = createDebugLogger('HOUSEKEEPING');
 
@@ -92,6 +93,7 @@ export function startBackgroundHousekeeping(
 ): void {
   if (started) return;
   started = true;
+  void ensureProcessManagedNpmVersionLease();
   void scheduleFirstPass(config, settings).catch((err) => {
     // Defense in depth: if scheduleFirstPass rejects (currently it can't —
     // its only await is wrapped in needsCatchUp's try/catch — but future
@@ -236,6 +238,7 @@ export function startNonInteractiveOpenAILogHousekeeping(
   settings: LoadedSettings,
 ): void {
   if (nonInteractiveStopping) return;
+  void ensureProcessManagedNpmVersionLease();
 
   sessionIdContext.exit(() => {
     try {

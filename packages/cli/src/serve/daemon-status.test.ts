@@ -29,6 +29,7 @@ import type {
 import { DeviceFlowRegistry } from './auth/device-flow.js';
 import {
   buildDaemonStatusResponse,
+  sampleBootstrapDaemonDiskStatus,
   sseMaxConnections,
   type BuildDaemonStatusOptions,
   type DaemonMetricsBucket,
@@ -3323,5 +3324,23 @@ describe('daemon disk pressure and housekeeping status projection', () => {
         message: expect.stringContaining('qwen daemon cleanup'),
       }),
     ]);
+  });
+
+  it('samples cold bootstrap disk status without settings imports and skips hosted-harness', async () => {
+    const tempRoot = fs.mkdtempSync(path.join(tmpdir(), 'qwen-boot-disk-'));
+    try {
+      expect(
+        await sampleBootstrapDaemonDiskStatus(tempRoot, true),
+      ).toBeUndefined();
+      const sampled = await sampleBootstrapDaemonDiskStatus(
+        tempRoot,
+        false,
+        tempRoot,
+      );
+      expect(sampled?.disk).toBeDefined();
+      expect(Array.isArray(sampled!.disk.mounts)).toBe(true);
+    } finally {
+      fs.rmSync(tempRoot, { recursive: true, force: true });
+    }
   });
 });

@@ -3782,4 +3782,56 @@ describe('DaemonStatusDialog', () => {
     expect(container.textContent).toContain('GET /full-only');
     expect(container.textContent).not.toContain('GET /poll-fresh');
   });
+
+  it('renders the disk readout from runtime.disk on Overview', () => {
+    summaryState = { report: undefined, loading: false, error: undefined };
+    fullState = {
+      report: {
+        ...summaryReport,
+        detail: 'full',
+        generatedAt: '2026-12-10T12:00:00.000Z',
+        status: 'warning',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          disk: {
+            level: 'hard',
+            source: 'space',
+            sampledAt: '2026-12-10T12:00:00.000Z',
+            mounts: [
+              {
+                path: '/',
+                labels: ['qwenHome'],
+                level: 'hard',
+                source: 'space',
+                totalBytes: 100 * 1024 ** 3,
+                freeBytes: 4 * 1024 ** 3,
+                usedRatio: 0.96,
+                totalInodes: 1000,
+                freeInodes: 500,
+                inodeUsedRatio: 0.5,
+              },
+            ],
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(container.textContent).toContain('Disk (used / free)');
+    expect(container.textContent).toContain('96.0%');
+    expect(container.textContent).toContain('[hard]');
+  });
 });

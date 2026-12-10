@@ -6,21 +6,16 @@
 
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { Application, RequestHandler } from 'express';
+import { acquireManagedNpmVersionLease } from '../utils/managed-npm-update.js';
 import {
   createDaemonDiskPressureMonitor,
-  sampleDaemonDiskPressure,
   type DaemonDiskPressureSnapshot,
   type DaemonDiskTarget,
 } from './daemon-disk-pressure.js';
 import {
   createDaemonHousekeepingController,
-  resolveDaemonCleanupSettings,
   type DaemonHousekeepingSnapshot,
 } from './daemon-housekeeping.js';
-import {
-  summarizeDaemonDiskPressure,
-  type DaemonStatusIssue,
-} from './daemon-status.js';
 import { registerDaemonCleanupRoutes } from './routes/daemon-cleanup.js';
 import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
 import { registerDaemonUpdateRoutes } from './routes/daemon-update.js';
@@ -42,34 +37,6 @@ export interface RegisterDaemonControlRoutesOptions
   restartForUpdate?: (launcher: string) => Promise<void>;
   mutate: (opts?: { strict?: boolean }) => RequestHandler;
   serveAppLifecycle: ServeAppLifecycleController;
-}
-
-/**
- * Samples disk pressure for the cold bootstrap `/daemon/status` response so
- * both status response builders stay aligned even if the runtime fails to boot
- * due to a full disk.
- */
-export async function sampleBootstrapDaemonDiskPressure(
-  boundWorkspace: string,
-  hostedHarness: boolean,
-): Promise<
-  { disk: DaemonDiskPressureSnapshot; issue?: DaemonStatusIssue } | undefined
-> {
-  if (hostedHarness) return undefined;
-  try {
-    const thresholds =
-      resolveDaemonCleanupSettings(boundWorkspace).diskPressure;
-    const snapshot = await sampleDaemonDiskPressure(
-      [
-        { path: Storage.getGlobalQwenDir(), label: 'qwenHome' },
-        { path: boundWorkspace, label: 'workspace' },
-      ],
-      thresholds,
-    );
-    return summarizeDaemonDiskPressure(snapshot);
-  } catch {
-    return undefined;
-  }
 }
 
 export function registerDaemonControlRoutes(
@@ -140,6 +107,8 @@ export function registerDaemonControlRoutes(
     mutate,
   });
 
+  const versionLeasePromise = acquireManagedNpmVersionLease().catch(() => null);
+
   const handle: DaemonMaintenanceHandle = {
     getDiskPressureSnapshot: () => diskMonitor.snapshot(),
     getHousekeepingSnapshot: () => housekeeping.getStatus(),
@@ -147,9 +116,11 @@ export function registerDaemonControlRoutes(
       let pending: Promise<void> | undefined;
       return (): Promise<void> => {
         if (!pending) {
-          pending = Promise.all([diskMonitor.stop(), housekeeping.stop()]).then(
-            () => undefined,
-          );
+          pending = Promise.all([
+            diskMonitor.stop(),
+            housekeeping.stop(),
+            versionLeasePromise.then((lease) => lease?.release()),
+          ]).then(() => undefined);
         }
         return pending;
       };

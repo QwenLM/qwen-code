@@ -7,6 +7,14 @@
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import type { StatsFs } from 'node:fs';
+import {
+  DEFAULT_DISK_PRESSURE_CRITICAL_FREE_GB,
+  DEFAULT_DISK_PRESSURE_CRITICAL_USED_PERCENT,
+  DEFAULT_DISK_PRESSURE_HARD_FREE_GB,
+  DEFAULT_DISK_PRESSURE_HARD_USED_PERCENT,
+  DEFAULT_DISK_PRESSURE_SOFT_FREE_GB,
+  DEFAULT_DISK_PRESSURE_SOFT_USED_PERCENT,
+} from '@qwen-code/serve/support/config/serve-cleanup-defaults.js';
 
 export type DaemonDiskPressureLevel = 'normal' | 'soft' | 'hard' | 'critical';
 export type DaemonDiskPressureSource = 'space' | 'inodes' | 'unknown';
@@ -15,15 +23,15 @@ const BYTES_PER_GIB = 1024 * 1024 * 1024;
 export const DEFAULT_DISK_SAMPLE_INTERVAL_MS = 5 * 60 * 1000;
 
 export const DEFAULT_DISK_PRESSURE_THRESHOLDS: DaemonDiskPressureThresholds = {
-  softUsedRatio: 0.85,
-  hardUsedRatio: 0.92,
-  criticalUsedRatio: 0.97,
+  softUsedRatio: DEFAULT_DISK_PRESSURE_SOFT_USED_PERCENT / 100,
+  hardUsedRatio: DEFAULT_DISK_PRESSURE_HARD_USED_PERCENT / 100,
+  criticalUsedRatio: DEFAULT_DISK_PRESSURE_CRITICAL_USED_PERCENT / 100,
   softInodeUsedRatio: 0.85,
   hardInodeUsedRatio: 0.9,
   criticalInodeUsedRatio: 0.95,
-  softFreeBytes: 10 * BYTES_PER_GIB,
-  hardFreeBytes: 5 * BYTES_PER_GIB,
-  criticalFreeBytes: 2 * BYTES_PER_GIB,
+  softFreeBytes: DEFAULT_DISK_PRESSURE_SOFT_FREE_GB * BYTES_PER_GIB,
+  hardFreeBytes: DEFAULT_DISK_PRESSURE_HARD_FREE_GB * BYTES_PER_GIB,
+  criticalFreeBytes: DEFAULT_DISK_PRESSURE_CRITICAL_FREE_GB * BYTES_PER_GIB,
 };
 
 export interface DaemonDiskPressureThresholds {

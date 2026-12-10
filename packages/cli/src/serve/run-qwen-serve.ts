@@ -244,6 +244,7 @@ import {
   positiveFiniteOrNull,
   pushChannelRestoreIssues,
   resolveWriterIdleBudgetMs,
+  sampleBootstrapDaemonDiskStatus,
   sseListenerCapsForStatus,
   sseMaxConnections,
   summarizeNativeScannerHealth,
@@ -253,7 +254,6 @@ import {
   type DaemonStartupSnapshot,
   type DaemonStatusResponse,
 } from './daemon-status.js';
-import { sampleBootstrapDaemonDiskPressure } from './daemon-maintenance.js';
 import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { getSseOccupancy } from './sse-occupancy.js';
 import {
@@ -2977,7 +2977,7 @@ function createBootstrapServeApp(input: {
     if (nativeScannerStatus?.issue) {
       issues.push(nativeScannerStatus.issue);
     }
-    const diskStatus = await sampleBootstrapDaemonDiskPressure(
+    const diskStatus = await sampleBootstrapDaemonDiskStatus(
       boundWorkspace,
       opts.profile === 'hosted-harness',
     );

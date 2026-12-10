@@ -12,9 +12,15 @@ import {
   cleanupEmptyProjectDirs,
   DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
 } from '@qwen-code/qwen-code-core/services/project-dir-cleanup.js';
-import { cleanupStaleAgentWorktrees } from '@qwen-code/qwen-code-core/services/worktreeCleanup.js';
+import { cleanupStaleAgentWorktreesWithStats } from '@qwen-code/qwen-code-core/services/worktreeCleanup.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { cleanupOldToolResults } from '@qwen-code/qwen-code-core/utils/toolResultCleanup.js';
+import {
+  DEFAULT_CLEANUP_PERIOD_DAYS,
+  DEFAULT_MANAGED_NPM_KEEP_VERSIONS,
+  DEFAULT_SERVE_CLEANUP_INTERVAL_HOURS,
+  DEFAULT_STALE_AGENT_WORKTREE_DAYS,
+} from '@qwen-code/serve/support/config/serve-cleanup-defaults.js';
 import { isValidSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import {
   cleanupOldDebugLogs,
@@ -24,10 +30,7 @@ import {
 } from '@qwen-code/serve/support/utils/housekeeping/cleanup.js';
 import { runThrottledOnce } from '@qwen-code/serve/support/utils/housekeeping/throttledOnce.js';
 import { loadSettings } from '../config/settings.js';
-import {
-  DEFAULT_MANAGED_NPM_KEEP_VERSIONS,
-  pruneManagedNpmUpdateVersions,
-} from '../utils/managed-npm-update.js';
+import { pruneManagedNpmUpdateVersions } from '../utils/managed-npm-update.js';
 import {
   DEFAULT_DISK_PRESSURE_THRESHOLDS,
   resolveDiskPressureThresholds,
@@ -49,9 +52,6 @@ const debugLogger = createDebugLogger('DAEMON_HOUSEKEEPING');
 
 const MS_PER_HOUR = 60 * 60 * 1000;
 const MS_PER_DAY = 24 * MS_PER_HOUR;
-const DEFAULT_CLEANUP_PERIOD_DAYS = 30;
-const DEFAULT_INTERVAL_HOURS = 6;
-const DEFAULT_STALE_AGENT_WORKTREE_DAYS = 7;
 const DEFAULT_TOOL_RESULT_MAX_AGE_MS = 24 * MS_PER_HOUR;
 const DEFAULT_STARTUP_DELAY_MS = 60 * 1000;
 const DEFAULT_PRESSURE_COOLDOWN_MS = 30 * 60 * 1000;
@@ -179,7 +179,7 @@ export function resolveDaemonCleanupSettings(
       Number.isFinite(cleanup.intervalHours) &&
       cleanup.intervalHours >= 1
         ? cleanup.intervalHours
-        : DEFAULT_INTERVAL_HOURS;
+        : DEFAULT_SERVE_CLEANUP_INTERVAL_HOURS;
     const cleanupPeriodDays =
       typeof merged.general?.cleanupPeriodDays === 'number' &&
       Number.isFinite(merged.general.cleanupPeriodDays)
@@ -206,13 +206,15 @@ export function resolveDaemonCleanupSettings(
       diskPressure: resolveDiskPressureThresholds(cleanup?.diskPressure),
     };
   } catch (error) {
+    // Fail-closed: if user/system settings cannot be loaded or parsed, disable
+    // automatic background deletion instead of falling back to enabled=true.
     debugLogger.warn(
-      'Failed to load serve.cleanup settings; using defaults:',
+      'Failed to load serve.cleanup settings; disabling automatic cleanup:',
       error,
     );
     return {
-      enabled: true,
-      intervalMs: DEFAULT_INTERVAL_HOURS * MS_PER_HOUR,
+      enabled: false,
+      intervalMs: DEFAULT_SERVE_CLEANUP_INTERVAL_HOURS * MS_PER_HOUR,
       cleanupPeriodDays: DEFAULT_CLEANUP_PERIOD_DAYS,
       keepUpdateVersions: DEFAULT_MANAGED_NPM_KEEP_VERSIONS,
       staleAgentWorktreeMs: DEFAULT_STALE_AGENT_WORKTREE_DAYS * MS_PER_DAY,
@@ -473,6 +475,7 @@ export function createDaemonHousekeepingController(
           case 'agent-worktrees': {
             const seenCwds = new Set<string>();
             let removed = 0;
+            let reclaimedBytes = 0;
             let errors = 0;
             for (const runtime of ctx.trustedRuntimes) {
               if (seenCwds.has(runtime.workspaceCwd)) continue;
@@ -485,14 +488,17 @@ export function createDaemonHousekeepingController(
                 } catch {
                   worktreeRoot = INVALID_WORKTREE_ROOT_SENTINEL;
                 }
-                removed += await cleanupStaleAgentWorktrees(
+                const stats = await cleanupStaleAgentWorktreesWithStats(
                   runtime.workspaceCwd,
                   {
                     cutoffMs: settings.staleAgentWorktreeMs,
                     worktreeRoot,
                     dryRun,
+                    measureBytes: true,
                   },
                 );
+                removed += stats.removed;
+                reclaimedBytes += stats.reclaimedBytes;
               } catch (err) {
                 errors++;
                 debugLogger.warn(
@@ -504,7 +510,7 @@ export function createDaemonHousekeepingController(
             reports.push({
               category,
               removed,
-              reclaimedBytes: 0,
+              reclaimedBytes,
               errors,
             });
             break;

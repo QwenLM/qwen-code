@@ -4,6 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import {
+  DEFAULT_DISK_PRESSURE_CRITICAL_FREE_GB,
+  DEFAULT_DISK_PRESSURE_CRITICAL_USED_PERCENT,
+  DEFAULT_DISK_PRESSURE_HARD_FREE_GB,
+  DEFAULT_DISK_PRESSURE_HARD_USED_PERCENT,
+  DEFAULT_DISK_PRESSURE_SOFT_FREE_GB,
+  DEFAULT_DISK_PRESSURE_SOFT_USED_PERCENT,
+  DEFAULT_MANAGED_NPM_KEEP_VERSIONS,
+  DEFAULT_SERVE_CLEANUP_INTERVAL_HOURS,
+  DEFAULT_STALE_AGENT_WORKTREE_DAYS,
+} from '@qwen-code/serve/support/config/serve-cleanup-defaults.js';
+
 export const SERVE_SESSION_PR_WATCH_SETTINGS = {
   type: 'object',
   label: 'Session PR Watch',
@@ -73,7 +85,7 @@ export const SERVE_CLEANUP_SETTINGS = {
       label: 'Cleanup Interval (Hours)',
       category: 'Advanced',
       requiresRestart: false,
-      default: 6,
+      default: DEFAULT_SERVE_CLEANUP_INTERVAL_HOURS,
       minimum: 1,
       description:
         'Hours between scheduled daemon housekeeping passes (minimum 1).',
@@ -84,7 +96,7 @@ export const SERVE_CLEANUP_SETTINGS = {
       label: 'Retained Managed Update Versions',
       category: 'Advanced',
       requiresRestart: false,
-      default: 2,
+      default: DEFAULT_MANAGED_NPM_KEEP_VERSIONS,
       minimum: 1,
       description:
         'Number of newest managed npm update versions to retain per launcher in addition to the active and pinned versions.',
@@ -95,7 +107,7 @@ export const SERVE_CLEANUP_SETTINGS = {
       label: 'Stale Agent Worktree Retention (Days)',
       category: 'Advanced',
       requiresRestart: false,
-      default: 7,
+      default: DEFAULT_STALE_AGENT_WORKTREE_DAYS,
       minimum: 1,
       description:
         'Age in days before clean, merged ephemeral agent-<7hex> worktrees are eligible for automatic removal by the daemon.',
@@ -116,7 +128,7 @@ export const SERVE_CLEANUP_SETTINGS = {
           label: 'Soft Disk Pressure Used (%)',
           category: 'Advanced',
           requiresRestart: false,
-          default: 85,
+          default: DEFAULT_DISK_PRESSURE_SOFT_USED_PERCENT,
           minimum: 50,
           maximum: 99,
           description:
@@ -128,7 +140,7 @@ export const SERVE_CLEANUP_SETTINGS = {
           label: 'Hard Disk Pressure Used (%)',
           category: 'Advanced',
           requiresRestart: false,
-          default: 92,
+          default: DEFAULT_DISK_PRESSURE_HARD_USED_PERCENT,
           minimum: 55,
           maximum: 99,
           description:
@@ -140,7 +152,7 @@ export const SERVE_CLEANUP_SETTINGS = {
           label: 'Critical Disk Pressure Used (%)',
           category: 'Advanced',
           requiresRestart: false,
-          default: 97,
+          default: DEFAULT_DISK_PRESSURE_CRITICAL_USED_PERCENT,
           minimum: 60,
           maximum: 99,
           description:
@@ -152,7 +164,7 @@ export const SERVE_CLEANUP_SETTINGS = {
           label: 'Soft Disk Pressure Free Floor (GiB)',
           category: 'Advanced',
           requiresRestart: false,
-          default: 10,
+          default: DEFAULT_DISK_PRESSURE_SOFT_FREE_GB,
           minimum: 0,
           description:
             'Free space floor in GiB for soft disk pressure on volumes larger than twice this floor (0 disables the absolute floor).',
@@ -163,7 +175,7 @@ export const SERVE_CLEANUP_SETTINGS = {
           label: 'Hard Disk Pressure Free Floor (GiB)',
           category: 'Advanced',
           requiresRestart: false,
-          default: 5,
+          default: DEFAULT_DISK_PRESSURE_HARD_FREE_GB,
           minimum: 0,
           description:
             'Free space floor in GiB for hard disk pressure on volumes larger than twice this floor (0 disables the absolute floor).',
@@ -174,7 +186,7 @@ export const SERVE_CLEANUP_SETTINGS = {
           label: 'Critical Disk Pressure Free Floor (GiB)',
           category: 'Advanced',
           requiresRestart: false,
-          default: 2,
+          default: DEFAULT_DISK_PRESSURE_CRITICAL_FREE_GB,
           minimum: 0,
           description:
             'Free space floor in GiB for critical disk pressure on volumes larger than twice this floor (0 disables the absolute floor).',

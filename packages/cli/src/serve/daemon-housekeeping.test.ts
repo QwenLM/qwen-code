@@ -16,6 +16,7 @@ import { DEFAULT_DISK_PRESSURE_THRESHOLDS } from './daemon-disk-pressure.js';
 import {
   createDaemonHousekeepingController,
   DaemonCleanupInProgressError,
+  resolveDaemonCleanupSettings,
   type ResolvedDaemonCleanupSettings,
 } from './daemon-housekeeping.js';
 import type {
@@ -377,7 +378,8 @@ describe('createDaemonHousekeepingController', () => {
         });
       git(['init', '-b', 'main']);
       fs.writeFileSync(path.join(repoDir, 'README.md'), 'hi\n');
-      git(['add', 'README.md']);
+      fs.writeFileSync(path.join(repoDir, 'payload.bin'), 'z'.repeat(2048));
+      git(['add', '.']);
       git(['commit', '--no-verify', '-m', 'init']);
       const wtDir = path.join(repoDir, '.qwen', 'worktrees', 'agent-deadbee');
       fs.mkdirSync(path.dirname(wtDir), { recursive: true });
@@ -419,6 +421,10 @@ describe('createDaemonHousekeepingController', () => {
       categories: ['agent-worktrees'],
     });
     expect(preview.categories[0]!.removed).toBe(1);
+    expect(preview.categories[0]!.reclaimedBytes).toBeGreaterThanOrEqual(2048);
+    expect(preview.totalReclaimedBytes).toBe(
+      preview.categories[0]!.reclaimedBytes,
+    );
     expect(fs.existsSync(trustedWt)).toBe(true);
     expect(fs.existsSync(untrustedWt)).toBe(true);
 
@@ -427,9 +433,18 @@ describe('createDaemonHousekeepingController', () => {
       categories: ['agent-worktrees'],
     });
     expect(actual.categories[0]!.removed).toBe(1);
+    expect(actual.categories[0]!.reclaimedBytes).toBe(
+      preview.categories[0]!.reclaimedBytes,
+    );
     expect(fs.existsSync(trustedWt)).toBe(false);
     expect(fs.existsSync(untrustedWt)).toBe(true);
 
     await controller.stop();
+  });
+
+  it('fails closed to enabled=false when user settings cannot be loaded', () => {
+    fs.writeFileSync(path.join(qwenHome, 'settings.json'), '{broken-json');
+    const resolved = resolveDaemonCleanupSettings(wsPrimary);
+    expect(resolved.enabled).toBe(false);
   });
 });

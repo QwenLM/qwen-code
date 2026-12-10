@@ -156,6 +156,18 @@ function formatPercent(value: number): string {
   return `${value.toFixed(value >= 100 || value === 0 ? 0 : 1)}%`;
 }
 
+function formatDaemonDiskSummary(
+  disk: NonNullable<DaemonStatusReport['runtime']['disk']>,
+): string | null {
+  const worst = disk.mounts[0];
+  if (!worst) return null;
+  const levelSuffix = disk.level !== 'normal' ? ` [${disk.level}]` : '';
+  if (disk.source === 'inodes' && worst.inodeUsedRatio !== null) {
+    return `${formatPercent(worst.inodeUsedRatio * 100)} inodes · ${formatBytes(worst.freeBytes)} / ${formatBytes(worst.totalBytes)}${levelSuffix}`;
+  }
+  return `${formatPercent(worst.usedRatio * 100)} (${formatBytes(worst.freeBytes)} / ${formatBytes(worst.totalBytes)})${levelSuffix}`;
+}
+
 function channelWorkerState(
   worker: DaemonStatusReport['runtime']['channelWorker'],
 ): string {
@@ -1655,6 +1667,12 @@ function DaemonStatusDialogInner({
                 runtime.process.heapUsed,
               )}`}
             />
+            {runtime.disk && formatDaemonDiskSummary(runtime.disk) && (
+              <Row
+                label={t('daemon.runtime.disk')}
+                value={formatDaemonDiskSummary(runtime.disk)!}
+              />
+            )}
             {liveLoadAdmission && (
               <Row
                 label={overloadCopy.runtimeRowLabel}

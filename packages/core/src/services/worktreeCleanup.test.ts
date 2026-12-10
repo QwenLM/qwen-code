@@ -16,6 +16,7 @@ import {
 } from './gitWorktreeService.js';
 import {
   cleanupStaleAgentWorktrees,
+  cleanupStaleAgentWorktreesWithStats,
   STALE_WORKTREE_CUTOFF_MS,
   __test__,
 } from './worktreeCleanup.js';
@@ -660,6 +661,39 @@ describe('cleanupStaleAgentWorktrees', () => {
 
     expect(preview).toBe(1);
     await expect(fs.access(wtPath)).resolves.toBeUndefined();
+  });
+
+  it('measures reclaimed bytes without following symlinks in dryRun and real cleanup', async () => {
+    await fs.writeFile(path.join(repoRoot, 'payload.bin'), 'z'.repeat(4096));
+    execFileSync('git', ['add', 'payload.bin'], { cwd: repoRoot });
+    execFileSync('git', ['commit', '-q', '-m', 'payload', '--no-verify'], {
+      cwd: repoRoot,
+    });
+    const wtPath = await createAgentWorktree('agent-deadbee');
+    const payloadPath = path.join(wtPath, 'payload.bin');
+    const externalDir = await fs.mkdtemp(path.join(repoParent, 'external-'));
+    await fs.writeFile(path.join(externalDir, 'outside.bin'), 'y'.repeat(8192));
+    await fs.symlink(externalDir, path.join(wtPath, 'external-link'));
+    await agePastCutoff(wtPath);
+
+    const preview = await cleanupStaleAgentWorktreesWithStats(repoRoot, {
+      dryRun: true,
+      measureBytes: true,
+    });
+    expect(preview.removed).toBe(1);
+    expect(preview.reclaimedBytes).toBeGreaterThanOrEqual(4096);
+    expect(preview.reclaimedBytes).toBeLessThan(8192);
+    await expect(fs.access(payloadPath)).resolves.toBeUndefined();
+
+    const actual = await cleanupStaleAgentWorktreesWithStats(repoRoot, {
+      dryRun: false,
+      measureBytes: true,
+    });
+    expect(actual).toEqual(preview);
+    await expect(fs.access(wtPath)).rejects.toThrow();
+    await expect(
+      fs.access(path.join(externalDir, 'outside.bin')),
+    ).resolves.toBeUndefined();
   });
 });
 
