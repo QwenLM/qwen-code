@@ -8668,6 +8668,92 @@ describe('runNonInteractive', () => {
         expect(stdout).toContain('Answer');
       },
     );
+
+    it.each([
+      {
+        label:
+          'enables streaming dispatch when budget is unlimited (-1) and no Mod tool hooks are active',
+        maxToolCalls: -1,
+        hasModToolHooks: false,
+        expectStreamingEvent: true,
+      },
+      {
+        label: 'disables streaming dispatch when finite budget is 0',
+        maxToolCalls: 0,
+        hasModToolHooks: false,
+        expectStreamingEvent: false,
+      },
+      {
+        label: 'disables streaming dispatch when finite budget is positive (2)',
+        maxToolCalls: 2,
+        hasModToolHooks: false,
+        expectStreamingEvent: false,
+      },
+      {
+        label: 'disables streaming dispatch when Mod tool hooks are active',
+        maxToolCalls: -1,
+        hasModToolHooks: true,
+        expectStreamingEvent: false,
+      },
+    ])(
+      '$label',
+      async ({ maxToolCalls, hasModToolHooks, expectStreamingEvent }) => {
+        setupMetricsMock();
+        vi.mocked(mockConfig.getMaxToolCalls).mockReturnValue(maxToolCalls);
+        Object.assign(mockConfig, {
+          isEventBusAgentLoopEnabled: vi.fn(() => true),
+          isStreamingToolDispatchEnabled: vi.fn(() => true),
+          getSessionExecutionEngine: vi.fn(() => undefined),
+        });
+        const modSession = hasModToolHooks
+          ? ({
+              hasToolHooks: true,
+              toolCall: vi.fn(),
+              startTurn: vi.fn(() => ({
+                onText: vi.fn(),
+                onToolStart: vi.fn(),
+                onToolEnd: vi.fn(),
+                finish: vi.fn(),
+              })),
+            } as unknown as ModSession)
+          : undefined;
+        const publishSpy = vi.spyOn(LoopEventBus.prototype, 'publish');
+        mockLlmClient.sendMessageStream
+          .mockReturnValueOnce(
+            createStreamFromEvents([
+              {
+                type: LlmEventType.ToolCallRequest,
+                value: {
+                  callId: 'budget-gate-call',
+                  name: 'read_file',
+                  args: { file_path: '/tmp/a.txt' },
+                  isClientInitiated: false,
+                  prompt_id: 'prompt-streaming-budget',
+                  streamingReady: true,
+                },
+              },
+            ]),
+          )
+          .mockReturnValueOnce(answerStream());
+
+        await runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'Check budget gate',
+          'prompt-streaming-budget',
+          modSession ? { modSession } : undefined,
+        ).catch(() => undefined);
+
+        const publishedToolCallEvents = publishSpy.mock.calls.filter(
+          ([ev]) => ev.type === 'llm.tool_call',
+        );
+        if (expectStreamingEvent) {
+          expect(publishedToolCallEvents).toHaveLength(1);
+        } else {
+          expect(publishedToolCallEvents).toHaveLength(0);
+        }
+      },
+    );
   });
 
   describe('Mod turns', () => {

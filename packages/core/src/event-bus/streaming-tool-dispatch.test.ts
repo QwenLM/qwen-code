@@ -1797,4 +1797,243 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
     expect(observedAbort).toBe(false);
     expect(settledStatus).toBe('success');
   });
+
+  it('fails closed when hasHooksForEvent throws: zero early execution and normal end-of-stream settlement', async () => {
+    const { dir, fileA } = makeWorkspace();
+    let streamFinished = false;
+    let startedBeforeStreamEnd = 0;
+    let totalExecs = 0;
+
+    const readTool = new DelayedReadTool(
+      { getFileReadCache: () => new FileReadCache() } as unknown as Config,
+      {
+        onExecute: async () => {
+          totalExecs++;
+          if (!streamFinished) startedBeforeStreamEnd++;
+          return { llmContent: 'settled-after-stream', returnDisplay: 'ok' };
+        },
+      },
+    );
+    const config = makeTestConfig({
+      cwd: dir,
+      tools: new Map([[ToolNames.READ_FILE, readTool as never]]),
+      streamingEnabled: true,
+      hasHooksThrows: true,
+    });
+
+    const outputs: string[] = [];
+    const result = await runAgentLoop({
+      client: makeScriptedClient([
+        async function* () {
+          yield {
+            type: LlmEventType.ToolCallRequest,
+            value: makeRequest('hook-err-1', ToolNames.READ_FILE, {
+              file_path: fileA,
+            }),
+          };
+          await new Promise((r) => setTimeout(r, 30));
+          streamFinished = true;
+          return undefined;
+        },
+        emptyStream,
+      ]),
+      config,
+      signal: new AbortController().signal,
+      first: {
+        parts: [{ text: 'hooks throw' }],
+        promptId: 'p1',
+        options: { type: SendMessageType.UserQuery },
+      },
+      useEventBus: true,
+      host: {
+        onToolResult: ({ response }) => {
+          outputs.push(JSON.stringify(response.responseParts));
+        },
+      },
+    });
+
+    expect(result.reason).toBe('completed');
+    expect(startedBeforeStreamEnd).toBe(0);
+    expect(totalExecs).toBe(1);
+    expect(outputs[0]).toContain('settled-after-stream');
+  });
+
+  it('closes the leading prefix when the first call is non-authoritative so a trailing authoritative read does not jump ahead', async () => {
+    const { dir, fileA, fileB } = makeWorkspace();
+    let streamFinished = false;
+    let startedBeforeStreamEnd = 0;
+    const ran: string[] = [];
+
+    const readTool = new DelayedReadTool(
+      { getFileReadCache: () => new FileReadCache() } as unknown as Config,
+      {
+        onExecute: async ({ file_path }) => {
+          ran.push(file_path);
+          if (!streamFinished) startedBeforeStreamEnd++;
+          return { llmContent: `body:${file_path}`, returnDisplay: file_path };
+        },
+      },
+    );
+    const config = makeTestConfig({
+      cwd: dir,
+      tools: new Map([[ToolNames.READ_FILE, readTool as never]]),
+      streamingEnabled: true,
+    });
+
+    const result = await runAgentLoop({
+      client: makeScriptedClient([
+        async function* () {
+          yield {
+            type: LlmEventType.ToolCallRequest,
+            value: makeRequest(
+              'non-auth-1',
+              ToolNames.READ_FILE,
+              { file_path: fileA },
+              { streamingReady: undefined },
+            ),
+          };
+          yield {
+            type: LlmEventType.ToolCallRequest,
+            value: makeRequest(
+              'auth-2',
+              ToolNames.READ_FILE,
+              { file_path: fileB },
+              { streamingReady: true },
+            ),
+          };
+          await new Promise((r) => setTimeout(r, 30));
+          streamFinished = true;
+          return undefined;
+        },
+        emptyStream,
+      ]),
+      config,
+      signal: new AbortController().signal,
+      first: {
+        parts: [{ text: 'non-auth barrier' }],
+        promptId: 'p1',
+        options: { type: SendMessageType.UserQuery },
+      },
+      useEventBus: true,
+    });
+
+    expect(result.reason).toBe('completed');
+    expect(startedBeforeStreamEnd).toBe(0);
+    expect(ran).toEqual([fileA, fileB]);
+  });
+
+  it('does not clobber a newer non-staged recordRead on the same inode when an in-flight early read settles later', async () => {
+    const { dir, fileA } = makeWorkspace();
+    const fileReadCache = new FileReadCache();
+    const earlyStarted = deferred<void>();
+    const releaseEarly = deferred<void>();
+    let execCount = 0;
+
+    const partialEarlyTool = new (class extends BaseDeclarativeTool<
+      { file_path: string },
+      ToolResult
+    > {
+      constructor() {
+        super(
+          ToolNames.READ_FILE,
+          'ReadFile',
+          'Partial early read',
+          Kind.Read,
+          {
+            type: 'object',
+            properties: { file_path: { type: 'string' } },
+            required: ['file_path'],
+          },
+        );
+      }
+      protected createInvocation(params: {
+        file_path: string;
+      }): ToolInvocation<{ file_path: string }, ToolResult> {
+        return new (class extends BaseToolInvocation<
+          { file_path: string },
+          ToolResult
+        > {
+          override getDescription(): string {
+            return params.file_path;
+          }
+          override async getDefaultPermission() {
+            return 'allow' as const;
+          }
+          async execute(): Promise<ToolResult> {
+            execCount++;
+            earlyStarted.resolve();
+            await releaseEarly.promise;
+            fileReadCache.recordRead(
+              params.file_path,
+              statSync(params.file_path),
+              {
+                full: false,
+                cacheable: true,
+                range: { offset: 0, limit: 1 },
+              },
+            );
+            return { llmContent: 'early-partial', returnDisplay: 'partial' };
+          }
+        })(params);
+      }
+    })();
+
+    const config = makeTestConfig({
+      cwd: dir,
+      fileReadCache,
+      tools: new Map([[ToolNames.READ_FILE, partialEarlyTool as never]]),
+      streamingEnabled: true,
+    });
+
+    const runPromise = runAgentLoop({
+      client: makeScriptedClient([
+        async function* () {
+          yield {
+            type: LlmEventType.ToolCallRequest,
+            value: makeRequest('early-x', ToolNames.READ_FILE, {
+              file_path: fileA,
+            }),
+          };
+          await earlyStarted.promise;
+          return undefined;
+        },
+        emptyStream,
+      ]),
+      config,
+      signal: new AbortController().signal,
+      first: {
+        parts: [{ text: 'read-after-read' }],
+        promptId: 'p1',
+        options: { type: SendMessageType.UserQuery },
+      },
+      useEventBus: true,
+      scheduler: {
+        onToolExecutionStarted: () => {
+          // Fires right before claimPreDispatchedToolExecution -> awaitResult;
+          // queueMicrotask runs once claim has succeeded and awaitResult is
+          // suspended, simulating a newer normal full read before commit.
+          queueMicrotask(() => {
+            fileReadCache.recordRead(fileA, statSync(fileA), {
+              full: true,
+              cacheable: true,
+            });
+            releaseEarly.resolve();
+          });
+        },
+      },
+    });
+
+    const result = await runPromise;
+    expect(result.reason).toBe('completed');
+    // The in-flight early read was claimed (not re-run), yet its commit
+    // refused to clobber the newer non-staged full read on the same inode.
+    expect(execCount).toBe(1);
+    const live = fileReadCache.check(statSync(fileA));
+    expect(live.state).toBe('fresh');
+    if (live.state === 'fresh') {
+      expect(live.entry.lastReadWasFull).toBe(true);
+      expect(live.entry.readResidentInHistory).toBe(true);
+      expect(live.entry.lastReadRange).toBeUndefined();
+    }
+  });
 });

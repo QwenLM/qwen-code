@@ -853,5 +853,99 @@ describe('FileReadCache', () => {
         }
       }
     });
+
+    it('invalidates a stage when a newer non-staged recordRead updates the same inode without invalidating unrelated inodes', () => {
+      const localCache = new FileReadCache();
+      const statsXOld = makeStats({ ino: 701, mtimeMs: 1000, size: 100 });
+      const statsXNew = makeStats({ ino: 701, mtimeMs: 2000, size: 120 });
+      const statsY = makeStats({ ino: 702, mtimeMs: 1000, size: 50 });
+
+      const stageX = new FileReadCacheStage(localCache);
+      const stageY = new FileReadCacheStage(localCache);
+
+      runWithStagedFileReadCache(stageX, () => {
+        localCache.recordRead('/proj/x.ts', statsXOld, {
+          full: false,
+          cacheable: true,
+          range: { offset: 0, limit: 10 },
+        });
+      });
+      runWithStagedFileReadCache(stageY, () => {
+        localCache.recordRead('/proj/y.ts', statsY, {
+          full: true,
+          cacheable: true,
+        });
+      });
+
+      // A newer normal read of X records newer stats and full-read flags.
+      localCache.recordRead('/proj/x.ts', statsXNew, {
+        full: true,
+        cacheable: true,
+      });
+
+      // Stage for X must reject commit so it cannot clobber the newer read.
+      expect(stageX.isValid()).toBe(false);
+      expect(stageX.commit()).toBe(false);
+      const liveX = localCache.check(statsXNew);
+      expect(liveX.state).toBe('fresh');
+      if (liveX.state === 'fresh') {
+        expect(liveX.entry.lastReadWasFull).toBe(true);
+        expect(liveX.entry.readResidentInHistory).toBe(true);
+        expect(liveX.entry.lastReadRange).toBeUndefined();
+      }
+
+      // Stage for unrelated inode Y must still be valid and commit cleanly.
+      expect(stageY.isValid()).toBe(true);
+      expect(stageY.commit()).toBe(true);
+      expect(localCache.check(statsY).state).toBe('fresh');
+    });
+
+    it('invalidates a stage when evictNotAccessedSince or FIFO eviction removes an entry', () => {
+      // 1. Time-based eviction
+      const cache1 = new FileReadCache();
+      const oldStats = makeStats({ ino: 801 });
+      const entry = cache1.recordRead('/proj/old.ts', oldStats, {
+        full: true,
+        cacheable: true,
+      });
+      entry.lastReadAt = Date.now() - 10 * 60 * 1000;
+
+      const stage1 = new FileReadCacheStage(cache1);
+      const targetStats = makeStats({ ino: 802 });
+      runWithStagedFileReadCache(stage1, () => {
+        cache1.recordRead('/proj/new.ts', targetStats, {
+          full: true,
+          cacheable: true,
+        });
+      });
+      expect(cache1.evictNotAccessedSince(5)).toBe(1);
+      expect(stage1.isValid()).toBe(false);
+      expect(stage1.commit()).toBe(false);
+      expect(cache1.check(targetStats).state).toBe('unknown');
+
+      // 2. FIFO eviction at MAX_ENTRIES (4096)
+      const cache2 = new FileReadCache();
+      for (let i = 1; i <= 4096; i++) {
+        cache2.recordRead(`/proj/f${i}.ts`, makeStats({ ino: 10_000 + i }), {
+          full: true,
+          cacheable: true,
+        });
+      }
+      const stage2 = new FileReadCacheStage(cache2);
+      const stagedStats = makeStats({ ino: 99_998 });
+      runWithStagedFileReadCache(stage2, () => {
+        cache2.recordRead('/proj/staged.ts', stagedStats, {
+          full: true,
+          cacheable: true,
+        });
+      });
+      // Inserting the 4097th entry triggers FIFO eviction of the oldest entry.
+      cache2.recordRead('/proj/overflow.ts', makeStats({ ino: 99_999 }), {
+        full: true,
+        cacheable: true,
+      });
+      expect(stage2.isValid()).toBe(false);
+      expect(stage2.commit()).toBe(false);
+    });
   });
 });

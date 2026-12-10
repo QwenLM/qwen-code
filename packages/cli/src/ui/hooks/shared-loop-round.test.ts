@@ -14,7 +14,6 @@ import {
   BaseDeclarativeTool,
   BaseToolInvocation,
   Config,
-  CoreToolScheduler,
   FileReadCache,
   Kind,
   SendMessageType,
@@ -30,7 +29,9 @@ import {
   createSchedulerExecutor,
   type AgentLoopToolExecutor,
 } from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import * as interactiveModSession from '../../services/interactive-mod-session.js';
 import {
+  startInkSharedLoopRound,
   startSharedLoopRound,
   type SharedLoopRoundOptions,
 } from './shared-loop-round.js';
@@ -397,8 +398,6 @@ describe('startSharedLoopRound streaming tool dispatch (ALS handoff + close clea
       expect(execCount).toBe(1);
       expect(JSON.stringify(batch.parts)).toContain('early-payload');
       expect(cache.check(statSync(fileA)).state).toBe('fresh');
-      // Sanity check CoreToolScheduler symbol was exercised.
-      expect(CoreToolScheduler).toBeDefined();
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
@@ -484,6 +483,95 @@ describe('startSharedLoopRound streaming tool dispatch (ALS handoff + close clea
       expect(cache.check(statSync(fileA)).state).toBe('unknown');
     } finally {
       rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('startInkSharedLoopRound dispatches early when Mod tool hooks are absent and stays on end-of-stream when active', async () => {
+    for (const hasToolHooks of [false, true]) {
+      const dir = mkdtempSync(join(tmpdir(), 'qwen-ink-round-stream-'));
+      const modSpy = vi
+        .spyOn(interactiveModSession, 'getInteractiveModSession')
+        .mockReturnValue(
+          hasToolHooks
+            ? ({
+                hasToolHooks: true,
+              } as unknown as interactiveModSession.InteractiveModSession)
+            : undefined,
+        );
+      try {
+        const fileA = join(dir, 'a.txt');
+        writeFileSync(fileA, 'hello', 'utf8');
+        const cache = new FileReadCache();
+        const realConfig = makeRealConfig(dir, cache);
+        let execCount = 0;
+        let streamDone = false;
+        let startedBeforeStreamDone = false;
+
+        const registry = new ToolRegistry(realConfig);
+        registry.registerTool(
+          new CountingReadTool(realConfig, async () => {
+            execCount++;
+            if (!streamDone) startedBeforeStreamDone = true;
+            return { llmContent: 'ink-payload', returnDisplay: 'ink' };
+          }),
+        );
+        vi.spyOn(realConfig, 'getToolRegistry').mockReturnValue(registry);
+
+        const client = {
+          sendMessageStream: vi.fn(async function* () {
+            yield {
+              type: 'tool_call_request',
+              value: {
+                callId: 'ink-c1',
+                providerCallId: 'ink-c1',
+                name: ToolNames.READ_FILE,
+                args: { file_path: fileA },
+                isClientInitiated: false,
+                prompt_id: 'p1',
+                streamingReady: true,
+              },
+            };
+            if (!hasToolHooks) {
+              await vi.waitFor(() => {
+                expect(execCount).toBe(1);
+              });
+            } else {
+              await new Promise((r) => setTimeout(r, 30));
+            }
+            streamDone = true;
+          }),
+          getHistoryToolCallFingerprints: () => new Map<string, string>(),
+          recordCompletedToolCall: vi.fn(),
+        } as unknown as LlmClient;
+
+        const signal = new AbortController().signal;
+        const shared = startInkSharedLoopRound({
+          client,
+          round: {
+            parts: [{ text: 'hi' }],
+            promptId: 'p1',
+            options: { type: SendMessageType.UserQuery },
+          },
+          config: realConfig,
+          signal,
+          toolSignal: signal,
+          onModelEvent: () => {},
+        });
+
+        await shared.model;
+        expect(startedBeforeStreamDone).toBe(!hasToolHooks);
+        const batch = await shared.runBatch({
+          executor: createSchedulerExecutor(realConfig, {}),
+          handled: new Map(),
+          responded: new Set(),
+          onToolResult: () => {},
+        });
+        expect(execCount).toBe(1);
+        expect(JSON.stringify(batch.parts)).toContain('ink-payload');
+      } finally {
+        modSpy.mockRestore();
+        rmSync(dir, { recursive: true, force: true });
+      }
     }
   });
 });

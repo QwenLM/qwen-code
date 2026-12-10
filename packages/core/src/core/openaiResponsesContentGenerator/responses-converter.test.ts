@@ -28,6 +28,8 @@ import {
 } from './responses-dialect.js';
 import { isFunctionCallStreamingReady } from '../streaming-tool-call-boundary.js';
 import { normalizeModelToolCallIds } from '../toolCallIdUtils.js';
+import { LlmEventType, Turn } from '../turn.js';
+import { StreamEventType, type LlmChat } from '../llm-chat.js';
 import type {
   ResponsesApiContentPart,
   ResponsesApiFunctionCallItem,
@@ -2717,5 +2719,73 @@ describe('streaming tool dispatch boundary marker on response.output_item.done',
         `${c.label} must not be marked streaming-ready`,
       ).toBe(false);
     }
+  });
+
+  it('propagates streamingReady through a real Turn for clean output_item.done calls and omits it for malformed calls', async () => {
+    const state = new ResponsesStreamState();
+    const cleanChunk = convertResponsesEventToGemini(
+      {
+        event: 'response.output_item.done',
+        data: {
+          output_index: 0,
+          item: {
+            type: 'function_call',
+            id: 'fc_turn_ok',
+            call_id: 'call_turn_ok',
+            name: 'read_file',
+            arguments: '{"file_path":"/tmp/ok.ts"}',
+          },
+        },
+      },
+      'gpt-5',
+      state,
+    );
+    const malformedChunk = convertResponsesEventToGemini(
+      {
+        event: 'response.output_item.done',
+        data: {
+          output_index: 1,
+          item: {
+            type: 'function_call',
+            id: 'fc_turn_bad',
+            call_id: 'call_turn_bad',
+            name: 'read_file',
+            arguments: '{"file_path":"/tmp/bad.ts"',
+          },
+        },
+      },
+      'gpt-5',
+      state,
+    );
+
+    const chat = {
+      sendMessageStream: async () =>
+        (async function* () {
+          if (cleanChunk) {
+            yield { type: StreamEventType.CHUNK, value: cleanChunk };
+          }
+          if (malformedChunk) {
+            yield { type: StreamEventType.CHUNK, value: malformedChunk };
+          }
+        })(),
+    } as unknown as LlmChat;
+
+    const turn = new Turn(chat, 'p-turn');
+    const requests = [];
+    for await (const event of turn.run(
+      'gpt-5',
+      [{ text: 'go' }],
+      new AbortController().signal,
+    )) {
+      if (event.type === LlmEventType.ToolCallRequest) {
+        requests.push(event.value);
+      }
+    }
+
+    expect(requests).toHaveLength(2);
+    expect(requests[0]?.callId).toBe('call_turn_ok');
+    expect(requests[0]?.streamingReady).toBe(true);
+    expect(requests[1]?.callId).toBe('call_turn_bad');
+    expect(requests[1]?.streamingReady).toBeUndefined();
   });
 });
