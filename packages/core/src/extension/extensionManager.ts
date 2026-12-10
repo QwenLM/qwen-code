@@ -139,6 +139,7 @@ import {
 import {
   collectDeclaredExtensionIds,
   collectWorkspaceManifestDiagnostics,
+  commitWorkspaceManifestDeclarationAndAdopt,
   findWorkspaceExtensionDeclaration,
   getWorkspaceExtensionsManifestPath,
   readWorkspaceExtensionsManifest,
@@ -149,7 +150,6 @@ import {
   resolveWorkspaceManifestActivationForName,
   setWorkspaceExtensionDeclarationEnabled,
   syncDeclaredWorkspaceExtensions,
-  upsertWorkspaceExtensionDeclaration,
   type WorkspaceExtensionDeclaration,
   type WorkspaceExtensionDiagnostic,
   type WorkspaceExtensionsManifest,
@@ -4288,30 +4288,6 @@ export class ExtensionManager {
     }
   }
 
-  private async commitWorkspaceManifestDeclaration(
-    initialActivation: PrepareExtensionInstallOptions['initialActivation'],
-    name: string,
-    declaration: WorkspaceExtensionDeclaration | null,
-  ): Promise<void> {
-    if (
-      !declaration ||
-      initialActivation.scope !== 'workspace' ||
-      initialActivation.skipManifestWrite ||
-      !this.isWorkspaceTrusted
-    ) {
-      return;
-    }
-    const updated = await upsertWorkspaceExtensionDeclaration(
-      initialActivation.workspacePath,
-      name,
-      declaration,
-    );
-    if (this.isCurrentTrustedWorkspace(initialActivation.workspacePath)) {
-      this.workspaceManifest = updated;
-      this.workspaceManifestError = undefined;
-    }
-  }
-
   async commitPreparedExtension(
     prepared: PreparedExtensionMutation,
     onCommitted?: ExtensionCommitCallback,
@@ -4379,8 +4355,10 @@ export class ExtensionManager {
           prepared.initialActivation,
           workspaceDeclaration,
         );
-        // Commit the artifact before writing the declaration: a failed commit
-        // must not replace a working declaration with a missing version.
+        // Commit the artifact without the declaration-owned mark: a failed
+        // commit must not replace a working declaration with a missing version,
+        // and a failed declaration write must not leave an unprunable owned
+        // slot. Adopt the slot only after the declaration write succeeds.
         snapshot = await this.extensionStore.commitArtifact({
           operation: prepared.operation,
           identity: prepared.identity,
@@ -4401,11 +4379,20 @@ export class ExtensionManager {
                   prepared.expectedArtifactGeneration ?? 0,
               }),
         });
-        await this.commitWorkspaceManifestDeclaration(
-          prepared.initialActivation,
-          prepared.identity.name,
-          workspaceDeclaration,
-        );
+        await commitWorkspaceManifestDeclarationAndAdopt({
+          store: this.extensionStore,
+          initialActivation: prepared.initialActivation,
+          isWorkspaceTrusted: this.isWorkspaceTrusted,
+          isCurrentWorkspace: (workspacePath) =>
+            this.isCurrentTrustedWorkspace(workspacePath),
+          identity: prepared.identity,
+          declaration: workspaceDeclaration,
+          onManifestUpdated: (manifest) => {
+            this.workspaceManifest = manifest;
+            this.workspaceManifestError = undefined;
+          },
+          isInUseError: (error) => error instanceof ExtensionStoreInUseError,
+        });
         prepared.commitGitCredential?.();
         prepared.gitCredentialActivated = true;
         prepared.settingsActivated = true;

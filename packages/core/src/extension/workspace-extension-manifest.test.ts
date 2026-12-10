@@ -764,6 +764,66 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     },
   );
 
+  it.skipIf(!arePermissionBitsEnforced())(
+    'reclaims the committed slot instead of leaving a declaration-owned orphan when a replacement declaration write fails',
+    async () => {
+      const { sourcesDir, wsMain, makeManager } = await setupHarness();
+      const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+      const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
+      const mgr = await makeManager(wsMain, true);
+      const v1 = await mgr.installExtension(
+        { type: 'local', source: srcV1 },
+        undefined,
+        undefined,
+        wsMain,
+        undefined,
+        {
+          scope: 'workspace',
+          workspacePath: wsMain,
+          versioned: true,
+          declarationOwned: true,
+        },
+      );
+
+      const qwenDir = path.join(wsMain, '.qwen');
+      await fs.chmod(qwenDir, 0o555);
+      try {
+        await expect(
+          mgr.installExtension(
+            { type: 'local', source: srcV2 },
+            undefined,
+            undefined,
+            wsMain,
+            undefined,
+            {
+              scope: 'workspace',
+              workspacePath: wsMain,
+              versioned: true,
+              declarationOwned: true,
+            },
+          ),
+        ).rejects.toThrow(/EACCES|permission denied/i);
+
+        // The failed declaration write must not leave the committed v2 slot
+        // declaration-owned: only v1 stays owned, and prune reclaims v2.
+        const ownedAfterFailure = Object.entries(
+          (await mgr.getExtensionStoreSnapshot()).extensions,
+        )
+          .filter(([, policy]) => policy.declarationOwned)
+          .map(([id]) => id);
+        expect(ownedAfterFailure).toEqual([v1.id]);
+
+        const pruneResult = await mgr.pruneUnusedVersions();
+        expect(pruneResult.pruned).toHaveLength(1);
+        expect(
+          Object.keys((await mgr.getExtensionStoreSnapshot()).extensions),
+        ).toEqual([v1.id]);
+      } finally {
+        await fs.chmod(qwenDir, 0o755);
+      }
+    },
+  );
+
   it('preserves an existing declaration when a replacement artifact commit fails', async () => {
     const { sourcesDir, wsMain, makeManager } = await setupHarness();
     const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');

@@ -639,7 +639,7 @@ export function resolveWorkspaceCommitDeclaration(
   declaration: WorkspaceExtensionDeclaration | null;
   commitActivation:
     | { scope: 'user' }
-    | { scope: 'workspace'; workspacePath: string; declarationOwned?: boolean };
+    | { scope: 'workspace'; workspacePath: string };
 } {
   const declaration =
     allowDeclaration &&
@@ -650,15 +650,82 @@ export function resolveWorkspaceCommitDeclaration(
           initialActivation.workspacePath,
         )
       : null;
+  // The owned mark is applied only after the declaration write succeeds, so
+  // the committed activation never carries it (see
+  // `commitWorkspaceManifestDeclarationAndAdopt`).
   const commitActivation =
     initialActivation.scope === 'workspace'
       ? {
           scope: 'workspace' as const,
           workspacePath: initialActivation.workspacePath,
-          ...(declaration ? { declarationOwned: true } : {}),
         }
       : { scope: 'user' as const };
   return { declaration, commitActivation };
+}
+
+/**
+ * Writes a workspace declaration after its artifact was committed, then marks
+ * the committed slot declaration-owned. A failed write clears the workspace
+ * activation so `pruneUnusedVersions` can reclaim the committed slot instead of
+ * leaving an unprunable declaration-owned orphan.
+ */
+export async function commitWorkspaceManifestDeclarationAndAdopt(params: {
+  store: {
+    markDeclarationOwned(identity: {
+      id: string;
+      name: string;
+    }): Promise<unknown>;
+    clearWorkspaceActivation(
+      identity: { id: string; name: string },
+      workspacePath: string,
+    ): Promise<unknown>;
+  };
+  initialActivation:
+    | { scope: 'user' }
+    | {
+        scope: 'workspace';
+        workspacePath: string;
+        skipManifestWrite?: boolean;
+      };
+  isWorkspaceTrusted: boolean;
+  isCurrentWorkspace: (workspacePath: string) => boolean;
+  identity: { id: string; name: string };
+  declaration: WorkspaceExtensionDeclaration | null;
+  onManifestUpdated: (manifest: WorkspaceExtensionsManifest) => void;
+  isInUseError: (error: unknown) => boolean;
+}): Promise<void> {
+  if (
+    !params.declaration ||
+    params.initialActivation.scope !== 'workspace' ||
+    params.initialActivation.skipManifestWrite ||
+    !params.isWorkspaceTrusted
+  ) {
+    return;
+  }
+  const workspacePath = params.initialActivation.workspacePath;
+  try {
+    const updated = await upsertWorkspaceExtensionDeclaration(
+      workspacePath,
+      params.identity.name,
+      params.declaration,
+    );
+    if (params.isCurrentWorkspace(workspacePath)) {
+      params.onManifestUpdated(updated);
+    }
+  } catch (error) {
+    await params.store
+      .clearWorkspaceActivation(params.identity, workspacePath)
+      .catch(() => undefined);
+    throw error;
+  }
+  try {
+    await params.store.markDeclarationOwned(params.identity);
+    await params.store.clearWorkspaceActivation(params.identity, workspacePath);
+  } catch (error) {
+    if (!params.isInUseError(error)) throw error;
+    // Another session holds a turn lease: keep the workspace override so prune
+    // cannot reclaim the slot before the next refresh adopts it.
+  }
 }
 
 export function resolveWorkspaceManifestActivation(
