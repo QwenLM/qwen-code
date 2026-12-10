@@ -56,6 +56,7 @@ import {
   verifyWorkerTlsTrust,
   waitForRuntimeStartingForShutdown,
 } from './run-qwen-serve.js';
+import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { countSseStream } from './sse-occupancy.js';
 import { isBrowserAutomationMcpAvailable } from './cdp-mcp-command.js';
 import * as nativeDirectoryPicker from './native-directory-picker.js';
@@ -19288,11 +19289,7 @@ describe('runQwenServe channel worker supervisor', () => {
     }
   });
 
-  it.skipIf(
-    !['x64-linux', 'arm64-linux', 'riscv64-linux', 'arm64-darwin'].includes(
-      `${process.arch}-${process.platform}`,
-    ),
-  )(
+  it.skipIf(!inspectSessionScannerHealth().sessionScanShipped)(
     'reports native degradation through the bootstrap daemon status with a disabled control',
     async () => {
       tmpDir = fs.realpathSync(
