@@ -12,6 +12,7 @@ import com.alibaba.qwen.code.runtimebroker.service.RuntimeBindingRegistry.Sessio
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -27,6 +28,7 @@ import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicInteger;
 
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.conflict;
+import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.isPublicationV3;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.requireOpen;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.safeStage;
 import static com.alibaba.qwen.code.runtimebroker.service.RuntimeBrokerSupport.unavailable;
@@ -495,11 +497,15 @@ final class SharedDispatchWait {
                 .findByExecutionCallId(prepared.getExecutionCallId());
         if (stranded != null && stranded.sameIdentity(prepared)
                 && stranded.getState() == ToolExecutionRecord.State.PREPARED) {
-            executionRepository.settlePrepared(stranded, Map.of(
-                    "executionStatus", "not_started",
-                    "responseParts", List.of(),
-                    "error", Map.of("type", errorType, "message", message)),
-                    clock.instant());
+            Map<String, Object> result = new LinkedHashMap<>();
+            result.put("executionStatus", "not_started");
+            result.put("responseParts", List.of());
+            if (stranded.getReference() != null
+                    && isPublicationV3(stranded.getReference())) {
+                result.put("capture", null);
+            }
+            result.put("error", Map.of("type", errorType, "message", message));
+            executionRepository.settlePrepared(stranded, result, clock.instant());
         }
     }
 }
