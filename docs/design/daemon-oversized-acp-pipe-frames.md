@@ -214,14 +214,19 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   it cannot consume local retention budget or evict an otherwise retained
   local snapshot by following valid JSON elsewhere.
 - Workflow directory `readdir` failures are reported at the daemon decision
-  point, with the directory and errno in its existing log. ENOENT/ENOTDIR stay
-  silent for ordinary absent-directory handling. No session-local error log
-  is promised for this daemon-level route.
+  point, with the directory and errno in its existing log. Each bridge reader
+  keeps a bounded map, capped like the history cache, of reported
+  `(directory, errno)` pairs: an unrecovered pair does not produce the same
+  warning on every poll, while another directory or error kind still reports.
+  A successful or missing-directory read re-arms that directory's warning.
+  ENOENT/ENOTDIR stay silent for ordinary absent-directory handling. No
+  session-local error log is promised for this daemon-level route.
 - The daemon samples the session entry **after** the `sessionTasks` round
   trip, so if `session/cd` changes the session cwd while that RPC is in flight,
   the local history read for this poll uses the updated cwd. If close deletes
-  the entry during the round trip, the entry captured for this request is the
-  fallback, rather than the unrelated bound workspace root.
+  or same-id session recreation replaces the entry during the round trip,
+  the request keeps its originally captured entry, including its later
+  in-place cwd updates, rather than adopting a different session's workspace.
 - The child ships at most `MAX_REPORTED_WORKFLOW_TOMBSTONES` (64) deletion
   tombstones per poll — the most recent ones, ordered by deletion sequence
   rather than Map insertion order (re-deleting a re-run id keeps its Map

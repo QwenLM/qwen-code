@@ -280,6 +280,7 @@ export function createSameHostBridgeOptions(
     string,
     { signature: string; tasks: ServeSessionWorkflowTaskStatus[] }
   >();
+  const workflowDirWarnings = new Map<string, string | undefined>();
 
   const readLocalTranscriptPage = async (
     req: BridgeSessionTranscriptPageRequest,
@@ -428,12 +429,27 @@ export function createSameHostBridgeOptions(
       ).getWorkflowRunsDir();
       const sig = await computeWorkflowDirSignature(dir, (error) => {
         const code = (error as NodeJS.ErrnoException).code;
+        if (
+          workflowDirWarnings.has(dir) &&
+          workflowDirWarnings.get(dir) === code
+        ) {
+          return;
+        }
+        if (
+          workflowDirWarnings.size >= MAX_WORKFLOW_HISTORY_CACHE_DIRS &&
+          !workflowDirWarnings.has(dir)
+        ) {
+          const oldest = workflowDirWarnings.keys().next().value;
+          if (oldest !== undefined) workflowDirWarnings.delete(oldest);
+        }
+        workflowDirWarnings.set(dir, code);
         daemonLog?.warn('skipping unreadable workflow dir', {
           directory: dir,
           ...(code ? { errno: code } : {}),
           error: error instanceof Error ? error.message : String(error),
         });
       });
+      if (sig.status !== 'error') workflowDirWarnings.delete(dir);
       if (sig.status === 'missing') {
         workflowHistoryCache.delete(dir);
         return [];

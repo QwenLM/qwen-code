@@ -93,6 +93,7 @@ import type {
 } from '@qwen-code/acp-bridge/status';
 import * as qwenCore from '@qwen-code/qwen-code-core';
 import * as serverModule from './server.js';
+import * as daemonLoggerModule from './daemon-logger.js';
 import * as sharedEnvKeysModule from '../config/shared-env-keys.js';
 import type { IdleAcpReclaimer } from './idle-acp-reclamation.js';
 import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
@@ -7595,6 +7596,94 @@ describe('runQwenServe paired execution engines', () => {
       createBridge.mockRestore();
     }
   }
+
+  it.skipIf(process.platform === 'win32')(
+    'propagates the daemon logger to every runtime workflow-history reader',
+    async () => {
+      tmpDir = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'qws-workflow-runtime-log-')),
+      );
+      const workspaces = {
+        primary: path.join(tmpDir, 'primary'),
+        secondary: path.join(tmpDir, 'secondary'),
+        added: path.join(tmpDir, 'added'),
+      };
+      delete process.env['QWEN_RUNTIME_DIR'];
+      vi.stubEnv('QWEN_HOME', path.join(tmpDir, 'qwen-home'));
+      const storageOf = (dir: string) => `${dir}-sessions`;
+      for (const dir of Object.values(workspaces)) {
+        fs.mkdirSync(path.join(dir, '.qwen'), { recursive: true });
+        fs.writeFileSync(
+          path.join(dir, '.qwen', 'settings.json'),
+          JSON.stringify({ advanced: { runtimeOutputDir: storageOf(dir) } }),
+        );
+      }
+      vi.spyOn(qwenCore, 'resolveTelemetrySettings').mockResolvedValue({
+        enabled: false,
+        sensitiveSpanAttributeMaxLength: 1024 * 1024,
+      });
+      vi.spyOn(
+        trustedFoldersRuntime,
+        'getWorkspaceTrustStatus',
+      ).mockReturnValue({
+        effective: { state: 'trusted' },
+      } as ReturnType<typeof trustedFoldersRuntime.getWorkspaceTrustStatus>);
+
+      const warnings: Array<{ directory?: unknown; errno?: unknown }> = [];
+      const originalInit = daemonLoggerModule.initDaemonLogger;
+      vi.spyOn(daemonLoggerModule, 'initDaemonLogger').mockImplementation(
+        async (options) => {
+          const logger = await originalInit(options);
+          const warn = logger.warn.bind(logger);
+          return {
+            ...logger,
+            warn: vi.fn((message: string, ctx?: Record<string, unknown>) => {
+              if (message === 'skipping unreadable workflow dir') {
+                warnings.push({
+                  directory: ctx?.['directory'],
+                  errno: ctx?.['errno'],
+                });
+              }
+              warn(message, ctx);
+            }),
+          };
+        },
+      );
+      const { options, scratchCwd } = await bootWorkspaceRuntimes(
+        tmpDir,
+        workspaces,
+        false,
+      );
+      for (const option of options) {
+        const workflowDir = new qwenCore.Storage(
+          option.boundWorkspace!,
+          option.artifactSnapshotRuntimeBaseDir,
+        ).getWorkflowRunsDir();
+        fs.mkdirSync(path.dirname(workflowDir), { recursive: true });
+        fs.symlinkSync(workflowDir, workflowDir, 'dir');
+        await expect(
+          option.readLocalWorkflowHistory!({
+            workspaceCwd: option.boundWorkspace!,
+            effectiveCwd: option.boundWorkspace!,
+            anchor: 'workspace',
+          }),
+        ).resolves.toEqual([]);
+        expect(warnings).toContainEqual({
+          directory: workflowDir,
+          errno: 'ELOOP',
+        });
+      }
+      expect(warnings).toHaveLength(options.length);
+      expect(options.map((option) => option.boundWorkspace)).toEqual(
+        [
+          workspaces.primary,
+          workspaces.secondary,
+          workspaces.added,
+          scratchCwd,
+        ].map(canonicalizeWorkspace),
+      );
+    },
+  );
 
   it('pairs the startup, added and scratch runtimes from their own factory and storage, changing nothing else', async () => {
     tmpDir = fs.realpathSync(

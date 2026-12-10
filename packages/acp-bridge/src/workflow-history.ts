@@ -69,8 +69,8 @@ export async function resolveSessionTasksStatus(params: {
       }) => Promise<ServeSessionWorkflowTaskStatus[]>)
     | undefined;
   /** Sampled after the round trip so an in-flight `session/cd` is reflected in
-   * the entry's cwd fields. If close removed the entry, the caller preserves
-   * its request-scoped entry rather than using an unrelated workspace. */
+   * the request's captured entry. A new entry registered under the same id
+   * must not replace that request's workspace during close/recreation. */
   lookupEntry: () =>
     | { workspaceCwd?: string; effectiveCwd?: string }
     | undefined;
