@@ -24406,7 +24406,13 @@ describe('runQwenServe channel worker supervisor', () => {
     }
   });
 
-  it('fails fast when an explicit port is held by a live qwen serve daemon', async () => {
+  it.each([
+    '127.0.0.1',
+    '0.0.0.0',
+    '[::]',
+    '[::ffff:127.0.0.1]',
+    '[::ffff:0.0.0.0]',
+  ])('fails fast for a live daemon at %s', async (holderHostname) => {
     tmpDir = fs.realpathSync(
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-port-holder-')),
     );
@@ -24425,8 +24431,8 @@ describe('runQwenServe channel worker supervisor', () => {
       v: 1,
       pid: process.pid,
       port: 4170,
-      hostname: '127.0.0.1',
-      url: 'http://127.0.0.1:4170',
+      hostname: holderHostname,
+      url: 'http://' + holderHostname + ':4170',
       workspaces: [tmpDir],
       primaryWorkspace: tmpDir,
       startedAt: maliciousStartedAt,
@@ -24514,9 +24520,29 @@ describe('runQwenServe channel worker supervisor', () => {
       preferred: false,
       holderHostname: '[::1]',
     },
+    {
+      reason: 'an IPv4 wildcard holder cannot occupy the IPv6 bind address',
+      verified: true,
+      preferred: false,
+      holderHostname: '0.0.0.0',
+      bindAddress: '::1',
+    },
+    {
+      reason:
+        'a mapped IPv4 wildcard holder cannot occupy the IPv6 bind address',
+      verified: true,
+      preferred: false,
+      holderHostname: '[::ffff:0.0.0.0]',
+      bindAddress: '::1',
+    },
   ])(
     'keeps bumping ports when $reason',
-    async ({ verified, preferred, holderHostname }) => {
+    async ({
+      verified,
+      preferred,
+      holderHostname,
+      bindAddress = '127.0.0.1',
+    }) => {
       tmpDir = fs.realpathSync(
         fs.mkdtempSync(path.join(os.tmpdir(), 'qws-stale-holder-')),
       );
@@ -24555,7 +24581,7 @@ describe('runQwenServe channel worker supervisor', () => {
         if (portsAttempted.length === 1) {
           const err = Object.assign(new Error('address in use'), {
             code: 'EADDRINUSE',
-            address: '127.0.0.1',
+            address: bindAddress,
           });
           setImmediate(() => testServer.emit('error', err));
         } else {

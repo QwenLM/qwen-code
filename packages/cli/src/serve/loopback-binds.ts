@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { isIP } from 'node:net';
+
 /**
  * The canonical `--hostname` values that are treated as loopback. Both the
  * runner (boot-time auth-required check) and the request middleware (Host
@@ -72,6 +74,23 @@ export function canonicalHost(hostname: string): string {
       .hostname;
   } catch {
     return trimmed;
+  }
+}
+
+export function canonicalIpLiteral(host: string): string | undefined {
+  const inner =
+    host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+  try {
+    const hostname = new URL(
+      `http://${inner.includes(':') ? `[${inner}]` : inner}`,
+    ).hostname;
+    const canonical =
+      hostname.startsWith('[') && hostname.endsWith(']')
+        ? hostname.slice(1, -1)
+        : hostname;
+    return isIP(canonical) === 0 ? undefined : canonical;
+  } catch {
+    return undefined;
   }
 }
 

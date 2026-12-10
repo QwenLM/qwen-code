@@ -126,9 +126,9 @@ import {
   isOwnInterfaceAddress,
 } from './local-bind-addresses.js';
 import {
+  canonicalIpLiteral,
   isLoopbackAddress,
   isLoopbackBind,
-  isWildcardBind,
 } from './loopback-binds.js';
 import { RUNTIME_STARTUP_CANCELLED_MESSAGE } from './runtime-startup-errors.js';
 import {
@@ -335,12 +335,11 @@ import {
   DAEMON_PREFERRED_PORT_ENV,
   currentPidNamespace,
   daemonDiscoveryUrl,
-  listenerIdentityVerified,
-  readDaemonDiscoveryRecord,
   removeDaemonDiscovery,
   removeDaemonToken,
   writeDaemonDiscovery,
 } from './daemon-discovery.js';
+import { getDaemonPortConflictError } from './daemon-port-conflict.js';
 
 // Reverse MCP channel; enabled only by explicit option or env opt-in.
 const QWEN_SERVE_CLIENT_MCP_OVER_WS_ENV = 'QWEN_SERVE_CLIENT_MCP_OVER_WS';
@@ -855,23 +854,6 @@ function workspaceRuntimeEffectiveEnv(
     return runtime.env.effectiveEnv ?? {};
   }
   return runtime.env.effectiveEnv ?? daemonEnv;
-}
-
-function canonicalIpLiteral(host: string): string | undefined {
-  const inner =
-    host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-  try {
-    const hostname = new URL(
-      `http://${inner.includes(':') ? `[${inner}]` : inner}`,
-    ).hostname;
-    const canonical =
-      hostname.startsWith('[') && hostname.endsWith(']')
-        ? hostname.slice(1, -1)
-        : hostname;
-    return isIP(canonical) === 0 ? undefined : canonical;
-  } catch {
-    return undefined;
-  }
 }
 
 export function formatChannelWorkerDaemonUrl(
@@ -12351,84 +12333,32 @@ async function runQwenServeImpl(
         }
         onListening();
       };
-      // Direct serve and explicitly requested daemon-start ports refuse a
-      // verified daemon on their initial port (#17479). A preferred port
-      // from daemon start/restart still allows the next-port fallback.
-      // Port 65535 also gets the holder diagnostic. Identity is
-      // positive-only — a missing or unverifiable record says nothing about
-      // who holds the port. Fallback candidates (attempt > 0) are ports the
-      // operator never named and keep the bump below.
-      const refuseNamedPortHolder = (address: string | undefined): boolean => {
-        if (preferredPort || opts.port === 0 || attempt !== 0) return false;
-        const holder = readDaemonDiscoveryRecord(attemptPort);
-        if (!holder) return false;
-        const bindIp = canonicalIpLiteral(address ?? listenHostname);
-        const holderIp = canonicalIpLiteral(holder.hostname);
-        // Different specific IP addresses can listen on the same port.
-        // A wildcard or an IPv4-mapped address can overlap another spelling.
-        if (
-          bindIp &&
-          holderIp &&
-          bindIp !== holderIp &&
-          !isWildcardBind(bindIp) &&
-          !isWildcardBind(holderIp) &&
-          !bindIp.startsWith('::ffff:') &&
-          !holderIp.startsWith('::ffff:')
-        ) {
-          return false;
-        }
-        if (!listenerIdentityVerified(holder)) return false;
-        // Identity is verified, so Date.parse is finite; normalise to ISO
-        // so record-derived text cannot carry terminal escape bytes to
-        // stderr.
-        const holderStartedAt = new Date(
-          Date.parse(holder.startedAt),
-        ).toISOString();
-        const stopCommand =
-          process.platform === 'win32'
-            ? `qwen daemon stop --port ${attemptPort} --force`
-            : `qwen daemon stop --port ${attemptPort}`;
-        // Callers print `qwen serve: ${err.message}`, so the message must
-        // not carry its own prefix or it is printed twice.
-        const holderError = new Error(
-          `port ${attemptPort} is held by a live qwen serve daemon ` +
-            `(pid ${holder.pid}, started at ${holderStartedAt}). ` +
-            `Stop it with '${stopCommand}' or choose a different --port.`,
-        );
-        removeCurrentServePidfile();
-        markServeAppStartupFailed(holderError);
-        void serveAppLifecycle.close().then(
-          () => reject(holderError),
-          (closeError: unknown) =>
-            reject(
-              closeError instanceof Error
-                ? new AggregateError(
-                    [holderError, closeError],
-                    holderError.message,
-                  )
-                : holderError,
-            ),
-        );
-        return true;
-      };
       const handleError = (
         err: NodeJS.ErrnoException & { address?: string },
       ): void => {
         server.removeListener('listening', handleListening);
         const nextPort = attemptPort + 1;
+        const portInUse = err.code === 'EADDRINUSE';
+        const holderError =
+          portInUse &&
+          opts.profile !== 'hosted-harness' &&
+          !preferredPort &&
+          opts.port !== 0 &&
+          attempt === 0
+            ? getDaemonPortConflictError(
+                attemptPort,
+                err.address ?? listenHostname,
+              )
+            : undefined;
         // The control plane names the Hosted Harness by its exact port, so a
         // moved Harness would start while no Session could reach it.
-        if (err.code === 'EADDRINUSE' && opts.profile === 'hosted-harness') {
+        if (portInUse && opts.profile === 'hosted-harness') {
           writeStderrLine(
             `qwen serve: port ${attemptPort} is in use; --profile hosted-harness does not move to another port`,
           );
         } else if (
-          err.code === 'EADDRINUSE' &&
-          refuseNamedPortHolder(err.address)
-        ) {
-          return;
-        } else if (
-          err.code === 'EADDRINUSE' &&
+          !holderError &&
+          portInUse &&
           opts.port !== 0 &&
           nextPort <= 65535 &&
           attempt < MAX_PORT_ATTEMPTS - 1
@@ -12439,20 +12369,24 @@ async function runQwenServeImpl(
           tryListen(nextPort, attempt + 1);
           return;
         }
-        if (err.code === 'EADDRINUSE' && attempt > 0) {
+        if (portInUse && attempt > 0) {
           writeStderrLine(
             `qwen serve: all ports ${opts.port}–${attemptPort} are in use`,
           );
         }
+        const startupError = holderError ?? err;
         removeCurrentServePidfile();
-        markServeAppStartupFailed(err);
+        markServeAppStartupFailed(startupError);
         void serveAppLifecycle.close().then(
-          () => reject(err),
+          () => reject(startupError),
           (closeError: unknown) =>
             reject(
               closeError instanceof Error
-                ? new AggregateError([err, closeError], err.message)
-                : err,
+                ? new AggregateError(
+                    [startupError, closeError],
+                    startupError.message,
+                  )
+                : startupError,
             ),
         );
       };
