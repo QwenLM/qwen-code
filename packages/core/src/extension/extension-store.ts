@@ -192,16 +192,7 @@ function isStoreName(name: string): boolean {
 
 export type InitialExtensionActivation =
   | { scope: 'user' }
-  | {
-      scope: 'workspace';
-      workspacePath: string;
-      /**
-       * When true, the workspace's selection is owned by its folder manifest
-       * (`.qwen/extensions.json`), so the global store commits/reuses the
-       * artifact without recording a path-keyed `workspaceOverrides` entry.
-       */
-      declarationOwned?: boolean;
-    };
+  | { scope: 'workspace'; workspacePath: string };
 
 export interface CommitExtensionArtifactInput {
   operation: 'install' | 'update' | 'uninstall';
@@ -1539,14 +1530,6 @@ export class ExtensionStore {
       }
       if (isIdempotentReuse) {
         const initial = input.initialActivation!;
-        if (initial.scope === 'workspace' && initial.declarationOwned) {
-          if (currentPolicy.declarationOwned) return snapshot;
-          const targetSnapshot = structuredClone(snapshot);
-          targetSnapshot.extensions[input.identity.id]!.declarationOwned = true;
-          targetSnapshot.generation = snapshot.generation + 1;
-          await this.writeSnapshotUnlocked(targetSnapshot, lockWorkspace);
-          return targetSnapshot;
-        }
         const targetSnapshot = structuredClone(snapshot);
         const policy = targetSnapshot.extensions[input.identity.id]!;
         if (initial.scope === 'workspace') {
@@ -1670,26 +1653,16 @@ export class ExtensionStore {
           delete policy.artifactDirectory;
           policy.name = input.identity.name;
           policy.artifactGeneration = targetSnapshot.generation + 1;
-          if (
-            input.initialActivation?.scope === 'workspace' &&
-            input.initialActivation.declarationOwned
-          ) {
-            policy.declarationOwned = true;
-          }
           if (versionedPolicyIsRestorable) {
             policy.versionSlot = versionSlot;
             const initial = input.initialActivation!;
             if (initial.scope === 'workspace') {
-              if (initial.declarationOwned) {
-                policy.declarationOwned = true;
-              } else {
-                this.setWorkspacePolicyActivation(
-                  targetSnapshot,
-                  policy,
-                  canonicalizeWorkspacePath(initial.workspacePath),
-                  'enabled',
-                );
-              }
+              this.setWorkspacePolicyActivation(
+                targetSnapshot,
+                policy,
+                canonicalizeWorkspacePath(initial.workspacePath),
+                'enabled',
+              );
             } else {
               assertPrimaryActivation(policy);
             }
@@ -1706,9 +1679,6 @@ export class ExtensionStore {
           targetSnapshot.extensions[input.identity.id] = {
             name: input.identity.name,
             ...(versionSlot ? { versionSlot } : {}),
-            ...(initial.scope === 'workspace' && initial.declarationOwned
-              ? { declarationOwned: true as const }
-              : {}),
             artifactGeneration: targetSnapshot.generation + 1,
             defaultActivation:
               initial.scope === 'user' ? 'enabled' : 'disabled',
@@ -1716,14 +1686,12 @@ export class ExtensionStore {
             ...(rules.length > 0 ? { legacyPathRules: [...rules] } : {}),
           };
           if (initial.scope === 'workspace') {
-            if (!initial.declarationOwned) {
-              this.setWorkspacePolicyActivation(
-                targetSnapshot,
-                targetSnapshot.extensions[input.identity.id]!,
-                canonicalizeWorkspacePath(initial.workspacePath),
-                'enabled',
-              );
-            }
+            this.setWorkspacePolicyActivation(
+              targetSnapshot,
+              targetSnapshot.extensions[input.identity.id]!,
+              canonicalizeWorkspacePath(initial.workspacePath),
+              'enabled',
+            );
           } else {
             assertPrimaryActivation(
               targetSnapshot.extensions[input.identity.id]!,

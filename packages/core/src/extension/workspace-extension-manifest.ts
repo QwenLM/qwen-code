@@ -553,49 +553,19 @@ export function removeWorkspaceExtensionDeclaration(
   workspaceDir: string,
   name: string,
 ): Promise<{
-  removed: boolean;
-  name?: string;
-  declaration?: WorkspaceExtensionDeclaration;
-  manifest: WorkspaceExtensionsManifest | null;
-}> {
+  name: string;
+  declaration: WorkspaceExtensionDeclaration;
+  manifest: WorkspaceExtensionsManifest;
+} | null> {
   return getManifestMutex(workspaceDir).runExclusive(async () => {
-    const existing = readWorkspaceExtensionsManifest(workspaceDir);
-    if (existing.error) {
-      throw new Error(`Cannot update ${existing.filePath}: ${existing.error}`);
-    }
-    const found = findWorkspaceExtensionDeclaration(existing.manifest, name);
-    if (!found || !existing.manifest) {
-      return { removed: false, manifest: existing.manifest };
-    }
-    const nextExtensions = { ...existing.manifest.extensions };
-    delete nextExtensions[found.name];
-    const next: WorkspaceExtensionsManifest = {
-      version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,
-      extensions: nextExtensions,
-    };
-    await writeWorkspaceExtensionsManifest(workspaceDir, next);
-    return {
-      removed: true,
-      name: found.name,
-      declaration: found.declaration,
-      manifest: next,
-    };
+    const { manifest } = readWorkspaceExtensionsManifest(workspaceDir);
+    const found = findWorkspaceExtensionDeclaration(manifest, name);
+    // A malformed manifest must not block uninstall of a host-local extension.
+    if (!manifest || !found) return null;
+    delete manifest.extensions[found.name];
+    await writeWorkspaceExtensionsManifest(workspaceDir, manifest);
+    return { ...found, manifest };
   });
-}
-
-export function collectDeclaredExtensionIds(
-  manifest: WorkspaceExtensionsManifest | null,
-  resolveId: (
-    name: string,
-    declaration: WorkspaceExtensionDeclaration,
-  ) => string,
-): Set<string> {
-  const ids = new Set<string>();
-  if (!manifest) return ids;
-  for (const [name, declaration] of Object.entries(manifest.extensions)) {
-    ids.add(resolveId(name, declaration));
-  }
-  return ids;
 }
 
 export function collectWorkspaceManifestDiagnostics(
@@ -629,105 +599,6 @@ export function collectWorkspaceManifestDiagnostics(
   return diagnostics;
 }
 
-export function resolveWorkspaceCommitDeclaration(
-  allowDeclaration: boolean,
-  installMetadata: ExtensionInstallMetadata,
-  initialActivation:
-    | { scope: 'user' }
-    | { scope: 'workspace'; workspacePath: string; declarationOwned?: boolean },
-): {
-  declaration: WorkspaceExtensionDeclaration | null;
-  commitActivation:
-    | { scope: 'user' }
-    | { scope: 'workspace'; workspacePath: string };
-} {
-  const declaration =
-    allowDeclaration &&
-    initialActivation.scope === 'workspace' &&
-    initialActivation.declarationOwned
-      ? buildWorkspaceExtensionDeclaration(
-          installMetadata,
-          initialActivation.workspacePath,
-        )
-      : null;
-  // The owned mark is applied only after the declaration write succeeds, so
-  // the committed activation never carries it (see
-  // `commitWorkspaceManifestDeclarationAndAdopt`).
-  const commitActivation =
-    initialActivation.scope === 'workspace'
-      ? {
-          scope: 'workspace' as const,
-          workspacePath: initialActivation.workspacePath,
-        }
-      : { scope: 'user' as const };
-  return { declaration, commitActivation };
-}
-
-/**
- * Writes a workspace declaration after its artifact was committed, then marks
- * the committed slot declaration-owned. A failed write clears the workspace
- * activation so `pruneUnusedVersions` can reclaim the committed slot instead of
- * leaving an unprunable declaration-owned orphan.
- */
-export async function commitWorkspaceManifestDeclarationAndAdopt(params: {
-  store: {
-    markDeclarationOwned(identity: {
-      id: string;
-      name: string;
-    }): Promise<unknown>;
-    clearWorkspaceActivation(
-      identity: { id: string; name: string },
-      workspacePath: string,
-    ): Promise<unknown>;
-  };
-  initialActivation:
-    | { scope: 'user' }
-    | {
-        scope: 'workspace';
-        workspacePath: string;
-        skipManifestWrite?: boolean;
-      };
-  isWorkspaceTrusted: boolean;
-  isCurrentWorkspace: (workspacePath: string) => boolean;
-  identity: { id: string; name: string };
-  declaration: WorkspaceExtensionDeclaration | null;
-  onManifestUpdated: (manifest: WorkspaceExtensionsManifest) => void;
-  isInUseError: (error: unknown) => boolean;
-}): Promise<void> {
-  if (
-    !params.declaration ||
-    params.initialActivation.scope !== 'workspace' ||
-    params.initialActivation.skipManifestWrite ||
-    !params.isWorkspaceTrusted
-  ) {
-    return;
-  }
-  const workspacePath = params.initialActivation.workspacePath;
-  try {
-    const updated = await upsertWorkspaceExtensionDeclaration(
-      workspacePath,
-      params.identity.name,
-      params.declaration,
-    );
-    if (params.isCurrentWorkspace(workspacePath)) {
-      params.onManifestUpdated(updated);
-    }
-  } catch (error) {
-    await params.store
-      .clearWorkspaceActivation(params.identity, workspacePath)
-      .catch(() => undefined);
-    throw error;
-  }
-  try {
-    await params.store.markDeclarationOwned(params.identity);
-    await params.store.clearWorkspaceActivation(params.identity, workspacePath);
-  } catch (error) {
-    if (!params.isInUseError(error)) throw error;
-    // Another session holds a turn lease: keep the workspace override so prune
-    // cannot reclaim the slot before the next refresh adopts it.
-  }
-}
-
 export function resolveWorkspaceManifestActivation(
   manifest: WorkspaceExtensionsManifest | null,
   manifestError: string | undefined,
@@ -752,22 +623,17 @@ export function resolveWorkspaceManifestActivation(
     }
     const declaredWorkspace: ExtensionActivation =
       declared.declaration.enabled !== false ? 'enabled' : 'disabled';
-    if (cliOverride !== undefined) {
-      // Keep the persisted declaration preference in `workspace` so a CLI
-      // override only changes `effective` instead of misreporting the legacy
-      // store policy as the declared workspace preference.
-      return {
-        ...baseActivation,
-        workspace: declaredWorkspace,
-        effective: cliOverride ? 'enabled' : 'disabled',
-        source: 'cli_override',
-      };
-    }
+    const effective =
+      cliOverride === undefined
+        ? declaredWorkspace
+        : cliOverride
+          ? 'enabled'
+          : 'disabled';
     return {
       ...baseActivation,
       workspace: declaredWorkspace,
-      effective: declaredWorkspace,
-      source: 'workspace_override',
+      effective,
+      source: cliOverride === undefined ? 'workspace_override' : 'cli_override',
     };
   }
   if (cliOverride !== undefined) {
@@ -855,100 +721,4 @@ export function getWorkspaceManifestRevision(
       .digest('hex')
       .slice(0, 16);
   }
-}
-
-export async function removeWorkspaceExtensionDeclarationIfPresent(
-  workspaceDir: string,
-  name: string,
-): Promise<{
-  removed: boolean;
-  name?: string;
-  declaration?: WorkspaceExtensionDeclaration;
-  manifest: WorkspaceExtensionsManifest | null;
-}> {
-  const existing = readWorkspaceExtensionsManifest(workspaceDir);
-  if (
-    existing.error ||
-    !findWorkspaceExtensionDeclaration(existing.manifest, name)
-  ) {
-    return { removed: false, manifest: existing.manifest };
-  }
-  return await removeWorkspaceExtensionDeclaration(workspaceDir, name);
-}
-
-export async function syncDeclaredWorkspaceExtensions<
-  TExtension extends { id: string; name: string },
->(params: {
-  manifest: WorkspaceExtensionsManifest | null;
-  manifestError: string | undefined;
-  diagnostics: readonly WorkspaceExtensionDiagnostic[];
-  workspaceDir: string;
-  loadedExtensions: readonly TExtension[];
-  resolveId: (
-    name: string,
-    declaration: WorkspaceExtensionDeclaration,
-  ) => string;
-  markDeclarationOwned: (identity: {
-    id: string;
-    name: string;
-  }) => Promise<unknown>;
-  install: (metadata: ExtensionInstallMetadata) => Promise<TExtension>;
-  rollback?: (extension: TExtension) => Promise<unknown>;
-}): Promise<{
-  installed: TExtension[];
-  alreadyPresent: string[];
-  disabledCount: number;
-}> {
-  if (params.manifestError) throw new Error(params.manifestError);
-  if (!params.manifest) {
-    return { installed: [], alreadyPresent: [], disabledCount: 0 };
-  }
-  const missingByName = new Map(
-    params.diagnostics
-      .filter((item) => item.kind === 'missing' && item.name)
-      .map((item) => [item.name!.toLowerCase(), item]),
-  );
-  const installed: TExtension[] = [];
-  const alreadyPresent: string[] = [];
-  const mismatches: Error[] = [];
-  let disabledCount = 0;
-  for (const [name, declaration] of Object.entries(
-    params.manifest.extensions,
-  )) {
-    if (declaration.enabled === false) {
-      disabledCount += 1;
-      continue;
-    }
-    const missing = missingByName.get(name.toLowerCase());
-    if (!missing) {
-      alreadyPresent.push(name);
-      const id = params.resolveId(name, declaration);
-      const loaded = params.loadedExtensions.find((e) => e.id === id);
-      if (loaded) await params.markDeclarationOwned({ id, name: loaded.name });
-      continue;
-    }
-    const metadata = resolveDeclaredInstallMetadata(
-      name,
-      declaration,
-      params.workspaceDir,
-    );
-    const ext = await params.install({ ...metadata, versionKey: undefined });
-    if (missing.expectedExtensionId && ext.id !== missing.expectedExtensionId) {
-      // Roll back the host-local install so a mismatched artifact does not
-      // keep a workspace activation that leaves it unprunable, then continue
-      // syncing the remaining declarations instead of aborting on the first.
-      await params.rollback?.(ext);
-      mismatches.push(
-        new Error(
-          `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to a different artifact.`,
-        ),
-      );
-      continue;
-    }
-    // Adopt only after the identity verifies.
-    await params.markDeclarationOwned({ id: ext.id, name: ext.name });
-    installed.push(ext);
-  }
-  if (mismatches.length > 0) throw mismatches[0];
-  return { installed, alreadyPresent, disabledCount };
 }
