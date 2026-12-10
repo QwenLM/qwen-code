@@ -130,14 +130,17 @@ Two things follow, and both matter to anyone re-pricing this cap:
   this cap, and no measurement here supports that factor.
 
 The step cap must stay below the job's outer ceiling by enough to leave the
-failure-gated collectors room after it fires — the step enters around minute
-10, so `job cap − step cap` has to clear that offset plus the collector
-window. `scripts/tests/ci-platform-lanes.test.js` pins both literals and that
-margin. The **job** cap must also stay a numeric literal:
-`.github/scripts/check-ci-budget.mjs` reads job-level `timeout-minutes` only
-and counts an expression-valued one as an unbounded job, which would drop it
-out of the declared budget total. That constraint does not apply to the step
-key, which the checker never reads.
+failure-gated collectors room after it fires. The pre-step offset is small on a
+warm host — job `148373469245` started 14:26:34Z and reached this step at
+14:28:36Z, two minutes — but the margin is priced against the conservative
+ten-minute allowance the workflow's own comment uses, so a cold install or a
+contended checkout does not eat the collector window.
+`scripts/tests/ci-platform-lanes.test.js` pins both literals and that
+margin (`job cap − step cap ≥ 15`). The **job** cap must also stay a numeric
+literal: `.github/scripts/check-ci-budget.mjs` reads job-level
+`timeout-minutes` only and counts an expression-valued one as an unbounded
+job, which would drop it out of the declared budget total. That constraint
+does not apply to the step key, which the checker never reads.
 
 ### Host load admission
 

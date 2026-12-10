@@ -2609,6 +2609,10 @@ describe('package scripts', () => {
     // The cap is 55, not the earlier 45: the coverage-bearing post-merge main
     // lane measured 41.1min honest, so 45 left under four minutes of headroom
     // and a contended push run timed out with every reported test passing.
+    // Coverage is not the only route there — a pull_request run with coverage
+    // off timed out at 45 too, its CLI leg alone at 34.8min. Both events need
+    // the headroom; the measurements are in docs/developers/development/
+    // ci-variables.md.
     const job = getWorkflowJob(
       readWorkflow('.github/workflows/ci.yml'),
       'test',
