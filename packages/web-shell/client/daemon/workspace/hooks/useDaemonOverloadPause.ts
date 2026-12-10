@@ -93,17 +93,23 @@ export function useDaemonOverloadPause(options: {
   }, [refusal, onRefusalExpired]);
 
   const loadAdmission = report?.runtime.loadAdmission;
+  const rawDiskSpace = report?.runtime.diskSpace;
   // Freshness bound: useDaemonResource keeps the last payload across poll
   // failures and when disabled/unavailable. Gate on both the settled error
   // and enabled so stale overload data cannot revive during a retry or keep
   // creation disabled while status stops answering or the daemon is offline.
   const pollOverloaded =
     enabled && error === undefined && loadAdmission?.overloaded === true;
+  const diskSpace =
+    enabled && error === undefined && rawDiskSpace?.enabled === true
+      ? rawDiskSpace
+      : undefined;
   const reactiveActive = refusal !== null && Date.now() < refusal.expiresAt;
   return {
     paused: pollOverloaded || reactiveActive,
     pollOverloaded,
     loadAdmission,
+    diskSpace,
     refusalMessage: refusal?.message,
   };
 }
