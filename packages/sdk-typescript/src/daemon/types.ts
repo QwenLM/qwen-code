@@ -28,6 +28,7 @@ import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
+import type { DaemonSessionArtifactTurnAttribution } from './session-artifacts.js';
 
 export type {
   DaemonPendingInteraction,
@@ -36,6 +37,13 @@ export type {
   DaemonPendingUserQuestion,
   DaemonPendingUserQuestionInteraction,
 } from './pending-interaction-types.js';
+export type {
+  DaemonSessionArtifactInput,
+  DaemonSessionArtifactListFilter,
+  DaemonSessionArtifactTurnAction,
+  DaemonSessionArtifactTurnAttribution,
+  KnownDaemonSessionArtifactTurnAction,
+} from './session-artifacts.js';
 
 export type DaemonMode = 'http-bridge' | 'native';
 
@@ -2588,46 +2596,6 @@ export type KnownDaemonSessionArtifactPersistenceWarning =
 
 export type DaemonSessionArtifactPersistenceWarning =
   OpenStringUnion<KnownDaemonSessionArtifactPersistenceWarning>;
-
-export type KnownDaemonSessionArtifactTurnAction =
-  | 'created'
-  | 'updated'
-  | 'referenced'
-  | 'removed';
-export type DaemonSessionArtifactTurnAction =
-  OpenStringUnion<KnownDaemonSessionArtifactTurnAction>;
-
-export interface DaemonSessionArtifactTurnAttribution {
-  turnId: string;
-  action: DaemonSessionArtifactTurnAction;
-  revision: number;
-  updatedAt: string;
-  toolCallId?: string;
-  toolName?: string;
-  source?: DaemonSessionArtifactSource;
-  hookEventName?: string;
-}
-
-export interface DaemonSessionArtifactListFilter {
-  turnId?: string;
-  turnIds?: readonly string[];
-}
-
-export interface DaemonSessionArtifactInput {
-  kind?: KnownDaemonSessionArtifactKind;
-  storage?: Exclude<KnownDaemonSessionArtifactStorage, 'published'>;
-  title: string;
-  description?: string;
-  workspacePath?: string;
-  managedId?: string;
-  url?: string;
-  mimeType?: string;
-  sizeBytes?: number;
-  metadata?: Record<string, string | number | boolean | null>;
-  retention?: KnownDaemonSessionArtifactRetention;
-  clientRetained?: boolean;
-  turnId?: string;
-}
 
 export interface DaemonSessionArtifact {
   id: string;

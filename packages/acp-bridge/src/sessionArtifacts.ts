@@ -4544,6 +4544,33 @@ function isNoFollowSymlinkError(error: unknown): boolean {
   return (error as { code?: unknown }).code === 'ELOOP';
 }
 
+export function makeClientArtifactInput(
+  artifact: SessionArtifactInput,
+  clientId: string | undefined,
+  defaultTurnId: string | undefined,
+): SessionArtifactInput {
+  const input: SessionArtifactInput = {
+    title: artifact.title,
+    kind: artifact.kind,
+    storage: artifact.storage,
+    description: artifact.description,
+    workspacePath: artifact.workspacePath,
+    managedId: artifact.managedId,
+    url: artifact.url,
+    mimeType: artifact.mimeType,
+    sizeBytes: artifact.sizeBytes,
+    metadata: artifact.metadata,
+    retention: artifact.retention,
+    clientRetained: artifact.clientRetained,
+    turnId: artifact.turnId ?? defaultTurnId,
+    source: 'client',
+  };
+  if (clientId) {
+    input.clientId = clientId;
+  }
+  return input;
+}
+
 function isOutsidePath(relative: string): boolean {
   return (
     relative === '..' ||
