@@ -386,9 +386,9 @@ describe('useSessionSearch', () => {
     // re-crawl every workspace while the user is still typing.
     expect(searchWorkspaceSessions.mock.calls).toHaveLength(searchCallsBefore);
     expect(listWorkspaceSessionsPage.mock.calls).toHaveLength(pageCallsBefore);
-    expect(result.entries.map((entry) => entry.session.sessionId).sort()).toEqual(
-      ['fresh', 'ghost'],
-    );
+    expect(
+      result.entries.map((entry) => entry.session.sessionId).sort(),
+    ).toEqual(['fresh', 'ghost']);
     // The fresh catalog row wins in place, keeping the content snippet.
     const ghost = result.entries.find(
       (entry) => entry.session.sessionId === 'ghost',
@@ -530,17 +530,17 @@ describe('useSessionSearch', () => {
     await render({ query: 'nee' });
     await advance();
     expect(listWorkspaceSessionsPage.mock.calls).toHaveLength(afterFirst);
-    expect(result.entries.map((entry) => entry.session.sessionId).sort()).toEqual(
-      ['/a-row', '/b-row'],
-    );
+    expect(
+      result.entries.map((entry) => entry.session.sessionId).sort(),
+    ).toEqual(['/a-row', '/b-row']);
   });
 
   it('restricts the search to the primary workspace in current scope', async () => {
     await render({ query: 'needle', scope: 'current' });
     await advance();
-    expect(listWorkspaceSessionsPage.mock.calls.map((call) => call[0])).toEqual([
-      '/a',
-    ]);
+    expect(listWorkspaceSessionsPage.mock.calls.map((call) => call[0])).toEqual(
+      ['/a'],
+    );
     expect(searchWorkspaceSessions.mock.calls.map((call) => call[0])).toEqual([
       '/a',
     ]);
@@ -554,35 +554,41 @@ describe('useSessionSearch', () => {
     }
 
     it('consumes metadata and content hits with progress and never paginates', async () => {
-      searchSessionsStream.mockImplementation(() =>
-        streamOf([
-          { type: 'start', v: 1, totalWorkspaces: 2, workspaces: [] },
-          {
-            type: 'metadata_hits',
-            v: 1,
-            workspaceCwd: '/a',
-            session: session('title-hit'),
-          },
-          {
-            type: 'progress',
-            v: 1,
-            stage: 'content',
-            completedWorkspaces: 1,
-            totalWorkspaces: 2,
-            activeWorkspace: '/b',
-            scannedFiles: 40,
-            totalFiles: 200,
-          },
-          {
-            type: 'content_hit',
-            v: 1,
-            workspaceCwd: '/b',
-            session: session('content-hit', '/b'),
-            snippet: 'needle excerpt',
-          },
-          { type: 'workspace_done', v: 1, workspaceCwd: '/b', timedOut: true },
-          { type: 'done', v: 1 },
-        ]) as ReturnType<DaemonClient['searchSessionsStream']>,
+      searchSessionsStream.mockImplementation(
+        () =>
+          streamOf([
+            { type: 'start', v: 1, totalWorkspaces: 2, workspaces: [] },
+            {
+              type: 'metadata_hits',
+              v: 1,
+              workspaceCwd: '/a',
+              session: session('title-hit'),
+            },
+            {
+              type: 'progress',
+              v: 1,
+              stage: 'content',
+              completedWorkspaces: 1,
+              totalWorkspaces: 2,
+              activeWorkspace: '/b',
+              scannedFiles: 40,
+              totalFiles: 200,
+            },
+            {
+              type: 'content_hit',
+              v: 1,
+              workspaceCwd: '/b',
+              session: session('content-hit', '/b'),
+              snippet: 'needle excerpt',
+            },
+            {
+              type: 'workspace_done',
+              v: 1,
+              workspaceCwd: '/b',
+              timedOut: true,
+            },
+            { type: 'done', v: 1 },
+          ]) as ReturnType<DaemonClient['searchSessionsStream']>,
       );
       await render({ query: 'needle', streamingSupported: true });
       await advance();
@@ -592,9 +598,9 @@ describe('useSessionSearch', () => {
         q: 'needle',
         workspaces: ['/a', '/b'],
       });
-      expect(result.entries.map((entry) => entry.session.sessionId).sort()).toEqual(
-        ['content-hit', 'title-hit'],
-      );
+      expect(
+        result.entries.map((entry) => entry.session.sessionId).sort(),
+      ).toEqual(['content-hit', 'title-hit']);
       expect(result.loading).toBe(false);
       expect(result.progress?.stage).toBe('content');
       expect(result.progress?.completedWorkspaces).toBe(1);

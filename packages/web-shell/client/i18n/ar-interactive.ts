@@ -2371,8 +2371,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.searchStopped': 'تم إيقاف البحث.',
   'sidebar.searchTimedOut':
     'انتهت مهلة بعض مساحات العمل، لذا نتائجها غير مكتملة.',
-  'sidebar.searchTruncated':
-    'يتم البحث في أحدث 200 جلسة فقط لكل مساحة عمل.',
+  'sidebar.searchTruncated': 'يتم البحث في أحدث 200 جلسة فقط لكل مساحة عمل.',
   'sidebar.searchScopeAll': 'كل مساحات العمل',
   'sidebar.searchScopeCurrent': 'مساحة العمل الحالية',
   'sidebar.searchNavigate': 'تنقل',

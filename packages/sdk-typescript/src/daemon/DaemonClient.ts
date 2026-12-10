@@ -423,7 +423,6 @@ const WORKSPACE_MEMORY_REMEMBER_PATH = '/workspace/memory/remember';
 const WORKSPACE_MEMORY_FORGET_PATH = '/workspace/memory/forget';
 const WORKSPACE_MEMORY_DREAM_PATH = '/workspace/memory/dream';
 
-
 /**
  * SDK-side HTTP client for the `qwen serve` daemon. Sibling to
  * `ProcessTransport`: ProcessTransport drives a stdio child running

@@ -12250,7 +12250,9 @@ export function registerSessionRoutes(
   registerSessionSearchStreamRoutes(app, {
     workspaceRegistry,
     ...(daemonLog ? { daemonLog } : {}),
-    ...(deps.sseAdmissionCaps ? { sseAdmissionCaps: deps.sseAdmissionCaps } : {}),
+    ...(deps.sseAdmissionCaps
+      ? { sseAdmissionCaps: deps.sseAdmissionCaps }
+      : {}),
   });
 
   const prepareLiveStateCatalogReconcile = createLiveStateCatalogReconciler();

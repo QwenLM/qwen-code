@@ -3117,10 +3117,7 @@ export interface SearchWorkspaceSessionsOptions {
   maxResults?: number;
   /** Native helper worker threads, bounded by the caller. */
   threads?: number;
-  onProgress?: (progress: {
-    scannedFiles: number;
-    totalFiles: number;
-  }) => void;
+  onProgress?: (progress: { scannedFiles: number; totalFiles: number }) => void;
   /** Each enriched hit, emitted as soon as its summary is ready. */
   onResult?: (result: {
     session: BridgeSessionSummary;
