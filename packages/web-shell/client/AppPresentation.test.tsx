@@ -5002,6 +5002,44 @@ describe('overload pause guards in App', () => {
     expect(dialog).not.toBeNull();
     expect(dialog!.getAttribute('data-initial-tab')).toBe('overview');
   });
+
+  it('forwards daemon health summary to WebShellSidebar and suspends outer health polling while DaemonStatusDialog is open', async () => {
+    overloadPauseStub.healthStatus = 'warning';
+    overloadPauseStub.issueCount = 2;
+    const { container } = renderApp();
+    await flush();
+
+    expect(overloadPauseStub.lastSuspended).toBe(false);
+    const statusButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="open-daemon-status"]',
+    );
+    expect(statusButton).not.toBeNull();
+    expect(statusButton!.getAttribute('data-daemon-health')).toBe('warning');
+    expect(statusButton!.getAttribute('data-daemon-issue-count')).toBe('2');
+
+    act(() => {
+      statusButton!.click();
+    });
+    await flush();
+
+    expect(overloadPauseStub.lastSuspended).toBe(true);
+    const dialog = container.querySelector(
+      '[data-testid="daemon-status-dialog"]',
+    );
+    expect(dialog).not.toBeNull();
+    expect(dialog!.getAttribute('data-has-summary-sync')).toBe('true');
+
+    // Closing DaemonStatusDialog by opening another panel resumes outer polling.
+    const channelsButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="open-channels"]',
+    );
+    expect(channelsButton).not.toBeNull();
+    act(() => {
+      channelsButton!.click();
+    });
+    await flush();
+    expect(overloadPauseStub.lastSuspended).toBe(false);
+  });
 });
 
 describe('App workspace artifact library wiring (R2-1 & R2-4)', () => {

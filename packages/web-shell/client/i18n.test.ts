@@ -27,6 +27,7 @@ import * as ruRemainderStub from './i18n-ru-remainder.transcript-stub';
 import * as archivedSessionsStub from './components/sidebar/archived-sessions-messages.transcript-stub';
 import * as prAttentionStub from './components/sidebar/pr-attention-messages.transcript-stub';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages';
+import * as daemonStatusControlsStub from './components/dialogs/daemon-status-controls-messages.transcript-stub';
 
 // getTranslator returns the raw key when EN has no entry. SettingsMessage
 // translateSettingText then substitutes the settingsSchema.ts description,
@@ -1997,6 +1998,48 @@ describe('background rounds catalog parity', () => {
         key.endsWith('collapse')
           ? undefined
           : { count: 20 };
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
+const DAEMON_STATUS_CONTROLS_KEYS = [
+  'daemon.pauseRefresh',
+  'daemon.resumeRefresh',
+  'daemon.autoRefreshPaused',
+  'daemon.copyDiagnostics',
+  'daemon.diagnosticsCopied',
+  'sidebar.daemonStatusSummary',
+  'sidebar.daemonStatusLevelOnly',
+] as const;
+
+describe('daemon status controls and sidebar health indicator catalog parity', () => {
+  it('ships all daemon refresh/copy and sidebar health keys in every locale without simplified-only glyphs in zh-TW and keeps the transcript stub empty', () => {
+    expect(daemonStatusControlsStub.DAEMON_STATUS_CONTROLS_MESSAGES_EN).toEqual(
+      {},
+    );
+    expect(daemonStatusControlsStub.DAEMON_STATUS_CONTROLS_MESSAGES_ZH).toEqual(
+      {},
+    );
+    expect(daemonStatusControlsStub.DAEMON_STATUS_CONTROLS_MESSAGES_RU).toEqual(
+      {},
+    );
+    for (const key of DAEMON_STATUS_CONTROLS_KEYS) {
+      const vars =
+        key === 'sidebar.daemonStatusSummary'
+          ? { status: 'Warning', count: 2 }
+          : key === 'sidebar.daemonStatusLevelOnly'
+            ? { status: 'Warning' }
+            : undefined;
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
       for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {

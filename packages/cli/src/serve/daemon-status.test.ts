@@ -29,6 +29,8 @@ import type {
 import { DeviceFlowRegistry } from './auth/device-flow.js';
 import {
   buildDaemonStatusResponse,
+  parseDaemonStatusIncludeMetrics,
+  parseDaemonStatusQuery,
   sseMaxConnections,
   type BuildDaemonStatusOptions,
   type DaemonMetricsBucket,
@@ -2944,9 +2946,12 @@ function captureStatusRoute(base = makeOptions()) {
     getSupportedDeviceFlowProviders: () => [],
     deviceFlowRegistry: base.deviceFlowRegistry,
     sessionShellCommandEnabled: false,
+    getMetricsSeries: base.getMetricsSeries,
+    getSlowRoutes: base.getSlowRoutes,
+    getLoadAdmissionSnapshot: base.getLoadAdmissionSnapshot,
   });
   return {
-    poll: async () => {
+    poll: async (query: Record<string, unknown> = {}) => {
       let statusCode = 0;
       let body: Record<string, unknown> | undefined;
       const res = {
@@ -2959,7 +2964,7 @@ function captureStatusRoute(base = makeOptions()) {
           return this;
         },
       } as unknown as Response;
-      await routeHandler!({ query: {} } as unknown as Request, res);
+      await routeHandler!({ query } as unknown as Request, res);
       return { statusCode, body: body! };
     },
   };
@@ -3328,5 +3333,175 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
     };
     warnIfNativeSessionScannerUnavailable({ warn });
     expect(warn).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('GET /daemon/status lightweight metrics query option', () => {
+  it('parses metrics query flags strictly and preserves default inclusion', () => {
+    expect(parseDaemonStatusIncludeMetrics(undefined)).toEqual({
+      ok: true,
+      includeMetrics: true,
+    });
+    expect(parseDaemonStatusIncludeMetrics('1')).toEqual({
+      ok: true,
+      includeMetrics: true,
+    });
+    expect(parseDaemonStatusIncludeMetrics('true')).toEqual({
+      ok: true,
+      includeMetrics: true,
+    });
+    expect(parseDaemonStatusIncludeMetrics('0')).toEqual({
+      ok: true,
+      includeMetrics: false,
+    });
+    expect(parseDaemonStatusIncludeMetrics('false')).toEqual({
+      ok: true,
+      includeMetrics: false,
+    });
+    for (const invalid of ['', 'yes', 'no', 'TRUE', ['0'], 0]) {
+      expect(parseDaemonStatusIncludeMetrics(invalid)).toEqual({ ok: false });
+    }
+
+    expect(parseDaemonStatusQuery({})).toEqual({
+      ok: true,
+      detail: 'summary',
+      includeMetrics: true,
+    });
+    expect(parseDaemonStatusQuery({ detail: 'full', metrics: '0' })).toEqual({
+      ok: true,
+      detail: 'full',
+      includeMetrics: false,
+    });
+    expect(parseDaemonStatusQuery({ detail: 'bad' })).toEqual({
+      ok: false,
+      error: 'detail must be one of: summary, full',
+      code: 'invalid_detail',
+    });
+    expect(parseDaemonStatusQuery({ metrics: 'bogus' })).toEqual({
+      ok: false,
+      error: 'metrics must be one of: 0, 1, false, true',
+      code: 'invalid_metrics',
+    });
+  });
+
+  it('skips metrics series and slow-route collection when includeMetrics is false while keeping health and loadAdmission', async () => {
+    const getMetricsSeries = vi.fn((): DaemonMetricsBucket[] => [
+      {
+        t: 1_000,
+        activeSessions: 1,
+        activePrompts: 0,
+        queuedPrompts: 0,
+        requests: 5,
+        errors: 0,
+        latencyP50Ms: 2,
+        latencyP95Ms: 8,
+        promptsCompleted: 0,
+        promptQueueWaitP95Ms: 0,
+        promptDurationP95Ms: 0,
+        llmApiP50Ms: 0,
+        llmApiP95Ms: 0,
+        llmApiErrors: 0,
+        llmApiRetries: 0,
+        cpuPercent: 1,
+        rssBytes: 1024,
+        heapUsedBytes: 512,
+        eventLoopLagP99Ms: 3,
+        pipeInBytes: 0,
+        pipeOutBytes: 0,
+        sseConnections: 0,
+        wsConnections: 0,
+        acpConnections: 0,
+        rateLimitRejected: 0,
+        tokensIn: 0,
+        tokensOut: 0,
+        childCpuPercent: 0,
+        childRssBytes: 0,
+      },
+    ]);
+    const getSlowRoutes = vi.fn(() => [
+      {
+        route: 'GET /sessions',
+        count: 10,
+        slowCount: 2,
+        maxMs: 400,
+        avgMs: 50,
+        lastSeenAtMs: 1_000,
+      },
+    ]);
+    const loadAdmission: LoadAdmissionSnapshot = {
+      enabled: true,
+      overloaded: true,
+      reason: 'cpu_load',
+      loadRatio: 2.4,
+      eventLoopLagP99Ms: 310,
+      sampledAtMs: 2_000,
+    };
+
+    const lightweight = await buildDaemonStatusResponse('summary', {
+      ...makeOptions(),
+      getMetricsSeries,
+      getSlowRoutes,
+      getLoadAdmissionSnapshot: () => loadAdmission,
+      includeMetrics: false,
+    });
+    expect(getMetricsSeries).not.toHaveBeenCalled();
+    expect(getSlowRoutes).not.toHaveBeenCalled();
+    expect(lightweight.runtime.metrics).toBeUndefined();
+    expect(lightweight.status).toBe('warning');
+    expect(lightweight.issues.map((i) => i.code)).toContain(
+      'system_overloaded',
+    );
+    expect(lightweight.runtime.loadAdmission).toEqual(loadAdmission);
+
+    const standard = await buildDaemonStatusResponse('summary', {
+      ...makeOptions(),
+      getMetricsSeries,
+      getSlowRoutes,
+      getLoadAdmissionSnapshot: () => loadAdmission,
+    });
+    expect(getMetricsSeries).toHaveBeenCalledTimes(1);
+    expect(getSlowRoutes).toHaveBeenCalledTimes(1);
+    expect(standard.runtime.metrics?.series).toHaveLength(1);
+    expect(standard.runtime.metrics?.slowRoutes).toHaveLength(1);
+  });
+
+  it('wires ?metrics=0/false/1/true and rejects invalid metrics on the HTTP route', async () => {
+    const getMetricsSeries = vi.fn((): DaemonMetricsBucket[] => []);
+    const getSlowRoutes = vi.fn(() => []);
+    const { poll } = captureStatusRoute({
+      ...makeOptions(),
+      getMetricsSeries,
+      getSlowRoutes,
+    });
+
+    const skippedZero = await poll({ metrics: '0' });
+    expect(skippedZero.statusCode).toBe(200);
+    expect(
+      (skippedZero.body['runtime'] as Record<string, unknown>)['metrics'],
+    ).toBeUndefined();
+    expect(getMetricsSeries).not.toHaveBeenCalled();
+    expect(getSlowRoutes).not.toHaveBeenCalled();
+
+    const skippedFalse = await poll({ metrics: 'false' });
+    expect(skippedFalse.statusCode).toBe(200);
+    expect(
+      (skippedFalse.body['runtime'] as Record<string, unknown>)['metrics'],
+    ).toBeUndefined();
+    expect(getMetricsSeries).not.toHaveBeenCalled();
+
+    const includedDefault = await poll({});
+    expect(includedDefault.statusCode).toBe(200);
+    expect(
+      (includedDefault.body['runtime'] as Record<string, unknown>)['metrics'],
+    ).toEqual({ series: [], slowRoutes: [] });
+    expect(getMetricsSeries).toHaveBeenCalledTimes(1);
+
+    const includedTrue = await poll({ metrics: 'true' });
+    expect(includedTrue.statusCode).toBe(200);
+    expect(getMetricsSeries).toHaveBeenCalledTimes(2);
+
+    const invalid = await poll({ metrics: 'invalid' });
+    expect(invalid.statusCode).toBe(400);
+    expect(invalid.body).toMatchObject({ code: 'invalid_metrics' });
   });
 });

@@ -3786,6 +3786,7 @@ describe('DaemonStatusDialog', () => {
   it('renders DiskSpaceDiagnosticsCard, suppresses duplicate daemon_disk_* issues, copies diagnostics, and clears when fresher summary recovers', async () => {
     const GIB = 1024 ** 3;
     const writeText = vi.fn().mockResolvedValue(undefined);
+    const originalClipboard = navigator.clipboard;
     Object.defineProperty(navigator, 'clipboard', {
       configurable: true,
       value: { writeText },
@@ -3856,94 +3857,366 @@ describe('DaemonStatusDialog', () => {
         );
       });
     };
-    renderView(1);
 
-    const card = container.querySelector('[data-daemon-disk-card]');
-    expect(card).not.toBeNull();
-    expect(card!.getAttribute('data-level')).toBe('critical');
-    expect(card!.textContent).toContain('磁盘空间诊断');
-    expect(card!.textContent).toContain('/home/dev/.qwen');
-    expect(card!.textContent).toContain('420 MB');
-    expect(card!.textContent).toContain('< 5.0 GB / < 1.0 GB');
-    // Raw English issue row is suppressed while the localized card accounts for it.
-    expect(container.textContent).not.toContain(
-      'Disk space critically low on /home/dev',
+    try {
+      renderView(1);
+
+      const card = container.querySelector('[data-daemon-disk-card]');
+      expect(card).not.toBeNull();
+      expect(card!.getAttribute('data-level')).toBe('critical');
+      expect(card!.textContent).toContain('磁盘空间诊断');
+      expect(card!.textContent).toContain('/home/dev/.qwen');
+      expect(card!.textContent).toContain('420 MB');
+      expect(card!.textContent).toContain('< 5.0 GB / < 1.0 GB');
+      // Raw English issue row is suppressed while the localized card accounts for it.
+      expect(container.textContent).not.toContain(
+        'Disk space critically low on /home/dev',
+      );
+      // Toolbar badge reflects critical error status and Runtime card shows Disk space row.
+      expect(
+        container.querySelector('[role="status"]')?.getAttribute('aria-label'),
+      ).toContain('错误');
+      expect(container.textContent).toContain('磁盘空间');
+      expect(container.textContent).toContain('危急（剩余 420 MB）');
+
+      // Copy diagnostics copies plain text summary.
+      const copyBtn = Array.from(card!.querySelectorAll('button')).find((b) =>
+        b.textContent?.includes('复制诊断信息'),
+      );
+      expect(copyBtn).not.toBeNull();
+      await act(async () => {
+        copyBtn!.click();
+        await Promise.resolve();
+      });
+      expect(writeText).toHaveBeenCalledTimes(1);
+      expect(writeText.mock.calls[0]?.[0]).toContain(
+        'Daemon disk space diagnostics (critical)',
+      );
+
+      // Fresher summary recovery clears card, stale full issue, and toolbar Error badge.
+      fullState = {
+        report: {
+          ...fullReport,
+          generatedAt: '2026-12-10T08:00:00.000Z',
+          status: 'error',
+          issues: [
+            {
+              code: 'daemon_disk_critical',
+              severity: 'error',
+              message: 'Disk space critically low on /home/dev (420 MB free).',
+            },
+          ],
+          runtime: {
+            ...fullReport.runtime,
+            diskSpace: criticalDisk,
+          },
+        },
+        loading: false,
+        error: undefined,
+      };
+      summaryState = {
+        report: {
+          ...summaryReport,
+          generatedAt: '2026-12-10T08:01:00.000Z',
+          status: 'ok',
+          issues: [],
+          runtime: {
+            ...summaryReport.runtime,
+            diskSpace: {
+              ...criticalDisk,
+              level: 'ok',
+              mounts: [
+                {
+                  ...criticalDisk.mounts[0]!,
+                  level: 'ok',
+                  reason: null,
+                  freeBytes: 25 * GIB,
+                  freeRatio: 25 / 200,
+                },
+              ],
+            },
+          },
+        },
+        loading: false,
+        error: undefined,
+      };
+      renderView(2);
+      expect(container.querySelector('[data-daemon-disk-card]')).toBeNull();
+      expect(container.textContent).not.toContain(
+        'Disk space critically low on /home/dev',
+      );
+      expect(
+        container.querySelector('[role="status"]')?.getAttribute('aria-label'),
+      ).toContain('正常');
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it('pauses and resumes 5s auto-refresh while keeping manual refresh working', async () => {
+    vi.useFakeTimers();
+    mount();
+    const pauseBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-daemon-toggle-auto-refresh]',
     );
-    // Toolbar badge reflects critical error status and Runtime card shows Disk space row.
+    expect(pauseBtn).not.toBeNull();
+    expect(pauseBtn!.textContent).toBe('Pause refresh');
+    expect(pauseBtn!.getAttribute('aria-pressed')).toBe('false');
     expect(
-      container.querySelector('[role="status"]')?.getAttribute('aria-label'),
-    ).toContain('错误');
-    expect(container.textContent).toContain('磁盘空间');
-    expect(container.textContent).toContain('危急（剩余 420 MB）');
+      container!.querySelector('[data-daemon-auto-refresh-paused]'),
+    ).toBeNull();
 
-    // Copy diagnostics copies plain text summary.
-    const copyBtn = Array.from(card!.querySelectorAll('button')).find((b) =>
-      b.textContent?.includes('复制诊断信息'),
-    );
-    expect(copyBtn).not.toBeNull();
+    // Pause auto-refresh: 5s ticks stop completely and notice renders.
+    act(() => {
+      pauseBtn!.click();
+    });
+    expect(pauseBtn!.textContent).toBe('Resume refresh');
+    expect(pauseBtn!.getAttribute('aria-pressed')).toBe('true');
+    expect(
+      container!.querySelector('[data-daemon-auto-refresh-paused]')
+        ?.textContent,
+    ).toBe('Auto-refresh paused');
+
     await act(async () => {
-      copyBtn!.click();
+      vi.advanceTimersByTime(15_000);
       await Promise.resolve();
     });
-    expect(writeText).toHaveBeenCalledTimes(1);
-    expect(writeText.mock.calls[0]?.[0]).toContain(
-      'Daemon disk space diagnostics (critical)',
-    );
+    expect(summaryReload).not.toHaveBeenCalled();
 
-    // Fresher summary recovery clears card, stale full issue, and toolbar Error badge.
-    fullState = {
-      report: {
-        ...fullReport,
-        generatedAt: '2026-12-10T08:00:00.000Z',
-        status: 'error',
-        issues: [
-          {
-            code: 'daemon_disk_critical',
-            severity: 'error',
-            message: 'Disk space critically low on /home/dev (420 MB free).',
-          },
-        ],
-        runtime: {
-          ...fullReport.runtime,
-          diskSpace: criticalDisk,
-        },
-      },
-      loading: false,
-      error: undefined,
-    };
+    // Manual Refresh still reloads both summary and full while paused.
+    const refreshButton = Array.from(
+      container!.querySelectorAll('button'),
+    ).find((el) => el.textContent === 'Refresh');
+    act(() => {
+      refreshButton!.click();
+    });
+    expect(summaryReload).toHaveBeenCalledTimes(1);
+    expect(fullReload).toHaveBeenCalledTimes(1);
+    summaryReload.mockClear();
+
+    // Resume auto-refresh: triggers an immediate catch-up reload and resumes 5s polling.
+    await act(async () => {
+      pauseBtn!.click();
+      await Promise.resolve();
+    });
+    expect(pauseBtn!.textContent).toBe('Pause refresh');
+    expect(pauseBtn!.getAttribute('aria-pressed')).toBe('false');
+    expect(
+      container!.querySelector('[data-daemon-auto-refresh-paused]'),
+    ).toBeNull();
+    expect(summaryReload).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+      await Promise.resolve();
+    });
+    expect(summaryReload).toHaveBeenCalledTimes(2);
+  });
+
+  it('copies a redacted full diagnostics summary from the persistent toolbar button even when not overloaded', async () => {
+    const writeText = vi.fn(async () => undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
     summaryState = {
       report: {
         ...summaryReport,
-        generatedAt: '2026-12-10T08:01:00.000Z',
-        status: 'ok',
-        issues: [],
+        status: 'warning',
+        issues: [
+          {
+            code: 'channel_worker_exited',
+            severity: 'warning',
+            message: 'Request failed with Bearer secret-token-value-1234',
+          },
+        ],
+      },
+      loading: false,
+      error: undefined,
+    };
+
+    try {
+      mount();
+      const copyBtn = container!.querySelector<HTMLButtonElement>(
+        '[data-daemon-copy-diagnostics]',
+      );
+      expect(copyBtn).not.toBeNull();
+      expect(copyBtn!.textContent).toBe('Copy diagnostics');
+
+      await act(async () => {
+        copyBtn!.click();
+        await Promise.resolve();
+      });
+
+      expect(writeText).toHaveBeenCalledTimes(1);
+      const copiedText = (writeText.mock.calls[0] as unknown as [string])[0];
+      expect(copiedText).toContain('Qwen Code Daemon Diagnostics');
+      expect(copiedText).toContain('Version: 0.9.0');
+      expect(copiedText).toContain('PID: 4242');
+      expect(copiedText).toContain('Full diagnostics:');
+      expect(copiedText).toContain('[REDACTED]');
+      expect(copiedText).not.toContain('secret-token-value-1234');
+      expect(copyBtn!.textContent).toBe('Copied');
+
+      // Active overload issue is suppressed from the inline Issues card (since
+      // OverloadDiagnosticsCard renders it) but still retained in the toolbar export.
+      summaryState = {
+        report: {
+          ...summaryReport,
+          generatedAt: '2026-12-10T08:05:00.000Z',
+          status: 'warning',
+          issues: [
+            {
+              code: 'system_overloaded',
+              severity: 'warning',
+              message: 'System load high (2.8x)',
+            },
+          ],
+          runtime: {
+            ...summaryReport.runtime,
+            loadAdmission: {
+              enabled: true,
+              overloaded: true,
+              reason: 'cpu_load',
+              loadRatio: 2.8,
+              eventLoopLagP99Ms: 320,
+              sampledAtMs: 2_000,
+            },
+          },
+        },
+        loading: false,
+        error: undefined,
+      };
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+      await act(async () => {
+        container!
+          .querySelector<HTMLButtonElement>('[data-daemon-copy-diagnostics]')!
+          .click();
+        await Promise.resolve();
+      });
+      const overloadExport = (
+        writeText.mock.calls[1] as unknown as [string]
+      )[0];
+      expect(overloadExport).toContain(
+        '[warning] system_overloaded: System load high (2.8x)',
+      );
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it('skips usage prefetch when overloaded, opening on metrics tab, or in error status', () => {
+    const renderCustom = (props: Record<string, unknown>) => {
+      if (root) {
+        act(() => root!.unmount());
+      }
+      container?.remove();
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog {...props} />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+    };
+
+    // 1. overloadHint present
+    usagePrefetch.mockClear();
+    renderCustom({ overloadHint: 'System overloaded' });
+    expect(usagePrefetch).not.toHaveBeenCalled();
+
+    // 2. initialTab === 'metrics'
+    usagePrefetch.mockClear();
+    renderCustom({ initialTab: 'metrics', tabRequestKey: 1 });
+    expect(usagePrefetch).not.toHaveBeenCalled();
+
+    // 3. liveLoadAdmission.overloaded === true
+    usagePrefetch.mockClear();
+    summaryState = {
+      report: {
+        ...summaryReport,
         runtime: {
           ...summaryReport.runtime,
-          diskSpace: {
-            ...criticalDisk,
-            level: 'ok',
-            mounts: [
-              {
-                ...criticalDisk.mounts[0]!,
-                level: 'ok',
-                reason: null,
-                freeBytes: 25 * GIB,
-                freeRatio: 25 / 200,
-              },
-            ],
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'cpu_load',
+            loadRatio: 2.8,
+            eventLoopLagP99Ms: 320,
+            sampledAtMs: 2_000,
           },
         },
       },
       loading: false,
       error: undefined,
     };
-    renderView(2);
-    expect(container.querySelector('[data-daemon-disk-card]')).toBeNull();
-    expect(container.textContent).not.toContain(
-      'Disk space critically low on /home/dev',
-    );
-    expect(
-      container.querySelector('[role="status"]')?.getAttribute('aria-label'),
-    ).toContain('正常');
+    renderCustom({});
+    expect(usagePrefetch).not.toHaveBeenCalled();
+
+    // 4. summary status === 'error'
+    usagePrefetch.mockClear();
+    summaryState = {
+      report: { ...summaryReport, status: 'error' },
+      loading: false,
+      error: undefined,
+    };
+    renderCustom({});
+    expect(usagePrefetch).not.toHaveBeenCalled();
+  });
+
+  it('syncs summary poll outcomes to onSummarySync so App can suspend its duplicate poller', () => {
+    const onSummarySync = vi.fn();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog onSummarySync={onSummarySync} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(onSummarySync).toHaveBeenCalledWith({
+      report: summaryReport,
+      error: undefined,
+    });
+
+    const pollError = new Error('poll failed');
+    summaryState = { report: summaryReport, loading: false, error: pollError };
+    act(() => {
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <DaemonStatusDialog onSummarySync={onSummarySync} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      );
+    });
+    expect(onSummarySync).toHaveBeenLastCalledWith({
+      report: summaryReport,
+      error: pollError,
+    });
   });
 });

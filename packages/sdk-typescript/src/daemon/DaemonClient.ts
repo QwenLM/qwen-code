@@ -23,6 +23,7 @@ import { DaemonEtagCache } from './etag-cache.js';
 import { isDaemonSessionPrInfo } from './session-pr.js';
 import {
   channelEventsQuerySuffix,
+  daemonStatusQuerySuffix,
   sessionListPageSuffix,
   sessionTasksSuffix,
   transcriptPageSuffix,
@@ -156,6 +157,7 @@ import type {
   DaemonStatusReport,
   DaemonUpdateStatus,
   DaemonStatusReportDetail,
+  DaemonStatusRequestOptions,
   DaemonSessionCancelableTaskKind,
   DaemonSessionTaskRuntimeStatus,
   DaemonSessionTasksStatus,
@@ -1730,17 +1732,13 @@ export class DaemonClient {
     }
   }
 
-  /**
-   * Consolidated daemon status report (`GET /daemon/status`). The default
-   * `summary` detail reads cheap in-memory counters; `full` adds per-session,
-   * ACP-connection, auth, and workspace diagnostics sections.
-   */
+  /** Consolidated daemon status report (`GET /daemon/status`). */
   async daemonStatus(
     detail: DaemonStatusReportDetail = 'summary',
+    options?: DaemonStatusRequestOptions,
   ): Promise<DaemonStatusReport> {
-    const query = detail === 'summary' ? '' : `?detail=${detail}`;
     return await this.jsonRequest<DaemonStatusReport>(
-      `/daemon/status${query}`,
+      `/daemon/status${daemonStatusQuerySuffix(detail, options)}`,
       'GET /daemon/status',
     );
   }

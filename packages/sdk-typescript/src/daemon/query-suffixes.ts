@@ -9,6 +9,8 @@ import type {
   DaemonSessionListPageOptions,
   DaemonSessionTranscriptPageOptions,
   DaemonSessionTurnIndexPageOptions,
+  DaemonStatusReportDetail,
+  DaemonStatusRequestOptions,
 } from './types.js';
 
 export function sessionListPageSuffix(
@@ -44,6 +46,17 @@ export function sessionListPageSuffix(
   if (options?.sourceId !== undefined) query.set('sourceId', options.sourceId);
   if (options?.liveOnly === true) query.set('liveOnly', '1');
   return `?${query.toString()}`;
+}
+
+export function daemonStatusQuerySuffix(
+  detail: DaemonStatusReportDetail = 'summary',
+  options?: DaemonStatusRequestOptions,
+): string {
+  const params = new URLSearchParams();
+  if (detail !== 'summary') params.set('detail', detail);
+  if (options?.includeMetrics === false) params.set('metrics', '0');
+  const query = params.toString();
+  return query ? `?${query}` : '';
 }
 
 export function channelEventsQuerySuffix(

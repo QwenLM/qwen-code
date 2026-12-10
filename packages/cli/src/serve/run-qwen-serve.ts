@@ -246,7 +246,7 @@ import type { WorkspaceRuntimeRemovalController } from './routes/workspace-manag
 import {
   allowOriginMode,
   listenerMaxConnections,
-  parseDaemonStatusDetail,
+  parseDaemonStatusQuery,
   positiveFiniteOrNull,
   pushChannelRestoreIssues,
   resolveWriterIdleBudgetMs,
@@ -2929,12 +2929,9 @@ function createBootstrapServeApp(input: {
   });
 
   app.get(BOOTSTRAP_DAEMON_STATUS_PATH, async (req: Request, res: Response) => {
-    const detail = parseDaemonStatusDetail(req.query['detail']);
-    if (!detail.ok || !detail.detail) {
-      res.status(400).json({
-        error: 'detail must be one of: summary, full',
-        code: 'invalid_detail',
-      });
+    const detail = parseDaemonStatusQuery(req.query);
+    if (!detail.ok) {
+      res.status(400).json({ error: detail.error, code: detail.code });
       return;
     }
     const workspaceGenerationOptionsAvailable =

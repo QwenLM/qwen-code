@@ -25,8 +25,18 @@ vi.mock('../DaemonWorkspaceProvider.js', () => ({
   useOptionalDaemonWorkspace: () => providerMock.workspace,
 }));
 
-function reportWith(overloaded: boolean): DaemonStatusReport {
+function reportWith(
+  overloaded: boolean,
+  status: 'ok' | 'warning' | 'error' = overloaded ? 'warning' : 'ok',
+  issueCount = overloaded ? 1 : 0,
+): DaemonStatusReport {
   return {
+    status,
+    issues: Array.from({ length: issueCount }, (_, index) => ({
+      code: `issue_${index}`,
+      severity: status === 'error' ? 'error' : 'warning',
+      message: `Issue ${index}`,
+    })),
     runtime: {
       loadAdmission: {
         enabled: true,
@@ -83,11 +93,13 @@ describe('useDaemonOverloadPause', () => {
     });
   };
 
-  it('fetches the summary once on mount, before any interval tick', async () => {
+  it('fetches the lightweight summary once on mount, before any interval tick', async () => {
     renderPause();
     await flush();
     expect(loadDaemonStatus).toHaveBeenCalledTimes(1);
-    expect(loadDaemonStatus).toHaveBeenCalledWith('summary');
+    expect(loadDaemonStatus).toHaveBeenCalledWith('summary', {
+      includeMetrics: false,
+    });
   });
 
   it('pauses while the poll reports overload', async () => {
@@ -301,6 +313,82 @@ describe('useDaemonOverloadPause', () => {
     view.rerender();
     expect(view.result.current.paused).toBe(false);
     expect(view.result.current.pollOverloaded).toBe(false);
+    expect(view.result.current.healthStatus).toBeUndefined();
+    expect(view.result.current.issueCount).toBe(0);
+  });
+
+  it('exposes healthStatus and issueCount from the shared lightweight poll and drops them on failure', async () => {
+    loadDaemonStatus.mockResolvedValueOnce(reportWith(false, 'error', 3));
+    const { view } = renderPause();
+    await flush();
+    expect(view.result.current.healthStatus).toBe('error');
+    expect(view.result.current.issueCount).toBe(3);
+
+    loadDaemonStatus.mockRejectedValueOnce(new Error('503'));
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(OVERLOAD_POLL_INTERVAL_MS);
+    });
+    await flush();
+    expect(view.result.current.healthStatus).toBeUndefined();
+    expect(view.result.current.issueCount).toBe(0);
+  });
+
+  it('suspends lightweight polling while suspended, accepts synced dialog summaries, and resumes on close', async () => {
+    loadDaemonStatus.mockResolvedValue(reportWith(false, 'ok', 0));
+    let suspended = false;
+    const onRefusalExpired = vi.fn();
+    const view = renderHook(() =>
+      useDaemonOverloadPause({
+        enabled: true,
+        suspended,
+        refusal: null,
+        onRefusalExpired,
+      }),
+    );
+    await flush();
+    expect(loadDaemonStatus).toHaveBeenCalledTimes(1);
+    expect(view.result.current.healthStatus).toBe('ok');
+    loadDaemonStatus.mockClear();
+
+    // Open DaemonStatusDialog: outer lightweight polling stops completely.
+    suspended = true;
+    view.rerender();
+    await vi.advanceTimersByTimeAsync(OVERLOAD_POLL_INTERVAL_MS * 3);
+    expect(loadDaemonStatus).not.toHaveBeenCalled();
+
+    // Dialog feeds back a fresh warning + overloaded summary without double polling.
+    act(() => {
+      view.result.current.syncSummary({
+        report: reportWith(true, 'warning', 2),
+      });
+    });
+    expect(view.result.current.healthStatus).toBe('warning');
+    expect(view.result.current.issueCount).toBe(2);
+    expect(view.result.current.paused).toBe(true);
+    expect(view.result.current.pollOverloaded).toBe(true);
+
+    // Synced dialog error clears stale freshness just like a failed outer poll.
+    act(() => {
+      view.result.current.syncSummary({
+        report: reportWith(true, 'warning', 2),
+        error: new Error('dialog poll down'),
+      });
+    });
+    expect(view.result.current.healthStatus).toBeUndefined();
+    expect(view.result.current.issueCount).toBe(0);
+    expect(view.result.current.pollOverloaded).toBe(false);
+
+    // Close dialog: lightweight polling resumes immediately and clears synced error.
+    loadDaemonStatus.mockResolvedValue(reportWith(false, 'ok', 0));
+    suspended = false;
+    view.rerender();
+    await flush();
+    expect(loadDaemonStatus).toHaveBeenCalledTimes(1);
+    expect(loadDaemonStatus).toHaveBeenCalledWith('summary', {
+      includeMetrics: false,
+    });
+    expect(view.result.current.healthStatus).toBe('ok');
+    expect(view.result.current.issueCount).toBe(0);
   });
 
   it('surfaces runtime.diskSpace from the same summary poll and clears it on error, disable, or disabled snapshot', async () => {

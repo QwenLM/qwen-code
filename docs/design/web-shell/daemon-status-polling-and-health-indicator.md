@@ -1,0 +1,87 @@
+# Web Shell Daemon Status Lightweight Polling, Sidebar Health Indicator, and Diagnostics Controls
+
+[English](daemon-status-polling-and-health-indicator.md) | [简体中文](daemon-status-polling-and-health-indicator.zh-CN.md)
+
+Status: implemented (PR 1 of the Web Shell Daemon Status improvements).
+
+## Problem
+
+Three operational gaps existed around `GET /daemon/status` in Web Shell:
+
+1. **Duplicate and heavy 5 s polling.** `App.tsx` ran `useDaemonOverloadPause`, polling `GET /daemon/status?detail=summary` every 5 seconds while visible solely to read `runtime.loadAdmission.overloaded`, even though the default `summary` response copies and serializes up to 180 time buckets of `runtime.metrics.series` plus slow-route aggregations. Opening `DaemonStatusDialog` started a second independent 5 s `summary` poller, doubling status traffic. Opening the dialog also unconditionally prefetched `loadUsageDashboard({ range: 'today' })`, adding transcript-replay load even when the daemon was already overloaded or in an error state.
+2. **Invisible daemon health in the sidebar.** The sidebar footer's Daemon Status entry was a static icon. Non-overload warnings and errors (such as degraded logging, pending permissions, failed channel restores, or retired native scanners) stayed hidden unless the operator explicitly opened the status dialog.
+3. **Missing operator controls in the status toolbar.** Operators could not pause the 5 s refresh while reading fast-moving counters or charts, and copying diagnostics was only available inside the overload card rather than permanently from the dialog toolbar.
+
+## Goals
+
+- Add a backwards-compatible `?metrics=0` (`0 | 1 | false | true`) query flag to `GET /daemon/status` so background health polling skips `runtime.metrics` (`series` and `slowRoutes`) collection and serialization while preserving default behavior when omitted.
+- Coordinate the App-level lightweight health poller and `DaemonStatusDialog`'s full-summary poller so opening the dialog never produces two concurrent 5 s polling loops, while preserving `document.hidden` pausing, in-flight deduplication, and error freshness bounds.
+- Skip automatic usage-dashboard prefetch when opening `DaemonStatusDialog` while overloaded, when opening directly to the `metrics` tab, or when the daemon status is `error` (keeping on-demand loading when the user switches to the Usage tab).
+- Reuse the single App-level lightweight health poll to render a clean warning/error status dot or compact issue-count badge and localized accessible summary on the sidebar's `daemonStatus` button.
+- Add persistent toolbar controls to `DaemonStatusDialog`: Pause/Resume auto-refresh (with clear paused indicator and working manual Refresh) and Copy diagnostics (formatting a complete, credential-redacted plain-text summary of `report` and loaded `fullReport`).
+
+## Scope boundaries
+
+- **Not in this PR (reserved for parallel PR 2 and PR 3):**
+  - Restructuring Overview card collapse hierarchy or adding multi-workspace, memory, or log detail cards (PR 2).
+  - Cross-chart cursor synchronization, shared time axis, or mobile touch gesture updates in `SvgLineChart.tsx` / `MetricsCharts` (PR 3).
+- **Backwards compatibility with older daemons:** `GET /daemon/status` without `metrics` behaves identically to before; older daemons that ignore `?metrics=0` continue returning standard summary responses, which the lightweight client consumes without error.
+- **Route ownership:** `GET /daemon/status` remains a **process-global** route in both the runtime Express app (`packages/cli/src/serve/routes/daemon-status.ts`) and the cold-window bootstrap Express app (`packages/cli/src/serve/run-qwen-serve.ts`), governed by the same `bearerAuth`, Host allowlist, and CORS policy. Both routes share `parseDaemonStatusQuery` so validation semantics match across startup and steady state.
+
+## Design
+
+### 1. Lightweight `GET /daemon/status` query option
+
+- `packages/cli/src/serve/daemon-status.ts` adds `parseDaemonStatusIncludeMetrics` (`undefined | '1' | 'true'` -> `true`; `'0' | 'false'` -> `false`; anything else invalid) and `parseDaemonStatusQuery` (validating both `detail` and `metrics`, returning `400` with `code: 'invalid_detail'` or `code: 'invalid_metrics'`).
+- `BuildDaemonStatusOptions` adds optional `includeMetrics?: boolean` (default `true`). When `includeMetrics === false`, `buildDaemonStatusResponse` skips calling `getMetricsSeries()` and `getSlowRoutes()` completely and omits `runtime.metrics`, while still computing `status`, `issues`, `runtime.loadAdmission`, and all cheap counters.
+- Both `registerDaemonStatusRoutes` (runtime) and `createBootstrapServeApp` (bootstrap) validate requests through `parseDaemonStatusQuery`.
+- `packages/sdk-typescript` adds `DaemonStatusRequestOptions` (`{ includeMetrics?: boolean }`) and `daemonStatusQuerySuffix` in `query-suffixes.ts`, keeping `DaemonClient.ts` within its line-count ratchet (`<= 11149` lines). `client.daemonStatus('summary', { includeMetrics: false })` emits `GET /daemon/status?metrics=0`; omitting `options` or passing `includeMetrics: true` keeps the wire URL unchanged.
+
+### 2. Shared polling lifecycle and usage-prefetch guard
+
+- `packages/web-shell/client/daemon/workspace/hooks/useDaemonHealthSummary.ts` owns the App-level lightweight poller (`actions.loadDaemonStatus('summary', { includeMetrics: false })` every 5 s) with `document.hidden` gating, mount + interval in-flight deduplication, freshness bounds (`status`/`issueCount`/`diskSpace`/`pollOverloaded` drop when disabled or errored), a `suspended` flag, and a `syncSummary` callback.
+- `useDaemonOverloadPause` delegates its polling to `useDaemonHealthSummary`, forwards `suspended`, and exposes `healthStatus`, `issueCount`, `diskSpace`, and `syncSummary` alongside its existing overload outputs.
+- `App.tsx` passes `suspended: activePanel === 'status'` to `useDaemonOverloadPause`, gates sidebar health indicator props alongside overload/disk alerts in `managedMode`, and passes `onSummarySync={syncDaemonSummary}` to `DaemonStatusDialog`. While the dialog is open, the outer lightweight poller stops completely; every settled `summary` poll (or error) from the dialog is synced back so the sidebar health badge, disk alerts, and overload state stay live with a single 5 s request stream. Closing the dialog sets `suspended: false` and resumes lightweight polling.
+- Inside `DaemonStatusDialog`, the background `loadUsageDashboard({ range: 'today' })` prefetch decides at most once per daemon origin and skips prefetching when `overloadHint` is set, `initialTab === 'metrics'`, `liveLoadAdmission?.overloaded === true`, or `report.status === 'error'`. Switching to the Usage tab still mounts `UsageDashboardTab`, which loads usage on demand.
+
+### 3. Sidebar health indicator
+
+- `packages/web-shell/client/components/sidebar/DaemonHealthIndicator.tsx` (with `DaemonHealthIndicator.module.css`) renders the `footerItems.has('daemonStatus')` trigger button, extracted from `WebShellSidebar.tsx` to keep `WebShellSidebar.tsx` within its size ratchet ceiling (`12124`).
+- When `healthStatus` is `undefined` or `'ok'`, the button renders identically to before (icon only in footer, label in rail overflow menu, no badge, `title`/`aria-label` equal to `sidebar.daemonStatus`).
+- When `healthStatus` is `'warning'` or `'error'`, the button updates `title` and `aria-label` via `sidebar.daemonStatusSummary` / `sidebar.daemonStatusLevelOnly`, sets `data-daemon-health`, and renders a decorative `<small aria-hidden="true">` count pill (capped at `9+`) or status dot using `--warning-color` / `--error-color` mixed with `--sidebar-background` for light/dark theme contrast. Using `<small>` avoids matching `.moreMenu .collapseButton > span` in the rail overflow menu, and logical CSS properties preserve RTL layout.
+
+### 4. Dialog toolbar pause/resume and redacted diagnostics copy
+
+- `DaemonStatusDialog` adds an `autoRefreshPaused` toggle button (`aria-pressed`) in `.toolbarActions`. Pausing clears the 5 s `setInterval` and shows a paused notice chip (`daemon.autoRefreshPaused`); manual Refresh still triggers both `summaryReload()` and `fullReload()`. Resuming restarts the interval and performs an immediate catch-up `summaryReload()` when visible and not already in flight.
+- A persistent toolbar `Copy diagnostics` button formats `report`, active issues (including live overload/disk issues suppressed from the inline Issues card while excluding recovered stale issues), `diskSpace`, and loaded `fullReport` via `packages/web-shell/client/components/dialogs/daemon-status-export.ts` (`formatDaemonDiagnosticsSummary`) and writes to the clipboard with `writeClipboardText` + `useCopiedFlash` + `warnClipboardWriteFailure`.
+- `redactDiagnosticText` strips URL credentials, `Authorization`/`Cookie`/`Set-Cookie`/`X-API-Key` headers, `Bearer`/`Basic` tokens, query-string and key-value secrets, JWTs, and common provider token prefixes (`ghp_`, `github_pat_`, `sk-`, `xox*-`) to `[REDACTED]`. Raw `full.workspace.<section>.data` is never serialized, and string summary entries whose keys look credential-bearing are omitted while keeping booleans/numbers (e.g., `tokenConfigured`).
+- All seven new i18n keys (`daemon.pauseRefresh`, `daemon.resumeRefresh`, `daemon.autoRefreshPaused`, `daemon.copyDiagnostics`, `daemon.diagnosticsCopied`, `sidebar.daemonStatusSummary`, `sidebar.daemonStatusLevelOnly`) are added across all five shipped catalogs (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`), with `en`/`zh-CN`/`ru` isolated behind `daemon-status-controls-messages.{ts,transcript-stub.ts}` in `vite.lib.config.ts` so `--mode transcript` HTML exports incur zero bundle growth.
+
+## Design decisions and rationale
+
+- **Query flag (`?metrics=0`) instead of a new route:** Keeps one consolidated status contract, reuses existing auth/telemetry exclusion (`GET /daemon/status`), and degrades cleanly against older daemons that ignore unknown query parameters.
+- **Suspend-and-sync rather than global dialog context:** Passing `suspended` and `onSummarySync` keeps `DaemonStatusDialog` usable standalone (in tests and external embeds) without mandatory extra providers while guaranteeing zero duplicate 5 s requests inside `App`.
+- **Deferring usage-prefetch decision until the first report settles (unless already disqualified by `overloadHint` or `initialTab === 'metrics'`):** Prevents firing a heavy usage scan during the brief window before `liveLoadAdmission?.overloaded` or `report.status === 'error'` is known.
+- **Extracting new modules (`useDaemonHealthSummary.ts`, `DaemonHealthIndicator.tsx`, `daemon-status-export.ts`):** Keeps `App.tsx`, `WebShellSidebar.tsx`, `DaemonClient.ts`, `types.ts`, and `run-qwen-serve.ts` safely within the TypeScript production file-size ratchet and isolates formatting/redaction logic for direct unit testing.
+
+## Constraints and risks
+
+- **Ratchet ceilings:** `DaemonClient.ts` (`11149` lines), `WebShellSidebar.tsx` (`12124`), `types.ts` (`6991`), and `run-qwen-serve.ts` (`12435`) have narrow or zero headroom; query encoding and UI components live in dedicated modules to keep all PR-touched files within limits.
+- **Older daemons:** Daemons predating `?metrics=0` ignore the parameter and return the full `summary` payload; the lightweight client remains structurally compatible because `runtime.metrics` is optional.
+- **Best-effort pattern redaction:** Regex redaction covers common header, query, key-value, URL, JWT, and provider token shapes, and never touches client-stored tokens (`getDaemonToken` / `connectionToken`), though arbitrary unstructured secrets without recognizable markers cannot be detected heuristically.
+
+## Validation plan
+
+- **Backend unit and route tests:** `packages/cli/src/serve/daemon-status.test.ts`, `packages/cli/src/serve/server.test.ts`, and `packages/cli/src/serve/run-qwen-serve.test.ts` verify strict `metrics` parsing, `getMetricsSeries`/`getSlowRoutes` skip assertions on `metrics=0|false`, preservation of `status`/`issues`/`loadAdmission`, default backward compatibility, `400 invalid_metrics`, and bootstrap route parity.
+- **SDK tests:** `packages/sdk-typescript/test/unit/DaemonClient.test.ts` and `daemon-public-surface.test.ts` verify query string emission and exported type surface.
+- **Web Shell tests:** `useDaemonOverloadPause.test.ts`, `useDaemonStatusReport.test.tsx`, `DaemonHealthIndicator.test.tsx`, `daemon-status-export.test.ts`, `DaemonStatusDialog.test.tsx`, `AppPresentation.test.tsx`, and `i18n.test.ts` verify lightweight polling, suspension + sync + resume, usage-prefetch skipping, sidebar badge rendering and labels, pause/resume controls, credential redaction on copy, and 5-locale i18n parity.
+- **Repository gates:** `scripts/tests/ts-file-size-ratchet.test.js`, `npm run build`, `npm run typecheck`, `npm run lint`, and Prettier formatting check.
+
+## Acceptance criteria
+
+- Background Web Shell polling calls `GET /daemon/status?metrics=0` and the server skips `getMetricsSeries()` and `getSlowRoutes()`.
+- Opening `DaemonStatusDialog` suspends the App-level lightweight poller and syncs dialog `summary` outcomes back to `App`, leaving at most one 5 s status polling loop active.
+- Opening `DaemonStatusDialog` with `overloadHint`, `liveLoadAdmission.overloaded === true`, `initialTab === 'metrics'`, or `report.status === 'error'` does not call `loadUsageDashboard`; clicking the Usage tab still loads on demand.
+- Sidebar `daemonStatus` button stays visually clean on `ok`/unset and shows a warning/error badge and localized accessible summary on `warning`/`error` without starting an independent poller.
+- `DaemonStatusDialog` toolbar supports Pause/Resume auto-refresh (keeping manual Refresh functional) and persistent redacted Copy diagnostics across all 5 locales.
+- All modified files pass the TypeScript file-size ratchet, build, typecheck, lint, formatting, and targeted unit tests.
