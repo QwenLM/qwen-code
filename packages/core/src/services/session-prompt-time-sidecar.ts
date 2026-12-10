@@ -9,6 +9,7 @@ import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import { z } from 'zod';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
+import { PREFIX_CHUNK_SIZE } from './session-transcript-prefix-hash.js';
 
 const isoTimestampSchema = z.string().datetime({ offset: true });
 const FAST_ISO_OFFSET_RE =
@@ -198,8 +199,6 @@ export function buildPromptUuidBloom(
   return encodePromptUuidBloom(state);
 }
 
-const CANONICAL_SIDECAR_CHUNK_SIZE = 1024 * 1024;
-
 function parsePromptChunkDigest(
   raw: unknown,
   snapshotSize: number,
@@ -212,7 +211,7 @@ function parsePromptChunkDigest(
   const chunkRoot = obj['chunkRoot'];
   const fullChunkHashes = obj['fullChunkHashes'];
   if (
-    chunkSize !== CANONICAL_SIDECAR_CHUNK_SIZE ||
+    chunkSize !== PREFIX_CHUNK_SIZE ||
     typeof chunkRoot !== 'string' ||
     !sha256HexSchema.test(chunkRoot) ||
     typeof fullChunkHashes !== 'string'

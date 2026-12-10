@@ -1207,6 +1207,7 @@ describe('Session', () => {
       const sent = firstSentMessage();
       expect(sent[0]?.functionResponse?.id).toBe('call-auq');
       expect(sent[0]?.functionResponse?.name).toBe('ask_user_question');
+      expect(mockChatRecordingService.recordTurnStarted).not.toHaveBeenCalled();
     });
 
     it('on the shared loop, asks with its own executor and sends the answer as a Retry', async () => {

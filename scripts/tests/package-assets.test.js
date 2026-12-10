@@ -41,7 +41,7 @@ import {
   NATIVE_PLATFORM_SPECS,
   NATIVE_VENDOR_TOOLS,
 } from '../release-packages.mjs';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 
 const realReadFileSync = fs.readFileSync;
 const realReaddirSync = fs.readdirSync;
@@ -974,17 +974,47 @@ describe('package asset scripts', () => {
     ).toBe(false);
   });
 
-  it('copies helper binaries without vendor/<helper>/src sources', () => {
+  it('copies helper binaries without vendor/<helper> build inputs or sources', () => {
     const rootDir = createFixtureRoot();
     writeFile(
       rootDir,
-      'packages/core/vendor/session-scan/src/qwen-session-scan.rs',
+      'packages/core/vendor/session-scan/Cargo.toml',
+      '[package]\nname = "qwen-session-scan"\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/Cargo.lock',
+      'version = 4\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/.gitignore',
+      '/target\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/target/release/qwen-session-scan',
+      'scratch-target\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/src/main.rs',
       'fn main() {}\n',
     );
     writeFile(
       rootDir,
       'packages/core/vendor/session-scan/x64-linux/qwen-session-scan',
       'binary\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/session-scan/COPYING',
+      'license\n',
+    );
+    writeFile(
+      rootDir,
+      'packages/core/vendor/ripgrep/COPYING',
+      'ripgrep-license\n',
     );
     writeFile(
       rootDir,
@@ -1013,8 +1043,26 @@ describe('package asset scripts', () => {
       ),
     ).toBe(true);
     expect(
-      existsSync(path.join(rootDir, 'dist', 'vendor', 'session-scan', 'src')),
-    ).toBe(false);
+      existsSync(
+        path.join(rootDir, 'dist', 'vendor', 'session-scan', 'COPYING'),
+      ),
+    ).toBe(true);
+    expect(
+      existsSync(path.join(rootDir, 'dist', 'vendor', 'ripgrep', 'COPYING')),
+    ).toBe(true);
+    for (const skipped of [
+      'src',
+      'target',
+      'Cargo.toml',
+      'Cargo.lock',
+      '.gitignore',
+    ]) {
+      expect(
+        existsSync(
+          path.join(rootDir, 'dist', 'vendor', 'session-scan', skipped),
+        ),
+      ).toBe(false);
+    }
     expect(
       existsSync(
         path.join(

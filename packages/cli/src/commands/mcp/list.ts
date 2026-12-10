@@ -40,10 +40,12 @@ interface McpConnectionResult {
 async function getMcpServersFromConfig(): Promise<{
   servers: Record<string, MCPServerConfig>;
   display: Record<string, MCPServerConfig>;
+  isTrusted: boolean;
 }> {
   const settings = loadSettings();
+  const isTrusted = isWorkspaceTrusted(settings.merged).isTrusted === true;
   const extensionManager = new ExtensionManager({
-    isWorkspaceTrusted: isWorkspaceTrusted(settings.merged).isTrusted === true,
+    isWorkspaceTrusted: isTrusted,
     telemetrySettings: settings.merged.telemetry,
     locale: getCurrentLanguage(),
   });
@@ -79,7 +81,7 @@ async function getMcpServersFromConfig(): Promise<{
       });
     }
   }
-  return { servers: mcpServers, display: displayServers };
+  return { servers: mcpServers, display: displayServers, isTrusted };
 }
 
 async function testMCPConnection(
@@ -130,8 +132,11 @@ async function getServerStatus(
 }
 
 export async function listMcpServers(): Promise<void> {
-  const { servers: mcpServers, display: displayServers } =
-    await getMcpServersFromConfig();
+  const {
+    servers: mcpServers,
+    display: displayServers,
+    isTrusted,
+  } = await getMcpServersFromConfig();
   const serverNames = Object.keys(mcpServers);
 
   if (serverNames.length === 0) {
@@ -176,6 +181,15 @@ export async function listMcpServers(): Promise<void> {
         );
         continue;
       }
+    }
+
+    // Never probe extension MCP servers in an untrusted workspace — matches
+    // `mcp reconnect`'s fail-closed posture without hiding the listed entry.
+    if (!isTrusted && server.extensionName) {
+      writeStdoutLine(
+        `${COLOR_YELLOW}●${RESET_COLOR} ${serverInfo} - Untrusted workspace`,
+      );
+      continue;
     }
 
     const { status, timedOut } = await getServerStatus(serverName, server);

@@ -417,18 +417,49 @@ export function putCachedTurnProjection(
     projection.lastUpdated,
   );
   deleteTurnProjectionCacheEntry(key);
-  // Evict superseded shorter snapshots of the same live file identity so one
-  // actively appending session cannot fill the 64-entry / 32 MiB LRU with its
-  // own older snapshots and evict sibling sessions.
+  // Bound retention per live file identity instead of clearing it. The sweep
+  // runs for every admission — including mid-write snapshots with no
+  // appendState, which otherwise accumulate one entry per polled size until the
+  // global LRU evicts other sessions. Retention is chosen by capability, not
+  // size alone: keep the newest shorter snapshot (a backward frozen cursor) and
+  // the newest shorter snapshot findExtendableTurnProjectionBase would accept.
   if (projection.fileIdentity.ino !== 0) {
+    const sameIdentity = (candidate: CompactTurnHookProjection): boolean =>
+      candidate.filePath === projection.filePath &&
+      candidate.fileIdentity.dev === projection.fileIdentity.dev &&
+      candidate.fileIdentity.ino === projection.fileIdentity.ino &&
+      candidate.snapshotSize < projection.snapshotSize;
+    const extendable = (candidate: CompactTurnHookProjection): boolean => {
+      const st = candidate.appendState;
+      return (
+        !candidate.hasManagedHeader &&
+        !!st &&
+        st.endsWithNewline &&
+        !!st.uuidBloom &&
+        (st.prefixSha256.length > 0 ||
+          st.chunkState !== undefined ||
+          st.chunkDigest !== undefined)
+      );
+    };
+    let newestKey: string | undefined;
+    let newestSize = -1;
+    let extendableKey: string | undefined;
+    let extendableSize = -1;
     for (const [existingKey, existing] of turnProjectionCache) {
       const candidate = existing.projection;
-      if (
-        candidate.filePath === projection.filePath &&
-        candidate.fileIdentity.dev === projection.fileIdentity.dev &&
-        candidate.fileIdentity.ino === projection.fileIdentity.ino &&
-        candidate.snapshotSize < projection.snapshotSize
-      ) {
+      if (!sameIdentity(candidate)) continue;
+      if (candidate.snapshotSize > newestSize) {
+        newestSize = candidate.snapshotSize;
+        newestKey = existingKey;
+      }
+      if (extendable(candidate) && candidate.snapshotSize > extendableSize) {
+        extendableSize = candidate.snapshotSize;
+        extendableKey = existingKey;
+      }
+    }
+    for (const [existingKey, existing] of turnProjectionCache) {
+      if (existingKey === newestKey || existingKey === extendableKey) continue;
+      if (sameIdentity(existing.projection)) {
         deleteTurnProjectionCacheEntry(existingKey);
       }
     }
@@ -1255,9 +1286,20 @@ export function isAssistantPreviewCandidate(record: ChatRecord): boolean {
 
 function compactPreviewText(text: string, maxCodePoints: number): string {
   const compacted = text.replace(/\s+/gu, ' ').trim();
-  const codePoints = Array.from(compacted);
-  if (codePoints.length <= maxCodePoints) return compacted;
-  return `${codePoints.slice(0, maxCodePoints - 1).join('')}…`;
+  // Walk at most maxCodePoints + 1 code points: materialising the whole prompt
+  // (megabytes on a large turn) just to slice a short label is the cost this
+  // projection exists to avoid.
+  let index = 0;
+  let count = 0;
+  let cut = 0;
+  while (index < compacted.length) {
+    if (count === maxCodePoints - 1) cut = index;
+    index += compacted.codePointAt(index)! > 0xffff ? 2 : 1;
+    count += 1;
+    if (count > maxCodePoints) break;
+  }
+  if (count <= maxCodePoints) return compacted;
+  return `${compacted.slice(0, cut)}…`;
 }
 
 export function projectNavigationLabel(
