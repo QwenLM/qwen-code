@@ -87,7 +87,12 @@ import {
   getActiveInteractionSpan,
   buildGoalContinuationParts,
 } from '@qwen-code/qwen-code-core';
-import type { Content, Part, PartListUnion } from '@google/genai';
+import {
+  FinishReason,
+  type Content,
+  type Part,
+  type PartListUnion,
+} from '@google/genai';
 import type { CLIUserMessage, PermissionMode } from './nonInteractive/types.js';
 import type { JsonOutputAdapterInterface } from './nonInteractive/io/BaseJsonOutputAdapter.js';
 import { JsonOutputAdapter } from './nonInteractive/io/JsonOutputAdapter.js';
@@ -2417,6 +2422,7 @@ export async function runNonInteractive(
       // teammate id would drop every later foreground send from the ledger for
       // the rest of the run (R8-F2).
       let teammateTurnActive = false;
+      let userResponseTruncated = false;
       while (true) {
         // Drain pending teammate messages into the conversation.
         // sendMessageStream only reads currentMessages[0].parts,
@@ -2646,6 +2652,22 @@ export async function runNonInteractive(
             case 'max_session_turns':
               // The client counts turns across the whole session (#15325).
               return await exitForSessionTurnLimit();
+            case 'completed':
+              shouldFinalizeTurn = true;
+              if (
+                ownsAdapter &&
+                initialSendType === SendMessageType.UserQuery &&
+                !teammateTurnActive &&
+                goalTurn?.origin !== 'runtime' &&
+                result.turn?.finishReason === FinishReason.MAX_TOKENS
+              ) {
+                userResponseTruncated = true;
+                endActiveInteraction('error', {
+                  errorMessage: 'response truncated due to token limits',
+                  errorType: 'max_tokens',
+                });
+              }
+              break;
             case 'next_round':
               currentMessages = [{ role: 'user', parts: result.parts ?? [] }];
               hasUnsentToolResponse = true;
@@ -3144,7 +3166,7 @@ export async function runNonInteractive(
           // Same helper as the main-turn path; recomputes its own
           // metrics snapshot after the holdback so any task notifications
           // that landed during shutdown contribute to the totals.
-          if (structuredSubmission !== undefined) {
+          if (structuredSubmission !== undefined && !userResponseTruncated) {
             // Awaited, so the run's finally closes the Mods after it.
             return await emitStructuredSuccess();
           }
@@ -3155,7 +3177,10 @@ export async function runNonInteractive(
           // returning whatever free-form summary the adapter collected.
           // Returning a non-zero exit code (rather than throwing) avoids
           // the outer catch re-emitting the result a second time.
-          if (config.getJsonSchema()) {
+          let errorMessage: string | undefined;
+          if (userResponseTruncated) {
+            errorMessage = 'Response truncated due to token limits.';
+          } else if (config.getJsonSchema()) {
             // Enrich the static contract message with diagnostic context:
             // turn count (how many tries the model got) + a preview of
             // what it actually said (truncated). Operators debugging a
@@ -3167,34 +3192,25 @@ export async function runNonInteractive(
                   plainTextPreview.length >= PLAIN_TEXT_PREVIEW_LIMIT ? '+' : ''
                 } chars): ${JSON.stringify(previewSnippet)}.`
               : '';
-            const errorMessage =
+            errorMessage =
               `Model produced plain text instead of calling the structured_output tool as required by --json-schema after ${turnCount} turn(s).` +
               previewSuffix;
             endActiveInteraction('error', {
               errorMessage: 'model did not produce structured output',
               errorType: 'structured_output_missing',
             });
-            await emitResult({
-              isError: true,
-              durationMs: Date.now() - startTime,
-              apiDurationMs: totalApiDurationMs,
-              numTurns: turnCount,
-              errorMessage,
-              usage,
-              stats,
-            });
-            return 1;
           }
 
           await emitResult({
-            isError: false,
+            isError: errorMessage !== undefined,
             durationMs: Date.now() - startTime,
             apiDurationMs: totalApiDurationMs,
             numTurns: turnCount,
+            errorMessage,
             usage,
             stats,
           });
-          return 0;
+          return errorMessage === undefined ? 0 : 1;
         }
       }
     } catch (error) {

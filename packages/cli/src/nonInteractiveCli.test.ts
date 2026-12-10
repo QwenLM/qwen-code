@@ -60,8 +60,9 @@ import {
   LlmClient,
 } from '@qwen-code/qwen-code-core';
 import { getAutoMemorySnapshot } from '@qwen-code/qwen-code-core/memory/request-context.js';
-import type { Content, Part } from '@google/genai';
+import { FinishReason, type Content, type Part } from '@google/genai';
 import { LlmChat } from '@qwen-code/qwen-code-core/core/llm-chat.js';
+import { Turn } from '@qwen-code/qwen-code-core/core/turn.js';
 import { LoopEventBus } from '@qwen-code/qwen-code-core/event-bus/bus.js';
 import { markApiHistoryPrompt } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import { EventEmitter, getEventListeners } from 'node:events';
@@ -567,11 +568,71 @@ describe('runNonInteractive', () => {
 
   async function* createStreamFromEvents(
     events: ServerLlmStreamEvent[],
-  ): AsyncGenerator<ServerLlmStreamEvent> {
+    turn?: Turn,
+  ): AsyncGenerator<ServerLlmStreamEvent, Turn | undefined> {
     for (const event of events) {
       yield event;
     }
+    return turn;
   }
+
+  it.each([OutputFormat.TEXT, OutputFormat.JSON, OutputFormat.STREAM_JSON])(
+    'reports exhausted output-token recovery in %s mode',
+    async (format) => {
+      setupMetricsMock();
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(format);
+      const turn = new Turn({} as LlmChat, 'truncated');
+      turn.finishReason = FinishReason.MAX_TOKENS;
+      mockLlmClient.sendMessageStream.mockReturnValueOnce(
+        createStreamFromEvents(
+          [
+            { type: LlmEventType.Content, value: 'Partial answer' },
+            {
+              type: LlmEventType.Finished,
+              value: {
+                reason: FinishReason.MAX_TOKENS,
+                usageMetadata: undefined,
+              },
+            },
+          ],
+          turn,
+        ),
+      );
+
+      await expect(
+        runNonInteractive(mockConfig, mockSettings, 'test', 'truncated'),
+      ).resolves.toBe(1);
+
+      const message = 'Response truncated due to token limits.';
+      if (format === OutputFormat.TEXT) {
+        expect(processStderrSpy).toHaveBeenCalledWith(`${message}\n`);
+        expect(processStdoutSpy).not.toHaveBeenCalled();
+      } else {
+        const frames = processStdoutSpy.mock.calls.flatMap(
+          ([chunk]) => JSON.parse(String(chunk)) as CLIMessage | CLIMessage[],
+        );
+        expect(frames).toContainEqual(
+          expect.objectContaining({
+            type: 'assistant',
+            message: expect.objectContaining({
+              content: expect.arrayContaining([
+                { type: 'text', text: 'Partial answer' },
+              ]),
+            }),
+          }),
+        );
+        expect(frames.filter((frame) => frame.type === 'result')).toMatchObject(
+          [
+            {
+              subtype: 'error_during_execution',
+              is_error: true,
+              error: { message },
+            },
+          ],
+        );
+      }
+    },
+  );
 
   it.each([
     { reason: 'SIGINT', stderr: 'once' },
@@ -10496,7 +10557,7 @@ describe('runNonInteractive', () => {
     );
   });
 
-  it('flushes terminal monitor notifications before the final headless result', async () => {
+  it('flushes terminal monitor notifications and keeps the successful result when a notification response is truncated', async () => {
     (mockConfig.getOutputFormat as Mock).mockReturnValue(
       OutputFormat.STREAM_JSON,
     );
@@ -10566,6 +10627,11 @@ describe('runNonInteractive', () => {
       );
     });
 
+    const notificationTurn = new Turn(
+      {} as LlmChat,
+      'prompt-monitor/automatic/2',
+    );
+    notificationTurn.finishReason = FinishReason.MAX_TOKENS;
     mockLlmClient.sendMessageStream
       .mockReturnValueOnce(
         createStreamFromEvents([
@@ -10580,24 +10646,29 @@ describe('runNonInteractive', () => {
         ]),
       )
       .mockReturnValueOnce(
-        createStreamFromEvents([
-          { type: LlmEventType.Content, value: 'Observed.' },
-          {
-            type: LlmEventType.Finished,
-            value: {
-              reason: undefined,
-              usageMetadata: { totalTokenCount: 1 },
+        createStreamFromEvents(
+          [
+            { type: LlmEventType.Content, value: 'Observed.' },
+            {
+              type: LlmEventType.Finished,
+              value: {
+                reason: FinishReason.MAX_TOKENS,
+                usageMetadata: { totalTokenCount: 1 },
+              },
             },
-          },
-        ]),
+          ],
+          notificationTurn,
+        ),
       );
 
-    await runNonInteractive(
-      mockConfig,
-      mockSettings,
-      'Watch the logs',
-      'prompt-monitor',
-    );
+    await expect(
+      runNonInteractive(
+        mockConfig,
+        mockSettings,
+        'Watch the logs',
+        'prompt-monitor',
+      ),
+    ).resolves.toBe(0);
 
     expect(mockLlmClient.sendMessageStream).toHaveBeenCalledTimes(2);
     expect(mockLlmClient.sendMessageStream).toHaveBeenNthCalledWith(
