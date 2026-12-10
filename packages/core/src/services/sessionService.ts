@@ -21,7 +21,11 @@ import {
   scanCatalogWithRust,
   scanProjectIdsWithRust,
 } from './session-scanner.js';
-import { searchSessionContentInDir } from './session-search-scanner.js';
+import {
+  searchSessionContentInDir,
+  type SessionContentSearchOptions,
+  type SessionContentSearchResult,
+} from './session-search-scanner.js';
 import {
   ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
   getArtifactLibraryRetainedRecordsHookForTest,
@@ -582,19 +586,12 @@ const PROMPT_LEDGER_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.ledger\.jsonl$/;
 /** Maximum number of lines to scan when looking for the first prompt text. */
 const MAX_PROMPT_SCAN_LINES = 10;
 
-export interface SessionContentSearchOptions {
-  /** Most recent session files to scan, default 200. */
-  maxFiles?: number;
-  /** Maximum matching sessions to return, default 20. */
-  maxResults?: number;
-  signal?: AbortSignal;
-}
-
-export interface SessionContentSearchHit {
-  sessionId: string;
-  /** Short excerpt of the first matching message, ellipsized around the match. */
-  snippet: string;
-}
+export type {
+  SessionContentSearchHit,
+  SessionContentSearchOptions,
+  SessionContentSearchProgress,
+  SessionContentSearchResult,
+} from './session-search-scanner.js';
 
 /**
  * Maximum bytes to read from head/tail of a session file.
@@ -2921,7 +2918,7 @@ export class SessionService {
   async searchSessionContent(
     query: string,
     options: SessionContentSearchOptions = {},
-  ): Promise<SessionContentSearchHit[]> {
+  ): Promise<SessionContentSearchResult> {
     return searchSessionContentInDir({
       chatsDir: this.getChatsDirForState('active'),
       query,

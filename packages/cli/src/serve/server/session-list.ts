@@ -3106,6 +3106,26 @@ export async function listLiveWorkspaceSessionsForResponse(
 
 export interface SearchWorkspaceSessionsResult {
   results: Array<{ session: BridgeSessionSummary; snippet: string }>;
+  /**
+   * The native helper hit its deadline and `results` is partial. Omitted when
+   * the scan completed, so existing clients see the previous shape.
+   */
+  timedOut?: boolean;
+}
+
+export interface SearchWorkspaceSessionsOptions {
+  maxResults?: number;
+  /** Native helper worker threads, bounded by the caller. */
+  threads?: number;
+  onProgress?: (progress: {
+    scannedFiles: number;
+    totalFiles: number;
+  }) => void;
+  /** Each enriched hit, emitted as soon as its summary is ready. */
+  onResult?: (result: {
+    session: BridgeSessionSummary;
+    snippet: string;
+  }) => void;
 }
 
 /**
@@ -3118,7 +3138,7 @@ export interface SearchWorkspaceSessionsResult {
 export async function searchWorkspaceSessionsForResponse(
   workspaceCwd: string,
   query: string,
-  options: { maxResults?: number } = {},
+  options: SearchWorkspaceSessionsOptions = {},
   readOptions: ListWorkspaceSessionsReadOptions = {},
 ): Promise<SearchWorkspaceSessionsResult> {
   readOptions.signal?.throwIfAborted();
@@ -3132,12 +3152,15 @@ export async function searchWorkspaceSessionsForResponse(
         ? { worktreeRoot: readOptions.worktreeRoot }
         : {}),
     });
-    const hits = await sessionService.searchSessionContent(query, {
+    const search = await sessionService.searchSessionContent(query, {
       ...(options.maxResults !== undefined
         ? { maxResults: options.maxResults }
         : {}),
       ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+      ...(options.threads !== undefined ? { threads: options.threads } : {}),
+      ...(options.onProgress ? { onProgress: options.onProgress } : {}),
     });
+    const hits = search.hits;
     const bySessionId = new Map<string, BridgeSessionSummary>();
     // Ghost hits (sessions the client's loaded catalog page doesn't carry)
     // must render with the same organization state as catalog entries —
@@ -3145,18 +3168,24 @@ export async function searchWorkspaceSessionsForResponse(
     const organizationSnapshot =
       await createSessionOrganizationService(workspaceCwd).readSnapshot();
     readOptions.signal?.throwIfAborted();
-    for (const hit of hits) {
-      readOptions.signal?.throwIfAborted();
-      const item = await sessionService.getSessionListItem(hit.sessionId);
-      if (item && !isHiddenCatalogSource(item.sourceType))
-        bySessionId.set(
-          hit.sessionId,
-          applyOrganization(
-            toSummary(item),
-            organizationSnapshot.sessions.get(hit.sessionId),
-          ),
-        );
-    }
+    // Each lookup is an independent disk read; serialising twenty of them
+    // dominated the route's latency once the native scan itself got fast.
+    await runWithConcurrency(
+      hits,
+      PAGE_SIDECAR_CONCURRENCY,
+      async (hit) => {
+        const item = await sessionService.getSessionListItem(hit.sessionId);
+        if (item && !isHiddenCatalogSource(item.sourceType))
+          bySessionId.set(
+            hit.sessionId,
+            applyOrganization(
+              toSummary(item),
+              organizationSnapshot.sessions.get(hit.sessionId),
+            ),
+          );
+      },
+      { signal: readOptions.signal },
+    );
     await enrichPersistedSummariesSidecars(
       bySessionId,
       sessionService,
@@ -3174,9 +3203,12 @@ export async function searchWorkspaceSessionsForResponse(
     const results: SearchWorkspaceSessionsResult['results'] = [];
     for (const hit of hits) {
       const session = bySessionId.get(hit.sessionId);
-      if (session) results.push({ session, snippet: hit.snippet });
+      if (!session) continue;
+      const result = { session, snippet: hit.snippet };
+      results.push(result);
+      options.onResult?.(result);
     }
-    return { results };
+    return { results, ...(search.timedOut ? { timedOut: true } : {}) };
   });
 }
 

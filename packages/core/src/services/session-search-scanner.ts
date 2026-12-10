@@ -29,15 +29,52 @@ import {
   clearSessionScanGateForBinary,
   type SessionScanOutcome,
 } from './session-scan-gate.js';
-import type {
-  SessionContentSearchHit,
-  SessionContentSearchOptions,
-} from './sessionService.js';
+export interface SessionContentSearchOptions {
+  /** Most recent session files to scan, default 200. */
+  maxFiles?: number;
+  /** Maximum matching sessions to return, default 20. */
+  maxResults?: number;
+  signal?: AbortSignal;
+  /**
+   * Native helper worker threads, forwarded as `--threads`. Bounded by the
+   * caller so concurrent workspace searches do not multiply into disk thrash.
+   */
+  threads?: number;
+  /** Native helper scan progress, reported as files finish. */
+  onProgress?: (progress: SessionContentSearchProgress) => void;
+  /** Each confirmed hit, as it is found rather than after the whole scan. */
+  onHit?: (hit: SessionContentSearchHit) => void;
+}
+
+export interface SessionContentSearchHit {
+  sessionId: string;
+  /** Short excerpt of the first matching message, ellipsized around the match. */
+  snippet: string;
+}
+
+export interface SessionContentSearchProgress {
+  scannedFiles: number;
+  totalFiles: number;
+}
+
+export interface SessionContentSearchResult {
+  hits: SessionContentSearchHit[];
+  /**
+   * The native helper hit a deadline and was killed. `hits` holds whatever was
+   * confirmed before it stopped; the unscanned tail is simply missing, and no
+   * JavaScript rescan of the directory was attempted.
+   */
+  timedOut: boolean;
+}
 
 export const RUST_SESSION_SEARCH_DEFAULT_MIN_FILES = 16;
 export const RUST_SESSION_SEARCH_DEFAULT_MIN_BYTES = 1024 * 1024;
 const MAX_SEARCH_LINE_BYTES = 64 * 1024 * 1024;
 const SEARCH_TIMEOUT_MS = 30_000;
+// Progress heartbeats keep the inactivity watchdog alive indefinitely on a slow
+// but healthy scan, so a hard ceiling is still needed for a helper that keeps
+// reporting progress without ever finishing.
+const SEARCH_TOTAL_TIMEOUT_MS = 120_000;
 // The inactivity watchdog resets on every line, so a helper that keeps
 // trickling output never trips it. A detached probe has no caller to cancel it
 // either, and a gate entry that owns a probe slot is never evicted — so the
@@ -68,9 +105,14 @@ function retireSearchBinary(binary: string, reason: string): void {
 export type SessionSearchSpawn = typeof spawn;
 let spawnImpl: SessionSearchSpawn = spawn;
 let searchProbeMaxMs = SEARCH_PROBE_MAX_MS;
+let searchTotalTimeoutMs = SEARCH_TOTAL_TIMEOUT_MS;
 
 export function setSearchProbeDeadlineForTesting(ms: number | undefined): void {
   searchProbeMaxMs = ms ?? SEARCH_PROBE_MAX_MS;
+}
+
+export function setSearchTotalTimeoutForTesting(ms: number | undefined): void {
+  searchTotalTimeoutMs = ms ?? SEARCH_TOTAL_TIMEOUT_MS;
 }
 
 export function setSessionSearchSpawnForTesting(
@@ -83,6 +125,7 @@ export function resetSessionSearchScannerForTesting(): void {
   failedSearchBinaryPaths.clear();
   spawnImpl = spawn;
   searchProbeMaxMs = SEARCH_PROBE_MAX_MS;
+  searchTotalTimeoutMs = SEARCH_TOTAL_TIMEOUT_MS;
 }
 
 export function isRustSessionSearchDisabled(): boolean {
@@ -364,6 +407,7 @@ interface RustSearchMatchEntry {
 type RustSearchStreamEvent =
   | { type: 'header'; version: 1 }
   | { type: 'done' }
+  | { type: 'progress'; scannedFiles: number; totalFiles: number }
   | { type: 'fallback'; name: string }
   | RustSearchMatchEntry;
 
@@ -401,6 +445,18 @@ function parseRustSearchStreamLine(
   }
   if (type === 'done') {
     return { type: 'done' };
+  }
+  if (type === 'progress') {
+    const scannedFiles = obj['scannedFiles'];
+    const totalFiles = obj['totalFiles'];
+    if (
+      !isSafeNonNegativeInt(scannedFiles) ||
+      !isSafeNonNegativeInt(totalFiles) ||
+      scannedFiles > totalFiles
+    ) {
+      return undefined;
+    }
+    return { type: 'progress', scannedFiles, totalFiles };
   }
   if (type === 'fallback') {
     const name = obj['name'];
@@ -570,17 +626,25 @@ interface SearchSessionsWithRustOptions {
   belongsToProject: ProjectMembershipCheck;
   signal?: AbortSignal;
   binaryPath?: string;
+  threads?: number;
+  onProgress?: (progress: SessionContentSearchProgress) => void;
+  onHit?: (hit: SessionContentSearchHit) => void;
 }
 
 /**
  * Runs one native search attempt. `verdict` reports why a failed attempt failed
  * so the shared gate can decide whether it counts toward a cooldown.
+ *
+ * `undefined` means "the native path is unusable, scan with JavaScript". A
+ * deadline is NOT that case: it returns the hits confirmed so far with
+ * `timedOut`, because rescanning a multi-GB directory single-threaded in JS is
+ * far worse than serving a partial result.
  */
 async function runSearchSessionsAttempt(
   binary: string,
   options: SearchSessionsWithRustOptions,
   verdict: { outcome: SessionScanOutcome; detail?: string },
-): Promise<SessionContentSearchHit[] | undefined> {
+): Promise<SessionContentSearchResult | undefined> {
   const {
     chatsDir,
     lowerQuery,
@@ -588,6 +652,9 @@ async function runSearchSessionsAttempt(
     maxResults,
     belongsToProject,
     signal,
+    threads,
+    onProgress,
+    onHit,
   } = options;
   signal?.throwIfAborted();
 
@@ -598,6 +665,9 @@ async function runSearchSessionsAttempt(
     '--max-files',
     String(Math.max(1, maxFiles)),
   ];
+  if (threads !== undefined && Number.isSafeInteger(threads) && threads > 0) {
+    args.push('--threads', String(Math.min(32, threads)));
+  }
 
   let child: ReturnType<SessionSearchSpawn>;
   try {
@@ -625,6 +695,7 @@ async function runSearchSessionsAttempt(
   let helperExited = false;
   let rl: readline.Interface | undefined;
   let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+  let totalTimer: ReturnType<typeof setTimeout> | undefined;
   let finishExit: (() => void) | undefined;
 
   const clearInactivityTimer = () => {
@@ -634,6 +705,20 @@ async function runSearchSessionsAttempt(
     }
   };
 
+  const stopForDeadline = (detail: string, reason: string) => {
+    timedOut = true;
+    recordSessionScannerOutcome(binary, 'healthy');
+    debugLogger.warn(
+      `Rust session-search helper ${binary} ${reason}; keeping partial hits.`,
+    );
+    verdict.outcome = 'transient';
+    verdict.detail = detail;
+    killHelperChild(child);
+    rl?.close();
+    child.stdout?.destroy();
+    finishExit?.();
+  };
+
   // Helper-only inactivity guard: only armed while awaiting helper stdout or
   // helper process exit. Paused during TS confirmation/ownership I/O and
   // disarmed once the helper exits so slow TS disk I/O never discards valid
@@ -641,18 +726,22 @@ async function runSearchSessionsAttempt(
   const armInactivityTimer = () => {
     clearInactivityTimer();
     if (helperExited || signal?.aborted) return;
-    timeoutTimer = setTimeout(() => {
-      timedOut = true;
-      recordSessionScannerOutcome(binary, 'healthy');
-      debugLogger.warn(
-        `Rust session-search helper ${binary} made no stream progress for ${SEARCH_TIMEOUT_MS}ms; killing and falling back to JS.`,
-      );
-      killHelperChild(child);
-      rl?.close();
-      child.stdout?.destroy();
-      finishExit?.();
-    }, SEARCH_TIMEOUT_MS);
+    timeoutTimer = setTimeout(
+      () =>
+        stopForDeadline(
+          'inactivity-timeout',
+          `made no stream progress for ${SEARCH_TIMEOUT_MS}ms`,
+        ),
+      SEARCH_TIMEOUT_MS,
+    );
     timeoutTimer.unref?.();
+  };
+
+  const clearTotalTimer = () => {
+    if (totalTimer !== undefined) {
+      clearTimeout(totalTimer);
+      totalTimer = undefined;
+    }
   };
 
   const exitPromise = new Promise<void>((resolve) => {
@@ -666,6 +755,7 @@ async function runSearchSessionsAttempt(
     child.once('error', (err) => {
       helperExited = true;
       clearInactivityTimer();
+      clearTotalTimer();
       spawnError = err as NodeJS.ErrnoException;
       rl?.close();
       child.stdout?.destroy();
@@ -674,6 +764,7 @@ async function runSearchSessionsAttempt(
     child.once('close', (code, sig) => {
       helperExited = true;
       clearInactivityTimer();
+      clearTotalTimer();
       exitCode = code;
       exitSignal = sig;
       finish();
@@ -682,6 +773,7 @@ async function runSearchSessionsAttempt(
 
   const onAbort = () => {
     clearInactivityTimer();
+    clearTotalTimer();
     killHelperChild(child);
     rl?.close();
     child.stdout?.destroy();
@@ -691,6 +783,15 @@ async function runSearchSessionsAttempt(
   signal?.addEventListener('abort', onAbort, { once: true });
 
   armInactivityTimer();
+  totalTimer = setTimeout(
+    () =>
+      stopForDeadline(
+        'total-timeout',
+        `exceeded the ${searchTotalTimeoutMs}ms total scan budget`,
+      ),
+    searchTotalTimeoutMs,
+  );
+  totalTimer.unref?.();
 
   child.stdin?.on('error', () => {
     // Ignore EPIPE when the helper exits before consuming stdin.
@@ -744,6 +845,14 @@ async function runSearchSessionsAttempt(
         protocolInvalid = true;
         break;
       }
+      if (event.type === 'progress') {
+        onProgress?.({
+          scannedFiles: event.scannedFiles,
+          totalFiles: event.totalFiles,
+        });
+        armInactivityTimer();
+        continue;
+      }
       if (event.type === 'fallback') {
         const hit = await searchSessionFileForQuery(
           path.join(chatsDir, event.name),
@@ -753,6 +862,7 @@ async function runSearchSessionsAttempt(
         );
         if (hit) {
           hits.push(hit);
+          onHit?.(hit);
           if (hits.length >= maxResults) {
             stoppedEarly = true;
             break;
@@ -787,6 +897,7 @@ async function runSearchSessionsAttempt(
             );
       if (confirmed) {
         hits.push(confirmed);
+        onHit?.(confirmed);
         if (hits.length >= maxResults) {
           stoppedEarly = true;
           break;
@@ -802,13 +913,13 @@ async function runSearchSessionsAttempt(
     signal?.throwIfAborted();
     if (stoppedEarly) {
       killHelperChild(child);
-      return hits;
+      return { hits, timedOut: false };
     }
-    if (protocolInvalid || timedOut) {
-      if (timedOut) {
-        verdict.outcome = 'transient';
-        verdict.detail = 'inactivity-timeout';
-      }
+    if (timedOut) {
+      killHelperChild(child);
+      return { hits, timedOut: true };
+    }
+    if (protocolInvalid) {
       // Two independent verdicts: 'healthy' here resets only the empty-stdout
       // SIGKILL retirement streak, while verdict.outcome feeds the cooldown gate.
       recordSessionScannerOutcome(binary, 'healthy');
@@ -833,11 +944,8 @@ async function runSearchSessionsAttempt(
       signal.throwIfAborted();
     }
     if (timedOut) {
-      verdict.outcome = 'transient';
-      verdict.detail = 'inactivity-timeout';
-      recordSessionScannerOutcome(binary, 'healthy');
       killHelperChild(child);
-      return undefined;
+      return { hits, timedOut: true };
     }
 
     if (spawnError) {
@@ -871,7 +979,7 @@ async function runSearchSessionsAttempt(
       return undefined;
     }
     recordSessionScannerOutcome(binary, 'healthy');
-    return hits;
+    return { hits, timedOut: false };
   } catch (error) {
     if (signal?.aborted) {
       if (
@@ -888,6 +996,7 @@ async function runSearchSessionsAttempt(
     return undefined;
   } finally {
     if (timeoutTimer !== undefined) clearTimeout(timeoutTimer);
+    if (totalTimer !== undefined) clearTimeout(totalTimer);
     signal?.removeEventListener('abort', onAbort);
     rl?.close();
     child.stdout?.destroy();
@@ -906,7 +1015,7 @@ async function runSearchSessionsAttempt(
  */
 export async function searchSessionsWithRust(
   options: SearchSessionsWithRustOptions,
-): Promise<SessionContentSearchHit[] | undefined> {
+): Promise<SessionContentSearchResult | undefined> {
   options.signal?.throwIfAborted();
   const binary = resolveSessionScanner(options.binaryPath);
   if (!binary || failedSearchBinaryPaths.has(binary)) return undefined;
@@ -920,7 +1029,7 @@ export async function searchSessionsWithRust(
   const isRetired = (): boolean =>
     failedSearchBinaryPaths.has(binary) ||
     isSessionScannerBinaryRetired(binary);
-  const settle = (hits: SessionContentSearchHit[] | undefined): void => {
+  const settle = (result: SessionContentSearchResult | undefined): void => {
     // Retiring during the attempt (search-local or global SIGKILL) already
     // cleared the gate entries. Settling now would re-arm a cooldown for a
     // binary that can never run again, leaving an orphan entry behind.
@@ -928,8 +1037,10 @@ export async function searchSessionsWithRust(
       attempt.release();
       return;
     }
+    // A deadline still returns partial hits, but it is a transient failure for
+    // the shared gate: the next caller must not inherit a pinned native slot.
     attempt.settle(
-      hits !== undefined ? 'healthy' : verdict.outcome,
+      result !== undefined && !result.timedOut ? 'healthy' : verdict.outcome,
       verdict.detail,
     );
   };
@@ -961,9 +1072,9 @@ export async function searchSessionsWithRust(
   }
 
   try {
-    const hits = await runSearchSessionsAttempt(binary, options, verdict);
-    settle(hits);
-    return hits;
+    const result = await runSearchSessionsAttempt(binary, options, verdict);
+    settle(result);
+    return result;
   } catch (error) {
     attempt.release();
     throw error;
@@ -976,7 +1087,7 @@ export async function searchSessionContentInDir(options: {
   searchOptions?: SessionContentSearchOptions;
   belongsToProject: ProjectMembershipCheck;
   binaryPath?: string;
-}): Promise<SessionContentSearchHit[]> {
+}): Promise<SessionContentSearchResult> {
   const {
     chatsDir,
     query,
@@ -984,23 +1095,32 @@ export async function searchSessionContentInDir(options: {
     belongsToProject,
     binaryPath,
   } = options;
-  const { maxFiles = 200, maxResults = 20, signal } = searchOptions;
+  const {
+    maxFiles = 200,
+    maxResults = 20,
+    signal,
+    threads,
+    onProgress,
+    onHit,
+  } = searchOptions;
 
   // Normalize whitespace the same way snippets collapse it, so matching
   // and excerpting see the same text (`a  b` matches "a b" and the query
   // `a  b` matches both). normalizeSigma keeps the query's fold aligned
   // with the per-code-point text fold (Greek final sigma).
   const lowerQuery = normalizeSessionSearchQuery(query);
-  if (!lowerQuery) return [];
+  if (!lowerQuery) return { hits: [], timedOut: false };
   signal?.throwIfAborted();
-  if (!(maxResults > 0) || Number.isNaN(maxFiles)) return [];
+  if (!(maxResults > 0) || Number.isNaN(maxFiles))
+    return { hits: [], timedOut: false };
 
   let fileNames: string[];
   try {
     fileNames = fs.readdirSync(chatsDir);
   } catch (error) {
     signal?.throwIfAborted();
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT')
+      return { hits: [], timedOut: false };
     throw error;
   }
   signal?.throwIfAborted();
@@ -1009,7 +1129,7 @@ export async function searchSessionContentInDir(options: {
   for (const name of fileNames) {
     if (SESSION_FILE_PATTERN.test(name)) sessionFileCount++;
   }
-  if (sessionFileCount === 0) return [];
+  if (sessionFileCount === 0) return { hits: [], timedOut: false };
 
   const effectiveMaxFiles =
     maxFiles === Number.POSITIVE_INFINITY
@@ -1060,7 +1180,7 @@ export async function searchSessionContentInDir(options: {
   }
 
   if (shouldTryRust) {
-    const rustHits = await searchSessionsWithRust({
+    const rustResult = await searchSessionsWithRust({
       chatsDir,
       lowerQuery,
       maxFiles: effectiveMaxFiles,
@@ -1068,9 +1188,12 @@ export async function searchSessionContentInDir(options: {
       belongsToProject,
       signal,
       binaryPath,
+      ...(threads !== undefined ? { threads } : {}),
+      ...(onProgress ? { onProgress } : {}),
+      ...(onHit ? { onHit } : {}),
     });
-    if (rustHits !== undefined) {
-      return rustHits;
+    if (rustResult !== undefined) {
+      return rustResult;
     }
     signal?.throwIfAborted();
   }
@@ -1124,7 +1247,10 @@ export async function searchSessionContentInDir(options: {
       belongsToProject,
       signal,
     );
-    if (hit) hits.push(hit);
+    if (hit) {
+      hits.push(hit);
+      onHit?.(hit);
+    }
   }
-  return hits;
+  return { hits, timedOut: false };
 }

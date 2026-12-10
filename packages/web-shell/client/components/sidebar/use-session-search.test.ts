@@ -30,15 +30,18 @@ const listStandaloneSessionsPage =
   vi.fn<DaemonClient['listStandaloneSessionsPage']>();
 const searchWorkspaceSessions =
   vi.fn<DaemonClient['searchWorkspaceSessions']>();
+const searchSessionsStream = vi.fn<DaemonClient['searchSessionsStream']>();
 const client = {
   listWorkspaceSessionsPage,
   workspaceByCwd: (cwd: string) => ({
     listWorkspaceSessionsPage: (
       options: Parameters<DaemonClient['listWorkspaceSessionsPage']>[1],
-    ) => listWorkspaceSessionsPage(cwd, options),
+      opts?: { signal?: AbortSignal },
+    ) => listWorkspaceSessionsPage(cwd, options, opts),
   }),
   listStandaloneSessionsPage,
   searchWorkspaceSessions,
+  searchSessionsStream,
 } as unknown as DaemonClient;
 let root: Root;
 let container: HTMLDivElement;
@@ -86,6 +89,7 @@ beforeEach(() => {
   listWorkspaceSessionsPage.mockReset().mockResolvedValue({ sessions: [] });
   listStandaloneSessionsPage.mockReset().mockResolvedValue({ sessions: [] });
   searchWorkspaceSessions.mockReset().mockResolvedValue({ results: [] });
+  searchSessionsStream.mockReset();
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -138,6 +142,7 @@ describe('useSessionSearch', () => {
     expect(listWorkspaceSessionsPage).toHaveBeenCalledWith(
       '/a',
       expect.objectContaining({ sortBy: 'recencyAt' }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
     expect(result.entries.map((entry) => entry.session.sessionId)).toEqual([
       'newer',
@@ -253,6 +258,7 @@ describe('useSessionSearch', () => {
         group: 'all',
         archiveState: 'active',
       }),
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
   });
 
@@ -351,7 +357,7 @@ describe('useSessionSearch', () => {
     expect(result.loading).toBe(false);
   });
 
-  it('drops settled content hits when catalog membership changes', async () => {
+  it('merges a catalog poll in place without restarting an active search', async () => {
     searchWorkspaceSessions.mockImplementation(async (cwd) => ({
       results:
         cwd === '/a' ? [{ session: session('ghost'), snippet: 'needle' }] : [],
@@ -361,28 +367,34 @@ describe('useSessionSearch', () => {
     expect(result.entries.map((entry) => entry.session.sessionId)).toEqual([
       'ghost',
     ]);
-    const callsBefore = searchWorkspaceSessions.mock.calls.length;
-    searchWorkspaceSessions.mockImplementation(async (cwd) => ({
-      results:
-        cwd === '/a' ? [{ session: session('kept'), snippet: 'needle' }] : [],
-    }));
+    const searchCallsBefore = searchWorkspaceSessions.mock.calls.length;
+    const pageCallsBefore = listWorkspaceSessionsPage.mock.calls.length;
     flushSync(() =>
       root.render(
         React.createElement(Host, {
           ...defaults,
           query: 'needle',
-          catalogKey: '1:',
+          catalogKey: '1:ghost|fresh',
+          initialSessions: [
+            { ...session('ghost'), displayName: 'Renamed' },
+            session('fresh'),
+          ],
         }),
       ),
     );
-    expect(result.entries).toEqual([]);
-    await advance();
-    // The catalog change must re-issue the content search, not merely blank
-    // the list until the user retypes.
-    expect(searchWorkspaceSessions.mock.calls).toHaveLength(callsBefore + 2);
-    expect(result.entries.map((entry) => entry.session.sessionId)).toEqual([
-      'kept',
-    ]);
+    // The sidebar polls the catalog continuously; a poll must not abort and
+    // re-crawl every workspace while the user is still typing.
+    expect(searchWorkspaceSessions.mock.calls).toHaveLength(searchCallsBefore);
+    expect(listWorkspaceSessionsPage.mock.calls).toHaveLength(pageCallsBefore);
+    expect(result.entries.map((entry) => entry.session.sessionId).sort()).toEqual(
+      ['fresh', 'ghost'],
+    );
+    // The fresh catalog row wins in place, keeping the content snippet.
+    const ghost = result.entries.find(
+      (entry) => entry.session.sessionId === 'ghost',
+    );
+    expect(ghost?.session.displayName).toBe('Renamed');
+    expect(ghost?.snippet).toBe('needle');
   });
 
   it('lets a fresh catalog snapshot win over a settled content hit', async () => {
@@ -496,5 +508,148 @@ describe('useSessionSearch', () => {
     expect(result.entries).toEqual([]);
     await advance();
     expect(result.entries.map((entry) => entry.workspaceCwd)).toEqual(['/b']);
+  });
+
+  it('passes an abort signal to every legacy page fetch', async () => {
+    await render({ query: 'needle' });
+    await advance();
+    expect(listWorkspaceSessionsPage.mock.calls.length).toBeGreaterThan(0);
+    for (const call of listWorkspaceSessionsPage.mock.calls) {
+      expect(call[2]?.signal).toBeInstanceOf(AbortSignal);
+    }
+  });
+
+  it('reuses cached metadata pages across keystrokes instead of re-crawling', async () => {
+    listWorkspaceSessionsPage.mockImplementation(async (cwd: string) => ({
+      sessions: [session(`${cwd}-row`)],
+    }));
+    await render({ query: 'ne' });
+    await advance();
+    const afterFirst = listWorkspaceSessionsPage.mock.calls.length;
+    expect(afterFirst).toBe(2);
+    await render({ query: 'nee' });
+    await advance();
+    expect(listWorkspaceSessionsPage.mock.calls).toHaveLength(afterFirst);
+    expect(result.entries.map((entry) => entry.session.sessionId).sort()).toEqual(
+      ['/a-row', '/b-row'],
+    );
+  });
+
+  it('restricts the search to the primary workspace in current scope', async () => {
+    await render({ query: 'needle', scope: 'current' });
+    await advance();
+    expect(listWorkspaceSessionsPage.mock.calls.map((call) => call[0])).toEqual([
+      '/a',
+    ]);
+    expect(searchWorkspaceSessions.mock.calls.map((call) => call[0])).toEqual([
+      '/a',
+    ]);
+  });
+
+  describe('streaming', () => {
+    function streamOf(events: unknown[]) {
+      return (async function* () {
+        for (const event of events) yield event;
+      })();
+    }
+
+    it('consumes metadata and content hits with progress and never paginates', async () => {
+      searchSessionsStream.mockImplementation(() =>
+        streamOf([
+          { type: 'start', v: 1, totalWorkspaces: 2, workspaces: [] },
+          {
+            type: 'metadata_hits',
+            v: 1,
+            workspaceCwd: '/a',
+            session: session('title-hit'),
+          },
+          {
+            type: 'progress',
+            v: 1,
+            stage: 'content',
+            completedWorkspaces: 1,
+            totalWorkspaces: 2,
+            activeWorkspace: '/b',
+            scannedFiles: 40,
+            totalFiles: 200,
+          },
+          {
+            type: 'content_hit',
+            v: 1,
+            workspaceCwd: '/b',
+            session: session('content-hit', '/b'),
+            snippet: 'needle excerpt',
+          },
+          { type: 'workspace_done', v: 1, workspaceCwd: '/b', timedOut: true },
+          { type: 'done', v: 1 },
+        ]) as ReturnType<DaemonClient['searchSessionsStream']>,
+      );
+      await render({ query: 'needle', streamingSupported: true });
+      await advance();
+      expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
+      expect(searchWorkspaceSessions).not.toHaveBeenCalled();
+      expect(searchSessionsStream.mock.calls[0][0]).toEqual({
+        q: 'needle',
+        workspaces: ['/a', '/b'],
+      });
+      expect(result.entries.map((entry) => entry.session.sessionId).sort()).toEqual(
+        ['content-hit', 'title-hit'],
+      );
+      expect(result.loading).toBe(false);
+      expect(result.progress?.stage).toBe('content');
+      expect(result.progress?.completedWorkspaces).toBe(1);
+      expect(result.progress?.scannedFiles).toBe(40);
+      expect(result.progress?.timedOutWorkspaces).toEqual(['/b']);
+    });
+
+    it('stop aborts the stream signal and keeps the hits already received', async () => {
+      let captured: AbortSignal | undefined;
+      searchSessionsStream.mockImplementation((_request, opts) => {
+        captured = opts?.signal;
+        return (async function* () {
+          yield {
+            type: 'content_hit',
+            v: 1,
+            workspaceCwd: '/a',
+            session: session('early'),
+            snippet: 'needle',
+          };
+          await new Promise<void>((resolve) => {
+            opts?.signal?.addEventListener('abort', () => resolve(), {
+              once: true,
+            });
+          });
+        })() as ReturnType<DaemonClient['searchSessionsStream']>;
+      });
+      await render({ query: 'needle', streamingSupported: true });
+      await advance();
+      expect(result.entries.map((entry) => entry.session.sessionId)).toEqual([
+        'early',
+      ]);
+      await act(async () => result.stop());
+      expect(captured?.aborted).toBe(true);
+      expect(result.stopped).toBe(true);
+      expect(result.loading).toBe(false);
+      expect(result.entries.map((entry) => entry.session.sessionId)).toEqual([
+        'early',
+      ]);
+    });
+
+    it('degrades to the legacy path when the streaming route is missing', async () => {
+      searchSessionsStream.mockImplementation(() => {
+        throw new DaemonHttpError(404, 'not found', 'route_not_found');
+      });
+      listWorkspaceSessionsPage.mockResolvedValue({
+        sessions: [session('legacy-row')],
+      });
+      await render({ query: 'needle', streamingSupported: true });
+      await advance();
+      expect(listWorkspaceSessionsPage).toHaveBeenCalled();
+      expect(result.entries.map((entry) => entry.session.sessionId)).toEqual([
+        'legacy-row',
+        'legacy-row',
+      ]);
+      expect(result.failed).toBe(false);
+    });
   });
 });

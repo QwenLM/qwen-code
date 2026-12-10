@@ -2747,6 +2747,18 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.searchEmptyHint': '試試其他標題或會話中的文字。',
   'sidebar.searchRecentEmpty': '最近的會話會顯示在這裡。',
   'sidebar.searchPartialFailure': '部分會話暫時無法搜尋。',
+  'sidebar.searchStageMetadata': '正在比對標題、分支與 PR',
+  'sidebar.searchStageContent': '正在搜尋會話內容',
+  'sidebar.searchWorkspaceProgress': (v) =>
+    `${v?.['completed'] ?? 0}/${v?.['total'] ?? 0} 個工作區`,
+  'sidebar.searchFileProgress': (v) =>
+    `${v?.['scanned'] ?? 0}/${v?.['total'] ?? 0} 個檔案`,
+  'sidebar.searchStop': '停止',
+  'sidebar.searchStopped': '搜尋已停止。',
+  'sidebar.searchTimedOut': '部分工作區搜尋逾時，結果不完整。',
+  'sidebar.searchTruncated': '每個工作區僅搜尋最近 200 個會話。',
+  'sidebar.searchScopeAll': '全部工作區',
+  'sidebar.searchScopeCurrent': '目前工作區',
   'sidebar.searchNavigate': '選擇',
   'sidebar.searchOpen': '開啟',
   'sidebar.rename': '重新命名',

@@ -199,6 +199,7 @@ import {
   invalidateSessionListsAndMarkCatalog,
   runWithSessionListInvalidation,
 } from './session-catalog.js';
+import { registerSessionSearchStreamRoutes } from './session-search-stream.js';
 import {
   resolveUsePersistedForSessionList,
   sendSessionListWithEtag,
@@ -12245,6 +12246,12 @@ export function registerSessionRoutes(
     '/workspaces/:workspace/sessions/search',
     searchWorkspaceSessionsHandler('workspace'),
   );
+
+  registerSessionSearchStreamRoutes(app, {
+    workspaceRegistry,
+    ...(daemonLog ? { daemonLog } : {}),
+    ...(deps.sseAdmissionCaps ? { sseAdmissionCaps: deps.sseAdmissionCaps } : {}),
+  });
 
   const prepareLiveStateCatalogReconcile = createLiveStateCatalogReconciler();
 

@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar};
 use std::sync::Mutex;
 use std::thread;
+use std::time::Instant;
 
 use crate::json::{
     Depth1, Depth1Step, JsonParser, SearchTextValue, contains_bytes_anchored, find_line_break, find_quote_or_backslash, has_zero_byte, is_js_whitespace, scan_string_token, trim_js_line_bytes, write_json_str,
@@ -35,6 +36,10 @@ const SEARCH_PARALLEL_FILE_MIN_BYTES: u64 = 8 * 1024 * 1024;
 const SEARCH_PROBE_BYTES: u64 = 2 * 1024 * 1024;
 #[cfg(unix)]
 const SEARCH_CHUNK_BYTES: u64 = 4 * 1024 * 1024;
+/// Minimum spacing between `progress` lines. A cold-cache scan of a multi-GB
+/// chats dir emits no `match`/`fallback` at all, so without these the caller's
+/// inactivity watchdog cannot tell "still reading" from "wedged".
+const SEARCH_PROGRESS_INTERVAL_MS: u128 = 200;
 const USER_PROMPT_SUBMIT_CONTEXT_OPEN: &str = "<qwen:user-prompt-submit-context>";
 const USER_PROMPT_SUBMIT_CONTEXT_CLOSE: &str = "</qwen:user-prompt-submit-context>";
 
@@ -2157,12 +2162,80 @@ fn write_search_result_line(out: &mut impl Write, result: &FileSearchResult) -> 
     }
 }
 
+/// Ordered stdout drain plus the throttled progress heartbeat. `scanned` counts
+/// files whose result is known (including `NoMatch`), which is not the same as
+/// `next_emit`: a large file probed first holds the ordered drain back while
+/// every other file has already finished.
+struct SearchOutState {
+    out: BufWriter<io::Stdout>,
+    next_emit: usize,
+    pending: BTreeMap<usize, FileSearchResult>,
+    scanned: usize,
+    total: usize,
+    last_progress: Instant,
+}
+
+impl SearchOutState {
+    fn fail(
+        &mut self,
+        stop: &AtomicBool,
+        write_error: &Mutex<Option<io::Error>>,
+        e: io::Error,
+    ) {
+        stop.store(true, Ordering::Relaxed);
+        if e.kind() != io::ErrorKind::BrokenPipe {
+            let mut eg = write_error.lock().unwrap();
+            if eg.is_none() {
+                *eg = Some(e);
+            }
+        }
+    }
+
+    fn tick_progress(
+        &mut self,
+        stop: &AtomicBool,
+        write_error: &Mutex<Option<io::Error>>,
+    ) -> bool {
+        if stop.load(Ordering::Relaxed)
+            || self.last_progress.elapsed().as_millis() < SEARCH_PROGRESS_INTERVAL_MS
+        {
+            return false;
+        }
+        self.last_progress = Instant::now();
+        let line = format!(
+            "{{\"type\":\"progress\",\"scannedFiles\":{},\"totalFiles\":{}}}\n",
+            self.scanned, self.total
+        );
+        if let Err(e) = self
+            .out
+            .write_all(line.as_bytes())
+            .and_then(|()| self.out.flush())
+        {
+            self.fail(stop, write_error, e);
+        }
+        true
+    }
+}
+
+// Only the unix tail-chunk path needs a heartbeat between file completions;
+// the sequential not(unix) path ticks inside emit_search_file_result.
+#[cfg(unix)]
+fn tick_search_progress(
+    out_state: &Mutex<SearchOutState>,
+    stop: &AtomicBool,
+    write_error: &Mutex<Option<io::Error>>,
+) {
+    if stop.load(Ordering::Relaxed) {
+        return;
+    }
+    out_state
+        .lock()
+        .unwrap()
+        .tick_progress(stop, write_error);
+}
+
 fn emit_search_file_result(
-    out_state: &Mutex<(
-        BufWriter<io::Stdout>,
-        usize,
-        BTreeMap<usize, FileSearchResult>,
-    )>,
+    out_state: &Mutex<SearchOutState>,
     stop: &AtomicBool,
     write_error: &Mutex<Option<io::Error>>,
     file_idx: usize,
@@ -2172,39 +2245,29 @@ fn emit_search_file_result(
         return;
     }
     let mut guard = out_state.lock().unwrap();
-    guard.2.insert(file_idx, res);
+    guard.scanned += 1;
+    guard.pending.insert(file_idx, res);
     let mut emitted_any = false;
     while let Some(ready) = {
-        let next_emit = guard.1;
-        guard.2.remove(&next_emit)
+        let next_emit = guard.next_emit;
+        guard.pending.remove(&next_emit)
     } {
-        guard.1 += 1;
+        guard.next_emit += 1;
         let is_visible = !matches!(ready, FileSearchResult::NoMatch);
         if is_visible {
             emitted_any = true;
         }
-        if let Err(e) = write_search_result_line(&mut guard.0, &ready) {
-            stop.store(true, Ordering::Relaxed);
-            if e.kind() != io::ErrorKind::BrokenPipe {
-                let mut eg = write_error.lock().unwrap();
-                if eg.is_none() {
-                    *eg = Some(e);
-                }
-            }
+        if let Err(e) = write_search_result_line(&mut guard.out, &ready) {
+            guard.fail(stop, write_error, e);
             break;
         }
     }
     if emitted_any && !stop.load(Ordering::Relaxed) {
-        if let Err(e) = guard.0.flush() {
-            stop.store(true, Ordering::Relaxed);
-            if e.kind() != io::ErrorKind::BrokenPipe {
-                let mut eg = write_error.lock().unwrap();
-                if eg.is_none() {
-                    *eg = Some(e);
-                }
-            }
+        if let Err(e) = guard.out.flush() {
+            guard.fail(stop, write_error, e);
         }
     }
+    guard.tick_progress(stop, write_error);
 }
 
 pub(crate) fn cmd_search_sessions(
@@ -2270,18 +2333,22 @@ pub(crate) fn cmd_search_sessions(
         candidates.truncate(limit);
     }
 
-    let out_state = Mutex::new((
-        BufWriter::with_capacity(64 * 1024, io::stdout()),
-        0usize,
-        BTreeMap::<usize, FileSearchResult>::new(),
-    ));
+    let total = candidates.len();
+    let out_state = Mutex::new(SearchOutState {
+        out: BufWriter::with_capacity(64 * 1024, io::stdout()),
+        next_emit: 0,
+        pending: BTreeMap::new(),
+        scanned: 0,
+        total,
+        last_progress: Instant::now(),
+    });
 
     {
         let mut guard = out_state.lock().unwrap();
         if let Err(e) = guard
-            .0
+            .out
             .write_all(b"{\"version\":1,\"type\":\"header\"}\n")
-            .and_then(|()| guard.0.flush())
+            .and_then(|()| guard.out.flush())
         {
             if e.kind() == io::ErrorKind::BrokenPipe {
                 return Ok(());
@@ -2291,7 +2358,6 @@ pub(crate) fn cmd_search_sessions(
     }
 
     let prefilter = QueryPrefilter::from_folded_query(&folded_query);
-    let total = candidates.len();
     let stop = AtomicBool::new(false);
     let write_error: Mutex<Option<io::Error>> = Mutex::new(None);
 
@@ -2701,6 +2767,11 @@ pub(crate) fn cmd_search_sessions(
                                     emit_search_file_result(
                                         out_ref, stop_ref, err_ref, file_idx, res,
                                     );
+                                } else {
+                                    // A single multi-GB file can hold the only
+                                    // unfinished slot for minutes; its chunks
+                                    // still have to heartbeat the caller.
+                                    tick_search_progress(out_ref, stop_ref, err_ref);
                                 }
                             }
                         }
@@ -2766,9 +2837,9 @@ pub(crate) fn cmd_search_sessions(
 
     let mut guard = out_state.lock().unwrap();
     if let Err(e) = guard
-        .0
+        .out
         .write_all(b"{\"type\":\"done\"}\n")
-        .and_then(|()| guard.0.flush())
+        .and_then(|()| guard.out.flush())
     {
         if e.kind() == io::ErrorKind::BrokenPipe {
             return Ok(());
@@ -2780,6 +2851,62 @@ pub(crate) fn cmd_search_sessions(
 
 #[cfg(test)]
 mod tests {
+    fn progress_state(total: usize) -> SearchOutState {
+        SearchOutState {
+            out: BufWriter::with_capacity(64, io::stdout()),
+            next_emit: 0,
+            pending: BTreeMap::new(),
+            scanned: 0,
+            total,
+            last_progress: Instant::now(),
+        }
+    }
+
+    #[test]
+    fn progress_is_throttled_until_the_interval_elapses() {
+        let stop = AtomicBool::new(false);
+        let err = Mutex::new(None);
+        let mut state = progress_state(7);
+        assert!(!state.tick_progress(&stop, &err));
+        state.last_progress = Instant::now()
+            - std::time::Duration::from_millis(SEARCH_PROGRESS_INTERVAL_MS as u64 + 1);
+        assert!(state.tick_progress(&stop, &err));
+        // Emitting resets the window, so an immediate second tick is silent.
+        assert!(!state.tick_progress(&stop, &err));
+        assert!(err.lock().unwrap().is_none());
+    }
+
+    #[test]
+    fn progress_stops_once_the_stream_is_stopped() {
+        let stop = AtomicBool::new(true);
+        let err = Mutex::new(None);
+        let mut state = progress_state(3);
+        state.last_progress = Instant::now() - std::time::Duration::from_secs(60);
+        assert!(!state.tick_progress(&stop, &err));
+    }
+
+    #[test]
+    fn out_of_order_completions_count_towards_scanned_before_they_drain() {
+        let stop = AtomicBool::new(false);
+        let err = Mutex::new(None);
+        let state = Mutex::new(progress_state(3));
+        // File 2 finishes first: it counts as scanned but cannot drain past 0.
+        emit_search_file_result(&state, &stop, &err, 2, FileSearchResult::NoMatch);
+        {
+            let guard = state.lock().unwrap();
+            assert_eq!(guard.scanned, 1);
+            assert_eq!(guard.next_emit, 0);
+            assert_eq!(guard.pending.len(), 1);
+        }
+        emit_search_file_result(&state, &stop, &err, 0, FileSearchResult::NoMatch);
+        emit_search_file_result(&state, &stop, &err, 1, FileSearchResult::NoMatch);
+        let guard = state.lock().unwrap();
+        assert_eq!(guard.scanned, 3);
+        assert_eq!(guard.next_emit, 3);
+        assert!(guard.pending.is_empty());
+        assert!(err.lock().unwrap().is_none());
+    }
+
     #[test]
     fn depth1_rejects_bracket_open_at_root_close_tail() {
         assert!(!verify_disqualified_tail(br#""x":[1}"#, 4));

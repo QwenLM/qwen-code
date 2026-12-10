@@ -35,6 +35,7 @@ import {
   resetSessionSearchScannerForTesting,
   searchSessionContentInDir,
   searchSessionsWithRust,
+  setSearchTotalTimeoutForTesting,
   setSessionSearchSpawnForTesting,
   type SessionSearchSpawn,
 } from './session-search-scanner.js';
@@ -42,6 +43,11 @@ import {
   SessionService,
   type SessionContentSearchHit,
 } from './sessionService.js';
+
+/** Unwraps the hit array; the result envelope is asserted separately. */
+const searchInDir = async (
+  options: Parameters<typeof searchSessionContentInDir>[0],
+) => (await searchSessionContentInDir(options)).hits;
 
 function detectLocalScannerIgnoringDisableEnv(): boolean {
   const prevScan = process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
@@ -257,7 +263,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     let lstatCalls = 0;
     let openCalls = 0;
     try {
-      rustHits = await service.searchSessionContent(query, options);
+      rustHits = (await service.searchSessionContent(query, options)).hits;
       await closedPromise;
     } finally {
       // Capture spy counts BEFORE mockRestore(), which clears mock.calls in @vitest/spy.
@@ -294,7 +300,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     }
 
     vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '1');
-    const jsHits = await service.searchSessionContent(query, options);
+    const jsHits = (await service.searchSessionContent(query, options)).hits;
 
     expect(rustHits).toEqual(jsHits);
     return rustHits;
@@ -622,7 +628,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
     vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
 
-    const hits = await searchSessionContentInDir({
+    const hits = await searchInDir({
       chatsDir: chatsDir(),
       query: 'crash-recovery-needle',
       belongsToProject: async () => true,
@@ -664,24 +670,24 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
 
       setSessionSearchSpawnForTesting(fakeSpawn);
       expect(
-        await searchSessionsWithRust({
+        (await searchSessionsWithRust({
           chatsDir: chatsDir(),
           lowerQuery: 'x',
           maxFiles: 10,
           maxResults: 5,
           belongsToProject: async () => true,
           binaryPath: fakeBin,
-        }),
+        }))?.hits,
       ).toBeUndefined();
       expect(
-        await searchSessionsWithRust({
+        (await searchSessionsWithRust({
           chatsDir: chatsDir(),
           lowerQuery: 'x',
           maxFiles: 10,
           maxResults: 5,
           belongsToProject: async () => true,
           binaryPath: fakeBin,
-        }),
+        }))?.hits,
       ).toBeUndefined();
       return calls;
     };
@@ -752,14 +758,14 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     }) as unknown as SessionSearchSpawn;
 
     setSessionSearchSpawnForTesting(fakeSpawn);
-    const hits = await searchSessionsWithRust({
+    const hits = (await searchSessionsWithRust({
       chatsDir: chatsDir(),
       lowerQuery: 'stale-offset-needle',
       maxFiles: 10,
       maxResults: 5,
       belongsToProject: async () => true,
       binaryPath: fakeBin,
-    });
+    }))?.hits;
     expect(hits).toHaveLength(1);
     expect(hits?.[0]?.sessionId).toBe(SESSION_1);
     expect(hits?.[0]?.snippet).toContain('stale-offset-needle');
@@ -819,14 +825,14 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     }) as unknown as SessionSearchSpawn;
 
     setSessionSearchSpawnForTesting(fakeSpawn);
-    const hits = await searchSessionsWithRust({
+    const hits = (await searchSessionsWithRust({
       chatsDir: chatsDir(),
       lowerQuery: 'early-stop-needle',
       maxFiles: 10,
       maxResults: 1,
       belongsToProject: async () => true,
       binaryPath: fakeBin,
-    });
+    }))?.hits;
     expect(killCalled).toBe(true);
     expect(hits).toHaveLength(1);
     expect(hits?.[0]?.sessionId).toBe(SESSION_1);
@@ -1125,14 +1131,16 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       }) as unknown as SessionSearchSpawn;
       mod.setSessionSearchSpawnForTesting(fakeSpawn);
 
-      const rustHits = await mod.searchSessionsWithRust({
-        chatsDir: chatsDir(),
-        lowerQuery: 'unverifiable-needle',
-        maxFiles: 10,
-        maxResults: 5,
-        belongsToProject: async () => true,
-        binaryPath: fakeBin,
-      });
+      const rustHits = (
+        await mod.searchSessionsWithRust({
+          chatsDir: chatsDir(),
+          lowerQuery: 'unverifiable-needle',
+          maxFiles: 10,
+          maxResults: 5,
+          belongsToProject: async () => true,
+          binaryPath: fakeBin,
+        })
+      )?.hits;
       expect(rustHits).toEqual([]);
       expect(openSpy).toHaveBeenCalledTimes(1);
       mod.resetSessionSearchScannerForTesting();
@@ -1228,14 +1236,16 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       }) as unknown as SessionSearchSpawn;
 
       mod.setSessionSearchSpawnForTesting(fakeSpawn);
-      const hits = await mod.searchSessionsWithRust({
-        chatsDir: chatsDir(),
-        lowerQuery: 'bigint-ino-needle',
-        maxFiles: 10,
-        maxResults: 5,
-        belongsToProject: async () => true,
-        binaryPath: fakeBin,
-      });
+      const hits = (
+        await mod.searchSessionsWithRust({
+          chatsDir: chatsDir(),
+          lowerQuery: 'bigint-ino-needle',
+          maxFiles: 10,
+          maxResults: 5,
+          belongsToProject: async () => true,
+          binaryPath: fakeBin,
+        })
+      )?.hits;
       expect(hits).toHaveLength(1);
       expect(hits?.[0]?.sessionId).toBe(SESSION_1);
       // Exactly 1 open proves the >53-bit BigInt identity matched directly without JS rescue.
@@ -1343,7 +1353,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
       vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
 
-      const hits = await searchSessionContentInDir({
+      const hits = await searchInDir({
         chatsDir: chatsDir(),
         query: 'eacces-fallback-hit',
         belongsToProject: async () => true,
@@ -1510,14 +1520,14 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     // 1. Direct helper call must return undefined (fail closed), NOT []
     setSessionSearchSpawnForTesting(makeJunkSpawn(true));
     expect(
-      await searchSessionsWithRust({
+      (await searchSessionsWithRust({
         chatsDir: chatsDir(),
         lowerQuery: 'junk-stream-needle',
         maxFiles: 10,
         maxResults: 5,
         belongsToProject: async () => true,
         binaryPath: fakeBin,
-      }),
+      }))?.hits,
     ).toBeUndefined();
 
     // 2. Helper that stalls after junk until killed must be killed and rescued by JS
@@ -1527,7 +1537,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
     vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
 
-    const hits = await searchSessionContentInDir({
+    const hits = await searchInDir({
       chatsDir: chatsDir(),
       query: 'junk-stream-needle',
       belongsToProject: async () => true,
@@ -1574,9 +1584,11 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         spawnSpy as unknown as SessionSearchSpawn,
       );
 
-      const hits = await service.searchSessionContent('sub-thresh-needle', {
-        maxFiles: 1,
-      });
+      const hits = (
+        await service.searchSessionContent('sub-thresh-needle', {
+          maxFiles: 1,
+        })
+      ).hits;
       expect(spawnSpy).not.toHaveBeenCalled();
       expect(hits.map((h) => h.sessionId)).toEqual([SESSION_2]);
     },
@@ -1622,10 +1634,12 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
 
     try {
       vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '1');
-      const hits = await service.searchSessionContent('reversed-dir-needle', {
-        maxFiles: 1,
-        maxResults: 1,
-      });
+      const hits = (
+        await service.searchSessionContent('reversed-dir-needle', {
+          maxFiles: 1,
+          maxResults: 1,
+        })
+      ).hits;
       expect(hits.map((h) => h.sessionId)).toEqual([ids[0]]);
     } finally {
       readdirSpy.mockRestore();
@@ -1684,7 +1698,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     expect(killCalled).toBe(true);
   });
 
-  it('resets the inactivity deadline on stream progress and kills/falls back on a silent 30s stall', async () => {
+  it('resets the inactivity deadline on stream progress and keeps partial hits on a silent 30s stall', async () => {
     const file1 = writeRawSession(
       SESSION_1,
       JSON.stringify(
@@ -1794,7 +1808,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       Object.assign(child1, { exitCode: 0 });
       child1.emit('close', 0, null);
 
-      const progressHits = await progressPromise;
+      const progressHits = (await progressPromise).hits;
       const openCalls = openSpy.mock.calls.length;
       openSpy.mockRestore();
       expect(killCalled).toBe(false);
@@ -1805,7 +1819,8 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       // 2 opens total = 1 per match confirmation, zero JS rescan.
       expect(openCalls).toBe(2);
 
-      // 2. Helper that emits only header and goes silent for 30s must be killed and fall back to JS
+      // 2. Helper that emits only header and goes silent for 30s must be killed
+      // and report a partial result — NOT rescan a multi-GB directory in JS.
       let silentKillCalled = false;
       let stdout2!: PassThrough;
       const silentSpawn = (() => {
@@ -1836,14 +1851,18 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         belongsToProject: async () => true,
         binaryPath: fakeBin,
       });
+      const silentOpenSpy = vi.spyOn(fs.promises, 'open');
       stdout2.write('{"version":1,"type":"header"}\n');
       await vi.advanceTimersByTimeAsync(30_000);
-      const fallbackHits = await silentPromise;
+      const stalled = await silentPromise;
+      const silentOpenCount = silentOpenSpy.mock.calls.length;
+      silentOpenSpy.mockRestore();
       expect(silentKillCalled).toBe(true);
-      expect(fallbackHits.map((h) => h.sessionId)).toEqual([
-        SESSION_1,
-        SESSION_2,
-      ]);
+      expect(stalled.timedOut).toBe(true);
+      // Nothing was confirmed before the stall, and the unscanned tail is not
+      // recovered by a single-threaded JS walk of the whole directory.
+      expect(stalled.hits).toEqual([]);
+      expect(silentOpenCount).toBe(0);
 
       // 3. Helper exits 0 immediately after header->match->done while TS confirmation I/O takes 31s:
       // must NOT trip the helper inactivity timeout and must open the matched file only once (not rescan all 16 files).
@@ -1932,7 +1951,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         });
         await flushIo();
         await vi.advanceTimersByTimeAsync(31_000);
-        const slowIoHits = await slowIoPromise;
+        const slowIoHits = (await slowIoPromise).hits;
         const slowOpenCount = slowOpenSpy.mock.calls.length;
         expect(slowIoKillCalled).toBe(false);
         expect(slowIoHits.map((h) => h.sessionId)).toEqual([SESSION_1]);
@@ -2014,7 +2033,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         Object.assign(childAlive, { exitCode: 0 });
         childAlive.emit('close', 0, null);
 
-        const aliveSlowHits = await aliveSlowPromise;
+        const aliveSlowHits = (await aliveSlowPromise).hits;
         const aliveOpenCount = aliveOpenSpy.mock.calls.length;
         expect(aliveSlowKillCalled).toBe(false);
         expect(aliveSlowHits.map((h) => h.sessionId)).toEqual([SESSION_1]);
@@ -2023,7 +2042,7 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
         aliveOpenSpy.mockRestore();
       }
 
-      // 4. Helper emits done but hangs without exiting for 30s -> must be killed and fall back to JS.
+      // 4. Helper emits done but hangs without exiting for 30s -> killed, partial result.
       let hangExitKillCalled = false;
       let stdoutHang!: PassThrough;
       const hangExitSpawn = (() => {
@@ -2059,10 +2078,119 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       stdoutHang.end();
       await flushIo();
       await vi.advanceTimersByTimeAsync(30_000);
-      expect(await hangExitPromise).toBeUndefined();
+      expect(await hangExitPromise).toEqual({ hits: [], timedOut: true });
       expect(hangExitKillCalled).toBe(true);
+
+      // 5. Progress heartbeats alone keep the watchdog alive well past 30s, so a
+      // cold-cache scan that never matches is not killed mid-flight.
+      let heartbeatKillCalled = false;
+      let stdoutHeartbeat!: PassThrough;
+      let childHeartbeat!: EventEmitter;
+      const heartbeatSpawn = (() => {
+        childHeartbeat = new EventEmitter();
+        stdoutHeartbeat = new PassThrough();
+        Object.assign(childHeartbeat, {
+          stdout: stdoutHeartbeat,
+          stdin: new PassThrough(),
+          killed: false,
+          exitCode: null,
+          signalCode: null,
+          kill: () => {
+            heartbeatKillCalled = true;
+            Object.assign(childHeartbeat, { killed: true });
+            stdoutHeartbeat.end();
+            childHeartbeat.emit('close', null, 'SIGTERM');
+            return true;
+          },
+        });
+        return childHeartbeat;
+      }) as unknown as SessionSearchSpawn;
+
+      setSessionSearchSpawnForTesting(heartbeatSpawn);
+      const seenProgress: Array<{ scannedFiles: number; totalFiles: number }> =
+        [];
+      const heartbeatPromise = searchSessionContentInDir({
+        chatsDir: chatsDir(),
+        query: 'progress-needle',
+        belongsToProject: async () => true,
+        binaryPath: fakeBin,
+        searchOptions: {
+          onProgress: (progress) => seenProgress.push(progress),
+        },
+      });
+      stdoutHeartbeat.write('{"version":1,"type":"header"}\n');
+      await flushIo();
+      for (let i = 1; i <= 5; i++) {
+        await vi.advanceTimersByTimeAsync(20_000);
+        stdoutHeartbeat.write(
+          `{"type":"progress","scannedFiles":${i * 3},"totalFiles":16}\n`,
+        );
+        await flushIo();
+      }
+      expect(heartbeatKillCalled).toBe(false);
+      stdoutHeartbeat.write('{"type":"done"}\n');
+      stdoutHeartbeat.end();
+      Object.assign(childHeartbeat, { exitCode: 0 });
+      childHeartbeat.emit('close', 0, null);
+      const heartbeatResult = await heartbeatPromise;
+      expect(heartbeatResult.timedOut).toBe(false);
+      expect(seenProgress).toEqual([
+        { scannedFiles: 3, totalFiles: 16 },
+        { scannedFiles: 6, totalFiles: 16 },
+        { scannedFiles: 9, totalFiles: 16 },
+        { scannedFiles: 12, totalFiles: 16 },
+        { scannedFiles: 15, totalFiles: 16 },
+      ]);
+
+      // 6. A helper that heartbeats forever still hits the separate total budget.
+      setSearchTotalTimeoutForTesting(45_000);
+      let budgetKillCalled = false;
+      let stdoutBudget!: PassThrough;
+      let childBudget!: EventEmitter;
+      const budgetSpawn = (() => {
+        childBudget = new EventEmitter();
+        stdoutBudget = new PassThrough();
+        Object.assign(childBudget, {
+          stdout: stdoutBudget,
+          stdin: new PassThrough(),
+          killed: false,
+          exitCode: null,
+          signalCode: null,
+          kill: () => {
+            budgetKillCalled = true;
+            Object.assign(childBudget, { killed: true });
+            stdoutBudget.end();
+            childBudget.emit('close', null, 'SIGTERM');
+            return true;
+          },
+        });
+        return childBudget;
+      }) as unknown as SessionSearchSpawn;
+
+      setSessionSearchSpawnForTesting(budgetSpawn);
+      const budgetPromise = searchSessionContentInDir({
+        chatsDir: chatsDir(),
+        query: 'progress-needle',
+        belongsToProject: async () => true,
+        binaryPath: fakeBin,
+      });
+      stdoutBudget.write('{"version":1,"type":"header"}\n');
+      await flushIo();
+      for (let i = 0; i < 3; i++) {
+        await vi.advanceTimersByTimeAsync(10_000);
+        stdoutBudget.write(
+          '{"type":"progress","scannedFiles":1,"totalFiles":16}\n',
+        );
+        await flushIo();
+      }
+      await vi.advanceTimersByTimeAsync(15_000);
+      const budgetResult = await budgetPromise;
+      expect(budgetKillCalled).toBe(true);
+      expect(budgetResult).toEqual({ hits: [], timedOut: true });
+      setSearchTotalTimeoutForTesting(undefined);
     } finally {
       vi.useRealTimers();
+      setSearchTotalTimeoutForTesting(undefined);
     }
   });
 

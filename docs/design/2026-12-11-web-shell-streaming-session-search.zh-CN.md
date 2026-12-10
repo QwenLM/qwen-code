@@ -1,0 +1,174 @@
+# Web Shell 跨会话搜索：流式、进度与有界工作量
+
+- 日期：2026-12-11
+- 状态：已实现（第一阶段）
+- English: [2026-12-11-web-shell-streaming-session-search.md](2026-12-11-web-shell-streaming-session-search.md)
+
+## 问题
+
+在托管多个工作区的 daemon 上，Web Shell 侧栏的跨会话搜索既慢又不透明。在一台
+注册了 23 个工作区、约 25 GB 转录的生产 daemon 上实测：
+
+1. **浏览器在替服务端干活。** `use-session-search.ts` 在每次按键和每次目录轮询
+   时都对每个受信任工作区做完整分页：`listWorkspaceSessionsPage`、
+   `pageSize=50`、没有 `AbortSignal`、跨按键也没有缓存。仅 `qwen-code` 一个工作区
+   就有 1,873 个会话，一次搜索要顺序爬 38 个 HTTP 页（实测 16.58 秒），反复超出
+   `persisted-session-list-cache` 的 2 秒 TTL。同时它还为每个工作区发一个
+   `GET /workspaces/:workspace/sessions/search`——23 个并发请求争抢浏览器
+   HTTP/1.1 的 6 连接池。
+2. **静默的原生扫描看起来像卡死。** `search.rs` 对不匹配的文件不输出任何内容，
+   因此冷页缓存下扫描 11.14 GB（`qwen-code` 最近 200 个文件）完全没有 stdout。
+   TS 侧的不活动看门狗（`SEARCH_TIMEOUT_MS = 30_000`）无法区分「还在读」和
+   「卡住了」，于是杀掉 helper，回退到单线程 JavaScript 遍历同样的 11 GB——
+   超过 120 秒的挂起，同时阻塞事件循环。
+3. **线程数相乘。** `default_threads()` 每个 helper 最多起 16 个 worker。6 个
+   并发工作区搜索因此最多有 96 个线程同时压同一块磁盘。
+4. **没有进度，也没有控制。** `SessionSearchDialog` 只在头部显示一个 16px 的
+   spinner，并且一旦有了第一条结果就隐藏「Searching…」。用户看不到哪个工作区慢、
+   扫描到了哪里、结果是否被截断，也无法停止搜索。
+
+## 设计
+
+### Rust helper：节流的进度心跳
+
+`packages/core/vendor/session-scan/src/search.rs` 新增 `SearchOutState` 结构，
+持有按序排空的 stdout、`scanned` 计数与 `last_progress` 时刻。
+`emit_search_file_result` 对每个完成的文件递增 `scanned`——包括以前什么都不写的
+`NoMatch`——然后每 200ms 至多发一行
+`{"type":"progress","scannedFiles":N,"totalFiles":M}`，并立即 flush。
+
+`scanned` 统计的是「结果已知」的文件数，而不是按序排空的文件数：先被探测的大文件
+会挡住按序排空，但其余文件早已完成，进度仍须前进。某个 tail chunk 完成但尚未决定
+该文件结果时也会触发一次心跳，因此单个多 GB 文件不会让流静默数分钟。
+
+`header`、`match`、`fallback`、`done` 行逐字节不变，且 progress 行只出现在 header
+之后。不认识 `progress` 类型的旧 TS 读取端仍会把未知行当作协议错误，因此 vendored
+二进制与其读取端一起发布；新读取端配旧二进制只是看不到进度，行为与之前一致。
+
+### Core 扫描器：心跳感知的看门狗，超时返回部分结果
+
+`session-search-scanner.ts`：
+
+- `progress` 事件重置不活动看门狗并调用 `onProgress`。
+- 另设总预算（`SEARCH_TOTAL_TIMEOUT_MS = 120_000`，可用
+  `setSearchTotalTimeoutForTesting` 覆盖），约束「一直报进度但永不结束」的 helper。
+- **超时不再回退 JavaScript。** 不活动超时与总超时都返回
+  `{ hits, timedOut: true }`，带上被杀之前已确认的命中。单线程重扫多 GB 目录严格
+  劣于给出部分结果。JavaScript 回退仍保留给原生路径确实不可用的情形：已退役或不
+  受支持的二进制、spawn 错误、退出码 2/126/127、协议畸形，以及逐文件的 `fallback`
+  事件。
+- 共享瞬态门仍把超时视为 `transient`，因此被杀的 helper 照旧进入冷却，尽管调用方
+  现在拿到了命中。
+- `SessionContentSearchOptions` 新增 `threads`（转发为 `--threads`，按 helper 自身
+  的 1–32 范围钳制）、`onProgress`、`onHit`。
+- `searchSessionContentInDir` 与 `SessionService.searchSessionContent` 现在返回
+  `SessionContentSearchResult`（`{ hits, timedOut }`）。搜索类型移入
+  `session-search-scanner.ts` 并由 `sessionService.ts` 再导出，使后者保持在其
+  行数棘轮上限之下。
+
+### Daemon：一条流式路由，逐工作区鉴权
+
+新模块 `packages/cli/src/serve/routes/session-search-stream.ts` 注册
+`POST /sessions/search/stream`，并公告 `session_search_stream`。
+
+**归属。** 路由本身是进程全局的（没有 `:workspace` 参数），但它触及的每个工作区
+都解析到各自注册的运行时并在那里鉴权——与逐工作区搜索路由同一契约。每个请求的
+选择器先按 workspace id 查，再按绝对 cwd 查。未知与 internal 工作区报
+`workspace_not_found`；`draining`、`transitioning`、`blocked`、`removed` 报
+`workspace_unavailable`；非 primary 且不受信任的工作区报 `untrusted_workspace`。
+以上任何一种都绝不回退到 primary 运行时。sidecar 写入遵循
+`allowSidecarWrite: runtime.trusted`，读取使用该运行时自己的
+`sessionRuntimeBaseDir` 与 worktree 根。
+
+**阶段 A——服务端元数据匹配。** 对每个按优先级排序的目标，路由在内部翻页工作区
+目录（`size=100`、`recencyAt`），匹配 `displayName`、`sessionId`、绑定的 PR 号及
+这些 PR 关闭的 issue 号（带或不带 `#`）、分支名、worktree 分支与 worktree slug。
+这与浏览器的 `sessionMatchesGitQuery` 加标题/id 匹配一致，因此服务端找到的正是
+客户端过去靠自己爬完每一页才找到的东西。命中立即以 `metadata_hits` 流式发出。
+
+**阶段 B——有界内容搜索。** `runWithConcurrency` 同时最多扫 2 个工作区，每个
+helper 限 `--threads 4`，最坏情况是 8 个原生 worker 而不是 96。某个工作区的命中在
+该工作区富化完成后立即以 `content_hit` 帧发出，因此结果是跨工作区增量到达，而不是
+等最慢的那个；逐命中的 `getSessionListItem` 查询改为用既有的
+`PAGE_SIDECAR_CONCURRENCY` 并发，不再串行。sidecar 与 recency 富化仍是每工作区批量
+进行，因此单个工作区的命中作为一批到达。`progress` 帧携带 `stage`、
+`completedWorkspaces`、`totalWorkspaces`、`activeWorkspace`、`scannedFiles`、
+`totalFiles`；`workspace_done` 携带逐工作区的 `timedOut` 与 `error`。
+
+**取消。** `req` abort 与 `res` close 都中止同一个 controller，它贯穿每次读取与
+每次 helper spawn，因此关闭标签页会杀掉在跑的原生进程。路由复用共享的 SSE 准入
+门与占用计数（`sessionSearch` 面）以及既有的具名 SSE 写入器，因此饱和的 daemon
+会以与其他流式面相同的 503 + `Retry-After` 拒绝该流。
+
+`GET /workspace/:id/sessions/search` 与
+`GET /workspaces/:workspace/sessions/search` 不变；其响应唯一的新增是一个可选的
+`timedOut` 标志，扫描完成时省略。
+
+### SDK
+
+`DaemonClient.searchSessionsStream(request, { signal })` 是对具名 SSE 帧的异步
+生成器，由 `parseSessionSearchStreamEvent` 校验。未知事件名与畸形载荷被丢弃而不是
+抛错，因此更新的 daemon 增加帧类型不会让旧客户端在搜索中途崩掉。
+`listWorkspaceSessionsPage`（客户端与工作区作用域门面两处）与
+`listStandaloneSessionsPage` 接受可选的 `{ signal }` 第二参数，供旧 daemon 回退
+使用。signal 作为独立参数而不是 `DaemonSessionListPageOptions` 的字段，因为该类型
+被复用为 `POST /sessions/catalog` 的 JSON 正文。
+
+既有的两个流事件解析器逐字搬入 `daemon/stream-event-parsers.ts`，新的搜索流解析器
+也放在那里；这使 `DaemonClient.ts` 保持在其行数棘轮上限之下。
+
+### Web Shell
+
+`use-session-search.ts`：
+
+- daemon 公告该能力时走流式路由；方法缺失或路由回 404/501 时干净地回退到旧路径。
+- `catalogKey` 不再属于搜索 key。后台目录轮询就地合并新行并清空元数据页缓存，
+  而不是中止并重爬一个进行中的搜索。
+- 旧路径给每次翻页传 `AbortSignal`，并按工作区与列表选项缓存已取的元数据页，
+  缓存生存期等于对话框打开期间，因此输入更长的查询不会重爬 38 页。
+- 暴露 `progress`、`stopped`、`stop()`、`retry()`。
+
+`SessionSearchDialog.tsx` 在头部与结果之间新增一个常驻的紧凑状态行：阶段标签、
+`completed / total` 工作区、当前活动工作区及其 `scanned / total` 文件、进度条、
+停止按钮。首批命中出现后该行仍然可见。部分/超时提示带重试，以及每工作区 200 文件
+上限提示，渲染在结果上方。结果头部行放一个两按钮的作用域组
+（`全部工作区` / `当前工作区`）；它是普通的 `role="group"` 加 `aria-pressed` 按钮，
+不需要 portal，在桌面与移动视口下行为一致。`当前工作区` 把搜索限制在 primary
+工作区，且 primary 工作区始终排在最前。
+
+新字符串加入英文目录以及 zh-CN、zh-TW、ru、ar 目录，与既有 `sidebar.search*` 键
+并列。
+
+## 范围边界
+
+- **不做持久化可搜索文本投影或 sidecar 缓存。** 那是另一个改动；本 PR 只是停止
+  重复读取与重复爬取已经在进行中的工作。
+- **standalone 会话仍走旧路径。** 流式路由覆盖已注册工作区；侧栏的 standalone
+  分页量小且不变。
+- 每工作区 200 文件的扫描上限与 20 条结果的默认值不变。
+
+## 涉及文件
+
+| 层          | 文件                                                                                                                                             |
+| ----------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| Rust helper | `packages/core/vendor/session-scan/src/search.rs`、vendored 二进制                                                                               |
+| Core        | `session-search-scanner.ts`、`sessionService.ts`                                                                                                 |
+| Daemon      | `routes/session-search-stream.ts`（新）、`routes/session.ts`、`server/session-list.ts`、`sse-occupancy.ts`、`capability-parity.ts`               |
+| SDK         | `daemon/stream-event-parsers.ts`（新）、`daemon/DaemonClient.ts`、`daemon/types.ts`、`daemon/capabilities.ts`、`daemon/index.ts`、`src/index.ts` |
+| Web Shell   | `use-session-search.ts`、`SessionSearchDialog.tsx`、`WebShellSidebar.tsx`、五个 i18n 目录                                                        |
+
+## 验证
+
+- Rust：`cargo test --release`（49 条，含三条新进度用例）。
+- Core：`session-search-scanner.test.ts`、`sessionService.search.test.ts`。看门狗
+  用例现在钉住新契约——静默停顿给出带 `timedOut` 的部分命中且零 JavaScript 重扫，
+  仅靠心跳即可让扫描活过 30 秒，而一直心跳的 helper 仍会撞上总预算。
+- CLI/serve、SDK、Web Shell 针对新路由、客户端方法、hook 与对话框的单测。
+- `npm run build`、`npm run typecheck`、`npm run lint`、
+  `npm run check:serve-boundary`、`node scripts/ts-file-size-ratchet.mjs`、
+  `.github/scripts/verify-session-scan-helper-parity.cjs`。
+
+## 待定问题
+
+- 元数据阶段最终是否应读取持久化投影而不是翻页目录（第二阶段，独立改动）。
+- 总扫描预算是否应随 `maxFiles` 缩放，而不是固定 120 秒。

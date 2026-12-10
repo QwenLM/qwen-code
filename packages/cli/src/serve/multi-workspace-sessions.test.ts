@@ -5475,7 +5475,7 @@ describe('multi-workspace session dispatch', () => {
               { once: true },
             );
           });
-          return [];
+          return { hits: [], timedOut: false };
         });
       try {
         const { app } = makeHarness();

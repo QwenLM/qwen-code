@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   DaemonHttpError,
   type DaemonClient,
@@ -16,6 +16,20 @@ export interface SessionSearchEntry {
   session: DaemonSessionSummary;
   workspaceCwd?: string;
   snippet?: string;
+}
+
+export type SessionSearchScope = 'all' | 'current';
+
+export interface SessionSearchProgress {
+  stage: 'metadata' | 'content';
+  completedWorkspaces: number;
+  totalWorkspaces: number;
+  activeWorkspace?: string;
+  scannedFiles?: number;
+  totalFiles?: number;
+  /** Workspaces whose native scan hit its deadline; their results are partial. */
+  timedOutWorkspaces: string[];
+  erroredWorkspaces: string[];
 }
 
 export interface SessionSearchOptions {
@@ -32,10 +46,14 @@ export interface SessionSearchOptions {
   organizationEnabled: boolean;
   qualified: boolean;
   recencySortSupported?: boolean;
+  /** Daemon advertises `session_search_stream`. */
+  streamingSupported?: boolean;
+  scope?: SessionSearchScope;
   /**
    * Order-insensitive catalog membership (reload token + sorted session ids).
-   * A change drops settled content hits for sessions deleted, archived, or
-   * renamed while a query is active.
+   * A change merges fresh catalog rows in place and drops the metadata page
+   * cache; it deliberately does NOT abort an in-flight search, because the
+   * sidebar polls it continuously while the user is typing.
    */
   catalogKey: string;
   query: string;
@@ -47,6 +65,9 @@ function matchesSource(entry: SessionSearchEntry, source: string | undefined) {
     : sessionMatchesSource(entry.session, source);
 }
 
+const entryId = (entry: SessionSearchEntry) =>
+  JSON.stringify([entry.workspaceCwd, entry.session.sessionId]);
+
 export function useSessionSearch({
   client,
   workspaces,
@@ -57,6 +78,8 @@ export function useSessionSearch({
   organizationEnabled,
   qualified,
   recencySortSupported = false,
+  streamingSupported = false,
+  scope = 'all',
   catalogKey,
   query,
 }: SessionSearchOptions) {
@@ -74,6 +97,9 @@ export function useSessionSearch({
     normalizedQuery = normalizedQuery.slice(0, -1);
   }
   const [attempt, setAttempt] = useState(0);
+  const [stoppedKey, setStoppedKey] = useState<string>();
+  // catalogKey is intentionally absent from the search key: a background
+  // catalog poll must merge in place, not abort and re-crawl mid-search.
   const key = JSON.stringify([
     workspaceKey,
     primaryWorkspaceCwd,
@@ -82,7 +108,8 @@ export function useSessionSearch({
     organizationEnabled,
     qualified,
     recencySortSupported,
-    catalogKey,
+    streamingSupported,
+    scope,
     normalizedQuery,
     attempt,
   ]);
@@ -92,15 +119,47 @@ export function useSessionSearch({
     entries: SessionSearchEntry[];
     loading: boolean;
     failed: boolean;
+    progress?: SessionSearchProgress;
   }>();
+  const stopRef = useRef<(() => void) | undefined>(undefined);
+  /**
+   * Metadata pages already fetched for this dialog, keyed by workspace and
+   * list options. Typing a longer query reuses them instead of re-crawling
+   * every page of every workspace.
+   */
+  const pageCacheRef = useRef(
+    new Map<string, { sessions: DaemonSessionSummary[]; failed: boolean }>(),
+  );
+  useEffect(() => {
+    pageCacheRef.current.clear();
+  }, [catalogKey, attempt]);
 
   useEffect(() => {
     const controller = new AbortController();
-    const cwds = (JSON.parse(workspaceKey) as string[]).filter(
+    stopRef.current = () => controller.abort();
+    const allCwds = (JSON.parse(workspaceKey) as string[]).filter(
       (cwd) => qualified || cwd === primaryWorkspaceCwd,
     );
+    const ordered =
+      primaryWorkspaceCwd && allCwds.includes(primaryWorkspaceCwd)
+        ? [
+            primaryWorkspaceCwd,
+            ...allCwds.filter((cwd) => cwd !== primaryWorkspaceCwd),
+          ]
+        : allCwds;
+    const cwds =
+      scope === 'current'
+        ? ordered.filter((cwd) => cwd === primaryWorkspaceCwd)
+        : ordered;
     const entries = new Map<string, SessionSearchEntry>();
     let failed = false;
+    const progress: SessionSearchProgress = {
+      stage: 'metadata',
+      completedWorkspaces: 0,
+      totalWorkspaces: cwds.length,
+      timedOutWorkspaces: [],
+      erroredWorkspaces: [],
+    };
     const publish = (loading: boolean) => {
       if (!controller.signal.aborted) {
         setState({
@@ -109,12 +168,17 @@ export function useSessionSearch({
           entries: [...entries.values()],
           loading,
           failed,
+          progress: {
+            ...progress,
+            timedOutWorkspaces: [...progress.timedOutWorkspaces],
+            erroredWorkspaces: [...progress.erroredWorkspaces],
+          },
         });
       }
     };
     const add = (entry: SessionSearchEntry) => {
       if (entry.session.isArchived || !matchesSource(entry, source)) return;
-      const id = JSON.stringify([entry.workspaceCwd, entry.session.sessionId]);
+      const id = entryId(entry);
       const previous = entries.get(id);
       entries.set(id, {
         ...previous,
@@ -123,37 +187,64 @@ export function useSessionSearch({
       });
     };
     publish(Boolean(client));
-    const run = async () => {
+
+    const listOptions = {
+      pageSize: 50,
+      ...(recencySortSupported ? { sortBy: 'recencyAt' as const } : {}),
+      ...(organizationEnabled
+        ? {
+            archiveState: 'active' as const,
+            view: 'organized' as const,
+            group: 'all',
+          }
+        : {}),
+    };
+
+    const runLegacy = async () => {
       if (!client) return;
       const tasks = cwds.map(async (cwd) => {
         if (typeof client.listWorkspaceSessionsPage !== 'function') return;
+        const cacheKey = JSON.stringify([cwd, listOptions, qualified]);
+        const cached = pageCacheRef.current.get(cacheKey);
+        if (cached) {
+          for (const session of cached.sessions)
+            add({ session, workspaceCwd: cwd });
+          if (cached.failed) failed = true;
+          progress.completedWorkspaces++;
+          publish(true);
+          return;
+        }
+        const collected: DaemonSessionSummary[] = [];
+        let workspaceFailed = false;
         let cursor: string | undefined;
         const cursors = new Set<string>();
         do {
-          const options = {
-            pageSize: 50,
-            ...(recencySortSupported ? { sortBy: 'recencyAt' as const } : {}),
-            ...(organizationEnabled
-              ? {
-                  archiveState: 'active' as const,
-                  view: 'organized' as const,
-                  group: 'all',
-                }
-              : {}),
-            ...(cursor ? { cursor } : {}),
-          };
+          const options = { ...listOptions, ...(cursor ? { cursor } : {}) };
           const page = await (qualified
-            ? client.workspaceByCwd(cwd).listWorkspaceSessionsPage(options)
-            : client.listWorkspaceSessionsPage(cwd, options));
+            ? client.workspaceByCwd(cwd).listWorkspaceSessionsPage(options, {
+                signal: controller.signal,
+              })
+            : client.listWorkspaceSessionsPage(cwd, options, {
+                signal: controller.signal,
+              }));
           if (controller.signal.aborted) return;
-          for (const session of page.sessions)
+          for (const session of page.sessions) {
+            collected.push(session);
             add({ session, workspaceCwd: cwd });
-          if (page.liveMergeFailed || page.truncated) failed = true;
+          }
+          if (page.liveMergeFailed || page.truncated) workspaceFailed = true;
           publish(true);
           cursor = page.nextCursor;
           if (!normalizedQuery || !cursor || cursors.has(cursor)) break;
           cursors.add(cursor);
         } while (!controller.signal.aborted);
+        pageCacheRef.current.set(cacheKey, {
+          sessions: collected,
+          failed: workspaceFailed,
+        });
+        if (workspaceFailed) failed = true;
+        progress.completedWorkspaces++;
+        publish(true);
       });
       if (
         includeStandalone &&
@@ -164,16 +255,19 @@ export function useSessionSearch({
             let cursor: string | undefined;
             const cursors = new Set<string>();
             do {
-              const page = await client.listStandaloneSessionsPage({
-                pageSize: 50,
-                ...(recencySortSupported
-                  ? { sortBy: 'recencyAt' as const }
-                  : {}),
-                ...(organizationEnabled
-                  ? { archiveState: 'active' as const }
-                  : {}),
-                ...(cursor ? { cursor } : {}),
-              });
+              const page = await client.listStandaloneSessionsPage(
+                {
+                  pageSize: 50,
+                  ...(recencySortSupported
+                    ? { sortBy: 'recencyAt' as const }
+                    : {}),
+                  ...(organizationEnabled
+                    ? { archiveState: 'active' as const }
+                    : {}),
+                  ...(cursor ? { cursor } : {}),
+                },
+                { signal: controller.signal },
+              );
               if (controller.signal.aborted) return;
               for (const session of page.sessions) add({ session });
               if (page.liveMergeFailed || page.truncated) failed = true;
@@ -228,9 +322,83 @@ export function useSessionSearch({
       );
       publish(false);
     };
-    const timer = setTimeout(() => void run(), normalizedQuery ? 300 : 0);
+
+    const runStreaming = async () => {
+      if (!client || typeof client.searchSessionsStream !== 'function') {
+        await runLegacy();
+        return;
+      }
+      try {
+        for await (const event of client.searchSessionsStream(
+          {
+            q: normalizedQuery,
+            ...(cwds.length > 0 ? { workspaces: cwds } : {}),
+          },
+          { signal: controller.signal },
+        )) {
+          if (controller.signal.aborted) return;
+          switch (event.type) {
+            case 'start':
+              progress.totalWorkspaces = event.totalWorkspaces;
+              break;
+            case 'metadata_hits':
+            case 'content_hit':
+              add({
+                session: event.session,
+                workspaceCwd: event.workspaceCwd,
+                ...(event.snippet !== undefined
+                  ? { snippet: event.snippet }
+                  : {}),
+              });
+              break;
+            case 'progress':
+              progress.stage = event.stage;
+              progress.completedWorkspaces = event.completedWorkspaces;
+              progress.totalWorkspaces = event.totalWorkspaces;
+              progress.activeWorkspace = event.activeWorkspace;
+              progress.scannedFiles = event.scannedFiles;
+              progress.totalFiles = event.totalFiles;
+              break;
+            case 'workspace_done':
+              if (event.timedOut)
+                progress.timedOutWorkspaces.push(event.workspaceCwd);
+              if (event.error) {
+                progress.erroredWorkspaces.push(event.workspaceCwd);
+                failed = true;
+              }
+              break;
+            case 'error':
+              failed = true;
+              break;
+            default:
+              break;
+          }
+          publish(true);
+        }
+      } catch (error) {
+        if (controller.signal.aborted) return;
+        // A daemon that advertises the tag but cannot serve it (proxy strips
+        // SSE, route removed) degrades to the legacy path rather than showing
+        // an empty dialog.
+        if (
+          error instanceof DaemonHttpError &&
+          (error.status === 404 || error.status === 501)
+        ) {
+          await runLegacy();
+          return;
+        }
+        failed = true;
+      }
+      publish(false);
+    };
+
+    const timer = setTimeout(
+      () => void (streamingSupported ? runStreaming() : runLegacy()),
+      normalizedQuery ? 300 : 0,
+    );
     return () => {
       clearTimeout(timer);
+      stopRef.current = undefined;
       controller.abort();
     };
   }, [
@@ -243,19 +411,19 @@ export function useSessionSearch({
     organizationEnabled,
     qualified,
     recencySortSupported,
-    catalogKey,
+    streamingSupported,
+    scope,
     normalizedQuery,
   ]);
 
   const allowed = new Set(JSON.parse(workspaceKey) as string[]);
   const current =
     state?.key === key && state.client === client ? state : undefined;
+  // A stop belongs to the query it stopped; typing a new query starts fresh.
+  const stopped = stoppedKey === key;
   const merged = new Map<string, SessionSearchEntry>();
   for (const entry of current?.entries ?? []) {
-    merged.set(
-      JSON.stringify([entry.workspaceCwd, entry.session.sessionId]),
-      entry,
-    );
+    merged.set(entryId(entry), entry);
   }
   // The freshly polled catalog wins over a query-time snapshot so an
   // archiving or rename is honoured while the dialog is open; keep the
@@ -265,7 +433,8 @@ export function useSessionSearch({
     if (
       !cwd ||
       !allowed.has(cwd) ||
-      (!qualified && cwd !== primaryWorkspaceCwd)
+      (!qualified && cwd !== primaryWorkspaceCwd) ||
+      (scope === 'current' && cwd !== primaryWorkspaceCwd)
     )
       continue;
     const id = JSON.stringify([cwd, session.sessionId]);
@@ -300,6 +469,19 @@ export function useSessionSearch({
     entries,
     loading: current?.loading ?? Boolean(client),
     failed: current?.failed ?? false,
-    retry: () => setAttempt((value) => value + 1),
+    progress: current?.progress,
+    streaming: streamingSupported,
+    stopped,
+    retry: () => {
+      setStoppedKey(undefined);
+      setAttempt((value) => value + 1);
+    },
+    stop: () => {
+      stopRef.current?.();
+      setStoppedKey(key);
+      setState((previous) =>
+        previous ? { ...previous, loading: false } : previous,
+      );
+    },
   };
 }
