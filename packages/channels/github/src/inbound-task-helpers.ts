@@ -40,22 +40,82 @@ export interface InboundTaskRecord {
   attempts?: number;
   errorCommentPosted?: boolean;
   error?: string;
+  /**
+   * Set when the event is delivered into a PR-bound session the channel does
+   * not own, instead of the normal channel path. Persisted so recovery after
+   * a restart takes the same delivery.
+   */
   delivery?: {
     kind: 'bound-session';
     sessionId: string;
+    /**
+     * The routing role this task serves (role-aware fan-out). Absent in
+     * legacy single-winner mode and for untyped winners; persisted so
+     * recovery and the gone-fallback stay inside the same role.
+     */
     role?: PrBindingRole;
   };
+  /**
+   * Producer-composed body for bound delivery. The original envelope stays
+   * English for the public lane, including a bound-session-gone fallback.
+   */
   boundText?: string;
+  /**
+   * Durable fan-out intent, carried by the FIRST task of a multi-target
+   * comment dispatch: every intended (sessionId, role) target. A crash
+   * between target claims leaves only this task on disk; recovery
+   * reconstructs the missing siblings from it BEFORE the survivor's
+   * event-wide dedupe key can skip the re-listed comment, so no role
+   * permanently loses the event. Absent on single-target and watch tasks
+   * (the watch path reconstructs from its pending queue instead).
+   */
   fanout?: Array<{
     sessionId: string;
     role?: PrBindingRole;
+    /**
+     * Durable per-slot completion mark. The slot is the ROLE (one winner
+     * per role), set when the role's delivery is accepted under ANY
+     * session it retargeted to. Lives on the carrier task, so it survives
+     * ring eviction and retargeting for exactly as long as a surviving
+     * sibling can reconstruct the slot.
+     */
     completed?: boolean;
   }>;
+  /**
+   * Set once the daemon accepted the bound prompt (202). Recovery retires a
+   * task carrying this mark without re-injecting: a crash between acceptance
+   * and task removal must not replay the same event into the session.
+   */
   deliveredAt?: number;
+  /** Consecutive backpressure deferrals (queue-full / unavailable). */
   deferCount?: number;
+  /**
+   * True when the last failure was pure backpressure. Such tasks keep their
+   * durable retry but do NOT block the shared notification cursor: one stuck
+   * bound session must not freeze mark-as-read for the whole channel.
+   */
   backpressure?: boolean;
+  /**
+   * The comment reached the task only because the bound path waives the
+   * mention requirement. It never takes the public path: on an unbound
+   * thread the comment lane would have dropped it.
+   */
   privateOnly?: boolean;
+  /**
+   * Sessions that authored this same-account comment and must never receive
+   * it (comment-watch authorship exclusion). Persisted so the delivery-time
+   * Gone fallback skips them too: the fallback re-resolves over the followers
+   * and would otherwise hand the comment back to its author when the primary
+   * target is Gone. Absent outside the comment watch.
+   */
   authorExclude?: string[];
+  /**
+   * The bound session this event was routed to and lost, kept after the
+   * delivery is cleared so every later row — the re-entered deferrals and the
+   * dead-letter at the horizon — can still name it. Attribution only: the
+   * delivery is deliberately NOT restored, since that would re-enter bound
+   * delivery and change routing.
+   */
   lostSessionId?: string;
 }
 
@@ -79,6 +139,12 @@ function isOptionalStringArray(value: unknown): value is string[] | undefined {
   );
 }
 
+/**
+ * Runtime shape of a persisted bound delivery (task records and pending
+ * watch events share it). The role is optional — legacy tasks and untyped
+ * winners carry none — but a present role outside the closed vocabulary
+ * fails the record closed like any other corruption.
+ */
 function isBoundDeliveryShape(value: unknown): boolean {
   if (value === null || typeof value !== 'object') return false;
   const delivery = value as {
@@ -227,6 +293,12 @@ export function evictDispatchedComments(
   });
 }
 
+/**
+ * Bound the time map: drop entries that are neither in the ring nor still
+ * re-listable. Times for fetched-but-not-yet-dispatched comments survive
+ * while their created_at is not before the cursor (they may be dispatched
+ * later this poll), so eviction never loses a key's protection mid-poll.
+ */
 export function pruneCommentTimes(
   cursor: CursorDedupeState,
   maxCommentTimes: number,
@@ -238,6 +310,13 @@ export function pruneCommentTimes(
   for (const [key, time] of Object.entries(times)) {
     if (!live.has(key) && time < floor) delete times[key];
   }
+  // Bound the map even under a permanently frozen cursor (nothing expires):
+  // fetch captures a time for every re-listable comment, including ones the
+  // sender gate never dispatches, so without a ceiling the map would grow
+  // with traffic during a long outage. Ring keys are always kept (their
+  // protection is load-bearing); excess NON-ring entries are dropped oldest
+  // first — a dropped key is re-captured on its next fetch, and a recovery
+  // re-record without a time stays protected (the conservative direction).
   const keys = Object.keys(times);
   if (keys.length > maxCommentTimes) {
     const droppable = keys
