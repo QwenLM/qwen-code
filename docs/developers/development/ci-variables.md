@@ -134,21 +134,26 @@ one head, not a bound: a shard-1 side lane carrying the standalone regression
 can outlast the main lane, and the table below never recorded the side lane at
 all.
 
-The shard-2/2 rows of both tables are `pull_request` with coverage off, run about
-18 hours apart. `de66bf803a8` ran the CLI leg in 1653 s across 824 files on
-`ecs-qwen-hz8-18`; `a95c13c2b4e` ran it in 1137.8 s across 821 files on
-`ecs-qwen-hz10-11`. The suite size is essentially unchanged, so a re-shard does
-not explain the 515 s gap. The two runs differ in host and in tree, and this pair
-does not isolate which accounts for it. The older run had two main-lane legs and
-the newer three, yet the newer is cheaper — so leg count alone does not explain
-the cost either.
+The two healthy shard-2/2 `pull_request` rows being compared here —
+`de66bf803a8` in the table below and `a95c13c2b4e` above — are both coverage-off
+runs about 18.5 hours apart (`05:40Z` on 2026-12-09 vs `00:13Z` on 2026-12-10).
+`de66bf803a8` ran the CLI leg in 1653 s across 824 files on `ecs-qwen-hz8-18`;
+`a95c13c2b4e` ran it in 1137.8 s across 821 files on `ecs-qwen-hz10-11`. The
+suite size is essentially unchanged, so a re-shard does not explain the 515 s
+gap. The two runs differ in host and in tree, and this pair does not isolate
+which accounts for it. The older run had two main-lane legs and the newer three,
+yet the newer is cheaper — so leg count alone does not explain the cost either.
 
-**No `pull_request` shape is the pricing basis.** The ten minutes of headroom are
-priced against the coverage-bearing `push` lane: `fd77fae7a92` at 41.1 min is the
-most expensive honest shape measured here, and it is the cost the `>= 41 + 10`
-floor in `scripts/tests/ci-platform-lanes.test.js` encodes. The cheaper
-`pull_request` runs are evidence that 45 was breachable, not a candidate baseline
-for the cap.
+**Neither healthy shard-2/2 `pull_request` run sets the floor or the cap.** The
+`>= 41 + 10` floor in `scripts/tests/ci-platform-lanes.test.js` is anchored to the
+coverage-bearing `push` lane — `fd77fae7a92` at 41.1 min, the most expensive
+healthy run measured here — requiring at least ten minutes above its 41-minute
+integer floor, while 55 leaves **13.9 min** above 41.1 min. The cap itself (55,
+ten minutes above the breached 45) covers both events because contended runs
+breached 45 on both, including row 4's coverage-off `pull_request` run
+(`43be0fb3a4f`). The two healthy shard-2/2 `pull_request` rows (25.4 min and
+34.5 min; shard 1/2 was faster at 23.1 min) are neither the floor's anchor nor a
+reason to leave `pull_request` at 45.
 
 Why 45 was too low — six samples from 2026-12-09, when the main lane still had
 **two** legs (`serve` joined it later in #19554), all on shard 2/2:
@@ -162,9 +167,16 @@ Why 45 was too low — six samples from 2026-12-09, when the main lane still had
 | `7cc8cdb7f70`             | push         | on       | 2053.8s | killed   | > 45 min  | step timeout, 0 assertion failures             |
 | `4b2730ee879`             | push         | on       | 2213.1s | killed   | > 45 min  | step timeout, 0 assertion failures             |
 
-The last two rows are runs `48267801289` and `48271296421` — the pair the
-workflow's own rationale above names as hitting the 45-minute cap, so the
-record and the comment cite the same evidence.
+The last two rows are runs `48267801289` and `48271296421` — the pair
+`.github/workflows/ci.yml`'s rationale names as hitting the 45-minute cap, so
+the record and the comment cite the same evidence. On row 3 (`2efb2f55276`, job
+`148066584892`), 19 tests in `keychain-token-storage.test.ts` printed `ENOENT`
+on Vitest's SSR cache under `$TMPDIR` at `06:06:50Z` — 13.8 s past the 45-minute
+mark (`05:21:36Z` → `06:06:36Z`) and 1.2 s before the runner's timeout error —
+when timeout teardown removed `/var/tmp/qwen-ci-BNHzlC` (the step registers
+`trap 'rm -rf "$TMPDIR" 2>/dev/null || true' EXIT`, and `DFSAMPLE 06:06:51`
+shows `space[] inodes[]`). Zero assertion failures occurred across all four
+killed runs; the other three had zero failed tests in per-file output as well.
 
 Three things follow, and all three matter to anyone re-pricing this cap:
 

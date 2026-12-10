@@ -2608,8 +2608,8 @@ describe('package scripts', () => {
     // orphaned test processes; a stall reads as a timeout, not a failure.
     // The cap is 55, not the earlier 45: the coverage-bearing post-merge main
     // lane measured 41.1min honest on the two-leg lane of that date, so 45 left
-    // under four minutes of headroom and a contended push run timed out with
-    // every reported test passing.
+    // under four minutes of headroom and contended push runs timed out with
+    // zero assertion failures.
     // Coverage is not the only route there — a pull_request run with coverage
     // off timed out at 45 too, its CLI leg alone at 34.8min. Both events need
     // the headroom; the measurements are in docs/developers/development/

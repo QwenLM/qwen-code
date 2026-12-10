@@ -377,10 +377,12 @@ it('prices the test step above the measured lane cost on either event', () => {
   // step's own setup, inter-leg and teardown overhead; the main lane runs CLI,
   // serve and core in sequence. The 34.5min / 41.1min samples predate serve
   // joining that lane, and the four contended runs — three push, one
-  // pull_request — were killed at the old flat 45 with every reported test
-  // passing. The +13.0%…+26.3% factors are CLI-leg only and do not compose
-  // into a whole-lane figure; the pull_request tail is priced from its
-  // observed >45min breach, which is why one cap covers both events.
+  // pull_request — were killed at the old flat 45 with zero assertion failures
+  // (one push run printed 19 teardown ENOENTs on deleted TMPDIR 1.2s before
+  // the runner's timeout error; the other three had zero failed tests). The
+  // +13.0%…+26.3% factors are CLI-leg only and do not compose into a
+  // whole-lane figure; the pull_request tail is priced from its observed
+  // >45min breach, which is why one cap covers both events.
   const step = ci.jobs.test.steps.find(
     (s) => s.name === 'Run tests and generate reports',
   );
