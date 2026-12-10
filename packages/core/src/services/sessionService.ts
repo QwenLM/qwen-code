@@ -32,10 +32,7 @@ import {
   restoreSessionSources,
   type SessionSourcesRestoreState,
 } from './session-sources.js';
-import {
-  restoreGeneratedUiStates,
-  type GeneratedUiStateRestore,
-} from './generated-ui-state.js';
+import type { GeneratedUiStateRestore } from './generated-ui-state.js';
 import {
   SessionArtifactLibraryError,
   SessionIdCaseConflictError,
@@ -4345,25 +4342,9 @@ export class SessionService {
   ): Promise<SessionSourcesRestoreState> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`))
       throw new Error('Invalid source session ID');
-    const filePath = this.getSessionFilePath(sessionId, 'active');
-    try {
-      await fs.promises.stat(filePath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
-      return { sourcesUnavailable: true };
-    }
-    const { records, complete } =
-      await jsonl.readLinesWithIntegrity<ChatRecord>(filePath, Infinity);
-    if (!complete) return { sourcesUnavailable: true };
-    if (
-      records[0] &&
-      !(await this.sessionBelongsToCurrentProject(
-        records[0].sessionId,
-        records[0].cwd,
-      ))
-    )
-      throw new Error('Source session workspace does not match');
-    return restoreSessionSources(records, sessionId);
+    return this.transcriptReader.readSessionSources(sessionId, (record) =>
+      this.sessionBelongsToCurrentProject(record.sessionId, record.cwd),
+    );
   }
 
   /** The latest saved view state per Generated UI card on the active branch. */
@@ -4372,40 +4353,9 @@ export class SessionService {
   ): Promise<GeneratedUiStateRestore> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`))
       throw new Error('Invalid session ID');
-    const filePath = this.getSessionFilePath(sessionId, 'active');
-    try {
-      await fs.promises.stat(filePath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-        return { states: new Map(), maxRevision: 0 };
-      return { unavailable: true };
-    }
-    const { records, complete } =
-      await jsonl.readLinesWithIntegrity<ChatRecord>(filePath, Infinity);
-    if (!complete) return { unavailable: true };
-    if (
-      records[0] &&
-      !(await this.sessionBelongsToCurrentProject(
-        records[0].sessionId,
-        records[0].cwd,
-      ))
-    )
-      throw new Error('Session workspace does not match');
-    const prepared = prepareTranscriptRecords(records);
-    const activeUuids = prepared.records.map((record) => record.uuid);
-    if (
-      prepared.diagnostics.some(
-        ({ code, recordId }) =>
-          code === 'history_gap' ||
-          code === 'parent_cycle' ||
-          (code === 'conflicting_parent_uuid' &&
-            recordId !== undefined &&
-            activeUuids.includes(recordId)),
-      )
-    ) {
-      return { unavailable: true };
-    }
-    return restoreGeneratedUiStates(records, activeUuids);
+    return this.transcriptReader.readGeneratedUiStates(sessionId, (record) =>
+      this.sessionBelongsToCurrentProject(record.sessionId, record.cwd),
+    );
   }
 
   async readRestoreProjection(
