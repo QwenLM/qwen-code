@@ -458,6 +458,7 @@ describe('languageCommand', () => {
           { throwOnWriteFailure: true },
         );
         expect(i18n.setLanguageAsync).toHaveBeenCalledWith('zh');
+        expect(i18n.setLanguageAsync).toHaveBeenCalledTimes(1);
         expect(i18n.initializeI18n).toHaveBeenCalledWith('zh');
         expect(result).toMatchObject({
           content: 'UI language changed to 中文 (Chinese) [zh-CN]',
