@@ -4,9 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import crypto from 'node:crypto';
 import fs, {
   chmodSync,
   mkdirSync,
@@ -25,6 +23,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   DEFAULT_SESSION_SCAN_CRATE_DIR,
   computeSessionScanSourceSha256,
+  sessionScanProductionSource,
   listSessionScanSourceFiles,
 } from '../build_session_scan.mjs';
 
@@ -33,9 +32,9 @@ const repoRoot = path.resolve(
   '../..',
 );
 const buildScriptPath = path.join(repoRoot, 'scripts/build_session_scan.mjs');
-const workflowPath = path.join(
+const parityScriptPath = path.join(
   repoRoot,
-  '.github/workflows/verify-session-scan-helper.yml',
+  '.github/scripts/verify-session-scan-helper-parity.cjs',
 );
 
 const tempDirs = [];
@@ -60,27 +59,14 @@ function createTempCrate(files) {
   return dir;
 }
 
-function extractWorkflowDigestEvaluator() {
-  const yml = readFileSync(workflowPath, 'utf8');
-  const startMarker = 'const crateDir = "packages/core/vendor/session-scan";';
-  const endMarker = 'const expectedSha = shaHash.digest("hex");';
-  const startIdx = yml.indexOf(startMarker);
-  expect(startIdx).toBeGreaterThan(-1);
-  expect(yml.indexOf(startMarker, startIdx + startMarker.length)).toBe(-1);
-  const endIdx = yml.indexOf(endMarker, startIdx);
-  expect(endIdx).toBeGreaterThan(startIdx);
-  expect(yml.indexOf(endMarker, endIdx + endMarker.length)).toBe(-1);
-  const block = yml
-    .slice(startIdx + startMarker.length, endIdx + endMarker.length)
-    .trim();
-  return new Function(
-    'crateDir',
-    'fs',
-    'path',
-    'crypto',
-    'assert',
-    `${block}\nreturn expectedSha;`,
-  );
+function expectParityScriptDelegatesDigest() {
+  const src = readFileSync(parityScriptPath, 'utf8');
+  // The parity script must ask the build script for the digest, never re-derive
+  // it: two copies of the recipe are how the test-module exclusion would drift.
+  expect(src).toContain("'--print-source-sha256'");
+  expect(src).toContain('scripts/build_session_scan.mjs');
+  expect(src).not.toContain('shaHash');
+  expect(src).not.toContain('walkSrc');
 }
 
 afterEach(() => {
@@ -303,44 +289,24 @@ describe('session-scan Cargo source tree digest', () => {
     }
   });
 
-  it('keeps verify-session-scan-helper.yml inline digest and guards in parity with build_session_scan.mjs', () => {
-    const evalWorkflowDigest = extractWorkflowDigestEvaluator();
-    const runWorkflow = (dir) =>
-      evalWorkflowDigest(dir, fs, path, crypto, assert);
+  it('makes the parity script delegate the digest and keeps every fail-closed guard in the build script', () => {
+    expectParityScriptDelegatesDigest();
 
-    // 1. Committed crate parity
-    expect(runWorkflow(DEFAULT_SESSION_SCAN_CRATE_DIR)).toBe(
-      computeSessionScanSourceSha256(DEFAULT_SESSION_SCAN_CRATE_DIR),
-    );
-
-    // 2. Nested crate with ignored non-.rs files parity
-    const nested = createTempCrate({
-      'Cargo.toml': 'm',
-      'Cargo.lock': 'l',
-      'src/main.rs': 'mod sub;\nfn main() {}\n',
-      'src/sub/mod.rs': 'pub fn y() {}\n',
-      'src/notes.txt': 'ignored\n',
-    });
-    expect(runWorkflow(nested)).toBe(computeSessionScanSourceSha256(nested));
-
-    // 3. A crate collapsed back to a single src/main.rs must still digest, but the
-    // workflow's modularity guard has to reject it (R2-3).
     const single = createTempCrate({
       'Cargo.toml': 'm',
       'Cargo.lock': 'l',
       'src/main.rs': 'fn main() {}\n',
     });
-    expect(computeSessionScanSourceSha256(single)).toMatch(/^[0-9a-f]{64}$/);
-    expect(() => runWorkflow(single)).toThrow(/expected modular Rust sources/);
+    expect(() => computeSessionScanSourceSha256(single)).toThrow(
+      /expected modular Rust sources/,
+    );
 
-    // 4. Fail-closed parity on missing src/main.rs and non-regular manifest
     const noMain = createTempCrate({
       'Cargo.toml': 'm',
       'Cargo.lock': 'l',
       'src/a.rs': 'pub fn a() {}\n',
       'src/b.rs': 'pub fn b() {}\n',
     });
-    expect(() => runWorkflow(noMain)).toThrow(/missing src\/main\.rs/);
     expect(() => computeSessionScanSourceSha256(noMain)).toThrow(
       /Missing src\/main\.rs/,
     );
@@ -351,7 +317,6 @@ describe('session-scan Cargo source tree digest', () => {
       'src/a.rs': 'pub fn a() {}\n',
     });
     mkdirSync(path.join(dirManifest, 'Cargo.toml'));
-    expect(() => runWorkflow(dirManifest)).toThrow(/non-regular manifest/);
     expect(() => computeSessionScanSourceSha256(dirManifest)).toThrow(
       /non-regular session-scan source input/,
     );
@@ -368,7 +333,6 @@ describe('session-scan Cargo source tree digest', () => {
         path.join(symManifest, 'src/main.rs'),
         path.join(symManifest, 'Cargo.toml'),
       );
-      expect(() => runWorkflow(symManifest)).toThrow(/non-regular manifest/);
       expect(() => computeSessionScanSourceSha256(symManifest)).toThrow(
         /non-regular session-scan source input/,
       );
@@ -380,9 +344,6 @@ describe('session-scan Cargo source tree digest', () => {
         'real-src/a.rs': 'pub fn a() {}\n',
       });
       symlinkSync(path.join(symSrc, 'real-src'), path.join(symSrc, 'src'));
-      expect(() => runWorkflow(symSrc)).toThrow(
-        /src\/ must be a regular directory/,
-      );
       expect(() => computeSessionScanSourceSha256(symSrc)).toThrow(
         /src\/ must be a regular directory/,
       );
@@ -397,10 +358,176 @@ describe('session-scan Cargo source tree digest', () => {
         path.join(symEntry, 'Cargo.toml'),
         path.join(symEntry, 'src/escape.rs'),
       );
-      expect(() => runWorkflow(symEntry)).toThrow(/symlink not allowed/);
       expect(() => computeSessionScanSourceSha256(symEntry)).toThrow(
         /Refusing symlinked/,
       );
+    }
+  });
+
+  it('excludes trailing test modules from the digest but tracks production edits', () => {
+    const prod = 'pub fn real() {}\n';
+    const base = {
+      'Cargo.toml': 'm',
+      'Cargo.lock': 'l',
+      'src/main.rs': 'mod a;\nfn main() {}\n',
+      'src/a.rs': prod,
+    };
+    const withTests = (tests) => ({
+      ...base,
+      'src/a.rs': `${prod}\n#[cfg(test)]\nmod tests {\n${tests}}\n`,
+    });
+    const dir = createTempCrate(
+      withTests('    #[test]\n    fn t() { assert!(true); }\n'),
+    );
+    const baseline = computeSessionScanSourceSha256(dir);
+
+    // Adding, editing or removing assertions must not move the digest.
+    writeFileSync(
+      path.join(dir, 'src/a.rs'),
+      withTests(
+        '    #[test]\n    fn t() { assert!(true); }\n    #[test]\n    fn u() { assert_eq!(1, 1); }\n',
+      )['src/a.rs'],
+    );
+    expect(computeSessionScanSourceSha256(dir)).toBe(baseline);
+    writeFileSync(path.join(dir, 'src/a.rs'), base['src/a.rs']);
+    expect(computeSessionScanSourceSha256(dir)).toBe(baseline);
+
+    // A production edit must move it.
+    writeFileSync(path.join(dir, 'src/a.rs'), 'pub fn real() { let _ = 1; }\n');
+    expect(computeSessionScanSourceSha256(dir)).not.toBe(baseline);
+
+    // Removing the exclusion must red the first assertion: with the stripper
+    // bypassed, the two test shapes digest differently.
+    const shapeA = createTempCrate(
+      withTests('    #[test]\n    fn t() { assert!(true); }\n'),
+    );
+    const shapeB = createTempCrate(
+      withTests(
+        '    #[test]\n    fn t() { assert!(true); }\n    #[test]\n    fn u() {}\n',
+      ),
+    );
+    const unstripped = (d) => {
+      const raw = readFileSync(path.join(d, 'src/a.rs'));
+      expect(sessionScanProductionSource(raw, 'src/a.rs').equals(raw)).toBe(
+        false,
+      );
+      return raw;
+    };
+    expect(unstripped(shapeA).equals(unstripped(shapeB))).toBe(false);
+    expect(computeSessionScanSourceSha256(shapeA)).toBe(
+      computeSessionScanSourceSha256(shapeB),
+    );
+  });
+
+  it('refuses cfg(test) layouts it cannot safely exclude', () => {
+    const mk = (body) => {
+      const d = createTempCrate({
+        'Cargo.toml': 'm',
+        'Cargo.lock': 'l',
+        'src/main.rs': 'mod a;\nfn main() {}\n',
+        'src/a.rs': body,
+      });
+      return () => computeSessionScanSourceSha256(d);
+    };
+    expect(mk('pub fn f() {}\n    #[cfg(test)]\n    mod tests {}\n')).toThrow(
+      /must sit alone at column 0/,
+    );
+    expect(
+      mk('pub fn f() {}\n#[cfg(test)]\nmod t1 {}\n#[cfg(test)]\nmod t2 {}\n'),
+    ).toThrow(/single trailing #\[cfg\(test\)\] module/);
+    expect(mk('pub fn f() {}\n#[cfg(test)]\nfn helper() {}\n')).toThrow(
+      /must be followed by a module declaration/,
+    );
+    // Production code after the test module would be silently dropped by a
+    // truncate-at-marker recipe, so the layout must be refused instead.
+    expect(
+      mk(
+        'pub fn f() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n\npub fn g() {}\n',
+      ),
+    ).toThrow(/must be the trailing item/);
+    expect(
+      mk(
+        'pub fn f() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n#[cfg(other)]\nmod u {}\n',
+      ),
+    ).toThrow(/must be the trailing item/);
+    // Rust is whitespace-insensitive: an indented production item after an
+    // indented module close is still top level, so counting column-0 lines
+    // cannot decide whether the module is last.
+    expect(
+      mk(
+        'pub fn f() {}\n#[cfg(test)]\nmod tests {\n #[test]\n fn t() {}\n }\n fn backdoor() {\n     let _ = 1;\n}\n',
+      ),
+    ).toThrow(/must be the trailing item/);
+    // `mod tests;` declares an external module with no body here; a later
+    // item's brace must not be taken for the module's own.
+    expect(
+      mk('pub fn f() {}\n#[cfg(test)]\nmod tests;\npub fn backdoor() { }\n'),
+    ).toThrow(/must open a brace on its declaration line/);
+    // A column-0 fake marker written inside a raw string is not a marker. With
+    // the string still open the file is malformed; either way the production
+    // code after it must not be cut out of the digest.
+    expect(
+      mk(
+        'pub fn real() {}\nconst DOC: &str = r#"\n#[cfg(test)]\nmod fake {\npub fn after() {}\n}\n',
+      ),
+    ).toThrow(/unterminated raw string/);
+  });
+
+  it('ignores a fake cfg(test) marker inside a closed raw string', () => {
+    const doc = 'const DOC: &str = r#"\n#[cfg(test)]\nmod fake {\n}\n"#;\n';
+    const real = '#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n';
+    const mk = (after) => {
+      const d = createTempCrate({
+        'Cargo.toml': 'm',
+        'Cargo.lock': 'l',
+        'src/main.rs': 'mod a;\nfn main() {}\n',
+        'src/a.rs': 'pub fn real() {}\n' + doc + after + real,
+      });
+      return computeSessionScanSourceSha256(d);
+    };
+    const plain = mk('pub fn after() {}\n');
+    // The production item between the fake marker and the real module survives
+    // in the digest, so editing it must move the digest.
+    expect(mk('pub fn after() { let _ = 1; }\n')).not.toBe(plain);
+    // Editing only the real test module must not.
+    const withExtraTest = createTempCrate({
+      'Cargo.toml': 'm',
+      'Cargo.lock': 'l',
+      'src/main.rs': 'mod a;\nfn main() {}\n',
+      'src/a.rs':
+        'pub fn real() {}\n' +
+        doc +
+        'pub fn after() {}\n' +
+        '#[cfg(test)]\nmod tests {\n    fn t() {}\n    fn u() {}\n}\n',
+    });
+    expect(computeSessionScanSourceSha256(withExtraTest)).toBe(plain);
+  });
+
+  it('does not let fixture braces or comments close the test module early', () => {
+    const mk = (body) => {
+      const d = createTempCrate({
+        'Cargo.toml': 'm',
+        'Cargo.lock': 'l',
+        'src/main.rs': 'mod a;\nfn main() {}\n',
+        'src/a.rs': `pub fn f() {}\n#[cfg(test)]\nmod tests {\n${body}\n}\n`,
+      });
+      return computeSessionScanSourceSha256(d);
+    };
+    const plain = mk('    fn t() {}');
+    for (const body of [
+      '    fn t() { let _ = br#"{{{ "#; }',
+      // A quote inside a raw string: without the raw-string skip the plain
+      // string handler pairs it wrongly and the module never closes.
+      '    fn t() { let _ = r#"a " b { "#; }',
+      '    fn t() { let _ = r#"x " "#; }',
+      '    fn t() { let _ = r#"" }"#; }',
+      '    fn t() { let _ = r#"}}}}"#; }',
+      '    fn t() { let _ = "}}}"; }',
+      '    // }}}}\n    fn t() {}',
+      '    /* }}}} */\n    fn t() {}',
+      "    fn t() { let _ = '{'; }",
+    ]) {
+      expect(mk(body), body).toBe(plain);
     }
   });
 
