@@ -5,13 +5,105 @@
  */
 
 import { createHash } from 'node:crypto';
-import { chmodSync, mkdirSync, readFileSync, unlinkSync } from 'node:fs';
+import {
+  chmodSync,
+  copyFileSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readdirSync,
+  readFileSync,
+  realpathSync,
+  renameSync,
+  rmSync,
+  unlinkSync,
+} from 'node:fs';
 import { spawnSync } from 'node:child_process';
-import { homedir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+export const DEFAULT_SESSION_SCAN_CRATE_DIR = path.join(
+  root,
+  'packages/core/vendor/session-scan',
+);
+
+function compareAscii(a, b) {
+  return a < b ? -1 : a > b ? 1 : 0;
+}
+
+function assertRegularFile(absPath, displayPath) {
+  const stat = lstatSync(absPath);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new Error(
+      `Refusing non-regular session-scan source input: ${displayPath}`,
+    );
+  }
+}
+
+export function listSessionScanSourceFiles(
+  crateDir = DEFAULT_SESSION_SCAN_CRATE_DIR,
+) {
+  const files = [];
+  for (const manifest of ['Cargo.toml', 'Cargo.lock']) {
+    const abs = path.join(crateDir, manifest);
+    assertRegularFile(abs, manifest);
+    files.push(manifest);
+  }
+
+  const srcRoot = path.join(crateDir, 'src');
+  const srcRootStat = lstatSync(srcRoot);
+  if (srcRootStat.isSymbolicLink() || !srcRootStat.isDirectory()) {
+    throw new Error('session-scan src/ must be a regular directory');
+  }
+
+  const walk = (absDir, relDir) => {
+    const entries = readdirSync(absDir).sort(compareAscii);
+    for (const entry of entries) {
+      const absPath = path.join(absDir, entry);
+      const relPath = `${relDir}/${entry}`;
+      const stat = lstatSync(absPath);
+      if (stat.isSymbolicLink()) {
+        throw new Error(
+          `Refusing symlinked session-scan source entry: ${relPath}`,
+        );
+      }
+      if (stat.isDirectory()) {
+        walk(absPath, relPath);
+      } else if (stat.isFile() && entry.endsWith('.rs')) {
+        files.push(relPath);
+      }
+    }
+  };
+
+  walk(srcRoot, 'src');
+  files.sort(compareAscii);
+
+  if (!files.includes('src/main.rs')) {
+    throw new Error(
+      `Missing src/main.rs in session-scan crate directory: ${crateDir}`,
+    );
+  }
+  return files;
+}
+
+export function computeSessionScanSourceSha256(
+  crateDir = DEFAULT_SESSION_SCAN_CRATE_DIR,
+) {
+  const files = listSessionScanSourceFiles(crateDir);
+  const hash = createHash('sha256');
+  for (const relPath of files) {
+    const content = readFileSync(path.join(crateDir, relPath));
+    hash.update(relPath, 'utf8');
+    hash.update('\0');
+    hash.update(String(content.byteLength), 'utf8');
+    hash.update('\0');
+    hash.update(content);
+    hash.update('\0');
+  }
+  return hash.digest('hex');
+}
 
 function hasElf64PtInterp(binary) {
   if (binary.length < 64) return false;
@@ -50,7 +142,6 @@ const TARGETS = {
   },
   'riscv64-linux': {
     rustTarget: 'riscv64gc-unknown-linux-musl',
-    alwaysPassTarget: true,
     extraRustcArgs: [
       '-C',
       'target-feature=+crt-static',
@@ -94,74 +185,120 @@ const TARGETS = {
   },
 };
 
-const targetKey = process.argv[2] ?? `${process.arch}-${process.platform}`;
-const spec = TARGETS[targetKey];
-if (!spec) {
-  console.error(
-    `usage: node scripts/build_session_scan.mjs <${Object.keys(TARGETS).join('|')}> [output_path]`,
-  );
-  process.exit(2);
-}
-
-const sourceRel = 'packages/core/vendor/session-scan/src/qwen-session-scan.rs';
-const source = path.join(root, sourceRel);
-const output = process.argv[3]
-  ? path.resolve(process.argv[3])
-  : path.join(
-      root,
-      `packages/core/vendor/session-scan/${targetKey}/${spec.binaryName}`,
+function isExecutedDirectly() {
+  if (!process.argv[1]) return false;
+  try {
+    return (
+      realpathSync(process.argv[1]) ===
+      realpathSync(fileURLToPath(import.meta.url))
     );
-mkdirSync(path.dirname(output), { recursive: true });
+  } catch {
+    return path.resolve(process.argv[1]) === fileURLToPath(import.meta.url);
+  }
+}
 
-const sourceSha256 = createHash('sha256')
-  .update(readFileSync(source))
-  .digest('hex');
+function main() {
+  const targetKey = process.argv[2] ?? `${process.arch}-${process.platform}`;
+  const spec = TARGETS[targetKey];
+  if (!spec) {
+    console.error(
+      `usage: node scripts/build_session_scan.mjs <${Object.keys(TARGETS).join('|')}> [output_path]`,
+    );
+    process.exit(2);
+  }
 
-const hostKey = `${process.arch}-${process.platform}`;
-const rustc = process.env['RUSTC'] || 'rustc';
-const args = [
-  '--edition=2021',
-  '-O',
-  '-C',
-  'debuginfo=0',
-  '-C',
-  'strip=symbols',
-  '--remap-path-prefix',
-  `${homedir()}=/home`,
-  '--remap-path-prefix',
-  `${root}=/src`,
-  '-D',
-  'warnings',
-  ...(spec.extraRustcArgs ?? []),
-  ...(spec.alwaysPassTarget || targetKey !== hostKey
-    ? ['--target', spec.rustTarget]
-    : []),
-  '-o',
-  output,
-  sourceRel,
-];
+  const crateDir = DEFAULT_SESSION_SCAN_CRATE_DIR;
+  const manifestPath = path.join(crateDir, 'Cargo.toml');
+  const output = process.argv[3]
+    ? path.resolve(process.argv[3])
+    : path.join(crateDir, targetKey, spec.binaryName);
+  mkdirSync(path.dirname(output), { recursive: true });
 
-const result = spawnSync(rustc, args, {
-  cwd: root,
-  stdio: 'inherit',
-  env: {
-    ...process.env,
-    QWEN_SESSION_SCAN_SOURCE_SHA256: sourceSha256,
-  },
-});
-if (result.error) throw result.error;
-if (result.status !== 0) process.exit(result.status ?? 1);
-
-const binary = readFileSync(output);
-if (!spec.verifyHeader(binary)) {
-  unlinkSync(output);
-  throw new Error(
-    `rustc did not produce a valid binary header for ${targetKey}.`,
+  const sourceSha256 = computeSessionScanSourceSha256(crateDir);
+  const cargo = process.env['CARGO'] || 'cargo';
+  const tmpTargetDir = mkdtempSync(
+    path.join(tmpdir(), 'qwen-session-scan-build-'),
   );
+
+  try {
+    const encodedRustflags = [
+      '-D',
+      'warnings',
+      '--remap-path-prefix',
+      `${homedir()}=/home`,
+      '--remap-path-prefix',
+      `${root}=/src`,
+      ...(spec.extraRustcArgs ?? []),
+    ].join('\x1f');
+
+    const args = [
+      'build',
+      '--manifest-path',
+      manifestPath,
+      '--release',
+      '--frozen',
+      '--target-dir',
+      tmpTargetDir,
+      // Always explicit: an ambient build.target / CARGO_BUILD_TARGET would
+      // otherwise redirect cargo's output into a triple-nested directory.
+      '--target',
+      spec.rustTarget,
+    ];
+
+    const childEnv = { ...process.env };
+    delete childEnv['RUSTFLAGS'];
+    childEnv['CARGO_ENCODED_RUSTFLAGS'] = encodedRustflags;
+    childEnv['QWEN_SESSION_SCAN_SOURCE_SHA256'] = sourceSha256;
+
+    const result = spawnSync(cargo, args, {
+      cwd: root,
+      stdio: 'inherit',
+      env: childEnv,
+    });
+    if (result.error) throw result.error;
+    if (result.status !== 0) {
+      process.exitCode = result.status ?? 1;
+      return;
+    }
+
+    const builtBinaryPath = path.join(
+      tmpTargetDir,
+      spec.rustTarget,
+      'release',
+      spec.binaryName,
+    );
+
+    const binary = readFileSync(builtBinaryPath);
+    if (!spec.verifyHeader(binary)) {
+      throw new Error(
+        `cargo did not produce a valid binary header for ${targetKey}.`,
+      );
+    }
+
+    const stagedOutput = `${output}.tmp.${process.pid}`;
+    try {
+      copyFileSync(builtBinaryPath, stagedOutput);
+      if (!targetKey.endsWith('-win32')) {
+        chmodSync(stagedOutput, 0o755);
+      }
+      renameSync(stagedOutput, output);
+    } catch (error) {
+      try {
+        unlinkSync(stagedOutput);
+      } catch {
+        // Ignore cleanup failure for an unstaged temp file.
+      }
+      throw error;
+    }
+
+    console.log(
+      `Built ${path.relative(root, output)} (source sha256: ${sourceSha256.slice(0, 12)})`,
+    );
+  } finally {
+    rmSync(tmpTargetDir, { recursive: true, force: true });
+  }
 }
-if (!targetKey.endsWith('-win32')) {
-  chmodSync(output, 0o755);
+
+if (isExecutedDirectly()) {
+  main();
 }
-console.log(
-  `Built ${path.relative(root, output)} (source sha256: ${sourceSha256.slice(0, 12)})`,
-);

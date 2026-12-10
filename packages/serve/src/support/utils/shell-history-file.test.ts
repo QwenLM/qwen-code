@@ -79,7 +79,7 @@ describe('shell-history-file', () => {
 
   it('retains every append across real independent processes', async () => {
     const moduleUrl = pathToFileURL(
-      path.resolve('src/utils/shell-history-file.ts'),
+      path.resolve('src/support/utils/shell-history-file.ts'),
     ).href;
     const childScript = `
       const { appendShellHistoryFile } = await import(${JSON.stringify(moduleUrl)});

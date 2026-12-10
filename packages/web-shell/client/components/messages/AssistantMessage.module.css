@@ -61,6 +61,7 @@
   width: fit-content;
   align-items: center;
   gap: 4px;
+  margin-top: 4px;
   margin-inline-start: -2px;
   color: var(--muted-foreground);
   opacity: 0;
@@ -71,6 +72,34 @@
 .message:hover .messageFooter,
 .message:focus-within .messageFooter {
   opacity: 1;
+}
+
+@media (hover: hover) {
+  .messageWithInlineHook {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    column-gap: 0;
+  }
+
+  .messageWithInlineHook > :not(.messageFooter) {
+    grid-column: 1;
+  }
+
+  .messageWithInlineHook > .messageFooter {
+    grid-area: 1 / 2;
+    align-self: start;
+    margin: 0;
+    margin-inline-start: 8px;
+    pointer-events: none;
+  }
+
+  .messageWithInlineHook > .messageFooter:empty {
+    display: none;
+  }
+
+  .messageWithInlineHook:is(:hover, :focus-within) > .messageFooter {
+    pointer-events: auto;
+  }
 }
 
 .copyButton {

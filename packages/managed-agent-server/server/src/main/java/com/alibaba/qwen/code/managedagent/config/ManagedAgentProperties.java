@@ -1086,6 +1086,7 @@ public class ManagedAgentProperties
         private String boundSessionIsolationClass = "session";
         private boolean toolMeasurements;
         private boolean webTerminal;
+        private boolean externalUserShell;
         private String stateDirectory = "";
         private boolean durableLocalProcess = true;
         private boolean trustedLocalRebootRecovery = true;

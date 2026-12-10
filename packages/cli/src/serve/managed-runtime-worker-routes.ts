@@ -31,10 +31,12 @@ import {
 import { PUBLICATION_INSTALL_ROUTE } from './remote-shell-result-publication.js';
 import { EXTERNAL_PUBLICATION_ROUTES } from './managed-external-publication.js';
 import {
+  EXTERNAL_SHELL_CAPABILITY_DIGEST,
   isMeasuredWorkspaceCapability,
   MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
   resolveManagedShellPublisherMode,
 } from './managed-workspace-activation.js';
+import { MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST } from './managed-extension-profile.js';
 import { MANAGED_TERMINAL_WORKER_ROUTE } from './managed-terminal-routes.js';
 import { MANAGED_USER_SHELL_WORKER_ROUTE } from './managed-user-shell-routes.js';
 
@@ -81,10 +83,13 @@ export function resolveManagedRuntimeWorkerRoutePlan(
       publicationInstall: false,
     };
   }
-  const terminalControlRoutes =
-    input.capabilityDigest === MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST
-      ? [MANAGED_TERMINAL_WORKER_ROUTE, MANAGED_USER_SHELL_WORKER_ROUTE]
-      : [];
+  const admitsUserShell =
+    input.capabilityDigest === MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST ||
+    input.capabilityDigest === EXTERNAL_SHELL_CAPABILITY_DIGEST ||
+    input.capabilityDigest === MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST;
+  const terminalControlRoutes = admitsUserShell
+    ? [MANAGED_TERMINAL_WORKER_ROUTE, MANAGED_USER_SHELL_WORKER_ROUTE]
+    : [];
   if (input.bootVersion === 1) {
     return {
       routes: [
