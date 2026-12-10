@@ -637,6 +637,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_session_metadata: NO_MANAGED_EQUIVALENT(
     'Managed renames a Session and has no metadata bag',
   ),
+  session_pr_refresh: NO_MANAGED_EQUIVALENT(
+    'Managed sessions do not expose daemon-local pull request refresh',
+  ),
   session_worktree_persistence_v1: NO_MANAGED_EQUIVALENT(
     'Managed persists Session-owned worktrees, but its descriptor has no per-response persisted-v1 attestation',
   ),
