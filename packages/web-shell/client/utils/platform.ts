@@ -29,15 +29,18 @@ function platformString(nav: Navigator | undefined): string {
   return uaData(nav)?.platform ?? nav?.platform ?? '';
 }
 
-/** True on iOS/iPadOS (including desktop-mode iPad) and Android. */
+/** True on iOS/iPadOS (including desktop-mode iPad/iPhone) and Android. */
 export function isMobilePlatform(): boolean {
   const nav = currentNavigator();
   if (nav === undefined) return false;
   const ua = nav.userAgent ?? '';
   if (/iPhone|iPad|iPod/.test(ua) || /Android/.test(ua)) return true;
   if (uaData(nav)?.mobile === true) return true;
-  // iPadOS desktop-mode Safari reports a Mac platform with a touch screen.
-  return /Mac/i.test(platformString(nav)) && (nav.maxTouchPoints ?? 0) > 1;
+  if (/iPhone|iPad|iPod|Android/i.test(platformString(nav))) return true;
+  // Desktop-site Safari/Chrome can present a desktop UA while retaining touch
+  // evidence. Only mac-like evidence can use this branch without classifying
+  // an ordinary Windows touch-screen laptop as a phone.
+  return /Macintosh|Mac OS X/.test(ua) && (nav.maxTouchPoints ?? 0) > 1;
 }
 
 /**

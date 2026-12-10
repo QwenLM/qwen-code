@@ -111,6 +111,58 @@ describe('StandaloneApp', () => {
     expect(items).toContain('agents');
   });
 
+  it('omits browser-local bridges from a phone with a desktop-site UA', () => {
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+      platform: 'iPhone',
+      maxTouchPoints: 5,
+    });
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const phoneSidebar = testState.props?.webShellProps.sidebar;
+    const phoneItems =
+      phoneSidebar && typeof phoneSidebar === 'object'
+        ? phoneSidebar.footer?.items
+        : undefined;
+    expect(phoneItems).not.toContain('localFiles');
+    expect(phoneItems).not.toContain('desktopRelay');
+
+    // The mount-time snapshot must not change when navigator later looks Mac.
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      userAgentData: { platform: 'macOS', mobile: false },
+    });
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const laterMacSidebar = testState.props?.webShellProps.sidebar;
+    const laterMacItems =
+      laterMacSidebar && typeof laterMacSidebar === 'object'
+        ? laterMacSidebar.footer?.items
+        : undefined;
+    expect(laterMacItems).not.toContain('localFiles');
+    expect(laterMacItems).not.toContain('desktopRelay');
+  });
+
+  it('keeps browser-local bridges available on a macOS desktop', () => {
+    vi.stubGlobal('navigator', {
+      userAgent:
+        'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+      platform: 'MacIntel',
+      maxTouchPoints: 0,
+      userAgentData: { platform: 'macOS', mobile: false },
+    });
+    act(() => root.render(<StandaloneApp daemonToken="token" />));
+    const macSidebar = testState.props?.webShellProps.sidebar;
+    const macItems =
+      macSidebar && typeof macSidebar === 'object'
+        ? macSidebar.footer?.items
+        : undefined;
+    expect(macItems).toContain('localFiles');
+    expect(macItems).toContain('desktopRelay');
+  });
+
   it('offers every right-panel item, including Change overview, in the standalone shell', () => {
     act(() => root.render(<StandaloneApp daemonToken="token" />));
     const items = testState.props?.webShellProps.rightPanel?.items ?? [];

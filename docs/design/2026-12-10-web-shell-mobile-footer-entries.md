@@ -172,7 +172,9 @@ render-time reads.
 - `packages/web-shell/client/components/LocalFilesPanel.tsx`
 - `packages/web-shell/client/i18n.tsx`, `i18n-zh-cn.ts`, `i18n-zh-tw.ts`,
   `i18n-ru-part3.ts`, `i18n/ar-interactive.ts`
-- Tests: `App.custom-sidebar.test.tsx`,
+- Tests: `App.custom-sidebar.test.tsx`, `main.test.tsx`,
+  `scripts/tests/ts-file-size-ratchet.test.js` and
+  `scripts/ts-file-size-ratchet.json` (lowered measured ceiling),
   `WebShellSidebar.local-files-footer.test.tsx`,
   `DesktopRelayPanel.test.tsx`, `LocalFilesControl.test.tsx`,
   `LocalFilesPanel.test.tsx`, `ManagedLocalFilesControl.test.tsx`
@@ -194,3 +196,38 @@ harnesses; physical iPhone, macOS, and Windows checks remain manual.
 
 None. The maintainer approved hiding `desktopRelay` on all non-desktop-macOS
 platforms and implementing on a clean branch from `origin/main`.
+
+## 8. Follow-up after the inline review
+
+The classifier now checks the underlying device/platform name separately from
+the user-agent. A `Macintosh` user-agent combined with a touch screen is mobile
+evidence rather than desktop macOS evidence, while the desktop-Mac check still
+rejects any mobile classification. A Windows touch-screen laptop therefore does
+not become a phone merely because it reports multiple touch points. If all of
+its identifying signals are forged, the host can still explicitly configure its
+own footer entries; platform detection is a usability guard, not a security
+boundary.
+
+The standalone tests now exercise the real `StandaloneApp` props: a desktop-site
+iPhone receives neither browser-local bridge, while a macOS desktop retains
+both. The embedded minimal-footer fallback still does not substitute the full
+standalone menu, and explicit `footer.items`, including an empty array, retains
+precedence. The ratchet ceiling is 12104 measured lines, so the extraction does
+not leave a hidden size allowance.
+
+With insecure HTTP on a Mac, the relay keeps the actionable secure-context/SSH
+guidance and the normal probe path. On a non-mac platform it shows the
+macOS-only message and never probes. The new precedence tests intentionally
+cover both directions rather than trusting the ternary by inspection.
+
+This round ran 78 tests across platform classification, standalone
+materialization, and relay precedence. Adversarial red/restore checks proved
+that reverting the platform fix, substituting the old constant for the resolver,
+dropping Android platform-hint detection, removing the standalone memoization,
+and putting insecure-context first each fail their intended tests. Each file
+was restored and byte-checked afterward. The browser harness covers a desktop-site
+iPhone (Macintosh UA, iPhone platform, five touch points) and disables
+`showDirectoryPicker` so desktop Chromium cannot supply a mobile-incompatible
+capability accidentally. It records both the classifier result and relay-panel
+text. These are simulated Chromium/WebKit environments, not physical iOS,
+macOS, or Windows hardware verification.

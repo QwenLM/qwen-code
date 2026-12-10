@@ -58,12 +58,27 @@ const IPAD_DESKTOP_MODE = {
   maxTouchPoints: 5,
 };
 
+const IPHONE_DESKTOP_SITE = {
+  userAgent:
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15',
+  platform: 'iPhone',
+  maxTouchPoints: 5,
+};
+
 const ANDROID_CHROME = {
   userAgent:
     'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36',
   platform: 'Linux armv8l',
   maxTouchPoints: 5,
   userAgentData: { platform: 'Android', mobile: true },
+};
+
+const ANDROID_DESKTOP_SITE = {
+  userAgent:
+    'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+  platform: 'Linux armv8l',
+  maxTouchPoints: 5,
+  userAgentData: { platform: 'Android', mobile: false },
 };
 
 const WINDOWS = {
@@ -86,8 +101,14 @@ const LINUX = {
 describe('isMobilePlatform', () => {
   it.each([
     ['iPhone', IPHONE, true],
+    ['iPhone with desktop-site Safari UA', IPHONE_DESKTOP_SITE, true],
     ['iPadOS desktop mode', IPAD_DESKTOP_MODE, true],
     ['Android Chrome', ANDROID_CHROME, true],
+    [
+      'Android desktop site without a mobile UA flag',
+      ANDROID_DESKTOP_SITE,
+      true,
+    ],
     ['macOS Chrome', MAC_CHROME, false],
     ['macOS Safari', MAC_SAFARI, false],
     ['Windows', WINDOWS, false],
@@ -110,6 +131,12 @@ describe('isDesktopMacPlatform', () => {
     ['macOS Safari', MAC_SAFARI, true],
     ['iPhone', IPHONE, false],
     ['iPadOS desktop mode', IPAD_DESKTOP_MODE, false],
+    ['iPhone with desktop-site Safari UA', IPHONE_DESKTOP_SITE, false],
+    [
+      'Android desktop site without a mobile UA flag',
+      ANDROID_DESKTOP_SITE,
+      false,
+    ],
     ['Android Chrome', ANDROID_CHROME, false],
     ['Windows', WINDOWS, false],
     ['Windows touch laptop', WINDOWS_TOUCH, false],

@@ -149,8 +149,10 @@ Managed 设计同样要求用户显式选择目录，并把 Safari 缺少 File S
 - `packages/web-shell/client/components/LocalFilesPanel.tsx`
 - `packages/web-shell/client/i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、
   `i18n-ru-part3.ts`、`i18n/ar-interactive.ts`
-- 测试：`App.custom-sidebar.test.tsx`、
-  `WebShellSidebar.local-files-footer.test.tsx`、
+- 测试：`App.custom-sidebar.test.tsx`、`main.test.tsx`、
+  `scripts/tests/ts-file-size-ratchet.test.js` 与
+  `scripts/ts-file-size-ratchet.json`（向下收紧的实测行数上限）
+- `WebShellSidebar.local-files-footer.test.tsx`、
   `DesktopRelayPanel.test.tsx`、`LocalFilesControl.test.tsx`、
   `LocalFilesPanel.test.tsx`、`ManagedLocalFilesControl.test.tsx`
 
@@ -168,3 +170,29 @@ Windows 检查保持手工。
 
 无。维护者已批准在所有非桌面 macOS 平台隐藏 `desktopRelay`，并在从 `origin/main`
 切出的干净分支上实施。
+
+## 8. 行内评审的跟进修正
+
+平台分类现在把底层设备/平台名称与 User-Agent 分开读取。`Macintosh` UA 与
+触屏共同存在时视为移动端证据，而不是 macOS 桌面证据；桌面 Mac 的判定同样
+优先排除移动端分类。因此 Windows 触屏笔记本不会仅因有多个触控点就被当作
+手机。如果设备同时伪造了全部识别信号，宿主仍可显式配置自己的底栏项；
+平台识别是易用性护栏，而不是安全边界。
+
+独立壳测试现在直接核对其真实 `StandaloneApp` props：请求桌面网站的 iPhone
+不获得两个本地桥接入口，而 macOS 桌面会保留两者。嵌入宿主的最小底栏兜底
+仍不替换为完整独立菜单，显式 `footer.items`（包括空数组）保持优先。棘轮
+上限下调到实测的 12104 行，不为文件抽取消耗留下隐蔽的行数余量。
+
+macOS 上出现 insecure HTTP 访问时，仍保留可操作的 secure-context/SSH 指引，并允许正常
+探测；非 mac 平台只给出 macOS 限制说明，且不发起探测。新优先级测试明确
+检查两个方向，而不是只凭条件表达式目测为正确。
+
+本轮的平台分类、独立壳接线与中继优先级三个测试文件共执行并通过了 78
+条测试。对抗式变红/恢复验证分别证明：回退平台修复、用旧常量替换 resolver、
+删除 Android 平台提示识别、移除独立壳的 memo 化、以及把 insecure-context
+放到最高优先级，都会使对应的目标测试失败。之后逐文件恢复并核对字节。
+浏览器 harness 还覆盖桌面版 iPhone（Macintosh UA、iPhone
+平台、5 个触点），并禁用 `showDirectoryPicker`，避免桌面 Chromium 意外提供
+与移动端不符的能力。记录中会同时保留分类器结果与中继面板文案。这些是
+Chromium/WebKit 模拟环境，不等同于实机 iOS、macOS 或 Windows 验证。

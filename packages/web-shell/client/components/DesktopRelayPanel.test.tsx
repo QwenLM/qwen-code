@@ -509,3 +509,66 @@ it('never probes the loopback relay on a non-mac platform', async () => {
     vi.unstubAllGlobals();
   }
 });
+
+it('keeps insecure-context guidance actionable on a mac without probing on non-mac platforms', async () => {
+  const scenarios = [
+    { mac: true, probeExpected: true },
+    { mac: false, probeExpected: false },
+  ] as const;
+  for (const scenario of scenarios) {
+    vi.stubGlobal('isSecureContext', false);
+    if (scenario.mac) stubMacDesktop();
+    else {
+      vi.stubGlobal('navigator', {
+        userAgent:
+          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        platform: 'Linux x86_64',
+        maxTouchPoints: 0,
+      });
+    }
+    const probe = vi
+      .spyOn(relayClient, 'probeDesktopRelay')
+      .mockResolvedValue({ kind: 'missing' });
+    const slot = document.createElement('div');
+    document.body.appendChild(slot);
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    try {
+      await act(async () => {
+        root!.render(
+          <I18nProvider language="en">
+            <DesktopRelayControl
+              triggerClassName=""
+              portalContainer={slot}
+              showWhenIdle
+            />
+          </I18nProvider>,
+        );
+      });
+      await act(async () =>
+        slot.querySelector<HTMLButtonElement>('button')!.click(),
+      );
+      const panelText = document.querySelector(
+        '[data-web-shell-desktop-relay-panel]',
+      )?.textContent;
+      if (scenario.mac) {
+        expect(panelText).toContain('SSH');
+        expect(panelText).not.toContain('only runs on a macOS desktop');
+        expect(probe).toHaveBeenCalled();
+      } else {
+        expect(panelText).toContain('only runs on a macOS desktop');
+        expect(panelText).not.toContain('SSH');
+        expect(probe).not.toHaveBeenCalled();
+      }
+    } finally {
+      act(() => root?.unmount());
+      root = null;
+      slot.remove();
+      container?.remove();
+      container = null;
+      probe.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  }
+});
