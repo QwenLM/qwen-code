@@ -164,7 +164,8 @@ cut along that line:
   package and its list of exceptions names CLI files only, and the package root
   needs builds of core's workspace dependencies, which the package's tests
   otherwise do without. A module that re-exports core's root, such as
-  `utils/deferred-core-runtime.ts`, stays until it is rewritten.
+  `utils/deferred-core-runtime.ts`, does not move: serve imports the module
+  of core that defines the symbol instead.
 - A third-party package that a moved module imports is declared in the
   package's manifest, at the version the CLI declares.
 - The pull request that moves a module also moves the CI paths that covered it,

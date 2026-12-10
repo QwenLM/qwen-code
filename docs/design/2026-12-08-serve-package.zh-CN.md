@@ -130,7 +130,7 @@ bridge，同样不需要先构建。配置层的包（块 T）也可以这样接
 - 搬走的代码和它的测试从定义符号的模块引用 core，不从包根引用。禁止从包根引用的 lint 规则
   （#10908）也覆盖这个包，而它的例外名单只能列 CLI 的文件；从包根加载还需要 core 依赖的
   workspace 包先构建好，包自己的测试本来不需要。重新导出 core 包根的模块，例如
-  `utils/deferred-core-runtime.ts`，在改写之前留在原处。
+  `utils/deferred-core-runtime.ts`，不搬：serve 改为引用 core 里定义该符号的模块。
 - 搬走的模块引用的第三方包，在这个包的 manifest 里声明，版本和 CLI 声明的一致。
 - 搬模块的 PR 同时改掉覆盖它的 CI 路径，例如 workflow 的触发路径，不让任何检查悄悄停跑。
 
