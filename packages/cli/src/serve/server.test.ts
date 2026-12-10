@@ -30284,6 +30284,35 @@ describe('createServeApp', () => {
         },
       );
 
+      it.each(['sub_session', 'workspace_send'])(
+        'lists %s workspace sub-sessions in the default catalog',
+        async (sourceType) => {
+          const sessionId = '550e8400-e29b-41d4-a716-446655440299';
+          await writeStoredSession({
+            sessionId,
+            cwd: WS_BOUND,
+            timestamp: '2026-05-17T12:00:00.000Z',
+            prompt: 'workspace sub-session',
+            mtime: new Date('2026-05-17T12:00:00.000Z'),
+            sourceType,
+          });
+          for (const filter of ['default', sourceType, 'channel']) {
+            const result = await listWorkspaceSessionsForResponse(
+              fakeBridge(),
+              WS_BOUND,
+              { sourceType: filter },
+            );
+            expect(
+              result.sessions.filter((row) => row.sessionId === sessionId),
+            ).toEqual(
+              filter === 'channel'
+                ? []
+                : [expect.objectContaining({ sessionId, sourceType })],
+            );
+          }
+        },
+      );
+
       it('includes legacy sessions in the default source filter', async () => {
         const legacyId = '550e8400-e29b-41d4-a716-446655440201';
         const defaultId = '550e8400-e29b-41d4-a716-446655440202';
