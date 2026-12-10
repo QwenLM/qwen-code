@@ -1572,6 +1572,54 @@ describe('scoped registry tarball routing with real npm', () => {
   );
 
   it.skipIf(!currentNativePkg)(
+    'completes a scoped recovery when the advertised registry accepts the tarballs',
+    async () => {
+      scrubNpmEnv();
+      const fixture = await createRegistryFixture(currentNativePkg!);
+      const originTarballs: string[] = [];
+      const origin = await listenLoopback(
+        serveRegistry(
+          fixture,
+          () => origin.baseUrl,
+          (url) => originTarballs.push(url),
+        ),
+      );
+      const mirror = await listenLoopback(
+        serveRegistry(fixture, () => origin.baseUrl),
+      );
+      try {
+        fixture.useUserConfig([
+          `registry=${mirror.baseUrl}`,
+          `@qwen-code:registry=${origin.baseUrl}`,
+        ]);
+        // The public origin is another loopback server here, so the advised
+        // successful path remains deterministic and never contacts the Internet.
+        vi.stubEnv('npm_config_replace_registry_host', 'never');
+        const update = await stageManagedNpmUpdate(
+          fixture.version,
+          fixture.bootstrap,
+          fixture.updateRoot,
+        );
+        await activateManagedNpmUpdate(
+          update,
+          fixture.version,
+          fixture.bootstrap,
+        );
+        expect(originTarballs).toEqual(
+          expect.arrayContaining([
+            fixture.mainTarballPath,
+            fixture.nativeTarballPath,
+          ]),
+        );
+        expectNativeInstalled(fixture, update);
+      } finally {
+        await closeServers(origin, mirror);
+      }
+    },
+    90_000,
+  );
+
+  it.skipIf(!currentNativePkg)(
     'leaves a mirror-only install entirely on the mirror',
     async () => {
       scrubNpmEnv();
