@@ -3527,4 +3527,123 @@ describe('ManagedToolExecutor acknowledgement', () => {
     expect(executor.acknowledge(sessionReference)).toBeNull();
     expect(executor.status(sessionReference)).toBeNull();
   });
+
+  it('injects isolated session, prompt, and tool call env vars into concurrent foreground shell executions', async () => {
+    const root = workspace();
+    const executor = ManagedToolExecutor.forWorkspace(root, 'runtime-01');
+    const script =
+      'setTimeout(() => process.stdout.write(JSON.stringify({sessionId:process.env.QWEN_CODE_SESSION_ID,promptId:process.env.QWEN_CODE_PROMPT_ID,toolCallId:process.env.QWEN_CODE_TOOL_CALL_ID})), Number(process.argv[1]))';
+    const inputA = {
+      command: `"${process.execPath}" -e "${script}" 40`,
+    };
+    const inputB = {
+      command: `"${process.execPath}" -e "${script}" 10`,
+    };
+    const refA: ManagedToolReference = {
+      sessionId: 'session-a',
+      promptId: 'turn-alpha',
+      callId: 'call-alpha',
+      argsDigest: managedToolDigest(inputA),
+    };
+    const refB: ManagedToolReference = {
+      sessionId: 'session-a',
+      promptId: 'turn-beta',
+      callId: 'call-beta',
+      argsDigest: managedToolDigest(inputB),
+    };
+    try {
+      const [resA, resB] = await Promise.all([
+        executor.execute(refA, 'run_shell_command', inputA),
+        executor.execute(refB, 'run_shell_command', inputB),
+      ]);
+      expect(resA.executionStatus).toBe('success');
+      expect(resB.executionStatus).toBe('success');
+      const outputA = JSON.stringify(resA.responseParts);
+      const outputB = JSON.stringify(resB.responseParts);
+      // Shell subprocesses keep `tools.sessionId` as `QWEN_CODE_SESSION_ID`
+      // (for `QWEN_CODE_PROJECT_DIR` lookup) alongside per-call prompt & call IDs.
+      expect(outputA).toContain('\\"sessionId\\":\\"runtime-01\\"');
+      expect(outputA).toContain('\\"promptId\\":\\"turn-alpha\\"');
+      expect(outputA).toContain('\\"toolCallId\\":\\"call-alpha\\"');
+      expect(outputB).toContain('\\"sessionId\\":\\"runtime-01\\"');
+      expect(outputB).toContain('\\"promptId\\":\\"turn-beta\\"');
+      expect(outputB).toContain('\\"toolCallId\\":\\"call-beta\\"');
+    } finally {
+      await executor.close();
+    }
+  });
+
+  it('injects reference.promptId and reference.callId into foreground v3 shell executions while preserving tools.sessionId', async () => {
+    const root = workspace();
+    const script =
+      'process.stdout.write(JSON.stringify({sessionId:process.env.QWEN_CODE_SESSION_ID,promptId:process.env.QWEN_CODE_PROMPT_ID,toolCallId:process.env.QWEN_CODE_TOOL_CALL_ID}))';
+    const input = { command: `"${process.execPath}" -e "${script}"` };
+    const reference: ManagedToolReference = {
+      sessionId: 'runtime-session-v3',
+      promptId: 'prompt-v3-fg',
+      callId: 'call-v3-fg',
+      argsDigest: managedToolDigest(input),
+    };
+    const capture: LocalShellCaptureRequest['capture'] = {
+      tenantId: 'tenant-a',
+      sessionId: 'logical-session-a',
+      // Deliberately distinct from reference.promptId to pin that Worker lanes
+      // consistently bind reference.promptId (in production Broker enforces
+      // capture.turnId === reference.promptId === ma_turn.prompt_id).
+      turnId: 'synthetic-capture-turn-id',
+      executionCallId: 'exec-v3-fg',
+      bindingGeneration: '1',
+      capturePolicy: 'complete_required',
+    };
+    const stdoutChunks: Buffer[] = [];
+    const sink = {
+      setStarted: () => {},
+      write: async (stream: 'stdout' | 'stderr', chunk: Buffer) => {
+        if (stream === 'stdout') stdoutChunks.push(chunk);
+      },
+      finish: async () => {},
+      setProcessResult: () => {},
+      setStopRequested: () => {},
+      finalize: async (
+        executionStatus: ToolResultEnvelope['executionStatus'],
+        responseParts: unknown[],
+      ): Promise<ToolResultEnvelope> => ({
+        executionStatus,
+        responseParts,
+        capture: {
+          captureStatus: 'complete',
+          captureReason: null,
+          manifest: null,
+          previewTruncated: false,
+          deliveryStatus: 'committed',
+        },
+      }),
+    };
+    const executor = new ManagedToolExecutor(
+      async () => createManagedToolSet(root, 'worker-session-key'),
+      {
+        prepare: async () =>
+          ({ identity: {}, sink }) as unknown as Awaited<
+            ReturnType<ManagedShellCapturePublisher['prepare']>
+          >,
+      },
+    );
+    try {
+      const view = await executor.executeV3({
+        reference,
+        capture,
+        toolName: 'run_shell_command',
+        input,
+      });
+      expect(view.state).toBe('settled');
+      expect(view.result?.executionStatus).toBe('success');
+      expect(JSON.parse(Buffer.concat(stdoutChunks).toString('utf8'))).toEqual({
+        sessionId: 'worker-session-key',
+        promptId: 'prompt-v3-fg',
+        toolCallId: 'call-v3-fg',
+      });
+    } finally {
+      await executor.close();
+    }
+  });
 });

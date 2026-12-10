@@ -50,6 +50,10 @@ import type { ToolResultExpectedIdentity } from '@qwen-code/qwen-code-core/manag
 import { MANAGED_TOOL_RESULT_PROTOCOL } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import type { ManagedSessionDurableRef } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import {
+  promptIdContext,
+  toolCallIdContext,
+} from '@qwen-code/qwen-code-core/utils/promptIdContext.js';
+import {
   registerSessionProjectDir,
   sessionIdContext,
 } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
@@ -1602,7 +1606,11 @@ export class ManagedToolExecutor {
         unitName,
         executable: shellConfig.executable,
         args: [...shellConfig.argsPrefix, command],
-        env: backgroundEnv(tools.sessionId),
+        env: backgroundEnv(
+          tools.sessionId,
+          reference.promptId,
+          reference.callId,
+        ),
         cwd: directory,
         onOutput: (stream, chunk) => {
           bufferedBytes += chunk.byteLength;
@@ -1903,16 +1911,23 @@ export class ManagedToolExecutor {
       if (!paused && bufferedBytes >= MANAGED_BACKGROUND_OUTPUT_PAUSE_BYTES)
         applyPause(true);
     };
+    const monitorWatcher = this.monitorWatcher;
     const launchStarted = entry.measure ? performance.now() : undefined;
     try {
-      watchHandle = await this.monitorWatcher.start(
-        { command },
-        (_observationLine) => {
-          // Observations ride the remote executor and the hosted fan-out;
-          // the durable capture below never goes through a line.
-        },
-        () => undefined,
-        { unitName, cwd: directory, onChunk: acceptChunk },
+      watchHandle = await runWithManagedToolContext(
+        tools.sessionId,
+        reference.promptId,
+        reference.callId,
+        () =>
+          monitorWatcher.start(
+            { command },
+            (_observationLine) => {
+              // Observations ride the remote executor and the hosted fan-out;
+              // the durable capture below never goes through a line.
+            },
+            () => undefined,
+            { unitName, cwd: directory, onChunk: acceptChunk },
+          ),
       );
       executionDurationMs = Math.max(
         0,
@@ -2465,6 +2480,8 @@ export class ManagedToolExecutor {
     directory?: string,
   ): Promise<void> {
     const { sessionId } = tools;
+    const promptId = entry.reference.promptId;
+    const toolCallId = entry.reference.callId;
     entry.state = 'executing';
     entry.lastSequence += 1;
     let payload: ManagedToolResultPayload;
@@ -2510,8 +2527,11 @@ export class ManagedToolExecutor {
         // must get the sanitized refusal, not the tool's diagnosis of it.
         let buildError: unknown;
         try {
-          fileInvocation = sessionIdContext.run(sessionId, () =>
-            tool.build(params),
+          fileInvocation = runWithManagedToolContext(
+            sessionId,
+            promptId,
+            toolCallId,
+            () => tool.build(params),
           );
         } catch (error) {
           buildError = error;
@@ -2601,8 +2621,11 @@ export class ManagedToolExecutor {
         // file arm holds one.
         let globBuildError: unknown;
         try {
-          fileInvocation = sessionIdContext.run(sessionId, () =>
-            tool.build(params),
+          fileInvocation = runWithManagedToolContext(
+            sessionId,
+            promptId,
+            toolCallId,
+            () => tool.build(params),
           );
         } catch (error) {
           globBuildError = error;
@@ -2651,67 +2674,72 @@ export class ManagedToolExecutor {
       const invoke = async () => {
         try {
           this.assertAdmissionOpen();
-          return await sessionIdContext.run(sessionId, () => {
-            const invocation = fileInvocation ?? tool.build(params);
-            invocationStarted = true;
-            if (entry.measure) executionStartedAt = performance.now();
-            if (entry.toolName === ShellTool.Name && tools.runShell)
-              return tools.runShell(
-                params,
-                entry.controller.signal,
-                entry.captureSink,
-              );
-            const ledger = this.options.ledger;
-            const trackGroup = (pid: number) => {
-              if (!ledger) return;
-              // Before any settle step of this call can run, the group is
-              // durable for the host's sweeps: the pid leads the group.
-              shellPgid = pid;
-              try {
-                ledger.addGroup({
-                  pgid: pid,
-                  callId: entry.reference.callId,
-                  startedAt: Date.now(),
-                });
-              } catch (error) {
-                this.ledgerIntegrityFailed = true;
-                // A group that could not get into the ledger must not
-                // outlive the failure: stop it first, then let the call
-                // fail loudly instead of settling an outcome nothing
-                // recorded.
-                signalProcessGroup(pid, 'SIGKILL');
-                void ledger.waitForGroupExit(pid, CLOSE_SWEEP_TIMEOUT_MS);
-                throw error;
+          return await runWithManagedToolContext(
+            sessionId,
+            promptId,
+            toolCallId,
+            () => {
+              const invocation = fileInvocation ?? tool.build(params);
+              invocationStarted = true;
+              if (entry.measure) executionStartedAt = performance.now();
+              if (entry.toolName === ShellTool.Name && tools.runShell)
+                return tools.runShell(
+                  params,
+                  entry.controller.signal,
+                  entry.captureSink,
+                );
+              const ledger = this.options.ledger;
+              const trackGroup = (pid: number) => {
+                if (!ledger) return;
+                // Before any settle step of this call can run, the group is
+                // durable for the host's sweeps: the pid leads the group.
+                shellPgid = pid;
+                try {
+                  ledger.addGroup({
+                    pgid: pid,
+                    callId: entry.reference.callId,
+                    startedAt: Date.now(),
+                  });
+                } catch (error) {
+                  this.ledgerIntegrityFailed = true;
+                  // A group that could not get into the ledger must not
+                  // outlive the failure: stop it first, then let the call
+                  // fail loudly instead of settling an outcome nothing
+                  // recorded.
+                  signalProcessGroup(pid, 'SIGKILL');
+                  void ledger.waitForGroupExit(pid, CLOSE_SWEEP_TIMEOUT_MS);
+                  throw error;
+                }
+              };
+              if (entry.toolName === ShellTool.Name) {
+                // The runtime receives the effective input after Hosted hooks.
+                // Keep its command receipt while that protocol carries one input.
+                return (invocation as ShellToolInvocation).execute(
+                  entry.controller.signal,
+                  undefined,
+                  undefined,
+                  ledger || entry.captureSink ? trackGroup : undefined,
+                  undefined,
+                  undefined,
+                  entry.captureSink,
+                  { legacyCommandEcho: true },
+                );
               }
-            };
-            if (entry.toolName === ShellTool.Name) {
-              // The runtime receives the effective input after Hosted hooks.
-              // Keep its command receipt while that protocol carries one input.
-              return (invocation as ShellToolInvocation).execute(
-                entry.controller.signal,
-                undefined,
-                undefined,
-                ledger || entry.captureSink ? trackGroup : undefined,
-                undefined,
-                undefined,
-                entry.captureSink,
-                { legacyCommandEcho: true },
-              );
-            }
-            // A gate probe's command is a Shell's too: the same group
-            // tracking stops what it leaves behind.
-            if (entry.toolName === ManagedAutomationGateTool.Name && ledger) {
-              return (
-                invocation as unknown as ManagedAutomationGateExecution
-              ).execute(
-                entry.controller.signal,
-                undefined,
-                undefined,
-                trackGroup,
-              );
-            }
-            return invocation.execute(entry.controller.signal);
-          });
+              // A gate probe's command is a Shell's too: the same group
+              // tracking stops what it leaves behind.
+              if (entry.toolName === ManagedAutomationGateTool.Name && ledger) {
+                return (
+                  invocation as unknown as ManagedAutomationGateExecution
+                ).execute(
+                  entry.controller.signal,
+                  undefined,
+                  undefined,
+                  trackGroup,
+                );
+              }
+              return invocation.execute(entry.controller.signal);
+            },
+          );
         } finally {
           if (executionStartedAt !== undefined)
             executionDurationMs = Math.max(
@@ -3049,13 +3077,40 @@ export class ManagedToolExecutor {
   }
 }
 
-function backgroundEnv(sessionId: string): NodeJS.ProcessEnv {
+function runWithManagedToolContext<T>(
+  sessionId: string,
+  promptId: string,
+  toolCallId: string,
+  action: () => T,
+): T {
+  // Keep `tools.sessionId` as `QWEN_CODE_SESSION_ID` so project-dir lookup
+  // (`registerSessionProjectDir`) stays aligned with the Worker's tool set.
+  // Always bind `reference.promptId` (`ma_turn.prompt_id`, which Runtime Broker
+  // also enforces equal to `capture.turnId`) so foreground/background shells
+  // and monitor watches observe the exact same turn/prompt identifier.
+  return sessionIdContext.run(sessionId, () =>
+    promptIdContext.run(promptId, () =>
+      toolCallIdContext.run(toolCallId, action),
+    ),
+  );
+}
+
+function backgroundEnv(
+  sessionId: string,
+  promptId: string,
+  toolCallId: string,
+): NodeJS.ProcessEnv {
   const env: NodeJS.ProcessEnv = {
-    // The session context every managed command in this Runtime receives,
-    // resolved for this call's session: the worker serves many, no session
-    // context runs on the v3 path, and the process-global slot only ever
-    // reflects the first session created in this process.
-    ...sessionIdContext.run(sessionId, getShellContextEnvVars),
+    // The session/turn/call context every managed command in this Runtime
+    // receives, resolved for this call: the worker serves many concurrent
+    // calls across sessions, no ambient context runs on the v3 path, and the
+    // process-global slot only ever reflects the first session created here.
+    ...runWithManagedToolContext(
+      sessionId,
+      promptId,
+      toolCallId,
+      getShellContextEnvVars,
+    ),
   };
   for (const key of [
     'PATH',

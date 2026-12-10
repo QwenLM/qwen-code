@@ -144,6 +144,7 @@ import { SESSION_SKILL_MANAGER } from '../tools/skill-utils.js';
 import {
   promptIdContext,
   todoWorkChainContext,
+  toolCallIdContext,
 } from '../utils/promptIdContext.js';
 import type { ToolResultBoundaryObservation } from '../tools/tool-result-boundary-diagnostics.js';
 import { ManagedRuntimeOutcomeUnknownError } from '../services/execution-environment.js';
@@ -2397,6 +2398,7 @@ describe('CoreToolScheduler', () => {
       let observedWorkflowOrigin: ReturnType<typeof getChannelWorkflowOrigin>;
       let observedBackgroundWorkflowBlocked: boolean | undefined;
       let observedPromptId: string | undefined;
+      let observedToolCallId: string | undefined;
       let observedTodoWorkChainId: string | undefined;
       const tool = new MockTool({
         name: 'approval-context-tool',
@@ -2413,6 +2415,7 @@ describe('CoreToolScheduler', () => {
           observedWorkflowOrigin = getChannelWorkflowOrigin();
           observedBackgroundWorkflowBlocked = isBackgroundWorkflowBlocked();
           observedPromptId = promptIdContext.getStore();
+          observedToolCallId = toolCallIdContext.getStore();
           observedTodoWorkChainId = todoWorkChainContext.getStore();
           return textResult('ok');
         },
@@ -2461,6 +2464,7 @@ describe('CoreToolScheduler', () => {
       expect(observedWorkflowOrigin).toEqual(workflowOrigin);
       expect(observedBackgroundWorkflowBlocked).toBe(true);
       expect(observedPromptId).toBe('prompt-context');
+      expect(observedToolCallId).toBe('approval-context-call');
       expect(observedTodoWorkChainId).toBe('mapped-work-chain');
     },
   );

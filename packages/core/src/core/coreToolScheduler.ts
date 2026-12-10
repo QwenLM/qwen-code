@@ -149,6 +149,7 @@ import { escapeSystemReminderTags } from '../utils/xml.js';
 import {
   promptIdContext,
   todoWorkChainContext,
+  toolCallIdContext,
 } from '../utils/promptIdContext.js';
 import {
   isToolResultBoundaryDiagnosticsEnabled,
@@ -6971,95 +6972,105 @@ export class CoreToolScheduler {
         };
         this.safelyAddToolArgumentsAttributes(span, invocation.params);
         promise = todoWorkChainContext.run(todoWorkChainId, () =>
-          promptIdContext.run(scheduledCall.request.prompt_id, () => {
-            // Keep this transition and execution span at the invocation
-            // boundary so setup failures remain not_started.
-            executionStartedAt = performance.now();
-            this.setStatusInternal(callId, 'executing');
-            execSpan = startToolExecutionSpan({
-              toolName: canonicalName,
-              callId,
-            });
-            executionStatus = 'error';
-            const execute = () => {
-              startInvocation();
-              return invocation.execute(
-                execSignal,
-                liveOutputCallback,
-                shellExecutionConfig,
-                setPidCallback,
-                setPromoteAbortControllerCallback,
-                canPromoteForegroundShell,
-                undefined,
-                { originalCommand: originalShellCommand },
-              );
-            };
-            return scheduledCall.request.name === ToolNames.EXEC
-              ? runWithToolCallRuntime(
-                  {
-                    parentCallId: callId,
-                    allowedToolNames:
-                      scheduledCall.request.codeModeAllowedToolNames,
-                    dispatch: (name, args, nestedSignal, onResult) =>
-                      this.dispatchCodeModeTool(
-                        name,
-                        args,
-                        scheduledCall.request,
-                        batch,
-                        nestedSignal,
-                        onResult,
-                      ),
-                  },
-                  execute,
-                )
-              : scheduledCall.request.source === 'code_mode'
-                ? runWithToolCallSource({ kind: 'code_mode', signal }, execute)
-                : execute();
-          }),
+          promptIdContext.run(scheduledCall.request.prompt_id, () =>
+            toolCallIdContext.run(callId, () => {
+              // Keep this transition and execution span at the invocation
+              // boundary so setup failures remain not_started.
+              executionStartedAt = performance.now();
+              this.setStatusInternal(callId, 'executing');
+              execSpan = startToolExecutionSpan({
+                toolName: canonicalName,
+                callId,
+              });
+              executionStatus = 'error';
+              const execute = () => {
+                startInvocation();
+                return invocation.execute(
+                  execSignal,
+                  liveOutputCallback,
+                  shellExecutionConfig,
+                  setPidCallback,
+                  setPromoteAbortControllerCallback,
+                  canPromoteForegroundShell,
+                  undefined,
+                  { originalCommand: originalShellCommand },
+                );
+              };
+              return scheduledCall.request.name === ToolNames.EXEC
+                ? runWithToolCallRuntime(
+                    {
+                      parentCallId: callId,
+                      allowedToolNames:
+                        scheduledCall.request.codeModeAllowedToolNames,
+                      dispatch: (name, args, nestedSignal, onResult) =>
+                        this.dispatchCodeModeTool(
+                          name,
+                          args,
+                          scheduledCall.request,
+                          batch,
+                          nestedSignal,
+                          onResult,
+                        ),
+                    },
+                    execute,
+                  )
+                : scheduledCall.request.source === 'code_mode'
+                  ? runWithToolCallSource(
+                      { kind: 'code_mode', signal },
+                      execute,
+                    )
+                  : execute();
+            }),
+          ),
         );
       } else {
         this.safelyAddToolArgumentsAttributes(span, invocation.params);
         promise = todoWorkChainContext.run(todoWorkChainId, () =>
-          promptIdContext.run(scheduledCall.request.prompt_id, () => {
-            // Keep this transition and execution span at the invocation
-            // boundary so setup failures remain not_started.
-            executionStartedAt = performance.now();
-            this.setStatusInternal(callId, 'executing');
-            execSpan = startToolExecutionSpan({
-              toolName: canonicalName,
-              callId,
-            });
-            executionStatus = 'error';
-            const execute = () => {
-              startInvocation();
-              return invocation.execute(
-                execSignal,
-                liveOutputCallback,
-                shellExecutionConfig,
-              );
-            };
-            return scheduledCall.request.name === ToolNames.EXEC
-              ? runWithToolCallRuntime(
-                  {
-                    parentCallId: callId,
-                    allowedToolNames:
-                      scheduledCall.request.codeModeAllowedToolNames,
-                    dispatch: (name, args, nestedSignal, onResult) =>
-                      this.dispatchCodeModeTool(
-                        name,
-                        args,
-                        scheduledCall.request,
-                        batch,
-                        nestedSignal,
-                        onResult,
-                      ),
-                  },
-                  execute,
-                )
-              : scheduledCall.request.source === 'code_mode'
-                ? runWithToolCallSource({ kind: 'code_mode', signal }, execute)
-                : execute();
-          }),
+          promptIdContext.run(scheduledCall.request.prompt_id, () =>
+            toolCallIdContext.run(callId, () => {
+              // Keep this transition and execution span at the invocation
+              // boundary so setup failures remain not_started.
+              executionStartedAt = performance.now();
+              this.setStatusInternal(callId, 'executing');
+              execSpan = startToolExecutionSpan({
+                toolName: canonicalName,
+                callId,
+              });
+              executionStatus = 'error';
+              const execute = () => {
+                startInvocation();
+                return invocation.execute(
+                  execSignal,
+                  liveOutputCallback,
+                  shellExecutionConfig,
+                );
+              };
+              return scheduledCall.request.name === ToolNames.EXEC
+                ? runWithToolCallRuntime(
+                    {
+                      parentCallId: callId,
+                      allowedToolNames:
+                        scheduledCall.request.codeModeAllowedToolNames,
+                      dispatch: (name, args, nestedSignal, onResult) =>
+                        this.dispatchCodeModeTool(
+                          name,
+                          args,
+                          scheduledCall.request,
+                          batch,
+                          nestedSignal,
+                          onResult,
+                        ),
+                    },
+                    execute,
+                  )
+                : scheduledCall.request.source === 'code_mode'
+                  ? runWithToolCallSource(
+                      { kind: 'code_mode', signal },
+                      execute,
+                    )
+                  : execute();
+            }),
+          ),
         );
       }
 
