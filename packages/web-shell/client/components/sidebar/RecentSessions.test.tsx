@@ -18,6 +18,7 @@ import {
   type ServiceAvailabilityController,
   type ServiceAvailabilityState,
 } from '../../utils/service-availability';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 
 const { t } = vi.hoisted(() => ({ t: vi.fn((key: string) => key) }));
 vi.mock('../../i18n', () => ({ useI18n: () => ({ t }) }));
@@ -595,6 +596,11 @@ describe('recent sessions', () => {
   });
 
   it('continues batch pagination only for workspaces that still need more unexcluded sessions', async () => {
+    // Seed 20 pinned (excluded) rows on page 1 so raw `state.entries.length >= 20`
+    // would wrongly stop paging, proving continuation counts eligible rows only.
+    const twentyPinned = Array.from({ length: 20 }, (_, i) =>
+      session(`pinned-${i}`, '2026-10-20T12:00:00Z', { isPinned: true }),
+    );
     listSessionsCatalog
       .mockResolvedValueOnce({
         v: 1,
@@ -602,11 +608,7 @@ describe('recent sessions', () => {
           {
             workspace: '/project',
             cwd: '/project',
-            sessions: [
-              session('pinned-only', '2026-10-20T12:00:00Z', {
-                isPinned: true,
-              }),
-            ],
+            sessions: twentyPinned,
             nextCursor: 'cursor-page-2',
           },
           {
@@ -873,7 +875,7 @@ describe('recent sessions', () => {
     expect(buttons().map((button) => button.title)).toEqual(['p1 · project']);
   });
 
-  it('uses the 60s live-state idle cadence for a workspace-only list while keeping explicit refreshKey updates immediate', async () => {
+  it('uses the 60s live-state idle cadence only while every trusted workspace live-state channel is healthy, falling back to 10s when unavailable', async () => {
     vi.useFakeTimers();
     listSessionsCatalog.mockResolvedValue({
       v: 1,
@@ -894,23 +896,44 @@ describe('recent sessions', () => {
       liveStateEnabled: true,
       liveStateWorkspaceCwds: ['/project', '/other'],
     };
+
+    // Before live-state channels have delivered snapshots, cadence stays at 10s.
     await render(undefined, false, undefined, undefined, scope, {
       ...liveState,
       refreshKey: 0,
     });
     expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
-
-    await act(async () => vi.advanceTimersByTimeAsync(59_000));
-    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
-
-    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
     expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
 
+    // Once every trusted workspace's live-state channel is healthy, idle cadence lengthens to 60s.
+    const store = getSessionCatalogStore(stableClient!);
+    await act(async () => {
+      store.applyLiveState('/project', []);
+      store.applyLiveState('/other', []);
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(59_000));
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(3);
+
+    // Explicit refreshKey still refreshes immediately.
     await render(undefined, false, undefined, undefined, scope, {
       ...liveState,
       refreshKey: 1,
     });
-    expect(listSessionsCatalog).toHaveBeenCalledTimes(3);
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(4);
+
+    // Dropping one workspace's live-state channel falls back to 10s immediately.
+    await act(async () => vi.advanceTimersByTimeAsync(15_000));
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(4);
+    await act(async () => {
+      store.markWorkspaceLiveStateUnavailable('/project');
+      await vi.advanceTimersByTimeAsync(0);
+    });
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(5);
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(6);
   });
 
   it('keeps the 10s cadence when standalone rows are shown even if live-state covers every trusted workspace', async () => {
@@ -933,6 +956,11 @@ describe('recent sessions', () => {
       batchCatalogEnabled: true,
       liveStateEnabled: true,
       liveStateWorkspaceCwds: ['/project', '/other'],
+    });
+    const store = getSessionCatalogStore(stableClient!);
+    await act(async () => {
+      store.applyLiveState('/project', []);
+      store.applyLiveState('/other', []);
     });
     expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
 
@@ -1688,6 +1716,91 @@ describe('recent sessions', () => {
     // Recovery refreshes immediately without waiting 60s.
     await setAvailability('available');
     expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+  });
+
+  it('marks missing batch members failed, stops single-workspace pagination on unmount, and falls back on 405 and 501', async () => {
+    const scope = {
+      workspaces: [
+        { id: 'p', cwd: '/project', primary: true, trusted: true },
+        { id: 'o', cwd: '/other', primary: false, trusted: true },
+      ],
+      includeStandalone: false,
+    };
+
+    // 1. Missing workspace member in batch response surfaces retry while keeping healthy rows.
+    listSessionsCatalog.mockResolvedValueOnce({
+      v: 1,
+      workspaces: [
+        {
+          workspace: '/other',
+          cwd: '/other',
+          sessions: [session('o1', '2026-10-20T11:00:00Z')],
+        },
+      ],
+    });
+    await render(undefined, false, undefined, undefined, scope, {
+      batchCatalogEnabled: true,
+      refreshKey: 0,
+    });
+    expect(buttons().map((button) => button.title)).toEqual(['o1 · other']);
+    expect(container.textContent).toContain('sidebar.loadFailed');
+
+    // 2. HTTP 405 and 501 both trigger per-workspace fallback.
+    for (const status of [405, 501]) {
+      stableClient = undefined;
+      listSessionsCatalog.mockReset();
+      listWorkspaceSessionsPage.mockReset();
+      listSessionsCatalog.mockRejectedValueOnce(
+        Object.assign(new Error(`HTTP ${status}`), { status }),
+      );
+      listWorkspaceSessionsPage.mockImplementation(async (cwd: string) => ({
+        sessions: [
+          session(
+            `${cwd === '/project' ? 'p' : 'o'}-${status}`,
+            cwd === '/project'
+              ? '2026-10-20T12:00:00Z'
+              : '2026-10-20T11:00:00Z',
+          ),
+        ],
+      }));
+      await render(undefined, false, undefined, undefined, scope, {
+        batchCatalogEnabled: true,
+        refreshKey: status,
+      });
+      expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+      expect(buttons().map((button) => button.title)).toEqual([
+        `p-${status} · project`,
+        `o-${status} · other`,
+      ]);
+      expect(container.textContent).not.toContain('sidebar.loadFailed');
+    }
+
+    // 3. Single-workspace readRecentPage stops paging when unmounted mid-flight.
+    stableClient = undefined;
+    listWorkspaceSessionsPage.mockReset();
+    let resolvePage1!: (value: unknown) => void;
+    const page1Promise = new Promise((resolve) => {
+      resolvePage1 = resolve;
+    });
+    listWorkspaceSessionsPage.mockReturnValueOnce(page1Promise);
+    await render(undefined, false, undefined, undefined, {
+      workspaces: [{ id: 'p', cwd: '/project', primary: true, trusted: true }],
+      includeStandalone: false,
+    });
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(1);
+    await act(async () => root.unmount());
+    await act(async () => {
+      resolvePage1({
+        sessions: [
+          session('pinned', '2026-10-20T12:00:00Z', { isPinned: true }),
+        ],
+        nextCursor: 'page-2',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(1);
+    root = createRoot(container);
   });
 });
 

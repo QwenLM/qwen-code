@@ -82,7 +82,10 @@ export class DaemonEtagCache {
       }
       throw error;
     }
-    if (prepared.generation === this.generation) {
+    if (
+      prepared.generation === this.generation &&
+      this.entries.get(prepared.key) === prepared.entry
+    ) {
       const etag = res.headers?.get?.('etag')?.trim();
       if (etag) {
         this.set(prepared.key, etag, data);

@@ -11,6 +11,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { useDaemonAvailability } from '../../daemon/availability-context';
+import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import {
   SIDEBAR_SESSION_EXPAND_STEP,
   SIDEBAR_SESSION_PREVIEW_LIMIT,
@@ -86,7 +87,6 @@ async function readRecentPage(
   do {
     if (isDisposed?.()) return [];
     const page = await load(cursor);
-    if (isDisposed?.()) return [];
     entries.push(
       ...page.sessions.map((session) => ({ session, workspaceCwd })),
     );
@@ -386,28 +386,57 @@ export function RecentSessions({
     if (!expanded || refreshPaused || !daemonAvailable) return;
     let disposed = false;
     let timer: ReturnType<typeof setTimeout> | undefined;
+    let scheduledIntervalMs: number | undefined;
+    let lastLoadCompletedAt: number | undefined;
     let inFlight = false;
     let pendingVisibleReload = false;
-    const effectivePollIntervalMs = liveStateCoversWorkspaces
-      ? LIVE_STATE_IDLE_POLL_INTERVAL_MS
-      : RECENT_POLL_INTERVAL_MS;
+    const cwds: string[] = JSON.parse(workspaceKey);
+    const catalogStore = getSessionCatalogStore(client);
+    const isLiveStateHealthy = () =>
+      liveStateCoversWorkspaces &&
+      cwds.length > 0 &&
+      cwds.every((cwd) => catalogStore.hasLiveSessions(cwd));
+    const currentPollIntervalMs = () =>
+      isLiveStateHealthy()
+        ? LIVE_STATE_IDLE_POLL_INTERVAL_MS
+        : RECENT_POLL_INTERVAL_MS;
     const isHidden = () => typeof document !== 'undefined' && document.hidden;
     const clearTimer = () => {
       if (timer !== undefined) {
         clearTimeout(timer);
         timer = undefined;
+        scheduledIntervalMs = undefined;
       }
     };
-    const scheduleNextPoll = () => {
+    const scheduleNextPoll = (delayOverrideMs?: number) => {
       clearTimer();
       if (disposed || isHidden()) return;
+      const intervalMs = currentPollIntervalMs();
+      scheduledIntervalMs = intervalMs;
+      const delayMs = delayOverrideMs ?? intervalMs;
       timer = setTimeout(() => {
         timer = undefined;
+        scheduledIntervalMs = undefined;
         if (!disposed && !isHidden()) {
           void load();
         }
-      }, effectivePollIntervalMs);
+      }, delayMs);
     };
+    const onLiveStateHealthChange = () => {
+      if (disposed || isHidden() || inFlight || timer === undefined) return;
+      const nextIntervalMs = currentPollIntervalMs();
+      if (nextIntervalMs === scheduledIntervalMs) return;
+      const elapsed =
+        lastLoadCompletedAt === undefined
+          ? 0
+          : Math.max(0, Date.now() - lastLoadCompletedAt);
+      scheduleNextPoll(Math.max(0, nextIntervalMs - elapsed));
+    };
+    const unsubscribes = liveStateCoversWorkspaces
+      ? cwds.map((cwd) =>
+          catalogStore.subscribeLiveSessions(cwd, onLiveStateHealthChange),
+        )
+      : [];
     const load = async () => {
       clearTimer();
       // Consume a visibility-requested refresh at the start of the new load,
@@ -415,7 +444,6 @@ export function RecentSessions({
       pendingVisibleReload = false;
       inFlight = true;
       try {
-        const cwds: string[] = JSON.parse(workspaceKey);
         const workspaceOptions = {
           archiveState: 'active' as const,
           ...(sortBy !== undefined ? { sortBy } : {}),
@@ -502,6 +530,7 @@ export function RecentSessions({
         setLoading(false);
       } finally {
         inFlight = false;
+        lastLoadCompletedAt = Date.now();
         if (!disposed) {
           if (pendingVisibleReload && !isHidden()) {
             pendingVisibleReload = false;
@@ -533,6 +562,7 @@ export function RecentSessions({
     return () => {
       disposed = true;
       clearTimer();
+      for (const unsubscribe of unsubscribes) unsubscribe();
       if (typeof document !== 'undefined') {
         document.removeEventListener('visibilitychange', onVisibilityChange);
       }

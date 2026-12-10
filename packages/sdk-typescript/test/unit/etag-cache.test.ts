@@ -370,4 +370,57 @@ describe('DaemonEtagCache', () => {
       'If-None-Match': '"e9"',
     });
   });
+
+  it('does not let a late overlapping 200 overwrite or delete a newer cached ETag entry', async () => {
+    const cache = new DaemonEtagCache(4);
+    const key = 'rest:http://daemon/workspaces/a/sessions?size=20';
+
+    // Case 1: both prepared against empty cache; request 2 lands first with "e2",
+    // then request 1 lands late with untagged 200 -> must NOT delete "e2".
+    const first = cache.prepare(key);
+    const second = cache.prepare(key);
+    await cache.handleResponse(
+      new Response(JSON.stringify({ v: 2 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ETag: '"e2"' },
+      }),
+      second,
+      failOnError,
+    );
+    await cache.handleResponse(
+      new Response(JSON.stringify({ v: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+      first,
+      failOnError,
+    );
+    expect(cache.prepare(key).extraHeaders).toEqual({
+      'If-None-Match': '"e2"',
+    });
+
+    // Case 2: both prepared against "e2"; request 4 lands first with "e3",
+    // then request 3 lands late with older "e1" -> must NOT overwrite "e3".
+    const third = cache.prepare(key);
+    const fourth = cache.prepare(key);
+    await cache.handleResponse(
+      new Response(JSON.stringify({ v: 3 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ETag: '"e3"' },
+      }),
+      fourth,
+      failOnError,
+    );
+    await cache.handleResponse(
+      new Response(JSON.stringify({ v: 1 }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ETag: '"e1"' },
+      }),
+      third,
+      failOnError,
+    );
+    expect(cache.prepare(key).extraHeaders).toEqual({
+      'If-None-Match': '"e3"',
+    });
+  });
 });
