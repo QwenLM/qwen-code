@@ -45,29 +45,23 @@ import {
   acquireWorktreeCleanupLock,
   type WorktreeCleanupPlan,
 } from './worktree-orphan-cleanup.js';
-import {
-  getActiveRetentionSchedulerCountForTesting,
-  registerWorkspaceRetention,
-  triggerWorktreeRetentionSweep,
-} from './worktree-retention-scheduler.js';
+import { registerWorkspaceRetention } from './worktree-retention-scheduler.js';
 import { selectWorktreeEvictionOrder } from './worktree-retention-priority.js';
 import {
   boundSessionIdsAcrossHolders,
   createPinnedAcrossHoldersChecker,
   evaluateSharedRootCoordination,
   isSessionLiveAcrossHolders,
-  isSessionPinnedAcrossHolders,
   isSessionRetirementFencedAcrossHolders,
+  refreshSiblingRetentionSettings,
+  repoSiblingsSweepable,
+  rootHoldersSweepable,
   verifyCoordinatedSharedRootUnchanged,
   type CoordinatedSharedRootContext,
   type RetentionScopeDescriptor,
   type SharedRootCoordinationOptions,
 } from './worktree-retention-shared-root.js';
 
-export {
-  getActiveRetentionSchedulerCountForTesting,
-  triggerWorktreeRetentionSweep,
-};
 import {
   reconcileUnrecordedRemovedWorktree,
   resolveManagedWorktreePath,
@@ -845,6 +839,7 @@ async function removeRetainedCheckout(
   const siblingSidecarDirs = coordinated?.siblingSidecarDirs ?? [];
   const isSessionLive = (id: string) =>
     isSessionLiveAcrossHolders(effectiveHolders, id);
+  const isSessionPinned = createPinnedAcrossHoldersChecker(effectiveHolders);
   const release = await acquireWorktreeCleanupLock(plan);
   try {
     return await coordinator.runExclusiveMany([plan.sessionId], async () => {
@@ -857,9 +852,7 @@ async function removeRetainedCheckout(
       if (!ownership.ok || plan.sidecar.worktreeRemoved !== undefined) {
         return 'skipped';
       }
-      if (
-        await isSessionPinnedAcrossHolders(effectiveHolders, plan.sessionId)
-      ) {
+      if (await isSessionPinned(plan.sessionId)) {
         return 'skipped';
       }
       if (
@@ -881,21 +874,23 @@ async function removeRetainedCheckout(
         return 'limit-changed';
       }
       if (coordinated !== undefined) {
-        const holderRuntimeSet = new Set(
-          coordinated.holders.map((holder) => holder.runtime),
+        // Early veto only: this re-reads limits/trust, not roots. A retargeted
+        // `worktree.root` is caught by the fresh scope discovery in
+        // beforePhysicalRemoval, which runs after binding persistence.
+        const freshSiblings = refreshSiblingRetentionSettings(
+          coordinated.repoSiblings,
+          readRetentionSettings,
         );
-        for (const sibling of coordinated.siblingHolders) {
-          try {
-            const siblingSettings = readRetentionSettings(sibling.runtime);
-            if (
-              holderRuntimeSet.has(sibling.runtime) &&
-              siblingSettings.limit === 0
-            ) {
-              return 'skipped';
-            }
-          } catch {
-            return 'skipped';
-          }
+        const freshHolders = freshSiblings.filter((sibling) =>
+          coordinated.holders.some(
+            (holder) => holder.runtime === sibling.runtime,
+          ),
+        );
+        if (
+          !repoSiblingsSweepable(freshSiblings) ||
+          !rootHoldersSweepable(freshHolders, coordinated.repoTop)
+        ) {
+          return 'skipped';
         }
       }
       let attemptSnapshot: WorktreeSnapshotPaths | undefined;
@@ -908,12 +903,7 @@ async function removeRetainedCheckout(
             if (!assertCurrentRuntime(registry, runtime, canContinue)) {
               return false;
             }
-            if (
-              await isSessionPinnedAcrossHolders(
-                effectiveHolders,
-                plan.sessionId,
-              )
-            ) {
+            if (await isSessionPinned(plan.sessionId)) {
               return false;
             }
             if (isSessionLive(plan.sessionId)) return false;
@@ -1040,12 +1030,7 @@ async function removeRetainedCheckout(
             }
             // These reads intentionally follow the current scope discovery, rather
             // than repeating the stale state seen before binding persistence.
-            if (
-              await isSessionPinnedAcrossHolders(
-                effectiveHolders,
-                plan.sessionId,
-              )
-            ) {
+            if (await isSessionPinned(plan.sessionId)) {
               return false;
             }
             if (isSessionLive(plan.sessionId)) return false;

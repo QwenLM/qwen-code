@@ -21,10 +21,10 @@ import {
 } from './session-archive.js';
 import { restoreWorktreeFromSessionSnapshot } from './session-worktree-restore.js';
 import {
-  getActiveRetentionSchedulerCountForTesting,
   startWorktreeRetention,
   sweepWorktreeRetentionOnce,
 } from './worktree-retention.js';
+import { getActiveRetentionSchedulerCountForTesting } from './worktree-retention-scheduler.js';
 import {
   configureRetention,
   makeRetainedSession,

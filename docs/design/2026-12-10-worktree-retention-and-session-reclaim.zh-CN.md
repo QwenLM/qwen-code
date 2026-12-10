@@ -137,6 +137,16 @@
     - `verifyWorktreeCleanupOwnership` 与 `assertNoConflictingWorktreeOwners` 支持 `additionalSidecarDirs`：任一兄弟工作区中指向同一 checkout 的 sidecar（包括带 `supersededBy` 的 tombstone，因为 reset 绝不跨工作区移交所有权）或任一不可读/畸形兄弟 `.worktree.json` 均 fail-closed 保留 checkout。
     - 物理删除前（`beforePhysicalRemoval`）重新执行全局 scope 发现，通过 `verifyCoordinatedSharedRootUnchanged` 校验同仓兄弟与共享根持有者集合（runtime 实例身份、信任态、配置、`limit > 0`、独立 `chats/` 目录及调度器活跃注册态）毫发未变，并执行无索引的新鲜磁盘全扫 `verifyWorktreeCleanupOwnership` 及新鲜跨兄弟 live/pin/cron 复核；任何漂移立即中止删除并按既有冲突/无冲突快照规则收尾。
 
+### 3.5.4 合入后评审跟进加固
+
+在切片 2 合入之后独立落地，闭合该 PR 提出的六条非阻塞评审意见：
+
+- **独享根路径的同仓信任否决：** `evaluateSharedRootCoordination` 在返回 `unique` 之前，只要同 `repoTop` 存在任一 untrusted 兄弟即拒绝。兄弟失去信任后会丢弃 workspace 设置层，其有效根可能掉回默认根，使剩下那个受信任持有者成为自定义根的唯一持有者，而该 untrusted 兄弟的 sidecar 仍可指向该自定义根下的 checkout。此举让 §3.5.3 第 4 点声称的仓级信任不变量在独立清扫路径上真正生效，而不再只在协调分支中成立。
+- **共享 fail-closed 谓词单点化：** `repoSiblingsSweepable` 与 `rootHoldersSweepable` 成为唯一的围栏定义，由调度器预计算（`computeCoordinatedSharedRoots`）、逐 scope 评估（`evaluateSharedRootCoordination`）、删除前复核（`verifyCoordinatedSharedRootUnchanged`）以及 `removeRetainedCheckout` 中加锁的抓包前兄弟复核四处共同委托。抓包前复核经 `refreshSiblingRetentionSettings` 重读兄弟配置并套用完整围栏，因此准入之后兄弟失去信任会在**花费抓包之前**否决删除，而不只是在绑定后的物理删除门才拦下。
+- **每次删除只建一个 pinned checker：** `removeRetainedCheckout` 只构造一次 `createPinnedAcrossHoldersChecker(effectiveHolders)`，并在入口、`beforeRemoval`、`beforePhysicalRemoval` 三处复用；一次性包装 `isSessionPinnedAcrossHolders` 已移除。新鲜度不变，因为 `isSessionPinnedStrict` 每次调用都会重读状态。
+- **调度器符号单一导入路径：** 从 `worktree-retention.ts` 移除 `getActiveRetentionSchedulerCountForTesting` / `triggerWorktreeRetentionSweep` 的 re-export 块；测试改从 `worktree-retention-scheduler.js` 导入，与生产归档路径一致。
+- **探针契约由测试钉住：** 未超限用例现在对 `readSessionPrsDetailed` 与 `worktreeHasWork` 埋 spy 并断言两者均未被调用（§3.5.2 的零探针契约）；另新增一条用例让脏检测探针对干净终态 PR 候选抛错，钉住 fail-closed 分区：该候选留在活跃层级、清扫以 `issues: []` 继续、更早的活跃会话仍被淘汰。
+
 ## 4. 约束、风险与缓解
 
 | 风险                                                                                            | 缓解措施                                                                                                                                                                                               |
@@ -186,3 +196,11 @@
 3. **回归与全仓门禁：**
    - 既有保留、调度器、恢复、孤儿清理、自定义 root、工作区服务及会话归档全部测试套件保持全绿，零安全契约削弱。
    - `npm run build && npm run typecheck`、ESLint、Prettier 及 `node scripts/ts-file-size-ratchet.mjs`（所有改动/新增文件 0 违规）全部通过。
+
+### 5.3 合入后跟进验证
+
+仅覆盖 §3.5.4 这次跟进改动；上文切片 1 与切片 2 的计数保持为各自改动当时的记录值。
+
+1. **新增判别用例（4 条）：** 同仓兄弟失去信任后独享自定义根被拒绝；准入之后兄弟失去信任时在抓包前否决协调删除；未超限清扫零 PR sidecar 与 git 状态探针；脏检测探针抛错时干净终态 PR 候选留在活跃层级且清扫继续。
+2. **变异见证（4/4 全部击杀，逐条还原并校验哈希）：** 撤回独享根信任否决会让被拒用例淘汰掉 checkout；把抓包前复核退回仅查持有者 `limit === 0` 的旧形态会让 `captureWorktreeSnapshot` 被调用 1 次；把层级排序提到未超限早退之前会调用 `readSessionPrsDetailed` 2 次；把脏探针 catch 改为重抛会产出非空 `issues`。
+3. **套件与门禁：** `worktree-retention-priority.test.ts` 15/15、`worktree-retention-shared-root.test.ts` 14/14 全绿，另加全部相关保留/归档/恢复套件、`npm run build`、`npm run typecheck`、ESLint、Prettier 及所有改动文件的 TS 行数棘轮。

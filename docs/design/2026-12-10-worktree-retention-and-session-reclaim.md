@@ -137,6 +137,16 @@ Extract disposable ignored path classification into `packages/core/src/services/
     - `verifyWorktreeCleanupOwnership` and `assertNoConflictingWorktreeOwners` accept `additionalSidecarDirs`: any sidecar in a sibling workspace naming the same checkout (including tombstones with `supersededBy`, since resets never transfer ownership across workspaces) or any unreadable sibling `.worktree.json` fails closed and preserves the checkout.
     - Before physical deletion (`beforePhysicalRemoval`), retention re-discovers scopes, verifies via `verifyCoordinatedSharedRootUnchanged` that the exact set of same-repo siblings and root holders (runtime identities, trust, settings, `limit > 0`, distinct `chats/` dirs, and active scheduler registrations) is unchanged, and performs an unindexed fresh on-disk `verifyWorktreeCleanupOwnership` scan across all sibling directories plus fresh cross-sibling live/pin/cron checks. Any drift aborts removal and cleans up according to existing contested/uncontested snapshot rules.
 
+### 3.5.4 Post-Merge Review Follow-up Hardening
+
+Landed separately after Slice 2 merged, closing the six non-blocking review findings raised on that PR:
+
+- **Same-repo trust veto on the unique-root path:** `evaluateSharedRootCoordination` now refuses before returning `unique` when any same-`repoTop` sibling is untrusted. A sibling that loses trust drops its workspace settings layer, so its effective root can fall back to the default and leave the remaining trusted holder as the sole holder of a custom root while the untrusted sibling's sidecars still name checkouts under it. This makes the repo-level trust invariant claimed in §3.5.3 point 4 actually enforced on the independent-sweep path, not only in the coordinated branch.
+- **Single shared fail-closed predicate:** `repoSiblingsSweepable` and `rootHoldersSweepable` are now the one fence definition, delegated to by scheduler pre-computation (`computeCoordinatedSharedRoots`), per-scope evaluation (`evaluateSharedRootCoordination`), pre-removal re-verification (`verifyCoordinatedSharedRootUnchanged`), and the locked pre-capture sibling re-check in `removeRetainedCheckout`. The pre-capture check re-reads sibling settings through `refreshSiblingRetentionSettings` and applies the full fence, so a sibling losing trust after admission vetoes removal **before** spending a snapshot capture instead of only at the post-binding physical gate.
+- **One pinned checker per removal:** `removeRetainedCheckout` builds `createPinnedAcrossHoldersChecker(effectiveHolders)` once and reuses it at all three call sites (entry, `beforeRemoval`, `beforePhysicalRemoval`); the one-shot `isSessionPinnedAcrossHolders` wrapper is removed. Freshness is unchanged because `isSessionPinnedStrict` re-reads state on every call.
+- **Single import path for scheduler symbols:** the `getActiveRetentionSchedulerCountForTesting` / `triggerWorktreeRetentionSweep` re-export block is dropped from `worktree-retention.ts`; tests import them from `worktree-retention-scheduler.js`, matching the production archive path.
+- **Probe contracts pinned by tests:** the within-limit case now spies on `readSessionPrsDetailed` and `worktreeHasWork` and asserts neither is called (the zero-probe contract of §3.5.2), and a new case makes the dirty probe reject for a clean terminal-PR candidate to pin the fail-closed partition: that candidate stays in the active tier, the sweep continues with `issues: []`, and the older active session is still evicted.
+
 ## 4. Constraints, Risks, and Mitigations
 
 | Risk                                                                                             | Mitigation                                                                                                                                                                                                                                                                                  |
@@ -186,3 +196,11 @@ Extract disposable ignored path classification into `packages/core/src/services/
 3. **Regression and repository gates:**
    - All existing retention, scheduler, restore, orphan-cleanup, custom-root, workspace-service, and session-archive test suites remain green without weakening any existing safety test.
    - `npm run build && npm run typecheck`, ESLint, Prettier, and `node scripts/ts-file-size-ratchet.mjs` (0 violations on all touched/added files) pass cleanly.
+
+### 5.3 Post-Merge Follow-up Verification
+
+Covers only the follow-up change of §3.5.4; the Slice 1 and Slice 2 counts above stay as recorded for those changes.
+
+1. **New discriminating cases (4):** unique custom root refused once a same-repo sibling loses trust; coordinated removal vetoed before capture when a sibling loses trust after admission; within-limit sweep performs zero PR-sidecar and git-status probes; a rejecting dirty probe keeps the clean terminal-PR candidate in the active tier while the sweep continues.
+2. **Mutation witnesses (4/4 killed, each restored and hash-verified):** dropping the unique-path trust veto makes the refused case evict a checkout; reverting the pre-capture check to the holder-`limit === 0`-only form lets `captureWorktreeSnapshot` run once; hoisting tier ranking above the within-limit early return calls `readSessionPrsDetailed` twice; rethrowing from the dirty-probe catch surfaces a non-empty `issues` array.
+3. **Suites and gates:** `worktree-retention-priority.test.ts` 15/15 and `worktree-retention-shared-root.test.ts` 14/14 green, plus the full related retention/archive/restore set, `npm run build`, `npm run typecheck`, ESLint, Prettier, and the TS file-size ratchet on every touched file.

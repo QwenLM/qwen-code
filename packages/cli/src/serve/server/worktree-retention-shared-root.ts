@@ -103,6 +103,58 @@ export function collectSiblingSidecarDirs(
 }
 
 /**
+ * Single fail-closed fence for every shared-root admission path: scheduler
+ * pre-computation, per-scope evaluation, pre-removal re-verification, and the
+ * locked pre-capture sibling re-check all delegate here, so a new fence cannot
+ * be added to one path and silently missed by the others.
+ */
+export function repoSiblingsSweepable(
+  repoSiblings: readonly RetentionScopeDescriptor[],
+): boolean {
+  return repoSiblings.every(
+    (sibling) =>
+      sibling.runtime.trusted &&
+      sibling.settingsError === undefined &&
+      !sibling.sharedWithNonActive &&
+      sibling.root !== undefined,
+  );
+}
+
+/** Every holder of a shared root must belong to the repo and opt in. */
+export function rootHoldersSweepable(
+  holders: readonly RetentionScopeDescriptor[],
+  repoTop: string,
+): boolean {
+  return (
+    holders.length > 0 &&
+    holders.every((holder) => holder.repoTop === repoTop && holder.limit > 0)
+  );
+}
+
+/**
+ * Re-reads sibling retention settings under the caller's lock so an opt-out or
+ * unreadable configuration appearing after capture began still vetoes removal.
+ * `readSettings` is injected because the settings reader lives in the retention
+ * module that imports this one.
+ */
+export function refreshSiblingRetentionSettings(
+  siblings: readonly RetentionScopeDescriptor[],
+  readSettings: (runtime: WorkspaceRuntime) => { limit: number },
+): RetentionScopeDescriptor[] {
+  return siblings.map((sibling) => {
+    try {
+      const { limit } = readSettings(sibling.runtime);
+      return { ...sibling, limit, settingsError: undefined };
+    } catch (error) {
+      return {
+        ...sibling,
+        settingsError: error instanceof Error ? error.message : String(error),
+      };
+    }
+  });
+}
+
+/**
  * Determines which shared management roots are eligible for coordinated serial
  * sweeping by the shared retention scheduler. Every sibling sharing the same
  * repository must be active, trusted, and have valid settings, and every
@@ -145,22 +197,12 @@ export function computeCoordinatedSharedRoots(
       continue;
     }
     const repoSiblings = byRepoTop.get(repoTop) ?? [];
-    if (
-      repoSiblings.some(
-        (sibling) =>
-          !sibling.runtime.trusted ||
-          sibling.settingsError !== undefined ||
-          sibling.sharedWithNonActive ||
-          sibling.root === undefined,
-      )
-    ) {
+    if (!repoSiblingsSweepable(repoSiblings)) {
       continue;
     }
     if (
-      holders.some(
-        (holder) =>
-          holder.limit <= 0 || !isRegisteredActiveRuntime(holder.runtime),
-      )
+      !rootHoldersSweepable(holders, repoTop) ||
+      holders.some((holder) => !isRegisteredActiveRuntime(holder.runtime))
     ) {
       continue;
     }
@@ -197,6 +239,18 @@ export function evaluateSharedRootCoordination(
     holders[0]?.runtime === scope.runtime &&
     !scope.sharedWithNonActive
   ) {
+    // A sibling that lost trust drops its workspace settings layer, so its
+    // effective root can fall back to the default and leave this holder
+    // "unique" while its sidecars still name checkouts under the custom root.
+    if (
+      scope.repoTop !== undefined &&
+      allScopes.some(
+        (candidate) =>
+          candidate.repoTop === scope.repoTop && !candidate.runtime.trusted,
+      )
+    ) {
+      return { kind: 'refused', reason: 'management root is shared' };
+    }
     return { kind: 'unique' };
   }
   if (
@@ -219,14 +273,8 @@ export function evaluateSharedRootCoordination(
   if (
     holders.length <= 1 ||
     !holders.some((candidate) => candidate.runtime === scope.runtime) ||
-    holders.some((candidate) => candidate.repoTop !== scope.repoTop) ||
-    repoSiblings.some(
-      (sibling) =>
-        !sibling.runtime.trusted ||
-        sibling.sharedWithNonActive ||
-        sibling.root === undefined,
-    ) ||
-    holders.some((holder) => holder.limit <= 0) ||
+    !rootHoldersSweepable(holders, scope.repoTop) ||
+    !repoSiblingsSweepable(repoSiblings) ||
     !hasDistinctWorkspaceChatsDirs(repoSiblings) ||
     !coordination.isCoordinatedHoldersRegistered(scope.root, holders)
   ) {
@@ -263,13 +311,9 @@ export function verifyCoordinatedSharedRootUnchanged(
   if (
     repoSiblings.length !== expected.repoSiblings.length ||
     repoSiblings.some(
-      (sibling) =>
-        !expectedRepoRuntimes.has(sibling.runtime) ||
-        !sibling.runtime.trusted ||
-        sibling.settingsError !== undefined ||
-        sibling.sharedWithNonActive ||
-        sibling.root === undefined,
-    )
+      (sibling) => !expectedRepoRuntimes.has(sibling.runtime),
+    ) ||
+    !repoSiblingsSweepable(repoSiblings)
   ) {
     return false;
   }
@@ -281,12 +325,8 @@ export function verifyCoordinatedSharedRootUnchanged(
   }
   const expectedRuntimes = new Set(expected.holders.map((h) => h.runtime));
   if (
-    freshHolders.some(
-      (holder) =>
-        holder.repoTop !== expected.repoTop ||
-        holder.limit <= 0 ||
-        !expectedRuntimes.has(holder.runtime),
-    )
+    !rootHoldersSweepable(freshHolders, expected.repoTop) ||
+    freshHolders.some((holder) => !expectedRuntimes.has(holder.runtime))
   ) {
     return false;
   }
@@ -336,13 +376,6 @@ export function createPinnedAcrossHoldersChecker(
     }
     return false;
   };
-}
-
-export async function isSessionPinnedAcrossHolders(
-  holders: readonly RetentionScopeDescriptor[],
-  sessionId: string,
-): Promise<boolean> {
-  return createPinnedAcrossHoldersChecker(holders)(sessionId);
 }
 
 export async function boundSessionIdsAcrossHolders(
