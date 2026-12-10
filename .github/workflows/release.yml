@@ -623,6 +623,8 @@ jobs:
   audio_capture_prebuilds:
     name: 'Audio Capture Prebuilds'
     needs: 'prepare'
+    permissions:
+      contents: 'read'
     if: |-
       ${{ github.repository == 'QwenLM/qwen-code' && needs.prepare.outputs.audio_artifact_id == '' }}
     uses: './.github/workflows/audio-capture-prebuilds.yml'
