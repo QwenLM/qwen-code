@@ -215,7 +215,7 @@ import {
   SESSION_ORGANIZATION_FEATURE,
   SIDEBAR_SESSION_EXPAND_STEP,
   SIDEBAR_SESSION_PREVIEW_LIMIT,
-  WEB_SHELL_SESSION_SOURCE_TYPE,
+  isWebShellSessionSource,
 } from '../../constants/sessions';
 import styles from './WebShellSidebar.module.css';
 import { UpdateControl } from './UpdateControl';
@@ -7371,8 +7371,7 @@ export function WebShellSidebar({
       const showSplit =
         !standalone &&
         !isArchived &&
-        (session.sourceType === undefined ||
-          session.sourceType === WEB_SHELL_SESSION_SOURCE_TYPE) &&
+        isWebShellSessionSource(session.sourceType) &&
         canOpenSplitView &&
         Boolean(onAddSessionToSplitView) &&
         sessionActionItems.has('split') &&
@@ -9678,8 +9677,7 @@ export function WebShellSidebar({
       showGroup = !standalone && canOrganizeSession(session, 'group');
       const showSplit =
         !standalone &&
-        (session.sourceType === undefined ||
-          session.sourceType === WEB_SHELL_SESSION_SOURCE_TYPE) &&
+        isWebShellSessionSource(session.sourceType) &&
         canOpenSplitView &&
         Boolean(onAddSessionToSplitView) &&
         sessionActionItems.has('split') &&
