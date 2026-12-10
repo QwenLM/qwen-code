@@ -1844,7 +1844,7 @@ public class HarnessCoordinator {
                     fail(claimed, "managed_runtime_recovery_blocked",
                             recoveryDiagnostic(claimed));
                 } catch (RuntimeException error) {
-                    span.recordError(error);
+                    span.setError(error.getClass().getSimpleName(), null);
                     throw error;
                 }
             }
