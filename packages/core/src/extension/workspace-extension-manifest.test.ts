@@ -1089,6 +1089,102 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     );
   });
 
+  it('keeps synchronizing later declarations when an install commits with warnings', async () => {
+    const { sourcesDir, wsMain, wsWorktree, makeManager } =
+      await setupHarness();
+    const srcFoo = await createLocalSource(sourcesDir, 'foo', '1.0.0');
+    const srcBar = await createLocalSource(sourcesDir, 'bar', '1.0.0');
+
+    // Pin exact versionKeys by installing in wsMain, then prune so the shared
+    // store no longer has either artifact before wsWorktree syncs.
+    const mgrMain = await makeManager(wsMain, true);
+    const fooInstalled = await mgrMain.installExtension(
+      { type: 'local', source: srcFoo },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      { scope: 'workspace', workspacePath: wsMain, versioned: true },
+    );
+    const barInstalled = await mgrMain.installExtension(
+      { type: 'local', source: srcBar },
+      undefined,
+      undefined,
+      wsMain,
+      undefined,
+      { scope: 'workspace', workspacePath: wsMain, versioned: true },
+    );
+    await mgrMain.uninstallExtension('foo', false, wsMain);
+    await mgrMain.uninstallExtension('bar', false, wsMain);
+    await mgrMain.pruneUnusedVersions();
+
+    await writeWorkspaceExtensionsManifest(wsWorktree, {
+      version: 1,
+      extensions: {
+        foo: {
+          source: { type: 'local', source: srcFoo },
+          versionKey: fooInstalled.installMetadata!.versionKey!,
+          enabled: true,
+        },
+        bar: {
+          source: { type: 'local', source: srcBar },
+          versionKey: barInstalled.installMetadata!.versionKey!,
+          enabled: true,
+        },
+      },
+    });
+
+    const mgrWorktree = await makeManager(wsWorktree, true);
+
+    const realInstall = ExtensionManager.prototype.installExtension;
+    const installSpy = vi
+      .spyOn(ExtensionManager.prototype, 'installExtension')
+      .mockImplementation(async (installMetadata, ...args) => {
+        const result = await realInstall.call(
+          mgrWorktree,
+          installMetadata,
+          ...args,
+        );
+        if (installMetadata.source === srcFoo) {
+          throw Object.assign(
+            new Error(`Extension "${result.name}" committed with warnings`),
+            {
+              code: 'extension_committed_with_warnings',
+              committed: true,
+              identity: { id: result.id, name: result.name },
+              warnings: [
+                {
+                  code: 'extension_reload_failed',
+                  error: 'simulated reload failure',
+                },
+              ],
+            },
+          );
+        }
+        return result;
+      });
+
+    try {
+      const synced = await mgrWorktree.syncWorkspaceExtensions();
+      expect(synced.installed.map((ext) => ext.name)).toEqual(['bar']);
+      expect(synced.warnings).toEqual([
+        { code: 'extension_reload_failed', error: 'simulated reload failure' },
+      ]);
+
+      const policies = Object.values(
+        (await mgrWorktree.getExtensionStoreSnapshot()).extensions,
+      );
+      const fooPolicy = policies.find(({ name }) => name === 'foo');
+      expect(fooPolicy?.declarationOwned).toBe(true);
+      expect(fooPolicy?.workspaceOverrides).toEqual({});
+      expect(
+        policies.find(({ name }) => name === 'bar')?.declarationOwned,
+      ).toBe(true);
+    } finally {
+      installSpy.mockRestore();
+    }
+  });
+
   it('fails closed on a malformed manifest instead of reporting nothing declared', async () => {
     const { wsMain, makeManager } = await setupHarness();
     const manifestPath = getWorkspaceExtensionsManifestPath(wsMain);

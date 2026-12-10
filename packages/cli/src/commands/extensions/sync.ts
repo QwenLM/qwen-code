@@ -61,6 +61,10 @@ export async function handleSync(args: SyncArgs = {}) {
       requestConsent,
     });
 
+    for (const warning of result.warnings ?? []) {
+      writeStderrLine(`Warning: ${warning.code}: ${warning.error}`);
+    }
+
     if (result.installed.length === 0) {
       writeStdoutLine(
         result.alreadyPresent.length > 0

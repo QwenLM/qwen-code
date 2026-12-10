@@ -4603,6 +4603,7 @@ export class ExtensionManager {
     installed: Extension[];
     alreadyPresent: string[];
     disabledCount: number;
+    warnings?: ReadonlyArray<{ code: string; error: string }>;
   }> {
     if (!this.isWorkspaceTrusted)
       throw new Error(
@@ -4620,6 +4621,7 @@ export class ExtensionManager {
     );
     const installed: Extension[] = [];
     const alreadyPresent: string[] = [];
+    const warnings: Array<{ code: string; error: string }> = [];
     const cwd = this.workspaceDir;
     let disabledCount = 0;
     let mismatch: Error | undefined;
@@ -4636,19 +4638,44 @@ export class ExtensionManager {
       if (extension) {
         alreadyPresent.push(name);
       } else {
-        extension = await this.installExtension(
-          { ...metadata, versionKey: undefined },
-          options?.requestConsent,
-          options?.requestSetting,
-          cwd,
-          undefined,
-          {
-            scope: 'workspace',
-            workspacePath: cwd,
-            versioned: true,
-            skipManifestWrite: true,
-          },
-        );
+        try {
+          extension = await this.installExtension(
+            { ...metadata, versionKey: undefined },
+            options?.requestConsent,
+            options?.requestSetting,
+            cwd,
+            undefined,
+            {
+              scope: 'workspace',
+              workspacePath: cwd,
+              versioned: true,
+              skipManifestWrite: true,
+            },
+          );
+        } catch (error) {
+          if (!isExtensionCommittedWithWarningsError(error)) throw error;
+          // The artifact is committed even when the install reports warnings.
+          // Adopt ownership and drop the temporary workspace override, then
+          // keep synchronizing the remaining declarations so one warning does
+          // not skip them.
+          if (error.identity.id !== expectedId) {
+            await this.extensionStore.clearWorkspaceActivation(
+              error.identity,
+              cwd,
+            );
+            mismatch ??= new Error(
+              `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to a different artifact.`,
+            );
+            continue;
+          }
+          await this.extensionStore.markDeclarationOwned(error.identity);
+          await this.extensionStore.clearWorkspaceActivation(
+            error.identity,
+            cwd,
+          );
+          warnings.push(...error.warnings);
+          continue;
+        }
         if (extension.id !== expectedId) {
           await this.extensionStore.clearWorkspaceActivation(extension, cwd);
           mismatch ??= new Error(
@@ -4666,7 +4693,9 @@ export class ExtensionManager {
     }
     if (mismatch) throw mismatch;
     await this.refreshCache();
-    return { installed, alreadyPresent, disabledCount };
+    return warnings.length > 0
+      ? { installed, alreadyPresent, disabledCount, warnings }
+      : { installed, alreadyPresent, disabledCount };
   }
 
   async uninstallExtensionById(
