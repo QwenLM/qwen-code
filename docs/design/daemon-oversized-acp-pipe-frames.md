@@ -237,6 +237,17 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   example an inode-0 volume), pruning can retain more than the cap: those
   candidates stay on disk rather than weakening no-follow or deleting files
   whose identity cannot be established.
+- Interrupted-run checkpoint loading keeps the existing run-directory and
+  schema/run-ID checks, and also uses non-blocking no-follow for its actual
+  file read. It validates and reads the same opened handle, returning
+  `undefined` for ordinary absence, non-files, unreadable data, an
+  unverifiable identity, or a mismatched checkpoint. A close rejection is
+  logged without replacing the validated result. Consequently, a checkpoint
+  swapped to a foreign symlink cannot supply a script for a later restart.
+  On a filesystem where identity cannot be verified, reading and claiming an
+  interrupted checkpoint fail closed rather than trusting that data; this is
+  the same best-effort visibility limit as storing no checkpoint, not a
+  promise that every filesystem supports identity-safe resumption.
 - Workflow directory `readdir` failures are reported at the daemon decision
   point, with the directory and errno in its existing log. The optional
   raw-error callback of `listWorkflowSnapshotsInDirDetailed` forwards the

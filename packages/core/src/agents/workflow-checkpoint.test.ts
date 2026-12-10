@@ -4,8 +4,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, beforeEach, describe, expect, it } from 'vitest';
-import { promises as fs, writeFileSync } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { execFileSync } from 'node:child_process';
+import {
+  constants as fsConstants,
+  promises as fs,
+  writeFileSync,
+} from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import type { Config } from '../config/config.js';
@@ -585,6 +591,117 @@ describe('claimInterruptedWorkflowRun', () => {
       expect(await fs.readdir(root)).toEqual([]);
     } finally {
       await fs.rm(outside, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('checkpoint file read hardening', () => {
+  it('refuses a valid foreign checkpoint swapped in before the open', async () => {
+    if (process.platform === 'win32') return;
+    const original = checkpoint();
+    const file = path.join(root, RUN_ID, 'checkpoint.json');
+    await leaveRun(original);
+    expect(await readWorkflowCheckpoint(config, RUN_ID)).toEqual(original);
+
+    const foreignRoot = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'wf-foreign-checkpoint-'),
+    );
+    const foreign = path.join(foreignRoot, 'checkpoint.json');
+    await fs.writeFile(
+      foreign,
+      JSON.stringify(checkpoint({ script: 'return await agent("FOREIGN")' })),
+      'utf8',
+    );
+    const originalOpen = fs.open.bind(fs);
+    const originalReadFile = fs.readFile.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open');
+    const readFileSpy = vi.spyOn(fs, 'readFile');
+    let swapped = false;
+    const swap = async () => {
+      if (swapped) return;
+      swapped = true;
+      await fs.rename(file, path.join(root, 'original-checkpoint.json'));
+      await fs.symlink(foreign, file);
+    };
+    let refusal: string | undefined;
+    try {
+      // Both the old fs.readFile path and the guarded fs.open path must plant
+      // the same link, or this A/B witness can pass for the wrong reason.
+      readFileSpy.mockImplementationOnce(async (...args) => {
+        expect((await fs.lstat(file)).isSymbolicLink()).toBe(false);
+        await swap();
+        return originalReadFile(...args);
+      });
+      openSpy.mockImplementationOnce(async (...args) => {
+        await swap();
+        try {
+          return await originalOpen(...args);
+        } catch (error) {
+          refusal = (error as NodeJS.ErrnoException).code;
+          throw error;
+        }
+      });
+      expect(await readWorkflowCheckpoint(config, RUN_ID)).toBeUndefined();
+      expect(openSpy).toHaveBeenCalledOnce();
+      expect(openSpy.mock.calls[0][0]).toBe(file);
+      const flags = openSpy.mock.calls[0][1];
+      expect(typeof flags).toBe('number');
+      expect((flags as number) & fsConstants.O_NOFOLLOW).toBe(
+        fsConstants.O_NOFOLLOW,
+      );
+      expect(refusal).toBe('ELOOP');
+      expect(await fs.readlink(file)).toBe(foreign);
+    } finally {
+      readFileSpy.mockRestore();
+      openSpy.mockRestore();
+      await fs.rm(foreignRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('does not block a checkpoint read on a FIFO with no writer', async () => {
+    if (process.platform === 'win32') return;
+    const file = path.join(root, RUN_ID, 'checkpoint.json');
+    await leaveRun(checkpoint());
+    await fs.unlink(file);
+    execFileSync('mkfifo', [file]);
+    const originalOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open');
+    try {
+      openSpy.mockImplementationOnce(async (...args) => originalOpen(...args));
+      expect(await readWorkflowCheckpoint(config, RUN_ID)).toBeUndefined();
+      expect(openSpy).toHaveBeenCalledOnce();
+      expect(openSpy.mock.calls[0][0]).toBe(file);
+      const flags = openSpy.mock.calls[0][1];
+      expect(typeof flags).toBe('number');
+      expect((flags as number) & fsConstants.O_NONBLOCK).toBe(
+        fsConstants.O_NONBLOCK,
+      );
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('keeps a validated checkpoint when its close rejects', async () => {
+    const original = checkpoint();
+    const file = path.join(root, RUN_ID, 'checkpoint.json');
+    await leaveRun(original);
+    const identity = await fs.lstat(file, { bigint: true });
+    const handle = {
+      stat: vi.fn().mockResolvedValue(identity),
+      readFile: vi.fn(async () => JSON.stringify(original)),
+      close: vi.fn().mockRejectedValue(
+        Object.assign(new Error('simulated checkpoint close rejection'), {
+          code: 'EIO',
+        }),
+      ),
+    };
+    const openSpy = vi.spyOn(fs, 'open');
+    try {
+      openSpy.mockResolvedValueOnce(handle as unknown as FileHandle);
+      expect(await readWorkflowCheckpoint(config, RUN_ID)).toEqual(original);
+      expect(handle.close).toHaveBeenCalledOnce();
+    } finally {
+      openSpy.mockRestore();
     }
   });
 });

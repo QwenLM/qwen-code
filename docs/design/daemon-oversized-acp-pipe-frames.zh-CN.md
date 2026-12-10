@@ -192,6 +192,13 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   身份（例如 inode-0 卷）时，prune 可能保留超过上限的文件：这些候选留在
   磁盘上，不能为强行淘汰而削弱 no-follow 或删除无法确认身份的文件。
   只有真实读取错误才会绕过短列表缓存。
+- 中断重启的 checkpoint 读取保留原有 runDir 与 schema/run ID 检查，实际
+  读取也改用非阻塞 no-follow，在同一句柄上验证并读取文件。文件缺失、
+  非常规项、读取失败、身份不可验证或 checkpoint 不匹配继续返回
+  `undefined`；close 失败只记录，不覆盖已验证结果。因此换成外部软链的
+  checkpoint 不能为后续重启提供脚本。文件系统无法验证身份时，读取和 claim
+  一律 fail-closed，不信任该数据；这与没有 checkpoint 时的尽力可见性限制
+  相同，不声称所有文件系统都支持身份安全重启。
 - workflow 目录的 `readdir` 失败在 Daemon 决策点报告，目录与 errno 写入
   其既有日志。`listWorkflowSnapshotsInDirDetailed` 的可选原始错误回调会把
   实际列表读取失败与签名扫描失败接入同一个逐 poll 的 reporter。每个桥接

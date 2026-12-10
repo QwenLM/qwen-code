@@ -466,7 +466,8 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
     const swapToForeignLink = async () => {
       if (swapped) return;
       swapped = true;
-      await fs.rename(file, path.join(projectDir, 'original.json'));
+      // Snapshot storage and the temp root can be different filesystems.
+      await fs.unlink(file);
       await fs.symlink(foreign, file);
     };
     try {

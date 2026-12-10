@@ -27,6 +27,7 @@ import path from 'node:path';
 import type { Config } from '../config/config.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { openNoFollow } from '../utils/no-follow-open.js';
 import {
   isWorkflowSourceRef,
   type WorkflowSourceRef,
@@ -231,11 +232,20 @@ export async function readWorkflowCheckpoint(
   if (!file) return undefined;
   try {
     if (await isRunDirSymlinked(config, file)) return undefined;
-    if ((await fs.lstat(file)).isSymbolicLink()) return undefined;
-    const parsed: unknown = JSON.parse(await fs.readFile(file, 'utf8'));
-    return isWorkflowCheckpoint(parsed) && parsed.runId === runId
-      ? parsed
-      : undefined;
+    const handle = await openNoFollow(file, { nonBlocking: true });
+    try {
+      if (!(await handle.stat()).isFile()) return undefined;
+      const parsed: unknown = JSON.parse(await handle.readFile('utf8'));
+      return isWorkflowCheckpoint(parsed) && parsed.runId === runId
+        ? parsed
+        : undefined;
+    } finally {
+      try {
+        await handle.close();
+      } catch (closeError) {
+        debugLogger.warn(`closing checkpoint ${runId} failed: ${closeError}`);
+      }
+    }
   } catch {
     return undefined;
   }
