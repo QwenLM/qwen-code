@@ -13,6 +13,7 @@ import {
   mkdtempSync,
   readFileSync,
   realpathSync,
+  renameSync,
   rmSync,
   statSync,
   symlinkSync,
@@ -48,6 +49,20 @@ import {
   registerWorkspaceQualifiedAutofixPrWatchesRoutes,
   resolveGitCommonDirAsync,
 } from './autofix-pr-watches.js';
+
+// `realpath` is a named import in the route, so only a module mock can observe
+// it: record every call and pass through, leaving all other behavior intact.
+const realpathProbe = vi.hoisted(() => ({ calls: [] as string[] }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    realpath: async (p: Parameters<typeof actual.realpath>[0]) => {
+      realpathProbe.calls.push(String(p));
+      return actual.realpath(p);
+    },
+  };
+});
 
 const HEAD = 'a'.repeat(40);
 
@@ -1394,6 +1409,50 @@ describe('autofix-pr watch routes', () => {
     }
   });
 
+  // Batch-only arm: no single-path call warms the cache here, so the second
+  // POST can only hit an entry the batch store guard wrote itself.
+  it('caches from the batch route alone, without a prior single-workspace poll', async () => {
+    const linked = join(dirname(root), `${basename(root)}-batch-store`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const vouchSpy = vi.spyOn(autofixPrState, 'vouchedScanRootsAsync');
+    try {
+      const app = express();
+      app.use(express.json());
+      registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+        workspaceRegistry: createWorkspaceRegistry([
+          runtime('primary', root, true),
+          runtime('linked', linked, true),
+        ]),
+      });
+      const send = () =>
+        request(app)
+          .post('/autofix-pr/watches')
+          .send({ workspaces: ['primary', 'linked'] });
+
+      const first = await send();
+      expect(first.status).toBe(200);
+      expect(first.body.workspaces).toMatchObject([
+        { workspace: 'primary', available: true, cloneKey: root },
+        { workspace: 'linked', available: true, cloneKey: root },
+      ]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(vouchSpy).toHaveBeenCalledTimes(1);
+
+      const second = await send();
+      expect(second.status).toBe(200);
+      expect(second.body.workspaces).toMatchObject([
+        { workspace: 'primary', available: true, cloneKey: root },
+        { workspace: 'linked', available: true, cloneKey: root },
+      ]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+      expect(vouchSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
   it('invalidates cached watches immediately on watch-file edits, worktree changes, worktreePath creation/removal, and TTL expiry', async () => {
     const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
     const vouchSpy = vi.spyOn(autofixPrState, 'vouchedScanRootsAsync');
@@ -1614,6 +1673,112 @@ describe('autofix-pr watch routes', () => {
     } finally {
       git(root, 'worktree', 'remove', '--force', linked);
       rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
+  // Paired arms on one fixture: the cacheable arm is the positive control that
+  // the module mock really observes `realpath`, so the refusal arm's empty
+  // assertion cannot pass vacuously if the interception ever stops working.
+  it.each([
+    { unobservable: false, cacheable: true, fanOut: true },
+    { unobservable: true, cacheable: false, fanOut: false },
+  ])(
+    'runs the realpath fan-out only when the scan is cacheable ($cacheable)',
+    async ({ unobservable, cacheable, fanOut }) => {
+      const linked = join(dirname(root), `${basename(root)}-uncacheable`);
+      git(root, 'worktree', 'add', '-q', '--detach', linked);
+      if (unobservable) {
+        // The refusal is produced by production, not stubbed: snapshotPath is
+        // recorded with followSymlinks: true, so a self-referential link makes
+        // statSigAsync raise ELOOP and runStatusAsync report cacheable: false.
+        // The state file is recorded via lstat, so a link there observes fine.
+        symlinkSync(paths.snapshotPath, paths.snapshotPath);
+      }
+      // Observe only — never rewrite the snapshot the route consumes.
+      const scanSpy = vi.spyOn(autofixPrStatus, 'runStatusAsync');
+      try {
+        realpathProbe.calls.length = 0;
+        const view = await listAutofixPrWatches(root);
+        expect(view.watches.map((w) => w.pr)).toEqual([7]);
+        const produced = await scanSpy.mock.results[0]?.value;
+        expect(produced?.cacheable).toBe(cacheable);
+        const sawLinked = realpathProbe.calls.some((p) => p === linked);
+        expect(sawLinked).toBe(fanOut);
+      } finally {
+        git(root, 'worktree', 'remove', '--force', linked);
+        rmSync(linked, { recursive: true, force: true });
+      }
+    },
+  );
+
+  // A sibling whose `.qwen/tmp` cannot be observed leaves the scan's tmp
+  // signatures unavailable; the listing still answers, but must not be cached.
+  it('refuses to cache a scan whose sibling tmp directory could not be observed', async () => {
+    const linked = join(dirname(root), `${basename(root)}-tmp-unobservable`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const linkedQwen = join(linked, '.qwen');
+    mkdirSync(linkedQwen, { recursive: true });
+    const linkedTmp = join(linkedQwen, 'tmp');
+    // statSigAsync(..., true) follows the link, so a self-reference raises ELOOP
+    // (a dangling link would only read as 'missing', which is observable).
+    symlinkSync(linkedTmp, linkedTmp);
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    try {
+      const first = await listAutofixPrWatches(root);
+      expect(first.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      const second = await listAutofixPrWatches(root);
+      expect(second.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      rmSync(linkedTmp, { force: true });
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
+  it('refuses to cache a scan whose primary worktree resolved to another clone mid-scan', async () => {
+    const otherClone = realpathSync(
+      mkdtempSync(join(tmpdir(), 'autofix-swap-clone-')),
+    );
+    git(otherClone, 'init', '--quiet');
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const origRunStatusAsync = autofixPrStatus.runStatusAsync;
+    const dotGit = join(root, '.git');
+    const held = join(root, '.git-swap-hold');
+    let swapped = false;
+    const restore = () => {
+      if (!swapped) return;
+      rmSync(dotGit, { force: true });
+      renameSync(held, dotGit);
+      swapped = false;
+    };
+    vi.spyOn(autofixPrStatus, 'runStatusAsync').mockImplementationOnce(
+      async (args) => {
+        const snapshot = await origRunStatusAsync(args);
+        // Swap clone identity while the scan is in flight: the store guard
+        // re-resolves the primary worktree after the scan and must refuse.
+        renameSync(dotGit, held);
+        writeFileSync(dotGit, `gitdir: ${join(otherClone, '.git')}\n`);
+        swapped = true;
+        return snapshot;
+      },
+    );
+    try {
+      const first = await listAutofixPrWatches(root);
+      expect(first.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      // Restore the original identity: a refused store shows up as a fresh
+      // scan here, whereas a wrongly stored entry would serve a cache hit.
+      restore();
+      const second = await listAutofixPrWatches(root);
+      expect(second.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      restore();
+      rmSync(otherClone, { recursive: true, force: true });
     }
   });
 });

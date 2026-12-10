@@ -59,19 +59,14 @@ export function isGitIgnorePaths(value: unknown): value is string[] {
     Array.isArray(value) &&
     value.length <= 256 &&
     value.every(
-      (entry: unknown) =>
-        typeof entry === 'string' &&
-        entry.length > 0 &&
-        entry.length <= 4096 &&
-        !entry.startsWith('/') &&
-        !/^[a-zA-Z]:/.test(entry) &&
-        !entry.includes('\\') &&
-        !entry.includes('\0') &&
-        !entry.split('/').some((part) => part === '..' || part === '.'),
+      (entry: unknown): entry is string =>
+        typeof entry === 'string' && isCacheableRelativePath(entry),
     )
   );
 }
 
+// Single predicate for both request validation and cache eligibility: a path the
+// route accepts must also be cacheable, or it would re-spawn git every request.
 function isCacheableRelativePath(entry: string): boolean {
   return (
     entry.length > 0 &&
