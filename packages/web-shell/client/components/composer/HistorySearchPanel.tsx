@@ -1,0 +1,259 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import {
+  useEffect,
+  useRef,
+  type ChangeEvent,
+  type CompositionEvent,
+  type KeyboardEvent,
+  type RefObject,
+} from 'react';
+import {
+  FREQUENT_INPUT_HISTORY_MIN_COUNT,
+  type InputHistoryMatchSection,
+  type RankedInputHistoryMatch,
+} from '@qwen-code/qwen-code-core/utils/input-history.js';
+import { CornerDownLeftIcon, PinIcon, Trash2Icon, XIcon } from 'lucide-react';
+import { useI18n } from '../../i18n';
+import styles from './HistorySearchPanel.module.css';
+
+export interface HistorySearchPanelProps {
+  isMobile: boolean;
+  disabled?: boolean;
+  sendDisabled?: boolean;
+  searchQuery: string;
+  searchMatches: readonly string[];
+  searchItems?: readonly RankedInputHistoryMatch[];
+  canManageHistory?: boolean;
+  searchActiveIndex: number;
+  searchInputRef: RefObject<HTMLInputElement | null>;
+  searchUiRef: RefObject<HTMLDivElement | null>;
+  onSearchInput: (event: ChangeEvent<HTMLInputElement>) => void;
+  onSearchCompositionEnd: (event: CompositionEvent<HTMLInputElement>) => void;
+  onSearchKeyDown: (event: KeyboardEvent<HTMLInputElement>) => void;
+  onClose: (restoreDraft: boolean, keepFocus?: boolean) => void;
+  onSelect: (text: string) => void;
+  onSend: (text: string) => void;
+  onTogglePin?: (text: string, pinned: boolean) => void;
+  onDelete?: (text: string) => void;
+}
+
+function sectionTitleKey(section: InputHistoryMatchSection) {
+  switch (section) {
+    case 'pinned':
+      return 'editor.historySection.pinned' as const;
+    case 'frequent':
+      return 'editor.historySection.frequent' as const;
+    case 'recent':
+      return 'editor.historySection.recent' as const;
+    case 'search':
+      return null;
+  }
+}
+
+export function HistorySearchPanel({
+  isMobile,
+  disabled = false,
+  sendDisabled = false,
+  searchQuery,
+  searchMatches,
+  searchItems,
+  canManageHistory = false,
+  searchActiveIndex,
+  searchInputRef,
+  searchUiRef,
+  onSearchInput,
+  onSearchCompositionEnd,
+  onSearchKeyDown,
+  onClose,
+  onSelect,
+  onSend,
+  onTogglePin,
+  onDelete,
+}: HistorySearchPanelProps) {
+  const { t } = useI18n();
+  const activeRowRef = useRef<HTMLDivElement | null>(null);
+
+  const items: readonly RankedInputHistoryMatch[] =
+    searchItems ??
+    searchMatches.map((text) => ({
+      item: { text, count: 1, lastUsedAt: 0 },
+      section: 'recent',
+    }));
+
+  const showSectionHeaders =
+    searchQuery.trim().length === 0 &&
+    items.some(
+      (entry) => entry.section === 'pinned' || entry.section === 'frequent',
+    );
+
+  useEffect(() => {
+    const node = activeRowRef.current;
+    if (node && typeof node.scrollIntoView === 'function') {
+      node.scrollIntoView({ block: 'nearest' });
+    }
+  }, [searchActiveIndex, items.length]);
+
+  let previousSection: InputHistoryMatchSection | null = null;
+
+  return (
+    <div
+      ref={searchUiRef}
+      className={`${styles.searchPanel} ${
+        isMobile ? styles.searchPanelMobile : ''
+      }`}
+      data-web-shell-composer-history-panel
+      onMouseDown={(event) => event.stopPropagation()}
+      onClick={(event) => event.stopPropagation()}
+    >
+      <div className={styles.searchBar}>
+        <span className={styles.searchLabel}>
+          {t(isMobile ? 'composerMobile.history' : 'editor.searchLabel')}
+        </span>
+        <input
+          ref={searchInputRef}
+          className={styles.searchInput}
+          data-web-shell-composer-history-search
+          autoCapitalize="off"
+          autoCorrect="off"
+          spellCheck={false}
+          enterKeyHint="search"
+          value={searchQuery}
+          onChange={onSearchInput}
+          onCompositionEnd={onSearchCompositionEnd}
+          onKeyDown={onSearchKeyDown}
+          placeholder={t('editor.searchPlaceholder')}
+        />
+        {isMobile && (
+          <button
+            type="button"
+            className={styles.closeBtn}
+            aria-label={t('common.close')}
+            onMouseDown={(event) => event.preventDefault()}
+            onClick={() => onClose(true)}
+          >
+            <XIcon />
+          </button>
+        )}
+      </div>
+      {items.length > 0 ? (
+        <div className={styles.searchResults}>
+          {items.map((entry, matchIndex) => {
+            const isActive = matchIndex === searchActiveIndex;
+            const headerKey =
+              showSectionHeaders && entry.section !== previousSection
+                ? sectionTitleKey(entry.section)
+                : null;
+            previousSection = entry.section;
+            const isPinned = entry.item.pinned === true;
+
+            return (
+              <div key={entry.item.text}>
+                {headerKey && (
+                  <div
+                    className={styles.sectionHeader}
+                    data-web-shell-history-section={entry.section}
+                  >
+                    {t(headerKey)}
+                  </div>
+                )}
+                <div
+                  ref={isActive ? activeRowRef : undefined}
+                  className={`${styles.searchResultRow} ${
+                    isActive ? styles.searchResultRowActive : ''
+                  }`}
+                  data-web-shell-history-row
+                  data-pinned={isPinned ? 'true' : undefined}
+                >
+                  <button
+                    type="button"
+                    className={`${styles.searchResult} ${
+                      isActive ? styles.searchResultActive : ''
+                    }`}
+                    onMouseDown={(event) => event.preventDefault()}
+                    onClick={() => onSelect(entry.item.text)}
+                  >
+                    <span className={styles.searchResultMarker}>
+                      {isActive ? '›' : ''}
+                    </span>
+                    <span className={styles.searchResultText}>
+                      {entry.item.text}
+                    </span>
+                    {entry.item.count >= FREQUENT_INPUT_HISTORY_MIN_COUNT && (
+                      <span
+                        className={styles.searchResultCount}
+                        data-web-shell-history-count={entry.item.count}
+                      >
+                        ×{entry.item.count}
+                      </span>
+                    )}
+                  </button>
+                  <div className={styles.searchResultActions}>
+                    {canManageHistory && onTogglePin && (
+                      <button
+                        type="button"
+                        className={`${styles.rowActionBtn} ${
+                          isPinned ? styles.rowActionBtnPinned : ''
+                        }`}
+                        data-web-shell-history-pin
+                        aria-label={t(
+                          isPinned
+                            ? 'editor.historyUnpin'
+                            : 'editor.historyPin',
+                        )}
+                        title={t(
+                          isPinned
+                            ? 'editor.historyUnpin'
+                            : 'editor.historyPin',
+                        )}
+                        aria-pressed={isPinned}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => onTogglePin(entry.item.text, !isPinned)}
+                      >
+                        <PinIcon aria-hidden="true" />
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={`${styles.rowActionBtn} ${styles.rowActionSendBtn}`}
+                      data-web-shell-history-send
+                      disabled={disabled || sendDisabled}
+                      aria-label={t('editor.historySend')}
+                      title={t('editor.historySend')}
+                      onMouseDown={(event) => event.preventDefault()}
+                      onClick={() => onSend(entry.item.text)}
+                    >
+                      <CornerDownLeftIcon aria-hidden="true" />
+                    </button>
+                    {canManageHistory && onDelete && (
+                      <button
+                        type="button"
+                        className={`${styles.rowActionBtn} ${styles.rowActionDeleteBtn}`}
+                        data-web-shell-history-delete
+                        aria-label={t('editor.historyDelete')}
+                        title={t('editor.historyDelete')}
+                        onMouseDown={(event) => event.preventDefault()}
+                        onClick={() => onDelete(entry.item.text)}
+                      >
+                        <Trash2Icon aria-hidden="true" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              </div>
+            );
+          })}
+        </div>
+      ) : (
+        <div className={styles.searchEmpty}>{t('editor.noHistory')}</div>
+      )}
+      {!isMobile && (
+        <div className={styles.searchHint}>{t('editor.searchHint')}</div>
+      )}
+    </div>
+  );
+}

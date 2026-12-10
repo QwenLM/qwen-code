@@ -2,13 +2,29 @@ import { useCallback, useEffect, useRef } from 'react';
 import {
   MAX_INPUT_HISTORY_ENTRIES,
   MAX_INPUT_HISTORY_ENTRY_CHARS,
+  MAX_PINNED_INPUT_HISTORY_ENTRIES,
+  pruneInputHistoryItems,
+  rankInputHistoryMatches,
+  type InputHistoryItem,
+  type RankedInputHistoryMatch,
+  type RankInputHistoryOptions,
 } from '@qwen-code/qwen-code-core/utils/input-history.js';
 
 const DEFAULT_STORAGE_KEY = 'qwen-web-shell-history';
 const DEFAULT_SHELL_STORAGE_KEY = 'qwen-web-shell-command-history';
 const MAX_HISTORY = MAX_INPUT_HISTORY_ENTRIES;
+const MAX_TOTAL_WITH_PINS = MAX_HISTORY + MAX_PINNED_INPUT_HISTORY_ENTRIES;
 const MAX_PENDING_REMOTE_ENTRIES = MAX_HISTORY;
 const MAX_MISSED_SNAPSHOTS = 2;
+
+export interface InputHistoryEntryMeta {
+  count: number;
+  lastUsedAt: number;
+  pinned?: boolean;
+  pinnedAt?: number;
+}
+
+type InputHistoryMetaMap = Record<string, InputHistoryEntryMeta>;
 
 export function getPromptHistoryStorageKey(workspaceCwd?: string): string {
   return workspaceCwd
@@ -111,6 +127,213 @@ function getRemoteSourceStorageKey(storageKey: string): string {
   return `${storageKey}:remote-source`;
 }
 
+function getMetaStorageKey(storageKey: string): string {
+  return `${storageKey}:meta`;
+}
+
+function sanitizeMetaEntry(raw: unknown): InputHistoryEntryMeta | null {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const candidate = raw as Record<string, unknown>;
+  const rawCount = candidate['count'];
+  const count =
+    typeof rawCount === 'number' && Number.isFinite(rawCount) && rawCount >= 1
+      ? Math.floor(rawCount)
+      : 1;
+  const rawLastUsedAt = candidate['lastUsedAt'];
+  const lastUsedAt =
+    typeof rawLastUsedAt === 'number' &&
+    Number.isFinite(rawLastUsedAt) &&
+    rawLastUsedAt >= 0
+      ? Math.floor(rawLastUsedAt)
+      : 0;
+  const pinned = candidate['pinned'] === true;
+  const rawPinnedAt = candidate['pinnedAt'];
+  const pinnedAt =
+    pinned &&
+    typeof rawPinnedAt === 'number' &&
+    Number.isFinite(rawPinnedAt) &&
+    rawPinnedAt >= 0
+      ? Math.floor(rawPinnedAt)
+      : undefined;
+  return {
+    count,
+    lastUsedAt,
+    ...(pinned ? { pinned: true } : {}),
+    ...(pinnedAt !== undefined ? { pinnedAt } : {}),
+  };
+}
+
+function readMeta(storageKey: string): InputHistoryMetaMap | null {
+  try {
+    const raw = localStorage.getItem(getMetaStorageKey(storageKey));
+    if (!raw) return {};
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    const out: InputHistoryMetaMap = {};
+    for (const [key, value] of Object.entries(
+      parsed as Record<string, unknown>,
+    )) {
+      const trimmed = key.trim();
+      if (
+        trimmed.length === 0 ||
+        trimmed.length > MAX_INPUT_HISTORY_ENTRY_CHARS
+      ) {
+        continue;
+      }
+      const meta = sanitizeMetaEntry(value);
+      if (meta) out[trimmed] = meta;
+    }
+    return out;
+  } catch {
+    return null;
+  }
+}
+
+function loadMeta(
+  storageKey: string,
+  fallbackStorageKey?: string,
+): InputHistoryMetaMap | null {
+  const history = readHistory(storageKey);
+  if (history?.length === 0 && fallbackStorageKey) {
+    return readMeta(fallbackStorageKey);
+  }
+  return readMeta(storageKey);
+}
+
+function saveMeta(storageKey: string, meta: InputHistoryMetaMap): boolean {
+  try {
+    if (Object.keys(meta).length === 0) {
+      localStorage.removeItem(getMetaStorageKey(storageKey));
+      return true;
+    }
+    localStorage.setItem(getMetaStorageKey(storageKey), JSON.stringify(meta));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function metaMapsEqual(
+  a: InputHistoryMetaMap,
+  b: InputHistoryMetaMap,
+): boolean {
+  const aKeys = Object.keys(a);
+  const bKeys = Object.keys(b);
+  if (aKeys.length !== bKeys.length) return false;
+  for (const key of aKeys) {
+    const left = a[key];
+    const right = b[key];
+    if (!left || !right) return false;
+    if (
+      left.count !== right.count ||
+      left.lastUsedAt !== right.lastUsedAt ||
+      (left.pinned === true) !== (right.pinned === true) ||
+      left.pinnedAt !== right.pinnedAt
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function buildItemsFromEntriesAndMeta(
+  entries: readonly string[],
+  meta: InputHistoryMetaMap,
+): InputHistoryItem[] {
+  const seen = new Set<string>();
+  const newestFirst: InputHistoryItem[] = [];
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const raw = entries[i];
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (
+      trimmed.length === 0 ||
+      trimmed.length > MAX_INPUT_HISTORY_ENTRY_CHARS ||
+      seen.has(trimmed)
+    ) {
+      continue;
+    }
+    seen.add(trimmed);
+    const info = meta[trimmed];
+    newestFirst.push({
+      text: trimmed,
+      count: info?.count ?? 1,
+      lastUsedAt: info?.lastUsedAt ?? 0,
+      ...(info?.pinned ? { pinned: true } : {}),
+      ...(info?.pinned && info.pinnedAt !== undefined
+        ? { pinnedAt: info.pinnedAt }
+        : {}),
+    });
+  }
+  newestFirst.reverse();
+
+  // Keep any pinned items stored in meta even if the bounded string[] dropped them.
+  const extras: InputHistoryItem[] = [];
+  for (const [text, info] of Object.entries(meta)) {
+    if (info.pinned !== true || seen.has(text)) continue;
+    seen.add(text);
+    extras.push({
+      text,
+      count: info.count,
+      lastUsedAt: info.lastUsedAt,
+      pinned: true,
+      ...(info.pinnedAt !== undefined ? { pinnedAt: info.pinnedAt } : {}),
+    });
+  }
+  return extras.length > 0 ? [...extras, ...newestFirst] : newestFirst;
+}
+
+function pruneEntriesWithMeta(
+  entries: readonly string[],
+  meta: InputHistoryMetaMap,
+  now: number,
+): { entries: string[]; meta: InputHistoryMetaMap } {
+  const items = buildItemsFromEntriesAndMeta(entries, meta);
+  const prunedItems = pruneInputHistoryItems(items, now, MAX_HISTORY);
+  const keptTextSet = new Set(prunedItems.map((item) => item.text));
+  const keptPinnedSet = new Set(
+    prunedItems.filter((item) => item.pinned).map((item) => item.text),
+  );
+
+  // Preserve original entries ordering for kept items while keeping existing
+  // string[] expectations intact when there are no duplicates or pinned items.
+  const nextEntries: string[] = [];
+  const emitted = new Set<string>();
+  for (let i = entries.length - 1; i >= 0; i--) {
+    const raw = entries[i]!;
+    const trimmed = raw.trim();
+    if (!keptTextSet.has(trimmed) || emitted.has(trimmed)) continue;
+    emitted.add(trimmed);
+    nextEntries.push(raw);
+  }
+  nextEntries.reverse();
+  for (const item of prunedItems) {
+    if (!emitted.has(item.text)) {
+      emitted.add(item.text);
+      nextEntries.unshift(item.text);
+    }
+  }
+
+  const nextMeta: InputHistoryMetaMap = {};
+  for (const item of prunedItems) {
+    const existing = meta[item.text];
+    if (existing) {
+      nextMeta[item.text] = {
+        count: existing.count,
+        lastUsedAt: existing.lastUsedAt,
+        ...(keptPinnedSet.has(item.text) ? { pinned: true } : {}),
+        ...(keptPinnedSet.has(item.text) && existing.pinnedAt !== undefined
+          ? { pinnedAt: existing.pinnedAt }
+          : {}),
+      };
+    }
+  }
+
+  return { entries: nextEntries, meta: nextMeta };
+}
+
 function loadRemoteSource(storageKey: string): Set<string> | null {
   const sourceKey = getRemoteSourceStorageKey(storageKey);
   try {
@@ -202,11 +425,15 @@ function loadHistory(
     : history;
 }
 
-function saveHistory(storageKey: string, history: string[]) {
+function saveHistory(
+  storageKey: string,
+  history: string[],
+  maxEntries = MAX_HISTORY,
+) {
   try {
     localStorage.setItem(
       storageKey,
-      JSON.stringify(history.slice(-MAX_HISTORY)),
+      JSON.stringify(history.slice(-maxEntries)),
     );
     return true;
   } catch {
@@ -215,21 +442,55 @@ function saveHistory(storageKey: string, history: string[]) {
   }
 }
 
+function recordMetaUsage(
+  meta: InputHistoryMetaMap,
+  text: string,
+  now: number,
+): InputHistoryMetaMap {
+  const trimmed = text.trim();
+  if (trimmed.length === 0 || trimmed.length > MAX_INPUT_HISTORY_ENTRY_CHARS) {
+    return meta;
+  }
+  const previous = meta[trimmed];
+  return {
+    ...meta,
+    [trimmed]: {
+      count: (previous?.count ?? 0) + 1,
+      lastUsedAt: now,
+      ...(previous?.pinned ? { pinned: true } : {}),
+      ...(previous?.pinned && previous.pinnedAt !== undefined
+        ? { pinnedAt: previous.pinnedAt }
+        : {}),
+    },
+  };
+}
+
 export function pushInputHistoryEntry(
   storageKey: string,
   text: string,
   fallbackStorageKey?: string,
+  now = Date.now(),
 ): void {
   const history = loadHistory(storageKey, fallbackStorageKey) ?? [];
+  const meta = recordMetaUsage(
+    loadMeta(storageKey, fallbackStorageKey) ?? {},
+    text,
+    now,
+  );
   if (history[history.length - 1] === text) {
     if (fallbackStorageKey && readHistory(storageKey)?.length === 0) {
-      saveHistory(storageKey, history);
+      saveHistory(storageKey, history, MAX_TOTAL_WITH_PINS);
     }
+    saveMeta(storageKey, meta);
     return;
   }
   history.push(text);
-  if (history.length > MAX_HISTORY) history.shift();
-  saveHistory(storageKey, history);
+  const pruned =
+    history.length > MAX_HISTORY
+      ? pruneEntriesWithMeta(history, meta, now)
+      : { entries: history, meta };
+  saveHistory(storageKey, pruned.entries, MAX_TOTAL_WITH_PINS);
+  saveMeta(storageKey, pruned.meta);
 }
 
 export function useInputHistory(
@@ -244,12 +505,14 @@ export function useInputHistory(
   storageKeyRef.current = storageKey;
   fallbackStorageKeyRef.current = fallbackStorageKey;
   const historyRef = useRef<string[]>([]);
+  const metaRef = useRef<InputHistoryMetaMap>({});
   const historyLoadedRef = useRef(false);
   const unsavedHistoryRef = useRef(false);
   const pendingRemoteEntriesRef = useRef<PendingRemoteEntry[]>([]);
   const remoteSourceRef = useRef<Set<string> | null>(null);
   if (!historyLoadedRef.current) {
     historyRef.current = loadHistory(storageKey, fallbackStorageKey) ?? [];
+    metaRef.current = loadMeta(storageKey, fallbackStorageKey) ?? {};
     pendingRemoteEntriesRef.current = loadPendingRemoteHistory(storageKey);
     remoteSourceRef.current = loadRemoteSource(storageKey);
     historyLoadedRef.current = true;
@@ -272,6 +535,7 @@ export function useInputHistory(
     loadedStorageKeyRef.current = storageKey;
     loadedFallbackStorageKeyRef.current = fallbackStorageKey;
     historyRef.current = loadHistory(storageKey, fallbackStorageKey) ?? [];
+    metaRef.current = loadMeta(storageKey, fallbackStorageKey) ?? {};
     unsavedHistoryRef.current = false;
     indexRef.current = -1;
     draftRef.current = '';
@@ -290,11 +554,21 @@ export function useInputHistory(
     );
   }, []);
 
+  const readCurrentMeta = useCallback(() => {
+    if (unsavedHistoryRef.current) return metaRef.current;
+    return (
+      loadMeta(storageKeyRef.current, fallbackStorageKeyRef.current) ??
+      metaRef.current
+    );
+  }, []);
+
   const getMutationVersion = useCallback(() => mutationVersionRef.current, []);
 
   const push = useCallback(
     (text: string, { keepLocalOnRemoteMiss = false } = {}) => {
+      const now = Date.now();
       const h = readCurrentHistory();
+      const nextMeta = recordMetaUsage(readCurrentMeta(), text, now);
       mutationVersionRef.current++;
       if (remoteHistoryEnabledRef.current) {
         const normalized = text.trim();
@@ -330,22 +604,136 @@ export function useInputHistory(
         );
       }
       if (h[h.length - 1] === text) {
+        metaRef.current = nextMeta;
         if (
           unsavedHistoryRef.current ||
           (fallbackStorageKeyRef.current &&
             readHistory(storageKeyRef.current)?.length === 0)
         ) {
-          unsavedHistoryRef.current = !saveHistory(storageKeyRef.current, h);
+          unsavedHistoryRef.current = !saveHistory(
+            storageKeyRef.current,
+            h,
+            MAX_TOTAL_WITH_PINS,
+          );
         }
+        saveMeta(storageKeyRef.current, nextMeta);
         return;
       }
-      historyRef.current = h;
       h.push(text);
-      if (h.length > MAX_HISTORY) h.shift();
-      unsavedHistoryRef.current = !saveHistory(storageKeyRef.current, h);
+      const pruned =
+        h.length > MAX_HISTORY
+          ? pruneEntriesWithMeta(h, nextMeta, now)
+          : { entries: h, meta: nextMeta };
+      historyRef.current = pruned.entries;
+      metaRef.current = pruned.meta;
+      unsavedHistoryRef.current = !saveHistory(
+        storageKeyRef.current,
+        pruned.entries,
+        MAX_TOTAL_WITH_PINS,
+      );
+      saveMeta(storageKeyRef.current, pruned.meta);
       indexRef.current = -1;
     },
-    [readCurrentHistory],
+    [readCurrentHistory, readCurrentMeta],
+  );
+
+  const setPinned = useCallback(
+    (text: string, pinned: boolean, now = Date.now()): boolean => {
+      const trimmed = text.trim();
+      if (
+        trimmed.length === 0 ||
+        trimmed.length > MAX_INPUT_HISTORY_ENTRY_CHARS
+      ) {
+        return false;
+      }
+      const h = readCurrentHistory().slice();
+      const currentMeta = readCurrentMeta();
+      const existing = currentMeta[trimmed];
+      const nextMeta: InputHistoryMetaMap = { ...currentMeta };
+
+      if (pinned) {
+        nextMeta[trimmed] = {
+          count: existing?.count ?? 1,
+          lastUsedAt: existing?.lastUsedAt ?? now,
+          pinned: true,
+          pinnedAt: now,
+        };
+        if (!h.some((entry) => entry.trim() === trimmed)) {
+          h.push(trimmed);
+        }
+      } else {
+        if (!existing?.pinned) return false;
+        nextMeta[trimmed] = {
+          count: existing.count,
+          lastUsedAt: existing.lastUsedAt,
+        };
+      }
+
+      mutationVersionRef.current++;
+      const pruned = pruneEntriesWithMeta(h, nextMeta, now);
+      historyRef.current = pruned.entries;
+      metaRef.current = pruned.meta;
+      unsavedHistoryRef.current = !saveHistory(
+        storageKeyRef.current,
+        pruned.entries,
+        MAX_TOTAL_WITH_PINS,
+      );
+      saveMeta(storageKeyRef.current, pruned.meta);
+      return true;
+    },
+    [readCurrentHistory, readCurrentMeta],
+  );
+
+  const remove = useCallback(
+    (text: string): boolean => {
+      const trimmed = text.trim();
+      if (trimmed.length === 0) return false;
+      const current = readCurrentHistory();
+      const currentMeta = readCurrentMeta();
+      const nextEntries = current.filter((entry) => entry.trim() !== trimmed);
+      const hadMeta = Object.prototype.hasOwnProperty.call(
+        currentMeta,
+        trimmed,
+      );
+      if (nextEntries.length === current.length && !hadMeta) {
+        return false;
+      }
+
+      mutationVersionRef.current++;
+      const nextMeta: InputHistoryMetaMap = { ...currentMeta };
+      delete nextMeta[trimmed];
+
+      if (pendingRemoteEntriesRef.current.length > 0) {
+        pendingRemoteEntriesRef.current =
+          pendingRemoteEntriesRef.current.filter(
+            (entry) => entry.text.trim() !== trimmed,
+          );
+        savePendingRemoteHistory(
+          storageKeyRef.current,
+          pendingRemoteEntriesRef.current,
+        );
+      }
+      if (remoteSourceRef.current?.delete(trimmed)) {
+        saveHistory(
+          getRemoteSourceStorageKey(storageKeyRef.current),
+          [...remoteSourceRef.current],
+          MAX_TOTAL_WITH_PINS,
+        );
+      }
+
+      historyRef.current = nextEntries;
+      metaRef.current = nextMeta;
+      indexRef.current = -1;
+      searchIndexRef.current = -1;
+      unsavedHistoryRef.current = !saveHistory(
+        storageKeyRef.current,
+        nextEntries,
+        MAX_TOTAL_WITH_PINS,
+      );
+      saveMeta(storageKeyRef.current, nextMeta);
+      return true;
+    },
+    [readCurrentHistory, readCurrentMeta],
   );
 
   const applyRemoteEntries = useCallback(
@@ -353,6 +741,7 @@ export function useInputHistory(
       remoteEntries: readonly string[],
       expectedMutationVersion?: number,
       remoteRevision?: string,
+      remoteItems?: readonly InputHistoryItem[],
     ): boolean => {
       if (
         expectedMutationVersion !== undefined &&
@@ -361,6 +750,7 @@ export function useInputHistory(
         return false;
       }
       const current = readCurrentHistory();
+      const currentMeta = readCurrentMeta();
       const normalizedRevision =
         typeof remoteRevision === 'string' ? remoteRevision.trim() : undefined;
       if (normalizedRevision) {
@@ -426,7 +816,22 @@ export function useInputHistory(
             !previouslyPendingSet.has(entry.trim())) ||
           preservedLocalExpired.has(entry.trim()),
       );
-      const merged = [
+
+      // Preserve exact chronological order for entries inside the recent
+      // MAX_HISTORY window; only prepend older authoritative pinned entries
+      // that would otherwise be sliced off beyond MAX_HISTORY.
+      const remotePinnedTexts = new Set<string>();
+      const remoteMetaByText = new Map<string, InputHistoryItem>();
+      if (remoteItems) {
+        for (const item of remoteItems) {
+          remoteMetaByText.set(item.text, item);
+          if (item.pinned === true) {
+            remotePinnedTexts.add(item.text);
+          }
+        }
+      }
+
+      let merged = [
         ...mergeRemoteInputHistory(
           beforeMerge,
           remoteEntries,
@@ -436,28 +841,93 @@ export function useInputHistory(
         ),
         ...pending.map((entry) => entry.text),
       ].slice(-MAX_HISTORY);
+
+      if (remotePinnedTexts.size > 0) {
+        const mergedSet = new Set(merged.map((entry) => entry.trim()));
+        const missingPinned = remoteEntries.filter(
+          (entry) =>
+            remotePinnedTexts.has(entry) && !mergedSet.has(entry.trim()),
+        );
+        if (missingPinned.length > 0) {
+          merged = [...missingPinned, ...merged].slice(-MAX_TOTAL_WITH_PINS);
+        }
+      }
+
+      // Build authoritative metadata map for retained entries.
+      const pendingTextSet = new Set(pending.map((entry) => entry.text));
+      const mergedTrimmedSet = new Set(merged.map((entry) => entry.trim()));
+      const nextMeta: InputHistoryMetaMap = {};
+      if (remoteItems) {
+        for (const text of mergedTrimmedSet) {
+          const remoteItem = remoteMetaByText.get(text);
+          const localInfo = currentMeta[text];
+          if (remoteItem) {
+            const count =
+              pendingTextSet.has(text) && localInfo
+                ? Math.max(remoteItem.count, localInfo.count)
+                : remoteItem.count;
+            const lastUsedAt =
+              pendingTextSet.has(text) && localInfo
+                ? Math.max(remoteItem.lastUsedAt, localInfo.lastUsedAt)
+                : remoteItem.lastUsedAt;
+            nextMeta[text] = {
+              count,
+              lastUsedAt,
+              ...(remoteItem.pinned ? { pinned: true } : {}),
+              ...(remoteItem.pinned && remoteItem.pinnedAt !== undefined
+                ? { pinnedAt: remoteItem.pinnedAt }
+                : {}),
+            };
+          } else if (localInfo) {
+            nextMeta[text] = localInfo;
+          }
+        }
+      } else {
+        for (const [text, localInfo] of Object.entries(currentMeta)) {
+          if (mergedTrimmedSet.has(text)) {
+            nextMeta[text] = localInfo;
+          } else if (localInfo.pinned === true) {
+            // Preserve local pins when syncing against legacy v1 daemons.
+            nextMeta[text] = localInfo;
+            merged = [text, ...merged].slice(-MAX_TOTAL_WITH_PINS);
+            mergedTrimmedSet.add(text);
+          }
+        }
+      }
+
       // Remember only remote entries that survived into this bounded merged
       // window. Older entries evicted by the daemon must not become local-only.
       remoteSourceRef.current = new Set(
         remoteEntries.filter((entry) => merged.includes(entry)),
       );
-      saveHistory(getRemoteSourceStorageKey(storageKeyRef.current), [
-        ...remoteSourceRef.current,
-      ]);
-      if (
+      saveHistory(
+        getRemoteSourceStorageKey(storageKeyRef.current),
+        [...remoteSourceRef.current],
+        MAX_TOTAL_WITH_PINS,
+      );
+
+      const entriesUnchanged =
         merged.length === current.length &&
-        merged.every((entry, idx) => entry === current[idx])
-      ) {
+        merged.every((entry, idx) => entry === current[idx]);
+      const metaUnchanged = metaMapsEqual(currentMeta, nextMeta);
+      if (entriesUnchanged && metaUnchanged) {
         return false;
       }
-      const saved = saveHistory(storageKeyRef.current, merged);
+
+      const saved = saveHistory(
+        storageKeyRef.current,
+        merged,
+        MAX_TOTAL_WITH_PINS,
+      );
+      saveMeta(storageKeyRef.current, nextMeta);
       unsavedHistoryRef.current = !saved;
+      metaRef.current = nextMeta;
       if (indexRef.current === -1 || !saved) {
         historyRef.current = merged;
       }
       return true;
     },
-    [readCurrentHistory],
+    [readCurrentHistory, readCurrentMeta],
   );
 
   const navigateUp = useCallback(
@@ -552,6 +1022,23 @@ export function useInputHistory(
     [readCurrentHistory],
   );
 
+  const getItems = useCallback((): InputHistoryItem[] => {
+    return buildItemsFromEntriesAndMeta(
+      readCurrentHistory(),
+      readCurrentMeta(),
+    );
+  }, [readCurrentHistory, readCurrentMeta]);
+
+  const getRankedMatches = useCallback(
+    (
+      query: string,
+      options?: RankInputHistoryOptions,
+    ): RankedInputHistoryMatch[] => {
+      return rankInputHistoryMatches(getItems(), query, options);
+    },
+    [getItems],
+  );
+
   const getLastEntry = useCallback(
     (filter?: (entry: string) => boolean): string | null => {
       const h = readCurrentHistory();
@@ -570,6 +1057,8 @@ export function useInputHistory(
 
   return {
     push,
+    setPinned,
+    remove,
     applyRemoteEntries,
     getMutationVersion,
     navigateUp,
@@ -579,6 +1068,8 @@ export function useInputHistory(
     reset,
     searchReverse,
     getReverseMatches,
+    getItems,
+    getRankedMatches,
     getLastEntry,
     resetSearch,
   };

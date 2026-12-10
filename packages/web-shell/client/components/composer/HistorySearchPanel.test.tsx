@@ -1,0 +1,207 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act, createRef } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import type { RankedInputHistoryMatch } from '@qwen-code/qwen-code-core/utils/input-history.js';
+import { I18nProvider } from '../../i18n';
+import {
+  HistorySearchPanel,
+  type HistorySearchPanelProps,
+} from './HistorySearchPanel';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+let container: HTMLDivElement | null = null;
+let root: Root | null = null;
+
+function mount(overrides: Partial<HistorySearchPanelProps> = {}) {
+  if (!container) {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  }
+  const props: HistorySearchPanelProps = {
+    isMobile: false,
+    searchQuery: '',
+    searchMatches: [],
+    searchItems: [],
+    canManageHistory: true,
+    searchActiveIndex: 0,
+    searchInputRef: createRef<HTMLInputElement>(),
+    searchUiRef: createRef<HTMLDivElement>(),
+    onSearchInput: vi.fn(),
+    onSearchCompositionEnd: vi.fn(),
+    onSearchKeyDown: vi.fn(),
+    onClose: vi.fn(),
+    onSelect: vi.fn(),
+    onSend: vi.fn(),
+    onTogglePin: vi.fn(),
+    onDelete: vi.fn(),
+    ...overrides,
+  };
+  act(() => {
+    root!.render(
+      <I18nProvider language="en">
+        <HistorySearchPanel {...props} />
+      </I18nProvider>,
+    );
+  });
+  return props;
+}
+
+afterEach(() => {
+  act(() => root?.unmount());
+  root = null;
+  container?.remove();
+  container = null;
+});
+
+describe('HistorySearchPanel', () => {
+  it('renders Pinned, Frequent, and Recent sections with count badges and preserves DOM contracts', () => {
+    const searchItems: RankedInputHistoryMatch[] = [
+      {
+        item: {
+          text: 'handle ci failures',
+          count: 8,
+          lastUsedAt: 3000,
+          pinned: true,
+          pinnedAt: 3000,
+        },
+        section: 'pinned',
+      },
+      {
+        item: { text: 'run typecheck', count: 4, lastUsedAt: 2000 },
+        section: 'frequent',
+      },
+      {
+        item: { text: 'one-off question', count: 1, lastUsedAt: 1000 },
+        section: 'recent',
+      },
+    ];
+
+    const props = mount({
+      searchItems,
+      searchMatches: searchItems.map((entry) => entry.item.text),
+    });
+
+    // Panel sits two levels above the search input (existing smoke E2E contract).
+    const input = container!.querySelector(
+      '[data-web-shell-composer-history-search]',
+    )!;
+    expect(input.parentElement?.parentElement).toBe(
+      container!.querySelector('[data-web-shell-composer-history-panel]'),
+    );
+
+    // Section headers appear in order.
+    const sections = Array.from(
+      container!.querySelectorAll('[data-web-shell-history-section]'),
+    ).map((el) => el.getAttribute('data-web-shell-history-section'));
+    expect(sections).toEqual(['pinned', 'frequent', 'recent']);
+
+    // Primary row buttons are the only buttons containing spans, with text in span:nth-child(2).
+    const primaryButtons = Array.from(
+      container!.querySelectorAll('button'),
+    ).filter((btn) => btn.querySelector('span') !== null);
+    expect(primaryButtons).toHaveLength(3);
+    expect(
+      primaryButtons.map(
+        (btn) => btn.querySelector(':scope > span:nth-child(2)')?.textContent,
+      ),
+    ).toEqual(['handle ci failures', 'run typecheck', 'one-off question']);
+
+    // Count badges appear only for count >= 2.
+    expect(
+      Array.from(
+        container!.querySelectorAll('[data-web-shell-history-count]'),
+      ).map((el) => el.textContent),
+    ).toEqual(['×8', '×4']);
+
+    // Clicking primary button selects for edit; trailing send button sends immediately.
+    act(() => primaryButtons[1]!.click());
+    expect(props.onSelect).toHaveBeenCalledWith('run typecheck');
+
+    const sendButtons = container!.querySelectorAll<HTMLButtonElement>(
+      '[data-web-shell-history-send]',
+    );
+    act(() => sendButtons[0]!.click());
+    expect(props.onSend).toHaveBeenCalledWith('handle ci failures');
+
+    // Pin toggle passes negated pinned state; delete passes entry text.
+    const pinButtons = container!.querySelectorAll<HTMLButtonElement>(
+      '[data-web-shell-history-pin]',
+    );
+    expect(pinButtons[0]!.getAttribute('aria-pressed')).toBe('true');
+    expect(pinButtons[1]!.getAttribute('aria-pressed')).toBe('false');
+    act(() => pinButtons[0]!.click());
+    expect(props.onTogglePin).toHaveBeenCalledWith('handle ci failures', false);
+    act(() => pinButtons[1]!.click());
+    expect(props.onTogglePin).toHaveBeenCalledWith('run typecheck', true);
+
+    const deleteButtons = container!.querySelectorAll<HTMLButtonElement>(
+      '[data-web-shell-history-delete]',
+    );
+    act(() => deleteButtons[2]!.click());
+    expect(props.onDelete).toHaveBeenCalledWith('one-off question');
+  });
+
+  it('omits section headers when only recent entries exist and hides pin/delete when canManageHistory is false', () => {
+    const searchItems: RankedInputHistoryMatch[] = [
+      {
+        item: { text: 'git status', count: 1, lastUsedAt: 1000 },
+        section: 'recent',
+      },
+    ];
+    mount({
+      searchItems,
+      searchMatches: ['git status'],
+      canManageHistory: false,
+    });
+
+    expect(
+      container!.querySelectorAll('[data-web-shell-history-section]'),
+    ).toHaveLength(0);
+    expect(
+      container!.querySelectorAll('[data-web-shell-history-pin]'),
+    ).toHaveLength(0);
+    expect(
+      container!.querySelectorAll('[data-web-shell-history-delete]'),
+    ).toHaveLength(0);
+    expect(
+      container!.querySelectorAll('[data-web-shell-history-send]'),
+    ).toHaveLength(1);
+  });
+
+  it('prevents mousedown default on trailing action buttons to avoid focus-loss layout shift', () => {
+    const searchItems: RankedInputHistoryMatch[] = [
+      {
+        item: { text: 'deploy staging', count: 2, lastUsedAt: 1000 },
+        section: 'frequent',
+      },
+    ];
+    mount({
+      isMobile: true,
+      searchItems,
+      searchMatches: ['deploy staging'],
+    });
+
+    for (const selector of [
+      '[data-web-shell-history-pin]',
+      '[data-web-shell-history-send]',
+      '[data-web-shell-history-delete]',
+    ]) {
+      const btn = container!.querySelector<HTMLButtonElement>(selector)!;
+      const event = new MouseEvent('mousedown', {
+        bubbles: true,
+        cancelable: true,
+      });
+      btn.dispatchEvent(event);
+      expect(event.defaultPrevented).toBe(true);
+    }
+  });
+});

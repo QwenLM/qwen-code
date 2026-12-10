@@ -44,6 +44,8 @@ let currentWorkspace:
       actions?: {
         loadInputHistory?: ReturnType<typeof vi.fn>;
         recordInputHistory?: ReturnType<typeof vi.fn>;
+        setInputHistoryPinned?: ReturnType<typeof vi.fn>;
+        deleteInputHistoryEntry?: ReturnType<typeof vi.fn>;
       };
       client: {
         workspaceByCwd: ReturnType<typeof vi.fn>;
@@ -1130,5 +1132,164 @@ describe('useComposerCore cross-device input history sync', () => {
       responses[4]({ notModified: true, kind: 'prompt' });
       await Promise.resolve();
     });
+  });
+
+  it('syncs pin/unpin/delete via daemon when workspace_input_history_metadata is advertised and ignores stale GETs', async () => {
+    let resolveStaleGet!: (res: DaemonInputHistoryResult) => void;
+    const loadInputHistory = vi
+      .fn()
+      .mockResolvedValueOnce({
+        notModified: false,
+        kind: 'prompt',
+        entries: ['older', 'newer'],
+        items: [
+          { text: 'older', count: 3, lastUsedAt: 1000 },
+          { text: 'newer', count: 1, lastUsedAt: 2000 },
+        ],
+        revision: 'r1',
+      })
+      .mockImplementationOnce(
+        () =>
+          new Promise<DaemonInputHistoryResult>((resolve) => {
+            resolveStaleGet = resolve;
+          }),
+      );
+    const setInputHistoryPinned = vi.fn().mockResolvedValue({
+      kind: 'prompt',
+      entries: ['older', 'newer'],
+      items: [
+        {
+          text: 'older',
+          count: 3,
+          lastUsedAt: 1000,
+          pinned: true,
+          pinnedAt: 3000,
+        },
+        { text: 'newer', count: 1, lastUsedAt: 2000 },
+      ],
+      revision: 'r2',
+    });
+    const deleteInputHistoryEntry = vi.fn().mockResolvedValue({
+      kind: 'prompt',
+      entries: ['older'],
+      items: [
+        {
+          text: 'older',
+          count: 3,
+          lastUsedAt: 1000,
+          pinned: true,
+          pinnedAt: 3000,
+        },
+      ],
+      revision: 'r3',
+    });
+
+    currentWorkspace = {
+      workspaceCwd: '/repo/meta',
+      capabilities: {
+        features: [
+          'workspace_input_history',
+          'workspace_input_history_metadata',
+        ],
+        workspaces: [{ id: 'primary', cwd: '/repo/meta', primary: true }],
+      },
+      actions: {
+        loadInputHistory,
+        setInputHistoryPinned,
+        deleteInputHistoryEntry,
+      },
+      client: makeFakeClient(),
+    };
+
+    await mount({
+      composerScopeKey: '/repo/meta',
+      atWorkspaceCwd: '/repo/meta',
+    });
+    await waitFor(() => expect(loadInputHistory).toHaveBeenCalledTimes(1));
+
+    // Open search triggers second GET (in-flight).
+    act(() => latest!.searchState.openHistorySearch());
+    expect(loadInputHistory).toHaveBeenCalledTimes(2);
+    expect(latest!.searchState.searchItems?.map((m) => m.section)).toEqual([
+      'frequent',
+      'recent',
+    ]);
+
+    // Optimistic pin increments mutationVersion so the stale in-flight GET is ignored.
+    act(() => latest!.searchState.toggleHistoryPin!('older', true));
+    expect(latest!.searchState.searchItems?.[0]?.section).toBe('pinned');
+
+    await act(async () => {
+      resolveStaleGet({
+        notModified: false,
+        kind: 'prompt',
+        entries: ['older', 'newer'],
+        items: [
+          { text: 'older', count: 3, lastUsedAt: 1000 },
+          { text: 'newer', count: 1, lastUsedAt: 2000 },
+        ],
+        revision: 'r1-stale',
+      });
+      await Promise.resolve();
+    });
+
+    expect(latest!.searchState.searchItems?.[0]?.section).toBe('pinned');
+    expect(setInputHistoryPinned).toHaveBeenCalledWith({
+      entry: 'older',
+      pinned: true,
+      workspaceId: undefined,
+    });
+
+    act(() => latest!.searchState.deleteHistoryEntry!('newer'));
+    await waitFor(() =>
+      expect(deleteInputHistoryEntry).toHaveBeenCalledWith({
+        entry: 'newer',
+        workspaceId: undefined,
+      }),
+    );
+    expect(latest!.searchState.searchMatches).toEqual(['older']);
+  });
+
+  it('keeps pin and delete local without calling PATCH/DELETE on legacy daemons lacking workspace_input_history_metadata', async () => {
+    const loadInputHistory = vi.fn().mockResolvedValue({
+      notModified: false,
+      kind: 'prompt',
+      entries: ['first', 'second'],
+      revision: 'legacy-1',
+    });
+    const setInputHistoryPinned = vi.fn();
+    const deleteInputHistoryEntry = vi.fn();
+
+    currentWorkspace = {
+      workspaceCwd: '/repo/legacy',
+      capabilities: {
+        features: ['workspace_input_history'],
+        workspaces: [{ id: 'primary', cwd: '/repo/legacy', primary: true }],
+      },
+      actions: {
+        loadInputHistory,
+        setInputHistoryPinned,
+        deleteInputHistoryEntry,
+      },
+      client: makeFakeClient(),
+    };
+
+    await mount({
+      composerScopeKey: '/repo/legacy',
+      atWorkspaceCwd: '/repo/legacy',
+    });
+    await waitFor(() => expect(loadInputHistory).toHaveBeenCalledTimes(1));
+
+    act(() => latest!.searchState.openHistorySearch());
+    act(() => latest!.searchState.toggleHistoryPin!('first', true));
+    expect(latest!.searchState.searchItems?.[0]).toMatchObject({
+      section: 'pinned',
+      item: expect.objectContaining({ text: 'first', pinned: true }),
+    });
+    act(() => latest!.searchState.deleteHistoryEntry!('second'));
+    expect(latest!.searchState.searchMatches).toEqual(['first']);
+
+    expect(setInputHistoryPinned).not.toHaveBeenCalled();
+    expect(deleteInputHistoryEntry).not.toHaveBeenCalled();
   });
 });

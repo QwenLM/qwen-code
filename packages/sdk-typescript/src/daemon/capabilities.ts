@@ -398,6 +398,9 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // auto-recorded from admitted prompts, mid-turn messages, and shell runs so
   // desktop and mobile Web Shell sessions share history per workspace.
   workspace_input_history: { since: 'v1' },
+  // Prompt history usage metadata (count, lastUsedAt, pinned) plus `PATCH`
+  // (pin/unpin) and `DELETE` management on workspace input-history routes.
+  workspace_input_history_metadata: { since: 'v1' },
   // `POST /workspace/mcp/:server/restart` performs
   // a single-server MCP restart (disconnect + reconnect + rediscover)
   // through the ACP child's `McpClientManager`. Pre-checks the live

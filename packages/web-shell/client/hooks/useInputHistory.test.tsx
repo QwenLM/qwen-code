@@ -701,3 +701,130 @@ it('does not track pending order without a supported daemon', () => {
   act(() => history.push('local-only-input'));
   expect(localStorage.getItem('workspace:pending-remote')).toBeNull();
 });
+
+it('tracks repeat counts, pins, removals, and ranked sections while keeping navigateUp strictly chronological', () => {
+  render('workspace');
+  const initialRenders = renderCount;
+
+  act(() => {
+    history.push('alpha');
+    history.push('beta');
+    history.push('alpha');
+    history.push('alpha');
+    history.push('gamma');
+    history.setPinned('beta', true);
+  });
+
+  // No hook re-renders caused by mutations.
+  expect(renderCount).toBe(initialRenders);
+
+  // Arrow-key recall remains strictly chronological (MRU).
+  act(() => expect(history.navigateUp('draft')).toBe('gamma'));
+  act(() => expect(history.navigateUp('gamma')).toBe('alpha'));
+  act(() => expect(history.navigateUp('alpha')).toBe('beta'));
+  act(() => expect(history.navigateDown()).toBe('alpha'));
+  act(() => expect(history.navigateDown()).toBe('gamma'));
+  act(() => expect(history.navigateDown()).toBe('draft'));
+
+  // Ranked panel orders pinned -> frequent -> recent without duplicates.
+  const ranked = history.getRankedMatches('');
+  expect(
+    ranked.map((m) => ({
+      text: m.item.text,
+      section: m.section,
+      count: m.item.count,
+      pinned: Boolean(m.item.pinned),
+    })),
+  ).toEqual([
+    { text: 'beta', section: 'pinned', count: 1, pinned: true },
+    { text: 'alpha', section: 'frequent', count: 3, pinned: false },
+    { text: 'gamma', section: 'recent', count: 1, pinned: false },
+  ]);
+
+  // Consecutive duplicate pushes still increment count.
+  act(() => history.push('gamma'));
+  expect(history.getItems().find((item) => item.text === 'gamma')?.count).toBe(
+    2,
+  );
+
+  // Removing a pinned entry cleans storage and prevents reappearance.
+  act(() => expect(history.remove('beta')).toBe(true));
+  expect(history.getItems().map((item) => item.text)).toEqual([
+    'alpha',
+    'gamma',
+  ]);
+  expect(history.remove('beta')).toBe(false);
+});
+
+it('returns true on remote metadata-only changes and preserves remote pinned items past 100 regular entries', () => {
+  render('workspace', undefined, true);
+  const regular = Array.from({ length: 100 }, (_, i) => `regular-${i}`);
+  const remoteItems = [
+    {
+      text: 'pinned-favorite',
+      count: 7,
+      lastUsedAt: 1000,
+      pinned: true,
+      pinnedAt: 900,
+    },
+    ...regular.map((text, i) => ({
+      text,
+      count: 1,
+      lastUsedAt: 2000 + i,
+    })),
+  ];
+  const remoteEntries = remoteItems.map((item) => item.text);
+
+  expect(history.applyRemoteEntries(remoteEntries, 0, 'r1', remoteItems)).toBe(
+    true,
+  );
+  const firstRanked = history.getRankedMatches('');
+  expect(firstRanked[0]?.section).toBe('pinned');
+  expect(firstRanked[0]?.item).toMatchObject({
+    text: 'pinned-favorite',
+    count: 7,
+    pinned: true,
+  });
+
+  // Same entries text order, only metadata (count/pinned) changed -> must return true.
+  const updatedItems = remoteItems.map((item) =>
+    item.text === 'regular-99'
+      ? { ...item, count: 4, pinned: true, pinnedAt: 5000 }
+      : item,
+  );
+  expect(history.applyRemoteEntries(remoteEntries, 0, 'r2', updatedItems)).toBe(
+    true,
+  );
+  expect(
+    history
+      .getRankedMatches('')
+      .filter((m) => m.section === 'pinned')
+      .map((m) => m.item.text),
+  ).toEqual(['regular-99', 'pinned-favorite']);
+
+  // Identical entries + identical metadata -> returns false.
+  expect(history.applyRemoteEntries(remoteEntries, 0, 'r2', updatedItems)).toBe(
+    false,
+  );
+
+  // A pinned entry at the newest tail must stay newest for ArrowUp MRU recall.
+  act(() => expect(history.navigateUp('draft')).toBe('regular-99'));
+  act(() => expect(history.navigateDown()).toBe('draft'));
+});
+
+it('preserves local pinned entries when syncing against a legacy daemon without items metadata', () => {
+  render('workspace', undefined, true);
+  act(() => {
+    history.push('local-pin');
+    history.setPinned('local-pin', true);
+  });
+  const version = history.getMutationVersion();
+  const remoteEntries = Array.from({ length: 100 }, (_, i) => `remote-${i}`);
+  expect(history.applyRemoteEntries(remoteEntries, version, 'legacy-r1')).toBe(
+    true,
+  );
+  const pinned = history
+    .getRankedMatches('')
+    .filter((m) => m.section === 'pinned');
+  expect(pinned.map((m) => m.item.text)).toEqual(['local-pin']);
+});

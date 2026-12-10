@@ -11,11 +11,13 @@ import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import {
   appendWorkspaceInputHistory,
+  deleteWorkspaceInputHistoryEntry,
   extractPromptHistoryText,
   getWorkspaceInputHistoryFilePath,
   MAX_WORKSPACE_INPUT_HISTORY_ENTRIES,
   MAX_WORKSPACE_INPUT_HISTORY_ENTRY_CHARS,
   readWorkspaceInputHistory,
+  setWorkspaceInputHistoryPinned,
 } from './workspace-input-history.js';
 
 describe('workspace-input-history', () => {
@@ -172,6 +174,16 @@ describe('workspace-input-history', () => {
       appendWorkspaceInputHistory(workspaceA, 'prompt', 'also rejected'),
     ).rejects.toThrow(/Invalid workspace input history file/);
     await expect(fs.readFile(filePath, 'utf8')).resolves.toBe(invalidShape);
+
+    const invalidV2 = JSON.stringify({
+      version: 2,
+      items: [{ text: 'bad count', count: 0, lastUsedAt: 1000 }],
+    });
+    await fs.writeFile(filePath, invalidV2, 'utf8');
+    await expect(
+      appendWorkspaceInputHistory(workspaceA, 'prompt', 'still rejected'),
+    ).rejects.toThrow(/Invalid workspace input history file/);
+    await expect(fs.readFile(filePath, 'utf8')).resolves.toBe(invalidV2);
   });
 
   it('reports append failure only to the caller and later recovers', async () => {
@@ -216,5 +228,247 @@ describe('workspace-input-history', () => {
     expect(extractPromptHistoryText([{ type: 'image', data: 'abc' }])).toBe(
       undefined,
     );
+  });
+
+  it('tracks count and lastUsedAt across repeated appends and protects frequent and pinned items from eviction', async () => {
+    const baseTime = 1_765_350_000_000;
+    const first = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'frequent-cmd',
+      baseTime,
+    );
+    const repeat = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'frequent-cmd',
+      baseTime + 1000,
+    );
+    expect(repeat?.items).toEqual([
+      { text: 'frequent-cmd', count: 2, lastUsedAt: baseTime + 1000 },
+    ]);
+    expect(repeat?.revision).not.toBe(first?.revision);
+
+    for (let i = 0; i < 4; i++) {
+      await appendWorkspaceInputHistory(
+        workspaceA,
+        'prompt',
+        'frequent-cmd',
+        baseTime + 2000 + i * 1000,
+      );
+    }
+    await setWorkspaceInputHistoryPinned(
+      workspaceA,
+      'pinned-cmd',
+      true,
+      baseTime + 7000,
+    );
+
+    for (let i = 1; i <= MAX_WORKSPACE_INPUT_HISTORY_ENTRIES; i++) {
+      await appendWorkspaceInputHistory(
+        workspaceA,
+        'prompt',
+        `oneoff-${i}`,
+        baseTime + 10_000 + i * 100,
+      );
+    }
+
+    const snap = await readWorkspaceInputHistory(workspaceA, 'prompt');
+    expect(snap.entries).toContain('frequent-cmd');
+    expect(snap.entries).toContain('pinned-cmd');
+    expect(snap.entries).not.toContain('oneoff-1');
+    expect(snap.items?.find((i) => i.text === 'frequent-cmd')?.count).toBe(6);
+    expect(snap.items?.find((i) => i.text === 'pinned-cmd')?.pinned).toBe(true);
+    // 100 regular (including frequent-cmd) + 1 pinned = 101 total items.
+    expect(snap.items).toHaveLength(MAX_WORKSPACE_INPUT_HISTORY_ENTRIES + 1);
+  });
+
+  it('migrates legacy v1 string[] prompt history on read and preserves order', async () => {
+    const filePath = getWorkspaceInputHistoryFilePath(workspaceA, 'prompt');
+    await fs.mkdir(path.dirname(filePath), { recursive: true });
+    await fs.writeFile(
+      filePath,
+      JSON.stringify(['legacy-a', 'legacy-b']),
+      'utf8',
+    );
+
+    const read = await readWorkspaceInputHistory(workspaceA, 'prompt');
+    expect(read.entries).toEqual(['legacy-a', 'legacy-b']);
+    expect(read.items).toEqual([
+      { text: 'legacy-a', count: 1, lastUsedAt: 0 },
+      { text: 'legacy-b', count: 1, lastUsedAt: 0 },
+    ]);
+
+    const afterAppend = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'legacy-a',
+      1_765_350_000_000,
+    );
+    expect(afterAppend?.entries).toEqual(['legacy-b', 'legacy-a']);
+    expect(afterAppend?.items).toEqual([
+      { text: 'legacy-b', count: 1, lastUsedAt: 0 },
+      { text: 'legacy-a', count: 2, lastUsedAt: 1_765_350_000_000 },
+    ]);
+  });
+
+  it('pins, unpins, and deletes prompt history entries idempotently without creating files on no-op', async () => {
+    const filePath = getWorkspaceInputHistoryFilePath(workspaceA, 'prompt');
+    const unpinMissing = await setWorkspaceInputHistoryPinned(
+      workspaceA,
+      'missing',
+      false,
+    );
+    expect(unpinMissing?.entries).toEqual([]);
+    const deleteMissing = await deleteWorkspaceInputHistoryEntry(
+      workspaceA,
+      'missing',
+    );
+    expect(deleteMissing?.entries).toEqual([]);
+    await expect(fs.access(filePath)).rejects.toThrow();
+
+    await appendWorkspaceInputHistory(workspaceA, 'prompt', 'alpha', 1000);
+    await appendWorkspaceInputHistory(workspaceA, 'prompt', 'beta', 2000);
+    const pinned = await setWorkspaceInputHistoryPinned(
+      workspaceA,
+      'alpha',
+      true,
+      3000,
+    );
+    expect(pinned?.items).toEqual([
+      {
+        text: 'alpha',
+        count: 1,
+        lastUsedAt: 1000,
+        pinned: true,
+        pinnedAt: 3000,
+      },
+      { text: 'beta', count: 1, lastUsedAt: 2000 },
+    ]);
+
+    const unpinned = await setWorkspaceInputHistoryPinned(
+      workspaceA,
+      'alpha',
+      false,
+      4000,
+    );
+    expect(unpinned?.items).toEqual([
+      { text: 'alpha', count: 1, lastUsedAt: 1000 },
+      { text: 'beta', count: 1, lastUsedAt: 2000 },
+    ]);
+    expect(unpinned?.revision).not.toBe(pinned?.revision);
+
+    const deleted = await deleteWorkspaceInputHistoryEntry(workspaceA, 'alpha');
+    expect(deleted?.entries).toEqual(['beta']);
+    expect(deleted?.items).toEqual([
+      { text: 'beta', count: 1, lastUsedAt: 2000 },
+    ]);
+  });
+
+  it('deduplicates an immediate client echo after a session prompt write while counting genuine repeats', async () => {
+    const t0 = 1_765_350_000_000;
+    const fromSession = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      '/review --effort high',
+      t0,
+      'session',
+    );
+    expect(fromSession?.items).toEqual([
+      { text: '/review --effort high', count: 1, lastUsedAt: t0 },
+    ]);
+
+    // Immediate client echo (e.g. Web Shell recordSlashHistory after prompt admission)
+    // must consume the one-shot echo slot without incrementing count.
+    const echo = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      '/review --effort high',
+      t0 + 250,
+      'client',
+    );
+    expect(echo?.items).toEqual([
+      { text: '/review --effort high', count: 1, lastUsedAt: t0 },
+    ]);
+
+    // A second genuine client-only submission (echo slot already consumed) increments count.
+    const secondClient = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      '/review --effort high',
+      t0 + 500,
+      'client',
+    );
+    expect(secondClient?.items).toEqual([
+      { text: '/review --effort high', count: 2, lastUsedAt: t0 + 500 },
+    ]);
+
+    // Consecutive client-only local slash commands (no prior session write) count every time.
+    await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      '/theme dark',
+      t0 + 1000,
+      'client',
+    );
+    const localRepeat = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      '/theme dark',
+      t0 + 1200,
+      'client',
+    );
+    expect(
+      localRepeat?.items?.find((i) => i.text === '/theme dark')?.count,
+    ).toBe(2);
+
+    // Intervening prompt must not evict an in-flight client echo for an earlier slash command.
+    await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      '/verify-pr 123',
+      t0 + 2000,
+      'session',
+    );
+    await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      'follow-up prompt',
+      t0 + 2100,
+      'session',
+    );
+    const delayedEcho = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      '/verify-pr 123',
+      t0 + 2300,
+      'client',
+    );
+    expect(
+      delayedEcho?.items?.find((i) => i.text === '/verify-pr 123')?.count,
+    ).toBe(1);
+    expect(delayedEcho?.entries[delayedEcho.entries.length - 1]).toBe(
+      'follow-up prompt',
+    );
+
+    // Opposite arrival order: client posts before session prompt lands -> still counted once.
+    await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      '/autofix-pr --watch',
+      t0 + 3000,
+      'client',
+    );
+    const sessionFollow = await appendWorkspaceInputHistory(
+      workspaceA,
+      'prompt',
+      '/autofix-pr --watch',
+      t0 + 3100,
+      'session',
+    );
+    expect(
+      sessionFollow?.items?.find((i) => i.text === '/autofix-pr --watch')
+        ?.count,
+    ).toBe(1);
   });
 });
