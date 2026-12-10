@@ -2,7 +2,7 @@
   "largeFileThreshold": 5000,
   "globalMaxLines": 31414,
   "pins": {
-    "packages/acp-bridge/src/session-control-plane.ts": 18364,
+    "packages/acp-bridge/src/session-control-plane.ts": 18349,
     "packages/channels/base/src/ChannelBase.ts": 8599,
     "packages/channels/github/src/GithubAdapter.ts": 8459,
     "packages/channels/qqbot/src/QQChannel.ts": 7130,
@@ -14,7 +14,7 @@
     "packages/cli/src/serve/hosted-workspace-tool-turn.ts": 11186,
     "packages/cli/src/serve/routes/session.ts": 14348,
     "packages/cli/src/serve/run-qwen-serve.ts": 12435,
-    "packages/cli/src/serve/server.ts": 5001,
+    "packages/cli/src/serve/server.ts": 4975,
     "packages/cli/src/ui/AppContainer.tsx": 5900,
     "packages/cli/src/ui/hooks/use-llm-stream.ts": 8587,
     "packages/core/src/config/config.ts": 15109,

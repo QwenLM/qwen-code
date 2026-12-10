@@ -125,6 +125,7 @@ import {
   type ServeWorkspaceSkillsRefreshResult,
 } from './status.js';
 import { SessionStatsCache } from './session-stats-cache.js';
+import { maxChildHeap } from './child-heap-report.js';
 import {
   BranchWhilePromptActiveError,
   CdWhilePromptActiveError,
@@ -2570,27 +2571,6 @@ interface ChildResourceTotals {
   heap?: ChildHeapReport;
   children: number;
   heapReported: number;
-}
-
-/**
- * Two children's heap marks as one: each high-water mark keeps its maximum,
- * the way the daemon combines workspaces, and an unknown space seen by either
- * child stays named.
- */
-function maxChildHeap(a: ChildHeapReport, b: ChildHeapReport): ChildHeapReport {
-  return {
-    peakOldGenerationBytes: Math.max(
-      a.peakOldGenerationBytes,
-      b.peakOldGenerationBytes,
-    ),
-    peakLiveSetBytes: Math.max(a.peakLiveSetBytes, b.peakLiveSetBytes),
-    peakTotalHeapBytes: Math.max(a.peakTotalHeapBytes, b.peakTotalHeapBytes),
-    majorGcCount: Math.max(a.majorGcCount, b.majorGcCount),
-    majorGcMs: Math.max(a.majorGcMs, b.majorGcMs),
-    unclassifiedSpaceNames: [
-      ...new Set([...a.unclassifiedSpaceNames, ...b.unclassifiedSpaceNames]),
-    ],
-  };
 }
 
 const RETIREMENT_ADMISSION_WAIT_MS = 10_000;
@@ -15903,6 +15883,14 @@ export function createSessionControlPlane(
         sessionId,
         SERVE_CONTROL_EXT_METHODS.sessionLiveTranscript,
         { entries, model },
+      );
+    },
+
+    async recordSessionModelUsage(sessionId, usage) {
+      await requestSessionStatus(
+        sessionId,
+        SERVE_CONTROL_EXT_METHODS.sessionModelUsage,
+        { ...usage },
       );
     },
 
