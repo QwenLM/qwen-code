@@ -10,7 +10,10 @@ import {
 } from './config/environment.js';
 import { prepareFileWatchersForProcessExit } from '@qwen-code/qwen-code-core/utils/file-watcher-cleanup.js';
 import { MODEL_CATALOG_REFRESH_ENV } from '@qwen-code/qwen-code-core/models/model-catalog-refresh.js';
-import { validateExecutionSandboxSelection } from './config/execution-sandbox-settings.js';
+import {
+  InvalidExecutionSandboxConfigError,
+  validateExecutionSandboxSelection,
+} from './config/execution-sandbox-settings.js';
 import { getMemoryBaseDir } from '@qwen-code/qwen-code-core/memory/paths.js';
 import {
   AuthType,
@@ -591,8 +594,8 @@ export async function main() {
       argv.mcpConfig ||
       argv.extensions?.length)
   ) {
-    throw new Error(
-      'tools.executionSandbox does not yet support ACP, worktree management, LSP, MCP or extensions.',
+    throw new InvalidExecutionSandboxConfigError(
+      'tools.executionSandbox does not yet support ACP, worktree management, LSP, MCP or extensions. Use the ordinary CLI or terminal UI without those options.',
     );
   }
   // A user-level .env or settings reload may have reintroduced the marker;

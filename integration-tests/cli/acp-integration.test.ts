@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -360,6 +360,54 @@ function setupAcpTest(
 }
 
 (IS_SANDBOX ? describe.skip : describe)('acp integration', () => {
+  it.each(['--acp', '--experimental-acp'])(
+    '%s reports unsupported execution sandbox settings before opening the protocol',
+    async (flag) => {
+      const rig = new TestRig();
+      await rig.setup('acp execution sandbox configuration error');
+      rig.mkdir('home');
+      rig.createFile(
+        'home/settings.json',
+        JSON.stringify({
+          tools: {
+            executionSandbox: {
+              backend: 'auto',
+              filesystem: 'workspace-write',
+              network: 'closed',
+            },
+          },
+        }),
+      );
+      rig.createFile('system.json', '{}');
+      try {
+        const result = spawnSync(process.execPath, [rig.bundlePath, flag], {
+          cwd: rig.testDir!,
+          encoding: 'utf8',
+          timeout: 15_000,
+          env: {
+            ...process.env,
+            QWEN_HOME: join(rig.testDir!, 'home'),
+            QWEN_RUNTIME_DIR: join(rig.testDir!, 'runtime'),
+            QWEN_CODE_SYSTEM_SETTINGS_PATH: join(rig.testDir!, 'system.json'),
+            QWEN_CODE_SYSTEM_DEFAULTS_PATH: join(rig.testDir!, 'system.json'),
+          },
+        });
+        expect(result.error).toBeUndefined();
+        expect(result.status).toBe(52);
+        expect(result.stdout).toBe('');
+        expect(result.stderr).toContain(
+          'tools.executionSandbox does not yet support ACP',
+        );
+        expect(result.stderr).not.toContain(
+          'An unexpected critical error occurred',
+        );
+        expect(result.stderr).not.toMatch(/^\s+at /m);
+      } finally {
+        await rig.cleanup();
+      }
+    },
+  );
+
   it('basic smoke test', async () => {
     const rig = new TestRig();
     await rig.setup('acp load session');
