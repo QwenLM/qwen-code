@@ -6,7 +6,7 @@
 
 import type React from 'react';
 import { useCallback, useMemo, useState } from 'react';
-import { PanelBottomOpenIcon } from 'lucide-react';
+import { PenLineIcon } from 'lucide-react';
 import styles from '../../App.module.css';
 
 export interface CollapsedVoiceControlsState {
@@ -166,7 +166,7 @@ export function CollapsedComposerBar({
             aria-hidden="true"
           />
         )}
-        <PanelBottomOpenIcon
+        <PenLineIcon
           className={styles.collapsedComposerIcon}
           aria-hidden="true"
         />
