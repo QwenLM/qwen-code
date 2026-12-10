@@ -25,6 +25,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
@@ -71,6 +72,11 @@ final class RuntimeBindingProvisioning {
 
     void configureTracer(ManagedTracer tracer) {
         provisionTracing.configureTracer(tracer);
+    }
+
+    /** The Broker's tracing helper, which its other coordinators reach through this owner. */
+    RuntimeProvisionTracing tracing() {
+        return provisionTracing;
     }
 
     RuntimeBindingProvisioning(RuntimeBindingRegistry bindingRegistry,
@@ -369,23 +375,21 @@ final class RuntimeBindingProvisioning {
             bindingRegistry.releaseOperationQuietly(bindingId, operationGeneration);
             return failed(scheduleFailure);
         }
-        mapFailure(safeStage(() -> startup.ensureResource(request,
-                seed, claimed.getResourceHandle())), "runtime_provision_failed",
-                "Runtime provisioning failed")
+        Executor inParent = provisionTracing.tracer().inCurrentContext();
+        mapFailure(safeStage(() -> startup.ensureResource(request, seed, claimed.getResourceHandle())),
+                "runtime_provision_failed", "Runtime provisioning failed")
                 .whenComplete((handle, error) -> localCapacityRefused.set(
                         RuntimeProvisionFailureHandler.isLocalCapacityRefusal(request, error)))
-                .thenCompose(handle -> {
+                .thenComposeAsync(handle -> {
                     if (handle == null) {
                         throw unavailable("runtime_provision_failed",
-                                "Runtime provisioning returned no resource "
-                                        + "handle");
+                                "Runtime provisioning returned no resource handle");
                     }
                     if (!request.getProvisionerKind().equals(handle.getKind())
                             || forDrain && claimed.getResourceHandle() != null
                                     && !claimed.getResourceHandle().equals(handle)) {
                         throw conflict("runtime_broker_resource_conflict",
-                                "Managed Runtime resource identity "
-                                        + "conflicts.");
+                                "Managed Runtime resource identity conflicts.");
                     }
                     if (!renewal.persistResourceHandle(handle)) {
                         throw unavailable("runtime_provision_fenced",
@@ -394,10 +398,9 @@ final class RuntimeBindingProvisioning {
                     if (forDrain) {
                         requireDrainFence.run();
                     }
-                    return provisionAndAttest(startup, request, seed, localCapacityRefused, forDrain)
-                            .thenApply(lease -> new DurableProvision(lease,
-                                    handle));
-                })
+                    return provisionAndAttest(startup, claimed, localCapacityRefused, forDrain)
+                            .thenApply(lease -> new DurableProvision(lease, handle));
+                }, inParent)
                 .handle((outcome, error) -> {
                     Throwable cause = unwrap(error);
                     // Published before taking the claim, which a renewal can
@@ -457,36 +460,36 @@ final class RuntimeBindingProvisioning {
     }
 
     private CompletionStage<RuntimeLease> provisionAndAttest(
-            RuntimeProvisioner startup, RuntimeProvisionRequest request, RuntimeProvisionSeed seed,
+            RuntimeProvisioner startup, RuntimeBindingRecord record,
             AtomicBoolean localCapacityRefused, boolean forDrain) {
+        RuntimeProvisionRequest request = record.getRequest();
+        RuntimeProvisionSeed seed = record.getProvisionSeed();
+        Executor inParent = provisionTracing.tracer().inCurrentContext();
         return safeStage(() -> startup.provision(request, seed))
                 // Attestation errors after this stage are not pre-start admission evidence.
                 .whenComplete((lease, error) -> localCapacityRefused.set(
                         RuntimeProvisionFailureHandler.isLocalCapacityRefusal(request, error)))
-                .thenCompose(lease -> {
+                .thenComposeAsync(lease -> {
                     if (lease == null) {
                         throw unavailable("runtime_provision_failed",
                                 "Runtime provisioning returned no lease");
                     }
-                    return mapFailure(safeStage(() -> transport.attest(lease,
-                            request, seed)), "runtime_provision_failed",
-                            "Runtime attestation failed")
-                            .thenApply(attestation -> {
-                                if (!validAttestation(attestation, lease,
-                                        seed, request)) {
-                                    throw conflict(
-                                            "runtime_broker_attestation_conflict",
-                                            "Managed Runtime attestation "
-                                                    + "conflicts.");
-                                }
-                                return lease;
-                            })
+                    return provisionTracing.traceLifecycle("managed_agent.runtime.attest", record,
+                            () -> mapFailure(safeStage(() -> transport.attest(lease, request, seed)),
+                                    "runtime_provision_failed", "Runtime attestation failed")
+                                    .thenApply(attestation -> {
+                                        if (!validAttestation(attestation, lease, seed, request)) {
+                                            throw conflict("runtime_broker_attestation_conflict",
+                                                    "Managed Runtime attestation conflicts.");
+                                        }
+                                        return lease;
+                                    }))
                             .whenComplete((attestedLease, attestError) -> {
                                 if (!forDrain && attestError != null) {
                                     releaseQuietly(request, lease);
                                 }
                             });
-                });
+                }, inParent);
     }
 
     /**
@@ -617,6 +620,7 @@ final class RuntimeBindingProvisioning {
                     "Runtime recovery claim expired"));
         }
         RuntimeBindingRecord claimed = current;
+        Executor inParent = provisionTracing.tracer().inCurrentContext();
         return safeStage(() -> provisioner.reconcile(claimed.getRequest(),
                 claimed.getProvisionSeed(), claimed.getResourceHandle(),
                 claimed.getLease()))
@@ -656,7 +660,7 @@ final class RuntimeBindingProvisioning {
                                             + "returned an unknown outcome."));
                     }
                 })
-                .thenCompose(step -> {
+                .thenComposeAsync(step -> {
                     switch (step.kind()) {
                         case RETRY: {
                             if (System.nanoTime() >= deadlineNanos) {
@@ -667,7 +671,7 @@ final class RuntimeBindingProvisioning {
                             CompletableFuture<BindingContext> next =
                                     new CompletableFuture<>();
                             try {
-                                scheduler.schedule(() -> reconcileLoop(
+                                scheduler.schedule(provisionTracing.tracer().wrap((Runnable) () -> reconcileLoop(
                                         bindingId, operationGeneration,
                                         renewal, deadlineNanos, attempt + 1,
                                         rearmDeadline)
@@ -678,7 +682,7 @@ final class RuntimeBindingProvisioning {
                                                 next.completeExceptionally(
                                                         unwrap(error));
                                             }
-                                        }), delay, TimeUnit.MILLISECONDS);
+                                        })), delay, TimeUnit.MILLISECONDS);
                             } catch (RuntimeException scheduleFailure) {
                                 return failed(scheduleFailure);
                             }
@@ -728,7 +732,7 @@ final class RuntimeBindingProvisioning {
                                     operationGeneration, step.observation(), 0,
                                     renewal);
                     }
-                });
+                }, inParent);
     }
 
     private CompletionStage<BindingContext> adoptObservation(String bindingId,
@@ -768,62 +772,61 @@ final class RuntimeBindingProvisioning {
                 observation.getRuntimeInstanceId(), observation.getEndpoint(),
                 seed.getToken(), observation.getLeaseId(),
                 observation.getEpoch());
-        CompletionStage<RuntimeAttestation> attesting =
-                safeStage(() -> transport.attest(lease, request, seed));
-        if (attestBoundMillis > 0) {
-            // Only legs without a live renewal are bounded here; a caller
-            // holding one (the reconcile loop) lets the transport's own
-            // request timeout bound the call instead.
-            attesting = attesting.toCompletableFuture().orTimeout(
-                    attestBoundMillis, TimeUnit.MILLISECONDS)
-                    .exceptionally(error -> {
-                        throw mapStepTimeout(error);
+        return provisionTracing.traceLifecycle("managed_agent.runtime.attest", current, () -> {
+            CompletionStage<RuntimeAttestation> attesting = safeStage(() -> transport.attest(lease, request, seed));
+            if (attestBoundMillis > 0) {
+                // Only legs without a live renewal are bounded here; a caller
+                // holding one (the reconcile loop) lets the transport's own
+                // request timeout bound the call instead.
+                attesting = attesting.toCompletableFuture().orTimeout(attestBoundMillis, TimeUnit.MILLISECONDS)
+                        .exceptionally(error -> {
+                            throw mapStepTimeout(error);
+                        });
+            }
+            return mapFailure(attesting, "runtime_broker_recovery_failed", "Managed Runtime attestation failed")
+                    .whenComplete((ignored, error) -> {
+                        Throwable cause = unwrap(error);
+                        if (cause instanceof RuntimeBrokerException failure
+                                && IDENTITY_FAILURES.contains(failure.getCode())) {
+                            blockRecovery(bindingId, operationGeneration);
+                        }
+                    })
+                    .thenCompose(attestation -> {
+                        if (!validAttestation(attestation, lease, seed, request)) {
+                            blockRecovery(bindingId, operationGeneration);
+                            return failed(conflict("runtime_broker_attestation_conflict",
+                                    "Managed Runtime attestation conflicts."));
+                        }
+                        return CompletableFuture.completedFuture(attestation);
                     });
-        }
-        return mapFailure(attesting, "runtime_broker_recovery_failed",
-                "Managed Runtime attestation failed")
-                .whenComplete((ignored, error) -> {
-                    Throwable cause = unwrap(error);
-                    if (cause instanceof RuntimeBrokerException failure
-                            && IDENTITY_FAILURES.contains(failure.getCode())) {
-                        blockRecovery(bindingId, operationGeneration);
-                    }
-                })
-                .thenCompose(attestation -> {
-                    if (!validAttestation(attestation, lease, seed,
-                            request)) {
-                        blockRecovery(bindingId, operationGeneration);
-                        return failed(conflict(
-                                "runtime_broker_attestation_conflict",
-                                "Managed Runtime attestation conflicts."));
-                    }
-                    if (loopRenewal != null) {
-                        // stop the loop's ticks (close() waits out one in
-                        // flight) so the snapshot below CASes deterministically
-                        loopRenewal.close();
-                    }
-                    Instant now = clock.instant();
-                    RuntimeBindingRecord latest =
-                            bindingRepository.findById(bindingId);
-                    if (latest == null
-                            || !ownsOperation(latest, operationGeneration)
-                            || !canReconcile(latest)) {
-                        return failed(unavailable("runtime_provision_fenced",
-                                "Runtime recovery claim expired"));
-                    }
-                    latest = lostRecovery.renewRecoveryClaim(latest);
-                    RuntimeBindingRecord ready =
-                            bindingRepository.compareAndSet(latest,
-                                    latest.withAttestation(lease, handle,
-                                            now, now));
-                    if (ready == null) {
-                        return failed(unavailable("runtime_provision_fenced",
-                                "Runtime recovery claim expired"));
-                    }
-                    bindingRegistry.registerBinding(ready, lease);
-                    return CompletableFuture.completedFuture(
-                            new BindingContext(ready, lease));
-                });
+        }).thenCompose(attestation -> {
+            if (loopRenewal != null) {
+                // stop the loop's ticks (close() waits out one in
+                // flight) so the snapshot below CASes deterministically
+                loopRenewal.close();
+            }
+            Instant now = clock.instant();
+            RuntimeBindingRecord latest =
+                    bindingRepository.findById(bindingId);
+            if (latest == null
+                    || !ownsOperation(latest, operationGeneration)
+                    || !canReconcile(latest)) {
+                return failed(unavailable("runtime_provision_fenced",
+                        "Runtime recovery claim expired"));
+            }
+            latest = lostRecovery.renewRecoveryClaim(latest);
+            RuntimeBindingRecord ready =
+                    bindingRepository.compareAndSet(latest,
+                            latest.withAttestation(lease, handle,
+                                    now, now));
+            if (ready == null) {
+                return failed(unavailable("runtime_provision_fenced",
+                        "Runtime recovery claim expired"));
+            }
+            bindingRegistry.registerBinding(ready, lease);
+            return CompletableFuture.completedFuture(
+                    new BindingContext(ready, lease));
+        });
     }
 
     /** The one identity for "the reconciliation ran out of time" — the fault-gate predicates key on it. */
@@ -976,6 +979,7 @@ final class RuntimeBindingProvisioning {
             if (!canReconcile(claimed) && claimed.getState() != RuntimeBindingRecord.State.DRAINING) {
                 return failed(conflict("runtime_broker_recovery_blocked", "Saved Runtime cannot be observed"));
             }
+            Executor inParent = provisionTracing.tracer().inCurrentContext();
             return renewingStep(claimed, () -> provisioner.reconcile(claimed.getRequest(), claimed.getProvisionSeed(),
                     claimed.getResourceHandle(), claimed.getLease()))
                     .handle((observed, error) -> {
@@ -989,7 +993,7 @@ final class RuntimeBindingProvisioning {
                         }
                         return observed;
                     })
-                    .thenCompose(observed -> {
+                    .thenComposeAsync(observed -> {
                         RuntimeBindingRecord current = lostRecovery.renewRecoveryClaim(claimed);
                         if (observed == null) {
                             return CompletableFuture.completedFuture(lostRecovery.restoreFence(claimed));
@@ -1022,7 +1026,7 @@ final class RuntimeBindingProvisioning {
                         }
                         // 取证没有结论时恢复本次加围栏前的 READY。
                         return CompletableFuture.completedFuture(lostRecovery.restoreFence(claimed));
-                    });
+                    }, inParent);
         });
         // The inner steps are each bounded and the claim is renewed between
         // them, so the chain can legitimately span more than one lease; the
