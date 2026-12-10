@@ -1740,6 +1740,7 @@ type QwenHookConfig = {
   env?: Record<string, string>;
   async?: boolean;
   once?: boolean;
+  if?: string;
   statusMessage?: string;
   shell?: 'bash' | 'powershell';
 };
@@ -2832,6 +2833,7 @@ function normalizeHookConfig(
     config.allowedEnvVars = normalizeStringArray(input['allowedEnvVars']);
     if (typeof input['once'] === 'boolean') config.once = input['once'];
   }
+  if (typeof input['if'] === 'string' && input['if']) config.if = input['if'];
   const timeout = normalizeOptionalNumber(input['timeout']);
   if (timeout !== undefined) config.timeout = timeout;
   for (const key of ['name', 'description', 'statusMessage'] as const) {
