@@ -4,7 +4,7 @@
 
 - **状态：** 已实现（已通过 PR #19167 合入 `4e48cc22f75e`；`x64-linux`、`arm64-linux`、`riscv64-linux` 与 `arm64-darwin` 四平台二进制均由 `.github/workflows/verify-session-scan-helper.yml` 校验）
 - **日期：** 2026-12-04
-- **关联 PR / Issue：** PR #19167（合入提交 `4e48cc22f75e`）、后续跟踪 issue #19200（跟进 PR #19271）；PR #19011（`qwen-session-scan` 会话目录扫描器）的后续优化；与 PR #19163（大转录索引加速）业务正交
+- **关联 PR / Issue：** PR #19167（合入提交 `4e48cc22f75e`）、后续跟踪 issue #19200（跟进 PR #19271）、后续性能 issue #19596；PR #19011（`qwen-session-scan` 会话目录扫描器）的后续优化；与 PR #19163（大转录索引加速）业务正交
 
 ## 背景与问题
 
@@ -127,3 +127,56 @@ qwen-session-scan search-sessions <chats_dir> --query-stdin [--threads N] [--max
 | 中低命中中文（`过载诊断`）                   |      3 |   8,139.6 ms |       508.2 ms |    16.0x | EXACT  |
 | 多词空白折叠（`session  scanner`）           |      5 |   7,900.6 ms |       498.4 ms |    15.9x | EXACT  |
 | 零命中全扫（1.04 GiB）                       |      0 |   8,856.0 ms |       499.8 ms |    17.7x | EXACT  |
+
+## 后续性能优化（#19596）：字节预筛、单文件分块并行与消除整文件回退
+
+- **日期：** 2026-12-09
+- **触发背景：** 当大型活跃工作区最近 200 个转录增长至 **3.2–3.4 GiB**（单文件达 **156–448 MiB**，其中约 96% 为 `system:attribution_snapshot` / `tool_result` / `system:ui_telemetry`）时，第一期方案遇到四个结构性瓶颈：
+  1. 单核有效吞吐上限仅 **~353 MiB/s**（低于页缓存读带宽约 11 倍），原因在于每条非对话行都运行逐字节 `verify_disqualified_tail`，且 `JsonParser::skip_string` 在跳过 `assistant` 工具负载时逐字节推进。
+  2. 仅按文件粒度并行导致 156–448 MiB 超大单文件钉死单个工作线程，既限制多核扩展性，又在队头阻塞有序流式输出与 TS 早停。
+  3. 大文件中只要出现单条崩溃截断行或孤立 UTF-16 代理对，即触发整文件回退至单线程 JS（例如 `qwen-code-x1` 中 3 个合计 **614.5 MiB** 的文件被迫回退，将端到端搜索拖慢至 **8.9–15.0 s**）。
+  4. 超过 `64 MiB` 的单行即使不可能命中查询也会触发整文件 JS 回退。
+
+### 核心改动（零线协议变更）
+
+1. **完备字节级预筛（`QueryPrefilter`，AVX2 + 跨平台 8 字节 SWAR）**：
+   - 从 `folded_query` 提取最具选择性的安全字节段（最长 64 字节）：排除 `"`、`\`、`/` 的可打印 ASCII，以及大小写不变的 Unicode 区间（平假名、片假名、CJK 基本与扩展 A、韩文音节、Emoji）——已在全部 1,114,112 个码点上穷举验证：除 `U+0130`（`İ → i\u0307`）与 `U+212A`（`K → k`）外无任何其他码点折叠入安全集合。
+   - 在每个 256 KiB 读缓冲上做单遍 SIMD/SWAR 扫描，同时检测 `(needle | \u | 含 'i' 时的 [0xC4,0xB0] | 含 'k' 时的 [0xE2,0x84,0xAA])`，并配合栈上跨块重叠窗口保证零漏报。未命中的 256 KiB 缓冲直接跳至末尾 `\r`/`\n`，不切内部行、不解析 JSON；未命中的 `>64 MiB` 超长行以 O(1) 内存流式丢弃而不触发回退。
+   - 不存在安全字节段的查询（如希腊语 `οδυσσευς`）平滑退化为 `QueryPrefilter::None`。
+2. **单遍非对话行快跳过 + SWAR `JsonParser`**：
+   - 在 `try_fast_skip_non_searchable` 中新增单遍 AVX2/SWAR 判定 `tail_may_override_or_glue`：只要行尾既不含 `\u` 也不兼含 `"type"` 与（`"user"` 或 `"assistant"`），即直接跳过 `verify_disqualified_tail`，即便在无预筛或高频词命中预筛时也能省去约 98% 的行尾状态机扫描。
+   - `JsonParser::parse_string` 与 `JsonParser::skip_string` 共用 8 字节 SWAR 扫描器 `find_json_string_special` 快速定位 `"`、`\` 与 `< 0x20`。
+3. **消除截断行与孤立代理对引发的整文件回退**：
+   - 解析出首条记录头之后，若某行未触及嵌套深度上限却解析失败，且不包含任何闭合的顶层 `{...}` 对象（`line_has_complete_top_level_object`，严格镜像 `recoverObjectsFromLine`），则 `jsonl.parseLineTolerant` 必返回 `[]`，Rust 侧直接跳过该损坏行；`}{` / `}GARBAGE{` 粘连行仍保留回退至 JS。
+   - 由于 Rust 搜索仅在查询词不含孤立代理对时启用，`JsonParser::parse_search_text_value` 在 `parts[].text` 与 `displayText` 遇到孤立 UTF-16 代理对时按屏障切分为多个合法 UTF-8 片段分别匹配，既不跨孤立代理对误连也不再回退整文件（用户 hook-context 末尾 part 含孤立代理对时仍保守 fail-closed 回退）。
+4. **两阶段单文件分块并行（`#[cfg(unix)]`）**：
+   - 对 `>= 8 MiB` 且 `threads > 1` 的大文件，工作线程先在单次 `pread` 路径中探测前 `2 MiB`（`LargeProbe`，顺带解析首行身份；若前 2 MiB 即命中则直接返回，高频词查询零多余分块开销）。
+   - 仅当 2 MiB 探测未命中时，才将 `[2 MiB, file_size)` 动态扇出为 `4 MiB` 行对齐尾块（`align_chunk_start_unix`，对 `\n`、`\r\n`、独立 `\r` 及跨块超长行保证与串行扫描逐行等价），放入按 `(file_idx, chunk_idx)` 排序的小顶堆优先级队列，并配合每文件 `earliest_hit_chunk` 早停取消与最早块就绪即流式输出。
+   - 非 Unix 平台保持按文件并发，同时完整享有预筛、SWAR、快跳过与零不必要回退优化。
+
+### 实测验证结果（#19596，Linux x64 本机基准）
+
+在静态真实工作区上通过 `searchSessionContentInDir`（`maxResults=20`、`maxFiles=200`）端到端实测（`rustc 1.99.1`、Node.js v26），断言纯 JS、旧 Rust（`origin/main`）与新 Rust（#19596）三臂结果 100% `assert.deepStrictEqual`：
+
+- **`qwen-code-x1`（3.39 GiB，120 个文件，最大单文件 448 MiB，改动前含 3 个合计 614.5 MiB 的整文件 fallback）**：
+
+| 查询类型                                 | 命中数 |     纯 JS | 旧 Rust（`main`） | 新 Rust（#19596） | 相对旧 Rust | 相对纯 JS | 一致性 |
+| ---------------------------------------- | -----: | --------: | ----------------: | ----------------: | ----------: | --------: | :----: |
+| 零命中 ASCII（`zzzxxyy...`）             |      0 | 46,527 ms |          8,956 ms |            194 ms |       46.1x |    239.6x | EXACT  |
+| 零命中中文（`过载诊断`）                 |      0 | 52,159 ms |         11,182 ms |            361 ms |       31.0x |    144.4x | EXACT  |
+| 低命中 ASCII（`fix issue`）              |     13 | 29,670 ms |          2,489 ms |            626 ms |        4.0x |     47.4x | EXACT  |
+| 早停查询（`verify-pr`，`maxResults=20`） |     20 |  8,974 ms |          1,548 ms |            135 ms |       11.5x |     66.7x | EXACT  |
+| 高频早停（`session`，上限 20）           |     20 |    320 ms |             69 ms |            124 ms |        0.6x |      2.6x | EXACT  |
+| 非 ASCII 折叠词（`οδυσσευς`，无预筛）    |      0 | 40,902 ms |         15,052 ms |          1,712 ms |        8.8x |     23.9x | EXACT  |
+
+- **`qwen-code-x9`（552 MiB，29 个文件，最大单文件 156 MiB）**：
+
+| 查询类型                              | 命中数 |    纯 JS | 旧 Rust（`main`） | 新 Rust（#19596） | 相对旧 Rust | 相对纯 JS | 一致性 |
+| ------------------------------------- | -----: | -------: | ----------------: | ----------------: | ----------: | --------: | :----: |
+| 零命中 ASCII（`zzzxxyy...`）          |      0 | 6,777 ms |            564 ms |             57 ms |        9.9x |    119.5x | EXACT  |
+| 低命中 ASCII（`fix issue`）           |      3 | 5,341 ms |            522 ms |             93 ms |        5.6x |     57.5x | EXACT  |
+| 高频早停（`session`，上限 20）        |     20 |    57 ms |             31 ms |             30 ms |        1.0x |      1.9x | EXACT  |
+| 非 ASCII 折叠词（`οδυσσευς`，无预筛） |      0 | 6,794 ms |            455 ms |            154 ms |        2.9x |     44.0x | EXACT  |
+
+- **新增测试覆盖（#19596）**：`qwen-session-scan.rs` 新增 5 组 Rust 单元测试（经多次 main 同步后文件合计 29/29 全绿——#19596 的 5 组搜索套件加上合并带入的 artifact/prompt-time/usage/pr-command/export 覆盖，涵盖 1,114,112 码点预筛不变式穷举与独立 `has_i`/`has_k` 断言、AVX2/SWAR/标量边界对齐、孤立代理对与截断行判定以及 `3..=64` 字节步长分块行切分验证）；`session-search-scanner.test.ts` 新增 3 组双轨 Vitest 套件（29/29 全绿，含 >64 MiB 单行丢弃/重同步契约）；`sessionService.search.test.ts` 补齐事件驱动的确定性 mid-scan abort 校验（60/60 全绿）。
+- **多平台二进制同步**：全部四个预编译目标（`x64-linux`、`arm64-linux`、`riscv64-linux`、`arm64-darwin`）均已对齐至最终源码摘要（`0fe443fc447c`，经与 main 同步至 #19610）。main 从不改动 search-sessions 逻辑——其在搜索分节跨度内的唯一新增是语义等价的 SWAR 共享辅助函数 `find_byte_swar` 与 `find_quote_backslash_or_e2`（#19618），此后分节切片 `5692664f8e02` 在每次后续同步中逐字节不变。Windows（`x86_64-pc-windows-msvc`）元数据检查 0 告警通过。
