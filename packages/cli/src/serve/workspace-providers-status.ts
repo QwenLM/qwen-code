@@ -70,6 +70,7 @@ export interface WorkspaceProvidersStatusProviderOptions {
   argv?: Partial<CliGenerationConfigInputs['argv']>;
   env?: Record<string, string | undefined>;
   workspaceTrusted?: boolean;
+  workspaceModelPreferences?: boolean;
 }
 
 export function createWorkspaceProvidersStatusProvider(
@@ -264,6 +265,10 @@ function buildWorkspaceProvidersStatus(
             },
       );
     const settings = loaded.merged;
+    const preferences =
+      loaded.isTrusted && options.workspaceModelPreferences !== false
+        ? settings.model?.preferences
+        : undefined;
     const env = options.env ?? snapshotProcessEnv();
     const selectedAuthType =
       settings.security?.auth?.selectedType ?? getAuthTypeFromEnv(env);
@@ -387,19 +392,19 @@ function buildWorkspaceProvidersStatus(
         reasoningRouteBaseUrl: model.registryBaseUrl ?? null,
       };
       const opaqueRoute = modelId.startsWith(ACP_ROUTE_ID_PREFIX);
+      const preferenceEndpoint = () =>
+        model.registryBaseUrl ??
+        resolveModelConfig({
+          authType: model.authType,
+          cli: { baseUrl: argv.openaiBaseUrl },
+          settings: { baseUrl: settings.security?.auth?.baseUrl },
+          env,
+        }).config.baseUrl ??
+        generation.baseUrl;
       if (collectPreferenceModel) {
         if (!model.visionOnly) {
-          const baseUrl =
-            model.registryBaseUrl ??
-            resolveModelConfig({
-              authType: model.authType,
-              cli: { baseUrl: argv.openaiBaseUrl },
-              settings: { baseUrl: settings.security?.auth?.baseUrl },
-              env,
-            }).config.baseUrl ??
-            generation.baseUrl;
           collectPreferenceModel(
-            { ...generation, baseUrl },
+            { ...generation, baseUrl: preferenceEndpoint() },
             model.label,
             isCurrent,
             opaqueRoute,
@@ -407,12 +412,21 @@ function buildWorkspaceProvidersStatus(
         }
         continue;
       }
+      const preference = model.visionOnly
+        ? undefined
+        : preferences?.[
+            getModelPreferenceKey(
+              model.authType,
+              model.id,
+              preferenceEndpoint(),
+            )
+          ];
       const configOptions = buildModelReasoningRoutePreview(
         generation,
         resolveReasoningForModel(undefined, generation),
         settings.model?.reasoningEffort,
         opaqueRoute,
-        undefined,
+        preference?.reasoning,
         model.thinkingStrength,
       );
       const configurationKey = getModelConfigurationKey(

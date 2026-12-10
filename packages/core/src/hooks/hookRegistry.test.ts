@@ -535,8 +535,51 @@ describe('HookRegistry', () => {
         ]);
         expect(registry.getAllHooks()).toHaveLength(2);
         expect(warnings()).toEqual([
-          'Hook #1 in entry #1 for PreToolUse from user config sets "if", "once", which Qwen Code does not support yet; ignored.',
+          'Hook #1 in entry #1 for PreToolUse from user config sets "once", which Qwen Code does not support yet; ignored.',
         ]);
+      });
+
+      it('ignores an if that is not a permission rule, with a warning', async () => {
+        const registry = await register([
+          { type: HookType.Command, command: 'a.sh', if: 'Bash(rm *' },
+          { type: HookType.Http, url: 'https://a.example', if: 7 },
+          { type: HookType.Prompt, prompt: 'Safe?', if: 'Bash(rm *)' },
+        ]);
+        expect(registry.getAllHooks()).toHaveLength(3);
+        expect(warnings()).toEqual([
+          'Hook #1 in entry #1 for PreToolUse from user config has an "if" that is not a permission rule such as "Bash(git *)"; ignored.',
+          'Hook #2 in entry #1 for PreToolUse from user config has an "if" that is not a permission rule such as "Bash(git *)"; ignored.',
+        ]);
+      });
+
+      it('warns that a hook with if never runs on an event without a tool', async () => {
+        const registry = await init(
+          {
+            user: on(HookEventName.Stop, {
+              hooks: [
+                { type: HookType.Command, command: 'done.sh', if: 'Bash' },
+              ] as HookConfig[],
+            }),
+          },
+          mockFeedbackEmitter,
+        );
+        expect(registry.getAllHooks()).toHaveLength(1);
+        expect(warnings()).toEqual([
+          'Hook #1 in entry #1 for Stop from user config sets "if", which is only evaluated on tool events; this hook never runs.',
+        ]);
+      });
+
+      it('keeps copies of a hook with different if conditions', async () => {
+        const registry = await register([
+          { type: HookType.Command, command: 'guard.sh', if: 'Bash(rm *)' },
+          { type: HookType.Command, command: 'guard.sh', if: 'Bash(git *)' },
+          { type: HookType.Command, command: 'guard.sh', if: 'Bash(git *)' },
+        ]);
+        expect(
+          registry
+            .getAllHooks()
+            .map((entry) => (entry.config as { if?: string }).if),
+        ).toEqual(['Bash(rm *)', 'Bash(git *)']);
       });
 
       it('warns about an onFailure that is not continue or block', async () => {
