@@ -3398,6 +3398,17 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   await expect(modeButton).toContainText('完全访问权限');
   await expect(modelButton).toContainText('qwen3.5-plus · 高');
 
+  // The relocated approval-mode trigger must still be live, not just painted:
+  // an engine-specific dead control would otherwise ship green.
+  await modeButton.tap();
+  const modePopover = page.locator('[data-web-shell-mode-popover]');
+  await expect(modePopover).toBeVisible();
+  await expect
+    .poll(() => modePopover.locator('button').count())
+    .toBeGreaterThan(1);
+  await page.keyboard.press('Escape');
+  await expect(modePopover).toHaveCount(0);
+
   const measureGeometry = async () => {
     const [rowBox, modeBox, modelBox, addBox, sendBox] = await Promise.all([
       controlsRow.boundingBox(),
@@ -3552,7 +3563,11 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   await modeButton.blur();
   await page.setViewportSize({ width: 844, height: 390 });
   await expect(controlsRow).toHaveCount(0);
-  await expect(page.locator('[data-web-shell-mode-button]')).not.toBeFocused();
+  // Assert where focus actually landed: `not.toBeFocused()` alone would also
+  // pass if the restore had stolen focus onto the model trigger.
+  await expect
+    .poll(() => page.evaluate(() => document.activeElement?.tagName))
+    .toBe('BODY');
 
   await page.setViewportSize({ width: 390, height: 844 });
   await expect(controlsRow).toBeVisible();
@@ -3573,14 +3588,26 @@ test('keeps the new-session controls row at its 44px touch floor with a tall dra
     currentModel: 'qwen3.5-plus',
   });
   await installMockDaemon(page, scenario);
+  // The layout harness seeds 18 attachment tags, which is what binds the 96px
+  // strip cap this row's vertical budget depends on.
   await page.goto(
     '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&customFooter=true',
   );
   const controlsRow = page.locator('[data-web-shell-mobile-controls-row]');
   await expect(controlsRow).toBeVisible();
+  const strip = page.locator('[data-web-shell-composer-attachments]');
+  await expect(strip).toBeVisible();
+  await expect
+    .poll(() => strip.locator('[data-web-shell-composer-tag]').count())
+    .toBeGreaterThan(0);
   await page
     .locator('[data-web-shell-composer] textarea')
     .fill('draft line\n'.repeat(40));
+  // The row's vertical budget depends on this cap; the strip is floored at
+  // 56px, so assert the range rather than one exact height.
+  const stripBox = await strip.boundingBox();
+  expect(stripBox!.height).toBeGreaterThanOrEqual(56);
+  expect(stripBox!.height).toBeLessThanOrEqual(96);
 
   const geometry = await controlsRow.evaluate((row) => {
     const rowRect = row.getBoundingClientRect();
@@ -3592,18 +3619,26 @@ test('keeps the new-session controls row at its 44px touch floor with a tall dra
     return {
       rowHeight: rowRect.height,
       pageScrollWidth: document.documentElement.scrollWidth,
+      rowScrollWidth: row.scrollWidth,
+      rowClientWidth: row.clientWidth,
       triggers: triggers.map((trigger) => {
         const rect = trigger.getBoundingClientRect();
         return {
           height: rect.height,
           clipped:
-            rect.top < rowRect.top - 0.5 || rect.bottom > rowRect.bottom + 0.5,
+            rect.top < rowRect.top - 0.5 ||
+            rect.bottom > rowRect.bottom + 0.5 ||
+            rect.left < rowRect.left - 0.5 ||
+            rect.right > rowRect.right + 0.5,
         };
       }),
     };
   });
-  expect(geometry.triggers.length).toBeGreaterThan(0);
+  expect(geometry.triggers.length).toBe(2);
   expect(geometry.rowHeight).toBeGreaterThanOrEqual(44);
+  expect(geometry.rowScrollWidth).toBeLessThanOrEqual(
+    geometry.rowClientWidth + 1,
+  );
   for (const trigger of geometry.triggers) {
     expect(trigger.height).toBeGreaterThanOrEqual(44);
     expect(trigger.clipped).toBe(false);

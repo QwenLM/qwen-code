@@ -12,7 +12,7 @@ import {
 } from './useMobileComposerTier';
 
 describe('session control focus restoration helpers', () => {
-  it('resolves selectors for all session controls and skips disabled targets on restore', () => {
+  it('resolves selectors for all session controls, skips natively disabled targets and keeps aria-disabled chips focusable', () => {
     const root = document.createElement('div');
     root.innerHTML = `
       <button data-web-shell-mode-button></button>
@@ -70,8 +70,11 @@ describe('session control focus restoration helpers', () => {
       (document.activeElement as HTMLElement).blur();
       restoreMovedSessionControlFocus(root, '[data-web-shell-model-button]');
       expect(document.activeElement).toBe(document.body);
+      // aria-disabled chips stay focusable by design (that is why they avoid
+      // the native attribute), so the restore must keep the user's place on a
+      // busy Plan chip rather than leaving focus on the body.
       restoreMovedSessionControlFocus(root, '[data-web-shell-plan-button]');
-      expect(document.activeElement).toBe(document.body);
+      expect(document.activeElement).toBe(plan);
     } finally {
       root.remove();
     }

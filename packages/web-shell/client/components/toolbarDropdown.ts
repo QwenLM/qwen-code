@@ -207,11 +207,11 @@ export function restoreMovedSessionControlFocus(
 ): void {
   if (!selector || !root) return;
   const target = root.querySelector<HTMLElement>(selector);
-  if (
-    target &&
-    !(target instanceof HTMLButtonElement && target.disabled) &&
-    target.getAttribute('aria-disabled') !== 'true'
-  ) {
+  // Only native `disabled` is skipped, where .focus() is a no-op anyway. The
+  // Plan/Workflow chips use `aria-disabled` precisely so a busy chip stays
+  // focusable, so declining those would drop focus to the body instead of
+  // keeping the user's place across the row move.
+  if (target && !(target instanceof HTMLButtonElement && target.disabled)) {
     target.focus();
   }
 }
