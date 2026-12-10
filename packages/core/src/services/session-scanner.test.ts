@@ -1960,6 +1960,198 @@ describe('session-scanner helper resolution', () => {
     }
   });
 
+  it('settles a budget-killed probe that ignores SIGTERM and never calls back, escalating to SIGKILL without latching the key', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-stuck-probe-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T11:00:00.000Z'));
+    try {
+      let probeCalls = 0;
+      const killSignals: string[] = [];
+      setSessionScannerExecFileForTesting(
+        makeScanExecFile({
+          // A helper that traps SIGTERM / sits in uninterruptible I/O: it never
+          // invokes the execFile callback, so only the budget timer can settle it.
+          probe: () => {
+            probeCalls += 1;
+            return {
+              unref: () => {},
+              stdout: { unref: () => {} },
+              stderr: { unref: () => {} },
+              kill: (signal: string) => {
+                killSignals.push(signal);
+              },
+              on: () => {},
+            };
+          },
+          scan: (_args, _opts, cb) => cb(makeSigtermError(), ''),
+        }),
+      );
+
+      await armCooldown(dir, bin);
+      vi.advanceTimersByTime(60_001);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(probeCalls).toBe(1);
+
+      // Budget expiry sends SIGTERM, then escalates to SIGKILL after the grace
+      // window (matching the real-scan paths).
+      vi.advanceTimersByTime(2_999);
+      expect(killSignals).toEqual([]);
+      vi.advanceTimersByTime(1);
+      expect(killSignals).toEqual(['SIGTERM']);
+      vi.advanceTimersByTime(200);
+      expect(killSignals).toEqual(['SIGTERM', 'SIGKILL']);
+
+      // The owner was released at budget expiry even though the callback never
+      // fired: once the re-armed cooldown expires the key probes again instead of
+      // short-circuiting forever on a latched 'probe in flight'.
+      vi.advanceTimersByTime(60_001);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(probeCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('holds the 256-entry bound even when every entry is owned by an in-flight probe', async () => {
+    const rootDir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-all-owned-'));
+    const bin = path.join(rootDir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T11:10:00.000Z'));
+    try {
+      const scanSpawns: string[] = [];
+      setSessionScannerExecFileForTesting(
+        makeScanExecFile({
+          // Probes never settle, so every key keeps its owner token claimed.
+          probe: () => ({
+            unref: () => {},
+            stdout: { unref: () => {} },
+            stderr: { unref: () => {} },
+            kill: () => {},
+            on: () => {},
+          }),
+          scan: (args, _opts, cb) => {
+            scanSpawns.push(path.basename(args[1] ?? ''));
+            cb(makeSigtermError(), '');
+          },
+        }),
+      );
+
+      // 256 keys, each armed then probed: all 256 entries end up owned.
+      const dirs: string[] = [];
+      for (let i = 0; i < 256; i++) {
+        const d = path.join(rootDir, `owned-${i}`);
+        fs.mkdirSync(d);
+        dirs.push(d);
+        await armCooldown(d, bin);
+      }
+      vi.advanceTimersByTime(60_001);
+      for (const d of dirs) {
+        expect(
+          await scanCatalogWithRust(d, { binaryPath: bin }),
+        ).toBeUndefined();
+      }
+
+      // Inserting one more key must still hold the bound by evicting the oldest
+      // owned entry (its token is invalidated; a late completion is ignored).
+      const newDir = path.join(rootDir, 'new');
+      fs.mkdirSync(newDir);
+      expect(
+        await scanCatalogWithRust(newDir, { binaryPath: bin }),
+      ).toBeUndefined();
+
+      // The oldest key lost its state: its next request runs a real scan.
+      const beforeOldest = scanSpawns.length;
+      expect(
+        await scanCatalogWithRust(dirs[0], { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(scanSpawns.slice(beforeOldest)).toEqual(['owned-0']);
+
+      // A later key is still owned and short-circuits with no helper spawn.
+      const beforeLater = scanSpawns.length;
+      expect(
+        await scanCatalogWithRust(dirs[255], { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(scanSpawns.slice(beforeLater)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(rootDir, { recursive: true, force: true });
+    }
+  });
+
+  it('logs the interval it actually armed on the request-path empty-SIGKILL arm', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-arm-log-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-07T11:20:00.000Z'));
+    try {
+      let mode: 'sigterm' | 'sigkill' | 'ok' = 'sigterm';
+      let probeCalls = 0;
+      setSessionScannerExecFileForTesting(
+        makeScanExecFile({
+          probe: (_args, _opts, cb) => {
+            probeCalls += 1;
+            cb(null, 'sha');
+          },
+          scan: (_args, _opts, cb) => {
+            if (mode === 'sigterm') cb(makeSigtermError(), '');
+            else if (mode === 'sigkill') cb(makeEmptySigkillError(), '');
+            else cb(null, EMPTY_CATALOG_JSON);
+          },
+        }),
+      );
+
+      await armCooldown(dir, bin);
+      vi.advanceTimersByTime(60_001);
+      mode = 'ok';
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+
+      scannerLoggerMocks.debug.mockClear();
+      mode = 'sigkill';
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      const armedLine = scannerLoggerMocks.debug.mock.calls
+        .map((c) => String(c[0] ?? ''))
+        .find((l) => l.includes('session-scan cooldown armed for'));
+      expect(armedLine).toBeDefined();
+      const loggedMs = Number(/armed for (\d+)ms/.exec(armedLine ?? '')?.[1]);
+      expect(Number.isFinite(loggedMs)).toBe(true);
+
+      // The logged duration must be the interval actually armed: still cooling
+      // 1ms before it, expired exactly at it.
+      vi.advanceTimersByTime(loggedMs - 1);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(probeCalls).toBe(1);
+      vi.advanceTimersByTime(1);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(probeCalls).toBe(2);
+    } finally {
+      vi.useRealTimers();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('cools down on repeated ENOBUFS/maxBuffer failures while SessionService falls back seamlessly to JS', async () => {
     const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-enobufs-'));
     const bin = path.join(dir, 'qwen-session-scan');
@@ -2458,6 +2650,16 @@ describe('session-scanner helper resolution', () => {
         debugLines.some(
           (l) =>
             l.includes('cooldown short-circuit') &&
+            l.includes(`scan-catalog ${resolvedDir}`),
+        ),
+      ).toBe(true);
+      // The non-transient recovery re-arm keeps a record of why it armed, like
+      // every other re-arm site.
+      expect(
+        debugLines.some(
+          (l) =>
+            l.includes('after a non-transient recovery failure') &&
+            l.includes('cooldown re-armed for 60000ms') &&
             l.includes(`scan-catalog ${resolvedDir}`),
         ),
       ).toBe(true);
