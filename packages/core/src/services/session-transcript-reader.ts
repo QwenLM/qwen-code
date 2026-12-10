@@ -185,6 +185,7 @@ import {
   getPersistedTranscriptIndexCacheMinBytes,
   isPersistedTranscriptIndexCacheDisabled,
   lookupPersistedTranscriptIndex,
+  makeTranscriptSnapshotCacheKey as makeCacheKey,
   persistedTranscriptIndexCacheDir,
   persistedTranscriptIndexCachePath,
   persistedTranscriptTurnProjectionCachePath,
@@ -1885,19 +1886,6 @@ function sameFileIdentity(
   b: SessionTranscriptFileIdentity,
 ): boolean {
   return a.dev === b.dev && a.ino === b.ino;
-}
-
-function makeCacheKey(
-  filePath: string,
-  fileIdentity: SessionTranscriptFileIdentity,
-  snapshotSize: number,
-  lastUpdated: string,
-): string {
-  // `lastUpdated` (file mtime) is part of the key so an in-place rewrite that
-  // preserves the inode AND byte length (e.g. `rsync --inplace`, a redaction
-  // pass) still invalidates the cached index instead of serving a stale one
-  // whose byte offsets now point at different records.
-  return `${filePath}:${fileIdentity.dev}:${fileIdentity.ino}:${snapshotSize}:${lastUpdated}`;
 }
 
 function getIndexCacheMaxBytes(): number {
