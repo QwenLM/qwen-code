@@ -53,10 +53,14 @@ import {
 // `realpath` is a named import in the route, so only a module mock can observe
 // it: record every call and pass through, leaving all other behavior intact.
 const realpathProbe = vi.hoisted(() => ({ calls: [] as string[] }));
-// Directory enumeration order is an OS/filesystem property, not something a
-// real fixture can force. This seam reverses it for one directory so a test can
-// pin that the cached comparison does not depend on it.
-const readdirOrderProbe = vi.hoisted(() => ({ reverseFor: new Set<string>() }));
+// Directory enumeration order and transient readdir/lstat disagreements are
+// OS/filesystem properties, not something a local fixture can force. These
+// seams inject them for one directory so tests can pin that the cache handles
+// both without depending on host filesystem quirks.
+const readdirOrderProbe = vi.hoisted(() => ({
+  reverseFor: new Set<string>(),
+  omitOnce: new Map<string, Set<string>>(),
+}));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
@@ -67,10 +71,23 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     },
     readdir: async (...args: Parameters<typeof actual.readdir>) => {
       const entries = await actual.readdir(...args);
-      return readdirOrderProbe.reverseFor.has(String(args[0])) &&
-        Array.isArray(entries)
-        ? [...entries].reverse()
-        : entries;
+      if (!Array.isArray(entries)) return entries;
+      const key = String(args[0]);
+      let next: unknown[] = entries;
+      const omit = readdirOrderProbe.omitOnce.get(key);
+      if (omit) {
+        readdirOrderProbe.omitOnce.delete(key);
+        next = next.filter((entry) => {
+          const name =
+            typeof entry === 'string'
+              ? entry
+              : typeof entry === 'object' && entry !== null && 'name' in entry
+                ? String((entry as { name: unknown }).name)
+                : '';
+          return !omit.has(name);
+        });
+      }
+      return readdirOrderProbe.reverseFor.has(key) ? [...next].reverse() : next;
     },
   };
 });
@@ -1896,6 +1913,102 @@ describe('autofix-pr watch routes', () => {
 
       const second = await listAutofixPrWatches(root);
       expect(second.watches.map((w) => w.pr)).toEqual([7, 42]);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+      rmSync(held, { force: true });
+    }
+  });
+
+  // If a pre-scan state file is omitted from the reader's `readdir` (a
+  // transient readdir/lstat disagreement or a delete+recreate inside the read
+  // window) while it is present on disk by the time signatures are recorded,
+  // re-stat'ing it would store the present signature and serve a stale listing
+  // hiding the watch until the ceiling. The reader must record the `missing`
+  // sentinel directly without re-stat'ing.
+  it('invalidates on the next poll when a pre-scan state file is omitted from the read listing while still on disk', async () => {
+    const linked = join(dirname(root), `${basename(root)}-readdir-toggle`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const linkedTmp = join(linked, '.qwen', 'tmp');
+    mkdirSync(linkedTmp, { recursive: true });
+    writeFileSync(
+      join(linkedTmp, 'autofix-pr-42-state.json'),
+      JSON.stringify(
+        watchState({
+          prNumber: 42,
+          branch: autofixPrPaths(linked, 42).branch,
+          worktreePath: autofixPrPaths(linked, 42).worktreePath,
+        }),
+      ),
+    );
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const origRunStatusAsync = autofixPrStatus.runStatusAsync;
+    vi.spyOn(autofixPrStatus, 'runStatusAsync').mockImplementationOnce(
+      async (args) => {
+        readdirOrderProbe.omitOnce.set(
+          linkedTmp,
+          new Set(['autofix-pr-42-state.json']),
+        );
+        return await origRunStatusAsync(args);
+      },
+    );
+    try {
+      const first = await listAutofixPrWatches(root);
+      expect(first.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      const second = await listAutofixPrWatches(root);
+      expect(second.watches.map((w) => w.pr)).toEqual([7, 42]);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      readdirOrderProbe.omitOnce.delete(linkedTmp);
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
+  // Partial loss in a multi-watch sibling: the remaining state file keeps the
+  // reader's `names` non-empty, so a weakened guard that only signs missing
+  // names when the whole listing is empty fails to catch PR #42.
+  it('invalidates on the next poll when one of two state files in a sibling vanished mid-read', async () => {
+    const linked = join(dirname(root), `${basename(root)}-partial-vanish`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const linkedTmp = join(linked, '.qwen', 'tmp');
+    mkdirSync(linkedTmp, { recursive: true });
+    const state42Path = join(linkedTmp, 'autofix-pr-42-state.json');
+    for (const pr of [42, 43]) {
+      writeFileSync(
+        join(linkedTmp, `autofix-pr-${pr}-state.json`),
+        JSON.stringify(
+          watchState({
+            prNumber: pr,
+            branch: autofixPrPaths(linked, pr).branch,
+            worktreePath: autofixPrPaths(linked, pr).worktreePath,
+          }),
+        ),
+      );
+    }
+    const held = join(dirname(root), `${basename(root)}-held-42.json`);
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const origRunStatusAsync = autofixPrStatus.runStatusAsync;
+    vi.spyOn(autofixPrStatus, 'runStatusAsync').mockImplementationOnce(
+      async (args) => {
+        renameSync(state42Path, held);
+        try {
+          return await origRunStatusAsync(args);
+        } finally {
+          renameSync(held, state42Path);
+        }
+      },
+    );
+    try {
+      const first = await listAutofixPrWatches(root);
+      expect(first.watches.map((w) => w.pr)).toEqual([7, 43]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      const second = await listAutofixPrWatches(root);
+      expect(second.watches.map((w) => w.pr)).toEqual([7, 42, 43]);
       expect(parseSpy).toHaveBeenCalledTimes(2);
     } finally {
       git(root, 'worktree', 'remove', '--force', linked);

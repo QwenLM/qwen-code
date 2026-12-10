@@ -504,7 +504,21 @@ export async function runStatusAsync(args: {
     if (expectedNames) {
       const returned = new Set(names);
       for (const name of expectedNames) {
-        if (!returned.has(name)) await recordSig(join(tmp, name), false);
+        if (!returned.has(name)) {
+          // Record the `missing` sentinel directly instead of re-stat'ing: if
+          // the file reappeared between `readdir` and `lstat` (or the two
+          // disagreed transiently), re-stat'ing would store the present
+          // signature and serve a listing omitting the watch until the ceiling.
+          const missingPath = join(tmp, name);
+          const missingKey = `0:${missingPath}`;
+          if (!observedMap.has(missingKey)) {
+            observedMap.set(missingKey, {
+              path: missingPath,
+              followSymlinks: false,
+              sig: 'missing',
+            });
+          }
+        }
       }
     }
     if (unreadable) continue;
