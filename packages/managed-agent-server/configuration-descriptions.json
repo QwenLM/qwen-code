@@ -24,6 +24,10 @@
       "en": "Registering a Managed Web Shell user's client directory into a Session through the control-plane MCP relay: the feature switch and relay endpoint, the binding and request lifetimes, and the queue depth and payload caps.",
       "zh": "通过控制面 MCP relay 把 Managed Web Shell 用户的客户端目录注册进 Session：功能开关与 relay 端点、绑定与请求的生命周期，以及队列深度与 payload 上限。"
     },
+    "qwen.managed-agent.deliverables": {
+      "en": "Session-scoped deliverable artifacts independent from stdout/stderr tool-output captures: maximum binary upload size, object-storage key prefix, and streaming content download limits.",
+      "zh": "独立于 stdout/stderr 工具输出捕获的会话级交付产物配置：二进制上传单文件上限、对象存储键前缀以及流式内容下载限制。"
+    },
     "qwen.managed-agent.dispatch": {
       "en": "Leases, retry backoff and retry budgets for the work the control plane hands to the Hosted Harness, such as Turns, Session lifecycle operations and Action responses.",
       "zh": "控制面交给 Hosted Harness 执行的工作（如 Turn、Session 生命周期操作和 Action 应答）所用的租约、重试退避与重试预算。"
@@ -319,6 +323,26 @@
     "qwen.managed-agent.definition-tool-profiles": {
       "en": "The hosted tool profiles a stored AgentDefinition may select in `tools`, as a comma-separated list (such as `hosted-workspace-files/1`, `hosted-workspace-files/4`, `hosted-workspace-shell/1`, `hosted-workspace-shell/4` or `hosted-workspace-mcp/1`); a Session whose definition selects another profile is refused at admission. The internal `hosted-workspace-team-lead/1` and `hosted-workspace-team-lead/2` profiles, Shell profiles other than `hosted-workspace-shell/1`, `hosted-workspace-shell/3` and `hosted-workspace-shell/4`, and a Shell profile whose approval mode is `yolo` are always refused. Preflight checks that the Harness supports each listed profile.",
       "zh": "存储的 AgentDefinition 可在 `tools` 中选择的托管工具配置，以逗号分隔（如 `hosted-workspace-files/1`、`hosted-workspace-files/4`、`hosted-workspace-shell/1`、`hosted-workspace-shell/4` 或 `hosted-workspace-mcp/1`）；定义选择其他配置的 Session 会在准入时被拒绝。内部的 `hosted-workspace-team-lead/1`、`hosted-workspace-team-lead/2` 配置，`hosted-workspace-shell/1`、`hosted-workspace-shell/3`、`hosted-workspace-shell/4` 以外的 Shell 配置，以及审批模式为 `yolo` 的 Shell 配置始终被拒绝。预检会确认 Harness 支持所列的每个配置。"
+    },
+    "qwen.managed-agent.deliverables.max-concurrent-reads": {
+      "en": "How many deliverable content downloads this server process serves at once; a download beyond that gets HTTP 429 `deliverable_read_limit` with `Retry-After: 1`.",
+      "zh": "本服务进程可同时提供的交付产物内容下载数；超出的下载返回 HTTP 429 `deliverable_read_limit` 并带 `Retry-After: 1`。"
+    },
+    "qwen.managed-agent.deliverables.max-content-bytes": {
+      "en": "Maximum byte size accepted by the server-proxied deliverable content upload endpoint; larger uploads are rejected with HTTP 413 `deliverable_content_too_large`.",
+      "zh": "服务端代理交付产物二进制上传接口允许的单文件最大字节数；超出上限时返回 HTTP 413 `deliverable_content_too_large`。"
+    },
+    "qwen.managed-agent.deliverables.oss-key-prefix": {
+      "en": "Object-storage key prefix used to isolate deliverable artifact binary objects from tool-output capture keys inside `ToolPublicationObjectStore`.",
+      "zh": "在 `ToolPublicationObjectStore` 中用于将交付产物二进制对象与工具输出捕获键隔离的对象存储键前缀。"
+    },
+    "qwen.managed-agent.deliverables.read-revalidation-interval": {
+      "en": "How often an in-flight deliverable content download re-checks the caller's Session read grant; `PT0S` checks before every chunk. A bare number is seconds.",
+      "zh": "进行中的交付产物内容下载重新校验调用方 Session 读取权限的间隔；`PT0S` 表示每个数据块前都校验。不带单位的数字按秒解析。"
+    },
+    "qwen.managed-agent.deliverables.read-timeout": {
+      "en": "Maximum total duration for one deliverable content download; a download exceeding it returns `503 deliverable_content_unavailable` before headers commit or stops mid-stream. A bare number is seconds.",
+      "zh": "单次交付产物内容下载允许的总时长；响应头提交前超出返回 `503 deliverable_content_unavailable`，流式传输中超出则中止。不带单位的数字按秒解析。"
     },
     "qwen.managed-agent.dispatch.lease-duration": {
       "en": "How long a node's lease on dispatched work (a Turn, Session lifecycle operation, Action response, task cancel, rename or context compression) lasts before another node may take it over; Turn, lifecycle operation, Action response and task cancel holders renew it while working, but a rename or context compression does not. Startup refuses a value below twice `qwen.managed-agent.dispatch.lease-renew-interval`. A plain number is seconds.",

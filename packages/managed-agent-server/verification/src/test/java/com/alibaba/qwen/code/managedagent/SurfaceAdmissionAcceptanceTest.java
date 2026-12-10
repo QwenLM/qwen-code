@@ -558,6 +558,10 @@ public class SurfaceAdmissionAcceptanceTest {
                         expect(entry, OPERATOR, 409, "unsupported_feature");
                         expect(entry, OWNER_RANK, 409, "unsupported_feature");
                     }
+                } else if (entry.capabilities().contains(Capability.DELIVERABLE_CREATE)
+                        || entry.capabilities().contains(Capability.DELIVERABLE_DELETE)) {
+                    expectAdmitted(entry, OPERATOR);
+                    expectAdmitted(entry, OWNER_RANK);
                 } else if (entry.capabilities().contains(Capability.SESSION_MODEL_CHANGE)
                         || entry.capabilities().contains(Capability.SESSION_CONTEXT_COMPRESSION)) {
                     expect(entry, OPERATOR, 409, "unsupported_feature");
@@ -1684,7 +1688,8 @@ public class SurfaceAdmissionAcceptanceTest {
      */
     private void expectInternal(SurfaceRegistry entry) throws Exception {
         int status = switch (entry.capabilities().iterator().next()) {
-            case STORE_MEMORY_QUERY, STORE_USER_MESSAGE_CLAIM, STORE_WRITER_ACQUIRE, STORE_WRITER_RENEW, STORE_WRITER_SEAL,
+            case STORE_MEMORY_QUERY, STORE_USER_MESSAGE_CLAIM, STORE_DELIVERABLE_RECORD, STORE_DELIVERABLE_UPLOAD,
+                    STORE_WRITER_ACQUIRE, STORE_WRITER_RENEW, STORE_WRITER_SEAL,
                     STORE_RECOVERY_BLOCK, STORE_EVENT_INGEST, STORE_TRANSACTION_COMMIT,
                     STORE_RESTORE, STORE_TOOL_RESULT_PUBLISH,
                     STORE_TRANSACTION_LIST, STORE_RESOURCE_GET, STORE_SNAPSHOT_PUBLISH,
@@ -1843,6 +1848,7 @@ public class SurfaceAdmissionAcceptanceTest {
         variables.put("deliveryId", "delivery-missing");
         variables.put("itemId", artifactItemId);
         variables.put("artifactId", artifactId);
+        variables.put("deliverableId", "dlv_00000000000000000000000000000000");
         variables.put("resourceId", "resource-0000000000000000");
         variables.put("snapshotId", "snapshot-probe");
         variables.put("publicationId", "publication-0000000000000000");
@@ -1908,6 +1914,11 @@ public class SurfaceAdmissionAcceptanceTest {
             query.add("operation=session.create");
             query.add("commandId=command-genesis");
         }
+        if (entry == SurfaceRegistry.INTERNAL_DELIVERABLE_UPLOAD_CONTENT) {
+            query.add("workspaceId=ws");
+            query.add("writerId=writer-probe");
+            query.add("writerGeneration=1");
+        }
         if (!query.isEmpty()) {
             path += "?" + String.join("&", query);
         }
@@ -1930,7 +1941,8 @@ public class SurfaceAdmissionAcceptanceTest {
                     Capability.PUB_SEGMENT) || entry.capabilities().contains(
                     Capability.PUB_RESOURCE) || (entry.capabilities().contains(Capability.EXTENSION_PUBLISH)
                     && entry != SurfaceRegistry.PUBLIC_EXTENSION_SOURCE_IMPORT)
-                    || entry.capabilities().contains(Capability.WORKSPACE_FILES_UPLOAD);
+                    || entry.capabilities().contains(Capability.WORKSPACE_FILES_UPLOAD)
+                    || entry.capabilities().contains(Capability.STORE_DELIVERABLE_UPLOAD);
             request.contentType(octets ? MediaType.APPLICATION_OCTET_STREAM
                     : MediaType.APPLICATION_JSON);
             request.content(bodyFor(entry, headerTenant, session));
@@ -2013,6 +2025,17 @@ public class SurfaceAdmissionAcceptanceTest {
                     + "\"writerGeneration\":1,\"snapshotId\":\"snapshot-probe\",\"expectedJournalRevision\":1,"
                     + "\"expectedCommittedSequence\":0}";
             case STORE_USER_MESSAGE_CLAIM -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\",\"writerGeneration\":1,\"promptId\":\"prompt-probe\",\"initialOnly\":false}";
+            case DELIVERABLE_LIST -> "{\"sessionId\":\"" + session + "\"}";
+            case DELIVERABLE_GET, DELIVERABLE_DELETE -> "{\"sessionId\":\"" + session
+                    + "\",\"deliverableId\":\"dlv_00000000000000000000000000000000\"}";
+            case DELIVERABLE_CREATE -> publicSurface
+                    ? "{\"title\":\"probe\",\"url\":\"https://example.com/probe\"}"
+                    : "{\"sessionId\":\"" + session
+                            + "\",\"title\":\"probe\",\"url\":\"https://example.com/probe\"}";
+            case STORE_DELIVERABLE_RECORD -> "{\"workspaceId\":\"ws\",\"writerId\":\"writer-probe\","
+                    + "\"writerGeneration\":1,\"deliverables\":[{\"title\":\"probe\","
+                    + "\"url\":\"https://example.com/probe\"}]}";
+            case STORE_DELIVERABLE_UPLOAD -> "probe";
             case EXTENSION_CONFIG_GET -> entry.template().endsWith("/operations/lookup")
                     ? (publicSurface ? "{" : "{\"sessionId\":\"" + session + "\",")
                             + "\"idempotencyKey\":\"extensions-probe\"}"

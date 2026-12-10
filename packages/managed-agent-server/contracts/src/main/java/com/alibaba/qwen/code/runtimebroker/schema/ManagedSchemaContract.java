@@ -29,6 +29,8 @@ public final class ManagedSchemaContract {
                     "ma_resource_ref",
                     "ma_output_capture",
                     "ma_artifact",
+                    "ma_session_deliverable",
+                    "ma_session_deliverable_turn",
                     "ma_request_receipt",
                     "ma_memory_store",
                     "ma_memory_entry",

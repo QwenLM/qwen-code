@@ -12,6 +12,14 @@ public enum ManagedSchemaProjection {
     ARTIFACT(
             "artifact_id, result_id, scope_ref, descriptor_json, publication_id, binding_json, "
                     + "manifest_ref_json, stream_id, creation_sequence"),
+    SESSION_DELIVERABLE(
+            "tenant_id, session_id, deliverable_id, dedupe_key, kind, storage, source, status, "
+                    + "content_status, title, description, workspace_path, managed_id, url, mime_type, "
+                    + "size_bytes, sha256, object_key, metadata_json, revision, latest_turn_id, "
+                    + "tool_name, tool_call_id, hook_event_name, gmt_create, gmt_modified, version"),
+    SESSION_DELIVERABLE_TURN(
+            "tenant_id, session_id, deliverable_id, turn_id, action, revision, source, "
+                    + "tool_name, tool_call_id, hook_event_name, occurred_at"),
     CHANNEL_BINDING(
             "tenant_id, channel_id, route_id, session_id, scope_kind, sender_id, chat_id, "
                     + "thread_id, gmt_create"),

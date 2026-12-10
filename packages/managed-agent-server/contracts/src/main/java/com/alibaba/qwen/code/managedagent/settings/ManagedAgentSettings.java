@@ -52,6 +52,8 @@ public interface ManagedAgentSettings {
     /** Null means session-resource OSS externalization and journal compaction are disabled. */
     public default SessionResources getSessionResources() { return null; }
     public Artifacts getArtifacts();
+    /** Null means default deliverable settings apply. */
+    public default Deliverables getDeliverables() { return null; }
     public ManagedExtensions getManagedExtensions();
     public Extensions getExtensions();
     public Dispatch getDispatch();
@@ -174,6 +176,13 @@ public interface ManagedAgentSettings {
         public boolean isEnabled();
         public boolean isPublishOriginal();
         public boolean isPublishPreview();
+        public int getMaxConcurrentReads();
+        public Duration getReadTimeout();
+        public Duration getReadRevalidationInterval();
+    }
+    public interface Deliverables {
+        public long getMaxContentBytes();
+        public String getOssKeyPrefix();
         public int getMaxConcurrentReads();
         public Duration getReadTimeout();
         public Duration getReadRevalidationInterval();
