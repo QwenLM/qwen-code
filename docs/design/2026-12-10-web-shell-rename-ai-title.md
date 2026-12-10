@@ -44,8 +44,8 @@ This creates three practical gaps:
   - `sessionTitleSuggest = 'qwen/control/session/title/suggest'`
   - `sessionTitleSuggestCancel = 'qwen/control/session/title/suggest/cancel'`
 - In `packages/cli/src/acp-integration/session-title-suggestion.ts`:
-  - Validates `sessionId` (and optional `storageSessionId` / `archiveState` / `requestId`).
-  - Tracks per-request `AbortController` bounded by a 30s timeout and cancellable via `sessionTitleSuggestCancel`.
+  - Validates `sessionId` and optional `storageSessionId` with the shared `isValidSessionId` rule (supporting both UUIDs and Arena `-agent-*` suffixes), plus optional `archiveState` and `requestId`.
+  - Tracks per-request `AbortController` in a dedicated `sessionTitleSuggestionControllers` map (aborted on shutdown), bounded by a 25s child timeout (`< 30s` bridge backstop so slow calls abort cleanly inside the child) and cancellable via `sessionTitleSuggestCancel`.
   - **Live session path**: if `sessions.get(sessionId)` exists and has non-empty `LlmClient` history, runs `tryGenerateSessionTitleFromHistory` against that session's `Config` with `preferOpening: false` and `allowMainModelFallback: true`, reusing `recording.getUserDisplayTextsForTitle()` and `recording.getModPromptKeysForTitle()`.
   - **Cold / archived session path**: if the session is not live (or its live `LlmClient` has no history yet), reads persisted records read-only via `runWithPinnedRuntimeBaseDirForRequest(this.config.getTargetDir(), ...)` and `SessionService`:
     - Uses explicit `archiveState` when supplied, otherwise `sessionService.getSessionLocation(lookupId)`.

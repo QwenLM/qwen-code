@@ -238,5 +238,23 @@ describe('SessionRenameEditor', () => {
       'Failed to generate title',
     );
     second.unmount();
+
+    const whitespaceSuggest = vi.fn(async () => ({
+      sessionId: 's-1',
+      title: '   ',
+    }));
+    const third = renderEditor({
+      label: 'Keep me',
+      onSuggestTitle: whitespaceSuggest,
+    });
+    await act(async () => {
+      third.container.querySelector<HTMLButtonElement>('button')!.click();
+    });
+    expect(third.input.value).toBe('Keep me');
+    expect(third.onSuggestError).toHaveBeenCalledWith(
+      null,
+      'Failed to generate title',
+    );
+    third.unmount();
   });
 });

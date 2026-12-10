@@ -16,6 +16,7 @@ export function sendAmbiguousSessionOwnerResponse(
   sessionId: string,
   runtimes: readonly WorkspaceRuntime[],
   daemonLog?: DaemonLogger,
+  details?: Record<string, unknown>,
 ): void {
   const workspaceIds = runtimes.map((runtime) => runtime.workspaceId);
   daemonLog?.warn('session routing failed', {
@@ -23,6 +24,7 @@ export function sendAmbiguousSessionOwnerResponse(
     resolutionKind: 'ambiguous',
     sessionId,
     workspaceIds,
+    ...details,
   });
   res.status(500).json({
     error: `Session owner is ambiguous for "${sessionId}"`,

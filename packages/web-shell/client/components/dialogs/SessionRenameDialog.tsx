@@ -33,8 +33,17 @@ export function SessionRenameDialog({
   const [suggestError, setSuggestError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const rafRef = useRef<number | null>(null);
+
+  const cancelPendingFocus = () => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  };
 
   const cancelSuggest = () => {
+    cancelPendingFocus();
     const active = abortRef.current;
     if (active) {
       abortRef.current = null;
@@ -45,6 +54,7 @@ export function SessionRenameDialog({
 
   useEffect(
     () => () => {
+      cancelPendingFocus();
       abortRef.current?.abort();
       abortRef.current = null;
     },
@@ -58,6 +68,8 @@ export function SessionRenameDialog({
 
   const handleSuggest = async () => {
     if (!onSuggestTitle || suggesting || busy) return;
+    cancelPendingFocus();
+    inputRef.current?.focus();
     setSuggestError(null);
     const controller = new AbortController();
     abortRef.current = controller;
@@ -67,9 +79,11 @@ export function SessionRenameDialog({
       if (controller.signal.aborted || abortRef.current !== controller) return;
       abortRef.current = null;
       setSuggesting(false);
-      if (result.title) {
-        onChange(result.title.slice(0, 256));
-        requestAnimationFrame(() => {
+      const suggested = result.title?.trim() ?? '';
+      if (suggested) {
+        onChange(suggested.slice(0, 256));
+        rafRef.current = requestAnimationFrame(() => {
+          rafRef.current = null;
           inputRef.current?.focus();
           inputRef.current?.select();
         });

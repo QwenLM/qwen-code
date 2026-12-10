@@ -44,8 +44,17 @@ export function SessionRenameEditor({
   const [suggesting, setSuggesting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
   const abortRef = useRef<AbortController | null>(null);
+  const rafRef = useRef<number | null>(null);
+
+  const cancelPendingFocus = () => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  };
 
   const cancelSuggest = () => {
+    cancelPendingFocus();
     const active = abortRef.current;
     if (active) {
       abortRef.current = null;
@@ -56,6 +65,7 @@ export function SessionRenameEditor({
 
   useEffect(
     () => () => {
+      cancelPendingFocus();
       abortRef.current?.abort();
       abortRef.current = null;
     },
@@ -64,6 +74,7 @@ export function SessionRenameEditor({
 
   const handleSuggest = async () => {
     if (!onSuggestTitle || suggesting) return;
+    cancelPendingFocus();
     // Keep focus inside the input so disabling the button cannot drop focus
     // to document.body and trigger the form's blur-to-cancel handler.
     inputRef.current?.focus();
@@ -75,11 +86,13 @@ export function SessionRenameEditor({
       if (controller.signal.aborted || abortRef.current !== controller) return;
       abortRef.current = null;
       setSuggesting(false);
-      if (result.title) {
-        const next = result.title.slice(0, 256);
+      const suggested = result.title?.trim() ?? '';
+      if (suggested) {
+        const next = suggested.slice(0, 256);
         setName(next);
         onDraftChange?.(next);
-        requestAnimationFrame(() => {
+        rafRef.current = requestAnimationFrame(() => {
+          rafRef.current = null;
           inputRef.current?.focus();
           inputRef.current?.select();
         });

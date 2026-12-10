@@ -119,6 +119,7 @@ export function requireSessionRuntime(opts: {
     sessionId,
     resolution.runtimes,
     daemonLog,
+    details,
   );
   return undefined;
 }

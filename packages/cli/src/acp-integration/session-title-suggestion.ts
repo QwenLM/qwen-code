@@ -17,10 +17,13 @@ import {
   tryGenerateSessionTitleFromHistory,
   type SessionTitleOutcome,
 } from '@qwen-code/qwen-code-core/services/sessionTitle.js';
+import { isValidSessionId } from '@qwen-code/serve/support/config/session-id.js';
 
-const SESSION_ID_RE = /^[0-9a-fA-F-]{32,36}$/;
 const REQUEST_KEY_PREFIX = 'title-suggest:';
-const SUGGESTION_TIMEOUT_MS = 30_000;
+// Must be less than SESSION_TITLE_SUGGESTION_TIMEOUT_MS (30s) in acp-bridge
+// so the child aborts cleanly and returns a structured `aborted` result before
+// the bridge's backstop timer rejects with a transport timeout.
+export const SESSION_TITLE_SUGGESTION_CHILD_TIMEOUT_MS = 25_000;
 const ARCHIVED_TITLE_SUGGESTION_MAX_BYTES = 256 * 1024 * 1024;
 
 export interface LiveSessionTitleContext {
@@ -69,7 +72,7 @@ function parseOptionalArchiveState(
 
 function parseOptionalStorageSessionId(value: unknown): string | undefined {
   if (value === undefined) return undefined;
-  if (typeof value === 'string' && SESSION_ID_RE.test(value)) return value;
+  if (typeof value === 'string' && isValidSessionId(value)) return value;
   throw RequestError.invalidParams(undefined, 'Invalid storageSessionId');
 }
 
@@ -121,7 +124,10 @@ export async function handleSessionTitleSuggest(
   }
 
   const controller = new AbortController();
-  const timeout = setTimeout(() => controller.abort(), SUGGESTION_TIMEOUT_MS);
+  const timeout = setTimeout(
+    () => controller.abort(),
+    SESSION_TITLE_SUGGESTION_CHILD_TIMEOUT_MS,
+  );
   if (controllerKey) {
     host.controllers.set(controllerKey, controller);
   }
@@ -211,7 +217,7 @@ export async function handleSessionTitleSuggest(
       }
       if (
         host.hostExecutionEngine === 'managed' ||
-        !SESSION_ID_RE.test(lookupId)
+        !isValidSessionId(lookupId)
       ) {
         return { sessionId, title: null, reason: 'empty_history' };
       }
@@ -239,7 +245,7 @@ export async function handleSessionTitleSuggest(
       return mapTitleOutcome(sessionId, outcome);
     }
 
-    if (!SESSION_ID_RE.test(lookupId)) {
+    if (!isValidSessionId(lookupId)) {
       throw RequestError.invalidParams(
         undefined,
         'Invalid or missing sessionId',
@@ -273,7 +279,7 @@ export async function handleSessionTitleSuggest(
     return mapTitleOutcome(sessionId, outcome);
   } finally {
     clearTimeout(timeout);
-    if (controllerKey) {
+    if (controllerKey && host.controllers.get(controllerKey) === controller) {
       host.controllers.delete(controllerKey);
     }
   }

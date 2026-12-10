@@ -8,7 +8,9 @@ import { describe, expect, it, vi } from 'vitest';
 import type { Content } from '@google/genai';
 import type { Config, ResumedSessionData } from '@qwen-code/qwen-code-core';
 import { SessionTranscriptTooLargeError } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import { SESSION_TITLE_SUGGESTION_TIMEOUT_MS } from '@qwen-code/acp-bridge';
 import {
+  SESSION_TITLE_SUGGESTION_CHILD_TIMEOUT_MS,
   cancelSessionTitleSuggestion,
   handleSessionTitleSuggest,
   type SessionTitleSuggestionHost,
@@ -310,5 +312,44 @@ describe('handleSessionTitleSuggest', () => {
       reason: 'aborted',
     });
     expect(controllers.size).toBe(0);
+  });
+
+  it('accepts cold Arena sub-agent session ids matching daemon isValidSessionId', async () => {
+    const arenaId = `${VALID_ID}-agent-coder`;
+    const { config: workspaceConfig } = makeConfig({
+      generateJson: vi.fn(async () => ({ title: 'Arena coder sub-session' })),
+    });
+    const loadSession = vi.fn(async () => makeResumedData(arenaId));
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig,
+      hostExecutionEngine: 'local',
+      controllers: new Map(),
+      getLiveSession: () => undefined,
+      runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
+      createSessionService: () => ({
+        getSessionLocation: vi.fn(async () => 'active' as const),
+        loadSession,
+        loadArchivedSession: vi.fn(),
+      }),
+    };
+
+    const result = await handleSessionTitleSuggest(host, {
+      sessionId: arenaId,
+    });
+
+    expect(result).toEqual({
+      sessionId: arenaId,
+      title: 'Arena coder sub-session',
+    });
+    expect(loadSession).toHaveBeenCalledWith(arenaId, {
+      throwOnNonEnoentError: true,
+    });
+  });
+
+  it('keeps child timeout strictly below the bridge backstop timeout', () => {
+    expect(SESSION_TITLE_SUGGESTION_CHILD_TIMEOUT_MS).toBeGreaterThan(0);
+    expect(SESSION_TITLE_SUGGESTION_CHILD_TIMEOUT_MS).toBeLessThan(
+      SESSION_TITLE_SUGGESTION_TIMEOUT_MS,
+    );
   });
 });

@@ -31602,6 +31602,82 @@ describe('QwenAgent session-management routing (rename / delete / list / branch 
     }
   });
 
+  it('cancels an in-flight session title suggestion through the dedicated controller map', async () => {
+    let observedSignal: AbortSignal | undefined;
+    const recording = makeRecordingService();
+    const innerConfig = {
+      ...makeLiveSessionInnerConfig(recording),
+      getFastModel: vi.fn().mockReturnValue(undefined),
+      getModel: vi.fn().mockReturnValue('qwen-plus'),
+      getOutputLanguageFilePath: vi.fn().mockReturnValue(undefined),
+      getLlmClient: vi.fn().mockReturnValue({
+        isInitialized: vi.fn().mockReturnValue(true),
+        initialize: vi.fn().mockResolvedValue(undefined),
+        waitForMcpReady: vi.fn().mockResolvedValue(undefined),
+        getHistoryShallow: vi.fn().mockReturnValue([
+          { role: 'user', parts: [{ text: 'Investigate title cancel' }] },
+          { role: 'model', parts: [{ text: 'Checking controller map.' }] },
+        ]),
+      }),
+      getBaseLlmClient: vi.fn().mockReturnValue({
+        generateJson: vi.fn(
+          async ({ abortSignal }: { abortSignal: AbortSignal }) =>
+            await new Promise<Record<string, unknown>>((_resolve, reject) => {
+              observedSignal = abortSignal;
+              abortSignal.addEventListener(
+                'abort',
+                () => reject(new Error('aborted')),
+                { once: true },
+              );
+            }),
+        ),
+      }),
+    };
+    const { agent, agentPromise } = await bootAgent(innerConfig);
+
+    try {
+      await agent.newSession({ cwd: '/tmp', mcpServers: [] });
+      const pending = agent.extMethod(
+        SERVE_CONTROL_EXT_METHODS.sessionTitleSuggest,
+        {
+          sessionId: liveSessionId,
+          requestId: 'req-title-cancel',
+        },
+      );
+      await vi.waitFor(() => expect(observedSignal).toBeDefined());
+      expect(observedSignal?.aborted).toBe(false);
+
+      // Workspace generation cancel must not collide with the dedicated map.
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceGenerationCancel, {
+          requestId: 'req-title-cancel',
+        }),
+      ).resolves.toEqual({
+        requestId: 'req-title-cancel',
+        cancelled: false,
+      });
+      expect(observedSignal?.aborted).toBe(false);
+
+      await expect(
+        agent.extMethod(SERVE_CONTROL_EXT_METHODS.sessionTitleSuggestCancel, {
+          requestId: 'req-title-cancel',
+        }),
+      ).resolves.toEqual({
+        requestId: 'req-title-cancel',
+        cancelled: true,
+      });
+      expect(observedSignal?.aborted).toBe(true);
+      await expect(pending).resolves.toEqual({
+        sessionId: liveSessionId,
+        title: null,
+        reason: 'aborted',
+      });
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('routes through ChatRecordingService.recordCustomTitle when the target session is live', async () => {
     const recording = makeRecordingService();
     const innerConfig = makeLiveSessionInnerConfig(recording);

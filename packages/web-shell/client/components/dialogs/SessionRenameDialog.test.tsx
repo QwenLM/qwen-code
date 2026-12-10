@@ -211,4 +211,31 @@ describe('SessionRenameDialog', () => {
     });
     expect(capturedSignal?.aborted).toBe(true);
   });
+
+  it('ignores whitespace-only suggestions and keeps focus in input when triggered via keyboard', async () => {
+    const whitespaceSuggest = vi.fn(async () => ({
+      sessionId: 's-1',
+      title: '   ',
+    }));
+    const { onChange } = await render(
+      'Original',
+      false,
+      undefined,
+      whitespaceSuggest,
+    );
+    const aiButton = document.querySelector<HTMLButtonElement>(
+      'button[aria-label="Generate title with AI"]',
+    )!;
+    aiButton.focus();
+
+    await act(async () => {
+      aiButton.click();
+    });
+
+    expect(onChange).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(document.querySelector('input'));
+    expect(document.querySelector('[role="alert"]')?.textContent).toBe(
+      'Failed to generate title',
+    );
+  });
 });

@@ -44,8 +44,8 @@
   - `sessionTitleSuggest = 'qwen/control/session/title/suggest'`
   - `sessionTitleSuggestCancel = 'qwen/control/session/title/suggest/cancel'`
 - 在 `packages/cli/src/acp-integration/session-title-suggestion.ts` 中实现：
-  - 校验 `sessionId`（以及可选的 `storageSessionId`、`archiveState`、`requestId`）。
-  - 为每次请求登记 `AbortController`（上限 30 秒超时），支持通过 `sessionTitleSuggestCancel` 主动中止。
+  - 使用共享的 `isValidSessionId` 校验 `sessionId` 与可选的 `storageSessionId`（同时支持 UUID 与 Arena `-agent-*` 后缀），并校验可选的 `archiveState` 与 `requestId`。
+  - 在独立的 `sessionTitleSuggestionControllers` 映射中登记每次请求的 `AbortController`（关停时统一中止），子进程超时上限 25 秒（严格小于桥接层 30 秒兜底超时，避免慢请求先触发传输超时），并支持通过 `sessionTitleSuggestCancel` 主动中止。
   - **活跃会话路径**：若 `sessions.get(sessionId)` 存在且其 `LlmClient` 历史非空，直接使用该会话的 `Config`、`recording.getUserDisplayTextsForTitle()` 与 `recording.getModPromptKeysForTitle()`，以 `preferOpening: false`、`allowMainModelFallback: true` 调用 `tryGenerateSessionTitleFromHistory`。
   - **冷会话 / 归档会话路径**：若会话未在内存中活跃（或内存历史尚为空），在 `runWithPinnedRuntimeBaseDirForRequest(this.config.getTargetDir(), ...)` 内通过 `SessionService` 只读加载：
     - 优先按显式传入的 `archiveState` 加载，否则通过 `sessionService.getSessionLocation(lookupId)` 定位。
