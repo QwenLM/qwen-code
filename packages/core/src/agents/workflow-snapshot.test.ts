@@ -1001,23 +1001,29 @@ describe('listWorkflowSnapshotsInDirDetailed failure logging', () => {
     const dirPath = await fs.mkdtemp(
       path.join(os.tmpdir(), 'qws-dir-logging-'),
     );
-    dirLogStub.warns.length = 0;
-    if (process.platform === 'win32' || process.getuid?.() === 0) return;
     try {
-      await fs.chmod(dirPath, 0o000);
-      const failed = await listWorkflowSnapshotsInDirDetailed(dirPath);
-      expect(failed.readErrors).toBe(1);
-      expect(dirLogStub.warns.length).toBe(1);
-      expect(dirLogStub.warns[0]).toContain('skipping unreadable workflow dir');
-    } finally {
-      await fs.chmod(dirPath, 0o700);
-    }
+      dirLogStub.warns.length = 0;
+      // The absent-dir silence assertion needs no filesystem privilege, so
+      // it must run on Windows and as root too; only the chmod arm is gated.
+      const absent = path.join(dirPath, 'does-not-exist');
+      await listWorkflowSnapshotsInDirDetailed(absent);
+      expect(dirLogStub.warns).toEqual([]);
 
-    dirLogStub.warns.length = 0;
-    // A genuinely absent directory is mapped to 'missing' upstream and must
-    // stay silent; a real readdir failure is the only thing worth logging.
-    const absent = path.join(dirPath, 'does-not-exist');
-    await listWorkflowSnapshotsInDirDetailed(absent);
-    expect(dirLogStub.warns).toEqual([]);
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      dirLogStub.warns.length = 0;
+      try {
+        await fs.chmod(dirPath, 0o000);
+        const failed = await listWorkflowSnapshotsInDirDetailed(dirPath);
+        expect(failed.readErrors).toBe(1);
+        expect(dirLogStub.warns.length).toBe(1);
+        expect(dirLogStub.warns[0]).toContain(
+          'skipping unreadable workflow dir',
+        );
+      } finally {
+        await fs.chmod(dirPath, 0o700);
+      }
+    } finally {
+      await fs.rm(dirPath, { recursive: true, force: true });
+    }
   });
 });
