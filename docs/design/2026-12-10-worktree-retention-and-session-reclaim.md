@@ -186,3 +186,48 @@ Extract disposable ignored path classification into `packages/core/src/services/
 3. **Regression and repository gates:**
    - All existing retention, scheduler, restore, orphan-cleanup, custom-root, workspace-service, and session-archive test suites remain green without weakening any existing safety test.
    - `npm run build && npm run typecheck`, ESLint, Prettier, and `node scripts/ts-file-size-ratchet.mjs` (0 violations on all touched/added files) pass cleanly.
+
+## 6. Post-merge Regression Hardening
+
+The follow-up to merged `#19834` closes the additional pruning, recovery, and
+anchor-lifecycle boundaries without changing the retention configuration or the
+snapshot formats:
+
+1. **Pruning accounting:** `freedBytes` reports actual successful unlinks, while
+   the capacity calculation also charges files that already disappeared with
+   `ENOENT`. A partially failed group can retain an anchor; only a group whose
+   files are all gone may be considered for unanchoring. A 500-byte cap over two
+   400-byte groups with an injected disappearance must preserve the later
+   referenced-active pair, rather than treating it as excess.
+2. **Legacy verification:** A surviving original checkout may match an older v3
+   archive whose recorded empty ancestors are now suppressed disposable
+   directories. The exception is restricted to those observed suppressed
+   directories; other empty-directory drift, extra files, non-regular entries,
+   and protected case variants still fail closed. A fresh detached restore
+   remains a positive control.
+3. **Deletion and anchors:** Preserve a detached anchor when ownership is not
+   confirmed, cleanup fails after it may have captured and anchored work, or a
+   rescue snapshot is retained. Without an explicit runtime workspace cwd,
+   compare both repository roots before removing an anchor so the sidecar's
+   original cwd cannot redirect ref deletion into a different repository.
+   Unanchoring requires both roots to resolve successfully and be identical;
+   a null or failed probe cannot confirm identity. An owned clean deletion with
+   no rescue snapshot remains able to release its anchor.
+4. **Scheduler and indexing contracts:** Keep registration bursts coalesced,
+   discover a workspace registered mid-discovery in a fresh pass without first
+   sweeping it against stale scopes, and clear the scope-log signature while all
+   registrations are disabled so re-enabling emits one new observation. The
+   sidecar index must still be used when the archive directory does not exist.
+5. **Measured follow-up evidence:** The independent 500-byte race probe changed
+   from deleting the referenced-active pair before the fix to preserving it and
+   reporting 200 actual freed bytes, while the no-injection control remained at
+   400 bytes. Legacy surviving-original and fresh-restore verification both pass
+   after the fix. Real bare-repository probes independently cover unknown/null
+   repository identity, and a same-repository missing-marker case isolates
+   ownership rejection with mutation witnesses. A real two-workspace daemon also
+   demonstrates aggressive-GC
+   recovery (`load` 409 followed by restore 200), byte-identical dirty content,
+   a 74-byte clean archive containing only `./`, zero snapshot files after
+   explicit deletion, conservative preservation after failed ownership checks,
+   clean owned unanchoring, and one shared scope-log line. Direct platform
+   validation is Linux-only; no Windows/macOS behavior change is claimed.

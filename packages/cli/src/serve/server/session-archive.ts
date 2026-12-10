@@ -16,6 +16,7 @@ import {
   type SessionLocation,
 } from '@qwen-code/qwen-code-core';
 import { unanchorDetachedSnapshotCommit } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   SessionArchivedError,
@@ -662,7 +663,10 @@ export async function deleteDaemonSessions(params: {
         [sessionId],
         mutateSession,
       );
-      const repoDir = runtimeWorkspaceCwd ?? service.getProjectRoot?.();
+      const projectRoot = runtimeWorkspaceCwd
+        ? undefined
+        : await service.getProjectRoot?.();
+      const repoDir = runtimeWorkspaceCwd ?? projectRoot;
       if (result.kind === 'removed' && repoDir) {
         await unanchorDetachedSnapshotCommit(repoDir, sessionId);
       }
@@ -682,13 +686,16 @@ export async function deleteDaemonSessions(params: {
         mutateSession,
       );
       if (result.kind === 'removed') {
-        let keepAnchor = false;
+        let keepAnchor = !ownership.ok;
         if (ownership.ok) {
           try {
             assertCanMutate?.();
             const outcome = await executeWorktreeCleanup(cleanupPlan);
             keepAnchor = outcome.snapshot !== undefined;
           } catch (error) {
+            // The capture and its anchor may already be committed: a cleanup
+            // failure must never delete the only restorable copy of work.
+            keepAnchor = true;
             logWorktreeCleanupPreserve(
               sessionId,
               `cleanup execution failed: ${errorMessage(error)}`,
@@ -696,10 +703,25 @@ export async function deleteDaemonSessions(params: {
           }
         }
         if (!keepAnchor) {
-          await unanchorDetachedSnapshotCommit(
-            cleanupPlan.sidecar.originalCwd,
-            sessionId,
-          );
+          const originalCwd = cleanupPlan.sidecar.originalCwd;
+          const anchorRepo = runtimeWorkspaceCwd
+            ? originalCwd
+            : await (async () => {
+                const [workspaceRepo, originalRepo] = await Promise.all([
+                  new GitWorktreeService(
+                    await service.getProjectRoot?.(),
+                  ).getRepoTopLevel(),
+                  new GitWorktreeService(originalCwd).getRepoTopLevel(),
+                ]);
+                return workspaceRepo !== null &&
+                  originalRepo !== null &&
+                  workspaceRepo === originalRepo
+                  ? originalCwd
+                  : undefined;
+              })();
+          if (anchorRepo) {
+            await unanchorDetachedSnapshotCommit(anchorRepo, sessionId);
+          }
         }
       }
       return result;
