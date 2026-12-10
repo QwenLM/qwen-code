@@ -126,3 +126,25 @@ it('still blocks the rest of the serve package from acp-integration', async () =
     expect(await restrictedReports(statement), statement).toHaveLength(1);
   }
 });
+
+it.each(['../../..', '..\\..\\..', '.%2e/%2E%2e/%2e.'])(
+  'blocks a support/ path that traverses into the CLI serve directory (%s)',
+  async (parents) => {
+    const specifier = `@qwen-code/serve/support/${parents}/cli/src/serve/loopback-binds.js`;
+    const reports = await restrictedReports(
+      `export * from ${JSON.stringify(specifier)};`,
+    );
+    expect(reports).toHaveLength(1);
+  },
+);
+
+it.skipIf(process.platform !== 'win32')(
+  'blocks Windows relative paths into serve from acp-integration',
+  async () => {
+    const specifier = '../serve\\loopback-binds.js';
+    const reports = await restrictedReports(
+      `export * from ${JSON.stringify(specifier)};`,
+    );
+    expect(reports).toHaveLength(1);
+  },
+);
