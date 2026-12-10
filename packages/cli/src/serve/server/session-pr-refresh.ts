@@ -516,6 +516,7 @@ async function watchProjectionForBinding(
   prWatch: SessionPrRefreshOptions['prWatch'] | undefined,
   sidecarObservedAt?: string,
   previousActivity?: SessionPrActivity,
+  preserveUnobservedComments = false,
 ): Promise<WatchBindingProjection | undefined> {
   if (!prWatch) return undefined;
   const identity = prWatchIdentityFromUrl(url);
@@ -534,12 +535,7 @@ async function watchProjectionForBinding(
         }
       }
       const activity = activityFromWatchState(read.state);
-      if (
-        activity &&
-        previousActivity &&
-        (activity.commentsObservedAt === undefined ||
-          activity.commentsObservedAt === previousActivity.commentsObservedAt)
-      ) {
+      if (activity && previousActivity && preserveUnobservedComments) {
         if (activity.commentsObservedAt === undefined) {
           activity.commentsObservedAt = previousActivity.commentsObservedAt;
         }
@@ -1605,6 +1601,7 @@ export async function refreshBoundSessionPr(
   }
 
   const now = options.now ?? Date.now;
+  let commentsObserved = false;
   const observation = await observeWorkspacePrBindings(
     [
       {
@@ -1618,7 +1615,6 @@ export async function refreshBoundSessionPr(
       locks: options.prWatch.locks,
       allowedHosts: options.prWatch.allowedHosts,
       eventsForHost: options.prWatch.eventsForHost,
-      viewFailures: options.viewFailures,
       env: runtime.env.effectiveEnv,
       viewPullRequest: options.prWatch.viewPullRequest,
       ...(options.prWatch.viewCommentActivity
@@ -1636,22 +1632,46 @@ export async function refreshBoundSessionPr(
         ? { suppressTransitionFiles: options.suppressTransitionFiles }
         : {}),
       ...(options.signal ? { signal: options.signal } : {}),
+      onCommentsObserved: () => {
+        commentsObserved = true;
+      },
     },
   );
+  let terminalWatchProjection: WatchBindingProjection | undefined;
   if (observation.observed !== 1) {
-    return sessionPrRefreshError(
-      503,
-      'pr_view_unavailable',
-      'A fresh pull request view could not be observed; the previous snapshot was kept.',
-    );
+    if (observation.failed === 0 && !options.signal?.aborted) {
+      const existingWatch = await readPrWatchState(
+        options.prWatch.watchDir,
+        identity,
+      );
+      if (
+        existingWatch.kind === 'state' &&
+        existingWatch.state.state === 'merged'
+      ) {
+        terminalWatchProjection = { state: 'merged' };
+      }
+    }
+    if (!terminalWatchProjection) {
+      return sessionPrRefreshError(
+        503,
+        'pr_view_unavailable',
+        'A fresh pull request view could not be observed; the previous snapshot was kept.',
+      );
+    }
   }
+  // An explicit user refresh that succeeded clears any periodic backoff streak
+  // so subsequent background sweeps also resume immediately.
+  options.viewFailures?.delete(prWatchFileKey(identity));
 
-  const projection = await watchProjectionForBinding(
-    binding.url,
-    options.prWatch,
-    binding.activity?.observedAt,
-    binding.activity,
-  );
+  const projection =
+    terminalWatchProjection ??
+    (await watchProjectionForBinding(
+      binding.url,
+      options.prWatch,
+      binding.activity?.observedAt,
+      binding.activity,
+      !commentsObserved,
+    ));
   const nextState = projection?.state ?? binding.state ?? 'open';
   if (!projection?.state || (nextState === 'open' && !projection.activity)) {
     return sessionPrRefreshError(
@@ -2400,4 +2420,39 @@ export function startSessionPrRefreshTimer(deps: {
       }
     },
   };
+}
+
+export function installSessionPrRefreshLocals(
+  locals: Record<string, unknown>,
+  options: {
+    getTimer: () => ReturnType<typeof startSessionPrRefreshTimer>;
+    handle: ReturnType<typeof startSessionPrRefreshTimer>;
+    daemonLog?: Pick<DaemonLogger, 'warn'>;
+    depsReady: Promise<void>;
+    isCurrentGeneration: () => boolean;
+  },
+): Promise<void> {
+  locals['prWatchDrainNow'] = (workspaceCwd: string, sessionId?: string) => {
+    void options
+      .getTimer()
+      ?.drainNow(workspaceCwd, sessionId)
+      .catch((error: unknown) => {
+        options.daemonLog?.warn(
+          `PR watch resume drain failed: ${error instanceof Error ? error.message : String(error)}`,
+        );
+      });
+  };
+  return options.depsReady.then(() => {
+    if (!options.isCurrentGeneration()) return;
+    Object.assign(locals, {
+      sessionPrRefreshBoot: undefined,
+      sessionPrRefreshBound: options.handle
+        ? Object.assign(
+            (r: WorkspaceRuntime, id: string, n: number) =>
+              options.handle!.refreshNow(r, id, n),
+            { isAvailable: () => options.handle!.isRefreshAvailable() },
+          )
+        : undefined,
+    });
+  });
 }

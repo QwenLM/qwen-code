@@ -61,16 +61,15 @@ export function registerSessionPrRefreshRoute(
         return;
       }
       const locals = req.app.locals as {
-        sessionPrRefreshBootReady?: boolean;
-        sessionPrRefreshBootPromise?: Promise<unknown>;
+        sessionPrRefreshBoot?: Promise<unknown>;
         sessionPrRefreshBound?: (
           selected: WorkspaceRuntime,
           id: string,
           number: number,
         ) => Promise<RefreshBoundSessionPrResult>;
       };
-      if (locals.sessionPrRefreshBootReady === false) {
-        await (locals.sessionPrRefreshBootPromise ?? Promise.resolve());
+      if (!locals.sessionPrRefreshBound && locals.sessionPrRefreshBoot) {
+        await locals.sessionPrRefreshBoot;
       }
       const refresh = locals.sessionPrRefreshBound;
       if (!refresh) {

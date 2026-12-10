@@ -82,7 +82,7 @@ pending 字段独立于聚合 `checks` 持久化。因此，新观察可以在 `
 6. 仅在 sidecar 成功提交后失效 active/archived 会话列表缓存并调用 `markSessionCatalogChanged()`。重新读取 sidecar 并返回已提交的 `DaemonSessionPrInfo`；不得把内存中的或旧 view 标为已刷新。
    完整终态观察通过显式 `null` 投影清除遗留的 open PR activity；只更新生命周期且省略 activity 的调用仍会保留它。
 
-7. view 失败或无法生成新观察时，沿用可重试错误映射与当前 `observedAt`，不推进新鲜度。仅在评论观测时间戳未前进时保留旧评论字段，例如查询缺失或失败；权威的空评论/线程观察必须清除旧值。绝不把旧 CI 或待完成字段拼入新的 view。
+7. view 失败或无法生成新观察时，沿用可重试错误映射与当前 `observedAt`，不推进新鲜度。显式手动刷新不受周期失败退避抑制，以便上游恢复后立即可用，并在成功后清除该 PR 的退避计数。仅在评论/线程查询缺失或失败时保留旧评论字段；权威的空评论/线程观察即使发生在同一毫秒内也必须清除旧值。绝不把旧 CI 或待完成字段拼入新的 view。
 8. 回读并验证已提交的绑定。已经关闭且没有 activity 的快照属于幂等 no-op，不是提交失败，也不使目录失效。计时器销毁后拒绝新的手动刷新并报告 unavailable，但不改变原有 tick/drain 和优雅 `stopWatch()` 生命周期。
 
 刷新协调器必须参与 `stopWatch()`、runtime-generation 销毁和现有 owner-record 生命周期。在本切片中，`QWEN_SESSION_PR_REFRESH_MINUTES=0` 同时关闭周期与手动刷新；不得因此暗中启动计时器。

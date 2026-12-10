@@ -168,6 +168,7 @@ import {
 import {
   getAdvertisedServeFeatures,
   getServeProtocolVersions,
+  isSessionPrRefreshEnabledByEnv,
   SERVE_CAPABILITY_REGISTRY,
 } from './capabilities.js';
 import { isNativeDirectoryPickerAvailable } from './native-directory-picker.js';
@@ -2604,6 +2605,8 @@ function currentServeFeaturesForRunQwenServe(
     scratchWorkspaceRegistrationAvailable: true,
     gitWorkspaceCloneAvailable: isGitAvailable(),
     standaloneSessionsAvailable: true,
+    sessionPrRefreshAvailable:
+      opts.profile !== 'hosted-harness' && isSessionPrRefreshEnabledByEnv(env),
     workspaceTrustHotReloadAvailable: true,
     acpHttpEnabled:
       opts.profile !== 'hosted-harness' &&
@@ -8026,11 +8029,12 @@ async function runQwenServeImpl(
     // SessionService chain (glob et al.), which the serve fast-path bundle
     // closure check forbids in this pre-listen root's static closure.
     sessionPrRefreshTimer?.dispose();
-    const refreshGeneration = ++sessionPrRefreshGeneration;
+    const gen = ++sessionPrRefreshGeneration;
+    let prRefreshBoot: Promise<void> | undefined;
     if (opts.profile !== 'hosted-harness') {
-      void import('./server/session-pr-refresh.js')
+      prRefreshBoot = import('./server/session-pr-refresh.js')
         .then(async (mod) => {
-          if (refreshGeneration !== sessionPrRefreshGeneration) return;
+          if (gen !== sessionPrRefreshGeneration) return;
           // The module and the channel-config loader are async and loaded
           // once; the deps are rebuilt whenever the hosted channels change.
           // Building them only once would freeze the allowed set before the
@@ -8122,7 +8126,7 @@ async function runQwenServeImpl(
             }
             return prWatchDeps;
           };
-          void (async () => {
+          const prWatchDepsReady = (async () => {
             try {
               const [
                 depsMod,
@@ -8137,7 +8141,7 @@ async function runQwenServeImpl(
                 loadSettingsRuntimeModules(),
                 import('./server/pr-watch-config.js'),
               ]);
-              if (refreshGeneration !== sessionPrRefreshGeneration) return;
+              if (gen !== sessionPrRefreshGeneration) return;
               createPrWatchDeps = depsMod.createPrWatchDeps;
               releaseOwnedPrWatch = storeMod.releaseOwnedPrWatch;
               resolvePrWatchSubscription = configMod.resolvePrWatchSubscription;
@@ -8318,9 +8322,7 @@ async function runQwenServeImpl(
               warnPrWatchWithoutTimer();
             } catch (error) {
               daemonLog.warn(
-                `PR watch deps unavailable: ${
-                  error instanceof Error ? error.message : String(error)
-                }`,
+                `PR watch deps unavailable: ${error instanceof Error ? error.message : String(error)}`,
               );
             }
           })();
@@ -8328,48 +8330,31 @@ async function runQwenServeImpl(
             workspaceRegistry,
             daemonLog,
             trackBackgroundTask: (name) => inFlightTracker.trackTask(name),
-            // Coordinator lives on the serve app built below; read per tick.
             getArchiveCoordinator: () =>
-              (
-                app.locals as {
-                  sessionArchiveCoordinator?: SessionArchiveCoordinator;
-                }
-              ).sessionArchiveCoordinator,
+              app.locals['sessionArchiveCoordinator'] as
+                | SessionArchiveCoordinator
+                | undefined,
             getPrWatchDeps: () => resolvePrWatchDeps()?.watch,
             getPrDrainDeps: () => {
-              const watchDeps = resolvePrWatchDeps();
-              return watchDeps?.drainEnabled ? watchDeps.drain : undefined;
+              const w = resolvePrWatchDeps();
+              return w?.drainEnabled ? w.drain : undefined;
             },
           });
           const handle = sessionPrRefreshTimer;
           stopPrWatchOnShutdown = handle ? () => handle.stopWatch() : undefined;
-          Object.assign(app.locals, {
-            sessionPrRefreshBootPending: false,
-            sessionPrRefreshBootReady: true,
-            sessionPrRefreshBound: handle
-              ? Object.assign(
-                  (r: WorkspaceRuntime, id: string, n: number) =>
-                    handle.refreshNow(r, id, n),
-                  { isAvailable: () => handle.isRefreshAvailable() },
-                )
-              : undefined,
-            prWatchDrainNow: (workspaceCwd: string, sessionId?: string) => {
-              void sessionPrRefreshTimer
-                ?.drainNow(workspaceCwd, sessionId)
-                .catch((error: unknown) => {
-                  daemonLog.warn(
-                    `PR watch resume drain failed: ${error instanceof Error ? error.message : String(error)}`,
-                  );
-                });
-            },
+          await mod.installSessionPrRefreshLocals(app.locals, {
+            getTimer: () => sessionPrRefreshTimer,
+            handle,
+            daemonLog,
+            depsReady: prWatchDepsReady,
+            isCurrentGeneration: () => gen === sessionPrRefreshGeneration,
           });
         })
         .catch((error) => {
-          Object.assign(app.locals, {
-            sessionPrRefreshBootPending: false,
-            sessionPrRefreshBootReady: true,
-            sessionPrRefreshBound: undefined,
-          });
+          if (gen === sessionPrRefreshGeneration) {
+            app.locals['sessionPrRefreshBoot'] = undefined;
+            app.locals['sessionPrRefreshBound'] = undefined;
+          }
           // Degrade to "no PR-state sweep" instead of leaking an unhandled
           // rejection: the serve fast path installs no process-level
           // unhandledRejection handler before this runs, and Node's default
@@ -9707,6 +9692,7 @@ async function runQwenServeImpl(
       | IdleAcpReclaimer
       | undefined;
     serveAppForRuntimeLifecycle.current = app;
+    if (prRefreshBoot) app.locals['sessionPrRefreshBoot'] = prRefreshBoot;
     invalidatePrimaryServeFeaturesCache =
       (
         app.locals as {

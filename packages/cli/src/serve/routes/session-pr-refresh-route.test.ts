@@ -10,7 +10,11 @@ import request from 'supertest';
 import { describe, expect, it, vi } from 'vitest';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { sendBridgeError } from '../server/error-response.js';
-import type { RefreshBoundSessionPrResult } from '../server/session-pr-refresh.js';
+import {
+  installSessionPrRefreshLocals,
+  type RefreshBoundSessionPrResult,
+  type startSessionPrRefreshTimer,
+} from '../server/session-pr-refresh.js';
 import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
@@ -42,6 +46,7 @@ function makeFixture(options?: {
     sessionId: string,
     prNumber: number,
   ) => Promise<RefreshBoundSessionPrResult>;
+  onRequest?: () => void;
 }) {
   const primaryRuntime = makeRuntime('/repo/primary', true, true);
   const secondaryRuntime = makeRuntime('/repo/second', false, true);
@@ -49,6 +54,12 @@ function makeFixture(options?: {
   const mutateStrictCalls: Array<boolean | undefined> = [];
   const app = express();
   app.use(express.json());
+  if (options?.onRequest) {
+    app.use((_req, _res, next) => {
+      options.onRequest?.();
+      next();
+    });
+  }
   if (options?.refresh) {
     (
       app.locals as {
@@ -192,9 +203,17 @@ describe('POST /workspaces/:workspace/session/:id/prs/:number/refresh (via regis
       retryable: true,
     });
 
-    // During boot, wait for sessionPrRefreshBootPromise instead of returning
-    // premature 503 when the dynamic refresh module is still loading.
-    let resolveBoot!: (bound: typeof refreshBoot) => void;
+    // During boot, wait for the real installSessionPrRefreshLocals boot promise
+    // after the HTTP request has entered the route handler instead of returning
+    // premature 503 while prWatchDeps are still loading.
+    let resolveDeps!: () => void;
+    const depsReady = new Promise<void>((resolve) => {
+      resolveDeps = resolve;
+    });
+    let notifyRequestArrived!: () => void;
+    const requestArrived = new Promise<void>((resolve) => {
+      notifyRequestArrived = resolve;
+    });
     const refreshBoot = vi.fn(
       async (): Promise<RefreshBoundSessionPrResult> => ({
         kind: 'ok',
@@ -205,29 +224,32 @@ describe('POST /workspaces/:workspace/session/:id/prs/:number/refresh (via regis
         },
       }),
     );
-    const bootPromise = new Promise<typeof refreshBoot>((resolve) => {
-      resolveBoot = resolve;
+    const fakeHandle = {
+      refreshNow: refreshBoot,
+      isRefreshAvailable: () => true,
+      drainNow: vi.fn().mockResolvedValue(undefined),
+      dispose: vi.fn(),
+      stopWatch: vi.fn().mockResolvedValue(undefined),
+      whenIdle: vi.fn().mockResolvedValue(undefined),
+    } as unknown as NonNullable<ReturnType<typeof startSessionPrRefreshTimer>>;
+    const { app: bootingApp } = makeFixture({
+      onRequest: () => notifyRequestArrived(),
     });
-    const { app: bootingApp } = makeFixture();
-    (bootingApp.locals as Record<string, unknown>)[
-      'sessionPrRefreshBootReady'
-    ] = false;
-    (bootingApp.locals as Record<string, unknown>)[
-      'sessionPrRefreshBootPromise'
-    ] = bootPromise.then((bound) => {
-      (bootingApp.locals as Record<string, unknown>)['sessionPrRefreshBound'] =
-        bound;
-      (bootingApp.locals as Record<string, unknown>)[
-        'sessionPrRefreshBootReady'
-      ] = true;
-    });
+    (bootingApp.locals as Record<string, unknown>)['sessionPrRefreshBoot'] =
+      installSessionPrRefreshLocals(bootingApp.locals, {
+        getTimer: () => fakeHandle,
+        handle: fakeHandle,
+        depsReady,
+        isCurrentGeneration: () => true,
+      });
     const bootReq = request(bootingApp)
       .post(
         `/workspaces/${encodeURIComponent('/repo/primary')}/session/${sessionId}/prs/42/refresh`,
       )
       .then((res) => res);
-    await Promise.resolve();
-    resolveBoot(refreshBoot);
+    await requestArrived;
+    await new Promise((resolve) => setTimeout(resolve, 25));
+    resolveDeps();
     const bootRes = await bootReq;
     expect(bootRes.status).toBe(200);
     expect(refreshBoot).toHaveBeenCalledTimes(1);

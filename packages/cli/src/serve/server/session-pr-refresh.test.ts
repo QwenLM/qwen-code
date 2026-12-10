@@ -51,6 +51,7 @@ import {
 } from './pr-watch-store.js';
 import { readPidfileProcessToken } from '../../commands/channel/pidfile.js';
 import {
+  installSessionPrRefreshLocals,
   refreshWorkspaceSessionPrStates,
   resolveSessionPrRefreshIntervalMs,
   startSessionPrRefreshTimer,
@@ -9522,7 +9523,8 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
   it('refreshNow waits for the in-flight periodic view before observing a PR', async () => {
     const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
     const registry = createWorkspaceRegistry([trustedRuntime]);
-    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const prPathB = await seedPendingBinding(trustedRuntime, SESSION_B, 43);
     const watchDir = await fsp.mkdtemp(
       path.join(os.tmpdir(), 'qwen-pr-refresh-now-periodic-'),
     );
@@ -9534,59 +9536,77 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     const periodicStarted = new Promise<void>((resolve) => {
       viewStarted = resolve;
     });
-    const view = vi.fn(async () => {
-      viewStarted();
-      await periodicGate;
-      const headSha = view.mock.calls.length === 1 ? 'a' : 'b';
-      return {
-        kind: 'ok' as const,
-        view: {
-          url: 'https://github.com/o/r/pull/42',
-          title: 'PR 42',
-          state: 'open' as const,
-          headSha: headSha.repeat(40),
-          checks: 'passing' as const,
-          failingChecks: [],
-        },
-      };
+    let activeViews = 0;
+    let maxConcurrentViews = 0;
+    const view = vi.fn(async (url: string) => {
+      activeViews += 1;
+      maxConcurrentViews = Math.max(maxConcurrentViews, activeViews);
+      try {
+        if (url.endsWith('/42')) {
+          viewStarted();
+          await periodicGate;
+        }
+        const is43 = url.endsWith('/43');
+        return {
+          kind: 'ok' as const,
+          view: {
+            url,
+            title: is43 ? 'PR 43' : 'PR 42',
+            state: 'open' as const,
+            headSha: (is43 ? 'b' : 'a').repeat(40),
+            checks: 'passing' as const,
+            failingChecks: [],
+          },
+        };
+      } finally {
+        activeViews -= 1;
+      }
     });
+    let clockMs = Date.parse('2026-12-10T10:00:00.000Z');
+    const now = () => ++clockMs;
     vi.useFakeTimers();
     const handle = startSessionPrRefreshTimer({
       workspaceRegistry: registry,
       env: {},
       observationEnabled: true,
+      now,
       getPrWatchDeps: () => ({
         watchDir,
         locks: new PathMutexRegistry(),
         allowedHosts: new Set(['github.com']),
         viewPullRequest: view,
+        now,
       }),
     });
     try {
       const periodic = vi.advanceTimersByTimeAsync(60_000);
       await periodicStarted;
-      const manual = handle!.refreshNow(trustedRuntime, SESSION_A, 42);
-      await Promise.resolve();
-      await Promise.resolve();
+      // Switch to real timers so real async fs I/O inside refreshBoundSessionPr
+      // would reach viewPullRequest if `while (running) await tickIdle()` were
+      // missing; #43 sits in a distinct session and PR lock from #42.
+      vi.useRealTimers();
+      const manual = handle!.refreshNow(trustedRuntime, SESSION_B, 43);
+      await new Promise((resolve) => setTimeout(resolve, 120));
       expect(view).toHaveBeenCalledTimes(1);
+      expect(maxConcurrentViews).toBe(1);
       releasePeriodic();
       await periodic;
       await handle!.whenIdle();
       const manualResult = await manual;
       expect(manualResult).toMatchObject({
         kind: 'ok',
-        pr: { activity: { headSha: 'b'.repeat(40) } },
+        pr: { number: 43, activity: { headSha: 'b'.repeat(40) } },
       });
-      expect((await readSessionPrs(prPath))?.[0]?.activity?.headSha).toBe(
+      expect((await readSessionPrs(prPathB))?.[0]?.activity?.headSha).toBe(
         'b'.repeat(40),
       );
-      expect(view).toHaveBeenCalledTimes(2);
+      expect(maxConcurrentViews).toBe(1);
     } finally {
       releasePeriodic();
+      vi.useRealTimers();
       handle?.dispose();
       await handle?.stopWatch();
       await removeTempTree(watchDir);
-      vi.useRealTimers();
     }
   });
 
@@ -10128,6 +10148,313 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       disabledObs.dispose();
       await handle.stopWatch();
       await disabledObs.stopWatch();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('refreshNow bypasses periodic failure backoff and clears the streak when upstream recovers', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-refresh-now-backoff-'),
+    );
+    let nowMs = Date.parse('2026-12-10T10:00:00.000Z');
+    const now = () => nowMs;
+    let mode: 'rate_limit' | 'ok' = 'rate_limit';
+    const view = vi.fn(async () => {
+      if (mode === 'rate_limit') {
+        return {
+          kind: 'failed' as const,
+          reason: 'gh_failed' as const,
+          message: 'HTTP 429 Too Many Requests',
+        };
+      }
+      return {
+        kind: 'ok' as const,
+        view: {
+          url: 'https://github.com/o/r/pull/42',
+          title: 'Recovered PR',
+          state: 'open' as const,
+          headSha: 'f'.repeat(40),
+          checks: 'passing' as const,
+          failingChecks: [],
+        },
+      };
+    });
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '1' },
+      observationEnabled: true,
+      now,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: view,
+        now,
+      }),
+    })!;
+    try {
+      // Periodic tick hits HTTP 429 and arms a 15-minute backoff in prWatchViewFailures.
+      await vi.advanceTimersByTimeAsync(60_000);
+      await handle.whenIdle();
+      expect(view).toHaveBeenCalledTimes(1);
+
+      // Next periodic tick 1 minute later is suppressed by the 15-minute backoff.
+      nowMs += 60_000;
+      await vi.advanceTimersByTimeAsync(60_000);
+      await handle.whenIdle();
+      expect(view).toHaveBeenCalledTimes(1);
+
+      // Upstream recovers while still inside the 15-minute backoff window;
+      // explicit manual refresh MUST still invoke gh and succeed.
+      mode = 'ok';
+      nowMs += 5_000;
+      const manual = await handle.refreshNow(trustedRuntime, SESSION_A, 42);
+      expect(manual).toMatchObject({
+        kind: 'ok',
+        pr: { activity: { headSha: 'f'.repeat(40) } },
+      });
+      expect(view).toHaveBeenCalledTimes(2);
+
+      // Clearing the streak lets the next periodic tick observe again too.
+      nowMs += 60_000;
+      await vi.advanceTimersByTimeAsync(60_000);
+      await handle.whenIdle();
+      expect(view).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+      handle.dispose();
+      await handle.stopWatch();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('refreshNow clears legacy comments on an authoritative empty observation even within the exact same millisecond', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const sameTs = '2026-12-01T00:00:00.000Z';
+    const frozenNow = () => Date.parse(sameTs);
+    await updateSessionPrStates(
+      prPath,
+      new Map([
+        [
+          42,
+          {
+            url: 'https://github.com/o/r/pull/42',
+            state: 'open',
+            activity: {
+              observedAt: sameTs,
+              commentsObservedAt: sameTs,
+              headSha: 'a'.repeat(40),
+              checks: 'pending',
+              latestComment: {
+                id: 'same-ms-comment',
+                createdAt: sameTs,
+                author: 'reviewer',
+              },
+              unresolvedReviewThreads: 3,
+              unresolvedReviewThreadsTruncated: true,
+            },
+          },
+        ],
+      ]),
+    );
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-refresh-now-same-ms-empty-'),
+    );
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      now: frozenNow,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        now: frozenNow,
+        viewPullRequest: async () => ({
+          kind: 'ok' as const,
+          view: {
+            url: 'https://github.com/o/r/pull/42',
+            title: 'Same-ms cleared PR',
+            state: 'open' as const,
+            headSha: 'b'.repeat(40),
+            checks: 'passing' as const,
+            failingChecks: [],
+          },
+        }),
+        viewCommentActivity: async () => ({
+          kind: 'ok' as const,
+          unresolvedReviewThreads: 0,
+        }),
+      }),
+    })!;
+    try {
+      const result = await handle.refreshNow(trustedRuntime, SESSION_A, 42);
+      expect(result.kind).toBe('ok');
+      if (result.kind !== 'ok') throw new Error('expected ok');
+      expect(result.pr.activity?.latestComment).toBeUndefined();
+      expect(result.pr.activity?.unresolvedReviewThreads).toBeUndefined();
+      expect(
+        result.pr.activity?.unresolvedReviewThreadsTruncated,
+      ).toBeUndefined();
+    } finally {
+      handle.dispose();
+      await handle.stopWatch();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('installSessionPrRefreshLocals holds sessionPrRefreshBoot until depsReady settles and guards stale generations', async () => {
+    let resolveDeps!: () => void;
+    const depsReady = new Promise<void>((resolve) => {
+      resolveDeps = resolve;
+    });
+    let available = false;
+    const fakeHandle = {
+      isRefreshAvailable: () => available,
+      refreshNow: vi.fn(),
+      drainNow: vi.fn().mockResolvedValue(undefined),
+      dispose: vi.fn(),
+      stopWatch: vi.fn().mockResolvedValue(undefined),
+      whenIdle: vi.fn().mockResolvedValue(undefined),
+    } as unknown as NonNullable<ReturnType<typeof startSessionPrRefreshTimer>>;
+
+    const locals: Record<string, unknown> = {};
+    const boot = installSessionPrRefreshLocals(locals, {
+      getTimer: () => fakeHandle,
+      handle: fakeHandle,
+      depsReady,
+      isCurrentGeneration: () => true,
+    });
+    locals['sessionPrRefreshBoot'] = boot;
+
+    // While depsReady is still in flight, boot stays non-undefined and bound
+    // stays unset so /capabilities advertises readiness via the boot guard and
+    // POST awaits boot instead of seeing isAvailable() === false.
+    expect(locals['sessionPrRefreshBoot']).toBe(boot);
+    expect(locals['sessionPrRefreshBound']).toBeUndefined();
+    expect(typeof locals['prWatchDrainNow']).toBe('function');
+
+    available = true;
+    resolveDeps();
+    await boot;
+
+    expect(locals['sessionPrRefreshBoot']).toBeUndefined();
+    const bound = locals['sessionPrRefreshBound'] as {
+      isAvailable: () => boolean;
+    };
+    expect(typeof bound).toBe('function');
+    expect(bound.isAvailable()).toBe(true);
+
+    // Stale generation must not overwrite newer boot/bound locals.
+    const newerBoot = Promise.resolve();
+    const staleLocals: Record<string, unknown> = {
+      sessionPrRefreshBoot: newerBoot,
+    };
+    await installSessionPrRefreshLocals(staleLocals, {
+      getTimer: () => fakeHandle,
+      handle: fakeHandle,
+      depsReady: Promise.resolve(),
+      isCurrentGeneration: () => false,
+    });
+    expect(staleLocals['sessionPrRefreshBoot']).toBe(newerBoot);
+    expect(staleLocals['sessionPrRefreshBound']).toBeUndefined();
+  });
+
+  it('refreshNow projects an already-merged watch state onto a stale open sidecar while failing closed on corrupt watch files', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const pr42Url = 'https://github.com/acme/repo/pull/42';
+    const pr43Url = 'https://github.com/acme/repo/pull/43';
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A, 42, {
+      url: pr42Url,
+    });
+    await fsp.writeFile(
+      prPath,
+      JSON.stringify({
+        prs: [
+          {
+            number: 42,
+            url: pr42Url,
+            state: 'open',
+            createdAt: '2026-11-08T00:00:00.000Z',
+            activity: {
+              observedAt: '2026-11-08T00:00:00.000Z',
+              headSha: 'a'.repeat(40),
+              checks: 'pending',
+              pendingChecks: ['CI / unit'],
+            },
+          },
+          {
+            number: 43,
+            url: pr43Url,
+            state: 'open',
+            createdAt: '2026-11-08T00:00:00.000Z',
+            activity: {
+              observedAt: '2026-11-08T00:00:00.000Z',
+              headSha: 'b'.repeat(40),
+              checks: 'pending',
+            },
+          },
+        ],
+      }),
+    );
+
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-watch-terminal-proj-'),
+    );
+    const id42 = { host: 'github.com', repo: 'acme/repo', number: 42 };
+    const id43 = { host: 'github.com', repo: 'acme/repo', number: 43 };
+    await writePrWatchState(watchDir, id42, {
+      pr: id42,
+      state: 'merged',
+      observedAt: '2026-11-08T00:05:00.000Z',
+    });
+    await fsp.mkdir(prWatchFilePath(watchDir, id43), { recursive: true });
+
+    const viewPullRequest = vi.fn();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: { QWEN_SESSION_PR_REFRESH_MINUTES: '60' },
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest,
+        now: () => Date.parse('2026-11-08T00:10:00.000Z'),
+      }),
+    })!;
+    try {
+      const mergedResult = await handle.refreshNow(
+        trustedRuntime,
+        SESSION_A,
+        42,
+      );
+      expect(mergedResult.kind).toBe('ok');
+      if (mergedResult.kind !== 'ok') throw new Error('expected ok');
+      expect(mergedResult.pr.state).toBe('merged');
+      expect(mergedResult.pr.activity).toBeUndefined();
+      expect(viewPullRequest).not.toHaveBeenCalled();
+
+      const corruptResult = await handle.refreshNow(
+        trustedRuntime,
+        SESSION_A,
+        43,
+      );
+      expect(corruptResult).toMatchObject({
+        kind: 'error',
+        status: 503,
+        code: 'pr_view_unavailable',
+      });
+    } finally {
+      handle.dispose();
+      await handle.stopWatch();
       await removeTempTree(watchDir);
     }
   });

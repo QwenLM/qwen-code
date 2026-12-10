@@ -109,6 +109,13 @@ export interface AdvertiseFeatureToggles {
   sessionPrRefreshAvailable?: boolean;
 }
 
+export function isSessionPrRefreshEnabledByEnv(
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  const raw = env['QWEN_SESSION_PR_REFRESH_MINUTES'];
+  return !(raw !== undefined && raw.trim() !== '' && Number(raw) === 0);
+}
+
 /**
  * Subset of `ServeFeature` whose advertisement depends on runtime config
  * (currently just `require_auth`, which is announced only when the

@@ -673,6 +673,8 @@ export interface ObserveWorkspacePrBindingsOptions {
   suppressTransitionFiles?: Set<string>;
   /** Stops further views and cancels any in-flight `gh` subprocess. */
   signal?: AbortSignal;
+  /** Called when a PR's comment + unresolved-thread query succeeded completely. */
+  onCommentsObserved?: (key: string) => void;
 }
 
 export interface ObserveWorkspacePrBindingsResult {
@@ -1045,6 +1047,12 @@ export async function observeWorkspacePrBindings(
         options.suppressTransitionFiles?.delete(stem);
         options.viewedThisTick?.add(target.key);
         observed += 1;
+        if (
+          commentActivity !== undefined &&
+          commentActivity.unresolvedReviewThreads !== undefined
+        ) {
+          options.onCommentsObserved?.(target.key);
+        }
       });
     } catch (error) {
       failed += 1;

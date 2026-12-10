@@ -2809,4 +2809,109 @@ describe('SessionDetailsTooltip', () => {
       container.remove();
     }
   });
+
+  it('sanitizes non-JSON HTTP 502 errors without leaking internal route paths and accepts /files and trailing-slash PR URLs', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const filesPr = {
+      number: 91,
+      url: 'https://github.com/octo/demo/pull/91/files',
+      state: 'open' as const,
+    };
+    const trailingSlashPr = {
+      number: 92,
+      url: 'https://github.com/octo/demo/pull/92/',
+      state: 'open' as const,
+    };
+    const http502 = Object.assign(
+      new Error(
+        'POST /workspaces/:workspace/session/:id/prs/:number/refresh: HTTP 502',
+      ),
+      { status: 502, body: 'Bad Gateway' },
+    );
+    const http503Json = Object.assign(
+      new Error(
+        'POST /workspaces/:workspace/session/:id/prs/:number/refresh: HTTP 503',
+      ),
+      { status: 503, body: { error: 'Fake GitHub unavailable' } },
+    );
+    const onRefreshPr = vi
+      .fn()
+      .mockRejectedValueOnce(http502)
+      .mockRejectedValueOnce(http503Json);
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 'session-http-502',
+                workspaceCwd: '/work/qwen-code',
+                prs: [filesPr, trailingSlashPr],
+              }}
+              label="Subpath PRs"
+              time="1m ago"
+              completedUnread={false}
+              variant="sheet"
+              onRefreshPr={onRefreshPr}
+            />
+          </I18nProvider>,
+        );
+      });
+      const buttons = container.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-session-pr-refresh]',
+      );
+      expect(buttons).toHaveLength(2);
+
+      // Non-JSON 502 must display "HTTP 502" and NEVER leak the route path.
+      await act(async () => {
+        buttons[0]!.click();
+        await Promise.resolve();
+      });
+      const err502 = container.querySelector(
+        '[data-web-shell-session-pr-refresh-error]',
+      )?.textContent;
+      expect(err502).toContain('HTTP 502');
+      expect(err502).not.toContain('/workspaces/');
+
+      // JSON 503 error body stays verbatim.
+      await act(async () => {
+        buttons[1]!.click();
+        await Promise.resolve();
+      });
+      const err503 = container.querySelector(
+        '[data-web-shell-session-pr-refresh-error]',
+      )?.textContent;
+      expect(err503).toContain('Fake GitHub unavailable');
+      expect(err503).not.toContain('/workspaces/');
+
+      // Re-opening the sheet (resetSignal toggle) clears stale transient errors.
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 'session-http-502',
+                workspaceCwd: '/work/qwen-code',
+                prs: [filesPr, trailingSlashPr],
+              }}
+              label="Subpath PRs"
+              time="1m ago"
+              completedUnread={false}
+              variant="sheet"
+              resetSignal={false}
+              onRefreshPr={onRefreshPr}
+            />
+          </I18nProvider>,
+        );
+      });
+      expect(
+        container.querySelector('[data-web-shell-session-pr-refresh-error]'),
+      ).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
 });

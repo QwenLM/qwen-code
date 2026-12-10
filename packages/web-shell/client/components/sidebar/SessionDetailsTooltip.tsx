@@ -4,6 +4,7 @@ import {
   useEffect,
   useId,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   useSyncExternalStore,
@@ -85,17 +86,27 @@ export interface SessionDetailsContentProps {
 }
 
 function extractRefreshErrorMessage(error: unknown): string {
-  if (
+  const httpStatus =
     typeof error === 'object' &&
     error !== null &&
-    'body' in error &&
-    typeof (error as { body?: unknown }).body === 'object' &&
-    (error as { body?: unknown }).body !== null
-  ) {
-    const bodyError = (error as { body: { error?: unknown } }).body.error;
-    if (typeof bodyError === 'string' && bodyError.trim()) {
-      return bodyError;
-    }
+    'status' in error &&
+    typeof (error as { status?: unknown }).status === 'number'
+      ? (error as { status: number }).status
+      : undefined;
+  const httpBody =
+    typeof error === 'object' && error !== null && 'body' in error
+      ? (error as { body?: unknown }).body
+      : undefined;
+  const bodyError =
+    typeof httpBody === 'object' &&
+    httpBody !== null &&
+    'error' in httpBody &&
+    typeof (httpBody as { error?: unknown }).error === 'string' &&
+    (httpBody as { error: string }).error.trim()
+      ? (httpBody as { error: string }).error
+      : undefined;
+  if (httpStatus !== undefined) {
+    return bodyError ?? `HTTP ${httpStatus}`;
   }
   return error instanceof Error ? error.message : String(error);
 }
@@ -244,14 +255,22 @@ export function SessionDetailsContent({
     copyAttemptRef.current += 1;
     window.clearTimeout(copyResetTimerRef.current);
     setCopyStatus('idle');
+    setRefreshError(undefined);
   }, [session.sessionId, resetSignal]);
 
   const folderPath = session.workspaceCwd;
   const branch =
     session.worktree?.branch || session.worktree?.slug || session.branch?.name;
-  const rawCatalogPrs = openableSessionPrs([...(session.prs ?? [])].reverse());
-  const prs = rawCatalogPrs.map((pr) =>
-    resolveDisplayedPr(pr, refreshedPrOverrides[pr.url]),
+  const rawCatalogPrs = useMemo(
+    () => openableSessionPrs([...(session.prs ?? [])].reverse()),
+    [session.prs],
+  );
+  const prs = useMemo(
+    () =>
+      rawCatalogPrs.map((pr) =>
+        resolveDisplayedPr(pr, refreshedPrOverrides[pr.url]),
+      ),
+    [rawCatalogPrs, refreshedPrOverrides],
   );
   useSyncExternalStore(
     subscribePrAttentionAck,

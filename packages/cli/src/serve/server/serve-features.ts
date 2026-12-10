@@ -9,7 +9,10 @@ import { SUPPORTED_LANGUAGES } from '../../i18n/index.js';
 import { hasConfiguredBatchVoiceTranscriptionModel } from '../../services/voice-service.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { resolveAcpHttpEnabled } from '../acp-http-enabled.js';
-import { getAdvertisedServeFeatures } from '../capabilities.js';
+import {
+  getAdvertisedServeFeatures,
+  isSessionPrRefreshEnabledByEnv,
+} from '../capabilities.js';
 import { isBrowserAutomationMcpAvailable } from '../cdp-mcp-command.js';
 import { invalidateDaemonUpdateSettingsCache } from '../routes/daemon-update.js';
 import type { ServeOptions } from '../types.js';
@@ -67,7 +70,6 @@ interface CreateServeFeaturesDeps {
   appLocals?: Record<string, unknown>;
   liveNativeHostAvailable?: boolean;
   sessionPrRefreshAvailable?: () => boolean;
-  sessionPrRefreshBootPending?: () => boolean;
   standaloneSessionsAvailable?: () => boolean;
   acpHttpEnabled?: boolean;
   workspaceRuntimeRemovalAvailable?: boolean;
@@ -121,7 +123,6 @@ export function createServeFeatures(
     appLocals,
     liveNativeHostAvailable,
     sessionPrRefreshAvailable,
-    sessionPrRefreshBootPending,
     standaloneSessionsAvailable,
     acpHttpEnabled,
     workspaceRuntimeRemovalAvailable,
@@ -227,11 +228,8 @@ export function createServeFeatures(
                 if (bound) {
                   return bound.isAvailable ? bound.isAvailable() : true;
                 }
-                if (sessionPrRefreshBootPending?.() === true) {
-                  const raw = Number(
-                    process.env['QWEN_SESSION_PR_REFRESH_MINUTES'],
-                  );
-                  return !(Number.isFinite(raw) && raw === 0);
+                if (appLocals?.['sessionPrRefreshBoot'] !== undefined) {
+                  return isSessionPrRefreshEnabledByEnv(env);
                 }
                 return false;
               })(),

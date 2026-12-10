@@ -1426,8 +1426,6 @@ export function createServeApp(
       // dynamic capabilities installed after boot (e.g. `session_pr_refresh`).
       appLocals: app.locals,
       liveNativeHostAvailable,
-      sessionPrRefreshBootPending: () =>
-        app.locals['sessionPrRefreshBootPending'] === true,
       standaloneSessionsAvailable: () => standaloneSessionsAvailable,
       acpHttpEnabled: acpHttpEnabledAtBoot,
       workspaceRuntimeRemovalAvailable:
