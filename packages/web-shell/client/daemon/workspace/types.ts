@@ -144,11 +144,28 @@ export interface ResourceResult<T> extends ResourceState<T> {
 
 // ── Workspace Provider ──────────────────────────────────────────────
 
+/**
+ * Pre-fetched `/capabilities` snapshot supplied by an embedding host to skip
+ * the initial mount request while keeping subsequent refreshes live.
+ */
+export interface DaemonInitialCapabilities {
+  /** Daemon base URL that produced `data` (normalized before comparison). */
+  baseUrl: string;
+  /** Raw `GET /capabilities` payload returned by that daemon. */
+  data: DaemonCapabilities;
+}
+
 export interface DaemonWorkspaceProviderProps {
   baseUrl: string;
   token?: string;
   workspaceCwd?: string;
   autoConnect?: boolean;
+  /**
+   * Synchronous, one-shot `/capabilities` snapshot used to bootstrap the
+   * initial mount for the matching `baseUrl` without waiting on a Promise or
+   * blocking subsequent live refreshes.
+   */
+  initialCapabilities?: DaemonInitialCapabilities;
   sessionAdapter?: import('../session/session-adapter.js').WebShellSessionAdapter;
   /**
    * Optional pluggable transport forwarded to `DaemonClient`. When

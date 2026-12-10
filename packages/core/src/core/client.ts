@@ -5210,6 +5210,22 @@ export class LlmClient {
       }
 
       if (
+        !signal.aborted &&
+        !options?.isConcurrentSideQuery &&
+        (messageType === SendMessageType.UserQuery ||
+          messageType === SendMessageType.Cron ||
+          messageType === SendMessageType.Goal ||
+          messageType === SendMessageType.Notification ||
+          messageType === SendMessageType.Teammate)
+      ) {
+        this.config
+          .getChatRecordingService()
+          ?.recordTurnStarted?.(
+            messageType === SendMessageType.Goal ? goalTurnKey! : prompt_id,
+          );
+      }
+
+      if (
         !hasPendingToolCall &&
         (messageType === SendMessageType.UserQuery ||
           messageType === SendMessageType.Cron)

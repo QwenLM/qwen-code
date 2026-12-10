@@ -24,6 +24,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   unstable_session_resume: [],
   session_list: [],
   session_last_user_prompt_sort: [],
+  session_recency_sort: [],
   session_catalog_batch: [],
   session_info: [],
   session_source_metadata: [],

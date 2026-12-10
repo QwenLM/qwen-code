@@ -49,6 +49,13 @@ export type {
   ResumeSessionRequest,
 } from './restore-session-request.js';
 import { RestSseTransport } from './RestSseTransport.js';
+import {
+  applyCapabilitiesCacheUpdate,
+  createCapabilitiesCacheState,
+  parseAttachmentChunkCapability,
+  resetCapabilitiesCache,
+  seedCapabilitiesCache,
+} from './capabilities-cache.js';
 import { DaemonCapabilityMissingError } from './types.js';
 import type {
   DaemonAgentMutationResult,
@@ -643,12 +650,18 @@ export interface DaemonClientOptions {
    * owner routing and strict mutation authentication remain authoritative.
    */
   transport?: DaemonTransport;
+  /**
+   * Optional pre-fetched `/capabilities` snapshot used to seed initial
+   * capability preflight and session-restore timeout caches without blocking
+   * construction or preventing subsequent live `capabilities()` reads.
+   * A feature absent from the snapshot is checked against the live daemon.
+   */
+  initialCapabilities?: DaemonCapabilities;
 }
 
 const DEFAULT_SESSION_LIST_PAGE_SIZE = 20;
 
 const DEFAULT_FETCH_TIMEOUT_MS = 30_000;
-const CAPABILITY_PREFLIGHT_TTL_MS = 60_000;
 // Provider mutations persist before their bounded runtime sync. A default
 // client deadline could report failure while the daemon still completes it.
 const DEFAULT_PROVIDER_MUTATION_TIMEOUT_MS = 0;
@@ -1045,16 +1058,9 @@ export class DaemonClient {
   private readonly _fetch: typeof globalThis.fetch;
   private readonly fetchTimeoutMs: number;
   private readonly hasExplicitFetchTimeout: boolean;
-  private cachedSessionRestoreTimeoutMs: number | undefined;
-  private capabilityFeatures?: { features: Set<string>; expiresAt: number };
-  private capabilitiesRequest?: Promise<DaemonCapabilities>;
-  private attachmentCapabilities?: { chunked: boolean; expiresAt: number };
-  private attachmentCapabilitiesRequest?: Promise<boolean>;
-  private attachmentCapabilitiesGeneration = 0;
+  private readonly capabilitiesCache = createCapabilitiesCacheState();
   private activeAttachmentUploads = 0;
   private readonly attachmentUploadQueue: Array<() => void> = [];
-  private capabilitiesGeneration = 0;
-  private restoreBudgetGeneration = 0;
   // In-flight dedup for workspace-providers reads, keyed on the
   // fully-resolved request URL so root and per-workspace scopes never alias
   // (#11604). Entries exist only while a request is pending: this is not a
@@ -1122,6 +1128,9 @@ export class DaemonClient {
     this.transport =
       opts.transport ??
       new RestSseTransport(this.baseUrl, this.token, this._fetch);
+    if (opts.initialCapabilities) {
+      this.seedCapabilities(opts.initialCapabilities);
+    }
   }
 
   get maxPendingPromptsPerSession(): number {
@@ -1547,9 +1556,19 @@ export class DaemonClient {
     );
   }
 
+  /** @internal Recovery probes pass live data, while host snapshots seed a hint. */
+  seedCapabilities(
+    capabilities: DaemonCapabilities,
+    source: 'live' | 'snapshot' = 'snapshot',
+  ): void {
+    seedCapabilitiesCache(this.capabilitiesCache, capabilities, source);
+  }
+
   async capabilities(): Promise<DaemonCapabilities> {
-    const generation = ++this.capabilitiesGeneration;
-    this.capabilityFeatures = undefined;
+    const cache = this.capabilitiesCache;
+    const generation = ++cache.capabilitiesGeneration;
+    const attachmentGeneration = ++cache.attachmentCapabilitiesGeneration;
+    cache.capabilityFeatures = undefined;
     const request = this.fetchWithTimeout(
       `${this.baseUrl}/capabilities`,
       { headers: this.headers() },
@@ -1558,32 +1577,21 @@ export class DaemonClient {
         return (await res.json()) as DaemonCapabilities;
       },
     );
-    this.capabilitiesRequest = request;
+    if (generation === cache.capabilitiesGeneration) {
+      cache.capabilitiesRequest = request;
+    }
     try {
       const capabilities = await request;
-      if (generation === this.capabilitiesGeneration) {
-        this.capabilityFeatures = {
-          features: new Set(
-            Array.isArray(capabilities.features) ? capabilities.features : [],
-          ),
-          expiresAt: Date.now() + CAPABILITY_PREFLIGHT_TTL_MS,
-        };
-      }
-      if (generation > this.restoreBudgetGeneration) {
-        this.restoreBudgetGeneration = generation;
-        const restoreTimeoutMs = capabilities.limits?.sessionRestoreTimeoutMs;
-        this.cachedSessionRestoreTimeoutMs =
-          typeof restoreTimeoutMs === 'number' &&
-          Number.isInteger(restoreTimeoutMs) &&
-          restoreTimeoutMs > 0 &&
-          restoreTimeoutMs <= MAX_TIMER_DELAY_MS
-            ? restoreTimeoutMs
-            : undefined;
-      }
+      applyCapabilitiesCacheUpdate(
+        cache,
+        capabilities,
+        generation,
+        attachmentGeneration,
+      );
       return capabilities;
     } finally {
-      if (generation === this.capabilitiesGeneration) {
-        this.capabilitiesRequest = undefined;
+      if (generation === cache.capabilitiesGeneration) {
+        cache.capabilitiesRequest = undefined;
       }
     }
   }
@@ -1638,22 +1646,28 @@ export class DaemonClient {
     let supported: boolean;
     if (
       capability === 'session_source_metadata' ||
-      capability === 'session_last_user_prompt_sort'
+      capability === 'session_last_user_prompt_sort' ||
+      capability === 'session_recency_sort'
     ) {
+      const cache = this.capabilitiesCache;
       while (
-        this.capabilitiesRequest ||
-        !this.capabilityFeatures ||
-        this.capabilityFeatures.expiresAt <= Date.now()
+        cache.capabilitiesRequest ||
+        !cache.capabilityFeatures ||
+        cache.capabilityFeatures.expiresAt <= Date.now() ||
+        (cache.capabilityFeatures.fromSnapshot &&
+          !cache.capabilityFeatures.features.has(capability))
       ) {
-        const request = this.capabilitiesRequest ?? this.capabilities();
-        const generation = this.capabilitiesGeneration;
+        const pending = cache.capabilitiesRequest;
+        // A new request advances the generation before invoking the fetch hook.
+        const generation = cache.capabilitiesGeneration + (pending ? 0 : 1);
+        const request = pending ?? this.capabilities();
         try {
           await request;
         } catch (error) {
-          if (generation === this.capabilitiesGeneration) throw error;
+          if (cache.capabilitiesGeneration <= generation) throw error;
         }
       }
-      supported = this.capabilityFeatures.features.has(capability);
+      supported = cache.capabilityFeatures.features.has(capability);
     } else {
       // Scope-sensitive writes rely on a fresh check to reject older daemons
       // that silently ignore unsupported options (for example memory scope).
@@ -3539,7 +3553,11 @@ export class DaemonClient {
     options: DaemonStandaloneSessionListOptions = {},
   ): Promise<DaemonStandaloneSessionListPage> {
     if (options?.sortBy !== undefined)
-      await this.requireCapability('session_last_user_prompt_sort');
+      await this.requireCapability(
+        options.sortBy === 'recencyAt'
+          ? 'session_recency_sort'
+          : 'session_last_user_prompt_sort',
+      );
     const query = new URLSearchParams();
     if (options?.sortBy !== undefined) query.set('sortBy', options.sortBy);
     if (options.cursor !== undefined) query.set('cursor', options.cursor);
@@ -3840,7 +3858,7 @@ export class DaemonClient {
   async listWorkspaceSessions(
     workspaceCwd: string,
     options?: {
-      sortBy?: 'updatedAt' | 'lastUserPromptAt';
+      sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
       pageSize?: number;
       archiveState?: DaemonSessionArchiveState;
       parentSessionId?: string;
@@ -3857,7 +3875,11 @@ export class DaemonClient {
     options?: DaemonSessionListPageOptions,
   ): Promise<DaemonSessionListPage> {
     if (options?.sortBy !== undefined)
-      await this.requireCapability('session_last_user_prompt_sort');
+      await this.requireCapability(
+        options.sortBy === 'recencyAt'
+          ? 'session_recency_sort'
+          : 'session_last_user_prompt_sort',
+      );
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.requireCapability('session_source_metadata');
     }
@@ -3922,7 +3944,11 @@ export class DaemonClient {
     opts?: { signal?: AbortSignal; timeoutMs?: number },
   ): Promise<DaemonSessionCatalogResult> {
     if (request.options?.sortBy !== undefined)
-      await this.requireCapability('session_last_user_prompt_sort');
+      await this.requireCapability(
+        request.options.sortBy === 'recencyAt'
+          ? 'session_recency_sort'
+          : 'session_last_user_prompt_sort',
+      );
     const { pageSize, ...options } = request.options ?? {};
     return await this.jsonRequest<DaemonSessionCatalogResult>(
       '/sessions/catalog',
@@ -5043,8 +5069,9 @@ export class DaemonClient {
     if (this.hasExplicitFetchTimeout) {
       return this.fetchTimeoutMs > MAX_TIMER_DELAY_MS ? 0 : this.fetchTimeoutMs;
     }
-    const derived = this.cachedSessionRestoreTimeoutMs
-      ? this.cachedSessionRestoreTimeoutMs + SESSION_RESTORE_TIMEOUT_HEADROOM_MS
+    const derived = this.capabilitiesCache.cachedSessionRestoreTimeoutMs
+      ? this.capabilitiesCache.cachedSessionRestoreTimeoutMs +
+        SESSION_RESTORE_TIMEOUT_HEADROOM_MS
       : DEFAULT_SESSION_RESTORE_TIMEOUT_MS;
     return derived > MAX_TIMER_DELAY_MS ? 0 : derived;
   }
@@ -5534,54 +5561,44 @@ export class DaemonClient {
     signal?: AbortSignal,
   ): Promise<boolean> {
     signal?.throwIfAborted();
+    const cache = this.capabilitiesCache;
     if (
-      this.attachmentCapabilities &&
-      this.attachmentCapabilities.expiresAt > Date.now()
+      cache.attachmentCapabilities &&
+      cache.attachmentCapabilities.expiresAt > Date.now()
     ) {
-      return this.attachmentCapabilities.chunked;
+      return cache.attachmentCapabilities.chunked;
     }
-    if (!this.attachmentCapabilitiesRequest) {
-      const generation = this.attachmentCapabilitiesGeneration;
-      const request = this.fetchWithTimeout(
-        `${this.baseUrl}/capabilities`,
-        { headers: this.headers() },
-        async (res) => {
-          if (!res.ok) throw await this.failOnError(res, 'GET /capabilities');
-          const body: unknown = await res.json();
-          if (
-            !body ||
-            typeof body !== 'object' ||
-            !('features' in body) ||
-            !Array.isArray(body.features) ||
-            !body.features.every(
-              (feature: unknown) => typeof feature === 'string',
-            )
-          ) {
-            throw new Error('Invalid attachment capabilities response');
-          }
-          const chunked = body.features.includes(
-            'session_attachment_chunk_upload',
-          );
-          if (generation === this.attachmentCapabilitiesGeneration) {
-            this.attachmentCapabilities = {
-              chunked,
-              expiresAt: Date.now() + CAPABILITY_PREFLIGHT_TTL_MS,
-            };
-          }
-          return chunked;
-        },
-        undefined,
-        'rest',
+    if (cache.attachmentCapabilitiesRequest) {
+      return waitForAttachmentRequest(
+        cache.attachmentCapabilitiesRequest,
+        signal,
       );
-      this.attachmentCapabilitiesRequest = request;
-      const clearRequest = () => {
-        if (this.attachmentCapabilitiesRequest === request) {
-          this.attachmentCapabilitiesRequest = undefined;
-        }
-      };
-      void request.then(clearRequest, clearRequest);
     }
-    return waitForAttachmentRequest(this.attachmentCapabilitiesRequest, signal);
+    const generation = ++cache.attachmentCapabilitiesGeneration;
+    const request = this.fetchWithTimeout(
+      `${this.baseUrl}/capabilities`,
+      { headers: this.headers() },
+      async (res) => {
+        if (!res.ok) throw await this.failOnError(res, 'GET /capabilities');
+        const parsed = parseAttachmentChunkCapability(await res.json());
+        if (generation === cache.attachmentCapabilitiesGeneration) {
+          cache.attachmentCapabilities = parsed;
+        }
+        return parsed.chunked;
+      },
+      undefined,
+      'rest',
+    );
+    if (generation === cache.attachmentCapabilitiesGeneration) {
+      cache.attachmentCapabilitiesRequest = request;
+    }
+    const clearRequest = () => {
+      if (cache.attachmentCapabilitiesRequest === request) {
+        cache.attachmentCapabilitiesRequest = undefined;
+      }
+    };
+    void request.then(clearRequest, clearRequest);
+    return waitForAttachmentRequest(request, signal);
   }
 
   private async acquireAttachmentUpload(
@@ -8599,12 +8616,7 @@ export class DaemonClient {
    * on the underlying transport throw `DaemonTransportClosedError`.
    */
   dispose(): void {
-    this.restoreBudgetGeneration = ++this.capabilitiesGeneration;
-    this.capabilitiesRequest = undefined;
-    this.capabilityFeatures = undefined;
-    this.attachmentCapabilitiesGeneration += 1;
-    this.attachmentCapabilitiesRequest = undefined;
-    this.attachmentCapabilities = undefined;
+    resetCapabilitiesCache(this.capabilitiesCache);
     // Dropping in-flight entries makes the next workspace-providers call
     // start a fresh request, which the disposed transport rejects with
     // DaemonTransportClosedError — matching how every other post-dispose
@@ -10237,7 +10249,11 @@ export class WorkspaceDaemonClient {
     options?: DaemonSessionListPageOptions,
   ): Promise<DaemonSessionListPage> {
     if (options?.sortBy !== undefined)
-      await this.client.requireCapability('session_last_user_prompt_sort');
+      await this.client.requireCapability(
+        options.sortBy === 'recencyAt'
+          ? 'session_recency_sort'
+          : 'session_last_user_prompt_sort',
+      );
     if (options?.sourceType !== undefined || options?.sourceId !== undefined) {
       await this.client.requireCapability('session_source_metadata');
     }
