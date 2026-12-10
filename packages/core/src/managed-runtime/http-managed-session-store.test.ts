@@ -9587,6 +9587,38 @@ describe('HTTP Managed Session store', () => {
     await session.close();
   });
 
+  it('restores from parsed transaction records the scan the journal bytes give', async () => {
+    const server = new FakeManagedSessionStore();
+    const { stores, session } = await bootStoresAndSession(server);
+    const messageRef = await stores.resourceStore.publish(
+      'managed-message',
+      MESSAGE_BODY,
+    );
+    for (let index = 1; index <= 3; index++) {
+      await appendMessage(session, index, messageRef);
+    }
+    server.transactionPageSize = 2;
+    const journal = await stores.journalStore.open({ sessionKey: SESSION_KEY });
+    const restored = await journal.read();
+    const committed = session.authority.committedSequence;
+    const expected = scanManagedSessionJournal(
+      Buffer.concat(
+        server.storedTransactions.map((transaction) =>
+          Buffer.from(String(transaction['recordBytesBase64']), 'base64'),
+        ),
+      ),
+      SESSION_KEY,
+    );
+    await session.close();
+    expect(restored.committed).toBe(committed);
+    expect(server.transactionReads).toBeGreaterThan(1);
+    // The read lays the store's activation lease over the scanned activation.
+    expect({ ...restored, activation: undefined }).toEqual({
+      ...expected,
+      activation: undefined,
+    });
+  });
+
   it('rejects a journal whose stored revisions are not contiguous', async () => {
     const server = new FakeManagedSessionStore();
     const { stores, session } = await bootStoresAndSession(server);
