@@ -3,8 +3,8 @@
 [English](2026-12-10-worktree-retention-and-session-reclaim.md) | [简体中文](2026-12-10-worktree-retention-and-session-reclaim.zh-CN.md)
 
 - **Date:** 2026-12-10
-- **Status:** Slice 1 in implementation (`Fixes #18489`); Slices 2 and 3 planned as follow-up PRs
-- **Related:** `#18489`, `#17237`, `2026-11-14-web-shell-codex-worktree-parity.md`, `2026-11-17-worktree-retention-snapshots.md`, `2026-11-21-web-shell-worktree-retention-restore.md`
+- **Status:** Slice 1 (`#19834`, `Fixes #18489`) and Slice 2 (archive-triggered reclamation, PR/archive priority ordering, shared-repo coordination) implemented; Slice 3 tracked separately
+- **Related:** `#18489`, `#17237`, `#19834`, `2026-11-14-web-shell-codex-worktree-parity.md`, `2026-11-17-worktree-retention-snapshots.md`, `2026-11-21-web-shell-worktree-retention-restore.md`
 
 ## 1. Problem Statement
 
@@ -97,17 +97,63 @@ Extract disposable ignored path classification into `packages/core/src/services/
    - Remove complete or orphaned snapshot pairs older than `30 days` (`DEFAULT_SNAPSHOT_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000`).
    - Enforce a `1 GiB` per-workspace total snapshot size cap (`DEFAULT_SNAPSHOT_MAX_TOTAL_BYTES = 1024 * 1024 * 1024`), evicting oldest-mtime eligible pairs (unreferenced orphans first, then archived, then oldest active) until under budget.
 
+## 3.5 Proposed Solution (Slice 2)
+
+### 3.5.1 Archive-Triggered Worktree Reclamation and Quota Decoupling
+
+- **Decoupled archived pool (`worktree-retention-priority.ts`):**
+  - When `worktree.maxRetained > 0`, `selectWorktreeEvictionOrder` separates eligible candidates into `archived` (`chats/archive/`) and `active` (`chats/`) pools instead of letting archived sessions compete inside the `maxRetained` active quota.
+  - All eligible `archived` candidates (still subject to every ownership, live-bridge, retirement-fence, pin, cron-binding, nested-workspace, external-process, and backoff veto) are evicted ahead of excess `active` candidates (oldest first, canonical path tie-break) through the existing snapshot-then-delete path (v3 delta snapshots: ~74 B for clean checkouts).
+  - Unarchiving a reclaimed session moves its `.worktree.json` and snapshot pair back to `chats/`, preserving lossless restore via `restoreWorktreeFromSessionSnapshot`.
+  - When `worktree.maxRetained === 0`, automatic retention stays completely disabled for both active and archived sessions.
+- **Asynchronous scheduler wake-up after archive (`worktree-retention-scheduler.ts`, `session-archive.ts`):**
+  - Export `triggerWorktreeRetentionSweep(registry)` (plus internal coordinator-scoped `triggerWorktreeRetentionSweepForCoordinator(coordinator)`) on the shared scheduler. Triggering while a cycle is already in flight sets `rerunRequested = true` so a single coalesced follow-up cycle runs immediately after the active cycle finishes.
+  - After `archiveDaemonSessions` releases its archive and worktree locks, if at least one newly archived session has a worktree sidecar (`!areWorktreeSidecarsAbsent(service, sessionId)`), it asynchronously nudges the shared scheduler (via explicit `workspaceRegistry` when supplied or via the `coordinator`-bound registry in daemon mode; deferred with `setImmediate().unref()` when `coordinatorLockHeld` is `true`).
+  - Archiving non-worktree sessions or calling `archiveDaemonSessions` without an active retention scheduler remains a strict no-op, preserving all direct unit test contracts in `session-archive.test.ts` and avoiding lock-order inversion.
+
+### 3.5.2 Tiered Active Eviction Priority (Terminal Clean PRs First)
+
+- Within the `active` pool (`worktree-retention-priority.ts`):
+  - When `active.length <= limit`, no active candidate is evicted and neither `.pr.json` nor `worktreeHasWork` is consulted (zero extra disk or git work).
+  - Only when `active.length > limit` does `selectWorktreeEvictionOrder` read `<sessionId>.pr.json` via `readSessionPrsDetailed` (fail-open: missing, corrupt, or unreadable PR sidecars are treated as having no PR metadata and never abort the sweep).
+  - A candidate is placed in the lower retention tier (`0`, evicted ahead of in-progress tier `1`) **only when**:
+    1. It has at least one bound PR (`prs.length > 0`) and **every** bound PR has a terminal state (`merged` or `closed`), **and**
+    2. Its checkout is clean (`!(await worktreeHasWork(plan.lockKey, undefined, { worktreeRoot: plan.worktreeRoot }))`; any probe error fails closed as dirty and stays in tier `1`).
+  - Sessions with no PR, any `open` or unknown-state PR, or uncommitted work remain in standard active tier `1` and preserve exact recency + canonical checkout path ordering.
+
+### 3.5.3 Coordinated Multi-Workspace Shared-Repository Retention
+
+- **Explicit boundary between uncoordinated single-workspace calls and coordinated scheduler sweeps (`worktree-retention-shared-root.ts`, `worktree-retention-scheduler.ts`):**
+  - Direct single-runtime `sweepWorktreeRetentionOnce(runtime, registry, coordinator)` calls without scheduler coordination retain their conservative fail-closed behavior (`management root is shared` whenever `holders.length !== 1`, preserving existing single-runtime contracts such as `refuses a shared root when the other limit is 0/1`).
+  - In the shared retention scheduler (`startWorktreeRetention`), workspaces sharing a `repoTop` are grouped contiguously and swept serially (`concurrency = 1`) under the same fresh scope discovery snapshot.
+  - A shared management root (`holders.length > 1` sharing the same canonical `scope.root`) is admitted to coordinated sweeping **if and only if** every fail-closed prerequisite holds simultaneously:
+    1. Every sibling workspace in the same `repoTop` is `active` (no `draining`, `transitioning`, or `blocked` sibling), `trusted === true`, has valid settings (`settingsError === undefined`), and has a valid attested `root`.
+    2. Every holder sharing `scope.root` has `limit > 0` (any sibling with `maxRetained === 0` vetoes the shared root) and is currently registered and non-stopped in the shared scheduler.
+    3. All siblings in the same `repoTop` resolve to mutually distinct canonical `active` and `archived` `chats/` storage directories (`hasDistinctWorkspaceChatsDirs`).
+    4. Workspaces with distinct custom `worktree.root` directories continue to sweep independently on their unique roots as long as repo-level trust/state/settings invariants hold.
+  - **Cross-workspace ownership and liveness fences:**
+    - Each coordinated workspace retains its own per-workspace `maxRetained` quota over sidecars owned by its `workspaceCwd`.
+    - `collectEligible` builds one merged `O(S_total)` `WorktreeSidecarIndex` spanning the workspace's own `chats/` + `chats/archive/` and every same-repo sibling's `chats/` + `chats/archive/` directories, and screens live bridge sessions, retirement fences, pins, and cron bindings across all same-repo siblings (each evaluated inside `runWithWorkspaceRuntimeStorage(sibling.runtime, ...)`).
+    - `verifyWorktreeCleanupOwnership` and `assertNoConflictingWorktreeOwners` accept `additionalSidecarDirs`: any sidecar in a sibling workspace naming the same checkout (including tombstones with `supersededBy`, since resets never transfer ownership across workspaces) or any unreadable sibling `.worktree.json` fails closed and preserves the checkout.
+    - Before physical deletion (`beforePhysicalRemoval`), retention re-discovers scopes, verifies via `verifyCoordinatedSharedRootUnchanged` that the exact set of same-repo siblings and root holders (runtime identities, trust, settings, `limit > 0`, distinct `chats/` dirs, and active scheduler registrations) is unchanged, and performs an unindexed fresh on-disk `verifyWorktreeCleanupOwnership` scan across all sibling directories plus fresh cross-sibling live/pin/cron checks. Any drift aborts removal and cleans up according to existing contested/uncontested snapshot rules.
+
 ## 4. Constraints, Risks, and Mitigations
 
-| Risk                                                                                        | Mitigation                                                                                                                                                                                                          |
-| ------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| Downgrading to an older binary encounters a v3 delta snapshot                               | Schema version bumped to `3`; older builds explicitly reject unknown versions instead of silently mis-verifying. New builds support both v2 and v3.                                                                 |
-| Detached commit referenced by a delta snapshot gets pruned by `git gc`                      | Anchor unreachable detached `headCommit` under `refs/qwen-worktree-snapshots/<sessionId>` before removing the checkout; remove ref when session/snapshot is deleted.                                                |
-| Force-added ignored files (e.g. `git add -f dist/forced.txt`) become ignored after restore  | Delta verification checks every path in `known.files` and every directory in `known.directories` directly on disk in addition to `git status`.                                                                      |
-| Snapshot pruning removes a fresh orphan or in-flight capture                                | Enforce a 10-minute `mtimeMs` grace window and use file `mtimeMs` (not filename timestamp), keeping freshly written test fixtures and in-flight captures untouched.                                                 |
-| `ts-file-size-ratchet` ceiling on `gitWorktreeService.ts` (`6079`) and `server.ts` (`5001`) | Place new disposable-path logic in `worktree-disposable-paths.ts` and shared scheduling inside `worktree-retention.ts`; keep `gitWorktreeService.ts <= 6079`, `server.ts <= 5001`, and `sessionService.ts <= 7548`. |
+| Risk                                                                                             | Mitigation                                                                                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Downgrading to an older binary encounters a v3 delta snapshot                                    | Schema version bumped to `3`; older builds explicitly reject unknown versions instead of silently mis-verifying. New builds support both v2 and v3.                                                                                                                                         |
+| Detached commit referenced by a delta snapshot gets pruned by `git gc`                           | Anchor unreachable detached `headCommit` under `refs/qwen-worktree-snapshots/<sessionId>` before removing the checkout; remove ref when session/snapshot is deleted.                                                                                                                        |
+| Force-added ignored files (e.g. `git add -f dist/forced.txt`) become ignored after restore       | Delta verification checks every path in `known.files` and every directory in `known.directories` directly on disk in addition to `git status`.                                                                                                                                              |
+| Snapshot pruning removes a fresh orphan or in-flight capture                                     | Enforce a 10-minute `mtimeMs` grace window and use file `mtimeMs` (not filename timestamp), keeping freshly written test fixtures and in-flight captures untouched.                                                                                                                         |
+| `ts-file-size-ratchet` ceiling on `gitWorktreeService.ts` (`6079`) and `server.ts` (`5001`)      | Place new disposable-path logic in `worktree-disposable-paths.ts` and shared scheduling inside `worktree-retention.ts`; keep `gitWorktreeService.ts <= 6079`, `server.ts <= 5001`, and `sessionService.ts <= 7548`.                                                                         |
+| Archive trigger deadlocking with `SessionArchiveCoordinator` or worktree locks (Slice 2)         | Trigger the shared scheduler asynchronously only after `archiveDaemonSessions` releases all archive and worktree locks (or via `setImmediate` when `coordinatorLockHeld`), reusing the scheduler's `worktree -> coordinator` lock order.                                                    |
+| Corrupt `.pr.json` or dirty merged-PR checkout breaking active eviction (Slice 2)                | Read `.pr.json` fail-open (treat invalid/unreadable as no PR info) and check `worktreeHasWork` fail-closed (treat errors or dirty status as standard active tier `1`), only consulting PR/git status when `active.length > limit`.                                                          |
+| Cross-workspace race or sibling opt-out during coordinated shared-root sweep (Slice 2)           | Require all same-root holders to be registered in the shared scheduler with `limit > 0`, all same-repo siblings active/trusted/valid with distinct `chats/` dirs, merged + fresh locked cross-sibling ownership scans, and `verifyCoordinatedSharedRootUnchanged` before physical deletion. |
+| `ts-file-size-ratchet` 1500-line cap on `worktree-retention.ts` & `session-archive.ts` (Slice 2) | Extract Slice 2 logic into `worktree-retention-priority.ts` and `worktree-retention-shared-root.ts`; keep `worktree-retention.ts` and `session-archive.ts` below `1500` lines and avoid touching `routes/session.ts`.                                                                       |
 
 ## 5. Validation Plan and Acceptance Criteria
+
+### 5.1 Slice 1 Verification
 
 1. **Core unit tests (`packages/core`):**
    - All existing `worktree-snapshot-service.test.ts` and `worktreeCleanup.test.ts` cases pass (covering v2 backward compatibility, hardlinks, symlinks, tracked deletions, force-added ignored files, empty directories, protected case-variants, A/B/A race detection, and bounded decompression ratios).
@@ -127,3 +173,16 @@ Extract disposable ignored path classification into `packages/core/src/services/
    - `npm run build && npm run typecheck` passes cleanly.
    - `scripts/tests/ts-file-size-ratchet.test.js` passes cleanly.
    - Benchmark measurement on a real 21k-file checkout confirming clean/small-dirty capture latency and archive size drop by orders of magnitude.
+
+### 5.2 Slice 2 Verification
+
+1. **Priority and archive reclamation unit tests (`worktree-retention-priority.test.ts`):**
+   - Archived sessions evict ahead of excess active sessions without occupying `maxRetained` active slots (even when archived is newest or total sessions are below `maxRetained`), while `maxRetained === 0`, pins, and cron bindings continue to protect archived checkouts.
+   - `archiveDaemonSessions` on a worktree session wakes the shared scheduler asynchronously, releases the checkout with a v3 snapshot in `chats/archive/`, and survives full `unarchiveDaemonSessions` → `restoreWorktreeFromSessionSnapshot` byte-for-byte recovery; archiving non-worktree sessions does not wake the scheduler; mid-cycle triggers coalesce into an immediate follow-up cycle.
+   - Clean active sessions whose bound PRs are all `merged`/`closed` evict ahead of older in-progress sessions when over `maxRetained`; dirty merged-PR checkouts, mixed `merged`+`open` PRs, unknown-state PRs, corrupt/unreadable `.pr.json` files, and under-limit sessions stay protected, with equal-recency canonical path tie-breaking preserved.
+2. **Shared-repo coordination unit tests (`worktree-retention-shared-root.test.ts`):**
+   - Two active trusted monorepo subdirectory workspaces sharing the default `.qwen/worktrees` root sweep serially under the shared scheduler with independent positive `maxRetained` quotas, while uncoordinated single-runtime sweeps and partial registrations continue to refuse with `management root is shared`.
+   - All fail-closed fences hold under coordinated mode: sibling `maxRetained = 0`, `untrusted`, `draining`/`transitioning`/`blocked`, malformed sibling settings, symlink-shared `chats/` directories, competing sibling sidecars/cross-workspace tombstones/corrupt sibling sidecars, cross-sibling live/pin/cron bindings, nested registered workspaces inside checkouts, and mid-capture sibling stop / competing sidecar / newly registered sibling workspace.
+3. **Regression and repository gates:**
+   - All existing retention, scheduler, restore, orphan-cleanup, custom-root, workspace-service, and session-archive test suites remain green without weakening any existing safety test.
+   - `npm run build && npm run typecheck`, ESLint, Prettier, and `node scripts/ts-file-size-ratchet.mjs` (0 violations on all touched/added files) pass cleanly.

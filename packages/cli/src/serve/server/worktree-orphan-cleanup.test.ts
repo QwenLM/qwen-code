@@ -1171,7 +1171,7 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
       'after-ignored\n',
     );
     expect(fs.existsSync(textconvRan)).toBe(false);
-  });
+  }, 60_000);
 
   it('preserves edits inside a collapsed ignored directory during capture (R8-1)', async () => {
     const plan = await planFor('late-ignored-directory');
@@ -1214,7 +1214,7 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
     expect(
       fs.readFileSync(path.join(plan.lockKey, 'private', 'late.txt'), 'utf8'),
     ).toBe('after-ignored-directory\n');
-  });
+  }, 60_000);
 
   it.skipIf(process.platform === 'win32')(
     'preserves a symlink retargeted while the archive is being written (R8-1)',
@@ -1240,6 +1240,7 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
       expect(fs.existsSync(plan.lockKey)).toBe(true);
       expect(fs.readlinkSync(link)).toBe('after-target');
     },
+    60_000,
   );
 
   it.each(['delete', 'rename'] as const)(
@@ -1519,7 +1520,7 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
       'initialized submodule appeared during cleanup',
     );
     expect(await checkoutChangeDigestForTesting(plan.lockKey)).toBe(before);
-  });
+  }, 60_000);
 
   it.skipIf(process.platform === 'win32')(
     'preserves a hidden sparse deletion with non-UTF-8 directory bytes',

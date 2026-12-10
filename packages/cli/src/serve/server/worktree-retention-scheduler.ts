@@ -11,13 +11,21 @@ import type {
 import type { SessionArchiveCoordinator } from './session-archive.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { safeLogValue } from './request-helpers.js';
+import {
+  computeCoordinatedSharedRoots,
+  type RetentionScopeDescriptor,
+  type SharedRootCoordinationOptions,
+} from './worktree-retention-shared-root.js';
 
 export interface RetentionController {
   stop: () => Promise<void>;
   readonly activeWork: boolean;
 }
 
-export interface RetentionRegistration<TScope, TBackoff> {
+export interface RetentionRegistration<
+  TScope extends RetentionScopeDescriptor,
+  TBackoff,
+> {
   readonly runtime: WorkspaceRuntime;
   readonly coordinator: SessionArchiveCoordinator;
   readonly intervalMs: number;
@@ -31,6 +39,7 @@ export interface RetentionRegistration<TScope, TBackoff> {
     canContinue: () => boolean,
     failureBackoff: Map<string, TBackoff>,
     shouldPruneSnapshots: boolean,
+    coordination?: SharedRootCoordinationOptions,
   ) => Promise<{
     skipped: string[];
     issues: string[];
@@ -38,14 +47,17 @@ export interface RetentionRegistration<TScope, TBackoff> {
   }>;
 }
 
-export interface SharedSchedulerHooks<TScope> {
+export interface SharedSchedulerHooks<TScope extends RetentionScopeDescriptor> {
   discoverScopes: (
     registry: WorkspaceRegistry,
   ) => Promise<{ scopes: TScope[]; logSignature: string }>;
   snapshotPruneIntervalMs: number;
 }
 
-interface SharedRetentionScheduler<TScope, TBackoff> {
+interface SharedRetentionScheduler<
+  TScope extends RetentionScopeDescriptor,
+  TBackoff,
+> {
   readonly registry: WorkspaceRegistry;
   readonly registrations: Set<RetentionRegistration<TScope, TBackoff>>;
   readonly discoveringRegs: Set<RetentionRegistration<TScope, TBackoff>>;
@@ -63,12 +75,48 @@ interface SharedRetentionScheduler<TScope, TBackoff> {
 // automatically without leaking scheduler state.
 const schedulersByRegistry = new WeakMap<
   WorkspaceRegistry,
-  SharedRetentionScheduler<unknown, unknown>
+  SharedRetentionScheduler<RetentionScopeDescriptor, unknown>
 >();
 
-function reconcileSchedulerTimer<TScope, TBackoff>(
-  scheduler: SharedRetentionScheduler<TScope, TBackoff>,
+const registriesByCoordinator = new WeakMap<
+  SessionArchiveCoordinator,
+  Set<WorkspaceRegistry>
+>();
+
+function attachCoordinatorRegistry(
+  coordinator: SessionArchiveCoordinator,
+  registry: WorkspaceRegistry,
 ): void {
+  let set = registriesByCoordinator.get(coordinator);
+  if (!set) {
+    set = new Set();
+    registriesByCoordinator.set(coordinator, set);
+  }
+  set.add(registry);
+}
+
+function detachCoordinatorRegistryIfUnused<
+  TScope extends RetentionScopeDescriptor,
+  TBackoff,
+>(
+  scheduler: SharedRetentionScheduler<TScope, TBackoff>,
+  coordinator: SessionArchiveCoordinator,
+): void {
+  for (const reg of scheduler.registrations) {
+    if (reg.coordinator === coordinator) return;
+  }
+  const set = registriesByCoordinator.get(coordinator);
+  if (!set) return;
+  set.delete(scheduler.registry);
+  if (set.size === 0) {
+    registriesByCoordinator.delete(coordinator);
+  }
+}
+
+function reconcileSchedulerTimer<
+  TScope extends RetentionScopeDescriptor,
+  TBackoff,
+>(scheduler: SharedRetentionScheduler<TScope, TBackoff>): void {
   if (scheduler.registrations.size === 0) {
     if (scheduler.timer !== undefined) {
       clearInterval(scheduler.timer);
@@ -100,7 +148,10 @@ function reconcileSchedulerTimer<TScope, TBackoff>(
   }
 }
 
-function scheduleSchedulerCycle<TScope, TBackoff>(
+function scheduleSchedulerCycle<
+  TScope extends RetentionScopeDescriptor,
+  TBackoff,
+>(
   scheduler: SharedRetentionScheduler<TScope, TBackoff>,
   options: { coalesceIfBusy: boolean },
 ): void {
@@ -120,9 +171,63 @@ function scheduleSchedulerCycle<TScope, TBackoff>(
   });
 }
 
-async function runSchedulerCycle<TScope, TBackoff>(
-  scheduler: SharedRetentionScheduler<TScope, TBackoff>,
-): Promise<void> {
+function orderTargetsByRepoTop<
+  TScope extends RetentionScopeDescriptor,
+  TBackoff,
+>(
+  targets: ReadonlyArray<RetentionRegistration<TScope, TBackoff>>,
+  scopes: readonly TScope[] | undefined,
+): Array<RetentionRegistration<TScope, TBackoff>> {
+  if (!scopes || scopes.length === 0 || targets.length <= 1) {
+    return [...targets];
+  }
+  const repoTopByRuntime = new Map<WorkspaceRuntime, string | undefined>();
+  for (const scope of scopes) {
+    repoTopByRuntime.set(scope.runtime, scope.repoTop);
+  }
+  const groups = new Map<
+    string,
+    Array<RetentionRegistration<TScope, TBackoff>>
+  >();
+  const groupOrder: string[] = [];
+  const ungrouped: Array<RetentionRegistration<TScope, TBackoff>> = [];
+  for (const reg of targets) {
+    const repoTop = repoTopByRuntime.get(reg.runtime);
+    if (repoTop === undefined) {
+      ungrouped.push(reg);
+      continue;
+    }
+    let group = groups.get(repoTop);
+    if (!group) {
+      group = [];
+      groups.set(repoTop, group);
+      groupOrder.push(repoTop);
+    }
+    group.push(reg);
+  }
+  const ordered: Array<RetentionRegistration<TScope, TBackoff>> = [];
+  for (const repoTop of groupOrder) {
+    const group = groups.get(repoTop)!;
+    group.sort((left, right) => {
+      if (left.runtime.workspaceCwd !== right.runtime.workspaceCwd) {
+        return left.runtime.workspaceCwd < right.runtime.workspaceCwd ? -1 : 1;
+      }
+      return left.runtime.workspaceId < right.runtime.workspaceId
+        ? -1
+        : left.runtime.workspaceId > right.runtime.workspaceId
+          ? 1
+          : 0;
+    });
+    ordered.push(...group);
+  }
+  ordered.push(...ungrouped);
+  return ordered;
+}
+
+async function runSchedulerCycle<
+  TScope extends RetentionScopeDescriptor,
+  TBackoff,
+>(scheduler: SharedRetentionScheduler<TScope, TBackoff>): Promise<void> {
   const initialRegs = [...scheduler.registrations].filter((r) => !r.stopped);
   if (initialRegs.length === 0) return;
 
@@ -174,9 +279,28 @@ async function runSchedulerCycle<TScope, TBackoff>(
   await discoverTask;
   if (discoverFailed) return;
 
+  const isRegisteredActiveRuntime = (runtime: WorkspaceRuntime): boolean => {
+    for (const reg of scheduler.registrations) {
+      if (!reg.stopped && reg.runtime === runtime) return true;
+    }
+    return false;
+  };
+  const coordinatedRoots = computeCoordinatedSharedRoots(
+    preloadedScopes ?? [],
+    isRegisteredActiveRuntime,
+  );
+  const coordination: SharedRootCoordinationOptions = {
+    coordinatedRoots,
+    isCoordinatedHoldersRegistered: (_root, holders) =>
+      holders.length > 1 &&
+      holders.every((holder) => isRegisteredActiveRuntime(holder.runtime)),
+  };
+
   // Sweep only registrations captured in `initialRegs` so workspaces added
-  // mid-discovery receive a fresh `discoverScopes` pass via `rerunRequested`.
-  for (const reg of initialRegs) {
+  // mid-discovery receive a fresh `discoverScopes` pass via `rerunRequested`,
+  // and group siblings sharing a repository to run contiguously in serial.
+  const targets = orderTargetsByRepoTop(initialRegs, preloadedScopes);
+  for (const reg of targets) {
     if (reg.stopped) continue;
     const now = Date.now();
     const shouldPruneSnapshots =
@@ -187,6 +311,7 @@ async function runSchedulerCycle<TScope, TBackoff>(
         () => !reg.stopped,
         reg.failureBackoff,
         shouldPruneSnapshots,
+        coordination,
       )
       .then((result) => {
         if (result.prunedSnapshots) {
@@ -211,7 +336,10 @@ async function runSchedulerCycle<TScope, TBackoff>(
   }
 }
 
-export function registerWorkspaceRetention<TScope, TBackoff>(
+export function registerWorkspaceRetention<
+  TScope extends RetentionScopeDescriptor,
+  TBackoff,
+>(
   registry: WorkspaceRegistry,
   registration: RetentionRegistration<TScope, TBackoff>,
   hooks: SharedSchedulerHooks<TScope>,
@@ -235,10 +363,14 @@ export function registerWorkspaceRetention<TScope, TBackoff>(
     };
     schedulersByRegistry.set(
       registry,
-      scheduler as SharedRetentionScheduler<unknown, unknown>,
+      scheduler as unknown as SharedRetentionScheduler<
+        RetentionScopeDescriptor,
+        unknown
+      >,
     );
   }
   scheduler.registrations.add(registration);
+  attachCoordinatorRegistry(registration.coordinator, registry);
   reconcileSchedulerTimer(scheduler);
   // Coalesce synchronous startup registrations on the same tick into a single
   // `discoverScopes` pass while guaranteeing mid-cycle additions re-run fresh.
@@ -264,11 +396,49 @@ export function registerWorkspaceRetention<TScope, TBackoff>(
       registration.stopped = true;
       scheduler.registrations.delete(registration);
       scheduler.discoveringRegs.delete(registration);
+      detachCoordinatorRegistryIfUnused(scheduler, registration.coordinator);
       reconcileSchedulerTimer(scheduler);
       await registration.activePromise;
       await pendingDiscovery;
     },
   };
+}
+
+/**
+ * Asynchronously triggers a cycle on the shared retention scheduler bound to
+ * `registry`. Coalesces into an immediate follow-up cycle if one is already
+ * in flight; returns `false` when no scheduler is active for `registry`.
+ */
+export function triggerWorktreeRetentionSweep(
+  registry: WorkspaceRegistry,
+): boolean {
+  const scheduler = schedulersByRegistry.get(registry);
+  if (!scheduler || scheduler.registrations.size === 0) {
+    return false;
+  }
+  scheduleSchedulerCycle(scheduler, { coalesceIfBusy: true });
+  return true;
+}
+
+/**
+ * Triggers the shared retention scheduler(s) associated with `coordinator`,
+ * letting archive flows nudge retention without requiring callers to thread
+ * `WorkspaceRegistry` through every route.
+ */
+export function triggerWorktreeRetentionSweepForCoordinator(
+  coordinator: SessionArchiveCoordinator,
+): boolean {
+  const registries = registriesByCoordinator.get(coordinator);
+  if (!registries || registries.size === 0) {
+    return false;
+  }
+  let triggered = false;
+  for (const registry of [...registries]) {
+    if (triggerWorktreeRetentionSweep(registry)) {
+      triggered = true;
+    }
+  }
+  return triggered;
 }
 
 /**

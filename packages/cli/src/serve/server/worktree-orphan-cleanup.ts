@@ -484,6 +484,7 @@ export async function verifyWorktreeCleanupOwnership(
   plan: WorktreeCleanupPlan,
   isSessionLive: (sessionId: string) => boolean,
   sidecarIndex?: WorktreeSidecarIndex,
+  additionalSidecarDirs?: readonly string[],
 ): Promise<{ ok: true } | { ok: false; reason: string }> {
   const { sessionId, sidecar } = plan;
   const locked = await readWorktreeSessionStrict(plan.sidecarPath);
@@ -548,9 +549,14 @@ export async function verifyWorktreeCleanupOwnership(
     return { ok: false, reason: 'checkout outside workspace worktree roots' };
   }
   const currentDir = path.dirname(plan.sidecarPath);
+  const ownDirs = new Set([path.resolve(currentDir)]);
   const directories = new Set([currentDir]);
   if (plan.otherStateSidecarDir !== undefined) {
+    ownDirs.add(path.resolve(plan.otherStateSidecarDir));
     directories.add(plan.otherStateSidecarDir);
+  }
+  for (const extraDir of additionalSidecarDirs ?? []) {
+    directories.add(extraDir);
   }
   const ownFile = path.resolve(plan.sidecarPath);
   const tombstoneIds = new Set<string>();
@@ -579,8 +585,9 @@ export async function verifyWorktreeCleanupOwnership(
     }
     for (const other of sidecarIndex.byLockKey.get(plan.lockKey) ?? []) {
       if (other.resolvedPath === ownFile) continue;
-      if (!dirSet.has(path.dirname(other.resolvedPath))) continue;
-      if (other.session.supersededBy === undefined) {
+      const otherDir = path.dirname(other.resolvedPath);
+      if (!dirSet.has(otherDir)) continue;
+      if (!ownDirs.has(otherDir) || other.session.supersededBy === undefined) {
         return { ok: false, reason: `checkout shared with ${other.entry}` };
       }
       tombstoneIds.add(other.entry.slice(0, -SIDECAR_SUFFIX.length));
@@ -588,6 +595,7 @@ export async function verifyWorktreeCleanupOwnership(
     }
   } else {
     for (const directory of directories) {
+      const isOwnDir = ownDirs.has(path.resolve(directory));
       let entries: string[];
       try {
         entries = await fsp.readdir(directory);
@@ -623,7 +631,7 @@ export async function verifyWorktreeCleanupOwnership(
         if (canonicalPath(other.session.worktreePath) !== plan.lockKey) {
           continue;
         }
-        if (other.session.supersededBy === undefined) {
+        if (!isOwnDir || other.session.supersededBy === undefined) {
           return { ok: false, reason: `checkout shared with ${entry}` };
         }
         tombstoneIds.add(entry.slice(0, -SIDECAR_SUFFIX.length));

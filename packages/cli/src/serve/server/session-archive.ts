@@ -44,7 +44,12 @@ import {
   verifyWorktreeCleanupOwnership,
   withWorktreeArchiveMove,
 } from './worktree-orphan-cleanup.js';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
 import { moveWorktreeSnapshotsWithSession } from './worktree-snapshot-pairs.js';
+import {
+  triggerWorktreeRetentionSweep,
+  triggerWorktreeRetentionSweepForCoordinator,
+} from './worktree-retention-scheduler.js';
 
 export interface DaemonArchiveSessionsResult {
   archived: string[];
@@ -1036,6 +1041,7 @@ export async function archiveDaemonSessions(params: {
   resolveConflicts?: boolean;
   requireIdle?: boolean;
   assertCanMutate?: () => void;
+  workspaceRegistry?: WorkspaceRegistry;
 }): Promise<DaemonArchiveSessionsResult> {
   const {
     sessionIds,
@@ -1046,6 +1052,7 @@ export async function archiveDaemonSessions(params: {
     resolveConflicts = false,
     requireIdle = false,
     assertCanMutate,
+    workspaceRegistry,
   } = params;
   const uniqueSessionIds = [
     ...new Set(sessionIds.map(normalizeSessionIdForLookup)),
@@ -1211,6 +1218,23 @@ export async function archiveDaemonSessions(params: {
     notFound,
     errors,
   });
+
+  if (
+    archived.some((sessionId) => !areWorktreeSidecarsAbsent(service, sessionId))
+  ) {
+    const trigger = () => {
+      if (workspaceRegistry !== undefined) {
+        triggerWorktreeRetentionSweep(workspaceRegistry);
+      } else {
+        triggerWorktreeRetentionSweepForCoordinator(coordinator);
+      }
+    };
+    if (coordinatorLockHeld) {
+      setImmediate(trigger).unref();
+    } else {
+      trigger();
+    }
+  }
 
   return {
     archived,
