@@ -1041,6 +1041,15 @@ export class ExtensionManager {
       workspaceDir,
       extensionDir: extension.installDir ?? extension.path,
     };
+    const declaredSettings = this.isCurrentTrustedWorkspace(workspaceDir)
+      ? findWorkspaceExtensionDeclaration(
+          this.workspaceManifest,
+          extension.name,
+        )?.declaration.settings
+      : undefined;
+    if (declaredSettings) {
+      options.projectDefaults = declaredSettings;
+    }
     if (!extension.versionSlot) return options;
     return {
       ...options,
@@ -2107,6 +2116,9 @@ export class ExtensionManager {
     const dirFingerprintBeforeLoad =
       requestedNames.size === 0 ? this.extensionDirFingerprint() : undefined;
     const manifestResult = this.readTrustedWorkspaceManifest();
+    // Runtime resource hydration below reads the manifest for settings defaults.
+    this.workspaceManifest = manifestResult.manifest;
+    this.workspaceManifestError = manifestResult.error;
     const { value: extensions, snapshot } =
       await this.extensionStore.readConsistent(async () => {
         const loaded = await this.loadAllInstalledExtensions(
@@ -2127,8 +2139,6 @@ export class ExtensionManager {
       nextCache.set(extensionCacheKey(extension), extension);
     });
     this.extensionCache = nextCache;
-    this.workspaceManifest = manifestResult.manifest;
-    this.workspaceManifestError = manifestResult.error;
     const adopted = await this.markDeclaredSlotsOwned(snapshot);
     this.applyStoreActivation(adopted);
     if (!this.cacheInitialized) {
@@ -2250,6 +2260,8 @@ export class ExtensionManager {
     extension: Extension | null;
   }> {
     const { manifest, error } = this.readTrustedWorkspaceManifest();
+    this.workspaceManifest = manifest;
+    this.workspaceManifestError = error;
     const { value: extensions, snapshot } =
       await this.extensionStore.readConsistent(async () => {
         const loaded = await this.loadAllInstalledExtensions(
@@ -2265,8 +2277,6 @@ export class ExtensionManager {
           })),
         };
       });
-    this.workspaceManifest = manifest;
-    this.workspaceManifestError = error;
     const [extension] = this.selectWorkspaceExtensions(
       extensions.filter(
         (entry) => entry.name.toLowerCase() === name.toLowerCase(),
@@ -3788,7 +3798,7 @@ export class ExtensionManager {
                 readWorkspaceExtensionsManifest(initialActivation.workspacePath)
                   .manifest,
                 newExtensionName,
-              )
+              )?.declaration
             : undefined;
         if (
           existingDeclaration &&
@@ -3822,6 +3832,9 @@ export class ExtensionManager {
                     ...settingsMetadata,
                     versionKey: undefined,
                   }),
+                  ...(existingDeclaration?.settings
+                    ? { projectDefaults: existingDeclaration.settings }
+                    : {}),
                 },
               )
             : undefined;

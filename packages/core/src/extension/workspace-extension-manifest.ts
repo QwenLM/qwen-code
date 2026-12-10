@@ -56,6 +56,7 @@ export interface WorkspaceExtensionDeclaration {
   source: WorkspaceExtensionDeclaredSource;
   versionKey: string;
   enabled?: boolean;
+  settings?: Record<string, string>;
 }
 
 export interface WorkspaceExtensionsManifest {
@@ -191,6 +192,26 @@ function parseDeclaredSource(
   };
 }
 
+function parseNonSensitiveSettings(
+  raw: unknown,
+  extName: string,
+): Record<string, string> | undefined {
+  if (raw === undefined) return undefined;
+  if (!isPlainRecord(raw)) {
+    throw new Error(`extensions["${extName}"].settings must be an object.`);
+  }
+  const result: Record<string, string> = {};
+  for (const [key, value] of Object.entries(raw)) {
+    if (typeof value !== 'string') {
+      throw new Error(
+        `extensions["${extName}"].settings["${key}"] must be a string.`,
+      );
+    }
+    result[key] = value;
+  }
+  return Object.keys(result).length > 0 ? result : undefined;
+}
+
 export function validateWorkspaceExtensionsManifest(
   raw: unknown,
 ): WorkspaceExtensionsManifest {
@@ -237,10 +258,12 @@ export function validateWorkspaceExtensionsManifest(
       throw new Error(`extensions["${name}"].enabled must be a boolean.`);
     }
     const source = parseDeclaredSource(entry['source'], name);
+    const settings = parseNonSensitiveSettings(entry['settings'], name);
     extensions[name] = {
       source,
       versionKey: versionKey.trim(),
       ...(enabled !== undefined ? { enabled } : {}),
+      ...(settings ? { settings } : {}),
     };
   }
   return {
@@ -475,6 +498,8 @@ export function upsertWorkspaceExtensionDeclaration(
       ...(existing.manifest?.extensions ?? {}),
     };
     const previous = findWorkspaceExtensionDeclaration(existing.manifest, name);
+    const preservedSettings =
+      declaration.settings ?? previous?.declaration.settings;
     // `enabled` is a user preference managed by enable/disable; a reinstall must
     // not flip a deliberately disabled declaration back to enabled.
     const preservedEnabled =
@@ -485,6 +510,7 @@ export function upsertWorkspaceExtensionDeclaration(
     extensions[name] = {
       ...declaration,
       enabled: preservedEnabled,
+      ...(preservedSettings ? { settings: preservedSettings } : {}),
     };
     const next: WorkspaceExtensionsManifest = {
       version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,

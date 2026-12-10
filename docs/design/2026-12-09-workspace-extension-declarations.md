@@ -67,6 +67,7 @@ Schema rules:
 - `source`: Strict non-secret allowlist covering `npm`, `github-release`, `git`, `archive-url`, `local`, and `link`. URLs with credentials, query strings or fragments, `snapshot` installs, and `credentialPersistence: "stored"` installs are rejected and stay host-local in `state.json`. The conventional password-free SSH `git` username is permitted. Relative `link` and `local` paths resolve against the workspace root.
 - `versionKey`: Exact deterministic locator produced by `computeVersionKey()`, except a workspace-relative link records `link:./relative/path`. The link key is materialized against the current checkout before `getExtensionId()` locates the exact cached artifact in `<QWEN_HOME>/extension-versions/`.
 - `enabled`: Optional boolean (default `true`). `false` force-disables the declared extension for this workspace (no fallback to global primary). When omitted or `true`, the selected version slot is active: the manifest is the per-workspace authority and overrides the store's host-local workspace override and user/global default activation for the declared name.
+- `settings` (optional defaults follow-up): String values for non-sensitive settings declared by the extension. Sensitive keys are ignored. Effective precedence is user extension settings, then declared defaults, then host-local workspace overrides. Defaults apply on the first resource load and are preserved when reinstalling the extension.
 
 ### Selection Precedence and Security Boundaries
 

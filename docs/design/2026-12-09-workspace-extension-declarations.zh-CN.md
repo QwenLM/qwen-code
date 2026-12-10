@@ -67,6 +67,7 @@ Schema 规则：
 - `source`：严格非敏感白名单，仅允许 `npm`、`github-release`、`git`、`archive-url`、`local` 与 `link`。含凭据、查询字符串或片段的 URL、`snapshot` 安装以及 `credentialPersistence: "stored"` 安装拒绝写入声明，继续保留在本机 `state.json`。允许常规无密码的 SSH `git` 用户名。相对 `link` 和 `local` 路径以工作区根目录解析。
 - `versionKey`：采用 `computeVersionKey()` 产出的确定性版本键，但工作区相对链接声明记录 `link:./relative/path`。先基于当前 checkout 解析链接键，再通过 `getExtensionId()` 在 `<QWEN_HOME>/extension-versions/` 中精确定位产物。
 - `enabled`：可选布尔值（默认 `true`）。`false` 时在该工作区强制禁用该扩展，且不回退到全局主安装。省略或为 `true` 时，选中的版本槽处于激活状态：manifest 是工作区级权威，会覆盖 store 对本机工作区与用户/全局默认激活的设置。
+- `settings`（可选，默认值后续工作）：扩展声明的非敏感设置，值为字符串。敏感项会被忽略。由低到高依次为用户级扩展设置、声明默认值、本机工作区覆盖。默认值在首次加载资源时生效，重装扩展时保留。
 
 ### 选择优先级与安全边界
 
