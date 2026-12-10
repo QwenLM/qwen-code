@@ -29,6 +29,11 @@ export const minimaxProvider: ProviderConfig = {
   envKey: 'MINIMAX_API_KEY',
   models: [
     {
+      id: 'MiniMax-M4',
+      contextWindowSize: 1000000,
+      modalities: { image: true, video: true },
+    },
+    {
       id: 'MiniMax-M3',
       contextWindowSize: 1000000,
       modalities: { image: true, video: true },

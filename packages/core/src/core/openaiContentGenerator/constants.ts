@@ -79,6 +79,10 @@ export function getDashscopeProxyBaseUrl(): string | undefined {
   return process.env['DASHSCOPE_PROXY_BASE_URL'];
 }
 
+export function resolveResponsesBaseUrl(baseUrl?: string): string | undefined {
+  return baseUrl || getDashscopeProxyBaseUrl();
+}
+
 /**
  * Normalize an OpenAI-family baseUrl to the origin the Responses wire dials:
  * the pipeline strips any trailing `/v1` and appends `/v1/responses` itself,

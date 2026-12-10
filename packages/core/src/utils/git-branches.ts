@@ -82,22 +82,35 @@ const GIT_ENV_VARS_TO_CLEAR = [
 const NORMALIZED_GIT_ENV_VARS_TO_CLEAR = new Set(
   GIT_ENV_VARS_TO_CLEAR.map((key) => key.toLowerCase()),
 );
-const REMOTE_GIT_TRANSPORT_KEYS = new Set(
-  ['GIT_SSH_COMMAND', 'GIT_SSH', 'GIT_ASKPASS', 'SSH_ASKPASS'].map((key) =>
-    key.toLowerCase(),
-  ),
+// The ambient transport credentials `gitRemoteEnv()` restores, and the ones
+// the simple-git loader allowlists: v4's guard deletes every other ambient
+// guarded key, so an operator's SSH identity would otherwise vanish for the
+// clients that never set `.env()`.
+export const REMOTE_GIT_TRANSPORT_KEYS = [
+  'GIT_SSH_COMMAND',
+  'GIT_SSH',
+  'GIT_ASKPASS',
+  'SSH_ASKPASS',
+] as const;
+const NORMALIZED_REMOTE_GIT_TRANSPORT_KEYS = new Set(
+  REMOTE_GIT_TRANSPORT_KEYS.map((key) => key.toLowerCase()),
 );
+// The operator-set variables gitEnv() restores after the scrub. Exported so
+// the simple-git loader's allowlist derives from the same list instead of
+// hand-copying it: a key added here must reach the v4 environment guard too,
+// or every `.env(gitEnv())` spawn throws for operators who export it.
+export const GIT_METADATA_RESTORE_KEYS = [
+  'GIT_AUTHOR_NAME',
+  'GIT_AUTHOR_EMAIL',
+  'GIT_AUTHOR_DATE',
+  'GIT_COMMITTER_NAME',
+  'GIT_COMMITTER_EMAIL',
+  'GIT_COMMITTER_DATE',
+  'GIT_SSL_CAINFO',
+  'GIT_SSL_CAPATH',
+] as const;
 const GIT_METADATA_KEYS = new Set(
-  [
-    'GIT_AUTHOR_NAME',
-    'GIT_AUTHOR_EMAIL',
-    'GIT_AUTHOR_DATE',
-    'GIT_COMMITTER_NAME',
-    'GIT_COMMITTER_EMAIL',
-    'GIT_COMMITTER_DATE',
-    'GIT_SSL_CAINFO',
-    'GIT_SSL_CAPATH',
-  ].map((key) => key.toLowerCase()),
+  GIT_METADATA_RESTORE_KEYS.map((key) => key.toLowerCase()),
 );
 
 // Transport names git ships helpers for: `ext` is deny-by-default but
@@ -152,7 +165,8 @@ export function gitRemoteEnv(
   const source = base ?? process.env;
   const env = gitEnv(source);
   for (const [key, value] of Object.entries(source)) {
-    if (REMOTE_GIT_TRANSPORT_KEYS.has(key.toLowerCase())) env[key] = value;
+    if (NORMALIZED_REMOTE_GIT_TRANSPORT_KEYS.has(key.toLowerCase()))
+      env[key] = value;
   }
   return env;
 }
@@ -181,22 +195,29 @@ export function streamGitRecords(
   args: string[],
   onRecord: (record: Buffer) => boolean,
   env?: Readonly<Record<string, string | undefined>>,
-  options: { timeoutMs?: number } = {},
+  options: { timeoutMs?: number; signal?: AbortSignal } = {},
 ): Promise<boolean> {
   return new Promise((resolve, reject) => {
+    if (options.signal?.aborted) {
+      resolve(true);
+      return;
+    }
     const child = spawn('git', args, {
       cwd,
       env: gitEnv(env),
       windowsHide: true,
     });
     let settled = false;
+    const onAbort = () => settle(() => resolve(true));
     const settle = (outcome: () => void) => {
       if (settled) return;
       settled = true;
       clearTimeout(timer);
+      options.signal?.removeEventListener('abort', onAbort);
       child.kill('SIGKILL');
       outcome();
     };
+    options.signal?.addEventListener('abort', onAbort, { once: true });
     // The subcommand, for messages: the arguments begin with `-c` pairs.
     const subcommand =
       args.find((arg, i) => !arg.startsWith('-') && args[i - 1] !== '-c') ??
@@ -287,50 +308,37 @@ export function runGit(
 
 const SEPARATOR = '\x00';
 
+const BRANCH_AND_TAG_FORMAT =
+  '%(refname)%00%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:unix)%00%(subject)%00%(symref)%00%(push:short)%00%(push:track,nobracket)%00%(creatordate:unix)';
+
+const COMBINED_REFS_MAX_BUFFER = 32 * 1024 * 1024;
+
 /**
  * List all local branches, remote branches, tags, and recent branches for
- * the repository at `cwd`. Uses `git for-each-ref` for structured output and
- * `git reflog` for recency.
+ * the repository at `cwd`. Uses a single `git for-each-ref` call across
+ * heads, remotes, and tags plus `git reflog` for recency.
  */
 export async function fetchGitBranches(
   cwd: string,
   env?: Readonly<Record<string, string | undefined>>,
 ): Promise<GitBranchesResult> {
-  // Defining probe: fail fast with a clear error when `cwd` is not inside a
-  // git repository, instead of letting every individual query swallow its
-  // error and returning an empty-but-"available" result.
-  await runGit(cwd, ['rev-parse', '--git-dir'], env);
-
-  const [localRaw, remoteRaw, tagsRaw, headRaw, reflogRaw] = await Promise.all([
+  // Single defining probe across local branches, remote branches, and tags:
+  // fails fast with git's "not a git repository" error outside a repo and
+  // collapses four subprocesses (`rev-parse` + three `for-each-ref` calls)
+  // into one.
+  const [refsRaw, reflogRaw] = await Promise.all([
     runGit(
       cwd,
       [
         'for-each-ref',
-        '--format=%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:unix)%00%(subject)%00%(symref)%00%(push:short)%00%(push:track,nobracket)',
+        `--format=${BRANCH_AND_TAG_FORMAT}`,
         'refs/heads/',
-      ],
-      env,
-    ).catch(() => ''),
-    runGit(
-      cwd,
-      [
-        'for-each-ref',
-        '--format=%(refname:short)%00%(HEAD)%00%(upstream:short)%00%(upstream:track,nobracket)%00%(committerdate:unix)%00%(subject)%00%(symref)%00%(push:short)%00%(push:track,nobracket)',
         'refs/remotes/',
-      ],
-      env,
-    ).catch(() => ''),
-    runGit(
-      cwd,
-      [
-        'for-each-ref',
-        '--format=%(refname:short)%00%(creatordate:unix)%00%(subject)',
-        '--sort=-creatordate',
         'refs/tags/',
       ],
       env,
-    ).catch(() => ''),
-    runGit(cwd, ['symbolic-ref', '--short', 'HEAD'], env).catch(() => ''),
+      COMBINED_REFS_MAX_BUFFER,
+    ),
     runGit(
       cwd,
       ['reflog', 'show', '--format=%gs', `-${MAX_REFLOG_ENTRIES}`],
@@ -338,105 +346,130 @@ export async function fetchGitBranches(
     ).catch(() => ''),
   ]);
 
-  const local = parseBranchLines(localRaw);
-  const remote = parseBranchLines(remoteRaw);
-  const tags = parseTagLines(tagsRaw);
-  const recent = parseRecentBranches(reflogRaw, headRaw.trim());
+  const { local, remote, tags, headFromRefs } = parseForEachRefOutput(refsRaw);
 
-  const headTrimmed = headRaw.trim();
-  const detached = !headTrimmed;
+  let head = headFromRefs ?? '';
+  let detached = false;
+  if (!head) {
+    // Only detached HEADs and unborn branches lack a `%(HEAD) === '*'` row in
+    // `refs/heads/`; resolve those lazily instead of spawning `symbolic-ref` on
+    // every normal-branch read.
+    const headTrimmed = (
+      await runGit(cwd, ['symbolic-ref', '--short', 'HEAD'], env).catch(
+        () => '',
+      )
+    ).trim();
+    if (headTrimmed) {
+      head = headTrimmed;
+    } else {
+      detached = true;
+      head = await getDetachedHead(cwd, env);
+    }
+  }
+
+  const recent = parseRecentBranches(reflogRaw, detached ? '' : head);
 
   return {
     local,
     remote,
     tags,
     recent,
-    head: headTrimmed || (await getDetachedHead(cwd, env)),
+    head,
     detached,
   };
 }
 
-function parseBranchLines(raw: string): GitBranchInfo[] {
-  if (!raw.trim()) return [];
-  return (
-    raw
-      .trim()
-      .split('\n')
-      .filter(Boolean)
-      // Filter symbolic refs (e.g. origin/HEAD → origin/main) by their symref
-      // target rather than by a /HEAD name suffix, which would also remove
-      // legitimate user branches like feature/HEAD.
-      .filter((line) => {
-        const parts = line.split(SEPARATOR);
-        return !(parts[6] ?? '');
-      })
-      .map((line) => {
-        const parts = line.split(SEPARATOR);
-        const name = parts[0] ?? '';
-        const isHead = parts[1] === '*';
-        const upstream = parts[2] || undefined;
-        const track = parts[3] ?? '';
-        const commitDate = parseInt(parts[4] ?? '0', 10) || 0;
-        const commitSubject = parts[5] ?? '';
+function parseBranchParts(parts: readonly string[]): GitBranchInfo {
+  const name = parts[1] ?? '';
+  const isHead = parts[2] === '*';
+  const upstream = parts[3] || undefined;
+  const track = parts[4] ?? '';
+  const commitDate = parseInt(parts[5] ?? '0', 10) || 0;
+  const commitSubject = parts[6] ?? '';
 
-        let ahead = 0;
-        let behind = 0;
-        const aheadMatch = /ahead (\d+)/.exec(track);
-        const behindMatch = /behind (\d+)/.exec(track);
-        if (aheadMatch) ahead = parseInt(aheadMatch[1], 10);
-        if (behindMatch) behind = parseInt(behindMatch[1], 10);
-        // `%(upstream:track,nobracket)` prints `gone` when the upstream is
-        // configured but its ref is missing; ahead/behind are meaningless then.
-        const upstreamGone = upstream !== undefined && /\bgone\b/.test(track);
+  let ahead = 0;
+  let behind = 0;
+  const aheadMatch = /ahead (\d+)/.exec(track);
+  const behindMatch = /behind (\d+)/.exec(track);
+  if (aheadMatch) ahead = parseInt(aheadMatch[1], 10);
+  if (behindMatch) behind = parseInt(behindMatch[1], 10);
+  // `%(upstream:track,nobracket)` prints `gone` when the upstream is
+  // configured but its ref is missing; ahead/behind are meaningless then.
+  const upstreamGone = upstream !== undefined && /\bgone\b/.test(track);
 
-        // Push-side counterpart: `%(push)` is git's own answer to "where
-        // would `git push` go", honoring pushRemote/pushDefault — the same
-        // resolution a plain `git push` uses, so no precedence is re-derived
-        // here. Empty when unresolvable (e.g. `push.default` cannot pick).
-        const pushTarget = parts[7] || undefined;
-        const pushTrack = parts[8] ?? '';
-        const pushGone = pushTarget !== undefined && /\bgone\b/.test(pushTrack);
-        let pushAhead: number | undefined;
-        let pushBehind: number | undefined;
-        if (pushTarget !== undefined && !pushGone) {
-          const pa = /ahead (\d+)/.exec(pushTrack);
-          const pb = /behind (\d+)/.exec(pushTrack);
-          pushAhead = pa ? parseInt(pa[1], 10) : 0;
-          pushBehind = pb ? parseInt(pb[1], 10) : 0;
-        }
+  // Push-side counterpart: `%(push)` is git's own answer to "where
+  // would `git push` go", honoring pushRemote/pushDefault — the same
+  // resolution a plain `git push` uses, so no precedence is re-derived
+  // here. Empty when unresolvable (e.g. `push.default` cannot pick).
+  const pushTarget = parts[8] || undefined;
+  const pushTrack = parts[9] ?? '';
+  const pushGone = pushTarget !== undefined && /\bgone\b/.test(pushTrack);
+  let pushAhead: number | undefined;
+  let pushBehind: number | undefined;
+  if (pushTarget !== undefined && !pushGone) {
+    const pa = /ahead (\d+)/.exec(pushTrack);
+    const pb = /behind (\d+)/.exec(pushTrack);
+    pushAhead = pa ? parseInt(pa[1], 10) : 0;
+    pushBehind = pb ? parseInt(pb[1], 10) : 0;
+  }
 
-        return {
-          name,
-          isHead,
-          upstream,
-          ...(upstreamGone ? { upstreamGone } : {}),
-          ahead,
-          behind,
-          ...(pushTarget !== undefined ? { pushTarget } : {}),
-          ...(pushAhead !== undefined ? { pushAhead } : {}),
-          ...(pushBehind !== undefined ? { pushBehind } : {}),
-          ...(pushGone ? { pushGone } : {}),
-          commitDate,
-          commitSubject,
-        };
-      })
-  );
+  return {
+    name,
+    isHead,
+    upstream,
+    ...(upstreamGone ? { upstreamGone } : {}),
+    ahead,
+    behind,
+    ...(pushTarget !== undefined ? { pushTarget } : {}),
+    ...(pushAhead !== undefined ? { pushAhead } : {}),
+    ...(pushBehind !== undefined ? { pushBehind } : {}),
+    ...(pushGone ? { pushGone } : {}),
+    commitDate,
+    commitSubject,
+  };
 }
 
-function parseTagLines(raw: string): GitTagInfo[] {
-  if (!raw.trim()) return [];
-  return raw
-    .trim()
-    .split('\n')
-    .filter(Boolean)
-    .map((line) => {
-      const parts = line.split(SEPARATOR);
-      return {
-        name: parts[0] ?? '',
-        date: parseInt(parts[1] ?? '0', 10) || 0,
-        subject: parts[2] ?? '',
-      };
-    });
+function parseForEachRefOutput(raw: string): {
+  local: GitBranchInfo[];
+  remote: GitBranchInfo[];
+  tags: GitTagInfo[];
+  headFromRefs: string | undefined;
+} {
+  const local: GitBranchInfo[] = [];
+  const remote: GitBranchInfo[] = [];
+  const tags: GitTagInfo[] = [];
+  let headFromRefs: string | undefined;
+  if (!raw) return { local, remote, tags, headFromRefs };
+
+  for (const rawLine of raw.split('\n')) {
+    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+    if (!line) continue;
+    const parts = line.split(SEPARATOR);
+    const fullRef = parts[0] ?? '';
+    if (fullRef.startsWith('refs/tags/')) {
+      tags.push({
+        name: parts[1] ?? '',
+        date: parseInt(parts[10] ?? '0', 10) || 0,
+        subject: parts[6] ?? '',
+      });
+      continue;
+    }
+    // Filter symbolic refs (e.g. origin/HEAD → origin/main) by their symref
+    // target rather than by a /HEAD name suffix, which would also remove
+    // legitimate user branches like feature/HEAD.
+    if (parts[7]) continue;
+    if (fullRef.startsWith('refs/heads/')) {
+      const branch = parseBranchParts(parts);
+      if (branch.isHead) headFromRefs = branch.name;
+      local.push(branch);
+    } else if (fullRef.startsWith('refs/remotes/')) {
+      remote.push(parseBranchParts(parts));
+    }
+  }
+
+  // Matches `--sort=-creatordate` with stable refname tie-breaking.
+  tags.sort((a, b) => b.date - a.date);
+  return { local, remote, tags, headFromRefs };
 }
 
 function parseRecentBranches(reflogRaw: string, currentHead: string): string[] {

@@ -2,7 +2,8 @@
 
 [English](2026-11-16-cross-workspace-sub-sessions.md) | [简体中文](2026-11-16-cross-workspace-sub-sessions.zh-CN.md)
 
-Status: steps 1, 2 and 3 implemented.
+Status: steps 1, 2 and 3, the approval-flow refinements, and listing
+`first-turn` launches in the chip are implemented.
 
 ## Problem
 
@@ -67,19 +68,58 @@ link to the child in the target workspace. After confirmation, a selector
 for the caller's own workspace uses the same-runtime execution and
 completion path.
 
-Each call with a named workspace requires one-time human approval in the
-calling session, unless that session is in `yolo` mode. The daemon resolves the selector before the confirmation,
-which shows the registered workspace's path and the full prompt. The approval
-is tied to that runtime generation. If the selector resolves to a different
-runtime at launch, the caller must request approval again. Deny rules apply to the supplied selector,
-the registered path, and the workspace ID. Existing permanent grants continue
-to apply to calls that omit the selector. In `yolo` mode the tool resolves the
-selector itself when the call runs, so the deny rules and the generation check
-still apply. The tool checks the calling mode again after resolution. The
-daemon verifies that a call without one-time approval is still in `yolo` and
-checks the caller's approval revision again before dispatch. A workspace
-settings reload invalidates existing approval checks on the affected ACP
-channel and blocks new checks until the reload request settles.
+Before the permission decision, the daemon resolves a named selector and returns
+`sameWorkspace`, computed by the caller's launcher as `target.launcher === launcher`.
+The tool caches that binding, so confirmation and execution use one runtime
+generation. A selector for the caller's own runtime follows the ordinary
+permission flow, exactly like an omitted selector; it adds no destination
+confirmation. A different runtime requires one-time human approval in `default`
+and `auto-edit`. `auto` sends the call through its classifier even when a legacy
+allow rule matches, while `yolo` auto-approves it. Deny rules apply to the
+selector, registered path, and workspace ID; deny rules still take precedence.
+An explicit ask rule takes the same identities and still requires a one-time
+human decision. An explicitly named workspace stays blocked in Plan mode.
+
+A manual cross-workspace confirmation shows the resolved path and full prompt
+and is tied to that runtime generation. Automatic paths consume the cached
+resolved binding instead, applying the actual approval decision made after the
+async resolution and, for a `PermissionRequest` replacement, after the
+replacement resolves too. Entering `auto` during resolution therefore cannot
+invent a classifier approval, and a stale `default` decision cannot bypass the
+classifier after the mode changes. If the selector resolves to a different
+runtime at launch, the caller must request approval again. Existing permanent
+grants continue to apply to calls that omit the selector. In `yolo` mode the
+same pre-permission resolution applies. After resolution, the tool rechecks the
+calling mode and resolved binding before execution; deny and generation checks
+still apply. For a call requiring AUTO review, both the ACP permission host and
+the unified-agent-loop Core scheduler recheck the live mode before their
+automatic `ProceedOnce`. An upgrade from AUTO to YOLO is supported; any other
+mode change rejects the stale automatic grant as not started, rather than
+recording it as a manual one-time destination approval. Automatic grants
+record the current authorization mode at confirmation. Losing that recorded
+mode after another asynchronous guard or before execution refuses to spawn
+instead of preserving that automated decision as a one-time manual approval. An actual human `ProceedOnce` clears that automated provenance and
+keeps its one-time approval. Same-workspace human confirmations record that
+approval too rather than looking indistinguishable from automatic YOLO.
+Remote automatic launches carry
+`requiresAutoMode` when the confirmed authorization mode is AUTO, and
+`requiresYolo` when it is YOLO, including an AUTO-to-YOLO upgrade. The launcher
+rechecks the mode corresponding to that marker and refuses to launch if it no
+longer matches. A human `ProceedOnce` clears automatic provenance and carries
+neither requirement, while YOLO keeps its existing waiver checks. Later permission-flow
+evaluations on the same invocation reuse the cached binding without another
+workspace query, but re-check the current ask and deny rules against the
+selector and its registered path and ID. Live rule additions and removals
+therefore change the approval decision without treating a permission-rule
+update as a runtime-generation update. For a call without one-time approval,
+the daemon validates the mode captured during automatic confirmation and
+requires it again at dispatch. An AUTO decision can be upgraded to YOLO
+during the approval flow, after which it requires YOLO rather than AUTO.
+Switching to `default` or `auto-edit`, or otherwise losing the recorded mode,
+invalidates the request and requires a new decision under that mode. It checks
+the caller's approval revision again before dispatch. A
+workspace settings reload invalidates existing approval checks on the affected
+ACP channel and blocks new checks until the reload request settles.
 
 ### Resolving the target
 
@@ -168,12 +208,14 @@ they chose. Two top-level sessions can prompt each other back and forth with
 `sent`, bounded only by the caps.
 
 **Approval.** A follow-up that names a workspace goes through everything step
-1 requires for that workspace, including one-time approval outside `yolo`.
-The confirmation identifies the target session. The launcher compares both
-sessions' approval modes. A follow-up in the same workspace requires a
-compatible target mode that can be used as-is. In another workspace, any
-required mode change takes effect when the follow-up starts its turn. A
-mode change after admission invalidates the pending dispatch in either
+1 requires for that workspace: one-time approval in `default` and `auto-edit`,
+the classifier in `auto`, and a `yolo` waiver that deny and explicit ask rules
+still override. A required human confirmation identifies the target session. The launcher compares both
+sessions' approval modes. A follow-up in the same workspace follows the tool's
+ordinary permission flow, including the caller's current-workspace and
+classifier rules above. Cross-workspace follow-ups follow those same modes and
+any required mode change takes effect when the follow-up starts its turn. Any
+approval-mode change after admission invalidates the pending dispatch in either
 workspace.
 
 **Running the turn.** The launcher resumes the session on its workspace's
@@ -323,12 +365,13 @@ caller is not who sent it. The entry is display data that any client of the
 daemon could also put on its own prompt, like the rest of the annotations;
 nothing reads it for authorization.
 
-**The chip's data.** The daemon, not the caller's child, reports these
-launches back, so the child's task list does not know them. The caller's
+**The chip's data.** The daemon, not the caller's child, follows these
+launches, so the child's task list does not know them. The caller's
 launcher keeps a record of every `sent` launch it reports back to a caller,
 a person's send and the model's cross-workspace or follow-up `sent` launches
-alike, from the launch until the target's turn settles (completed, failed, or
-cancelled when the daemon stops). `GET /session/:id/tasks?includeSubSessions=true`
+alike, and of every `first-turn` launch the model makes, from the launch
+until the target's turn settles or the observation limit expires.
+`GET /session/:id/tasks?includeSubSessions=true`
 adds them as `subSessions` beside the child's tasks. A record names the target
 by its title when a person sent to an existing session, and carries
 `waitingForInput`, which the launcher initializes from the target's pending
@@ -337,10 +380,25 @@ question pauses the 30-minute observation budget. When a record
 starts, settles, or starts or stops waiting, the daemon publishes `sub_session_task_changed` with the caller's id
 on the caller's workspace, and Web Shell re-reads the list; a slow poll backs
 the event up while one runs. So a send made through the API, or by the model,
-shows a chip too. Records live in daemon memory, at most 20 per caller with
-the oldest settled ones dropped first. When 20 sends are active, the daemon
-refuses another send until a slot opens. A daemon restart forgets the records
-and any pending notification.
+shows a chip too. Records live in daemon memory. When 20 reported sends are
+active, the daemon refuses another send until a slot opens. A daemon restart
+forgets the records and any pending notification.
+
+**First-turn launches.** The tool waits up to five minutes for a
+`first-turn` result. Meanwhile the target may wait on an approval or a
+question that nothing on the caller's page shows, so these launches are
+listed too (#18943). The record follows the target's turn apart from the
+tool's wait. The tool's wait stays a wall clock; the record uses the
+observation budget, which pauses while the target waits on a person. One
+shared budget would let an unanswered approval hold the caller's turn
+indefinitely. When the tool stops waiting first, because the five minutes
+pass or the caller's turn is cancelled, the chip keeps showing the target
+until its turn settles or the observation limit expires. A `first-turn`
+record brings no completion notification, and listing never refuses a
+launch. These records do not count toward the 20 active sends. Past 20
+running `first-turn` records, additional launches run unlisted. When a
+caller has more than 20 records, the daemon drops the earliest-started
+records among those already settled.
 
 ## Files
 
@@ -400,9 +458,16 @@ and any pending notification.
 
 - Unit: resolution by absolute path and id, refusal of unknown and untrusted
   targets and callers, the depth gate, target-bridge dispatch, caller-bridge
-  notification delivery, named-workspace confirmation despite legacy grants,
-  no confirmation while the caller stays in `yolo`, deny rules still applied,
-  loss of YOLO during resolution or before dispatch, settings reload
+  notification delivery, destination confirmation under `default` and
+  `auto-edit` even with a legacy allow rule, the current-runtime selector's
+  ordinary permission flow,
+  mandatory AUTO classification after legacy grants and replacements, live
+  permission-rule updates evaluated against cached destination identities,
+  stale automatic grants rejected rather than recorded as manual one-time approval
+  on either ACP or the unified-agent-loop Core path, no confirmation while
+  the caller stays in `yolo`, deny rules still applied, loss of YOLO during
+  resolution or before dispatch, an already-cancelled call never starting
+  resolution, cancellation while destination resolution is pending, settings reload
   invalidation on control and secondary channels, live approval reads,
   incompatible or changed modes, and target cancellation.
 - End to end: with two trusted workspaces, start a child in B from A, read B's
@@ -431,7 +496,10 @@ and any pending notification.
   sub-session where the tool is refused, and refuses the caller itself; reported
   launches are listed on the caller's launcher until they settle, cancelled
   when the daemon stops, bounded per caller, and left out for a launch the
-  tool reports itself; the tasks route adds them only when asked; `/send`
+  tool reports itself; a `first-turn` launch is listed until its target's
+  turn settles, still waiting after the tool's wait times out, counted apart
+  from sends, and unlisted past its own cap; the tasks route adds them only
+  when asked; `/send`
   parsing and completion; the chip for a running send and for one whose target
   waits for an answer; a read-only pane keeps approvals and drops the
   composer; a person's send writes the message to the caller as a record and
@@ -450,4 +518,6 @@ and any pending notification.
   unchanged; send to a target in an ask mode and approve its tool call from
   the tab; a target that asks a question turns the chip to "needs your
   answer" until it is answered in the tab; a send made through the API shows
-  a chip in an open page.
+  a chip in an open page; a `first-turn` launch whose target waits on an
+  approval shows the waiting chip during the tool's wait and after it times
+  out, until the approval is answered in the tab.

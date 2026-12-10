@@ -56,7 +56,9 @@ Read on `a6af39188a` (2026-10-14).
   the Spring context.
 - **Clocks.** The wake decisions and the journal writer lease read the
   database clock. The Turn dispatch lease and the relay ledgers' leases are
-  stamped with the JVM clock.
+  stamped with the JVM clock. The Turn dispatch lease has since moved to
+  database time
+  ([2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.md)).
 - **Fence.** No epoch travels with a wake. Past the checks every wake meets
   (a known Session, the journal's workspace, a committed sequence, a Session
   and journal not settled), a stale wake is refused only by a live writer or
@@ -162,7 +164,8 @@ text; 4 and 7 are as-built properties the rows rest on.
    Turn, hit the holding Harness's writer lease on every attempt and failed
    the Turn when its retries ran out. This is outside the transport — the
    clock-skew row keeps Turns away from the skewed node — and is recorded here
-   because §8 claims the house lease pattern for every lease.
+   because §8 claims the house lease pattern for every lease. Fixed since in
+   [2026-12-01-managed-turn-lease-database-clock](2026-12-01-managed-turn-lease-database-clock.md).
 7. **A takeover of a Turn whose Harness stopped at the model call is
    refused.** In the runs of the journal producer-crash row the Turn was
    settled on the other node as failed (`managed_runtime_recovery_blocked`,

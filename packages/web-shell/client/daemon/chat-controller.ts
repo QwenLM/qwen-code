@@ -64,7 +64,11 @@ export interface DaemonChatControllerDeps {
   // Pass-through transcript facts.
   readonly messages: readonly Message[];
   readonly transcriptState: 'loading' | 'ready' | 'error';
-  loadOlder?(): Promise<void>;
+  readonly hasOlderHistory?: boolean;
+  readonly loadingOlderHistory?: boolean;
+  readonly historyCapacityReached?: boolean;
+  readonly historyPaginationError?: boolean;
+  loadOlder?(options?: { force?: boolean }): Promise<void>;
 
   // Pass-through status and capability facts.
   readonly statusFacts: ChatStatusFacts;
@@ -116,10 +120,20 @@ export interface DaemonChatControllerDeps {
     listener: (requestId: string, live: boolean) => void,
   ): () => void;
   readonly liveApprovalRequestIds?: readonly string[];
+  // Live prompt ids already admitted for this session before this controller
+  // instance was constructed (for example across a durable A -> B -> A session
+  // switch round-trip), in FIFO admission order. Deduped on seed so a settled
+  // prompt can never latch as the queue head.
+  readonly livePromptIds?: readonly string[];
 
   // The phase to report when no operation holds it open. The binding hook
   // populates it from the session's settled state (e.g. a failed session).
   readonly settledPhase?: 'idle' | 'failed';
+
+  // True while the host observes an active streaming/responding turn (for
+  // example when reopening onto an already-admitted turn or submitting via a
+  // host-owned slash/queue pipeline). Prioritized below an active cancel.
+  readonly responding?: boolean;
 
   // When aborted, the evidence subscriptions are released. The binding hook
   // ties this to the controller's mounted lifetime.
@@ -153,6 +167,7 @@ export function createDaemonChatController(
   deps: DaemonChatControllerDeps,
 ): SessionChatController {
   const intents: DaemonChatIntents = createDaemonChatIntents();
+  let hostCancelInFlight = 0;
 
   // promptId -> the attempts it settles. A turn's terminal event closes both
   // the submit that started it and any cancel that targeted it.
@@ -167,6 +182,13 @@ export function createDaemonChatController(
   // head — the active prompt — never the newest admitted id. A prompt leaves
   // the queue when its terminal event arrives or its submit is rejected.
   const livePromptQueue: string[] = [];
+  if (deps.livePromptIds) {
+    for (const id of deps.livePromptIds) {
+      if (id && !livePromptQueue.includes(id)) {
+        livePromptQueue.push(id);
+      }
+    }
+  }
   // Submit dispatches that have not bound or resolved yet; while any is
   // outstanding a terminal event may belong to it even though onAdmitted has
   // not run, so prompt witnesses are not pruned as orphans. Prompt ids are
@@ -318,6 +340,9 @@ export function createDaemonChatController(
     get storageKey() {
       return deps.storageKey;
     },
+    get activeTurnId(): string | undefined {
+      return livePromptQueue[0];
+    },
     get operations(): readonly ChatOperation[] {
       return intents.operations;
     },
@@ -327,9 +352,25 @@ export function createDaemonChatController(
     get transcriptState() {
       return deps.transcriptState;
     },
+    get hasOlderHistory() {
+      return deps.hasOlderHistory;
+    },
+    get loadingOlderHistory() {
+      return deps.loadingOlderHistory;
+    },
+    get historyCapacityReached() {
+      return deps.historyCapacityReached;
+    },
+    get historyPaginationError() {
+      return deps.historyPaginationError;
+    },
     loadOlder: deps.loadOlder?.bind(deps),
     get phase(): ChatPhase {
-      return intents.phase(deps.settledPhase ?? 'idle');
+      if (hostCancelInFlight > 0) return 'cancelling';
+      const derived = intents.phase(deps.settledPhase ?? 'idle');
+      if (derived === 'cancelling') return 'cancelling';
+      if (deps.responding) return 'running';
+      return derived;
     },
     get pendingApprovals() {
       return deps.pendingApprovals;
@@ -365,8 +406,10 @@ export function createDaemonChatController(
           deps.submitPrompt(input, (id) => {
             promptId = id;
             // A terminal event already arrived: the turn is over, so it is not
-            // a live cancel target.
-            if (!terminalPromptOutcome.has(id)) livePromptQueue.push(id);
+            // a live cancel target. Dedupe against seeded ids so one terminal
+            // settlement always clears the queue entry.
+            if (!terminalPromptOutcome.has(id) && !livePromptQueue.includes(id))
+              livePromptQueue.push(id);
           }),
       );
       pendingSubmitBinds--;
@@ -402,6 +445,25 @@ export function createDaemonChatController(
     async cancel(): Promise<IntentResult> {
       // Resolve the target at dispatch time: the active (FIFO-head) live turn.
       const cancelTarget = livePromptQueue[0];
+      if (cancelTarget === undefined && deps.responding) {
+        // Host-driven responding turn (submitted outside this controller):
+        // surface `'cancelling'` while in flight without fabricating a failed
+        // cancel operation row in `controller.operations`.
+        hostCancelInFlight += 1;
+        let admission: Admission;
+        try {
+          admission = await deps.cancelPrompt();
+        } catch {
+          admission = 'unknown';
+        } finally {
+          hostCancelInFlight -= 1;
+        }
+        return {
+          admission,
+          outcome: admission === 'accepted' ? 'unsettled' : 'failed',
+          target: target(),
+        };
+      }
       if (cancelTarget !== undefined) {
         pendingCancelBinds.set(
           cancelTarget,
@@ -436,7 +498,12 @@ export function createDaemonChatController(
         else pendingCancelBinds.delete(cancelTarget);
       }
       pruneCorrelation();
-      return out;
+      // Attach the dispatch-time cancel subject to the returned IntentResult so
+      // callers can attribute a delayed stop failure to the turn it targeted
+      // without expanding the per-session operation retention key.
+      return cancelTarget !== undefined
+        ? { ...out, target: { ...out.target, turnId: cancelTarget } }
+        : out;
     },
     async respondApproval(id: string, optionId: string): Promise<IntentResult> {
       if (hasLiveDecision(id) || inFlightRequestIds.has(id)) {

@@ -19,6 +19,7 @@
 //   so the session is woken only for them.
 
 import type { CommandModule } from 'yargs';
+import { randomUUID } from 'node:crypto';
 import {
   lstatSync,
   mkdirSync,
@@ -28,6 +29,9 @@ import {
 } from 'node:fs';
 import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { dirname } from 'node:path';
+import remarkGfm from 'remark-gfm';
+import remarkParse from 'remark-parse';
+import { unified } from 'unified';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import {
   ensureAuthenticated,
@@ -368,7 +372,14 @@ export type SnapshotEvent =
       outdated: boolean;
       comments: CommentRef[];
     }
-  | ({ type: 'review'; state: string } & CommentRef)
+  | ({
+      type: 'review';
+      state: string;
+      /** Set when an `APPROVED` review carries a deferred checklist (such as
+       * `<!-- qwen-review-deferred -->`): surfaced for accounting while
+       * preserving the items' non-blocking deferred status. */
+      deferredOnly?: true;
+    } & CommentRef)
   | ({ type: 'issue_comment' } & CommentRef)
   | {
       type: 'untrusted_comment';
@@ -1160,6 +1171,94 @@ function startupFailures(suites: CheckSuite[]): FailedCheck[] {
   return failed;
 }
 
+interface MdastNode {
+  type: string;
+  value?: string;
+  checked?: boolean | null;
+  children?: MdastNode[];
+}
+
+const approvalMarkdownParser = unified().use(remarkParse).use(remarkGfm);
+
+function mdastHasNonWhitespaceText(node: MdastNode): boolean {
+  if (node.type === 'text' || node.type === 'inlineCode') {
+    return /\S/.test(node.value ?? '');
+  }
+  return Array.isArray(node.children)
+    ? node.children.some(mdastHasNonWhitespaceText)
+    : false;
+}
+
+function mdastPlainText(node: MdastNode): string {
+  if (node.type === 'text' || node.type === 'inlineCode') {
+    return node.value ?? '';
+  }
+  return Array.isArray(node.children)
+    ? node.children.map(mdastPlainText).join('')
+    : '';
+}
+
+function mdastHasDeferredMarker(node: MdastNode): boolean {
+  if (
+    node.type === 'code' ||
+    node.type === 'inlineCode' ||
+    node.type === 'blockquote'
+  ) {
+    return false;
+  }
+  if (
+    node.type === 'html' &&
+    /<!--\s*qwen-review-deferred\s*-->/i.test(node.value ?? '')
+  ) {
+    return true;
+  }
+  return Array.isArray(node.children)
+    ? node.children.some(mdastHasDeferredMarker)
+    : false;
+}
+
+function mdastListHasUncheckedTask(list: MdastNode): boolean {
+  for (const item of list.children ?? []) {
+    if (item.type !== 'listItem') continue;
+    if (item.checked === false && mdastHasNonWhitespaceText(item)) return true;
+    for (const child of item.children ?? []) {
+      if (child.type === 'list' && mdastListHasUncheckedTask(child)) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * Whether an `APPROVED` review body carries a deferred checklist that should
+ * be surfaced for accounting, decided from its CommonMark + GFM AST so
+ * indented code blocks, over-long closing fences, inline code spans, and
+ * quoted blockquotes are handled accurately while plain approvals stay quiet.
+ */
+export function approvalHasDeferredChecklist(body: string): boolean {
+  if (!body.trim()) return false;
+  const root = approvalMarkdownParser.parse(body) as unknown as MdastNode;
+  const children = root.children ?? [];
+  for (let i = 0; i < children.length; i += 1) {
+    const node = children[i]!;
+    if (node.type === 'code' || node.type === 'blockquote') continue;
+    if (mdastHasDeferredMarker(node)) return true;
+    if (node.type === 'list' && mdastListHasUncheckedTask(node)) return true;
+    if (
+      (node.type === 'heading' || node.type === 'paragraph') &&
+      /^\s*deferred\b/i.test(mdastPlainText(node)) &&
+      children[i + 1]?.type === 'list' &&
+      (children[i + 1]!.children ?? []).some(
+        (item) => item.type === 'listItem' && mdastHasNonWhitespaceText(item),
+      )
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
 /**
  * Review threads, reviews and conversation comments that `isNew` admits,
  * classified by trust. `ids` lists every admitted comment, trusted or not,
@@ -1241,14 +1340,14 @@ function commentEvents(
 
   // A review's inline comments arrive through its threads; only a review
   // with a body of its own says something the threads do not. A dismissed
-  // review was withdrawn, and an approval's body ("LGTM") accepts the PR:
-  // neither asks for anything.
+  // review was withdrawn, and a plain approval ("LGTM") accepts the PR
+  // without asking for anything — except an approval carrying a deferred
+  // checklist, which is surfaced for accounting with `deferredOnly: true`.
   for (const node of pr.reviews.nodes) {
-    if (
-      node.state === 'PENDING' ||
-      node.state === 'DISMISSED' ||
-      node.state === 'APPROVED'
-    ) {
+    if (node.state === 'PENDING' || node.state === 'DISMISSED') {
+      continue;
+    }
+    if (node.state === 'APPROVED' && !approvalHasDeferredChecklist(node.body)) {
       continue;
     }
     if (!node.body.trim() || !isNew(node)) continue;
@@ -1257,7 +1356,12 @@ function commentEvents(
     ids.push(node.id);
     if (trust === 'untrusted') events.push(untrusted(node));
     else
-      events.push({ type: 'review', state: node.state!, ...ref(node, trust) });
+      events.push({
+        type: 'review',
+        state: node.state!,
+        ...(node.state === 'APPROVED' ? { deferredOnly: true as const } : {}),
+        ...ref(node, trust),
+      });
   }
 
   for (const node of pr.comments.nodes) {
@@ -2505,11 +2609,13 @@ export function runSnapshot(args: SnapshotArgs): void {
   // characters, and GitHub takes bodies of 65,536.
   // With the task whose round took it: only that round's fix may run in
   // the background (`fix-start`).
+  const roundId = randomUUID();
   atomicWriteFileSync(
     paths.snapshotPath,
     `${JSON.stringify(
       {
         ...snapshot,
+        roundId,
         readAt,
         ...(args.task === undefined ? {} : { task: args.task }),
       },
@@ -2526,6 +2632,7 @@ export function runSnapshot(args: SnapshotArgs): void {
       events: events.length,
       eventTypes: [...new Set(events.map((event) => event.type))],
       snapshot: paths.snapshotPath,
+      roundId,
     }),
   );
 }

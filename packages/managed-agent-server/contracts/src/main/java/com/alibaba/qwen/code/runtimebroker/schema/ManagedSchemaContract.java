@@ -41,6 +41,7 @@ public final class ManagedSchemaContract {
                     "ma_runtime_binding",
                     "ma_runtime_session",
                     "ma_tool_execution",
+                    "ma_runtime_stage",
                     "ma_tenant_guard",
                     "ma_storage_owner",
                     "ma_read_lease",
@@ -52,7 +53,15 @@ public final class ManagedSchemaContract {
                     "ma_schedule",
                     "ma_schedule_occurrence",
                     "ma_client_files_binding",
-                    "ma_client_files_request");
+                    "ma_client_files_request",
+                    "ma_terminal_ticket",
+                    "ma_harness_request",
+                    "ma_harness_contract",
+                    "ma_acp_connection",
+                    "ma_acp_session_binding",
+                    "ma_acp_control_request",
+                    "ma_hosted_cleanup_retry",
+                    "ma_wake_recovery_proof");
 
     private ManagedSchemaContract() {}
 
@@ -132,7 +141,8 @@ public final class ManagedSchemaContract {
         OPERATION_WORK,
         RECOVERY,
         HOSTED_CLEANUP,
-        SIDE_QUERY
+        SIDE_QUERY,
+        RUNTIME_STAGE
     }
 
     public enum DeliveryKind {

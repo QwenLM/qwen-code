@@ -13,7 +13,16 @@
  * status argv, which a mocked stand-in cannot see.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -45,6 +54,15 @@ const carriedSourceVerification = vi.hoisted(() => ({
   active: undefined as { source: string; afterCheck: () => void } | undefined,
 }));
 const captureInconsistent = vi.hoisted(() => ({ active: false }));
+const archiveVerificationGate = vi.hoisted(() => ({
+  active: undefined as
+    | {
+        worktreePath: string;
+        started: () => void;
+        resume: Promise<void>;
+      }
+    | undefined,
+}));
 vi.mock(
   '@qwen-code/qwen-code-core/utils/git-branches.js',
   async (importOriginal) => {
@@ -126,6 +144,30 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
   };
 });
 
+vi.mock(
+  '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/worktree-snapshot-service.js')
+      >();
+    return {
+      ...actual,
+      verifyRestoredWorktreeSnapshot: async (
+        ...args: Parameters<typeof actual.verifyRestoredWorktreeSnapshot>
+      ) => {
+        const result = await actual.verifyRestoredWorktreeSnapshot(...args);
+        const gate = archiveVerificationGate.active;
+        if (result && gate && args[0].worktreePath === gate.worktreePath) {
+          gate.started();
+          await gate.resume;
+        }
+        return result;
+      },
+    };
+  },
+);
+
 function git(cwd: string, ...args: string[]): void {
   execFileSync('git', args, { cwd, stdio: 'pipe' });
 }
@@ -135,9 +177,44 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
 
   // Repo sits one level down so afterEach removes the worktrees dir and
   // any siblings wholesale.
+  let templateRoot: string;
+  let templateRepo: string;
   let repoParent: string;
   let repoRoot: string;
   let caseSensitiveFilesystem: boolean;
+
+  beforeAll(() => {
+    templateRoot = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-orphan-cleanup-tpl-')),
+    );
+    templateRepo = path.join(templateRoot, 'repo');
+    fs.mkdirSync(templateRepo);
+    git(templateRepo, 'init', '-q');
+    // Name the initial branch without `git init -b` (git < 2.28 lacks it).
+    git(templateRepo, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+    git(templateRepo, 'config', 'user.email', 't@e.com');
+    git(templateRepo, 'config', 'user.name', 't');
+    git(templateRepo, 'config', 'commit.gpgsign', 'false');
+    const emptyExcludes = path.join(templateRoot, 'empty-excludes');
+    fs.writeFileSync(emptyExcludes, '');
+    git(templateRepo, 'config', 'core.excludesFile', emptyExcludes);
+    fs.writeFileSync(
+      path.join(templateRepo, '.gitignore'),
+      'secret.env\nnode_modules/\n',
+    );
+    git(templateRepo, 'add', '.');
+    git(templateRepo, 'commit', '-qm', 'init', '--no-verify');
+    const caseProbe = path.join(templateRoot, 'case-probe');
+    fs.writeFileSync(caseProbe, '');
+    caseSensitiveFilesystem = !fs.existsSync(
+      path.join(templateRoot, 'CASE-PROBE'),
+    );
+    fs.rmSync(caseProbe);
+  });
+
+  afterAll(() => {
+    fs.rmSync(templateRoot, { recursive: true, force: true });
+  });
 
   function archives(sessionId: string): string[] {
     return fs
@@ -166,26 +243,10 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
       fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-orphan-cleanup-')),
     );
     repoRoot = path.join(repoParent, 'repo');
-    fs.mkdirSync(repoRoot);
-    git(repoRoot, 'init', '-q');
-    // Name the initial branch without `git init -b` (git < 2.28 lacks it).
-    git(repoRoot, 'symbolic-ref', 'HEAD', 'refs/heads/main');
-    git(repoRoot, 'config', 'user.email', 't@e.com');
-    git(repoRoot, 'config', 'user.name', 't');
-    git(repoRoot, 'config', 'commit.gpgsign', 'false');
-    const emptyExcludes = path.join(repoParent, 'empty-excludes');
-    fs.writeFileSync(emptyExcludes, '');
-    git(repoRoot, 'config', 'core.excludesFile', emptyExcludes);
-    fs.writeFileSync(
-      path.join(repoRoot, '.gitignore'),
-      'secret.env\nnode_modules/\n',
-    );
-    git(repoRoot, 'add', '.');
-    git(repoRoot, 'commit', '-qm', 'init', '--no-verify');
-    const caseProbe = path.join(repoRoot, 'case-probe');
-    fs.writeFileSync(caseProbe, '');
-    caseSensitiveFilesystem = !fs.existsSync(path.join(repoRoot, 'CASE-PROBE'));
-    fs.rmSync(caseProbe);
+    fs.cpSync(templateRepo, repoRoot, {
+      recursive: true,
+      preserveTimestamps: true,
+    });
   });
 
   afterEach(() => {
@@ -194,6 +255,7 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
     digestReadFailure.afterCapture = undefined;
     carriedSourceVerification.active = undefined;
     captureInconsistent.active = false;
+    archiveVerificationGate.active = undefined;
     fs.rmSync(repoParent, { recursive: true, force: true });
   });
 
@@ -210,7 +272,10 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
       worktreeBranch: result.worktree!.branch,
       originalCwd: repoRoot,
       originalBranch: 'main',
-      originalHeadCommit: '',
+      originalHeadCommit: execFileSync('git', ['rev-parse', 'HEAD'], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+      }).trim(),
     };
     return {
       sessionId,
@@ -393,7 +458,10 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
       worktreeBranch: '',
       originalCwd: repoRoot,
       originalBranch: 'main',
-      originalHeadCommit: '',
+      originalHeadCommit: execFileSync('git', ['rev-parse', 'HEAD'], {
+        cwd: repoRoot,
+        encoding: 'utf8',
+      }).trim(),
       ...(recordOverlay ? { carriedEntries } : {}),
     };
     return {
@@ -439,6 +507,112 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
     expect(
       fs.readFileSync(path.join(plan.lockKey, 'editor-draft.txt'), 'utf8'),
     ).toBe('saved-now\n');
+  });
+
+  it('preserves a file written while beforeRemoval is pending', async () => {
+    const plan = await planFor('callback-late-file');
+    let notifyCallbackStarted!: () => void;
+    let releaseCallback!: () => void;
+    const callbackStarted = new Promise<void>((resolve) => {
+      notifyCallbackStarted = resolve;
+    });
+    const resumeCallback = new Promise<void>((resolve) => {
+      releaseCallback = resolve;
+    });
+    const cleanup = executeWorktreeCleanup(plan, {
+      requireSnapshot: true,
+      beforeRemoval: async () => {
+        notifyCallbackStarted();
+        await resumeCallback;
+        return true;
+      },
+    });
+    try {
+      await callbackStarted;
+      fs.writeFileSync(
+        path.join(plan.lockKey, 'late-callback.txt'),
+        'saved-after-ack\n',
+      );
+    } finally {
+      releaseCallback();
+    }
+
+    const outcome = await cleanup;
+
+    expect(outcome.removed).toBe(false);
+    expect(archives(plan.sessionId)).toHaveLength(1);
+    expect(fs.existsSync(plan.lockKey)).toBe(true);
+    expect(
+      fs.readFileSync(path.join(plan.lockKey, 'late-callback.txt'), 'utf8'),
+    ).toBe('saved-after-ack\n');
+  });
+
+  it('revalidates physical and byte guards after the binding callback', async () => {
+    const plan = await planFor('binding-callback-late-file');
+    let physicalChecks = 0;
+    const outcome = await executeWorktreeCleanup(plan, {
+      requireSnapshot: true,
+      beforePhysicalRemoval: async () => {
+        physicalChecks += 1;
+        return true;
+      },
+      beforeRemoval: async () => {
+        expect(physicalChecks).toBe(1);
+        fs.writeFileSync(
+          path.join(plan.lockKey, 'late-after-binding.txt'),
+          'saved-after-binding\n',
+        );
+        return true;
+      },
+    });
+
+    expect(physicalChecks).toBe(2);
+    expect(outcome.removed).toBe(false);
+    expect(archives(plan.sessionId)).toHaveLength(1);
+    expect(
+      fs.readFileSync(
+        path.join(plan.lockKey, 'late-after-binding.txt'),
+        'utf8',
+      ),
+    ).toBe('saved-after-binding\n');
+  });
+
+  it('preserves a Git operation started after archive verification', async () => {
+    const plan = await planFor('late-bisect-after-verification');
+    let notifyStarted!: () => void;
+    let release!: () => void;
+    const started = new Promise<void>((resolve) => {
+      notifyStarted = resolve;
+    });
+    const resume = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    archiveVerificationGate.active = {
+      worktreePath: plan.lockKey,
+      started: notifyStarted,
+      resume,
+    };
+    const cleanup = executeWorktreeCleanup(plan, { requireSnapshot: true });
+    try {
+      await started;
+      git(plan.lockKey, 'bisect', 'start');
+    } finally {
+      release();
+      archiveVerificationGate.active = undefined;
+    }
+
+    const outcome = await cleanup;
+
+    expect(outcome.removed).toBe(false);
+    expect(outcome.snapshot).toBeDefined();
+    expect(fs.existsSync(plan.lockKey)).toBe(true);
+    const gitDir = execFileSync('git', ['rev-parse', '--git-dir'], {
+      cwd: plan.lockKey,
+      encoding: 'utf8',
+    }).trim();
+    expect(
+      fs.existsSync(path.resolve(plan.lockKey, gitDir, 'BISECT_START')),
+    ).toBe(true);
   });
 
   it('preserves a hidden edit before a bare carried-only deletion', async () => {
@@ -809,7 +983,10 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
         worktreeBranch: '',
         originalCwd: repoRoot,
         originalBranch: 'main',
-        originalHeadCommit: '',
+        originalHeadCommit: execFileSync('git', ['rev-parse', 'HEAD'], {
+          cwd: repoRoot,
+          encoding: 'utf8',
+        }).trim(),
         carriedFrom: sibling,
         carriedEntries: result.carriedEntries!,
       },
@@ -1646,7 +1823,10 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
         worktreeBranch: '',
         originalCwd: repoRoot,
         originalBranch: 'main',
-        originalHeadCommit: '',
+        originalHeadCommit: execFileSync('git', ['rev-parse', 'HEAD'], {
+          cwd: repoRoot,
+          encoding: 'utf8',
+        }).trim(),
         carriedFrom: checkout,
         carriedEntries: result.carriedEntries!,
       },

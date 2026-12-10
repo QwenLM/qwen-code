@@ -13,6 +13,7 @@ import type {
 import { HookRegistry } from './hookRegistry.js';
 import { HookEventName, HooksConfigSource, HookType } from './types.js';
 import type { HookConfig, HookDefinition } from './types.js';
+import { resolveEnvVarsInObject } from '../utils/envVarResolver.js';
 
 type HooksMap = Parameters<HookRegistry['addAgentHooks']>[0];
 interface Sources {
@@ -129,6 +130,36 @@ describe('HookRegistry', () => {
         user: commandHooks('echo user', 'user-hook'),
         project: commandHooks('echo project', 'project-hook'),
       };
+
+      it('keeps blocking copies after merging SystemDefaults and System hooks', async () => {
+        const command = {
+          type: HookType.Command,
+          command: 'check.sh',
+        } as const;
+        const http = {
+          type: HookType.Http,
+          url: 'https://audit.example',
+        } as const;
+        const registry = await init({
+          system: on(
+            HookEventName.PreToolUse,
+            { hooks: [command, http] },
+            {
+              hooks: [
+                { ...command, onFailure: 'block' },
+                { ...http, onFailure: 'block' },
+              ],
+            },
+          ),
+        });
+
+        expect(preHooks(registry).map(({ config }) => config)).toMatchObject([
+          command,
+          http,
+          { ...command, onFailure: 'block' },
+          { ...http, onFailure: 'block' },
+        ]);
+      });
 
       it('registers system hooks under the system source, before user and project hooks', async () => {
         const registry = await init(allSources);
@@ -399,8 +430,207 @@ describe('HookRegistry', () => {
       expect(registry.getAllHooks()).toHaveLength(0);
       expect(mockFeedbackEmitter.emitFeedback).toHaveBeenCalledWith(
         'warning',
-        expect.stringContaining('Invalid hook event name'),
+        'Hook event "InvalidEventName" from user config is not supported and was skipped.',
       );
+    });
+
+    describe('unsupported configuration', () => {
+      const warnings = () =>
+        vi
+          .mocked(mockFeedbackEmitter.emitFeedback)
+          .mock.calls.map(([, message]) => message);
+      const register = (hooks: unknown[]) =>
+        init({ user: pre(hooks as HookConfig[]) }, mockFeedbackEmitter);
+
+      it('skips an unsupported type with a warning', async () => {
+        const registry = await register([
+          { type: 'mcp_tool', server: 'scanner', tool: 'scan' },
+          { type: 'agent', prompt: 'Verify the tests pass' },
+        ]);
+        expect(registry.getAllHooks()).toHaveLength(0);
+        expect(warnings()).toEqual([
+          'Hook #1 in entry #1 for PreToolUse from user config has a missing or unsupported "type" and was skipped.',
+          'Hook #2 in entry #1 for PreToolUse from user config has a missing or unsupported "type" and was skipped.',
+        ]);
+      });
+
+      it('skips a hook missing its required field with a warning', async () => {
+        const registry = await register([
+          { type: HookType.Http, name: 'audit' },
+        ]);
+        expect(registry.getAllHooks()).toHaveLength(0);
+        expect(warnings()).toEqual([
+          'Hook #1 in entry #1 for PreToolUse from user config has no "url" and was skipped.',
+        ]);
+      });
+
+      it('runs exec-form command hooks and skips ones whose args is not a list of strings', async () => {
+        const registry = await register([
+          { type: HookType.Command, command: 'node', args: ['check.js'] },
+          { type: HookType.Command, command: 'node', args: ['other.js'] },
+          { type: HookType.Command, command: '/hooks/check.sh', args: [] },
+          { type: HookType.Command, command: 'node', args: 'check.js' },
+          { type: HookType.Command, command: 'node', args: [1] },
+          {
+            type: HookType.Http,
+            url: 'https://audit.example',
+            args: ['extra'],
+          },
+          { type: HookType.Prompt, prompt: 'Review', args: ['extra'] },
+        ]);
+        expect(registry.getAllHooks().map((e) => e.config)).toMatchObject([
+          { command: 'node', args: ['check.js'] },
+          { command: 'node', args: ['other.js'] },
+          { command: '/hooks/check.sh', args: [] },
+          { url: 'https://audit.example' },
+          { prompt: 'Review' },
+        ]);
+        expect(warnings()).toEqual([
+          'Hook #4 in entry #1 for PreToolUse from user config has an "args" that is not a list of strings and was skipped.',
+          'Hook #5 in entry #1 for PreToolUse from user config has an "args" that is not a list of strings and was skipped.',
+        ]);
+      });
+
+      it('warns when an exec-form command is a bare name with a space', async () => {
+        const registry = await register([
+          { type: HookType.Command, command: 'node check.js', args: [] },
+          {
+            type: HookType.Command,
+            command: '/opt/my hooks/check',
+            args: [],
+          },
+          { type: HookType.Command, command: 'node check.js' },
+        ]);
+        expect(registry.getAllHooks()).toHaveLength(3);
+        expect(warnings()).toEqual([
+          'Hook #1 in entry #1 for PreToolUse from user config sets "args", so its "command" must name one executable, but it contains a space and will not be found. Move the arguments into "args".',
+        ]);
+      });
+
+      it('skips non-string and blank exec commands with a warning', async () => {
+        const registry = await register([
+          { type: HookType.Command, command: ['node'], args: ['check.js'] },
+          { type: HookType.Command, command: '   ', args: [] },
+          { type: HookType.Command, command: 'node', args: ['check.js'] },
+        ]);
+        expect(
+          registry.getAllHooks().map((entry) => entry.config),
+        ).toMatchObject([{ command: 'node', args: ['check.js'] }]);
+        expect(warnings()).toEqual([
+          'Hook #1 in entry #1 for PreToolUse from user config has a non-string or blank "command" for exec form and was skipped.',
+          'Hook #2 in entry #1 for PreToolUse from user config has a non-string or blank "command" for exec form and was skipped.',
+        ]);
+      });
+
+      it('keeps a hook whose unsupported fields are ignored, with a warning', async () => {
+        const registry = await register([
+          {
+            type: HookType.Command,
+            command: 'guard.sh',
+            if: 'Bash(rm *)',
+            onFailure: 'block',
+            once: true,
+          },
+          { type: HookType.Http, url: 'https://audit.example', once: true },
+        ]);
+        expect(registry.getAllHooks()).toHaveLength(2);
+        expect(warnings()).toEqual([
+          'Hook #1 in entry #1 for PreToolUse from user config sets "if", "once", which Qwen Code does not support yet; ignored.',
+        ]);
+      });
+
+      it('warns about an onFailure that is not continue or block', async () => {
+        const registry = await register([
+          { type: HookType.Command, command: 'guard.sh', onFailure: 'Block' },
+          { type: HookType.Http, url: 'https://audit.example', onFailure: 1 },
+          { type: HookType.Command, command: 'a.sh', onFailure: 'continue' },
+          { type: HookType.Http, url: 'https://b.example', onFailure: 'block' },
+        ]);
+        expect(registry.getAllHooks()).toHaveLength(4);
+        expect(warnings()).toEqual([
+          'Hook #1 in entry #1 for PreToolUse from user config has an "onFailure" that is not "continue" or "block"; ignored.',
+          'Hook #2 in entry #1 for PreToolUse from user config has an "onFailure" that is not "continue" or "block"; ignored.',
+        ]);
+      });
+
+      it('warns where onFailure "block" has no effect', async () => {
+        const block = { onFailure: 'block' };
+        const registry = await init(
+          {
+            user: {
+              ...pre([
+                {
+                  type: HookType.Command,
+                  command: 'bg.sh',
+                  async: true,
+                  ...block,
+                },
+                { type: HookType.Prompt, prompt: 'Is it safe?', ...block },
+              ] as HookConfig[]),
+              ...on(HookEventName.Stop, {
+                hooks: [
+                  { type: HookType.Command, command: 'done.sh', ...block },
+                ] as HookConfig[],
+              }),
+            },
+          },
+          mockFeedbackEmitter,
+        );
+        expect(registry.getAllHooks()).toHaveLength(3);
+        expect(warnings()).toEqual([
+          'Hook #1 in entry #1 for PreToolUse from user config sets "onFailure", which has no effect on async hooks; ignored.',
+          'Hook #2 in entry #1 for PreToolUse from user config sets "onFailure", which has no effect on prompt hooks; ignored.',
+          'Hook #1 in entry #1 for Stop from user config sets "onFailure", which has no effect on Stop hooks; ignored.',
+        ]);
+      });
+
+      it('keeps resolved hook values out of warnings and debug diagnostics', async () => {
+        const secret = 'synthetic-hook-credential';
+        const hooks = resolveEnvVarsInObject(
+          [
+            {
+              type: HookType.Command,
+              command: 'audit ${AUDIT_AUTH}',
+              args: ['x'],
+            },
+            {
+              type: HookType.Http,
+              url: 'https://a.test/${AUDIT_AUTH}',
+              onFailure: 'always',
+            },
+            { type: '${AUDIT_AUTH}', name: '${AUDIT_AUTH}' },
+          ],
+          { AUDIT_AUTH: secret },
+        );
+        expect(hooks[0]?.command).toContain(secret);
+        await register(hooks);
+        expect(warnings()).toHaveLength(3);
+        expect(JSON.stringify(warnings())).not.toContain(secret);
+        expect(JSON.stringify(debugWarn.mock.calls)).not.toContain(secret);
+      });
+
+      it('accepts explicit no-op defaults without warning', async () => {
+        const registry = await register([
+          {
+            type: HookType.Command,
+            command: 'guard.sh',
+            asyncRewake: false,
+            if: '',
+            once: false,
+          },
+        ]);
+        expect(registry.getAllHooks()).toHaveLength(1);
+        expect(warnings()).toEqual([]);
+      });
+
+      it('sanitizes and bounds an unknown event name without splitting an emoji', async () => {
+        const prefix = `Unknown${'x'.repeat(52)}😀`;
+        const event = `\u0007${prefix}${'x'.repeat(80)}`;
+        await init({ user: { [event]: [] } as HooksMap }, mockFeedbackEmitter);
+        expect(warnings()).toEqual([
+          `Hook event "${prefix}..." from user config is not supported and was skipped.`,
+        ]);
+      });
     });
 
     it('should skip hooks config fields like enabled and disabled', async () => {
@@ -417,6 +647,17 @@ describe('HookRegistry', () => {
   });
 
   describe('duplicate detection', () => {
+    it('keeps distinct exec invocations with the same name', async () => {
+      const first = { ...cmd('node', 'check'), args: ['first.js'] };
+      const second = { ...cmd('node', 'check'), args: ['second.js'] };
+      const registry = await init({ user: pre([first, second, { ...first }]) });
+
+      expect(registry.getAllHooks().map((entry) => entry.config)).toEqual([
+        first,
+        second,
+      ]);
+    });
+
     itCounts([
       [
         'should skip duplicate hooks with same name+source+event+matcher+sequential',

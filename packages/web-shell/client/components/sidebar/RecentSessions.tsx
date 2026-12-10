@@ -26,7 +26,7 @@ export interface RecentSessionEntry {
 
 export function sortRecentSessions(
   entries: RecentSessionEntry[],
-  sortBy?: 'updatedAt' | 'lastUserPromptAt',
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
 ) {
   const unique = new Map<string, RecentSessionEntry>();
   for (const entry of entries) {
@@ -48,10 +48,12 @@ export function sortRecentSessions(
       ? Number.isFinite(Date.parse(session.lastUserPromptAt ?? ''))
         ? Date.parse(session.lastUserPromptAt!)
         : Number.MIN_SAFE_INTEGER
-      : Math.max(
-          Date.parse(session.updatedAt ?? '') || 0,
-          Date.parse(session.createdAt ?? '') || 0,
-        );
+      : sortBy === 'recencyAt'
+        ? Date.parse(session.recencyAt ?? session.createdAt ?? '') || 0
+        : Math.max(
+            Date.parse(session.updatedAt ?? '') || 0,
+            Date.parse(session.createdAt ?? '') || 0,
+          );
   return [...unique.values()]
     .sort(
       (a, b) =>
@@ -66,7 +68,7 @@ export function sortRecentSessions(
 async function readRecentPage(
   load: (cursor?: string) => Promise<DaemonSessionListPage>,
   workspaceCwd?: string,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt',
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
 ): Promise<RecentSessionEntry[]> {
   let cursor: string | undefined;
   const entries: RecentSessionEntry[] = [];
@@ -81,7 +83,7 @@ async function readRecentPage(
 }
 
 interface RecentSessionsProps {
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   client: DaemonClient;
   workspaces: DaemonWorkspaceCapability[];
   includeStandalone: boolean;
@@ -260,7 +262,7 @@ export function RecentSessions({
           {expanded ? (
             <ChevronDownIcon size={14} />
           ) : (
-            <ChevronRightIcon size={14} />
+            <ChevronRightIcon size={14} className="rtl:-scale-x-100" />
           )}
         </button>
         <div className={styles.projectsHeaderActions}>

@@ -17,6 +17,8 @@ import { HostedHarnessProcess, waitUntil } from './hosted-harness-process.js';
 import {
   compareHostedLatency,
   HOSTED_PROVISIONING_DELAY_MS,
+  HOSTED_TOOL_PREAMBLE,
+  HOSTED_TOOL_PREAMBLE_CHUNKS,
   validateHostedLatency,
   type HostedLatencyMeasurement,
   type HostedLatencySample,
@@ -86,7 +88,7 @@ const model = await startFakeOpenAIServer(({ body, requestIndex }) => {
       initialMessages = structuredClone(messages);
       assert(JSON.stringify(messages).includes('TOOL_CONTEXT_MARKER'));
       return {
-        content: 'Preparing the Workspace file.',
+        contentChunks: [...HOSTED_TOOL_PREAMBLE_CHUNKS],
         toolCalls: [
           fakeToolCall(
             'write_file',
@@ -263,6 +265,7 @@ try {
       warmRequestedMs: -1,
       runtimeReadyMs: -1,
       firstVisibleTextMs: -1,
+      toolPreambleFrames: null,
       turnCompleteMs: -1,
       acquireMs: null,
       executionStartMs: null,
@@ -300,6 +303,8 @@ try {
       },
     ];
     const timer = setTimeout(() => streamAbort.abort(), 60_000);
+    const preambleFrames: string[] = [];
+    let afterPreamble = '';
     try {
       started = performance.now();
       await json(
@@ -320,22 +325,59 @@ try {
           type: string;
           data: {
             stopReason?: string;
-            update?: { content?: { text?: string } };
+            update?: { sessionUpdate?: string; content?: { text?: string } };
           };
         };
         if (envelope.promptId !== promptId) continue;
         assert.notEqual(envelope.type, 'turn_error', JSON.stringify(envelope));
+        const text = envelope.data.update?.content?.text;
         if (
           envelope.type === 'session_update' &&
-          envelope.data.update?.content?.text &&
-          sample.firstVisibleTextMs < 0
-        )
-          sample.firstVisibleTextMs = elapsed();
+          envelope.data.update?.sessionUpdate === 'agent_message_chunk' &&
+          text
+        ) {
+          if (sample.firstVisibleTextMs < 0)
+            sample.firstVisibleTextMs = elapsed();
+          if (
+            sample.scenario === 'tool' &&
+            preambleFrames.join('') !== HOSTED_TOOL_PREAMBLE
+          ) {
+            const joined = preambleFrames.join('') + text;
+            assert(
+              HOSTED_TOOL_PREAMBLE.startsWith(joined),
+              `the tool round must stream its preamble first, observed ${JSON.stringify(text)}`,
+            );
+            preambleFrames.push(text);
+          } else if (sample.scenario === 'tool') {
+            // Keep observing after the two-delta preamble: a projection that
+            // also emits the committed message would restart it. The round-2
+            // answer arrives on the same promptId, so only text that remains a
+            // prefix of the preamble is a re-delivery.
+            afterPreamble += text;
+            assert(
+              !HOSTED_TOOL_PREAMBLE.startsWith(afterPreamble),
+              `the tool round preamble must be projected exactly once, observed a re-delivery ${JSON.stringify(afterPreamble)}`,
+            );
+          }
+        }
         if (envelope.type === 'turn_complete') {
           assert.equal(envelope.data.stopReason, 'end_turn');
           sample.turnCompleteMs = elapsed();
           break;
         }
+      }
+      if (sample.scenario === 'tool') {
+        sample.toolPreambleFrames = preambleFrames;
+        assert.equal(
+          preambleFrames.join(''),
+          HOSTED_TOOL_PREAMBLE,
+          'the tool round preamble must reach the public client',
+        );
+        assert.equal(
+          preambleFrames.length,
+          HOSTED_TOOL_PREAMBLE_CHUNKS.length,
+          'the preamble arrives as ordered agent_message_chunk frames, not one commit-at-finish frame',
+        );
       }
     } finally {
       clearTimeout(timer);
@@ -415,7 +457,8 @@ try {
     notes: [
       'Packaged Hosted private protocol + Spring SQL Session Store + real local-process Broker/worker; two fresh Workspaces, one sample each.',
       'Worker startup sleeps 15000ms before importing the packaged CLI. Timings use one monotonic clock relative to prompt submission; warm response defines readiness.',
-      'Model firstTextMs observes the first nonempty provider delta.content at the proxy. firstVisibleTextMs observes committed session_update text over Harness SSE (250ms polling).',
+      'Model firstTextMs observes the first nonempty provider delta.content at the proxy. firstVisibleTextMs observes the first assistant text chunk over Harness SSE (250ms polling); it can follow the finish of the round that emitted it.',
+      'The tool-requesting round streams its preamble as two provider deltas; the public client must project two ordered agent_message_chunk frames whose concatenation is the preamble. A commit-at-finish projection emits one frame and fails.',
       'toolWaitMs is warm response minus first model stream finish; modelRounds separately measure provider stream time, excluding readiness wait.',
       'Isolated boot-time fixture model configuration; local deterministic OpenAI responses, not real-model latency, published-configuration deployment or public Managed REST latency.',
       'storeRequests counts HTTP requests between prompt submission and observed completion, including SSE reads; no history-growth or cache claim.',
