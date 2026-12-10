@@ -27,7 +27,6 @@ import {
   readWorkspaceExtensionsManifest,
   resolveDeclaredInstallMetadata,
   resolveWorkspaceManifestActivation,
-  syncDeclaredWorkspaceExtensions,
   upsertWorkspaceExtensionDeclaration,
   validateWorkspaceExtensionsManifest,
   writeWorkspaceExtensionsManifest,
@@ -700,6 +699,10 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       (await mgr.getExtensionStoreSnapshot()).extensions[installed.id],
     ).toBeDefined();
 
+    await expect(
+      mgr.uninstallExtensionById(installed.id, false, wsMain),
+    ).rejects.toThrow(/version is retained for workspace declarations/);
+
     // Reference-based prune never reclaims a declaration-owned slot, even after
     // the current workspace's declaration is removed: without a global registry,
     // prune cannot know whether another workspace still references it.
@@ -711,7 +714,7 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
   });
 
   it.skipIf(!arePermissionBitsEnforced())(
-    'preserves an existing declaration when a replacement declaration write fails',
+    'preserves the previous declaration and leaves a failed replacement reclaimable',
     async () => {
       const { sourcesDir, wsMain, makeManager } = await setupHarness();
       const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');
@@ -730,7 +733,6 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
           declarationOwned: true,
         },
       );
-      const v1Key = v1.installMetadata!.versionKey!;
 
       const qwenDir = path.join(wsMain, '.qwen');
       await fs.chmod(qwenDir, 0o555);
@@ -751,58 +753,11 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
           ),
         ).rejects.toThrow(/EACCES|permission denied/i);
 
-        // The previous working selection survives the failed write instead of
-        // being replaced by the uncommitted v2 declaration.
         expect(
           readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['foo']
             ?.versionKey,
-        ).toBe(v1Key);
+        ).toBe(v1.installMetadata?.versionKey);
         expect(mgr.getLoadedExtensions().map((ext) => ext.id)).toEqual([v1.id]);
-      } finally {
-        await fs.chmod(qwenDir, 0o755);
-      }
-    },
-  );
-
-  it.skipIf(!arePermissionBitsEnforced())(
-    'reclaims the committed slot instead of leaving a declaration-owned orphan when a replacement declaration write fails',
-    async () => {
-      const { sourcesDir, wsMain, makeManager } = await setupHarness();
-      const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');
-      const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
-      const mgr = await makeManager(wsMain, true);
-      const v1 = await mgr.installExtension(
-        { type: 'local', source: srcV1 },
-        undefined,
-        undefined,
-        wsMain,
-        undefined,
-        {
-          scope: 'workspace',
-          workspacePath: wsMain,
-          versioned: true,
-          declarationOwned: true,
-        },
-      );
-
-      const qwenDir = path.join(wsMain, '.qwen');
-      await fs.chmod(qwenDir, 0o555);
-      try {
-        await expect(
-          mgr.installExtension(
-            { type: 'local', source: srcV2 },
-            undefined,
-            undefined,
-            wsMain,
-            undefined,
-            {
-              scope: 'workspace',
-              workspacePath: wsMain,
-              versioned: true,
-              declarationOwned: true,
-            },
-          ),
-        ).rejects.toThrow(/EACCES|permission denied/i);
 
         // The failed declaration write must not leave the committed v2 slot
         // declaration-owned: only v1 stays owned, and prune reclaims v2.
@@ -823,57 +778,6 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       }
     },
   );
-
-  it('preserves an existing declaration when a replacement artifact commit fails', async () => {
-    const { sourcesDir, wsMain, makeManager } = await setupHarness();
-    const srcV1 = await createLocalSource(sourcesDir, 'foo', '1.0.0');
-    const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
-    const mgr = await makeManager(wsMain, true);
-    const v1 = await mgr.installExtension(
-      { type: 'local', source: srcV1 },
-      undefined,
-      undefined,
-      wsMain,
-      undefined,
-      {
-        scope: 'workspace',
-        workspacePath: wsMain,
-        versioned: true,
-        declarationOwned: true,
-      },
-    );
-    const v1Key = v1.installMetadata!.versionKey!;
-
-    const commitSpy = vi
-      .spyOn(ExtensionStore.prototype, 'commitArtifact')
-      .mockRejectedValueOnce(new Error('simulated artifact commit failure'));
-    try {
-      await expect(
-        mgr.installExtension(
-          { type: 'local', source: srcV2 },
-          undefined,
-          undefined,
-          wsMain,
-          undefined,
-          {
-            scope: 'workspace',
-            workspacePath: wsMain,
-            versioned: true,
-            declarationOwned: true,
-          },
-        ),
-      ).rejects.toThrow(/simulated artifact commit failure/);
-
-      // The failed commit must not have replaced the working v1 selection.
-      expect(
-        readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['foo']
-          ?.versionKey,
-      ).toBe(v1Key);
-      expect(mgr.getLoadedExtensions().map((ext) => ext.id)).toEqual([v1.id]);
-    } finally {
-      commitSpy.mockRestore();
-    }
-  });
 
   it('preserves an existing declaration when a prepared replacement commit fails', async () => {
     const { sourcesDir, wsMain, makeManager } = await setupHarness();
@@ -922,6 +826,7 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       expect(mgr.getLoadedExtensions().map((ext) => ext.id)).toEqual([v1.id]);
     } finally {
       commitSpy.mockRestore();
+      await mgr.disposePreparedExtension(prepared);
     }
   });
 
@@ -1131,6 +1036,7 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     await mgrMain.uninstallExtension('bar', false, wsMain);
     await mgrMain.pruneUnusedVersions();
     await fs.writeFile(path.join(srcTamper, 'tampered.txt'), 'changed');
+    await createLocalSource(wsWorktree, 'baz', '1.0.0');
     await writeWorkspaceExtensionsManifest(wsWorktree, {
       version: 1,
       extensions: {
@@ -1139,88 +1045,36 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
           versionKey: untamperedVersionKey,
           enabled: true,
         },
+        baz: {
+          source: { type: 'link', source: './baz-1.0.0' },
+          versionKey: 'link:./baz-1.0.0',
+        },
       },
     });
     await expect(mgrWorktree.syncWorkspaceExtensions()).rejects.toThrow(
-      /Integrity mismatch/,
+      /Integrity mismatch for "bar"/,
+    );
+    const policies = Object.values(
+      (await mgrWorktree.getExtensionStoreSnapshot()).extensions,
+    );
+    // Roll back the mismatched install, but still sync later declarations.
+    const tampered = policies.find(({ name }) => name === 'bar');
+    expect(tampered?.workspaceOverrides).toEqual({});
+    expect(tampered?.declarationOwned).toBeUndefined();
+    expect(policies.find(({ name }) => name === 'baz')?.declarationOwned).toBe(
+      true,
     );
   });
 
   it('fails closed on a malformed manifest instead of reporting nothing declared', async () => {
-    await expect(
-      syncDeclaredWorkspaceExtensions({
-        manifest: null,
-        manifestError: 'Cannot parse .qwen/extensions.json',
-        diagnostics: [],
-        workspaceDir: '/tmp/ws',
-        loadedExtensions: [],
-        resolveId: () => 'id',
-        markDeclarationOwned: async () => {},
-        install: async () => ({ id: 'id', name: 'foo' }),
-      }),
-    ).rejects.toThrow(/Cannot parse/);
-  });
-
-  it('rolls back a mismatched install and keeps syncing later declarations', async () => {
-    const installNames: string[] = [];
-    const rollbackNames: string[] = [];
-    const ownedNames: string[] = [];
-    const installResults = [
-      { id: 'mismatched-foo', name: 'foo' },
-      { id: 'expected-baz', name: 'baz' },
-    ];
-    await expect(
-      syncDeclaredWorkspaceExtensions({
-        manifest: {
-          version: 1,
-          extensions: {
-            foo: {
-              source: { type: 'npm' as const, source: '@acme/foo' },
-              versionKey: 'npm:foo@1.0.0',
-              enabled: true,
-            },
-            baz: {
-              source: { type: 'npm' as const, source: '@acme/baz' },
-              versionKey: 'npm:baz@1.0.0',
-              enabled: true,
-            },
-          },
-        },
-        manifestError: undefined,
-        diagnostics: [
-          {
-            kind: 'missing',
-            name: 'foo',
-            expectedExtensionId: 'expected-foo',
-            message: 'missing',
-          },
-          {
-            kind: 'missing',
-            name: 'baz',
-            expectedExtensionId: 'expected-baz',
-            message: 'missing',
-          },
-        ],
-        workspaceDir: '/tmp/ws',
-        loadedExtensions: [],
-        resolveId: (name) => `expected-${name}`,
-        markDeclarationOwned: async ({ name }) => {
-          ownedNames.push(name);
-        },
-        install: async () => {
-          const result = installResults.shift()!;
-          installNames.push(result.name);
-          return result;
-        },
-        rollback: async (extension) => {
-          rollbackNames.push(extension.name);
-        },
-      }),
-    ).rejects.toThrow(/Integrity mismatch for "foo"/);
-
-    expect(installNames).toEqual(['foo', 'baz']);
-    expect(rollbackNames).toEqual(['foo']);
-    expect(ownedNames).toEqual(['baz']);
+    const { wsMain, makeManager } = await setupHarness();
+    const manifestPath = getWorkspaceExtensionsManifestPath(wsMain);
+    await fs.mkdir(path.dirname(manifestPath), { recursive: true });
+    await fs.writeFile(manifestPath, JSON.stringify({ version: 99 }));
+    const manager = await makeManager(wsMain, true);
+    await expect(manager.syncWorkspaceExtensions()).rejects.toThrow(
+      /Unsupported workspace extensions manifest version/,
+    );
   });
 
   it('reports disabled-only declarations as a no-op sync instead of empty', async () => {
@@ -1240,47 +1094,6 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(synced.installed).toEqual([]);
     expect(synced.alreadyPresent).toEqual([]);
     expect(synced.disabledCount).toBe(1);
-  });
-
-  it('marks an already-cached artifact declaration-owned when sync adopts it', async () => {
-    const { sourcesDir, wsMain, wsWorktree, makeManager } =
-      await setupHarness();
-    const srcV2 = await createLocalSource(sourcesDir, 'foo', '2.0.0');
-
-    const mgrMain = await makeManager(wsMain, true);
-    const installed = await mgrMain.installExtension(
-      { type: 'local', source: srcV2 },
-      undefined,
-      undefined,
-      wsMain,
-      undefined,
-      { scope: 'workspace', workspacePath: wsMain, versioned: true },
-    );
-    expect(
-      (await mgrMain.getExtensionStoreSnapshot()).extensions[installed.id]
-        ?.declarationOwned,
-    ).toBeUndefined();
-
-    // A second workspace declares the already-cached version; sync must adopt
-    // it and mark the slot declaration-owned so prune cannot reclaim it.
-    await writeWorkspaceExtensionsManifest(wsWorktree, {
-      version: 1,
-      extensions: {
-        foo: {
-          source: { type: 'local', source: srcV2 },
-          versionKey: installed.installMetadata!.versionKey!,
-          enabled: true,
-        },
-      },
-    });
-    const mgrWorktree = await makeManager(wsWorktree, true);
-    const synced = await mgrWorktree.syncWorkspaceExtensions();
-    expect(synced.installed).toEqual([]);
-    expect(synced.alreadyPresent).toEqual(['foo']);
-    expect(
-      (await mgrWorktree.getExtensionStoreSnapshot()).extensions[installed.id]
-        ?.declarationOwned,
-    ).toBe(true);
   });
 
   it('marks an adopted cached slot declaration-owned on refresh, before any sync', async () => {
@@ -1323,6 +1136,9 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       (await mgrWorktree.getExtensionStoreSnapshot()).extensions[installed.id]
         ?.declarationOwned,
     ).toBe(true);
+    const synced = await mgrWorktree.syncWorkspaceExtensions();
+    expect(synced.installed).toEqual([]);
+    expect(synced.alreadyPresent).toEqual(['foo']);
 
     // Pruning from wsMain (which no longer declares foo) must not reclaim it.
     const pruned = await mgrMain.pruneUnusedVersions();

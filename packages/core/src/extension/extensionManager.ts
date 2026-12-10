@@ -137,19 +137,17 @@ import {
   resolveBatchExtensionIdentities,
 } from './extension-identities.js';
 import {
-  collectDeclaredExtensionIds,
+  buildWorkspaceExtensionDeclaration,
   collectWorkspaceManifestDiagnostics,
-  commitWorkspaceManifestDeclarationAndAdopt,
   findWorkspaceExtensionDeclaration,
   getWorkspaceExtensionsManifestPath,
   readWorkspaceExtensionsManifest,
-  removeWorkspaceExtensionDeclarationIfPresent,
+  removeWorkspaceExtensionDeclaration,
   resolveDeclaredInstallMetadata,
-  resolveWorkspaceCommitDeclaration,
   resolveWorkspaceManifestActivation,
   resolveWorkspaceManifestActivationForName,
   setWorkspaceExtensionDeclarationEnabled,
-  syncDeclaredWorkspaceExtensions,
+  upsertWorkspaceExtensionDeclaration,
   type WorkspaceExtensionDeclaration,
   type WorkspaceExtensionDiagnostic,
   type WorkspaceExtensionsManifest,
@@ -373,6 +371,7 @@ export interface PrepareExtensionInstallOptions {
   installMetadata: ExtensionInstallMetadata;
   initialActivation: InitialExtensionActivation & {
     versioned?: true;
+    declarationOwned?: boolean;
     skipManifestWrite?: boolean;
   };
   gitCredential?: ExtensionGitCredential;
@@ -1075,14 +1074,15 @@ export class ExtensionManager {
   ): Promise<PruneUnusedVersionsResult> {
     const endMutation = this.beginMutation('pruneUnusedVersions');
     try {
-      const protectedIds = collectDeclaredExtensionIds(
-        this.readTrustedWorkspaceManifest().manifest,
-        (name, declaration) =>
+      const { manifest } = this.readTrustedWorkspaceManifest();
+      const protectedIds = new Set(
+        Object.entries(manifest?.extensions ?? {}).map(([name, declaration]) =>
           resolveDeclaredExtensionId(name, declaration, this.workspaceDir),
+        ),
       );
       const result = await this.extensionStore.pruneUnusedVersions(
         options,
-        protectedIds.size > 0 ? protectedIds : undefined,
+        protectedIds,
       );
       if (
         !options.dryRun &&
@@ -1557,16 +1557,15 @@ export class ExtensionManager {
     clearLocalSettings: boolean,
   ): Promise<ExtensionStoreSnapshot | null> {
     if (!this.isWorkspaceTrusted) return null;
-    const removed = await removeWorkspaceExtensionDeclarationIfPresent(
+    const removed = await removeWorkspaceExtensionDeclaration(
       workspacePath,
       name,
     );
-    if (!removed.removed || !removed.declaration || !removed.name) return null;
-    const removedName = removed.name;
-    const removedDeclaration = removed.declaration;
+    if (!removed) return null;
+    const { name: removedName, declaration, manifest } = removed;
     const id = resolveDeclaredExtensionId(
       removedName,
-      removedDeclaration,
+      declaration,
       workspacePath,
     );
     if (clearLocalSettings) {
@@ -1581,7 +1580,7 @@ export class ExtensionManager {
       }).catch(() => undefined);
     }
     if (this.isCurrentTrustedWorkspace(workspacePath)) {
-      this.workspaceManifest = removed.manifest;
+      this.workspaceManifest = manifest;
     }
     return await this.extensionStore.clearDeclarationWorkspaceOverrides(
       id,
@@ -2119,10 +2118,7 @@ export class ExtensionManager {
     const dirFingerprintBeforeLoad =
       requestedNames.size === 0 ? this.extensionDirFingerprint() : undefined;
     const manifestResult = this.readTrustedWorkspaceManifest();
-    // Assign before loading extensions so runtime resource hydration (e.g.
-    // MCP server settings) reads this refresh's manifest instead of the
-    // previous one — `getExtensionSettingsPathOptions` consumes this field
-    // while `loadAllInstalledExtensions` hydrates each extension.
+    // Runtime resource hydration below reads the manifest for settings defaults.
     this.workspaceManifest = manifestResult.manifest;
     this.workspaceManifestError = manifestResult.error;
     const { value: extensions, snapshot } =
@@ -2163,13 +2159,6 @@ export class ExtensionManager {
     return adopted;
   }
 
-  /**
-   * Marks already-cached slots as declaration-owned when the current trusted
-   * workspace manifest selects them, so pruning from another workspace cannot
-   * reclaim an artifact a declaration still references (see #18896). New
-   * declaration-owned installs and `sync` already set this marker; this closes
-   * the gap for a slot adopted by a copied declaration before any sync runs.
-   */
   private async markDeclaredSlotsOwned(
     snapshot: ExtensionStoreSnapshot,
   ): Promise<ExtensionStoreSnapshot> {
@@ -2191,19 +2180,14 @@ export class ExtensionManager {
       );
       const policy = current.extensions[id];
       const loaded = loadedById.get(id);
-      if (policy?.versionSlot && !policy.declarationOwned && loaded) {
-        try {
-          current = await this.extensionStore.markDeclarationOwned({
-            id,
-            name: loaded.name,
-          });
-        } catch (error) {
-          // Adoption is opportunistic: a read-only refresh must not fail
-          // while another session holds a turn reader. Skip the marking and
-          // retry on the next refresh instead of surfacing `extension_store_in_use`.
-          if (error instanceof ExtensionStoreInUseError) return current;
-          throw error;
-        }
+      if (!policy?.versionSlot || policy.declarationOwned || !loaded) continue;
+      try {
+        // A copied declaration needs cross-workspace prune protection even
+        // before the user explicitly runs sync.
+        current = await this.extensionStore.markDeclarationOwned(loaded);
+      } catch (error) {
+        if (error instanceof ExtensionStoreInUseError) return current;
+        throw error;
       }
     }
     return current;
@@ -3818,26 +3802,19 @@ export class ExtensionManager {
                 newExtensionName,
               )?.declaration
             : undefined;
-        if (existingDeclaration && !initialActivation.skipManifestWrite) {
-          // A host-local workspace install (--local-only or a source that
-          // cannot be declared) is shadowed by an existing declaration, which
-          // has absolute selection precedence. Reject it instead of reporting
-          // a successful install that never changes the selected version.
-          // Sync installs the declaration itself (`skipManifestWrite`) and
-          // marks the slot owned only after its identity verifies.
-          const { declaration: wouldWriteDeclaration } =
-            resolveWorkspaceCommitDeclaration(
-              useVersionedSlot,
-              installMetadata,
-              initialActivation,
-            );
-          if (!wouldWriteDeclaration) {
-            throw new Error(
-              `Extension "${newExtensionName}" is already declared in this workspace's .qwen/extensions.json. ` +
-                'A host-local install cannot override a declared extension; reinstall without --local-only ' +
-                'to update the declaration, or remove the declaration first.',
-            );
-          }
+        if (
+          existingDeclaration &&
+          !initialActivation.skipManifestWrite &&
+          !(
+            useVersionedSlot &&
+            this.getInstallDeclaration(initialActivation, installMetadata)
+          )
+        ) {
+          throw new Error(
+            `Extension "${newExtensionName}" is already declared in this workspace's .qwen/extensions.json. ` +
+              'A host-local install cannot override a declared extension; reinstall without --local-only ' +
+              'to update the declaration, or remove the declaration first.',
+          );
         }
         const commitWorkspaceSettings =
           initialActivation.scope === 'workspace' && useVersionedSlot
@@ -4056,16 +4033,6 @@ export class ExtensionManager {
         }
         const canReuseIdempotently =
           useVersionedSlot && !isUpdate && Boolean(installMetadata.versionKey);
-        const { declaration: workspaceDeclaration, commitActivation } =
-          resolveWorkspaceCommitDeclaration(
-            useVersionedSlot,
-            installMetadata,
-            initialActivation,
-          );
-        this.requireWritableWorkspaceDeclaration(
-          initialActivation,
-          workspaceDeclaration,
-        );
         const snapshot = await this.extensionStore.commitArtifact({
           operation: isUpdate ? 'update' : 'install',
           identity: { id: extensionId, name: newExtensionName },
@@ -4073,7 +4040,7 @@ export class ExtensionManager {
           destinationDirectory: destinationPath,
           ...(canReuseIdempotently ? { idempotent: true } : {}),
           ...(versionSlot ? { versionSlot } : {}),
-          ...(!isUpdate ? { initialActivation: commitActivation } : {}),
+          ...(!isUpdate ? { initialActivation } : {}),
           ...(expectedArtifactGeneration === undefined
             ? {}
             : { expectedArtifactGeneration }),
@@ -4268,24 +4235,24 @@ export class ExtensionManager {
     }
   }
 
-  private requireWritableWorkspaceDeclaration(
-    initialActivation: PrepareExtensionInstallOptions['initialActivation'],
-    declaration: WorkspaceExtensionDeclaration | null,
-  ): void {
+  private getInstallDeclaration(
+    activation: PrepareExtensionInstallOptions['initialActivation'],
+    metadata: ExtensionInstallMetadata,
+  ) {
     if (
-      !declaration ||
-      initialActivation.scope !== 'workspace' ||
-      initialActivation.skipManifestWrite ||
-      !this.isWorkspaceTrusted
+      !this.isWorkspaceTrusted ||
+      activation.scope !== 'workspace' ||
+      !activation.declarationOwned ||
+      activation.skipManifestWrite
     ) {
-      return;
+      return null;
     }
-    const manifest = readWorkspaceExtensionsManifest(
-      initialActivation.workspacePath,
+    const { workspacePath } = activation;
+    const declaration = buildWorkspaceExtensionDeclaration(
+      metadata,
+      workspacePath,
     );
-    if (manifest.error) {
-      throw new Error(`Cannot update ${manifest.filePath}: ${manifest.error}`);
-    }
+    return declaration ? { workspacePath, declaration } : null;
   }
 
   async commitPreparedExtension(
@@ -4345,23 +4312,23 @@ export class ExtensionManager {
           (prepared.operation === 'install' &&
             Boolean(prepared.versionSlot) &&
             Boolean(prepared.installMetadata.versionKey));
-        const { declaration: workspaceDeclaration, commitActivation } =
-          resolveWorkspaceCommitDeclaration(
-            prepared.operation === 'install' && Boolean(prepared.versionSlot),
-            prepared.installMetadata,
-            prepared.initialActivation,
+        const { identity, initialActivation } = prepared;
+        const workspaceInstall =
+          prepared.operation === 'install' && prepared.versionSlot
+            ? this.getInstallDeclaration(
+                initialActivation,
+                prepared.installMetadata,
+              )
+            : null;
+        if (workspaceInstall) {
+          const { filePath, error } = readWorkspaceExtensionsManifest(
+            workspaceInstall.workspacePath,
           );
-        this.requireWritableWorkspaceDeclaration(
-          prepared.initialActivation,
-          workspaceDeclaration,
-        );
-        // Commit the artifact without the declaration-owned mark: a failed
-        // commit must not replace a working declaration with a missing version,
-        // and a failed declaration write must not leave an unprunable owned
-        // slot. Adopt the slot only after the declaration write succeeds.
+          if (error) throw new Error(`Cannot update ${filePath}: ${error}`);
+        }
         snapshot = await this.extensionStore.commitArtifact({
           operation: prepared.operation,
-          identity: prepared.identity,
+          identity,
           ...(prepared.idempotentReuse
             ? { idempotent: true }
             : {
@@ -4373,26 +4340,43 @@ export class ExtensionManager {
             ? { versionSlot: prepared.versionSlot }
             : {}),
           ...(prepared.operation === 'install'
-            ? { initialActivation: commitActivation }
+            ? { initialActivation }
             : {
                 expectedArtifactGeneration:
                   prepared.expectedArtifactGeneration ?? 0,
               }),
         });
-        await commitWorkspaceManifestDeclarationAndAdopt({
-          store: this.extensionStore,
-          initialActivation: prepared.initialActivation,
-          isWorkspaceTrusted: this.isWorkspaceTrusted,
-          isCurrentWorkspace: (workspacePath) =>
-            this.isCurrentTrustedWorkspace(workspacePath),
-          identity: prepared.identity,
-          declaration: workspaceDeclaration,
-          onManifestUpdated: (manifest) => {
-            this.workspaceManifest = manifest;
-            this.workspaceManifestError = undefined;
-          },
-          isInUseError: (error) => error instanceof ExtensionStoreInUseError,
-        });
+        if (workspaceInstall) {
+          const { workspacePath, declaration } = workspaceInstall;
+          // Mark ownership only after the manifest write, so a failed write
+          // doesn't leave a slot that prune can never reclaim.
+          try {
+            const manifest = await upsertWorkspaceExtensionDeclaration(
+              workspacePath,
+              identity.name,
+              declaration,
+            );
+            if (this.isCurrentTrustedWorkspace(workspacePath)) {
+              this.workspaceManifest = manifest;
+              this.workspaceManifestError = undefined;
+            }
+          } catch (error) {
+            await this.extensionStore
+              .clearWorkspaceActivation(identity, workspacePath)
+              .catch(() => undefined);
+            throw error;
+          }
+          try {
+            await this.extensionStore.markDeclarationOwned(identity);
+            await this.extensionStore.clearWorkspaceActivation(
+              identity,
+              workspacePath,
+            );
+          } catch (error) {
+            // Keep the temporary override if a turn lease blocks adoption.
+            if (!(error instanceof ExtensionStoreInUseError)) throw error;
+          }
+        }
         prepared.commitGitCredential?.();
         prepared.gitCredentialActivated = true;
         prepared.settingsActivated = true;
@@ -4644,38 +4628,60 @@ export class ExtensionManager {
         'Cannot sync workspace extensions in an untrusted workspace.',
       );
     await this.refreshCache();
-    const result = await syncDeclaredWorkspaceExtensions({
-      manifest: this.workspaceManifest,
-      manifestError: this.workspaceManifestError,
-      diagnostics: this.workspaceManifestDiagnostics,
-      workspaceDir: this.workspaceDir,
-      loadedExtensions: this.getAllLoadedExtensions(),
-      resolveId: (name, declaration) =>
-        resolveDeclaredExtensionId(name, declaration, this.workspaceDir),
-      markDeclarationOwned: (id) =>
-        this.extensionStore.markDeclarationOwned(id),
-      install: (metadata) =>
-        this.installExtension(
-          metadata,
+    if (this.workspaceManifestError) {
+      throw new Error(this.workspaceManifestError);
+    }
+    const loadedById = new Map(
+      this.getAllLoadedExtensions().map((extension) => [
+        extension.id,
+        extension,
+      ]),
+    );
+    const installed: Extension[] = [];
+    const alreadyPresent: string[] = [];
+    const cwd = this.workspaceDir;
+    let disabledCount = 0;
+    let mismatch: Error | undefined;
+    for (const [name, declaration] of Object.entries(
+      this.workspaceManifest?.extensions ?? {},
+    )) {
+      if (declaration.enabled === false) {
+        disabledCount++;
+        continue;
+      }
+      const metadata = resolveDeclaredInstallMetadata(name, declaration, cwd);
+      const expectedId = getExtensionId({ name, version: '' }, metadata);
+      let extension = loadedById.get(expectedId);
+      if (extension) {
+        alreadyPresent.push(name);
+      } else {
+        extension = await this.installExtension(
+          { ...metadata, versionKey: undefined },
           options?.requestConsent,
           options?.requestSetting,
-          this.workspaceDir,
+          cwd,
           undefined,
           {
             scope: 'workspace',
-            workspacePath: this.workspaceDir,
+            workspacePath: cwd,
             versioned: true,
             skipManifestWrite: true,
           },
-        ),
-      rollback: (extension) =>
-        this.extensionStore.clearWorkspaceActivation(
-          { id: extension.id, name: extension.name },
-          this.workspaceDir,
-        ),
-    });
+        );
+        if (extension.id !== expectedId) {
+          await this.extensionStore.clearWorkspaceActivation(extension, cwd);
+          mismatch ??= new Error(
+            `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to a different artifact.`,
+          );
+          continue;
+        }
+        installed.push(extension);
+      }
+      await this.extensionStore.markDeclarationOwned(extension);
+    }
+    if (mismatch) throw mismatch;
     await this.refreshCache();
-    return result;
+    return { installed, alreadyPresent, disabledCount };
   }
 
   async uninstallExtensionById(
@@ -4771,7 +4777,10 @@ export class ExtensionManager {
         : undefined;
     if (pruned?.removedWorkspaceRefs === 0) {
       throw new Error(
-        `Extension "${identity.name}" is not installed in this workspace. Use extensions prune to reclaim unused versions.`,
+        `Extension "${identity.name}" is not installed in this workspace. ` +
+          (policy?.declarationOwned
+            ? `This version is retained for workspace declarations at ${destinationDirectory}.`
+            : 'Use extensions prune to reclaim unused versions.'),
       );
     }
     const uninstallSnapshot =
