@@ -148,7 +148,7 @@ say explicitly what each one should read and whether it may edit files.
   only for the hardest verify or judge stages. A different effort is a
   different resume cache key.
 - `isolation` — `'worktree'` provisions a fresh git worktree under
-  `<projectRoot>/.qwen/worktrees/agent-<7hex>`; the worktree is auto-removed if
+  `worktree.root` (default `.qwen/worktrees/agent-<7hex>`); auto-removed if
   no changes, otherwise the path and branch are returned alongside the result.
   `'remote'` makes the admitted agent() resolve to null and records
   "agent({isolation:'remote'}) is not available in this build". A `'worktree'`
@@ -368,8 +368,9 @@ nothing.
 
 Runs appear in the background-tasks view and the `/workflows` dialog (live
 phase tree, token usage, cooperative pause/resume, cancel);
-`run_in_background: true` returns a run handle immediately in the interactive
-TUI and ACP clients and delivers completion through the conversation.
+`run_in_background: true` returns a run handle immediately and delivers
+completion through the conversation; a headless run waits for it before
+exiting.
 
 Saved `/<name>` commands typed in the interactive TUI's ink renderer stay in the foreground:
 watch the live tool card; `/workflows <runId>` shows the run after it settles.

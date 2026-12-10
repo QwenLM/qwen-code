@@ -16,6 +16,8 @@ export const SIDEBAR_SESSION_PREVIEW_LIMIT = 5;
 export const SIDEBAR_SESSION_EXPAND_STEP = 10;
 export const SESSION_ORGANIZATION_FEATURE = 'session_organization';
 export const SESSION_LIVE_STATE_FEATURE = 'workspace_session_live_state';
+export const SESSION_LIVE_STATE_BATCH_FEATURE =
+  'workspace_session_live_state_batch';
 export const SESSION_TRANSCRIPT_PAGINATION_FEATURE =
   'session_transcript_pagination';
 export const SESSION_TURN_NAVIGATION_FEATURE = 'session_turn_navigation';
@@ -23,7 +25,17 @@ export const SESSION_TIMELINE_MIN_VISIBLE_ENTRIES = 4;
 export const SESSION_MONITOR_TOOL_CORRELATION_FEATURE =
   'session_monitor_tool_correlation';
 export const SESSION_SIDE_TASK_FEATURE = 'session_side_task';
+export const SESSION_SUB_SESSION_SEND_FEATURE = 'session_sub_session_send';
 export const WEB_SHELL_SESSION_SOURCE_TYPE = 'default';
+// The daemon's sources for workspace sub-sessions; they act like the above.
+const SUB_SESSION_SOURCE_TYPES = new Set(['sub_session', 'workspace_send']);
+export function isWebShellSessionSource(sourceType: string | undefined) {
+  return (
+    sourceType === undefined ||
+    sourceType === WEB_SHELL_SESSION_SOURCE_TYPE ||
+    SUB_SESSION_SOURCE_TYPES.has(sourceType)
+  );
+}
 export const WEB_SHELL_SIDE_TASK_SOURCE_TYPE = 'side_task';
 export const WEB_SHELL_HISTORY_PAGE_SIZE = 200;
 export const WEB_SHELL_TRANSCRIPT_RELOAD_BLOCKS = 500;

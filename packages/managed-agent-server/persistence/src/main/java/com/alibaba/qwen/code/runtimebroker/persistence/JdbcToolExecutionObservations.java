@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.persistence;
 
+import com.alibaba.qwen.code.runtimebroker.RuntimeToolMeasurements;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRecord;
 
 import javax.sql.DataSource;
@@ -7,21 +8,20 @@ import javax.sql.DataSource;
 import java.time.Instant;
 import java.util.Map;
 
-import static com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository.selectByExecutionId;
-import static com.alibaba.qwen.code.runtimebroker.persistence.JdbcToolExecutionRepository.updateExecution;
+import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.selectByExecutionId;
+import static com.alibaba.qwen.code.runtimebroker.persistence.ToolExecutionRows.updateExecutionIfVersion;
 
 final class JdbcToolExecutionObservations {
     private JdbcToolExecutionObservations() { }
 
     static ToolExecutionRecord attachMeasurements(
-            DataSource dataSource, ToolExecutionRecord expected, Map<String, Object> metadata) {
+            DataSource dataSource, ToolExecutionRecord expected,
+            RuntimeToolMeasurements.Metadata metadata) {
         return JdbcRepositorySupport.transaction(
                 dataSource,
                 connection -> {
-                    JdbcCsiActivationAdmission.refuseUnqualifiedWriter(
-                            connection, expected.getBindingId());
                     ToolExecutionRecord current =
-                            selectByExecutionId(connection, expected.getExecutionCallId(), true);
+                            selectByExecutionId(connection, expected.getExecutionCallId(), false);
                     if (current == null
                             || !current.sameIdentity(expected)
                             || !current.sameAuthorization(expected)
@@ -32,8 +32,8 @@ final class JdbcToolExecutionObservations {
                     ToolExecutionRecord updated =
                             current.withMeasurements(metadata)
                                     .withVersion(current.getVersion() + 1);
-                    updateExecution(connection, updated);
-                    return updated;
+                    return updateExecutionIfVersion(connection, updated, expected.getVersion())
+                            ? updated : null;
                 });
     }
 
@@ -46,10 +46,8 @@ final class JdbcToolExecutionObservations {
         return JdbcRepositorySupport.transaction(
                 dataSource,
                 connection -> {
-                    JdbcCsiActivationAdmission.refuseUnqualifiedWriter(
-                            connection, expected.getBindingId());
                     ToolExecutionRecord current =
-                            selectByExecutionId(connection, expected.getExecutionCallId(), true);
+                            selectByExecutionId(connection, expected.getExecutionCallId(), false);
                     if (current == null
                             || !current.sameIdentity(expected)
                             || current.getVersion() != expected.getVersion()
@@ -61,8 +59,8 @@ final class JdbcToolExecutionObservations {
                     ToolExecutionRecord resolved =
                             current.resolveUnsettled(resolutionResult, resolutionTime)
                                     .withVersion(current.getVersion() + 1);
-                    updateExecution(connection, resolved);
-                    return resolved;
+                    return updateExecutionIfVersion(connection, resolved, expected.getVersion())
+                            ? resolved : null;
                 });
     }
 }

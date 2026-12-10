@@ -15,11 +15,11 @@ import {
   isValidMemoryBudgetMb,
   memoryBudgetRangeError,
 } from '@qwen-code/acp-bridge/daemonMemoryBudget';
-import { normalizeServeFastPathArgv } from '../utils/serve-fast-path-argv.js';
+import { normalizeServeFastPathArgv } from '@qwen-code/serve/support/utils/serve-fast-path-argv.js';
 import type { ServeFastPathSettings } from './fast-path-settings.js';
 import { RUNTIME_STARTUP_CANCELLED_MESSAGE } from './runtime-startup-errors.js';
 import type { ServeOptions } from './types.js';
-import { getHeadlessYoloSafetyWarning } from '../utils/headlessSafetyWarnings.js';
+import { getHeadlessYoloSafetyWarning } from '@qwen-code/serve/support/utils/headlessSafetyWarnings.js';
 
 type McpBudgetMode = NonNullable<ServeOptions['mcpBudgetMode']>;
 
@@ -49,6 +49,7 @@ const NUMBER_OPTIONS = new Map<
   ['maxTotalSessions', 'max-total-sessions'],
   ['maxPendingPromptsPerSession', 'max-pending-prompts-per-session'],
   ['maxConnections', 'max-connections'],
+  ['maxSseConnections', 'max-sse-connections'],
   ['eventRingSize', 'event-ring-size'],
   ['eventRingMaxBytes', 'event-ring-max-bytes'],
   ['compactedReplayMaxBytes', 'compacted-replay-max-bytes'],
@@ -98,6 +99,7 @@ const BOOLEAN_OPTION_BY_FLAG = new Map<
   ['experimental-lsp', 'experimentalLsp'],
   ['restore-ask-user-question', 'restoreAskUserQuestion'],
   ['rate-limit', 'rateLimit'],
+  ['load-admission', 'loadAdmission'],
 ]);
 
 function invertOptionMap<T extends string>(

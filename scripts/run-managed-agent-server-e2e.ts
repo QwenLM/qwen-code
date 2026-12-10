@@ -14,6 +14,10 @@ import { createServer, request as httpRequest, type Server } from 'node:http';
 import { homedir, tmpdir } from 'node:os';
 import path from 'node:path';
 import { inspect } from 'node:util';
+import {
+  SYSTEM_REMINDER_CLOSE,
+  SYSTEM_REMINDER_OPEN,
+} from '../packages/core/src/core/environmentContext.js';
 import { prepareManagedExtensionPackage } from '../packages/core/src/extension/managed-package.js';
 import {
   fakeToolCall,
@@ -98,6 +102,8 @@ let sessionFailover = false;
 let inflightFailover = false;
 let continuationFailover = false;
 let bigOutput = false;
+let loopSkill = false;
+let loopFire = false;
 let harnessOnly = false;
 let freeze = false;
 let modelRoundFailover = false;
@@ -143,6 +149,10 @@ for (let index = 0; index < argumentsList.length; index += 1) {
     inflightFailover = true;
   } else if (argument === '--big-output') {
     bigOutput = true;
+  } else if (argument === '--loop-skill') {
+    loopSkill = true;
+  } else if (argument === '--loop-fire') {
+    loopFire = true;
   } else if (argument === '--continuation-failover') {
     continuationFailover = true;
   } else if (argument === '--harness-only') {
@@ -161,7 +171,7 @@ for (let index = 0; index < argumentsList.length; index += 1) {
     index += 1;
   } else {
     throw new Error(
-      'Usage: run-managed-agent-server-e2e.ts [--model ID] [--runtime-delay-ms N] [--settings PATH] [--session-failover|--inflight-failover|--continuation-failover|--model-round-failover|--big-output] [--harness-only] [--freeze] [--frozen-control-plane] [--g3-verify allow|deny|cancel|expiry|continuation] [--g3-fault after-decision|after-prepare|after-result|finished-before-commit|sibling-approval|command-rewrite|after-earlier-tools|cleanup-failed|decision-reply-lost|admission-reply-lost|load-reply-lost|terminal-reply-lost|terminal-write-failed]',
+      'Usage: run-managed-agent-server-e2e.ts [--model ID] [--runtime-delay-ms N] [--settings PATH] [--session-failover|--inflight-failover|--continuation-failover|--model-round-failover|--big-output|--loop-skill|--loop-fire] [--harness-only] [--freeze] [--frozen-control-plane] [--g3-verify allow|deny|cancel|expiry|continuation] [--g3-fault after-decision|after-prepare|after-result|finished-before-commit|sibling-approval|command-rewrite|after-earlier-tools|cleanup-failed|decision-reply-lost|admission-reply-lost|load-reply-lost|terminal-reply-lost|terminal-write-failed]',
     );
   }
 }
@@ -223,6 +233,8 @@ if (
     continuationFailover,
     modelRoundFailover,
     bigOutput,
+    loopSkill,
+    loopFire,
   ].filter(Boolean).length > 1
 ) {
   throw new Error('The deterministic E2E modes are exclusive');
@@ -270,6 +282,11 @@ const durableFailover =
   bigOutput;
 const runtimeTakeover = inflightFailover || continuationFailover;
 const workspaceTurns = runtimeTakeover || bigOutput;
+// Durable local-process builds a host identity on Linux and macOS only, so
+// Windows keeps the flag off. The long-answer arm needs it for the replacement
+// to reconcile the persisted binding, and drives no tools, so no W0e reclaim
+// gate applies to it.
+const durableLocalProcess = workspaceTurns && process.platform !== 'win32';
 const registerStorage = process.env['QWEN_E2E_REGISTER_STORAGE'] === '1';
 if (registerStorage && process.platform !== 'linux') {
   throw new Error(
@@ -285,9 +302,6 @@ if (runtimeTakeover && !harnessOnly && process.platform !== 'linux') {
     `${inflightFailover ? '--inflight-failover' : '--continuation-failover'} requires Linux: the replacement owner must retire the dead worker's Runtime binding through the durable local-Worker reclaim (#12380 W0e), which only runs on Linux. Run the mode in the Hosted failover E2E CI job or a Linux container.`,
   );
 }
-// The Stage A acceptance criterion names a 15-second Runtime delay; the
-// real-provider TTFT margin under it is unrecorded (tracked in #12941).
-const modelBeforeRuntimeAssertionDelayMs = 15_000;
 // The frozen-arm teardown wakes the former writer by this registry key, so
 // the start name and the wake-up lookup must share it (a rename drift
 // would leave a stopped child wedged on the runner).
@@ -321,7 +335,7 @@ const springJar = path.join(
 for (const required of [
   cliBundle,
   springJar,
-  ...(durableFailover ? [] : [settingsPath]),
+  ...(durableFailover || loopSkill || loopFire ? [] : [settingsPath]),
 ]) {
   if (!existsSync(required)) {
     throw new Error(`Required file is missing: ${required}`);
@@ -352,6 +366,7 @@ const temporary = realpathSync(
 );
 const workspace = path.join(temporary, 'workspace');
 const harnessHome = path.join(temporary, 'harness-home');
+const harnessSettingsPath = path.join(harnessHome, '.qwen', 'settings.json');
 const replacementHarnessHome = path.join(temporary, 'replacement-harness-home');
 const runtimeHome = path.join(temporary, 'runtime-home');
 const replacementRuntimeHome = path.join(temporary, 'replacement-runtime-home');
@@ -365,6 +380,7 @@ const replacementRuntimeState = path.join(
 const mysqlData = path.join(temporary, 'mysql-data');
 const mysqlSocket = path.join(temporary, 'mysql.sock');
 const mysqlError = path.join(temporary, 'mysql-error.log');
+const mysqlClientHome = path.join(temporary, 'mysql-client-home');
 const trustedFolders = path.join(temporary, 'trusted-folders.json');
 const delayedNode = path.join(temporary, 'delayed-node');
 const sideEffectName = 'managed-agent-real-e2e.txt';
@@ -874,7 +890,7 @@ function readCommandRewriteDomainRecords(
 ): Array<Record<string, unknown>> {
   const rows = runMysql(
     mysqlPort,
-    `SELECT HEX(r.inline_bytes) FROM qwen_managed_agent.ma_session_record sr JOIN qwen_managed_agent.ma_resource r ON r.session_scope_key=sr.session_scope_key AND r.resource_id=sr.record_resource_id WHERE sr.session_scope_key=(SELECT session_scope_key FROM qwen_managed_agent.ma_session WHERE ${sessionFilter}) AND sr.record_kind='DOMAIN' AND sr.domain='${domain}' ORDER BY sr.gmt_create, sr.record_key`,
+    `SELECT HEX(r.inline_bytes) FROM qwen_managed_agent.ma_session_record sr JOIN qwen_managed_agent.ma_resource r ON r.tenant_id=sr.tenant_id AND r.session_id=sr.session_id AND r.resource_id=sr.record_resource_id WHERE (sr.tenant_id, sr.session_id)=(SELECT tenant_id, session_id FROM qwen_managed_agent.ma_session WHERE ${sessionFilter}) AND sr.record_kind='DOMAIN' AND sr.domain='${domain}' ORDER BY sr.gmt_create, sr.record_id`,
   );
   return rows
     ? rows
@@ -1028,6 +1044,15 @@ const workspaceId = createHash('sha256')
   .update(workspace)
   .digest('hex')
   .slice(0, 16);
+function cleanTemporaryDirectory(unsuccessful: boolean): void {
+  if (unsuccessful && process.env['QWEN_MANAGED_E2E_KEEP_TMP'] === '1') {
+    rmSync(harnessSettingsPath, { force: true });
+    console.error(`Keeping temporary directory: ${temporary}`);
+  } else {
+    rmSync(temporary, { recursive: true, force: true });
+  }
+}
+
 try {
   for (const directory of [
     workspace,
@@ -1046,6 +1071,7 @@ try {
       : []),
     ...(frozenControlPlane ? [replacementRuntimeState] : []),
     mysqlData,
+    mysqlClientHome,
   ]) {
     // The durable local-Runtime store refuses a directory not private to its
     // owner, so the state directory gets owner-only permissions.
@@ -1060,8 +1086,10 @@ try {
         : {}),
     });
   }
-  if (durableFailover) {
-    for (const home of [harnessHome, replacementHarnessHome]) {
+  if (durableFailover || loopSkill || loopFire) {
+    for (const home of durableFailover
+      ? [harnessHome, replacementHarnessHome]
+      : [harnessHome]) {
       writeFileSync(
         path.join(home, '.qwen', 'settings.json'),
         JSON.stringify({ ui: { enableFollowupSuggestions: false } }),
@@ -1132,11 +1160,9 @@ try {
         : { security: sourceSettings['security'] }),
       ui: { enableFollowupSuggestions: false },
     };
-    writeFileSync(
-      path.join(harnessHome, '.qwen', 'settings.json'),
-      JSON.stringify(harnessSettings),
-      { mode: 0o600 },
-    );
+    writeFileSync(harnessSettingsPath, JSON.stringify(harnessSettings), {
+      mode: 0o600,
+    });
   }
   writeFileSync(
     path.join(runtimeHome, '.qwen', 'settings.json'),
@@ -1161,7 +1187,7 @@ try {
     { mode: 0o700 },
   );
 } catch (error) {
-  rmSync(temporary, { recursive: true, force: true });
+  cleanTemporaryDirectory(true);
   throw error;
 }
 
@@ -1772,8 +1798,6 @@ async function waitUntil(
 // inheriting the real one: an empty HOME under the runner's one scratch
 // root, so the finally reclaims it and QWEN_MANAGED_E2E_KEEP_TMP=1 keeps
 // it for inspection, with both credential variables stripped.
-const mysqlClientHome = path.join(temporary, 'mysql-client-home');
-mkdirSync(mysqlClientHome, { recursive: true });
 const mysqlClientEnv: NodeJS.ProcessEnv = {
   ...process.env,
   HOME: mysqlClientHome,
@@ -2274,6 +2298,7 @@ async function readPublicSse(
   sessionId: string,
   options: {
     tenantId: string;
+    headers: Record<string, string>;
     after?: number;
     lastEventId?: string;
     until: (events: PublicEvent[]) => boolean;
@@ -2286,6 +2311,7 @@ async function readPublicSse(
     sessionId,
     storeUrl,
     tenantId: options.tenantId,
+    headers: options.headers,
     timeoutMs: options.timeoutMs,
   });
   b2SseObservers.add(observer);
@@ -2505,6 +2531,34 @@ function sqlString(value: string): string {
   return `'${value.replaceAll("'", "''")}'`;
 }
 
+// Mirrors ManagedIdentityRef.encode (v1|arity|len:percent-encoded-component)
+// so probes can match the canonical owner_ref the server writes. Unreserved
+// octets pass through; everything else percent-encodes with uppercase hex.
+function identityRef(...components: string[]): string {
+  const hex = '0123456789ABCDEF';
+  const unreserved = (b: number) =>
+    (b >= 0x61 && b <= 0x7a) ||
+    (b >= 0x41 && b <= 0x5a) ||
+    (b >= 0x30 && b <= 0x39) ||
+    b === 0x2e ||
+    b === 0x5f ||
+    b === 0x7e ||
+    b === 0x3a ||
+    b === 0x2d;
+  let encoded = `v1|${components.length}|`;
+  components.forEach((component, index) => {
+    if (index > 0) encoded += '|';
+    const bytes = Buffer.from(component, 'utf8');
+    encoded += `${bytes.length}:`;
+    for (const b of bytes) {
+      encoded += unreserved(b)
+        ? String.fromCharCode(b)
+        : `%${hex[b >> 4]}${hex[b & 0x0f]}`;
+    }
+  });
+  return encoded;
+}
+
 async function fetchJson<T>(url: string, init?: RequestInit): Promise<T> {
   const response = await fetch(url, init);
   if (!response.ok) {
@@ -2630,6 +2684,197 @@ async function waitForTerminal(
   return { events, lastSequence: cursor };
 }
 
+// Attests the admission replace path bidirectionally. The caller loop import's
+// marker must be gone (the server replaced it with the profile variant), and a
+// separate probe skill's marker must remain (caller skills reached admission and
+// were published). The loop marker's absence alone has two causes — the replace
+// path ran, or caller skills never arrived — so the preserved probe disambiguates.
+// Kept a top-level pure declaration so the meta-test can extract and execute it.
+function assertCallerImportReplaced(
+  messages: unknown,
+  removedMarker: string,
+  preservedMarker: string,
+): void {
+  const text = JSON.stringify(messages);
+  if (text.includes(removedMarker)) {
+    throw new Error(
+      `Caller loop import survived admission; the replace path did not run. firstRound=${text.slice(0, 1500)}`,
+    );
+  }
+  if (!text.includes(preservedMarker)) {
+    throw new Error(
+      `Caller skills never reached admission; the probe skill marker is absent. firstRound=${text.slice(0, 1500)}`,
+    );
+  }
+}
+
+const loopFirePrompt = 'LOOP-FIRE-PROMPT check the deploy';
+const loopFireWakeResponse = 'LOOP_FIRE_OBSERVED';
+
+// Attests a scheduled fire bidirectionally: the ledger must record an
+// occurrence the scanner fired (trigger scheduled, outcome fired — a manual
+// run or a skipped slot must not pass), and the model round that ran must
+// carry that same occurrence's framing: its key verbatim, the minted
+// Automation ID and the scheduled trigger. A fired row alone could ride a
+// turn the model never saw; a framed round alone could be a client prompt in
+// disguise. Kept a top-level pure declaration so the meta-test can extract
+// and execute it.
+function assertScheduledFireWitness(
+  runs: unknown,
+  wakeText: string,
+  scheduleId: string,
+): { occurrenceKey: string } {
+  const rows = (Array.isArray(runs) ? runs : []) as {
+    trigger?: string;
+    outcome?: string;
+    occurrence_key?: string;
+  }[];
+  const fired = rows.find(
+    (row) => row.trigger === 'scheduled' && row.outcome === 'fired',
+  );
+  if (!fired) {
+    throw new Error(
+      `No scheduled occurrence settled fired; the scanner never fired the schedule. runs=${JSON.stringify(rows).slice(0, 1500)}`,
+    );
+  }
+  const occurrenceKey = fired.occurrence_key;
+  if (typeof occurrenceKey !== 'string' || !wakeText.includes(occurrenceKey)) {
+    throw new Error(
+      `The wake round does not name the fired occurrence; ledger and model round are not the same fire. occurrenceKey=${JSON.stringify(occurrenceKey)} wakeText=${wakeText.slice(0, 1500)}`,
+    );
+  }
+  if (
+    !wakeText.includes(`Automation ID: ${scheduleId}`) ||
+    !wakeText.includes('Trigger: scheduled')
+  ) {
+    throw new Error(
+      `The wake round lacks the scheduled framing for ${scheduleId}; it is not the fire's turn. wakeText=${wakeText.slice(0, 1500)}`,
+    );
+  }
+  return { occurrenceKey };
+}
+
+// The text a message carries, whether the wire spelled it as a string or as
+// an array of content parts.
+function messageText(content: unknown): string {
+  if (typeof content === 'string') return content;
+  if (!Array.isArray(content)) return '';
+  return content
+    .map((part) => {
+      const text = (part as { text?: unknown }).text;
+      return typeof text === 'string' ? text : '';
+    })
+    .join('');
+}
+
+// The client input for a model round: the newest user message that is not an
+// injected context block. The runtime appends its effective-permission
+// snapshot as a trailing user message, so "the last user message" is no longer
+// the client's turn — reading that made every /loop branch fall through to the
+// fake's default and no cron tool but create was ever driven. Kept a top-level
+// pure declaration so the meta-test can execute it against hostile histories.
+function latestClientUserText(messages: unknown): string {
+  const list = Array.isArray(messages) ? messages : [];
+  for (let i = list.length - 1; i >= 0; i -= 1) {
+    const message = list[i] as { role?: string; content?: unknown };
+    if (message.role !== 'user') continue;
+    const text = messageText(message.content);
+    const trimmed = text.trim();
+    if (trimmed === '') continue;
+    if (
+      trimmed.startsWith(SYSTEM_REMINDER_OPEN) &&
+      trimmed.endsWith(SYSTEM_REMINDER_CLOSE)
+    ) {
+      continue;
+    }
+    return text;
+  }
+  return '';
+}
+
+// The classifier side-query answer for a respond_in_schema tool's properties,
+// or undefined when the schema is not the block schema. Other structured side
+// queries (title, tool-use summary, next speaker) also emit respond_in_schema;
+// answering them with a block allow is schema-invalid and would silently
+// mis-answer a real feature, so a non-block schema must yield undefined — never
+// a fallback allow. Kept a top-level pure declaration so the meta-test can
+// execute it against both block and non-block schemas (an additive fallback
+// that re-creates the mis-answer reddens the non-block direction).
+function classifierBlockAnswer(
+  blockProperties: Record<string, unknown> | undefined,
+): Record<string, unknown> | undefined {
+  if (blockProperties === undefined || !('shouldBlock' in blockProperties)) {
+    return undefined;
+  }
+  // Answer with the stage's own schema exactly: stage 1 permits only
+  // shouldBlock (additionalProperties is false), stage 2 adds thinking/reason.
+  const answer: Record<string, unknown> = { shouldBlock: false };
+  if ('thinking' in blockProperties) answer['thinking'] = '';
+  if ('reason' in blockProperties) answer['reason'] = '';
+  return answer;
+}
+
+// The whole classifier side-query decision for one arm: the schema lookup, the
+// narrowing, the gate and the answer site. Returns the fake response for a
+// block-schema side query, or undefined when the request is not one — the
+// caller then falls through to the rest of the fake. Both arms delegate here
+// with their own call id, so a fix cannot reach one arm and miss the other.
+// Kept a top-level pure declaration so the meta-test executes the decision
+// itself against hostile bodies rather than inventorying its shape: an additive
+// fallback, a fabricated schema, a dropped gate or a wrong call id each redden
+// a direction there, and no spelling of the same value can evade it.
+function loopClassifierResponse(
+  body: Record<string, unknown>,
+  callId: string,
+): { toolCalls: ReturnType<typeof fakeToolCall>[] } | undefined {
+  const tools = Array.isArray(body['tools']) ? body['tools'] : [];
+  const schemaTool = tools.find(
+    (tool) =>
+      (tool as { function?: { name?: string } } | null | undefined)?.function
+        ?.name === 'respond_in_schema',
+  ) as
+    | {
+        function?: {
+          parameters?: { properties?: Record<string, unknown> };
+        };
+      }
+    | undefined;
+  // The body is parsed JSON arriving over HTTP, so a malformed entry falls
+  // through instead of throwing: a null element would otherwise lose the allow
+  // for a block schema behind it, and a non-object `properties` would throw in
+  // the narrowing's `in` check.
+  const properties = schemaTool?.function?.parameters?.properties;
+  const blockAnswer = classifierBlockAnswer(
+    typeof properties === 'object' && properties !== null
+      ? properties
+      : undefined,
+  );
+  if (blockAnswer === undefined) return undefined;
+  return {
+    toolCalls: [fakeToolCall('respond_in_schema', blockAnswer, callId)],
+  };
+}
+
+// The minted schedule id printed by the create tool result, matched by
+// structured call id (not a substring of the delete fixture's own argument),
+// or undefined when no matching result exists. Returning undefined — never an
+// invented id — keeps the fixture failing loud with `?? 'missing-schedule-id'`
+// instead of retiring a schedule the store never minted. Kept a top-level pure
+// declaration so the meta-test can execute it against hostile histories.
+function mintedScheduleId(
+  messages: unknown[],
+  createCallId: string,
+): string | undefined {
+  const createResultText = messages
+    .filter((message) => {
+      const entry = message as { role?: string; tool_call_id?: string };
+      return entry.role === 'tool' && entry.tool_call_id === createCallId;
+    })
+    .map((message) => JSON.stringify(message))
+    .join('');
+  return /asch_[0-9a-f]{32}/.exec(createResultText)?.[0];
+}
+
 const failoverFirstMarker = 'MANAGED_SESSION_FAILOVER_FIRST_TURN';
 const failoverSecondMarker = 'MANAGED_SESSION_FAILOVER_SECOND_TURN';
 const bigOutputSource = 'abcdefghijklmnopqrstu长😀'.repeat(
@@ -2708,6 +2953,7 @@ let fencedWriterJson: string | undefined;
 try {
   const harnessToken = randomBytes(24).toString('base64url');
   const brokerToken = randomBytes(24).toString('base64url');
+  const sessionStoreBindingKey = randomBytes(32).toString('hex');
   const credentialKey = randomBytes(32).toString('base64');
   const capabilityDigest = `sha256:${randomBytes(32).toString('hex')}`;
   const tenant = continuationFailover
@@ -2722,7 +2968,11 @@ try {
             ? 'managed-frozen-control-plane-e2e'
             : modelRoundFailover
               ? 'managed-model-round-failover-e2e'
-              : 'real-model-e2e';
+              : loopSkill
+                ? 'managed-loop-skill-e2e'
+                : loopFire
+                  ? 'managed-loop-fire-e2e'
+                  : 'real-model-e2e';
   const springArguments = ['-jar', springJar];
   springArguments.push(
     `--qwen.managed-agent.runtime-broker.workspace-mounts[0].tenant-id=${tenant}`,
@@ -2931,16 +3181,177 @@ try {
       return { content: 'UNEXPECTED_FAILOVER_PROMPT' };
     });
   }
+  if (loopSkill) {
+    // The /loop skill model-turn arm: the client-initiated skill call loads the
+    // committed loop body before the model's first round, then the model drives
+    // the real cron tools. Branch on the latest user text (create/list/clear);
+    // a cron tool's own call id in the history means it already executed, so the
+    // round after it confirms. The skill tool result alone must not confirm.
+    fake = await startFakeOpenAIServer(({ body }) => {
+      // cron_create's admission classifies the call through a structured side
+      // query delivered as a respond_in_schema synthetic tool. Answer that
+      // query with an allow so cron_create is admitted; without this the
+      // classifier reports unavailable and cron_create is denied unreviewed.
+      // The whole decision — lookup, narrowing, gate, answer — lives in
+      // loopClassifierResponse, which the meta-test executes against hostile
+      // bodies. Only a block schema is answered; anything else falls through.
+      const classified = loopClassifierResponse(body, 'loop-classifier');
+      if (classified !== undefined) return classified;
+      if (body['stream'] !== true) return { content: 'fixture' };
+      const messages = Array.isArray(body['messages']) ? body['messages'] : [];
+      // Confirm only when this turn's own cron call has a tool result in the
+      // history, matched by tool_call_id: a prior turn's result must not
+      // confirm this turn, and the delete fixture's 'loop-cron-created'
+      // argument prefixes the create id, so a substring match would lie.
+      // The skill tool result alone never confirms.
+      const hasToolResult = (callId: string) =>
+        messages.some((message) => {
+          const entry = message as { role?: string; tool_call_id?: string };
+          return entry.role === 'tool' && entry.tool_call_id === callId;
+        });
+      const text = latestClientUserText(messages);
+      // Each /loop turn drives one cron tool; only that tool's own call id in
+      // the history means it executed (a prior turn's cron id must not confirm
+      // this turn). The skill tool result alone never confirms.
+      if (/\/loop\s+list/.test(text)) {
+        return hasToolResult('loop-cron-list')
+          ? { content: 'LOOP_DONE' }
+          : { toolCalls: [fakeToolCall('cron_list', {}, 'loop-cron-list')] };
+      }
+      if (/\/loop\s+clear/.test(text)) {
+        if (hasToolResult('loop-cron-delete')) return { content: 'LOOP_DONE' };
+        // The automation store mints the schedule id; reuse the one the
+        // create result printed so the retire targets the live schedule
+        // instead of a fabricated id the store answers 404 for.
+        const createdId = mintedScheduleId(messages, 'loop-cron-create');
+        return {
+          toolCalls: [
+            fakeToolCall(
+              'cron_delete',
+              { id: createdId ?? 'missing-schedule-id' },
+              'loop-cron-delete',
+            ),
+          ],
+        };
+      }
+      return hasToolResult('loop-cron-create')
+        ? { content: 'LOOP_DONE' }
+        : {
+            toolCalls: [
+              fakeToolCall(
+                'cron_create',
+                {
+                  cron: '*/5 * * * *',
+                  prompt: '/loop check the deploy',
+                  recurring: true,
+                  durable: true,
+                },
+                'loop-cron-create',
+              ),
+            ],
+          };
+    });
+  }
+  if (loopFire) {
+    // The /loop scheduled-fire arm: the create turn drives cron_create at
+    // the cron minimum cadence; the scanner then fires the next minute slot
+    // on its own, and the wake pump drives a turn whose latest user text is
+    // the automation framing. Answer that wake round with a terminal marker
+    // and no tools; a /loop clear turn retires the minted schedule.
+    fake = await startFakeOpenAIServer(({ body }) => {
+      // Same block-schema match as the skill arm: cron_create's arm-time
+      // review arrives as a respond_in_schema side query, and only the block
+      // schema may be answered with an allow. One shared decision, this arm's
+      // own call id.
+      const classified = loopClassifierResponse(body, 'loop-fire-classifier');
+      if (classified !== undefined) return classified;
+      if (body['stream'] !== true) return { content: 'fixture' };
+      const messages = Array.isArray(body['messages']) ? body['messages'] : [];
+      const hasToolResult = (callId: string) =>
+        messages.some((message) => {
+          const entry = message as { role?: string; tool_call_id?: string };
+          return entry.role === 'tool' && entry.tool_call_id === callId;
+        });
+      const text = latestClientUserText(messages);
+      // The wake round is the fire's own turn: its latest user text carries
+      // the automation framing header, never a client /loop input. The
+      // scheduled-trigger discrimination lives in the guard, not here, so a
+      // relayed trigger drift reddens the guard while the turn still runs.
+      if (text.includes('Scheduled automation:')) {
+        return { content: loopFireWakeResponse };
+      }
+      if (/\/loop\s+clear/.test(text)) {
+        if (hasToolResult('loop-fire-delete')) {
+          return { content: 'LOOP_FIRE_DONE' };
+        }
+        const createdId = mintedScheduleId(messages, 'loop-fire-create');
+        return {
+          toolCalls: [
+            fakeToolCall(
+              'cron_delete',
+              { id: createdId ?? 'missing-schedule-id' },
+              'loop-fire-delete',
+            ),
+          ],
+        };
+      }
+      return hasToolResult('loop-fire-create')
+        ? { content: 'LOOP_FIRE_DONE' }
+        : {
+            toolCalls: [
+              fakeToolCall(
+                'cron_create',
+                {
+                  cron: '*/1 * * * *',
+                  prompt: loopFirePrompt,
+                  recurring: true,
+                  durable: true,
+                },
+                'loop-fire-create',
+              ),
+            ],
+          };
+    });
+  }
   const fakeBaseUrl = fake?.baseUrl;
-  if (durableFailover && fakeBaseUrl === undefined) {
+  if ((durableFailover || loopSkill || loopFire) && fakeBaseUrl === undefined) {
     throw new Error('Fake model server did not start');
   }
 
   const mysqlPort = await freePort();
   dumpPort = mysqlPort;
   const springPort = await freePort();
-  const harnessPort = await freePort();
-  const brokerPort = await freePort();
+  const springUrl = `http://127.0.0.1:${springPort}`;
+  const harnessHealthFile = path.join(
+    harnessHome,
+    'hosted-harness-health.json',
+  );
+  const replacementHarnessHealthFile = path.join(
+    replacementHarnessHome,
+    'hosted-harness-health.json',
+  );
+  const readHostedHarnessHealth = (
+    filePath: string,
+  ): {
+    format?: unknown;
+    bootId?: unknown;
+    state?: unknown;
+    pollStatus?: unknown;
+    updatedAt?: unknown;
+  } | null => {
+    try {
+      const parsed = JSON.parse(readFileSync(filePath, 'utf8')) as Record<
+        string,
+        unknown
+      >;
+      if (parsed['format'] !== 'qwen-hosted-harness-health/1') {
+        return null;
+      }
+      return parsed;
+    } catch {
+      return null;
+    }
+  };
   // C1/C2 replace the Harness's Session Store reply/write after the
   // payable checkpoint, so the store URL the control plane advertises
   // must point at this proxy from the first load onward. Other arms keep
@@ -2949,12 +3360,9 @@ try {
     approvalFault === 'terminal-reply-lost' ||
     approvalFault === 'terminal-write-failed'
   ) {
-    storeFaultProxy = await startStoreFaultProxy(
-      `http://127.0.0.1:${springPort}`,
-    );
+    storeFaultProxy = await startStoreFaultProxy(springUrl);
   }
-  const sessionStoreUrl =
-    storeFaultProxy?.baseUrl ?? `http://127.0.0.1:${springPort}`;
+  const sessionStoreUrl = storeFaultProxy?.baseUrl ?? springUrl;
 
   const initialized = spawnSync(
     mysqld,
@@ -3035,14 +3443,14 @@ try {
         QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT:
           verificationMode === 'expiry' ? '30s' : '5m',
         QWEN_MANAGED_AGENT_CAPABILITY_DIGEST: capabilityDigest,
-        QWEN_MANAGED_AGENT_HARNESS_BASE_URL: `http://127.0.0.1:${harnessPort}`,
         QWEN_MANAGED_AGENT_HARNESS_ENABLED: 'true',
         QWEN_MANAGED_AGENT_HARNESS_REQUEST_TIMEOUT: '120s',
         QWEN_MANAGED_AGENT_HARNESS_TOKEN: harnessToken,
-        // Trusted reboot recovery stays pinned off in every runner mode;
-        // durable local process follows runtimeTakeover. Both pins keep each
-        // mode's previously verified behavior and keep the runner starting
-        // off Linux.
+        QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY: sessionStoreBindingKey,
+        MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true',
+        MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE:
+          'readinessState,db,harnessContract',
+        // Failover replaces processes on the same boot.
         QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
         ...(registerStorage
           ? {
@@ -3052,6 +3460,16 @@ try {
           : {}),
         QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER: trustedActorHeader,
         QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED: 'true',
+        ...(loopSkill || loopFire
+          ? {
+              QWEN_MANAGED_AGENT_DEFINITION_TOOL_PROFILES:
+                'hosted-workspace-files/4',
+            }
+          : {}),
+        // The fire arm waits for a real minute-boundary slot; a 1s scan
+        // delay keeps the tick from adding its default 10s on top. The
+        // cadence itself stays the cron minimum (D2: no clock shortcut).
+        ...(loopFire ? { QWEN_MANAGED_AGENT_AUTOMATION_SCAN_DELAY: '1s' } : {}),
         ...(commandRewriteRecovery
           ? commandRewriteSpringEnvironment(
               commandRewriteCgroupRoot!,
@@ -3059,14 +3477,8 @@ try {
               commandRewriteExtensionCache,
             )
           : {}),
-        ...(runtimeTakeover
-          ? {
-              QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
-                process.platform === 'linux' ? 'true' : 'false',
-            }
-          : {
-              QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS: 'false',
-            }),
+        QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
+          String(durableLocalProcess),
         ...(durableFailover
           ? {
               QWEN_MANAGED_AGENT_DISPATCH_LEASE_DURATION: '2s',
@@ -3077,7 +3489,6 @@ try {
               QWEN_MANAGED_AGENT_SESSION_STORE_WRITER_LEASE_DURATION: '5s',
               QWEN_MANAGED_AGENT_WORKSPACE_ID: workspaceId,
               QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
-              QWEN_MANAGED_AGENT_RUNTIME_BROKER_PORT: String(brokerPort),
               QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: brokerToken,
               QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY: credentialKey,
               QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID: 'e2e-local-v1',
@@ -3088,7 +3499,6 @@ try {
             }
           : {
               QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
-              QWEN_MANAGED_AGENT_RUNTIME_BROKER_PORT: String(brokerPort),
               QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: brokerToken,
               QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY: credentialKey,
               QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID: 'e2e-local-v1',
@@ -3106,11 +3516,10 @@ try {
     },
     'Spring Managed Agent Server',
   );
-  const springUrl = `http://127.0.0.1:${springPort}`;
   await waitUntil(
     'Spring Managed Agent Server',
     async () => {
-      const response = await fetch(`${springUrl}/actuator/health`);
+      const response = await fetch(`${springUrl}/actuator/health/liveness`);
       return response.ok;
     },
     60_000,
@@ -3172,9 +3581,7 @@ try {
       )
     : undefined;
   if (inflightFailover) {
-    heldStartProxy = await startHeldExecutionStartProxy(
-      `http://127.0.0.1:${brokerPort}`,
-    );
+    heldStartProxy = await startHeldExecutionStartProxy(springUrl);
   }
 
   const harness = start(
@@ -3184,16 +3591,12 @@ try {
       'serve',
       '--profile',
       'hosted-harness',
-      '--port',
-      String(harnessPort),
-      '--hostname',
-      '127.0.0.1',
       '--require-auth',
       '--no-web',
       '--workspace',
       workspace,
       '--managed-runtime-broker-url',
-      heldStartProxy?.baseUrl ?? `http://127.0.0.1:${brokerPort}`,
+      heldStartProxy?.baseUrl ?? springUrl,
       // Joined form: a base64url token can start with '-', which argv
       // would otherwise parse as another flag.
       `--managed-runtime-broker-token=${brokerToken}`,
@@ -3207,8 +3610,11 @@ try {
         QWEN_HOME: path.join(harnessHome, '.qwen'),
         QWEN_CODE_TRUSTED_FOLDERS_PATH: trustedFolders,
         QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: capabilityDigest,
+        QWEN_HOSTED_HARNESS_HEALTH_FILE: harnessHealthFile,
+        QWEN_HOSTED_HARNESS_INSTANCE_ID: 'e2e-harness',
+        QWEN_MANAGED_HARNESS_WORK_URL: springUrl,
         QWEN_SERVER_TOKEN: harnessToken,
-        ...(durableFailover
+        ...(durableFailover || loopSkill || loopFire
           ? {
               OPENAI_API_KEY: 'fake-key',
               OPENAI_BASE_URL: fakeBaseUrl,
@@ -3217,8 +3623,7 @@ try {
             }
           : {}),
         QWEN_RUNTIME_BROKER_TOKEN: brokerToken,
-        QWEN_RUNTIME_BROKER_URL:
-          heldStartProxy?.baseUrl ?? `http://127.0.0.1:${brokerPort}`,
+        QWEN_RUNTIME_BROKER_URL: heldStartProxy?.baseUrl ?? springUrl,
       },
     },
     hostedHarnessLabel,
@@ -3226,17 +3631,561 @@ try {
   await waitUntil(
     'Hosted Harness',
     async () => {
-      const response = await fetch(
-        `http://127.0.0.1:${harnessPort}/health?deep=1`,
-        {
-          headers: { authorization: `Bearer ${harnessToken}` },
-        },
-      );
-      return response.ok;
+      const health = readHostedHarnessHealth(harnessHealthFile);
+      if (health?.state !== 'ACCEPTING' || health.pollStatus !== 'ok') {
+        return false;
+      }
+      const readiness = await fetch(`${springUrl}/actuator/health/readiness`);
+      return readiness.ok;
     },
     60_000,
     harness,
   );
+
+  if (loopSkill) {
+    // The managed /loop skill model-turn arm. A creator-bearing definition
+    // (files/4) makes the Java admission inject the committed cron loop sidecar
+    // into the Session catalog. The Session-create body carries a caller `loop`
+    // import whose body is the verbatim bundled reference, so admission's
+    // replace path runs as in a real creation: the caller entry is removed and
+    // its invocable flags move onto the variant. The import's description is a
+    // marker the arm asserts is gone, attesting the replace path ran. The
+    // client-initiated skill call loads the variant body before the model's
+    // first round, and the scripted model drives the real cron tools
+    // (create -> list -> clear). The model is fake, but the skill loading and
+    // tool execution run through the full managed pipeline.
+    const contractsDir = path.join(
+      root,
+      'packages/core/src/managed-runtime/contracts',
+    );
+    const readSidecar = (variant: string) =>
+      JSON.parse(
+        readFileSync(
+          path.join(contractsDir, `managed-loop-skill-${variant}.json`),
+          'utf8',
+        ),
+      ) as { description?: string; body: string };
+    const bundledLoopImport = readSidecar('bundled-body');
+    // The caller import's body is the verbatim bundled reference (the exact
+    // bytes isBundledLoop matches, so admission takes the replace path). Its
+    // description carries a marker instead of the bundled prose: the replace
+    // path swaps in the server variant's own description, so the marker leaves
+    // the catalog; a preserve branch would keep the caller entry and its
+    // marker. A second, non-loop probe skill carries another marker the server
+    // does not rewrite: its presence proves caller skills reached admission,
+    // so the loop marker's absence attests the replace path ran rather than
+    // caller skills never arriving. assertCallerImportReplaced checks both.
+    const callerImportMarker = 'CALLER-LOOP-IMPORT-MARKER';
+    const callerProbeMarker = 'CALLER-PROBE-SKILL-MARKER';
+    const definitionResponse = await fetch(`${springUrl}/v1/agents`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'idempotency-key': `loop-skill-definition-${Date.now()}`,
+        ...tenantHeaders(tenant),
+      },
+      body: JSON.stringify({
+        model: {},
+        instructions: '',
+        tools: [
+          { type: 'hosted_profile', profile: 'hosted-workspace-files/4' },
+        ],
+        permission_policy: {},
+      }),
+    });
+    if (definitionResponse.status !== 202) {
+      throw new Error(
+        `Loop skill definition create returned ${definitionResponse.status}: ${await definitionResponse.text()}`,
+      );
+    }
+    const definition = (await definitionResponse.json()) as { id: string };
+    const loopCreate = await fetch(`${springUrl}/v1/agents/sessions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'idempotency-key': `loop-skill-create-${Date.now()}`,
+        ...tenantHeaders(tenant),
+      },
+      body: JSON.stringify({
+        agent_id: definition.id,
+        input: [{ type: 'text', text: '/loop 5m check the deploy' }],
+        workspace: { workspace_id: boundWorkspaceId },
+        skills: [
+          {
+            name: 'loop',
+            description: callerImportMarker,
+            body: bundledLoopImport.body,
+            model_invocable: true,
+            user_invocable: true,
+          },
+          {
+            name: 'loopprobe',
+            description: callerProbeMarker,
+            body: 'Probe skill: attests caller skills reached admission.',
+            model_invocable: true,
+            user_invocable: true,
+          },
+        ],
+        metadata: { title: 'Managed /loop skill model-turn E2E' },
+      }),
+    });
+    if (loopCreate.status !== 202) {
+      throw new Error(
+        `Loop skill Session create returned ${loopCreate.status}: ${await loopCreate.text()}`,
+      );
+    }
+    const loopSession = (await loopCreate.json()) as { id: string };
+    const created = await waitForTerminal(
+      springUrl,
+      tenant,
+      loopSession.id,
+      0,
+      harness,
+      120_000,
+    );
+    const sendLoopInput = async (text: string, after: number) => {
+      const response = await fetch(
+        `${springUrl}/v1/agents/sessions/${loopSession.id}/events`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'idempotency-key': `loop-skill-${text.replace(/\W+/g, '-')}-${Date.now()}`,
+            ...tenantHeaders(tenant),
+          },
+          body: JSON.stringify({
+            type: 'agent.session.input.message',
+            input: [{ type: 'text', text }],
+          }),
+        },
+      );
+      if (response.status !== 202) {
+        throw new Error(
+          `Loop skill input returned ${response.status}: ${await response.text()}`,
+        );
+      }
+      return waitForTerminal(
+        springUrl,
+        tenant,
+        loopSession.id,
+        after,
+        harness,
+        120_000,
+      );
+    };
+    const listed = await sendLoopInput('/loop list', created.lastSequence);
+    const cleared = await sendLoopInput('/loop clear', listed.lastSequence);
+
+    // waitForTerminal resolves on any terminal event, turn.failed included;
+    // each /loop turn must settle as exactly one turn.completed, or the arm
+    // would attest a lifecycle for a turn the server recorded as failed.
+    for (const [label, turn] of [
+      ['create', created],
+      ['list', listed],
+      ['clear', cleared],
+    ] as const) {
+      const terminals = turn.events.filter((event) => event.terminal);
+      if (terminals.length !== 1 || terminals[0].type !== 'turn.completed') {
+        throw new Error(
+          `Loop-skill ${label} turn ended with ${JSON.stringify(terminals.map((event) => event.type))}`,
+        );
+      }
+    }
+
+    const loopRequests = (fake?.requests ?? []).filter(
+      (request) => request.body['stream'] === true,
+    );
+    // The skill body must reach the model before its first round, in the
+    // Skill tool result — not merely surface in some later round's history.
+    // Discriminate the cron sidecar from the union one with phrases verified
+    // against the committed assets: 'requires a fixed interval' is cron-only,
+    // 'LoopWakeup' is absent from cron but present in union/wakeup/bundled.
+    const cronOnlyPhrase = 'requires a fixed interval';
+    const unionMarker = 'LoopWakeup';
+    const cronBody = readSidecar('cron').body;
+    const unionBody = readSidecar('union').body;
+    if (
+      !cronBody.includes(cronOnlyPhrase) ||
+      unionBody.includes(cronOnlyPhrase) ||
+      cronBody.includes(unionMarker) ||
+      !unionBody.includes(unionMarker)
+    ) {
+      throw new Error(
+        'Loop sidecar discriminators drifted; update the loop-skill arm',
+      );
+    }
+    const firstRoundMessages = (
+      Array.isArray(loopRequests[0]?.body['messages'])
+        ? loopRequests[0].body['messages']
+        : []
+    ) as { role?: string }[];
+    // Bidirectional replace-path attestation: the loop import's marker must be
+    // gone (replaced by the server variant) while the probe skill's marker
+    // remains (caller skills reached admission). See assertCallerImportReplaced.
+    assertCallerImportReplaced(
+      firstRoundMessages,
+      callerImportMarker,
+      callerProbeMarker,
+    );
+    if (
+      JSON.stringify(firstRoundMessages).includes('defaults to session-only')
+    ) {
+      throw new Error(
+        'Model received the local bundled loop body, not the Managed variant',
+      );
+    }
+    const skillBodyMessage = firstRoundMessages.find(
+      (message) =>
+        message.role === 'tool' &&
+        JSON.stringify(message).includes(cronOnlyPhrase),
+    );
+    if (!skillBodyMessage) {
+      throw new Error(
+        'Managed cron loop body did not reach the model before its first round',
+      );
+    }
+    if (JSON.stringify(skillBodyMessage).includes(unionMarker)) {
+      throw new Error(
+        'Model received the union loop body, not the cron variant',
+      );
+    }
+    // The cron tools are native harness tools (not broker-mediated), so their
+    // execution is witnessed by the tool results reaching the model, not by
+    // ma_tool_execution. Match the structured call ids: 'loop-cron-create' is
+    // a prefix of the delete fixture's 'loop-cron-created' argument, so a
+    // substring match could witness the create from the delete's error text.
+    // The created schedule's prompt must echo back in the cron_list result —
+    // proving create -> list lifecycle, not just that the model emitted calls.
+    const loopToolResults = loopRequests.flatMap((request) =>
+      (Array.isArray(request.body['messages'])
+        ? request.body['messages']
+        : []
+      ).filter((message) => (message as { role?: string }).role === 'tool'),
+    );
+    const toolResultFor = (callId: string) =>
+      loopToolResults.find(
+        (message) =>
+          (message as { tool_call_id?: string }).tool_call_id === callId,
+      );
+    const calledIds = new Set(
+      loopRequests.flatMap((request) =>
+        (Array.isArray(request.body['messages'])
+          ? request.body['messages']
+          : []
+        )
+          .filter(
+            (message) => (message as { role?: string }).role === 'assistant',
+          )
+          .flatMap(
+            (message) =>
+              (message as { tool_calls?: { id?: string }[] }).tool_calls ?? [],
+          )
+          .map((call) => call.id),
+      ),
+    );
+    const cronCallIds = [
+      'loop-cron-create',
+      'loop-cron-list',
+      'loop-cron-delete',
+    ];
+    for (const callId of cronCallIds) {
+      if (!calledIds.has(callId)) {
+        throw new Error(`Cron tool ${callId} was never called`);
+      }
+      if (!toolResultFor(callId)) {
+        throw new Error(`Cron tool ${callId} produced no tool result`);
+      }
+    }
+    const createResult = toolResultFor('loop-cron-create');
+    const listResult = toolResultFor('loop-cron-list');
+    if (!JSON.stringify(listResult ?? {}).includes('/loop check the deploy')) {
+      throw new Error(
+        `cron_list did not echo the created schedule; create -> list lifecycle not witnessed. createResult=${JSON.stringify(createResult ?? {}).slice(0, 800)} listResult=${JSON.stringify(listResult ?? {}).slice(0, 800)}`,
+      );
+    }
+    // The clear leg must retire the schedule the store actually minted:
+    // cron_create prints its id, and a successful retire answers
+    // "Retired cron schedule <id>." — a 404 automation_not_found result would
+    // satisfy a mere presence check while the automation stays live.
+    const createdScheduleId = /asch_[0-9a-f]{32}/.exec(
+      JSON.stringify(createResult ?? {}),
+    )?.[0];
+    if (!createdScheduleId) {
+      throw new Error(
+        `cron_create printed no automation id; createResult=${JSON.stringify(createResult ?? {}).slice(0, 800)}`,
+      );
+    }
+    const deleteResult = toolResultFor('loop-cron-delete');
+    if (
+      !JSON.stringify(deleteResult ?? {}).includes(
+        `Retired cron schedule ${createdScheduleId}.`,
+      )
+    ) {
+      throw new Error(
+        `cron_delete did not retire ${createdScheduleId}; deleteResult=${JSON.stringify(deleteResult ?? {}).slice(0, 800)}`,
+      );
+    }
+    resultJson = JSON.stringify(
+      {
+        mode: 'loop-skill',
+        sessionId: loopSession.id,
+        definitionId: definition.id,
+        modelRounds: loopRequests.length,
+        // The three witnessed calls, not a cumulative tool-message count:
+        // chat-completions bodies repeat every prior result, so the flattened
+        // length grows with the round count instead of the executions.
+        cronToolResults: cronCallIds.filter(
+          (callId) => toolResultFor(callId) !== undefined,
+        ).length,
+        managedSkillBody: true,
+        cronCreate: true,
+        cronList: true,
+        cronDelete: true,
+      },
+      null,
+      2,
+    );
+  }
+
+  if (loopFire) {
+    // The managed /loop scheduled-fire arm. The create turn drives
+    // cron_create at the cron minimum cadence (*/1), then the runner sends
+    // no further input: the Java scanner must claim the armed definition,
+    // fire the next minute slot through the Harness relay, and the wake pump
+    // must drive a model turn whose framing names that occurrence. The
+    // ledger's fired row and the model round are tied to one occurrence by
+    // assertScheduledFireWitness; a /loop clear turn then retires the
+    // schedule so no live every-minute definition survives the arm.
+    const fireDefinitionResponse = await fetch(`${springUrl}/v1/agents`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'idempotency-key': `loop-fire-definition-${Date.now()}`,
+        ...tenantHeaders(tenant),
+      },
+      body: JSON.stringify({
+        model: {},
+        instructions: '',
+        tools: [
+          { type: 'hosted_profile', profile: 'hosted-workspace-files/4' },
+        ],
+        permission_policy: {},
+      }),
+    });
+    if (fireDefinitionResponse.status !== 202) {
+      throw new Error(
+        `Loop fire definition create returned ${fireDefinitionResponse.status}: ${await fireDefinitionResponse.text()}`,
+      );
+    }
+    const fireDefinition = (await fireDefinitionResponse.json()) as {
+      id: string;
+    };
+    // No caller skills: files/4 admission injects the variant
+    // unconditionally, and the replace path already has its bidirectional
+    // attestation in the skill arm (design D4).
+    const fireCreate = await fetch(`${springUrl}/v1/agents/sessions`, {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'idempotency-key': `loop-fire-create-${Date.now()}`,
+        ...tenantHeaders(tenant),
+      },
+      body: JSON.stringify({
+        agent_id: fireDefinition.id,
+        input: [{ type: 'text', text: `/loop 1m ${loopFirePrompt}` }],
+        workspace: { workspace_id: boundWorkspaceId },
+        metadata: { title: 'Managed /loop scheduled-fire E2E' },
+      }),
+    });
+    if (fireCreate.status !== 202) {
+      throw new Error(
+        `Loop fire Session create returned ${fireCreate.status}: ${await fireCreate.text()}`,
+      );
+    }
+    const fireSession = (await fireCreate.json()) as { id: string };
+    const fireCreated = await waitForTerminal(
+      springUrl,
+      tenant,
+      fireSession.id,
+      0,
+      harness,
+      120_000,
+    );
+    const sendFireInput = async (text: string, after: number) => {
+      const response = await fetch(
+        `${springUrl}/v1/agents/sessions/${fireSession.id}/events`,
+        {
+          method: 'POST',
+          headers: {
+            'content-type': 'application/json',
+            'idempotency-key': `loop-fire-${text.replace(/\W+/g, '-')}-${Date.now()}`,
+            ...tenantHeaders(tenant),
+          },
+          body: JSON.stringify({
+            type: 'agent.session.input.message',
+            input: [{ type: 'text', text }],
+          }),
+        },
+      );
+      if (response.status !== 202) {
+        throw new Error(
+          `Loop fire input returned ${response.status}: ${await response.text()}`,
+        );
+      }
+      return waitForTerminal(
+        springUrl,
+        tenant,
+        fireSession.id,
+        after,
+        harness,
+        120_000,
+      );
+    };
+    const streamedRounds = () =>
+      (fake?.requests ?? []).filter(
+        (request) => request.body['stream'] === true,
+      );
+    const latestUserText = (request: { body: Record<string, unknown> }) =>
+      latestClientUserText(request.body['messages']);
+    // The create turn's rounds are exactly those whose latest user text is
+    // the /loop input (the wake round's latest user text is the framing, so
+    // it never joins this set — the negative below is race-free). None of
+    // them may carry the automation framing: the fire round must be new.
+    const createRounds = streamedRounds().filter((request) =>
+      latestUserText(request).includes('/loop 1m'),
+    );
+    if (createRounds.length === 0) {
+      throw new Error('No model round ran the /loop create input');
+    }
+    for (const request of createRounds) {
+      if (
+        JSON.stringify(request.body['messages']).includes(
+          'Scheduled automation:',
+        )
+      ) {
+        throw new Error(
+          'A create-turn round already carried the automation framing; the fire round is not new',
+        );
+      }
+    }
+    const fireToolResult = (callId: string) =>
+      streamedRounds()
+        .flatMap((request) =>
+          Array.isArray(request.body['messages'])
+            ? request.body['messages']
+            : [],
+        )
+        .find(
+          (message) =>
+            (message as { role?: string }).role === 'tool' &&
+            (message as { tool_call_id?: string }).tool_call_id === callId,
+        );
+    const fireCreateResult = fireToolResult('loop-fire-create');
+    const fireScheduleId = /asch_[0-9a-f]{32}/.exec(
+      JSON.stringify(fireCreateResult ?? {}),
+    )?.[0];
+    if (!fireScheduleId) {
+      throw new Error(
+        `cron_create printed no automation id; createResult=${JSON.stringify(fireCreateResult ?? {}).slice(0, 800)}`,
+      );
+    }
+    // No client input from here: the scanner's fire must drive a wake turn on
+    // its own. A harness-driven wake turn does not ride the public turn event
+    // stream — that stream is written by the control plane's dispatched-turn
+    // pipeline — so its public lifecycle is the automation run mirror, whose
+    // state settles from the wake turn's own committed result. The wake is
+    // therefore witnessed on the runs route: an occurrence the scanner fired,
+    // settled completed. The budget covers the worst-case minute-boundary
+    // wait plus the 1s tick, the relay and the turn (design D2).
+    let fireRuns: Record<string, unknown>[] = [];
+    let firedRun: Record<string, unknown> | undefined;
+    await waitUntil(
+      'Scheduled fire ledger row',
+      async () => {
+        const page = await fetchJson<PublicList<Record<string, unknown>>>(
+          `${springUrl}/v1/agent-automations/${fireScheduleId}/runs?limit=100`,
+          { headers: tenantHeaders(tenant) },
+        );
+        fireRuns = page.data;
+        firedRun = fireRuns.find(
+          (row) =>
+            row['trigger'] === 'scheduled' &&
+            row['outcome'] === 'fired' &&
+            row['state'] === 'completed',
+        );
+        return firedRun !== undefined;
+      },
+      150_000,
+      harness,
+    );
+    // The fire's prompt must have reached the model in a round whose latest
+    // user text is the automation framing — the wake turn the completed
+    // occurrence settles. The fake model answers that round with the wake
+    // marker and no tools, so the completed run proves the marker answer ran.
+    const wakeRequest = streamedRounds().find((request) =>
+      latestUserText(request).includes('Scheduled automation:'),
+    );
+    if (!wakeRequest) {
+      throw new Error('No model round carried the automation framing');
+    }
+    const wakeFraming = latestUserText(wakeRequest);
+    if (!wakeFraming.includes(loopFirePrompt)) {
+      throw new Error(
+        `The fire's prompt never reached the model; framing=${wakeFraming.slice(0, 1500)}`,
+      );
+    }
+    const { occurrenceKey } = assertScheduledFireWitness(
+      fireRuns,
+      wakeFraming,
+      fireScheduleId,
+    );
+    // The clear leg is a client turn: it rides the public event stream (the
+    // wake turn added none), and its terminal proves the schedule stays
+    // cancellable after a fire.
+    const fireCleared = await sendFireInput(
+      '/loop clear',
+      fireCreated.lastSequence,
+    );
+    for (const [label, turn] of [
+      ['create', fireCreated],
+      ['clear', fireCleared],
+    ] as const) {
+      const terminals = turn.events.filter((event) => event.terminal);
+      if (terminals.length !== 1 || terminals[0].type !== 'turn.completed') {
+        throw new Error(
+          `Loop-fire ${label} turn ended with ${JSON.stringify(terminals.map((event) => event.type))}`,
+        );
+      }
+    }
+    const fireDeleteResult = fireToolResult('loop-fire-delete');
+    if (
+      !JSON.stringify(fireDeleteResult ?? {}).includes(
+        `Retired cron schedule ${fireScheduleId}.`,
+      )
+    ) {
+      throw new Error(
+        `cron_delete did not retire ${fireScheduleId}; deleteResult=${JSON.stringify(fireDeleteResult ?? {}).slice(0, 800)}`,
+      );
+    }
+    resultJson = JSON.stringify(
+      {
+        mode: 'loop-fire',
+        sessionId: fireSession.id,
+        definitionId: fireDefinition.id,
+        scheduleId: fireScheduleId,
+        occurrenceKey,
+        fireTrigger: firedRun?.['trigger'],
+        fireOutcome: firedRun?.['outcome'],
+        fireState: firedRun?.['state'],
+        scheduledFire: true,
+        wakeModelRound: true,
+        cronDelete: true,
+        modelRounds: streamedRounds().length,
+      },
+      null,
+      2,
+    );
+  }
 
   if (durableFailover) {
     const createResponse = await fetch(`${springUrl}/v1/agents/sessions`, {
@@ -3461,7 +4410,7 @@ try {
       );
       const privateHead = runMysql(
         mysqlPort,
-        `SELECT storage_version, latest_checkpoint_resource_id FROM qwen_managed_agent.ma_session_head WHERE tenant_id=${sqlString(tenant)} AND session_id=${sqlString(session.id)}`,
+        `SELECT has_activity_diagnostics, latest_checkpoint_resource_id FROM qwen_managed_agent.ma_session_head WHERE tenant_id=${sqlString(tenant)} AND session_id=${sqlString(session.id)}`,
       ).split('\t');
       const checkpoint = JSON.parse(
         runMysql(
@@ -3470,7 +4419,7 @@ try {
         ),
       );
       if (
-        privateHead[0] !== '4' ||
+        privateHead[0] !== '1' ||
         checkpoint.continuation?.phase !== 'await_action' ||
         checkpoint.approval?.requestId !== originalApprovalId
       ) {
@@ -3497,7 +4446,7 @@ try {
         options: originalApprovalOptions,
         plan: originalApprovalPlan,
         originalRuntime: runtime,
-        storageVersion: Number(privateHead[0]),
+        activityDiagnostics: privateHead[0] === '1',
         checkpointPhase: checkpoint.continuation.phase,
         executionCount,
         physicalFileExists: existsSync(inflightSideEffect),
@@ -3557,6 +4506,7 @@ try {
         // projection is observed (R1-2).
         b2LiveCapture = readPublicSse(springUrl, session.id, {
           tenantId: tenant,
+          headers: { [trustedActorHeader]: trustedActor },
           after: 0,
           until: (events) => events.some((event) => event.terminal),
           timeoutMs: 240_000,
@@ -3688,16 +4638,15 @@ try {
         'Spring Managed Agent Server (original)',
       );
     } else if (frozenControlPlane) {
-      // Unlike --freeze, the former Spring survives too: no Workspace is
-      // bound, so no Runtime reclaim needs its death. Its claim is the stale
-      // authority the wake must not be able to use.
+      // Neither process needs to release a Workspace binding in this arm.
+      // The model prefix was published after the Turn moved to the Harness.
       formerDispatchOwner = runMysql(
         mysqlPort,
         `SELECT dispatch_owner FROM qwen_managed_agent.ma_turn WHERE ${sessionFilter}`,
       );
-      if (!/^[0-9a-f-]{36}$/.test(formerDispatchOwner)) {
+      if (formerDispatchOwner !== `harness:${firstBootId}`) {
         throw new Error(
-          `The original control plane held no dispatch claim to freeze: owner=${formerDispatchOwner || 'none'}`,
+          `The original Harness did not hold the Turn at the freeze: owner=${formerDispatchOwner || 'none'}`,
         );
       }
       const formerPair = [
@@ -3746,7 +4695,8 @@ try {
     } else {
       await Promise.all([
         crashChild(harness.child, `${hostedHarnessLabel} (original)`),
-        inflightFailover || continuationFailover
+        // A replacement Broker can adopt the registered worker if it survives.
+        durableLocalProcess
           ? crashProcess(spring.child, 'Spring Managed Agent Server (original)')
           : crashChild(spring.child, 'Spring Managed Agent Server (original)'),
       ]);
@@ -3761,7 +4711,10 @@ try {
       // scrapped like any dead owner's.
       rmSync(harnessHome, { recursive: true, force: true });
     }
-    if (!harnessOnly && !frozenControlPlane) {
+    if (!harnessOnly && !frozenControlPlane && !durableLocalProcess) {
+      // A durably registered worker survives this crash with its HOME under
+      // runtimeHome; scrapping the tree now would strand the adopted worker
+      // on a missing QWEN_HOME. Teardown removes the temporary tree.
       rmSync(runtimeHome, { recursive: true, force: true });
     }
     await waitUntil(
@@ -3789,15 +4742,12 @@ try {
 
     let replacementSpring: typeof spring;
     let replacementSpringUrl: string;
-    let replacementHarnessPort: number;
     let replacementBrokerUrl: string;
     if (harnessOnly) {
-      // The live Spring keeps its fixed Harness base URL, so the next
-      // generation must answer on the same port; the same audit selectors
-      // then read the original control plane.
+      // The live control plane stays up and accepts the replacement Harness
+      // over pull scheduling; the same audit selectors read it directly.
       replacementSpring = spring;
       replacementSpringUrl = springUrl;
-      replacementHarnessPort = harnessPort;
       // The two pre-dispatch crash barriers hold the approved execution's
       // :start before the Broker sees it: after-prepare waits for the
       // durable PREPARED row, while after-decision only needs the decision
@@ -3811,13 +4761,13 @@ try {
         approvalFault === 'cleanup-failed'
       ) {
         replacementBrokerProxy = await startHeldExecutionStartProxy(
-          `http://127.0.0.1:${brokerPort}`,
+          springUrl,
           approvalFault !== 'cleanup-failed',
           approvalFault === 'cleanup-failed',
         );
       }
       replacementBrokerUrl =
-        replacementBrokerProxy?.baseUrl ?? `http://127.0.0.1:${brokerPort}`;
+        replacementBrokerProxy?.baseUrl ?? replacementSpringUrl;
     } else {
       // Under --freeze the original Spring is dead, but the frozen Harness
       // still holds the session-store URL the original Spring handed it at
@@ -3826,8 +4776,6 @@ try {
       // a live, fencing control plane instead of a dead socket — otherwise
       // every post-wake assertion would hold by disconnection, not fencing.
       const replacementSpringPort = freeze ? springPort : await freePort();
-      replacementHarnessPort = await freePort();
-      const replacementBrokerPort = await freePort();
       replacementSpringUrl = `http://127.0.0.1:${replacementSpringPort}`;
       replacementSpring = start(
         java,
@@ -3852,10 +4800,14 @@ try {
             QWEN_MANAGED_AGENT_APPROVAL_TIMEOUT:
               verificationMode === 'expiry' ? '30s' : '5m',
             QWEN_MANAGED_AGENT_CAPABILITY_DIGEST: capabilityDigest,
-            QWEN_MANAGED_AGENT_HARNESS_BASE_URL: `http://127.0.0.1:${replacementHarnessPort}`,
             QWEN_MANAGED_AGENT_HARNESS_ENABLED: 'true',
             QWEN_MANAGED_AGENT_HARNESS_REQUEST_TIMEOUT: '120s',
             QWEN_MANAGED_AGENT_HARNESS_TOKEN: harnessToken,
+            QWEN_MANAGED_AGENT_SESSION_STORE_BINDING_KEY:
+              sessionStoreBindingKey,
+            MANAGEMENT_ENDPOINT_HEALTH_PROBES_ENABLED: 'true',
+            MANAGEMENT_ENDPOINT_HEALTH_GROUP_READINESS_INCLUDE:
+              'readinessState,db,harnessContract',
             QWEN_MANAGED_AGENT_RUNTIME_TRUSTED_LOCAL_REBOOT_RECOVERY: 'false',
             ...(registerStorage
               ? {
@@ -3865,14 +4817,8 @@ try {
               : {}),
             QWEN_MANAGED_AGENT_TRUSTED_ACTOR_HEADER: trustedActorHeader,
             QWEN_MANAGED_AGENT_WORKSPACE_FILES_ENABLED: 'true',
-            ...(runtimeTakeover
-              ? {
-                  QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
-                    process.platform === 'linux' ? 'true' : 'false',
-                }
-              : {
-                  QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS: 'false',
-                }),
+            QWEN_MANAGED_AGENT_RUNTIME_DURABLE_LOCAL_PROCESS:
+              String(durableLocalProcess),
             QWEN_MANAGED_AGENT_DISPATCH_LEASE_DURATION: '2s',
             QWEN_MANAGED_AGENT_DISPATCH_LEASE_RENEW_INTERVAL: '500ms',
             QWEN_MANAGED_AGENT_DISPATCH_SCAN_DELAY: '200ms',
@@ -3881,9 +4827,6 @@ try {
             QWEN_MANAGED_AGENT_SESSION_STORE_WRITER_LEASE_DURATION: '5s',
             QWEN_MANAGED_AGENT_WORKSPACE_ID: workspaceId,
             QWEN_MANAGED_AGENT_RUNTIME_BROKER_ENABLED: 'true',
-            QWEN_MANAGED_AGENT_RUNTIME_BROKER_PORT: String(
-              replacementBrokerPort,
-            ),
             QWEN_MANAGED_AGENT_RUNTIME_BROKER_TOKEN: brokerToken,
             QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY: credentialKey,
             QWEN_MANAGED_AGENT_RUNTIME_CREDENTIAL_KEY_ID: 'e2e-local-v1',
@@ -3901,7 +4844,7 @@ try {
         'Replacement Spring Managed Agent Server',
         async () => {
           const response = await fetch(
-            `${replacementSpringUrl}/actuator/health`,
+            `${replacementSpringUrl}/actuator/health/liveness`,
           );
           return response.ok;
         },
@@ -3911,23 +4854,23 @@ try {
 
       if (inflightFailover) {
         replacementBrokerProxy = await startHeldExecutionStartProxy(
-          `http://127.0.0.1:${replacementBrokerPort}`,
+          replacementSpringUrl,
           false,
         );
       }
       replacementBrokerUrl =
-        replacementBrokerProxy?.baseUrl ??
-        `http://127.0.0.1:${replacementBrokerPort}`;
+        replacementBrokerProxy?.baseUrl ?? replacementSpringUrl;
     }
 
-    // Every replacement generation answers on the same port with a fresh
-    // home: the Harness-only model-round arm starts a third one after the
+    // Every replacement generation starts in pull mode with a fresh home:
+    // the Harness-only model-round arm starts a third one after the
     // second dies mid-round.
     const startReplacementHarness = async (
       name: string,
       crashBeforeAssistantCommit = false,
       holdPendingSiblingApproval = false,
     ): Promise<Child> => {
+      rmSync(replacementHarnessHealthFile, { force: true });
       const next = start(
         process.execPath,
         [
@@ -3935,10 +4878,6 @@ try {
           'serve',
           '--profile',
           'hosted-harness',
-          '--port',
-          String(replacementHarnessPort),
-          '--hostname',
-          '127.0.0.1',
           '--require-auth',
           '--no-web',
           '--workspace',
@@ -3960,6 +4899,9 @@ try {
             QWEN_HOME: path.join(replacementHarnessHome, '.qwen'),
             QWEN_CODE_TRUSTED_FOLDERS_PATH: trustedFolders,
             QWEN_HOSTED_HARNESS_CAPABILITY_DIGEST: capabilityDigest,
+            QWEN_HOSTED_HARNESS_HEALTH_FILE: replacementHarnessHealthFile,
+            QWEN_HOSTED_HARNESS_INSTANCE_ID: 'e2e-harness-replacement',
+            QWEN_MANAGED_HARNESS_WORK_URL: replacementSpringUrl,
             QWEN_SERVER_TOKEN: harnessToken,
             OPENAI_API_KEY: 'fake-key',
             OPENAI_BASE_URL: fakeBaseUrl,
@@ -3992,11 +4934,14 @@ try {
       await waitUntil(
         name,
         async () => {
-          const response = await fetch(
-            `http://127.0.0.1:${replacementHarnessPort}/health?deep=1`,
-            { headers: { authorization: `Bearer ${harnessToken}` } },
+          const health = readHostedHarnessHealth(replacementHarnessHealthFile);
+          if (health?.state !== 'ACCEPTING' || health.pollStatus !== 'ok') {
+            return false;
+          }
+          const readiness = await fetch(
+            `${replacementSpringUrl}/actuator/health/readiness`,
           );
-          return response.ok;
+          return readiness.ok;
         },
         60_000,
         next,
@@ -4680,7 +5625,7 @@ try {
           } else {
             await replacementBrokerProxy.close();
             replacementBrokerProxy = undefined;
-            replacementBrokerUrl = `http://127.0.0.1:${brokerPort}`;
+            replacementBrokerUrl = replacementSpringUrl;
           }
         }
         // The crashed generation's disk is scrapped like every replaced
@@ -4954,7 +5899,7 @@ try {
         ] as const) {
           const decisionHex = runMysql(
             mysqlPort,
-            `SELECT HEX(r.inline_bytes) FROM qwen_managed_agent.ma_resource_ref rr JOIN qwen_managed_agent.ma_resource r ON r.resource_key = rr.resource_key WHERE rr.owner_kind='SESSION_RECORD' AND rr.owner_key = (SELECT record_key FROM qwen_managed_agent.ma_session_record WHERE ${sessionFilter} AND record_kind='ACTION' AND action_id=${sqlString(actionId)}) AND r.kind='managed-action-decision'`,
+            `SELECT HEX(r.inline_bytes) FROM qwen_managed_agent.ma_resource_ref rr JOIN qwen_managed_agent.ma_resource r ON r.tenant_id=rr.tenant_id AND r.session_id=rr.session_id AND r.resource_id=rr.resource_id WHERE rr.owner_kind='SESSION_RECORD' AND rr.owner_ref = ${sqlString(identityRef(session.id, 'action', actionId))} AND r.kind='managed-action-decision'`,
           );
           if (!decisionHex || decisionHex === 'NULL')
             throw new Error(`A3 command decision is unavailable: ${actionId}`);
@@ -5152,7 +6097,7 @@ try {
             ? JSON.parse(
                 runMysql(
                   mysqlPort,
-                  `SELECT CONVERT(r.inline_bytes USING utf8mb4) FROM qwen_managed_agent.ma_resource_ref rr JOIN qwen_managed_agent.ma_resource r ON r.resource_key = rr.resource_key WHERE rr.owner_kind='SESSION_RECORD' AND rr.owner_key = (SELECT record_key FROM qwen_managed_agent.ma_session_record WHERE tenant_id=${sqlString(tenant)} AND session_id=${sqlString(session.id)} AND record_kind='ACTION' AND action_id=${sqlString(originalApprovalId!)}) AND r.kind='managed-action-decision'`,
+                  `SELECT CONVERT(r.inline_bytes USING utf8mb4) FROM qwen_managed_agent.ma_resource_ref rr JOIN qwen_managed_agent.ma_resource r ON r.tenant_id=rr.tenant_id AND r.session_id=rr.session_id AND r.resource_id=rr.resource_id WHERE rr.owner_kind='SESSION_RECORD' AND rr.owner_ref = ${sqlString(identityRef(session.id, 'action', originalApprovalId!))} AND r.kind='managed-action-decision'`,
                 ),
               )
             : undefined;
@@ -5174,7 +6119,7 @@ try {
           const siblingDecision = JSON.parse(
             runMysql(
               mysqlPort,
-              `SELECT CONVERT(r.inline_bytes USING utf8mb4) FROM qwen_managed_agent.ma_resource_ref rr JOIN qwen_managed_agent.ma_resource r ON r.resource_key = rr.resource_key WHERE rr.owner_kind='SESSION_RECORD' AND rr.owner_key = (SELECT record_key FROM qwen_managed_agent.ma_session_record WHERE tenant_id=${sqlString(tenant)} AND session_id=${sqlString(session.id)} AND record_kind='ACTION' AND action_id=${sqlString(siblingApprovalId!)}) AND r.kind='managed-action-decision'`,
+              `SELECT CONVERT(r.inline_bytes USING utf8mb4) FROM qwen_managed_agent.ma_resource_ref rr JOIN qwen_managed_agent.ma_resource r ON r.tenant_id=rr.tenant_id AND r.session_id=rr.session_id AND r.resource_id=rr.resource_id WHERE rr.owner_kind='SESSION_RECORD' AND rr.owner_ref = ${sqlString(identityRef(session.id, 'action', siblingApprovalId!))} AND r.kind='managed-action-decision'`,
             ),
           );
           if (
@@ -5721,22 +6666,28 @@ try {
           `SELECT COUNT(*) FROM qwen_managed_agent.ma_session_journal_tx WHERE ${sessionFilter} AND writer_generation < (SELECT writer_generation FROM qwen_managed_agent.ma_session_head WHERE ${sessionFilter})`,
         );
         // Non-vacuity, proven live rather than by signal-existence: the
-        // frozen Harness must stop answering /health now and answer it
-        // again after SIGCONT, or the wake never happened and every
-        // fencing assertion below reports against nothing.
-        const frozenSilent = await fetch(
-          `http://127.0.0.1:${harnessPort}/health`,
-          {
-            headers: { authorization: `Bearer ${harnessToken}` },
-            signal: AbortSignal.timeout(1_000),
-          },
-        ).then(
-          () => false,
-          () => true,
-        );
-        if (!frozenSilent) {
+        // frozen Harness must stop refreshing its 5s health heartbeat before
+        // SIGCONT and advance updatedAt again after SIGCONT, or the wake
+        // never happened and every fencing assertion below reports against
+        // nothing.
+        const frozenHealthBefore = readHostedHarnessHealth(harnessHealthFile);
+        const frozenUpdatedAt =
+          typeof frozenHealthBefore?.updatedAt === 'number'
+            ? frozenHealthBefore.updatedAt
+            : null;
+        if (frozenUpdatedAt === null) {
           throw new Error(
-            'Frozen Harness still answers /health before SIGCONT; the freeze did not take effect',
+            'Frozen Harness health file is missing before SIGCONT',
+          );
+        }
+        const staleGapMs = 5_500 - (Date.now() - frozenUpdatedAt);
+        if (staleGapMs > 0) {
+          await new Promise((resolve) => setTimeout(resolve, staleGapMs));
+        }
+        const frozenHealthCheck = readHostedHarnessHealth(harnessHealthFile);
+        if (frozenHealthCheck?.updatedAt !== frozenUpdatedAt) {
+          throw new Error(
+            'Frozen Harness still refreshes its health file before SIGCONT; the freeze did not take effect',
           );
         }
         if (!processTreeExists(harness.child)) {
@@ -5746,20 +6697,17 @@ try {
         }
         signalProcessTree(harness.child, 'SIGCONT');
         let resumed = false;
-        for (let attempt = 0; attempt < 10 && !resumed; attempt += 1) {
-          resumed = await fetch(`http://127.0.0.1:${harnessPort}/health`, {
-            headers: { authorization: `Bearer ${harnessToken}` },
-            signal: AbortSignal.timeout(1_000),
-          }).then(
-            (response) => response.ok,
-            () => false,
-          );
+        for (let attempt = 0; attempt < 50 && !resumed; attempt += 1) {
+          const afterWake = readHostedHarnessHealth(harnessHealthFile);
+          resumed =
+            typeof afterWake?.updatedAt === 'number' &&
+            afterWake.updatedAt > frozenUpdatedAt;
           if (!resumed)
             await new Promise((resolve) => setTimeout(resolve, 200));
         }
         if (!resumed) {
           throw new Error(
-            'Frozen Harness never resumed /health after SIGCONT; the wake never happened and the fencing assertions would be vacuous',
+            'Frozen Harness never resumed refreshing its health file after SIGCONT; the wake never happened and the fencing assertions would be vacuous',
           );
         }
         await new Promise((resolve) => setTimeout(resolve, 5_000));
@@ -6029,6 +6977,7 @@ try {
         const b2Live = await b2LiveCapture;
         const b2Replay = await readPublicSse(replacementSpringUrl, session.id, {
           tenantId: tenant,
+          headers: { [trustedActorHeader]: trustedActor },
           lastEventId: '0',
           until: (events) => events.some((event) => event.terminal),
           timeoutMs: 60_000,
@@ -6094,7 +7043,7 @@ try {
             // the woken one writes ma_operation too; none of it may land here.
             operations: runMysql(
               mysqlPort,
-              `SELECT HEX(operation_key), operation_kind, state, phase, delivery_state, claim_owner FROM qwen_managed_agent.ma_operation WHERE ${sessionFilter} ORDER BY 1`,
+              `SELECT HEX(operation_ref), operation_kind, state, phase, delivery_state, claim_owner FROM qwen_managed_agent.ma_operation WHERE ${sessionFilter} ORDER BY 1`,
               probeMs,
             ),
             // The head's state, writer, checkpoint and recovery columns. Its
@@ -6102,7 +7051,7 @@ try {
             // activation renewal the live writer journals.
             head: runMysql(
               mysqlPort,
-              `SELECT state, storage_version, writer_generation, HEX(writer_id), HEX(latest_checkpoint_resource_id), compacted_through_revision, recovery_status, recovery_detail_code FROM qwen_managed_agent.ma_session_head WHERE ${sessionFilter}`,
+              `SELECT state, has_activity_diagnostics, writer_generation, HEX(writer_id), HEX(latest_checkpoint_resource_id), compacted_through_revision, recovery_status, recovery_detail_code FROM qwen_managed_agent.ma_session_head WHERE ${sessionFilter}`,
               probeMs,
             ),
             // Every journal transaction except those renewals, by writer
@@ -6155,25 +7104,44 @@ try {
             `The replacement did not move the Session binding: ${beforeWake.session}`,
           );
         }
-        const formerProbes = [
-          [`${springUrl}/actuator/health`, 'former Spring'],
-          [`http://127.0.0.1:${harnessPort}/health`, 'former Harness'],
-        ] as const;
+        const formerSpringHealthUrl = `${springUrl}/actuator/health`;
         const answers = (url: string) =>
           fetch(url, {
-            headers: { authorization: `Bearer ${harnessToken}` },
             signal: AbortSignal.timeout(1_000),
           }).then(
             () => true,
             () => false,
           );
-        // Non-vacuity: alive but silent before SIGCONT, answering after.
-        for (const [url, name] of formerProbes) {
-          if (await answers(url)) {
-            throw new Error(
-              `The ${name} answered before SIGCONT; the freeze did not take effect`,
-            );
-          }
+        // Non-vacuity: former Spring silent on HTTP and former Harness silent
+        // on its 5s health heartbeat before SIGCONT, both resuming after.
+        if (await answers(formerSpringHealthUrl)) {
+          throw new Error(
+            'The former Spring answered before SIGCONT; the freeze did not take effect',
+          );
+        }
+        const frozenHarnessHealth = readHostedHarnessHealth(harnessHealthFile);
+        const frozenHarnessUpdatedAt =
+          typeof frozenHarnessHealth?.updatedAt === 'number'
+            ? frozenHarnessHealth.updatedAt
+            : null;
+        if (frozenHarnessUpdatedAt === null) {
+          throw new Error(
+            'The former Harness health file is missing before SIGCONT',
+          );
+        }
+        const harnessStaleGapMs = 5_500 - (Date.now() - frozenHarnessUpdatedAt);
+        if (harnessStaleGapMs > 0) {
+          await new Promise((resolve) =>
+            setTimeout(resolve, harnessStaleGapMs),
+          );
+        }
+        if (
+          readHostedHarnessHealth(harnessHealthFile)?.updatedAt !==
+          frozenHarnessUpdatedAt
+        ) {
+          throw new Error(
+            'The former Harness refreshed its health file before SIGCONT; the freeze did not take effect',
+          );
         }
         for (const child of frozenChildren) {
           if (!processTreeExists(child.child)) {
@@ -6187,13 +7155,10 @@ try {
             'Frozen control-plane arm lost the Harness home the wake depends on',
           );
         }
-        // The writer axis has its own witness: the woken Harness still holds
-        // its stale writer grant, and only the store's writer-grant check
-        // answers with this refusal. It must not appear before the wake.
-        // After the wake the Harness's whole output is kept, not the log's
-        // rolling tail, so a busy Harness cannot push the refusal out.
+        // The resumed Harness still carries its old placement credential.
+        // Record its entire output after wake so the refusal stays visible.
         const staleWriterRefusal =
-          'The Managed Session writer grant is stale or unavailable';
+          'The writer credential is not valid for this Session';
         if (harness.log().includes(staleWriterRefusal)) {
           throw new Error(
             `The former Harness met the writer fence before the wake:\n${harness.log()}`,
@@ -6207,39 +7172,20 @@ try {
         harness.child.stderr?.on('data', recordSinceWake);
         const staleWriterRefusals = () =>
           harnessOutputSinceWake.split(staleWriterRefusal).length - 1;
-        // The general log names every statement the woken Spring sends, so
-        // a claim UPDATE carrying the former owner id proves the wake really
-        // exercised the stale authority instead of idling past the check.
-        runMysql(mysqlPort, "SET GLOBAL log_output = 'TABLE'");
-        runMysql(mysqlPort, "SET GLOBAL general_log = 'ON'");
-        const wokeAt = runMysql(mysqlPort, 'SELECT NOW(6)');
         const modelRequestsBeforeWake = fake?.requests.length ?? 0;
         for (const child of frozenChildren.splice(0)) {
           signalProcessTree(child.child, 'SIGCONT');
         }
         await waitUntil(
           'Former control plane wake',
-          async () =>
-            (
-              await Promise.all(formerProbes.map(([url]) => answers(url)))
-            ).every(Boolean),
-          30_000,
-          owners,
-        );
-        // The witness is a renewal or retry the woken coordinator still sends
-        // on its stale claim; a coordinator that stopped sending a write it
-        // knows is stale would need another witness, not a skipped one.
-        const staleClaimUpdates = (timeoutMs = 10_000) =>
-          Number(
-            runMysql(
-              mysqlPort,
-              `SELECT COUNT(*) FROM mysql.general_log WHERE event_time >= ${sqlString(wokeAt)} AND command_type = 'Query' AND CONVERT(argument USING utf8mb4) REGEXP 'UPDATE[[:space:]]+ma_turn[[:space:]]' AND CONVERT(argument USING utf8mb4) NOT LIKE '%general_log%' AND LOCATE(${sqlString(formerDispatchOwner)}, CONVERT(argument USING utf8mb4)) > 0`,
-              timeoutMs,
-            ),
-          );
-        await waitUntil(
-          'Woken control plane exercises its stale claim',
-          (remainingMs) => staleClaimUpdates(remainingMs) > 0,
+          async () => {
+            const springAwake = await answers(formerSpringHealthUrl);
+            const afterWake = readHostedHarnessHealth(harnessHealthFile);
+            const harnessAwake =
+              typeof afterWake?.updatedAt === 'number' &&
+              afterWake.updatedAt > frozenHarnessUpdatedAt;
+            return springAwake && harnessAwake;
+          },
           30_000,
           owners,
         );
@@ -6265,16 +7211,6 @@ try {
         const moved = (
           Object.keys(afterWake) as Array<keyof typeof afterWake>
         ).filter((key) => !isDeepStrictEqual(beforeWake[key], afterWake[key]));
-        const staleAttempts = staleClaimUpdates();
-        // Evidence, not a gate: every write the woken Spring sent on the
-        // connections that carried its stale owner id, by statement head.
-        const staleConnectionWrites = runMysql(
-          mysqlPort,
-          `SELECT LEFT(CONVERT(argument USING utf8mb4), 48), COUNT(*) FROM mysql.general_log WHERE event_time >= ${sqlString(wokeAt)} AND command_type = 'Query' AND CONVERT(argument USING utf8mb4) REGEXP '^[[:space:]]*(UPDATE|INSERT|DELETE|REPLACE)' AND thread_id IN (SELECT thread_id FROM (SELECT DISTINCT thread_id FROM mysql.general_log WHERE event_time >= ${sqlString(wokeAt)} AND CONVERT(argument USING utf8mb4) NOT LIKE '%general_log%' AND LOCATE(${sqlString(formerDispatchOwner)}, CONVERT(argument USING utf8mb4)) > 0) AS stale) GROUP BY 1 ORDER BY 1`,
-        )
-          .split('\n')
-          .filter(Boolean);
-        runMysql(mysqlPort, "SET GLOBAL general_log = 'OFF'");
         const awake = await publicTranscript(
           replacementSpringUrl,
           tenant,
@@ -6295,9 +7231,7 @@ try {
           {
             fencedFormerControlPlane: true,
             formerDispatchOwner,
-            staleClaimUpdates: staleAttempts,
             staleWriterRefusals: staleWriterRefusals(),
-            staleConnectionWrites,
             harnessBootId: afterWake.session.split('\t')[0],
             journalHead: afterWake.head,
             staleWriterTx: afterWake.staleWriterTx,
@@ -6736,7 +7670,7 @@ try {
       saveEvidence('summary.json', summary);
       g3SummaryJson = JSON.stringify(summary, null, 2);
     }
-  } else {
+  } else if (!loopSkill && !loopFire) {
     const idempotencyKey = `create-${Date.now()}`;
     const prompt = [
       'Before using any tool, emit the visible text MODEL_READY.',
@@ -6812,12 +7746,9 @@ try {
     if (terminal.event.type !== 'turn.completed') {
       throw new Error(`Managed Turn ended with ${terminal.event.type}`);
     }
-    if (
-      runtimeDelayMs >= modelBeforeRuntimeAssertionDelayMs &&
-      firstModel.event.sequence >= runtimeReady.event.sequence
-    ) {
+    if (runtimeReady.event.sequence >= firstModel.event.sequence) {
       throw new Error(
-        'First model event did not precede Runtime readiness ' +
+        'Runtime readiness did not precede the first model event ' +
           `(firstModelSequence=${firstModel.event.sequence}, ` +
           `runtimeReadySequence=${runtimeReady.event.sequence}, ` +
           `firstModelEventMs=${firstModel.observedAt - requestStartedAt}, ` +
@@ -6937,6 +7868,17 @@ try {
     );
   }
 } finally {
+  try {
+    await stopResources();
+  } catch (error) {
+    failure = error;
+  }
+  cleanTemporaryDirectory(Boolean(failure || receivedSignal));
+  process.removeListener('SIGINT', handleSignal);
+  process.removeListener('SIGTERM', handleSignal);
+}
+
+async function stopResources(): Promise<void> {
   // Abort any pending B2 SSE capture so an early arm failure exits promptly
   // instead of waiting out the capture's budget on an open socket.
   for (const observer of b2SseObservers) observer.controller.abort();
@@ -6976,19 +7918,6 @@ try {
   releaseContinuationHold();
   for (const hold of modelRoundHolds) hold.release();
   await fake?.close();
-  // An interrupt during teardown is a non-pass: the keep switch must still
-  // hold, or a stopped run deletes its own evidence before the post-finally
-  // throw reports it.
-  if (
-    (failure || receivedSignal) &&
-    process.env['QWEN_MANAGED_E2E_KEEP_TMP'] === '1'
-  ) {
-    console.error(`Keeping temporary directory: ${temporary}`);
-  } else {
-    rmSync(temporary, { recursive: true, force: true });
-  }
-  process.removeListener('SIGINT', handleSignal);
-  process.removeListener('SIGTERM', handleSignal);
 }
 
 if (failure) throw failure;

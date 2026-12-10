@@ -13,6 +13,7 @@ import {
   compileManagedExtensionPackage,
   prepareManagedExtensionPackage,
   managedPackageRelativePath,
+  resolveManagedSubagentApprovalMode,
 } from './managed-package.js';
 import { findReleaseAsset } from './github.js';
 
@@ -167,10 +168,10 @@ describe('Managed raw package compiler', () => {
   });
 
   it.each([
-    'allowed-tools: Read',
     'hooks: {PreToolUse: []}',
     'model: large',
     'paths: [src/**]',
+    'arguments: [target]',
   ])(
     'rejects dynamic Skill declarations before static conversion: %s',
     async (declaration) => {
@@ -181,6 +182,207 @@ describe('Managed raw package compiler', () => {
       await expect(
         compileManagedExtensionPackage(root, { target }),
       ).rejects.toThrow('unsupported');
+    },
+  );
+
+  it('compiles allowedTools rules, accepts non-portable local rules, and ignores allowed-tools', async () => {
+    await file(
+      'skills/ops/SKILL.md',
+      [
+        '---',
+        'name: ops',
+        'description: run diagnostics',
+        'allowedTools:',
+        '  - Read',
+        '  - Bash(git status)',
+        '  - Edit(src/**)',
+        '---',
+        'Run diagnostics.',
+      ].join('\n'),
+    );
+    await file(
+      'skills/legacy/SKILL.md',
+      [
+        '---',
+        'name: legacy',
+        'description: legacy frontmatter',
+        'allowed-tools: Read',
+        '---',
+        'Legacy instructions.',
+      ].join('\n'),
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    const byName = new Map(
+      compiled.contributions.skills.map((skill) => [skill.name, skill]),
+    );
+    expect(byName.get('fixture:ops')?.allowedTools).toEqual([
+      'Read',
+      'Bash(git status)',
+      'Edit(src/**)',
+    ]);
+    expect(byName.get('fixture:legacy')?.allowedTools).toBeUndefined();
+  });
+
+  it.each([
+    ['non-array', 'allowedTools: Read'],
+    ['duplicate rule', 'allowedTools:\n  - Read\n  - Read'],
+    ['malformed rule', 'allowedTools:\n  - "Bash(git status"'],
+    ['empty specifier', 'allowedTools:\n  - "Read()"'],
+    ['whitespace-only specifier', 'allowedTools:\n  - "Read( )"'],
+    ['empty shell specifier', 'allowedTools:\n  - "Bash()"'],
+    ['whitespace-only shell specifier', 'allowedTools:\n  - "Bash( )"'],
+    ['unbalanced close paren', 'allowedTools:\n  - "Bash)"'],
+    ['empty rule', 'allowedTools:\n  - ""'],
+    ['untrimmed rule', 'allowedTools:\n  - " Read "'],
+  ])('rejects invalid Skill allowedTools (%s)', async (_label, declaration) => {
+    await file(
+      'skills/invalid/SKILL.md',
+      `---\nname: invalid\ndescription: fixture\n${declaration}\n---\nBody`,
+    );
+    await expect(
+      compileManagedExtensionPackage(root, { target }),
+    ).rejects.toThrow('allowedTools');
+  });
+
+  it('compiles extension subagent approvalMode and resolves parent/policy caps', async () => {
+    await file(
+      'agents/sql-reviewer.md',
+      [
+        '---',
+        'name: sql-reviewer',
+        'description: Review SQL',
+        'approvalMode: default',
+        '---',
+        'Review the supplied SQL and summarize the findings.',
+      ].join('\n'),
+    );
+    await file(
+      'agents/auto-editor.md',
+      [
+        '---',
+        'name: auto-editor',
+        'description: Edit SQL',
+        'approvalMode: auto-edit',
+        '---',
+        'Edit SQL.',
+      ].join('\n'),
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    const byName = new Map(
+      compiled.contributions.agents.map((agent) => [agent.name, agent]),
+    );
+    expect(byName.get('fixture:sql-reviewer')?.approvalMode).toBe('default');
+    expect(byName.get('fixture:auto-editor')?.approvalMode).toBe('auto-edit');
+
+    expect(
+      resolveManagedSubagentApprovalMode('yolo', undefined, 'default'),
+    ).toBe('yolo');
+    expect(
+      resolveManagedSubagentApprovalMode('yolo', 'default', 'default'),
+    ).toBe('default');
+    expect(
+      resolveManagedSubagentApprovalMode('yolo', 'auto-edit', 'default'),
+    ).toBe('default');
+    expect(
+      resolveManagedSubagentApprovalMode('yolo', 'auto-edit', 'auto-edit'),
+    ).toBe('auto-edit');
+    expect(resolveManagedSubagentApprovalMode('default', 'yolo', 'yolo')).toBe(
+      'default',
+    );
+    expect(resolveManagedSubagentApprovalMode('yolo', 'plan', 'yolo')).toBe(
+      'default',
+    );
+  });
+
+  it('rejects invalid subagent approvalMode values at compile time', async () => {
+    await file(
+      'agents/bad.md',
+      [
+        '---',
+        'name: bad',
+        'description: Bad approval mode',
+        'approvalMode: superuser',
+        '---',
+        'Body',
+      ].join('\n'),
+    );
+    await expect(
+      compileManagedExtensionPackage(root, { target }),
+    ).rejects.toThrow('approvalMode: invalid');
+  });
+
+  it('accepts and projects valid subagent maxTurns values', async () => {
+    await file(
+      'agents/bounded-review.md',
+      [
+        '---',
+        'name: bounded-review',
+        'description: Review a workspace using read-only tools.',
+        'maxTurns: 2',
+        '---',
+        'Inspect the requested file and summarize it.',
+      ].join('\n'),
+    );
+    await file(
+      'agents/string-bounded.md',
+      [
+        '---',
+        'name: string-bounded',
+        'description: Review with string maxTurns.',
+        'maxTurns: "64"',
+        '---',
+        'Inspect and summarize.',
+      ].join('\n'),
+    );
+    await file(
+      'agents/unbounded.md',
+      [
+        '---',
+        'name: unbounded',
+        'description: Review without maxTurns.',
+        'maxTurns: ""',
+        '---',
+        'Inspect and summarize.',
+      ].join('\n'),
+    );
+    await file(
+      'agents/null-bounded.md',
+      [
+        '---',
+        'name: null-bounded',
+        'description: Review with a bare maxTurns key.',
+        'maxTurns:',
+        '---',
+        'Inspect and summarize.',
+      ].join('\n'),
+    );
+    const compiled = await compileManagedExtensionPackage(root, { target });
+    const byName = new Map(
+      compiled.contributions.agents.map((agent) => [agent.name, agent]),
+    );
+    expect(byName.get('fixture:bounded-review')?.maxTurns).toBe(2);
+    expect(byName.get('fixture:string-bounded')?.maxTurns).toBe(64);
+    expect(byName.get('fixture:unbounded')).not.toHaveProperty('maxTurns');
+    expect(byName.get('fixture:null-bounded')).not.toHaveProperty('maxTurns');
+  });
+
+  it.each(['0', '-1', '1.5', 'abc', '"   "', 'true', '9007199254740992'])(
+    'rejects invalid subagent maxTurns value %s at compile time',
+    async (rawValue) => {
+      await file(
+        'agents/bad-turns.md',
+        [
+          '---',
+          'name: bad-turns',
+          'description: Invalid maxTurns',
+          `maxTurns: ${rawValue}`,
+          '---',
+          'Body',
+        ].join('\n'),
+      );
+      await expect(
+        compileManagedExtensionPackage(root, { target }),
+      ).rejects.toThrow('agents/bad-turns.md.maxTurns: invalid');
     },
   );
 
@@ -249,6 +451,31 @@ describe('Managed raw package compiler', () => {
     expect(result.packageDigest).toMatch(/^[a-f0-9]{64}$/);
   });
 
+  it('reserves the Python bytecode setting for new archives and reloads existing content', async () => {
+    await file(
+      'qwen-extension.json',
+      JSON.stringify({
+        name: 'fixture',
+        settings: [
+          { name: 'Python bytecode', envVar: 'PYTHONDONTWRITEBYTECODE' },
+        ],
+      }),
+    );
+    const compiled = await compileManagedExtensionPackage(root, {
+      target,
+      resolveRecipes: false,
+    });
+    expect(compiled.contributions.settings[0]?.envVar).toBe(
+      'PYTHONDONTWRITEBYTECODE',
+    );
+    await expect(
+      prepareManagedExtensionPackage(
+        { source: root, type: 'local' },
+        { target, destination: path.join(temporary, 'output') },
+      ),
+    ).rejects.toThrow('setting.envVar: PYTHONDONTWRITEBYTECODE is reserved');
+  });
+
   it('refuses an installed copy without a separately supplied original source', async () => {
     await file('.qwen-extension-install.json', '{}');
     await expect(
@@ -283,5 +510,17 @@ describe('Managed raw package compiler', () => {
     expect(
       findReleaseAsset(assets, { platform: 'linux', arch: 'arm64' }),
     ).toBeUndefined();
+  });
+
+  it('rejects extension packages declaring more than 64 agents at compile time', async () => {
+    for (let i = 0; i < 65; i++) {
+      await file(
+        `agents/agent-${i}.md`,
+        `---\nname: agent-${i}\ndescription: Agent ${i}\napprovalMode: default\n---\nBody`,
+      );
+    }
+    await expect(
+      compileManagedExtensionPackage(root, { target }),
+    ).rejects.toThrow('component catalog limit exceeded');
   });
 });

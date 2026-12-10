@@ -302,8 +302,13 @@ test('Managed progress stays visible through a long transcript and live thought/
   await expect(
     page
       .getByRole('region', { name: 'Managed conversation' })
-      .getByRole('button', { name: 'esc to cancel', exact: true }),
+      .locator('[data-web-shell-composer-submit]'),
   ).toBeEnabled();
+  await expect(
+    page
+      .getByRole('region', { name: 'Managed conversation' })
+      .locator('[data-web-shell-composer-submit]'),
+  ).toHaveAccessibleName('esc to cancel');
   await expect(page.locator('[data-managed-progress]')).toContainText(
     /[1-9]\d*s elapsed/,
   );
@@ -627,7 +632,7 @@ test('Managed cancellation waits for settlement before continuing the same sessi
   await fixture.waitForCurrentStream();
   await page
     .getByRole('region', { name: 'Managed conversation' })
-    .getByRole('button', { name: 'esc to cancel', exact: true })
+    .locator('[data-web-shell-composer-submit]')
     .click();
   await fixture.waitForCurrentStream();
   // waitForCurrentStream can pass on the still-running turn's stale cursor
@@ -696,17 +701,19 @@ test('a permanently failing pending create exposes a discard path @smoke', async
     .click();
 
   await expect(
-    page.getByText('The previous message was not confirmed as submitted', {
-      exact: false,
-    }),
+    page
+      .locator('[data-web-shell-message-list] pre')
+      .filter({ hasText: 'permanent failure' }),
   ).toBeVisible();
   await expect(composer).toHaveAttribute('contenteditable', 'false');
 
+  // Retry alone cannot resolve a permanent failure, so the conversation also
+  // offers Discard: it is the only way back to the single copy of the draft.
   await page.getByRole('button', { name: 'Discard this request' }).click();
   await expect(
-    page.getByText('The previous message was not confirmed as submitted', {
-      exact: false,
-    }),
+    page
+      .locator('[data-web-shell-message-list] pre')
+      .filter({ hasText: 'permanent failure' }),
   ).toBeHidden();
   await expect(composer).toHaveAttribute('contenteditable', 'true');
   await expect(composer).toHaveText('Fragile draft');

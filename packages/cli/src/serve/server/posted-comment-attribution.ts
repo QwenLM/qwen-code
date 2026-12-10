@@ -12,17 +12,18 @@
  * gives the channel one account identity for every local session, so the
  * comment's `user.login` cannot distinguish them. The only per-session,
  * marker-free evidence is the session transcript: a shell tool result that
- * CREATED a comment carries the command and the returned comment id/URL.
+ * CREATED a comment pairs the command with the returned comment id/URL.
  *
  * This module extracts the set of comment identifiers a session posted from
- * its transcript `tool_result` entries. Only creations attribute; reads and
+ * its transcript tool calls and results. Only creations attribute; reads and
  * lists do not, so a session that merely inspected a comment still receives
  * the event. Identifiers are canonical: `ic:<id>` for conversation (issue)
  * comments, `rc:<id>` for inline pull-request review comments.
  */
 
-import { createReadStream } from 'node:fs';
+import fs from 'node:fs';
 import { stat } from 'node:fs/promises';
+import { getSessionTranscriptMaxLineBytes } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 
 /** Canonical identifier for a conversation (issue) comment. */
 export function issueCommentKey(id: string | number): string {
@@ -91,11 +92,21 @@ const QUOTED_GET_VALUE_PATTERN =
  * Drop quoted spans so a creation subcommand or write flag inside a quoted
  * argument is not mistaken for the real command: `grep 'gh pr comment' …` is a
  * read, and `--jq '.[] | .id'` must not fragment the pipeline split below.
- * Best-effort (escaped quotes are not modeled), consistent with the module's
- * best-effort attribution that fails open toward delivery.
+ * Best-effort, consistent with attribution that fails open toward delivery.
  */
 function stripQuotedSpans(command: string): string {
-  return command.replace(/'[^']*'/g, "''").replace(/"[^"]*"/g, '""');
+  return command.replace(
+    /\\[\s\S]|\$'(?:\\[\s\S]|[^'\\])*'|'[^']*'|"(?:\\[\s\S]|[^"\\])*"/g,
+    (span) => (span.startsWith('\\') ? span : span[0] === '"' ? '""' : "''"),
+  );
+}
+
+type ShellQuote = "'" | '"' | "$'";
+
+function shellQuoteAt(text: string, index: number): ShellQuote | null {
+  if (text.startsWith("$'", index)) return "$'";
+  const char = text[index];
+  return char === "'" || char === '"' ? char : null;
 }
 
 /**
@@ -105,15 +116,20 @@ function stripQuotedSpans(command: string): string {
  * fragment) is not a comment. Best-effort, like the quote handling.
  */
 function stripShellComment(segment: string): string {
-  let quote: string | null = null;
+  let quote: ShellQuote | null = null;
   for (let i = 0; i < segment.length; i++) {
     const ch = segment[i]!;
-    if (quote !== null) {
-      if (ch === quote) quote = null;
+    if (ch === '\\' && quote !== "'") {
+      i++;
       continue;
     }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
+    if (quote !== null) {
+      if (ch === quote.at(-1)) quote = null;
+      continue;
+    }
+    quote = shellQuoteAt(segment, i);
+    if (quote !== null) {
+      i += quote.length - 1;
       continue;
     }
     if (ch === '#' && (i === 0 || /\s/.test(segment[i - 1]!))) {
@@ -143,6 +159,8 @@ function isUnescapedWordBoundary(command: string, i: number): boolean {
   return backslashes % 2 === 0;
 }
 
+const HEREDOC_WORD_BOUNDARY = /[ \t\n;|&<>()]/;
+
 /**
  * Remove heredoc bodies before segmentation. A heredoc body is data written to
  * a file/stdin, not shell structure: a quote character in the body (e.g. the
@@ -152,30 +170,46 @@ function isUnescapedWordBoundary(command: string, i: number): boolean {
  * `<<'DELIM'` / `<<"DELIM"` body up to its delimiter line, keeping the command
  * line that carries the redirection and the line boundary after it, so the next
  * command is segmented normally. A herestring (`<<<`) is not a heredoc. The
- * body is stripped only when its delimiter line is actually present; otherwise
- * (an arithmetic `<<` or a malformed heredoc) the text is left for normal
- * processing rather than swallowing the commands that follow. Best-effort,
- * like the quote handling.
+ * body is stripped only when its delimiter line is actually present. An open
+ * heredoc or quote means the caller has not found a complete command boundary.
  */
-function stripHeredocBodies(command: string): string {
-  // Shell removes a backslash-newline line continuation before parsing, joining
-  // the lines. Normalize it to a space (as segmentation does) so a `#` that
-  // follows a continuation is judged against the joined line: in `: \<newline>
-  // # Use <<'EOF' …` the `#` begins a real comment, not an escaped word.
-  command = command.replace(/\\\r?\n/g, ' ');
+function stripHeredocBodies(command: string): string | undefined {
   let result = '';
-  let quote: string | null = null;
+  let quote: ShellQuote | null = null;
+  let arithmeticDepth = 0;
+  const pending: Array<{
+    delimiter: string;
+    stripTabs: boolean;
+    quoted: boolean;
+  }> = [];
   let i = 0;
   while (i < command.length) {
     const ch = command[i]!;
+    if (ch === '\\' && quote !== "'") {
+      if (i + 1 === command.length) return undefined;
+      if (command[i + 1] === '\n') {
+        i += 2;
+        continue;
+      }
+      result += command.slice(i, i + 2);
+      i += 2;
+      continue;
+    }
     if (quote !== null) {
       result += ch;
-      if (ch === quote) quote = null;
+      if (ch === quote.at(-1)) quote = null;
       i++;
       continue;
     }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
+    quote = shellQuoteAt(command, i);
+    if (quote !== null) {
+      result += quote;
+      i += quote.length;
+      continue;
+    }
+    if (arithmeticDepth > 0 || command.startsWith('((', i)) {
+      if (ch === '(') arithmeticDepth++;
+      if (ch === ')') arithmeticDepth--;
       result += ch;
       i++;
       continue;
@@ -188,11 +222,40 @@ function stripHeredocBodies(command: string): string {
     // check. Segmentation drops the comment itself later. The boundary must be
     // unescaped, so the `#` in `tee review\ #1.md` (part of the filename) does
     // not hide the real heredoc that follows it.
-    if (ch === '#' && isUnescapedWordBoundary(command, i)) {
-      while (i < command.length && command[i] !== '\n' && command[i] !== '\r') {
+    if (ch === '#' && isUnescapedWordBoundary(result, result.length)) {
+      while (i < command.length && command[i] !== '\n') {
         result += command[i];
         i++;
       }
+      continue;
+    }
+    if (pending.length > 0 && ch === '\n') {
+      result += ch;
+      i++;
+      for (const { delimiter, stripTabs, quoted } of pending) {
+        let closed = false;
+        let continued = '';
+        while (i < command.length) {
+          const end = command.indexOf('\n', i);
+          const line = command.slice(i, end === -1 ? undefined : end);
+          i = end === -1 ? command.length : end + 1;
+          const logicalLine = continued + line;
+          if (!quoted && end !== -1 && /(?:^|[^\\])(?:\\\\)*\\$/.test(line)) {
+            continued = logicalLine.slice(0, -1);
+            continue;
+          }
+          continued = '';
+          if (
+            (stripTabs ? logicalLine.replace(/^\t+/, '') : logicalLine) ===
+            delimiter
+          ) {
+            closed = true;
+            break;
+          }
+        }
+        if (!closed) return undefined;
+      }
+      pending.length = 0;
       continue;
     }
     // A herestring (<<<) is not a heredoc; consume all three so the trailing
@@ -211,78 +274,67 @@ function stripHeredocBodies(command: string): string {
       }
       while (command[j] === ' ' || command[j] === '\t') j++;
       let delim = '';
+      let quoted = false;
       const dq = command[j];
       if (dq === "'" || dq === '"') {
+        quoted = true;
         j++;
         while (j < command.length && command[j] !== dq) {
+          if (dq === '"' && command[j] === '\\') {
+            const escaped = command[j + 1];
+            if (escaped === '\n') {
+              j += 2;
+              continue;
+            }
+            if (
+              escaped === '"' ||
+              escaped === '\\' ||
+              escaped === '$' ||
+              escaped === '`'
+            ) {
+              delim += escaped;
+              j += 2;
+              continue;
+            }
+          }
           delim += command[j];
           j++;
         }
-        if (j < command.length) j++;
+        if (j === command.length) return undefined;
+        j++;
+        if (j < command.length && !HEREDOC_WORD_BOUNDARY.test(command[j]!)) {
+          return undefined;
+        }
       } else {
-        while (j < command.length && !/[\s;|&<>]/.test(command[j]!)) {
-          delim += command[j];
-          j++;
+        while (j < command.length && !HEREDOC_WORD_BOUNDARY.test(command[j]!)) {
+          const char = command[j]!;
+          if (char === "'" || char === '"') return undefined;
+          if (char !== '\\') {
+            delim += char;
+            j++;
+            continue;
+          }
+
+          const escaped = command[j + 1];
+          if (escaped === undefined) return undefined;
+          j += 2;
+          if (escaped === '\n') continue;
+          quoted = true;
+          delim += escaped;
         }
-        // A backslash before/within the delimiter quotes it (<<\EOF is <<'EOF'):
-        // the delimiter word itself has the backslashes removed.
-        delim = delim.replace(/\\/g, '');
       }
-      if (delim === '') {
-        result += command.slice(i, j);
-        i = j;
-        continue;
-      }
-      // The body starts on the next line; find the end of the current line.
-      let lineEnd = j;
-      while (
-        lineEnd < command.length &&
-        command[lineEnd] !== '\n' &&
-        command[lineEnd] !== '\r'
-      ) {
-        lineEnd++;
-      }
-      if (lineEnd >= command.length) {
-        result += command.slice(i, j);
-        i = j;
-        continue;
-      }
-      let bodyStart = lineEnd + 1;
-      if (command[lineEnd] === '\r' && command[lineEnd + 1] === '\n') {
-        bodyStart = lineEnd + 2;
-      }
-      // Only strip when the delimiter line actually exists. Otherwise (an
-      // arithmetic `<<` or a malformed heredoc) fall back to normal processing
-      // instead of swallowing the commands that follow.
-      let scan = bodyStart;
-      let afterDelim = -1;
-      while (scan < command.length) {
-        let le = command.indexOf('\n', scan);
-        if (le === -1) le = command.length;
-        let line = command.slice(scan, le);
-        if (line.endsWith('\r')) line = line.slice(0, -1);
-        const candidate = stripTabs ? line.replace(/^\t+/, '') : line;
-        if (candidate === delim) {
-          afterDelim = le + 1;
-          break;
-        }
-        scan = le + 1;
-      }
-      if (afterDelim === -1) {
-        result += command.slice(i, i + 2);
-        i += 2;
-        continue;
-      }
-      // Keep the command line carrying the redirection (through its newline)
-      // and skip the body plus the delimiter line.
-      result += command.slice(i, bodyStart);
-      i = afterDelim;
+      if (delim === '' && dq !== "'" && dq !== '"') return undefined;
+      pending.push({ delimiter: delim, stripTabs, quoted });
+      result += command.slice(i, j);
+      i = j;
       continue;
     }
     result += ch;
     i++;
   }
-  return result;
+  return quote === null && arithmeticDepth === 0 && pending.length === 0
+    ? result
+    : undefined;
 }
 
 /**
@@ -293,23 +345,28 @@ function stripHeredocBodies(command: string): string {
  * tear a read-only search such as `rg 'gh api|gh pr comment' …` into unbalanced
  * fragments and mistake the quoted `gh pr comment` for a real creation, so a
  * separator only ends a stage when no quote is open. A newline is a boundary
- * too. Best-effort: escaped quotes are not modeled.
+ * too. Heredoc bodies have already been stripped by the caller.
  */
 function commandSegments(command: string): string[] {
-  command = stripHeredocBodies(command);
   const segments: string[] = [];
   let current = '';
-  let quote: string | null = null;
+  let quote: ShellQuote | null = null;
   for (let i = 0; i < command.length; i++) {
     const ch = command[i]!;
-    if (quote !== null) {
-      current += ch;
-      if (ch === quote) quote = null;
+    if (ch === '\\' && quote !== "'" && i + 1 < command.length) {
+      current += command.slice(i, i + 2);
+      i++;
       continue;
     }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
+    if (quote !== null) {
       current += ch;
+      if (ch === quote.at(-1)) quote = null;
+      continue;
+    }
+    quote = shellQuoteAt(command, i);
+    if (quote !== null) {
+      current += quote;
+      i += quote.length - 1;
       continue;
     }
     // An unquoted word-initial `#` begins a shell comment: ignore the rest of
@@ -326,17 +383,6 @@ function commandSegments(command: string): string[] {
       ) {
         i++;
       }
-      continue;
-    }
-    // A backslash-newline is a line continuation, not a command boundary: the
-    // write flag on the continued line belongs to the same stage as the path.
-    if (
-      ch === '\\' &&
-      (command[i + 1] === '\n' ||
-        (command[i + 1] === '\r' && command[i + 2] === '\n'))
-    ) {
-      current += ' ';
-      i += command[i + 1] === '\r' ? 2 : 1;
       continue;
     }
     if (ch === ';' || ch === '|' || ch === '\n' || ch === '\r') {
@@ -361,6 +407,7 @@ function commandSegments(command: string): string[] {
     }
     current += ch;
   }
+  if (quote !== null) return [];
   segments.push(current);
   return segments;
 }
@@ -429,17 +476,23 @@ function creationSegment(command: string): string | undefined {
 function splitIndependentCommands(command: string): string[] {
   const parts: string[] = [];
   let current = '';
-  let quote: string | null = null;
+  let quote: ShellQuote | null = null;
   for (let i = 0; i < command.length; i++) {
     const ch = command[i]!;
-    if (quote !== null) {
-      current += ch;
-      if (ch === quote) quote = null;
+    if (ch === '\\' && quote !== "'" && i + 1 < command.length) {
+      current += command.slice(i, i + 2);
+      i++;
       continue;
     }
-    if (ch === "'" || ch === '"') {
-      quote = ch;
+    if (quote !== null) {
       current += ch;
+      if (ch === quote.at(-1)) quote = null;
+      continue;
+    }
+    quote = shellQuoteAt(command, i);
+    if (quote !== null) {
+      current += quote;
+      i += quote.length - 1;
       continue;
     }
     if (
@@ -707,8 +760,7 @@ function passesStdinThrough(rawStage: string): boolean {
  * (fail-open: the author may self-echo once, but a mere reader is never
  * credited with comments it only read).
  */
-function creationOutputIsAmbiguous(command: string): boolean {
-  const stripped = stripHeredocBodies(command);
+function creationOutputIsAmbiguous(stripped: string): boolean {
   const segments = commandSegments(stripped).map((segment) =>
     stripQuotedSpans(stripShellComment(segment)),
   );
@@ -799,48 +851,141 @@ function leadingJsonObject(text: string): string | undefined {
   return undefined;
 }
 
-/**
- * Extract posted comment identifiers from one parsed transcript entry.
- * Returns an empty array for anything that is not a shell creation result.
- * Never throws on malformed input.
- */
-export function extractPostedCommentIds(entry: unknown): string[] {
-  if (entry === null || typeof entry !== 'object') return [];
-  const record = entry as Record<string, unknown>;
-  if (record['type'] !== 'tool_result') return [];
-  const message = record['message'];
-  if (message === null || typeof message !== 'object') return [];
-  const parts = (message as Record<string, unknown>)['parts'];
-  if (!Array.isArray(parts)) return [];
+function asRecord(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object'
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
 
+function transcriptParts(entry: unknown, type: string): readonly unknown[] {
+  const record = asRecord(entry);
+  if (record?.['type'] !== type) return [];
+  const parts = asRecord(record['message'])?.['parts'];
+  return Array.isArray(parts) ? parts : [];
+}
+
+const FUNCTION_CALL_PART_KEY = 'functionCall';
+const FUNCTION_RESPONSE_PART_KEY = 'functionResponse';
+const ATTRIBUTION_PART_KEYS = [
+  FUNCTION_CALL_PART_KEY,
+  FUNCTION_RESPONSE_PART_KEY,
+] as const;
+
+/** Index pending shell tool calls (and evict non-shell reuses of an id). */
+export function indexShellCalls(
+  entry: unknown,
+  commands: Map<string, string>,
+): void {
+  for (const part of transcriptParts(entry, 'assistant')) {
+    const call = asRecord(asRecord(part)?.[FUNCTION_CALL_PART_KEY]);
+    const id = call?.['id'];
+    const name = call?.['name'];
+    if (typeof id !== 'string' || id === '' || typeof name !== 'string')
+      continue;
+    const args = asRecord(call?.['args']);
+    const target = name === 'tool_call' ? args?.['name'] : name;
+    const shellArgs =
+      name === 'tool_call' ? asRecord(args?.['arguments']) : args;
+    const command = shellArgs?.['command'];
+    if (
+      typeof target === 'string' &&
+      SHELL_TOOL_NAMES.has(target) &&
+      typeof command === 'string'
+    ) {
+      commands.set(id, command);
+    } else {
+      commands.delete(id);
+    }
+  }
+}
+
+/** Extract posted comment IDs, consuming pending calls when their results arrive. */
+export function extractPostedCommentIds(
+  entry: unknown,
+  commands?: Map<string, string>,
+): string[] {
   const ids = new Set<string>();
-  for (const part of parts) {
-    if (part === null || typeof part !== 'object') continue;
-    const functionResponse = (part as Record<string, unknown>)[
-      'functionResponse'
-    ];
-    if (functionResponse === null || typeof functionResponse !== 'object') {
+  for (const part of transcriptParts(entry, 'tool_result')) {
+    const fr = asRecord(asRecord(part)?.[FUNCTION_RESPONSE_PART_KEY]);
+    const name = fr?.['name'];
+    const id = fr?.['id'];
+    const linkedCommand =
+      typeof id === 'string' ? commands?.get(id) : undefined;
+    if (typeof id === 'string') commands?.delete(id);
+    if (
+      typeof name !== 'string' ||
+      (!SHELL_TOOL_NAMES.has(name) &&
+        !(name === 'tool_call' && linkedCommand !== undefined))
+    ) {
       continue;
     }
-    const fr = functionResponse as Record<string, unknown>;
-    const name = fr['name'];
-    if (typeof name !== 'string' || !SHELL_TOOL_NAMES.has(name)) continue;
-    const response = fr['response'];
-    if (response === null || typeof response !== 'object') continue;
-    const output = (response as Record<string, unknown>)['output'];
-    if (typeof output !== 'string') continue;
+    const rawOutput = asRecord(fr?.['response'])?.['output'];
+    if (typeof rawOutput !== 'string') continue;
 
-    // The shell tool echoes "Command: <cmd>\nDirectory: ...\nOutput: <result>".
-    const command =
-      output.match(/^Command: ([\s\S]*?)\nDirectory:/)?.[1] ??
-      output.match(/^Command: ([\s\S]*?)\nOutput:/)?.[1] ??
-      '';
-    const segment = command ? creationSegment(command) : undefined;
+    // A rewritten command is JSON-encoded on one line, so it cannot imitate
+    // a header even when it contains newlines. Legacy results carry a verbatim
+    // command, which may also differ from the original recorded arguments.
+    const executedPrefix = 'Executed Command: ';
+    const legacyPrefix = 'Command: ';
+    const legacy = rawOutput.startsWith(legacyPrefix);
+    let output = rawOutput;
+    let commandText = linkedCommand;
+    if (output.startsWith(executedPrefix)) {
+      const lineEnd = output.indexOf('\n');
+      if (lineEnd === -1) continue;
+      let decoded: unknown;
+      try {
+        decoded = JSON.parse(output.slice(executedPrefix.length, lineEnd));
+      } catch {
+        continue;
+      }
+      if (typeof decoded !== 'string') continue;
+      commandText = decoded;
+      output = output.slice(lineEnd + 1);
+    }
+    const headerPattern =
+      /(?:^|\n)Directory: [^\n]*(?:\n(?!Directory: |Output(?: \(stdout and stderr combined\))?: )[^\n]*)*\n(Output(?: \(stdout and stderr combined\))?): /g;
+    const header = headerPattern.exec(output);
+    const outputPattern = /\n(Output(?: \(stdout and stderr combined\))?): /g;
+    const boundary = legacy ? (header ?? outputPattern.exec(output)) : header;
+    if (!boundary) continue;
+    if (legacy) {
+      commandText = output.slice(legacyPrefix.length, boundary.index);
+    } else if (boundary.index !== 0) {
+      continue;
+    }
+    if (commandText === undefined) continue;
+
+    const command = stripHeredocBodies(commandText);
+    if (command === undefined) continue;
+    const segment = creationSegment(command);
     if (!segment) continue;
-    const result =
-      output.match(/\nOutput: ([\s\S]*?)\nError:/)?.[1] ??
-      output.match(/\nOutput: ([\s\S]*)$/)?.[1] ??
-      '';
+    const resultStart = boundary.index + boundary[0].length;
+    const errorPrefix =
+      boundary[1] === 'Output' ? '\nError:' : '\nExecution Error:';
+    const firstError = output.indexOf(errorPrefix, resultStart);
+    const footerPattern =
+      /\nExit Code: (-?\d+|\(none\))(?:\nSignal: (?:-?\d+|\(none\))\nProcess Group PGID: (?:-?\d+|\(none\)))?(?=\n\n|\n?$)/g;
+    footerPattern.lastIndex = firstError === -1 ? output.length : firstError;
+    const footer = firstError === -1 ? null : footerPattern.exec(output);
+    const metadataStart = footer?.index ?? output.length;
+    const nextHeader = header ? headerPattern.exec(output) : null;
+    if (nextHeader && nextHeader.index < metadataStart) continue;
+
+    const successError = `${errorPrefix} (none)`;
+    const successErrorStart = metadataStart - successError.length;
+    const resultEnd =
+      footer?.[1] === '0' &&
+      successErrorStart >= resultStart &&
+      output.startsWith(successError, successErrorStart)
+        ? successErrorStart
+        : firstError === -1
+          ? metadataStart
+          : firstError;
+    outputPattern.lastIndex = header ? resultEnd : resultStart;
+    const nextOutput = outputPattern.exec(output);
+    if (nextOutput && nextOutput.index < metadataStart) continue;
+    const result = output.slice(resultStart, resultEnd);
 
     // The output must be attributable to the creation. When another gh/curl
     // command runs AFTER the creation, it may have produced the output —
@@ -907,6 +1052,7 @@ interface TranscriptScanCache {
   /** Bytes consumed up to (and including) the last complete newline. */
   offset: number;
   ids: Set<string>;
+  pendingShellCommands: Map<string, string>;
 }
 
 const scanCache = new Map<string, TranscriptScanCache>();
@@ -924,20 +1070,98 @@ export function clearPostedCommentScanCache(): void {
   scanCache.clear();
 }
 
-async function readRange(
+/**
+ * Streaming chunk size for the transcript scan. Working memory is bounded by
+ * one chunk plus `SESSION_TRANSCRIPT_MAX_LINE_BYTES` (plus transient
+ * concat/decode copies for a single line up to that cap) instead of the whole
+ * unread range, so neither a multi-hundred-MiB transcript nor a single
+ * oversized record past V8's max string length can trigger
+ * `ERR_STRING_TOO_LONG` or stall the cached offset.
+ */
+export const SCAN_CHUNK_BYTES = 256 * 1024;
+
+/**
+ * Byte markers every line that can change attribution must contain, derived
+ * from the same part keys `indexShellCalls` and `extractPostedCommentIds`
+ * read. ASCII markers cannot occur inside a multi-byte UTF-8 sequence, so
+ * searching the raw bytes is exact and skips decoding and JSON.parse for the
+ * vast majority of transcript lines (telemetry, prose) that carry neither.
+ * `\u` is the escape hatch: a key written with unicode escapes
+ * (`\u0066unctionCall`) carries no literal marker, so any line with a `\u`
+ * escape is still decoded and parsed.
+ */
+const ATTRIBUTION_LINE_MARKERS: readonly Buffer[] = [
+  ...ATTRIBUTION_PART_KEYS.map((key) => Buffer.from(key)),
+  Buffer.from('\\u'),
+];
+
+/**
+ * Scan the complete newline-terminated lines of [start, end), passing each
+ * marker-carrying line's decoded text to `onLine`, and return the bytes
+ * consumed (up to and including the last complete newline). A trailing
+ * partial line is left for the next scan so a mid-write append is never
+ * parsed as a broken record. Non-final fragments of a line spanning chunks are
+ * copied once each and joined at its end, so a single huge line stays
+ * linear-time. Any single record exceeding `getSessionTranscriptMaxLineBytes()`
+ * drops its buffered fragments and skips decoding while still counting its
+ * bytes as consumed, so one oversized record never stalls attribution of later
+ * lines.
+ */
+async function scanTranscriptLines(
   path: string,
   start: number,
   end: number,
-): Promise<string> {
-  if (end <= start) return '';
-  const chunks: Buffer[] = [];
-  await new Promise<void>((resolve, reject) => {
-    const stream = createReadStream(path, { start, end: end - 1 });
-    stream.on('data', (chunk) => chunks.push(Buffer.from(chunk)));
-    stream.on('error', reject);
-    stream.on('end', resolve);
+  onLine: (line: string) => void,
+): Promise<number> {
+  if (end <= start) return 0;
+  const maxLineBytes = getSessionTranscriptMaxLineBytes();
+  let consumed = 0;
+  let lineBytes = 0;
+  const fragments: Buffer[] = [];
+  const stream = fs.createReadStream(path, {
+    start,
+    end: end - 1,
+    highWaterMark: SCAN_CHUNK_BYTES,
   });
-  return Buffer.concat(chunks).toString('utf8');
+  for await (const chunk of stream as AsyncIterable<Buffer>) {
+    let lineStart = 0;
+    for (;;) {
+      const newline = chunk.indexOf(0x0a, lineStart);
+      if (newline === -1) {
+        const remaining = chunk.length - lineStart;
+        if (remaining > 0) {
+          lineBytes += remaining;
+          if (lineBytes > maxLineBytes) {
+            fragments.length = 0;
+          } else {
+            fragments.push(Buffer.from(chunk.subarray(lineStart)));
+          }
+        }
+        break;
+      }
+      const tail = chunk.subarray(lineStart, newline);
+      const totalLength = lineBytes + tail.length;
+      consumed += totalLength + 1;
+      if (totalLength > maxLineBytes) {
+        fragments.length = 0;
+      } else {
+        let line: Buffer;
+        if (fragments.length === 0) {
+          line = tail;
+        } else {
+          fragments.push(tail);
+          line = Buffer.concat(fragments, totalLength);
+          fragments.length = 0;
+        }
+        if (ATTRIBUTION_LINE_MARKERS.some((marker) => line.includes(marker))) {
+          onLine(line.toString('utf8'));
+        }
+      }
+      lineBytes = 0;
+      lineStart = newline + 1;
+    }
+  }
+  return consumed;
 }
 
 /**
@@ -973,32 +1197,33 @@ export async function postedCommentIdsForTranscript(
 
   let offset = 0;
   let ids = new Set<string>();
+  let pendingShellCommands = new Map<string, string>();
   if (cached && stats.size > cached.size) {
     offset = cached.offset;
     ids = new Set(cached.ids);
+    pendingShellCommands = new Map(cached.pendingShellCommands);
   }
 
-  let text: string;
+  let consumedBytes: number;
   try {
-    text = await readRange(transcriptPath, offset, stats.size);
+    consumedBytes = await scanTranscriptLines(
+      transcriptPath,
+      offset,
+      stats.size,
+      (line) => {
+        let entry: unknown;
+        try {
+          entry = JSON.parse(line);
+        } catch {
+          return;
+        }
+        indexShellCalls(entry, pendingShellCommands);
+        for (const id of extractPostedCommentIds(entry, pendingShellCommands))
+          ids.add(id);
+      },
+    );
   } catch {
     return cached?.ids ?? new Set();
-  }
-
-  // Consume only complete lines; leave a trailing partial line for the next
-  // scan so a mid-write append is never parsed as a broken record.
-  const lastNewline = text.lastIndexOf('\n');
-  const consumable = lastNewline === -1 ? '' : text.slice(0, lastNewline + 1);
-  const consumedBytes = Buffer.byteLength(consumable, 'utf8');
-  for (const line of consumable.split('\n')) {
-    if (!line.trim()) continue;
-    let entry: unknown;
-    try {
-      entry = JSON.parse(line);
-    } catch {
-      continue;
-    }
-    for (const id of extractPostedCommentIds(entry)) ids.add(id);
   }
 
   if (
@@ -1013,6 +1238,7 @@ export async function postedCommentIdsForTranscript(
     mtimeMs: stats.mtimeMs,
     offset: offset + consumedBytes,
     ids,
+    pendingShellCommands,
   });
   return ids;
 }

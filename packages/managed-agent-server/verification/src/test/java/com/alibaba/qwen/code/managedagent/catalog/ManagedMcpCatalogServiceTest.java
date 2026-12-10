@@ -73,11 +73,13 @@ class ManagedMcpCatalogServiceTest {
                 .thenReturn(List.of(latest, failed, pending, oldest));
         when(records.readRecordResource("tenant", "session", latest.get("catalogRef")))
                 .thenReturn(JSON.readTree("""
-                        {"tools":[{"name":"current","inputSchema":{"type":"object"}}],
+                        {"description":"Browser automation server",
+                         "tools":[{"name":"current","inputSchema":{"type":"object"}}],
                          "resources":[],"prompts":[],
                          "discovery":{"tools":"complete","resources":"complete","prompts":"complete"}}
                         """));
         JsonNode result = service.get("tenant", "actor", "session");
+        assertThat(result.at("/servers/0/description").asText()).isEqualTo("Browser automation server");
         assertThat(result.at("/servers/0/tools/0/name").asText()).isEqualTo("current");
         assertThat(result.at("/servers/0/catalog_revision").intValue()).isEqualTo(3);
         assertThat(result.at("/servers/0/discovery/tools").asText()).isEqualTo("complete");

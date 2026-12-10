@@ -15,6 +15,7 @@ import express from 'express';
 import { createServeApp } from './server.js';
 import { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import {
+  forwardManagedTerminalUpgrade,
   signedManagedHeaders,
   mountManagedLocalWeb,
 } from './managed-local-web.js';
@@ -186,6 +187,28 @@ describe('Managed local front door', () => {
     expect(calls).toHaveLength(0);
   });
 
+  it('refuses an ACP-disabled configuration instead of advertising an unreachable terminal', () => {
+    vi.stubEnv('QWEN_SERVE_ACP_HTTP', '0');
+    try {
+      expect(() =>
+        createServeApp(
+          {
+            hostname: '127.0.0.1',
+            mode: 'http-bridge',
+            port: 0,
+            workspace: directory,
+            token: 'browser-token',
+            requireAuth: true,
+          },
+          () => 0,
+          { webShellDir: directory, managedLocalWeb: options() },
+        ),
+      ).toThrow(/requires the ACP WebSocket dispatcher/);
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
+
   it('preserves exact raw bytes and query while replacing browser identity and private headers', async () => {
     handler = (_request, response) => {
       response.setHeader('content-type', 'application/json');
@@ -265,6 +288,7 @@ describe('Managed local front door', () => {
       ],
       ['GET', '/v1/agents/sessions/session-1/artifacts'],
       ['GET', '/internal/managed-session-store/v1/write'],
+      ['GET', '/internal/runtime-broker/v1/runtimes'],
       ['GET', '/v1/agents'],
       ['GET', '/api/agent/web-shell/v10/sessions/query'],
     ]) {
@@ -336,6 +360,69 @@ describe('Managed local front door', () => {
     expect(calls).toHaveLength(0);
   });
 
+  it('proxies /managed/acp to Java /acp with ACP headers while preserving daemon /acp', async () => {
+    handler = (request, response) => {
+      if (request.method === 'POST') {
+        response.setHeader('content-type', 'application/json');
+        response.setHeader('acp-connection-id', 'conn-local');
+        response.end('{"jsonrpc":"2.0","id":1,"result":{"protocolVersion":1}}');
+        return;
+      }
+      if (request.method === 'GET') {
+        response.setHeader('content-type', 'text/event-stream');
+        response.write('id: 1\ndata: {"jsonrpc":"2.0","id":2,"result":{}}\n\n');
+        response.end();
+        return;
+      }
+      response.statusCode = 202;
+      response.end();
+    };
+    const initBody =
+      '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":1}}';
+    const init = await get('/managed/acp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: initBody,
+    });
+    expect(init.status).toBe(200);
+    expect(init.headers.get('acp-connection-id')).toBe('conn-local');
+    expect(calls[0]?.url).toBe('/acp');
+    const canonical = `qwen-broker-auth-v1\nPOST\n/acp\n\nlocal\nowner\n${calls[0]!.headers['x-qwen-signature-timestamp']}\n${createHash('sha256').update(initBody).digest('hex')}\n`;
+    expect(calls[0]?.headers['x-qwen-signature']).toBe(
+      `v1=${createHmac('sha256', SIGNING_KEY).update(canonical).digest('hex')}`,
+    );
+
+    const stream = await get('/managed/acp', {
+      method: 'GET',
+      headers: {
+        Accept: 'text/event-stream',
+        'Acp-Connection-Id': 'conn-local',
+        'Acp-Session-Id': 's1',
+        'Last-Event-ID': '0',
+      },
+    });
+    expect(stream.status).toBe(200);
+    expect(await stream.text()).toContain('id: 1');
+    expect(calls[1]?.url).toBe('/acp');
+    expect(calls[1]?.headers['acp-connection-id']).toBe('conn-local');
+    expect(calls[1]?.headers['acp-session-id']).toBe('s1');
+    expect(calls[1]?.headers['last-event-id']).toBe('0');
+
+    expect((await get('/managed/acp/extra')).status).toBe(404);
+    expect((await get('/managed/acp', { method: 'PUT' })).status).toBe(404);
+
+    // Local daemon /acp stays routed to the daemon, never forwarded to Java.
+    const callCountBefore = calls.length;
+    const daemonAcp = await get('/acp', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: initBody,
+    });
+    expect(daemonAcp.status).toBe(200);
+    expect(daemonAcp.headers.get('acp-connection-id')).not.toBe('conn-local');
+    expect(calls).toHaveLength(callCountBefore);
+  });
+
   it('streams SSE before completion and cancels Java when the browser disconnects', async () => {
     let disconnected = false;
     handler = (_request, response) => {
@@ -358,6 +445,71 @@ describe('Managed local front door', () => {
     controller.abort();
     await reader.cancel().catch(() => undefined);
     await vi.waitFor(() => expect(disconnected).toBe(true));
+  });
+
+  it('closes repeated keep-alive 401 responses without leaking upstream listeners', async () => {
+    handler = (_request, response) => {
+      response.setHeader('Connection', 'keep-alive');
+      response.setHeader('Content-Length', '0');
+      response.writeHead(401);
+      response.end();
+    };
+    const tracked = new Set<import('node:stream').Duplex>();
+    const front = createServer();
+    front.on('upgrade', (request, socket, head) =>
+      forwardManagedTerminalUpgrade(
+        new URL(javaUrl),
+        request,
+        socket,
+        head,
+        tracked,
+      ),
+    );
+    await new Promise<void>((resolve) => front.listen(0, '127.0.0.1', resolve));
+    const address = front.address();
+    if (!address || typeof address === 'string')
+      throw new Error('missing front port');
+    const warnings: string[] = [];
+    const onWarning = (warning: Error) => {
+      if (warning.name === 'MaxListenersExceededWarning')
+        warnings.push(warning.message);
+    };
+    process.on('warning', onWarning);
+    try {
+      for (let index = 0; index < 12; index++) {
+        const status = await new Promise<number>((resolve, reject) => {
+          const upgrade = httpRequest(
+            `http://127.0.0.1:${address.port}/api/agent/web-shell/v1/sessions/sess-1/terminal?terminalId=ticket-${index}`,
+            {
+              headers: {
+                Connection: 'Upgrade',
+                Upgrade: 'websocket',
+                'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+                'Sec-WebSocket-Version': '13',
+                'Sec-WebSocket-Protocol': 'qwen-ws, qwen-bearer.invalid-ticket',
+              },
+            },
+          );
+          upgrade.on('upgrade', () =>
+            reject(new Error('rejected ticket was upgraded')),
+          );
+          upgrade.on('response', (response) => {
+            response.resume();
+            resolve(response.statusCode ?? 0);
+          });
+          upgrade.on('error', reject);
+          upgrade.end();
+        });
+        expect(status).toBe(401);
+      }
+      await vi.waitFor(() => expect(tracked.size).toBe(0));
+      expect(warnings).toEqual([]);
+    } finally {
+      process.off('warning', onWarning);
+      front.closeAllConnections();
+      for (const socket of tracked) socket.destroy();
+      await new Promise<void>((resolve) => front.close(() => resolve()));
+    }
   });
 
   it('refuses non-loopback Java targets', () => {

@@ -7,9 +7,9 @@
 import os from 'node:os';
 import {
   detectRuntime,
-  formatMemoryUsage,
   redactProxyCredentials,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/runtimeFetchOptions.js';
+import { formatMemoryUsage } from '@qwen-code/qwen-code-core/utils/formatters.js';
 import {
   STATUS_SCHEMA_VERSION,
   type ServeEnvCell,
@@ -88,15 +88,9 @@ export function readProxyVar(
  * just goes through credential redaction verbatim.
  *
  * For URL-shaped values, `new URL(raw).host` discards userinfo and gives
- * us host:port directly. The catch ladder handles two malformed shapes:
- * authority-only (`user:pass@host:port` without a scheme — `URL` throws,
- * but prepending a dummy scheme parses cleanly), and anything else (last
- * resort: aggressive string scrub of `[^@/]*@` prefix and post-`/?#` tail).
- *
- * The catch path NEVER returns the redacted-but-otherwise-raw input —
- * `redactProxyCredentials` deliberately preserves SSH-like authority
- * (`git@github.com:22`) so its output can still leak credentials when the
- * shape is non-URL-like. Defense-in-depth.
+ * us host:port directly. Authority-only values (`user:pass@host:port`)
+ * parse cleanly with a default scheme; anything unparseable is omitted
+ * from diagnostics rather than returned raw or partially scrubbed.
  */
 function safeProxyValue(name: string, raw: string): string {
   if (name === 'NO_PROXY') return redactProxyCredentials(raw);
@@ -106,16 +100,15 @@ function safeProxyValue(name: string, raw: string): string {
   } catch {
     /* fall through to authority-only attempt */
   }
-  try {
-    const host = new URL(`http://${raw}`).host;
-    if (host) return host;
-  } catch {
-    /* fall through to scrub */
+  if (!raw.includes('://')) {
+    try {
+      const host = new URL(`http://${raw}`).host;
+      if (host) return host;
+    } catch {
+      /* fall through to placeholder */
+    }
   }
-  // Strip leading `<userinfo>@` and trailing `[/?#]…`. Whatever's left
-  // is at most a host:port literal; never an unredacted credential.
-  const stripped = raw.replace(/^[^@/?#]*@/, '').split(/[/?#]/)[0] ?? '';
-  return stripped || '<unparseable>';
+  return '<unparseable>';
 }
 
 /**

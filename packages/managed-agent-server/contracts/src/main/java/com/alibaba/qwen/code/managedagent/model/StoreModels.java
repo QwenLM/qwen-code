@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.model;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.EventIdentity;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.TraceContext;
 import com.alibaba.qwen.code.managedagent.repository.ManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.runtimebroker.managedworkspace.ContextBinding;
@@ -102,7 +103,29 @@ public final class StoreModels {
             int budgetExemptFailures, Long retryAfter, String errorCode,
             String errorMessage,
             long createdAt, long updatedAt, Long completedAt,
-            long version) {
+            long version, TraceContext traceContext) {
+        public TurnRecord(String tenantId, String sessionId,
+                String turnId, String promptId,
+                List<Map<String, Object>> input, String payloadDigest,
+                String status, boolean submissionAttempted,
+                String harnessEventEpoch,
+                Long harnessLastEventId, String dispatchOwner,
+                Long dispatchLeaseUntil, int retryCount, int consecutiveFailures,
+                int budgetExemptFailures, Long retryAfter, String errorCode,
+                String errorMessage,
+                long createdAt, long updatedAt, Long completedAt,
+                long version) {
+            this(tenantId, sessionId, turnId, promptId, input, payloadDigest,
+                    status, submissionAttempted, harnessEventEpoch,
+                    harnessLastEventId, dispatchOwner, dispatchLeaseUntil,
+                    retryCount, consecutiveFailures, budgetExemptFailures,
+                    retryAfter, errorCode, errorMessage, createdAt, updatedAt,
+                    completedAt, version, null);
+        }
+    }
+
+    /** A Turn and whether its dispatch lease was live by database time when it was read. */
+    public record LeasedTurn(TurnRecord turn, boolean leaseLive) {
     }
 
     public record EventRecord(String tenantId, String sessionId,
@@ -207,7 +230,23 @@ public final class StoreModels {
             long claimGeneration, int attemptCount, String targetCwdRelative,
             Long expectedContextRevision, Long resultContextRevision,
             String failureCode, int budgetExemptAttempt,
-            int lifecycleProtocolVersion, byte[] actorKey, String taskId) {
+            int lifecycleProtocolVersion, byte[] actorKey, String taskId,
+            TraceContext traceContext) {
+        public OperationRecord(String tenantId, String sessionId,
+                String operationId, OperationKind kind, String requestDigest,
+                String state, String admissionStage, String deliveryState,
+                String sessionStatusBefore, String receiptId, String leaseOwner,
+                long claimGeneration, int attemptCount, String targetCwdRelative,
+                Long expectedContextRevision, Long resultContextRevision,
+                String failureCode, int budgetExemptAttempt,
+                int lifecycleProtocolVersion, byte[] actorKey, String taskId) {
+            this(tenantId, sessionId, operationId, kind, requestDigest, state,
+                    admissionStage, deliveryState, sessionStatusBefore,
+                    receiptId, leaseOwner, claimGeneration, attemptCount,
+                    targetCwdRelative, expectedContextRevision,
+                    resultContextRevision, failureCode, budgetExemptAttempt,
+                    lifecycleProtocolVersion, actorKey, taskId, null);
+        }
         public OperationRecord(String tenantId, String sessionId, String operationId, OperationKind kind,
                 String requestDigest, String state, String admissionStage, String deliveryState,
                 String sessionStatusBefore, String receiptId, String leaseOwner, long claimGeneration,
@@ -351,6 +390,10 @@ public final class StoreModels {
 
     /** A Session whose Snapshot covers more than its replay floor. */
     public record ReplayFloorTarget(String tenantId, String sessionId) {
+    }
+
+    /** A Session named across tenants. */
+    public record SessionKey(String tenantId, String sessionId) {
     }
 
     public record DispatchTarget(String tenantId, String sessionId,

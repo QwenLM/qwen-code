@@ -5,20 +5,25 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.boot.autoconfigure.web.ServerProperties;
 import org.springframework.boot.autoconfigure.web.servlet.WebMvcProperties;
+import org.springframework.boot.web.server.Ssl;
 import org.springframework.stereotype.Component;
 
 import java.net.InetAddress;
+import java.net.URI;
 import java.net.UnknownHostException;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
 import java.time.Duration;
+import java.util.ArrayList;
+import java.util.List;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
  * Resolves the broker authentication mode and refuses unsafe listen-address
- * combinations at startup. The public surface (/v1/agents/** and the
- * WebShell adapter) requires SIGNED mode on any non-loopback address; the
+ * combinations at startup. The public surface, including /acp, requires
+ * SIGNED mode on any non-loopback address; the
  * internal surface (/internal/**) requires a configured writer binding key
  * before it may leave the loopback interface.
  */
@@ -46,7 +51,7 @@ public class BrokerSecurity {
         ManagedAgentProperties.Auth auth = properties.getAuth();
         String configured = configuredMode(auth);
         this.allowInsecureBind = auth.isAllowInsecureBind();
-        java.util.List<String> skippedGuards = new java.util.ArrayList<>();
+        List<String> skippedGuards = new ArrayList<>();
         InetAddress publicAddress = server.getAddress();
         boolean publicLoopback = publicAddress != null
                 && publicAddress.isLoopbackAddress();
@@ -154,6 +159,14 @@ public class BrokerSecurity {
                             + " from server.port; the surface routing is"
                             + " port-based.");
         }
+        validateInternalServerSsl(internal);
+        if (properties.getRuntimeBroker().isEnabled() && !publicLoopback
+                && internal.getPort() <= 0) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.runtime-broker.enabled requires an"
+                            + " isolated qwen.managed-agent.internal-server.port"
+                            + " when server.address is not loopback.");
+        }
         // The trusted channel adapter surface authenticates by the tenant
         // header alone, so its only protection is an isolated internal
         // listener; enabling it on the shared listener is refused here.
@@ -193,10 +206,10 @@ public class BrokerSecurity {
         if (internal.getPort() > 0
                 && properties.getSessionStore().isEnabled()) {
             checkStoreBaseUrlPort(properties.getSessionStore().getBaseUrl(),
-                    internal.getPort());
+                    internal.getPort(), internal.isTlsEnabled());
         }
         checkStoreBaseUrlTransport(properties.getSessionStore());
-        checkHarnessTransport(properties, skippedGuards);
+        checkHarnessTransport(properties);
         checkPublicationTransport(properties, skippedGuards);
         this.maxSignedBodyBytes = auth.getMaxSignedBodyBytes();
         if (mode == Mode.SIGNED && maxSignedBodyBytes < 1) {
@@ -214,22 +227,59 @@ public class BrokerSecurity {
                 allowInsecureBind, allowedDrift);
     }
 
+    static Ssl.ClientAuth validateInternalServerSsl(
+            ManagedAgentProperties.InternalServer internal) {
+        String configuredAuth = StringUtils.trimToEmpty(
+                internal.getSsl().getClientAuth()).toLowerCase(Locale.ROOT);
+        Ssl.ClientAuth clientAuth = switch (configuredAuth) {
+            case "", "none" -> Ssl.ClientAuth.NONE;
+            case "want" -> Ssl.ClientAuth.WANT;
+            case "need" -> Ssl.ClientAuth.NEED;
+            default -> throw new IllegalStateException(
+                    "qwen.managed-agent.internal-server.ssl.client-auth"
+                            + " must be none, want or need.");
+        };
+        boolean tls = internal.isTlsEnabled();
+        if (tls && internal.getPort() <= 0) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.internal-server.ssl.bundle requires"
+                            + " qwen.managed-agent.internal-server.port.");
+        }
+        if (clientAuth != Ssl.ClientAuth.NONE && !tls) {
+            throw new IllegalStateException(
+                    "qwen.managed-agent.internal-server.ssl.client-auth"
+                            + " requires qwen.managed-agent.internal-server"
+                            + ".ssl.bundle.");
+        }
+        return clientAuth;
+    }
+
     // The attach payload sends harnesses to session-store.base-url; with a
     // dedicated internal listener a loopback URL naming another port 404s
-    // every store call.
-    private void checkStoreBaseUrlPort(String baseUrl, int internalPort) {
+    // every store call, and plaintext http on a TLS internal port fails the
+    // handshake.
+    private void checkStoreBaseUrlPort(String baseUrl, int internalPort,
+            boolean internalTls) {
         if (StringUtils.isBlank(baseUrl)) {
             return;
         }
-        java.net.URI uri;
+        URI uri;
         try {
-            uri = java.net.URI.create(baseUrl);
+            uri = URI.create(baseUrl);
         } catch (IllegalArgumentException error) {
             return;
         }
         int advertised = uri.getPort() > 0 ? uri.getPort()
                 : "https".equalsIgnoreCase(uri.getScheme()) ? 443 : 80;
         if (advertised == internalPort) {
+            if (internalTls && isLoopback(hostOf(uri))
+                    && "http".equalsIgnoreCase(uri.getScheme())) {
+                throw new IllegalStateException(
+                        "qwen.managed-agent.session-store.base-url uses"
+                                + " plaintext http on the TLS internal"
+                                + " listener port " + internalPort
+                                + "; use https.");
+            }
             return;
         }
         if (isLoopback(hostOf(uri))) {
@@ -255,9 +305,9 @@ public class BrokerSecurity {
         if (StringUtils.isBlank(baseUrl)) {
             return;
         }
-        java.net.URI uri;
+        URI uri;
         try {
-            uri = java.net.URI.create(baseUrl);
+            uri = URI.create(baseUrl);
         } catch (IllegalArgumentException error) {
             return;
         }
@@ -272,57 +322,25 @@ public class BrokerSecurity {
         }
     }
 
-    // The broker→harness attach leg carries the issued writer credential.
-    static void checkHarnessTransport(ManagedAgentProperties properties,
-            java.util.List<String> skippedGuards) {
+    // Pull-only Harness scheduling binds every placement with a writer credential.
+    static void checkHarnessTransport(ManagedAgentProperties properties) {
         if (!properties.getHarness().isEnabled()) {
             return;
         }
-        if (properties.getHarness().getPool().isEnabled()) {
-            if (!properties.getSessionStore().isEnabled() || StringUtils.isBlank(properties.getSessionStore().getBindingKey())) {
-                throw new IllegalStateException("Harness pool requires an enabled Session Store and binding key");
-            }
-            for (var instance : properties.getHarness().getPool().getInstances()) {
-                java.net.URI endpoint = java.net.URI.create(instance.getBaseUrl());
-                if (!"https".equals(endpoint.getScheme())
-                        && !("http".equals(endpoint.getScheme()) && isLoopback(hostOf(endpoint)))) {
-                    throw new IllegalStateException("Harness pool requires TLS for remote endpoints");
-                }
-            }
-            return;
-        }
-        String baseUrl = properties.getHarness().getBaseUrl();
-        if (StringUtils.isBlank(baseUrl)) {
-            return;
-        }
-        java.net.URI uri;
-        try {
-            uri = java.net.URI.create(baseUrl);
-        } catch (IllegalArgumentException error) {
-            return;
-        }
-        if ("http".equalsIgnoreCase(uri.getScheme())
-                && !isLoopback(hostOf(uri))) {
-            if (!properties.getAuth().isAllowInsecureBind()) {
-                throw new IllegalStateException(
-                        "qwen.managed-agent.harness.base-url uses plaintext"
-                                + " http on a non-loopback host, exposing"
-                                + " provisioned writer credentials; use https"
-                                + " or set auth.allow-insecure-bind=true to"
-                                + " override.");
-            }
-            skippedGuards.add("harness-transport");
+        if (!properties.getSessionStore().isEnabled()
+                || StringUtils.isBlank(properties.getSessionStore().getBindingKey())) {
+            throw new IllegalStateException("Hosted Harness requires an enabled Session Store and binding key");
         }
     }
 
     // The publication surface is handed to remote runtimes; the consumer
     // (the runtime-side endpoint()) requires an absolute URL with no path
     // prefix and a literal loopback host for plaintext http.
-    private static final java.util.Set<String> PUBLICATION_LOOPBACK_HOSTS =
-            java.util.Set.of("127.0.0.1", "localhost", "[::1]");
+    private static final Set<String> PUBLICATION_LOOPBACK_HOSTS =
+            Set.of("127.0.0.1", "localhost", "[::1]");
 
     static void checkPublicationTransport(ManagedAgentProperties properties,
-            java.util.List<String> skippedGuards) {
+            List<String> skippedGuards) {
         ManagedAgentProperties.ToolPublication publication =
                 properties.getToolPublication();
         if (!publication.isEnabled()) {
@@ -332,9 +350,9 @@ public class BrokerSecurity {
         if (StringUtils.isBlank(baseUrl)) {
             return;
         }
-        java.net.URI uri;
+        URI uri;
         try {
-            uri = java.net.URI.create(baseUrl);
+            uri = URI.create(baseUrl);
         } catch (IllegalArgumentException error) {
             uri = null;
         }
@@ -369,7 +387,7 @@ public class BrokerSecurity {
     // URI.getHost() is null for spellings the WHATWG parser accepts
     // (127.1); fall back to the authority so both sides classify them the
     // same.
-    private static String hostOf(java.net.URI uri) {
+    private static String hostOf(URI uri) {
         String host = uri.getHost();
         if (host != null) {
             return host;

@@ -36,6 +36,10 @@ import type {
 import { ExtensionStore } from './extension-store.js';
 import { ExtensionPreferencesStore } from './extensionPreferences.js';
 import {
+  readWorkspaceExtensionsManifest,
+  writeWorkspaceExtensionsManifest,
+} from './workspace-extension-manifest.js';
+import {
   AGENT_PLUGIN_MCP_SCHEMA,
   AGENT_PLUGIN_SCHEMA,
 } from './agent-plugins-v1/index.js';
@@ -160,6 +164,9 @@ type Writer = (destination: string) => unknown;
 type Consent = (options?: unknown) => Promise<void>;
 type LoaderInternals = {
   loadExtensionsFromExtensionsDir: (...args: unknown[]) => Promise<unknown>;
+  loadExtensionsFromVersionsDir: (
+    ...args: unknown[]
+  ) => Promise<Array<{ id: string } | null>>;
 };
 
 /** Writes each file (strings as-is, anything else as JSON) under `root`. */
@@ -1332,26 +1339,33 @@ describe('extension tests', () => {
       expect(fs.existsSync(installed.path)).toBe(false);
     });
 
-    it('commits workspace initial activation with the installed artifact', async () => {
+    it('installs a primary artifact when only workspace activation is requested', async () => {
       const archivePath = archive('workspace-ext.zip', 'workspace-ext');
       const { manager } = await ready();
 
-      const extension = await manager.installExtension(
-        { type: 'local', source: archivePath },
-        () => Promise.resolve(),
-        undefined,
-        tempWorkspaceDir,
-        undefined,
-        { scope: 'workspace', workspacePath: tempWorkspaceDir },
-      );
+      const prepared = await prepare(manager, archivePath, {
+        cwd: tempWorkspaceDir,
+        initialActivation: {
+          scope: 'workspace',
+          workspacePath: tempWorkspaceDir,
+        },
+      });
+      const { extension } = await manager.commitPreparedExtension(prepared);
 
+      expect(extension?.installDir).toBe(
+        path.join(userExtensionsDir, 'workspace-ext'),
+      );
+      expect(extension?.versionSlot).toBeUndefined();
       await expect(
-        manager.getExtensionActivation(extension.id, tempWorkspaceDir),
+        manager.getExtensionActivation(prepared.identity.id, tempWorkspaceDir),
       ).resolves.toMatchObject({
         default: 'disabled',
         workspace: 'enabled',
         effective: 'enabled',
       });
+      await expect(
+        manager.getExtensionActivation(prepared.identity.id, tempHomeDir),
+      ).resolves.toMatchObject({ effective: 'disabled' });
     });
 
     it('prepares without mutating the store and commits exactly once', async () => {
@@ -1376,6 +1390,39 @@ describe('extension tests', () => {
       await manager.disposePreparedExtension(prepared);
       await manager.disposePreparedExtension(prepared);
       expect(events).toEqual(lifecycle('installExtension'));
+    });
+
+    it('reports the post-adoption store generation for a workspace declaration install', async () => {
+      mockDownloadFromNpmRegistry.mockImplementation(
+        writesTo(extracted('declared-extension', '1.0.0'), {
+          version: '1.0.0',
+          type: 'npm',
+        }),
+      );
+      const { manager } = await ready();
+
+      const prepared = await prepare(
+        manager,
+        { type: 'npm', source: 'declared-extension' },
+        {
+          initialActivation: {
+            scope: 'workspace',
+            workspacePath: tempWorkspaceDir,
+            versioned: true,
+            declarationOwned: true,
+          },
+        },
+      );
+      const committed = await manager.commitPreparedExtension(prepared);
+
+      const authoritative = await manager.getExtensionStoreSnapshot();
+      const policy = authoritative.extensions[committed.identity.id];
+      expect(committed.generation).toBe(authoritative.generation);
+      expect(policy?.declarationOwned).toBe(true);
+      expect(
+        policy?.workspaceOverrides[fs.realpathSync.native(tempWorkspaceDir)],
+      ).toBeUndefined();
+      await manager.disposePreparedExtension(prepared);
     });
 
     it('reads an uploaded archive from a local path without persisting that path', async () => {
@@ -2151,6 +2198,22 @@ describe('extension tests', () => {
       expect(events).toEqual(lifecycle('uninstallExtension'));
     });
 
+    it('uninstalls by the source path the CLI documents', async () => {
+      const { manager } = await readyInstalled();
+
+      await expect(
+        manager.uninstallExtension(tempWorkspaceDir, false),
+      ).resolves.toBeDefined();
+    });
+
+    it('uninstalls by a differently cased name', async () => {
+      const { manager } = await readyInstalled();
+
+      await expect(
+        manager.uninstallExtension('My-Extension', false),
+      ).resolves.toBeDefined();
+    });
+
     it('uninstalls a committed extension by id when it cannot be loaded', async () => {
       const identity = { id: 'a9'.repeat(32), name: 'broken-extension' };
       const extensionStore = storeAt(userExtensionsDir);
@@ -2821,23 +2884,39 @@ describe('extension tests', () => {
       expect(extensions[0].config.name).toBe('test-extension');
     });
 
-    it('should load context file path when QWEN.md is present', async () => {
+    it('should load each default context file when present', async () => {
       addExt({ name: 'ext1', addContextFile: true });
       addExt({ name: 'ext2', version: '2.0.0' });
+      const agentsOnly = addExt({ name: 'agents-only' });
+      writeTree(agentsOnly, { 'AGENTS.md': 'agents context' });
+      const both = addExt({ name: 'both', addContextFile: true });
+      writeTree(both, { 'AGENTS.md': 'agents context' });
 
       const { extensions } = await ready();
 
-      expect(extensions).toHaveLength(2);
+      expect(extensions).toHaveLength(4);
       const ext1 = extensions.find((e) => e.config.name === 'ext1');
       const ext2 = extensions.find((e) => e.config.name === 'ext2');
       expect(ext1?.contextFiles).toEqual([
         path.join(userExtensionsDir, 'ext1', 'QWEN.md'),
       ]);
       expect(ext2?.contextFiles).toEqual([]);
+      expect(
+        extensions.find((e) => e.name === 'agents-only')?.contextFiles,
+      ).toEqual([path.join(agentsOnly, 'AGENTS.md')]);
+      expect(extensions.find((e) => e.name === 'both')?.contextFiles).toEqual([
+        path.join(both, 'QWEN.md'),
+        path.join(both, 'AGENTS.md'),
+      ]);
     });
 
     it('should load context file path from the extension config', async () => {
-      addExt({ name: 'ext1', contextFileName: 'my-context-file.md' });
+      const dir = addExt({
+        name: 'ext1',
+        addContextFile: true,
+        contextFileName: 'my-context-file.md',
+      });
+      writeTree(dir, { 'AGENTS.md': 'agents context' });
 
       const { extensions } = await ready();
 
@@ -2848,7 +2927,7 @@ describe('extension tests', () => {
       ]);
     });
 
-    it('should use default QWEN.md when contextFileName is empty array', async () => {
+    it('should use default context files when contextFileName is an empty array', async () => {
       writeTree(path.join(userExtensionsDir, 'ext-empty-context'), {
         [EXTENSIONS_CONFIG_FILENAME]: {
           name: 'ext-empty-context',
@@ -2856,6 +2935,7 @@ describe('extension tests', () => {
           contextFileName: [],
         },
         'QWEN.md': 'context content',
+        'AGENTS.md': 'agents context',
       });
 
       const { extensions } = await ready();
@@ -2864,8 +2944,71 @@ describe('extension tests', () => {
       const ext = extensions.find((e) => e.config.name === 'ext-empty-context');
       expect(ext?.contextFiles).toEqual([
         path.join(userExtensionsDir, 'ext-empty-context', 'QWEN.md'),
+        path.join(userExtensionsDir, 'ext-empty-context', 'AGENTS.md'),
       ]);
     });
+
+    it('should use default context files when contextFileName is an empty string', async () => {
+      writeTree(path.join(userExtensionsDir, 'ext-empty-string-context'), {
+        [EXTENSIONS_CONFIG_FILENAME]: {
+          name: 'ext-empty-string-context',
+          version: '1.0.0',
+          contextFileName: '',
+        },
+        'QWEN.md': 'context content',
+        'AGENTS.md': 'agents context',
+      });
+
+      const { extensions } = await ready();
+
+      expect(extensions).toHaveLength(1);
+      const ext = extensions.find(
+        (e) => e.config.name === 'ext-empty-string-context',
+      );
+      expect(ext?.contextFiles).toEqual([
+        path.join(userExtensionsDir, 'ext-empty-string-context', 'QWEN.md'),
+        path.join(userExtensionsDir, 'ext-empty-string-context', 'AGENTS.md'),
+      ]);
+    });
+
+    it('should retain the existing default for converted plugins', async () => {
+      const dir = addExt({
+        name: 'converted',
+        addContextFile: true,
+        installMetadata: {
+          type: 'local',
+          source: '/source',
+          originSource: 'Qoder',
+        },
+      });
+      writeTree(dir, { 'AGENTS.md': 'plugin development instructions' });
+
+      const { extensions } = await ready();
+
+      expect(extensions[0]?.contextFiles).toEqual([path.join(dir, 'QWEN.md')]);
+    });
+
+    it.skipIf(process.platform === 'win32')(
+      'should treat implicit AGENTS.md links the same as QWEN.md',
+      async () => {
+        const dir = addExt({ name: 'linked' });
+        const outside = path.join(userExtensionsDir, 'outside.md');
+        fs.writeFileSync(outside, 'context');
+        fs.symlinkSync(outside, path.join(dir, 'QWEN.md'));
+        fs.symlinkSync(outside, path.join(dir, 'AGENTS.md'));
+        const dangling = addExt({ name: 'dangling', addContextFile: true });
+        fs.symlinkSync('missing.md', path.join(dangling, 'AGENTS.md'));
+
+        const { extensions } = await ready();
+
+        expect(
+          extensions.find((e) => e.name === 'linked')?.contextFiles,
+        ).toEqual([path.join(dir, 'QWEN.md'), path.join(dir, 'AGENTS.md')]);
+        expect(
+          extensions.find((e) => e.name === 'dangling')?.contextFiles,
+        ).toEqual([path.join(dangling, 'QWEN.md')]);
+      },
+    );
 
     it.each([
       [
@@ -2940,6 +3083,38 @@ describe('extension tests', () => {
 
       expect(extensions).toHaveLength(1);
       expect(extensions[0].name).toBe('ext2');
+    });
+
+    it('loads versioned extension slots in bounded batches', async () => {
+      const manager = createExtensionManager();
+      let active = 0;
+      let maximumActive = 0;
+      let completed = 0;
+      vi.spyOn(manager, 'loadExtension').mockImplementation(async (context) => {
+        active++;
+        maximumActive = Math.max(maximumActive, active);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        active--;
+        completed++;
+        return { id: context.extensionDir } as Awaited<
+          ReturnType<ExtensionManager['loadExtension']>
+        >;
+      });
+      const versionsDir = path.join(tempHomeDir, 'extension-versions', 'demo');
+      for (let index = 0; index < 9; index++) {
+        fs.mkdirSync(path.join(versionsDir, `slot-${index}`), {
+          recursive: true,
+        });
+      }
+      const internals = manager as unknown as LoaderInternals;
+      const loaded = await internals.loadExtensionsFromVersionsDir(
+        path.dirname(versionsDir),
+        tempHomeDir,
+      );
+      expect(completed).toBe(9);
+      expect(loaded).toHaveLength(9);
+      expect(maximumActive).toBeGreaterThan(1);
+      expect(maximumActive).toBeLessThanOrEqual(4);
     });
 
     it('keeps the previous cache when refreshCache fails before replacement', async () => {
@@ -3153,6 +3328,71 @@ describe('extension tests', () => {
         effective: 'enabled',
         source: 'default',
       });
+    });
+
+    it('removes a declared extension on batch inherit instead of disabling it', async () => {
+      const declaredName = 'declared-extension';
+      await writeWorkspaceExtensionsManifest(tempWorkspaceDir, {
+        version: 1,
+        extensions: {
+          [declaredName]: {
+            source: {
+              type: 'npm',
+              source: '@acme/declared-extension',
+              releaseTag: '9.9.9',
+            },
+            versionKey: 'npm:default:declared-extension@9.9.9',
+            enabled: true,
+          },
+        },
+      });
+      const { manager } = await ready();
+
+      const snapshot = await manager.setExtensionWorkspaceActivations(
+        [declaredName],
+        tempWorkspaceDir,
+        'inherit',
+      );
+
+      expect(snapshot.updated).toBe(true);
+      expect(
+        readWorkspaceExtensionsManifest(tempWorkspaceDir).manifest?.extensions[
+          declaredName
+        ],
+      ).toBeUndefined();
+    });
+
+    it('leaves the declaration unchanged when a mixed batch has an invalid store-backed name', async () => {
+      const declaredName = 'declared-extension';
+      await writeWorkspaceExtensionsManifest(tempWorkspaceDir, {
+        version: 1,
+        extensions: {
+          [declaredName]: {
+            source: {
+              type: 'npm',
+              source: '@acme/declared-extension',
+              releaseTag: '9.9.9',
+            },
+            versionKey: 'npm:default:declared-extension@9.9.9',
+            enabled: true,
+          },
+        },
+      });
+      const { manager } = await ready();
+
+      await expect(
+        manager.setExtensionWorkspaceActivations(
+          [declaredName, 'invalid/name'],
+          tempWorkspaceDir,
+          'disabled',
+        ),
+      ).rejects.toThrow(/Invalid extension name/);
+
+      expect(
+        readWorkspaceExtensionsManifest(tempWorkspaceDir).manifest?.extensions[
+          declaredName
+        ],
+      ).toMatchObject({ enabled: true });
     });
 
     it('updates loaded and declared extensions with one generation and refresh', async () => {
@@ -3572,6 +3812,67 @@ describe('extension tests', () => {
     }
     const readManifest = (dir: string) =>
       JSON.parse(readText(dir, EXTENSIONS_CONFIG_FILENAME));
+    it('replaces a local archive without removing its activation policy', async () => {
+      const { manager } = await readyArchiveUpdate('old-local.zip');
+      const [extension] = manager.getLoadedExtensions();
+      const otherWorkspace = fs.mkdtempSync(
+        path.join(tempWorkspaceDir, 'other-workspace-'),
+      );
+      await manager.setExtensionDefaultActivation(extension.id, 'disabled');
+      await manager.setExtensionWorkspaceActivation(
+        extension.id,
+        otherWorkspace,
+        'enabled',
+      );
+      const initial = await manager.getExtensionStoreSnapshot();
+      fs.unlinkSync(extension.installMetadata!.source);
+
+      const prepared = await manager.prepareLocalArchiveUpdate({
+        extension,
+        archiveSha256: 'a'.repeat(64),
+        archivePath: archive('new-local.zip', writeMyExtension('2.0.0')),
+      });
+      try {
+        expect(readManifest(extension.path).version).toBe('1.0.0');
+        await manager.commitPreparedExtension(prepared);
+      } finally {
+        await manager.disposePreparedExtension(prepared);
+      }
+
+      const updated = await manager.getExtensionStoreSnapshot();
+      expect(readManifest(extension.path).version).toBe('2.0.0');
+      expect(
+        JSON.parse(readText(extension.path, INSTALL_METADATA_FILENAME)),
+      ).toMatchObject({
+        source: extension.installMetadata!.source,
+        archiveSha256: 'a'.repeat(64),
+      });
+      expect(updated.extensions[extension.id].workspaceOverrides).toEqual(
+        initial.extensions[extension.id].workspaceOverrides,
+      );
+      expect(manager.isEnabled(extension.name, otherWorkspace)).toBe(true);
+      expect(manager.isEnabled(extension.name, tempWorkspaceDir)).toBe(false);
+    });
+
+    it('leaves a local installation unchanged when replacement staging fails', async () => {
+      const { manager } = await readyArchiveUpdate('old-local.zip');
+      const [extension] = manager.getLoadedExtensions();
+      const initial = await manager.getExtensionStoreSnapshot();
+      const invalid = archive('broken-local.zip', (dir) =>
+        writeTree(dir, { [EXTENSIONS_CONFIG_FILENAME]: '{ invalid json' }),
+      );
+
+      await expect(
+        manager.prepareLocalArchiveUpdate({
+          extension,
+          archivePath: invalid,
+          archiveSha256: 'b'.repeat(64),
+        }),
+      ).rejects.toThrow();
+      expect(await manager.getExtensionStoreSnapshot()).toEqual(initial);
+      expect(readManifest(extension.path).version).toBe('1.0.0');
+    });
+
     const expectLastState = (
       callback: ReturnType<typeof vi.fn>,
       state: ExtensionUpdateState,
@@ -3969,6 +4270,19 @@ describe('extension tests', () => {
       expect(serverConfig.env!['MISSING_VAR']).toBe('$UNDEFINED_ENV_VAR');
       expect(serverConfig.env!['MISSING_VAR_BRACES']).toBe('${ALSO_UNDEFINED}');
     });
+
+    it('should load a manifest saved with a UTF-8 BOM', async () => {
+      writeTree(path.join(userExtensionsDir, 'test-extension'), {
+        [EXTENSIONS_CONFIG_FILENAME]:
+          '\uFEFF' +
+          JSON.stringify({ name: 'test-extension', version: '1.0.0' }),
+      });
+
+      const { extensions } = await ready();
+
+      expect(extensions).toHaveLength(1);
+      expect(extensions[0].config.name).toBe('test-extension');
+    });
     describe('refreshTools', () => {
       it('refreshTools should return early if config is not set', async () => {
         const manager = createExtensionManager();
@@ -4200,6 +4514,32 @@ describe('extension tests', () => {
       expectHook(extensions, 'PreToolUse', 'echo "hello"');
     });
 
+    it('preserves exec placeholders and the configured display args in inline hooks', async () => {
+      vi.stubEnv('QWEN_PROJECT_DIR', '/outer-project');
+      vi.stubEnv('EXTENSION_HOOK_TEST_ARG', 'fixture-value');
+      try {
+        const command = '${QWEN_PROJECT_DIR}/bin/check';
+        const arg = '${EXTENSION_HOOK_TEST_ARG}';
+        const extensions = await loadHooks('exec-hook-extension', {
+          hooks: {
+            PreToolUse: [
+              { hooks: [{ type: 'command', command, args: [arg] }] },
+            ],
+          },
+        });
+
+        expect(extensions[0].hooks?.['PreToolUse']?.[0].hooks[0]).toMatchObject(
+          {
+            command,
+            args: ['fixture-value'],
+            argsForDisplay: [arg],
+          },
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+
     it('should load hooks from hooks/hooks.json when not in main config', async () => {
       const command = `echo "installed in ${dirOf('hooks-from-file-extension')}"`;
       const extensions = await loadHooks(
@@ -4213,6 +4553,22 @@ describe('extension tests', () => {
       );
 
       expectHook(extensions, 'PostToolUse', command);
+    });
+
+    it('should load hooks/hooks.json saved with a UTF-8 BOM', async () => {
+      const extensions = await loadHooks(
+        'hooks-bom-extension',
+        {},
+        {
+          'hooks/hooks.json':
+            '\uFEFF' +
+            JSON.stringify({
+              PostToolUse: [hookEntry('Run after install', 'echo "bom"')],
+            }),
+        },
+      );
+
+      expectHook(extensions, 'PostToolUse', 'echo "bom"');
     });
 
     it('should substitute ${CLAUDE_PLUGIN_ROOT} variable in hooks', async () => {

@@ -37,6 +37,13 @@ const cacheProducerPath = join(
   'pnpm-store.yml',
 );
 const cacheProducerDoc = parse(readFileSync(cacheProducerPath, 'utf8'));
+const mavenRepoProducerPath = join(
+  dirname(fileURLToPath(import.meta.url)),
+  '..',
+  'workflows',
+  'verify-maven-repo.yml',
+);
+const mavenRepoProducerDoc = parse(readFileSync(mavenRepoProducerPath, 'utf8'));
 const prWorkflowPath = join(
   dirname(fileURLToPath(import.meta.url)),
   '..',
@@ -581,7 +588,7 @@ describe('qwen-code-pr-review.yml resolve-pr: agent settings', () => {
     assert.ok(publish.steps.every((s) => s.id !== 'resolve_conflicts'));
     assert.ok(publish.steps.every((s) => !(s.run ?? '').includes('qwen ')));
     const report = publish.steps.find((s) => s.name === 'Report result');
-    assert.equal(report.env.PUSH_TOKEN, '${{ secrets.CI_DEV_BOT_PAT }}');
+    assert.equal(report.env.PUSH_TOKEN, '${{ secrets.CI_BOT_PAT }}');
     assert.ok(report.run.includes('x-access-token:${PUSH_TOKEN}'));
     assert.ok(
       resolvePrJob.steps.every(
@@ -780,28 +787,31 @@ describe('qwen-triage: runner routing under token isolation', () => {
     assert.doesNotMatch(runsOn, /event_name/);
   });
 
-  it('keeps the authorize gate itself on the same-repo guard', () => {
-    // authorize IS the permission check (and loads CI_BOT_PAT); it cannot
-    // route on its own output and must not widen to association-based trust.
+  it('keeps the authorize gate itself on same-repo or API-verified write permission', () => {
+    // authorize IS the permission check (and loads CI_BOT_PAT); it may admit
+    // fork PRs only when precheck-pr verified admin/maintain/write via the
+    // collaborators permission API, never on association strings alone.
     assert.match(
       authorizeRunsOn,
       /head\.repo\.full_name == github\.repository/,
     );
+    assert.match(
+      authorizeRunsOn,
+      /needs\.precheck-pr\.outputs\.verified_write_permission == 'true'/,
+    );
     assert.doesNotMatch(authorizeRunsOn, /author_association/);
-    assert.doesNotMatch(authorizeRunsOn, /needs\./);
   });
 
-  it('routes the payload-less command triggers to ECS and keeps the gate hardened', () => {
+  it('routes the payload-less command triggers and write-access fork PRs to ECS and keeps the gate hardened', () => {
     // Same fix as qwen-code-pr-review.yml's authorize: issue_comment
-    // (/triage, /tmux, /verify) and workflow_dispatch carry no
-    // github.event.pull_request payload, so the same-repo guard alone fell
-    // through to ubuntu-latest for every command. Route them to the pool,
-    // keeping the hosted fallback and the kill switch.
+    // (/triage, /tmux, /verify), workflow_dispatch, and API-verified
+    // write-access fork PRs route to the ECS pool while keeping the hosted
+    // fallback and the kill switch.
     // Exact pin, not substrings: a regrouping that defeats the repo guard or
     // the kill switch must red this, like the review-workflow gate pin.
     assert.equal(
       authorizeRunsOn,
-      "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && ((github.event.pull_request && github.event.pull_request.head.repo.full_name == github.repository) || github.event_name == 'issue_comment' || github.event_name == 'workflow_dispatch')) && fromJSON('[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]') || fromJSON('[\"ubuntu-latest\"]') }}",
+      "${{ (github.repository == 'QwenLM/qwen-code' && vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true' && ((github.event.pull_request && (github.event.pull_request.head.repo.full_name == github.repository || needs.precheck-pr.outputs.verified_write_permission == 'true')) || github.event_name == 'issue_comment' || github.event_name == 'workflow_dispatch')) && fromJSON('[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]') || fromJSON('[\"ubuntu-latest\"]') }}",
     );
     // The gate stays checkout-free and splices no event value into a shell
     // (everything arrives through env:). Pin the step inventory too, so a new
@@ -868,11 +878,36 @@ describe('qwen-triage: runner routing under token isolation', () => {
     }
   });
 
-  it('retires author_can_write (its only consumer was triage routing)', () => {
+  it('retires author_can_write and keeps triage independent of the author', () => {
     assert.equal(authorizeJob.outputs.author_can_write, undefined);
     const perm = authorizeJob.steps.find((s) => s.id === 'perm');
     assert.doesNotMatch(perm.run, /author_can_write/);
-    assert.equal(perm.env.PR_AUTHOR, undefined);
+    // PR_AUTHOR is back, but for the VERIFY lane only: an automatic round
+    // executes the author's code, so their write permission is its gate. The
+    // invariant this test protects is that automatic TRIAGE never depends on
+    // it — a fork contributor must still get the static pass. Pin that as
+    // ORDERING inside the PR branch: both triage decisions are emitted before
+    // the first author lookup, and nothing after it writes should_run.
+    // The executed arm ("gates the automatic lane on the author write
+    // permission, fail-closed" in scripts/tests/qwen-triage-workflow.test.js)
+    // drives the real step with a read author and with an unreadable
+    // permission, and asserts should_run stays true in both.
+    assert.notEqual(perm.env.PR_AUTHOR, undefined);
+    const branchStart = perm.run.indexOf(
+      'if [ "$EVENT_NAME" = "pull_request_target" ]; then',
+    );
+    assert.ok(branchStart > -1, 'the PR-event branch must exist');
+    // The branch's own closing `fi` is the first one at column 0; every
+    // nested `fi` inside it is indented.
+    const branchEnd = perm.run.indexOf('\nfi\n', branchStart);
+    assert.ok(branchEnd > branchStart, 'the PR-event branch must close');
+    const prBranch = perm.run.slice(branchStart, branchEnd);
+    const firstAuthorUse = prBranch.indexOf('$PR_AUTHOR');
+    assert.ok(firstAuthorUse > -1, 'the verify lane must read the author');
+    const decided = prBranch.slice(0, firstAuthorUse);
+    assert.match(decided, /echo "should_run=true"/);
+    assert.match(decided, /echo "should_run=false"/);
+    assert.doesNotMatch(prBranch.slice(firstAuthorUse), /should_run=/);
   });
 
   it('falls back to an ephemeral hosted runner', () => {
@@ -1006,7 +1041,136 @@ describe('qwen-triage: token isolation contract', () => {
     );
     assert.ok(publish, 'publisher must run the draft script');
     assert.match(publish.run, /triage-publish\.mjs/);
-    assert.ok(String(publish.env.GH_TOKEN).includes('CI_BOT_PAT'));
+    assert.equal(
+      publish.env.GH_TOKEN,
+      '${{ secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT || github.token }}',
+    );
+  });
+
+  it('falls back to GITHUB_TOKEN only on the three allowed steps', () => {
+    const expected =
+      '${{ secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT || github.token }}';
+    const hasBotPat =
+      "${{ (secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT) != '' }}";
+    const allowed = [
+      'triage/Prepare agent context',
+      'publish-triage/Publish triage drafts',
+      'publish-triage/Notify silent triage re-run',
+    ];
+    // Exhaustively scan every job/step so adding `|| github.token` to any
+    // other write step (such as a read-only triage step) fails this test.
+    const actual = [];
+    for (const [jobName, jobDef] of Object.entries(doc.jobs)) {
+      for (const step of jobDef.steps ?? []) {
+        if (String(step.env?.GH_TOKEN ?? '').includes('github.token')) {
+          actual.push(`${jobName}/${step.name}`);
+          assert.equal(step.env.GH_TOKEN, expected);
+          assert.equal(
+            step.env.HAS_BOT_PAT,
+            hasBotPat,
+            `${jobName}/${step.name} must distinguish PAT vs installation-token identity`,
+          );
+        }
+      }
+    }
+    assert.deepEqual(actual, allowed);
+  });
+
+  it('resolves github-actions[bot] without calling GET /user in no-PAT mode', () => {
+    // GITHUB_TOKEN is an installation token whose GET /user returns HTTP 403.
+    // Execute Prepare agent context's identity resolution against a gh stub
+    // that fails GET /user with 403 to prove no-PAT mode succeeds and PAT mode
+    // still fails closed.
+    const body = triageContextStep.run;
+    const identityBlock = body.slice(
+      0,
+      body.indexOf('echo "bot_login=$BOT_LOGIN" >> "$GITHUB_OUTPUT"') +
+        'echo "bot_login=$BOT_LOGIN" >> "$GITHUB_OUTPUT"'.length,
+    );
+    const dir = mkdtempSync(join(tmpdir(), 'triage-ctx-id-'));
+    try {
+      const ghPath = join(dir, 'gh');
+      const outPath = join(dir, 'github-output');
+      writeFileSync(
+        ghPath,
+        '#!/usr/bin/env bash\necho "gh: Resource not accessible by integration (HTTP 403)" >&2\nexit 1\n',
+      );
+      chmodSync(ghPath, 0o755);
+
+      const noPat = spawnSync(
+        'bash',
+        ['--noprofile', '--norc', '-eo', 'pipefail', '-c', identityBlock],
+        {
+          env: {
+            PATH: `${dir}:${process.env.PATH}`,
+            RUNNER_TEMP: dir,
+            GITHUB_OUTPUT: outPath,
+            HAS_BOT_PAT: 'false',
+          },
+          encoding: 'utf8',
+        },
+      );
+      assert.equal(noPat.status, 0, noPat.stderr);
+      assert.equal(
+        readFileSync(outPath, 'utf8').trim(),
+        'bot_login=github-actions[bot]',
+      );
+
+      const badPat = spawnSync(
+        'bash',
+        ['--noprofile', '--norc', '-eo', 'pipefail', '-c', identityBlock],
+        {
+          env: {
+            PATH: `${dir}:${process.env.PATH}`,
+            RUNNER_TEMP: dir,
+            GITHUB_OUTPUT: outPath,
+            HAS_BOT_PAT: 'true',
+          },
+          encoding: 'utf8',
+        },
+      );
+      assert.notEqual(badPat.status, 0);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+
+    const publish = publishTriageJob.steps.find(
+      (s) => s.name === 'Publish triage drafts',
+    );
+    assert.match(
+      publish.run,
+      /if \[ "\$HAS_BOT_PAT" != 'true' \]; then\n\s+export BOT_LOGIN='github-actions\[bot\]'/,
+    );
+    const notify = publishTriageJob.steps.find(
+      (s) => s.name === 'Notify silent triage re-run',
+    );
+    assert.match(
+      notify.run,
+      /if \[ "\$HAS_BOT_PAT" = 'true' \]; then[\s\S]*else\n\s+BOT_LOGIN='github-actions\[bot\]'/,
+    );
+  });
+
+  it('keeps triage-job write steps PAT-only', () => {
+    const patOnly = '${{ secrets.QWEN_CODE_BOT_TOKEN || secrets.CI_BOT_PAT }}';
+    for (const name of [
+      'Acknowledge triage request',
+      'Post triage status comment',
+      'Finalize triage status comment',
+    ]) {
+      assert.equal(
+        steps.find((step) => step.name === name).env.GH_TOKEN,
+        patOnly,
+        `${name} must not fall back to the read-only GITHUB_TOKEN`,
+      );
+    }
+  });
+
+  it('grants publish-triage exactly the write scopes the fallback needs', () => {
+    assert.deepEqual(publishTriageJob.permissions, {
+      contents: 'read',
+      issues: 'write',
+      'pull-requests': 'write',
+    });
   });
 
   it('inspects published reviews only after publishing (notify moved)', () => {
@@ -1593,6 +1757,19 @@ describe('qwen-triage: pnpm store restore-only invariant', () => {
         prepareStep.run.includes(`--store-dir "$RUNNER_TEMP/${dir}"`),
         `pnpm install must use --store-dir "$RUNNER_TEMP/${dir}"`,
       );
+      // Skip scripts/prepare.js during pnpm install so the explicit
+      // `npm run build` below does not run a second full monorepo build and
+      // compile errors cannot trip the install retry loop.
+      assert.equal(
+        prepareStep.env?.QWEN_SKIP_PREPARE,
+        '1',
+        `${jobName}: Install and build PR app must set QWEN_SKIP_PREPARE=1`,
+      );
+      assert.match(
+        prepareStep.run,
+        /QWEN_SKIP_PREPARE=(?:1\b|\$\{QWEN_SKIP_PREPARE:-1\})/,
+        `${jobName}: pnpm install must pass QWEN_SKIP_PREPARE=1 explicitly`,
+      );
     });
 
     it(`${jobName}: clears stale pnpm store before restore`, () => {
@@ -1662,6 +1839,41 @@ describe('qwen-triage: pnpm store producer workflow', () => {
     assert.ok(push, 'must have a push trigger');
     assert.deepEqual(push.branches, ['main']);
     assert.deepEqual(push.paths, ['pnpm-lock.yaml']);
+    const schedule =
+      cacheProducerDoc.on.schedule ?? cacheProducerDoc[true]?.schedule;
+    assert.deepEqual(
+      schedule,
+      [{ cron: '17 */6 * * *' }],
+      'must keep the 6h re-seed cadence so 10 GB cache evictions self-heal quickly',
+    );
+  });
+
+  it('probes with lookup-only before installing and gates install/save on a miss', () => {
+    const lookupStep = saveJob.steps.find((s) => s.id === 'lookup');
+    const saveStep = saveJob.steps.find((s) =>
+      s.uses?.startsWith('actions/cache/save@'),
+    );
+    assert.ok(lookupStep, 'must have a lookup-only restore step');
+    assert.equal(
+      lookupStep.uses,
+      'actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830',
+    );
+    assert.equal(lookupStep['continue-on-error'], true);
+    assert.equal(lookupStep.with['lookup-only'], true);
+    assert.equal(lookupStep.with.path, saveStep.with.path);
+    assert.equal(lookupStep.with.key, saveStep.with.key);
+    for (const name of [
+      'Isolate the corepack cache',
+      'Populate pnpm store',
+      'Save pnpm store',
+    ]) {
+      const stepDef = saveJob.steps.find((s) => s.name === name);
+      assert.equal(
+        stepDef?.if,
+        "steps.lookup.outputs.cache-hit != 'true'",
+        `${name} must run only on cache miss`,
+      );
+    }
   });
 
   it('saves with the same key and path the triage lanes restore', () => {
@@ -1709,32 +1921,117 @@ describe('qwen-triage: pnpm store producer workflow', () => {
     );
   });
 
-  it('runs on the same target as the consumers so the cache version matches', () => {
-    // actions/cache scopes an entry by a hash of the literal cache path plus
-    // the compression method. A producer on a different runner or outside the
-    // container image computes a different version, so every restore misses
-    // even when the key and path strings match — pin runs-on + image to the
-    // consumers' so both match by construction.
+  it('shares the container that fixes the cache version with every consumer', () => {
+    // actions/cache versions an entry as
+    //   sha256(paths | compressionMethod | versionSalt)
+    // — actions/toolkit, packages/cache/src/internal/cacheUtils.ts,
+    // getCacheVersion. The runner LABEL is not an input, so a producer and a
+    // consumer on different self-hosted pools share a version whenever those
+    // three match. What fixes them is the CONTAINER, not the pool: paths is
+    // the literal runner.temp path resolved inside the container, the
+    // compression method is zstd-or-gzip depending on the IMAGE, and the salt
+    // is a constant of the pinned action revision.
+    //
+    // verify runs on the dedicated ecs-verify-pr pool while this producer and
+    // tmux-testing stay on ecs-qwen. Pinning runs-on equality here would pin
+    // the pool, which is not the invariant. The shape that DOES miss is a side
+    // leaving the container (host path, host compressor), so both are pinned.
+    assert.deepEqual(saveJob['runs-on'], [
+      'self-hosted',
+      'linux',
+      'x64',
+      'ecs-qwen',
+    ]);
     for (const [jobName, jobDef] of [
       ['verify', verifyJob],
       ['tmux-testing', tmuxJob],
     ]) {
-      assert.deepEqual(
-        saveJob['runs-on'],
-        jobDef['runs-on'],
-        `producer runs-on must match ${jobName}`,
-      );
       assert.equal(
         saveJob.container.image,
         jobDef.container.image,
         `producer container image must match ${jobName}`,
       );
+      assert.deepEqual(
+        jobDef['runs-on'],
+        jobName === 'verify'
+          ? ['ecs-verify-pr']
+          : ['self-hosted', 'linux', 'x64', 'ecs-qwen'],
+        `${jobName} routing`,
+      );
+      // Same action revision on both sides, so the salt cannot drift.
+      const restore = jobDef.steps.find((s) => s.name === 'Restore pnpm store');
+      assert.match(
+        restore.uses,
+        /^actions\/cache\/restore@0057852bfaa89a56745cba8c7296529d2fc39830$/,
+        `${jobName} restore action revision`,
+      );
     }
+    assert.match(
+      saveJob.steps.find((s) =>
+        String(s.uses ?? '').startsWith('actions/cache/save@'),
+      ).uses,
+      /^actions\/cache\/save@0057852bfaa89a56745cba8c7296529d2fc39830$/,
+      'producer save action revision',
+    );
     assert.equal(
       saveJob.container.options,
       '--init --user node',
       'producer must not leave root-owned files on the self-hosted runner',
     );
+  });
+});
+
+describe('qwen-triage: container proxy env', () => {
+  it('publishes lowercase aliases without entering the scrubbed PR-test workloads', () => {
+    const expected = {
+      HTTP_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}',
+      HTTPS_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}',
+      ALL_PROXY: '${{ vars.QWEN_ECS_CONTAINER_PROXY }}',
+      NO_PROXY: '${{ vars.QWEN_ECS_CONTAINER_NO_PROXY }}',
+    };
+    const bootstrap = 'Configure lowercase proxy aliases';
+    for (const jobName of ['triage', 'tmux-testing', 'verify']) {
+      const step = doc.jobs[jobName].steps.find((s) => s.name === bootstrap);
+      assert.ok(step, `${jobName} must publish the lowercase aliases`);
+      assert.ok(step.run.includes("printf '%s_proxy=%s\\n'"), jobName);
+    }
+    // triage alone falls back to ubuntu-latest under the kill-switch, where
+    // nothing listens on the host bridge: its proxy must ride the same guard
+    // so the emergency path degrades to a direct connection, not a refusal.
+    for (const key of Object.keys(expected)) {
+      assert.ok(
+        doc.jobs.triage.env[key]?.includes(
+          "vars.MAINTAINER_ECS_RUNNER_DISABLED != 'true'",
+        ),
+        `triage ${key} must be gated on the kill-switch`,
+      );
+    }
+    for (const producer of [cacheProducerDoc, mavenRepoProducerDoc]) {
+      assert.deepEqual(producer.jobs.save.env, expected);
+    }
+    // The gate re-execs through `env -i` with an explicit allowlist, so the
+    // job-level proxy vars cannot reach the PR test code it samples.
+    for (const stepName of [
+      'Record changed test files for the flakiness gate',
+      'Stage flakiness gate log for upload',
+    ]) {
+      for (const step of [
+        verifyJob.steps.find((s) => s.name === stepName),
+        verifyJob.steps.find((s) => s.id === 'flake'),
+      ]) {
+        const start = step.run.indexOf('exec /usr/bin/env -i');
+        const end = step.run.indexOf('--flake-clean-child', start);
+        assert.ok(
+          start >= 0 && end > start,
+          `${stepName} must re-exec through env -i`,
+        );
+        assert.doesNotMatch(
+          step.run.slice(start, end),
+          /[A-Za-z_]*PROXY=/i,
+          `${stepName} must exclude all proxy aliases`,
+        );
+      }
+    }
   });
 });
 
@@ -2255,14 +2552,15 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
       gatePreKill !== -1 && gateReExec !== -1 && gatePreKill < gateReExec,
       'node survivors must be killed (and their absence verified) BEFORE the re-exec snapshot re-reads this script from disk',
     );
-    // Actions merges workflow- and job-level env into every step: the
-    // step-key pin above is only exhaustive while those levels stay empty.
+    // The gate runs before its scrubbed re-exec, so additions to the job
+    // environment are part of its security boundary, not inert overrides.
     assert.equal(doc.env, undefined, 'no workflow-level env may appear');
-    assert.equal(
-      verifyJob.env,
-      undefined,
-      'no verify-job-level env may appear — it would flow into the gate',
-    );
+    assert.deepEqual(Object.keys(verifyJob.env ?? {}).sort(), [
+      'ALL_PROXY',
+      'HTTPS_PROXY',
+      'HTTP_PROXY',
+      'NO_PROXY',
+    ]);
     // Keys AND the one non-blank value: FLAKE_ROUNDS must come from the
     // repo variable, not a hardcoded count or a PR-influenced expression.
     assert.equal(
@@ -3107,17 +3405,198 @@ describe('qwen-triage: flakiness gate (#9125)', () => {
   });
 
   it('the verify job timeout still covers agent + prepare + gate', () => {
-    // agent 120m + install/build 15m + gate ~40m (the 15m round budget is
-    // checked BEFORE each reset, so the last invocation drags its reset
-    // plus its -k 30 600 cap; add the OID pin and the post-gate reset)
-    // + misc ~5m + deepen history ≤ 3m + java toolchain/repo/modules
-    // ≤ ~20m (Java diffs only, each download and mvn install capped)
-    // ≈ 203m — the job limit must stay comfortably above the sum or the
-    // container is killed mid-run and the ship-what-ran path is bypassed
-    // (see the budget comment).
+    // Derive both halves from the workflow rather than hand-summed literals:
+    // AGENT_BUDGET_M is the knob the workflow calls authoritative, and the
+    // install cap and documented overhead rows are read from their own lines.
+    // A future edit of any one of them must not leave this guard behind.
+    const runStep = verifyJob.steps.find((s) =>
+      /AGENT_BUDGET_M=\d+/.test(s.run ?? ''),
+    );
+    assert.ok(runStep, 'verify job must declare AGENT_BUDGET_M');
+    const agentMinutes = Number(runStep.run.match(/AGENT_BUDGET_M=(\d+)/)[1]);
+    const workflowText = readFileSync(workflowPath, 'utf8');
+    const budgetBlockMatch = workflowText.match(
+      /(^ {4}# {3}agent budget[\s\S]*?)\n {4}# {3}-+\n( {4}# {3}worst case[^\n]*)/m,
+    );
     assert.ok(
-      verifyJob['timeout-minutes'] >= 213,
-      `timeout-minutes must cover the gate budget (got ${verifyJob['timeout-minutes']})`,
+      budgetBlockMatch,
+      'verify job must document a complete budget table above the worst-case row',
+    );
+    const budgetEntries = new Map();
+    let pendingLabel = null;
+    for (const line of budgetBlockMatch[1].split('\n')) {
+      const parsed = line.match(/^ {4}#( +)(\S.*)$/);
+      assert.ok(parsed, `unexpected line inside verify budget table: ${line}`);
+      const indent = parsed[1].length;
+      const content = parsed[2];
+      // Classify any two-column `label  <figure>` row first regardless of
+      // indent so a row added at 4+ spaces is never silently skipped as prose.
+      // At the exact 32-space prose column, ignore incidental double spaces
+      // inside ordinary prose sentences unless the right column starts with a
+      // minute figure.
+      const splitMatch = content.match(/^(.+?)\s{2,}(.+)$/);
+      const isBudgetRowAtProseColumn =
+        splitMatch && /^(?:≤\s*)?~?\d+(?:\.\d+)?m\b/.test(splitMatch[2]);
+      if (splitMatch && (indent !== 32 || isBudgetRowAtProseColumn)) {
+        const label = pendingLabel
+          ? `${pendingLabel} ${splitMatch[1]}`
+          : splitMatch[1];
+        pendingLabel = null;
+        assert.ok(
+          !budgetEntries.has(label),
+          `duplicate verify budget row: ${label}`,
+        );
+        const figureMatch = splitMatch[2].match(
+          /^(?:≤\s*)?~?(\d+(?:\.\d+)?)m\b/,
+        );
+        assert.ok(
+          figureMatch,
+          `missing declared minute figure at start of budget column for row: ${label}`,
+        );
+        budgetEntries.set(label, Number(figureMatch[1]));
+        continue;
+      }
+      // Wrapped right-column prose sits at the exact value column (32 spaces
+      // after `#`) and never carries a leading `~Nm` / `≤ Nm` budget figure.
+      if (indent === 32) {
+        assert.equal(
+          pendingLabel,
+          null,
+          `budget row label "${pendingLabel}" is missing its figure before continuation line: ${line}`,
+        );
+        assert.doesNotMatch(
+          content,
+          /^(?:≤\s*~?|~)\s*\d+(?:\.\d+)?m\b/,
+          `budget figure must be declared as a labelled row, not a bare continuation: ${line}`,
+        );
+        continue;
+      }
+      assert.equal(
+        indent,
+        3,
+        `budget row at unexpected indent (${indent} spaces) must declare \`label  <Nm>\`: ${line}`,
+      );
+      assert.doesNotMatch(
+        content,
+        /(?:^|\s)(?:≤\s*)?~?\d+(?:\.\d+)?m\b/,
+        `budget row must align its minute column with at least two spaces: ${line}`,
+      );
+      pendingLabel = pendingLabel ? `${pendingLabel} ${content}` : content;
+    }
+    assert.equal(
+      pendingLabel,
+      null,
+      `unterminated budget row label at end of table: ${pendingLabel}`,
+    );
+    assert.equal(
+      budgetEntries.get('agent budget'),
+      agentMinutes,
+      'the documented agent budget row must match AGENT_BUDGET_M',
+    );
+    const installMinutes = verifyJob.steps.find((s) => s.id === 'prepare')[
+      'timeout-minutes'
+    ];
+    assert.equal(installMinutes, 30);
+    assert.ok(
+      budgetEntries.has('install + build'),
+      'budget table must include the install + build row',
+    );
+    assert.ok(
+      installMinutes >= budgetEntries.get('install + build'),
+      'prepare cap must cover the documented install + build baseline',
+    );
+    const resolverInstall = verifyJob.steps.find(
+      (step) => step.name === 'Install PR resolver tools',
+    );
+    assert.equal(
+      resolverInstall?.['timeout-minutes'],
+      10,
+      'the PR resolver network installs must have a bounded step deadline',
+    );
+    for (const requiredRow of [
+      'flakiness gate',
+      'resolver/tools, checkout, pin, upload, cleanup',
+      'deepen history',
+      'java toolchain + Maven repo + sibling modules',
+      'webkit deps + binary',
+      'chromium deps + binary',
+    ]) {
+      assert.ok(
+        budgetEntries.has(requiredRow),
+        `missing required verify budget row: ${requiredRow}`,
+      );
+    }
+    assert.equal(
+      budgetEntries.get('resolver/tools, checkout, pin, upload, cleanup'),
+      26,
+    );
+    let FIXED_OVERHEAD_M = installMinutes;
+    for (const [label, minutes] of budgetEntries) {
+      if (label === 'agent budget' || label === 'install + build') continue;
+      FIXED_OVERHEAD_M += minutes;
+    }
+    // Every step in `verify` that declares a step-level `timeout-minutes` must
+    // map to a budget table row whose accounted minutes cover its cap, so
+    // adding a new bounded step without updating the budget fails closed.
+    const boundedStepRows = new Map([
+      [
+        'Install PR resolver tools',
+        'resolver/tools, checkout, pin, upload, cleanup',
+      ],
+      ['Install and build PR app', 'install + build'],
+    ]);
+    const stepCapTotalsByRow = new Map();
+    for (const step of verifyJob.steps) {
+      if (step['timeout-minutes'] === undefined) continue;
+      const stepLabel = step.name ?? step.id ?? '<unnamed>';
+      assert.ok(
+        typeof step['timeout-minutes'] === 'number' &&
+          Number.isFinite(step['timeout-minutes']) &&
+          step['timeout-minutes'] > 0,
+        `bounded verify step "${stepLabel}" must declare a positive numeric timeout-minutes`,
+      );
+      const rowName = boundedStepRows.get(step.name);
+      assert.ok(
+        rowName,
+        `bounded verify step "${stepLabel}" (timeout-minutes: ${step['timeout-minutes']}) has no matching row in the verify budget table`,
+      );
+      stepCapTotalsByRow.set(
+        rowName,
+        (stepCapTotalsByRow.get(rowName) ?? 0) + step['timeout-minutes'],
+      );
+    }
+    for (const [rowName, stepCapSum] of stepCapTotalsByRow) {
+      const accountedMinutes =
+        rowName === 'install + build'
+          ? installMinutes
+          : budgetEntries.get(rowName);
+      assert.ok(
+        accountedMinutes >= stepCapSum,
+        `budget row "${rowName}" (${accountedMinutes}m) must cover summed step caps (${stepCapSum}m)`,
+      );
+    }
+    const worstCase = budgetBlockMatch[2].match(
+      /^ {4}# {3}worst case\s+~(\d+(?:\.\d+)?)m\s+⇒\s+(\d+(?:\.\d+)?) leaves (\d+(?:\.\d+)?)m of headroom/,
+    );
+    assert.ok(worstCase, 'the workflow must publish a complete worst-case row');
+    assert.equal(
+      Number(worstCase[1]),
+      agentMinutes + FIXED_OVERHEAD_M,
+      'the published worst case must equal the parsed agent and overhead rows',
+    );
+    assert.equal(
+      Number(worstCase[2]),
+      verifyJob['timeout-minutes'],
+      'the published job cap must be its actual timeout-minutes',
+    );
+    assert.equal(
+      Number(worstCase[2]) - Number(worstCase[1]),
+      Number(worstCase[3]),
+      'the published headroom must be the cap minus the worst case',
+    );
+    assert.ok(
+      verifyJob['timeout-minutes'] > agentMinutes + FIXED_OVERHEAD_M,
+      `the job limit (${verifyJob['timeout-minutes']}m) must stay strictly above the published worst case (${agentMinutes + FIXED_OVERHEAD_M}m)`,
     );
   });
 });
