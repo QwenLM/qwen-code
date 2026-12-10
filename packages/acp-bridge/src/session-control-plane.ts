@@ -15086,7 +15086,6 @@ export function createSessionControlPlane(
     },
 
     async getSessionTasksStatus(sessionId, reqOpts) {
-      const entry = byId.get(sessionId);
       return resolveSessionTasksStatus({
         includeWorkflows: reqOpts?.includeWorkflows === true,
         request: (p) =>
@@ -15096,8 +15095,8 @@ export function createSessionControlPlane(
             p,
           ),
         readLocalWorkflowHistory: opts.readLocalWorkflowHistory,
-        workspaceCwd: entry?.workspaceCwd ?? boundWorkspace,
-        effectiveCwd: entry?.effectiveCwd ?? boundWorkspace,
+        lookupEntry: () => byId.get(sessionId),
+        fallbackCwd: boundWorkspace,
       });
     },
 
@@ -18186,7 +18185,7 @@ export function createSessionControlPlane(
       // bumps it, the spawn-owner's disconnect-reaper becomes a
       // permanent no-op even if the attaching client itself
       // disconnected. This is the symmetric rollback the server's
-      // `!res.writable && session.attached` path calls into.
+      // `isClientDisconnected(res) && session.attached` path calls into.
       //
       // BkwQP: detachClient decrements attachCount and unregisters the
       // client. Two close paths:

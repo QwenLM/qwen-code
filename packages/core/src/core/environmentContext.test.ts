@@ -465,12 +465,60 @@ describe('getEnvironmentContext', () => {
     );
   });
 
+  it('states the version of the build running this session', async () => {
+    mockConfig.getCliVersion = vi.fn().mockReturnValue('9.9.9');
+
+    const parts = await getEnvironmentContext(mockConfig as Config);
+
+    // The trailing newline is part of the contract: without it the version
+    // runs into the next line instead of standing on its own.
+    expect(parts[0].text).toContain('Qwen Code version: 9.9.9\n');
+  });
+
+  it('places the version between the date and the operating system', async () => {
+    mockConfig.getCliVersion = vi.fn().mockReturnValue('9.9.9');
+
+    const parts = await getEnvironmentContext(mockConfig as Config);
+    const text = parts[0].text ?? '';
+    const date = text.indexOf("Today's date is");
+    const version = text.indexOf('Qwen Code version:');
+    const os = text.indexOf('My operating system is:');
+
+    expect(date).toBeGreaterThanOrEqual(0);
+    expect(version).toBeGreaterThan(date);
+    expect(os).toBeGreaterThan(version);
+  });
+
+  it('omits the version line when the accessor yields no value', async () => {
+    mockConfig.getCliVersion = vi.fn().mockReturnValue(undefined);
+
+    const parts = await getEnvironmentContext(mockConfig as Config);
+
+    expect(parts[0].text).not.toContain('Qwen Code version:');
+    expect(parts[0].text).not.toContain('undefined');
+  });
+
+  // getCliVersion signals an unresolvable version with the truthy literal
+  // 'unknown', so that — not undefined — is the shape a session reaches.
+  it('omits the version line when the build version is unresolvable', async () => {
+    mockConfig.getCliVersion = vi.fn().mockReturnValue('unknown');
+
+    const parts = await getEnvironmentContext(mockConfig as Config);
+
+    expect(parts[0].text).not.toContain('Qwen Code version:');
+    expect(parts[0].text).not.toContain('unknown');
+  });
+
   it('omits the local operating system for an execution environment', async () => {
     mockConfig.getExecutionEnvironment = vi.fn().mockReturnValue({});
+    mockConfig.getCliVersion = vi.fn().mockReturnValue('9.9.9');
 
     const parts = await getEnvironmentContext(mockConfig as Config);
 
     expectContains(parts[0].text, "Today's date is", 'Use workspace tools');
+    // The build running the session is local even when commands run remotely,
+    // so it survives the gating that drops the OS and shell lines.
+    expect(parts[0].text).toContain('Qwen Code version: 9.9.9');
     expect(parts[0].text).not.toContain('My operating system is:');
     // The command runs in the remote environment, not under the local shell.
     expect(parts[0].text).not.toContain('Shell commands run under:');

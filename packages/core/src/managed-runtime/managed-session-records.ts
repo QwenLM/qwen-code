@@ -17,7 +17,10 @@ import { createHash } from 'node:crypto';
 import { parseBranchCheckpointPayload } from '../services/branch-points.js';
 import type { ChatRecord } from '../services/chatRecordingService.js';
 
-import { stripAnsiAndControl } from '../utils/textUtils.js';
+import {
+  containsControlCharacters,
+  stripAnsiAndControl,
+} from '../utils/textUtils.js';
 import { validateTranscriptRecord } from '../utils/transcript-records.js';
 
 export type ManagedSessionJsonValue =
@@ -654,9 +657,7 @@ export function boundedString(
   if (Buffer.byteLength(value, 'utf8') > maxBytes) {
     fail(`${label} exceeds ${maxBytes} UTF-8 bytes.`);
   }
-  // Shared rule from textUtils: every stripped sequence holds a control
-  // character, so a changed result means control content was present.
-  if (stripAnsiAndControl(value) !== value) {
+  if (containsControlCharacters(value)) {
     fail(`${label} must not contain control characters.`);
   }
   return value;
