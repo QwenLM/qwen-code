@@ -19,6 +19,7 @@ import {
 } from '../session-catalog/session-catalog-store';
 import {
   mergeSessionSummary,
+  restoreSessionStatusSummary,
   useSessionPrHeaderSync,
 } from './use-session-pr-header-sync';
 
@@ -814,5 +815,268 @@ describe('useSessionPrHeaderSync', () => {
     // Switching logicalSessionKey immediately clears worktreeResolvedSessionId.
     act(() => root.render(<Harness sid="standalone-2" keyId="standalone-B" />));
     expect(latestWorktreeResolved).toBeUndefined();
+  });
+});
+
+describe('restoreSessionStatusSummary', () => {
+  function makeArgs(overrides: Record<string, unknown> = {}) {
+    const client = {
+      sessionStatus: vi.fn(),
+      getStandaloneSession: vi.fn(),
+      listWorkspaceSessionsPage: vi.fn(),
+      workspaceByCwd: vi.fn(),
+    } as unknown as DaemonClient;
+    const args = {
+      client,
+      sessionId: 's1' as string | undefined,
+      sessionContextKind: 'workspace' as string | undefined,
+      logicalSessionKey: 'key-s1' as string | undefined,
+      connectionStatus: 'connected',
+      loadingTranscript: false as boolean | undefined,
+      catchingUp: false as boolean | undefined,
+      sessionOwnerGuard: { capture: () => ({ isCurrent: () => true }) },
+      sessionStatusRequestRef: { current: 0 },
+      worktreeSessionKeyRef: { current: undefined as string | undefined },
+      setCurrentSessionSummary: vi.fn(),
+      setSessionWorktree: vi.fn(),
+      setSessionBranch: vi.fn(),
+      setSessionStatusDisplayName: vi.fn(),
+      setWorktreeResolvedSessionId: vi.fn(),
+      ...overrides,
+    };
+    return args;
+  }
+
+  /** Applies a functional setState argument the way React would. */
+  function applied(
+    setter: ReturnType<typeof vi.fn>,
+    prev: DaemonSessionSummary | undefined,
+  ): DaemonSessionSummary | undefined {
+    const arg = setter.mock.calls.at(-1)?.[0];
+    return typeof arg === 'function' ? arg(prev) : arg;
+  }
+
+  it('clears every session-scoped state when the session id disappears', () => {
+    const args = makeArgs({ sessionId: undefined });
+    restoreSessionStatusSummary(args);
+
+    expect(args.setSessionWorktree).toHaveBeenCalledWith(undefined);
+    expect(args.setSessionBranch).toHaveBeenCalledWith(undefined);
+    expect(args.setWorktreeResolvedSessionId).toHaveBeenCalledWith(undefined);
+    expect(args.setSessionStatusDisplayName).toHaveBeenCalledWith(undefined);
+    expect(args.setCurrentSessionSummary).toHaveBeenCalledWith(undefined);
+    expect(args.sessionStatusRequestRef.current).toBe(1);
+    expect(args.worktreeSessionKeyRef.current).toBe('key-s1');
+    expect(
+      (args.client as unknown as { sessionStatus: ReturnType<typeof vi.fn> })
+        .sessionStatus,
+    ).not.toHaveBeenCalled();
+  });
+
+  it('advances the request generation but fetches nothing while disconnected, loading or catching up', () => {
+    for (const gate of [
+      { connectionStatus: 'connecting' },
+      { loadingTranscript: true },
+      { catchingUp: true },
+      { loadingTranscript: undefined, catchingUp: undefined },
+    ]) {
+      const args = makeArgs(gate);
+      const shouldFetch =
+        gate.connectionStatus !== 'connecting' &&
+        gate.loadingTranscript !== true &&
+        gate.catchingUp !== true;
+      (
+        args.client as unknown as {
+          sessionStatus: ReturnType<typeof vi.fn>;
+        }
+      ).sessionStatus.mockResolvedValue(makeSummary('s1'));
+      restoreSessionStatusSummary(args);
+      expect(args.sessionStatusRequestRef.current).toBe(1);
+      expect(args.setSessionWorktree).not.toHaveBeenCalled();
+      expect(
+        (args.client as unknown as { sessionStatus: ReturnType<typeof vi.fn> })
+          .sessionStatus,
+      ).toHaveBeenCalledTimes(shouldFetch ? 1 : 0);
+    }
+  });
+
+  it('restores worktree and branch for a workspace session and then merges the fresh catalog row', async () => {
+    const worktree = { slug: 'wt', path: '/repo/wt', branch: 'feat/pr' };
+    const statusSummary = makeSummary('s1', {
+      worktree,
+      branch: { name: 'feat/pr', baseBranch: 'main' },
+      prs: [
+        {
+          number: 10,
+          url: 'https://github.com/example/repo/pull/10',
+          state: 'open',
+        },
+      ],
+    });
+    const listPage = vi.fn().mockResolvedValue({
+      sessions: [
+        makeSummary('s1', {
+          displayName: 'Catalog title',
+          prs: [
+            {
+              number: 11,
+              url: 'https://github.com/example/repo/pull/11',
+              state: 'open',
+            },
+          ],
+        }),
+      ],
+    } satisfies DaemonSessionListPage);
+    const args = makeArgs();
+    const client = args.client as unknown as {
+      sessionStatus: ReturnType<typeof vi.fn>;
+      listWorkspaceSessionsPage: ReturnType<typeof vi.fn>;
+    };
+    client.sessionStatus.mockResolvedValue(statusSummary);
+    client.listWorkspaceSessionsPage = listPage;
+
+    restoreSessionStatusSummary(args);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(args.setSessionWorktree).toHaveBeenCalledWith(worktree);
+    expect(args.setSessionBranch).toHaveBeenCalledWith(statusSummary.branch);
+    expect(args.setWorktreeResolvedSessionId).toHaveBeenCalledWith('s1');
+    // The catalog row wins over the status snapshot for the PR list.
+    const merged = applied(args.setCurrentSessionSummary, statusSummary);
+    expect(merged?.prs?.map((pr) => pr.number)).toEqual([11]);
+    expect(merged?.displayName).toBe('Catalog title');
+    getSessionCatalogStore(args.client).dispose();
+  });
+
+  it('never borrows worktree metadata for a live session and skips the catalog rescan', async () => {
+    const args = makeArgs({ sessionContextKind: 'live' });
+    const client = args.client as unknown as {
+      sessionStatus: ReturnType<typeof vi.fn>;
+      listWorkspaceSessionsPage: ReturnType<typeof vi.fn>;
+    };
+    client.sessionStatus.mockResolvedValue(
+      makeSummary('s1', {
+        worktree: { slug: 'wt', path: '/repo/wt', branch: 'feat/pr' },
+      }),
+    );
+
+    restoreSessionStatusSummary(args);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(args.setSessionWorktree).toHaveBeenCalledWith(undefined);
+    expect(args.setSessionBranch).toHaveBeenCalledWith(undefined);
+    expect(args.setWorktreeResolvedSessionId).toHaveBeenCalledWith('s1');
+    expect(client.listWorkspaceSessionsPage).not.toHaveBeenCalled();
+  });
+
+  it('uses the authoritative standalone endpoint without worktree metadata', async () => {
+    const args = makeArgs({ sessionContextKind: 'standalone' });
+    const client = args.client as unknown as {
+      sessionStatus: ReturnType<typeof vi.fn>;
+      getStandaloneSession: ReturnType<typeof vi.fn>;
+    };
+    client.getStandaloneSession.mockResolvedValue(
+      makeSummary('s1', {
+        worktree: { slug: 'wt', path: '/repo/wt', branch: 'feat/pr' },
+        prs: [],
+      }),
+    );
+
+    restoreSessionStatusSummary(args);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(client.getStandaloneSession).toHaveBeenCalledWith('s1');
+    expect(client.sessionStatus).not.toHaveBeenCalled();
+    expect(args.setSessionWorktree).toHaveBeenCalledWith(undefined);
+    // `standalone` replaces prs authoritatively, so an empty list unbinds.
+    const prev = makeSummary('s1', {
+      prs: [
+        {
+          number: 9,
+          url: 'https://github.com/example/repo/pull/9',
+          state: 'open',
+        },
+      ],
+    });
+    expect(applied(args.setCurrentSessionSummary, prev)?.prs).toEqual([]);
+  });
+
+  it('ignores a standalone error-state payload and a superseded request generation', async () => {
+    const args = makeArgs({ sessionContextKind: 'standalone' });
+    const client = args.client as unknown as {
+      getStandaloneSession: ReturnType<typeof vi.fn>;
+    };
+    client.getStandaloneSession.mockResolvedValue({ state: 'error' });
+    restoreSessionStatusSummary(args);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(args.setCurrentSessionSummary).not.toHaveBeenCalled();
+
+    const late = makeArgs({ sessionContextKind: 'standalone' });
+    const lateClient = late.client as unknown as {
+      getStandaloneSession: ReturnType<typeof vi.fn>;
+    };
+    const pending = deferred<DaemonSessionSummary>();
+    lateClient.getStandaloneSession.mockReturnValue(pending.promise);
+    restoreSessionStatusSummary(late);
+    // A newer request for another session supersedes this one.
+    late.sessionStatusRequestRef.current += 1;
+    await act(async () => {
+      pending.resolve(makeSummary('s1'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(late.setCurrentSessionSummary).not.toHaveBeenCalled();
+    expect(late.setSessionWorktree).not.toHaveBeenCalled();
+  });
+
+  it('clears worktree readiness when the status refresh fails, but keeps the PR snapshot', async () => {
+    const args = makeArgs();
+    const client = args.client as unknown as {
+      sessionStatus: ReturnType<typeof vi.fn>;
+    };
+    client.sessionStatus.mockRejectedValue(new Error('HTTP 503'));
+
+    restoreSessionStatusSummary(args);
+    await act(async () => {
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(args.setSessionWorktree).toHaveBeenCalledWith(undefined);
+    expect(args.setSessionBranch).toHaveBeenCalledWith(undefined);
+    expect(args.setWorktreeResolvedSessionId).toHaveBeenCalledWith(undefined);
+    // A failed refresh must not blank the PR summary the catalog already holds.
+    expect(args.setCurrentSessionSummary).not.toHaveBeenCalled();
+  });
+
+  it('drops a failed refresh that a newer session already superseded', async () => {
+    const args = makeArgs();
+    const client = args.client as unknown as {
+      sessionStatus: ReturnType<typeof vi.fn>;
+    };
+    const pending = deferred<DaemonSessionSummary>();
+    client.sessionStatus.mockReturnValue(pending.promise);
+    restoreSessionStatusSummary(args);
+    args.worktreeSessionKeyRef.current = 'key-s2';
+    await act(async () => {
+      pending.reject(new Error('HTTP 503'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(args.setSessionWorktree).not.toHaveBeenCalled();
+    expect(args.setWorktreeResolvedSessionId).not.toHaveBeenCalled();
   });
 });

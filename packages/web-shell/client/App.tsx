@@ -310,8 +310,7 @@ import {
 } from './components/SessionPrHeaderStatus';
 import { openableSessionPrs } from './components/SessionPrBadge';
 import {
-  mergeSessionSummary,
-  type SessionSummaryMergeSource,
+  restoreSessionStatusSummary,
   useSessionPrHeaderSync,
 } from './hooks/use-session-pr-header-sync';
 import { WelcomeHeader } from './components/WelcomeHeader';
@@ -5337,94 +5336,23 @@ export function App({
   // the DaemonSessionProvider reconnection loop, and cancelling would
   // discard the one response we actually need.
   useEffect(() => {
-    const sid = connection.sessionId;
-    const sessionKey = logicalSessionKey;
-    const owner = sessionOwnerGuard.capture();
-    const requestId = ++sessionStatusRequestRef.current;
-    worktreeSessionKeyRef.current = sessionKey;
-    if (!sid) {
-      setSessionWorktree(undefined);
-      setSessionBranch(undefined);
-      setWorktreeResolvedSessionId(undefined);
-      setSessionStatusDisplayName(undefined);
-      setCurrentSessionSummary(undefined);
-      return;
-    }
-    if (
-      connection.status !== 'connected' ||
-      connection.loadingTranscript ||
-      connection.catchingUp
-    ) {
-      return;
-    }
-    const isCurrentRequest = () =>
-      sessionStatusRequestRef.current === requestId &&
-      worktreeSessionKeyRef.current === sessionKey &&
-      owner.isCurrent();
-    const applyStatusSummary = (
-      summary: DaemonSessionSummary,
-      withWorktree: boolean,
-      source: SessionSummaryMergeSource = 'status',
-    ) => {
-      setSessionWorktree(withWorktree ? summary.worktree : undefined);
-      setSessionBranch(withWorktree ? summary.branch : undefined);
-      setWorktreeResolvedSessionId(sid);
-      setSessionStatusDisplayName((prev) => summary.displayName ?? prev);
-      setCurrentSessionSummary((prev) =>
-        mergeSessionSummary(prev, summary, source),
-      );
-    };
-    if (connection.sessionContext?.kind === 'standalone') {
-      workspace.client
-        .getStandaloneSession(sid)
-        .then((summary) => {
-          if ('state' in summary || !isCurrentRequest()) return;
-          applyStatusSummary(summary, false, 'standalone');
-        })
-        .catch(() => undefined);
-      return;
-    }
-    workspace.client
-      .sessionStatus(sid)
-      .then((summary) => {
-        const isLive = connection.sessionContext?.kind === 'live';
-        if (isCurrentRequest()) applyStatusSummary(summary, !isLive);
-        if (isLive) return;
-        return loadSessionCatalogOnce(
-          workspace.client,
-          {
-            routeKind: 'legacy',
-            workspaceCwd: summary.workspaceCwd,
-            options: { pageSize: 200 },
-          },
-          { fresh: true },
-        )
-          .then((page) => {
-            if (!isCurrentRequest()) return;
-            const listedSession = page.sessions.find(
-              (session) => session.sessionId === sid,
-            );
-            setSessionStatusDisplayName(
-              (prev) =>
-                listedSession?.displayName ?? summary.displayName ?? prev,
-            );
-            setCurrentSessionSummary((prev) =>
-              mergeSessionSummary(
-                prev,
-                listedSession ?? summary,
-                listedSession ? 'catalog' : 'status',
-              ),
-            );
-          })
-          .catch(() => undefined);
-      })
-      .catch(() => {
-        if (isCurrentRequest()) {
-          setSessionWorktree(undefined);
-          setSessionBranch(undefined);
-          setWorktreeResolvedSessionId(undefined);
-        }
-      });
+    restoreSessionStatusSummary({
+      client: workspace.client,
+      sessionId: connection.sessionId,
+      sessionContextKind: connection.sessionContext?.kind,
+      logicalSessionKey,
+      connectionStatus: connection.status,
+      loadingTranscript: connection.loadingTranscript,
+      catchingUp: connection.catchingUp,
+      sessionOwnerGuard,
+      sessionStatusRequestRef,
+      worktreeSessionKeyRef,
+      setCurrentSessionSummary,
+      setSessionWorktree,
+      setSessionBranch,
+      setSessionStatusDisplayName,
+      setWorktreeResolvedSessionId,
+    });
   }, [
     connection.catchingUp,
     connection.clientId,

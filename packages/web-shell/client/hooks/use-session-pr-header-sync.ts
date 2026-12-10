@@ -20,6 +20,7 @@ import type {
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
 import {
+  loadSessionCatalogOnce,
   peekSessionCatalogSummary,
   subscribeSessionCatalogWorkspacePages,
 } from '../session-catalog/session-catalog-store';
@@ -224,6 +225,134 @@ export interface SessionPrHeaderSyncResult {
   refresh: () => void;
   worktreeResolvedSessionId: string | undefined;
   setWorktreeResolvedSessionId: Dispatch<SetStateAction<string | undefined>>;
+}
+
+type SessionStatusSetters = Pick<
+  UseSessionPrHeaderSyncOptions,
+  | 'client'
+  | 'sessionId'
+  | 'logicalSessionKey'
+  | 'sessionOwnerGuard'
+  | 'sessionStatusRequestRef'
+  | 'worktreeSessionKeyRef'
+  | 'setCurrentSessionSummary'
+  | 'setSessionWorktree'
+  | 'setSessionBranch'
+  | 'setSessionStatusDisplayName'
+>;
+
+interface RestoreSessionStatusOptions extends SessionStatusSetters {
+  sessionContextKind: string | undefined;
+  connectionStatus: string;
+  loadingTranscript: boolean | undefined;
+  catchingUp: boolean | undefined;
+  setWorktreeResolvedSessionId: Dispatch<SetStateAction<string | undefined>>;
+}
+
+/**
+ * Restores worktree, branch and PR summary for an already-connected session.
+ * Shares the request-generation, logical-session-key and owner guards with
+ * `useSessionPrHeaderSync` so a late response from a previous session cannot
+ * overwrite the current one.
+ */
+export function restoreSessionStatusSummary({
+  client,
+  sessionId,
+  sessionContextKind,
+  logicalSessionKey,
+  connectionStatus,
+  loadingTranscript,
+  catchingUp,
+  sessionOwnerGuard,
+  sessionStatusRequestRef,
+  worktreeSessionKeyRef,
+  setCurrentSessionSummary,
+  setSessionWorktree,
+  setSessionBranch,
+  setSessionStatusDisplayName,
+  setWorktreeResolvedSessionId,
+}: RestoreSessionStatusOptions): void {
+  const owner = sessionOwnerGuard.capture();
+  const requestId = ++sessionStatusRequestRef.current;
+  worktreeSessionKeyRef.current = logicalSessionKey;
+  if (!sessionId) {
+    setSessionWorktree(undefined);
+    setSessionBranch(undefined);
+    setWorktreeResolvedSessionId(undefined);
+    setSessionStatusDisplayName(undefined);
+    setCurrentSessionSummary(undefined);
+    return;
+  }
+  if (connectionStatus !== 'connected' || loadingTranscript || catchingUp) {
+    return;
+  }
+  const isCurrentRequest = () =>
+    sessionStatusRequestRef.current === requestId &&
+    worktreeSessionKeyRef.current === logicalSessionKey &&
+    owner.isCurrent();
+  const applyStatusSummary = (
+    summary: DaemonSessionSummary,
+    withWorktree: boolean,
+    source: SessionSummaryMergeSource = 'status',
+  ) => {
+    setSessionWorktree(withWorktree ? summary.worktree : undefined);
+    setSessionBranch(withWorktree ? summary.branch : undefined);
+    setWorktreeResolvedSessionId(sessionId);
+    setSessionStatusDisplayName((prev) => summary.displayName ?? prev);
+    setCurrentSessionSummary((prev) =>
+      mergeSessionSummary(prev, summary, source),
+    );
+  };
+  if (sessionContextKind === 'standalone') {
+    client
+      .getStandaloneSession(sessionId)
+      .then((summary) => {
+        if ('state' in summary || !isCurrentRequest()) return;
+        applyStatusSummary(summary, false, 'standalone');
+      })
+      .catch(() => undefined);
+    return;
+  }
+  client
+    .sessionStatus(sessionId)
+    .then((summary) => {
+      const isLive = sessionContextKind === 'live';
+      if (isCurrentRequest()) applyStatusSummary(summary, !isLive);
+      if (isLive) return;
+      return loadSessionCatalogOnce(
+        client,
+        {
+          routeKind: 'legacy',
+          workspaceCwd: summary.workspaceCwd,
+          options: { pageSize: 200 },
+        },
+        { fresh: true },
+      )
+        .then((page) => {
+          if (!isCurrentRequest()) return;
+          const listedSession = page.sessions.find(
+            (session) => session.sessionId === sessionId,
+          );
+          setSessionStatusDisplayName(
+            (prev) => listedSession?.displayName ?? summary.displayName ?? prev,
+          );
+          setCurrentSessionSummary((prev) =>
+            mergeSessionSummary(
+              prev,
+              listedSession ?? summary,
+              listedSession ? 'catalog' : 'status',
+            ),
+          );
+        })
+        .catch(() => undefined);
+    })
+    .catch(() => {
+      if (isCurrentRequest()) {
+        setSessionWorktree(undefined);
+        setSessionBranch(undefined);
+        setWorktreeResolvedSessionId(undefined);
+      }
+    });
 }
 
 /**
