@@ -58,6 +58,20 @@ describe('session-scan gate', () => {
     expect(next!.background).toBe(false);
   });
 
+  it('resets a single unarmed failure after a healthy foreground scan', () => {
+    failTransient(1);
+    const healthy = admit();
+    expect(healthy).toBeDefined();
+    expect(healthy!.background).toBe(false);
+    healthy!.settle('healthy');
+
+    // A later transient failure starts a fresh streak (count 1) and must not arm cooldown.
+    failTransient(1);
+    const next = admit();
+    expect(next).toBeDefined();
+    expect(next!.background).toBe(false);
+  });
+
   it('arms a 60s cooldown on the second transient failure and short-circuits inside it', () => {
     failTransient(2);
     vi.advanceTimersByTime(59_999);
@@ -206,6 +220,106 @@ describe('session-scan gate', () => {
     const probe = admit();
     expect(probe).toBeDefined();
     expect(probe!.background).toBe(true);
+  });
+
+  it('ignores stale pre-cooldown foreground completions after recovery or binary clear without affecting sibling keys', () => {
+    // A) Pre-cooldown foreground calls finishing AFTER a healthy recovery probe
+    // must not resurrect cooldown or erase a fresh post-recovery failure.
+    const stale1 = admit();
+    const stale2 = admit();
+    const staleHealthy = admit();
+    failTransient(2);
+    vi.advanceTimersByTime(60_000);
+    const probe = admit();
+    expect(probe!.background).toBe(true);
+    probe!.settle('healthy');
+
+    // Stale pre-cooldown transient failures arriving after recovery are ignored.
+    stale1!.settle('transient');
+    stale2!.settle('transient');
+    const fresh1 = admit();
+    expect(fresh1).toBeDefined();
+    expect(fresh1!.background).toBe(false);
+
+    // One fresh failure followed by a stale pre-cooldown healthy completion must
+    // preserve the fresh failure so a second fresh failure still arms cooldown.
+    fresh1!.settle('transient');
+    staleHealthy!.settle('healthy');
+    const fresh2 = admit();
+    fresh2!.settle('transient');
+    expect(admit()).toBeUndefined();
+
+    // B) Foreground calls admitted before clearSessionScanGateForBinary cannot
+    // resurrect entries after clear, while sibling subcommands stay unaffected.
+    resetSessionScanGateForTesting();
+    const preClearSearch1 = admit(BIN, 'search-sessions', DIR);
+    const preClearSearch2 = admit(BIN, 'search-sessions', DIR);
+    const catalog1 = admit(BIN, 'scan-catalog', DIR);
+    const catalog2 = admit(BIN, 'scan-catalog', DIR);
+
+    clearSessionScanGateForBinary(BIN, 'search-sessions');
+    preClearSearch1!.settle('transient');
+    preClearSearch2!.settle('transient');
+    expect(admit(BIN, 'search-sessions', DIR)).toBeDefined();
+
+    // Clearing search-sessions did not invalidate in-flight scan-catalog attempts.
+    catalog1!.settle('transient');
+    catalog2!.settle('transient');
+    expect(admit(BIN, 'scan-catalog', DIR)).toBeUndefined();
+  });
+
+  it('keeps active keys isolated when keyGenerations evicts at 256 entries and prevents empty targetDir collision', () => {
+    // A) Empty targetDir must not collide with the subcommand prefix namespace.
+    const real1 = admit(BIN, 'scan-catalog', '/work/real');
+    const real2 = admit(BIN, 'scan-catalog', '/work/real');
+    const empty1 = admit(BIN, 'scan-catalog', '');
+    const empty2 = admit(BIN, 'scan-catalog', '');
+    empty1!.settle('transient');
+    empty2!.settle('transient');
+    expect(admit(BIN, 'scan-catalog', '')).toBeUndefined();
+    // In-flight foreground calls for /work/real must still settle and arm cooldown.
+    real1!.settle('transient');
+    real2!.settle('transient');
+    expect(admit(BIN, 'scan-catalog', '/work/real')).toBeUndefined();
+
+    // B) Once keyGenerations reaches its 256-entry cap, evicting an old entry
+    // for an unrelated key must NOT invalidate active keys' in-flight foreground
+    // attempts (neither transient arming nor healthy single-failure clearing).
+    resetSessionScanGateForTesting();
+    const staleBefore256 = admit(BIN, 'scan-catalog', '/work/evicted-stale');
+    failTransient(2, '/work/evicted-stale');
+    vi.advanceTimersByTime(60_000);
+    admit(BIN, 'scan-catalog', '/work/evicted-stale')!.settle('healthy');
+
+    for (let i = 0; i < 256; i++) {
+      failTransient(2, `/work/fill-${i}`);
+    }
+    // Stale pre-cooldown attempt whose own key was evicted from keyGenerations
+    // must STILL be rejected via evictedGenerationFloor.
+    staleBefore256!.settle('transient');
+    const afterStale = admit(BIN, 'scan-catalog', '/work/evicted-stale');
+    afterStale!.settle('transient');
+    expect(admit(BIN, 'scan-catalog', '/work/evicted-stale')).toBeDefined();
+
+    // Unrelated active key: in-flight foreground transient failures still arm
+    // even if another key triggers a keyGenerations eviction mid-flight.
+    const otherBin = '/opt/other/bin';
+    const act1 = admit(otherBin, 'search-sessions', '/work/active');
+    const act2 = admit(otherBin, 'search-sessions', '/work/active');
+    failTransient(2, '/work/trigger-eviction-1');
+    act1!.settle('transient');
+    act2!.settle('transient');
+    expect(admit(otherBin, 'search-sessions', '/work/active')).toBeUndefined();
+
+    // Unrelated active key: in-flight foreground healthy completion still clears
+    // a single failure even if another key triggers a keyGenerations eviction.
+    const hKey = '/work/healthy-active';
+    failTransient(1, hKey);
+    const inFlightHealthy = admit(BIN, 'scan-catalog', hKey);
+    failTransient(2, '/work/trigger-eviction-2');
+    inFlightHealthy!.settle('healthy');
+    failTransient(1, hKey);
+    expect(admit(BIN, 'scan-catalog', hKey)).toBeDefined();
   });
 
   it('prevents released or cleared probes from resurrecting cooldown entries', () => {

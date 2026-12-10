@@ -809,6 +809,8 @@ async function runSearchSessionsAttempt(
         verdict.outcome = 'transient';
         verdict.detail = 'inactivity-timeout';
       }
+      // Two independent verdicts: 'healthy' here resets only the empty-stdout
+      // SIGKILL retirement streak, while verdict.outcome feeds the cooldown gate.
       recordSessionScannerOutcome(binary, 'healthy');
       killHelperChild(child);
       return undefined;
@@ -946,6 +948,9 @@ export async function searchSessionsWithRust(
       .then(settle)
       .catch(() => {
         if (deadline.signal.aborted && !isRetired()) {
+          // Internal probe deadline is not an empty-stdout external SIGKILL;
+          // reset the shared SIGKILL retirement streak just like inactivity timeout.
+          recordSessionScannerOutcome(binary, 'healthy');
           attempt.settle('transient', 'probe-deadline');
         } else {
           attempt.release();

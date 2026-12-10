@@ -21,10 +21,39 @@ interface TransientFailureState {
   consecutiveFailures: number;
   cooldownUntil: number;
   probeOwner?: symbol;
-  epoch: number;
 }
 
 const transientFailureStates = new Map<string, TransientFailureState>();
+let generationCounter = 0;
+let evictedGenerationFloor = 0;
+const keyGenerations = new Map<string, number>();
+
+function recordGeneration(mapKey: string): void {
+  const gen = ++generationCounter;
+  if (keyGenerations.has(mapKey)) {
+    keyGenerations.delete(mapKey);
+  } else if (keyGenerations.size >= MAX_TRANSIENT_FAILURE_ENTRIES) {
+    const oldest = keyGenerations.entries().next().value;
+    if (oldest !== undefined) {
+      keyGenerations.delete(oldest[0]);
+      evictedGenerationFloor = Math.max(evictedGenerationFloor, oldest[1]);
+    }
+  }
+  keyGenerations.set(mapKey, gen);
+}
+
+function currentGeneration(
+  key: string,
+  binary: string,
+  subcommand: string,
+): number {
+  return Math.max(
+    evictedGenerationFloor,
+    keyGenerations.get(`k\0${key}`) ?? 0,
+    keyGenerations.get(`b\0${binary}\0`) ?? 0,
+    keyGenerations.get(`s\0${binary}\0${subcommand}\0`) ?? 0,
+  );
+}
 
 function stateKey(
   binary: string,
@@ -93,10 +122,14 @@ export function clearSessionScanGateForBinary(
       transientFailureStates.delete(key);
     }
   }
+  recordGeneration(subcommand !== undefined ? `s\0${prefix}` : `b\0${prefix}`);
 }
 
 export function resetSessionScanGateForTesting(): void {
   transientFailureStates.clear();
+  keyGenerations.clear();
+  generationCounter = 0;
+  evictedGenerationFloor = 0;
 }
 
 export type SessionScanOutcome = 'healthy' | 'transient' | 'unclassified';
@@ -126,7 +159,7 @@ export function admitSessionScan(
 ): SessionScanAttempt | undefined {
   const key = stateKey(binary, subcommand, targetDir);
   const existing = transientFailureStates.get(key);
-  const observedEpoch = existing?.epoch ?? 0;
+  const observedGeneration = generationCounter;
   let probeToken: symbol | undefined;
 
   if (existing) {
@@ -174,7 +207,7 @@ export function admitSessionScan(
         cur !== undefined &&
         cur.probeOwner === undefined &&
         cur.cooldownUntil === 0 &&
-        cur.epoch === observedEpoch
+        currentGeneration(key, binary, subcommand) <= observedGeneration
       ) {
         transientFailureStates.delete(key);
       }
@@ -183,16 +216,15 @@ export function admitSessionScan(
 
     if (outcome === 'transient') {
       const cur = transientFailureStates.get(key);
-      // Probes must still own their slot; foreground attempts must still belong
-      // to an un-armed entry from the epoch they observed, so a concurrent wave
-      // or a stale pre-cooldown call cannot skip rungs or resurrect cleared state.
+      // Probes must still own their slot; foreground attempts must still match
+      // the generation watermark they observed, so a concurrent wave or a stale
+      // pre-cooldown/pre-clear call cannot skip rungs or resurrect cleared state.
       if (
         probeToken !== undefined
           ? cur?.probeOwner !== probeToken
-          : cur !== undefined &&
-            (cur.probeOwner !== undefined ||
-              cur.cooldownUntil > 0 ||
-              cur.epoch !== observedEpoch)
+          : currentGeneration(key, binary, subcommand) > observedGeneration ||
+            (cur !== undefined &&
+              (cur.probeOwner !== undefined || cur.cooldownUntil > 0))
       ) {
         return;
       }
@@ -209,9 +241,9 @@ export function admitSessionScan(
         cooldownUntil: shouldCooldown
           ? Date.now() + cooldownMs
           : (latest?.cooldownUntil ?? 0),
-        epoch: shouldCooldown ? (latest?.epoch ?? 0) + 1 : (latest?.epoch ?? 0),
       });
       if (shouldCooldown) {
+        recordGeneration(`k\0${key}`);
         debugLogger.debug(
           `session-scan cooldown armed for ${cooldownMs}ms (${subcommand} ${targetDir}) after ${consecutiveFailures} consecutive transient failures${cause}`,
         );
@@ -241,8 +273,8 @@ export function admitSessionScan(
     setState(key, {
       consecutiveFailures,
       cooldownUntil: Date.now() + cooldownMs,
-      epoch: (latest?.epoch ?? 0) + 1,
     });
+    recordGeneration(`k\0${key}`);
     debugLogger.debug(
       `session-scan cooldown re-armed for ${cooldownMs}ms (${subcommand} ${targetDir}) after unclassified probe failure${cause}`,
     );
