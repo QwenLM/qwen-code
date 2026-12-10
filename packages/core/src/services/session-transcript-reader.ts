@@ -148,7 +148,7 @@ import {
   type SessionExecutionEngineState,
 } from './session-execution-engine.js';
 import {
-  buildSessionPromptReconciliationResult,
+  withSessionPromptReconciliation,
   type SessionPromptReconciliationResult,
   type SessionPromptReconciliationTarget,
 } from './session-prompt-reconciliation.js';
@@ -509,6 +509,7 @@ interface ManagedSessionRestoreProjectionInput {
   readonly fallbackLastCompletedUuid: string;
   readonly customTitle?: string;
   readonly titleSource?: TitleSource;
+  readonly promptReconciliation?: SessionPromptReconciliationTarget;
 }
 
 /** Rebuilds the existing runtime resume shape from a durable Managed journal. */
@@ -634,15 +635,20 @@ function buildManagedSessionRestoreProjection(
       apiHistory.getPendingBackgroundNotificationTaskIds(),
   };
   const replay = managedReplayPage(records, input.replay);
-  return {
-    sessionId: input.sessionId,
-    filePath: input.filePath,
-    startTime: input.startTime,
-    lastUpdated: input.lastUpdated,
-    runtime,
-    executionEngine: input.executionEngine,
-    ...(replay ? { replay } : {}),
-  };
+  return withSessionPromptReconciliation(
+    {
+      sessionId: input.sessionId,
+      filePath: input.filePath,
+      startTime: input.startTime,
+      lastUpdated: input.lastUpdated,
+      runtime,
+      executionEngine: input.executionEngine,
+      ...(replay ? { replay } : {}),
+    },
+    input.promptReconciliation,
+    records,
+    apiHistory.getCompletedToolCallIds(),
+  );
 }
 
 export interface SessionLiveRestoreProjection
@@ -6455,25 +6461,22 @@ export class SessionTranscriptReader {
       pendingBackgroundNotificationTaskIds:
         apiHistory.getPendingBackgroundNotificationTaskIds(),
     };
-    const promptReconciliation = buildSessionPromptReconciliationResult({
-      target: options.promptReconciliation,
-      runtimeUuids: index.runtimeUuids,
-      recordsByUuid: reconciliationRecords,
-      apiHistory: runtime.apiHistory,
-      completedToolCallIds,
-    });
-
     await assertIndexSnapshotUnchanged(index, sessionId);
-    return {
-      sessionId,
-      filePath,
-      startTime: index.restoreStartTime,
-      lastUpdated: index.lastUpdated,
-      runtime,
-      executionEngine: index.executionEngine,
-      ...(replay ? { replay } : {}),
-      ...(promptReconciliation ? { promptReconciliation } : {}),
-    };
+    return withSessionPromptReconciliation(
+      {
+        sessionId,
+        filePath,
+        startTime: index.restoreStartTime,
+        lastUpdated: index.lastUpdated,
+        runtime,
+        executionEngine: index.executionEngine,
+        ...(replay ? { replay } : {}),
+      },
+      options.promptReconciliation,
+      reconciliationRecords,
+      completedToolCallIds,
+      index.runtimeUuids,
+    );
   }
 
   /**
@@ -6530,6 +6533,7 @@ export class SessionTranscriptReader {
       ...(persistedTitle.source !== undefined
         ? { titleSource: persistedTitle.source }
         : {}),
+      promptReconciliation: options.promptReconciliation,
     });
     await assertIndexSnapshotUnchanged(index, sessionId);
     return projection;

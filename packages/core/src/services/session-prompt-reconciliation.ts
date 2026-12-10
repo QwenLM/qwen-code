@@ -14,6 +14,7 @@ import type {
   ChatRecord,
   SlashCommandRecordPayload,
 } from './chatRecordingService.js';
+import { isApiHistoryCompressionCandidate } from './session-api-history.js';
 
 export const SESSION_PROMPT_RECONCILIATION_META_KEY =
   'qwen.session.promptReconciliation';
@@ -81,16 +82,14 @@ export function matchesSessionPromptReconciliationTarget(
   );
 }
 
-function isCompressionResetRecord(record: ChatRecord): boolean {
-  if (record.type !== 'system' || record.subtype !== 'chat_compression') {
-    return false;
-  }
-  return Boolean(
-    (record.systemPayload as { compressedHistory?: unknown } | undefined)
-      ?.compressedHistory,
-  );
-}
-
+/**
+ * Intentionally mirrored from `isCompletedLocalSlashCommandInput` in
+ * `session-api-history.ts` rather than shared: the accumulator passes
+ * `lastMaterialRecord` (which does not skip `provenance: 'system'` and clears
+ * after a pop), while this loop passes `lastVisibleNonSystem` (which skips
+ * them and never clears). Wiring the wrong cursor across modules causes
+ * notification-interleaved turns to pop in one module and not the other.
+ */
 function isLocalSlashCommandResult(
   record: ChatRecord,
   previous: ChatRecord | undefined,
@@ -166,7 +165,7 @@ export function classifySessionPromptReconciliation(input: {
     const record = messages[index]!;
     const writeMs = Date.parse(record.timestamp);
     if (record.type === 'system') {
-      if (isCompressionResetRecord(record)) {
+      if (isApiHistoryCompressionCandidate(record)) {
         if (isAfterAdmission(index, writeMs)) compressedAfterAdmission = true;
       } else if (
         isAfterAdmission(index, writeMs) &&
@@ -211,17 +210,25 @@ export function classifySessionPromptReconciliation(input: {
 
 export function buildSessionPromptReconciliationResult(input: {
   target: SessionPromptReconciliationTarget | undefined;
-  runtimeUuids: readonly string[];
-  recordsByUuid: ReadonlyMap<string, ChatRecord> | undefined;
+  messages?: readonly ChatRecord[];
+  runtimeUuids?: readonly string[];
+  recordsByUuid?: ReadonlyMap<string, ChatRecord> | undefined;
   apiHistory: readonly Content[];
   completedToolCallIds?: readonly string[];
 }): SessionPromptReconciliationResult | undefined {
-  if (!input.target || !input.recordsByUuid) return undefined;
-  const messages: ChatRecord[] = [];
-  for (const uuid of input.runtimeUuids) {
-    const record = input.recordsByUuid.get(uuid);
-    if (!record) return undefined;
-    messages.push(record);
+  if (!input.target) return undefined;
+  let messages: readonly ChatRecord[];
+  if (input.messages !== undefined) {
+    messages = input.messages;
+  } else {
+    if (!input.runtimeUuids || !input.recordsByUuid) return undefined;
+    const collected: ChatRecord[] = [];
+    for (const uuid of input.runtimeUuids) {
+      const record = input.recordsByUuid.get(uuid);
+      if (!record) return undefined;
+      collected.push(record);
+    }
+    messages = collected;
   }
   return {
     ...input.target,
@@ -232,4 +239,40 @@ export function buildSessionPromptReconciliationResult(input: {
       completedToolCallIds: input.completedToolCallIds,
     }),
   };
+}
+
+export function withSessionPromptReconciliation<
+  T extends { runtime: { apiHistory: readonly Content[] } },
+>(
+  projection: T,
+  target: SessionPromptReconciliationTarget | undefined,
+  messagesOrRecords:
+    | readonly ChatRecord[]
+    | ReadonlyMap<string, ChatRecord>
+    | undefined,
+  completedToolCallIds?: readonly string[],
+  runtimeUuids?: readonly string[],
+): T & { promptReconciliation?: SessionPromptReconciliationResult } {
+  const apiHistory = projection.runtime.apiHistory;
+  const promptReconciliation = buildSessionPromptReconciliationResult(
+    Array.isArray(messagesOrRecords)
+      ? {
+          target,
+          messages: messagesOrRecords,
+          apiHistory,
+          completedToolCallIds,
+        }
+      : {
+          target,
+          runtimeUuids,
+          recordsByUuid: messagesOrRecords as
+            | ReadonlyMap<string, ChatRecord>
+            | undefined,
+          apiHistory,
+          completedToolCallIds,
+        },
+  );
+  return promptReconciliation
+    ? { ...projection, promptReconciliation }
+    : projection;
 }

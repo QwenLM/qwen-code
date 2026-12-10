@@ -15,7 +15,12 @@ import {
   LOAD_REPLAY_META_KEY,
 } from './bridgeTypes.js';
 import { SESSION_PROMPT_RECONCILIATION_META_KEY } from '@qwen-code/qwen-code-core';
-import { SERVE_CONTROL_EXT_METHODS } from './status.js';
+import {
+  SERVE_CONTROL_EXT_METHODS,
+  SessionRestoreTimeoutError,
+} from './status.js';
+import { SessionLimitExceededError } from './bridgeErrors.js';
+import { orderDetachedRetainedSessions } from './session-detached-retention.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 
 const prompt = (sessionId: string) => ({
@@ -458,6 +463,225 @@ describe('detached session retention', () => {
     } finally {
       await bridge.shutdown();
       vi.useRealTimers();
+    }
+  });
+
+  it('orders unstamped detached entries ahead of stamped ones for eviction', () => {
+    const ordered = orderDetachedRetainedSessions([
+      {
+        sessionId: 'newer',
+        promptSettledAt: 200,
+        promptSettledCloseTimer: undefined,
+        detachedRetention: true,
+      },
+      {
+        sessionId: 'unstamped',
+        promptSettledAt: null,
+        promptSettledCloseTimer: undefined,
+        detachedRetention: true,
+      },
+      {
+        sessionId: 'older',
+        promptSettledAt: 100,
+        promptSettledCloseTimer: undefined,
+        detachedRetention: true,
+      },
+    ]);
+    expect(ordered.map((entry) => entry.sessionId)).toEqual([
+      'unstamped',
+      'older',
+      'newer',
+    ]);
+  });
+
+  it('retains a session across trailing anonymous subscriber disconnect', async () => {
+    vi.useFakeTimers();
+    const handle = makeChannel();
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 1_000,
+    });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const subscriber = bridge
+        .subscribeEvents(session.sessionId)
+        [Symbol.asyncIterator]();
+      const nextEvent = subscriber.next();
+      await bridge.detachClient(session.sessionId, session.clientId);
+      expect(bridge.sessionCount).toBe(1);
+
+      await subscriber.return?.();
+      await nextEvent.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(600);
+      expect(bridge.sessionCount).toBe(1);
+
+      const warm = await bridge.loadSession({
+        sessionId: session.sessionId,
+        workspaceCwd: WS_A,
+      });
+      expect(warm.attached).toBe(true);
+
+      await bridge.detachClient(session.sessionId, warm.clientId);
+      await vi.advanceTimersByTimeAsync(1_100);
+      expect(bridge.sessionCount).toBe(0);
+    } finally {
+      await bridge.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps 36s and 64s return gaps warm under the 90s production default', async () => {
+    vi.useFakeTimers();
+    const handle = makeChannel();
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 90_000,
+    });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.detachClient(session.sessionId, session.clientId);
+      await vi.advanceTimersByTimeAsync(36_000);
+      const after36s = await bridge.loadSession({
+        sessionId: session.sessionId,
+        workspaceCwd: WS_A,
+      });
+      expect(after36s.attached).toBe(true);
+
+      await bridge.detachClient(session.sessionId, after36s.clientId);
+      await vi.advanceTimersByTimeAsync(64_000);
+      const after64s = await bridge.loadSession({
+        sessionId: session.sessionId,
+        workspaceCwd: WS_A,
+      });
+      expect(after64s.attached).toBe(true);
+
+      await bridge.detachClient(session.sessionId, after64s.clientId);
+      await vi.advanceTimersByTimeAsync(91_000);
+      expect(bridge.sessionCount).toBe(0);
+    } finally {
+      await bridge.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it('closes immediately on last detach when the owning channel is condemned', async () => {
+    vi.useFakeTimers();
+    const handle = makeChannel({
+      loadSessionImpl: () => new Promise(() => {}),
+    });
+    const bridge = makeBridge({
+      sessionScope: 'thread',
+      channelFactory: async () => handle.channel,
+      sessionRestoreTimeoutMs: 20,
+      sessionPromptSettledCloseGraceMs: 90_000,
+    });
+    try {
+      const active = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const timedOut = bridge
+        .loadSession({ sessionId: 'condemn-trigger', workspaceCwd: WS_A })
+        .catch((error: unknown) => error);
+      await vi.advanceTimersByTimeAsync(1_000);
+      expect(await timedOut).toBeInstanceOf(SessionRestoreTimeoutError);
+
+      await bridge.detachClient(active.sessionId, active.clientId);
+      expect(bridge.sessionCount).toBe(0);
+    } finally {
+      await bridge.shutdown();
+      vi.useRealTimers();
+    }
+  });
+
+  it('evicts the oldest detached-retained entry to admit a new session at maxSessions', async () => {
+    const handle = makeChannel();
+    const bridge = makeBridge({
+      sessionScope: 'thread',
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 90_000,
+      maxSessions: 2,
+    });
+    try {
+      const retained = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionId: '60000000-0000-4000-8000-000000000001',
+      });
+      await bridge.detachClient(retained.sessionId, retained.clientId);
+      const active = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionId: '60000000-0000-4000-8000-000000000002',
+      });
+      expect(bridge.sessionCount).toBe(2);
+
+      const admitted = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionId: '60000000-0000-4000-8000-000000000003',
+      });
+      expect(admitted.attached).toBe(false);
+      expect(bridge.sessionCount).toBe(2);
+      expect(() => bridge.getSessionSummary(retained.sessionId)).toThrow();
+      expect(bridge.getSessionSummary(active.sessionId).clientCount).toBe(1);
+
+      await expect(
+        bridge.spawnOrAttach({
+          workspaceCwd: WS_A,
+          sessionId: '60000000-0000-4000-8000-000000000004',
+        }),
+      ).rejects.toBeInstanceOf(SessionLimitExceededError);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('preserves a detached entry whose child reports held work during pressure reclamation', async () => {
+    let heldSessionId: string | undefined;
+    const handle = makeChannel({
+      initializeImpl: () => ({
+        protocolVersion: PROTOCOL_VERSION,
+        agentInfo: { name: 'active-work-agent', version: '0' },
+        authMethods: [],
+        agentCapabilities: {},
+        _meta: {
+          [ACTIVE_WORK_HEARTBEAT_META_KEY]: {
+            v: ACTIVE_WORK_HEARTBEAT_VERSION,
+            intervalMs: 60_000,
+            categories: [...ACTIVE_WORK_HOLD_CATEGORIES],
+          },
+        },
+      }),
+      extMethodImpl: async (method, params) => {
+        if (method !== SERVE_CONTROL_EXT_METHODS.sessionClose) return {};
+        if (
+          params[ACTIVE_WORK_CLOSE_IF_UNHELD_PARAM] === true &&
+          params['sessionId'] === heldSessionId
+        ) {
+          return { closed: false, holds: ['background_shells'] };
+        }
+        return { closed: true, holds: [] };
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionPromptSettledCloseGraceMs: 90_000,
+    });
+    try {
+      const held = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionId: '70000000-0000-4000-8000-000000000001',
+      });
+      heldSessionId = held.sessionId;
+      const idle = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionId: '70000000-0000-4000-8000-000000000002',
+      });
+      await bridge.detachClient(held.sessionId, held.clientId);
+      await bridge.detachClient(idle.sessionId, idle.clientId);
+      expect(bridge.sessionCount).toBe(2);
+
+      await bridge.releaseDetachedRetainedSessions!();
+      expect(bridge.sessionCount).toBe(1);
+      expect(bridge.getSessionSummary(held.sessionId).clientCount).toBe(0);
+      expect(() => bridge.getSessionSummary(idle.sessionId)).toThrow();
+    } finally {
+      await bridge.shutdown();
     }
   });
 });

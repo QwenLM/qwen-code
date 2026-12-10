@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import v8 from 'node:v8';
 import { describe, expect, it, vi } from 'vitest';
 import { reclaimDetachedSessionsUnderMemoryPressure } from './daemon-memory-pressure.js';
 
@@ -62,6 +63,33 @@ describe('detached session memory-pressure reclamation', () => {
       });
       expect(triggered).toBe(expected);
     }
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('reclaims on heap-only pressure when RSS stays below the hard threshold', async () => {
+    const heapLimit = v8.getHeapStatistics().heap_size_limit;
+    const release = vi.fn(async () => {});
+    const low = reclaimDetachedSessionsUnderMemoryPressure({
+      memoryPressureMode: 'observe',
+      availableMemoryMb: 100_000,
+      rssBytes: 1024,
+      heapUsedBytes: Math.floor(heapLimit * 0.2),
+      runtimes: [runtime(release)],
+      onError: () => {},
+    });
+    expect(low).toBe(false);
+    expect(release).not.toHaveBeenCalled();
+
+    const high = reclaimDetachedSessionsUnderMemoryPressure({
+      memoryPressureMode: 'observe',
+      availableMemoryMb: 100_000,
+      rssBytes: 1024,
+      heapUsedBytes: Math.ceil(heapLimit * 0.85),
+      runtimes: [runtime(release)],
+      onError: () => {},
+    });
+    await Promise.resolve();
+    expect(high).toBe(true);
     expect(release).toHaveBeenCalledTimes(1);
   });
 

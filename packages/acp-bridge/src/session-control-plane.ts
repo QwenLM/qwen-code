@@ -102,7 +102,6 @@ import { buildSessionEventBus } from './session-event-bus.js';
 import {
   attachPromptTerminalReconciliation,
   createPromptSettledCloseController,
-  orderDetachedRetainedSessions,
   promptReconciliationRequestMeta,
   takePromptReconciliationResult,
 } from './session-detached-retention.js';
@@ -3314,6 +3313,13 @@ export function createSessionControlPlane(
     return !childReportsHeldWork(entry);
   }
 
+  const reclaimedSpawnRequests = new WeakSet<BridgeSpawnRequest>();
+  const activeSessionSlots = (): number =>
+    byId.size +
+    inFlightSpawns.size +
+    inFlightRestores.size +
+    abandonedNewSessionSettlements.size;
+
   /**
    * Whether this Session is off-limits to new work.
    *
@@ -3328,9 +3334,25 @@ export function createSessionControlPlane(
 
   const promptSettledClose = createPromptSettledCloseController<SessionEntry>({
     graceMs: sessionPromptSettledCloseGraceMs,
+    maxSessions,
+    getEntries: () => byId.values(),
+    getActiveSlots: activeSessionSlots,
     isResetPending: (sessionId) => resetPendingSessions.has(sessionId),
     isShuttingDown: () => shuttingDown,
     isClosingOrAuthorizingClose,
+    isOwnerCondemned: (entry) => {
+      const owner = channelInfoForEntry(entry);
+      return owner !== undefined && channelIsCondemned(owner);
+    },
+    isAutoCloseCandidate: (entry) =>
+      entryIsAutoCloseCandidate(entry, { ignoreCloseGrace: true }),
+    maybeCloseIdle: maybeCloseIdleSession,
+    closeForTrigger: (entry, trigger) =>
+      closeIfChildUnheld(entry, {
+        trigger,
+        closeReason: trigger,
+        allowCondemnedOwnerClose: true,
+      }),
     onExpire: (entry) => {
       void maybeCloseIdleSession(entry, 'prompt_settled');
     },
@@ -7452,7 +7474,11 @@ export function createSessionControlPlane(
         const entry = byId.get(sessionId);
         if (!entry || entry.events !== bus) return;
         if (isClosingOrAuthorizingClose(entry)) return;
-        void maybeCloseIdleSession(entry, 'last_subscriber_disconnected');
+        void promptSettledClose.finishIdleDetach(
+          entry,
+          'last_subscriber_disconnected',
+          entry.clientIds.size === 0,
+        );
         rearmPromptSettledClose(entry);
       },
     });
@@ -8875,6 +8901,7 @@ export function createSessionControlPlane(
       daemonOwnedStandaloneRestore?: boolean;
       expectedExecutionEngine?: BridgeExecutionEngine;
     } = {},
+    alreadyReclaimed = false,
   ): Promise<BridgeRestoredSession> {
     function assertExpectedEngine(engine: BridgeExecutionEngine | undefined) {
       if (
@@ -9230,13 +9257,13 @@ export function createSessionControlPlane(
     }
 
     assertFreshSessionAdmissionOpen();
-    if (
-      byId.size +
-        inFlightSpawns.size +
-        inFlightRestores.size +
-        abandonedNewSessionSettlements.size >=
-      maxSessions
-    ) {
+    if (activeSessionSlots() >= maxSessions) {
+      if (
+        !alreadyReclaimed &&
+        (await promptSettledClose.reclaimForCapacity())
+      ) {
+        return restoreSessionWithReplay(action, req, options, true);
+      }
       throw new SessionLimitExceededError(maxSessions);
     }
 
@@ -11358,6 +11385,7 @@ export function createSessionControlPlane(
       // sent a non-canonical alias (`/work/./bound`, mixed casing on
       // case-insensitive FS, a symlinked aliased path, …) — that
       // still needs the realpath to compare correctly.
+      const originalReq = req;
       const workspaceKey = resolveWorkspaceKey(req.workspaceCwd);
       const trustedStandaloneSpawn = trustedStandaloneSpawnRequests.get(req);
       trustedStandaloneSpawnRequests.delete(req);
@@ -11645,13 +11673,20 @@ export function createSessionControlPlane(
       // `byId` yet but should still count toward the limit). Attaches
       // returned above bypass this — only NEW children are gated.
       assertFreshSessionAdmissionOpen();
-      if (
-        byId.size +
-          inFlightSpawns.size +
-          inFlightRestores.size +
-          abandonedNewSessionSettlements.size >=
-        maxSessions
-      ) {
+      if (activeSessionSlots() >= maxSessions) {
+        if (
+          !reclaimedSpawnRequests.has(originalReq) &&
+          (await promptSettledClose.reclaimForCapacity())
+        ) {
+          reclaimedSpawnRequests.add(originalReq);
+          if (trustedStandaloneSpawn) {
+            trustedStandaloneSpawnRequests.set(
+              originalReq,
+              trustedStandaloneSpawn,
+            );
+          }
+          return bridgeApi.spawnOrAttach(originalReq);
+        }
         throw new SessionLimitExceededError(maxSessions);
       }
 
@@ -13180,14 +13215,16 @@ export function createSessionControlPlane(
 
         assertFreshSessionsAvailable(sourceCi.harness.executionEngine);
         let admission: ReturnType<typeof reserveFreshSession> | undefined;
-        if (restoreBranch || req.persistOnly) {
-          if (
-            byId.size +
-              inFlightSpawns.size +
-              inFlightRestores.size +
-              abandonedNewSessionSettlements.size >=
-            maxSessions
-          ) {
+        if (
+          (restoreBranch || req.persistOnly) &&
+          activeSessionSlots() >= maxSessions
+        ) {
+          await promptSettledClose.reclaimForCapacity();
+          if (shuttingDown || byId.get(sessionId) !== entry) {
+            throw new SessionNotFoundError(sessionId);
+          }
+          assertFreshSessionsAvailable(sourceCi.harness.executionEngine);
+          if (activeSessionSlots() >= maxSessions) {
             throw new SessionLimitExceededError(maxSessions);
           }
         }
@@ -18133,20 +18170,7 @@ export function createSessionControlPlane(
     },
 
     async releaseDetachedRetainedSessions() {
-      for (const entry of orderDetachedRetainedSessions(byId.values())) {
-        if (
-          entry.detachedRetention !== true ||
-          entry.clientIds.size > 0 ||
-          !entryIsAutoCloseCandidate(entry, { ignoreCloseGrace: true })
-        ) {
-          continue;
-        }
-        await closeIfChildUnheld(entry, {
-          trigger: 'memory_pressure',
-          closeReason: 'memory_pressure',
-          allowCondemnedOwnerClose: true,
-        });
-      }
+      await promptSettledClose.reclaimForPressure();
     },
 
     async detachClient(sessionId, clientId) {
@@ -18181,26 +18205,11 @@ export function createSessionControlPlane(
       if (clientId !== undefined && !entry.clientIds.has(clientId)) {
         entry.events.closeClientSubscribers(clientId);
       }
-      const lastDetached = entry.clientIds.size === 0;
-      const retainDetached = promptSettledClose.claimDetachedRetention({
-        entry,
-        entries: byId.values(),
-        sessionCount: byId.size,
-        maxSessions,
-        lastDetached,
-        isAutoCloseCandidate: (candidate) =>
-          entryIsAutoCloseCandidate(candidate, { ignoreCloseGrace: true }),
-      });
-      await maybeCloseIdleSession(
+      await promptSettledClose.finishIdleDetach(
         entry,
         'last_client_detached',
-        lastDetached && !retainDetached
-          ? { ignoreCloseGrace: true }
-          : undefined,
+        entry.clientIds.size === 0,
       );
-      if (!lastDetached || retainDetached) {
-        rearmPromptSettledClose(entry);
-      }
     },
 
     killAllSync() {

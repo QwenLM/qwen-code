@@ -261,18 +261,24 @@ the session while other attaches, subscribers, or active/background work
 remain. Once the detaching `X-Qwen-Client-Id` reaches zero remaining attaches
 on the session, the daemon also closes any SSE event streams subscribed with
 that same `X-Qwen-Client-Id` (leaving anonymous subscribers, remaining echoed
-attaches, and distinct sibling clients untouched). Once no registered client,
-live SSE subscriber, or active/background work remains — either immediately on
-detach or as soon as a trailing subscriber disconnects — the idle session is
-closed and its workspace ACP child becomes eligible for idle reclamation under
-the configured `channelIdleTimeoutMs` policy. In `qwen serve`, an
-otherwise-idle detached session is instead retained for up to
-`sessionPromptSettledCloseGraceMs` (60 seconds by default), with at most four
-such retained entries per workspace runtime. Reattaching restarts the next
-detach's window. A full retention set or `maxSessions` preserves immediate
-close for admission headroom; active or child-held work blocks retention.
-Explicit close/delete/archive, reset, kill and runtime shutdown keep their
-immediate teardown semantics. The endpoint returns 204.
+attaches, and distinct sibling clients untouched). Once no registered client, live SSE subscriber, or active/background work
+remains — either immediately on detach or as soon as a trailing subscriber
+disconnects — the idle session becomes eligible for auto-close and its
+workspace ACP child becomes eligible for idle reclamation under the configured
+`channelIdleTimeoutMs` policy. In `qwen serve`, an otherwise-idle detached
+session (including after a trailing subscriber disconnects with no remaining
+registered client) is instead retained for up to
+`sessionPromptSettledCloseGraceMs` (90 seconds by default), with at most four
+such retained entries per workspace runtime. Reattaching clears the
+detached-retention mark so the next detach starts a fresh window. A full
+four-entry retention set, a condemned owning channel, or an at-capacity
+`maxSessions` count preserves immediate close; new spawns, loads, or branches
+at `maxSessions` may also evict the oldest eligible detached-retained entry
+before returning `session_limit_exceeded`. Active or child-reported background
+work blocks retention; hard/critical memory pressure in `observe` mode releases
+only detached-retained entries via the conditional-close guard. Explicit
+close/delete/archive, reset, kill and runtime shutdown keep their immediate
+teardown semantics. The endpoint returns 204.
 
 ### Batch Session Delete
 

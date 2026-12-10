@@ -21,6 +21,7 @@ import {
   appendPermissionContext,
   getPermissionContextSnapshot,
 } from '../core/permission-context.js';
+import { classifySessionPromptReconciliation } from './session-prompt-reconciliation.js';
 
 const {
   mockDebugLogger,
@@ -790,28 +791,154 @@ describe('SessionTranscriptReader', () => {
     expect(projection?.replay?.hasMore).toBe(false);
   });
 
-  it('ignores malformed slash output items without inventing a verdict', async () => {
-    const question = chain('/help', '');
-    const output = sys('slash', question[0]!.uuid, 'slash_command', {
+  it('never stamps a trailing local slash command completed when outputHistoryItems contains null', async () => {
+    const command = record('u1', null, '/help');
+    const malformedOutput = sys('slash', command.uuid, 'slash_command', {
       phase: 'result',
       rawCommand: '/help',
+      sentToModel: false,
       outputHistoryItems: [null],
     });
-    const answer = record('a1', output.uuid, 'answer');
+    await writeRecords([command, malformedOutput]);
 
-    await writeRecords([...question, output, answer]);
-    const projection = await coldProjection({
+    const target = {
+      v: 1 as const,
+      promptId: 'malformed-slash',
+      at: Date.parse(command.timestamp) - 1,
+      latestOtherTerminalAt: 0,
+      wedgedOtherTerminal: false,
+    };
+    const malformed = await coldProjection({
+      ...NONE,
+      promptReconciliation: target,
+    });
+    // Because the malformed slash result is not popped from apiHistory, the
+    // unanswered user message classifies as interrupted rather than completed
+    // (and must not throw on the null item).
+    expect(malformed?.promptReconciliation?.outcome).toBe('interrupted');
+    expect(
+      classifySessionPromptReconciliation({
+        target,
+        messages: [command, malformedOutput],
+        apiHistory: [],
+      }),
+    ).toBe('unknown');
+
+    const validOutput = sys('slash', command.uuid, 'slash_command', {
+      phase: 'result',
+      rawCommand: '/help',
+      sentToModel: false,
+      outputHistoryItems: [{ type: 'assistant', text: 'Help' }],
+    });
+    await writeRecords([command, validOutput]);
+    const valid = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        ...target,
+        promptId: 'valid-slash',
+      },
+    });
+    expect(valid?.promptReconciliation?.outcome).toBe('completed');
+  });
+
+  it('enforces tailUuid dispatch-marker presence and post-marker writes in coldProjection', async () => {
+    const records = chain('older q', 'older a', 'new q', 'new a');
+    await writeRecords(records);
+
+    const afterMarker = await coldProjection({
       ...NONE,
       promptReconciliation: {
         v: 1,
-        promptId: 'malformed-root',
-        at: Date.parse(question[0]!.timestamp),
+        promptId: 'p-after-marker',
+        at: Date.parse(records[1]!.timestamp),
+        tailUuid: records[1]!.uuid,
         latestOtherTerminalAt: 0,
         wedgedOtherTerminal: false,
       },
     });
+    expect(afterMarker?.promptReconciliation?.outcome).toBe('completed');
 
-    expect(projection?.promptReconciliation?.outcome).toBe('completed');
+    const atTail = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        v: 1,
+        promptId: 'p-no-write-after-marker',
+        at: Date.parse(records[0]!.timestamp),
+        tailUuid: records.at(-1)!.uuid,
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(atTail?.promptReconciliation?.outcome).toBe('unknown');
+
+    const missingMarker = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        v: 1,
+        promptId: 'p-missing-marker',
+        at: Date.parse(records[0]!.timestamp),
+        tailUuid: 'nonexistent-uuid',
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(missingMarker?.promptReconciliation?.outcome).toBe('unknown');
+  });
+
+  it('computes promptReconciliation on Managed-header restore projections', async () => {
+    const fixture = await openManagedFixture([
+      { uuid: 'u1', parent: null, text: 'managed question' },
+      { uuid: 'a1', parent: 'u1', text: 'managed answer' },
+    ]);
+    try {
+      // `openManagedFixture` commits user-type records by default; verify both
+      // completed (assistant write) and unknown (post-tail admission) outcomes.
+      const answerRecord: ChatRecord = {
+        ...record('a2', 'a1', 'assistant reply'),
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'assistant reply' }] },
+      };
+      const projectionWriter = new ManagedSessionMessageProjection(
+        fixture.authority,
+        fixture.store,
+      );
+      await projectionWriter.commit(
+        {
+          operation: 'commitMessage',
+          commandId: 'a2',
+          sessionKey: fixture.sessionKey,
+          contentDigest: 'e'.repeat(64),
+        },
+        { record: answerRecord },
+        { class: 'trusted_entry' },
+      );
+
+      const completed = await coldProjection({
+        ...NONE,
+        promptReconciliation: {
+          v: 1,
+          promptId: 'managed-done',
+          at: Date.parse(answerRecord.timestamp) - 1_000,
+          latestOtherTerminalAt: 0,
+          wedgedOtherTerminal: false,
+        },
+      });
+      expect(completed?.promptReconciliation?.outcome).toBe('completed');
+
+      const unknown = await coldProjection({
+        ...NONE,
+        promptReconciliation: {
+          v: 1,
+          promptId: 'managed-before-write',
+          at: Date.parse(answerRecord.timestamp) + 1_000,
+          latestOtherTerminalAt: 0,
+          wedgedOtherTerminal: false,
+        },
+      });
+      expect(unknown?.promptReconciliation?.outcome).toBe('unknown');
+    } finally {
+      await fixture.authority.close();
+    }
   });
 
   it('reconciles an interrupted tool call from the same projection', async () => {

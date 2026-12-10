@@ -102,6 +102,17 @@ export function readTranscriptTailUuid(
   return undefined;
 }
 
+/**
+ * Derives the single dangling-prompt reconciliation target from a ledger
+ * snapshot, or `undefined` when reconciliation must fail closed:
+ * - zero or multiple dangling prompts (under FIFO admission the visible tail
+ *   belongs to the oldest running prompt, so with several prompts dangling the
+ *   tail's owner cannot be verified — see
+ *   `docs/design/2026-08-19-prompt-terminal-ledger-design.md`);
+ * - attribution guard: skips `in_flight` records of settled prompts and
+ *   requires the last remaining `in_flight` record to match the sole dangling
+ *   prompt (so `[A if, B if, B cancelled]` still attributes the tail to A).
+ */
 export function danglingPromptReconciliationTarget(
   records: readonly PromptLedgerRecord[],
 ): SessionPromptReconciliationTarget | undefined {
@@ -224,41 +235,9 @@ export async function reconcileDanglingPromptTerminals(
     return; // Unreadable or oversized ledger: no evidence, fail-closed.
   }
   const snapshotLength = records.length;
-  const dangling = danglingInFlightPromptIds(records);
-  if (dangling.length === 0) return;
-  // Fail closed on multiple dangling prompts. Under FIFO admission the
-  // visible transcript tail belongs to the OLDEST running prompt, but with
-  // several prompts dangling the tail's owner cannot be verified (the
-  // queued ones never wrote a turn): synthesizing a terminal for any of
-  // them — including the newest — could attribute an earlier prompt's turn
-  // to the wrong id. They all stay `unknown`
-  // (see docs/design/2026-08-19-prompt-terminal-ledger-design.md).
-  if (dangling.length > 1) return;
-  const target = dangling[0];
-  if (target === undefined) return;
-  // Attribution guard: skip the in_flight records of prompts that settled
-  // (a terminal record exists for them) and require the last remaining
-  // in_flight record to be target's own admission. In `[A if, B if,
-  // B cancelled]` (B queued then cancelled while A still ran) the tail
-  // belongs to A even though B's in_flight is the later record — the naive
-  // "last in_flight must match target" guard wrongly vetoed A with B's
-  // settled in_flight.
-  const settledPromptIds = new Set(
-    records.filter(isPromptLedgerTerminalRecord).map((r) => r.promptId),
-  );
-  let targetAdmission: PromptLedgerInFlightRecord | undefined;
-  for (const record of records) {
-    if (
-      !isPromptLedgerTerminalRecord(record) &&
-      !settledPromptIds.has(record.promptId)
-    ) {
-      targetAdmission = record;
-    }
-  }
-  if (targetAdmission === undefined || targetAdmission.promptId !== target) {
-    return;
-  }
   const reconciliationTarget = danglingPromptReconciliationTarget(records);
+  if (!reconciliationTarget) return;
+  const target = reconciliationTarget.promptId;
   if (
     projectedReconciliation !== undefined &&
     matchesSessionPromptReconciliationTarget(
@@ -284,7 +263,6 @@ export async function reconcileDanglingPromptTerminals(
   }
   if (resumed === undefined) return;
   const messages = resumed.conversation.messages;
-  if (!reconciliationTarget) return;
   const { apiHistory, completedToolCallIds } =
     buildSessionHistoryFromConversation(resumed.conversation);
   const outcome = classifySessionPromptReconciliation({
