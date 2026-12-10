@@ -1182,6 +1182,38 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     );
   });
 
+  it('scopes the sync declaration-ownership write to the target workspace while another workspace holds a turn lease', async () => {
+    const { wsMain, wsWorktree, makeManager } = await setupHarness();
+    await createLocalSource(wsWorktree, 'linky', '1.2.3');
+    await writeWorkspaceExtensionsManifest(wsWorktree, {
+      version: 1,
+      extensions: {
+        linky: {
+          source: { type: 'link', source: './linky-1.2.3' },
+          versionKey: 'link:./linky-1.2.3',
+        },
+      },
+    });
+
+    // Workspace A holds a turn lease while B's sync installs and declares an
+    // uncached slot. The declaration-ownership write must stay scoped to B, or
+    // the unscoped lock sees A's reader and the sync rejects.
+    const mgrA = await makeManager(wsMain);
+    const snapshotA = await mgrA.getExtensionStoreSnapshot();
+    const releaseA = await mgrA.acquireTurnExtensionLease(snapshotA.generation);
+    try {
+      const mgrB = await makeManager(wsWorktree);
+      const synced = await mgrB.syncWorkspaceExtensions();
+      expect(synced.installed).toHaveLength(1);
+      const after = await mgrB.getExtensionStoreSnapshot();
+      expect(after.extensions[synced.installed[0]!.id]?.declarationOwned).toBe(
+        true,
+      );
+    } finally {
+      await releaseA();
+    }
+  });
+
   it('syncWorkspaceExtensions installs missing declarations with integrity verification and rejects untrusted workspaces', async () => {
     const { sourcesDir, wsMain, wsWorktree, makeManager } =
       await setupHarness();
@@ -1331,6 +1363,111 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       expect(clearActivation).not.toHaveBeenCalled();
     },
   );
+
+  it('rejects a loaded name mismatch without adopting the resolved artifact', async () => {
+    const ws = await makeTempDir('qwen-ws-sync-name-mismatch-loaded-');
+    const manifest: WorkspaceExtensionsManifest = {
+      version: 1,
+      extensions: {
+        'declared-bar': {
+          source: { type: 'npm', source: '@acme/bar' },
+          versionKey: 'npm:default:bar@1.0.0',
+          enabled: true,
+        },
+      },
+    };
+    const actualFoo = {
+      id: 'npm:default:bar@1.0.0',
+      name: 'actual-foo',
+    };
+    const snapshot = {
+      version: 2,
+      generation: 1,
+      legacyProjectionHash: '',
+      extensions: {},
+    } as unknown as ExtensionStoreSnapshot;
+    const markDeclarationOwned = vi.fn().mockResolvedValue(snapshot);
+    const store = {
+      readSnapshot: vi.fn().mockResolvedValue(snapshot),
+      markDeclarationOwned,
+      clearWorkspaceActivation: vi.fn().mockResolvedValue(snapshot),
+      setWorkspaceActivation: vi.fn().mockResolvedValue(snapshot),
+    } as unknown as ExtensionStore;
+
+    await expect(
+      syncWorkspaceManifestDeclarations({
+        manifest,
+        manifestError: undefined,
+        workspaceDir: ws,
+        extensionStore: store,
+        getAllLoadedExtensions: () => [actualFoo],
+        resolveExpectedId: () => 'npm:default:bar@1.0.0',
+        install: async () => actualFoo,
+        extractCommittedWarnings: () => undefined,
+      }),
+    ).rejects.toThrow(/Integrity mismatch for "declared-bar"/);
+
+    expect(markDeclarationOwned).not.toHaveBeenCalled();
+  });
+
+  it('rejects a committed-with-warnings name mismatch without adopting the artifact', async () => {
+    const ws = await makeTempDir('qwen-ws-sync-name-mismatch-committed-');
+    const manifest: WorkspaceExtensionsManifest = {
+      version: 1,
+      extensions: {
+        'declared-bar': {
+          source: { type: 'npm', source: '@acme/bar' },
+          versionKey: 'npm:default:bar@1.0.0',
+          enabled: true,
+        },
+      },
+    };
+    const actualFoo = {
+      id: 'npm:default:bar@1.0.0',
+      name: 'actual-foo',
+    };
+    const snapshot = {
+      version: 2,
+      generation: 1,
+      legacyProjectionHash: '',
+      extensions: {
+        'npm:default:bar@1.0.0': {
+          name: 'actual-foo',
+          versionSlot: 'npm:default:bar@1.0.0',
+          defaultActivation: 'disabled',
+          workspaceOverrides: {},
+        },
+      },
+    } as unknown as ExtensionStoreSnapshot;
+    const markDeclarationOwned = vi.fn().mockResolvedValue(snapshot);
+    const clearWorkspaceActivation = vi.fn().mockResolvedValue(snapshot);
+    const store = {
+      readSnapshot: vi.fn().mockResolvedValue(snapshot),
+      markDeclarationOwned,
+      clearWorkspaceActivation,
+      setWorkspaceActivation: vi.fn().mockResolvedValue(snapshot),
+    } as unknown as ExtensionStore;
+
+    await expect(
+      syncWorkspaceManifestDeclarations({
+        manifest,
+        manifestError: undefined,
+        workspaceDir: ws,
+        extensionStore: store,
+        getAllLoadedExtensions: () => [],
+        resolveExpectedId: () => 'npm:default:bar@1.0.0',
+        install: async () => {
+          throw new Error('committed with warnings');
+        },
+        extractCommittedWarnings: () => ({
+          identity: actualFoo,
+          warnings: [{ code: 'extension_reload_failed', error: 'boom' }],
+        }),
+      }),
+    ).rejects.toThrow(/Integrity mismatch for "declared-bar"/);
+
+    expect(markDeclarationOwned).not.toHaveBeenCalled();
+  });
 
   it('clears the just-committed binding when a sync mismatch has no prior workspace selection', async () => {
     const ws = await makeTempDir('qwen-ws-sync-mismatch-clear-');
@@ -1749,6 +1886,13 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
         v1.id,
       ]);
       expect(mgrALive.getLoadedExtensions()[0]!.isActive).toBe(true);
+      // A's store-level selection must also be untouched: `getLoadedExtensions`
+      // reads the manager's cached snapshot, so a scoped write that clobbers
+      // A's workspace override would stay masked unless we re-read the store.
+      expect(
+        (await mgrALive.getExtensionStoreSnapshot()).extensions[v1.id]
+          ?.workspaceOverrides,
+      ).toEqual(snapshotA.extensions[v1.id]?.workspaceOverrides);
     } finally {
       await releaseA();
     }

@@ -3586,9 +3586,201 @@ describe('extension management v2 REST', () => {
     }
   });
 
+  it('rejects the documented versioned-install validation failures with 400', async () => {
+    const h = await makeHarness();
+    mockExtensionManager();
+    try {
+      const cases = [
+        {
+          activation: {
+            scope: 'workspace',
+            workspaceId: h.secondary.workspaceId,
+            versioned: 'yes',
+          },
+          error: '`activation.versioned` must be a boolean',
+        },
+        {
+          activation: {
+            scope: 'workspace',
+            workspaceId: h.secondary.workspaceId,
+            versioned: true,
+            declarationOwned: 'yes',
+          },
+          error: '`activation.declarationOwned` must be a boolean',
+        },
+        {
+          activation: { scope: 'user', versioned: true },
+          error:
+            '`activation.versioned` and `declarationOwned` require workspace scope',
+        },
+        {
+          activation: {
+            scope: 'workspace',
+            workspaceId: h.secondary.workspaceId,
+            declarationOwned: true,
+          },
+          error:
+            '`activation.declarationOwned` requires `activation.versioned: true`',
+        },
+      ];
+      for (const { activation, error } of cases) {
+        const response = await auth(
+          request(h.app).post('/extensions/install').send({
+            source: 'https://example.com/demo.zip',
+            consent: true,
+            activation,
+          }),
+        );
+        expect(response.status).toBe(400);
+        expect(response.body.error).toBe(error);
+      }
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a declaration-owned versioned install of a credentialed source', async () => {
+    const h = await makeHarness();
+    mockExtensionManager();
+    try {
+      const response = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source: 'https://user:token@example.com/repo.git',
+            consent: true,
+            credentialPersistence: 'stored',
+            activation: {
+              scope: 'workspace',
+              workspaceId: h.secondary.workspaceId,
+              versioned: true,
+              declarationOwned: true,
+            },
+          }),
+      );
+      expect(response.status).toBe(400);
+      expect(response.body.error).toBe(
+        '`activation.declarationOwned` is not supported for credentialed Git install sources',
+      );
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('carries declarationOwned: false into the prepared versioned install', async () => {
+    const h = await makeHarness();
+    mockExtensionManager();
+    const source = path.join(h.scratch, 'local-versioned-ext');
+    await fsp.mkdir(source);
+    const prepareInstall = vi
+      .spyOn(ExtensionManager.prototype, 'prepareExtensionInstall')
+      .mockResolvedValue({} as never);
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'commitPreparedExtension',
+    ).mockResolvedValue({
+      identity: { id: extensionId, name: 'local-versioned-ext' },
+      version: '2.0.0',
+      versionKey: 'local:2.0.0:abc123',
+      versionSlot: '2.0.0-abc123',
+      generation: 9,
+    } as never);
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'disposePreparedExtension',
+    ).mockResolvedValue();
+    try {
+      const started = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source,
+            consent: true,
+            activation: {
+              scope: 'workspace',
+              workspaceId: h.secondary.workspaceId,
+              versioned: true,
+              declarationOwned: false,
+            },
+          }),
+      );
+      expect(started.status).toBe(202);
+      await expect(
+        pollOperation(h.app, started.body.operationId),
+      ).resolves.toMatchObject({ status: 'succeeded' });
+      expect(prepareInstall).toHaveBeenCalledWith(
+        expect.objectContaining({
+          initialActivation: {
+            scope: 'workspace',
+            workspacePath: h.secondary.workspaceCwd,
+            versioned: true,
+            declarationOwned: false,
+          },
+        }),
+      );
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('attributes commit warnings to the target workspace for a versioned install', async () => {
+    const h = await makeHarness();
+    mockExtensionManager();
+    const source = path.join(h.scratch, 'local-versioned-ext');
+    await fsp.mkdir(source);
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'prepareExtensionInstall',
+    ).mockResolvedValue({} as never);
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'commitPreparedExtension',
+    ).mockResolvedValue({
+      identity: { id: extensionId, name: 'local-versioned-ext' },
+      version: '2.0.0',
+      versionKey: 'local:2.0.0:abc123',
+      versionSlot: '2.0.0-abc123',
+      generation: 9,
+      warnings: [
+        { code: 'extension_reload_failed', error: 'reload blew up in B' },
+      ],
+    } as never);
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'disposePreparedExtension',
+    ).mockResolvedValue();
+    try {
+      const started = await auth(
+        request(h.app)
+          .post('/extensions/install')
+          .send({
+            source,
+            consent: true,
+            activation: {
+              scope: 'workspace',
+              workspaceId: h.secondary.workspaceId,
+              versioned: true,
+            },
+          }),
+      );
+      expect(started.status).toBe(202);
+      const operation = await pollOperation(h.app, started.body.operationId);
+      expect(operation.status).toBe('succeeded_with_warnings');
+      expect(operation.warnings).toHaveLength(1);
+      expect(operation.warnings[0]).toMatchObject({
+        workspaceId: h.secondary.workspaceId,
+        workspaceCwd: h.secondary.workspaceCwd,
+        code: 'extension_reload_failed',
+      });
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
   it('installs a versioned extension through the target workspace only', async () => {
     const h = await makeHarness();
     mockExtensionManager();
+    const loadSettings = vi.spyOn(settingsModule, 'loadSettings');
     const source = path.join(h.scratch, 'local-versioned-ext');
     await fsp.mkdir(source);
     const prepareInstall = vi
@@ -3647,6 +3839,14 @@ describe('extension management v2 REST', () => {
           },
         }),
       );
+      // The manager is rooted at the target workspace, so its settings (and
+      // not the primary workspace's) drive locale, telemetry, and proxy.
+      expect(loadSettings).toHaveBeenCalledWith(h.secondary.workspaceCwd, {
+        skipLoadEnvironment: true,
+        skipWorkspaceSettings: false,
+        workspaceTrusted: true,
+        consumeCorruptionEnvVars: false,
+      });
       // Only the target workspace runtime is refreshed; primary is untouched.
       expect(
         h.secondary.bridge.refreshExtensionsForAllSessions,
