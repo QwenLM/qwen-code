@@ -1032,7 +1032,14 @@ test('a finished workflow leaves no chip behind', async ({
   await expect(page.getByTestId('composer-task-chips')).toHaveCount(0);
 });
 
-/** One-shot geometry of the shared composer status row and its children. */
+/**
+ * One-shot geometry of the shared composer status row and its children.
+ *
+ * Overhang is measured against the composer box, never the document: the app
+ * root clips horizontal overflow (`.app`, `.appChat`, `.appChatEmpty` all set
+ * `overflow: hidden`), so `documentElement.scrollWidth` stays flat even when a
+ * child stops wrapping and its controls become unreachable.
+ */
 function snapshotRowGeometry(page: Page) {
   return page.evaluate(() => {
     const box = (selector: string) => {
@@ -1044,16 +1051,32 @@ function snapshotRowGeometry(page: Page) {
         y: rect.y,
         width: rect.width,
         height: rect.height,
+        right: rect.right,
       };
     };
+    const row = document.querySelector('[data-web-shell-composer-status-row]');
+    const composer = document
+      .querySelector('[data-web-shell-composer-editor]')
+      ?.closest('[class*="container"]');
+    const composerRight = composer?.getBoundingClientRect().right;
+    const worstOverhang = (elements: Element[]) =>
+      composerRight === undefined || elements.length === 0
+        ? null
+        : +Math.max(
+            ...elements.map(
+              (element) =>
+                element.getBoundingClientRect().right - composerRight,
+            ),
+          ).toFixed(1);
     return {
       row: box('[data-web-shell-composer-status-row]'),
       stream: box('[data-web-shell-streaming-status]'),
       chips: box('[data-testid="composer-task-chips"]'),
       list: box('[data-testid="composer-task-list"]'),
-      docOverflow:
-        document.documentElement.scrollWidth -
-        document.documentElement.clientWidth,
+      childOverhang: worstOverhang(row ? Array.from(row.children) : []),
+      controlOverhang: worstOverhang(
+        row ? Array.from(row.querySelectorAll('button')) : [],
+      ),
     };
   });
 }
@@ -1132,6 +1155,12 @@ test('streaming status and background shell chips share a single row on wide vie
   expect(Math.abs(wide.stream!.y - wide.chips!.y)).toBeLessThanOrEqual(4);
   expect(wide.chips!.x).toBeGreaterThan(wide.stream!.x + wide.stream!.width);
   expect(wide.row!.height).toBeLessThanOrEqual(36);
+  // A null measurement would satisfy `<= 0` (null coerces to 0), so every
+  // overhang read is guarded before it is compared.
+  expect(wide.childOverhang).not.toBeNull();
+  expect(wide.childOverhang!).toBeLessThanOrEqual(0);
+  expect(wide.controlOverhang).not.toBeNull();
+  expect(wide.controlOverhang!).toBeLessThanOrEqual(0);
   expect(
     Math.abs(wide.chips!.x - idleBeforeStream.chips!.x),
   ).toBeLessThanOrEqual(2);
@@ -1157,6 +1186,9 @@ test('streaming status and background shell chips share a single row on wide vie
   expect(opened.list!.y + opened.list!.height).toBeLessThanOrEqual(
     opened.stream!.y + 1,
   );
+  // The slot declares no width of its own, so "full width" is inherited block
+  // layout — pin it against the measured row rather than a pixel constant.
+  expect(opened.list!.width).toBeGreaterThanOrEqual(opened.row!.width - 1);
   expect(Math.abs(opened.stream!.y - opened.chips!.y)).toBeLessThanOrEqual(4);
   expect(Math.abs(opened.chips!.x - beforeOpen.chips!.x)).toBeLessThanOrEqual(
     2,
@@ -1170,7 +1202,7 @@ test('streaming status and background shell chips share a single row on wide vie
   await expect(page.getByTestId('composer-task-list')).toHaveCount(0);
 
   // On narrow viewports where both cannot fit on one line, chips wrap onto a
-  // second row cleanly without horizontal overflow.
+  // second row and every child and control stays inside the composer.
   scenario.workflowTasks = [firstShell, secondShell, workflowTask()];
   await expect(chips.getByRole('button', { name: '1 workflow' })).toBeVisible();
   await page.setViewportSize({ width: 390, height: 844 });
@@ -1180,11 +1212,26 @@ test('streaming status and background shell chips share a single row on wide vie
   expect(narrow.chips!.y).toBeGreaterThanOrEqual(
     narrow.stream!.y + narrow.stream!.height,
   );
-  expect(narrow.docOverflow).toBeLessThanOrEqual(0);
+  expect(narrow.childOverhang).not.toBeNull();
+  expect(narrow.childOverhang!).toBeLessThanOrEqual(0);
+  expect(narrow.controlOverhang).not.toBeNull();
+  expect(narrow.controlOverhang!).toBeLessThanOrEqual(0);
   await testInfo.attach('narrow-wrapped', {
     body: await page.screenshot(),
     contentType: 'image/png',
   });
+
+  // Narrower still: here both the streaming line's own content and the chip
+  // row are wider than the composer, so the status clamp and the chip row's
+  // wrapping are what keep every child and control inside.
+  await page.setViewportSize({ width: 220, height: 800 });
+  const clipped = await armedSnapshot(' Still running on a very narrow view.');
+  expect(clipped.stream).not.toBeNull();
+  expect(clipped.chips).not.toBeNull();
+  expect(clipped.childOverhang).not.toBeNull();
+  expect(clipped.childOverhang!).toBeLessThanOrEqual(0);
+  expect(clipped.controlOverhang).not.toBeNull();
+  expect(clipped.controlOverhang!).toBeLessThanOrEqual(0);
 
   // Once the turn finishes (idle), the chips keep their inline-end anchor so
   // ending a turn never shifts a chip horizontally under the user's pointer.
@@ -1209,11 +1256,76 @@ test('streaming status and background shell chips share a single row on wide vie
   );
 });
 
+test('the shared status row collapses when empty and only tightens the streaming line when chips share it', async ({
+  page,
+}, testInfo) => {
+  const shell: DaemonSessionShellTaskStatus = {
+    kind: 'shell',
+    id: 'shell-empty-row',
+    label: 'npm test',
+    description: 'npm test',
+    status: 'running',
+    startTime: Date.now() - 5_000,
+    runtimeMs: 5_000,
+    command: 'npm test',
+    cwd: '/workspace',
+  };
+  // The background tool call is what makes the client poll /tasks; the task
+  // list starts empty so the row is genuinely childless at first.
+  const events: DaemonEvent[] = [
+    userTextEvent('Review the change.', { id: 1 }),
+    toolCallEvent(
+      'empty-row-call',
+      'run_shell_command',
+      { command: 'npm test', is_background: true },
+      { id: 2 },
+    ),
+    turnCompleteEvent('empty-row-setup', { id: 3 }),
+  ];
+  const { daemon, scenario } = await openSession(page, testInfo, [], events);
+  const streaming = page.locator('[data-web-shell-streaming-status]');
+  const chips = page.getByTestId('composer-task-chips');
+  await expect(chips).toHaveCount(0);
+
+  // A childless row takes no space, and the empty list slot is not rendered —
+  // its `:empty` rule is what keeps its 6px margin from padding the composer.
+  const emptyRow = await snapshotRowGeometry(page);
+  expect(emptyRow.row).not.toBeNull();
+  expect(emptyRow.row!.height).toBe(0);
+  const emptySlotDisplay = await page.evaluate(() => {
+    const slot = document.querySelector('[class*="composerTaskListSlot"]');
+    return slot ? getComputedStyle(slot).display : null;
+  });
+  expect(emptySlotDisplay).toBe('none');
+
+  let nextEventId = 4;
+  const armedSnapshot = async (text: string) => {
+    await daemon.sendEvent(
+      assistantTextEvent(text, {
+        id: nextEventId++,
+        sessionId: scenario.sessionId,
+      }),
+    );
+    await expect(streaming).toBeVisible();
+    return snapshotRowGeometry(page);
+  };
+
+  const solo = await armedSnapshot('Streaming with no background task.');
+  expect(solo.chips).toBeNull();
+  expect(solo.stream).not.toBeNull();
+
+  // `:has()` — the tighter padding applies only once chips share the row.
+  scenario.workflowTasks = [shell];
+  await expect(chips.getByRole('button', { name: '1 shell' })).toBeVisible();
+  const shared = await armedSnapshot('Streaming beside a background shell.');
+  expect(shared.chips).not.toBeNull();
+  expect(shared.stream!.height).toBeLessThan(solo.stream!.height);
+});
+
 interface IdleChildOverhang {
   childOverhang: number;
   buttonOverhang: number;
   childHeight: number;
-  docOverflow: number;
 }
 
 /**
@@ -1238,9 +1350,6 @@ function measureIdleChildOverhang(
     childOverhang: +(childBox.right - composerRight).toFixed(1),
     buttonOverhang: +(buttonRight - composerRight).toFixed(1),
     childHeight: +childBox.height.toFixed(1),
-    docOverflow:
-      document.documentElement.scrollWidth -
-      document.documentElement.clientWidth,
   };
 }
 
@@ -1285,7 +1394,6 @@ test('the new-session suggestion tip wraps inside the composer on a narrow viewp
   expect(measured).not.toBeNull();
   expect(measured!.childOverhang).toBeLessThanOrEqual(0);
   expect(measured!.buttonOverhang).toBeLessThanOrEqual(0);
-  expect(measured!.docOverflow).toBeLessThanOrEqual(0);
   // Wrapping (rather than clipping) is what keeps the action button reachable.
   expect(measured!.childHeight).toBeGreaterThan(30);
   await testInfo.attach('narrow-suggestion-tip', {
@@ -1318,6 +1426,5 @@ test('the Esc-clear hint wraps inside the composer on a narrow viewport in a lon
   }
   expect(measured).not.toBeNull();
   expect(measured!.childOverhang).toBeLessThanOrEqual(0);
-  expect(measured!.docOverflow).toBeLessThanOrEqual(0);
   expect(measured!.childHeight).toBeGreaterThan(30);
 });

@@ -1166,10 +1166,6 @@
   min-width: 0;
 }
 
-.composerStatusRow:empty {
-  display: none;
-}
-
 .composerStatusRow:has(> [data-web-shell-composer-task-chips]) {
   margin-bottom: 6px;
 }
