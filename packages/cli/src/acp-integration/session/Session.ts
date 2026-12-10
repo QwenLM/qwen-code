@@ -18696,6 +18696,7 @@ export class Session implements SessionContext {
           // classifier-eligible call doesn't surprise the user with a manual
           // prompt right after an allow-rule call just worked.
           const forceAutoReviewForAllow =
+            finalPermission === 'allow' &&
             approvalMode === ApprovalMode.AUTO &&
             (await shouldRequireAutoModeReviewForAllow(
               invocation,
@@ -18727,7 +18728,6 @@ export class Session implements SessionContext {
             params: Record<string, unknown>,
             ctx: typeof pmCtx,
             forcedAsk: boolean,
-            explicitAllow?: boolean,
             forceReview?: boolean,
           ): Promise<
             | {
@@ -18749,7 +18749,6 @@ export class Session implements SessionContext {
             const decision = await evaluateAutoMode({
               ctx,
               pmForcedAsk: forcedAsk,
-              pmExplicitAllow: explicitAllow,
               forceReview,
               toolParams: params,
               messages,
@@ -18875,9 +18874,7 @@ export class Session implements SessionContext {
               toolParams,
               pmCtx,
               pmForcedAsk,
-              pmExplicitAllow,
-              invocation.requiresAutoReviewOnAllow?.() === true ||
-                planShellDecision.classification === 'unknown',
+              invocation.requiresAutoReviewOnAllow?.() === true,
             );
             if ('response' in classified) return classified.response;
             const { outcome, denialState } = classified;
@@ -19361,7 +19358,6 @@ export class Session implements SessionContext {
                           replacementParams,
                           replacementFlow.pmCtx,
                           replacementFlow.pmForcedAsk,
-                          replacementFlow.pmExplicitAllow,
                           replacement.requiresAutoReviewOnAllow?.() === true,
                         );
                         if ('response' in classified) {

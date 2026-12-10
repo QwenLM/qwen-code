@@ -6954,12 +6954,13 @@ describe('CoreToolScheduler', () => {
     expect(hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
   });
 
-  it('does not fire PermissionDenied hooks when AUTO classifier approves', async () => {
+  it('reviews a project test command before execution in AUTO mode', async () => {
     runSideQueryMock.mockResolvedValueOnce({ shouldBlock: false });
     const execute = vi.fn().mockResolvedValue(textResult('executed'));
     const harness = hookedAutoScheduler(askingTool({ execute }));
 
-    await scheduleAndSettle(harness, shellRequest('auto-approved', 'echo ok'));
+    await scheduleAndSettle(harness, shellRequest('auto-approved', 'npm test'));
+    expect(runSideQueryMock).toHaveBeenCalledOnce();
     expect(harness.hookSystem.firePermissionDeniedEvent).not.toHaveBeenCalled();
     expect(execute).toHaveBeenCalledOnce();
   });

@@ -3,15 +3,12 @@
  * Copyright 2025 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  *
- * AUTO approval mode review filter, aligned with Qwen Code Next's
- * risk-blacklist policy (`risk_blacklist_v1`).
+ * AUTO approval mode review filter for tool calls.
  *
  * Non-shell calls are auto-allowed unless they match an explicit `ask` rule,
  * target a protected configuration/hook path, or explicitly opt into review.
- * Shell-like calls (`run_shell_command`, `monitor`) are screened by
- * `evaluateShellAutoReview` (protected redirects/writes, dangerous commands,
- * dangerous removals, model `risk: true`, presets, or `classifyAllShell`) and
- * only sent to the LLM classifier when a risk trigger matches.
+ * Shell-like calls (`run_shell_command`, `monitor`) need review unless an
+ * existing read-only or explicit allow decision passes the shell guard.
  */
 
 import fs from 'node:fs';
@@ -35,6 +32,7 @@ import type {
   ToolCallConfirmationDetails,
 } from '../tools/tools.js';
 import { normalizeMonitorCommand } from '../utils/shell-utils.js';
+import { classifyShellCommandSafetyInDirectory } from '../utils/shellAstParser.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import {
   classifyAction,
@@ -358,16 +356,26 @@ export async function shouldRequireAutoModeReviewForAllow(
   }
 
   if (SHELL_LIKE_TOOL_NAMES.has(toolName) && ctx.command) {
+    const cwd = ctx.cwd ?? config.getCwd();
     const review = await evaluateShellAutoReview({
       toolName,
       command: ctx.command,
-      cwd: ctx.cwd ?? config.getCwd(),
+      cwd,
       risk: ctx.toolParams?.['risk'] === true,
       explicitAllow: pmExplicitAllow,
       classifyAllShell: shouldClassifyAllShellForAutoMode(toolName, config),
       isProtectedWritePath: isAutoModeProtectedWritePath,
     });
-    return review.shouldReview;
+    if (review.shouldReview || pmExplicitAllow) return review.shouldReview;
+
+    const command =
+      toolName === ToolNames.MONITOR
+        ? normalizeMonitorCommand(ctx.command).safetyCommand
+        : ctx.command;
+    return (
+      (await classifyShellCommandSafetyInDirectory(command, cwd)) !==
+      'read-only'
+    );
   }
 
   return false;
@@ -405,7 +413,6 @@ export async function confirmAutomaticReviewOnAllow(
  */
 export type AutoModeDecision =
   | { via: 'fast-path:non-shell' }
-  | { via: 'fast-path:shell-no-match' }
   | { via: 'blocked:destructive-command'; reason: string }
   | {
       via: 'classifier';
@@ -509,7 +516,6 @@ export function applyAutoModeDecision(
 ): AutoModeOutcome {
   switch (decision.via) {
     case 'fast-path:non-shell':
-    case 'fast-path:shell-no-match':
       config.setAutoModeDenialState(
         recordAllow(denialState, actionFingerprint),
       );
@@ -731,8 +737,6 @@ export interface EvaluateAutoModeInput {
   ctx: PermissionCheckContext;
   /** True when a user-provided `permissions.ask` rule matched this call. */
   pmForcedAsk: boolean;
-  /** True when an explicit `permissions.allow` rule matched this call. */
-  pmExplicitAllow?: boolean;
   /** True when the tool invocation explicitly requires AUTO classifier review. */
   forceReview?: boolean;
   /** Raw tool params (forwarded to the classifier). */
@@ -800,16 +804,13 @@ export function prepareAutoModeEvaluation(
 }
 
 /**
- * Resolve a pending tool call under AUTO mode using the risk-blacklist policy
- * aligned with Qwen Code Next while preserving core security boundaries:
+ * Resolve a tool call still awaiting approval in AUTO mode.
  * - Built-in non-shell calls auto-allow directly unless matching an explicit
  *   `permissions.ask` rule, targeting a protected write path, or opting into
  *   review; third-party MCP tools continue to route through the classifier.
  * - Shell-like calls (`run_shell_command`, `monitor`) preserve deterministic
  *   destructive-command and `git commit --amend` guards on executable heads
- *   (ignoring inert text), then auto-allow unless they match a risk trigger
- *   (protected path, dangerous command/removal, model `risk: true`, review
- *   preset, parse error, or `classifyAllShell`).
+ *   before the classifier evaluates the pending command.
  * - Explicit `permissions.ask` rules fall back to manual confirmation.
  * - Only calls requiring review consult the denial fallback / LLM classifier.
  */
@@ -876,24 +877,6 @@ export async function evaluateAutoMode(
       !input.config.getWorkspaceContext().isPathWithinWorkspace(input.ctx.cwd)
     ) {
       return { via: 'fallback', reason: 'external_directory' };
-    }
-    if (!input.forceReview) {
-      const review = await evaluateShellAutoReview({
-        toolName: input.ctx.toolName,
-        command: input.ctx.command,
-        cwd: input.ctx.cwd ?? input.config.getCwd(),
-        risk: input.toolParams['risk'] === true,
-        explicitAllow: input.pmExplicitAllow === true,
-        classifyAllShell: shouldClassifyAllShellForAutoMode(
-          input.ctx.toolName,
-          input.config,
-        ),
-        isProtectedWritePath: isAutoModeProtectedWritePath,
-        precomputed: collected,
-      });
-      if (!review.shouldReview) {
-        return { via: 'fast-path:shell-no-match' };
-      }
     }
   } else if (input.pmForcedAsk) {
     return { via: 'fallback', reason: 'ask_rule' };

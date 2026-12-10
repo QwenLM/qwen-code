@@ -2090,6 +2090,29 @@ describe('Session', () => {
       });
     });
 
+    it('reviews a project test command before ACP execution in AUTO mode', async () => {
+      const { execute, generateJson } = configureAutoModeShellFallback({
+        callId: 'auto-review-project-test',
+        command: 'npm test',
+        denialState: {
+          consecutiveBlock: 0,
+          consecutiveUnavailable: 0,
+          totalBlock: 0,
+          totalUnavailable: 0,
+        },
+        classifierResults: [{ shouldBlock: false }],
+      });
+
+      await session.prompt({
+        sessionId: 'test-session-id',
+        prompt: [{ type: 'text', text: 'run the project tests' }],
+      });
+
+      expect(generateJson).toHaveBeenCalledOnce();
+      expect(mockClient.requestPermission).not.toHaveBeenCalled();
+      expect(execute).toHaveBeenCalledOnce();
+    });
+
     it('routes unknown resolved shell aliases to exact one-off ACP approval', async () => {
       const rawCommand = "python -c 'print(1)'";
       const onConfirmSpy = vi.fn().mockResolvedValue(undefined);

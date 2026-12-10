@@ -3,8 +3,7 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  *
- * Risk-blacklist review policy for shell-like tools in AUTO approval mode,
- * aligned with Qwen Code Next's `risk_blacklist_v1`.
+ * Risk checks that can route otherwise allowed Shell calls to AUTO review.
  */
 
 import fs from 'node:fs';
@@ -71,7 +70,6 @@ export interface EvaluateShellAutoReviewInput {
   explicitAllow?: boolean;
   classifyAllShell?: boolean;
   isProtectedWritePath: (filePath: string) => boolean;
-  precomputed?: CollectedShellHeads;
 }
 
 const PRESET_COMMANDS: ReadonlySet<string> = new Set([
@@ -373,8 +371,7 @@ export async function evaluateShellAutoReview(
       ? normalizeMonitorCommand(input.command).safetyCommand
       : input.command;
 
-  const collected =
-    input.precomputed ?? (await collectShellCommandHeads(command));
+  const collected = await collectShellCommandHeads(command);
   const {
     heads,
     nestedScripts,
@@ -389,7 +386,11 @@ export async function evaluateShellAutoReview(
     isSensitiveCredentialOrSystemPath(filePath);
   const hasProtectedAccess = (script: string) =>
     extractShellOperationsAcrossCommand(script, input.cwd).some((op) => {
-      if (op.virtualTool === ToolNames.READ_FILE) {
+      if (
+        op.virtualTool === ToolNames.READ_FILE ||
+        op.virtualTool === ToolNames.LS ||
+        op.virtualTool === ToolNames.GREP
+      ) {
         return Boolean(op.filePath && isSensitiveCredentialPath(op.filePath));
       }
       return isProtectedShellWrite(op, isProtectedOrSensitive);
@@ -440,6 +441,10 @@ export async function evaluateShellAutoReview(
     return { shouldReview: true, reason: 'classify_all_shell' };
   }
 
+  if (parseFailed) {
+    return { shouldReview: true, reason: 'parse_error' };
+  }
+
   if (input.explicitAllow === true) {
     return { shouldReview: false, reason: 'no_match' };
   }
@@ -453,10 +458,6 @@ export async function evaluateShellAutoReview(
     if (ruleId) {
       return { shouldReview: true, reason: 'preset', ruleId };
     }
-  }
-
-  if (parseFailed) {
-    return { shouldReview: true, reason: 'parse_error' };
   }
 
   return { shouldReview: false, reason: 'no_match' };
@@ -1107,8 +1108,12 @@ function isSensitiveCredentialPath(filePath: string): boolean {
     const rel = normalized.slice(prefix.length);
     if (
       /^(?:\.ssh|\.aws|\.gnupg|\.kube)(?:\/|$)/.test(rel) ||
+      rel === '.git-credentials' ||
+      rel === '.npmrc' ||
       rel === '.netrc' ||
       rel === '.pypirc' ||
+      rel === '.config/gh/hosts.yml' ||
+      rel === '.config/gcloud/application_default_credentials.json' ||
       rel === '.docker/config.json'
     ) {
       return true;

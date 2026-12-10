@@ -1,7 +1,7 @@
 # Auto Mode
 
-Auto Mode uses an LLM classifier to evaluate each tool call and decide
-whether to auto-approve it. It sits between Auto-Edit (which only
+Auto Mode uses an LLM classifier to evaluate tool calls that require review
+and decide whether to auto-approve them. It sits between Auto-Edit (which only
 auto-approves file edits) and YOLO (which auto-approves everything).
 
 This page is the reference for configuring and troubleshooting Auto Mode.
@@ -10,8 +10,8 @@ For an introduction, see the
 
 ## How it works
 
-When you're in Auto Mode and the agent tries to run a tool, Qwen Code applies a
-risk-blacklist review policy aligned with Qwen Code Next:
+When you're in Auto Mode, Qwen Code checks tool permissions before invoking
+the classifier.
 
 1. **Non-shell fast-path** — Ordinary in-workspace built-in non-shell tool calls
    (reads, searches, in-workspace edits, notebook edits, web tools, sub-agent
@@ -43,8 +43,10 @@ risk-blacklist review policy aligned with Qwen Code Next:
    for destructive Git/IaC commands (`git reset --hard`, `git checkout -- .`,
    `git clean -f`, `git stash drop`, `terraform`/`pulumi`/`cdk destroy`) and
    `git commit --amend` on executable command heads (ignoring inert text in
-   quotes, comments, and data heredocs). Other in-workspace shell commands run
-   without invoking the classifier unless they match a risk trigger:
+   quotes, comments, and data heredocs). By default, only commands recognized
+   as read-only can skip the classifier. Project scripts such as `npm test`
+   go through review unless a matching explicit permission allows them.
+   The following conditions can require review for an otherwise allowed call.
    - Writes, redirections (including `$HOME`/`${HOME}`), `git config` writes,
      heredocs/herestrings, or interpreter/archive commands targeting protected
      or system-persistence paths (including via wrappers such as
@@ -60,6 +62,7 @@ risk-blacklist review policy aligned with Qwen Code Next:
      an explicit `permissions.allow` rule.
    - Model-flagged risk (`risk: true` on `run_shell_command`), unless covered by
      an explicit `permissions.allow` rule.
+   - A shell parse error, even with an explicit `permissions.allow` rule.
    - `permissions.autoMode.classifyAllShell: true` is enabled.
 3. **LLM classifier** — Calls flagged by step 1 or 2 are evaluated by a
    two-stage classifier:
@@ -86,11 +89,10 @@ policy block, and user cancellation stops the review.
 
 > [!tip]
 >
-> Ordinary non-shell tools and unmatched shell commands are auto-approved
-> without invoking the classifier. Set
-> `permissions.autoMode.classifyAllShell: true` to override this for shell
-> commands and route every shell call through the classifier — see
-> [Classify all shell commands](#classify-all-shell-commands) below.
+> Ordinary non-shell tools and recognized read-only shell calls can skip
+> the classifier. Use
+> [Classify all shell commands](#classify-all-shell-commands) to review
+> shell calls that would otherwise be approved.
 
 ## Hard rules still win
 
@@ -101,10 +103,9 @@ runs:
   classifier never sees it.
 - `permissions.allow` rules with specific specifiers (e.g. `Bash(chmod +x *)`,
   `Read(./docs/**)`) auto-allow without the classifier — **except** when the
-  call targets a protected write path or matches a dangerous shell command or
-  critical/ancestor removal (see the list under "How it works"). In those cases
-  Auto Mode still routes the call through the classifier so an allow rule cannot
-  silently bypass critical guardrails.
+  call targets a protected path, accesses known credentials, matches a
+  dangerous shell command or critical removal, or fails shell parsing.
+  Setting `classifyAllShell` also forces review.
 - `permissions.ask` rules force manual confirmation even in Auto Mode.
 
 ## Over-broad allow rules are stripped while in Auto Mode
@@ -194,10 +195,11 @@ de-duplicated.
 
 ### Classify all shell commands
 
-By default, shell commands that do not match a risk trigger (`npm test`,
-`git status`, `python`, etc.) are auto-approved without invoking the
-classifier. Set `classifyAllShell` to `true` to force **every** shell command
-through the classifier, including routine and read-only ones:
+In-workspace commands that Qwen Code recognizes as read-only, such as a
+routine `git status`, can skip the classifier. Other commands, such as
+`npm test`, usually require review unless an explicit allow rule applies.
+Set `classifyAllShell` to `true` to send shell commands that would otherwise
+be approved to the classifier.
 
 ```json
 {
@@ -211,10 +213,9 @@ through the classifier, including routine and read-only ones:
 
 This is useful for production or high-security environments where you
 want defense-in-depth: even seemingly harmless commands are reviewed by
-the classifier before execution. The trade-off is added latency (~300ms
-per shell call) and reliance on classifier availability — if
-the classifier API is unreachable, unmatched shell commands will also require
-manual approval.
+the classifier before execution. Each additional review can add about
+300 ms on the fast path. If the classifier API is unreachable, shell calls
+that require review fall back to manual approval.
 
 > [!note]
 >
@@ -323,10 +324,9 @@ tightened over time.
 ## Limitations
 
 - **Not offline-capable.** The classifier requires an LLM call.
-- **Adds latency on the slow path.** Most non-shell calls and routine shell
-  commands take the fast-path with zero classifier latency, while risky shell
-  commands and protected-path writes typically add ~300ms (fast classifier
-  path) or ~3-5s (slow path with thinking review).
+- **Adds latency when review is required.** Most non-shell calls and recognized
+  read-only shell commands skip the classifier. A reviewed call typically adds
+  about 300 ms on the fast path or 3–5 s when it needs thinking review.
 - **Not a substitute for `deny` rules.** The classifier is best-effort.
   For commands or tools you're sure should never run, put them in
   `permissions.deny` (or `permissions.ask` to always require confirmation).
@@ -349,9 +349,9 @@ it does not add tool results or full conversation contents.
 **Will my secrets / `.env` contents reach the classifier?**
 
 Most built-in non-shell tools (`read_file`, ordinary `edit`/`write_file`,
-`web_fetch`, `agent`, etc.) and routine unmatched shell commands never invoke
-the classifier. When a call does reach the classifier, it sees only what each
-tool's `toAutoClassifierInput` projection exposes:
+`web_fetch`, `agent`, etc.) and recognized read-only shell commands can skip
+the classifier. When a call reaches the classifier, it sees the fields
+exposed by that tool's `toAutoClassifierInput` projection.
 
 - `edit` / `write_file` (protected-path writes): `file_path` plus a
   300-character preview of old/new content. Full content is not forwarded.

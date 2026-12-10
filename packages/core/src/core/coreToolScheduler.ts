@@ -4295,6 +4295,7 @@ export class CoreToolScheduler {
             canonicalName === ToolNames.ENTER_PLAN_MODE;
 
           const forceAutoReviewForAllow =
+            finalPermission === 'allow' &&
             approvalMode === ApprovalMode.AUTO &&
             (await shouldRequireAutoModeReviewForAllow(
               invocation,
@@ -4533,10 +4534,8 @@ export class CoreToolScheduler {
                 evaluateAutoMode({
                   ctx: pmCtx,
                   pmForcedAsk,
-                  pmExplicitAllow,
                   forceReview:
-                    invocation.requiresAutoReviewOnAllow?.() === true ||
-                    planShellDecision.classification === 'unknown',
+                    invocation.requiresAutoReviewOnAllow?.() === true,
                   toolParams,
                   ...classifierCtx,
                   config: this.config,
@@ -9353,6 +9352,7 @@ export class CoreToolScheduler {
         // Preserve this contract for future invocation implementations.
         // Named-workspace confirmations are excluded by hideAlwaysAllow above.
         const forceAutoReviewForAllow =
+          finalPermission === 'allow' &&
           this.config.getApprovalMode() === ApprovalMode.AUTO &&
           (await shouldRequireAutoModeReviewForAllow(
             pendingTool.invocation,
@@ -9386,7 +9386,6 @@ export class CoreToolScheduler {
                 evaluateAutoMode({
                   ctx: pmCtx,
                   pmForcedAsk,
-                  pmExplicitAllow,
                   forceReview:
                     pendingTool.invocation.requiresAutoReviewOnAllow?.() ===
                     true,

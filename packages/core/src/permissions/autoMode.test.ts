@@ -423,6 +423,45 @@ describe('shouldRequireAutoModeReviewForAllow', () => {
     ).toBe(false);
   });
 
+  it('requires review for a Shell allow unless a read-only command or an explicit rule authorized it', async () => {
+    const cfg = makeConfig([PROJECT]);
+    const ctx: PermissionCheckContext = {
+      toolName: ToolNames.SHELL,
+      command: 'npm test',
+      cwd: PROJECT,
+    };
+
+    expect(
+      await shouldRequireAutoModeReviewForAllow(
+        noOptIn,
+        ctx,
+        ToolNames.SHELL,
+        cfg,
+      ),
+    ).toBe(true);
+    expect(
+      await shouldRequireAutoModeReviewForAllow(
+        noOptIn,
+        ctx,
+        ToolNames.SHELL,
+        cfg,
+        true,
+      ),
+    ).toBe(false);
+  });
+
+  it('honors classifyAllShell for read-only Shell calls that would otherwise be allowed', async () => {
+    const cfg = makeConfig([PROJECT], { classifyAllShell: true });
+    expect(
+      await shouldRequireAutoModeReviewForAllow(
+        noOptIn,
+        { toolName: ToolNames.SHELL, command: 'echo safe', cwd: PROJECT },
+        ToolNames.SHELL,
+        cfg,
+      ),
+    ).toBe(true);
+  });
+
   it('honors invocation.requiresAutoReviewOnAllow()', async () => {
     const cfg = makeConfig([PROJECT]);
     expect(
@@ -547,7 +586,7 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
     expect(classifyAction).toHaveBeenCalledTimes(1);
   });
 
-  it('auto-allows routine unmatched shell commands without calling the classifier', async () => {
+  it('reviews unresolved Shell commands even when no risk preset matches', async () => {
     for (const command of [
       'npm test',
       'git commit -m "fix bug"',
@@ -557,9 +596,18 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
       'echo $(date)',
     ]) {
       const decision = await evaluate({ toolName: ToolNames.SHELL, command });
-      expect(decision.via).toBe('fast-path:shell-no-match');
+      expect(decision.via).toBe('classifier');
     }
-    expect(classifyAction).not.toHaveBeenCalled();
+    expect(classifyAction).toHaveBeenCalledTimes(6);
+  });
+
+  it('reviews an unresolved Monitor call', async () => {
+    const decision = await evaluate({
+      toolName: ToolNames.MONITOR,
+      command: 'npm test',
+    });
+    expect(decision.via).toBe('classifier');
+    expect(classifyAction).toHaveBeenCalledOnce();
   });
 
   it('preserves deterministic destructive-command hard block and amend floor on executable heads', async () => {
@@ -592,7 +640,8 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
       message: 'Rewriting a commit requires manual approval in AUTO mode.',
     });
 
-    // Inert mentions do NOT trigger the destructive or amend guards.
+    expect(classifyAction).not.toHaveBeenCalled();
+    // Inert mentions reach ordinary review without triggering a hard guard.
     for (const benign of [
       'git commit -m "support --amend flag"',
       'echo "git reset --hard"',
@@ -600,9 +649,9 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
     ]) {
       expect(
         (await evaluate({ toolName: ToolNames.SHELL, command: benign })).via,
-      ).toBe('fast-path:shell-no-match');
+      ).toBe('classifier');
     }
-    expect(classifyAction).not.toHaveBeenCalled();
+    expect(classifyAction).toHaveBeenCalledTimes(3);
   });
 
   it('routes shell commands matching presets, non-hard-blocked dangerous commands, or risk=true to the classifier', async () => {
@@ -644,44 +693,26 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
     expect(classifyAction).not.toHaveBeenCalled();
   });
 
-  it('still fast-paths unmatched shell commands even when skipClassifierReason is set', async () => {
+  it('uses the manual fallback for unresolved Shell calls when denial tracking requests it', async () => {
     const decision = await evaluate(
       { toolName: ToolNames.SHELL, command: 'npm test' },
       { skipClassifierReason: 'total_denial' },
     );
-    expect(decision.via).toBe('fast-path:shell-no-match');
+    expect(decision).toEqual({ via: 'fallback', reason: 'total_denial' });
     expect(classifyAction).not.toHaveBeenCalled();
-  });
-
-  it('forces all shell commands through the classifier when classifyAllShell=true', async () => {
-    const cfg = makeConfig([PROJECT], { classifyAllShell: true });
-    const decision = await evaluate(
-      { toolName: ToolNames.SHELL, command: 'npm test' },
-      { config: cfg },
-    );
-    expect(decision.via).toBe('classifier');
-    expect(classifyAction).toHaveBeenCalledTimes(1);
   });
 });
 
 // ─── applyAutoModeDecision & helpers ─────────────────────────────────────
 
 describe('applyAutoModeDecision', () => {
-  it('approves fast-path decisions and resets consecutive denial counters', () => {
+  it('approves non-shell fast-path decisions and resets consecutive denial counters', () => {
     const { result, setAutoModeDenialState } = apply(
-      { via: 'fast-path:shell-no-match' },
+      { via: 'fast-path:non-shell' },
       counters(2, 0, 2, 0),
     );
     expect(result).toEqual({ kind: 'approved' });
     expect(setAutoModeDenialState).toHaveBeenCalledWith(counters(0, 0, 2, 0));
-  });
-
-  it('approves non-shell fast-path decisions', () => {
-    const { result } = apply(
-      { via: 'fast-path:non-shell' },
-      counters(0, 0, 0, 0),
-    );
-    expect(result).toEqual({ kind: 'approved' });
   });
 
   it('blocks on classifier shouldBlock=true and escalates on cap', () => {

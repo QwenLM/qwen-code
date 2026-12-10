@@ -293,4 +293,21 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
       reason: 'classify_all_shell',
     });
   });
+
+  it('requires review when shell parsing fails under an explicit allow', async () => {
+    expect(await review('echo "unfinished', { explicitAllow: true })).toEqual({
+      shouldReview: true,
+      reason: 'parse_error',
+    });
+  });
+
+  it.each(['rg marker ~/.ssh', 'cat ~/.git-credentials'])(
+    'reviews recognized sensitive reads: %s',
+    async (command) => {
+      expect(await review(command)).toEqual({
+        shouldReview: true,
+        reason: 'protected_path',
+      });
+    },
+  );
 });
