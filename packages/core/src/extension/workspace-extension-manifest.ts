@@ -461,37 +461,37 @@ export function buildWorkspaceExtensionDeclaration(
   };
 }
 
+function readManifestForUpdate(workspaceDir: string) {
+  const { manifest, filePath, error } =
+    readWorkspaceExtensionsManifest(workspaceDir);
+  if (error) throw new Error(`Cannot update ${filePath}: ${error}`);
+  return manifest;
+}
+
 export function upsertWorkspaceExtensionDeclaration(
   workspaceDir: string,
   name: string,
   declaration: WorkspaceExtensionDeclaration,
 ): Promise<WorkspaceExtensionsManifest> {
   return getManifestMutex(workspaceDir).runExclusive(async () => {
-    const existing = readWorkspaceExtensionsManifest(workspaceDir);
-    if (existing.error) {
-      throw new Error(`Cannot update ${existing.filePath}: ${existing.error}`);
-    }
-    const extensions: Record<string, WorkspaceExtensionDeclaration> = {
-      ...(existing.manifest?.extensions ?? {}),
+    const manifest: WorkspaceExtensionsManifest = readManifestForUpdate(
+      workspaceDir,
+    ) ?? {
+      version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,
+      extensions: {},
     };
-    const previous = findWorkspaceExtensionDeclaration(existing.manifest, name);
+    const previous = findWorkspaceExtensionDeclaration(manifest, name);
     // `enabled` is a user preference managed by enable/disable; a reinstall must
     // not flip a deliberately disabled declaration back to enabled.
-    const preservedEnabled =
-      previous?.declaration.enabled ?? declaration.enabled;
     if (previous && previous.name !== name) {
-      delete extensions[previous.name];
+      delete manifest.extensions[previous.name];
     }
-    extensions[name] = {
+    manifest.extensions[name] = {
       ...declaration,
-      enabled: preservedEnabled,
+      enabled: previous?.declaration.enabled ?? declaration.enabled,
     };
-    const next: WorkspaceExtensionsManifest = {
-      version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,
-      extensions,
-    };
-    await writeWorkspaceExtensionsManifest(workspaceDir, next);
-    return next;
+    await writeWorkspaceExtensionsManifest(workspaceDir, manifest);
+    return manifest;
   });
 }
 
@@ -501,26 +501,12 @@ export function setWorkspaceExtensionDeclarationEnabled(
   enabled: boolean,
 ): Promise<WorkspaceExtensionsManifest | null> {
   return getManifestMutex(workspaceDir).runExclusive(async () => {
-    const existing = readWorkspaceExtensionsManifest(workspaceDir);
-    if (existing.error) {
-      throw new Error(`Cannot update ${existing.filePath}: ${existing.error}`);
-    }
-    const found = findWorkspaceExtensionDeclaration(existing.manifest, name);
-    if (!found || !existing.manifest) {
-      return null;
-    }
-    const next: WorkspaceExtensionsManifest = {
-      version: WORKSPACE_EXTENSIONS_SCHEMA_VERSION,
-      extensions: {
-        ...existing.manifest.extensions,
-        [found.name]: {
-          ...found.declaration,
-          enabled,
-        },
-      },
-    };
-    await writeWorkspaceExtensionsManifest(workspaceDir, next);
-    return next;
+    const manifest = readManifestForUpdate(workspaceDir);
+    const found = findWorkspaceExtensionDeclaration(manifest, name);
+    if (!manifest || !found) return null;
+    found.declaration.enabled = enabled;
+    await writeWorkspaceExtensionsManifest(workspaceDir, manifest);
+    return manifest;
   });
 }
 

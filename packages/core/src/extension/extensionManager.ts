@@ -810,9 +810,6 @@ export class ExtensionManager {
     return enabled;
   }
 
-  /**
-   * Enables an extension at the specified scope.
-   */
   private isCurrentTrustedWorkspace(workspacePath: string): boolean {
     return (
       this.isWorkspaceTrusted &&
@@ -845,119 +842,80 @@ export class ExtensionManager {
     cwd?: string,
     onCommitted?: ExtensionCommitCallback,
   ): Promise<ExtensionStoreMutationResult> {
-    const currentDir = cwd ?? this.workspaceDir;
-    if (
-      scope === SettingScope.System ||
-      scope === SettingScope.SystemDefaults
-    ) {
-      throw new Error('System and SystemDefaults scopes are not supported.');
-    }
-    await this.refreshCache();
-    const extension = this.findExtensionForMutation(name, scope);
-    const declaredName =
-      scope === SettingScope.Workspace
-        ? findWorkspaceExtensionDeclaration(this.workspaceManifest, name)?.name
-        : undefined;
-    if (!extension && !declaredName) {
-      throw new Error(`Extension with name ${name} does not exist.`);
-    }
-
-    const endMutation = this.beginMutation('enableExtension');
-    try {
-      const toggledName = extension?.name ?? declaredName;
-      let snapshot =
-        scope === SettingScope.Workspace && toggledName
-          ? await this.toggleWorkspaceManifestExtension(
-              toggledName,
-              true,
-              currentDir,
-            )
-          : null;
-      if (!snapshot) {
-        if (!extension) {
-          throw new Error(`Extension with name ${name} does not exist.`);
-        }
-        snapshot =
-          scope === SettingScope.Workspace
-            ? await this.extensionStore.setWorkspaceActivation(
-                { id: extension.id, name: extension.name },
-                currentDir,
-                'enabled',
-              )
-            : await this.extensionStore.setLegacyPathActivation(
-                { id: extension.id, name: extension.name },
-                os.homedir(),
-                'enabled',
-              );
-      }
-      onCommitted?.(snapshot.generation);
-      const config = this.getTelemetryConfig(currentDir);
-      logExtensionEnable(config, new ExtensionEnableEvent(name, scope));
-      this.applyStoreActivation(snapshot);
-      const warning = await this.refreshToolsAfterActivation(name);
-      return warning ? { ...snapshot, warnings: [warning] } : snapshot;
-    } finally {
-      endMutation();
-    }
+    return this.setExtensionEnabled(name, scope, true, cwd, onCommitted);
   }
 
-  /**
-   * Disables an extension at the specified scope.
-   */
   async disableExtension(
     name: string,
     scope: SettingScope,
     cwd?: string,
     onCommitted?: ExtensionCommitCallback,
   ): Promise<ExtensionStoreMutationResult> {
-    const currentDir = cwd ?? this.workspaceDir;
-    const config = this.getTelemetryConfig(currentDir);
+    return this.setExtensionEnabled(name, scope, false, cwd, onCommitted);
+  }
+
+  private async setExtensionEnabled(
+    name: string,
+    scope: SettingScope,
+    enabled: boolean,
+    cwd?: string,
+    onCommitted?: ExtensionCommitCallback,
+  ): Promise<ExtensionStoreMutationResult> {
     if (
       scope === SettingScope.System ||
       scope === SettingScope.SystemDefaults
     ) {
       throw new Error('System and SystemDefaults scopes are not supported.');
     }
+    const workspaceScoped = scope === SettingScope.Workspace;
+    const currentDir = cwd ?? this.workspaceDir;
     await this.refreshCache();
     const extension = this.findExtensionForMutation(name, scope);
-    const declaredName =
-      scope === SettingScope.Workspace
+    const targetName =
+      extension?.name ??
+      (workspaceScoped
         ? findWorkspaceExtensionDeclaration(this.workspaceManifest, name)?.name
-        : undefined;
-    if (!extension && !declaredName) {
+        : undefined);
+    if (!targetName) {
       throw new Error(`Extension with name ${name} does not exist.`);
     }
 
-    const endMutation = this.beginMutation('disableExtension');
+    const endMutation = this.beginMutation(
+      enabled ? 'enableExtension' : 'disableExtension',
+    );
     try {
-      const toggledName = extension?.name ?? declaredName;
-      let snapshot =
-        scope === SettingScope.Workspace && toggledName
-          ? await this.toggleWorkspaceManifestExtension(
-              toggledName,
-              false,
-              currentDir,
-            )
-          : null;
+      let snapshot = workspaceScoped
+        ? await this.toggleWorkspaceManifestExtension(
+            targetName,
+            enabled,
+            currentDir,
+          )
+        : null;
       if (!snapshot) {
         if (!extension) {
           throw new Error(`Extension with name ${name} does not exist.`);
         }
-        snapshot =
-          scope === SettingScope.Workspace
-            ? await this.extensionStore.setWorkspaceActivation(
-                { id: extension.id, name: extension.name },
-                currentDir,
-                'disabled',
-              )
-            : await this.extensionStore.setLegacyPathActivation(
-                { id: extension.id, name: extension.name },
-                os.homedir(),
-                'disabled',
-              );
+        const identity = { id: extension.id, name: extension.name };
+        const activation = enabled ? 'enabled' : 'disabled';
+        snapshot = workspaceScoped
+          ? await this.extensionStore.setWorkspaceActivation(
+              identity,
+              currentDir,
+              activation,
+            )
+          : await this.extensionStore.setLegacyPathActivation(
+              identity,
+              os.homedir(),
+              activation,
+            );
       }
       onCommitted?.(snapshot.generation);
-      logExtensionDisable(config, new ExtensionDisableEvent(name, scope));
+      const config = this.getTelemetryConfig(currentDir);
+      if (enabled) {
+        logExtensionEnable(config, new ExtensionEnableEvent(name, scope));
+      } else {
+        logExtensionDisable(config, new ExtensionDisableEvent(name, scope));
+      }
       this.applyStoreActivation(snapshot);
       const warning = await this.refreshToolsAfterActivation(name);
       return warning ? { ...snapshot, warnings: [warning] } : snapshot;
@@ -1442,18 +1400,17 @@ export class ExtensionManager {
     );
     const endMutation = this.beginMutation('setExtensionWorkspaceActivation');
     try {
-      let snapshot = await this.toggleWorkspaceManifestExtension(
-        extension.name,
-        activation === 'enabled',
-        workspacePath,
-      );
-      if (!snapshot) {
-        snapshot = await this.extensionStore.setWorkspaceActivation(
+      const snapshot =
+        (await this.toggleWorkspaceManifestExtension(
+          extension.name,
+          activation === 'enabled',
+          workspacePath,
+        )) ??
+        (await this.extensionStore.setWorkspaceActivation(
           { id: extension.id, name: extension.name },
           workspacePath,
           activation,
-        );
-      }
+        ));
       onCommitted?.(snapshot.generation);
       this.applyStoreActivation(snapshot);
       const warning = await this.refreshToolsAfterActivation(extension.name);
