@@ -1693,6 +1693,13 @@ export interface WebShellProps {
   allowedApprovalModes?: readonly WebShellApprovalMode[];
   /** Composer presentation shared by the main chat, split panes, and side tasks. */
   composerVariant?: 'default' | 'simple';
+  /**
+   * Start with the mobile touch composer collapsed on populated chat sessions
+   * so reading long conversations takes precedence until the user expands it.
+   * Ignored on empty chats, desktop browsers, and `composerVariant="simple"`.
+   * Defaults to false.
+   */
+  defaultMobileComposerCollapsed?: boolean;
   /** Show the composer focus glow and typing animation. Defaults to true. */
   composerGlowEnabled?: boolean;
   /** Turn off Up/Down prompt recall for this shell, regardless of the browser preference. */
@@ -3997,6 +4004,7 @@ export function App({
   hostOwnsAddMenu = false,
   allowedApprovalModes: allowedApprovalModesProp,
   composerVariant = 'default',
+  defaultMobileComposerCollapsed = false,
   composerGlowEnabled,
   disableArrowKeyHistory,
   mainModelFilter,
@@ -9915,15 +9923,16 @@ export function App({
   const floatingBottomStatusItems =
     bottomStatusItems ?? EMPTY_BOTTOM_STATUS_ITEMS;
   const isTouchComposer = useIsTouchComposer();
-  const [mobileComposerCollapsed, setMobileComposerCollapsed] = useState(false);
-  const mobileComposerCollapsedRef = useRef(false);
+  const [mobileComposerCollapsed, setMobileComposerCollapsed] = useState(
+    defaultMobileComposerCollapsed,
+  );
+  const effectiveComposerCollapsedRef = useRef(false);
   const collapseMobileComposer = useCallback(() => {
-    mobileComposerCollapsedRef.current = true;
     setHasComposerText(composerTextRef.current.trim().length > 0);
     setMobileComposerCollapsed(true);
   }, []);
   const expandMobileComposerIfCollapsed = useCallback(() => {
-    mobileComposerCollapsedRef.current = false;
+    effectiveComposerCollapsedRef.current = false;
     setMobileComposerCollapsed(false);
   }, []);
   const showBottomPanels =
@@ -19561,7 +19570,7 @@ export function App({
   const handleComposerTextChange = useCallback(
     (text: string) => {
       composerTextRef.current = text;
-      if (mobileComposerCollapsedRef.current) {
+      if (effectiveComposerCollapsedRef.current) {
         setHasComposerText(text.trim().length > 0);
       }
       updateNewSessionSuggestionInput(text);
@@ -22655,6 +22664,13 @@ export function App({
         },
       ) => {
         if (!daemonAvailableRef.current) return false;
+        // Submitting from a visibly expanded composer (for example an empty
+        // session that already has a sessionId) must not collapse when the
+        // first user message arrives. Collapsed voice direct-send keeps
+        // effectiveComposerCollapsedRef true and stays collapsed.
+        if (!effectiveComposerCollapsedRef.current) {
+          expandMobileComposerIfCollapsed();
+        }
         const admissionAttachment = {
           current: sessionOwnerGuard.capture(),
         };
@@ -24191,6 +24207,7 @@ export function App({
       effectiveSessionContext,
       updateFailedPrompt,
       isGoalGateBlocked,
+      expandMobileComposerIfCollapsed,
     ],
   );
 
@@ -25982,6 +25999,12 @@ export function App({
     mobileComposerCollapsed &&
     !approvalOverlayActive &&
     !projectHooksApprovalActive;
+  effectiveComposerCollapsedRef.current = effectiveComposerCollapsed;
+  useLayoutEffect(() => {
+    if (effectiveComposerCollapsed) {
+      setHasComposerText(composerTextRef.current.trim().length > 0);
+    }
+  }, [effectiveComposerCollapsed]);
   const collapsedComposerVoice = useCollapsedComposerVoice({
     effectiveComposerCollapsed,
     liveVoiceSlot,
@@ -26004,14 +26027,6 @@ export function App({
     : hasComposerDraft
       ? t('composerMobile.expandComposerWithDraft')
       : t('composerMobile.expandComposer');
-  useEffect(() => {
-    expandMobileComposerIfCollapsed();
-  }, [connection.sessionId, isChatEmptyState, expandMobileComposerIfCollapsed]);
-  useEffect(() => {
-    if (!hasCollapsibleChatContent) {
-      expandMobileComposerIfCollapsed();
-    }
-  }, [hasCollapsibleChatContent, expandMobileComposerIfCollapsed]);
   const composerRecoveryActionable =
     connection.status === 'connected' &&
     !connection.loadingTranscript &&
@@ -26033,8 +26048,69 @@ export function App({
     standaloneDirectoryErrorCode === 'working_directory_compromised' ||
     (sessionLimitReached && workspaceContextActive) ||
     composerRecoveryActionable;
-  const prevComposerBlockingAlertRef = useRef(composerBlockingAlertActive);
-  useEffect(() => {
+  const prevMobileComposerSessionRef = useRef(connection.sessionId);
+  const prevHasCollapsibleChatContentRef = useRef(hasCollapsibleChatContent);
+  const prevDefaultMobileComposerCollapsedRef = useRef(
+    defaultMobileComposerCollapsed,
+  );
+  useLayoutEffect(() => {
+    const prevSessionId = prevMobileComposerSessionRef.current;
+    prevMobileComposerSessionRef.current = connection.sessionId;
+    const prevHasCollapsibleContent = prevHasCollapsibleChatContentRef.current;
+    prevHasCollapsibleChatContentRef.current = hasCollapsibleChatContent;
+    const prevDefaultCollapsed = prevDefaultMobileComposerCollapsedRef.current;
+    prevDefaultMobileComposerCollapsedRef.current =
+      defaultMobileComposerCollapsed;
+
+    const sessionChanged = prevSessionId !== connection.sessionId;
+
+    if (isChatEmptyState) {
+      expandMobileComposerIfCollapsed();
+      return;
+    }
+
+    if (sessionChanged) {
+      const materializedFromDraft =
+        connection.sessionId !== undefined &&
+        connection.sessionId === composerMaterializedSessionRef.current;
+      if (
+        defaultMobileComposerCollapsed &&
+        !materializedFromDraft &&
+        !composerBlockingAlertActive
+      ) {
+        setMobileComposerCollapsed(true);
+      } else {
+        expandMobileComposerIfCollapsed();
+      }
+      return;
+    }
+
+    if (
+      prevDefaultCollapsed !== defaultMobileComposerCollapsed &&
+      defaultMobileComposerCollapsed &&
+      hasCollapsibleChatContent &&
+      !composerBlockingAlertActive
+    ) {
+      setMobileComposerCollapsed(true);
+      return;
+    }
+
+    // Expand only on a same-session falling edge (such as /clear); do not
+    // clear the collapsed default while an existing session's transcript is
+    // still loading asynchronously.
+    if (prevHasCollapsibleContent && !hasCollapsibleChatContent) {
+      expandMobileComposerIfCollapsed();
+    }
+  }, [
+    connection.sessionId,
+    isChatEmptyState,
+    hasCollapsibleChatContent,
+    defaultMobileComposerCollapsed,
+    composerBlockingAlertActive,
+    expandMobileComposerIfCollapsed,
+  ]);
+  const prevComposerBlockingAlertRef = useRef(false);
+  useLayoutEffect(() => {
     const wasActive = prevComposerBlockingAlertRef.current;
     prevComposerBlockingAlertRef.current = composerBlockingAlertActive;
     if (!wasActive && composerBlockingAlertActive) {

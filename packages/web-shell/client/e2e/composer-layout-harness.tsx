@@ -10,6 +10,9 @@ const includeCustomFooter = params.get('customFooter') === 'true';
 const sessionId = params.get('sessionId') ?? 'composer-layout-e2e';
 const composerVariant =
   params.get('composerVariant') === 'simple' ? 'simple' : undefined;
+const defaultMobileComposerCollapsed =
+  params.get('defaultMobileComposerCollapsed') === 'true';
+const showSidebar = params.get('sidebar') === 'true';
 const tags = Array.from(
   { length: params.get('tags') === 'false' ? 0 : 18 },
   (_, index) => ({
@@ -46,8 +49,9 @@ ReactDOM.createRoot(document.getElementById('root')!).render(
   <React.StrictMode>
     <WebShellWithProviders
       baseUrl={window.location.origin}
-      sidebar={false}
+      sidebar={showSidebar}
       composerVariant={composerVariant}
+      defaultMobileComposerCollapsed={defaultMobileComposerCollapsed}
       theme={
         params.get('theme') === 'light'
           ? 'light'

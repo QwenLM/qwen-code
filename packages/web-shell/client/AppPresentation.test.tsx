@@ -6176,4 +6176,301 @@ describe('App mobile composer collapse', () => {
     ).toBe('sidebar');
     expect(editorFocus).not.toHaveBeenCalled();
   });
+
+  it('supports defaultMobileComposerCollapsed on populated touch sessions (including async replay) while keeping empty, desktop, and simple views expanded with zero typing rerenders', async () => {
+    enableTouchComposer();
+    seedPopulatedMessages();
+    const first = renderApp({ defaultMobileComposerCollapsed: true });
+    // Collapsed on first paint without requiring a post-mount toggle.
+    expect(composerWrapper(first.container).className).toContain(
+      'composerHidden',
+    );
+    const expandButton = first.container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-collapsed-composer-expand]',
+    );
+    expect(expandButton).not.toBeNull();
+    const footer = expandButton!.closest('div[style]') as HTMLElement | null;
+    expect(
+      footer!.style.getPropertyValue('--web-shell-collapsed-composer-inset'),
+    ).toBe('56px');
+    expect(
+      footer!.style.getPropertyValue('--web-shell-bottom-panel-inset'),
+    ).toBe('56px');
+    await flush();
+
+    // Tapping Expand restores the composer without focusing the textarea.
+    editorFocus.mockClear();
+    act(() => {
+      expandButton!.click();
+    });
+    expect(composerWrapper(first.container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(
+      first.container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+    expect(editorFocus).not.toHaveBeenCalled();
+    first.unmount();
+
+    // Async transcript replay: opening an existing sessionId whose messages
+    // arrive asynchronously must land collapsed once messages populate.
+    mockConnection.sessionId = 'session-async-replay';
+    testState.messages = [];
+    const asyncView = renderApp({ defaultMobileComposerCollapsed: true });
+    await flush();
+    expect(composerWrapper(asyncView.container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(
+      asyncView.container.querySelector(
+        '[data-web-shell-collapsed-composer-fab]',
+      ),
+    ).toBeNull();
+    seedPopulatedMessages();
+    asyncView.rerender();
+    await flush();
+    expect(composerWrapper(asyncView.container).className).toContain(
+      'composerHidden',
+    );
+    expect(
+      asyncView.container.querySelector(
+        '[data-web-shell-collapsed-composer-expand]',
+      ),
+    ).not.toBeNull();
+    asyncView.unmount();
+
+    // Empty chat (no sessionId) starts expanded even when defaultMobileComposerCollapsed is true.
+    mockConnection.sessionId = undefined;
+    testState.messages = [];
+    const emptyFooter = vi.fn(() => <div data-testid="empty-footer" />);
+    const emptyView = renderApp({
+      defaultMobileComposerCollapsed: true,
+      renderFooter: emptyFooter,
+    });
+    await flush();
+    expect(composerWrapper(emptyView.container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(
+      emptyView.container.querySelector(
+        '[data-web-shell-collapsed-composer-fab]',
+      ),
+    ).toBeNull();
+    expect(testState.latestChatEditorProps?.onCollapseComposer).toBeUndefined();
+    const emptyRendersBeforeTyping = emptyFooter.mock.calls.length;
+    act(() => {
+      testState.latestChatEditorProps?.onInputTextChange?.('first prompt');
+    });
+    await flush();
+    expect(emptyFooter).toHaveBeenCalledTimes(emptyRendersBeforeTyping);
+    emptyView.unmount();
+
+    // simple variant stays expanded with zero typing rerenders.
+    mockConnection.sessionId = 'session-simple';
+    seedPopulatedMessages();
+    const simpleFooter = vi.fn(() => <div data-testid="simple-footer" />);
+    const simpleView = renderApp({
+      composerVariant: 'simple',
+      defaultMobileComposerCollapsed: true,
+      renderFooter: simpleFooter,
+    });
+    await flush();
+    expect(composerWrapper(simpleView.container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(
+      simpleView.container.querySelector(
+        '[data-web-shell-collapsed-composer-fab]',
+      ),
+    ).toBeNull();
+    const simpleRendersBeforeTyping = simpleFooter.mock.calls.length;
+    act(() => {
+      testState.latestChatEditorProps?.onInputTextChange?.('simple typing');
+    });
+    await flush();
+    expect(simpleFooter).toHaveBeenCalledTimes(simpleRendersBeforeTyping);
+    simpleView.unmount();
+
+    // Desktop (fine pointer) stays expanded with zero typing rerenders.
+    vi.mocked(window.matchMedia).mockImplementation((query: string) => ({
+      matches: false,
+      media: query,
+      onchange: null,
+      addListener: vi.fn(),
+      removeListener: vi.fn(),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn(),
+    }));
+    const desktopFooter = vi.fn(() => <div data-testid="desktop-footer" />);
+    const desktopView = renderApp({
+      defaultMobileComposerCollapsed: true,
+      renderFooter: desktopFooter,
+    });
+    await flush();
+    expect(composerWrapper(desktopView.container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(
+      desktopView.container.querySelector(
+        '[data-web-shell-collapsed-composer-fab]',
+      ),
+    ).toBeNull();
+    const desktopRendersBeforeTyping = desktopFooter.mock.calls.length;
+    act(() => {
+      testState.latestChatEditorProps?.onInputTextChange?.('desktop typing');
+    });
+    await flush();
+    expect(desktopFooter).toHaveBeenCalledTimes(desktopRendersBeforeTyping);
+    desktopView.unmount();
+  });
+
+  it('reapplies defaultMobileComposerCollapsed on session switch, expands on empty or /clear, and preserves initial blocking alerts and approvals', async () => {
+    enableTouchComposer();
+    mockConnection.sessionId = 'session-1';
+    seedPopulatedMessages();
+    const { container, rerender, unmount } = renderApp({
+      defaultMobileComposerCollapsed: true,
+    });
+    await flush();
+    expect(composerWrapper(container).className).toContain('composerHidden');
+
+    // Expand manually on session-1, then navigate to another populated session -> collapses again.
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-web-shell-collapsed-composer-expand]',
+        )!
+        .click();
+    });
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+
+    mockConnection.sessionId = 'session-2';
+    rerender();
+    await flush();
+    expect(composerWrapper(container).className).toContain('composerHidden');
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-expand]'),
+    ).not.toBeNull();
+
+    // Navigating to a brand-new empty chat expands the composer.
+    mockConnection.sessionId = undefined;
+    testState.messages = [];
+    rerender();
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(
+      container.querySelector('[data-web-shell-collapsed-composer-fab]'),
+    ).toBeNull();
+
+    // Navigating back to a populated session collapses; same-session /clear
+    // (falling edge) expands and stays expanded if new messages arrive.
+    mockConnection.sessionId = 'session-3';
+    seedPopulatedMessages();
+    rerender();
+    await flush();
+    expect(composerWrapper(container).className).toContain('composerHidden');
+
+    testState.messages = [];
+    rerender();
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    seedPopulatedMessages();
+    rerender();
+    await flush();
+    expect(composerWrapper(container).className).not.toContain(
+      'composerHidden',
+    );
+    unmount();
+
+    // Initial blocking alert (runtimeStopped=true on mount) must expand so the
+    // alert is immediately visible, while still letting the user re-collapse.
+    mockConnection.sessionId = 'session-stopped';
+    mockConnection.runtimeStopped = true;
+    seedPopulatedMessages();
+    const stoppedView = renderApp({ defaultMobileComposerCollapsed: true });
+    await flush();
+    expect(composerWrapper(stoppedView.container).className).not.toContain(
+      'composerHidden',
+    );
+    expect(
+      stoppedView.container.querySelector(
+        '[data-web-shell-collapsed-composer-fab]',
+      ),
+    ).toBeNull();
+    act(() => {
+      testState.latestChatEditorProps?.onCollapseComposer?.();
+    });
+    expect(composerWrapper(stoppedView.container).className).toContain(
+      'composerHidden',
+    );
+    stoppedView.unmount();
+
+    // Pending approval on mount suspends collapsed UI and resumes collapsed
+    // once the approval clears.
+    mockConnection.runtimeStopped = false;
+    mockConnection.sessionId = 'session-approval';
+    seedPopulatedMessages();
+    testState.blocks = [
+      {
+        id: 'perm-default-collapsed',
+        kind: 'permission',
+        requestId: 'req-default-collapsed',
+        status: 'pending',
+        title: 'Run shell command',
+        toolName: 'run_shell_command',
+        options: [
+          { optionId: 'allow', name: 'Allow', kind: 'allow_once' },
+          { optionId: 'deny', name: 'Deny', kind: 'reject_once' },
+        ],
+      },
+    ];
+    const approvalView = renderApp({ defaultMobileComposerCollapsed: true });
+    await flush();
+    expect(
+      approvalView.container.querySelector(
+        '[data-web-shell-collapsed-composer-fab]',
+      ),
+    ).toBeNull();
+    testState.blocks = [];
+    approvalView.rerender();
+    await flush();
+    expect(composerWrapper(approvalView.container).className).toContain(
+      'composerHidden',
+    );
+    expect(
+      approvalView.container.querySelector(
+        '[data-web-shell-collapsed-composer-expand]',
+      ),
+    ).not.toBeNull();
+    approvalView.unmount();
+
+    // Submitting a first message from a visibly expanded empty session that
+    // already carries a sessionId keeps the composer expanded instead of
+    // snapping shut when the first message renders.
+    mockConnection.sessionId = 'session-empty-submit';
+    testState.messages = [];
+    const emptySubmitView = renderApp({ defaultMobileComposerCollapsed: true });
+    await flush();
+    expect(composerWrapper(emptySubmitView.container).className).not.toContain(
+      'composerHidden',
+    );
+    await act(async () => {
+      testState.latestChatEditorProps?.onSubmit('hello from empty session');
+      await Promise.resolve();
+    });
+    seedPopulatedMessages();
+    emptySubmitView.rerender();
+    await flush();
+    expect(composerWrapper(emptySubmitView.container).className).not.toContain(
+      'composerHidden',
+    );
+    emptySubmitView.unmount();
+  });
 });

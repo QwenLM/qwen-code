@@ -3835,3 +3835,173 @@ test('collapsed Live trigger and mobile AddMenu construct browser AudioContext s
     )
     .toEqual({ created: [16_000, 24_000], resumed: [16_000, 24_000] });
 });
+
+test('defaultMobileComposerCollapsed opens populated mobile sessions collapsed, keeps empty and simple views expanded, and reapplies across session switches @smoke', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 390, height: 844 });
+  const populatedEvents = [
+    userTextEvent(
+      'Can you summarize how defaultMobileComposerCollapsed works on mobile touch sessions?',
+      { id: 1 },
+    ),
+    assistantTextEvent(
+      [
+        'Here is how `defaultMobileComposerCollapsed` behaves on mobile touch browsers:',
+        '',
+        '1. **Populated sessions**: Opens directly in the collapsed reading state (bottom-right expand button) on first paint without flashing the 3-row touch composer.',
+        '2. **Empty / new chats**: Keeps the composer expanded so you can immediately type your first prompt.',
+        '3. **Session navigation**: Re-applies the collapsed default when switching into another populated session via the sidebar, and expands when opening a new chat or running `/clear`.',
+        '4. **Safety guards**: Preserves auto-expand for blocking alerts, approval overlays, queued prompt edits, and desktop / `simple` views.',
+        '',
+        '```tsx',
+        '<WebShellWithProviders',
+        '  baseUrl={daemonUrl}',
+        '  defaultMobileComposerCollapsed',
+        '/>',
+        '```',
+      ].join('\n'),
+      { id: 2 },
+    ),
+    turnCompleteEvent('prompt-default-collapsed-1', { id: 3 }),
+  ];
+
+  // Baseline (defaultMobileComposerCollapsed omitted) starts expanded.
+  const expandedScenario = createWebShellDaemonScenario({
+    sessionId: 'sess-default-expanded',
+    events: populatedEvents,
+  });
+  const expandedDaemon = await installScenario(
+    page,
+    expandedScenario,
+    testInfo,
+  );
+  await page.goto(
+    `/e2e/composer-layout-harness.html?sidebar=true&tags=false&sessionId=${expandedScenario.sessionId}`,
+  );
+  await completeReplay(page, expandedDaemon, expandedScenario.sessionId);
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+  const expandedMessageListHeight = (await page
+    .locator('[data-web-shell-message-list]')
+    .boundingBox())!.height;
+  await page.screenshot({
+    path: testInfo.outputPath('default-expanded-populated.png'),
+  });
+
+  // Opt-in defaultMobileComposerCollapsed=true starts directly collapsed on a
+  // populated touch session, reclaiming reading height, and reapplies when
+  // navigating to another populated session via sidebar.
+  const collapsedScenario = createWebShellDaemonScenario({
+    sessionId: 'sess-default-collapsed-1',
+    events: populatedEvents,
+    sessions: [
+      {
+        sessionId: 'sess-default-collapsed-1',
+        workspaceCwd: '/tmp/qwen-web-shell-e2e',
+        displayName: 'First populated session',
+        updatedAt: '2026-12-10T10:00:00Z',
+        clientCount: 1,
+      },
+      {
+        sessionId: 'sess-default-collapsed-2',
+        workspaceCwd: '/tmp/qwen-web-shell-e2e',
+        displayName: 'Second populated session',
+        updatedAt: '2026-12-10T09:00:00Z',
+        clientCount: 0,
+      },
+    ],
+  });
+  const collapsedDaemon = await installScenario(
+    page,
+    collapsedScenario,
+    testInfo,
+  );
+  await page.goto(
+    `/e2e/composer-layout-harness.html?defaultMobileComposerCollapsed=true&sidebar=true&tags=false&sessionId=${collapsedScenario.sessionId}`,
+  );
+  await completeReplay(page, collapsedDaemon, collapsedScenario.sessionId);
+
+  const expandButton = page.locator(
+    '[data-web-shell-collapsed-composer-expand]',
+  );
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+  const collapsedMessageListHeight = (await page
+    .locator('[data-web-shell-message-list]')
+    .boundingBox())!.height;
+  expect(
+    collapsedMessageListHeight - expandedMessageListHeight,
+  ).toBeGreaterThan(120);
+  await page.screenshot({
+    path: testInfo.outputPath('default-collapsed-populated.png'),
+  });
+
+  // Tapping Expand restores the full composer without pulling focus.
+  await expandButton.tap();
+  const textarea = page.locator(COMPOSER_TEXTAREA);
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(textarea).not.toBeFocused();
+  await page.screenshot({
+    path: testInfo.outputPath('default-collapsed-expanded-on-tap.png'),
+  });
+
+  // Switching to another populated session via sidebar reapplies collapsed default.
+  await page.getByRole('button', { name: 'Toggle menu' }).tap();
+  const sidebar = page.getByRole('complementary', {
+    name: 'Workspace sidebar',
+  });
+  await expect(sidebar).toBeVisible();
+  await sidebar.getByText('Second populated session').first().tap();
+  await expect(expandButton).toBeVisible();
+  await expect(page.locator('[data-web-shell-composer]')).toBeHidden();
+
+  // Switching to a fresh empty session expands the composer.
+  await page.getByRole('button', { name: 'Toggle menu' }).tap();
+  await expect(sidebar).toBeVisible();
+  await sidebar.getByRole('button', { name: 'New session' }).first().tap();
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+  await expect
+    .poll(() =>
+      page
+        .getByText('Welcome to')
+        .evaluate((el) => Number(getComputedStyle(el).opacity)),
+    )
+    .toBe(1);
+  await page.screenshot({
+    path: testInfo.outputPath('default-collapsed-empty-session.png'),
+  });
+
+  // Empty welcome view with defaultMobileComposerCollapsed=true starts expanded.
+  const emptyScenario = createWebShellDaemonScenario({ events: [] });
+  await installScenario(page, emptyScenario, testInfo);
+  await page.goto(
+    '/e2e/composer-layout-harness.html?emptyMobileWelcome=true&defaultMobileComposerCollapsed=true&tags=false',
+  );
+  await expect(page.locator('[data-web-shell-composer]')).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+
+  // composerVariant=simple ignores defaultMobileComposerCollapsed=true.
+  const simpleScenario = createWebShellDaemonScenario({
+    sessionId: 'sess-default-collapsed-simple',
+    events: populatedEvents,
+  });
+  const simpleDaemon = await installScenario(page, simpleScenario, testInfo);
+  await page.goto(
+    `/e2e/composer-layout-harness.html?composerVariant=simple&defaultMobileComposerCollapsed=true&tags=false&sessionId=${simpleScenario.sessionId}`,
+  );
+  await completeReplay(page, simpleDaemon, simpleScenario.sessionId);
+  await expect(
+    page.locator('[data-web-shell-composer-variant="simple"]'),
+  ).toBeVisible();
+  await expect(
+    page.locator('[data-web-shell-collapsed-composer-fab]'),
+  ).toHaveCount(0);
+});
