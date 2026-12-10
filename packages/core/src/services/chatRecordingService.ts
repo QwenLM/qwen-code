@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { SESSION_FILE_PATTERN } from './session-cursor-utils.js';
+import { recordSessionRecency, sessionRecencyPath } from './session-recency.js';
+
 import { userPromptTimestamp } from './last-user-prompt-time.js';
 import { shellResultText } from '../utils/shell-result.js';
 import type { SessionSourcesSnapshot } from './session-sources.js';
@@ -5162,6 +5165,72 @@ export class ChatRecordingService {
       this.lastRecordUuid = messages[messages.length - 1].uuid;
       this.lastPersistedRecordUuid = this.lastRecordUuid;
     }
+  }
+
+  private recencyRecordedCallback?: (
+    timestamp: string,
+    sessionId: string,
+  ) => void;
+
+  setRecencyRecordedCallback(
+    callback: ((timestamp: string, sessionId: string) => void) | undefined,
+  ): void {
+    this.recencyRecordedCallback = callback;
+  }
+
+  recordTurnStarted(turnId: string): void {
+    const sessionId = this.getSessionId();
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return;
+    if (
+      this.state !== 'active' ||
+      !this.acceptingWrites ||
+      this.writeFailure ||
+      this.managedSink
+    )
+      return;
+    const startedAt = Date.now();
+    const lease = this.binding?.lease;
+    if (this.writerLeaseRequired && !lease) return;
+    const generation = lease
+      ? undefined
+      : this.captureLegacyArchiveGeneration();
+    const sidecarPath = sessionRecencyPath(this.ensureChatsDir(), sessionId);
+    // Share the transcript writer's ordering and ownership. A stale recorder
+    // must not recreate an active sidecar after archive/delete or handoff.
+    this.operationTail = this.operationTail.then(async () => {
+      if (this.writeFailure) return;
+      try {
+        let timestamp: string | undefined;
+        if (lease) {
+          await lease.assertOwnedAndUnchanged();
+          timestamp = recordSessionRecency(sidecarPath, turnId, startedAt);
+        } else if (generation) {
+          const lock = await acquireSessionArchiveWriteLock(
+            generation.filePath,
+            {
+              retryContention: true,
+            },
+          );
+          try {
+            lock.assertHeld();
+            assertSessionArchiveGeneration(
+              generation.filePath,
+              generation.value,
+              generation.readIdentity,
+            );
+            timestamp = recordSessionRecency(sidecarPath, turnId, startedAt);
+          } finally {
+            await lock.release();
+          }
+        }
+        if (timestamp !== undefined) {
+          this.recencyRecordedCallback?.(timestamp, sessionId);
+        }
+      } catch (error) {
+        // Recency is optional metadata; never fail the accepted turn for it.
+        debugLogger.debug('Session recency write or listener failed:', error);
+      }
+    });
   }
 
   private lastUserPromptRecordedCallback?: (
