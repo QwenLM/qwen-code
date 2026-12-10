@@ -32,6 +32,7 @@ import {
   setSessionSearchSpawnForTesting,
   type SessionSearchSpawn,
 } from './session-search-scanner.js';
+import { admitSessionScan } from './session-scan-gate.js';
 import {
   aggregateTokenUsageMonthWithRust,
   discoverAndSummarizeUsageWithRust,
@@ -310,46 +311,19 @@ describe('session-scanner helper resolution', () => {
         path.dirname(fileURLToPath(import.meta.url)),
         '../../vendor/session-scan',
       );
-      const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
-      const files: string[] = ['Cargo.toml', 'Cargo.lock'];
-      for (const manifest of files) {
-        const mst = fs.lstatSync(path.join(crateDir, manifest));
-        expect(mst.isSymbolicLink()).toBe(false);
-        expect(mst.isFile()).toBe(true);
-      }
-      const srcRoot = path.join(crateDir, 'src');
-      const srcRootSt = fs.lstatSync(srcRoot);
-      expect(srcRootSt.isSymbolicLink()).toBe(false);
-      expect(srcRootSt.isDirectory()).toBe(true);
-      const walk = (absDir: string, relDir: string) => {
-        for (const entry of fs.readdirSync(absDir).sort(cmp)) {
-          const absPath = path.join(absDir, entry);
-          const relPath = `${relDir}/${entry}`;
-          const st = fs.lstatSync(absPath);
-          expect(st.isSymbolicLink()).toBe(false);
-          if (st.isDirectory()) {
-            walk(absPath, relPath);
-          } else if (st.isFile() && entry.endsWith('.rs')) {
-            files.push(relPath);
-          }
-        }
-      };
-      walk(srcRoot, 'src');
-      files.sort(cmp);
-      expect(files).toContain('src/main.rs');
-      expect(files.filter((f) => f.endsWith('.rs')).length).toBeGreaterThan(1);
-
-      const hash = createHash('sha256');
-      for (const relPath of files) {
-        const content = fs.readFileSync(path.join(crateDir, relPath));
-        hash.update(relPath, 'utf8');
-        hash.update('\0');
-        hash.update(String(content.byteLength), 'utf8');
-        hash.update('\0');
-        hash.update(content);
-        hash.update('\0');
-      }
-      const expectedSha = hash.digest('hex');
+      // Ask the build script rather than re-deriving the recipe here: it owns
+      // the framing and the exclusion of trailing test modules, and a second
+      // copy is exactly how the two would drift apart.
+      const repoRoot = path.resolve(crateDir, '../../../..');
+      const expectedSha = execFileSync(
+        process.execPath,
+        [
+          path.join(repoRoot, 'scripts/build_session_scan.mjs'),
+          '--print-source-sha256',
+        ],
+        { cwd: repoRoot, encoding: 'utf8' },
+      ).trim();
+      expect(expectedSha).toMatch(/^[0-9a-f]{64}$/);
       const stampedSha = execFileSync(binary, ['--source-sha256'], {
         encoding: 'utf8',
       }).trim();
@@ -545,39 +519,42 @@ describe('session-scanner helper resolution', () => {
       ).toBeUndefined();
       expect(calls).toBe(5);
 
-      // After next cooldown expires, if the single probe is aborted mid-flight
-      // by its caller, `probing` must clear so the next caller can still probe.
+      // The re-armed cooldown is the second ladder step (120s), not another 60s.
+      vi.advanceTimersByTime(60_001);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(5);
+
       vi.advanceTimersByTime(60_001);
       mode = 'pending-ok';
+      // Recovery runs in the background: the triggering caller gets its fallback
+      // immediately and keeps no claim on the probe.
       const probeAbort = new AbortController();
-      const probeAbortReason = new Error('probe-aborted-mid-flight');
-      const abortedProbe = scanCatalogWithRust(dir, {
+      const triggeringCaller = await scanCatalogWithRust(dir, {
         binaryPath: bin,
         signal: probeAbort.signal,
       });
+      expect(triggeringCaller).toBeUndefined();
       expect(calls).toBe(6);
-      probeAbort.abort(probeAbortReason);
-      finishPending?.();
-      await expect(abortedProbe).rejects.toBe(probeAbortReason);
 
-      // Next caller starts a fresh single probe (no stampede), and its success
-      // clears the cooldown completely.
-      const probePromise = scanCatalogWithRust(dir, { binaryPath: bin });
+      // Cancelling that caller must neither cancel the probe nor free its slot,
+      // so a concurrent caller still short-circuits (no stampede).
+      probeAbort.abort(new Error('probe-caller-cancelled'));
       const concurrentDuringProbe = await scanCatalogWithRust(dir, {
         binaryPath: bin,
       });
       expect(concurrentDuringProbe).toBeUndefined();
-      expect(calls).toBe(7);
+      expect(calls).toBe(6);
 
+      // The probe settles on its own and clears the cooldown completely.
       finishPending?.();
-      expect(await probePromise).toEqual({ truncated: false, entries: [] });
-
       mode = 'ok';
       expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
         truncated: false,
         entries: [],
       });
-      expect(calls).toBe(8);
+      expect(calls).toBe(7);
     } finally {
       vi.useRealTimers();
       resetSessionScannerCacheForTesting();
@@ -910,9 +887,11 @@ describe('session-scanner helper resolution', () => {
       ).toBeUndefined();
       expect(pending).toHaveLength(5);
 
+      // The caller that triggered the recovery probe gets its fallback at once;
+      // the probe settles the cooldown in the background.
+      expect(await probe5).toBeUndefined();
       // Probe 5 succeeds -> clears cooldown so subsequent calls spawn normally.
       pending[4](null, okStdout);
-      expect(await probe5).toEqual({ truncated: false, entries: [] });
 
       const afterRecovery = scanCatalogWithRust(dir, { binaryPath: bin });
       expect(pending).toHaveLength(6);
@@ -1010,14 +989,27 @@ describe('session-scanner helper resolution', () => {
       ).toBeUndefined();
       expect(calls).toBe(4);
 
-      // After cooldown expires again, a healthy probe recovers cleanly.
+      // An unclassified probe failure climbs the ladder like any other repeated
+      // failure: the next window is 120s, so +60s must still short-circuit.
       vi.advanceTimersByTime(60_001);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(4);
+
+      // After that longer window expires, a healthy background probe recovers
+      // the native path: the triggering caller still gets the fallback.
+      vi.advanceTimersByTime(60_000);
       mode = 'ok';
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      expect(calls).toBe(5);
       expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
         truncated: false,
         entries: [],
       });
-      expect(calls).toBe(5);
+      expect(calls).toBe(6);
 
       // R2-3: All four state transitions emit scoped debug logs with subcommand and targetDir.
       const resolvedDir = path.resolve(dir);
@@ -1373,13 +1365,18 @@ describe('session-scanner helper resolution', () => {
       ).toBeUndefined();
       expect(binACalls).toBe(2);
 
-      // binB recovers normally once its cooldown expires.
+      // binB recovers once its cooldown expires: the recovery attempt runs in
+      // the background, so the next call is the one that uses the native path.
       binBMode = 'ok';
+      expect(
+        await scanCatalogWithRust(dirA, { binaryPath: binB }),
+      ).toBeUndefined();
+      expect(binBCalls).toBe(5);
       expect(await scanCatalogWithRust(dirA, { binaryPath: binB })).toEqual({
         truncated: false,
         entries: [],
       });
-      expect(binBCalls).toBe(5);
+      expect(binBCalls).toBe(6);
     } finally {
       vi.useRealTimers();
       resetSessionScannerCacheForTesting();
@@ -1531,7 +1528,17 @@ describe('session-scanner helper resolution', () => {
       ).toBeUndefined();
       expect(calls).toBe(callsAfterProbe);
 
-      vi.advanceTimersByTime(60_001);
+      // Second cooldown is the next ladder step (120s), not another 60s.
+      vi.advanceTimersByTime(120_001);
+      // Recovery runs in the background and clears the cooldown, so this caller
+      // still gets the fallback.
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      // The native path really returns data again. Feed one extra healthy
+      // outcome at the head of the queue so this direct assertion does not
+      // consume the next section's scripted outcomes.
+      queue.unshift('ok');
       expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
         truncated: false,
         entries: [],
@@ -1557,7 +1564,13 @@ describe('session-scanner helper resolution', () => {
         await scanCatalogWithRust(dir, { binaryPath: bin }),
       ).toBeUndefined();
       expect(resolveSessionScanner(bin)).toBeDefined();
-      vi.advanceTimersByTime(60_001);
+      // Third cooldown is the next ladder step (120s); recovery is backgrounded.
+      vi.advanceTimersByTime(120_001);
+      expect(
+        await scanCatalogWithRust(dir, { binaryPath: bin }),
+      ).toBeUndefined();
+      // Direct proof the native path is back, without eating section 4's queue.
+      queue.unshift('ok');
       expect(await scanCatalogWithRust(dir, { binaryPath: bin })).toEqual({
         truncated: false,
         entries: [],
@@ -3089,6 +3102,249 @@ describe('session-scanner helper resolution', () => {
       resetSessionSearchScannerForTesting();
       resetSessionArtifactScannerForTesting();
       resetUsageScannerForTesting();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('gates session content search: fallback during cooldown, background recovery, then native again', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-scan-search-gate-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', bin);
+
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T09:00:00.000Z'));
+    try {
+      resetSessionScannerCacheForTesting();
+      resetSessionSearchScannerForTesting();
+
+      let spawns = 0;
+      let mode: 'sigterm' | 'healthy' = 'sigterm';
+      setSessionSearchSpawnForTesting((() => {
+        spawns += 1;
+        const proc = new EventEmitter() as EventEmitter & {
+          stdin: PassThrough;
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdin = new PassThrough();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => {
+          if (mode === 'healthy') {
+            proc.stdout.write(
+              `${JSON.stringify({ type: 'header', version: 1 })}\n` +
+                `${JSON.stringify({ type: 'done' })}\n`,
+            );
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', 0, null);
+          } else {
+            proc.stdout.end();
+            proc.stderr.end();
+            proc.emit('close', null, 'SIGTERM');
+          }
+        });
+        return proc;
+      }) as unknown as SessionSearchSpawn);
+
+      const search = () =>
+        searchSessionsWithRust({
+          chatsDir: dir,
+          lowerQuery: 'needle',
+          maxFiles: 10,
+          maxResults: 10,
+          belongsToProject: async () => true,
+        });
+
+      // Two transient failures arm the cooldown.
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(2);
+
+      // Inside the cooldown a search must not spawn the helper at all.
+      vi.advanceTimersByTime(59_999);
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(2);
+
+      // At expiry the recovery attempt runs detached: the caller still gets the
+      // fallback, and the attempt is what re-enables the native path.
+      vi.advanceTimersByTime(1);
+      mode = 'healthy';
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(3);
+
+      // Let the detached probe finish streaming before asserting recovery.
+      await vi.advanceTimersByTimeAsync(1);
+
+      // The probe settled healthy, so the next search uses the native path.
+      expect(await search()).toEqual([]);
+      expect(spawns).toBe(4);
+    } finally {
+      vi.useRealTimers();
+      resetSessionSearchScannerForTesting();
+      resetSessionScannerCacheForTesting();
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('classifies search failures and clears the gate when the search binary retires', async () => {
+    const dir = fs.mkdtempSync(path.join(tmpdir(), 'qwen-search-classify-'));
+    const bin = path.join(dir, 'qwen-session-scan');
+    fs.writeFileSync(bin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+    vi.stubEnv('QWEN_SESSION_SCAN_BIN', bin);
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-09T10:00:00.000Z'));
+
+    try {
+      let spawns = 0;
+      let mode: 'junk' | 'sigterm' | 'exit127' = 'junk';
+      const install = () => {
+        resetSessionScannerCacheForTesting();
+        resetSessionSearchScannerForTesting();
+        spawns = 0;
+        setSessionSearchSpawnForTesting((() => {
+          spawns += 1;
+          const proc = new EventEmitter() as EventEmitter & {
+            stdin: PassThrough;
+            stdout: PassThrough;
+            stderr: PassThrough;
+            kill: () => boolean;
+          };
+          proc.stdin = new PassThrough();
+          proc.stdout = new PassThrough();
+          proc.stderr = new PassThrough();
+          proc.kill = () => true;
+          queueMicrotask(() => {
+            if (mode === 'junk') {
+              proc.stdout.write('{"type":"nonsense"}\n');
+              proc.stdout.end();
+              proc.stderr.end();
+              proc.emit('close', 0, null);
+            } else if (mode === 'sigterm') {
+              proc.stdout.end();
+              proc.stderr.end();
+              proc.emit('close', null, 'SIGTERM');
+            } else {
+              proc.stdout.end();
+              proc.stderr.end();
+              proc.emit('close', 127, null);
+            }
+          });
+          return proc;
+        }) as unknown as SessionSearchSpawn);
+      };
+      const search = () =>
+        searchSessionsWithRust({
+          chatsDir: dir,
+          lowerQuery: 'needle',
+          maxFiles: 10,
+          maxResults: 10,
+          belongsToProject: async () => true,
+        });
+
+      // A protocol-invalid stream is unclassified: it must NOT arm a cooldown,
+      // so every call still reaches the helper.
+      install();
+      mode = 'junk';
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(3);
+
+      // Signal exits are transient: two arm a cooldown that blocks the third.
+      install();
+      mode = 'sigterm';
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(2);
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(2);
+
+      // A failed background probe re-arms at the next rung (120s), not the first.
+      vi.advanceTimersByTime(60_000);
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(3);
+      // Let detached probe #3 finish settling before advancing through rung 2.
+      await vi.advanceTimersByTimeAsync(1);
+      vi.advanceTimersByTime(119_998);
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(3);
+      vi.advanceTimersByTime(2);
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(4);
+      // Drain detached probe #4 before resetting for the next sub-section.
+      await vi.advanceTimersByTimeAsync(1);
+
+      // Retiring the search binary clears only search-sessions gate entries,
+      // preserving an armed scan-catalog cooldown on the same binary.
+      install();
+      const realBin = fs.realpathSync(bin);
+      mode = 'sigterm';
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(spawns).toBe(2);
+      vi.advanceTimersByTime(60_000);
+
+      const cat1 = admitSessionScan(realBin, 'scan-catalog', dir);
+      cat1!.settle('transient');
+      const cat2 = admitSessionScan(realBin, 'scan-catalog', dir);
+      cat2!.settle('transient');
+      expect(admitSessionScan(realBin, 'scan-catalog', dir)).toBeUndefined();
+
+      mode = 'exit127';
+      expect(await search()).toBeUndefined();
+      // The probe is detached; let it reach retirement before asserting.
+      await vi.advanceTimersByTimeAsync(100);
+      expect(admitSessionScan(realBin, 'search-sessions', dir)).toBeDefined();
+      expect(admitSessionScan(realBin, 'scan-catalog', dir)).toBeUndefined();
+
+      // Global retirement via 2x empty-stdout SIGKILL in searchSessionsWithRust
+      // must not re-arm an orphan gate entry when settle() runs afterward.
+      install();
+      setSessionSearchSpawnForTesting((() => {
+        const proc = new EventEmitter() as EventEmitter & {
+          stdin: PassThrough;
+          stdout: PassThrough;
+          stderr: PassThrough;
+          kill: () => boolean;
+        };
+        proc.stdin = new PassThrough();
+        proc.stdout = new PassThrough();
+        proc.stderr = new PassThrough();
+        proc.kill = () => true;
+        queueMicrotask(() => {
+          proc.stdout.end();
+          proc.stderr.end();
+          proc.emit('close', null, 'SIGKILL');
+        });
+        return proc;
+      }) as unknown as SessionSearchSpawn);
+      expect(await search()).toBeUndefined();
+      expect(await search()).toBeUndefined();
+      expect(resolveSessionScanner(bin)).toBeUndefined();
+      const afterGlobalRetire = admitSessionScan(
+        realBin,
+        'search-sessions',
+        dir,
+      );
+      expect(afterGlobalRetire).toBeDefined();
+      // If settle() had written a 1-failure orphan entry after global
+      // retirement, one more transient settle would arm cooldown immediately.
+      afterGlobalRetire!.settle('transient');
+      expect(admitSessionScan(realBin, 'search-sessions', dir)).toBeDefined();
+    } finally {
+      vi.useRealTimers();
+      resetSessionSearchScannerForTesting();
       resetSessionScannerCacheForTesting();
       fs.rmSync(dir, { recursive: true, force: true });
     }

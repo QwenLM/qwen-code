@@ -279,6 +279,7 @@ export function validateSettingValue(
  */
 export const WORKSPACE_RESTRICTED_SETTINGS = [
   { section: 'general', key: 'displayLanguage' },
+  { section: 'ide', key: 'enabled' },
   { section: 'memory', key: 'mem0' },
   { section: 'memory', key: 'agentMaxTurns' },
   { section: 'memory', key: 'agentTimeoutMinutes' },

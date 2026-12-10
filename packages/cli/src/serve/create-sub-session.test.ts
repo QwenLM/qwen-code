@@ -197,6 +197,7 @@ function makeFakeBridge(opts?: {
     sessionScope?: string;
     modelServiceId?: string;
     parentSessionId?: string;
+    sourceType?: string;
   }> = [];
   const prompts: Array<{
     sessionId: string;
@@ -673,9 +674,15 @@ describe('sub-session launcher', () => {
     });
 
     expect(res).toEqual({ sessionId: 'sub-1' });
-    // The caller's session id is threaded through as the sub-session's parent.
+    // The caller's session id is threaded through as the sub-session's parent,
+    // and the daemon attributes the child to the tool.
     expect(fake.spawns).toEqual([
-      { workspaceCwd: WS, sessionScope: 'thread', parentSessionId: 'caller-1' },
+      {
+        workspaceCwd: WS,
+        sessionScope: 'thread',
+        parentSessionId: 'caller-1',
+        sourceType: 'sub_session',
+      },
     ]);
     expect(fake.prompts[0]!.text).toBe('do the thing');
     // A tool-made session is titled like any other: no thread glyph.
@@ -1454,6 +1461,7 @@ describe('sub-session launcher', () => {
       sessionScope: 'thread',
       modelServiceId: 'model-x',
       parentSessionId: 'caller-1',
+      sourceType: 'sub_session',
     });
     // One for the tool's wait, one for the caller's list.
     expect(fake.subscribeCalls()).toBe(2);
@@ -1850,6 +1858,7 @@ describe('sub-session launcher', () => {
       callerSessionId: 'parent-1',
       prompt: 'research <it>',
     });
+    expect(fake.spawns[0]).toMatchObject({ sourceType: 'workspace_send' });
     await vi.waitFor(() => expect(fake.notifications).toHaveLength(1));
     const target = `session="${launched.sessionId}" workspace="${WS}" task-id="${launched.sessionId}"`;
     expect(fake.externalRecords).toEqual([
@@ -4265,6 +4274,10 @@ describe('launches from another daemon', () => {
     expect(fake.spawns.map((spawn) => spawn.parentSessionId)).toEqual([
       'daemon-link:grant-1:a',
       'daemon-link:grant-1:b',
+    ]);
+    expect(fake.spawns.map((spawn) => spawn.sourceType)).toEqual([
+      'sub_session',
+      'sub_session',
     ]);
   });
 

@@ -4636,6 +4636,24 @@ describe('Settings Loading and Merging', () => {
     });
 
     // Named key, not list iteration: dropping the entry must red here.
+    it('strips a workspace-only ide.enabled opt-in', () => {
+      (mockFsExistsSync as Mock).mockReturnValue(true);
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) => {
+          if (p === MOCK_WORKSPACE_SETTINGS_PATH)
+            return JSON.stringify({ ide: { enabled: true } });
+          return '{}';
+        },
+      );
+
+      const settings = loadSettings(MOCK_WORKSPACE_DIR);
+      expect(settings.merged.ide?.enabled).toBeUndefined();
+      expect(getSettingsWarnings(settings)).toEqual(
+        expect.arrayContaining([expect.stringContaining('ide.enabled')]),
+      );
+    });
+
+    // Named key, not list iteration: dropping the entry must red here.
     it('strips a workspace-only catalog refresh opt-out', () => {
       (mockFsExistsSync as Mock).mockReturnValue(true);
       (fs.readFileSync as Mock).mockImplementation(
