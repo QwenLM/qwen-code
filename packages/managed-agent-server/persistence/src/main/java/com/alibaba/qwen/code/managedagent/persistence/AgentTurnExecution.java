@@ -411,7 +411,7 @@ final class AgentTurnExecution {
     void retractContinuationOutput(String tenantId, String sessionId,
             String turnId, String owner, String harnessBootId,
             String eventEpoch) {
-        var locked = storeRows.requireSessionTurnForUpdate(tenantId, sessionId, turnId);
+        var locked = storeRows.requireSessionTurnForUpdate(tenantId, sessionId, turnId, true);
         TurnRecord turn = locked.turn();
         long now = clock.millis();
         if (!AgentStoreRows.ACTIVE_TURN_STATES.contains(turn.status())
@@ -479,7 +479,7 @@ final class AgentTurnExecution {
                 || fromSourceId < 1 || throughSourceId < fromSourceId || throughSourceId >= retractionSourceId)) {
             throw new IllegalArgumentException("Invalid bounded Hosted retraction");
         }
-        var locked = storeRows.requireSessionTurnForUpdate(tenantId, sessionId, turnId);
+        var locked = storeRows.requireSessionTurnForUpdate(tenantId, sessionId, turnId, true);
         SessionRecord session = locked.session();
         TurnRecord turn = locked.turn();
         long now = clock.millis();
