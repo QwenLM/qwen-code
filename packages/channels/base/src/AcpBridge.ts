@@ -1401,11 +1401,18 @@ function describeRpcError(error: unknown): string {
 }
 
 function formatBindError(error: unknown): string {
-  return error instanceof Error
-    ? error.message
-    : typeof error === 'string'
-      ? error
-      : describeRpcError(error);
+  if (error instanceof Error) return error.message;
+  if (typeof error === 'string') return error;
+  if (
+    typeof error === 'object' &&
+    error !== null &&
+    'message' in error &&
+    typeof error.message === 'string' &&
+    error.message.length > 0
+  ) {
+    return error.message;
+  }
+  return describeRpcError(error);
 }
 
 function isSkippedMcpRegistration(result: unknown): boolean {

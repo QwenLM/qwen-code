@@ -9659,30 +9659,43 @@ export class Config {
     );
   }
 
-  hasNonFirstPartyMcpServerConfig(serverName: string): boolean {
+  hasNonFirstPartyMcpServerConfig(
+    serverName: string,
+    activeExtensions = () => this.getActiveExtensions(),
+  ): boolean {
     if (this.isFirstPartyRuntimeMcpServer(serverName)) return false;
     return Boolean(
       this.runtimeMcpServers.has(serverName) ||
         this.mcpServers?.[serverName] ||
         this.topTierMcpServers?.[serverName] ||
-        this.getActiveExtensions().some((ext) =>
+        activeExtensions().some((ext) =>
           Boolean(ext.config.mcpServers?.[serverName]),
         ),
     );
   }
 
-  private isMcpServerExcludedByConfig(serverName: string): boolean {
+  private isMcpServerExcludedByConfig(
+    serverName: string,
+    activeExtensions?: () => Extension[],
+  ): boolean {
     if (!isWildcardExemptFirstPartyMcpServer(serverName)) {
       return matchesAnyServerPattern(serverName, this.excludedMcpServers);
     }
     return isMcpServerExcludedForConfig(serverName, this.excludedMcpServers, {
-      hasNonFirstPartyDefinition:
-        this.hasNonFirstPartyMcpServerConfig(serverName),
+      hasNonFirstPartyDefinition: this.hasNonFirstPartyMcpServerConfig(
+        serverName,
+        activeExtensions,
+      ),
     });
   }
 
   isMcpServerDisabled(serverName: string): boolean {
-    if (this.isMcpServerExcludedByConfig(serverName)) return true;
+    let activeExtensions: Extension[] | undefined;
+    const getActiveExtensions = () =>
+      (activeExtensions ??= this.getActiveExtensions());
+    if (this.isMcpServerExcludedByConfig(serverName, getActiveExtensions)) {
+      return true;
+    }
     // Extension-bundled servers can be disabled individually via extension
     // preferences. Only the extension that actually contributed the server is
     // consulted, so a same-named server from another source (e.g. a shadowing
@@ -9691,7 +9704,7 @@ export class Config {
     // extension) without rebuilding the merged map — this predicate runs per
     // server in discovery loops and on every resource read.
     if (this.mcpServers?.[serverName]) return false;
-    for (const extension of this.getActiveExtensions()) {
+    for (const extension of getActiveExtensions()) {
       if (extension.config.mcpServers?.[serverName]) {
         return (
           this.extensionManager

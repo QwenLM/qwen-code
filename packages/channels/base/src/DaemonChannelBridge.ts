@@ -372,6 +372,7 @@ export class DaemonChannelBridge
   private readonly sessionOwners = new Map<string, string>();
   private readonly channelLoopDisabledSessions = new Set<string>();
   private readonly registeredChannelLoopMcpSessions = new Set<string>();
+  private readonly channelLoopMcpUnregisterFailedSessions = new Set<string>();
   private readonly channelLoopMcpOperations = new Map<string, Promise<void>>();
   private readonly pendingChannelLoopMcpNoticeBySession = new Map<
     string,
@@ -886,7 +887,8 @@ export class DaemonChannelBridge
       if (
         result.stopReason !== 'cancelled' &&
         !turnNotice &&
-        !this.registeredChannelLoopMcpSessions.has(sessionId)
+        (!this.registeredChannelLoopMcpSessions.has(sessionId) ||
+          this.channelLoopMcpUnregisterFailedSessions.has(sessionId))
       ) {
         const pendingNotice =
           this.pendingChannelLoopMcpNoticeBySession.get(sessionId);
@@ -1568,21 +1570,25 @@ export class DaemonChannelBridge
           this.needsChannelToolServer(sessionId);
         if (!shouldRegister) {
           if (host && this.registeredChannelLoopMcpSessions.has(sessionId)) {
-            await host.unregister(sessionId);
-            this.registeredChannelLoopMcpSessions.delete(sessionId);
+            await this.unregisterChannelLoopMcpSession(host, sessionId);
           }
           return;
         }
-        if (this.registeredChannelLoopMcpSessions.has(sessionId)) return;
+        if (
+          this.registeredChannelLoopMcpSessions.has(sessionId) &&
+          !this.channelLoopMcpUnregisterFailedSessions.has(sessionId)
+        ) {
+          return;
+        }
         await host.register(sessionId, (message) =>
           server.handleMessage(message, { sessionId }),
         );
         this.channelLoopMcpWarnedReasonBySession.delete(sessionId);
         this.pendingChannelLoopMcpNoticeBySession.delete(sessionId);
         this.registeredChannelLoopMcpSessions.add(sessionId);
+        this.channelLoopMcpUnregisterFailedSessions.delete(sessionId);
         if (!this.needsChannelToolServer(sessionId)) {
-          await host.unregister(sessionId);
-          this.registeredChannelLoopMcpSessions.delete(sessionId);
+          await this.unregisterChannelLoopMcpSession(host, sessionId);
         }
       })
       .catch((error: unknown) => {
@@ -1610,6 +1616,19 @@ export class DaemonChannelBridge
       });
     this.channelLoopMcpOperations.set(sessionId, operation);
     return operation;
+  }
+
+  private async unregisterChannelLoopMcpSession(
+    host: DaemonChannelLoopMcpHost,
+    sessionId: string,
+  ): Promise<void> {
+    try {
+      await host.unregister(sessionId);
+      this.registeredChannelLoopMcpSessions.delete(sessionId);
+      this.channelLoopMcpUnregisterFailedSessions.delete(sessionId);
+    } catch {
+      this.channelLoopMcpUnregisterFailedSessions.add(sessionId);
+    }
   }
 
   private resolveChannelLoopToolHandler(

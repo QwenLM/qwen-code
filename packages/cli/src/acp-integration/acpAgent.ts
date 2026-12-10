@@ -12778,49 +12778,57 @@ class QwenAgent implements Agent {
           );
           const configsToCheck = [
             ...new Set([config, ...this.getLiveMcpConfigs(serverName)]),
-          ];
-          const settingsPatterns = [
+          ].map((candidate) => ({
+            config: candidate,
+            hasNonFirstPartyDefinition:
+              candidate.hasNonFirstPartyMcpServerConfig(serverName),
+          }));
+          const blocking = new Set<string>();
+          const scopes: string[] = [];
+          const hasNonFirstPartyDefinition = configsToCheck.some(
+            (candidate) => candidate.hasNonFirstPartyDefinition,
+          );
+          for (const scope of [
             SettingScope.SystemDefaults,
             SettingScope.System,
             SettingScope.User,
             SettingScope.Workspace,
-          ].flatMap((scope) => {
+          ]) {
             const excluded =
               settings.forScope(scope).settings.mcp?.excluded ?? [];
-            return scope === SettingScope.User ||
-              scope === SettingScope.Workspace
-              ? excluded.filter((pattern) => pattern !== serverName)
-              : excluded;
-          });
-          const blocking = [
-            ...new Set(
-              configsToCheck.flatMap((candidate) => {
-                const remainingPatterns = [
-                  ...new Set([
-                    ...settingsPatterns,
-                    ...(candidate.getExcludedMcpServers?.() ?? []).filter(
-                      (pattern) => pattern !== serverName,
-                    ),
-                  ]),
-                ];
-                return findBlockingMcpExcludedPatterns(
-                  serverName,
-                  remainingPatterns,
-                  {
-                    hasNonFirstPartyDefinition:
-                      candidate.hasNonFirstPartyMcpServerConfig(serverName),
-                  },
-                );
-              }),
-            ),
-          ];
-          if (blocking.length > 0) {
+            const patterns = findBlockingMcpExcludedPatterns(
+              serverName,
+              scope === SettingScope.User || scope === SettingScope.Workspace
+                ? excluded.filter((pattern) => pattern !== serverName)
+                : excluded,
+              { hasNonFirstPartyDefinition },
+            );
+            if (patterns.length > 0) scopes.push(scope);
+            for (const pattern of patterns) blocking.add(pattern);
+          }
+          const runtimePatterns = configsToCheck.flatMap((candidate) =>
+            findBlockingMcpExcludedPatterns(
+              serverName,
+              (candidate.config.getExcludedMcpServers?.() ?? []).filter(
+                (pattern) => pattern !== serverName,
+              ),
+              {
+                hasNonFirstPartyDefinition:
+                  candidate.hasNonFirstPartyDefinition,
+              },
+            ).filter((pattern) => !blocking.has(pattern)),
+          );
+          if (runtimePatterns.length > 0) scopes.push('Runtime');
+          for (const pattern of runtimePatterns) blocking.add(pattern);
+          const patterns = [...blocking];
+          if (patterns.length > 0) {
             throw new RequestError(
               -32009,
-              `MCP server is excluded by pattern: ${blocking.join(', ')}`,
+              `MCP server is excluded by pattern: ${patterns.join(', ')}${scopes.length > 0 ? ` (scope: ${scopes.join(', ')})` : ''}`,
               {
                 errorKind: 'mcp_excluded_by_pattern',
-                patterns: blocking,
+                patterns,
+                ...(scopes.length > 0 ? { scopes } : {}),
                 serverName,
               },
             );

@@ -118,7 +118,7 @@ Out-of-pass refusals (e.g. lazy `readResource` spawn that bypasses the bulk pass
 - `clientBudget` is immutable after construction; runtime changes require pool reconstruction.
 - `mode` is also immutable (`onEvent` is stashed as `undefined` when `mode === 'off'` as defense in depth).
 - `warnArmed` starts true; resets to true via the 37.5% downward crossing.
-- `lastRefusedServerNames` is NOT cleared on `endBulkPass` emit — only at the START of the next bulk pass. This lets a snapshot route called between passes still report the last refusal set (otherwise dashboards would show empty refusals immediately after a refused-batch event was delivered).
+- `beginBulkPass()` clears the previous refusal set when the next outermost pass starts. `endBulkPass()` keeps the flushed names available to snapshots between passes. `dropRefusal(name)` removes that server from both the pending batch and the snapshot set, for example when a retry acquires a slot.
 
 ## Dependencies
 

@@ -370,6 +370,7 @@ function registerFor(
             let changed = false;
             let next: string[] = [];
             let blocking: string[] = [];
+            let scopes: SettingScope[] = [];
             await withMcpServerMutationLock(
               target.workspaceCwd,
               settingScope,
@@ -389,6 +390,7 @@ function registerFor(
                       : []),
                   ];
                   const blockingPatterns = new Set<string>();
+                  const blockedScopes = new Set<SettingScope>();
                   for (const { evalTarget, mcpStatus } of workspaceStatuses) {
                     let evalSettings: typeof settings | undefined = settings;
                     if (evalTarget.workspaceCwd !== target.workspaceCwd) {
@@ -428,26 +430,27 @@ function registerFor(
                           evalTarget.workspaceCwd,
                           serverName,
                         ));
-                    const candidatePatterns = blockingScopes.flatMap(
-                      (candidateScope) =>
-                        (
-                          (evalSettings ?? settings).forScope(candidateScope)
-                            .settings.mcp?.excluded ?? []
-                        ).filter(
-                          (pattern) =>
-                            candidateScope !== settingScope ||
-                            pattern !== serverName,
-                        ),
-                    );
-                    for (const pattern of findBlockingMcpExcludedPatterns(
-                      serverName,
-                      candidatePatterns,
-                      { hasNonFirstPartyDefinition },
-                    )) {
-                      blockingPatterns.add(pattern);
+                    for (const candidateScope of blockingScopes) {
+                      const excluded =
+                        (evalSettings ?? settings).forScope(candidateScope)
+                          .settings.mcp?.excluded ?? [];
+                      const patterns = findBlockingMcpExcludedPatterns(
+                        serverName,
+                        candidateScope === settingScope
+                          ? excluded.filter((pattern) => pattern !== serverName)
+                          : excluded,
+                        { hasNonFirstPartyDefinition },
+                      );
+                      if (patterns.length > 0)
+                        blockedScopes.add(candidateScope);
+                      for (const pattern of patterns)
+                        blockingPatterns.add(pattern);
                     }
                   }
                   blocking = [...blockingPatterns];
+                  scopes = blockingScopes.filter((scope) =>
+                    blockedScopes.has(scope),
+                  );
                   if (blocking.length > 0) return;
                 }
                 next =
@@ -470,9 +473,10 @@ function registerFor(
             );
             if (blocking.length > 0) {
               res.status(409).json({
-                error: `MCP server is excluded by pattern: ${blocking.join(', ')}`,
+                error: `MCP server is excluded by pattern: ${blocking.join(', ')}${scopes.length > 0 ? ` (scope: ${scopes.join(', ')})` : ''}`,
                 code: 'mcp_excluded_by_pattern',
                 patterns: blocking,
+                ...(scopes.length > 0 ? { scopes } : {}),
               });
               return null;
             }

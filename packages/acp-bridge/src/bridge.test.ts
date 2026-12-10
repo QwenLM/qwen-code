@@ -34161,6 +34161,40 @@ describe('createAcpSessionBridge', () => {
           },
         },
       ]);
+      await bridge.addSessionRuntimeMcpServer(
+        target.sessionId,
+        'plain-server',
+        { command: 'node' },
+        'client-1',
+      );
+      await bridge.removeSessionRuntimeMcpServer(
+        target.sessionId,
+        'plain-server',
+        'client-1',
+      );
+      const plainCalls = calls.slice(-2);
+      expect(plainCalls).toEqual([
+        {
+          method: SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeAdd,
+          params: {
+            sessionId: target.sessionId,
+            name: 'plain-server',
+            config: { command: 'node' },
+            originatorClientId: 'client-1',
+          },
+        },
+        {
+          method: SERVE_CONTROL_EXT_METHODS.sessionMcpRuntimeRemove,
+          params: {
+            sessionId: target.sessionId,
+            name: 'plain-server',
+            originatorClientId: 'client-1',
+          },
+        },
+      ]);
+      for (const { params } of plainCalls) {
+        expect(Object.hasOwn(params, 'firstParty')).toBe(false);
+      }
       await bridge.shutdown();
     });
 

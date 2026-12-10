@@ -2788,10 +2788,22 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
         mode: 'enforce',
         clientBudget: 1,
       });
-      const conn = mkConn('foo', { toolsSnapshot: [] });
+      const tool = new DiscoveredMCPTool(
+        { tool: vi.fn(), callTool: vi.fn() },
+        'foo',
+        'stale_tool',
+        'Stale tool',
+        { type: 'object', properties: {} },
+        false,
+      );
+      const conn = mkConn('foo', {
+        toolsSnapshot: [tool],
+        release: vi.fn(() => registry.removeMcpToolsByServer('foo')),
+      });
       const acquire = vi.fn(async () => {
         await gate.promise;
         if (outcome === 'rejects') throw new SupersededPoolAcquireError('foo');
+        registry.registerTool(tool);
         return conn;
       });
       const config = makeFakeConfig();
@@ -2839,6 +2851,158 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       expect(priv(manager, 'pooledConnections').size).toBe(0);
       expect(registry.getToolsByServer('foo')).toEqual([]);
       expect(budget.getReservedSlots()).toEqual([]);
+    },
+  );
+
+  it.each(['disconnect', 'stop'] as const)(
+    'rolls back a pooled runtime overlay when %s supersedes the add',
+    async (termination) => {
+      const gate = deferred();
+      const conn = mkConn('foo', { toolsSnapshot: [] });
+      const acquire = vi.fn(async () => {
+        await gate.promise;
+        return conn;
+      });
+      const config = makeFakeConfig();
+      vi.spyOn(config, 'getPromptRegistry').mockReturnValue(
+        new PromptRegistry(),
+      );
+      vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+        new ResourceRegistry(),
+      );
+      const manager = mkManager({ config, options: { pool: mkPool(acquire) } });
+      const server = { command: 'node' };
+
+      const adding = manager.addRuntimeMcpServer('foo', server, 'client-1');
+      expect(acquire).toHaveBeenCalledOnce();
+      expect(config.getRuntimeMcpServers()['foo']).toBe(server);
+      if (termination === 'disconnect') await manager.disconnectServer('foo');
+      else await manager.stop();
+      gate.resolve();
+
+      await expect(adding).resolves.toEqual({
+        name: 'foo',
+        skipped: true,
+        reason: 'not_present',
+      });
+      expect(conn.release).toHaveBeenCalledOnce();
+      expect(config.getRuntimeMcpServers()['foo']).toBeUndefined();
+    },
+  );
+
+  it('preserves the pooled runtime overlay when rediscovery takes over after disconnect', async () => {
+    const name = 'srv';
+    const server = { command: 'node' };
+    const config = makeFakeConfig();
+    vi.spyOn(config, 'getPromptRegistry').mockReturnValue(new PromptRegistry());
+    vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+      new ResourceRegistry(),
+    );
+    const gate = deferred();
+    const stale = mkConn(name, { toolsSnapshot: [] });
+    const active = mkConn(name, {
+      transportId: connectionIdOf(name, server),
+      client: { getStatus: () => MCPServerStatus.CONNECTED },
+    });
+    const acquire = vi
+      .fn()
+      .mockImplementationOnce(async () => {
+        await gate.promise;
+        return stale;
+      })
+      .mockResolvedValueOnce(active);
+    const manager = mkManager({
+      config,
+      toolRegistry: new ToolRegistry(config),
+      options: { pool: mkPool(acquire) },
+    });
+
+    const adding = manager.addRuntimeMcpServer(name, server, 'client-1');
+    expect(acquire).toHaveBeenCalledOnce();
+    await manager.disconnectServer(name);
+    await manager.discoverAllMcpToolsIncremental(config);
+    expect(acquire).toHaveBeenCalledTimes(2);
+    expect(acquire.mock.lastCall?.[1]).toBe(server);
+    expect(priv(manager, 'pooledConnections').get(name)).toBe(active);
+    gate.resolve();
+
+    await expect(adding).resolves.toEqual({
+      name,
+      skipped: true,
+      reason: 'not_present',
+    });
+    expect(stale.release).toHaveBeenCalledOnce();
+    expect(active.release).not.toHaveBeenCalled();
+    expect(manager.getServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
+    expect(config.getRuntimeMcpServers()[name]).toBe(server);
+  });
+
+  it.each([
+    'rediscovery',
+    'rediscovery after disconnect',
+    'another add',
+  ] as const)(
+    'preserves the first-party runtime overlay when %s uses the same config',
+    async (operation) => {
+      const name = 'channel_loop';
+      const config = makeFakeConfig();
+      vi.spyOn(config, 'getPromptRegistry').mockReturnValue(
+        new PromptRegistry(),
+      );
+      vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+        new ResourceRegistry(),
+      );
+      const registry = new ToolRegistry(config);
+      const manager = mkManager({ config, toolRegistry: registry });
+      const started = deferred();
+      const gate = deferred();
+      const stale = stubLiveClient();
+      stale.discover.mockImplementationOnce(async () => {
+        started.resolve();
+        await gate.promise;
+      });
+      const adding = manager.addRuntimeMcpServer(name, wsSdkServer, 'c1', {
+        firstParty: true,
+      });
+      await started.promise;
+
+      const active = stubLiveClient();
+      const tool = new DiscoveredMCPTool(
+        { tool: vi.fn(), callTool: vi.fn() },
+        name,
+        'channel_loop_list',
+        'List channel loops',
+        { type: 'object', properties: {} },
+        false,
+      );
+      active.discover.mockImplementationOnce(async () => {
+        registry.registerTool(tool);
+      });
+      if (operation === 'another add') {
+        await manager.addRuntimeMcpServer(name, wsSdkServer, 'c2', {
+          firstParty: true,
+        });
+      } else {
+        if (operation === 'rediscovery after disconnect') {
+          await manager.disconnectServer(name);
+        }
+        await manager.discoverMcpToolsForServer(name, config);
+      }
+      gate.resolve();
+
+      await expect(adding).resolves.toEqual({
+        name,
+        skipped: true,
+        reason: 'not_present',
+      });
+      expect(vi.mocked(McpClient).mock.lastCall?.[1]).toBe(wsSdkServer);
+      expect.soft(config.getRuntimeMcpServers()[name]).toBe(wsSdkServer);
+      expect.soft(config.isFirstPartyRuntimeMcpServer(name)).toBe(true);
+      expect(active.disconnect).not.toHaveBeenCalled();
+      expect(priv(manager, 'clients').get(name)).toBe(active);
+      expect(manager.getServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
+      expect(registry.getToolsByServer(name)).toEqual([tool]);
+      await manager.stop();
     },
   );
 
@@ -3152,6 +3316,297 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
     }
   });
 
+  it('releases a concurrent resource read hold when removing a pooled runtime server', async () => {
+    const budget = new WorkspaceMcpBudget({ mode: 'enforce', clientBudget: 1 });
+    const gate = deferred();
+    const acquire = vi.fn(async () => {
+      await gate.promise;
+      return mkConn('srv', { toolsSnapshot: [] });
+    });
+    const config = makeFakeConfig();
+    vi.spyOn(config, 'getPromptRegistry').mockReturnValue(new PromptRegistry());
+    vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+      new ResourceRegistry(),
+    );
+    const manager = mkManager({
+      config,
+      options: { pool: mkPool(acquire, budget) },
+    });
+    stubClient(
+      asyncClient({
+        readResource: vi.fn().mockResolvedValue({ contents: [] }),
+      }),
+    );
+
+    const adding = manager.addRuntimeMcpServer(
+      'srv',
+      { command: 'node' },
+      'client-1',
+    );
+    expect(acquire).toHaveBeenCalledOnce();
+    await expect(manager.readResource('srv', 'res://a')).resolves.toEqual({
+      contents: [],
+    });
+    expect(hasSdkBudgetHolders(budget, 'srv')).toBe(true);
+    gate.resolve();
+    await expect(adding).resolves.toMatchObject({
+      name: 'srv',
+      transport: 'stdio',
+    });
+
+    await expect(
+      manager.removeRuntimeMcpServer('srv', 'client-1'),
+    ).resolves.toMatchObject({ removed: true });
+    expect.soft(budget.getReservedSlots()).toEqual([]);
+    expect(hasSdkBudgetHolders(budget, 'srv')).toBe(false);
+  });
+
+  it.each([false, true])(
+    'reconciles a healthy direct client after pool acquire (success: %s)',
+    async (success) => {
+      const name = 'srv';
+      const server = { command: 'node' };
+      const config = makeFakeConfig({ mcpServers: { [name]: server } });
+      vi.spyOn(config, 'getPromptRegistry').mockReturnValue(
+        new PromptRegistry(),
+      );
+      vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+        new ResourceRegistry(),
+      );
+      const registry = new ToolRegistry(config);
+      const directClient = asyncClient({
+        getStatus: () => MCPServerStatus.CONNECTED,
+      });
+      const directTool = new DiscoveredMCPTool(
+        { tool: vi.fn(), callTool: vi.fn() },
+        name,
+        'direct_tool',
+        'Direct tool',
+        { type: 'object', properties: {} },
+        false,
+      );
+      const pooledTool = new DiscoveredMCPTool(
+        { tool: vi.fn(), callTool: vi.fn() },
+        name,
+        'pooled_tool',
+        'Pooled tool',
+        { type: 'object', properties: {} },
+        false,
+      );
+      const conn = mkConn(name, {
+        transportId: connectionIdOf(name, server),
+        toolsSnapshot: [pooledTool],
+      });
+      const acquire = vi.fn(async () => {
+        if (!success) throw new Error('spawn failed');
+        registry.removeMcpToolsByServer(name);
+        registry.registerTool(pooledTool);
+        return conn;
+      });
+      const manager = mkManager({
+        config,
+        toolRegistry: registry,
+        options: { pool: mkPool(acquire) },
+      });
+      const removeServer = vi.spyOn(
+        manager as unknown as { removeServer(name: string): Promise<void> },
+        'removeServer',
+      );
+      priv(manager, 'clients').set(name, directClient);
+      registry.registerTool(directTool);
+      expect(priv(manager, 'pooledConnections').has(name)).toBe(false);
+
+      await manager.discoverAllMcpToolsIncremental(config);
+
+      expect(acquire).toHaveBeenCalledOnce();
+      expect(removeServer).not.toHaveBeenCalled();
+      if (success) {
+        expect(directClient.disconnect).toHaveBeenCalledExactlyOnceWith({
+          publishStatus: false,
+        });
+        expect(priv(manager, 'clients').get(name)).toBeUndefined();
+        expect(priv(manager, 'pooledConnections').get(name)).toBe(conn);
+        expect(conn.release).not.toHaveBeenCalled();
+        expect(registry.getToolsByServer(name)).toEqual([pooledTool]);
+      } else {
+        expect(directClient.disconnect).not.toHaveBeenCalled();
+        expect(priv(manager, 'clients').get(name)).toBe(directClient);
+        expect(manager.getServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
+        expect(registry.getToolsByServer(name)).toEqual([directTool]);
+      }
+    },
+  );
+
+  it.each([true, false])(
+    'checks hot reload before a failed pool acquire (changed: %s)',
+    async (changed) => {
+      const name = 'hot';
+      const config = makeFakeConfig({
+        mcpServers: { [name]: { command: 'old-cmd' } },
+      });
+      vi.spyOn(config, 'getPromptRegistry').mockReturnValue(
+        new PromptRegistry(),
+      );
+      vi.spyOn(config, 'getResourceRegistry').mockReturnValue(
+        new ResourceRegistry(),
+      );
+      const registry = new ToolRegistry(config);
+      let toolsAtAcquire:
+        | ReturnType<ToolRegistry['getToolsByServer']>
+        | undefined;
+      const acquire = vi.fn<McpTransportPool['acquire']>(async () => {
+        toolsAtAcquire = registry.getToolsByServer(name);
+        throw new Error('spawn failed');
+      });
+      const manager = mkManager({
+        config,
+        toolRegistry: registry,
+        options: { pool: mkPool(acquire) },
+      });
+      const oldClient = stubClient(makeConnectedMcpClientMock());
+      const oldTool = new DiscoveredMCPTool(
+        { tool: vi.fn(), callTool: vi.fn() },
+        name,
+        'old_tool',
+        'Old tool',
+        { type: 'object', properties: {} },
+        false,
+      );
+      oldClient.discover.mockImplementationOnce(async () => {
+        registry.registerTool(oldTool);
+      });
+      await manager.readResource(name, 'res://a');
+      expect(manager.getServerStatus(name)).toBe(MCPServerStatus.CONNECTED);
+      expect(registry.getToolsByServer(name)).toEqual([oldTool]);
+      expect(acquire).not.toHaveBeenCalled();
+      const updated = { command: changed ? 'new-cmd' : 'old-cmd' };
+      config.setMcpServers({ [name]: updated });
+
+      await manager.discoverAllMcpToolsIncremental(config);
+
+      expect(acquire).toHaveBeenCalledOnce();
+      expect(acquire.mock.lastCall?.[1]).toBe(updated);
+      const expectedTools = changed ? [] : [oldTool];
+      expect.soft(oldClient.disconnect).toHaveBeenCalledTimes(changed ? 1 : 0);
+      expect.soft(toolsAtAcquire).toEqual(expectedTools);
+      expect.soft(registry.getToolsByServer(name)).toEqual(expectedTools);
+      expect(manager.getServerStatus(name)).toBe(
+        changed ? MCPServerStatus.DISCONNECTED : MCPServerStatus.CONNECTED,
+      );
+    },
+  );
+
+  it.each(['pooled', 'direct'] as const)(
+    'reads from the %s replacement after lazy resource discovery is superseded',
+    async (mode) => {
+      const name = 'srv';
+      const server = { command: 'node' };
+      const config = makeFakeConfig({ mcpServers: { [name]: server } });
+      const prompts = new PromptRegistry();
+      const resources = new ResourceRegistry();
+      vi.spyOn(config, 'getPromptRegistry').mockReturnValue(prompts);
+      vi.spyOn(config, 'getResourceRegistry').mockReturnValue(resources);
+      const registry = new ToolRegistry(config);
+      const replacementTool = new DiscoveredMCPTool(
+        { tool: vi.fn(), callTool: vi.fn() },
+        name,
+        'replacement_tool',
+        'Replacement tool',
+        { type: 'object', properties: {} },
+        false,
+      );
+      const directTool = new DiscoveredMCPTool(
+        { tool: vi.fn(), callTool: vi.fn() },
+        name,
+        'direct_tool',
+        'Direct tool',
+        { type: 'object', properties: {} },
+        false,
+      );
+      const result = {
+        contents: [{ uri: 'res://a', text: 'from replacement' }],
+      };
+      const replacement = asyncClient({
+        getStatus: () => MCPServerStatus.CONNECTED,
+        readResource: vi.fn().mockResolvedValue(result),
+        discover: vi.fn(async () => {
+          registry.registerTool(replacementTool);
+        }),
+      });
+      const conn = mkConn(name, {
+        transportId: connectionIdOf(name, server),
+        client: replacement,
+        toolsSnapshot: [replacementTool],
+      });
+      const acquire = vi.fn(async () => {
+        registry.registerTool(replacementTool);
+        return conn;
+      });
+      const manager = mkManager({
+        config,
+        toolRegistry: registry,
+        options: mode === 'pooled' ? { pool: mkPool(acquire) } : undefined,
+      });
+      const { McpClient: RealMcpClient } =
+        await vi.importActual<typeof import('./mcp-client.js')>(
+          './mcp-client.js',
+        );
+      const client = stubClient(
+        new RealMcpClient(
+          name,
+          server,
+          registry,
+          prompts,
+          config.getWorkspaceContext(),
+          false,
+        ),
+      );
+      vi.spyOn(client, 'connect').mockImplementation(async () => {
+        Object.assign(client, { status: MCPServerStatus.CONNECTED });
+      });
+      const oldRead = vi.spyOn(client, 'readResource');
+      const started = deferred();
+      const gate = deferred();
+      vi.spyOn(client, 'discoverAndReturn').mockImplementationOnce(async () => {
+        started.resolve();
+        await gate.promise;
+        return {
+          tools: [directTool],
+          prompts: [
+            { name: 'stale_prompt', serverName: name, invoke: vi.fn() },
+          ],
+          resources: [
+            { name: 'stale_resource', uri: 'res://stale', serverName: name },
+          ],
+        };
+      });
+
+      const options = { signal: new AbortController().signal };
+      const read = manager.readResource(name, 'res://a', options);
+      await started.promise;
+      expect(client.getStatus()).toBe(MCPServerStatus.CONNECTED);
+      if (mode === 'pooled') {
+        await manager.discoverAllMcpToolsIncremental(config);
+        expect(priv(manager, 'pooledConnections').get(name)).toBe(conn);
+      } else {
+        stubClient(replacement);
+        await manager.discoverMcpToolsForServer(name, config);
+        expect(priv(manager, 'clients').get(name)).toBe(replacement);
+      }
+      expect(client.getStatus()).toBe(MCPServerStatus.DISCONNECTED);
+      gate.resolve();
+
+      await expect.soft(read).resolves.toEqual(result);
+      expect.soft(oldRead).not.toHaveBeenCalled();
+      expect
+        .soft(replacement.readResource)
+        .toHaveBeenCalledExactlyOnceWith('res://a', options);
+      expect.soft(registry.getToolsByServer(name)).toEqual([replacementTool]);
+      expect.soft(prompts.getPromptsByServer(name)).toEqual([]);
+      expect(resources.getResourcesByServer(name)).toEqual([]);
+    },
+  );
+
   it('preserves the live pool view when sweeping a stray direct client', async () => {
     const server = { command: 'node' };
     const config = makeFakeConfig({ mcpServers: { foo: server } });
@@ -3283,13 +3738,15 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       options: { pool: mkPool(acquire, budget) },
     });
     const readResource = vi.fn().mockResolvedValue({ contents: [] });
-    stubClient(asyncClient({ readResource }));
+    const displaced = stubClient(asyncClient({ readResource }));
     await expect(manager.readResource('docs', 'file:///doc')).resolves.toEqual({
       contents: [],
     });
     await expect(
       manager.addRuntimeMcpServer('docs', { command: 'other' }, 'c1'),
     ).rejects.toThrow(McpServerSpawnFailedError);
+    expect(displaced.disconnect).toHaveBeenCalledOnce();
+    expect(priv(manager, 'clients').get('docs')).toBeUndefined();
     expect(budget.getReservedSlots()).toEqual([]);
     expect(hasSdkBudgetHolders(budget, 'docs')).toBe(false);
   });
@@ -4035,11 +4492,13 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       const client = stubLiveClient();
       config.setExcludedMcpServers([]);
       config.addRuntimeMcpServer(name, wsSdkServer);
+      let slotsAtConnect: string[] | undefined;
       client.connect.mockImplementationOnce(async () => {
-        expect(budget.getReservedSlots()).toEqual([name]);
+        slotsAtConnect = budget.getReservedSlots();
         throw new Error('connect failed');
       });
       await manager.discoverAllMcpToolsIncremental(config);
+      expect(slotsAtConnect).toEqual([name]);
       expect(client.disconnect).toHaveBeenCalledOnce();
       expect(budget.getReservedSlots()).toEqual([]);
     });
@@ -4365,6 +4824,7 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
       await expect(replacing).rejects.toThrow(
         /bound as a first-party runtime server and cannot be replaced/,
       );
+      expect(config.getRuntimeMcpServers()['channel_loop']).toBe(wsSdkServer);
     },
   );
 
@@ -4382,7 +4842,11 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
         new ResourceRegistry(),
       );
       const registry = new ToolRegistry(config);
-      const acquire = vi.fn().mockResolvedValue(mkConn(name));
+      const acquire = vi.fn(async () => {
+        // Pool attach replaces the session's tools even for an empty snapshot.
+        registry.removeMcpToolsByServer(name);
+        return mkConn(name, { toolsSnapshot: [] });
+      });
       const manager = mkManager({
         config,
         toolRegistry: registry,

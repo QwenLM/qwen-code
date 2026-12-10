@@ -2009,6 +2009,38 @@ describe('workspace-qualified core REST', () => {
     }
   });
 
+  it('reports the System scope when its wildcard blocks a workspace MCP enable', async () => {
+    const h = await makeHarness({ token: 'secret' });
+    const systemSettingsPath = path.join(h.scratch, 'system-settings.json');
+    const previousPath = process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'];
+    process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'] = systemSettingsPath;
+    try {
+      await fsp.writeFile(
+        systemSettingsPath,
+        JSON.stringify({ mcp: { excluded: ['*'] } }),
+      );
+      const response = await enableMcpServer(
+        h.app,
+        `/workspaces/${encodeURIComponent(h.secondaryId)}/config/mcp/docs/enable`,
+        'workspace',
+      );
+
+      expect(response.status).toBe(409);
+      expect(response.body).toMatchObject({
+        code: 'mcp_excluded_by_pattern',
+        patterns: ['*'],
+        scopes: ['System'],
+        error: expect.stringContaining('System'),
+      });
+      expect(h.persistSetting).not.toHaveBeenCalled();
+    } finally {
+      if (previousPath === undefined)
+        delete process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'];
+      else process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'] = previousPath;
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
   it.each([
     { source: 'workspace settings', name: 'channel_loop', status: 409 },
     { source: '.mcp.json', name: 'channel_loop', status: 409 },
@@ -2016,6 +2048,16 @@ describe('workspace-qualified core REST', () => {
     { source: 'no definition', name: 'channel_loop', status: 200 },
     { source: 'unreadable .mcp.json', name: 'channel_loop', status: 409 },
     { source: 'unparseable .mcp.json', name: 'channel_loop', status: 409 },
+    {
+      source: 'live wildcard exemption metadata',
+      name: 'channel_loop',
+      status: 409,
+    },
+    {
+      source: 'live server row without exemption metadata',
+      name: 'channel_loop',
+      status: 409,
+    },
     {
       source: 'workspace settings',
       name: 'channel_loop',
@@ -2069,6 +2111,32 @@ describe('workspace-qualified core REST', () => {
           vi.mocked(
             h.secondaryWorkspaceService.getWorkspaceMcpStatus,
           ).mockRejectedValue(new Error('status unavailable'));
+        }
+        if (source.startsWith('live ')) {
+          const hasMetadata = source === 'live wildcard exemption metadata';
+          vi.mocked(
+            h.secondaryWorkspaceService.getWorkspaceMcpStatus,
+          ).mockImplementation(async (ctx) => ({
+            v: 1,
+            workspaceCwd: ctx.workspaceCwd,
+            initialized: true,
+            servers: hasMetadata
+              ? []
+              : [
+                  {
+                    kind: 'mcp_server',
+                    name: 'channel_loop',
+                    status: 'ok',
+                    mcpStatus: 'connected',
+                    transport: 'sdk',
+                    disabled: false,
+                    tools: [],
+                  },
+                ],
+            ...(hasMetadata
+              ? { nonFirstPartyWildcardExemptServers: ['channel_loop'] }
+              : {}),
+          }));
         }
         if (source === 'unreadable .mcp.json') {
           await fsp.mkdir(path.join(h.secondaryCwd, '.mcp.json'));

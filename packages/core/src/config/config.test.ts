@@ -4983,12 +4983,15 @@ describe('Server Config (config.ts)', () => {
       },
     );
 
-    it('looks up extension MCP servers once when checking whether one is disabled', () => {
-      const config = makeConfig();
-      const getActiveExtensions = vi.spyOn(config, 'getActiveExtensions');
-      config.isMcpServerDisabled('ext-server');
-      expect(getActiveExtensions).toHaveBeenCalledOnce();
-    });
+    it.each(['ext-server', 'channel_loop'])(
+      'looks up extension MCP servers once when checking whether %s is disabled',
+      (name) => {
+        const config = makeConfig();
+        const getActiveExtensions = vi.spyOn(config, 'getActiveExtensions');
+        expect(config.isMcpServerDisabled(name)).toBe(false);
+        expect(getActiveExtensions).toHaveBeenCalledOnce();
+      },
+    );
 
     it('reports channel_loop unavailable only when explicitly excluded', () => {
       const config = makeConfig({ excludedMcpServers: ['*'] });

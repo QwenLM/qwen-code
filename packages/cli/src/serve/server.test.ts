@@ -36858,23 +36858,30 @@ describe('createServeApp', () => {
       expect(res.body.code).toBe('mcp_budget_would_exceed');
     });
 
-    it('maps mcp_excluded_by_pattern and its patterns to HTTP 409', () => {
-      const json = vi.fn();
-      const status = vi.fn().mockReturnValue({ json });
-      sendBridgeError(
-        { status } as unknown as Response,
-        Object.assign(new Error('Excluded'), {
-          data: { errorKind: 'mcp_excluded_by_pattern', patterns: ['*'] },
-        }),
-      );
-      expect(status).toHaveBeenCalledExactlyOnceWith(409);
-      expect(json).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({
+    it.each([{ scopes: ['System'] }, { scopes: undefined }])(
+      'maps mcp_excluded_by_pattern and its patterns to HTTP 409 (scopes: $scopes)',
+      ({ scopes }) => {
+        const json = vi.fn();
+        const status = vi.fn().mockReturnValue({ json });
+        sendBridgeError(
+          { status } as unknown as Response,
+          Object.assign(new Error('Excluded'), {
+            data: {
+              errorKind: 'mcp_excluded_by_pattern',
+              patterns: ['*'],
+              scopes,
+            },
+          }),
+        );
+        expect(status).toHaveBeenCalledExactlyOnceWith(409);
+        expect(json).toHaveBeenCalledExactlyOnceWith({
+          error: 'Excluded',
           code: 'mcp_excluded_by_pattern',
           patterns: ['*'],
-        }),
-      );
-    });
+          ...(scopes ? { scopes } : {}),
+        });
+      },
+    );
 
     it('502 mcp_server_spawn_failed with body details', async () => {
       const bridge = fakeBridge({

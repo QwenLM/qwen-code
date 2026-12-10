@@ -572,7 +572,7 @@ describe('DaemonChannelBridge', () => {
     }
   });
 
-  it('does not warn or retain dedup state when unregister fails after stop', async () => {
+  it('preserves registration for retry without warning when unregister fails after stop', async () => {
     const events = new EventQueue();
     const error = new Error('unregister failed');
     const host = {
@@ -599,19 +599,25 @@ describe('DaemonChannelBridge', () => {
         expect.any(Function),
       );
 
+      const internals = bridge as unknown as {
+        channelLoopMcpOperations: Map<string, Promise<void>>;
+        channelLoopMcpWarnedReasonBySession: Map<string, unknown>;
+        registeredChannelLoopMcpSessions: Set<string>;
+      };
       bridge.stop();
-      await waitFor(() => expect(bridge.lastDaemonError).toBe(error));
+      await internals.channelLoopMcpOperations.get('session-1');
 
       expect(host.unregister).toHaveBeenCalledExactlyOnceWith('session-1');
+      expect(bridge.lastDaemonError).toBeUndefined();
       expect(
         stderr.mock.calls.filter(([chunk]) =>
           String(chunk).startsWith('[DaemonChannelBridge] Warning:'),
         ),
       ).toHaveLength(0);
-      const internals = bridge as unknown as {
-        channelLoopMcpWarnedReasonBySession: Map<string, unknown>;
-      };
       expect(internals.channelLoopMcpWarnedReasonBySession.size).toBe(0);
+      expect(internals.registeredChannelLoopMcpSessions.has('session-1')).toBe(
+        true,
+      );
     } finally {
       stderr.mockRestore();
       events.close();
@@ -1264,53 +1270,117 @@ describe('DaemonChannelBridge', () => {
     bridge.stop();
   });
 
-  it('keeps failed loop unregistration eligible for retry', async () => {
-    const firstEvents = new EventQueue();
-    const secondEvents = new EventQueue();
-    const firstSession = createFakeSession(firstEvents);
-    const secondSession = createFakeSession(secondEvents);
-    const host: DaemonChannelLoopMcpHost = {
-      register: vi.fn().mockResolvedValue(undefined),
-      unregister: vi
-        .fn()
-        .mockRejectedValueOnce(new Error('host busy'))
-        .mockResolvedValue(undefined),
-    };
-    const bridge = new DaemonChannelBridge({
-      cwd: '/repo',
-      sessionFactory: vi
-        .fn()
-        .mockResolvedValueOnce(firstSession)
-        .mockResolvedValueOnce(secondSession),
-      channelLoopMcpHost: host,
-    });
-    bridge.registerChannelLoopToolHandler({
-      create: vi.fn(async () => ({ text: 'created' })),
-      list: vi.fn(async () => ({ text: 'listed' })),
-      cancel: vi.fn(async () => ({ text: 'cancelled' })),
-    });
+  it.each(['dispose', 're-enable', 'failed re-enable'] as const)(
+    'isolates loop unregistration failures from notices and recovers on %s',
+    async (nextAction) => {
+      const firstEvents = new EventQueue();
+      const secondEvents = new EventQueue();
+      const thirdEvents = new EventQueue();
+      const firstSession = createFakeSession(firstEvents);
+      const secondSession = createFakeSession(secondEvents);
+      const thirdSession = createFakeSession(thirdEvents);
+      const register = vi.fn().mockResolvedValue(undefined);
+      const host: DaemonChannelLoopMcpHost = {
+        register,
+        unregister: vi
+          .fn()
+          .mockRejectedValueOnce(new Error('host busy'))
+          .mockResolvedValue(undefined),
+      };
+      const bridge = new DaemonChannelBridge({
+        cwd: '/repo',
+        sessionFactory: vi
+          .fn()
+          .mockResolvedValueOnce(firstSession)
+          .mockResolvedValueOnce(secondSession)
+          .mockResolvedValueOnce(thirdSession),
+        channelLoopMcpHost: host,
+      });
+      bridge.registerChannelLoopToolHandler({
+        create: vi.fn(async () => ({ text: 'created' })),
+        list: vi.fn(async () => ({ text: 'listed' })),
+        cancel: vi.fn(async () => ({ text: 'cancelled' })),
+      });
 
-    await bridge.start();
-    await bridge.newSession('/repo');
-    await bridge.loadSession('session-1', '/repo', {
-      enableChannelLoops: false,
-    });
-    await waitFor(() => expect(host.unregister).toHaveBeenCalledTimes(1));
+      const notice = vi.fn();
+      bridge.on('turnNotice', notice);
+      firstSession.prompt.mockImplementation(async () => {
+        firstEvents.push(turnCompleteEvent());
+        return { stopReason: 'end_turn' };
+      });
+      secondSession.prompt.mockImplementation(async () => {
+        secondEvents.push(turnCompleteEvent());
+        return { stopReason: 'end_turn' };
+      });
+      const internals = bridge as unknown as {
+        channelLoopMcpOperations: Map<string, Promise<void>>;
+        pendingChannelLoopMcpNoticeBySession: Map<string, string>;
+        registeredChannelLoopMcpSessions: Set<string>;
+      };
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      try {
+        await bridge.start();
+        await bridge.newSession('/repo');
+        await expect(bridge.prompt('session-1', 'first turn')).resolves.toBe(
+          '',
+        );
+        expect(host.register).toHaveBeenCalledOnce();
+        await bridge.loadSession('session-1', '/repo', {
+          enableChannelLoops: false,
+        });
+        await internals.channelLoopMcpOperations.get('session-1');
+        expect(host.unregister).toHaveBeenCalledExactlyOnceWith('session-1');
+        expect
+          .soft(internals.registeredChannelLoopMcpSessions.has('session-1'))
+          .toBe(true);
+        expect
+          .soft(internals.pendingChannelLoopMcpNoticeBySession.size)
+          .toBe(0);
+        expect
+          .soft(stderr)
+          .not.toHaveBeenCalledWith(
+            expect.stringContaining('Channel loop MCP server reconciliation'),
+          );
+        await expect(bridge.prompt('session-1', 'next turn')).resolves.toBe('');
+        expect(notice).not.toHaveBeenCalled();
 
-    const notice = vi.fn();
-    bridge.on('turnNotice', notice);
-    secondSession.prompt.mockImplementation(async () => {
-      secondEvents.push(turnCompleteEvent());
-      return { stopReason: 'end_turn' };
-    });
-    await expect(bridge.prompt('session-1', 'hello')).resolves.toBe('');
-    expect(notice).not.toHaveBeenCalled();
-
-    await bridge.discardSession('session-1');
-    await waitFor(() => expect(host.unregister).toHaveBeenCalledTimes(2));
-    secondEvents.close();
-    bridge.stop();
-  });
+        if (nextAction === 'dispose') {
+          await bridge.discardSession('session-1');
+          await internals.channelLoopMcpOperations.get('session-1');
+          expect(host.unregister).toHaveBeenCalledTimes(2);
+          expect(
+            internals.registeredChannelLoopMcpSessions.has('session-1'),
+          ).toBe(false);
+        } else {
+          if (nextAction === 'failed re-enable') {
+            register.mockRejectedValueOnce(new Error('register refused'));
+          }
+          await bridge.loadSession('session-1', '/repo');
+          expect(host.register).toHaveBeenCalledTimes(2);
+          expect(host.unregister).toHaveBeenCalledOnce();
+          if (nextAction === 'failed re-enable') {
+            thirdSession.prompt.mockImplementation(async () => {
+              thirdEvents.push(turnCompleteEvent());
+              return { stopReason: 'end_turn' };
+            });
+            await expect(
+              bridge.prompt('session-1', 'after refresh'),
+            ).resolves.toContain('register refused');
+            expect(notice).toHaveBeenCalledExactlyOnceWith(
+              'session-1',
+              expect.stringContaining('register refused'),
+            );
+          }
+        }
+      } finally {
+        stderr.mockRestore();
+        firstEvents.close();
+        secondEvents.close();
+        thirdEvents.close();
+        bridge.stop();
+      }
+    },
+  );
 
   it('surfaces the parent Agent tool call when a compacted frame carries subagentProgress', async () => {
     const events = new EventQueue();

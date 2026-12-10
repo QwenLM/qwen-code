@@ -1308,11 +1308,12 @@ export function sendBridgeError(
         return;
       }
       if (kind === 'mcp_excluded_by_pattern') {
-        const d = data as { patterns?: unknown };
+        const d = data as { patterns?: unknown; scopes?: unknown };
         res.status(409).json({
           error: errorMessage(err),
           code: 'mcp_excluded_by_pattern',
           patterns: Array.isArray(d.patterns) ? d.patterns : [],
+          ...(Array.isArray(d.scopes) ? { scopes: d.scopes } : {}),
         });
         return;
       }

@@ -152,6 +152,28 @@ describe('WorkspaceMcpBudget', () => {
       expect(budget.getRefusedServerNames()).toEqual(['b', 'c']);
     });
 
+    it('drops a pending refusal before the batch is emitted', () => {
+      const onEvent = vi.fn();
+      const budget = mk(1, 'enforce', onEvent);
+      budget.beginBulkPass();
+      budget.recordRefusal('x', 'stdio');
+      budget.dropRefusal('x');
+      budget.endBulkPass();
+      expect(onEvent).not.toHaveBeenCalled();
+      expect(budget.getRefusedServerNames()).toEqual([]);
+    });
+
+    it('drops only the named refusal from the last flushed pass', () => {
+      const budget = mk(1, 'enforce');
+      budget.beginBulkPass();
+      budget.recordRefusal('x', 'stdio');
+      budget.recordRefusal('y', 'stdio');
+      budget.endBulkPass();
+      expect(budget.getRefusedServerNames()).toEqual(['x', 'y']);
+      budget.dropRefusal('x');
+      expect(budget.getRefusedServerNames()).toEqual(['y']);
+    });
+
     it('clears refused names at start of next bulk pass', () => {
       const budget = mk(1, 'enforce');
       budget.beginBulkPass();

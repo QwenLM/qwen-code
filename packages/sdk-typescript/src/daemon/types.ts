@@ -2895,6 +2895,8 @@ export interface DaemonWorkspaceMcpStatus {
   source?: 'live' | 'cache';
   discoveryState?: DaemonMcpDiscoveryState;
   servers: DaemonWorkspaceMcpServerStatus[];
+  /** Wildcard-exempt names with non-first-party definitions in live workspace or session configs. */
+  nonFirstPartyWildcardExemptServers?: string[];
   errors?: DaemonStatusCell[];
   /** Live MCP client count, all transports. Absent on older daemons. */
   clientCount?: number;

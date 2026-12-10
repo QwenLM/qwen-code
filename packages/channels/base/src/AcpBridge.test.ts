@@ -358,7 +358,10 @@ describe('AcpBridge', () => {
       .mockResolvedValueOnce({})
       .mockRejectedValueOnce(excluded);
     const newSession = vi.fn().mockResolvedValue({ sessionId: 's-1' });
-    const prompt = vi.fn().mockResolvedValue({ stopReason: 'end_turn' });
+    const prompt = vi.fn(async () => {
+      await bridge.channelLoopMcpBindings.get('s-1');
+      return { stopReason: 'end_turn' };
+    });
     const bridge = new AcpBridge({
       cliEntryPath: '/tmp/qwen',
       cwd: '/tmp',
@@ -378,41 +381,27 @@ describe('AcpBridge', () => {
         expect.stringContaining(excluded.message),
       ]);
 
-      const firstPrompt = bridge.prompt('s-1', 'first');
-      await expect(bridge.registerChannelLoopMcpServer('s-1')).resolves.toBe(
-        false,
-      );
-      await firstPrompt;
+      await bridge.prompt('s-1', 'first');
       expect(extMethod).toHaveBeenCalledTimes(2);
       expect(warningLines()).toHaveLength(1);
 
-      const secondPrompt = bridge.prompt('s-1', 'second');
-      await expect(bridge.registerChannelLoopMcpServer('s-1')).resolves.toBe(
-        false,
-      );
-      await secondPrompt;
+      await bridge.prompt('s-1', 'second');
       expect(extMethod).toHaveBeenCalledTimes(3);
       expect(warningLines()).toHaveLength(2);
       expect(warningLines().at(-1)).toContain('runtime add timed out');
 
-      const thirdPrompt = bridge.prompt('s-1', 'third');
-      await expect(bridge.registerChannelLoopMcpServer('s-1')).resolves.toBe(
-        false,
-      );
-      await thirdPrompt;
+      await bridge.prompt('s-1', 'third');
       expect(extMethod).toHaveBeenCalledTimes(4);
       expect(warningLines()).toHaveLength(2);
 
-      await expect(bridge.registerChannelLoopMcpServer('s-1')).resolves.toBe(
-        true,
-      );
+      await bridge.prompt('s-1', 'bind succeeds');
+      expect(bridge.channelLoopMcpBoundSessions.has('s-1')).toBe(true);
+      expect(extMethod).toHaveBeenCalledTimes(5);
       expect(warningLines()).toHaveLength(2);
 
       // Simulate losing the binding while the same session remains open.
       expect(bridge.channelLoopMcpBoundSessions.delete('s-1')).toBe(true);
-      await expect(bridge.registerChannelLoopMcpServer('s-1')).resolves.toBe(
-        false,
-      );
+      await bridge.prompt('s-1', 'bind fails again');
       expect(extMethod).toHaveBeenCalledTimes(6);
       expect(warningLines()).toHaveLength(3);
       expect(warningLines().at(-1)).toContain(excluded.message);
@@ -753,6 +742,7 @@ describe('AcpBridge', () => {
 
   it.each([
     'deliver',
+    'plain RPC error',
     'defer',
     'cancelled',
     'retrying',
@@ -764,7 +754,15 @@ describe('AcpBridge', () => {
       cliEntryPath: '/tmp/qwen',
       cwd: '/tmp',
     }) as unknown as TestableAcpBridge;
-    const extMethod = vi.fn().mockRejectedValue(new Error('excluded'));
+    const reason =
+      scenario === 'plain RPC error' ? 'excluded by policy' : 'excluded';
+    const extMethod = vi
+      .fn()
+      .mockRejectedValue(
+        scenario === 'plain RPC error'
+          ? { code: -32099, message: reason }
+          : new Error(reason),
+      );
     const prompt = vi.fn(async () => {
       await bridge.channelLoopMcpBindings.get(sessionId);
       bridge.emit('textChunk', sessionId, 'Model text');
@@ -782,6 +780,12 @@ describe('AcpBridge', () => {
     const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
     try {
       await bridge.newSession('/tmp');
+      if (scenario === 'plain RPC error') {
+        expect(stderr).toHaveBeenCalledExactlyOnceWith(
+          expect.stringContaining(reason),
+        );
+        expect(stderr.mock.calls[0]?.[0]).not.toContain('"code"');
+      }
       if (scenario === 'recover' || scenario === 'discard') {
         extMethod.mockResolvedValue({});
         if (scenario === 'recover') {
@@ -839,8 +843,7 @@ describe('AcpBridge', () => {
         rejectRetry(new Error('excluded'));
         await expect(binding).resolves.toBe(false);
       }
-      const warning =
-        'Warning: Channel loop tools are unavailable for this session (failed: excluded).';
+      const warning = `Warning: Channel loop tools are unavailable for this session (failed: ${reason}).`;
       await expect(bridge.prompt(sessionId, 'hello')).resolves.toBe(
         warning + '\n\nModel text',
       );
