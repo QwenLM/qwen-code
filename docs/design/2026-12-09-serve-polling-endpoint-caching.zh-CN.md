@@ -99,6 +99,8 @@
 - **粗粒度文件系统时间戳**：同一毫秒内同 inode 且同字节长度的原地覆盖由 TTL 上限兜底。第 3 节设为 10 s（与 `git-branches-cache.ts`、`session-list-etag.ts` 一致）；第 4 节为覆盖 60 s 轮询周期放宽到 300 s，因此在时间戳粗粒度的文件系统上，这类编辑最长可能 5 分钟不可见，而不是 10 秒。纳秒时间戳的文件系统（ext4、XFS、Btrfs、APFS）实际不受影响，其它所有变更类别仍由下一次轮询的签名校验立即捕获。
 - **`git worktree move`**：仅修改 `.git/worktrees/<name>/gitdir` 而不改变 `.git/worktrees` 目录 mtime 时，成员签名不变——已实测：`git worktree move` 前后 admin 目录的 `ino:size:mtimeMs:ctimeMs` 逐字节相同。第 4 节关闭了被移动 worktree 原本持有 `.qwen/tmp` 的两形：持有监视（名字集合缩小）与只持有临时文件（存在但空 → 不存在）。剩余一形是从未有过 `.qwen/tmp` 的 worktree 被移动：不存在仍是不存在，因此在新路径起的监视最长一个上限内不可见。目录签名版本对这一形同样盲；变化在于 10 s 上限低于所有轮询周期使其实际不可观测，而 300 s 上限加真实命中则不然。
 - **命中不重跑 vouching**：快照写入后，某兄弟的 `.git` 指针被改写到另一个仓库，它仍会被列出直到上限——成员签名、监视状态名字、监视文件签名都不因此变化。这是既有行为（目录签名版本命中时同样不重跑 vouching），放宽的上限使它从只在 10 s 窗口内可达变为稳态可达。
+- **连 stat 都失败的兄弟会拒绝每一次写入**：位于他人私有 home 下的 worktree、不可搜索的祖先目录、或返回 `ESTALE` 的 NFS 挂载，会让 `readdir` 与 `stat` 双双失败，扫描不可观测因而永不入缓存——实测每次轮询持续 1 次 `git` 子进程。列表仍正确，损失的只是缓存收益。这是既有且未变的行为：目录签名版本的 `statSigAsync` 在同样路径上抛错并以同样方式拒存。它是多用户 clone 上缓存的覆盖缺口，不是回归；此处有意保持 fail-closed 而不塌缩为「无名字」，因为既有的不可观测目录用例正钉住该拒绝。
+- **git 层失败对命中校验不可见**：命中不跑任何 git 命令，因此让 git 自身拒绝该仓的变化——对 `.git` 做 `chown` 触发 dubious-ownership、git 二进制被移除或损坏——不改动任何已记录签名，会继续端出缓存列表直到上限，而冷扫描会答 `available: false`。既有类别，由上限兜底；300 s 上限把它从 10 s 放宽。
 - **TS 文件行数棘轮**：`packages/acp-bridge/src/session-control-plane.ts` 上限钉死在 18,364 行；将统计缓存实现独立放在 `packages/acp-bridge/src/session-stats-cache.ts` 将 control-plane 净增控制在 +21 行（18,307 / 18,364）。
 
 ## 验证计划与验收标准

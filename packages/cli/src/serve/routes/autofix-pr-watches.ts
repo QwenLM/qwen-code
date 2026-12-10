@@ -56,8 +56,10 @@ const MAX_GIT_POINTER_BYTES = 4096;
 /**
  * Hard ceiling on a cached snapshot's age, not the freshness signal: every hit
  * re-validates clone membership, each worktree's watch-state file names, and
- * every watch file's stat signature. It only backstops edits a stat cannot see
- * (same inode, size, mtime and ctime on a coarse-granularity filesystem).
+ * every watch file's stat signature. It only backstops changes that validation
+ * does not observe: an in-place edit keeping inode, size, mtime and ctime on a
+ * coarse-granularity filesystem, or a change that makes git itself refuse the
+ * repository while every recorded signature stays put.
  *
  * Five times the Web Shell's slowest ambient cadence
  * (`AUTOFIX_PR_WATCHES_BACKGROUND_RELOAD_MS = 60_000`), so steady polling lands
