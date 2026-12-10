@@ -3475,6 +3475,20 @@
   );
 }
 
+/* Keep the capped attachments strip + controls row within the same vertical
+   budget above an iOS software keyboard as the single-row toolbar. */
+.editorShell[data-web-shell-mobile-composer]
+  .container:has(.mobileControlsRow) {
+  --chat-editor-attachments-max-height: 96px;
+}
+
+/* The pinned controls row must not squeeze the strip below one readable card. */
+.editorShell[data-web-shell-mobile-composer]
+  .container:has(.mobileControlsRow)
+  .attachments {
+  min-height: 56px;
+}
+
 .editorShell[data-web-shell-mobile-composer] .uploadRowAction,
 .editorShell[data-web-shell-mobile-composer] .toolBtn,
 .editorShell[data-web-shell-mobile-composer] .sendBtn,
@@ -3504,6 +3518,83 @@
   min-width: 0;
   max-width: 100%;
   flex: 0 1 auto;
+}
+
+.mobileControlsRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: nowrap;
+  /* The composer height cap must never squeeze this row: overflow-x:auto also
+     makes overflow-y auto, which zeroes its automatic minimum block size. */
+  flex: 0 0 auto;
+  min-height: 44px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mobileControlsRow::-webkit-scrollbar {
+  display: none;
+}
+
+.mobileControlsRow + .toolbar {
+  padding-top: 0;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  .dropdownWrapper {
+  flex: 0 1 auto;
+  min-width: 44px;
+  max-width: 100%;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  .dropdownWrapper:has(.modeToolBtn):not(:last-child) {
+  flex-shrink: 0;
+  max-width: 48%;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  :is(.modeToolBtn, .modelToolBtn):not(.toolBtnCompact) {
+  width: auto;
+  min-width: 44px;
+  max-width: 100%;
+  padding: 0 6px;
+  justify-content: flex-start;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  :is(.toolBtnModeIcon, .toolBtnModelIcon, .toolBtnArrow) {
+  flex-shrink: 0;
+}
+
+.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .toolBtnText {
+  display: block;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  :is(.planChip, .planControl) {
+  flex: 0 1 auto;
+  min-width: 44px;
+  padding: 0 6px;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  :is(.planChip, .planControl):not(:only-child) {
+  max-width: 34%;
 }
 
 .editorShell[data-web-shell-mobile-composer] .toolbarRight {
