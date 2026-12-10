@@ -21,15 +21,7 @@ const providerSource = readFileSync(
 
 describe('reconnect superseded wiring', () => {
   it('returns from the post-backoff guard on the superseded predicate', () => {
-    // Pins the branch, not the mere presence of a call: a `void` invocation of
-    // the predicate with the term dropped from the guard does not match.
-    const branch =
-      /isReconnectSuperseded\(session, sessionRef\.current\)\s*\)\s*return;/g;
-    const matches = [...providerSource.matchAll(branch)];
-    expect(matches).toHaveLength(1);
-    // The clause belongs after the backoff wait. Folding it into the pre-wait
-    // guard still matches the branch shape above, but lets a session superseded
-    // during the wait run the next iteration's metadata reads.
+    // The wait call is the anchor, so it has to be unambiguous.
     const waitAt = providerSource.indexOf(
       'await waitForSessionEventStreamReconnect(',
     );
@@ -40,7 +32,18 @@ describe('reconnect superseded wiring', () => {
         waitAt + 1,
       ),
     ).toBe(-1);
-    expect(matches[0].index).toBeGreaterThan(waitAt);
+    // Anchor the whole clause to that wait, the same discipline as the second
+    // pin. Matching the branch shape alone is not enough anywhere in the file:
+    // folding the term into the pre-wait guard, moving the clause later, or
+    // wrapping it in an invoked arrow helper at the same spot all keep a
+    // text-only match green while the runner stops returning from the
+    // abandoned iteration before its metadata reads.
+    // `[^;]` rather than `[\s\S]` for the argument list: a lazy dot-all can
+    // slide past the call's own `);` to a later statement's, which would let an
+    // intervening statement between the wait and the clause go unnoticed.
+    const postWaitGuard =
+      /await waitForSessionEventStreamReconnect\([^;]*?\);\s*if \(\s*disposed \|\|\s*abort\.signal\.aborted \|\|\s*manualSessionClearRef\.current \|\|\s*isReconnectSuperseded\(session, sessionRef\.current\)\s*\)\s*return;/g;
+    expect([...providerSource.matchAll(postWaitGuard)]).toHaveLength(1);
   });
 
   it('keeps the pre-existing guard that actually blocks the re-subscribe', () => {
