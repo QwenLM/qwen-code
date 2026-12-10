@@ -195,6 +195,10 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
+  SESSION_PROMPT_RECONCILIATION_META_KEY,
+  isSessionPromptReconciliationTarget,
+} from '@qwen-code/qwen-code-core/services/session-prompt-reconciliation.js';
+import {
   GeneratedUiStateError,
   GeneratedUiStateService,
 } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
@@ -1222,13 +1226,23 @@ function loadRestoreOptions(
   params: LoadSessionRequest,
 ): SelectiveSessionRestoreOptions {
   const hideInheritedHistory = shouldHideInheritedHistory(params);
-  if (!isBulkLoadReplayRequest(params)) {
-    return { replay: { kind: 'all', hideInheritedHistory } };
-  }
-  const limit = getLoadReplayPageSize(params);
-  return limit === undefined
-    ? { replay: { kind: 'all', hideInheritedHistory } }
-    : { replay: { kind: 'recent', limit, hideInheritedHistory } };
+  const limit = isBulkLoadReplayRequest(params)
+    ? getLoadReplayPageSize(params)
+    : undefined;
+  const options = {
+    replay:
+      limit === undefined
+        ? ({ kind: 'all', hideInheritedHistory } as const)
+        : ({ kind: 'recent', limit, hideInheritedHistory } as const),
+  };
+  const meta = isObjectRecord(params._meta) ? params._meta : undefined;
+  const promptReconciliation = meta?.[SESSION_PROMPT_RECONCILIATION_META_KEY];
+  return {
+    ...options,
+    ...(isSessionPromptReconciliationTarget(promptReconciliation)
+      ? { promptReconciliation }
+      : {}),
+  };
 }
 
 const RESUME_RESTORE_OPTIONS: SelectiveSessionRestoreOptions = {
@@ -6821,7 +6835,19 @@ class QwenAgent implements Agent {
             ...(projection?.runtime.artifactSnapshot
               ? { artifactSnapshot: projection.runtime.artifactSnapshot }
               : {}),
-            ...(replayMeta ? { _meta: replayMeta } : {}),
+            ...(replayMeta || projection?.promptReconciliation
+              ? {
+                  _meta: {
+                    ...replayMeta,
+                    ...(projection?.promptReconciliation
+                      ? {
+                          [SESSION_PROMPT_RECONCILIATION_META_KEY]:
+                            projection.promptReconciliation,
+                        }
+                      : {}),
+                  },
+                }
+              : {}),
           } as LoadSessionResponse;
           assertLoadResponseFitsFrame(sessionId, result);
           return result;
