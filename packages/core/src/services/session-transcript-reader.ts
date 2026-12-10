@@ -3181,12 +3181,12 @@ async function buildIndex(params: {
     if (!finalizedHash) {
       let jsVerifiedBase = verifiedBase;
       const deltaBytes = snapshotSize - scanStartOffset;
-      // Only midstate bases take this recovery. A chunk_only base is deliberately
-      // left on the incremental path: resetting it would drop its chunkState, so
-      // the persisted state would carry a linear SHA only and every later append
-      // would lose the parallel chunk-root verify for good. On scanner-less hosts
-      // a large delta therefore still hashes in pure JS — a known cost, bounded by
-      // shouldAvoidPureJsMidstateDelta, not a silent permanent downgrade.
+      // Only midstate bases take this recovery: resetting a chunk_only base would
+      // drop its chunkState, leaving a linear SHA only and losing the parallel
+      // chunk-root verify for every later append. On scanner-less hosts a large
+      // delta then still hashes in pure JS with no ceiling — the predicate below
+      // only flags the regime for the midstate arm, it caps nothing here. Keeping
+      // the digest is the deliberate trade-off, not a silent downgrade.
       if (
         usedBase &&
         jsVerifiedBase?.kind === 'midstate' &&
