@@ -8,7 +8,7 @@ Add a collapsible Recent sessions section after Project and before Archived in t
 
 ## Behavior
 
-Merge top-level, unarchived ordinary sessions from trusted, visible workspaces on the current daemon with no-workspace sessions when supported. Exclude channel, Live and child sessions. Show the five newest sessions initially and expand to at most twenty. Exclude pinned sessions, including immediately after pinning. The header has a hover/focus New task action that invokes the same cwd-less creation flow as the top navigation button, expands Recent sessions, and selects the new session here once it receives an ID. Cancellation or failure clears that pending selection. Sort by activity (`updatedAt`, bounded below by `createdAt`) and show source information in the standard session details hover card. Preserve the collapse preference.
+Merge top-level, unarchived ordinary sessions from trusted, visible workspaces on the current daemon with no-workspace sessions when supported. Exclude channel, Live and child sessions. Show the five newest sessions initially and expand to at most twenty. Exclude pinned sessions, including immediately after pinning. The header has a hover/focus New task action that invokes the same cwd-less creation flow as the top navigation button, expands Recent sessions, and selects the new session here once it receives an ID. Cancellation or failure clears that pending selection. Sort by the selected session ordering: `recencyAt` when the daemon supports `session_recency_sort`, otherwise activity (`updatedAt`, bounded below by `createdAt`). Explicit question-time and update-time orderings remain available. Show source information in the standard session details hover card. Preserve the collapse preference.
 
 ## Implementation
 
