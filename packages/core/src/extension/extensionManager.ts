@@ -436,6 +436,8 @@ export interface CommittedExtensionMutation {
   identity: { id: string; name: string };
   version: string;
   generation: number;
+  versionKey?: string;
+  versionSlot?: string;
   extension?: Extension;
   warnings?: Array<{ code: string; error: string }>;
 }
@@ -4466,6 +4468,10 @@ export class ExtensionManager {
         identity: prepared.identity,
         version: prepared.version,
         generation: snapshot.generation,
+        ...(prepared.installMetadata.versionKey
+          ? { versionKey: prepared.installMetadata.versionKey }
+          : {}),
+        ...(prepared.versionSlot ? { versionSlot: prepared.versionSlot } : {}),
         ...(extension ? { extension } : {}),
         ...(warnings.length > 0 ? { warnings } : {}),
       };
