@@ -432,7 +432,7 @@ export function registerSessionSearchStreamRoutes(
       res.off('close', onRequestAborted);
       // Aborting is what kills the in-flight native helpers: the scanner's
       // signal listener tears the child down, so a closed browser tab cannot
-      // leave 16-thread scans running against the disk.
+      // leave multi-thread scans running against the disk.
       controller.abort();
       stream.end();
     }
