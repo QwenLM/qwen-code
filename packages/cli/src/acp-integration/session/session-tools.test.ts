@@ -5460,80 +5460,88 @@ describe('Session', () => {
       expect(result.parts[0]?.functionResponse?.id).toBe('agent_call');
     });
 
-    it('stops and aborts Agent tool execution after nested non-question permission cancellation', async () => {
-      const eventEmitter = new EventEmitter();
-      let executeSignal: AbortSignal | undefined;
-      const respond = vi.fn().mockResolvedValue(undefined);
-      const execute = vi
-        .fn()
-        .mockImplementation(async (signal: AbortSignal) => {
-          executeSignal = signal;
-          emitNestedInfoPermission(eventEmitter, respond);
-          await vi.waitFor(() => {
-            expect(signal.aborted).toBe(true);
+    it.each([undefined, 'Leave the workspace as is.'])(
+      'stops and aborts Agent tool execution after nested non-question permission cancellation (reason: %s)',
+      async (rejectionReason) => {
+        const eventEmitter = new EventEmitter();
+        let executeSignal: AbortSignal | undefined;
+        const respond = vi.fn().mockResolvedValue(undefined);
+        const execute = vi
+          .fn()
+          .mockImplementation(async (signal: AbortSignal) => {
+            executeSignal = signal;
+            emitNestedInfoPermission(eventEmitter, respond);
+            await vi.waitFor(() => {
+              expect(signal.aborted).toBe(true);
+            });
+            return {
+              llmContent: 'agent stopped',
+              returnDisplay: 'agent stopped',
+            };
           });
-          return {
-            llmContent: 'agent stopped',
-            returnDisplay: 'agent stopped',
-          };
+        mockToolRegistry.getTool.mockReturnValue({
+          name: core.ToolNames.AGENT,
+          kind: core.Kind.Think,
+          displayName: 'Agent',
+          description: 'Agent',
+          build: vi.fn().mockReturnValue({
+            params: { subagent_type: 'explore' },
+            eventEmitter,
+            execute,
+            getDefaultPermission: vi.fn().mockResolvedValue('allow'),
+            getDescription: vi.fn().mockReturnValue('Agent'),
+            toolLocations: vi.fn().mockReturnValue([]),
+          }),
+          canUpdateOutput: false,
+          isOutputMarkdown: true,
         });
-      mockToolRegistry.getTool.mockReturnValue({
-        name: core.ToolNames.AGENT,
-        kind: core.Kind.Think,
-        displayName: 'Agent',
-        description: 'Agent',
-        build: vi.fn().mockReturnValue({
-          params: { subagent_type: 'explore' },
-          eventEmitter,
-          execute,
-          getDefaultPermission: vi.fn().mockResolvedValue('allow'),
-          getDescription: vi.fn().mockReturnValue('Agent'),
-          toolLocations: vi.fn().mockReturnValue([]),
-        }),
-        canUpdateOutput: false,
-        isOutputMarkdown: true,
-      });
-      vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
-        outcome: { outcome: 'cancelled' },
-        _meta: { 'qwen-code/rejectionReason': 'Leave the workspace as is.' },
-      });
+        vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
+          outcome: { outcome: 'cancelled' },
+          ...(rejectionReason === undefined
+            ? {}
+            : { _meta: { 'qwen-code/rejectionReason': rejectionReason } }),
+        });
 
-      const result = await (
-        session as unknown as ToolCallInternals
-      ).runToolCalls(
-        new AbortController().signal,
-        'prompt-agent-nested-shell-cancel',
-        [
+        const result = await (
+          session as unknown as ToolCallInternals
+        ).runToolCalls(
+          new AbortController().signal,
+          'prompt-agent-nested-shell-cancel',
+          [
+            {
+              id: 'agent_call',
+              name: core.ToolNames.AGENT,
+              args: { subagent_type: 'explore' },
+            },
+          ],
+        );
+
+        expect(result.stopAfterPermissionCancel).toBe(true);
+        expect(executeSignal?.aborted).toBe(true);
+        expect(respond).toHaveBeenCalledWith(
+          core.ToolConfirmationOutcome.Cancel,
           {
-            id: 'agent_call',
-            name: core.ToolNames.AGENT,
-            args: { subagent_type: 'explore' },
+            answers: undefined,
+            cancelMessage: rejectionReason,
           },
-        ],
-      );
-
-      expect(result.stopAfterPermissionCancel).toBe(true);
-      expect(executeSignal?.aborted).toBe(true);
-      expect(respond).toHaveBeenCalledWith(
-        core.ToolConfirmationOutcome.Cancel,
-        {
-          answers: undefined,
-          cancelMessage: 'Leave the workspace as is.',
-        },
-      );
-      expect(result.parts[0]?.functionResponse).toMatchObject({
-        id: 'agent_call',
-        response: {
-          error:
-            'The tool had already completed; its output was discarded.\nRejection reason: Leave the workspace as is.',
-        },
-      });
-      expect(
-        mockChatRecordingService.recordToolResult.mock.calls
-          .map(([parts]) => parts)
-          .flat(),
-      ).toContainEqual(result.parts[0]);
-    });
+        );
+        expect(result.parts[0]?.functionResponse).toMatchObject({
+          id: 'agent_call',
+          response: {
+            error:
+              'User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.' +
+              (rejectionReason === undefined
+                ? ''
+                : '\nRejection reason: ' + rejectionReason),
+          },
+        });
+        expect(
+          mockChatRecordingService.recordToolResult.mock.calls
+            .map(([parts]) => parts)
+            .flat(),
+        ).toContainEqual(result.parts[0]);
+      },
+    );
 
     it('ignores later subagent tool events after nested ask_user_question cancellation', async () => {
       const eventEmitter = new EventEmitter();

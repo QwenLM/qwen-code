@@ -1037,7 +1037,16 @@ describe('runAcpToolBatch', () => {
       expect(result.stopAfterPermissionCancel).toBe(true);
       expect(log.at(-1)).toEqual([
         'error',
-        ['call_write', 'write_file', new Error(cancelMessage)],
+        [
+          'call_write',
+          'write_file',
+          new Error(
+            rejectionReason === undefined
+              ? cancelMessage
+              : 'Tool "write_file" was canceled by the user. Reason: ' +
+                rejectionReason,
+          ),
+        ],
       ]);
     },
   );
@@ -1088,6 +1097,16 @@ describe('runAcpToolBatch', () => {
           (part) => part.functionResponse?.id === rejected.callId,
         )?.functionResponse?.response,
       ).toEqual({ error: `[Operation Cancelled] Reason: ${rejectionReason}` });
+      expect(log).toContainEqual([
+        'error',
+        [
+          rejected.callId,
+          rejected.name,
+          new Error(
+            `Tool "${rejected.name}" was canceled by the user. Reason: ${rejectionReason}`,
+          ),
+        ],
+      ]);
       expect(requestPermission).toHaveBeenCalledOnce();
       expect(executeRejected).not.toHaveBeenCalled();
       expect(executeRemaining).not.toHaveBeenCalled();
@@ -1096,87 +1115,109 @@ describe('runAcpToolBatch', () => {
     },
   );
 
-  it('keeps a nested rejection reason in the parent Agent result and recording', async () => {
-    batch.useRealExecutor = true;
-    const config = makeFakeConfig({
-      approvalMode: ApprovalMode.DEFAULT,
-      chatRecording: false,
-      interactive: true,
-      cwd: process.cwd(),
-      targetDir: process.cwd(),
-    });
-    const registry = new ToolRegistry(config);
-    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
-    vi.spyOn(config, 'isEventBusAgentLoopEnabled').mockReturnValue(true);
-    vi.spyOn(config, 'getChatRecordingService').mockReturnValue(
-      host.ctx.config.getChatRecordingService(),
-    );
-    host = { ...host, ctx: { ...host.ctx, config } };
-
-    const agent = {
-      ...read,
-      name: ToolNames.AGENT,
-      args: { subagent_type: 'explore' },
-    };
-    const eventEmitter = new EventEmitter();
-    const respond = vi.fn().mockResolvedValue(undefined);
-    const execute = vi.fn(async (signal: AbortSignal) => {
-      eventEmitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, {
-        subagentId: 'child',
-        round: 1,
-        callId: 'nested_call',
-        name: ToolNames.SHELL,
-        description: 'Shell permission',
-        args: {},
-        confirmationDetails: {
-          type: 'info',
-          title: 'Shell permission',
-          prompt: 'Allow shell?',
-        },
-        respond,
-        timestamp: Date.now(),
+  it.each([undefined, 'Leave the workspace as is.'])(
+    'shares the nested cancellation result across Agent card, model and recording (reason: %s)',
+    async (rejectionReason) => {
+      batch.useRealExecutor = true;
+      const config = makeFakeConfig({
+        approvalMode: ApprovalMode.DEFAULT,
+        chatRecording: false,
+        interactive: true,
+        cwd: process.cwd(),
+        targetDir: process.cwd(),
       });
-      await vi.waitFor(() => expect(signal.aborted).toBe(true));
-      return { llmContent: 'Agent stopped.', returnDisplay: 'Agent stopped.' };
-    });
-    const agentTool = new MockTool({ name: agent.name });
-    const build = agentTool.build.bind(agentTool);
-    vi.spyOn(agentTool, 'build').mockImplementation((args) =>
-      Object.assign(build(args), { eventEmitter, execute }),
-    );
-    registry.registerTool(agentTool);
+      const registry = new ToolRegistry(config);
+      vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+      vi.spyOn(config, 'isEventBusAgentLoopEnabled').mockReturnValue(true);
+      vi.spyOn(config, 'getChatRecordingService').mockReturnValue(
+        host.ctx.config.getChatRecordingService(),
+      );
+      host = { ...host, ctx: { ...host.ctx, config } };
 
-    const rejectionReason = 'Leave the workspace as is.';
-    requestPermission.mockResolvedValue({
-      outcome: { outcome: 'cancelled' },
-      _meta: { 'qwen-code/rejectionReason': rejectionReason },
-    });
-    const turn = new AbortController();
-    const result = await runOnKernel([agent], turn.signal);
+      const agent = {
+        ...read,
+        name: ToolNames.AGENT,
+        args: { subagent_type: 'explore' },
+      };
+      const eventEmitter = new EventEmitter();
+      const respond = vi.fn().mockResolvedValue(undefined);
+      const execute = vi.fn(async (signal: AbortSignal) => {
+        eventEmitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, {
+          subagentId: 'child',
+          round: 1,
+          callId: 'nested_call',
+          name: ToolNames.SHELL,
+          description: 'Shell permission',
+          args: {},
+          confirmationDetails: {
+            type: 'info',
+            title: 'Shell permission',
+            prompt: 'Allow shell?',
+          },
+          respond,
+          timestamp: Date.now(),
+        });
+        await vi.waitFor(() => expect(signal.aborted).toBe(true));
+        return {
+          llmContent: 'Agent stopped.',
+          returnDisplay: 'Agent stopped.',
+        };
+      });
+      const agentTool = new MockTool({ name: agent.name });
+      const build = agentTool.build.bind(agentTool);
+      vi.spyOn(agentTool, 'build').mockImplementation((args) =>
+        Object.assign(build(args), { eventEmitter, execute }),
+      );
+      registry.registerTool(agentTool);
 
-    expect(result.stopAfterPermissionCancel).toBe(true);
-    expect(turn.signal.aborted).toBe(false);
-    expect(execute).toHaveBeenCalledOnce();
-    await expect(execute.mock.results[0]?.value).resolves.toMatchObject({
-      llmContent: 'Agent stopped.',
-    });
-    expect(respond).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel, {
-      answers: undefined,
-      cancelMessage: rejectionReason,
-    });
-    const parentResult = result.parts.find(
-      (part) => part.functionResponse?.id === agent.callId,
-    );
-    expect(parentResult?.functionResponse?.response).toEqual({
-      error: expect.stringContaining(`Rejection reason: ${rejectionReason}`),
-    });
-    expect(parentResult?.functionResponse?.response?.['error']).toMatch(
-      /^\[Operation Cancelled\] Reason:/,
-    );
-    expect(
-      recordToolResult.mock.calls.map(([parts]) => parts).flat(),
-    ).toContainEqual(parentResult);
-  });
+      requestPermission.mockResolvedValue({
+        outcome: { outcome: 'cancelled' },
+        ...(rejectionReason === undefined
+          ? {}
+          : { _meta: { 'qwen-code/rejectionReason': rejectionReason } }),
+      });
+      const turn = new AbortController();
+      const result = await runOnKernel([agent], turn.signal);
+
+      expect(result.stopAfterPermissionCancel).toBe(true);
+      expect(turn.signal.aborted).toBe(false);
+      expect(execute).toHaveBeenCalledOnce();
+      await expect(execute.mock.results[0]?.value).resolves.toMatchObject({
+        llmContent: 'Agent stopped.',
+      });
+      expect(respond).toHaveBeenCalledWith(ToolConfirmationOutcome.Cancel, {
+        answers: undefined,
+        cancelMessage: rejectionReason,
+      });
+      const parentResult = result.parts.find(
+        (part) => part.functionResponse?.id === agent.callId,
+      );
+      expect(parentResult?.functionResponse?.response).toEqual({
+        error:
+          '[Operation Cancelled] Reason: User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.' +
+          (rejectionReason === undefined
+            ? ''
+            : '\nRejection reason: ' + rejectionReason),
+      });
+      const parentCards = log.filter(
+        ([kind, payload]) =>
+          kind === 'result' &&
+          (payload as { callId: string }).callId === agent.callId,
+      );
+      expect(parentCards).toEqual([
+        [
+          'result',
+          expect.objectContaining({
+            callId: agent.callId,
+            message: [parentResult],
+          }),
+        ],
+      ]);
+      expect(
+        recordToolResult.mock.calls.map(([parts]) => parts).flat(),
+      ).toContainEqual(parentResult);
+    },
+  );
 
   it('preserves a nested rejection reason when reconstructing the parent result at the deadline', async () => {
     vi.useFakeTimers();
@@ -1232,7 +1273,10 @@ describe('runAcpToolBatch', () => {
                 functionResponse: {
                   id: agent.callId,
                   name: agent.name,
-                  response: { error: 'Agent cancelled.' },
+                  response: {
+                    error:
+                      '[Operation Cancelled] Reason: The tool had already completed; its output was discarded. User intentionally cancelled. Stop and await further instructions; do not retry.\n\nFailure hook context.',
+                  },
                 },
               },
             ],
@@ -1256,7 +1300,9 @@ describe('runAcpToolBatch', () => {
       const result = await running;
       expect(result.stop).toBe('cancelled');
       expect(result.parts[0]?.functionResponse?.response).toEqual({
-        error: `Agent cancelled.\nRejection reason: ${reason}`,
+        error:
+          '[Operation Cancelled] Reason: User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.\n\nFailure hook context.\nRejection reason: ' +
+          reason,
       });
       expect(
         recordToolResult.mock.calls.map(([parts]) => parts).flat(),

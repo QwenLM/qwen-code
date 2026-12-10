@@ -20765,17 +20765,17 @@ export class Session implements SessionContext {
             }
           }
 
-          const interruptedBeforeCompletion =
-            toolResult.interruptedBeforeCompletion === true;
+          const interrupted = toolResult.interruptedBeforeCompletion === true;
           const forUserMessage =
             activeToolAbortSignal.reason === MID_TURN_SEND_NOW_ABORT_REASON;
-          const cancellationNotice = !interruptedBeforeCompletion
-            ? forUserMessage
-              ? TOOL_DISCARDED_FOR_USER_MESSAGE
-              : TOOL_POST_EXECUTION_CANCELLED_MESSAGE
-            : forUserMessage
-              ? TOOL_INTERRUPTED_FOR_USER_MESSAGE
-              : TOOL_CANCELLED_BEFORE_COMPLETION_MESSAGE;
+          const cancellationNotice =
+            !interrupted && !nestedPermissionCancelled
+              ? forUserMessage
+                ? TOOL_DISCARDED_FOR_USER_MESSAGE
+                : TOOL_POST_EXECUTION_CANCELLED_MESSAGE
+              : forUserMessage
+                ? TOOL_INTERRUPTED_FOR_USER_MESSAGE
+                : TOOL_CANCELLED_BEFORE_COMPLETION_MESSAGE;
           const cancelReason =
             nestedPermissionRejectionReason === undefined
               ? cancellationNotice
@@ -20789,7 +20789,7 @@ export class Session implements SessionContext {
               // Keep the producer's own partial output as the detail, the way
               // the scheduler does, instead of discarding it with the notice.
               const cancelDetail =
-                interruptedBeforeCompletion &&
+                interrupted &&
                 typeof toolResult.llmContent === 'string' &&
                 toolResult.llmContent.trim()
                   ? `\n\n${toolResult.llmContent}`
