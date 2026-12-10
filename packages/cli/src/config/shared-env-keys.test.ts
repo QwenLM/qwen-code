@@ -109,6 +109,9 @@ describe('PROJECT_ENV_HARDCODED_EXCLUSIONS', () => {
     expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(
       'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
     );
+    expect(PROJECT_ENV_HARDCODED_EXCLUSIONS).toContain(
+      'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
+    );
   });
 
   // QWEN_CLI_ENTRY is the spawned session-process entrypoint; a project file
