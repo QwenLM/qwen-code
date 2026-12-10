@@ -10,7 +10,6 @@ import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationResul
 import com.alibaba.qwen.code.managedagent.model.StoreModels.MaterializationTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayFloorTarget;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.ReplayWindow;
-import com.alibaba.qwen.code.managedagent.model.StoreModels.SessionRecord;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
@@ -330,14 +329,10 @@ final class AgentMessageProjection {
 
     MaterializationResult materializeNextBatch(String tenantId,
             String sessionId, int limit) {
-        SessionRecord session = storeRows.requireSessionWithStreamForUpdate(tenantId, sessionId);
-        Long covered = jdbc.queryForObject(
-                        "SELECT covered_sequence FROM ma_event_stream WHERE tenant_id = ? AND"
-                            + " session_id = ? AND stream_kind = 'SESSION' AND stream_id = ''",
-                Long.class, tenantId, sessionId);
-        if (covered == null) {
-            throw new IllegalStateException(
-                    "Message projection progress is unavailable");
+        var stream = storeRows.lockSessionStreamForProjection(tenantId, sessionId);
+        long covered = stream.coveredSequence();
+        if (stream.retired()) {
+            return new MaterializationResult(false, covered);
         }
         List<EventRecord> events =
                 jdbc.query(
@@ -356,9 +351,9 @@ final class AgentMessageProjection {
         Map<String, List<ItemPartRecord>> projectedParts = new LinkedHashMap<>();
         for (EventRecord event : events) {
             if (event.sequence() != expected) {
-                // A gap is permanent: appendEvent allocates a sequence under
-                // the session row lock this method already holds, so no
-                // missing sequence can still appear. Skipping ahead once
+                // A gap is permanent: every event appender allocates a sequence
+                // under the ma_event_stream lock this method already holds, so
+                // no missing sequence can still appear. Skipping ahead once
                 // beats throwing on every scan and wedging the projection.
                 AgentStoreRows.LOG.error("Message projection skips a permanent event gap"
                                 + " tenant={} session={} missingSequences={}-{}"

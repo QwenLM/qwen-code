@@ -85,6 +85,21 @@ class ManagedTelemetryIntegrationTest {
         assertThat(badState).isNotNull();
         assertThat(badState.tracestate()).isNull();
 
+        String validParent = "00-" + TRACE_ID + "-" + SPAN_ID + "-01";
+        assertThat(TraceContext.parse(validParent, "123@tenant=val 1 , vendor_a=ok/2").tracestate())
+                .isEqualTo("123@tenant=val 1 , vendor_a=ok/2");
+        for (String malformedState : List.of(
+                "not-a-list", "UPPER=val", "vendor=", "=val", "a=1,a=2",
+                "a=1,", ",a=1", "a=1,,b=2", "a=1=2", "a=1\n", "a=val\t1")) {
+            TraceContext parsed = TraceContext.parse(validParent, malformedState);
+            assertThat(parsed).as("valid traceparent kept for %s", malformedState).isNotNull();
+            assertThat(parsed.tracestate()).as("malformed tracestate dropped: %s", malformedState).isNull();
+        }
+        String tooManyMembers = java.util.stream.IntStream.range(0, 33)
+                .mapToObj(i -> "k" + i + "=v")
+                .collect(java.util.stream.Collectors.joining(","));
+        assertThat(TraceContext.parse(validParent, tooManyMembers).tracestate()).isNull();
+
         String future = "01-" + TRACE_ID + "-" + SPAN_ID + "-01-";
         String longest = future + "x".repeat(TraceContext.MAX_TRACEPARENT_LENGTH - future.length());
         assertThat(TraceContext.parse(longest, null)).isNotNull();
@@ -153,6 +168,26 @@ class ManagedTelemetryIntegrationTest {
         telemetry.setOtlpEndpoint("http://127.0.0.1:4318/base/");
         assertThat(ManagedTelemetryConfiguration.resolveTracesEndpoint(telemetry, "http/protobuf"))
                 .isEqualTo("http://127.0.0.1:4318/base/v1/traces");
+
+        telemetry.setOtlpEndpoint("http://collector:4318?tenant=x");
+        assertThat(ManagedTelemetryConfiguration.resolveTracesEndpoint(telemetry, "http/protobuf"))
+                .isEqualTo("http://collector:4318/v1/traces?tenant=x");
+
+        telemetry.setOtlpEndpoint("http://collector:4318/?tenant=x");
+        assertThat(ManagedTelemetryConfiguration.resolveTracesEndpoint(telemetry, "http/protobuf"))
+                .isEqualTo("http://collector:4318/v1/traces?tenant=x");
+
+        telemetry.setOtlpEndpoint("http://collector:4318/base?tenant=x");
+        assertThat(ManagedTelemetryConfiguration.resolveTracesEndpoint(telemetry, "http/protobuf"))
+                .isEqualTo("http://collector:4318/base/v1/traces?tenant=x");
+
+        telemetry.setOtlpEndpoint("http://collector:4318/v1/traces?tenant=x");
+        assertThat(ManagedTelemetryConfiguration.resolveTracesEndpoint(telemetry, "http/protobuf"))
+                .isEqualTo("http://collector:4318/v1/traces?tenant=x");
+
+        telemetry.setOtlpEndpoint("http://collector:4318#frag");
+        assertThat(ManagedTelemetryConfiguration.resolveTracesEndpoint(telemetry, "http/protobuf"))
+                .isEqualTo("http://collector:4318/v1/traces#frag");
 
         String agentLoopUrl = "https://tracing-analysis-dc-hz.aliyuncs.com/adapt_token_123/api/otlp/traces";
         telemetry.setOtlpTracesEndpoint(agentLoopUrl);
