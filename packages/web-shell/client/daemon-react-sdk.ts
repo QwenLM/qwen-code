@@ -382,6 +382,12 @@ export type {
   DaemonMetricsSeriesBucket,
   /** One recent slow normalized HTTP route summary for overload diagnostics. */
   DaemonSlowRouteSummary,
+  /** Disk-space severity level reported by the daemon disk monitor. */
+  DaemonDiskSpaceLevel,
+  /** Per-filesystem disk-space reading reported on `runtime.diskSpace.mounts`. */
+  DaemonDiskSpaceMountSnapshot,
+  /** Cached daemon disk-space health snapshot on `runtime.diskSpace`. */
+  DaemonDiskSpaceSnapshot,
   /** Usage-dashboard summary window: `today` | `week` (7D) | `month` (30D). */
   DaemonUsageRange,
   /** Aggregate token-usage dashboard payload (`GET /usage/dashboard`). */
