@@ -64,7 +64,7 @@ afterEach(() => {
 });
 
 describe('mergeSessionSummary', () => {
-  it('replaces prs authoritatively for catalog updates including unbinding while keeping worktree and title fallbacks', () => {
+  it('distinguishes catalog unbind (empty array) from unreadable omission (undefined) and preserves catalog-only worktree fallbacks', () => {
     const prev = makeSummary('s1', {
       displayName: 'Catalog title',
       worktree: { slug: 'wt', path: '/repo/.wt', branch: 'feat/x' },
@@ -77,29 +77,59 @@ describe('mergeSessionSummary', () => {
         },
       ],
     });
-    const nextWithoutPrs = makeSummary('s1', {
+
+    // Omitting `prs` on a catalog row means the sidecar was unreadable
+    // (unknown bindings), so previously known bindings must be preserved.
+    const omittedOnUnreadable = makeSummary('s1', {
       displayName: undefined,
       worktree: undefined,
       branch: undefined,
       prs: undefined,
+      prsUnreadable: true,
     });
+    const kept = mergeSessionSummary(prev, omittedOnUnreadable, 'catalog');
+    expect(kept.prs).toEqual(prev.prs);
+    expect(kept.prsUnreadable).toBe(true);
+    expect(kept.displayName).toBe('Catalog title');
+    expect(kept.worktree).toEqual(prev.worktree);
+    expect(kept.branch).toEqual(prev.branch);
 
-    const merged = mergeSessionSummary(prev, nextWithoutPrs, 'catalog');
-    expect(merged.prs).toBeUndefined();
-    expect(merged.displayName).toBe('Catalog title');
-    expect(merged.worktree).toEqual(prev.worktree);
-    expect(merged.branch).toEqual(prev.branch);
+    // An explicit empty array is an authoritative unbind and clears prsUnreadable.
+    const explicitUnbind = makeSummary('s1', {
+      displayName: undefined,
+      worktree: undefined,
+      branch: undefined,
+      prs: [],
+      prsUnreadable: undefined,
+    });
+    const unbound = mergeSessionSummary(kept, explicitUnbind, 'catalog');
+    expect(unbound.prs).toEqual([]);
+    expect(unbound.prsUnreadable).toBeUndefined();
+    expect(unbound.worktree).toEqual(prev.worktree);
+    expect(unbound.branch).toEqual(prev.branch);
+
+    // Status merges trust the server's cleared worktree/branch (e.g. after handoff local).
+    const statusClearedWorktree = makeSummary('s1', {
+      worktree: undefined,
+      branch: undefined,
+      prs: prev.prs,
+    });
+    const cleared = mergeSessionSummary(prev, statusClearedWorktree, 'status');
+    expect(cleared.worktree).toBeUndefined();
+    expect(cleared.branch).toBeUndefined();
   });
 
-  it('prevents a frozen bind-time /status snapshot from regressing newer catalog PR activity, terminal state, or shell-hook bindings and normalizes URL casing', () => {
+  it('prevents frozen bind-time /status snapshots from regressing merged/activity/source, handles comment skew, and matches daemon number identity and 10-PR cap', () => {
     const newerCatalogSummary = makeSummary('s1', {
       prs: [
         {
           number: 42,
           url: 'https://github.com/QwenLM/qwen-code/pull/42/',
           state: 'merged',
+          source: 'create',
           activity: {
             observedAt: '2026-12-10T06:30:00.000Z',
+            commentsObservedAt: '2026-12-10T06:20:00.000Z',
             headSha: 'b'.repeat(40),
             checks: 'passing',
           },
@@ -122,12 +152,24 @@ describe('mergeSessionSummary', () => {
           number: 42,
           url: 'https://github.com/qwenlm/qwen-code/pull/42',
           state: 'open',
+          source: 'review',
           activity: {
             observedAt: '2026-12-10T06:00:00.000Z',
+            commentsObservedAt: '2026-12-10T06:40:00.000Z',
             headSha: 'a'.repeat(40),
             checks: 'failing',
             failingChecks: ['CI / old'],
+            latestComment: {
+              id: 'c-new',
+              createdAt: '2026-12-10T06:39:00.000Z',
+              author: 'reviewer',
+            },
           },
+        },
+        {
+          number: 44,
+          url: 'https://github.com/QwenLM/qwen-code/pull/44',
+          state: 'open',
         },
       ],
     });
@@ -137,18 +179,162 @@ describe('mergeSessionSummary', () => {
       frozenStatusSummary,
       'status',
     );
-    expect(merged.prs?.map((pr) => pr.number)).toEqual([42, 43]);
+    // Preserves catalog PR #43 and appends live-only PR #44 when below cap.
+    expect(merged.prs?.map((pr) => pr.number)).toEqual([42, 43, 44]);
     expect(merged.prs?.[0]?.state).toBe('merged');
+    expect(merged.prs?.[0]?.source).toBe('create');
+    // Newer commentsObservedAt with older observedAt advances comment info
+    // without regressing checks from passing to failing.
     expect(merged.prs?.[0]?.activity?.checks).toBe('passing');
+    expect(merged.prs?.[0]?.activity?.commentsObservedAt).toBe(
+      '2026-12-10T06:40:00.000Z',
+    );
+    expect(merged.prs?.[0]?.activity?.latestComment?.id).toBe('c-new');
+
+    // A newer commentsObservedAt that clears latestComment removes the stale
+    // comment rather than leaving a phantom comment attached to the newer stamp.
+    const clearedCommentStatus = makeSummary('s1', {
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/qwenlm/qwen-code/pull/42',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-10T06:00:00.000Z',
+            commentsObservedAt: '2026-12-10T06:50:00.000Z',
+            checks: 'failing',
+          },
+        },
+      ],
+    });
+    const clearedCommentMerged = mergeSessionSummary(
+      merged,
+      clearedCommentStatus,
+      'status',
+    );
+    expect(clearedCommentMerged.prs?.[0]?.activity?.checks).toBe('passing');
+    expect(clearedCommentMerged.prs?.[0]?.activity?.commentsObservedAt).toBe(
+      '2026-12-10T06:50:00.000Z',
+    );
+    expect(
+      clearedCommentMerged.prs?.[0]?.activity?.latestComment,
+    ).toBeUndefined();
+
+    // A merged PR with no activity stamp must never reopen when /status carries
+    // a bind-time open snapshot with an activity timestamp.
+    const mergedNoActivity = makeSummary('s1', {
+      prs: [
+        {
+          number: 50,
+          url: 'https://github.com/example/repo/pull/50',
+          state: 'merged',
+        },
+      ],
+    });
+    const frozenOpenWithActivity = makeSummary('s1', {
+      prs: [
+        {
+          number: 50,
+          url: 'https://github.com/example/repo/pull/50',
+          state: 'open',
+          activity: {
+            observedAt: '2026-12-10T06:00:00.000Z',
+            checks: 'failing',
+          },
+        },
+      ],
+    });
+    expect(
+      mergeSessionSummary(mergedNoActivity, frozenOpenWithActivity, 'status')
+        .prs?.[0]?.state,
+    ).toBe('merged');
+
+    // Same-number rebind to another repository: key by number and keep the
+    // catalog's rebound URL instead of duplicating as #42 (+1).
+    const reboundCatalog = makeSummary('s1', {
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/example/repo-b/pull/42',
+          state: 'open',
+        },
+      ],
+    });
+    const staleRepoStatus = makeSummary('s1', {
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/example/repo-a/pull/42',
+          state: 'open',
+        },
+      ],
+    });
+    const reboundMerged = mergeSessionSummary(
+      reboundCatalog,
+      staleRepoStatus,
+      'status',
+    );
+    expect(reboundMerged.prs).toHaveLength(1);
+    expect(reboundMerged.prs?.[0]?.url).toBe(
+      'https://github.com/example/repo-b/pull/42',
+    );
+
+    // At the 10-PR cap, do not re-append an evicted live-only binding at the tail.
+    const tenPrs = Array.from({ length: 10 }, (_, index) => ({
+      number: index + 2,
+      url: `https://github.com/example/repo/pull/${index + 2}`,
+      state: 'open' as const,
+    }));
+    const cappedPrev = makeSummary('s1', { prs: tenPrs });
+    const statusWithEvicted = makeSummary('s1', {
+      prs: [
+        {
+          number: 1,
+          url: 'https://github.com/example/repo/pull/1',
+          state: 'open',
+        },
+        tenPrs[9]!,
+      ],
+    });
+    const cappedMerged = mergeSessionSummary(
+      cappedPrev,
+      statusWithEvicted,
+      'status',
+    );
+    expect(cappedMerged.prs?.map((pr) => pr.number)).toEqual(
+      tenPrs.map((pr) => pr.number),
+    );
   });
 
-  it('allows a strictly newer /status snapshot to reopen a previously closed PR', () => {
+  it('reopens a closed PR only when both sides carry observedAt and /status is strictly newer', () => {
+    const closedNoActivity = makeSummary('s1', {
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/example/repo/pull/42',
+          state: 'closed',
+        },
+      ],
+    });
     const closedPrev = makeSummary('s1', {
       prs: [
         {
           number: 42,
           url: 'https://github.com/example/repo/pull/42',
           state: 'closed',
+          activity: {
+            observedAt: '2026-12-10T06:00:00.000Z',
+            headSha: 'a'.repeat(40),
+          },
+        },
+      ],
+    });
+    const equalStampOpen = makeSummary('s1', {
+      prs: [
+        {
+          number: 42,
+          url: 'https://github.com/example/repo/pull/42',
+          state: 'open',
           activity: {
             observedAt: '2026-12-10T06:00:00.000Z',
             headSha: 'a'.repeat(40),
@@ -171,6 +357,13 @@ describe('mergeSessionSummary', () => {
       ],
     });
 
+    expect(
+      mergeSessionSummary(closedNoActivity, reopenedNext, 'status').prs?.[0]
+        ?.state,
+    ).toBe('closed');
+    expect(
+      mergeSessionSummary(closedPrev, equalStampOpen, 'status').prs?.[0]?.state,
+    ).toBe('closed');
     const merged = mergeSessionSummary(closedPrev, reopenedNext, 'status');
     expect(merged.prs?.[0]?.state).toBe('open');
     expect(merged.prs?.[0]?.activity?.checks).toBe('pending');
@@ -537,5 +730,89 @@ describe('useSessionPrHeaderSync', () => {
     expect(latestSummary?.prs?.map((pr) => pr.number)).toEqual([202]);
     expect(setWorktree).not.toHaveBeenCalled();
     expect(setDisplayName).not.toHaveBeenCalled();
+  });
+
+  it('refreshes standalone sessions via getStandaloneSession, clears unbound PRs, and resets worktreeResolvedSessionId on logicalSessionKey change', async () => {
+    const getStandaloneSession = vi
+      .fn()
+      .mockResolvedValueOnce(
+        makeSummary('standalone-1', {
+          prs: [
+            {
+              number: 77,
+              url: 'https://github.com/example/repo/pull/77',
+              state: 'open',
+            },
+          ],
+        }),
+      )
+      .mockResolvedValueOnce(makeSummary('standalone-1', { prs: [] }));
+    const sessionStatus = vi.fn();
+    const client = {
+      listWorkspaceSessionsPage: vi.fn(),
+      sessionStatus,
+      getStandaloneSession,
+      workspaceByCwd: vi.fn(),
+    } as unknown as DaemonClient;
+
+    let latestSummary: DaemonSessionSummary | undefined;
+    let latestWorktreeResolved: string | undefined;
+    let triggerRefresh: (() => void) | undefined;
+    const requestRef = { current: 0 };
+    const keyRef: { current: string | undefined } = { current: 'standalone-A' };
+
+    function Harness({ sid, keyId }: { sid: string; keyId: string }) {
+      const [summary, setSummary] = useState<DaemonSessionSummary | undefined>(
+        undefined,
+      );
+      latestSummary = summary;
+      const sync = useSessionPrHeaderSync({
+        client,
+        sessionId: sid,
+        workspaceCwd: undefined,
+        sessionContextKind: 'standalone',
+        logicalSessionKey: keyId,
+        canRefresh: true,
+        sessionOwnerGuard: { capture: () => ({ isCurrent: () => true }) },
+        sessionStatusRequestRef: requestRef,
+        worktreeSessionKeyRef: keyRef,
+        setCurrentSessionSummary: setSummary,
+        setSessionWorktree: vi.fn(),
+        setSessionBranch: vi.fn(),
+        setSessionStatusDisplayName: vi.fn(),
+      });
+      triggerRefresh = sync.refresh;
+      latestWorktreeResolved = sync.worktreeResolvedSessionId;
+      return null;
+    }
+
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    act(() => root.render(<Harness sid="standalone-1" keyId="standalone-A" />));
+
+    await act(async () => {
+      triggerRefresh?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getStandaloneSession).toHaveBeenCalledTimes(1);
+    expect(sessionStatus).not.toHaveBeenCalled();
+    expect(latestWorktreeResolved).toBe('standalone-1');
+    expect(latestSummary?.prs?.map((pr) => pr.number)).toEqual([77]);
+
+    // Authoritative empty prs from standalone endpoint clears the bound PR.
+    await act(async () => {
+      triggerRefresh?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(getStandaloneSession).toHaveBeenCalledTimes(2);
+    expect(latestSummary?.prs).toEqual([]);
+
+    // Switching logicalSessionKey immediately clears worktreeResolvedSessionId.
+    act(() => root.render(<Harness sid="standalone-2" keyId="standalone-B" />));
+    expect(latestWorktreeResolved).toBeUndefined();
   });
 });

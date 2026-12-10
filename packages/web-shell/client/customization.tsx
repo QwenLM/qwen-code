@@ -17,6 +17,7 @@ import type {
   DaemonInputAnnotation,
   DaemonSessionArtifact,
   DaemonSessionAttachmentReference,
+  DaemonSessionPrInfo,
   SessionSource,
   GoalSnapshotV2,
 } from '@qwen-code/sdk/daemon';
@@ -199,6 +200,7 @@ export type WelcomeFooterRenderer = (props: WelcomeHeaderProps) => ReactNode;
 
 export type WebShellChatHeaderItem =
   | 'title'
+  | 'sessionPr'
   | 'environment'
   | 'rightPanel'
   | 'scheduledTasks'
@@ -297,6 +299,10 @@ export interface ChatHeaderRenderInfo {
   onOpenScheduledTasks?: () => void;
   /** Opens Settings deep-linked to Local Control (Daemon category). */
   onOpenLocalControlSettings?: () => void;
+  /** Bound pull requests for the active session when `'sessionPr'` is enabled. */
+  sessionPrs?: readonly DaemonSessionPrInfo[];
+  /** Triggers a lightweight single-session status refresh for bound PRs. */
+  onRefreshSessionPrs?: () => void;
 }
 
 /**

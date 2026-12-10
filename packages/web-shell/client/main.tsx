@@ -445,6 +445,7 @@ export function StandaloneApp({
                       showMobileAccess: true,
                       items: [
                         'title',
+                        'sessionPr',
                         'environment',
                         'rightPanel',
                         'scheduledTasks',

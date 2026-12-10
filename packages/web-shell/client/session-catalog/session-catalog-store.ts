@@ -75,6 +75,7 @@ interface CatalogEntry {
   waiters: Waiter[];
   retryAt?: number;
   invalidated: boolean;
+  lastCommittedSeq?: number;
   pollTimer?: ReturnType<typeof setTimeout>;
   nextPollAt?: number;
   cleanupTimer?: ReturnType<typeof setTimeout>;
@@ -255,6 +256,7 @@ export class SessionCatalogStore {
     Set<() => void>
   >();
   private readonly workspacePageListeners = new Map<string, Set<() => void>>();
+  private commitSeq = 0;
   private activeRequests = 0;
   private activeBackgroundRequests = 0;
   private queueSequence = 0;
@@ -327,8 +329,8 @@ export class SessionCatalogStore {
 
   /**
    * Reads a session summary the catalog already holds, scheduling nothing.
-   * Prefers non-stale pages so a retained stale legacy page never shadows a
-   * freshly synced sidebar page.
+   * Prefers error-free pages ranked by last server/metadata commit sequence so
+   * an in-flight refresh marking entries stale never demotes a fresher page.
    */
   peekSessionSummary(
     sessionId: string,
@@ -336,7 +338,8 @@ export class SessionCatalogStore {
   ): DaemonSessionSummary | undefined {
     if (!workspaceCwd) return undefined;
     let summary: DaemonSessionSummary | undefined;
-    let bestFresh = false;
+    let bestHealthy = false;
+    let bestCommitSeq = -1;
     let updatedAt = -Infinity;
     for (const entry of this.entries.values()) {
       if (entry.query.workspaceCwd !== workspaceCwd) continue;
@@ -346,15 +349,20 @@ export class SessionCatalogStore {
           (!session.workspaceCwd || session.workspaceCwd === workspaceCwd),
       );
       if (!candidate) continue;
-      const candidateFresh = entry.snapshot.stale !== true;
+      const candidateHealthy = entry.snapshot.error === undefined;
+      const candidateCommitSeq = entry.lastCommittedSeq ?? 0;
       const candidateUpdatedAt = entry.snapshot.updatedAt ?? 0;
-      if (
+      const better =
         !summary ||
-        (candidateFresh && !bestFresh) ||
-        (candidateFresh === bestFresh && candidateUpdatedAt >= updatedAt)
-      ) {
+        (candidateHealthy && !bestHealthy) ||
+        (candidateHealthy === bestHealthy &&
+          (candidateCommitSeq > bestCommitSeq ||
+            (candidateCommitSeq === bestCommitSeq &&
+              candidateUpdatedAt >= updatedAt)));
+      if (better) {
         summary = candidate;
-        bestFresh = candidateFresh;
+        bestHealthy = candidateHealthy;
+        bestCommitSeq = candidateCommitSeq;
         updatedAt = candidateUpdatedAt;
       }
     }
@@ -674,6 +682,9 @@ export class SessionCatalogStore {
     sessionId: string,
     patch: Partial<Omit<DaemonSessionSummary, 'sessionId' | 'workspaceCwd'>>,
   ): void {
+    const notifiesSummaryMetadata =
+      'prs' in patch || 'prsUnreadable' in patch || 'displayName' in patch;
+    let notifiedAny = false;
     for (const entry of this.entries.values()) {
       if (entry.query.workspaceCwd !== workspaceCwd || !entry.snapshot.page) {
         continue;
@@ -690,16 +701,17 @@ export class SessionCatalogStore {
         return { ...session, ...patch };
       });
       if (!changed) continue;
-      const notifiesSummaryMetadata =
-        'prs' in patch || 'prsUnreadable' in patch || 'displayName' in patch;
-      this.setSnapshot(
-        entry,
-        {
-          ...entry.snapshot,
-          page: { ...entry.snapshot.page, sessions },
-        },
-        { notifyWorkspacePages: notifiesSummaryMetadata },
-      );
+      if (notifiesSummaryMetadata) {
+        entry.lastCommittedSeq = ++this.commitSeq;
+        notifiedAny = true;
+      }
+      this.setSnapshot(entry, {
+        ...entry.snapshot,
+        page: { ...entry.snapshot.page, sessions },
+      });
+    }
+    if (notifiedAny) {
+      this.notifyWorkspacePageListeners(workspaceCwd);
     }
   }
 
@@ -1209,6 +1221,7 @@ export class SessionCatalogStore {
       entry.acceptedRevision = stagedPage.revision;
       entry.invalidated = false;
       entry.retryAt = undefined;
+      entry.lastCommittedSeq = ++this.commitSeq;
       entry.snapshot = {
         page: this.applyPendingSessionTitlesToPage(
           staged.workspaceCwd,
@@ -1642,6 +1655,9 @@ export class SessionCatalogStore {
     );
     if (entry.snapshot === next) return;
     const pageChanged = entry.snapshot.page !== next.page;
+    if (options.notifyWorkspacePages === true && pageChanged) {
+      entry.lastCommittedSeq = ++this.commitSeq;
+    }
     entry.snapshot = next;
     for (const subscriber of entry.subscribers) subscriber.listener();
     if (options.notifyWorkspacePages === true && pageChanged) {

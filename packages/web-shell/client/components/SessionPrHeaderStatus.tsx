@@ -39,33 +39,40 @@ const ATTENTION_DOT_CLASS = {
   muted: styles.attentionDotMuted,
 } as const satisfies Record<PrAttentionTone, string>;
 
-const COMPACT_DOT_PRIORITY = {
+const ATTENTION_PRIORITY = {
   conflict: 0,
   ci: 1,
   unresolved_threads: 2,
   changes_requested: 3,
   ci_pending: 4,
   ready_to_merge: 5,
-  behind: 6,
-  merge_blocked: 7,
-  review_required: 8,
+  review_required: 6,
+  behind: 7,
+  merge_blocked: 8,
   approved: 9,
   comment: 10,
   remote: 11,
 } as const satisfies Record<PrAttentionSignalKind, number>;
 
-function selectCompactAttentionDot(
+function selectPrimaryAttentionItem(
   items: readonly PrAttentionDetailItem[],
-): { tone: PrAttentionTone; pulse: boolean } | undefined {
+): PrAttentionDetailItem | undefined {
   let chosen: PrAttentionDetailItem | undefined;
   for (const item of items) {
     if (
       !chosen ||
-      COMPACT_DOT_PRIORITY[item.kind] < COMPACT_DOT_PRIORITY[chosen.kind]
+      ATTENTION_PRIORITY[item.kind] < ATTENTION_PRIORITY[chosen.kind]
     ) {
       chosen = item;
     }
   }
+  return chosen;
+}
+
+function selectCompactAttentionDot(
+  items: readonly PrAttentionDetailItem[],
+): { tone: PrAttentionTone; pulse: boolean } | undefined {
+  const chosen = selectPrimaryAttentionItem(items);
   if (!chosen) return undefined;
   return {
     tone: chosen.tone,
@@ -133,7 +140,8 @@ export function SessionPrHeaderStatus({
   const attention = derivePrAttention(session.sessionId, latest);
   const stateLabel = sessionPrStateLabel(t, latest.state, attention.isDraft);
   const described = describePrAttention(attention, t);
-  const primaryLabel = described.items[0]?.label ?? stateLabel;
+  const primaryLabel =
+    selectPrimaryAttentionItem(described.items)?.label ?? stateLabel;
   const isTerminal =
     described.items.length === 0 &&
     (latest.state === 'merged' || latest.state === 'closed');

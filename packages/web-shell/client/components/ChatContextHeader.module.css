@@ -194,3 +194,13 @@ button.workspaceIcon {
     animation: none;
   }
 }
+
+@media (max-width: 420px) {
+  .header {
+    padding-inline: 4px 8px;
+  }
+
+  .actions {
+    gap: 2px;
+  }
+}

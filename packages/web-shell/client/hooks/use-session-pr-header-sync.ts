@@ -15,6 +15,7 @@ import {
 } from 'react';
 import type {
   DaemonClient,
+  DaemonSessionPrActivity,
   DaemonSessionPrInfo,
   DaemonSessionSummary,
 } from '@qwen-code/sdk/daemon';
@@ -24,11 +25,11 @@ import {
 } from '../session-catalog/session-catalog-store';
 import { canonicalSessionPrUrl } from '../utils/pr-command';
 
-export type SessionSummaryMergeSource = 'catalog' | 'status';
+export type SessionSummaryMergeSource = 'catalog' | 'status' | 'standalone';
 
-function prIdentityKey(pr: DaemonSessionPrInfo): string {
-  return `${pr.number}:${canonicalSessionPrUrl(pr.url)}`;
-}
+// Mirrors the daemon's SESSION_PR_LIST_LIMIT (session-list.ts / session-pr-bindings.ts)
+// so live-only status entries past the cap cannot re-append evicted bindings.
+const SESSION_PR_LIST_LIMIT = 10;
 
 function parseTimestampMs(value: string | undefined): number {
   if (!value) return -Infinity;
@@ -36,35 +37,68 @@ function parseTimestampMs(value: string | undefined): number {
   return Number.isFinite(parsed) ? parsed : -Infinity;
 }
 
-function prActivityFreshnessMs(pr: DaemonSessionPrInfo): number {
-  return Math.max(
-    parseTimestampMs(pr.activity?.observedAt),
-    parseTimestampMs(pr.activity?.commentsObservedAt),
-  );
-}
-
-function isTerminalPrState(state: DaemonSessionPrInfo['state']): boolean {
-  return state === 'merged' || state === 'closed';
+function mergePrActivity(
+  prev: DaemonSessionPrActivity | undefined,
+  next: DaemonSessionPrActivity | undefined,
+): { activity: DaemonSessionPrActivity | undefined; usedPrevBase: boolean } {
+  if (!prev) return { activity: next, usedPrevBase: false };
+  if (!next) return { activity: prev, usedPrevBase: true };
+  const prevObsMs = parseTimestampMs(prev.observedAt);
+  const nextObsMs = parseTimestampMs(next.observedAt);
+  const usedPrevBase = prevObsMs >= nextObsMs;
+  const base = usedPrevBase ? prev : next;
+  const other = usedPrevBase ? next : prev;
+  const baseCommentsMs = parseTimestampMs(base.commentsObservedAt);
+  const otherCommentsMs = parseTimestampMs(other.commentsObservedAt);
+  if (otherCommentsMs > baseCommentsMs) {
+    const nextActivity: DaemonSessionPrActivity = {
+      ...base,
+      commentsObservedAt: other.commentsObservedAt,
+    };
+    if (other.latestComment !== undefined) {
+      nextActivity.latestComment = other.latestComment;
+    } else {
+      delete nextActivity.latestComment;
+    }
+    return {
+      usedPrevBase,
+      activity: nextActivity,
+    };
+  }
+  return { activity: base, usedPrevBase };
 }
 
 function mergeSingleStatusPr(
   prev: DaemonSessionPrInfo,
   next: DaemonSessionPrInfo,
 ): DaemonSessionPrInfo {
-  const prevMs = prActivityFreshnessMs(prev);
-  const nextMs = prActivityFreshnessMs(next);
-  const preferPrevActivity =
-    Boolean(prev.activity) && (!next.activity || prevMs > nextMs);
+  const prevObsMs = parseTimestampMs(prev.activity?.observedAt);
+  const nextObsMs = parseTimestampMs(next.activity?.observedAt);
+  // Same-number rebind to another repository: a frozen /status response still
+  // pointing at the replaced URL must not overwrite the catalog's rebound PR
+  // unless /status carries a provably newer activity stamp.
+  if (canonicalSessionPrUrl(prev.url) !== canonicalSessionPrUrl(next.url)) {
+    return prev.activity && next.activity && nextObsMs > prevObsMs
+      ? next
+      : prev;
+  }
+  const { activity, usedPrevBase } = mergePrActivity(
+    prev.activity,
+    next.activity,
+  );
+  // A merged PR cannot reopen on GitHub; a closed PR reopens only when both
+  // sides carry observedAt stamps and /status is strictly newer.
   const state =
-    isTerminalPrState(prev.state) &&
-    next.state === 'open' &&
-    (!next.activity || prevMs >= nextMs)
+    (prev.state === 'merged' && next.state === 'open') ||
+    (prev.state === 'closed' &&
+      next.state === 'open' &&
+      (!next.activity || !prev.activity || prevObsMs >= nextObsMs))
       ? prev.state
       : (next.state ?? prev.state);
-  const activity = preferPrevActivity
-    ? prev.activity
-    : (next.activity ?? prev.activity);
-  const issues = preferPrevActivity
+  const source = usedPrevBase
+    ? (prev.source ?? next.source)
+    : (next.source ?? prev.source);
+  const issues = usedPrevBase
     ? (prev.issues ?? next.issues)
     : (next.issues ?? prev.issues);
   return {
@@ -72,14 +106,15 @@ function mergeSingleStatusPr(
     ...next,
     ...(state !== undefined ? { state } : {}),
     ...(activity !== undefined ? { activity } : {}),
+    ...(source !== undefined ? { source } : {}),
     ...(issues !== undefined ? { issues } : {}),
   };
 }
 
 /**
  * Merges `GET /session/:id/status` PR bindings without letting a daemon whose
- * live bridge entry is frozen at bind-time regress newer sidecar snapshots or
- * drop shell-hook bindings already observed through the session catalog.
+ * live bridge entry is frozen at bind-time regress newer sidecar snapshots,
+ * duplicate same-number rebinds, or re-append evicted bindings past the cap.
  */
 function mergeNonRegressingStatusPrs(
   prevPrs: readonly DaemonSessionPrInfo[] | undefined,
@@ -91,22 +126,22 @@ function mergeNonRegressingStatusPrs(
   if (!nextPrs || nextPrs.length === 0) {
     return [...prevPrs];
   }
-  const nextByKey = new Map(nextPrs.map((pr) => [prIdentityKey(pr), pr]));
-  const seen = new Set<string>();
+  const nextByNumber = new Map(nextPrs.map((pr) => [pr.number, pr]));
+  const seen = new Set<number>();
   const merged: DaemonSessionPrInfo[] = [];
   for (const prev of prevPrs) {
-    const key = prIdentityKey(prev);
-    const next = nextByKey.get(key);
-    seen.add(key);
+    const next = nextByNumber.get(prev.number);
+    seen.add(prev.number);
     merged.push(next ? mergeSingleStatusPr(prev, next) : prev);
   }
-  for (const next of nextPrs) {
-    const key = prIdentityKey(next);
-    if (seen.has(key)) continue;
-    seen.add(key);
-    merged.push(next);
+  if (prevPrs.length < SESSION_PR_LIST_LIMIT) {
+    for (const next of nextPrs) {
+      if (seen.has(next.number)) continue;
+      seen.add(next.number);
+      merged.push(next);
+    }
   }
-  return merged;
+  return merged.slice(-SESSION_PR_LIST_LIMIT);
 }
 
 function sameOptionalValue(left: unknown, right: unknown): boolean {
@@ -137,14 +172,19 @@ export function mergeSessionSummary(
   const prs =
     source === 'status'
       ? mergeNonRegressingStatusPrs(prev.prs, next.prs)
-      : next.prs;
+      : next.prs === undefined
+        ? prev.prs
+        : next.prs;
   const prsUnreadable =
     source === 'status'
       ? (next.prsUnreadable ??
         (prs && prs.length > 0 ? undefined : prev.prsUnreadable))
-      : next.prsUnreadable;
-  const worktree = next.worktree ?? prev.worktree;
-  const branch = next.branch ?? prev.branch;
+      : (next.prsUnreadable ??
+        (next.prs !== undefined ? undefined : prev.prsUnreadable));
+  const worktree =
+    source === 'catalog' ? (next.worktree ?? prev.worktree) : next.worktree;
+  const branch =
+    source === 'catalog' ? (next.branch ?? prev.branch) : next.branch;
   const displayName = next.displayName ?? prev.displayName;
   const merged: DaemonSessionSummary = {
     ...prev,
@@ -281,7 +321,7 @@ export function useSessionPrHeaderSync({
           setWorktreeResolvedSessionId(sessionId);
           setSessionStatusDisplayName((prev) => summary.displayName ?? prev);
           setCurrentSessionSummary((prev) =>
-            mergeSessionSummary(prev, summary, 'status'),
+            mergeSessionSummary(prev, summary, 'standalone'),
           );
         })
         .catch(() => undefined);

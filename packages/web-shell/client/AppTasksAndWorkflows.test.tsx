@@ -1557,6 +1557,7 @@ describe('App session callbacks', () => {
         workspaceCwd: '/tmp/project',
         items: [
           'title',
+          'sessionPr',
           'environment',
           'rightPanel',
           'scheduledTasks',
@@ -1574,6 +1575,79 @@ describe('App session callbacks', () => {
     expect(testState.latestChatEditorProps?.visibleToolbarActions).toContain(
       'gitBranch',
     );
+  });
+
+  it('honours header.items sessionPr gating for built-in and custom chat headers', async () => {
+    const boundPr = {
+      number: 314,
+      url: 'https://github.com/example/repo/pull/314',
+      state: 'open' as const,
+    };
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      displayName: 'Session One',
+      prs: [
+        {
+          number: 999,
+          url: 'javascript:alert(1)',
+          state: 'open' as const,
+        },
+        boundPr,
+      ],
+    });
+
+    // Host header.items omitting `sessionPr` hides the built-in PR entry even
+    // when the sidebar is disabled.
+    const { container, unmount } = renderApp({
+      sidebar: false,
+      header: { items: ['title'] },
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-web-shell-session-pr-summary]'),
+    ).toBeNull();
+    unmount();
+
+    // Host header.items including `sessionPr` renders the built-in trigger when
+    // the sidebar is disabled.
+    const enabled = renderApp({
+      sidebar: false,
+      header: { items: ['title', 'sessionPr'] },
+    });
+    await flush();
+    expect(
+      enabled.container.querySelector('[data-web-shell-session-pr-summary]'),
+    ).not.toBeNull();
+    enabled.unmount();
+
+    // Custom renderChatHeader receives sessionPrs and onRefreshSessionPrs only
+    // when `sessionPr` is enabled in header.items.
+    const renderChatHeader = vi.fn(() => <header>Custom</header>);
+    const custom = renderApp({
+      header: { items: ['title', 'sessionPr'] },
+      renderChatHeader,
+    });
+    await flush();
+    const info = renderChatHeader.mock.lastCall?.[0] as
+      | ChatHeaderRenderInfo
+      | undefined;
+    expect(info?.sessionPrs).toEqual([boundPr]);
+    expect(typeof info?.onRefreshSessionPrs).toBe('function');
+    custom.unmount();
+
+    renderChatHeader.mockClear();
+    const customExcluded = renderApp({
+      header: { items: ['title'] },
+      renderChatHeader,
+    });
+    await flush();
+    const excludedInfo = renderChatHeader.mock.lastCall?.[0] as
+      | ChatHeaderRenderInfo
+      | undefined;
+    expect(excludedInfo?.sessionPrs).toBeUndefined();
+    expect(excludedInfo?.onRefreshSessionPrs).toBeUndefined();
+    customExcluded.unmount();
   });
 
   it('exposes token usage to a custom chat header', async () => {

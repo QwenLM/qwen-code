@@ -245,14 +245,19 @@ test('renders a single-row compact PR action button on touch with zero extra hea
   await scroller.evaluate((element) => {
     element.scrollTop = element.scrollHeight;
   });
-  await expect(sheet.locator('[data-web-shell-session-id-copy]')).toBeVisible();
+  await expect
+    .poll(async () => scroller.evaluate((element) => element.scrollTop))
+    .toBeGreaterThanOrEqual(0);
+  const copyButton = sheet.locator('[data-web-shell-session-id-copy]');
+  await expect(copyButton).toBeVisible();
+  await expect(copyButton).toBeInViewport();
 
   await sheet.getByRole('button', { name: /^close$/i }).tap();
   await expect(sheet).toHaveCount(0);
   await expect(summary).toBeFocused();
 });
 
-test('keeps single-row compact PR action at 320px and hands off cleanly to desktop sidebar/collapsed rules @smoke', async ({
+test('keeps single-row compact PR action and readable title at 320px and hands off cleanly to desktop sidebar/collapsed rules @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 740 });
@@ -291,11 +296,17 @@ test('keeps single-row compact PR action at 320px and hands off cleanly to deskt
     const header = document
       .querySelector('[data-testid="chat-context-header"]')!
       .getBoundingClientRect();
+    const title = document
+      .querySelector(
+        '[data-testid="chat-context-header"] [class*="primaryContent"]',
+      )!
+      .getBoundingClientRect();
     const prAction = document
       .querySelector('[data-web-shell-session-pr-summary]')!
       .getBoundingClientRect();
     return {
       headerHeight: header.height,
+      titleWidth: title.width,
       prLeft: prAction.left,
       prRight: prAction.right,
       scrollWidth: Math.max(
@@ -305,6 +316,7 @@ test('keeps single-row compact PR action at 320px and hands off cleanly to deskt
     };
   });
   expect(narrowMetrics.headerHeight).toBeLessThanOrEqual(56);
+  expect(narrowMetrics.titleWidth).toBeGreaterThanOrEqual(30);
   expect(narrowMetrics.prLeft).toBeGreaterThanOrEqual(0);
   expect(narrowMetrics.prRight).toBeLessThanOrEqual(320);
   expect(narrowMetrics.scrollWidth).toBe(320);
@@ -353,6 +365,33 @@ test('keeps the exact same single-row compact header height whether or not a PR 
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 740 });
+  const baseURL = String(testInfo.project.use.baseURL);
+
+  // First measure a PR-bound session at 320 px.
+  await openSession(
+    page,
+    baseURL,
+    'session-pr-header-with-pr',
+    'A session with a PR keeps the same single-row header height',
+    [
+      {
+        number: 202,
+        url: 'https://github.com/example/repo/pull/202',
+        state: 'open',
+      },
+    ],
+  );
+  await expect(
+    page.locator('[data-web-shell-session-pr-summary]'),
+  ).toBeVisible();
+  const heightWithPr = await page.evaluate(
+    () =>
+      document
+        .querySelector('[data-testid="chat-context-header"]')!
+        .getBoundingClientRect().height,
+  );
+
+  // Then measure a no-PR session at the same 320 px viewport and compare directly.
   const sessionId = 'session-pr-header-none';
   const statusLoaded = page.waitForResponse(
     (response) =>
@@ -361,7 +400,7 @@ test('keeps the exact same single-row compact header height whether or not a PR 
   );
   await openSession(
     page,
-    String(testInfo.project.use.baseURL),
+    baseURL,
     sessionId,
     'A session without a PR has an unchanged header',
     [],
@@ -401,6 +440,7 @@ test('keeps the exact same single-row compact header height whether or not a PR 
     };
   });
   expect(lineMetrics.headerHeight).toBeLessThanOrEqual(56);
+  expect(heightWithPr).toBe(lineMetrics.headerHeight);
   expect(
     Math.abs(lineMetrics.hamburgerCenterY - lineMetrics.workspaceCenterY),
   ).toBeLessThan(2);

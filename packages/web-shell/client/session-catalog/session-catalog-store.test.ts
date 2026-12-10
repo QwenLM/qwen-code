@@ -600,8 +600,41 @@ describe('SessionCatalogStore', () => {
         (store.getSnapshot(freshTarget).updatedAt ?? 0),
     ).toBe(true);
     expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(99);
+
+    // An in-flight background invalidation marks entries stale without an error
+    // and must not demote the most recently committed page (#99) back to an older
+    // page (#88) during the request window.
+    const pendingRefresh = deferred<DaemonSessionListPage>();
+    legacy.mockReturnValueOnce(pendingRefresh.promise);
+    store.invalidateWorkspace('/work', { background: true });
+    expect(store.getSnapshot(freshTarget).stale).toBe(true);
+    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(99);
+    pendingRefresh.resolve(page('s1'));
+    await flushMicrotasks();
+
     unsubStale();
     unsubFresh();
+
+    // patchSession notifies workspace page listeners once per metadata patch
+    // (prs, prsUnreadable, displayName), and never for unrelated fields.
+    const callsBeforePatch = pageListener.mock.calls.length;
+    store.patchSession('/work', 's1', { isArchived: true });
+    expect(pageListener).toHaveBeenCalledTimes(callsBeforePatch);
+    store.patchSession('/work', 's1', {
+      prs: [
+        {
+          number: 101,
+          url: 'https://github.com/example/repo/pull/101',
+          state: 'open',
+        },
+      ],
+    });
+    expect(pageListener).toHaveBeenCalledTimes(callsBeforePatch + 1);
+    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(101);
+    store.patchSession('/work', 's1', { prsUnreadable: true });
+    expect(pageListener).toHaveBeenCalledTimes(callsBeforePatch + 2);
+    store.patchSession('/work', 's1', { displayName: 'Renamed via patch' });
+    expect(pageListener).toHaveBeenCalledTimes(callsBeforePatch + 3);
 
     // Coordinated commitWorkspaceRefresh must notify listeners once.
     const callsBeforeCommit = pageListener.mock.calls.length;
@@ -621,9 +654,7 @@ describe('SessionCatalogStore', () => {
         },
       ],
     });
-    const staged = await store.stageWorkspaceRefresh('/work', {
-      background: true,
-    });
+    const staged = await store.stageWorkspaceRefresh('/work');
     expect(store.commitWorkspaceRefresh(staged)).toBe(true);
     expect(pageListener).toHaveBeenCalledTimes(callsBeforeCommit + 1);
     expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(100);

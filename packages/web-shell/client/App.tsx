@@ -308,8 +308,10 @@ import {
   resolveHeaderPrSession,
   SessionPrHeaderStatus,
 } from './components/SessionPrHeaderStatus';
+import { openableSessionPrs } from './components/SessionPrBadge';
 import {
   mergeSessionSummary,
+  type SessionSummaryMergeSource,
   useSessionPrHeaderSync,
 } from './hooks/use-session-pr-header-sync';
 import { WelcomeHeader } from './components/WelcomeHeader';
@@ -2059,6 +2061,7 @@ const EMPTY_ADDITIONAL_SLASH_COMMANDS: readonly CommandInfo[] = [];
 const DEFAULT_CHAT_MAX_WIDTH = 1000;
 const DEFAULT_CHAT_HEADER_ITEMS: readonly WebShellChatHeaderItem[] = [
   'title',
+  'sessionPr',
   'environment',
   'rightPanel',
   'scheduledTasks',
@@ -4134,6 +4137,7 @@ export function App({
   const chatHeaderEnabled =
     chatHeaderItems.length > 0 && Boolean(header || renderChatHeader);
   const titleHeaderItemVisible = chatHeaderItems.includes('title');
+  const sessionPrHeaderItemVisible = chatHeaderItems.includes('sessionPr');
   const environmentHeaderItemVisible = chatHeaderItems.includes('environment');
   const rightPanelHeaderItemVisible = chatHeaderItems.includes('rightPanel');
   const scheduledTasksHeaderItemVisible =
@@ -5358,13 +5362,14 @@ export function App({
     const applyStatusSummary = (
       summary: DaemonSessionSummary,
       withWorktree: boolean,
+      source: SessionSummaryMergeSource = 'status',
     ) => {
       setSessionWorktree(withWorktree ? summary.worktree : undefined);
       setSessionBranch(withWorktree ? summary.branch : undefined);
       setWorktreeResolvedSessionId(sid);
       setSessionStatusDisplayName((prev) => summary.displayName ?? prev);
       setCurrentSessionSummary((prev) =>
-        mergeSessionSummary(prev, summary, 'status'),
+        mergeSessionSummary(prev, summary, source),
       );
     };
     if (connection.sessionContext?.kind === 'standalone') {
@@ -5372,7 +5377,7 @@ export function App({
         .getStandaloneSession(sid)
         .then((summary) => {
           if ('state' in summary || !isCurrentRequest()) return;
-          applyStatusSummary(summary, false);
+          applyStatusSummary(summary, false, 'standalone');
         })
         .catch(() => undefined);
       return;
@@ -27270,14 +27275,17 @@ export function App({
     sidebarOptions.enabled &&
     !sidebarCollapsedEffective &&
     sidebarPage === 'home';
-  const headerPrSession =
-    mainView === 'chat' && !isChatEmptyState && !sessionSidebarVisible
+  const activeHeaderPrSession =
+    mainView === 'chat' && !isChatEmptyState && sessionPrHeaderItemVisible
       ? resolveHeaderPrSession(
           currentSessionSummary,
           connection.sessionId,
           sessionHasActivePrompt,
         )
       : undefined;
+  const headerPrSession = sessionSidebarVisible
+    ? undefined
+    : activeHeaderPrSession;
   const headerPrLabel = sessionDisplayName ?? t('session.new');
   const hasLeadingQrAction = showMobileAccess && workspaceContextActive;
 
@@ -28383,6 +28391,14 @@ export function App({
                           showMobileAccess && workspaceContextActive
                             ? handleOpenLocalControlSettings
                             : undefined,
+                        ...(activeHeaderPrSession
+                          ? {
+                              sessionPrs: openableSessionPrs(
+                                activeHeaderPrSession.prs ?? [],
+                              ),
+                              onRefreshSessionPrs: refreshCurrentSessionStatus,
+                            }
+                          : {}),
                       })}
                     </div>
                   ) : (

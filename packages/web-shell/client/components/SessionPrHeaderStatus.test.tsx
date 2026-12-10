@@ -15,7 +15,10 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../i18n';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { resetPrAttentionAckForTests } from '../utils/prAttention';
-import { SessionPrHeaderStatus } from './SessionPrHeaderStatus';
+import {
+  resolveHeaderPrSession,
+  SessionPrHeaderStatus,
+} from './SessionPrHeaderStatus';
 
 vi.mock('../hooks/useExternalLinkOpener', () => ({
   useExternalLinkOpener: () => () => false,
@@ -183,6 +186,8 @@ describe('SessionPrHeaderStatus', () => {
 
     expect(trigger.classList.contains('host-header-action')).toBe(true);
     expect(trigger.textContent).toBe('');
+    expect(trigger.querySelector('svg')).not.toBeNull();
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(trigger.querySelector('[data-pr-summary-status]')).toBeNull();
     expect(trigger.getAttribute('aria-label')).toContain('#42');
     expect(trigger.getAttribute('aria-label')).toContain('Merge conflict');
@@ -197,6 +202,7 @@ describe('SessionPrHeaderStatus', () => {
     act(() => trigger.click());
 
     expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
     expect(
       portalRoot.querySelector('[data-web-shell-session-details-content]'),
     ).toBeNull();
@@ -218,7 +224,110 @@ describe('SessionPrHeaderStatus', () => {
     });
 
     expect(onOpen).toHaveBeenCalledTimes(1);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it('ranks merge blockers and review feedback ahead of approved and pending CI in the desktop pill primary label', () => {
+    const { container, rerender } = renderStatus({
+      compact: false,
+      session: makeSession([
+        makePr(52, {
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'a'.repeat(40),
+            mergeable: 'mergeable',
+            mergeStateStatus: 'behind',
+            reviewDecision: 'approved',
+          },
+        }),
+      ]),
+    });
+    expect(
+      container.querySelector('[data-pr-summary-status]')?.textContent,
+    ).toBe('Branch behind base');
+
+    rerender({
+      compact: false,
+      session: makeSession([
+        makePr(53, {
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'b'.repeat(40),
+            mergeable: 'mergeable',
+            mergeStateStatus: 'blocked',
+            reviewDecision: 'approved',
+          },
+        }),
+      ]),
+    });
+    expect(
+      container.querySelector('[data-pr-summary-status]')?.textContent,
+    ).toBe('Blocked by merge rules');
+
+    rerender({
+      compact: false,
+      session: makeSession([
+        makePr(54, {
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'c'.repeat(40),
+            mergeable: 'mergeable',
+            checks: 'pending',
+            unresolvedReviewThreads: 2,
+          },
+        }),
+      ]),
+    });
+    expect(
+      container.querySelector('[data-pr-summary-status]')?.textContent,
+    ).toBe('2 unresolved review threads');
+
+    rerender({
+      compact: false,
+      session: makeSession([
+        makePr(55, {
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'd'.repeat(40),
+            mergeable: 'mergeable',
+            checks: 'pending',
+            reviewDecision: 'changes_requested',
+          },
+        }),
+      ]),
+    });
+    expect(
+      container.querySelector('[data-pr-summary-status]')?.textContent,
+    ).toBe('Changes requested');
+  });
+
+  it('guards resolveHeaderPrSession against mismatched session ids, missing openable PRs, and propagates active prompts', () => {
+    const session = makeSession([makePr(60)]);
+    expect(
+      resolveHeaderPrSession(session, 'other-session', false),
+    ).toBeUndefined();
+    expect(resolveHeaderPrSession(session, undefined, false)).toBeUndefined();
+    expect(
+      resolveHeaderPrSession(makeSession([]), session.sessionId, false),
+    ).toBeUndefined();
+    expect(
+      resolveHeaderPrSession(
+        makeSession([makePr(61, { url: 'javascript:alert(1)' })]),
+        session.sessionId,
+        false,
+      ),
+    ).toBeUndefined();
+    expect(resolveHeaderPrSession(session, session.sessionId, false)).toBe(
+      session,
+    );
+    expect(
+      resolveHeaderPrSession(session, session.sessionId, true)?.hasActivePrompt,
+    ).toBe(true);
   });
 
   it('prioritizes compact attention dot semantics across warning, pending CI, ready, blocked, info, and terminal states', () => {
