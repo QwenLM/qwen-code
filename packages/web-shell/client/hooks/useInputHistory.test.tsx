@@ -844,4 +844,105 @@ it('preserves metadata for a prompt whose text is __proto__', () => {
   const stored = JSON.parse(localStorage.getItem('workspace:meta')!);
   expect(Object.keys(stored).sort()).toEqual(['__proto__', 'another prompt']);
   expect(stored['__proto__'].count).toBe(2);
+
+  // Removing an unrelated prompt must preserve `__proto__` metadata and
+  // Object.prototype keys like `constructor` / `toString` must never collide.
+  act(() => {
+    expect(history.remove('another prompt')).toBe(true);
+    history.push('constructor');
+    history.push('toString');
+  });
+  const afterRemove = JSON.parse(localStorage.getItem('workspace:meta')!);
+  expect(Object.keys(afterRemove).sort()).toEqual([
+    '__proto__',
+    'constructor',
+    'toString',
+  ]);
+  expect(afterRemove['__proto__'].count).toBe(2);
+  expect(afterRemove['constructor'].count).toBe(1);
+  expect(afterRemove['toString'].count).toBe(1);
+
+  // Even when localStorage is unavailable (in-memory fallback), `remove` +
+  // `push('__proto__')` keeps the own property instead of mutating prototype.
+  const setItemSpy = vi
+    .spyOn(Storage.prototype, 'setItem')
+    .mockImplementation(() => {
+      throw new Error('QuotaExceededError');
+    });
+  try {
+    act(() => {
+      history.push('__proto__');
+      history.remove('toString');
+    });
+    expect(
+      history.getItems().find((entry) => entry.text === '__proto__')?.count,
+    ).toBe(3);
+  } finally {
+    setItemSpy.mockRestore();
+  }
+});
+
+it('does not leak Object.prototype methods into metadata when pruning legacy entries named toString or constructor', () => {
+  // Legacy v1 string[] with 100 entries and no :meta sidecar yet; the 101st
+  // push triggers pruneEntriesWithMeta with the map returned by recordMetaUsage.
+  const legacy = [
+    ...Array.from({ length: 98 }, (_, i) => `legacy-${i}`),
+    'toString',
+    'constructor',
+  ];
+  localStorage.setItem('workspace-proto', JSON.stringify(legacy));
+  render('workspace-proto');
+  act(() => {
+    history.push('overflow-101');
+  });
+  const stored = JSON.parse(localStorage.getItem('workspace-proto:meta')!);
+  expect(Object.keys(stored)).toEqual(['overflow-101']);
+  expect(history.getItems().find((entry) => entry.text === 'toString')).toEqual(
+    {
+      text: 'toString',
+      count: 1,
+      lastUsedAt: 0,
+    },
+  );
+});
+
+it('preserves __proto__ metadata across >100-entry pruning and remote sync', () => {
+  // 1) Pin pruneEntriesWithMeta: two __proto__ pushes survive 100 subsequent one-offs.
+  render('workspace-proto-prune');
+  act(() => {
+    history.push('__proto__');
+    history.push('__proto__');
+    for (let i = 0; i < 100; i++) {
+      history.push(`oneoff-${i}`);
+    }
+  });
+  const prunedMeta = JSON.parse(
+    localStorage.getItem('workspace-proto-prune:meta')!,
+  );
+  expect(Object.prototype.hasOwnProperty.call(prunedMeta, '__proto__')).toBe(
+    true,
+  );
+  expect(prunedMeta['__proto__'].count).toBe(2);
+
+  // 2) Pin applyRemoteEntries: __proto__ metadata survives a remote snapshot merge.
+  render('workspace-proto-sync', undefined, true);
+  act(() => {
+    history.push('__proto__');
+    history.push('__proto__');
+    history.push('other prompt');
+  });
+  expect(
+    history.applyRemoteEntries(
+      ['__proto__', 'other prompt', 'new remote'],
+      undefined,
+      'rev-proto-1',
+    ),
+  ).toBe(true);
+  const syncedMeta = JSON.parse(
+    localStorage.getItem('workspace-proto-sync:meta')!,
+  );
+  expect(Object.prototype.hasOwnProperty.call(syncedMeta, '__proto__')).toBe(
+    true,
+  );
+  expect(syncedMeta['__proto__'].count).toBe(2);
 });

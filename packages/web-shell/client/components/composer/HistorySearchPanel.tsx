@@ -80,7 +80,7 @@ export function HistorySearchPanel({
 
   const items: readonly RankedInputHistoryMatch[] =
     searchItems ??
-    searchMatches.map((text) => ({
+    Array.from(new Set(searchMatches)).map((text) => ({
       item: { text, count: 1, lastUsedAt: 0 },
       section: 'recent',
     }));

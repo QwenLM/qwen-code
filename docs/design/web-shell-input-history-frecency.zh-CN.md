@@ -131,7 +131,7 @@ export interface RankedInputHistoryMatch {
   - 保留 `${storageKey}` 为纯 `string[]`，完整兼容既有浏览器数据、测试及严格时间顺序的 `navigateUp`/`navigateDown` 回溯。
   - 在 `${storageKey}:meta` 中旁存 `Record<string, { count, lastUsedAt, pinned?, pinnedAt? }>`，随 `push`、`pushInputHistoryEntry`、`setPinned`、`remove` 与 `applyRemoteEntries` 同步维护。由于键就是 prompt 原文，这些映射使用 null 原型，确保名为 `__proto__` 的 prompt 保持为自有属性，而不会触发原型 setter 并在下次写入时被丢弃。
   - `applyRemoteEntries(..., remoteItems?)` 在收到 `remoteItems` 时合并权威服务端元数据（对仍在 pending 中的本地提交保留更高本地计数），并且在文本序列未变但元数据（`count`、`pinned`、`pinnedAt`）变化时同样返回 `true`，保证已打开的历史面板即时刷新。
-  - 本地乐观执行 `setPinned` 与 `remove` 时递增 `mutationVersionRef`，防止在途的旧 `GET` 响应覆写刚完成的操作；当 `PATCH`/`DELETE` 返回且期间无更新的本地变更时，用权威快照收敛并刷新 `ETag`。
+  - 本地乐观执行 `setPinned` 与 `remove` 时递增 `mutationVersionRef`，防止在途的旧 `GET` 响应覆写刚完成的操作；远端 `PATCH`/`DELETE` 按点击顺序 FIFO 串行发出，写队列在途期间到达的 `prompt` `GET` 同步推迟到写队列排空后再执行，且 `PATCH`/`DELETE` 的瞬时网络错误经 `/health` 探测而不直接锁死会话操作；当 `PATCH`/`DELETE` 返回且期间无更新的本地变更时，用权威快照收敛并刷新 `ETag`。
 - **Composer 集成（`packages/web-shell/client/hooks/useComposerCore.ts`）**：
   - 在保留 `searchMatches: string[]` 的前提下，扩展 `SearchState` 增加 `searchItems: RankedInputHistoryMatch[]`、`canManageHistory: boolean`（`!shellMode`）、`toggleHistoryPin` 与 `deleteHistoryEntry`。
   - 在 `handleSearchKeyDown` 中补充 `ArrowUp`/`ArrowDown` 循环上下选择，与现有 `Ctrl+R`、`Tab`、`Enter`、`Escape` 共存。

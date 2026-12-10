@@ -163,17 +163,25 @@ function sanitizeMetaEntry(raw: unknown): InputHistoryEntryMeta | null {
   };
 }
 
+function emptyMetaMap(): InputHistoryMetaMap {
+  return Object.create(null) as InputHistoryMetaMap;
+}
+
+function cloneMetaMap(meta: InputHistoryMetaMap): InputHistoryMetaMap {
+  return Object.assign(emptyMetaMap(), meta);
+}
+
 function readMeta(storageKey: string): InputHistoryMetaMap | null {
   try {
     const raw = localStorage.getItem(getMetaStorageKey(storageKey));
-    if (!raw) return {};
+    if (!raw) return emptyMetaMap();
     const parsed: unknown = JSON.parse(raw);
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-      return {};
+      return emptyMetaMap();
     }
-    // Prompt text is the key, so a prompt named `__proto__` must stay an own
-    // property instead of invoking the prototype setter.
-    const out = Object.create(null) as InputHistoryMetaMap;
+    // Prompt text is the key, so prototype names (`__proto__`, `toString`,
+    // `constructor`) must stay own properties on a null-prototype map.
+    const out = emptyMetaMap();
     for (const [key, value] of Object.entries(
       parsed as Record<string, unknown>,
     )) {
@@ -318,8 +326,9 @@ function pruneEntriesWithMeta(
     }
   }
 
-  const nextMeta = Object.create(null) as InputHistoryMetaMap;
+  const nextMeta = emptyMetaMap();
   for (const item of prunedItems) {
+    if (!Object.prototype.hasOwnProperty.call(meta, item.text)) continue;
     const existing = meta[item.text];
     if (existing) {
       nextMeta[item.text] = {
@@ -453,18 +462,19 @@ function recordMetaUsage(
   if (trimmed.length === 0 || trimmed.length > MAX_INPUT_HISTORY_ENTRY_CHARS) {
     return meta;
   }
-  const previous = meta[trimmed];
-  return {
-    ...meta,
-    [trimmed]: {
-      count: (previous?.count ?? 0) + 1,
-      lastUsedAt: now,
-      ...(previous?.pinned ? { pinned: true } : {}),
-      ...(previous?.pinned && previous.pinnedAt !== undefined
-        ? { pinnedAt: previous.pinnedAt }
-        : {}),
-    },
+  const previous = Object.prototype.hasOwnProperty.call(meta, trimmed)
+    ? meta[trimmed]
+    : undefined;
+  const next = cloneMetaMap(meta);
+  next[trimmed] = {
+    count: (previous?.count ?? 0) + 1,
+    lastUsedAt: now,
+    ...(previous?.pinned ? { pinned: true } : {}),
+    ...(previous?.pinned && previous.pinnedAt !== undefined
+      ? { pinnedAt: previous.pinnedAt }
+      : {}),
   };
+  return next;
 }
 
 export function pushInputHistoryEntry(
@@ -475,7 +485,7 @@ export function pushInputHistoryEntry(
 ): void {
   const history = loadHistory(storageKey, fallbackStorageKey) ?? [];
   const meta = recordMetaUsage(
-    loadMeta(storageKey, fallbackStorageKey) ?? {},
+    loadMeta(storageKey, fallbackStorageKey) ?? emptyMetaMap(),
     text,
     now,
   );
@@ -507,14 +517,15 @@ export function useInputHistory(
   storageKeyRef.current = storageKey;
   fallbackStorageKeyRef.current = fallbackStorageKey;
   const historyRef = useRef<string[]>([]);
-  const metaRef = useRef<InputHistoryMetaMap>({});
+  const metaRef = useRef<InputHistoryMetaMap>(emptyMetaMap());
   const historyLoadedRef = useRef(false);
   const unsavedHistoryRef = useRef(false);
   const pendingRemoteEntriesRef = useRef<PendingRemoteEntry[]>([]);
   const remoteSourceRef = useRef<Set<string> | null>(null);
   if (!historyLoadedRef.current) {
     historyRef.current = loadHistory(storageKey, fallbackStorageKey) ?? [];
-    metaRef.current = loadMeta(storageKey, fallbackStorageKey) ?? {};
+    metaRef.current =
+      loadMeta(storageKey, fallbackStorageKey) ?? emptyMetaMap();
     pendingRemoteEntriesRef.current = loadPendingRemoteHistory(storageKey);
     remoteSourceRef.current = loadRemoteSource(storageKey);
     historyLoadedRef.current = true;
@@ -537,7 +548,8 @@ export function useInputHistory(
     loadedStorageKeyRef.current = storageKey;
     loadedFallbackStorageKeyRef.current = fallbackStorageKey;
     historyRef.current = loadHistory(storageKey, fallbackStorageKey) ?? [];
-    metaRef.current = loadMeta(storageKey, fallbackStorageKey) ?? {};
+    metaRef.current =
+      loadMeta(storageKey, fallbackStorageKey) ?? emptyMetaMap();
     unsavedHistoryRef.current = false;
     indexRef.current = -1;
     draftRef.current = '';
@@ -650,11 +662,13 @@ export function useInputHistory(
       }
       const h = readCurrentHistory().slice();
       const currentMeta = readCurrentMeta();
-      const existing = currentMeta[trimmed];
-      const nextMeta = Object.assign(
-        Object.create(null) as InputHistoryMetaMap,
+      const existing = Object.prototype.hasOwnProperty.call(
         currentMeta,
-      );
+        trimmed,
+      )
+        ? currentMeta[trimmed]
+        : undefined;
+      const nextMeta = cloneMetaMap(currentMeta);
 
       if (pinned) {
         nextMeta[trimmed] = {
@@ -705,7 +719,7 @@ export function useInputHistory(
       }
 
       mutationVersionRef.current++;
-      const nextMeta: InputHistoryMetaMap = { ...currentMeta };
+      const nextMeta = cloneMetaMap(currentMeta);
       delete nextMeta[trimmed];
 
       if (pendingRemoteEntriesRef.current.length > 0) {
@@ -861,7 +875,7 @@ export function useInputHistory(
       // Build authoritative metadata map for retained entries.
       const pendingTextSet = new Set(pending.map((entry) => entry.text));
       const mergedTrimmedSet = new Set(merged.map((entry) => entry.trim()));
-      const nextMeta = Object.create(null) as InputHistoryMetaMap;
+      const nextMeta = emptyMetaMap();
       if (remoteItems) {
         for (const text of mergedTrimmedSet) {
           const remoteItem = remoteMetaByText.get(text);

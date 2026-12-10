@@ -302,7 +302,7 @@ export function rankInputHistoryMatches(
   }
 
   const normalizedQuery = trimmedQuery.toLowerCase();
-  const tokens = normalizedQuery.split(/\s+/).filter(Boolean);
+  const tokens = [...new Set(normalizedQuery.split(/\s+/).filter(Boolean))];
   const matched: Array<{
     item: InputHistoryItem;
     index: number;

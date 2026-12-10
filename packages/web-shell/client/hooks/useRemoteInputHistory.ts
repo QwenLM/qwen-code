@@ -93,7 +93,18 @@ export function useRemoteInputHistory({
     shell?: { targetKey: string; targetVersion: number };
   }>({});
   const pendingRef = useRef<{ prompt?: boolean; shell?: boolean }>({});
+  const mutationInFlightRef = useRef(false);
+  const pendingMutationsRef = useRef<Array<() => Promise<void>>>([]);
+  const unmountedRef = useRef(false);
   const focusAtRef = useRef(0);
+
+  useEffect(() => {
+    unmountedRef.current = false;
+    return () => {
+      unmountedRef.current = true;
+      pendingMutationsRef.current = [];
+    };
+  }, []);
 
   const scopeMatchesTarget = useCallback(
     (activeTarget: InputHistoryTarget, kind: DaemonInputHistoryKind) => {
@@ -128,6 +139,10 @@ export function useRemoteInputHistory({
         pendingRef.current = {};
       }
       const targetVersion = targetVersionRef.current.version;
+      if (kind === 'prompt' && mutationInFlightRef.current) {
+        pendingRef.current.prompt = true;
+        return;
+      }
       const active = inFlightRef.current[kind];
       if (
         active?.targetKey === activeTarget.targetKey &&
@@ -207,36 +222,72 @@ export function useRemoteInputHistory({
       if (!scopeMatchesTarget(activeTarget, 'prompt')) return;
       const mutationVersion = promptHistoryRef.current.getMutationVersion();
       const targetVersion = targetVersionRef.current.version;
-      const promise = applyRemote(activeTarget.workspaceId);
-      if (!promise) return;
-      void promise
-        .then((snapshot) => {
-          if (
-            targetVersionRef.current.version !== targetVersion ||
-            targetRef.current?.targetKey !== activeTarget.targetKey ||
-            targetRef.current?.workspaceCwd !== activeTarget.workspaceCwd
-          ) {
-            return;
-          }
-          if (
-            promptHistoryRef.current.getMutationVersion() !== mutationVersion
-          ) {
-            return;
-          }
-          if (snapshot.revision) {
-            etagRef.current.prompt = `"v1:${snapshot.revision}"`;
-          }
-          const changed = promptHistoryRef.current.applyRemoteEntries(
-            snapshot.entries,
-            mutationVersion,
-            snapshot.revision,
-            snapshot.items,
-          );
-          if (changed) {
-            onHistoryChangedRef.current('prompt');
-          }
-        })
-        .catch(() => {});
+      // Serialize remote PATCH/DELETE calls per hook instance so rapid user
+      // actions (e.g. pin -> delete) reach the daemon in click order instead
+      // of letting a delayed earlier PATCH resurrect a deleted entry.
+      const runQueued = async () => {
+        if (
+          targetVersionRef.current.version !== targetVersion ||
+          targetRef.current?.targetKey !== activeTarget.targetKey ||
+          targetRef.current?.workspaceCwd !== activeTarget.workspaceCwd
+        ) {
+          return;
+        }
+        const promise = applyRemote(activeTarget.workspaceId);
+        if (!promise) return;
+        const snapshot = await promise;
+        if (
+          targetVersionRef.current.version !== targetVersion ||
+          targetRef.current?.targetKey !== activeTarget.targetKey ||
+          targetRef.current?.workspaceCwd !== activeTarget.workspaceCwd
+        ) {
+          return;
+        }
+        if (promptHistoryRef.current.getMutationVersion() !== mutationVersion) {
+          return;
+        }
+        if (snapshot.revision) {
+          etagRef.current.prompt = `"v1:${snapshot.revision}"`;
+        }
+        const changed = promptHistoryRef.current.applyRemoteEntries(
+          snapshot.entries,
+          mutationVersion,
+          snapshot.revision,
+          snapshot.items,
+        );
+        if (changed) {
+          onHistoryChangedRef.current('prompt');
+        }
+      };
+
+      const drain = (task: () => Promise<void>) => {
+        mutationInFlightRef.current = true;
+        void task()
+          .catch(() => {})
+          .finally(() => {
+            if (unmountedRef.current) {
+              mutationInFlightRef.current = false;
+              pendingMutationsRef.current = [];
+              return;
+            }
+            const next = pendingMutationsRef.current.shift();
+            if (next) {
+              drain(next);
+            } else {
+              mutationInFlightRef.current = false;
+              if (pendingRef.current.prompt) {
+                pendingRef.current.prompt = false;
+                void syncRemoteHistoryRef.current('prompt');
+              }
+            }
+          });
+      };
+
+      if (mutationInFlightRef.current) {
+        pendingMutationsRef.current.push(runQueued);
+      } else {
+        drain(runQueued);
+      }
     },
     [promptHistoryRef, scopeMatchesTarget, shellModeRef],
   );

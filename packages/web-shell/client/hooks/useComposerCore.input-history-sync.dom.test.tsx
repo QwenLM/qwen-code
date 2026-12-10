@@ -1292,4 +1292,239 @@ describe('useComposerCore cross-device input history sync', () => {
     expect(setInputHistoryPinned).not.toHaveBeenCalled();
     expect(deleteInputHistoryEntry).not.toHaveBeenCalled();
   });
+
+  it('serializes rapid pin and delete mutations so an earlier PATCH cannot overtake DELETE on the daemon', async () => {
+    const loadInputHistory = vi.fn().mockResolvedValue({
+      notModified: false,
+      kind: 'prompt',
+      entries: ['alpha', 'beta'],
+      items: [
+        { text: 'alpha', count: 2, lastUsedAt: 1000 },
+        { text: 'beta', count: 1, lastUsedAt: 2000 },
+      ],
+      revision: 'r1',
+    });
+    let resolvePin!: (snapshot: {
+      kind: 'prompt';
+      entries: string[];
+      items: Array<{
+        text: string;
+        count: number;
+        lastUsedAt: number;
+        pinned?: boolean;
+        pinnedAt?: number;
+      }>;
+      revision: string;
+    }) => void;
+    const setInputHistoryPinned = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePin = resolve;
+        }),
+    );
+    const deleteInputHistoryEntry = vi.fn().mockResolvedValue({
+      kind: 'prompt',
+      entries: ['beta'],
+      items: [{ text: 'beta', count: 1, lastUsedAt: 2000 }],
+      revision: 'r3',
+    });
+
+    currentWorkspace = {
+      workspaceCwd: '/repo/serial',
+      capabilities: {
+        features: [
+          'workspace_input_history',
+          'workspace_input_history_metadata',
+        ],
+        workspaces: [{ id: 'primary', cwd: '/repo/serial', primary: true }],
+      },
+      actions: {
+        loadInputHistory,
+        setInputHistoryPinned,
+        deleteInputHistoryEntry,
+      },
+      client: makeFakeClient(),
+    };
+
+    await mount({
+      composerScopeKey: '/repo/serial',
+      atWorkspaceCwd: '/repo/serial',
+    });
+    await waitFor(() => expect(loadInputHistory).toHaveBeenCalledTimes(1));
+
+    act(() => latest!.searchState.openHistorySearch());
+    // User pins `alpha` then immediately deletes `alpha` before PATCH returns.
+    act(() => {
+      latest!.searchState.toggleHistoryPin!('alpha', true);
+      latest!.searchState.deleteHistoryEntry!('alpha');
+    });
+
+    // Local UI reflects deletion immediately, and DELETE must wait for the
+    // earlier PATCH to finish so network reordering cannot resurrect `alpha`.
+    expect(latest!.searchState.searchMatches).toEqual(['beta']);
+    expect(setInputHistoryPinned).toHaveBeenCalledTimes(1);
+    expect(deleteInputHistoryEntry).toHaveBeenCalledTimes(0);
+
+    await act(async () => {
+      resolvePin({
+        kind: 'prompt',
+        entries: ['alpha', 'beta'],
+        items: [
+          {
+            text: 'alpha',
+            count: 2,
+            lastUsedAt: 1000,
+            pinned: true,
+            pinnedAt: 3000,
+          },
+          { text: 'beta', count: 1, lastUsedAt: 2000 },
+        ],
+        revision: 'r2',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() =>
+      expect(deleteInputHistoryEntry).toHaveBeenCalledTimes(1),
+    );
+    expect(latest!.searchState.searchMatches).toEqual(['beta']);
+  });
+
+  it('defers prompt GET syncs while a PATCH/DELETE mutation is in flight so stale server snapshots cannot revert optimistic state', async () => {
+    const loadInputHistory = vi
+      .fn()
+      .mockResolvedValueOnce({
+        notModified: false,
+        kind: 'prompt',
+        entries: ['alpha', 'beta'],
+        items: [
+          { text: 'alpha', count: 1, lastUsedAt: 1000 },
+          { text: 'beta', count: 1, lastUsedAt: 2000 },
+        ],
+        revision: 'r1',
+      })
+      .mockResolvedValueOnce({
+        // Simulates a racing GET that arrives at the daemon BEFORE the in-flight PATCH lands.
+        notModified: false,
+        kind: 'prompt',
+        entries: ['alpha', 'beta'],
+        items: [
+          { text: 'alpha', count: 1, lastUsedAt: 1000 },
+          { text: 'beta', count: 1, lastUsedAt: 2000 },
+        ],
+        revision: 'r1-before-patch',
+      });
+    let resolvePin!: (snapshot: {
+      kind: 'prompt';
+      entries: string[];
+      items: Array<{
+        text: string;
+        count: number;
+        lastUsedAt: number;
+        pinned?: boolean;
+        pinnedAt?: number;
+      }>;
+      revision: string;
+    }) => void;
+    const setInputHistoryPinned = vi.fn().mockImplementation(
+      () =>
+        new Promise((resolve) => {
+          resolvePin = resolve;
+        }),
+    );
+
+    currentWorkspace = {
+      workspaceCwd: '/repo/defer-get',
+      capabilities: {
+        features: [
+          'workspace_input_history',
+          'workspace_input_history_metadata',
+        ],
+        workspaces: [{ id: 'primary', cwd: '/repo/defer-get', primary: true }],
+      },
+      actions: {
+        loadInputHistory,
+        setInputHistoryPinned,
+      },
+      client: makeFakeClient(),
+    };
+
+    await mount({
+      composerScopeKey: '/repo/defer-get',
+      atWorkspaceCwd: '/repo/defer-get',
+    });
+    await waitFor(() => expect(loadInputHistory).toHaveBeenCalledTimes(1));
+
+    act(() => latest!.searchState.openHistorySearch());
+    // Wait for the open-panel GET to settle so only the initial mount + open GET ran.
+    await waitFor(() => expect(loadInputHistory).toHaveBeenCalledTimes(2));
+
+    // User pins `alpha` -> PATCH is now in flight; optimistic state shows pinned.
+    act(() => latest!.searchState.toggleHistoryPin!('alpha', true));
+    expect(latest!.searchState.searchItems?.[0]).toMatchObject({
+      section: 'pinned',
+      item: expect.objectContaining({ text: 'alpha', pinned: true }),
+    });
+
+    // While PATCH is still in flight, a window focus triggers syncRemoteHistory('prompt').
+    // That GET must be deferred until PATCH finishes, not allowed to race ahead and revert the pin.
+    loadInputHistory.mockResolvedValueOnce({
+      notModified: false,
+      kind: 'prompt',
+      entries: ['alpha', 'beta'],
+      items: [
+        { text: 'alpha', count: 1, lastUsedAt: 1000 },
+        { text: 'beta', count: 1, lastUsedAt: 2000 },
+      ],
+      revision: 'r1-raced',
+    });
+    await act(async () => {
+      window.dispatchEvent(new Event('focus'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(loadInputHistory).toHaveBeenCalledTimes(2);
+    expect(latest!.searchState.searchItems?.[0]).toMatchObject({
+      section: 'pinned',
+      item: expect.objectContaining({ text: 'alpha', pinned: true }),
+    });
+
+    // Once PATCH completes, the deferred GET runs with the updated ETag.
+    loadInputHistory.mockReset().mockResolvedValueOnce({
+      notModified: true,
+      kind: 'prompt',
+    });
+    await act(async () => {
+      resolvePin({
+        kind: 'prompt',
+        entries: ['alpha', 'beta'],
+        items: [
+          {
+            text: 'alpha',
+            count: 1,
+            lastUsedAt: 1000,
+            pinned: true,
+            pinnedAt: 3000,
+          },
+          { text: 'beta', count: 1, lastUsedAt: 2000 },
+        ],
+        revision: 'r2',
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    await waitFor(() => expect(loadInputHistory).toHaveBeenCalledTimes(1));
+    expect(loadInputHistory).toHaveBeenCalledWith({
+      kind: 'prompt',
+      workspaceId: undefined,
+      ifNoneMatch: '"v1:r2"',
+    });
+    expect(latest!.searchState.searchItems?.[0]).toMatchObject({
+      section: 'pinned',
+      item: expect.objectContaining({ text: 'alpha', pinned: true }),
+    });
+  });
 });
