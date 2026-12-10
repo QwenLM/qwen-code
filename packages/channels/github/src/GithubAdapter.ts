@@ -4825,20 +4825,33 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
                 this.boundLaneClass(task.dedupe),
                 authorExclude,
               );
-            const [first, ...rest] = targets;
+            const [first] = targets;
             if (first) {
               const delivery: NonNullable<InboundTaskRecord['delivery']> = {
                 kind: 'bound-session',
                 sessionId: first.sessionId,
                 ...(first.role ? { role: first.role } : {}),
               };
+              // The slot is the ROLE: drop the mark and reconstruction
+              // re-claims a finished slot once the ring evicts its key.
+              const done = new Set(
+                (task.fanout ?? []).flatMap((s) =>
+                  s.completed ? [s.role] : [],
+                ),
+              );
+              const fanout: NonNullable<InboundTaskRecord['fanout']> =
+                targets.map((t) =>
+                  done.has(t.role) ? { ...t, completed: true } : t,
+                );
               this.transitionInboundTask(task.id, 'running', {
                 delivery,
-                ...(targets.length > 1 ? { fanout: targets } : {}),
+                // Always rewrite: a stale list outlives a single winner.
+                fanout: fanout.length > 1 ? fanout : undefined,
               });
               task.delivery = delivery;
-              for (const target of rest) {
+              for (const target of fanout.slice(1)) {
                 if (
+                  target.completed === true ||
                   this.boundTargetCompleted(task.envelope, target.sessionId) ||
                   this.boundSlotAcceptancePending(task.envelope, target.role)
                 ) {
@@ -4880,16 +4893,29 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
               continue;
             }
           } else {
-            const delivery = authorExclude
-              ? this.resolveBoundDeliveryExcluding(
-                  task.envelope.chatId,
-                  task.issueNumber,
+            // The shared legacy selector answers winner, authorship and
+            // absence in ONE scan; without an exclusion the map is enough.
+            const { chatId } = task.envelope;
+            const pr = task.issueNumber;
+            const resolved = authorExclude
+              ? this.resolveBoundTargets(
+                  chatId,
+                  pr,
+                  undefined,
+                  undefined,
                   authorExclude,
                 )
-              : this.resolveBoundDelivery(
-                  task.envelope.chatId,
-                  task.issueNumber,
-                );
+              : undefined;
+            const winner = resolved?.targets[0];
+            const delivery: InboundTaskRecord['delivery'] = winner
+              ? {
+                  kind: 'bound-session',
+                  sessionId: winner.sessionId,
+                  ...(winner.role ? { role: winner.role } : {}),
+                }
+              : resolved
+                ? undefined
+                : this.resolveBoundDelivery(chatId, pr);
             if (delivery) {
               this.transitionInboundTask(task.id, 'running', { delivery });
               task.delivery = delivery;
@@ -4898,24 +4924,15 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
               !this.lastBindingsPartial &&
               !this.boundRefreshFailed
             ) {
-              const followers = this.boundFollowersOf(
-                task.envelope.chatId,
-                task.issueNumber,
-              );
-              const authorExcluded =
-                !!authorExclude &&
-                followers.some(
-                  (follower) =>
-                    authorExclude.has(follower.summary.sessionId) &&
-                    !this.watchGateExcludes(follower.role, follower.watching),
-                );
-              if (
-                authorExcluded ||
-                (this.requireBoundWatch && followers.length > 0)
-              ) {
+              // Ineligible on a COMPLETE snapshot: scoping, not absence.
+              const followed =
+                resolved?.followed ??
+                (this.requireBoundWatch &&
+                  this.boundFollowersOf(chatId, pr).length > 0);
+              if (followed) {
                 this.retireBoundTask(
                   task,
-                  authorExcluded
+                  resolved?.excludedByAuthor
                     ? 'all matching bound sessions authored this comment (authorExclude)'
                     : 'no watch-eligible bound session (requireBoundWatch)',
                 );

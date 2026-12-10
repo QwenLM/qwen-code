@@ -24625,6 +24625,228 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         expect(existsSync(inboundTaskPath())).toBe(false);
       });
 
+      it('carries the carrier completed slot marks through a retarget so a finished role is never re-claimed', async () => {
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: {
+              'fix:comment': 'Fix it.',
+              'review:comment': 'Review it.',
+            },
+          },
+          { boundSessions },
+        );
+        // Hold every delivery queue-full so the retargeted carrier stays on
+        // disk and its durable fanout can be inspected.
+        boundSessions.deliverPrompt.mockImplementation(async (id: string) => {
+          throw new BoundSessionQueueFullError(id);
+        });
+        const makePr = (role: 'fix' | 'review') => ({
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+          role,
+        });
+        // The fix slot already accepted on this carrier (markFanoutSlotCompleted
+        // wrote it) and its sibling is gone; the bounded ring holds nothing, so
+        // only the durable mark can stop reconstruction from re-claiming it.
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-fanout-completed-slot',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            fanout: [
+              { sessionId: 'old-reviewer', role: 'review' },
+              { sessionId: 'old-fixer', role: 'fix', completed: true },
+            ],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_675',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_675',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_675'] },
+          }),
+        ]);
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'reviewer-R',
+              updatedAt: '2026-07-03T00:00:00.000Z',
+              prs: [makePr('review')],
+            }),
+            makeBinding({
+              sessionId: 'fixer-F',
+              updatedAt: '2026-07-02T00:00:00.000Z',
+              prs: [makePr('fix')],
+            }),
+          ],
+          partial: false,
+        });
+        const recovery = channel as unknown as {
+          refreshBoundSessions: () => Promise<void>;
+          recoverInboundTasks: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+
+        const persisted = readInboundTasks();
+        const carrier = persisted.find(
+          (record) => record['id'] === 'bp-fanout-completed-slot',
+        )!;
+        const fanout = carrier['fanout'] as Array<Record<string, unknown>>;
+        expect(fanout).toHaveLength(2);
+        expect(
+          fanout.find((slot) => slot['role'] === 'fix')?.['completed'],
+        ).toBe(true);
+        // The completed role must never gain a task from this retarget.
+        expect(
+          persisted.filter(
+            (record) =>
+              (record['delivery'] as { role?: string } | undefined)?.role ===
+              'fix',
+          ),
+        ).toHaveLength(0);
+      });
+
+      it('clears a stale multi-target fanout when a retarget resolves a single winner', async () => {
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: { 'review:comment': 'Review it.' },
+          },
+          { boundSessions },
+        );
+        boundSessions.deliverPrompt.mockImplementation(async (id: string) => {
+          throw new BoundSessionQueueFullError(id);
+        });
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-fanout-single-winner',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            fanout: [
+              { sessionId: 'old-reviewer', role: 'review' },
+              { sessionId: 'old-fixer', role: 'fix' },
+            ],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_676',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_676',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_676'] },
+          }),
+        ]);
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'reviewer-R',
+              prs: [
+                {
+                  number: 42,
+                  url: 'https://github.com/owner/repo/pull/42',
+                  state: 'open',
+                  role: 'review',
+                },
+              ],
+            }),
+          ],
+          partial: false,
+        });
+        const recovery = channel as unknown as {
+          refreshBoundSessions: () => Promise<void>;
+          recoverInboundTasks: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+
+        const carrier = readInboundTasks().find(
+          (record) => record['id'] === 'bp-fanout-single-winner',
+        )!;
+        expect(carrier['fanout']).toBeUndefined();
+      });
+
+      it('resolves the legacy author-excluded retarget in one follower scan', async () => {
+        await initChannel({ ...commentWatchConfig }, { boundSessions });
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-legacy-one-scan',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            authorExclude: ['author-A'],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_677',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_677',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_677'] },
+          }),
+        ]);
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'author-A',
+              prs: [
+                {
+                  number: 42,
+                  url: 'https://github.com/owner/repo/pull/42',
+                  state: 'open',
+                },
+              ],
+            }),
+          ],
+          partial: false,
+        });
+        const recovery = channel as unknown as {
+          refreshBoundSessions: () => Promise<void>;
+          recoverInboundTasks: () => Promise<void>;
+          boundFollowersOf: (chatId: string, issueNumber: number) => unknown[];
+        };
+        await recovery.refreshBoundSessions();
+        const scanSpy = vi.spyOn(recovery, 'boundFollowersOf');
+        let scans = -1;
+        try {
+          await recovery.recoverInboundTasks();
+          // Read the count before mockRestore, which clears the call log.
+          scans = scanSpy.mock.calls.length;
+        } finally {
+          scanSpy.mockRestore();
+        }
+        expect(scans).toBe(1);
+        expect(readFileSync(boundDeadLetterPath(), 'utf-8')).toContain(
+          'all matching bound sessions authored this comment (authorExclude)',
+        );
+      });
+
       it('transitions a backpressure task with a matching pending delivery to reply_pending before retargeting so no bound delivery or sibling task runs', async () => {
         await initChannel(
           {
