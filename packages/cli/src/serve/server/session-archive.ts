@@ -15,6 +15,7 @@ import {
   type DurableCronTask,
   type SessionLocation,
 } from '@qwen-code/qwen-code-core';
+import { unanchorDetachedSnapshotCommit } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   SessionArchivedError,
@@ -652,7 +653,14 @@ export async function deleteDaemonSessions(params: {
       { worktreeRoot: service.getWorktreeRoot?.() },
     );
     if (!cleanupPlan) {
-      return coordinator.runExclusiveMany([sessionId], mutateSession);
+      const result = await coordinator.runExclusiveMany(
+        [sessionId],
+        mutateSession,
+      );
+      if (result.kind === 'removed' && runtimeWorkspaceCwd) {
+        await unanchorDetachedSnapshotCommit(runtimeWorkspaceCwd, sessionId);
+      }
+      return result;
     }
     const releaseCleanupLock = await acquireWorktreeCleanupLock(cleanupPlan);
     try {
