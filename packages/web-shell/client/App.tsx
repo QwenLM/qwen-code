@@ -30783,6 +30783,7 @@ export function App({
                           contextChipPlacement: isChatEmptyState
                             ? 'below'
                             : 'header',
+                          mobileControlsRow: isChatEmptyState,
                           tokenCount: contextUsageAvailable
                             ? (connection.tokenCount ?? 0)
                             : 0,

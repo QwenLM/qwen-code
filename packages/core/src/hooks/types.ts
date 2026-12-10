@@ -114,6 +114,7 @@ export interface CommandHookConfig {
   /** Custom status message to display while hook is executing */
   statusMessage?: string;
   onFailure?: HookOnFailure;
+  if?: string;
 }
 
 /**
@@ -218,6 +219,7 @@ export interface PromptHookConfig {
   description?: string;
   source?: HooksConfigSource;
   statusMessage?: string;
+  if?: string;
 }
 
 /**
@@ -327,6 +329,19 @@ export function withOnFailure(
  * Generate a unique key for a hook configuration
  */
 export function getHookKey(
+  hook: HookConfig,
+  eventName?: HookEventName,
+  phase?: HookPhase,
+): string {
+  return withIf(hook, getHookKeyWithoutIf(hook, eventName, phase));
+}
+
+/** Keeps copies of one hook with different `if` conditions apart. */
+export function withIf(hook: HookConfig, key: string): string {
+  return 'if' in hook && hook.if ? `${key}:if=${hook.if}` : key;
+}
+
+function getHookKeyWithoutIf(
   hook: HookConfig,
   eventName?: HookEventName,
   phase?: HookPhase,
