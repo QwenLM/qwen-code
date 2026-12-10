@@ -4117,6 +4117,7 @@ export const ChatEditor = memo(
                     mobileControls.showModeLabel ? '' : styles.toolBtnCompact
                   } ${currentMode === 'yolo' ? styles.modeToolBtnDanger : ''}`}
                   data-web-shell-mode-button
+                  {...touchDownGuard}
                   disabled={modeControlGone}
                   data-web-shell-toolbar-popover-trigger
                   onClick={(e) => {
@@ -4149,6 +4150,7 @@ export const ChatEditor = memo(
                   className={`${styles.toolBtn} ${styles.planChip}`}
                   data-web-shell-plan-control
                   data-web-shell-plan-button
+                  {...touchDownGuard}
                   data-web-shell-plan-chip
                   data-labelled={mobileControls.showPlanLabel ? '' : undefined}
                   // Always true, since the chip renders only while
@@ -4218,6 +4220,7 @@ export const ChatEditor = memo(
                   type="button"
                   className={`${styles.toolBtn} ${styles.planChip} ${styles.workflowChip}`}
                   data-web-shell-workflow-chip
+                  {...touchDownGuard}
                   data-workflow-state={workflowControl.status}
                   data-unavailable={workflowChipUnavailable ? '' : undefined}
                   data-labelled={
@@ -4322,6 +4325,7 @@ export const ChatEditor = memo(
                     size="sm"
                     className="after:inset-x-0"
                     data-web-shell-plan-button
+                    {...touchDownGuard}
                     aria-label={planLabel}
                     aria-describedby={planDescriptionId}
                     checked={planMode}
@@ -4393,6 +4397,7 @@ export const ChatEditor = memo(
                     mobileControls.showModelLabel ? '' : styles.toolBtnCompact
                   }`}
                   data-web-shell-model-button
+                  {...touchDownGuard}
                   disabled={modelControlsDisabled}
                   data-web-shell-toolbar-popover-trigger
                   onClick={(e) => {

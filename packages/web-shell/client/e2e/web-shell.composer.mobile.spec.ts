@@ -3402,6 +3402,10 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
   // Opening/counting/Escape would stay green even if an engine-specific
   // pointer/blur dismissal swallowed the row tap, so complete a real selection
   // and assert the trigger label actually flips.
+  // Focus the editor first: a touch press that blurs it collapses the keyboard
+  // placeholder and shifts the row out from under the finger, so mouseup lands
+  // on the toolbar and the click never reaches the trigger.
+  await page.locator('[data-web-shell-composer] textarea').focus();
   await modeButton.tap();
   const modePopover = page.locator('[data-web-shell-mode-popover]');
   await expect(modePopover).toBeVisible();
@@ -3428,6 +3432,13 @@ test('shows approval mode and model labels on a dedicated row in narrow new-sess
     .tap();
   await expect(modePopover).toHaveCount(0);
   await expect(modeButton).toContainText('完全访问权限');
+  // The trigger must still reopen after a selection while the editor holds
+  // focus — the row-specific dead-control shape found on a live daemon.
+  await page.locator('[data-web-shell-composer] textarea').focus();
+  await modeButton.tap();
+  await expect(modePopover).toBeVisible();
+  await page.keyboard.press('Escape');
+  await expect(modePopover).toHaveCount(0);
 
   const measureGeometry = async () => {
     const [rowBox, modeBox, modelBox, addBox, sendBox] = await Promise.all([

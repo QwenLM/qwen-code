@@ -7988,6 +7988,77 @@ describe('ChatEditor mobile composer actions', () => {
     }
   });
 
+  it('suppresses the touch mousedown default on row controls so a press cannot blur the editor', () => {
+    mobileComposer('draft');
+    const mediaSpy = vi.mocked(window.matchMedia).mockImplementation(
+      (query: string) =>
+        ({
+          matches: query === TOUCH_COMPOSER_QUERY,
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
+    const rectSpy = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        if (this.matches('[data-web-shell-composer-surface]')) {
+          return { width: 350 } as DOMRect;
+        }
+        return { width: 0 } as DOMRect;
+      });
+    try {
+      const container = renderChatEditor({
+        mobileControlsRow: true,
+        currentMode: 'yolo',
+        availableModes: ['default', 'yolo'],
+        currentModel: 'qwen3.5-plus',
+        availableModels: [{ id: 'qwen3.5-plus', label: 'qwen3.5-plus' }],
+        visibleToolbarActions: ['addMenu', 'approvalMode', 'model'],
+      });
+      const row = container.querySelector(
+        '[data-web-shell-mobile-controls-row]',
+      )!;
+      for (const attr of [
+        'data-web-shell-mode-button',
+        'data-web-shell-model-button',
+      ]) {
+        const trigger = row.querySelector<HTMLButtonElement>(`[${attr}]`)!;
+        expect(trigger).not.toBeNull();
+        // A finger press: pointerdown(touch) then the compatibility mousedown.
+        // Without the guard the mousedown blurs the editor, the keyboard
+        // placeholder collapses, and the row shifts out from under the finger
+        // before mouseup — the click then retargets to an ancestor and the
+        // control is dead.
+        const pointerDown = new MouseEvent('pointerdown', {
+          bubbles: true,
+          cancelable: true,
+        });
+        Object.defineProperty(pointerDown, 'pointerType', { value: 'touch' });
+        act(() => {
+          trigger.dispatchEvent(pointerDown);
+        });
+        const mouseDown = new MouseEvent('mousedown', {
+          bubbles: true,
+          cancelable: true,
+        });
+        act(() => {
+          trigger.dispatchEvent(mouseDown);
+        });
+        expect(mouseDown.defaultPrevented).toBe(true);
+      }
+    } finally {
+      rectSpy.mockRestore();
+      mediaSpy.mockImplementation(
+        () =>
+          ({
+            matches: false,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          }) as unknown as MediaQueryList,
+      );
+    }
+  });
+
   it('keeps the dedicated row off for embedders that never pass mobileControlsRow', () => {
     mobileComposer('draft');
     const mediaSpy = vi.mocked(window.matchMedia).mockImplementation(

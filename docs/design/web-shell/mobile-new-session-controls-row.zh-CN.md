@@ -57,6 +57,10 @@
   - `.mobileControlsRow .toolBtnText` 设为 `display: block; min-width: 0; flex: 1 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap`（覆盖默认工具栏的 `inline-flex`，因为 WebKit 与 Chromium 不会在 `inline-flex` 直接文本子节点上绘制省略号），同时为图标和下拉箭头设置 `flex-shrink: 0`。
   - `.mobileControlsRow + .toolbar` 去掉多余的 `4px` 上内边距（`padding-top: 0`），并在 `.container:has(.mobileControlsRow)` 下将 `--chat-editor-attachments-max-height` 从 `136px` 调整为 `96px`（减少 40 px），抵消独立配置行净增的 40 px，使带附件的新建会话输入框在 iOS 软键盘上方保持与改前一致的总高上限，并为附件区设 `min-height: 56px` 下限，确保钉住配置行后附件区不会被压到不足一张可读卡片（否则末条卡片的删除按钮将无法触及）。
 
+## 行内控件的触摸按下守卫
+
+所有可能渲染在配置行中的会话控件（模式、模型、Plan 芯片/开关、Workflow 芯片）都挂上 composer 既有的 `touchDownGuard`。缺少它时，手指按下会让输入框失焦、移动端键盘占位收起，配置行在 `mousedown` 与 `mouseup` 之间发生位移：指针落到工具栏上，浏览器把 `click` 重定向到共同祖先（`inputRow`），触发器的处理函数永不执行。在真实守护进程 390x844 选中模式后实测的事件时序为 `pointerdown/mousedown -> 触发器`、`focusout TEXTAREA`、`mouseup -> 工具栏`、`click -> inputRow`，导致选择器再也打不开；宽档工具栏因为没有键盘占位而不受影响。该守卫只对触摸按下抑制兼容性 `mousedown` 的默认行为，鼠标交互与程序化聚焦不变。
+
 ## 实测标签边界
 
 375px 及以上两个标签均完整渲染。更窄时审批模式标签是省略截断而非消失：在选中超长模型名的条件下实测，模式文本 span 在 320px 为 client 68 / scroll 78，240px 为 client 30 / scroll 78（375px 与 390px 均为 78/78）。标签节点仍在、下拉箭头仍可见、行不产生页面横向溢出，因此降级仅表现为截断——「两个标签均可读」的目标在 >= 375px 达成，更窄时优雅降级。
