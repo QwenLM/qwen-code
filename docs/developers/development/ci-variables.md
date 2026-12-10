@@ -147,13 +147,38 @@ yet the newer is cheaper — so leg count alone does not explain the cost either
 **Neither healthy shard-2/2 `pull_request` run sets the floor or the cap.** The
 `>= 41 + 10` floor in `scripts/tests/ci-platform-lanes.test.js` is anchored to the
 coverage-bearing `push` lane — `fd77fae7a92` at 41.1 min, the most expensive
-healthy run measured here — requiring at least ten minutes above its 41-minute
-integer floor, while 55 leaves **13.9 min** above 41.1 min. The cap itself (55,
+healthy run in the two-leg table below — requiring at least ten minutes above its
+41-minute integer floor, while 55 leaves **13.9 min** above 41.1 min. That anchor
+predates `serve` joining the lane; the current three-leg `push` cost, and the
+smaller headroom it leaves, are measured in the next table. The cap itself (55,
 ten minutes above the breached 45) covers both events because contended runs
 breached 45 on both, including row 4's coverage-off `pull_request` run
 (`43be0fb3a4f`). The two healthy shard-2/2 `pull_request` rows (25.4 min and
 34.5 min; shard 1/2 was faster at 23.1 min) are neither the floor's anchor nor a
 reason to leave `pull_request` at 45.
+
+**The current three-leg `push` lane costs more than that anchor.** Three
+coverage-bearing `push` runs from 2026-12-10, all on shard 2/2, all with the same
+suite shape (821 CLI files, 12 serve, 556 core), zero failed tests and zero
+`##[error]` lines in the step:
+
+| Run           | Commit        | Job            | Host               | Load ratio | CLI leg  | serve leg | core leg | Main lane | Step wall clock |
+| ------------- | ------------- | -------------- | ------------------ | ---------- | -------- | --------- | -------- | --------- | --------------- |
+| `48532197888` | `c2c60ec7ed2` | `149107617941` | `ecs-qwen-hz18-13` | 0.44       | 2141.99s | 3.53s     | 660.49s  | 46.8 min  | 47 min 29 s     |
+| `48532042537` | `885513cbd40` | `149106267712` | `ecs-qwen-hz7-6`   | 0.38       | 2040.21s | 3.62s     | 689.8s   | 45.6 min  | 46 min 19 s     |
+| `48532221160` | `5b66ec89812` | `149108661747` | `ecs-qwen-hz11-7`  | 0.47       | 1962.71s | 2.41s     | 707.33s  | 44.5 min  | 45 min 17 s     |
+
+Every host was admitted well under the `2.0` load ceiling — `HOSTLOAD` ratios
+0.38–0.47 on 64 CPUs — so these are healthy costs on the current shape, not the
+contended tail. The first two runs' shard 1/2 failed on `main`'s then-inherited
+`ts-file-size-ratchet` red; the shard 2/2 steps measured here passed, and the
+third run passed outright. The dearest step, 47 min 29 s (47.5 min), leaves
+**7.5 min** under the 55-minute cap, not the 13.9 min the two-leg anchor suggests.
+The `>= 41 + 10` pin still passes because its anchor is that historical 41-minute
+floor; the ten-minute rule it encodes is **not** met against the current lane.
+Re-pricing the cap is a maintainer decision and is not done here. Any new step cap
+must keep `job cap − step cap ≥ 15`, so under the 75-minute job cap the step can
+rise at most to 60.
 
 Why 45 was too low — six samples from 2026-12-09, when the main lane still had
 **two** legs (`serve` joined it later in #19554), all on shard 2/2:
