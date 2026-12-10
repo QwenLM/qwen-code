@@ -47,8 +47,8 @@ import {
   HostedToolRecoveryRequiredError,
   type HostedWorkspaceToolTurn,
 } from './hosted-workspace-tool-turn.js';
-import { isSlowTestHost } from '../test-utils/slow-test-host.js';
-import { createSettleTimeout } from '../test-utils/settle-timeout.js';
+import { isSlowTestHost } from '@qwen-code/serve/support/test-utils/slow-test-host.js';
+import { createSettleTimeout } from '@qwen-code/serve/support/test-utils/settle-timeout.js';
 import { HookEventName } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type {
   ManagedHookCatalog,

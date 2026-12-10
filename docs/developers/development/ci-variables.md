@@ -184,7 +184,7 @@ the variable is ignored and Vitest uses its own defaults.
 
 Each Vitest run applies the cap on its own. The main CI workspace-test step
 runs two lanes at once (`.github/scripts/ci/run-unit-test-lanes.sh`): the main
-lane runs the CLI and core suites at the cap, and the side lane runs the other
+lane runs the CLI, serve, and core suites at the cap, and the side lane runs the other
 workspaces' suites and `npm run test:scripts:unit` at half the cap, at least 1,
 so at its peak the step runs the cap plus that half. On GitHub-hosted runners
 the side lane's Vitest runs use 2 workers.
@@ -200,9 +200,10 @@ pass.
 `scripts/ci-build-cache.mjs`: a pull request restores the build its base
 commit's `main` push saved (`key --at <base>`), falling back to the newest
 cached build, and rebuilds only the workspaces whose inputs changed: a
-workspace's tracked files other than tests, the root files, `patches/` and
-`scripts/` outside `scripts/tests/`, and the workspaces it depends on. A push
-to `main` always builds from scratch and saves that build. The cache key
+workspace's tracked files other than tests, the allowlisted root files,
+`tsconfig*.json`, `patches/`, the allowlisted build scripts, and the workspaces
+it depends on. A push to `main` always builds from scratch and saves that
+build. The cache key
 carries no CPU architecture: the x64-labelled pool includes ARM64 hosts, and
 the only architecture-specific output, the bundle's opentui native library,
 is recopied for the host after every restore and unpack

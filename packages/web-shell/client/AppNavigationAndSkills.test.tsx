@@ -1828,7 +1828,9 @@ describe('App session callbacks', () => {
     });
 
     expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
-    expect(mockSessionActions.clearSession).toHaveBeenCalledWith(undefined);
+    expect(mockSessionActions.clearSession).toHaveBeenCalledWith({
+      preserveFirstPrompt: true,
+    });
     expect(mockConnection.sessionContext).toEqual({
       kind: 'workspace',
       cwd: '/workspace',

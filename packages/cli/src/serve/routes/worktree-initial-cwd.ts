@@ -9,6 +9,7 @@ import type {
   AcpSessionBridge,
   BridgeSpawnRequest,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import { realpathAsync } from '../workspace-route-runtime.js';
 
@@ -23,7 +24,26 @@ export interface ColdWorktreePreheatHandle {
   promise: Promise<void>;
   abortController: AbortController;
   preExistingIdleChannelId?: string;
+  /**
+   * Defensive idempotency: set on the first retirement so retiring the same
+   * handle twice registers only one reclaim callback. It does NOT tie reclaim
+   * to request ownership — a single retirement can still reclaim a channel a
+   * concurrent request preheated (tracked in #19590).
+   */
+  retired?: boolean;
 }
+
+/**
+ * Failure contract of `GitWorktreeService.removeUserWorktree`: git-level
+ * failures RESOLVE `{ success: false, error }` rather than rejecting. Derived
+ * from the service so renaming EITHER field fails typecheck — a hand-written
+ * `error?: string` would stay structurally assignable after a rename and
+ * silently degrade every rollback warning to the generic fallback.
+ */
+export type WorktreeRemovalResult = Pick<
+  Awaited<ReturnType<GitWorktreeService['removeUserWorktree']>>,
+  'success' | 'error'
+>;
 
 export interface WorktreeLogTarget {
   slug: string;
@@ -161,9 +181,9 @@ export function startColdWorktreePreheat(
 }
 
 /**
- * Retires a channel booted solely by `startColdWorktreePreheat` when worktree
- * creation exits before reaching `spawnOrAttach`, preventing a session-less
- * child from staying resident when `channelIdleTimeoutMs` is 0.
+ * Retires a channel booted solely by `startColdWorktreePreheat` when a request
+ * fails without consuming it, preventing a session-less child from staying
+ * resident when `channelIdleTimeoutMs` is 0. Idempotent per handle.
  */
 export function retireUnusedWorktreePreheat(
   bridge: Pick<
@@ -172,9 +192,10 @@ export function retireUnusedWorktreePreheat(
   >,
   handle: ColdWorktreePreheatHandle | undefined,
 ): void {
-  if (!handle) {
+  if (!handle || handle.retired) {
     return;
   }
+  handle.retired = true;
   handle.abortController.abort();
   if (
     typeof bridge.getIdleChannelCandidate !== 'function' ||
@@ -277,7 +298,7 @@ export async function finalizeWorktreeEntryAfterSpawn<
   worktreeMeta: TWorktree;
   allowedRoots: string[] | undefined;
   deleteOrphanSession: () => Promise<boolean>;
-  removeWorktree: () => Promise<unknown>;
+  removeWorktree: () => Promise<WorktreeRemovalResult | void>;
   res: { status: (code: number) => { json: (body: unknown) => void } };
   daemonLog: DaemonLogger | undefined;
 }): Promise<TWorktree | undefined> {
@@ -318,7 +339,13 @@ export async function finalizeWorktreeEntryAfterSpawn<
     });
     const removedSession = await deleteOrphanSession().catch(() => false);
     if (removedSession) {
-      await removeWorktree().catch(() => {});
+      await removeWorktreeOrLog({
+        worktreeMeta: { ...worktreeMeta, sessionId: session.sessionId },
+        removeWorktree,
+        removalFailureMessage:
+          'worktree removal failed during relocation rollback',
+        daemonLog,
+      });
     } else {
       logPreservedWorktreeWarning(
         daemonLog,
@@ -347,13 +374,48 @@ export function logPreservedWorktreeWarning(
   });
 }
 
+/**
+ * Removes a rolled-back checkout, naming it in the daemon log when removal
+ * fails so an orphaned worktree and branch stay diagnosable.
+ */
+export async function removeWorktreeOrLog(options: {
+  worktreeMeta: WorktreeLogTarget;
+  removeWorktree: () => Promise<WorktreeRemovalResult | void>;
+  removalFailureMessage: string;
+  daemonLog: DaemonLogger | undefined;
+}): Promise<void> {
+  const { worktreeMeta, removeWorktree, removalFailureMessage, daemonLog } =
+    options;
+  try {
+    const result = await removeWorktree();
+    // A void result (test doubles, callers with nothing to report) means
+    // success; only an explicit `success: false` is a reported failure.
+    if (result?.success === false) {
+      throw new Error(result.error ?? 'worktree removal reported failure');
+    }
+  } catch (removalError: unknown) {
+    daemonLog?.warn(removalFailureMessage, {
+      ...(worktreeMeta.sessionId !== undefined
+        ? { sessionId: worktreeMeta.sessionId }
+        : {}),
+      slug: worktreeMeta.slug,
+      path: worktreeMeta.path,
+      branch: worktreeMeta.branch,
+      error:
+        removalError instanceof Error
+          ? removalError.message
+          : String(removalError),
+    });
+  }
+}
+
 export async function cleanupOrPreservePostSpawnWorktree(options: {
   worktreeMeta: WorktreeLogTarget | undefined;
   enteredWorktreeDuringSpawn: boolean;
   removedSession: boolean;
-  removeWorktree: () => Promise<unknown>;
+  removeWorktree: () => Promise<WorktreeRemovalResult | void>;
   preserveMessage: string;
-  removalFailureMessage?: string;
+  removalFailureMessage: string;
   daemonLog: DaemonLogger | undefined;
 }): Promise<void> {
   const {
@@ -367,22 +429,12 @@ export async function cleanupOrPreservePostSpawnWorktree(options: {
   } = options;
   if (!worktreeMeta) return;
   if (!enteredWorktreeDuringSpawn || removedSession) {
-    try {
-      await removeWorktree();
-    } catch (removalError: unknown) {
-      if (removalFailureMessage) {
-        daemonLog?.warn(removalFailureMessage, {
-          ...(worktreeMeta.sessionId !== undefined
-            ? { sessionId: worktreeMeta.sessionId }
-            : {}),
-          slug: worktreeMeta.slug,
-          error:
-            removalError instanceof Error
-              ? removalError.message
-              : String(removalError),
-        });
-      }
-    }
+    await removeWorktreeOrLog({
+      worktreeMeta,
+      removeWorktree,
+      removalFailureMessage,
+      daemonLog,
+    });
     return;
   }
   logPreservedWorktreeWarning(daemonLog, preserveMessage, worktreeMeta);
@@ -398,9 +450,10 @@ export async function cleanupOrPreservePostSpawnWorktree(options: {
 export async function cleanupWorktreeAfterFailedSpawn(options: {
   err: unknown;
   worktreeMeta: WorktreeLogTarget;
-  removeWorktree: () => Promise<unknown>;
+  removeWorktree: () => Promise<WorktreeRemovalResult | void>;
   failedSpawnTeardowns: ReadonlyArray<Promise<boolean>>;
   startupConfigRemoved: boolean | undefined;
+  removalFailureMessage: string;
   daemonLog: DaemonLogger | undefined;
 }): Promise<void> {
   const {
@@ -409,12 +462,20 @@ export async function cleanupWorktreeAfterFailedSpawn(options: {
     removeWorktree,
     failedSpawnTeardowns,
     startupConfigRemoved,
+    removalFailureMessage,
     daemonLog,
   } = options;
+  const remove = () =>
+    removeWorktreeOrLog({
+      worktreeMeta,
+      removeWorktree,
+      removalFailureMessage,
+      daemonLog,
+    });
 
   // Agent rejected `initialCwd` before creating or entering any session.
   if (getWorktreeInitialCwdRejectionKind(err)) {
-    await removeWorktree();
+    await remove();
     return;
   }
 
@@ -427,14 +488,18 @@ export async function cleanupWorktreeAfterFailedSpawn(options: {
     return;
   }
   if (startupConfigRemoved === true) {
-    await removeWorktree();
+    await remove();
     return;
   }
 
   if (failedSpawnTeardowns.length > 0) {
-    void Promise.all(failedSpawnTeardowns).then(async (results) => {
+    // Settlements resolve to a boolean by contract; treat a rejection as an
+    // inconclusive teardown so the checkout is preserved and named.
+    void Promise.all(
+      failedSpawnTeardowns.map((settlement) => settlement.catch(() => false)),
+    ).then(async (results) => {
       if (results.every(Boolean)) {
-        await removeWorktree();
+        await remove();
       } else {
         logPreservedWorktreeWarning(
           daemonLog,
@@ -446,5 +511,5 @@ export async function cleanupWorktreeAfterFailedSpawn(options: {
     return;
   }
 
-  await removeWorktree();
+  await remove();
 }

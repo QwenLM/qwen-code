@@ -33,6 +33,7 @@ export interface SessionSearchOptions {
   source?: string;
   organizationEnabled: boolean;
   qualified: boolean;
+  recencySortSupported?: boolean;
   /**
    * Order-insensitive catalog membership (reload token + sorted session ids).
    * A change drops settled content hits for sessions deleted, archived, or
@@ -64,6 +65,7 @@ export function useSessionSearch({
   source,
   organizationEnabled,
   qualified,
+  recencySortSupported = false,
   catalogKey,
   query,
   exemptCwds,
@@ -89,6 +91,7 @@ export function useSessionSearch({
     source,
     organizationEnabled,
     qualified,
+    recencySortSupported,
     catalogKey,
     normalizedQuery,
     [...new Set(exemptCwds ?? [])].sort(),
@@ -140,6 +143,7 @@ export function useSessionSearch({
         do {
           const options = {
             pageSize: 50,
+            ...(recencySortSupported ? { sortBy: 'recencyAt' as const } : {}),
             ...(organizationEnabled
               ? {
                   archiveState: 'active' as const,
@@ -173,6 +177,9 @@ export function useSessionSearch({
             do {
               const page = await client.listStandaloneSessionsPage({
                 pageSize: 50,
+                ...(recencySortSupported
+                  ? { sortBy: 'recencyAt' as const }
+                  : {}),
                 ...(organizationEnabled
                   ? { archiveState: 'active' as const }
                   : {}),
@@ -246,6 +253,7 @@ export function useSessionSearch({
     source,
     organizationEnabled,
     qualified,
+    recencySortSupported,
     catalogKey,
     normalizedQuery,
   ]);
@@ -295,7 +303,11 @@ export function useSessionSearch({
     )
     .sort((a, b) => {
       const time = (session: DaemonSessionSummary) =>
-        Date.parse(session.updatedAt ?? session.createdAt ?? '') || 0;
+        Date.parse(
+          (recencySortSupported ? session.recencyAt : session.updatedAt) ??
+            session.createdAt ??
+            '',
+        ) || 0;
       return time(b.session) - time(a.session);
     });
   return {
