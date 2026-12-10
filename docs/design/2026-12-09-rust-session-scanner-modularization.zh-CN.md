@@ -2,7 +2,7 @@
 
 [English](2026-12-09-rust-session-scanner-modularization.md) | [简体中文](2026-12-09-rust-session-scanner-modularization.zh-CN.md)
 
-- **状态：** 已实现（#19608 阶段一；阶段二常驻 Daemon Worker 留作后续 PR）
+- **状态：** 已由 #19611 合入（#19608 阶段一）；阶段二常驻 Daemon Worker 留作后续 PR
 - **日期：** 2026-12-09
 - **跟踪 Issue：** #19608
 - **相关设计：** [Rust 双轨会话目录扫描器](2026-12-03-rust-session-scanner.zh-CN.md)、[Rust 转录索引加速](2026-12-04-rust-transcript-index.zh-CN.md)、[Rust 会话内容搜索](2026-12-04-rust-session-search.zh-CN.md)、[Rust 用量扫描器](2026-12-07-rust-usage-scanner.zh-CN.md)、[Rust 产物扫描器](2026-12-07-rust-artifact-scanner.zh-CN.md)、[Rust PR 命令扫描器](2026-12-07-rust-pr-command-scanner.zh-CN.md)
@@ -53,7 +53,7 @@
 依赖方向严格分层且无环：
 
 - `main.rs` -> 各子命令模块（`catalog`、`prune`、`verify_prefix`、`search`、`usage`、`ledger`、`artifacts`、`export`、`pr_commands`、`prompt_time`）及共享辅助（`platform::default_threads`、`sha256::*`）。
-- 各子命令模块仅依赖共享底座（`platform`、`json`、`sha256`）；生产代码中任意两个子命令模块之间互不引用。底座之外仅有的跨模块引用都只出现在测试中：`crate::test_support::RecordingWriter`（`main.rs` 内的 `#[cfg(test)]` 模块），以及 prompt-time 测试对 `prune::DEFAULT_MAX_LINE_BYTES` 的 `#[cfg(test)]` 引用。被第二个子命令需要的辅助函数按原文下沉到共享底座，而非跨子命令互相引用：`p_emit_kv`、`parse_strict_iso8601_ms` 及其数字/日历辅助、`BorrowedOrOwnedStr`、`a_*` JSON 字符串解码器、`SearchTextValue` 与 `find_json_string_special` 下沉到 `json.rs`（解析器自身返回前者并调用后者）；`BatchMemoryBudget`、`BatchWorkerGuard` 与 SWAR 换行查找器下沉到 `platform.rs`。
+- 各子命令模块仅依赖共享底座（`platform`、`json`、`sha256`）；生产代码中任意两个子命令模块之间互不引用。底座之外仅有的跨模块引用都只出现在测试中：`crate::test_support::RecordingWriter`（`main.rs` 内的 `#[cfg(test)]` 模块），以及 prompt-time 测试对 `prune::DEFAULT_MAX_LINE_BYTES` 的 `#[cfg(test)]` 引用。被第二个子命令需要的辅助函数按原文下沉到共享底座，而非跨子命令互相引用：`p_emit_kv`、`parse_strict_iso8601_ms` 及其数字/日历辅助、`BorrowedOrOwnedStr`、`a_*` JSON 字符串解码器、`SearchTextValue` 与 `find_json_string_special` 下沉到 `json.rs`（解析器自身返回前者并调用后者）；`BatchMemoryBudget`、`BatchWorkerGuard`（含其 `Drop` impl，使预算释放契约整体与结构体同处一地）与 SWAR 换行查找器下沉到 `platform.rs`；用量回放与月度账本扫描共用的唯一 `USAGE_READ_BUF_SIZE` 亦下沉至此。
 - `json` 与 `sha256` 不依赖 `platform` 或任何子命令模块。
 
 ### 2. 确定性源码树 SHA-256 与构建脚本
@@ -92,7 +92,7 @@
 
 1. **无损拆分与全目标 Rust 编译：**
    - 原 `qwen-session-scan.rs`（**以合并基线上的版本为准**）每一行逻辑均无损归入 14 个模块，零逻辑变更。
-   - 搬运由五项机械审计把关，已落为 `scripts/session-scan-split-audit.mjs`，调用方式 `node scripts/session-scan-split-audit.mjs --monolith <合并基线 rev>`（单文件从 git 读取，因为本拆分已将其删除）。有任何差异即非零退出；`scripts/tests/session-scan-split-audit.test.js` 用「丢弃多行 `#[cfg]` 门 / `#[inline]` 提示 / `///` 契约注释」以及「注释仍在但挂到错误条目」的夹具钉住每个比较器。每个比较器另配一条证明其可失败的反向对照：去缩进行多重集比对（缺失 = 0）；覆盖顶层条目/`impl` 方法/内部条目的逐条目属性栈比对（差异 = 0）；以缩进锚定闭合花括号（避免字符串字面量内的花括号移动边界）的逐函数有序正文比对（此处所测合并基线上 312 个正文相同；每次向前合并后需重测）；「单体导入的每个 `std`/`core` 名仍被某个模块导入」的导入名检查；以及对每个能力模块的有序子列检查——排除 import 块与属性行，因为二者分别已由导入名审计与属性栈审计覆盖（约 13,541 行承载顺序的行）。
+   - 搬运由五项机械审计把关，已落为 `scripts/session-scan-split-audit.mjs`，调用方式 `node scripts/session-scan-split-audit.mjs --monolith <合并基线 rev>`（单文件从 git 读取，因为本拆分已将其删除）。有任何差异即非零退出，唯一例外是 `scripts/session-scan-split-audit.allow.json` 中带理由列出的条目（迁移后的有意更正，例如重写后的 `parse_key` 契约）；`scripts/tests/session-scan-split-audit.test.js` 用「丢弃多行 `#[cfg]` 门 / `#[inline]` 提示 / `///` 契约注释」以及「注释仍在但挂到错误条目」的夹具钉住每个比较器。每个比较器另配一条证明其可失败的反向对照：去缩进行多重集比对（缺失 = 0）；覆盖顶层条目/`impl` 方法/内部条目的逐条目属性栈比对（差异 = 0）；以缩进锚定闭合花括号（避免字符串字面量内的花括号移动边界）的逐函数有序正文比对（此处所测合并基线上 312 个正文相同；每次向前合并后需重测）；「单体导入的每个 `std`/`core` 名仍被某个模块导入」的导入名检查；以及对每个能力模块的有序子列检查——排除 import 块与属性行，因为二者分别已由导入名审计与属性栈审计覆盖（约 13,541 行承载顺序的行）。
    - 全部 5 个目标（`x86_64-unknown-linux-gnu`、`aarch64-unknown-linux-gnu`、`riscv64gc-unknown-linux-musl`、`aarch64-apple-darwin`、`x86_64-pc-windows-msvc`）均在 `-D warnings` 下通过 `cargo check --release --frozen` 与 `cargo check --release --frozen --tests`。
    - `cargo test --release --frozen` 通过全部 29 项同模块 Rust 单元测试。拆分本身不新增用例：原拆分落地时已有 20 项，4 项 `prompt_time` 用例属于上游 #19623，5 项预筛/搜索文本用例属于上游 #19613，均由向前合并带入。
 2. **相对原单文件基线的 A/B 行为一致性：**

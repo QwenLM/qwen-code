@@ -514,6 +514,73 @@ describe('session-scan Cargo source tree digest', () => {
   );
 
   it.skipIf(process.platform === 'win32')(
+    'cleans the staged file and keeps the installed path when rename fails after staging',
+    () => {
+      const isolatedTmp = createTempDir('qwen-session-scan-rename-tmp-');
+      const stubDir = createTempDir('qwen-session-scan-rename-stub-');
+      const outPath = path.join(stubDir, 'out-bin');
+      // A non-empty directory at the destination makes renameSync fail *after*
+      // the staged copy and chmod, which is the only path that exercises the
+      // catch/unlink cleanup branch.
+      mkdirSync(outPath);
+      const sentinel = Buffer.from('committed-helper-sentinel');
+      writeFileSync(path.join(outPath, 'keep'), sentinel);
+      const cargoStub = path.join(stubDir, 'fake-cargo.sh');
+      writeFileSync(
+        cargoStub,
+        [
+          '#!/bin/sh',
+          'td=""',
+          'while [ $# -gt 0 ]; do',
+          '  case "$1" in',
+          '    --target-dir) td="$2"; shift 2 ;;',
+          '    *) shift ;;',
+          '  esac',
+          'done',
+          'dest="$td/x86_64-unknown-linux-gnu/release"',
+          'mkdir -p "$dest"',
+          'printf \'\\177ELF\\002\\001\\001\\000\\000\\000\\000\\000\\000\\000\\000\\000\\002\\000\\076\\000\' > "$dest/qwen-session-scan"',
+          'dd if=/dev/zero bs=1 count=44 >> "$dest/qwen-session-scan" 2>/dev/null',
+          'exit 0',
+          '',
+        ].join('\n'),
+      );
+      chmodSync(cargoStub, 0o755);
+
+      const res = spawnSync(
+        process.execPath,
+        [buildScriptPath, 'x64-linux', outPath],
+        {
+          cwd: repoRoot,
+          encoding: 'utf8',
+          env: {
+            ...process.env,
+            CARGO: cargoStub,
+            TMPDIR: isolatedTmp,
+            TEMP: isolatedTmp,
+            TMP: isolatedTmp,
+          },
+        },
+      );
+
+      expect(res.error).toBeUndefined();
+      expect(res.status).not.toBe(0);
+      expect(fs.statSync(outPath).isDirectory()).toBe(true);
+      expect(readFileSync(path.join(outPath, 'keep')).equals(sentinel)).toBe(
+        true,
+      );
+      expect(
+        readdirSync(stubDir).filter((name) => name.startsWith('out-bin.tmp.')),
+      ).toEqual([]);
+      expect(
+        readdirSync(isolatedTmp).filter((name) =>
+          name.startsWith('qwen-session-scan-build-'),
+        ),
+      ).toEqual([]);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
     'overrides an ambient CARGO_BUILD_TARGET so the artifact is found where cargo wrote it',
     () => {
       const isolatedTmp = createTempDir('qwen-session-scan-target-tmp-');

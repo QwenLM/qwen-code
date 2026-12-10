@@ -17,12 +17,11 @@ use crate::json::{
     has_trailing_after_first_object, has_unicode_line_sep, trim_js_line_bytes, write_json_f64,
     write_json_str, JsonParser,
 };
-use crate::platform::open_nonblock_following_symlinks;
+use crate::platform::{open_nonblock_following_symlinks, USAGE_READ_BUF_SIZE};
 #[cfg(unix)]
 use crate::platform::{find_next_newline_at, pread_at_unix};
 
 const MAX_LEDGER_LINE_BYTES: usize = 16 * 1024 * 1024;
-const USAGE_READ_BUF_SIZE: usize = 256 * 1024;
 
 const MAX_LEDGER_EXECUTION_EVIDENCE_RECORDS: usize = 10_000;
 #[cfg(unix)]

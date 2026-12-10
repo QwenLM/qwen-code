@@ -161,7 +161,11 @@ function tally(lines) {
   return m;
 }
 
-export function audit({ monolithLines, moduleMap }) {
+export function audit({ monolithLines, moduleMap, allow = [] }) {
+  // Deliberate post-migration corrections are exempted by an explicit, reasoned
+  // entry; everything else still has to match the monolith byte for byte.
+  const allowed = (kind, key) =>
+    allow.some((a) => a.kind === kind && a.key === key);
   const findings = [];
   const up = tally(monolithLines);
   const ourLines = [...moduleMap.values()].flat();
@@ -169,7 +173,7 @@ export function audit({ monolithLines, moduleMap }) {
   for (const [k, n] of up) {
     const have = our.get(k) ?? 0;
     // Import statements are redistributed across modules by design.
-    if (have < n && !/^use (std|core)::/.test(k))
+    if (have < n && !/^use (std|core)::/.test(k) && !allowed('line', k))
       findings.push(`line-multiset: missing ${n - have}x "${k.slice(0, 90)}"`);
   }
 
@@ -190,7 +194,7 @@ export function audit({ monolithLines, moduleMap }) {
     }
     const upStacks = entries.map((e) => e.attrs.join('|'));
     for (const e of mine) {
-      if (!upStacks.includes(e.attrs.join('|')))
+      if (!upStacks.includes(e.attrs.join('|')) && !allowed('item', key))
         findings.push(`attribute-stack: ${key} @ ${e.file}:${e.line} differs`);
     }
   }
@@ -266,7 +270,20 @@ function main() {
     .filter((f) => f.endsWith('.rs'))
     .sort())
     moduleMap.set(f, fs.readFileSync(path.join(srcDir, f), 'utf8').split('\n'));
-  const findings = audit({ monolithLines: monolith, moduleMap });
+  const allowPath = path.join(
+    repoRoot,
+    'scripts/session-scan-split-audit.allow.json',
+  );
+  const allow = fs.existsSync(allowPath)
+    ? JSON.parse(fs.readFileSync(allowPath, 'utf8'))
+    : [];
+  for (const a of allow) {
+    if (!a.kind || !a.key || !a.reason)
+      throw new Error(
+        `allow entry needs kind, key and reason: ${JSON.stringify(a)}`,
+      );
+  }
+  const findings = audit({ monolithLines: monolith, moduleMap, allow });
   if (findings.length) {
     console.error(`session-scan split audit: ${findings.length} difference(s)`);
     for (const f of findings.slice(0, 40)) console.error(`  ${f}`);
@@ -274,7 +291,7 @@ function main() {
     return;
   }
   console.log(
-    `session-scan split audit: clean (${moduleMap.size} modules vs ${args.rev})`,
+    `session-scan split audit: clean (${moduleMap.size} modules vs ${args.rev}, ${allow.length} reasoned exemption(s))`,
   );
 }
 

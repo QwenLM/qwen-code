@@ -1,0 +1,17 @@
+[
+  {
+    "kind": "line",
+    "key": "/// Parses a JSON object key as a borrowed slice when it contains no escapes,",
+    "reason": "PR #19611 follow-up (review D4-1): parse_key delegates to parse_string and always allocates, so the borrowed-slice contract was stale and was rewritten."
+  },
+  {
+    "kind": "line",
+    "key": "/// otherwise falls back to allocating.",
+    "reason": "Second line of the same stale parse_key contract rewritten for review D4-1."
+  },
+  {
+    "kind": "item",
+    "key": "fn parse_key",
+    "reason": "Its /// stack is the rewritten contract above; the signature and body are unchanged."
+  }
+]

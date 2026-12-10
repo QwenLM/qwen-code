@@ -12,7 +12,7 @@ use std::thread;
 use crate::json::{
     JsonParser, contains_bytes_anchored, find_line_break, find_quote_backslash_or_e2, find_quote_or_backslash, has_unicode_line_sep, parse_strict_iso8601_ms, trim_js_line_bytes, write_json_f64, write_json_str,
 };
-use crate::platform::{file_stamp, open_regular_nofollow, FileStamp, SafeOpen};
+use crate::platform::{file_stamp, open_regular_nofollow, FileStamp, SafeOpen, USAGE_READ_BUF_SIZE};
 #[cfg(not(unix))]
 use crate::platform::system_time_to_ms;
 
@@ -20,7 +20,6 @@ use crate::platform::system_time_to_ms;
 
 const MAX_USAGE_LINE_BYTES: usize = 64 * 1024 * 1024;
 
-const USAGE_READ_BUF_SIZE: usize = 256 * 1024;
 const MAX_TRACKED_EXECUTION_IDS: usize = 10_000;
 
 fn is_js_object_prototype_prop(name: &str) -> bool {

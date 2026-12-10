@@ -8,9 +8,15 @@ import { describe, expect, it } from 'vitest';
 import { audit } from '../session-scan-split-audit.mjs';
 
 // A minimal monolith and its faithful two-module split. The foundation module
-// carries the shared helper; the capability module carries the subcommand.
+// carries the shared helpers; the capability module carries two subcommands so
+// cross-function reordering is observable. Multi-line `use` blocks and attribute
+// stacks mirror the real crate, exercising the filter's continuation states.
 const MONOLITH = [
   'use std::fs;',
+  'use std::{',
+  '    io::Write,',
+  '    path::Path,',
+  '};',
   '',
   '/// Parses a strict ISO-8601 timestamp; callers fall back to V8 Date.parse.',
   '#[inline]',
@@ -28,9 +34,17 @@ const MONOLITH = [
   '    x != 0',
   '}',
   '',
+  '#[cfg(any(',
+  '    test,',
+  '    not(any(target_arch = "x86_64"))',
+  '))]',
   'fn cmd_scan(dir: &str) -> usize {',
   '    let _ = parse_ts(dir);',
   '    dir.len()',
+  '}',
+  '',
+  'fn cmd_other(n: usize) -> usize {',
+  '    n + 1',
   '}',
   '',
   'fn main() {',
@@ -38,11 +52,26 @@ const MONOLITH = [
   '}',
 ].join('\n');
 
+const IMPORTS = [
+  'use std::fs;',
+  'use std::{',
+  '    io::Write,',
+  '    path::Path,',
+  '};',
+].join('\n');
+
+const SCAN_ATTR = [
+  '#[cfg(any(',
+  '    test,',
+  '    not(any(target_arch = "x86_64"))',
+  '))]',
+].join('\n');
+
 const FOUNDATION = [
   '// Copyright 2026 Qwen Team',
   '// SPDX-License-Identifier: Apache-2.0',
   '',
-  'use std::fs;',
+  IMPORTS,
   '',
   '/// Parses a strict ISO-8601 timestamp; callers fall back to V8 Date.parse.',
   '#[inline]',
@@ -51,13 +80,24 @@ const FOUNDATION = [
   '    None',
   '}',
   '',
-  '#[cfg(any(',
-  '    test,',
-  '    not(any(target_arch = "x86_64"))',
-  '))]',
+  SCAN_ATTR,
   '#[inline(always)]',
   'pub(crate) fn scalar_mask(x: u64) -> bool {',
   '    x != 0',
+  '}',
+].join('\n');
+
+const SCAN_FN = [
+  SCAN_ATTR,
+  'pub(crate) fn cmd_scan(dir: &str) -> usize {',
+  '    let _ = parse_ts(dir);',
+  '    dir.len()',
+  '}',
+].join('\n');
+
+const OTHER_FN = [
+  'pub(crate) fn cmd_other(n: usize) -> usize {',
+  '    n + 1',
   '}',
 ].join('\n');
 
@@ -65,12 +105,16 @@ const CAPABILITY = [
   '// Copyright 2026 Qwen Team',
   '// SPDX-License-Identifier: Apache-2.0',
   '',
-  'use crate::json::{parse_ts, scalar_mask};',
+  IMPORTS,
+  // Multi-line on purpose: the continuation line does not exist in the monolith,
+  // so a filter that fails to skip it misaligns the order cursor immediately.
+  'use crate::json::{',
+  '    parse_ts, scalar_mask,',
+  '};',
   '',
-  'pub(crate) fn cmd_scan(dir: &str) -> usize {',
-  '    let _ = parse_ts(dir);',
-  '    dir.len()',
-  '}',
+  SCAN_FN,
+  '',
+  OTHER_FN,
 ].join('\n');
 
 const MAIN = [
@@ -94,8 +138,12 @@ const modules = (overrides = {}) =>
     }).map(([k, v]) => [k, v.split('\n')]),
   );
 
-const run = (overrides) =>
-  audit({ monolithLines: MONOLITH.split('\n'), moduleMap: modules(overrides) });
+const run = (overrides, allow) =>
+  audit({
+    monolithLines: MONOLITH.split('\n'),
+    moduleMap: modules(overrides),
+    allow,
+  });
 
 describe('session-scan split audit', () => {
   it('reports a faithful split as clean', () => {
@@ -103,10 +151,7 @@ describe('session-scan split audit', () => {
   });
 
   it('catches a dropped multi-line #[cfg] gate', () => {
-    const broken = FOUNDATION.replace(
-      '#[cfg(any(\n    test,\n    not(any(target_arch = "x86_64"))\n))]\n',
-      '',
-    );
+    const broken = FOUNDATION.replace(SCAN_ATTR + '\n', '');
     expect(broken).not.toBe(FOUNDATION);
     const findings = run({ 'json.rs': broken });
     expect(
@@ -167,14 +212,52 @@ describe('session-scan split audit', () => {
     ).toBe(true);
   });
 
+  it('catches two whole functions swapped, which fn-body and the multiset miss', () => {
+    const swapped = CAPABILITY.replace(
+      SCAN_FN + '\n\n' + OTHER_FN,
+      OTHER_FN + '\n\n' + SCAN_FN,
+    );
+    expect(swapped).not.toBe(CAPABILITY);
+    const findings = run({ 'catalog.rs': swapped });
+    expect(findings.some((f) => f.startsWith('order:'))).toBe(true);
+    expect(findings.some((f) => f.startsWith('fn-body:'))).toBe(false);
+    expect(findings.some((f) => f.startsWith('line-multiset:'))).toBe(false);
+  });
+
   it('catches a missing std import and a missing line', () => {
+    // The name check is global, so the import must disappear from every module.
     const findings = run({
       'json.rs': FOUNDATION.replace('use std::fs;\n', ''),
+      'catalog.rs': CAPABILITY.replace('use std::fs;\n', ''),
     });
     expect(findings.some((f) => f.startsWith('import-name:'))).toBe(true);
     const gone = run({
       'catalog.rs': CAPABILITY.replace('    dir.len()\n', ''),
     });
     expect(gone.some((f) => f.startsWith('line-multiset:'))).toBe(true);
+  });
+
+  it('exempts only the exact reasoned entry, not its neighbours', () => {
+    const doc =
+      '/// Parses a strict ISO-8601 timestamp; callers fall back to V8 Date.parse.';
+    const broken = FOUNDATION.replace(doc + '\n', '');
+    const allow = [{ kind: 'line', key: doc, reason: 'deliberate rewrite' }];
+    // The line exemption alone does not cover the attribute-stack finding.
+    const findings = run({ 'json.rs': broken }, allow);
+    expect(findings.some((f) => f.startsWith('line-multiset:'))).toBe(false);
+    expect(
+      findings.some((f) => f.startsWith('attribute-stack: fn parse_ts')),
+    ).toBe(true);
+    // An unrelated loss is still reported while the exemption is in force.
+    const other = run(
+      {
+        'json.rs': broken.replace(
+          '#[inline]\npub(crate) fn parse_ts',
+          'pub(crate) fn parse_ts',
+        ),
+      },
+      allow,
+    );
+    expect(other.some((f) => f.startsWith('line-multiset:'))).toBe(true);
   });
 });
