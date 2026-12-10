@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { laterActivityTimestamp } from '../server/activity-timestamp.js';
 import {
   isSessionStartupConfigError,
   parseSessionStartupConfig,
@@ -251,6 +252,7 @@ import {
   exportSessionTranscript,
   parseSessionExportFormat,
   sessionExportFormatValues,
+  writeSessionExportBody,
 } from '../server/session-export.js';
 import { setDaemonTelemetryWorkspace } from '../server/telemetry.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
@@ -341,14 +343,16 @@ import {
   createWorkspaceRuntimeSessionService,
   runWithWorkspaceRuntimeStorage,
 } from '../workspace-runtime-storage.js';
+import { runWithConcurrency } from '../concurrency.js';
 import {
   DEFAULT_RESTART_RECOVERY_WINDOW_MS,
   hasIntactRecoverySourceTail,
   MAX_RESTART_RECOVERY_ITEMS,
   MAX_RESTART_RECOVERY_WINDOW_MS,
   readRestartRecoveryState,
-  scanRestartRecoveries,
 } from '../restart-recovery-scan.js';
+import { RestartRecoveryCache } from '../restart-recovery-cache.js';
+import { getServeAppLifecycleController } from '../serve-app-lifecycle.js';
 import {
   clearBranchWorktreeJournalDurable,
   createBranchWorktreeJournal,
@@ -857,6 +861,14 @@ export function registerSessionRoutes(
 ): { resolveSubagentSessionRuntime: ResolveSubagentSessionRuntime } {
   const btwStreams = new BtwStreamRequests();
   const skillPreparations = new Map<string, Promise<void>>();
+  const restartRecoveryCache = new RestartRecoveryCache();
+  try {
+    getServeAppLifecycleController(app).addAppDrain(async () => {
+      restartRecoveryCache.close();
+    });
+  } catch {
+    // Bare express() instances in isolated route tests do not install ServeAppLifecycle.
+  }
   const {
     boundWorkspace,
     workspaceRegistry,
@@ -1772,6 +1784,13 @@ export function registerSessionRoutes(
       });
       return;
     }
+    const exportAbort = new AbortController();
+    const onResponseClose = (): void => {
+      if (!res.writableEnded) {
+        exportAbort.abort();
+      }
+    };
+    res.once('close', onResponseClose);
     try {
       const result = await archiveCoordinator.runSharedMany([sessionId], () =>
         (async () => {
@@ -1806,20 +1825,31 @@ export function registerSessionRoutes(
               archiveState: target.archiveState,
               config: { getChannel: () => deps.exportChannel ?? 'daemon' },
               worktreeRoot,
+              preferStream: true,
+              signal: exportAbort.signal,
             });
           });
         })(),
       );
-      if (!result) return;
+      if (!result || exportAbort.signal.aborted) return;
       const filename = result.filename.replace(/["\\\r\n]/g, '_');
       res
         .status(200)
         .set('Cache-Control', 'no-store')
         .set('X-Content-Type-Options', 'nosniff')
         .set('Content-Type', result.mimeType)
-        .set('Content-Disposition', `attachment; filename="${filename}"`)
-        .send(result.content);
+        .set('Content-Disposition', `attachment; filename="${filename}"`);
+      await writeSessionExportBody(res, result);
     } catch (err) {
+      if (exportAbort.signal.aborted) {
+        return;
+      }
+      if (res.headersSent) {
+        if (!res.destroyed && !res.writableEnded) {
+          res.end();
+        }
+        return;
+      }
       if (target.workspaceQualified && err instanceof SessionNotFoundError) {
         res.status(404).json({
           error: err.message,
@@ -1835,6 +1865,8 @@ export function registerSessionRoutes(
           ? { workspaceCwd: target.runtime?.workspaceCwd }
           : {}),
       });
+    } finally {
+      res.off('close', onResponseClose);
     }
   };
 
@@ -7859,6 +7891,16 @@ export function registerSessionRoutes(
           // An unreadable transcript omits the optional field, not the summary.
           summary.lastUserPromptAt = undefined;
         }
+        try {
+          summary.recencyAt = laterActivityTimestamp(
+            summary.recencyAt,
+            await service.getSessionRecencyAt(sessionId, 'active', {
+              allowSidecarWrite: runtime.trusted !== false,
+            }),
+          );
+        } catch {
+          // Keep a live value when persisted metadata cannot be read.
+        }
         runtime.generationGuard?.assertOpen();
         const hasLivePrs = Boolean(summary.prs && summary.prs.length > 0);
         res.status(200).json({
@@ -11975,10 +12017,12 @@ export function registerSessionRoutes(
         if (
           sortBy !== undefined &&
           sortBy !== 'updatedAt' &&
-          sortBy !== 'lastUserPromptAt'
+          sortBy !== 'lastUserPromptAt' &&
+          sortBy !== 'recencyAt'
         ) {
           res.status(400).json({
-            error: '`sortBy` must be "updatedAt" or "lastUserPromptAt"',
+            error:
+              '`sortBy` must be "updatedAt", "lastUserPromptAt", or "recencyAt"',
             code: 'invalid_session_sort',
           });
           return;
@@ -12069,11 +12113,12 @@ export function registerSessionRoutes(
             archiveState === 'archived' ||
             parentSessionId !== undefined ||
             parsedSource.sourceType !== undefined ||
-            sortBy === 'lastUserPromptAt'
+            sortBy === 'lastUserPromptAt' ||
+            sortBy === 'recencyAt'
           ) {
             res.status(400).json({
               error:
-                '`liveOnly` cannot be combined with organized view, archived state, parent, source filters, or question sorting',
+                '`liveOnly` cannot be combined with organized view, archived state, parent, source filters, or question/recency sorting',
               code: 'invalid_session_live_only_filter',
             });
             return;
@@ -12276,6 +12321,7 @@ export function registerSessionRoutes(
                 trimmedQuery,
                 { ...(maxResults !== undefined ? { maxResults } : {}) },
                 {
+                  allowSidecarWrite: runtime.trusted,
                   runtimeBaseDir: runtime.sessionRuntimeBaseDir,
                   worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
                   signal: controller.signal,
@@ -12369,6 +12415,9 @@ export function registerSessionRoutes(
         // extra: the summary is already in memory.
         ...(session.updatedAt !== undefined
           ? { updatedAt: session.updatedAt }
+          : {}),
+        ...(session.recencyAt !== undefined
+          ? { recencyAt: session.recencyAt }
           : {}),
       }));
     assertRuntimeOpen?.();
@@ -12655,39 +12704,32 @@ export function registerSessionRoutes(
       }
       try {
         const sessionService = createWorkspaceRuntimeSessionService(runtime);
-        const sessionIds = await sessionService.listPromptLedgerSessionIds(
-          'active',
-          controller.signal,
-        );
-        if (controller.signal.aborted) return;
-        const result = await scanRestartRecoveries({
+        const ledgerCandidates = await restartRecoveryCache.scan({
           sessionService,
-          sessionIds,
           sinceMs,
-          limit: Number.POSITIVE_INFINITY,
           signal: controller.signal,
-          isSessionLiveActive: (sessionId) => {
-            try {
-              const summary = runtime.bridge.getSessionSummary(sessionId);
-              return (
-                summary.hasActivePrompt || (summary.pendingPromptCount ?? 0) > 0
-              );
-            } catch {
-              return false;
-            }
-          },
         });
         if (controller.signal.aborted) return;
+        const inactiveCandidates = ledgerCandidates.filter((item) => {
+          try {
+            const summary = runtime.bridge.getSessionSummary(item.sessionId);
+            return !(
+              summary.hasActivePrompt || (summary.pendingPromptCount ?? 0) > 0
+            );
+          } catch {
+            return true;
+          }
+        });
         const visibleItems = [];
         for (
           let index = 0;
-          index < result.items.length &&
+          index < inactiveCandidates.length &&
           visibleItems.length <= MAX_RESTART_RECOVERY_ITEMS;
           index += 4
         ) {
           if (controller.signal.aborted) return;
           const candidates = await Promise.all(
-            result.items.slice(index, index + 4).map(async (item) => ({
+            inactiveCandidates.slice(index, index + 4).map(async (item) => ({
               item,
               ...(await inspectRestartRecoverySession(
                 runtime,
@@ -12749,14 +12791,21 @@ export function registerSessionRoutes(
     res.once('close', onClose);
     if (req.aborted || res.destroyed) abort();
 
-    const workspaces = [];
+    const workspaces = new Array<
+      NonNullable<Awaited<ReturnType<typeof readMember>>>
+    >(parsed.data.workspaces.length);
     try {
-      for (const workspace of parsed.data.workspaces) {
-        if (controller.signal.aborted) return;
-        const member = await readMember(workspace);
-        if (controller.signal.aborted) return;
-        workspaces.push(member);
-      }
+      await runWithConcurrency(
+        parsed.data.workspaces,
+        4,
+        async (workspace, index) => {
+          const member = await readMember(workspace);
+          if (member !== undefined) {
+            workspaces[index] = member;
+          }
+        },
+        { signal: controller.signal },
+      );
       if (controller.signal.aborted) return;
       addDaemonRequestAttribute(
         'qwen-code.daemon.restart_recovery_batch.members',
@@ -12764,6 +12813,9 @@ export function registerSessionRoutes(
       );
       res.setHeader('Cache-Control', 'no-store');
       res.status(200).json({ workspaces });
+    } catch (error) {
+      if (controller.signal.aborted) return;
+      throw error;
     } finally {
       req.off('aborted', abort);
       res.off('close', onClose);

@@ -13,7 +13,16 @@
  * status argv, which a mocked stand-in cannot see.
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterAll,
+  afterEach,
+  beforeAll,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -168,9 +177,44 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
 
   // Repo sits one level down so afterEach removes the worktrees dir and
   // any siblings wholesale.
+  let templateRoot: string;
+  let templateRepo: string;
   let repoParent: string;
   let repoRoot: string;
   let caseSensitiveFilesystem: boolean;
+
+  beforeAll(() => {
+    templateRoot = fs.realpathSync(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-orphan-cleanup-tpl-')),
+    );
+    templateRepo = path.join(templateRoot, 'repo');
+    fs.mkdirSync(templateRepo);
+    git(templateRepo, 'init', '-q');
+    // Name the initial branch without `git init -b` (git < 2.28 lacks it).
+    git(templateRepo, 'symbolic-ref', 'HEAD', 'refs/heads/main');
+    git(templateRepo, 'config', 'user.email', 't@e.com');
+    git(templateRepo, 'config', 'user.name', 't');
+    git(templateRepo, 'config', 'commit.gpgsign', 'false');
+    const emptyExcludes = path.join(templateRoot, 'empty-excludes');
+    fs.writeFileSync(emptyExcludes, '');
+    git(templateRepo, 'config', 'core.excludesFile', emptyExcludes);
+    fs.writeFileSync(
+      path.join(templateRepo, '.gitignore'),
+      'secret.env\nnode_modules/\n',
+    );
+    git(templateRepo, 'add', '.');
+    git(templateRepo, 'commit', '-qm', 'init', '--no-verify');
+    const caseProbe = path.join(templateRoot, 'case-probe');
+    fs.writeFileSync(caseProbe, '');
+    caseSensitiveFilesystem = !fs.existsSync(
+      path.join(templateRoot, 'CASE-PROBE'),
+    );
+    fs.rmSync(caseProbe);
+  });
+
+  afterAll(() => {
+    fs.rmSync(templateRoot, { recursive: true, force: true });
+  });
 
   function archives(sessionId: string): string[] {
     return fs
@@ -199,26 +243,10 @@ describe('executeWorktreeCleanup — has-work gate (#12758)', () => {
       fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-orphan-cleanup-')),
     );
     repoRoot = path.join(repoParent, 'repo');
-    fs.mkdirSync(repoRoot);
-    git(repoRoot, 'init', '-q');
-    // Name the initial branch without `git init -b` (git < 2.28 lacks it).
-    git(repoRoot, 'symbolic-ref', 'HEAD', 'refs/heads/main');
-    git(repoRoot, 'config', 'user.email', 't@e.com');
-    git(repoRoot, 'config', 'user.name', 't');
-    git(repoRoot, 'config', 'commit.gpgsign', 'false');
-    const emptyExcludes = path.join(repoParent, 'empty-excludes');
-    fs.writeFileSync(emptyExcludes, '');
-    git(repoRoot, 'config', 'core.excludesFile', emptyExcludes);
-    fs.writeFileSync(
-      path.join(repoRoot, '.gitignore'),
-      'secret.env\nnode_modules/\n',
-    );
-    git(repoRoot, 'add', '.');
-    git(repoRoot, 'commit', '-qm', 'init', '--no-verify');
-    const caseProbe = path.join(repoRoot, 'case-probe');
-    fs.writeFileSync(caseProbe, '');
-    caseSensitiveFilesystem = !fs.existsSync(path.join(repoRoot, 'CASE-PROBE'));
-    fs.rmSync(caseProbe);
+    fs.cpSync(templateRepo, repoRoot, {
+      recursive: true,
+      preserveTimestamps: true,
+    });
   });
 
   afterEach(() => {
