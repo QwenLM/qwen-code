@@ -1240,7 +1240,7 @@ describe('workflow wiring', () => {
     const postRun = (() => {
       const lines = gateYml.split('\n');
       for (let i = 0; i < lines.length; i += 1) {
-        if (!/^ {8}run:\s*\|\-\s*$/.test(lines[i])) continue;
+        if (!/^ {8}run:\s*\|-\s*$/.test(lines[i])) continue;
         const body = [];
         for (let j = i + 1; j < lines.length; j += 1) {
           const line = lines[j];
