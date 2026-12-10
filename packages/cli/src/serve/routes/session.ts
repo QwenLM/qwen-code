@@ -3835,17 +3835,16 @@ export function registerSessionRoutes(
       // orphaned (in `byId` / `defaultEntry` with no client knowing the
       // id), and under churn this leaks one child per aborted request.
       //
-      // Detect "can we still write the response?" with the same predicate
-      // the ownership flip below uses: `res.destroyed || res.socket?.writable
-      // === false`. Do NOT test `res.writable` — it is an own data property
-      // that stays `true` after a disconnect (measured on Node 22.23.4,
-      // 24.22.1 and 26.12.1: `destroyed: true` while `writable: true`), so
-      // the reap below never ran for a disconnected caller. The legacy
-      // `req.aborted` only flips while the request body is still being
-      // received, so a client that completed the POST and then closed during
-      // the spawn would slip past it. `req.destroyed` is too eager: clients
-      // close their writable end after sending the body while still waiting
-      // for the response.
+      // Detect "can we still write the response?" with `isClientDisconnected`,
+      // the same predicate the ownership flip below uses. Do NOT test
+      // `res.writable` — it is an own data property that stays `true` after a
+      // disconnect (measured on Node 22.23.4, 24.22.1 and 26.12.1:
+      // `destroyed: true` while `writable: true`), so the reap below never ran
+      // for a disconnected caller. The legacy `req.aborted` only flips while
+      // the request body is still being received, so a client that completed
+      // the POST and then closed during the spawn would slip past it.
+      // `req.destroyed` is too eager: clients close their writable end after
+      // sending the body while still waiting for the response.
       //
       // Combined with `!session.attached` we only reap when WE spawned
       // a fresh child for this request — if another client legitimately
@@ -7479,34 +7478,37 @@ export function registerSessionRoutes(
               branchBaseCommit,
             );
           }
-          const releaseLiveBranch = async () => {
-            if (restored.attached) {
-              await runtime.bridge
-                .detachClient(restored.sessionId, restored.clientId)
-                .catch(() => {});
-              return;
+          // Returns the outcome so the disconnect log cannot report success
+          // for a refused kill; the cleanup itself stays best-effort.
+          const releaseLiveBranch = async (): Promise<
+            'detached' | 'removed' | 'kept' | 'failed'
+          > => {
+            try {
+              if (restored.attached) {
+                await runtime.bridge.detachClient(
+                  restored.sessionId,
+                  restored.clientId,
+                );
+                return 'detached';
+              }
+              const killed = await runtime.bridge.killSession(
+                restored.sessionId,
+                { requireZeroAttaches: true },
+              );
+              return killed ? 'removed' : 'kept';
+            } catch {
+              return 'failed';
             }
-            await runtime.bridge
-              .killSession(restored.sessionId, { requireZeroAttaches: true })
-              .catch(() => false);
           };
           if (isClientDisconnected(res)) {
-            void releaseLiveBranch()
-              .then(() => {
-                daemonLog?.warn('branch session reaped (caller disconnected)', {
-                  sessionId: restored.sessionId,
-                  attached: restored.attached,
-                });
-              })
-              .catch((releaseError: unknown) => {
-                daemonLog?.warn('branch session release failed', {
-                  sessionId: restored.sessionId,
-                  error:
-                    releaseError instanceof Error
-                      ? releaseError.message
-                      : String(releaseError),
-                });
-              });
+            void releaseLiveBranch().then((outcome) => {
+              daemonLog?.warn(
+                outcome === 'failed'
+                  ? 'branch session release failed'
+                  : 'branch session reaped (caller disconnected)',
+                { sessionId: restored.sessionId, outcome },
+              );
+            });
             return;
           }
         }

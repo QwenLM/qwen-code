@@ -128,9 +128,10 @@ interface ReconcileRestoredSessionWorktreeInput {
   assertRuntimeGenerationOpen: (() => void) | undefined;
   /**
    * Releases the restored session, discarding a deferred question first;
-   * awaited before any failure is rethrown.
+   * awaited before any failure is rethrown. The reported outcome is for the
+   * caller's disconnect log — every path here only awaits the release.
    */
-  cleanupRestoredSession: () => Promise<void>;
+  cleanupRestoredSession: () => Promise<unknown>;
   daemonLog: DaemonLogger | undefined;
 }
 
@@ -912,21 +913,32 @@ export async function restoreSessionCore(options: {
         return restored;
       }),
     );
-    const cleanupRestoredSession = async (): Promise<void> => {
-      if (deferRestoreAskUserQuestionPrompt) {
-        runtime.bridge.discardDeferredRestoreAskUserQuestionPrompt?.(
-          session.sessionId,
-          session.clientId,
-        );
-      }
-      if (session.attached) {
-        await runtime.bridge
-          .detachClient(session.sessionId, session.clientId)
-          .catch(() => {});
-      } else {
-        await runtime.bridge
-          .killSession(session.sessionId, { requireZeroAttaches: true })
-          .catch(() => {});
+    // Returns the outcome instead of swallowing it: the cleanup stays
+    // best-effort (no caller is forced to handle a rejection), but a caller
+    // that logs the result must not report success for a refused kill.
+    const cleanupRestoredSession = async (): Promise<
+      'detached' | 'removed' | 'kept' | 'failed'
+    > => {
+      try {
+        if (deferRestoreAskUserQuestionPrompt) {
+          runtime.bridge.discardDeferredRestoreAskUserQuestionPrompt?.(
+            session.sessionId,
+            session.clientId,
+          );
+        }
+        if (session.attached) {
+          await runtime.bridge.detachClient(
+            session.sessionId,
+            session.clientId,
+          );
+          return 'detached';
+        }
+        const killed = await runtime.bridge.killSession(session.sessionId, {
+          requireZeroAttaches: true,
+        });
+        return killed ? 'removed' : 'kept';
+      } catch {
+        return 'failed';
       }
     };
     try {
@@ -945,22 +957,14 @@ export async function restoreSessionCore(options: {
     // multi-second `session/load` would otherwise leave a freshly
     // restored session in `byId` with no client holding its id.
     if (isCancelled()) {
-      void cleanupRestoredSession()
-        .then(() => {
-          daemonLog?.warn('restored session reaped (caller disconnected)', {
-            sessionId,
-            outcome: 'cancelled',
-          });
-        })
-        .catch((cleanupError: unknown) => {
-          daemonLog?.warn('restored session cleanup failed', {
-            sessionId,
-            error:
-              cleanupError instanceof Error
-                ? cleanupError.message
-                : String(cleanupError),
-          });
-        });
+      void cleanupRestoredSession().then((outcome) => {
+        daemonLog?.warn(
+          outcome === 'failed'
+            ? 'restored session cleanup failed'
+            : 'restored session reaped (caller disconnected)',
+          { sessionId, outcome },
+        );
+      });
       return { kind: 'cancelled' };
     }
     if (runtime.provenance !== 'live-conversation') {

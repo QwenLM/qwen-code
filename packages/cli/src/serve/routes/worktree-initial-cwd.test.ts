@@ -383,40 +383,46 @@ describe('worktree-initial-cwd helpers', () => {
     },
   );
 
-  it('names the checkout when a post-spawn rollback removal fails', async () => {
-    const warn = vi.fn();
-    const worktreeMeta = {
-      slug: 'wt-post',
-      path: '/repo/.qwen/worktrees/wt-post',
-      branch: 'worktree-wt-post',
-      sessionId: 'sess-post',
-    };
-
-    await cleanupOrPreservePostSpawnWorktree({
-      worktreeMeta,
-      enteredWorktreeDuringSpawn: true,
-      removedSession: true,
-      removeWorktree: async () => ({
-        success: false as const,
-        error: 'permission denied',
-      }),
-      preserveMessage: 'preserving worktree',
-      removalFailureMessage:
-        'worktree removal failed during post-spawn rollback',
-      daemonLog: { warn } as unknown as DaemonLogger,
-    });
-
-    expect(warn).toHaveBeenCalledWith(
-      'worktree removal failed during post-spawn rollback',
-      expect.objectContaining({
-        sessionId: 'sess-post',
+  it.each([
+    { label: 'reports { success: false }', rejects: false },
+    { label: 'rejects', rejects: true },
+  ])(
+    'names the checkout when a post-spawn rollback removal $label',
+    async ({ rejects }) => {
+      const warn = vi.fn();
+      const worktreeMeta = {
         slug: 'wt-post',
         path: '/repo/.qwen/worktrees/wt-post',
         branch: 'worktree-wt-post',
-        error: 'permission denied',
-      }),
-    );
-  });
+        sessionId: 'sess-post',
+      };
+
+      await cleanupOrPreservePostSpawnWorktree({
+        worktreeMeta,
+        enteredWorktreeDuringSpawn: true,
+        removedSession: true,
+        removeWorktree: async () => {
+          if (rejects) throw new Error('permission denied');
+          return { success: false as const, error: 'permission denied' };
+        },
+        preserveMessage: 'preserving worktree',
+        removalFailureMessage:
+          'worktree removal failed during post-spawn rollback',
+        daemonLog: { warn } as unknown as DaemonLogger,
+      });
+
+      expect(warn).toHaveBeenCalledWith(
+        'worktree removal failed during post-spawn rollback',
+        expect.objectContaining({
+          sessionId: 'sess-post',
+          slug: 'wt-post',
+          path: '/repo/.qwen/worktrees/wt-post',
+          branch: 'worktree-wt-post',
+          error: 'permission denied',
+        }),
+      );
+    },
+  );
 
   it('treats a rejected teardown settlement as inconclusive and preserves the checkout', async () => {
     const removeWorktree = vi.fn(async () => {});

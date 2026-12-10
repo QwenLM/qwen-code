@@ -55,7 +55,7 @@ drain 已完整但不可达。`runPrWatchDrainTick` 把 restore、准入、regis
 五条边界明确决定：
 
 - **legacy standalone 收养分支与 virtual-subagent 分支留在路由。** 两者都是自带回滚的 HTTP 形状早返回，且都不是 drain 能定位的 workspace 会话。共享函数只覆盖 workspace-session 路径。
-- **`res.writable` 没有进程内对应物。** 核心接受必填的 `isCancelled` 谓词；路由传 `() => isClientDisconnected(res)`（`res.destroyed || res.socket?.writable === false`），进程内调用方传 `() => false`。路由此前传的是 `() => !res.writable`，它在断连时永不翻转，因此它本该驱动的守卫从未触发。必填而非可选，避免任何调用方静默继承「永不取消」。它所守卫的清理移入核心，使两个调用方都获得它。telemetry 则相反：`onWorkspaceResolved` 可选，因为进程内调用方没有可挂载 workspace 的响应。
+- **`res.writable` 没有进程内对应物。** 核心接受必填的 `isCancelled` 谓词；路由传 `() => isClientDisconnected(res)`（`!res.writableFinished && (res.destroyed || res.socket?.writable === false)`），进程内调用方传 `() => false`。路由此前传的是 `() => !res.writable`，它在断连时永不翻转，因此它本该驱动的守卫从未触发。必填而非可选，避免任何调用方静默继承「永不取消」。它所守卫的清理移入核心，使两个调用方都获得它。telemetry 则相反：`onWorkspaceResolved` 可选，因为进程内调用方没有可挂载 workspace 的响应。
 - **`resolveRuntimeForSessionRestore` 不抽取。** 它的六个 `res` 出口是 drain 不做的路由决策——drain 已知接收者的 runtime，并在 dispatch 前立即重新解析。抽取它意味着为进程内调用者根本碰不到的失败发明 typed-error 变体。
 - **worktree 复挂与它的两个锁 helper 一起搬移。** `reconcileRestoredSessionWorktree` 虽是模块级，却并非全参数注入：它调用 `ownershipLockKeyForWorktree` 与 `assertWorktreeOwnershipLockHeld`，而这两者的其他消费者只有 restore 核心与一个仅供测试的别名。三者一并搬移，`server/worktree-ownership-op.test.ts` 改从新家导入该别名。
 - **响应 shaping 在最后一次共享态读取处切分。** `withPromptTerminals` 与 `readRecentPromptTerminals` 留在核心，因为它们在持有 worktree 锁时读取 prompt 账本；路由只做脱敏与写响应。唯一的顺序差异是 reservation 与锁改为在 `res.json` 之前而非之后释放——该写入不触碰任何共享态，因为 payload 已是本地快照。
