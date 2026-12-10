@@ -83,6 +83,10 @@ export const amdTokenLabProvider: ProviderConfig = {
       return false;
     }
   },
+  // Token Lab's gateway records `X-Source` as the request's client.
+  customHeaders: {
+    'X-Source': 'qwen-code',
+  },
   documentationUrl: 'https://notebooks.amd.com/tokenlab',
   uiGroup: 'third-party',
 };

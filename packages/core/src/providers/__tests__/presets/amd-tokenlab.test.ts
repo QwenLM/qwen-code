@@ -101,6 +101,12 @@ describe('amdTokenLabProvider', () => {
     expect(ids).not.toContain('MiniCPM-V-4.7-1B');
   });
 
+  it('declares customHeaders for attribution', () => {
+    expect(amdTokenLabProvider.customHeaders).toEqual({
+      'X-Source': 'qwen-code',
+    });
+  });
+
   it('creates an install plan with per-model metadata for known IDs', () => {
     const plan = buildInstallPlan(amdTokenLabProvider, {
       baseUrl: AMD_TOKENLAB_BASE_URL,
@@ -148,9 +154,13 @@ describe('amdTokenLabProvider', () => {
     });
     expect(models?.[2]?.generationConfig).toEqual({
       contextWindowSize: 131072,
+      customHeaders: { 'X-Source': 'qwen-code' },
     });
     for (const model of models ?? []) {
       expect(model.generationConfig?.extra_body).toBeUndefined();
+      expect(model.generationConfig?.customHeaders).toEqual({
+        'X-Source': 'qwen-code',
+      });
     }
   });
 
@@ -166,6 +176,8 @@ describe('amdTokenLabProvider', () => {
       id: 'Future-Model',
       name: '[AMD Token Lab] Future-Model',
     });
-    expect(models?.[0]?.generationConfig).toBeUndefined();
+    expect(models?.[0]?.generationConfig).toEqual({
+      customHeaders: { 'X-Source': 'qwen-code' },
+    });
   });
 });
