@@ -3314,6 +3314,7 @@ export const ZH: Messages = {
   'local.goal': '设置目标并持续工作直到完成',
   'local.recap': '生成会话摘要',
   'recap.label': '回顾',
+  'recap.dismiss': '关闭回顾',
   'recap.loading': '正在生成摘要...',
   'recap.empty': '对话内容还不够，暂时无法生成摘要。',
   'recap.failed': '生成摘要失败',

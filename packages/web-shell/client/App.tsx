@@ -388,7 +388,7 @@ import {
   CollapsedComposerBar,
   useCollapsedComposerVoice,
 } from './components/composer/CollapsedComposerBar';
-import { ChevronLeftIcon, GaugeIcon, LayersIcon } from 'lucide-react';
+import { ChevronLeftIcon, GaugeIcon, LayersIcon, XIcon } from 'lucide-react';
 import type { PaneHeaderActionsRenderer } from './components/ChatPane';
 import type { RemoteSessionTarget } from './components/artifacts/SessionPanel';
 import {
@@ -1008,6 +1008,7 @@ function mergeSkillToggles(
 }
 
 const HIDE_TIPS_SETTING_KEY = 'ui.hideTips';
+const SESSION_RECAP_SETTING_KEY = 'general.showSessionRecap';
 
 /** Maps each ModelDialogMode to its i18n title key — single source of truth. */
 const MODE_TITLE_KEY: Record<ModelDialogMode, string> = {
@@ -5633,6 +5634,12 @@ export function App({
   const [recapMessage, setRecapMessage] = useState<LocalAnchoredMessage | null>(
     null,
   );
+  const [autoRecap, setAutoRecap] = useState<string | null>(null);
+  const autoRecapVersionRef = useRef(0);
+  const dismissAutoRecap = useCallback(() => {
+    autoRecapVersionRef.current += 1;
+    setAutoRecap(null);
+  }, []);
   const [btwMessage, setBtwMessage] = useState<Message | null>(null);
   const nextRecapMessageIdRef = useRef(1);
   const nextBtwMessageIdRef = useRef(1);
@@ -15071,6 +15078,7 @@ export function App({
       if (opts?.ownerRef) opts.ownerRef.current = sessionOwnerGuard.capture();
       if (!preserveComposer) {
         clearFollowup();
+        dismissAutoRecap();
         if (opts?.commitComposerAccepted || opts?.clearComposerOnPromptStart) {
           markPastedImagesSubmitted(images);
         }
@@ -15250,6 +15258,7 @@ export function App({
     [
       beginPromptPreparation,
       clearFollowup,
+      dismissAutoRecap,
       pushToast,
       t,
       disarmSubmittedPromptRetry,
@@ -15998,6 +16007,7 @@ export function App({
         );
         if (result !== false) {
           clearFollowup();
+          dismissAutoRecap();
           markPastedImagesSubmitted(images);
           if (commitComposerAccepted) {
             commitComposerAccepted();
@@ -16110,6 +16120,7 @@ export function App({
     },
     [
       clearFollowup,
+      dismissAutoRecap,
       getComposerWorkspaceCwd,
       reportError,
       rawEnqueuePrompt,
@@ -16177,7 +16188,6 @@ export function App({
     setRecapMessage(null);
     setBtwMessage(null);
     closeTasksPanel();
-    lastRecapBlockCountRef.current = 0;
   }, [closeTasksPanel, connection.sessionId, connection.workspaceCwd]);
 
   useEffect(() => {
@@ -16196,42 +16206,24 @@ export function App({
     }
   }, [connection.sessionId, connection.workspaceCwd]);
 
-  // A recap is one local annotation shared by both triggers: the latest request
-  // owns it, so a newer recap replaces the previous one instead of accumulating
-  // in the transcript. Each request writes under the generation it was issued
-  // with, so a slow answer cannot replace a newer recap.
   const recapRequestRef = useRef(0);
 
   const showRecapMessage = useCallback(
     (
       requestId: number,
       content: string,
-      anchor?: {
+      anchor: {
         messageId: string;
         anchorAfterId?: string;
         anchorIndex: number;
       },
     ) => {
-      // A superseded request must not write, but it must still drop the row it
-      // owns: an answer that never lands would otherwise strand the manual
-      // path's "Generating recap" placeholder in the transcript.
-      const ownMessageId = anchor?.messageId;
-      if (requestId !== recapRequestRef.current) {
-        if (ownMessageId) {
-          setRecapMessage((previous) =>
-            previous?.message.id === ownMessageId ? null : previous,
-          );
-        }
-        return;
-      }
-      const currentMessages = messagesRef.current;
+      if (requestId !== recapRequestRef.current) return;
       setRecapMessage({
-        anchorAfterId: anchor
-          ? anchor.anchorAfterId
-          : currentMessages.at(-1)?.id,
-        anchorIndex: anchor ? anchor.anchorIndex : currentMessages.length,
+        anchorAfterId: anchor.anchorAfterId,
+        anchorIndex: anchor.anchorIndex,
         message: {
-          id: ownMessageId ?? `local-recap-${nextRecapMessageIdRef.current++}`,
+          id: anchor.messageId,
           role: 'system',
           content,
           variant: 'info',
@@ -16245,6 +16237,7 @@ export function App({
   const runVisibleRecap = useCallback(() => {
     if (sessionWriteBlocked) return;
     if (!requireActiveSessionForLocalCommand()) return;
+    dismissAutoRecap();
     recapRequestRef.current += 1;
     const requestId = recapRequestRef.current;
     const messageId = `local-recap-${nextRecapMessageIdRef.current++}`;
@@ -16292,6 +16285,7 @@ export function App({
   }, [
     connection.sessionId,
     connection.workspaceCwd,
+    dismissAutoRecap,
     requireActiveSessionForLocalCommand,
     sessionWriteBlocked,
     sessionActions,
@@ -16887,6 +16881,16 @@ export function App({
     reloadQualifiedWorkspaceSettings,
     reloadWorkspaceSettings,
   ]);
+  const recapUsesScopedSettings =
+    workspaceContextActive && mainVoiceTarget?.route !== 'legacy-primary';
+  const recapSetting = (
+    recapUsesScopedSettings
+      ? qualifiedWorkspaceSettings?.settings
+      : workspaceSettings
+  )?.find((setting) => setting.key === SESSION_RECAP_SETTING_KEY);
+  const recapPreference = sessionIsStandalone
+    ? (recapSetting?.values.user ?? recapSetting?.default)
+    : recapSetting?.values.effective;
   const targetedWorkspaceSettings = useMemo(() => {
     if (mainView !== 'split' && mainVoiceTarget?.route === 'legacy-primary') {
       return workspaceSettings;
@@ -16894,10 +16898,25 @@ export function App({
     const settings = workspaceSettings.filter(
       (setting) =>
         setting.key !== 'voiceModel' &&
+        (setting.key !== SESSION_RECAP_SETTING_KEY ||
+          (!recapUsesScopedSettings && !sessionIsStandalone)) &&
         (setting.key !== 'imageModel' || sessionIsStandalone) &&
         (!isVisionBridgeSetting(setting.key) ||
           (sessionIsStandalone && setting.key === 'visionModel')),
     );
+    if (recapSetting && (recapUsesScopedSettings || sessionIsStandalone)) {
+      settings.push(
+        sessionIsStandalone
+          ? {
+              ...recapSetting,
+              values: {
+                user: recapSetting.values.user,
+                effective: recapPreference,
+              },
+            }
+          : recapSetting,
+      );
+    }
     if (mainView === 'split') return settings;
     if (sessionIsStandalone) {
       const timeout = workspaceSettings.find(
@@ -16924,14 +16943,21 @@ export function App({
     mainVoiceTarget?.route,
     qualifiedVoiceSetting,
     qualifiedWorkspaceSettings,
+    recapPreference,
+    recapSetting,
+    recapUsesScopedSettings,
     sessionIsStandalone,
     voiceModelSettingsSupported,
     workspaceSettings,
   ]);
-  const writeModelSetting = useCallback(
+  const writeTargetedWorkspaceSetting = useCallback(
     async (
       scope: 'workspace' | 'user',
-      key: 'visionModel' | 'visionBridgeTimeoutMs' | 'imageModel',
+      key:
+        | 'visionModel'
+        | 'visionBridgeTimeoutMs'
+        | 'imageModel'
+        | typeof SESSION_RECAP_SETTING_KEY,
       value: unknown,
     ) => {
       if (
@@ -16961,8 +16987,10 @@ export function App({
     settings: targetedWorkspaceSettings,
     reload: reloadTargetedWorkspaceSettings,
     setValue: (scope: 'workspace' | 'user', key: string, value: unknown) =>
-      isVisionBridgeSetting(key) || key === 'imageModel'
-        ? writeModelSetting(scope, key, value)
+      isVisionBridgeSetting(key) ||
+      key === 'imageModel' ||
+      (key === SESSION_RECAP_SETTING_KEY && recapUsesScopedSettings)
+        ? writeTargetedWorkspaceSetting(scope, key, value)
         : setWorkspaceSetting(scope, key, value),
     liveSetup: liveSidebarEnabled ? undefined : liveSetup,
   };
@@ -17611,14 +17639,13 @@ export function App({
       ]);
       return;
     }
-    autoRecapVersionRef.current += 1;
-    // Clearing the screen wipes the transcript, so it also drops every recap:
-    // the one on screen and any request still in flight.
+    dismissAutoRecap();
+    // A pending manual recap also belongs to the cleared transcript.
     recapRequestRef.current += 1;
     setRecapMessage(null);
     lastRecapBlockCountRef.current = 0;
     store.reset();
-  }, [store, t]);
+  }, [dismissAutoRecap, store, t]);
 
   const [modeControlsBusy, setModeControlsBusy] = useState(false);
   const modeTransitionRef = useRef<{
@@ -18261,14 +18288,20 @@ export function App({
   // Auto-recap: fire when the user returns after being away ≥ 3 minutes
   const hiddenAtRef = useRef<number | null>(null);
   const lastRecapBlockCountRef = useRef(0);
-  const autoRecapVersionRef = useRef(0);
-  useEffect(() => {
+  const autoRecapEnabled =
+    connection.capabilities?.features.includes('session_recap') === true &&
+    recapPreference === true;
+  useLayoutEffect(() => {
     lastRecapBlockCountRef.current = 0;
-    autoRecapVersionRef.current += 1;
-  }, [logicalSessionKey]);
+    hiddenAtRef.current = null;
+    dismissAutoRecap();
+  }, [dismissAutoRecap, logicalSessionKey]);
   useEffect(() => {
-    // OpenAPI and Managed hosts may not expose the daemon's recap route.
-    if (!connection.capabilities?.features.includes('session_recap')) return;
+    if (!autoRecapEnabled) {
+      hiddenAtRef.current = null;
+      dismissAutoRecap();
+      return;
+    }
     const AWAY_THRESHOLD_MS = 3 * 60 * 1000;
     const MIN_NEW_BLOCKS = 4;
     function onVisibilityChange() {
@@ -18288,13 +18321,11 @@ export function App({
         return;
       lastRecapBlockCountRef.current = currentCount;
       const sessionId = connection.sessionId;
-      const version = autoRecapVersionRef.current;
+      const version = ++autoRecapVersionRef.current;
       const owner = sessionOwnerGuard.capture();
       // Local-only commands also append user blocks. Treat any new visible user
       // activity as invalidating the recap rather than risk placing it too late.
       const userBlockId = getLatestUserBlockId(store.getSnapshot().blocks);
-      recapRequestRef.current += 1;
-      const recapRequestId = recapRequestRef.current;
       sessionActions.recapSession().then(
         (result) => {
           const currentUserBlockId = getLatestUserBlockId(
@@ -18323,12 +18354,7 @@ export function App({
             });
             return;
           }
-          if (result.recap) {
-            showRecapMessage(
-              recapRequestId,
-              `※ ${t('recap.label')}: ${result.recap}`,
-            );
-          }
+          if (result.recap) setAutoRecap(result.recap);
         },
         (error: unknown) => {
           console.error('[auto-recap] failed:', error);
@@ -18339,14 +18365,13 @@ export function App({
     return () =>
       document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [
-    connection.capabilities,
+    autoRecapEnabled,
     connection.sessionId,
+    dismissAutoRecap,
     sessionActions,
     sessionOwnerGuard,
     sessionWriteBlocked,
-    showRecapMessage,
     store,
-    t,
   ]);
 
   const handleCycleMode = useCallback(() => {
@@ -23238,13 +23263,13 @@ export function App({
               }
               const update = async () => {
                 if (timeoutMs === undefined) {
-                  await writeModelSetting(
+                  await writeTargetedWorkspaceSetting(
                     'workspace',
                     'visionModel',
                     visionModelId,
                   );
                 } else if (!visionModelId) {
-                  await writeModelSetting(
+                  await writeTargetedWorkspaceSetting(
                     'workspace',
                     'visionBridgeTimeoutMs',
                     timeoutMs,
@@ -24178,7 +24203,7 @@ export function App({
       selectWelcomeModel,
       openVoiceModelPicker,
       writeVoiceModelForTarget,
-      writeModelSetting,
+      writeTargetedWorkspaceSetting,
       mainVoiceTarget,
       reloadQualifiedWorkspaceSettings,
       showContextUsage,
@@ -25594,7 +25619,7 @@ export function App({
       // Model IDs from the picker arrive in ACP format: `modelId(authType)`.
       // Core's resolveVisionModelSelection() expects `authType:modelId`.
       const encoded = encodeVisionModelForSetting(modelId);
-      writeModelSetting(modelSettingScope, 'visionModel', encoded)
+      writeTargetedWorkspaceSetting(modelSettingScope, 'visionModel', encoded)
         .then(() => {
           void reloadTargetedWorkspaceSettings().catch((error: unknown) => {
             console.warn(
@@ -25608,7 +25633,7 @@ export function App({
     [
       modelSettingScope,
       reportError,
-      writeModelSetting,
+      writeTargetedWorkspaceSetting,
       reloadTargetedWorkspaceSettings,
       t,
       projectFeaturesAvailable,
@@ -25632,7 +25657,7 @@ export function App({
     const owner = sessionOwnerGuard.capture();
     const save =
       key === 'imageModel'
-        ? writeModelSetting(modelSettingScope, key, value)
+        ? writeTargetedWorkspaceSetting(modelSettingScope, key, value)
         : setWorkspaceSetting(modelSettingScope, key, value);
     void save
       .then(async (result) => {
@@ -26364,6 +26389,7 @@ export function App({
           ? () => {
               if (connectionRef.current.sessionId === submitSessionId) {
                 clearFollowup();
+                dismissAutoRecap();
               }
               commit();
             }
@@ -26375,6 +26401,7 @@ export function App({
     [
       clearFollowup,
       collaborationAvailable,
+      dismissAutoRecap,
       handleEditorSubmit,
       sendCommandAvailable,
       submitAgentChat,
@@ -30209,6 +30236,29 @@ export function App({
                               />
                             </svg>
                           </button>
+                        </div>
+                      )}
+                      {autoRecapEnabled && autoRecap && (
+                        <div
+                          className="flex min-w-0 items-center gap-1 px-2 text-sm text-muted-foreground"
+                          data-web-shell-automatic-recap
+                        >
+                          <span
+                            className="min-w-0 flex-1 truncate"
+                            role="status"
+                            title={autoRecap}
+                          >
+                            {t('recap.label')}: {autoRecap}
+                          </span>
+                          <Button
+                            aria-label={t('recap.dismiss')}
+                            onClick={dismissAutoRecap}
+                            size="icon-xs"
+                            type="button"
+                            variant="ghost"
+                          >
+                            <XIcon aria-hidden />
+                          </Button>
                         </div>
                       )}
                       {effectiveComposerCollapsed && (

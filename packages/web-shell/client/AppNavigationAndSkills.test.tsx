@@ -9,6 +9,9 @@ import {
   mockWorkspaceActions,
   mockStore,
   mockFollowup,
+  qualifiedSetWorkspaceSetting,
+  qualifiedWorkspaceSettings,
+  settingsSetValue,
   testState,
   rawEnqueuePrompt,
   editorClear,
@@ -24,6 +27,8 @@ import {
   emitSkillMutation,
   emitPartialSkillMutation,
   visibleRecapTexts,
+  recapSetting,
+  mockRecapAwayCycle,
   triggerAutoRecap,
   makePendingPermissionBlock,
   mockRuntimeStopChoice,
@@ -42,6 +47,10 @@ import {
 import { PromptDispatchCancelledError } from './utils/promptAdmission';
 import type { McpAppPromptSubmission } from './hooks/useMcpAppMessages';
 import { mapSupportedCommands } from './daemon/session/mappers';
+
+function getAutoRecap(container: HTMLElement) {
+  return container.querySelector('[data-web-shell-automatic-recap]');
+}
 
 describe('App session callbacks', () => {
   it('loads composer Skills only on demand and reuses pending and completed reads', async () => {
@@ -1838,24 +1847,221 @@ describe('App session callbacks', () => {
   });
 
   it('does not request an automatic recap without the advertised capability', async () => {
-    await triggerAutoRecap(false);
-    expect(visibleRecapTexts()).toEqual([]);
+    const { container } = await triggerAutoRecap({ supported: false });
+    expect(getAutoRecap(container)).toBeNull();
   });
 
   it('shows an automatic recap when the session remains active', async () => {
-    const { recap } = await triggerAutoRecap();
+    const { recap, container } = await triggerAutoRecap();
     await act(async () => {
       recap.resolve({ sessionId: 'session-1', recap: 'Current session recap' });
       await recap.promise;
     });
 
+    expect(getAutoRecap(container)?.textContent).toContain(
+      'Current session recap',
+    );
+    expect(visibleRecapTexts()).toEqual([]);
+  });
+
+  it('leaves manual recap available when automatic recap is off', async () => {
+    const { recap, container } = await triggerAutoRecap({ enabled: false });
+    expect(getAutoRecap(container)).toBeNull();
+
+    testState.prompt = '/recap';
+    await clickSubmit(container);
+    expect(mockSessionActions.recapSession).toHaveBeenCalledOnce();
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Manual recap' });
+      await recap.promise;
+    });
     expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Current session recap'),
+      expect.stringContaining('Manual recap'),
     ]);
+    expect(getAutoRecap(container)).toBeNull();
+  });
+
+  it('applies automatic recap setting changes in the current session', async () => {
+    const { recap, container, rerender, returnFromAway } =
+      await triggerAutoRecap({
+        enabled: false,
+      });
+    testState.settings = [recapSetting(true)];
+    rerender();
+    await flush();
+    returnFromAway();
+    expect(mockSessionActions.recapSession).toHaveBeenCalledOnce();
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Enabled recap' });
+      await recap.promise;
+    });
+    expect(getAutoRecap(container)?.textContent).toContain('Enabled recap');
+
+    testState.settings = [recapSetting(false)];
+    rerender();
+    await flush();
+    expect(getAutoRecap(container)).toBeNull();
+  });
+
+  it('reads and writes the active workspace preference for automatic recap', async () => {
+    mockConnection.workspaceCwd = '/work/secondary';
+    mockConnection.capabilities.features = ['session_recap'];
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/work/primary',
+      features: ['workspace_qualified_rest_core', 'workspace_settings'],
+      workspaces: [
+        { id: 'primary', cwd: '/work/primary', primary: true, trusted: true },
+        {
+          id: 'secondary',
+          cwd: '/work/secondary',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    testState.settings = [recapSetting(true)];
+    testState.blocks = [{}, {}, {}, {}];
+    qualifiedWorkspaceSettings.mockResolvedValue({
+      v: 1,
+      settings: [recapSetting(false)],
+    });
+    const returnFromAway = mockRecapAwayCycle();
+    const { container } = renderApp();
+    await flush();
+    expect(qualifiedWorkspaceSettings).toHaveBeenCalled();
+
+    returnFromAway();
+    expect(mockSessionActions.recapSession).not.toHaveBeenCalled();
+
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    expect(testState.latestSettingsState?.settings).toContainEqual(
+      recapSetting(false),
+    );
+    await act(async () => {
+      await testState.latestSettingsState?.setValue(
+        'workspace',
+        'general.showSessionRecap',
+        true,
+      );
+      qualifiedWorkspaceSettings.mockResolvedValue({
+        v: 1,
+        settings: [recapSetting(true)],
+      });
+      await testState.latestSettingsState?.reload();
+    });
+    expect(qualifiedSetWorkspaceSetting).toHaveBeenCalledWith(
+      'workspace',
+      'general.showSessionRecap',
+      true,
+    );
+    expect(settingsSetValue).not.toHaveBeenCalled();
+    expect(testState.latestSettingsState?.settings).toContainEqual(
+      recapSetting(true),
+    );
+    returnFromAway();
+    expect(mockSessionActions.recapSession).toHaveBeenCalledOnce();
+  });
+
+  it('uses the user recap preference in a standalone session', async () => {
+    mockConnection.sessionContext = { kind: 'standalone' };
+    mockConnection.workspaceCwd = '';
+    mockConnection.capabilities.features = ['session_recap'];
+    testState.settings = [
+      {
+        ...recapSetting(true),
+        values: { effective: true, user: false, workspace: true },
+      },
+    ];
+    testState.blocks = [{}, {}, {}, {}];
+    const returnFromAway = mockRecapAwayCycle();
+    const { container } = renderApp();
+    await flush();
+
+    returnFromAway();
+    expect(mockSessionActions.recapSession).not.toHaveBeenCalled();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-sidebar-settings"]',
+        )
+        ?.click();
+    });
+    await flush();
+    expect(testState.latestSettingsState?.settings).toContainEqual({
+      ...recapSetting(false),
+      values: { effective: false, user: false },
+    });
+  });
+
+  it('ignores a pending automatic recap after the setting is turned off and back on', async () => {
+    const { recap, container, rerender } = await triggerAutoRecap();
+    testState.settings = [recapSetting(false)];
+    rerender();
+    await flush();
+    testState.settings = [recapSetting(true)];
+    rerender();
+    await flush();
+
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Stale recap' });
+      await recap.promise;
+    });
+    expect(getAutoRecap(container)).toBeNull();
+  });
+
+  it('closes the automatic recap using its dismiss button', async () => {
+    const { recap, container } = await triggerAutoRecap();
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
+      await recap.promise;
+    });
+    const close = getAutoRecap(container)?.querySelector<HTMLButtonElement>(
+      'button[aria-label="Dismiss recap"]',
+    );
+    expect(close).not.toBeNull();
+    act(() => close?.click());
+    expect(getAutoRecap(container)).toBeNull();
+  });
+
+  it.each(['idle', 'responding'] as const)(
+    'dismisses a displayed automatic recap when a message is submitted while %s',
+    async (state) => {
+      const { recap, container, rerender } = await triggerAutoRecap();
+      await act(async () => {
+        recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
+        await recap.promise;
+      });
+      expect(getAutoRecap(container)).not.toBeNull();
+      testState.streamingState = state;
+      rerender();
+      await flush();
+      testState.prompt = 'Continue';
+      await clickSubmit(container);
+      if (state === 'idle') {
+        expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce();
+      } else {
+        expect(rawEnqueuePrompt).toHaveBeenCalledOnce();
+      }
+      expect(getAutoRecap(container)).toBeNull();
+    },
+  );
+
+  it('prevents a pending automatic recap from appearing after submitting a message', async () => {
+    const { recap, container } = await triggerAutoRecap();
+    testState.prompt = 'Continue';
+    await clickSubmit(container);
+    expect(mockSessionActions.sendPrompt).toHaveBeenCalledOnce();
+    await act(async () => {
+      recap.resolve({ sessionId: 'session-1', recap: 'Stale recap' });
+      await recap.promise;
+    });
+    expect(getAutoRecap(container)).toBeNull();
   });
 
   it('discards an automatic recap after a new turn starts in the same session', async () => {
-    const { recap } = await triggerAutoRecap();
+    const { recap, container } = await triggerAutoRecap();
     testState.blocks = [
       ...testState.blocks,
       { id: 'new-turn', kind: 'user', text: 'Start another turn' },
@@ -1866,11 +2072,11 @@ describe('App session callbacks', () => {
       await recap.promise;
     });
 
-    expect(visibleRecapTexts()).toEqual([]);
+    expect(getAutoRecap(container)).toBeNull();
   });
 
   it('discards an automatic recap when the session becomes active without a new user block', async () => {
-    const { recap, rerender } = await triggerAutoRecap();
+    const { recap, container, rerender } = await triggerAutoRecap();
     testState.streamingState = 'responding';
     rerender();
     await flush();
@@ -1880,7 +2086,7 @@ describe('App session callbacks', () => {
       await recap.promise;
     });
 
-    expect(visibleRecapTexts()).toEqual([]);
+    expect(getAutoRecap(container)).toBeNull();
   });
 
   it('discards an automatic recap after starting a new session', async () => {
@@ -1897,17 +2103,17 @@ describe('App session callbacks', () => {
     });
 
     expect(mockSessionActions.clearSession).toHaveBeenCalledOnce();
-    expect(visibleRecapTexts()).toEqual([]);
+    expect(getAutoRecap(container)).toBeNull();
   });
 
   it('discards an automatic recap tagged for a different session', async () => {
-    const { recap } = await triggerAutoRecap();
+    const { recap, container } = await triggerAutoRecap();
     await act(async () => {
       recap.resolve({ sessionId: 'session-2', recap: 'Stale recap' });
       await recap.promise;
     });
 
-    expect(visibleRecapTexts()).toEqual([]);
+    expect(getAutoRecap(container)).toBeNull();
   });
 
   it('discards an automatic recap after switching to an existing session', async () => {
@@ -1929,11 +2135,11 @@ describe('App session callbacks', () => {
     expect(mockSessionActions.loadSession).toHaveBeenCalledWith('session-2', {
       workspaceCwd: undefined,
     });
-    expect(visibleRecapTexts()).toEqual([]);
+    expect(getAutoRecap(container)).toBeNull();
   });
 
   it('keeps an automatic recap when an existing-session switch fails', async () => {
-    const { recap } = await triggerAutoRecap();
+    const { recap, container } = await triggerAutoRecap();
     mockSessionActions.loadSession.mockRejectedValueOnce(
       new Error('target restore failed'),
     );
@@ -1949,13 +2155,13 @@ describe('App session callbacks', () => {
       await recap.promise;
     });
 
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Current session recap'),
-    ]);
+    expect(getAutoRecap(container)?.textContent).toContain(
+      'Current session recap',
+    );
   });
 
   it('discards an automatic recap after resuming a session by command', async () => {
-    const { recap } = await triggerAutoRecap();
+    const { recap, container } = await triggerAutoRecap();
     mockSessionActions.loadSession.mockImplementationOnce(async () => {
       testState.ownerVersion += 1;
     });
@@ -1971,11 +2177,11 @@ describe('App session callbacks', () => {
     expect(mockSessionActions.loadSession).toHaveBeenCalledWith('session-3', {
       workspaceCwd: undefined,
     });
-    expect(visibleRecapTexts()).toEqual([]);
+    expect(getAutoRecap(container)).toBeNull();
   });
 
   it('discards an automatic recap after clearing the screen', async () => {
-    const { recap } = await triggerAutoRecap();
+    const { recap, container } = await triggerAutoRecap();
     await act(async () => {
       window.dispatchEvent(
         new KeyboardEvent('keydown', {
@@ -1990,11 +2196,11 @@ describe('App session callbacks', () => {
     });
 
     expect(mockStore.reset).toHaveBeenCalled();
-    expect(visibleRecapTexts()).toEqual([]);
+    expect(getAutoRecap(container)).toBeNull();
   });
 
   it('discards an automatic recap when the connection session id changes', async () => {
-    const { recap, rerender } = await triggerAutoRecap();
+    const { recap, container, rerender } = await triggerAutoRecap();
     await act(async () => {
       mockConnection.sessionId = 'session-reconnected';
       rerender();
@@ -2002,70 +2208,48 @@ describe('App session callbacks', () => {
       await recap.promise;
     });
 
-    expect(visibleRecapTexts()).toEqual([]);
+    expect(getAutoRecap(container)).toBeNull();
   });
 
   it('keeps only the newest automatic recap across away cycles', async () => {
-    mockConnection.capabilities.features = ['session_recap'];
-    const first = deferred<{ sessionId: string; recap: string | null }>();
+    const {
+      recap: first,
+      container,
+      returnFromAway,
+    } = await triggerAutoRecap();
     const second = deferred<{ sessionId: string; recap: string | null }>();
-    mockSessionActions.recapSession
-      .mockReturnValueOnce(first.promise)
-      .mockReturnValueOnce(second.promise);
-    testState.blocks = [{}, {}, {}, {}];
-    let hidden = true;
-    Object.defineProperty(document, 'hidden', {
-      configurable: true,
-      get: () => hidden,
-    });
-    let now = 1;
-    vi.spyOn(Date, 'now').mockImplementation(() => now);
-
-    renderApp();
-    await flush();
-    act(() => document.dispatchEvent(new Event('visibilitychange')));
-    now += 3 * 60 * 1000;
-    hidden = false;
-    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    mockSessionActions.recapSession.mockReturnValueOnce(second.promise);
     await act(async () => {
       first.resolve({ sessionId: 'session-1', recap: 'First away recap' });
       await first.promise;
     });
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('First away recap'),
-    ]);
+    expect(getAutoRecap(container)?.textContent).toContain('First away recap');
 
-    hidden = true;
-    act(() => document.dispatchEvent(new Event('visibilitychange')));
     testState.blocks = Array.from({ length: 8 }, () => ({}));
-    now += 3 * 60 * 1000;
-    hidden = false;
-    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    returnFromAway();
     expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(2);
     await act(async () => {
       second.resolve({ sessionId: 'session-1', recap: 'Second away recap' });
       await second.promise;
     });
 
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Second away recap'),
-    ]);
+    expect(getAutoRecap(container)?.textContent).toContain('Second away recap');
+    expect(container.textContent).not.toContain('First away recap');
   });
 
-  it('replaces an automatic recap with a manual one', async () => {
+  it('dismisses the automatic hint when the user requests a manual recap', async () => {
     const { recap, container } = await triggerAutoRecap();
     await act(async () => {
       recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
       await recap.promise;
     });
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Automatic recap'),
-    ]);
+    expect(getAutoRecap(container)?.textContent).toContain('Automatic recap');
 
     const manual = deferred<{ sessionId: string; recap: string | null }>();
     mockSessionActions.recapSession.mockReturnValueOnce(manual.promise);
     testState.prompt = '/recap';
     await clickSubmit(container);
+    expect(getAutoRecap(container)).toBeNull();
     await act(async () => {
       manual.resolve({ sessionId: 'session-1', recap: 'Manual recap' });
       await manual.promise;
@@ -2100,24 +2284,20 @@ describe('App session callbacks', () => {
     expect(visibleRecapTexts()).toEqual([
       expect.stringContaining('Manual recap'),
     ]);
+    expect(getAutoRecap(container)).toBeNull();
   });
 
-  it('does not strand the manual recap placeholder when a newer request supersedes it', async () => {
+  it('keeps the manual recap when a later automatic recap is requested', async () => {
     mockConnection.capabilities.features = ['session_recap'];
+    mockConnection.workspaceCwd = '/workspace';
+    testState.settings = [recapSetting(true)];
     const manual = deferred<{ sessionId: string; recap: string | null }>();
     const auto = deferred<{ sessionId: string; recap: string | null }>();
     mockSessionActions.recapSession
       .mockReturnValueOnce(manual.promise)
       .mockReturnValueOnce(auto.promise);
 
-    let hidden = false;
-    Object.defineProperty(document, 'hidden', {
-      configurable: true,
-      get: () => hidden,
-    });
-    let now = 1;
-    vi.spyOn(Date, 'now').mockImplementation(() => now);
-
+    const returnFromAway = mockRecapAwayCycle();
     const { container } = renderApp();
     await flush();
 
@@ -2128,41 +2308,32 @@ describe('App session callbacks', () => {
       expect.stringContaining('Generating recap'),
     ]);
 
-    // The user leaves and returns, so a newer automatic request supersedes it.
     testState.blocks = [{}, {}, {}, {}];
-    hidden = true;
-    act(() => document.dispatchEvent(new Event('visibilitychange')));
-    now += 3 * 60 * 1000;
-    hidden = false;
-    act(() => document.dispatchEvent(new Event('visibilitychange')));
+    returnFromAway();
     expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(2);
 
-    // The superseded manual answer must not leave its placeholder behind...
     await act(async () => {
       manual.resolve({ sessionId: 'session-1', recap: 'Manual recap' });
       await manual.promise;
     });
-    expect(visibleRecapTexts()).toEqual([]);
 
-    // ...and the newer automatic answer still lands.
     await act(async () => {
       auto.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
       await auto.promise;
     });
     expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Automatic recap'),
+      expect.stringContaining('Manual recap'),
     ]);
+    expect(getAutoRecap(container)?.textContent).toContain('Automatic recap');
   });
 
   it('clears a displayed automatic recap when the screen is cleared', async () => {
-    const { recap } = await triggerAutoRecap();
+    const { recap, container } = await triggerAutoRecap();
     await act(async () => {
       recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
       await recap.promise;
     });
-    expect(visibleRecapTexts()).toEqual([
-      expect.stringContaining('Automatic recap'),
-    ]);
+    expect(getAutoRecap(container)?.textContent).toContain('Automatic recap');
 
     await act(async () => {
       window.dispatchEvent(
@@ -2176,7 +2347,7 @@ describe('App session callbacks', () => {
     });
 
     expect(mockStore.reset).toHaveBeenCalled();
-    expect(visibleRecapTexts()).toEqual([]);
+    expect(getAutoRecap(container)).toBeNull();
   });
 
   it('focuses the composer after starting a new session', async () => {
