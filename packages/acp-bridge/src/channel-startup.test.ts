@@ -139,4 +139,77 @@ describe('channel startup', () => {
       await bridge.shutdown();
     }
   });
+
+  it('bounds a stalled getSameHostStaging probe inside initTimeoutMs', async () => {
+    const { createChannelStartup } = await import('./channel-startup.js');
+    const { createChannelLifecycle } = await import('./channel-lifecycle.js');
+    const { createHarnessConnection } = await import('./channel-connection.js');
+    const handle = makeChannel();
+    const lifecycle = createChannelLifecycle();
+    const telemetry = {
+      event: () => {},
+      withSpan: async <T>(_n: string, _a: unknown, fn: () => Promise<T>) =>
+        fn(),
+    } as unknown as Parameters<typeof createChannelStartup>[0]['telemetry'];
+    const startup = createChannelStartup({
+      channelFactory: async () => handle.channel,
+      boundWorkspace: '/work/a',
+      childEnvOverrides: {},
+      initTimeoutMs: 60,
+      telemetry,
+      channelLifecycle: lifecycle,
+      initialRuntimeEpoch: 0,
+      runtimeEpochSource: { current: () => 0, allocate: () => 1 },
+      delegateReadTextFileToClient: false,
+      getSameHostStaging: () => new Promise(() => {}),
+      isExternalToolGuardRequired: () => false,
+      isShuttingDown: () => false,
+      constructHarnessChannel: (channel, id) => {
+        const connection = createHarnessConnection(
+          {
+            requestPermission: async () => ({
+              outcome: { outcome: 'cancelled' as const },
+            }),
+            sessionUpdate: async () => {},
+          },
+          channel,
+        );
+        return {
+          id,
+          channel,
+          connection,
+          engine: 'legacy',
+          runtimeEpoch: 0,
+          isDying: false,
+          transportUnavailable: false,
+          transportClosed: new Promise<never>(() => {}),
+          markTransportUnavailable: () => {},
+          markDying: () => {},
+          retirementReceipts: false,
+          channelLiveness: false,
+          livenessState: 'unnegotiated',
+          livenessPingInFlight: false,
+          livenessConsecutiveFailures: 0,
+          livenessPingStartedAt: undefined,
+          livenessTimer: undefined,
+          activeWork: undefined,
+          activeWorkHoldCount: 0,
+          activeWorkHeartbeatAt: undefined,
+          activeWorkStaleTimer: undefined,
+          lastActivityAt: Date.now(),
+        } as unknown as ReturnType<
+          Parameters<typeof createChannelStartup>[0]['constructHarnessChannel']
+        >;
+      },
+      handleChannelTransportUnavailable: () => {},
+      handleChannelExit: () => {},
+      killChannelWithLog: async () => {
+        await handle.channel.kill();
+      },
+      sessionCount: () => 0,
+    });
+
+    await expect(startup.start()).rejects.toThrow(/initialize timed out/i);
+    expect(handle.killed).toBe(true);
+  });
 });
