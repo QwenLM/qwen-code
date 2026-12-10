@@ -329,12 +329,6 @@ final class OtelManagedTracer implements ManagedTracer {
         }
 
         @Override
-        public SpanHandle setOk() {
-            span.setStatus(StatusCode.OK);
-            return this;
-        }
-
-        @Override
         public Optional<TraceContext> traceContext() {
             return toTraceContext(Context.root().with(span));
         }

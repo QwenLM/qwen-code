@@ -65,6 +65,7 @@
     "@qwen-code/qwen-code-core": "file:../core",
     "@qwen-code/sdk": "file:../sdk-typescript",
     "@qwen-code/serve": "file:../serve",
+    "@qwen-code/settings": "file:../settings",
     "@qwen-code/web-templates": "file:../web-templates",
     "ansi-escapes": "^7.3.0",
     "ansi-regex": "^6.2.2",
