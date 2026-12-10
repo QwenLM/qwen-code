@@ -255,3 +255,37 @@ an exact count if the daemon ever exposes a child total per summary.
   navigates back to the parent session.
 - Touch drawers give `.sessionTreeToggle` an enlarged hit target without
   overlapping the status slot or session title.
+
+## Follow-up: one parent-navigation workspace boundary for both surfaces
+
+The first landing resolved parent openability differently per surface. The chat
+header hid the breadcrumb when the sidebar was locked to another workspace, but
+the details popover and mobile action sheet only rejected an `untrusted` scope,
+so a parent in a `restricted` or `unknown` workspace still rendered a clickable
+link while the sidebar was locked elsewhere. The header also accepted a parent
+whose cwd was absent from the advertised workspace catalog, because its guard
+only fired when a matching catalog entry existed.
+
+Both surfaces now share one predicate:
+
+- A missing target cwd is never navigable.
+- While the sidebar is locked to a workspace, only that workspace is navigable.
+- An `unknown` scope (cwd absent from the advertised catalog) is navigable only
+  when it is the workspace the child session already runs in — this preserves
+  the catalog-less primary workspace case instead of hiding a reachable parent.
+- Otherwise the scope must be `primary`, `locked`, or `restricted`; `untrusted`
+  stays refused.
+
+The header applies the same rule through the advertised workspace list: a known
+entry must be trusted, and an unadvertised cwd must equal the connected
+workspace. A refused parent still shows its label (or the localized generic
+"Parent session" fallback) so lineage stays readable without offering navigation.
+
+### Additional acceptance criteria
+
+- With the sidebar locked to workspace A, neither the header breadcrumb nor the
+  details/action-sheet parent row offers navigation to a parent in workspace B,
+  while a parent inside A stays navigable on both surfaces.
+- An untrusted parent workspace is refused on both surfaces.
+- A parent in an unadvertised workspace is refused unless it is the connected
+  workspace; a catalog-less primary workspace keeps its parent navigation.

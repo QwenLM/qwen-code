@@ -68,7 +68,6 @@ import {
   GitPullRequestIcon,
   RotateCwIcon,
   WrenchIcon,
-  ChevronRightIcon,
   ListChevronsDownUpIcon,
   ListChevronsUpDownIcon,
   Columns2Icon,
@@ -153,13 +152,12 @@ import {
   sliceSessionTreeRows,
   type SessionTreeRenderOptions,
 } from './sessionTree';
-import { useSessionTree } from './useSessionTree';
 import {
   SessionTreeCountBadge,
   SessionTreeToggleButton,
   buildSessionTreeSection,
-  resolveWorkspaceActiveSessionId,
   useParentSessionDetails,
+  useSidebarSessionTree,
 } from './SessionTreeControls';
 import { WorkspaceMenu, type WorkspaceMenuActions } from './WorkspaceMenu';
 import {
@@ -6454,19 +6452,13 @@ export function WebShellSidebar({
       !isCurrentSession(s) && completedUnreadIds.has(getIdentityForSession(s)),
     [completedUnreadIds, getIdentityForSession, isCurrentSession],
   );
-  const sessionTree = useSessionTree(
-    primaryWorkspaceExpansionId,
-    sourceScopedSessions,
-    false,
-    {
-      activeSessionId: resolveWorkspaceActiveSessionId(
-        connection,
-        primaryWorkspaceCwd,
-        true,
-      ),
-      isSessionUnread,
-    },
-  );
+  const { tree: sessionTree, activeSessionIdFor } = useSidebarSessionTree({
+    storageId: primaryWorkspaceExpansionId,
+    sessions: sourceScopedSessions,
+    connection,
+    primaryWorkspaceCwd,
+    isSessionUnread,
+  });
   const channelCatalogLoaded = channelCatalogData !== undefined;
   const channelSessionSections = useMemo(
     () =>
@@ -6934,6 +6926,7 @@ export function WebShellSidebar({
     client: workspace.client,
     knownSessions: sessions,
     resolveWorkspaceScope: resolveSessionWorkspaceScope,
+    lockedWorkspaceCwd,
     onOpenSession: handleLoadSession,
   });
 
@@ -10978,10 +10971,7 @@ export function WebShellSidebar({
                       </span>
                     )}
                     client={workspace.client}
-                    activeSessionId={resolveWorkspaceActiveSessionId(
-                      connection,
-                      ws.cwd,
-                    )}
+                    activeSessionId={activeSessionIdFor(ws.cwd)}
                     isSessionUnread={isSessionUnread}
                     editingSessionId={editingSessionIdForSections}
                     untitledSessionLabel={t('sidebar.untitledSession')}
@@ -11284,10 +11274,7 @@ export function WebShellSidebar({
                             sortBy={
                               sessionSortSupported ? sessionSort : undefined
                             }
-                            activeSessionId={resolveWorkspaceActiveSessionId(
-                              connection,
-                              ws.cwd,
-                            )}
+                            activeSessionId={activeSessionIdFor(ws.cwd)}
                             isSessionUnread={isSessionUnread}
                             workspace={ws}
                             expansionRequest={

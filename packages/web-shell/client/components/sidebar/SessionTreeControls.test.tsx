@@ -8,7 +8,9 @@ import { getSessionCatalogStore } from '../../session-catalog/session-catalog-st
 import {
   SessionTreeCountBadge,
   SessionTreeToggleButton,
+  canOpenParentWorkspace,
   resolveHeaderParentSession,
+  useParentSessionDetails,
 } from './SessionTreeControls';
 import { useSessionTree } from './useSessionTree';
 import {
@@ -291,5 +293,227 @@ describe('resolveHeaderParentSession', () => {
         onOpen: vi.fn(),
       }),
     ).toBeUndefined();
+  });
+
+  it('refuses an unadvertised parent workspace that is not the current one', () => {
+    const child = makeSession('child', {
+      workspaceCwd: '/ws-a',
+      parentSessionId: 'parent-elsewhere',
+    });
+    const client = {
+      listWorkspaceSessionsPage: vi.fn(async () => ({
+        sessions: [
+          makeSession('parent-elsewhere', {
+            workspaceCwd: '/ws-unknown',
+            displayName: 'Unknown workspace parent',
+          }),
+        ],
+      })),
+    } as unknown as DaemonClient;
+    return getSessionCatalogStore(client)
+      .loadOnce(
+        {
+          routeKind: 'legacy',
+          workspaceCwd: '/ws-unknown',
+          options: { pageSize: 200 },
+        },
+        { fresh: true },
+      )
+      .then(() => {
+        expect(
+          resolveHeaderParentSession({
+            enabled: true,
+            sessionId: 'child',
+            sessionContextKind: undefined,
+            currentSessionSummary: child,
+            workspaceCwd: '/ws-a',
+            client,
+            lockedWorkspaceCwd: undefined,
+            // /ws-unknown is absent from the advertised catalog.
+            ordinaryWorkspaces: [{ cwd: '/ws-a', trusted: true }],
+            t,
+            onOpen: vi.fn(),
+          }),
+        ).toBeUndefined();
+      });
+  });
+
+  it('still resolves a parent in the current workspace when no catalog is advertised', () => {
+    // Negative control for the unadvertised-workspace guard: a catalog-less
+    // primary workspace must keep its parent breadcrumb.
+    const child = makeSession('child', {
+      workspaceCwd: '/ws-a',
+      parentSessionId: 'parent-local',
+    });
+    const onOpen = vi.fn();
+    const resolved = resolveHeaderParentSession({
+      enabled: true,
+      sessionId: 'child',
+      sessionContextKind: undefined,
+      currentSessionSummary: child,
+      workspaceCwd: '/ws-a',
+      client: undefined,
+      lockedWorkspaceCwd: undefined,
+      ordinaryWorkspaces: [],
+      t,
+      onOpen,
+    });
+    expect(resolved?.label).toBe('Parent session');
+    resolved?.onOpen();
+    expect(onOpen).toHaveBeenCalledWith('parent-local', '/ws-a', undefined);
+  });
+});
+
+describe('canOpenParentWorkspace', () => {
+  const base = {
+    targetCwd: '/ws-a',
+    lockedWorkspaceCwd: undefined,
+    currentWorkspaceCwd: '/ws-a',
+  };
+
+  it('allows known trusted scopes and refuses untrusted ones', () => {
+    for (const kind of ['primary', 'locked', 'restricted']) {
+      expect(canOpenParentWorkspace({ ...base, kind })).toBe(true);
+    }
+    expect(canOpenParentWorkspace({ ...base, kind: 'untrusted' })).toBe(false);
+  });
+
+  it('refuses an unknown workspace unless it is the current one', () => {
+    expect(
+      canOpenParentWorkspace({
+        ...base,
+        kind: 'unknown',
+        targetCwd: '/ws-unknown',
+      }),
+    ).toBe(false);
+    expect(canOpenParentWorkspace({ ...base, kind: 'unknown' })).toBe(true);
+  });
+
+  it('refuses every cross-workspace target while the sidebar is locked', () => {
+    for (const kind of ['primary', 'locked', 'restricted', 'unknown']) {
+      expect(
+        canOpenParentWorkspace({
+          ...base,
+          kind,
+          targetCwd: '/ws-b',
+          lockedWorkspaceCwd: '/ws-a',
+        }),
+      ).toBe(false);
+    }
+    // The locked workspace itself stays navigable.
+    expect(
+      canOpenParentWorkspace({
+        ...base,
+        kind: 'locked',
+        lockedWorkspaceCwd: '/ws-a',
+      }),
+    ).toBe(true);
+  });
+
+  it('refuses a missing target cwd', () => {
+    expect(
+      canOpenParentWorkspace({
+        ...base,
+        kind: 'primary',
+        targetCwd: undefined,
+      }),
+    ).toBe(false);
+  });
+});
+
+describe('useParentSessionDetails workspace boundary', () => {
+  function DetailsHarness({
+    lockedWorkspaceCwd,
+    parentCwd,
+    kind,
+    onOpenSession,
+  }: {
+    lockedWorkspaceCwd: string | undefined;
+    parentCwd: string;
+    kind: string;
+    onOpenSession: (
+      sessionId: string,
+      workspaceCwd: string | undefined,
+      artifactCount?: number,
+    ) => void;
+  }) {
+    const getParent = useParentSessionDetails({
+      client: undefined,
+      knownSessions: [
+        makeSession('parent', {
+          workspaceCwd: parentCwd,
+          displayName: 'Parent task',
+        }),
+      ],
+      resolveWorkspaceScope: (session) =>
+        session.workspaceCwd === parentCwd ? { kind } : { kind: 'restricted' },
+      lockedWorkspaceCwd,
+      onOpenSession,
+    });
+    const details = getParent(
+      makeSession('child', {
+        workspaceCwd: '/ws-a',
+        parentSessionId: 'parent',
+      }),
+      '/ws-a',
+      false,
+    );
+    return (
+      <button
+        type="button"
+        data-openable={details?.onOpen ? 'true' : 'false'}
+        onClick={() => details?.onOpen?.()}
+      >
+        {details?.label}
+      </button>
+    );
+  }
+
+  it('does not offer a cross-workspace parent link while the sidebar is locked', () => {
+    const onOpenSession = vi.fn();
+    const view = mount(
+      <DetailsHarness
+        lockedWorkspaceCwd="/ws-a"
+        parentCwd="/ws-b"
+        kind="restricted"
+        onOpenSession={onOpenSession}
+      />,
+    );
+    const button = view.querySelector('button')!;
+    // The label still names the parent, but no navigation is offered.
+    expect(button.textContent).toBe('Parent task');
+    expect(button.getAttribute('data-openable')).toBe('false');
+    act(() => button.click());
+    expect(onOpenSession).not.toHaveBeenCalled();
+  });
+
+  it('keeps the same-workspace parent link while locked (negative control)', () => {
+    const onOpenSession = vi.fn();
+    const view = mount(
+      <DetailsHarness
+        lockedWorkspaceCwd="/ws-a"
+        parentCwd="/ws-a"
+        kind="locked"
+        onOpenSession={onOpenSession}
+      />,
+    );
+    const button = view.querySelector('button')!;
+    expect(button.getAttribute('data-openable')).toBe('true');
+    act(() => button.click());
+    expect(onOpenSession).toHaveBeenCalledWith('parent', '/ws-a', undefined);
+  });
+
+  it('refuses an untrusted parent workspace', () => {
+    const view = mount(
+      <DetailsHarness
+        lockedWorkspaceCwd={undefined}
+        parentCwd="/ws-b"
+        kind="untrusted"
+        onOpenSession={vi.fn()}
+      />,
+    );
+    expect(view.querySelector('button')!.getAttribute('data-openable')).toBe(
+      'false',
+    );
   });
 });

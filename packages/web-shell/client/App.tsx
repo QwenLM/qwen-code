@@ -237,7 +237,7 @@ import {
   SESSION_CATALOG_TRAILING_REFRESH_MS,
   type SessionCatalogQuery,
 } from './session-catalog/session-catalog-store';
-import { resolveHeaderParentSession } from './components/sidebar/SessionTreeControls';
+import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
 import {
   useContextUsageControls,
   type ContextUsageControls,
@@ -26710,45 +26710,23 @@ export function App({
           },
         }
       : {};
-  const headerParentSession = useMemo(
-    () =>
-      resolveHeaderParentSession({
-        enabled:
-          mainView === 'chat' && !isChatEmptyState && titleHeaderItemVisible,
-        sessionId: connection.sessionId,
-        sessionContextKind: connection.sessionContext?.kind,
-        currentSessionSummary,
-        workspaceCwd: connection.workspaceCwd,
-        client: workspace.client,
-        lockedWorkspaceCwd,
-        ordinaryWorkspaces,
-        t,
-        onOpen: (sessionId, workspaceCwd, artifactCount) => {
-          showChat();
-          void loadSidebarSession(
-            sessionId,
-            workspaceCwd,
-            undefined,
-            artifactCount,
-          );
-        },
-      }),
-    [
-      connection.sessionContext?.kind,
-      connection.sessionId,
-      connection.workspaceCwd,
-      currentSessionSummary,
-      isChatEmptyState,
-      loadSidebarSession,
-      lockedWorkspaceCwd,
-      mainView,
-      ordinaryWorkspaces,
-      showChat,
-      t,
-      titleHeaderItemVisible,
-      workspace.client,
-    ],
-  );
+  const headerParentSession = useHeaderParentSession({
+    enabled: mainView === 'chat' && !isChatEmptyState && titleHeaderItemVisible,
+    connection,
+    currentSessionSummary,
+    client: workspace.client,
+    lockedWorkspaceCwd,
+    ordinaryWorkspaces,
+    onOpen: (sessionId, workspaceCwd, artifactCount) => {
+      showChat();
+      void loadSidebarSession(
+        sessionId,
+        workspaceCwd,
+        undefined,
+        artifactCount,
+      );
+    },
+  });
   const dismissEnvironmentPanel = useCallback(() => {
     preserveEnvironmentPanelOnArtifactOpenRef.current = false;
     persistEnvironmentPanelOpen(false);

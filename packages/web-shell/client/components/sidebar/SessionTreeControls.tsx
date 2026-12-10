@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { Fragment, useCallback, type ReactNode } from 'react';
+import { Fragment, useCallback, useMemo, type ReactNode } from 'react';
 import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
@@ -16,7 +16,7 @@ import {
   type SessionTreeRenderOptions,
   type SessionTreeRow,
 } from './sessionTree';
-import type { SessionTreeControllers } from './useSessionTree';
+import { useSessionTree, type SessionTreeControllers } from './useSessionTree';
 
 type Translate = ReturnType<typeof useI18n>['t'];
 
@@ -255,7 +255,15 @@ export function resolveHeaderParentSession(options: {
         (entry) => entry.cwd === parentInfo.workspaceCwd,
       )
     : undefined;
-  if (targetWorkspace && !targetWorkspace.trusted) return undefined;
+  // A known workspace must be trusted; an unadvertised cwd is only navigable
+  // when it is the workspace this session already runs in.
+  if (
+    targetWorkspace
+      ? !targetWorkspace.trusted
+      : parentInfo.workspaceCwd !== options.workspaceCwd
+  ) {
+    return undefined;
+  }
   return {
     label: parentInfo.label,
     onOpen: () =>
@@ -267,10 +275,31 @@ export function resolveHeaderParentSession(options: {
   };
 }
 
+/**
+ * Parent navigation must agree across the chat header and the details
+ * surfaces: only a known, trusted workspace is navigable, and a locked sidebar
+ * may not link out to another workspace. An `unknown` scope means the cwd is
+ * absent from the advertised catalog, so it is only navigable when it is the
+ * workspace the session already runs in (the catalog-less primary case).
+ */
+export function canOpenParentWorkspace(options: {
+  kind: string;
+  targetCwd: string | undefined;
+  lockedWorkspaceCwd: string | undefined;
+  currentWorkspaceCwd: string | undefined;
+}): boolean {
+  const { kind, targetCwd, lockedWorkspaceCwd, currentWorkspaceCwd } = options;
+  if (!targetCwd) return false;
+  if (lockedWorkspaceCwd && targetCwd !== lockedWorkspaceCwd) return false;
+  if (kind === 'unknown') return targetCwd === currentWorkspaceCwd;
+  return kind === 'primary' || kind === 'locked' || kind === 'restricted';
+}
+
 export function useParentSessionDetails(options: {
   client: DaemonClient | undefined;
   knownSessions: readonly DaemonSessionSummary[];
   resolveWorkspaceScope: (session: DaemonSessionSummary) => { kind: string };
+  lockedWorkspaceCwd: string | undefined;
   onOpenSession: (
     sessionId: string,
     workspaceCwd: string | undefined,
@@ -278,8 +307,13 @@ export function useParentSessionDetails(options: {
   ) => void;
 }) {
   const { t } = useI18n();
-  const { client, knownSessions, resolveWorkspaceScope, onOpenSession } =
-    options;
+  const {
+    client,
+    knownSessions,
+    resolveWorkspaceScope,
+    lockedWorkspaceCwd,
+    onOpenSession,
+  } = options;
   return useCallback(
     (s: DaemonSessionSummary, cwd: string | undefined, readOnly: boolean) =>
       buildParentSessionDetails({
@@ -290,11 +324,114 @@ export function useParentSessionDetails(options: {
         knownSessions,
         readOnly,
         canOpenWorkspace: (targetCwd) =>
-          resolveWorkspaceScope({ ...s, workspaceCwd: targetCwd }).kind !==
-          'untrusted',
+          canOpenParentWorkspace({
+            kind: resolveWorkspaceScope({ ...s, workspaceCwd: targetCwd }).kind,
+            targetCwd,
+            lockedWorkspaceCwd,
+            currentWorkspaceCwd: cwd,
+          }),
         onOpenSession,
       }),
-    [client, knownSessions, onOpenSession, resolveWorkspaceScope, t],
+    [
+      client,
+      knownSessions,
+      lockedWorkspaceCwd,
+      onOpenSession,
+      resolveWorkspaceScope,
+      t,
+    ],
+  );
+}
+
+/**
+ * Sidebar session-tree wiring: the expansion controller plus the per-workspace
+ * active session id, so every list surface scopes auto-expansion to the
+ * workspace that actually owns the open session.
+ */
+export function useSidebarSessionTree(options: {
+  storageId: string;
+  sessions: readonly DaemonSessionSummary[];
+  connection: { sessionId?: string; workspaceCwd?: string };
+  primaryWorkspaceCwd: string | undefined;
+  isSessionUnread: (session: DaemonSessionSummary) => boolean;
+}) {
+  const {
+    storageId,
+    sessions,
+    connection,
+    primaryWorkspaceCwd,
+    isSessionUnread,
+  } = options;
+  const tree = useSessionTree(storageId, sessions, false, {
+    activeSessionId: resolveWorkspaceActiveSessionId(
+      connection,
+      primaryWorkspaceCwd,
+      true,
+    ),
+    isSessionUnread,
+  });
+  const activeSessionIdFor = useCallback(
+    (cwd: string | undefined) =>
+      resolveWorkspaceActiveSessionId(connection, cwd),
+    [connection],
+  );
+  return { tree, activeSessionIdFor };
+}
+
+/** Chat-header parent breadcrumb, resolved from already-cached catalog pages. */
+export function useHeaderParentSession(options: {
+  enabled: boolean;
+  connection: {
+    sessionId?: string;
+    workspaceCwd?: string;
+    sessionContext?: { kind?: string } | null;
+  };
+  currentSessionSummary: DaemonSessionSummary | undefined;
+  client: DaemonClient | undefined;
+  lockedWorkspaceCwd: string | undefined;
+  ordinaryWorkspaces: ReadonlyArray<{ cwd: string; trusted: boolean }>;
+  onOpen: (
+    sessionId: string,
+    workspaceCwd: string | undefined,
+    artifactCount?: number,
+  ) => void;
+}) {
+  const { t } = useI18n();
+  const {
+    enabled,
+    connection,
+    currentSessionSummary,
+    client,
+    lockedWorkspaceCwd,
+    ordinaryWorkspaces,
+    onOpen,
+  } = options;
+  return useMemo(
+    () =>
+      resolveHeaderParentSession({
+        enabled,
+        sessionId: connection.sessionId,
+        sessionContextKind: connection.sessionContext?.kind,
+        currentSessionSummary,
+        workspaceCwd: connection.workspaceCwd,
+        client,
+        lockedWorkspaceCwd,
+        ordinaryWorkspaces,
+        t,
+        onOpen,
+      }),
+    [
+      client,
+      connection.sessionContext?.kind,
+      connection.sessionId,
+      connection.workspaceCwd,
+      currentSessionSummary,
+      enabled,
+      lockedWorkspaceCwd,
+      onOpen,
+      ordinaryWorkspaces,
+      t,
+    ],
   );
 }
 
