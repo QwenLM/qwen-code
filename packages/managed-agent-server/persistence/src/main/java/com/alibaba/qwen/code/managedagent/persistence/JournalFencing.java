@@ -195,10 +195,11 @@ final class JournalFencing {
         }
     }
 
-    // A commit's first statement: the same root lock, taken by a read that also
-    // returns what the commit needs from the row. acquireWriter registers the
-    // root, so the upsert runs only when no writer has done so yet.
-    JdbcHarnessPlacementStore.SessionRoot lockCommitRoot(String tenantId, String sessionId) {
+    // The first statement of a commit or an ordinary authorization: the same
+    // root lock, taken by a read that also returns the placement, storage and
+    // retirement the caller checks. acquireWriter registers the root, so the
+    // upsert runs only when no writer has done so yet.
+    JdbcHarnessPlacementStore.SessionRoot lockRegisteredRoot(String tenantId, String sessionId) {
         if (!transactional()) {
             return JdbcHarnessPlacementStore.lockRoot(jdbc, tenantId, sessionId);
         }
@@ -309,7 +310,7 @@ final class JournalFencing {
                 : storeRows.requireHeadForUpdate(tenantId, sessionId);
     }
 
-    JournalStoreRows.HeadRow requireCommitHead(JdbcHarnessPlacementStore.SessionRoot root,
+    JournalStoreRows.HeadRow requireHeadUnderRoot(JdbcHarnessPlacementStore.SessionRoot root,
             String tenantId, String sessionId) {
         if (!transactional()) {
             return storeRows.requireHeadForUpdate(tenantId, sessionId);
