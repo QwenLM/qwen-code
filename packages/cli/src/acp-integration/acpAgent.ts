@@ -13907,9 +13907,10 @@ class QwenAgent implements Agent {
             );
           }
           const relativeTarget = path.relative(canonicalRoot, canonicalPath);
-          // The shared escape test is defensive symmetry here: managed
-          // conversation directories are named `conversation-<sha256 hex>`, so
-          // a `..name` child cannot occur on this path today.
+          // The shared escape test keeps this gate consistent with the other
+          // containment sites. Conversation directories are system-named
+          // `conversation-<sha256 hex>`; the escape test also covers the generic
+          // managed-relocation branch, which admits any owner-only direct child.
           if (
             !isOwnerOnlyDirectory(targetBefore) ||
             !isOwnerOnlyDirectory(targetAfter) ||
