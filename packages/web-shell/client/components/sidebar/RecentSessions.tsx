@@ -399,6 +399,9 @@ export function RecentSessions({
     };
     const load = async () => {
       clearTimer();
+      // Consume a visibility-requested refresh at the start of the new load,
+      // so its completion cannot mistake that same request for another one.
+      pendingVisibleReload = false;
       inFlight = true;
       try {
         const cwds: string[] = JSON.parse(workspaceKey);

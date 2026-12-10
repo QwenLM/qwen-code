@@ -973,6 +973,74 @@ describe('recent sessions', () => {
     // Re-create root so afterEach unmount stays valid.
     root = createRoot(container);
   });
+
+  it('does not fire an extra refresh after rapid hidden-visible-hidden toggles', async () => {
+    vi.useFakeTimers();
+    const deferred = () => {
+      let resolve!: (value: unknown) => void;
+      const promise = new Promise((r) => {
+        resolve = r;
+      });
+      return { promise, resolve };
+    };
+    const first = deferred();
+    const second = deferred();
+    listSessionsCatalog
+      .mockReturnValueOnce(first.promise)
+      .mockReturnValueOnce(second.promise);
+
+    const scope = {
+      workspaces: [
+        { id: 'p', cwd: '/project', primary: true, trusted: true },
+        { id: 'o', cwd: '/other', primary: false, trusted: true },
+      ],
+      includeStandalone: false,
+    };
+    await render(undefined, false, undefined, undefined, scope, {
+      batchCatalogEnabled: true,
+    });
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+    setDocumentHidden(true);
+    await act(async () =>
+      document.dispatchEvent(new Event('visibilitychange')),
+    );
+    setDocumentHidden(false);
+    await act(async () =>
+      document.dispatchEvent(new Event('visibilitychange')),
+    );
+    setDocumentHidden(true);
+    await act(async () =>
+      document.dispatchEvent(new Event('visibilitychange')),
+    );
+
+    // The in-flight read settles while hidden; no refresh should be scheduled.
+    await act(async () => {
+      first.resolve({ v: 1, workspaces: [] });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+    // Becoming visible starts exactly one refresh, and its completion must not
+    // replay the older pending-visible flag as yet another full catalog read.
+    setDocumentHidden(false);
+    await act(async () =>
+      document.dispatchEvent(new Event('visibilitychange')),
+    );
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      second.resolve({ v: 1, workspaces: [] });
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+
+    // Only the ordinary poll timer may produce the next read.
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(3);
+  });
 });
 
 it('merges global recent candidates by question time without activity fallback', () => {

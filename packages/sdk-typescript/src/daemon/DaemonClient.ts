@@ -5524,14 +5524,21 @@ export class DaemonClient {
       );
     }
     const generation = ++cache.attachmentCapabilitiesGeneration;
-    const request = this.fetchConditionalJson<{
-      parsed: ReturnType<typeof parseAttachmentChunkCapability>;
-    }>(`${this.baseUrl}/capabilities`, 'GET /capabilities', {
-      mode: 'rest',
-      validate: (body) => ({
-        parsed: parseAttachmentChunkCapability(body),
-      }),
-    }).then(({ parsed }) => {
+    // Keep the shared ETag cache entry in the raw /capabilities JSON shape:
+    // capabilities() reuses the same URL entry, and a 304 must revalidate the
+    // original payload rather than a preflight-only projection of it.
+    const request = this.fetchConditionalJson<DaemonCapabilities>(
+      `${this.baseUrl}/capabilities`,
+      'GET /capabilities',
+      {
+        mode: 'rest',
+        validate: (body) => {
+          parseAttachmentChunkCapability(body);
+          return body as DaemonCapabilities;
+        },
+      },
+    ).then((body) => {
+      const parsed = parseAttachmentChunkCapability(body);
       if (generation === cache.attachmentCapabilitiesGeneration) {
         cache.attachmentCapabilities = parsed;
       }

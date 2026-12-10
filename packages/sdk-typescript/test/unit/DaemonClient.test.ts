@@ -14899,5 +14899,60 @@ describe('message group deletion', () => {
       expect(capabilityCalls).toHaveLength(2);
       expect(capabilityCalls[1]!.headers['if-none-match']).toBe('W/"cap-att"');
     });
+
+    it('keeps the raw capabilities payload when attachment preflight populates the ETag cache first', async () => {
+      vi.useFakeTimers();
+      try {
+        const { fetch, calls } = recordingFetch((req) => {
+          if (req.url === 'http://daemon/capabilities') {
+            if (req.headers['if-none-match'] === 'W/"cap-first-att"') {
+              return new Response(null, { status: 304 });
+            }
+            return new Response(
+              JSON.stringify({
+                v: 1,
+                features: ['session_attachment_chunk_upload'],
+              }),
+              {
+                status: 200,
+                headers: {
+                  'Content-Type': 'application/json',
+                  ETag: 'W/"cap-first-att"',
+                },
+              },
+            );
+          }
+          return jsonResponse(404, { error: 'not found' });
+        });
+
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        const preflight = () =>
+          (
+            client as unknown as {
+              supportsAttachmentChunks: () => Promise<boolean>;
+            }
+          ).supportsAttachmentChunks();
+
+        // First-ever request is the attachment preflight, not capabilities().
+        expect(await preflight()).toBe(true);
+
+        // A subsequent capabilities() 304 hit must still expose the raw envelope.
+        const capabilities = await client.capabilities();
+        expect(capabilities.features).toEqual([
+          'session_attachment_chunk_upload',
+        ]);
+
+        // Once the attachment TTL expires, another 304 preflight must parse too.
+        vi.advanceTimersByTime(61_000);
+        expect(await preflight()).toBe(true);
+
+        expect(calls).toHaveLength(3);
+        expect(calls[0]!.headers['if-none-match']).toBeUndefined();
+        expect(calls[1]!.headers['if-none-match']).toBe('W/"cap-first-att"');
+        expect(calls[2]!.headers['if-none-match']).toBe('W/"cap-first-att"');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
   });
 });
