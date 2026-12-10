@@ -1680,25 +1680,28 @@ describe('autofix-pr watch routes', () => {
   // the module mock really observes `realpath`, so the refusal arm's empty
   // assertion cannot pass vacuously if the interception ever stops working.
   it.each([
-    { cacheable: false, fanOut: false },
-    { cacheable: true, fanOut: true },
+    { unobservable: false, cacheable: true, fanOut: true },
+    { unobservable: true, cacheable: false, fanOut: false },
   ])(
     'runs the realpath fan-out only when the scan is cacheable ($cacheable)',
-    async ({ cacheable, fanOut }) => {
+    async ({ unobservable, cacheable, fanOut }) => {
       const linked = join(dirname(root), `${basename(root)}-uncacheable`);
       git(root, 'worktree', 'add', '-q', '--detach', linked);
-      const origRunStatusAsync = autofixPrStatus.runStatusAsync;
-      vi.spyOn(autofixPrStatus, 'runStatusAsync').mockImplementationOnce(
-        async (args) => {
-          const snapshot = await origRunStatusAsync(args);
-          // Reachable refusal state: an observed watch file whose stat failed.
-          return { ...snapshot, cacheable };
-        },
-      );
+      if (unobservable) {
+        // The refusal is produced by production, not stubbed: snapshotPath is
+        // recorded with followSymlinks: true, so a self-referential link makes
+        // statSigAsync raise ELOOP and runStatusAsync report cacheable: false.
+        // The state file is recorded via lstat, so a link there observes fine.
+        symlinkSync(paths.snapshotPath, paths.snapshotPath);
+      }
+      // Observe only — never rewrite the snapshot the route consumes.
+      const scanSpy = vi.spyOn(autofixPrStatus, 'runStatusAsync');
       try {
         realpathProbe.calls.length = 0;
         const view = await listAutofixPrWatches(root);
         expect(view.watches.map((w) => w.pr)).toEqual([7]);
+        const produced = await scanSpy.mock.results[0]?.value;
+        expect(produced?.cacheable).toBe(cacheable);
         const sawLinked = realpathProbe.calls.some((p) => p === linked);
         expect(sawLinked).toBe(fanOut);
       } finally {
@@ -1707,6 +1710,33 @@ describe('autofix-pr watch routes', () => {
       }
     },
   );
+
+  // A sibling whose `.qwen/tmp` cannot be observed leaves the scan's tmp
+  // signatures unavailable; the listing still answers, but must not be cached.
+  it('refuses to cache a scan whose sibling tmp directory could not be observed', async () => {
+    const linked = join(dirname(root), `${basename(root)}-tmp-unobservable`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const linkedQwen = join(linked, '.qwen');
+    mkdirSync(linkedQwen, { recursive: true });
+    const linkedTmp = join(linkedQwen, 'tmp');
+    // statSigAsync(..., true) follows the link, so a self-reference raises ELOOP
+    // (a dangling link would only read as 'missing', which is observable).
+    symlinkSync(linkedTmp, linkedTmp);
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    try {
+      const first = await listAutofixPrWatches(root);
+      expect(first.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      const second = await listAutofixPrWatches(root);
+      expect(second.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      rmSync(linkedTmp, { force: true });
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
 
   it('refuses to cache a scan whose primary worktree resolved to another clone mid-scan', async () => {
     const otherClone = realpathSync(
