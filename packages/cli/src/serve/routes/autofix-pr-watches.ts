@@ -175,7 +175,7 @@ async function scanCloneWatchesAsync(
   // Capture pre-scan watch-state names for every worktree before vouching and
   // reading, so any concurrent or later addition/removal invalidates the cache
   // immediately, and reuse them to pick the siblings worth reading.
-  const namesByRoot = new Map<string, string>();
+  const namesByRoot = new Map<string, string[]>();
   const tmpWatchNames: ObservedTmpWatchNames[] = new Array(worktrees.length);
   let tmpNamesOk = true;
   await runWithConcurrency(
@@ -189,7 +189,9 @@ async function scanCloneWatchesAsync(
         tmpWatchNames[idx] = { path: tmpPath, names: '' };
         return;
       }
-      if (names !== '' && names !== TMP_DIR_ABSENT) namesByRoot.set(wt, names);
+      if (names !== '' && names !== TMP_DIR_ABSENT) {
+        namesByRoot.set(wt, names.split('\0'));
+      }
       tmpWatchNames[idx] = { path: tmpPath, names };
     },
   );
@@ -217,6 +219,7 @@ async function scanCloneWatchesAsync(
     roots: candidateRoots,
     session: null,
     preVouched: true,
+    preScanNames: namesByRoot,
   });
   return {
     snapshot,

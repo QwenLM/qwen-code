@@ -53,6 +53,10 @@ import {
 // `realpath` is a named import in the route, so only a module mock can observe
 // it: record every call and pass through, leaving all other behavior intact.
 const realpathProbe = vi.hoisted(() => ({ calls: [] as string[] }));
+// Directory enumeration order is an OS/filesystem property, not something a
+// real fixture can force. This seam reverses it for one directory so a test can
+// pin that the cached comparison does not depend on it.
+const readdirOrderProbe = vi.hoisted(() => ({ reverseFor: new Set<string>() }));
 vi.mock('node:fs/promises', async (importOriginal) => {
   const actual = await importOriginal<typeof import('node:fs/promises')>();
   return {
@@ -60,6 +64,13 @@ vi.mock('node:fs/promises', async (importOriginal) => {
     realpath: async (p: Parameters<typeof actual.realpath>[0]) => {
       realpathProbe.calls.push(String(p));
       return actual.realpath(p);
+    },
+    readdir: async (...args: Parameters<typeof actual.readdir>) => {
+      const entries = await actual.readdir(...args);
+      return readdirOrderProbe.reverseFor.has(String(args[0])) &&
+        Array.isArray(entries)
+        ? [...entries].reverse()
+        : entries;
     },
   };
 });
@@ -1813,6 +1824,107 @@ describe('autofix-pr watch routes', () => {
     }
   });
 
+  // The primary root is handed to the reader unconditionally, so its own
+  // directory vanishing mid-read must be caught too: the routine primary
+  // ENOENT (no `.qwen/tmp` ever existed) stays cacheable, but a primary whose
+  // pre-scan names disappeared contributes no signature for them.
+  it('refuses to cache a scan whose primary tmp directory vanished mid-read', async () => {
+    const primaryTmp = dirname(paths.statePath);
+    const held = join(dirname(root), `${basename(root)}-held-primary-tmp`);
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const origRunStatusAsync = autofixPrStatus.runStatusAsync;
+    vi.spyOn(autofixPrStatus, 'runStatusAsync').mockImplementationOnce(
+      async (args) => {
+        renameSync(primaryTmp, held);
+        try {
+          return await origRunStatusAsync(args);
+        } finally {
+          renameSync(held, primaryTmp);
+        }
+      },
+    );
+    try {
+      const first = await listAutofixPrWatches(root);
+      expect(first.watches.map((w) => w.pr)).toEqual([]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      const second = await listAutofixPrWatches(root);
+      expect(second.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      rmSync(held, { recursive: true, force: true });
+    }
+  });
+
+  // A single state file vanishing mid-read leaves the directory listable, so
+  // neither list-failure arm fires. Its pre-scan name still needs a signature,
+  // or recreating it under the same name validates clean and hides the watch.
+  it('refuses to cache a scan whose selected state file vanished mid-read', async () => {
+    const linked = join(dirname(root), `${basename(root)}-file-vanish`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    const linkedTmp = join(linked, '.qwen', 'tmp');
+    mkdirSync(linkedTmp, { recursive: true });
+    const statePath = join(linkedTmp, 'autofix-pr-42-state.json');
+    writeFileSync(
+      statePath,
+      JSON.stringify(
+        watchState({
+          prNumber: 42,
+          branch: autofixPrPaths(linked, 42).branch,
+          worktreePath: autofixPrPaths(linked, 42).worktreePath,
+        }),
+      ),
+    );
+    const held = join(dirname(root), `${basename(root)}-held-state.json`);
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const origRunStatusAsync = autofixPrStatus.runStatusAsync;
+    vi.spyOn(autofixPrStatus, 'runStatusAsync').mockImplementationOnce(
+      async (args) => {
+        renameSync(statePath, held);
+        try {
+          return await origRunStatusAsync(args);
+        } finally {
+          renameSync(held, statePath);
+        }
+      },
+    );
+    try {
+      const first = await listAutofixPrWatches(root);
+      expect(first.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      const second = await listAutofixPrWatches(root);
+      expect(second.watches.map((w) => w.pr)).toEqual([7, 42]);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+      rmSync(held, { force: true });
+    }
+  });
+
+  // A `.qwen/tmp` that is a regular file reads as absent, not as unobservable:
+  // treating it as unobservable would disable the clone's cache for good.
+  it('keeps caching when a sibling .qwen/tmp is a regular file', async () => {
+    const linked = join(dirname(root), `${basename(root)}-tmp-is-file`);
+    git(root, 'worktree', 'add', '-q', '--detach', linked);
+    mkdirSync(join(linked, '.qwen'), { recursive: true });
+    writeFileSync(join(linked, '.qwen', 'tmp'), 'not a directory');
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    try {
+      const first = await listAutofixPrWatches(root);
+      expect(first.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      const second = await listAutofixPrWatches(root);
+      expect(second.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      git(root, 'worktree', 'remove', '--force', linked);
+      rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
   // Selection matches the file name; the reader additionally requires a safe
   // integer PR number. A sibling holding only a name the reader filters out is
   // read successfully and legitimately contributes no watch — that must not be
@@ -1844,6 +1956,94 @@ describe('autofix-pr watch routes', () => {
     } finally {
       git(root, 'worktree', 'remove', '--force', linked);
       rmSync(linked, { recursive: true, force: true });
+    }
+  });
+
+  // The joined-name comparison must not depend on enumeration order: some
+  // filesystems return a different order after unrelated churn, which is the
+  // exact scenario this cache exists to survive.
+  it('does not depend on directory enumeration order', async () => {
+    const primaryTmp = dirname(paths.statePath);
+    const extra = [42, 43, 44];
+    for (const pr of extra) {
+      writeFileSync(
+        join(primaryTmp, `autofix-pr-${pr}-state.json`),
+        JSON.stringify(
+          watchState({
+            prNumber: pr,
+            branch: autofixPrPaths(root, pr).branch,
+            worktreePath: autofixPrPaths(root, pr).worktreePath,
+          }),
+        ),
+      );
+    }
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    const prs = (v: { watches: Array<{ pr: number }> }) =>
+      v.watches.map((w) => w.pr).sort((a, b) => a - b);
+    try {
+      const first = await listAutofixPrWatches(root);
+      expect(prs(first)).toEqual([7, 42, 43, 44]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      readdirOrderProbe.reverseFor.add(primaryTmp);
+      const second = await listAutofixPrWatches(root);
+      expect(prs(second)).toEqual([7, 42, 43, 44]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      readdirOrderProbe.reverseFor.delete(primaryTmp);
+      for (const pr of extra) {
+        rmSync(join(primaryTmp, `autofix-pr-${pr}-state.json`), {
+          force: true,
+        });
+      }
+    }
+  });
+
+  // The feature is motivated by clones with hundreds of worktrees. Two-worktree
+  // fixtures cannot tell "validates every worktree" from "validates the first
+  // few", so pin both halves at a modest scale: churn in a middle sibling is
+  // ignored, and a watch in the last sibling is still seen.
+  it('validates every worktree of a many-sibling clone', async () => {
+    const siblings: string[] = [];
+    for (let i = 0; i < 10; i += 1) {
+      const wt = join(dirname(root), `${basename(root)}-scale-${i}`);
+      git(root, 'worktree', 'add', '-q', '--detach', wt);
+      siblings.push(wt);
+    }
+    const midTmp = join(siblings[4]!, '.qwen', 'tmp');
+    mkdirSync(midTmp, { recursive: true });
+    writeFileSync(join(midTmp, 'scratch.log'), 'noise');
+    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+    try {
+      const first = await listAutofixPrWatches(root);
+      expect(first.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      writeFileSync(join(midTmp, 'more-scratch.log'), 'noise');
+      const second = await listAutofixPrWatches(root);
+      expect(second.watches.map((w) => w.pr)).toEqual([7]);
+      expect(parseSpy).toHaveBeenCalledTimes(1);
+
+      const lastTmp = join(siblings[9]!, '.qwen', 'tmp');
+      mkdirSync(lastTmp, { recursive: true });
+      writeFileSync(
+        join(lastTmp, 'autofix-pr-42-state.json'),
+        JSON.stringify(
+          watchState({
+            prNumber: 42,
+            branch: autofixPrPaths(siblings[9]!, 42).branch,
+            worktreePath: autofixPrPaths(siblings[9]!, 42).worktreePath,
+          }),
+        ),
+      );
+      const third = await listAutofixPrWatches(root);
+      expect(third.watches.map((w) => w.pr)).toEqual([7, 42]);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    } finally {
+      for (const wt of siblings) {
+        git(root, 'worktree', 'remove', '--force', wt);
+        rmSync(wt, { recursive: true, force: true });
+      }
     }
   });
 
@@ -1907,8 +2107,10 @@ describe('autofix-pr watch routes', () => {
     'serves the %i ms Web Shell cadence from cache for a whole ceiling window, then expires at the absolute ceiling',
     async (cadenceMs) => {
       // The ceiling is justified by the slowest cadence, not by the one this
-      // arm replays: trimming it below five ambient intervals restores the
-      // near-zero steady-state hit rate this cache exists to remove.
+      // arm replays. Five ambient intervals per window bound that cadence to
+      // one cold scan in six; a shorter ceiling raises the cold-scan fraction
+      // in proportion, and only a ceiling at or below one interval restores
+      // the near-zero hit rate this cache exists to remove.
       expect(AUTOFIX_PR_WATCHES_CACHE_TTL_MS).toBeGreaterThanOrEqual(
         5 * WEB_SHELL_AMBIENT_CADENCE_MS,
       );
