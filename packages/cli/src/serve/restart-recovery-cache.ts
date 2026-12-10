@@ -270,9 +270,12 @@ function hasSameLedgerIdentity(a: LedgerIdentity, b: LedgerIdentity): boolean {
 }
 
 /**
- * Keep an armed backoff across an expiry reinstall for every unchanged ledger,
- * including ones this scan did not read because they fall outside its window;
- * a newly discovered failure retries on the next request.
+ * Keep an armed backoff across an expiry reinstall only for a ledger that
+ * still has no verdict — one this scan did not read because it falls outside
+ * the window, or one whose re-read produced no evidence. An unchanged identity
+ * is not enough on its own: a transient read failure arms a backoff without
+ * touching the file, so a ledger the reinstall read successfully owes no retry.
+ * A newly discovered failure retries on the next request.
  */
 function carryRetryDeadlines(
   previous: PopulatedDirSlot | undefined,
@@ -287,9 +290,6 @@ function carryRetryDeadlines(
       if (
         before !== undefined &&
         after !== undefined &&
-        // A ledger this reinstall already read successfully needs no retry,
-        // even when its identity is unchanged: a transient read failure arms a
-        // backoff without touching the file.
         after.state === undefined &&
         hasSameLedgerIdentity(before, after)
       ) {

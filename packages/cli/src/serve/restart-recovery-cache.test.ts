@@ -2193,6 +2193,9 @@ describe('RestartRecoveryCache', () => {
     await scan(day);
     await scan(7 * day);
     await scan(7 * day); // backoff armed
+    // Pin the arming itself: a readable fixture would be listed here instead,
+    // which would let the final widen pass without any deadline at all.
+    expect(await scan(7 * day)).toEqual([]);
 
     // Repair the file but restore its mtime, so only size/ctime differ. The
     // reinstall below does not read it (out of window), so the carry loop's
@@ -2234,31 +2237,98 @@ describe('RestartRecoveryCache', () => {
     // Two transient read failures arm the backoff without touching the file.
     const origOpen = fs.promises.open.bind(fs.promises);
     let failures = 0;
+    let realReads = 0;
     vi.spyOn(fs.promises, 'open').mockImplementation((async (
       target: fs.PathLike,
       flags: string | number | undefined,
       mode: fs.Mode | undefined,
     ) => {
-      if (failures < 2 && String(target) === ledgerPath) {
-        failures += 1;
-        throw Object.assign(new Error('busy'), { code: 'EMFILE' });
+      if (String(target) === ledgerPath) {
+        if (failures < 2) {
+          failures += 1;
+          throw Object.assign(new Error('busy'), { code: 'EMFILE' });
+        }
+        realReads += 1;
       }
       return origOpen(target, flags, mode);
     }) as unknown as typeof fs.promises.open);
 
     await scan();
     await scan(); // backoff armed, file untouched
+    // Both arming reads must have gone through the mocked open and thrown;
+    // without this the rest of the test also passes with nothing armed.
+    expect(failures).toBe(2);
+    expect(realReads).toBe(0);
+    expect(await scan()).toEqual([]);
 
     // Past both the TTL and the backoff: the reinstall reads it successfully.
     virtualNow += 6_000;
     expect((await scan()).map((item) => item.sessionId)).toEqual([id]);
+    expect(realReads).toBe(1);
 
     // The healed ledger needs no further retry, so the next request is a warm
-    // hit with no open at all.
-    const openSpy = vi.spyOn(fs.promises, 'open');
+    // hit that still lists it and opens nothing.
+    const healed = await scan();
+    expect(healed.map((item) => item.sessionId)).toEqual([id]);
+    expect(realReads).toBe(1);
+  });
+
+  it('drops the deadline for a ledger that healed into a settled verdict', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    let virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const mtime = realNow - 60_000;
+    const id = randomUUID();
+    const ledgerPath = ws.seedLedger(id, settled('p1', mtime), mtime);
+    utimesSync(ws.chatsDir, new Date(mtime), new Date(mtime));
+
+    const cache = makeCache({
+      watchDirectory: null,
+      watchedTtlMs: 30_000,
+      unwatchedTtlMs: 2_000,
+      now: () => virtualNow,
+    });
+    const scan = () =>
+      cache.scan({
+        sessionService: ws.sessionService,
+        sinceMs: virtualNow - day,
+      });
+
+    const origOpen = fs.promises.open.bind(fs.promises);
+    let failures = 0;
+    let realReads = 0;
+    vi.spyOn(fs.promises, 'open').mockImplementation((async (
+      target: fs.PathLike,
+      flags: string | number | undefined,
+      mode: fs.Mode | undefined,
+    ) => {
+      if (String(target) === ledgerPath) {
+        if (failures < 2) {
+          failures += 1;
+          throw Object.assign(new Error('busy'), { code: 'EMFILE' });
+        }
+        realReads += 1;
+      }
+      return origOpen(target, flags, mode);
+    }) as unknown as typeof fs.promises.open);
+
     await scan();
-    expect(
-      openSpy.mock.calls.some(([target]) => String(target) === ledgerPath),
-    ).toBe(false);
+    await scan();
+    // A settled ledger lists nothing whether or not the backoff was armed, so
+    // only the injected failures pin the arming here.
+    expect(failures).toBe(2);
+    expect(realReads).toBe(0);
+
+    // The reinstall heals the ledger into a settled verdict, which is still
+    // not a recoverable interruption but owes no retry either.
+    virtualNow += 6_000;
+    expect(await scan()).toEqual([]);
+    expect(realReads).toBe(1);
+
+    // A kind-narrowed guard would carry the stale deadline here and re-open
+    // this unchanged, already-read settled ledger on the next request.
+    await scan();
+    expect(realReads).toBe(1);
   });
 });
