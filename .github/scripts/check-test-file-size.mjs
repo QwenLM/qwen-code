@@ -21,7 +21,7 @@ import { appendFileSync, existsSync, readFileSync } from 'node:fs';
 import { basename, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { curlJson, parseNumstat } from './check-test-growth.mjs';
+import { curlJson } from './check-test-growth.mjs';
 
 const execFileAsync = promisify(execFile);
 
@@ -59,16 +59,30 @@ export function countLogicalLines(content) {
   return content.charCodeAt(content.length - 1) === 10 ? lines : lines + 1;
 }
 
-/** Parses `git diff --name-status --no-renames` into a path -> status map. */
+/**
+ * Parses `git diff --name-status --no-renames -z` into a path -> status map.
+ * NUL-delimited output keeps non-ASCII paths unquoted; git's default quoting
+ * would wrap them in double quotes and break the extension match below.
+ */
 export function parseNameStatus(text) {
   const statuses = new Map();
-  for (const line of text.split('\n')) {
-    const match = /^([A-Z])\d*\t(.+)$/.exec(line);
-    if (match) {
-      statuses.set(match[2], match[1]);
-    }
+  const parts = text.split('\0');
+  for (let i = 0; i + 1 < parts.length; i += 2) {
+    if (parts[i] && parts[i + 1]) statuses.set(parts[i + 1], parts[i][0]);
   }
   return statuses;
+}
+
+/** Parses `git diff --numstat --no-renames -z`, skipping binary files. */
+export function parseNumstatZ(text) {
+  const entries = [];
+  for (const chunk of text.split('\0')) {
+    const match = /^(\d+)\t(\d+)\t(.+)$/.exec(chunk);
+    if (match) {
+      entries.push({ added: +match[1], deleted: +match[2], path: match[3] });
+    }
+  }
+  return entries;
 }
 
 /** Suggests a topic-split sibling filename such as `server.<topic>.test.ts`. */
@@ -280,6 +294,7 @@ export async function measure({
     const nameStatusText = await runDiff(
       '--name-status',
       '--no-renames',
+      '-z',
       mergeBase,
       headSha,
     );
@@ -294,6 +309,7 @@ export async function measure({
     const numstatText = await runDiff(
       '--numstat',
       '--no-renames',
+      '-z',
       mergeBase,
       headSha,
       '--',
@@ -301,7 +317,7 @@ export async function measure({
     );
 
     const records = [];
-    for (const entry of parseNumstat(numstatText)) {
+    for (const entry of parseNumstatZ(numstatText)) {
       const status = statuses.get(entry.path) ?? 'M';
       if (status === 'D' || !isTrackedTestFile(entry.path)) continue;
       records.push({

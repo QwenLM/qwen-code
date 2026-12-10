@@ -68,12 +68,12 @@ test('countLogicalLines handles empty, trailing-newline, and non-terminated cont
   assert.equal(countLogicalLines('a\nb'), 2);
 });
 
-test('parseNameStatus extracts status letters and paths', () => {
+test('parseNameStatus extracts status letters and unquoted non-ASCII paths from NUL-delimited output', () => {
   const statuses = parseNameStatus(
-    'A\tpackages/cli/src/a.test.ts\nM\tpackages/cli/src/b.test.ts\nD\tpackages/cli/src/c.test.ts\n',
+    'A\0packages/cli/src/a.test.ts\0M\0packages/cli/src/计数器.test.ts\0D\0packages/cli/src/c.test.ts\0',
   );
   assert.equal(statuses.get('packages/cli/src/a.test.ts'), 'A');
-  assert.equal(statuses.get('packages/cli/src/b.test.ts'), 'M');
+  assert.equal(statuses.get('packages/cli/src/计数器.test.ts'), 'M');
   assert.equal(statuses.get('packages/cli/src/c.test.ts'), 'D');
 });
 
@@ -273,17 +273,22 @@ test('measure fetches merge base with partial clone, cleans up filter, and evalu
       if (args[0] === 'cat-file') throw new Error('missing');
       if (args.includes('--name-status')) {
         return [
-          'M\tpackages/cli/src/serve/server.test.ts',
-          'M\tpackages/cli/src/serve/server.ts',
-          'D\tpackages/cli/src/old.test.ts',
-        ].join('\n');
+          'M',
+          'packages/cli/src/serve/server.test.ts',
+          'M',
+          'packages/cli/src/serve/server.ts',
+          'D',
+          'packages/cli/src/old.test.ts',
+          '',
+        ].join('\0');
       }
       if (args.includes('--numstat')) {
         return [
           '90\t10\tpackages/cli/src/serve/server.test.ts',
           '500\t0\tpackages/cli/src/serve/server.ts',
           '0\t1200\tpackages/cli/src/old.test.ts',
-        ].join('\n');
+          '',
+        ].join('\0');
       }
       return '';
     },
@@ -317,7 +322,7 @@ test('measure retries diff with promisor flags when mergeBase commit exists with
       gitCalls.push(args.join(' '));
       if (args[0] === 'cat-file') return '';
       if (args.includes('--name-status')) {
-        return 'M\tscripts/tests/ci-platform-lanes.test.js\nM\tAGENTS.md\n';
+        return 'M\0scripts/tests/ci-platform-lanes.test.js\0M\0AGENTS.md\0';
       }
       if (args.includes('--numstat')) {
         if (!args.includes('extensions.partialClone=origin')) {
@@ -326,7 +331,7 @@ test('measure retries diff with promisor flags when mergeBase commit exists with
         assert.ok(args.includes('--'));
         assert.ok(args.includes('scripts/tests/ci-platform-lanes.test.js'));
         assert.ok(!args.includes('AGENTS.md'));
-        return '5\t1\tscripts/tests/ci-platform-lanes.test.js\n';
+        return '5\t1\tscripts/tests/ci-platform-lanes.test.js\0';
       }
       return '';
     },
@@ -355,7 +360,7 @@ test('measure skips numstat when no tracked test files changed', async () => {
       gitCalls.push(args.join(' '));
       if (args[0] === 'cat-file') return '';
       if (args.includes('--name-status')) {
-        return 'M\tAGENTS.md\nD\tpackages/cli/src/removed.test.ts\n';
+        return 'M\0AGENTS.md\0D\0packages/cli/src/removed.test.ts\0';
       }
       throw new Error(`unexpected git call: ${args.join(' ')}`);
     },
@@ -468,6 +473,59 @@ test('measure succeeds on real git repo left in blobless state by prior step', a
     assert.throws(() =>
       gitSync(shallow, 'config', '--get', 'remote.origin.partialclonefilter'),
     );
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('measure detects non-ASCII test filenames via NUL-delimited diffs', async () => {
+  const execFileAsync = promisify(execFile);
+  const dir = mkdtempSync(join(tmpdir(), 'test-file-size-unicode-'));
+  const gitSync = (cwd, ...args) =>
+    execFileSync('git', args, { cwd, encoding: 'utf8' }).trim();
+  const gitIn =
+    (cwd) =>
+    async (...args) => {
+      const { stdout } = await execFileAsync('git', args, { cwd });
+      return stdout;
+    };
+
+  try {
+    const work = join(dir, 'work');
+    mkdirSync(work);
+    gitSync(work, 'init', '--initial-branch=main');
+    gitSync(work, 'config', 'user.email', 'test@example.com');
+    gitSync(work, 'config', 'user.name', 'Test');
+    mkdirSync(join(work, 'packages/core/src'), { recursive: true });
+    writeFileSync(
+      join(work, 'packages/core/src/计数器.test.ts'),
+      'line\n'.repeat(1200),
+    );
+    gitSync(work, 'add', '.');
+    gitSync(work, 'commit', '-m', 'base');
+    const baseSha = gitSync(work, 'rev-parse', 'HEAD');
+
+    writeFileSync(
+      join(work, 'packages/core/src/计数器.test.ts'),
+      'line\n'.repeat(1210),
+    );
+    gitSync(work, 'commit', '-am', 'head');
+    const headSha = gitSync(work, 'rev-parse', 'HEAD');
+
+    const { result } = await measure({
+      fetchJson: async () => ({ merge_base_commit: { sha: baseSha } }),
+      runGit: gitIn(work),
+      readLines: (filePath) =>
+        countLogicalLines(readFileSync(join(work, filePath), 'utf8')),
+      repo: 'QwenLM/qwen-code',
+      baseSha,
+      headSha,
+    });
+
+    assert.equal(result.green.length, 1);
+    assert.equal(result.green[0].path, 'packages/core/src/计数器.test.ts');
+    assert.equal(result.green[0].netDelta, 10);
+    assert.equal(result.green[0].headLines, 1210);
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
