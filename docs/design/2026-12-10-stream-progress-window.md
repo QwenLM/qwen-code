@@ -87,9 +87,18 @@ with `QWEN_STREAM_MAX_LIFETIME_MS=0`.
 
 ## Risks
 
-- **Longer worst case per request.** A stream timeout gets two retries, so a
-  request that runs into the ceiling every time can take 3 × 30 minutes
-  (today 3 × 15).
+- **Longer worst case per request.** A stream that times out is replayed up to
+  twice, or, after it has delivered text, continued up to three times. A
+  request whose every attempt runs into the ceiling can therefore spend up to
+  4 × 30 minutes of upstream wait (today 4 × 15).
+- **Cumulative-snapshot routes keep only the ceiling against a drip.** Some
+  DashScope routes resend the whole accumulated text in every delta; the
+  response converter turns that into suffixes, but the window counts the raw
+  chunk, so the repeated text counts again on each one. A stalled drip on such
+  a route passes every window and is cut at the 30-minute ceiling rather than
+  at 15 minutes. Healthy streams there are unaffected: the count only runs
+  high. Counting only new text would need the converter's stateful snapshot
+  detection inside the guard, which this change leaves out.
 - **A stall can be caught later than the old cap.** Even with no progress, a
   stream can pass 15 minutes while waiting for its next chunk. Reaching 3000
   characters starts a new window, which can also delay detection. The idle
