@@ -162,7 +162,12 @@ describe('IDEServer', () => {
     expect(fs.writeFile).toHaveBeenCalledWith(
       expectedLockFile,
       expectedContent,
+      { mode: 0o600 },
     );
+    expect(fs.mkdir).toHaveBeenCalledWith(path.dirname(expectedLockFile), {
+      recursive: true,
+      mode: 0o700,
+    });
     expect(fs.chmod).toHaveBeenCalledWith(expectedLockFile, 0o600);
   });
 
@@ -194,6 +199,7 @@ describe('IDEServer', () => {
     expect(fs.writeFile).toHaveBeenCalledWith(
       expectedLockFile,
       expectedContent,
+      { mode: 0o600 },
     );
     expect(fs.chmod).toHaveBeenCalledWith(expectedLockFile, 0o600);
   });
@@ -242,6 +248,7 @@ describe('IDEServer', () => {
     expect(fs.writeFile).toHaveBeenCalledWith(
       expectedLockFile,
       expectedContent,
+      { mode: 0o600 },
     );
     expect(fs.chmod).toHaveBeenCalledWith(expectedLockFile, 0o600);
     expect(
@@ -286,6 +293,7 @@ describe('IDEServer', () => {
         authToken: 'test-auth-token',
         ideName: 'VS Code',
       }),
+      { mode: 0o600 },
     );
   });
 
@@ -332,6 +340,7 @@ describe('IDEServer', () => {
     expect(fs.writeFile).toHaveBeenCalledWith(
       expectedLockFile,
       expectedContent,
+      { mode: 0o600 },
     );
     expect(fs.chmod).toHaveBeenCalledWith(expectedLockFile, 0o600);
     expect(
@@ -381,6 +390,7 @@ describe('IDEServer', () => {
     expect(fs.writeFile).toHaveBeenCalledWith(
       expectedLockFile,
       expectedContent,
+      { mode: 0o600 },
     );
     expect(fs.chmod).toHaveBeenCalledWith(expectedLockFile, 0o600);
 
@@ -402,6 +412,7 @@ describe('IDEServer', () => {
     expect(fs.writeFile).toHaveBeenCalledWith(
       expectedLockFile,
       expectedContent2,
+      { mode: 0o600 },
     );
     expect(fs.chmod).toHaveBeenCalledWith(expectedLockFile, 0o600);
   });
@@ -411,7 +422,9 @@ describe('IDEServer', () => {
     const replaceMock = mockContext.environmentVariableCollection.replace;
     const port = getPortFromMock(replaceMock);
     const lockFile = path.join('/home/test', '.qwen', 'ide', `${port}.lock`);
-    expect(fs.writeFile).toHaveBeenCalledWith(lockFile, expect.any(String));
+    expect(fs.writeFile).toHaveBeenCalledWith(lockFile, expect.any(String), {
+      mode: 0o600,
+    });
 
     await ideServer.stop();
 
@@ -453,6 +466,7 @@ describe('IDEServer', () => {
       expect(fs.writeFile).toHaveBeenCalledWith(
         expectedLockFile,
         expectedContent,
+        { mode: 0o600 },
       );
       expect(fs.chmod).toHaveBeenCalledWith(expectedLockFile, 0o600);
     },

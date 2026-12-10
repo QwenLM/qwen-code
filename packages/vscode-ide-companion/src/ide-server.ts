@@ -48,7 +48,7 @@ async function getGlobalIdeDir(): Promise<string> {
   // but this extension only sees env vars, so settings-based overrides would
   // silently desync the lock-file location.
   const ideDir = path.join(getGlobalQwenDir(), IDE_DIR);
-  await fs.mkdir(ideDir, { recursive: true });
+  await fs.mkdir(ideDir, { recursive: true, mode: 0o700 });
   return ideDir;
 }
 
@@ -105,8 +105,8 @@ async function writePortAndWorkspace({
   log(`Writing IDE lock file to: ${lockFile}`);
 
   try {
-    await fs.mkdir(path.dirname(lockFile), { recursive: true });
-    await fs.writeFile(lockFile, content);
+    await fs.mkdir(path.dirname(lockFile), { recursive: true, mode: 0o700 });
+    await fs.writeFile(lockFile, content, { mode: 0o600 });
     await fs.chmod(lockFile, 0o600);
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err);
