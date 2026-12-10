@@ -2393,6 +2393,91 @@ describe('Gemini Client (client.ts)', () => {
     });
   });
 
+  describe('logical turn recency', () => {
+    const recorder = {
+      flush: vi.fn().mockResolvedValue(undefined),
+      recordTurnStarted: vi.fn(),
+      recordUserMessage: vi.fn(),
+      recordCronPrompt: vi.fn(),
+      recordNotification: vi.fn(),
+      recordGoalRuntimeMessage: vi.fn(),
+      recordAttributionSnapshot: vi.fn(),
+      recordFileHistorySnapshot: vi.fn(),
+    };
+    beforeEach(() => {
+      for (const fn of Object.values(recorder)) fn.mockClear();
+      vi.mocked(mockConfig.getChatRecordingService).mockReturnValue(
+        recorder as unknown as ReturnType<Config['getChatRecordingService']>,
+      );
+      mockTurnRunFn.mockImplementation(() => textTurn('ok'));
+    });
+    it.each([
+      [SendMessageType.UserQuery, true],
+      [SendMessageType.Cron, true],
+      [SendMessageType.Notification, true],
+      [SendMessageType.Teammate, true],
+      [SendMessageType.ToolResult, false],
+      [SendMessageType.Retry, false],
+      [SendMessageType.Hook, false],
+      [SendMessageType.Steer, false],
+    ] as const)(
+      'updates recency for %s only when it starts a new logical turn',
+      async (type, advances) => {
+        await run([{ text: 'hello' }], 'recency-turn', { type });
+        expect(recorder.recordTurnStarted).toHaveBeenCalledTimes(
+          advances ? 1 : 0,
+        );
+        if (advances)
+          expect(recorder.recordTurnStarted).toHaveBeenCalledWith(
+            'recency-turn',
+          );
+      },
+    );
+    it('uses each Goal permit identity even when the foreground prompt id is reused', async () => {
+      recorder.recordGoalRuntimeMessage = vi.fn();
+      for (const turnId of ['goal-one', 'goal-two']) {
+        const permit = { goalId: 'goal', revision: 1, turnId };
+        mockConfig.getGoalRuntimeReady = vi.fn().mockResolvedValue({
+          getSnapshot: () => emptyGoalSnapshot(),
+          permitForTurn: () => permit,
+          subscribe: () => () => {},
+          finishTurn: vi.fn().mockResolvedValue(undefined),
+        } as unknown as GoalRuntime);
+        await run([{ text: 'continue' }], 'same-foreground-id', {
+          type: SendMessageType.Goal,
+          goalPermit: permit,
+        });
+      }
+      expect(recorder.recordTurnStarted.mock.calls).toEqual([
+        ['goal-runtime:goal-one'],
+        ['goal-runtime:goal-two'],
+      ]);
+    });
+    it('does not update recency for a hook-blocked request', async () => {
+      installMessageBus(
+        vi.fn().mockResolvedValue({
+          output: { decision: 'block', reason: 'fixture' },
+        }),
+        'UserPromptSubmit',
+      );
+      await run([{ text: 'blocked' }], 'recency-blocked', {
+        type: SendMessageType.UserQuery,
+      });
+      expect(recorder.recordTurnStarted).not.toHaveBeenCalled();
+    });
+    it('does not update recency for a rejected session-turn budget', async () => {
+      vi.mocked(mockConfig.getMaxSessionTurns).mockReturnValue(1);
+      await run([{ text: 'one' }], 'recency-one', {
+        type: SendMessageType.UserQuery,
+      });
+      recorder.recordTurnStarted.mockClear();
+      await run([{ text: 'two' }], 'recency-two', {
+        type: SendMessageType.UserQuery,
+      });
+      expect(recorder.recordTurnStarted).not.toHaveBeenCalled();
+    });
+  });
+
   describe('onPromptAdmitted', () => {
     beforeEach(() => {
       mockTurnRunFn.mockImplementation(() => textTurn('ok'));
