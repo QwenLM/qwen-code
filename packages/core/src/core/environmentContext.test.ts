@@ -465,6 +465,23 @@ describe('getEnvironmentContext', () => {
     );
   });
 
+  it('states the version of the build running this session', async () => {
+    mockConfig.getCliVersion = vi.fn().mockReturnValue('9.9.9');
+
+    const parts = await getEnvironmentContext(mockConfig as Config);
+
+    expect(parts[0].text).toContain('Qwen Code version: 9.9.9');
+  });
+
+  it('omits the version line when the build version is unknown', async () => {
+    mockConfig.getCliVersion = vi.fn().mockReturnValue(undefined);
+
+    const parts = await getEnvironmentContext(mockConfig as Config);
+
+    expect(parts[0].text).not.toContain('Qwen Code version:');
+    expect(parts[0].text).not.toContain('undefined');
+  });
+
   it('omits the local operating system for an execution environment', async () => {
     mockConfig.getExecutionEnvironment = vi.fn().mockReturnValue({});
 
