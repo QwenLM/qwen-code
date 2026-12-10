@@ -76,7 +76,11 @@ import {
   parseInstallSource,
 } from './marketplace.js';
 import { convertCompatibleExtension } from './extension-converter.js';
-import { glob } from 'glob';
+import {
+  ensureLeadingAndTrailingSlash,
+  filterMcpConfig,
+  loadCommandsFromDir,
+} from './extension-manager-helpers.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { ExtensionStorage } from './storage.js';
 import {
@@ -482,62 +486,6 @@ export interface ExtensionMutationEvent {
 }
 
 export type ExtensionMutationListener = (event: ExtensionMutationEvent) => void;
-
-// ============================================================================
-// Helper Functions
-// ============================================================================
-
-function ensureLeadingAndTrailingSlash(dirPath: string): string {
-  let result = dirPath.replace(/\\/g, '/');
-  if (result.charAt(0) !== '/') {
-    result = '/' + result;
-  }
-  if (result.charAt(result.length - 1) !== '/') {
-    result = result + '/';
-  }
-  return result;
-}
-
-function filterMcpConfig(original: MCPServerConfig): MCPServerConfig {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { trust, ...rest } = original;
-  return Object.freeze(rest);
-}
-
-async function loadCommandsFromDir(dir: string): Promise<string[]> {
-  const globOptions = {
-    nodir: true,
-    dot: true,
-    follow: true,
-  };
-
-  try {
-    const allFiles = await glob('**/*.{md,toml}', {
-      ...globOptions,
-      cwd: dir,
-    });
-
-    const commandNames = allFiles.map((file) => {
-      const ext = path.extname(file);
-      const relativePath = file.substring(0, file.length - ext.length);
-      const commandName = relativePath
-        .split(/[/\\]/)
-        .map((segment) => segment.replaceAll(':', '_'))
-        .join(':');
-
-      return commandName;
-    });
-
-    return commandNames;
-  } catch (error) {
-    const isEnoent = (error as NodeJS.ErrnoException).code === 'ENOENT';
-    const isAbortError = error instanceof Error && error.name === 'AbortError';
-    if (!isEnoent && !isAbortError) {
-      debugLogger.error(`Error loading commands from ${dir}:`, error);
-    }
-    return [];
-  }
-}
 
 // ============================================================================
 // ExtensionManager Class
