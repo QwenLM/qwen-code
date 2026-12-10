@@ -233,7 +233,19 @@ public class ManagedTelemetryConfiguration {
         if (lowerPath.endsWith("/v1/traces") || lowerPath.endsWith("/api/otlp/traces")) {
             return base;
         }
-        return base.endsWith("/") ? base + "v1/traces" : base + "/v1/traces";
+        int suffixIndex = base.length();
+        int queryIndex = base.indexOf('?');
+        if (queryIndex >= 0) {
+            suffixIndex = queryIndex;
+        }
+        int fragmentIndex = base.indexOf('#');
+        if (fragmentIndex >= 0 && fragmentIndex < suffixIndex) {
+            suffixIndex = fragmentIndex;
+        }
+        String beforeSuffix = base.substring(0, suffixIndex);
+        String suffix = base.substring(suffixIndex);
+        String withPath = beforeSuffix.endsWith("/") ? beforeSuffix + "v1/traces" : beforeSuffix + "/v1/traces";
+        return withPath + suffix;
     }
 
     static void parseKeyValueList(String raw, Map<String, String> target) {
