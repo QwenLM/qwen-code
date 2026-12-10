@@ -9,7 +9,7 @@
 
 ## 问题
 
-访问日志中间件为每个 HTTP 请求打一条 `request completed`：状态码低于 400 用 INFO，达到或超过 400 用 WARN。`DaemonLogger` 的 tee 在所有日志模式下都无条件把每条 `info` / `warn` / `error` 记录镜像到 stderr。
+访问日志中间件为每个未被排除或聚合的 HTTP 请求打一条 `request completed`：状态码低于 400 用 INFO，达到或超过 400 用 WARN。（`304` 重验证后来改为周期汇总——见[访问日志的 304 轮询聚合](2026-12-09-access-log-304-aggregation.md)。）`DaemonLogger` 的 tee 在所有日志模式下都无条件把每条 `info` / `warn` / `error` 记录镜像到 stderr。
 
 自带轮转的文件 sink 是有上限的（活动文件 10 MiB，四个归档）。外部守护进程的捕获文件没有：`launchd`、`systemd`，或 `qwen serve > ~/qwen-serve.log 2>&1` 这类 shell 重定向会一直追加。在一台运行中的 v0.29.7 daemon 上（8 个已注册工作区、一个打开的 Web Shell 客户端），该捕获文件达到 442.3 MB，绝大部分是常规 INFO 访问记录。
 
@@ -44,7 +44,7 @@ emit 时刻的健康并不构成全部保证。文件副本是在镜像判定之
 - 不改访问日志令牌桶、它的排除项（`GET /health`、`POST */heartbeat`、成功的 `GET */events`）、五个抑制计数器，以及 WARN `access logs suppressed` 汇总。
 - 不改文件格式、记录截断、轮转、保留、租约，以及 daemon status 载荷。
 - 不新增环境变量、配置项或 CLI flag。`QWEN_DAEMON_LOG_FILE=0|false|off|no` 仍选择 `stderr-only`，该模式下每条访问记录都保留 stderr 副本。
-- Issue 第 2 点（免打或聚合稳态 `304` 记录）**不**实现。issue 上的分诊意见把它排除在本次改动之外：令牌桶已经折叠突发，轮转文件有上限，而 `304` 正是客户端轮询是否正常的信号。更合适的后续杠杆是拉长轮询间隔，或显式按路由/状态静音。
+- Issue 第 2 点（免打或聚合稳态 `304` 记录）不在本次范围内，已另由[访问日志的 304 轮询聚合](2026-12-09-access-log-304-aggregation.md)实现。分诊否决了「直接丢掉 304」，因为它是客户端正常轮询的信号；后续改动改为聚合。
 
 ## 约束与风险
 

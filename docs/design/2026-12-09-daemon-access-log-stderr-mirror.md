@@ -9,7 +9,7 @@
 
 ## Problem
 
-The access-log middleware emits one `request completed` record per HTTP request: INFO below status 400, WARN at or above it. `DaemonLogger`'s tee mirrors every `info` / `warn` / `error` record to stderr unconditionally, in every log mode.
+The access-log middleware emits one `request completed` record per HTTP request that is not excluded or aggregated: INFO below status 400, WARN at or above it. (`304` revalidations were later moved to a periodic summary — see [Access-Log 304 Poll Aggregation](2026-12-09-access-log-304-aggregation.md).) `DaemonLogger`'s tee mirrors every `info` / `warn` / `error` record to stderr unconditionally, in every log mode.
 
 The rotating file sink is bounded (10 MiB active, four archives). An external supervisor capture is not: `launchd`, `systemd`, or a shell redirection such as `qwen serve > ~/qwen-serve.log 2>&1` appends forever. On a live v0.29.7 daemon with eight registered workspaces and an open Web Shell client, that capture reached 442.3 MB, dominated by routine INFO access records.
 
@@ -44,7 +44,7 @@ This narrows the "daemon log is additive, never substitutive" rule from the [ori
 - No change to the access-log token bucket, its exclusions (`GET /health`, `POST */heartbeat`, successful `GET */events`), the five suppression counters, or the WARN `access logs suppressed` summary.
 - No change to file format, record truncation, rotation, retention, leases, or the daemon status payload.
 - No new environment variable, setting, or CLI flag. `QWEN_DAEMON_LOG_FILE=0|false|off|no` still selects `stderr-only`, where every access record keeps its stderr copy.
-- Issue part 2 (omit or aggregate steady-state `304` records) is **not** implemented. Triage guidance on the issue keeps it out of this change: the bucket already collapses bursts, the rotating file is capped, and a `304` is the signal that a client polls correctly. A longer poll interval or an explicit per-route/status mute is a better follow-up lever.
+- Issue part 2 (omit or aggregate steady-state `304` records) was out of scope here and shipped separately as [Access-Log 304 Poll Aggregation](2026-12-09-access-log-304-aggregation.md). Dropping `304` outright was rejected during triage because it is the signal that a client polls correctly; the follow-up aggregates instead.
 
 ## Constraints and risks
 

@@ -178,6 +178,15 @@ export function installAccessLogMiddleware(
     return true;
   };
 
+  // A restored summary keeps charging its own token, as the stable-rotation
+  // design requires; only the record that triggered the flush is free.
+  const flushPendingSuppressed = (): void => {
+    if (suppressed.suppressed > 0 && tokens >= 1) {
+      tokens -= 1;
+      flushSuppressed(suppressed);
+    }
+  };
+
   const flushNotModified = (windowMs: number): void => {
     if (!daemonLog || (notModified.size === 0 && notModifiedOverflow === 0)) {
       return;
@@ -243,9 +252,13 @@ export function installAccessLogMiddleware(
           return;
         }
         if (status === 304) {
-          // Aggregated before the budgets: a revalidation is not a
-          // diagnostic the operator competes for, so it neither spends a
-          // token nor counts as rate-limit suppression.
+          // A revalidation is not a diagnostic the operator competes for, so
+          // it spends no token and is not counted as suppression. It still
+          // releases an already-pending loss summary: a client that drains
+          // the operator budget and then settles into conditional polling
+          // must not hide the dropped records for the rest of the run.
+          refill();
+          flushPendingSuppressed();
           const now = monotonicNow();
           const elapsed = now - notModifiedWindowStart;
           if (elapsed >= NOT_MODIFIED_WINDOW_MS) {
@@ -283,10 +296,7 @@ export function installAccessLogMiddleware(
           }
           rejectTokens -= 1;
         } else {
-          if (suppressed.suppressed > 0 && tokens >= 1) {
-            tokens -= 1;
-            flushSuppressed(suppressed);
-          }
+          flushPendingSuppressed();
           if (tokens < 1) {
             countSuppressed(suppressed, status);
             return;

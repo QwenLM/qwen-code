@@ -493,4 +493,135 @@ describe('installAccessLogMiddleware', () => {
       { accessLog: true },
     );
   });
+
+  it('releases a pending loss summary on a 304-only tail', () => {
+    const h = harness();
+    for (let i = 0; i < 60; i += 1) {
+      h.begin({ path: `/burst/${i}` }).response.emit('finish');
+    }
+    for (let i = 0; i < 5; i += 1) {
+      h.begin({ path: `/dropped/${i}`, status: 503 }).response.emit('finish');
+    }
+    expect(h.logger.warn).not.toHaveBeenCalled();
+
+    // The client settles into conditional polling. The summary must not wait
+    // for a non-304 request that may never come.
+    h.setNow(1_500);
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+
+    expect(h.logger.warn).toHaveBeenCalledWith(
+      'access logs suppressed',
+      expect.objectContaining({ suppressed: 5 }),
+    );
+    // The poll itself still costs nothing and records nothing.
+    expect(h.logger.info).toHaveBeenCalledTimes(60);
+  });
+
+  it('reports the real span when a rollover flush is late', () => {
+    const h = harness();
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+    h.setNow(1_000 + 90_000);
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({ polls: 1, windowMs: 90_000 }),
+      { accessLog: true },
+    );
+  });
+
+  it('reports overflow per window, not cumulatively', () => {
+    const h = harness();
+    for (let i = 0; i < 40; i += 1) {
+      h.begin({ path: `/a${i}`, status: 304 }).response.emit('finish');
+    }
+    h.setNow(1_000 + 60_000);
+    h.begin({ path: '/a0', status: 304 }).response.emit('finish');
+    for (let i = 0; i < 35; i += 1) {
+      h.begin({ path: `/b${i}`, status: 304 }).response.emit('finish');
+    }
+    h.setNow(1_000 + 120_000);
+    h.begin({ path: '/b0', status: 304 }).response.emit('finish');
+
+    const overflow = vi
+      .mocked(h.logger.info)
+      .mock.calls.filter(
+        ([message, ctx]) =>
+          message === 'access polls aggregated' &&
+          (ctx as { route?: string }).route === '(other routes)',
+      );
+    expect(overflow).toHaveLength(2);
+    expect((overflow[0][1] as { polls: number }).polls).toBe(8);
+    expect((overflow[1][1] as { polls: number }).polls).toBe(4);
+  });
+
+  it('does not re-flush until the next window elapses', () => {
+    const h = harness();
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+    h.setNow(1_000 + 60_000);
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+    expect(h.logger.info).toHaveBeenCalledTimes(1);
+
+    h.setNow(1_000 + 61_000);
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+    expect(h.logger.info).toHaveBeenCalledTimes(1);
+
+    h.controller.sealAndFlushSuppressed();
+    expect(h.logger.info).toHaveBeenCalledTimes(2);
+    expect(h.logger.info).toHaveBeenLastCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({ polls: 2 }),
+      { accessLog: true },
+    );
+  });
+
+  it('does not flush the poll window on non-304 traffic', () => {
+    const h = harness();
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+    h.setNow(1_000 + 60_000);
+    h.begin({ path: '/operator', status: 200 }).response.emit('finish');
+
+    expect(
+      vi
+        .mocked(h.logger.info)
+        .mock.calls.filter(
+          ([message]) => message === 'access polls aggregated',
+        ),
+    ).toHaveLength(0);
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'request completed',
+      expect.objectContaining({ route: 'GET /operator' }),
+      { accessLog: true },
+    );
+  });
+
+  it('emits the poll summary in the root context', () => {
+    const withContext = vi.spyOn(context, 'with');
+    const h = harness();
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+    h.setNow(1_000 + 60_000);
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+
+    // A 304-only run: no suppression summary can satisfy this vacuously.
+    expect(withContext).toHaveBeenCalledTimes(1);
+    expect(withContext).toHaveBeenCalledWith(
+      ROOT_CONTEXT,
+      expect.any(Function),
+    );
+  });
+
+  it('keeps pending poll counts across an interleaved operator request', () => {
+    const h = harness();
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+    h.begin({ path: '/operator', status: 200 }).response.emit('finish');
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+    h.setNow(1_000 + 60_000);
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+
+    expect(h.logger.info).toHaveBeenCalledWith(
+      'access polls aggregated',
+      expect.objectContaining({ route: 'GET /capabilities', polls: 2 }),
+      { accessLog: true },
+    );
+  });
 });

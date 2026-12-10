@@ -38,7 +38,7 @@ The signal the issue asked to preserve is kept: an operator still sees which rou
 ## Scope boundaries
 
 - Only `304` is aggregated. `301`, `302`, `307`, `308`, errors, and lifecycle records keep their per-request behavior.
-- The existing exclusions (`GET /health`, `POST */heartbeat`, successful `GET */events`) and the rate-limit budgets, counters and WARN summary are unchanged.
+- The existing exclusions (`GET /health`, `POST */heartbeat`, successful `GET */events`) and the rate-limit budgets and counters are unchanged. A `304` does not spend a token, but it does release an already-pending `access logs suppressed` summary, which still charges its own token: a client that drains the operator budget and then settles into conditional polling must not hide the dropped records for the rest of the run.
 - No new environment variable, setting, or CLI flag. The window and the route cap are constants.
 - The aggregate is a diagnostic record, not an admission control: HTTP results, headers, and caching behavior are untouched.
 
@@ -52,9 +52,9 @@ The signal the issue asked to preserve is kept: an operator still sees which rou
 
 ## Verification
 
-Unit coverage is in `packages/cli/src/serve/server/access-log.test.ts`: per-route aggregation and window rollover, the operator budget staying untouched by a poll flood, a single flush at seal, the route cap and its overflow line, and non-304 redirects still recorded per request. The seam suite `access-log.stderr-mirror.test.ts` adds a real-logger case: twelve polls produce no per-request record on either sink, and the seal writes one aggregate to the file with `polls=12` while stderr stays clean.
+Unit coverage is in `packages/cli/src/serve/server/access-log.test.ts`: per-route aggregation and window rollover, the operator budget staying untouched by a poll flood, a single flush at seal, the route cap and its overflow line, and non-304 redirects still recorded per request. Seven further cases pin the window's invariants: a rollover flushed 90 s late reports `windowMs: 90000`, overflow is reported per window rather than cumulatively, no re-flush happens until the next window elapses, non-304 traffic never flushes the poll window, the summary is emitted in the root context in a 304-only run, pending counts survive an interleaved operator request, and a 304-only tail releases a pending loss summary. The seam suite `access-log.stderr-mirror.test.ts` adds a real-logger case: twelve polls produce no per-request record on either sink, and the seal writes one aggregate to the file with `polls=12` while stderr stays clean.
 
-Each behavior has a distinguishing mutation: disabling the `304` branch reds five cases, removing the route cap reds the overflow case, removing the seal flush reds three, making a `304` spend an operator token reds the budget case, widening the trigger to all 3xx reds three, and dropping the summary's access-log opt-in reds three.
+Each behavior has a distinguishing mutation: disabling the `304` branch reds five cases, removing the route cap reds the overflow case, removing the seal flush reds three, making a `304` spend an operator token reds the budget case, widening the trigger to all 3xx reds three, and dropping the summary's access-log opt-in reds three. Seven more cover the invariants above: removing the pending-summary release, reporting the nominal window instead of the real span, not resetting the overflow counter, not advancing the window start, hoisting the elapsed check onto the shared path, dropping the root context, and clearing pending counts on the shared path each red exactly their case.
 
 ## Acceptance criteria
 

@@ -38,7 +38,7 @@ issue 要求保留的信号仍在：运维仍能看到哪些路由在被轮询�
 ## 范围边界
 
 - 只聚合 `304`。`301`、`302`、`307`、`308`、错误与生命周期记录保持逐请求行为。
-- 既有排除项（`GET /health`、`POST */heartbeat`、成功的 `GET */events`）与限流预算、计数器、WARN 汇总均不变。
+- 既有排除项（`GET /health`、`POST */heartbeat`、成功的 `GET */events`）与限流预算、计数器不变。`304` 不消耗令牌，但会释放一条**已经待写**的 `access logs suppressed` 汇总，该汇总仍自付一个令牌：耗尽 operator 预算后转入条件轮询的客户端，不应让被丢弃的记录整轮不可见。
 - 不新增环境变量、配置项或 CLI flag。窗口与路由上限是常量。
 - 汇总是诊断记录，不是准入控制：HTTP 结果、响应头与缓存行为不受影响。
 
@@ -52,9 +52,9 @@ issue 要求保留的信号仍在：运维仍能看到哪些路由在被轮询�
 
 ## 验证
 
-单元覆盖在 `packages/cli/src/serve/server/access-log.test.ts`：按路由聚合与窗口翻转、轮询洪水不触碰 operator 预算、seal 只 flush 一次、路由上限及其溢出行、非 304 重定向仍逐请求记录。接缝套件 `access-log.stderr-mirror.test.ts` 增加一条真实 logger 用例：12 次轮询在两个 sink 上都不产生逐请求记录，seal 向文件写入一条 `polls=12` 的汇总，而 stderr 保持干净。
+单元覆盖在 `packages/cli/src/serve/server/access-log.test.ts`：按路由聚合与窗口翻转、轮询洪水不触碰 operator 预算、seal 只 flush 一次、路由上限及其溢出行、非 304 重定向仍逐请求记录。另有 7 例钉住窗口不变量：迟到 90 秒的翻转报 `windowMs: 90000`、溢出按窗口而非累计上报、下个窗口到期前不再 flush、非 304 流量绝不 flush 轮询窗口、只有 304 的运行中汇总在 root context 发出、待写计数能跨过一次交错的运维请求、只有 304 的尾段会释放待写的丢失汇总。接缝套件 `access-log.stderr-mirror.test.ts` 增加一条真实 logger 用例：12 次轮询在两个 sink 上都不产生逐请求记录，seal 向文件写入一条 `polls=12` 的汇总，而 stderr 保持干净。
 
-每项行为都有区分性变异：禁用 `304` 分支打红 5 例，去掉路由上限打红溢出例，去掉 seal flush 打红 3 例，让 `304` 消耗一个 operator 令牌打红预算例，把触发放宽到全部 3xx 打红 3 例，去掉汇总的 access-log 选择加入打红 3 例。
+每项行为都有区分性变异：禁用 `304` 分支打红 5 例，去掉路由上限打红溢出例，去掉 seal flush 打红 3 例，让 `304` 消耗一个 operator 令牌打红预算例，把触发放宽到全部 3xx 打红 3 例，去掉汇总的 access-log 选择加入打红 3 例。另有 7 条覆盖上述不变量：去掉待写汇总的释放、用名义窗口替代真实时长、不重置溢出计数、不推进窗口起点、把 elapsed 判断提到公共路径、去掉 root context、在公共路径清空待写计数，各自恰好打红对应用例。
 
 ## 验收标准
 
