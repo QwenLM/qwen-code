@@ -35,6 +35,7 @@ import { Button } from '../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
 import {
   SessionDetailsContent,
+  type SessionDetailsContentProps,
   type SessionDetailsParentInfo,
 } from './SessionDetailsTooltip';
 import styles from './WebShellSidebar.module.css';
@@ -97,6 +98,7 @@ export interface SessionActionSheetProps {
   parentSession?: SessionDetailsParentInfo;
   childSessionCount?: number;
   readOnly?: boolean;
+  onRefreshPr?: SessionDetailsContentProps['onRefreshPr'];
   showDetails: boolean;
   actions: readonly SessionActionSheetItem[];
   groupPicker?: SessionActionSheetGroupPicker;
@@ -186,6 +188,7 @@ export function SessionActionSheet({
   parentSession,
   childSessionCount,
   readOnly = false,
+  onRefreshPr,
   showDetails,
   actions,
   groupPicker,
@@ -377,6 +380,7 @@ export function SessionActionSheet({
                   parentSession={parentSession}
                   childSessionCount={childSessionCount}
                   readOnly={readOnly}
+                  onRefreshPr={onRefreshPr}
                   variant="sheet"
                   resetSignal={open}
                   onActionTriggered={() => handleOpenChange(false)}

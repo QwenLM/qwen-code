@@ -11,7 +11,10 @@ import { createPortal } from 'react-dom';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { I18nProvider } from '../../i18n';
-import { SessionDetailsTooltip } from './SessionDetailsTooltip';
+import {
+  SessionDetailsContent,
+  SessionDetailsTooltip,
+} from './SessionDetailsTooltip';
 import { SessionPrBadge } from '../SessionPrBadge';
 import { resetPrAttentionAckForTests } from '../../utils/prAttention';
 import { Button } from '../ui/button';
@@ -380,6 +383,8 @@ describe('SessionDetailsTooltip', () => {
                       checks: 'failing',
                       failingChecks: ['CI / unit'],
                       failingChecksTotal: 6,
+                      pendingChecks: ['CI / e2e'],
+                      pendingChecksTotal: 3,
                       reviewDecision: 'changes_requested',
                       unresolvedReviewThreads: 2,
                     },
@@ -407,6 +412,15 @@ describe('SessionDetailsTooltip', () => {
         details.querySelector('[data-pr-signal="ci"]')?.textContent,
       ).toContain('CI / unit (+5 more)');
       expect(
+        details.querySelector('[data-pr-signal="ci_pending"]')?.textContent,
+      ).toContain('Checks pending (3)');
+      expect(
+        details.querySelector('[data-pr-signal="ci_pending"]')?.textContent,
+      ).toContain('CI / e2e (+2 more)');
+      expect(
+        details.querySelector('[data-web-shell-session-pr-primary]'),
+      ).toBeNull();
+      expect(
         details.querySelector('[data-pr-signal="unresolved_threads"]')
           ?.textContent,
       ).toContain('2 unresolved review threads');
@@ -414,6 +428,9 @@ describe('SessionDetailsTooltip', () => {
         details.querySelector('[data-pr-signal="changes_requested"]')
           ?.textContent,
       ).toContain('Changes requested');
+      expect(details.querySelector('[data-pr-meta]')?.textContent).toContain(
+        'Remote head aaaaaaa',
+      );
       expect(details.querySelector('[data-pr-meta]')?.textContent).toContain(
         'Synced 2 min ago',
       );
@@ -2681,6 +2698,311 @@ describe('SessionDetailsTooltip', () => {
     } finally {
       act(() => root.unmount());
       vi.useRealTimers();
+    }
+  });
+
+  it('displays the committed PR returned by onRefreshPr immediately before catalog catches up and yields to newer catalog updates', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const initialPr = {
+      number: 9510,
+      url: 'https://github.com/o/r/pull/9510',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-10T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'pending' as const,
+        pendingChecks: ['CI / build'],
+      },
+    };
+    const refreshedPr = {
+      ...initialPr,
+      activity: {
+        observedAt: '2026-12-10T10:05:00Z',
+        headSha: 'b'.repeat(40),
+        checks: 'failing' as const,
+        failingChecks: ['CI / unit'],
+        pendingChecks: [],
+      },
+    };
+    const newerCatalogPr = {
+      ...initialPr,
+      activity: {
+        observedAt: '2026-12-10T10:10:00Z',
+        headSha: 'c'.repeat(40),
+        checks: 'passing' as const,
+        failingChecks: [],
+        pendingChecks: [],
+      },
+    };
+    const onRefreshPr = vi.fn(async () => refreshedPr);
+    const renderPr = (pr: typeof initialPr) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 'session-immediate-refresh',
+                workspaceCwd: '/work/qwen-code',
+                prs: [pr],
+              }}
+              label="Immediate Refresh"
+              time="1m ago"
+              completedUnread={false}
+              variant="sheet"
+              onRefreshPr={onRefreshPr}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    try {
+      renderPr(initialPr);
+      expect(container.textContent).toContain('Remote head aaaaaaa');
+      expect(container.textContent).toContain('CI / build');
+
+      const btn = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-refresh]',
+      )!;
+      await act(async () => {
+        btn.click();
+        await Promise.resolve();
+      });
+      // Even without re-rendering with updated catalog props, the returned PR
+      // snapshot is shown immediately.
+      expect(container.textContent).toContain('Remote head bbbbbbb');
+      expect(container.textContent).toContain('CI / unit');
+
+      // When a newer catalog snapshot arrives later, it supersedes the local override.
+      renderPr(newerCatalogPr);
+      expect(container.textContent).toContain('Remote head ccccccc');
+      expect(container.textContent).not.toContain('CI / unit');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('ignores late refresh completion/error from a previous session and preserves consecutive open-to-closed overrides while catalog lags', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const prA = {
+      number: 9511,
+      url: 'https://github.com/o/r/pull/9511',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-10T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'pending' as const,
+        pendingChecks: ['CI / build'],
+      },
+    };
+    const prB = {
+      ...prA,
+      activity: {
+        observedAt: '2026-12-10T10:00:00Z',
+        headSha: 'd'.repeat(40),
+        checks: 'passing' as const,
+      },
+    };
+    let rejectSessionA!: (err: Error) => void;
+    const sessionARequest = new Promise<typeof prA>((_resolve, reject) => {
+      rejectSessionA = reject;
+    });
+    const sessionBRefresh = vi.fn<(pr: typeof prB) => Promise<typeof prB>>();
+    const renderSession = (
+      sessionId: string,
+      pr: typeof prA | typeof prB,
+      onRefreshPr: (p: typeof prA) => Promise<typeof prA>,
+    ) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId,
+                workspaceCwd: '/work/qwen-code',
+                prs: [pr],
+              }}
+              label={sessionId}
+              time="1m ago"
+              completedUnread={false}
+              variant="sheet"
+              onRefreshPr={onRefreshPr}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    try {
+      renderSession('session-a', prA, () => sessionARequest);
+      const btnA = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-refresh]',
+      )!;
+      act(() => btnA.click());
+      expect(btnA.disabled).toBe(true);
+
+      // Switch to session-b sharing the same PR URL before session-a finishes.
+      renderSession('session-b', prB, sessionBRefresh);
+      const btnB = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-refresh]',
+      )!;
+      expect(btnB.disabled).toBe(false);
+
+      // Late failure from session-a must not leak an error into session-b.
+      await act(async () => {
+        rejectSessionA(new Error('stale session A error'));
+        await Promise.resolve();
+      });
+      expect(
+        container.querySelector('[data-web-shell-session-pr-refresh-error]'),
+      ).toBeNull();
+
+      // Consecutive refreshes while catalog stays on T1: T1 -> open T2 -> closed.
+      sessionBRefresh
+        .mockResolvedValueOnce({
+          ...prB,
+          activity: {
+            observedAt: '2026-12-10T10:05:00Z',
+            headSha: 'e'.repeat(40),
+            checks: 'failing',
+            failingChecks: ['CI / lint'],
+          },
+        })
+        .mockResolvedValueOnce({
+          number: prB.number,
+          url: prB.url,
+          state: 'closed',
+        } as unknown as typeof prB);
+      await act(async () => {
+        btnB.click();
+        await Promise.resolve();
+      });
+      expect(container.textContent).toContain('Remote head eeeeeee');
+      const btnBSecond = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-refresh]',
+      )!;
+      await act(async () => {
+        btnBSecond.click();
+        await Promise.resolve();
+      });
+      // Closed snapshot must stick (not revert to catalog's stale open T1) and
+      // hide the refresh button.
+      expect(
+        container.querySelector('[data-web-shell-session-pr-refresh]'),
+      ).toBeNull();
+      expect(container.textContent).toContain('Closed');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('sanitizes non-JSON HTTP 502 errors without leaking internal route paths and accepts /files and trailing-slash PR URLs', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const filesPr = {
+      number: 91,
+      url: 'https://github.com/octo/demo/pull/91/files',
+      state: 'open' as const,
+    };
+    const trailingSlashPr = {
+      number: 92,
+      url: 'https://github.com/octo/demo/pull/92/',
+      state: 'open' as const,
+    };
+    const http502 = Object.assign(
+      new Error(
+        'POST /workspaces/:workspace/session/:id/prs/:number/refresh: HTTP 502',
+      ),
+      { status: 502, body: 'Bad Gateway' },
+    );
+    const http503Json = Object.assign(
+      new Error(
+        'POST /workspaces/:workspace/session/:id/prs/:number/refresh: HTTP 503',
+      ),
+      { status: 503, body: { error: 'Fake GitHub unavailable' } },
+    );
+    const onRefreshPr = vi
+      .fn()
+      .mockRejectedValueOnce(http502)
+      .mockRejectedValueOnce(http503Json);
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 'session-http-502',
+                workspaceCwd: '/work/qwen-code',
+                prs: [filesPr, trailingSlashPr],
+              }}
+              label="Subpath PRs"
+              time="1m ago"
+              completedUnread={false}
+              variant="sheet"
+              onRefreshPr={onRefreshPr}
+            />
+          </I18nProvider>,
+        );
+      });
+      const buttons = container.querySelectorAll<HTMLButtonElement>(
+        '[data-web-shell-session-pr-refresh]',
+      );
+      expect(buttons).toHaveLength(2);
+
+      // Non-JSON 502 must display "HTTP 502" and NEVER leak the route path.
+      await act(async () => {
+        buttons[0]!.click();
+        await Promise.resolve();
+      });
+      const err502 = container.querySelector(
+        '[data-web-shell-session-pr-refresh-error]',
+      )?.textContent;
+      expect(err502).toContain('HTTP 502');
+      expect(err502).not.toContain('/workspaces/');
+
+      // JSON 503 error body stays verbatim.
+      await act(async () => {
+        buttons[1]!.click();
+        await Promise.resolve();
+      });
+      const err503 = container.querySelector(
+        '[data-web-shell-session-pr-refresh-error]',
+      )?.textContent;
+      expect(err503).toContain('Fake GitHub unavailable');
+      expect(err503).not.toContain('/workspaces/');
+
+      // Re-opening the sheet (resetSignal toggle) clears stale transient errors.
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 'session-http-502',
+                workspaceCwd: '/work/qwen-code',
+                prs: [filesPr, trailingSlashPr],
+              }}
+              label="Subpath PRs"
+              time="1m ago"
+              completedUnread={false}
+              variant="sheet"
+              resetSignal={false}
+              onRefreshPr={onRefreshPr}
+            />
+          </I18nProvider>,
+        );
+      });
+      expect(
+        container.querySelector('[data-web-shell-session-pr-refresh-error]'),
+      ).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
     }
   });
 });
