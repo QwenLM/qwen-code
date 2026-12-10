@@ -158,6 +158,9 @@ import type {
   DaemonStatusReportLevel,
   DaemonStatusReportSection,
   DaemonStatusReportSession,
+  DaemonDiskSpaceLevel,
+  DaemonDiskSpaceMountSnapshot,
+  DaemonDiskSpaceSnapshot,
   DaemonStreamErrorData,
   DaemonStreamErrorEvent,
   DaemonStreamLifecycleEvent,
@@ -815,6 +818,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       isWaitingForUserQuestion: boolean;
       hasTurnError?: boolean;
       updatedAt?: string;
+      recencyAt?: string;
     }>();
     expectTypeOf<DaemonWorkspaceSessionLiveState>().toEqualTypeOf<{
       v: 1;
@@ -1131,6 +1135,18 @@ it('mirrors runtime.loadAdmission and runtime.metrics.slowRoutes as additive opt
         lastSeenAtMs: number;
       }>
     | undefined
+  >();
+});
+
+it('mirrors runtime.diskSpace as an additive optional member', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['diskSpace']>().toEqualTypeOf<
+    DaemonDiskSpaceSnapshot | undefined
+  >();
+  expectTypeOf<
+    DaemonDiskSpaceSnapshot['level']
+  >().toEqualTypeOf<DaemonDiskSpaceLevel>();
+  expectTypeOf<DaemonDiskSpaceSnapshot['mounts']>().toEqualTypeOf<
+    readonly DaemonDiskSpaceMountSnapshot[]
   >();
 });
 

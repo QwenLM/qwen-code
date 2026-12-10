@@ -24,6 +24,7 @@ import type {
   DaemonExtensionUpdateState,
   DaemonExtensionDetails,
 } from './extension-status-types.js';
+import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
@@ -1157,9 +1158,12 @@ export interface DaemonStatusReport {
     channelIdleTimeoutMs: number;
     sessionIdleTimeoutMs: number;
     /**
-     * Grace period after a prompt settles before an otherwise-idle session may
-     * be auto-closed, in ms. `0` means the feature is disabled and the session
-     * closes immediately. Additive — older daemons omit this field.
+     * Grace period after a prompt settles or the last registered client
+     * detaches before an otherwise-idle session may be auto-closed, in ms. `0`
+     * means immediate close. Detached retention may still be released early by
+     * hard/critical memory pressure, `maxSessions` admission eviction, worktree
+     * reset, condemned-channel drain, or explicit teardown. Additive — older
+     * daemons omit this field.
      */
     sessionPromptSettledCloseGraceMs?: number;
     acpConnectionCap: number | null;
@@ -1274,6 +1278,7 @@ export interface DaemonStatusReport {
         sampleIntervalMs: number;
       };
     };
+    diskSpace?: DaemonDiskSpaceSnapshot;
     channel: { live: boolean };
     // Mirrors the daemon's ChannelWorkerSnapshot. `state` and `signal` are
     // widened to string to avoid coupling the wire type to the daemon's unions.
@@ -1951,6 +1956,8 @@ export interface DaemonSessionSummary {
   /** Recorded ISO time of the latest real user input on the active main branch.
    * Absent when unavailable; never substitute createdAt or updatedAt. */
   lastUserPromptAt?: string;
+  /** Persisted start time of the latest logical turn, independent of maintenance writes. */
+  recencyAt?: string;
   displayName?: string;
   titleSource?: 'manual' | 'auto';
   /** Id of the session that spawned this one (via `create_sub_session`), or
@@ -2216,8 +2223,8 @@ export type DaemonSessionGroupFilter =
   | (string & {});
 
 export interface DaemonSessionListPageOptions {
-  /** Descending order; question sort requires session_last_user_prompt_sort. Unknown times sort last. */
-  sortBy?: 'updatedAt' | 'lastUserPromptAt';
+  /** Descending order. Recency sort requires session_recency_sort; question sort requires session_last_user_prompt_sort. */
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
   pageSize?: number;
   cursor?: string;
   archiveState?: DaemonSessionArchiveState;
@@ -2325,11 +2332,15 @@ export interface DaemonSessionLiveState {
   /**
    * Daemon-observed activity watermark: the newest terminal of a prompt that
    * reached the running state in the current bridge, as an ISO timestamp.
-   * Absent before the first such terminal and after a bridge or runtime
+   * Unanswered question-restoration turns preserve the previous value, including
+   * on automatic abandonment; explicit answers or declines restore normal updates.
+   * Absent before the first eligible terminal and after a bridge or runtime
    * replacement. It is not proof that the transcript was flushed, so clients
    * treat it as recency for ordering only.
    */
   updatedAt?: string;
+  /** Persisted logical turn start used for recent-session ordering. */
+  recencyAt?: string;
 }
 
 export interface DaemonWorkspaceSessionLiveState {

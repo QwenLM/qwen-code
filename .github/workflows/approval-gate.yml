@@ -28,6 +28,7 @@ on:
 permissions:
   contents: 'read'
   pull-requests: 'read'
+  issues: 'read'
   statuses: 'write'
 
 defaults:

@@ -28,6 +28,7 @@ import {
   textParts,
   channelWorkflowOrigin,
   setTestSession,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, afterEach } from 'vitest';
 
@@ -1091,6 +1092,7 @@ describe('Session', () => {
       });
 
       it('keeps overlapping turn records attributed to their own promptIds', async () => {
+        pinLegacyLoop();
         // DAEMON-003 overlap: the bridge releases the FIFO on deadline
         // while the agent is still executing, so the successor prompt is
         // admitted before the predecessor settles. Each turn must still
@@ -1237,6 +1239,7 @@ describe('Session', () => {
       });
 
       it('records a superseded turn as cancelled when its stream throws the abort', async () => {
+        pinLegacyLoop();
         mockConfig.assertCanStartTurn = vi.fn().mockResolvedValue(undefined);
         let rejectFirst!: (error: unknown) => void;
         const firstFailure = new Promise<never>((_resolve, reject) => {
@@ -1319,6 +1322,7 @@ describe('Session', () => {
       });
 
       it('surfaces a genuine failure after a successor abort instead of cancelling', async () => {
+        pinLegacyLoop();
         mockConfig.assertCanStartTurn = vi.fn().mockResolvedValue(undefined);
         let rejectFirst!: (error: unknown) => void;
         const firstFailure = new Promise<never>((_resolve, reject) => {
@@ -1396,6 +1400,7 @@ describe('Session', () => {
       });
 
       it('records a cancelled turn when cancelled while waiting for the predecessor', async () => {
+        pinLegacyLoop();
         // The successor is admitted while the predecessor still streams,
         // then cancelled during the predecessor wait; it must settle its
         // own cancelled record without disturbing the predecessor's.
@@ -1529,6 +1534,7 @@ describe('Session', () => {
     });
 
     it('uses a trusted model-only prompt while recording the public prompt', async () => {
+      pinLegacyLoop();
       const trustedContext: core.InvocationContextV1 = {
         version: 1,
         sessionId: 'test-session-id',
@@ -1565,6 +1571,7 @@ describe('Session', () => {
       ['mcp', '@mcp:o2'],
       ['extension', '@ext:browser'],
     ])('records %s input annotations for replay', async (kind, text) => {
+      pinLegacyLoop();
       const inputAnnotations = [
         {
           type: 'reference',
@@ -1686,6 +1693,7 @@ describe('Session', () => {
     it.each(['read both', ''])(
       'records original resource links independently of model expansion (%j)',
       async (text) => {
+        pinLegacyLoop();
         const links = [
           {
             type: 'resource_link' as const,
@@ -2486,6 +2494,7 @@ describe('Session', () => {
       });
 
       it('returns max_tokens without waiting for related background work', async () => {
+        pinLegacyLoop();
         mockBackgroundTaskRegistry.getAll.mockReturnValue([
           {
             id: 'agent-running',

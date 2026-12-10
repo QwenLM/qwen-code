@@ -33,6 +33,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
@@ -277,6 +278,39 @@ class RuntimeExecutionDispatcherTest {
                 .toCompletableFuture().join();
 
         verify(fixture.transport).acknowledgeV2(fixture.lease, fixture.session, reference);
+    }
+
+    @Test
+    void settledExternalTerminalHoldDoesNotRequireAFileToolAcknowledgement() {
+        var fixture = new Fixture();
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
+        var request = new RuntimeProvisionRequest(scope, "harness", "external-workspace", "workspace");
+        when(fixture.binding.getRequest()).thenReturn(request);
+        when(fixture.binding.getLease()).thenReturn(fixture.lease);
+        when(fixture.binding.getBindingId()).thenReturn("binding");
+        when(fixture.binding.getGeneration()).thenReturn(7L);
+        var session = new RuntimeSession("harness", "runtime", "terminal", scope);
+        var record = new RuntimeSessionRecord(session, "binding", 7, RuntimeSessionRecord.State.RELEASED, 0, Instant.now());
+        when(fixture.sessions.findById(scope, "runtime")).thenReturn(record);
+        String digest = "sha256:" + "a".repeat(64);
+        var reference = Map.<String, Object>of("sessionId", "runtime", "promptId", "harness",
+                "callId", "cmd-1", "argsDigest", digest, "dispatchMode", "web_terminal_process");
+        var active = ToolExecutionRecord.prepared("hold:process", "hold:process", "binding", 7,
+                "harness", "runtime", "harness", "cmd-1", digest, reference);
+        var activeFailure = assertThrows(java.util.concurrent.CompletionException.class,
+                () -> fixture.dispatcher.acknowledgePersistedTools(fixture.binding, active).toCompletableFuture().join());
+        assertEquals("workspace_close_execution_unsettled", ((RuntimeBrokerException) activeFailure.getCause()).getCode());
+        var settled = new ToolExecutionRecord("hold:process", "hold:process", "binding", 7,
+                "harness", "runtime", "harness", "cmd-1", digest, reference,
+                ToolExecutionRecord.State.SETTLED, "success", Map.of("executionStatus", "success", "responseParts", List.of()),
+                1, false, null, null, 0, 0, Instant.now());
+        fixture.dispatcher.acknowledgePersistedTools(fixture.binding, settled).toCompletableFuture().join();
+        when(fixture.sessions.findById(scope, "runtime")).thenReturn(null);
+        var foreignFailure = assertThrows(java.util.concurrent.CompletionException.class,
+                () -> fixture.dispatcher.acknowledgePersistedTools(fixture.binding, settled).toCompletableFuture().join());
+        assertEquals("workspace_close_identity_unverified", ((RuntimeBrokerException) foreignFailure.getCause()).getCode());
+        verifyNoInteractions(fixture.transport);
     }
 
     @Test
@@ -898,6 +932,611 @@ class RuntimeExecutionDispatcherTest {
         awaitingField.setAccessible(true);
         var awaiting = (java.util.Map<String, ?>) awaitingField.get(waitField.get(dispatcher));
         assertTrue(awaiting.isEmpty());
+    }
+
+    @Test
+    @Timeout(15)
+    @SuppressWarnings("unchecked")
+    void unresolvedUnknownOccupantFailsFastInsteadOfWaitingForTheResultWindow() throws Exception {
+        var registry = mock(RuntimeBindingRegistry.class);
+        var state = mock(RuntimeExecutionState.class);
+        var bindings = mock(RuntimeBindingRepository.class);
+        var sessions = mock(RuntimeSessionRepository.class);
+        var executions = mock(ToolExecutionRepository.class);
+        var scheduler = mock(ScheduledExecutorService.class);
+        var context = mock(SessionContext.class);
+        var binding = mock(RuntimeBindingRecord.class);
+        var session = mock(RuntimeSession.class);
+        var prepared = mock(ToolExecutionRecord.class);
+        var unknownBlocker = mock(ToolExecutionRecord.class);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        var request = new RuntimeProvisionRequest(scope, null,
+                com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE,
+                "workspace");
+        when(binding.getBindingId()).thenReturn("binding-1");
+        when(binding.getGeneration()).thenReturn(1L);
+        when(binding.getRequest()).thenReturn(request);
+        when(context.binding()).thenReturn(binding);
+        when(context.session()).thenReturn(session);
+        when(session.getScope()).thenReturn(scope);
+        when(session.getHarnessSessionId()).thenReturn("harness");
+        when(prepared.getExecutionCallId()).thenReturn("execution");
+        when(prepared.getState()).thenReturn(ToolExecutionRecord.State.PREPARED);
+        when(prepared.sameIdentity(prepared)).thenReturn(true);
+        when(prepared.getReference()).thenReturn(Map.of("sessionId", "runtime", "dispatchMode", "deferred"));
+        when(unknownBlocker.getExecutionCallId()).thenReturn("stale-unknown");
+        when(unknownBlocker.getState()).thenReturn(ToolExecutionRecord.State.UNKNOWN);
+        when(unknownBlocker.isTerminal()).thenReturn(false);
+        when(executions.findByExecutionCallId("execution")).thenReturn(prepared);
+        when(executions.findByExecutionCallId("stale-unknown")).thenReturn(unknownBlocker);
+        when(executions.claimValidatedDispatch(eq("execution"), eq("broker"), any(Duration.class), any()))
+                .thenReturn(null);
+        when(executions.findSharedSlotBlocker("binding-1", 1L, "execution", true))
+                .thenReturn(unknownBlocker);
+        var ticks = new java.util.ArrayList<Runnable>();
+        when(scheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS))).thenAnswer(call -> {
+            ticks.add(call.getArgument(0));
+            return mock(ScheduledFuture.class);
+        });
+        var dispatcher = new RuntimeExecutionDispatcher(registry, state, bindings,
+                sessions, executions, mock(RuntimeProvisioner.class), mock(RuntimeTransport.class),
+                mock(RuntimePublicationVerifier.class), "broker", Duration.ofSeconds(60),
+                Duration.ofMinutes(30), Clock.fixed(Instant.parse("2026-11-01T00:00:00Z"), ZoneOffset.UTC),
+                scheduler, directScheduler(), new AtomicBoolean());
+        var reconcileAttempts = new java.util.concurrent.atomic.AtomicInteger();
+        dispatcher.setSharedSlotOccupantReconciler(occupant -> {
+            reconcileAttempts.incrementAndGet();
+            return CompletableFuture.failedFuture(new RuntimeBrokerException(409,
+                    "workspace_close_identity_unverified", "capture fenced", false));
+        });
+        dispatcher.beginDispatch(context, prepared, Map.of("toolName", "read_file", "input", Map.of()), null,
+                com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload.of("digest", "read_file"));
+        var field = RuntimeExecutionDispatcher.class.getDeclaredField("dispatches");
+        field.setAccessible(true);
+        var dispatches = (java.util.concurrent.ConcurrentMap<String, CompletableFuture<Void>>) field.get(dispatcher);
+        var queued = dispatches.get("execution");
+        assertNotNull(queued);
+        ticks.getFirst().run();
+        assertEquals(1, reconcileAttempts.get());
+        // The watchdog is armed before the reconcile now, then cancelled when
+        // the (failed) reconcile completes, so it still occupies one slot.
+        assertEquals(2, ticks.size());
+        verify(executions).settlePrepared(eq(prepared), argThat(result ->
+                "not_started".equals(result.get("executionStatus"))
+                        && !result.containsKey("capture")
+                        && result.get("error") instanceof Map<?, ?> refusal
+                        && "dispatch_blocked".equals(refusal.get("type"))
+                        && String.valueOf(refusal.get("message")).contains("stale-unknown")),
+                any(Instant.class));
+        var error = assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> queued.get(1, TimeUnit.SECONDS));
+        assertTrue(error.getCause() instanceof RuntimeBrokerException);
+        assertEquals("runtime_execution_conflict",
+                ((RuntimeBrokerException) error.getCause()).getCode());
+    }
+
+    @Test
+    @Timeout(15)
+    @SuppressWarnings("unchecked")
+    void deferredV3DispatchBlockedIncludesNullCaptureForUnstartedPublicationSettlement() throws Exception {
+        var registry = mock(RuntimeBindingRegistry.class);
+        var state = mock(RuntimeExecutionState.class);
+        var bindings = mock(RuntimeBindingRepository.class);
+        var sessions = mock(RuntimeSessionRepository.class);
+        var executions = mock(ToolExecutionRepository.class);
+        var scheduler = mock(ScheduledExecutorService.class);
+        var context = mock(SessionContext.class);
+        var binding = mock(RuntimeBindingRecord.class);
+        var session = mock(RuntimeSession.class);
+        var prepared = mock(ToolExecutionRecord.class);
+        var unknownBlocker = mock(ToolExecutionRecord.class);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        var request = new RuntimeProvisionRequest(scope, null,
+                com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE,
+                "workspace");
+        when(binding.getBindingId()).thenReturn("binding-1");
+        when(binding.getGeneration()).thenReturn(1L);
+        when(binding.getRequest()).thenReturn(request);
+        when(context.binding()).thenReturn(binding);
+        when(context.session()).thenReturn(session);
+        when(session.getScope()).thenReturn(scope);
+        when(session.getHarnessSessionId()).thenReturn("harness");
+        when(prepared.getExecutionCallId()).thenReturn("execution-v3");
+        when(prepared.getState()).thenReturn(ToolExecutionRecord.State.PREPARED);
+        when(prepared.sameIdentity(prepared)).thenReturn(true);
+        when(prepared.getReference()).thenReturn(Map.of(
+                "sessionId", "runtime",
+                "dispatchMode", "deferred_v3",
+                "publicationId", "pub-1"));
+        when(unknownBlocker.getExecutionCallId()).thenReturn("stale-unknown");
+        when(unknownBlocker.getState()).thenReturn(ToolExecutionRecord.State.UNKNOWN);
+        when(unknownBlocker.isTerminal()).thenReturn(false);
+        when(executions.findByExecutionCallId("execution-v3")).thenReturn(prepared);
+        when(executions.findByExecutionCallId("stale-unknown")).thenReturn(unknownBlocker);
+        when(executions.claimValidatedDispatch(eq("execution-v3"), eq("broker"), any(Duration.class), any()))
+                .thenReturn(null);
+        when(executions.findSharedSlotBlocker("binding-1", 1L, "execution-v3", false))
+                .thenReturn(unknownBlocker);
+        var ticks = new java.util.ArrayList<Runnable>();
+        when(scheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS))).thenAnswer(call -> {
+            ticks.add(call.getArgument(0));
+            return mock(ScheduledFuture.class);
+        });
+        var dispatcher = new RuntimeExecutionDispatcher(registry, state, bindings,
+                sessions, executions, mock(RuntimeProvisioner.class), mock(RuntimeTransport.class),
+                mock(RuntimePublicationVerifier.class), "broker", Duration.ofSeconds(60),
+                Duration.ofMinutes(30), Clock.fixed(Instant.parse("2026-11-01T00:00:00Z"), ZoneOffset.UTC),
+                scheduler, directScheduler(), new AtomicBoolean());
+        dispatcher.setSharedSlotOccupantReconciler(occupant -> CompletableFuture.completedFuture(occupant));
+        dispatcher.beginDispatch(context, prepared, Map.of("toolName", "run_shell_command", "input", Map.of()), null,
+                com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload.of("digest", "run_shell_command"));
+        var field = RuntimeExecutionDispatcher.class.getDeclaredField("dispatches");
+        field.setAccessible(true);
+        var dispatches = (java.util.concurrent.ConcurrentMap<String, CompletableFuture<Void>>) field.get(dispatcher);
+        var queued = dispatches.get("execution-v3");
+        assertNotNull(queued);
+        ticks.getFirst().run();
+        verify(executions).settlePrepared(eq(prepared), argThat(result ->
+                "not_started".equals(result.get("executionStatus"))
+                        && result.containsKey("capture")
+                        && result.get("capture") == null
+                        && result.get("error") instanceof Map<?, ?> refusal
+                        && "dispatch_blocked".equals(refusal.get("type"))),
+                any(Instant.class));
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> queued.get(1, TimeUnit.SECONDS));
+    }
+
+    @Test
+    @Timeout(15)
+    @SuppressWarnings("unchecked")
+    void reconciledUnknownOccupantUnblocksSharedDispatchImmediately() throws Exception {
+        var registry = mock(RuntimeBindingRegistry.class);
+        var state = mock(RuntimeExecutionState.class);
+        var bindings = mock(RuntimeBindingRepository.class);
+        var sessions = mock(RuntimeSessionRepository.class);
+        var executions = mock(ToolExecutionRepository.class);
+        var scheduler = mock(ScheduledExecutorService.class);
+        var context = mock(SessionContext.class);
+        var binding = mock(RuntimeBindingRecord.class);
+        var session = mock(RuntimeSession.class);
+        var prepared = mock(ToolExecutionRecord.class);
+        var unknownBlocker = mock(ToolExecutionRecord.class);
+        var settledBlocker = mock(ToolExecutionRecord.class);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        var request = new RuntimeProvisionRequest(scope, null,
+                com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE,
+                "workspace");
+        when(binding.getBindingId()).thenReturn("binding-1");
+        when(binding.getGeneration()).thenReturn(1L);
+        when(binding.getRequest()).thenReturn(request);
+        when(context.binding()).thenReturn(binding);
+        when(context.session()).thenReturn(session);
+        when(session.getScope()).thenReturn(scope);
+        when(session.getHarnessSessionId()).thenReturn("harness");
+        when(prepared.getExecutionCallId()).thenReturn("execution");
+        when(prepared.getState()).thenReturn(ToolExecutionRecord.State.PREPARED);
+        when(prepared.sameIdentity(prepared)).thenReturn(true);
+        when(prepared.getReference()).thenReturn(Map.of("sessionId", "runtime", "dispatchMode", "deferred"));
+        when(unknownBlocker.getExecutionCallId()).thenReturn("recoverable-unknown");
+        when(unknownBlocker.getState()).thenReturn(ToolExecutionRecord.State.UNKNOWN);
+        when(settledBlocker.isTerminal()).thenReturn(true);
+        when(executions.findByExecutionCallId("execution")).thenReturn(prepared);
+        when(executions.claimValidatedDispatch(eq("execution"), eq("broker"), any(Duration.class), any()))
+                .thenReturn(null);
+        when(executions.findSharedSlotBlocker("binding-1", 1L, "execution", true))
+                .thenReturn(unknownBlocker);
+        var ticks = new java.util.ArrayList<Runnable>();
+        var delays = new java.util.ArrayList<Long>();
+        var futures = new java.util.ArrayList<ScheduledFuture<?>>();
+        when(scheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS))).thenAnswer(call -> {
+            ticks.add(call.getArgument(0));
+            delays.add(call.getArgument(1));
+            ScheduledFuture<?> future = mock(ScheduledFuture.class);
+            futures.add(future);
+            return future;
+        });
+        var dispatcher = new RuntimeExecutionDispatcher(registry, state, bindings,
+                sessions, executions, mock(RuntimeProvisioner.class), mock(RuntimeTransport.class),
+                mock(RuntimePublicationVerifier.class), "broker", Duration.ofSeconds(60),
+                Duration.ofMinutes(30), Clock.fixed(Instant.parse("2026-11-01T00:00:00Z"), ZoneOffset.UTC),
+                scheduler, directScheduler(), new AtomicBoolean());
+        dispatcher.setSharedSlotOccupantReconciler(
+                occupant -> CompletableFuture.completedFuture(settledBlocker));
+        dispatcher.beginDispatch(context, prepared, Map.of("toolName", "read_file", "input", Map.of()), null,
+                com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload.of("digest", "read_file"));
+        var field = RuntimeExecutionDispatcher.class.getDeclaredField("dispatches");
+        field.setAccessible(true);
+        var dispatches = (java.util.concurrent.ConcurrentMap<String, CompletableFuture<Void>>) field.get(dispatcher);
+        var queued = dispatches.get("execution");
+        assertNotNull(queued);
+        // First tick arms the watchdog, reconciles the UNKNOWN occupant,
+        // cancels the watchdog, and immediately schedules a retry (0ms).
+        ticks.getFirst().run();
+        assertEquals(3, ticks.size());
+        assertEquals(0L, delays.get(2));
+        verify(futures.get(1)).cancel(false);
+        verify(executions, never()).settlePrepared(any(), any(), any());
+        // Next tick (the 0ms retry) sees the execution already claimed/moved
+        // out of PREPARED and completes.
+        var claimed = mock(ToolExecutionRecord.class);
+        when(claimed.getState()).thenReturn(ToolExecutionRecord.State.EXECUTING);
+        when(executions.findByExecutionCallId("execution")).thenReturn(claimed);
+        ticks.get(2).run();
+        queued.get(1, TimeUnit.SECONDS);
+    }
+
+    @Test
+    @Timeout(15)
+    @SuppressWarnings("unchecked")
+    void lapsedExecutingOccupantIsFencedAndThenFailsFastWhenUnresolved() throws Exception {
+        var registry = mock(RuntimeBindingRegistry.class);
+        var state = mock(RuntimeExecutionState.class);
+        var bindings = mock(RuntimeBindingRepository.class);
+        var sessions = mock(RuntimeSessionRepository.class);
+        var executions = mock(ToolExecutionRepository.class);
+        var scheduler = mock(ScheduledExecutorService.class);
+        var context = mock(SessionContext.class);
+        var binding = mock(RuntimeBindingRecord.class);
+        var session = mock(RuntimeSession.class);
+        var prepared = mock(ToolExecutionRecord.class);
+        var lapsedExecuting = mock(ToolExecutionRecord.class);
+        var fencedUnknown = mock(ToolExecutionRecord.class);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        var request = new RuntimeProvisionRequest(scope, null,
+                com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE,
+                "workspace");
+        Instant now = Instant.parse("2026-11-01T00:05:00Z");
+        when(binding.getBindingId()).thenReturn("binding-1");
+        when(binding.getGeneration()).thenReturn(1L);
+        when(binding.getRequest()).thenReturn(request);
+        when(context.binding()).thenReturn(binding);
+        when(context.session()).thenReturn(session);
+        when(session.getScope()).thenReturn(scope);
+        when(session.getHarnessSessionId()).thenReturn("harness");
+        when(prepared.getExecutionCallId()).thenReturn("execution");
+        when(prepared.getState()).thenReturn(ToolExecutionRecord.State.PREPARED);
+        when(prepared.sameIdentity(prepared)).thenReturn(true);
+        when(prepared.getReference()).thenReturn(Map.of("sessionId", "runtime", "dispatchMode", "deferred"));
+        when(lapsedExecuting.getExecutionCallId()).thenReturn("lapsed-exec");
+        when(lapsedExecuting.getState()).thenReturn(ToolExecutionRecord.State.EXECUTING);
+        when(lapsedExecuting.getDispatchLeaseUntil()).thenReturn(now.minusSeconds(30));
+        when(fencedUnknown.getExecutionCallId()).thenReturn("lapsed-exec");
+        when(fencedUnknown.getState()).thenReturn(ToolExecutionRecord.State.UNKNOWN);
+        when(fencedUnknown.isTerminal()).thenReturn(false);
+        when(state.fenceLapsedClaim(lapsedExecuting)).thenReturn(fencedUnknown);
+        when(executions.findByExecutionCallId("execution")).thenReturn(prepared);
+        when(executions.findByExecutionCallId("lapsed-exec")).thenReturn(fencedUnknown);
+        when(executions.claimValidatedDispatch(eq("execution"), eq("broker"), any(Duration.class), any()))
+                .thenReturn(null);
+        when(executions.findSharedSlotBlocker("binding-1", 1L, "execution", true))
+                .thenReturn(lapsedExecuting, fencedUnknown);
+        var ticks = new java.util.ArrayList<Runnable>();
+        when(scheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS))).thenAnswer(call -> {
+            ticks.add(call.getArgument(0));
+            return mock(ScheduledFuture.class);
+        });
+        var dispatcher = new RuntimeExecutionDispatcher(registry, state, bindings,
+                sessions, executions, mock(RuntimeProvisioner.class), mock(RuntimeTransport.class),
+                mock(RuntimePublicationVerifier.class), "broker", Duration.ofSeconds(60),
+                Duration.ofMinutes(30), Clock.fixed(now, ZoneOffset.UTC),
+                scheduler, directScheduler(), new AtomicBoolean());
+        dispatcher.setSharedSlotOccupantReconciler(
+                occupant -> CompletableFuture.completedFuture(fencedUnknown));
+        dispatcher.beginDispatch(context, prepared, Map.of("toolName", "read_file", "input", Map.of()), null,
+                com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload.of("digest", "read_file"));
+        var field = RuntimeExecutionDispatcher.class.getDeclaredField("dispatches");
+        field.setAccessible(true);
+        var dispatches = (java.util.concurrent.ConcurrentMap<String, CompletableFuture<Void>>) field.get(dispatcher);
+        var queued = dispatches.get("execution");
+        assertNotNull(queued);
+        // Tick 1 fences the lapsed EXECUTING claim and schedules immediate retry.
+        ticks.getFirst().run();
+        verify(state).fenceLapsedClaim(lapsedExecuting);
+        assertEquals(2, ticks.size());
+        // Tick 2 observes UNKNOWN, reconciles once (unresolved), and fails fast.
+        ticks.get(1).run();
+        verify(executions).settlePrepared(eq(prepared), argThat(result ->
+                "not_started".equals(result.get("executionStatus"))
+                        && result.get("error") instanceof Map<?, ?> refusal
+                        && "dispatch_blocked".equals(refusal.get("type"))),
+                any(Instant.class));
+        assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> queued.get(1, TimeUnit.SECONDS));
+    }
+
+    @Test
+    @Timeout(15)
+    @SuppressWarnings("unchecked")
+    void neverCompletingReconcileStillAnswersDispatchTimeoutAtTheWindow() throws Exception {
+        var registry = mock(RuntimeBindingRegistry.class);
+        var state = mock(RuntimeExecutionState.class);
+        var bindings = mock(RuntimeBindingRepository.class);
+        var sessions = mock(RuntimeSessionRepository.class);
+        var executions = mock(ToolExecutionRepository.class);
+        var scheduler = mock(ScheduledExecutorService.class);
+        var context = mock(SessionContext.class);
+        var binding = mock(RuntimeBindingRecord.class);
+        var session = mock(RuntimeSession.class);
+        var prepared = mock(ToolExecutionRecord.class);
+        var unknownBlocker = mock(ToolExecutionRecord.class);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        var request = new RuntimeProvisionRequest(scope, null,
+                com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE,
+                "workspace");
+        when(binding.getBindingId()).thenReturn("binding-1");
+        when(binding.getGeneration()).thenReturn(1L);
+        when(binding.getRequest()).thenReturn(request);
+        when(context.binding()).thenReturn(binding);
+        when(context.session()).thenReturn(session);
+        when(session.getScope()).thenReturn(scope);
+        when(session.getHarnessSessionId()).thenReturn("harness");
+        when(prepared.getExecutionCallId()).thenReturn("execution");
+        when(prepared.getState()).thenReturn(ToolExecutionRecord.State.PREPARED);
+        when(prepared.sameIdentity(prepared)).thenReturn(true);
+        when(prepared.getReference()).thenReturn(Map.of("sessionId", "runtime", "dispatchMode", "deferred"));
+        when(unknownBlocker.getExecutionCallId()).thenReturn("stale-unknown");
+        when(unknownBlocker.getState()).thenReturn(ToolExecutionRecord.State.UNKNOWN);
+        when(unknownBlocker.isTerminal()).thenReturn(false);
+        when(executions.findByExecutionCallId("execution")).thenReturn(prepared);
+        when(executions.findByExecutionCallId("stale-unknown")).thenReturn(unknownBlocker);
+        when(executions.claimValidatedDispatch(eq("execution"), eq("broker"), any(Duration.class), any()))
+                .thenReturn(null);
+        when(executions.findSharedSlotBlocker("binding-1", 1L, "execution", true))
+                .thenReturn(unknownBlocker);
+        var now = new AtomicReference<>(Instant.parse("2026-11-01T00:00:00Z"));
+        var clock = new Clock() {
+            @Override
+            public java.time.ZoneId getZone() {
+                return ZoneOffset.UTC;
+            }
+
+            @Override
+            public Clock withZone(java.time.ZoneId zone) {
+                return this;
+            }
+
+            @Override
+            public Instant instant() {
+                return now.get();
+            }
+        };
+        var tasks = new java.util.ArrayList<Runnable>();
+        when(scheduler.schedule(any(Runnable.class), anyLong(), eq(TimeUnit.MILLISECONDS))).thenAnswer(call -> {
+            tasks.add(call.getArgument(0));
+            return mock(ScheduledFuture.class);
+        });
+        var dispatcher = new RuntimeExecutionDispatcher(registry, state, bindings,
+                sessions, executions, mock(RuntimeProvisioner.class), mock(RuntimeTransport.class),
+                mock(RuntimePublicationVerifier.class), "broker", Duration.ofSeconds(60),
+                Duration.ofSeconds(10), clock, scheduler, directScheduler(),
+                new AtomicBoolean());
+        // A reconcile that never completes: the watchdogs below must still
+        // bound the wait at the result window instead of hanging past it.
+        dispatcher.setSharedSlotOccupantReconciler(occupant -> new CompletableFuture<>());
+        dispatcher.beginDispatch(context, prepared, Map.of("toolName", "read_file", "input", Map.of()), null,
+                com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload.of("digest", "read_file"));
+        var field = RuntimeExecutionDispatcher.class.getDeclaredField("dispatches");
+        field.setAccessible(true);
+        var dispatches = (java.util.concurrent.ConcurrentMap<String, CompletableFuture<Void>>) field.get(dispatcher);
+        var queued = dispatches.get("execution");
+        assertNotNull(queued);
+
+        // The first task is the dispatch tick: it reconciles the UNKNOWN
+        // occupant, arms the deadline watchdog, and the wait stays pending.
+        tasks.getFirst().run();
+        assertEquals(2, tasks.size());
+        assertFalse(queued.isDone());
+
+        // The reconcile never completes, so only the watchdog can settle the
+        // wait: past the result window it writes dispatch_timeout, exactly
+        // like the tick's own deadline branch.
+        now.set(now.get().plus(Duration.ofSeconds(11)));
+        tasks.get(1).run();
+        verify(executions).settlePrepared(eq(prepared), argThat(result ->
+                "not_started".equals(result.get("executionStatus"))
+                        && result.get("error") instanceof Map<?, ?> refusal
+                        && "dispatch_timeout".equals(refusal.get("type"))),
+                any(Instant.class));
+        var error = assertThrows(java.util.concurrent.ExecutionException.class,
+                () -> queued.get(1, TimeUnit.SECONDS));
+        assertTrue(error.getCause() instanceof RuntimeBrokerException);
+        assertEquals("runtime_execution_conflict",
+                ((RuntimeBrokerException) error.getCause()).getCode());
+    }
+
+    @Test
+    @Timeout(15)
+    @SuppressWarnings("unchecked")
+    void aSynchronousBlockingReconcileIsStillBoundedByTheDeadlineWatchdog() throws Exception {
+        var registry = mock(RuntimeBindingRegistry.class);
+        var state = mock(RuntimeExecutionState.class);
+        var bindings = mock(RuntimeBindingRepository.class);
+        var sessions = mock(RuntimeSessionRepository.class);
+        var executions = mock(ToolExecutionRepository.class);
+        var context = mock(SessionContext.class);
+        var binding = mock(RuntimeBindingRecord.class);
+        var session = mock(RuntimeSession.class);
+        var prepared = mock(ToolExecutionRecord.class);
+        var unknownBlocker = mock(ToolExecutionRecord.class);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        var request = new RuntimeProvisionRequest(scope, null,
+                com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE,
+                "workspace");
+        when(binding.getBindingId()).thenReturn("binding-1");
+        when(binding.getGeneration()).thenReturn(1L);
+        when(binding.getRequest()).thenReturn(request);
+        when(context.binding()).thenReturn(binding);
+        when(context.session()).thenReturn(session);
+        when(session.getScope()).thenReturn(scope);
+        when(session.getHarnessSessionId()).thenReturn("harness");
+        when(prepared.getExecutionCallId()).thenReturn("execution");
+        when(prepared.getState()).thenReturn(ToolExecutionRecord.State.PREPARED);
+        when(prepared.sameIdentity(prepared)).thenReturn(true);
+        when(prepared.getReference()).thenReturn(Map.of("sessionId", "runtime", "dispatchMode", "deferred"));
+        when(unknownBlocker.getExecutionCallId()).thenReturn("stale-unknown");
+        when(unknownBlocker.getState()).thenReturn(ToolExecutionRecord.State.UNKNOWN);
+        when(unknownBlocker.isTerminal()).thenReturn(false);
+        when(executions.findByExecutionCallId("execution")).thenReturn(prepared);
+        when(executions.claimValidatedDispatch(eq("execution"), eq("broker"), any(Duration.class), any()))
+                .thenReturn(null);
+        when(executions.findSharedSlotBlocker("binding-1", 1L, "execution", true))
+                .thenReturn(unknownBlocker);
+        // Real single-threaded coordinators: the watchdog must still settle the
+        // wait on the coordination thread while the reconcile stays blocked on
+        // its own executor thread.
+        var scheduler = Executors.newSingleThreadScheduledExecutor();
+        var reconcileExecutor = Executors.newSingleThreadScheduledExecutor();
+        var release = new CountDownLatch(1);
+        try {
+            var dispatcher = new RuntimeExecutionDispatcher(registry, state, bindings,
+                    sessions, executions, mock(RuntimeProvisioner.class), mock(RuntimeTransport.class),
+                    mock(RuntimePublicationVerifier.class), "broker", Duration.ofSeconds(60),
+                    Duration.ofMillis(250), Clock.fixed(Instant.parse("2026-11-01T00:00:00Z"), ZoneOffset.UTC),
+                    scheduler, reconcileExecutor, new AtomicBoolean());
+            var entered = new CountDownLatch(1);
+            dispatcher.setSharedSlotOccupantReconciler(occupant -> {
+                entered.countDown();
+                try {
+                    release.await();
+                } catch (InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+                return CompletableFuture.completedFuture(null);
+            });
+            dispatcher.beginDispatch(context, prepared, Map.of("toolName", "read_file", "input", Map.of()), null,
+                    com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload.of("digest", "read_file"));
+            var field = RuntimeExecutionDispatcher.class.getDeclaredField("dispatches");
+            field.setAccessible(true);
+            var dispatches = (java.util.concurrent.ConcurrentMap<String, CompletableFuture<Void>>) field.get(dispatcher);
+            var queued = dispatches.get("execution");
+            assertNotNull(queued);
+
+            assertTrue(entered.await(5, TimeUnit.SECONDS), "reconcile was never entered");
+            var error = assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> queued.get(5, TimeUnit.SECONDS));
+            assertTrue(error.getCause() instanceof RuntimeBrokerException);
+            assertEquals("runtime_execution_conflict",
+                    ((RuntimeBrokerException) error.getCause()).getCode());
+            verify(executions).settlePrepared(eq(prepared), argThat(result ->
+                    "not_started".equals(result.get("executionStatus"))
+                            && result.get("error") instanceof Map<?, ?> refusal
+                            && "dispatch_timeout".equals(refusal.get("type"))),
+                    any(Instant.class));
+            assertEquals(1, release.getCount(),
+                    "reconcile must still be blocked when the watchdog settled the wait");
+        } finally {
+            release.countDown();
+            scheduler.shutdownNow();
+            reconcileExecutor.shutdownNow();
+        }
+    }
+
+    @Test
+    @Timeout(15)
+    @SuppressWarnings("unchecked")
+    void aBlockingReconcileCompletionCallbackKeepsTheWatchdogArmed() throws Exception {
+        var registry = mock(RuntimeBindingRegistry.class);
+        var state = mock(RuntimeExecutionState.class);
+        var bindings = mock(RuntimeBindingRepository.class);
+        var sessions = mock(RuntimeSessionRepository.class);
+        var executions = mock(ToolExecutionRepository.class);
+        var context = mock(SessionContext.class);
+        var binding = mock(RuntimeBindingRecord.class);
+        var session = mock(RuntimeSession.class);
+        var prepared = mock(ToolExecutionRecord.class);
+        var unknownBlocker = mock(ToolExecutionRecord.class);
+        var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
+                WorkspaceExecutionProfile.CAPABILITY_DIGEST, "workspace");
+        var request = new RuntimeProvisionRequest(scope, null,
+                com.alibaba.qwen.code.runtimebroker.protocol.RuntimeProviderKinds.EXTERNAL_WORKSPACE,
+                "workspace");
+        when(binding.getBindingId()).thenReturn("binding-1");
+        when(binding.getGeneration()).thenReturn(1L);
+        when(binding.getRequest()).thenReturn(request);
+        when(context.binding()).thenReturn(binding);
+        when(context.session()).thenReturn(session);
+        when(session.getScope()).thenReturn(scope);
+        when(session.getHarnessSessionId()).thenReturn("harness");
+        when(prepared.getExecutionCallId()).thenReturn("execution");
+        when(prepared.getState()).thenReturn(ToolExecutionRecord.State.PREPARED);
+        when(prepared.sameIdentity(prepared)).thenReturn(true);
+        when(prepared.getReference()).thenReturn(Map.of("sessionId", "runtime", "dispatchMode", "deferred"));
+        when(unknownBlocker.getExecutionCallId()).thenReturn("stale-unknown");
+        when(unknownBlocker.getState()).thenReturn(ToolExecutionRecord.State.UNKNOWN);
+        when(unknownBlocker.isTerminal()).thenReturn(false);
+        when(executions.findByExecutionCallId("execution")).thenReturn(prepared);
+        when(executions.claimValidatedDispatch(eq("execution"), eq("broker"), any(Duration.class), any()))
+                .thenReturn(null);
+        when(executions.findSharedSlotBlocker("binding-1", 1L, "execution", true))
+                .thenReturn(unknownBlocker);
+        // Real single-threaded coordinators: the completion callback blocks on
+        // its own executor thread, so the coordination thread must stay free to
+        // run the watchdog at the result window.
+        var scheduler = Executors.newSingleThreadScheduledExecutor();
+        var reconcileExecutor = Executors.newSingleThreadScheduledExecutor();
+        var releaseRead = new CountDownLatch(1);
+        try {
+            var dispatcher = new RuntimeExecutionDispatcher(registry, state, bindings,
+                    sessions, executions, mock(RuntimeProvisioner.class), mock(RuntimeTransport.class),
+                    mock(RuntimePublicationVerifier.class), "broker", Duration.ofSeconds(60),
+                    Duration.ofMillis(250), Clock.fixed(Instant.parse("2026-11-01T00:00:00Z"), ZoneOffset.UTC),
+                    scheduler, reconcileExecutor, new AtomicBoolean());
+            dispatcher.setSharedSlotOccupantReconciler(
+                    occupant -> CompletableFuture.completedFuture(null));
+            var reReadEntered = new CountDownLatch(1);
+            when(executions.findByExecutionCallId("stale-unknown")).thenAnswer(call -> {
+                reReadEntered.countDown();
+                releaseRead.await();
+                return unknownBlocker;
+            });
+            dispatcher.beginDispatch(context, prepared, Map.of("toolName", "read_file", "input", Map.of()), null,
+                    com.alibaba.qwen.code.runtimebroker.VerifiedDispatchPayload.of("digest", "read_file"));
+            var field = RuntimeExecutionDispatcher.class.getDeclaredField("dispatches");
+            field.setAccessible(true);
+            var dispatches = (java.util.concurrent.ConcurrentMap<String, CompletableFuture<Void>>) field.get(dispatcher);
+            var queued = dispatches.get("execution");
+            assertNotNull(queued);
+
+            assertTrue(reReadEntered.await(5, TimeUnit.SECONDS), "blocker re-read was never entered");
+            var error = assertThrows(java.util.concurrent.ExecutionException.class,
+                    () -> queued.get(5, TimeUnit.SECONDS));
+            assertTrue(error.getCause() instanceof RuntimeBrokerException);
+            assertEquals("runtime_execution_conflict",
+                    ((RuntimeBrokerException) error.getCause()).getCode());
+            verify(executions).settlePrepared(eq(prepared), argThat(result ->
+                    "not_started".equals(result.get("executionStatus"))
+                            && result.get("error") instanceof Map<?, ?> refusal
+                            && "dispatch_timeout".equals(refusal.get("type"))),
+                    any(Instant.class));
+            assertEquals(1, releaseRead.getCount(),
+                    "completion callback must still be blocked when the watchdog settled the wait");
+        } finally {
+            releaseRead.countDown();
+            scheduler.shutdownNow();
+            reconcileExecutor.shutdownNow();
+        }
+    }
+
+    /**
+     * A {@link ScheduledExecutorService} whose {@code execute} runs the task
+     * synchronously, so a reconcile offloaded onto it still settles inline
+     * like the pre-offload code. Used where the reconcile completes at once
+     * and the test drives the coordination scheduler by hand.
+     */
+    private static ScheduledExecutorService directScheduler() {
+        ScheduledExecutorService executor = mock(ScheduledExecutorService.class);
+        doAnswer(invocation -> {
+            ((Runnable) invocation.getArgument(0)).run();
+            return null;
+        }).when(executor).execute(any(Runnable.class));
+        return executor;
     }
 
     private static final class Fixture {

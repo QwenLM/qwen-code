@@ -163,6 +163,13 @@ absence of a reading, not evidence of health. A side is only reported when both
 its numerator and its denominator were usable, so `source` is also what tells a
 zero `rssBytes` / `heapUsedBytes` apart from a real one.
 
+At `hard` or `critical` pressure, the existing metrics sampler releases
+eligible detached-retention entries oldest-first through the child's
+conditional-close guard. Attached sessions and reported background work remain
+protected. `--memory-pressure-mode off` disables pressure issues and this
+reclamation while keeping the readout available; prompt-settled retention
+without a detached-retention mark is unchanged.
+
 **`rssRatio` is only as good as its denominator, and
 `limits.memory.availableMemorySource` is what grades it.** Under a cgroup
 (`constrained`) it is exactly the limit the OOM killer enforces, so the ratio
@@ -178,8 +185,9 @@ Two further things this does **not** cover. It is the daemon **root** process on
 a daemon whose `qwen --acp` children are the ones growing can report `normal`
 throughout — read `runtime.memory.children` beside it, which sums the live
 children's own RSS (and says via `sampled` how many actually reported).
-And nothing remediates: leaving `normal` raises a `daemon_memory_pressure`
-warning and changes no behaviour.
+And rising pressure raises a `daemon_memory_pressure`
+warning separately from the bounded detached-retention reclamation above;
+there is no general heap reduction mechanism.
 
 Under `--memory-pressure-mode off` every figure above is still reported and the
 issue is not raised, so the top-level `status` stays whatever it would have
@@ -195,9 +203,9 @@ Start the Hosted Harness with `QWEN_SERVE_DEBUG=1`. It writes one `qwen serve de
 - `store`: the Session Store calls the Turn started, each with its start `at` and its time to response headers `ms`. A call still open has no `ms`. The list ends when the line is written, so the Turn's later calls are not in it.
 - `loopBusyMs` and `loopUtilization`: how busy the event loop was from `route` on, for all Sessions together.
 
-Each create or load that takes a cold-open slot writes a `qwen serve debug: Hosted cold open timing {...}` line when it releases the slot, whether or not the open succeeded. It has the same fields without `promptId`, and `receivedAt` is when the route started. Its marks are `slot`, `recovered` (writer acquired, journal replayed and activation installed) and `ended`.
+Each create or load that takes a cold-open slot writes a `qwen serve debug: Hosted cold open timing {...}` line when it releases the slot, whether or not the open succeeded. It has the same fields without `promptId` and adds `status`, the HTTP status of the route's reply. Its `receivedAt` is when the route started. Its marks are `slot`, `writer` (writer acquired), `journal` (journal read back), `recovered` (journal replayed and activation installed), `sessionDiagnostics` and `executionDiagnostics` (model usage and execution diagnostics restored, when the store supports them) and `ended`.
 
-A `qwen serve debug: Hosted event loop delay {...}` line every 10 seconds gives the delay since the previous line. It includes the 20 ms sampling interval, so an idle process reports about 20.
+A `qwen serve debug: Hosted event loop delay {...}` line every 5 seconds gives the delay since the previous line. It includes the 20 ms sampling interval, so an idle process reports about 20. Its `utilization` is the event-loop utilization over the same interval.
 
 To see how long a store call waited before Java handled it, enable the Tomcat access log on the control plane with a pattern such as `%{begin:msec}t %D %m %U` and compare its begin time with `receivedAt + at`. The hosts' clocks must agree.
 

@@ -37,7 +37,7 @@ import {
   CUSTOM_SANDBOX_IMAGE_ENV_VAR,
   HOST_UPDATE_RELAUNCH_ENV_VAR,
   SKIP_UPDATE_CHECK_ENV_VAR,
-} from '../utils/processUtils.js';
+} from '@qwen-code/serve/support/utils/process-env-vars.js';
 import {
   QWEN_CODE_DESKTOP_ENV,
   QWEN_CODE_MANAGED_RUNTIME_ENV,
@@ -106,6 +106,7 @@ export function getSandboxPassthroughEnvArgs(
     // on/off must reach the inner CLI, not be shadowed by the mounted settings.
     'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
     'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+    'QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH',
   ].flatMap((envVar) =>
     env[envVar] === undefined ? [] : ['--env', `${envVar}=${env[envVar]}`],
   );

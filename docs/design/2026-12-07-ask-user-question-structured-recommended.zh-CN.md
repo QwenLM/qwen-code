@@ -2,7 +2,7 @@
 
 [English](2026-12-07-ask-user-question-structured-recommended.md) | [简体中文](2026-12-07-ask-user-question-structured-recommended.zh-CN.md)
 
-状态：已实现
+状态：已合入（PR #19426，提交 67b04a5e515）
 
 ## 背景与现状
 
