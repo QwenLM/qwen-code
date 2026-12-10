@@ -114,6 +114,10 @@ best effort: a failure is logged and never affects the call.
   already allows prompting any session of that workspace, so naming one
   here grants nothing new.
 
+Open **Usage & Time** to check dictation usage while the session is idle. The
+composer usage line picks up the new total on its next regular stats refresh,
+such as when a chat turn starts or the tab becomes visible again.
+
 ### Usage parsing
 
 One helper parses both provider shapes (`input_tokens`/`output_tokens` and
