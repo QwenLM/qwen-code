@@ -13,6 +13,7 @@ const workflowReadGate = vi.hoisted(() => ({ hang: false }));
 const listingGate = vi.hoisted(() => ({
   failDir: '',
   failOnce: false,
+  failFile: '',
   entered: undefined as (() => void) | undefined,
 }));
 vi.mock(
@@ -24,7 +25,7 @@ vi.mock(
       >();
     return {
       ...actual,
-      listWorkflowSnapshotsInDirDetailed: ((
+      listWorkflowSnapshotsInDirDetailed: (async (
         ...args: Parameters<typeof actual.listWorkflowSnapshotsInDirDetailed>
       ) => {
         listingGate.entered?.();
@@ -33,9 +34,20 @@ vi.mock(
           listingGate.failOnce = false;
           // A transient directory-read failure must not look like an empty
           // directory; the caller must not cache this listing.
-          return Promise.resolve({ snapshots: [], readErrors: 1, invalid: 0 });
+          return { snapshots: [], readErrors: 1, invalid: 0 };
         }
-        return actual.listWorkflowSnapshotsInDirDetailed(...args);
+        const listing = await actual.listWorkflowSnapshotsInDirDetailed(
+          ...args,
+        );
+        return listingGate.failFile && args[0] === listingGate.failDir
+          ? {
+              ...listing,
+              snapshots: listing.snapshots.filter(
+                (snapshot) => snapshot.runId !== listingGate.failFile,
+              ),
+              readErrors: listing.readErrors + 1,
+            }
+          : listing;
       }) as typeof actual.listWorkflowSnapshotsInDirDetailed,
     };
   },
@@ -43,6 +55,7 @@ vi.mock(
 import { SessionNotFoundError } from '@qwen-code/acp-bridge/bridgeErrors';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import type { WorkflowSnapshot } from '@qwen-code/qwen-code-core/agents/workflow-snapshot.js';
+import type { DaemonLogger } from './daemon-logger.js';
 // Preload during Vitest collection so the first dynamic import inside
 // readLocalTranscriptPage does not spend the test timeout transforming the
 // replay graph under load (already allowlisted by check:serve-boundary).
@@ -877,6 +890,133 @@ describe('local workflow history cache vs non-file entries', () => {
   });
 });
 
+it('caches a skipped symlink when only its target changes', async () => {
+  const workspaceCwd = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-live-link-ws-')),
+  );
+  const runtimeBaseDir = await fs.realpath(
+    await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-live-link-rt-')),
+  );
+  const workflowDir = new Storage(
+    workspaceCwd,
+    runtimeBaseDir,
+  ).getWorkflowRunsDir();
+  const target = path.join(workspaceCwd, 'frequently-written.txt');
+  try {
+    await fs.mkdir(workflowDir, { recursive: true });
+    await fs.writeFile(target, '{', 'utf8');
+    await fs.symlink(target, path.join(workflowDir, 'linked.json'));
+    await fs.writeFile(
+      path.join(workflowDir, 'wf_aa000007.json'),
+      wfSnapshotFixture('wf_aa000007'),
+      'utf8',
+    );
+    const opts = makeWorkflowOptions(workspaceCwd, runtimeBaseDir);
+    const read = () =>
+      opts.readLocalWorkflowHistory!({
+        workspaceCwd,
+        effectiveCwd: workspaceCwd,
+        anchor: 'workspace',
+      });
+    const first = await read();
+    expect(first.map((task) => task.id)).toEqual(['wf_aa000007']);
+    await fs.appendFile(target, 'x', 'utf8');
+    expect(await read()).toBe(first);
+  } finally {
+    await fs.rm(workspaceCwd, { recursive: true, force: true });
+    await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+  }
+});
+
+describe('local workflow history failure paths', () => {
+  it('preserves and retries readable snapshots when one file fails to read', async () => {
+    const workspaceCwd = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-partial-ws-')),
+    );
+    const runtimeBaseDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-partial-rt-')),
+    );
+    const workflowDir = new Storage(
+      workspaceCwd,
+      runtimeBaseDir,
+    ).getWorkflowRunsDir();
+    await fs.mkdir(workflowDir, { recursive: true });
+    for (const runId of ['wf_ca000001', 'wf_ca000002']) {
+      await fs.writeFile(
+        path.join(workflowDir, `${runId}.json`),
+        wfSnapshotFixture(runId),
+        'utf8',
+      );
+    }
+    listingGate.failDir = workflowDir;
+    listingGate.failFile = 'wf_ca000002';
+    try {
+      const opts = makeWorkflowOptions(workspaceCwd, runtimeBaseDir);
+      const read = () =>
+        opts.readLocalWorkflowHistory!({
+          workspaceCwd,
+          effectiveCwd: workspaceCwd,
+          anchor: 'workspace',
+        });
+      const partial = await read();
+      expect(partial.map((task) => task.id)).toEqual(['wf_ca000001']);
+
+      listingGate.failFile = '';
+      expect(await read()).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ id: 'wf_ca000001' }),
+          expect.objectContaining({ id: 'wf_ca000002' }),
+        ]),
+      );
+    } finally {
+      listingGate.failFile = '';
+      await fs.rm(workspaceCwd, { recursive: true, force: true });
+      await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+    }
+  });
+
+  it('reports real directory read failures through the daemon logger', async () => {
+    const workspaceCwd = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-log-ws-')),
+    );
+    const runtimeBaseDir = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-log-rt-')),
+    );
+    const workflowDir = new Storage(
+      workspaceCwd,
+      runtimeBaseDir,
+    ).getWorkflowRunsDir();
+    const daemonLog = { warn: vi.fn() };
+    await fs.mkdir(workflowDir, { recursive: true });
+    try {
+      const opts = makeWorkflowOptions(workspaceCwd, runtimeBaseDir, daemonLog);
+      const read = () =>
+        opts.readLocalWorkflowHistory!({
+          workspaceCwd,
+          effectiveCwd: workspaceCwd,
+          anchor: 'workspace',
+        });
+      expect(await read()).toEqual([]);
+      expect(daemonLog.warn).not.toHaveBeenCalled();
+
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      await fs.chmod(workflowDir, 0o000);
+      try {
+        expect(await read()).toEqual([]);
+        expect(daemonLog.warn).toHaveBeenCalledExactlyOnceWith(
+          'skipping unreadable workflow dir',
+          expect.objectContaining({ directory: workflowDir, errno: 'EACCES' }),
+        );
+      } finally {
+        await fs.chmod(workflowDir, 0o700);
+      }
+    } finally {
+      await fs.rm(workspaceCwd, { recursive: true, force: true });
+      await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+    }
+  });
+});
+
 const wfSnapshotFixture = (runId: string) =>
   JSON.stringify({
     runId,
@@ -900,13 +1040,18 @@ const wfSnapshotFixture = (runId: string) =>
     events: [],
   });
 
-function makeWorkflowOptions(workspaceCwd: string, runtimeBaseDir: string) {
+function makeWorkflowOptions(
+  workspaceCwd: string,
+  runtimeBaseDir: string,
+  daemonLog?: Pick<DaemonLogger, 'warn'>,
+) {
   return createSameHostBridgeOptions({
     workspaceCwd,
     fsFactory: (() => {}) as never,
     allowSameHostToolWritesOutsideWorkspace: true,
     isWorkspaceTrusted: () => true,
     sessionRuntimeBaseDir: runtimeBaseDir,
+    ...(daemonLog ? { daemonLog } : {}),
   });
 }
 

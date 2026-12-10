@@ -6972,6 +6972,7 @@ async function runQwenServeImpl(
           allowSameHostToolWritesOutsideWorkspace: deps.fsFactory === undefined,
           isWorkspaceTrusted: () => trustedWorkspace,
           sessionRuntimeBaseDir: primarySessionRuntimeBaseDir,
+          daemonLog,
         }),
         persistApprovalMode: createPersistApprovalMode(
           primaryGenerationGuard,
@@ -7628,6 +7629,7 @@ async function runQwenServeImpl(
           fsFactory: secondaryBridgeFsFactory,
           isWorkspaceTrusted: () => secondaryTrusted,
           sessionRuntimeBaseDir: secondaryEnv.sessionRuntimeBaseDir,
+          daemonLog,
         }),
         persistApprovalMode: createPersistApprovalMode(
           secondaryGenerationGuard,
@@ -8710,6 +8712,7 @@ async function runQwenServeImpl(
             fsFactory: wsFsFactory,
             isWorkspaceTrusted: () => trusted,
             sessionRuntimeBaseDir: wsEnv.sessionRuntimeBaseDir,
+            daemonLog,
           }),
           persistApprovalMode: createPersistApprovalMode(
             generationGuard,

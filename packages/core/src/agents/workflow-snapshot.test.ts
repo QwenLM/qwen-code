@@ -779,6 +779,47 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
     await expect(fs.access(snapshotPath(runId))).resolves.toBeUndefined();
   });
 
+  it('does not count a foreign snapshot link toward the local retention cap', async () => {
+    if (process.platform === 'win32') return;
+    const external = await fs.mkdtemp(path.join(os.tmpdir(), 'wf-external-'));
+    try {
+      const cap = MAX_RETAINED_SNAPSHOTS;
+      const externalConfig = fakeConfig(external);
+      await writeWorkflowSnapshot(
+        externalConfig,
+        task({ runId: 'wf_external' }),
+      );
+      const foreignSnapshot =
+        externalConfig.storage.getWorkflowRunSnapshotPath('wf_external');
+      for (let i = 0; i < cap; i++) {
+        const runId = `wf_p${i.toString(16)}`;
+        await write({ runId });
+        await fs.utimes(
+          snapshotPath(runId),
+          new Date(100_000 + i * 1_000),
+          new Date(100_000 + i * 1_000),
+        );
+      }
+      const foreignLink = path.join(runsDir(), 'wf_link.json');
+      await fs.symlink(foreignSnapshot, foreignLink);
+      await fs.lutimes(foreignLink, new Date(0), new Date(0));
+
+      await write({ runId: 'wf_new' });
+
+      // The link is foreign and cannot consume this directory's cap or delete
+      // the local snapshot it would otherwise evict by following its target.
+      expect((await fs.lstat(foreignLink)).isSymbolicLink()).toBe(true);
+      await expect(fs.access(snapshotPath('wf_p0'))).rejects.toThrow();
+      for (let i = 1; i < cap; i++) {
+        await expect(
+          fs.access(snapshotPath(`wf_p${i.toString(16)}`)),
+        ).resolves.toBeUndefined();
+      }
+    } finally {
+      await fs.rm(external, { recursive: true, force: true });
+    }
+  });
+
   it('prunes the oldest beyond MAX_RETAINED_SNAPSHOTS, journal dirs too', async () => {
     const dir = runsDir();
     const total = MAX_RETAINED_SNAPSHOTS + 4;

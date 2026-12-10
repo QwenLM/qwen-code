@@ -207,9 +207,21 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   cannot force a full directory re-parse on every poll. Entry type is checked
   with `lstat` before reading, rather than inferring permanence from `ENOENT`
   or `EISDIR`; deletion of a regular file during a read remains retryable.
+  Directory signatures likewise use `lstat` on each entry, so modifying a
+  skipped symlink's target cannot invalidate the cache while replacing the
+  directory entry itself remains visible through its own metadata.
+  Pruning likewise treats a link to a foreign snapshot as a non-file entry:
+  it cannot consume local retention budget or evict an otherwise retained
+  local snapshot by following valid JSON elsewhere.
+- Workflow directory `readdir` failures are reported at the daemon decision
+  point, with the directory and errno in its existing log. ENOENT/ENOTDIR stay
+  silent for ordinary absent-directory handling. No session-local error log
+  is promised for this daemon-level route.
 - The daemon samples the session entry **after** the `sessionTasks` round
   trip, so if `session/cd` changes the session cwd while that RPC is in flight,
-  the local history read for this poll uses the updated cwd.
+  the local history read for this poll uses the updated cwd. If close deletes
+  the entry during the round trip, the entry captured for this request is the
+  fallback, rather than the unrelated bound workspace root.
 - The child ships at most `MAX_REPORTED_WORKFLOW_TOMBSTONES` (64) deletion
   tombstones per poll — the most recent ones, ordered by deletion sequence
   rather than Map insertion order (re-deleting a re-run id keeps its Map

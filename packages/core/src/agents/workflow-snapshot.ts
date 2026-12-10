@@ -743,8 +743,14 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
   const settled = await Promise.all(
     candidates.map(async (f) => {
       try {
+        const entryPath = path.join(dir, f);
+        const stat = await fs.lstat(entryPath);
+        if (!stat.isFile()) {
+          debugLogger.warn(`prune skipped non-file snapshot ${f}`);
+          return undefined;
+        }
         const parsed: unknown = JSON.parse(
-          await fs.readFile(`${dir}/${f}`, 'utf8'),
+          await fs.readFile(entryPath, 'utf8'),
         );
         return isWorkflowSnapshot(parsed) ? f : undefined;
       } catch (e) {
