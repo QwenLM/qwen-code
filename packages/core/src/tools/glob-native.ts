@@ -61,6 +61,10 @@ interface RipgrepWalkOutcome {
   stderr: string;
 }
 
+// `fatal` keeps a filename that legitimately contains U+FFFD distinguishable
+// from raw bytes that are not valid UTF-8 at all.
+const pathDecoder = new TextDecoder('utf-8', { fatal: true });
+
 function getAbortReason(signal: AbortSignal): unknown {
   return (
     signal.reason ??
@@ -443,7 +447,8 @@ async function runRipgrepFileWalk(
     let settled = false;
     let stopped = false;
     let hitLimit = false;
-    let leftover = '';
+    let invalidUtf8 = false;
+    let pending: Buffer = Buffer.alloc(0);
     let stderr = '';
     const matchedPaths: string[] = [];
     const targetPrefix = plan.targetArg === '.' ? '' : `${plan.targetArg}/`;
@@ -542,19 +547,50 @@ async function runRipgrepFileWalk(
       return;
     }
 
-    child.stdout?.setEncoding('utf8');
-    child.stdout?.on('data', (chunk: string) => {
-      if (stopped) {
-        return;
-      }
-      const parts = (leftover + chunk).split('\0');
-      leftover = parts.pop() ?? '';
-      for (const raw of parts) {
-        processRawPath(raw);
-        if (stopped) {
+    // Consume raw bytes: a lossy string decode would turn a non-UTF-8 filename
+    // into a U+FFFD path that does not exist on disk, which the JS walk omits.
+    const consumePending = (flushRemainder: boolean) => {
+      let start = 0;
+      for (;;) {
+        const end = pending.indexOf(0, start);
+        if (end === -1) {
+          break;
+        }
+        const slice = pending.subarray(start, end);
+        start = end + 1;
+        if (!decodeAndProcess(slice)) {
+          pending = Buffer.alloc(0);
           return;
         }
       }
+      pending = start === 0 ? pending : pending.subarray(start);
+      if (flushRemainder && pending.length > 0) {
+        const slice = pending;
+        pending = Buffer.alloc(0);
+        decodeAndProcess(slice);
+      }
+    };
+
+    const decodeAndProcess = (slice: Buffer): boolean => {
+      let raw: string;
+      try {
+        raw = pathDecoder.decode(slice);
+      } catch {
+        invalidUtf8 = true;
+        stopped = true;
+        terminateChild();
+        return false;
+      }
+      processRawPath(raw);
+      return !stopped;
+    };
+
+    child.stdout?.on('data', (chunk: Buffer) => {
+      if (stopped) {
+        return;
+      }
+      pending = pending.length === 0 ? chunk : Buffer.concat([pending, chunk]);
+      consumePending(false);
     });
 
     child.stderr?.setEncoding('utf8');
@@ -594,9 +630,18 @@ async function runRipgrepFileWalk(
         });
         return;
       }
-      if (!stopped && leftover) {
-        processRawPath(leftover);
-        leftover = '';
+      if (!stopped) {
+        consumePending(true);
+      }
+      if (invalidUtf8) {
+        settleResolve({
+          ok: false,
+          paths: [],
+          hitLimit: false,
+          retrySingleThread: false,
+          stderr: 'ripgrep emitted a path that is not valid UTF-8',
+        });
+        return;
       }
       if (hitLimit) {
         settleResolve({

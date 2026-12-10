@@ -589,6 +589,45 @@ describe('searchGlobDirectoryNative', () => {
     expect(sortedPaths(native!.entries)).toEqual(sortedPaths(js.entries));
   });
 
+  it.skipIf(process.platform === 'win32')(
+    'falls back to JS when ripgrep emits a filename that is not valid UTF-8',
+    async () => {
+      // A lossy decode would report a U+FFFD path that does not exist on disk.
+      await fs.writeFile(
+        Buffer.concat([
+          Buffer.from(`${repoDir}${path.sep}`),
+          Buffer.from([0xff, 0xfe]),
+          Buffer.from('.ts'),
+        ]),
+        'x',
+      );
+      const readable = await put(repoDir, 'ok.ts');
+
+      const opts = makeSearch({ pattern: '*.ts' });
+      const fds = new FileDiscoveryService(repoDir);
+      const signal = new AbortController().signal;
+      const native = await searchGlobDirectoryNative(opts, fds, signal);
+      const js = await searchGlobDirectory(opts, fds, signal);
+
+      expect(native).toBeNull();
+      expect(sortedPaths(js.entries)).toEqual([readable]);
+    },
+  );
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps a filename that legitimately contains U+FFFD',
+    async () => {
+      const replacement = await put(repoDir, '\uFFFD.ts');
+      const native = await searchGlobDirectoryNative(
+        makeSearch({ pattern: '*.ts' }),
+        new FileDiscoveryService(repoDir),
+        new AbortController().signal,
+      );
+      expect(native).not.toBeNull();
+      expect(sortedPaths(native!.entries)).toEqual([replacement]);
+    },
+  );
+
   // `--max-depth` is a walk-bound optimization: Minimatch decides correctness,
   // so removing it changes no result set. Pin the argv that carries it.
   it('bounds the ripgrep walk for fixed-depth patterns and leaves globstars unbounded', async () => {

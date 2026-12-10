@@ -160,3 +160,18 @@ The teardown `error` listener remains unpinned: it guards a race that 170 early-
 ### 4. Adversarial ignore-precedence sweep
 
 Ten adversarial cells crossed `.gitignore` negation with directory-only `.qwenignore` / `.agentignore` rules, deeper `.gitignore` re-inclusion inside a qwen-ignored directory, a search root that is itself qwen-ignored, trailing-slash patterns, bare `**`, and `entryLimit = 0`. All ten returned identical native and JS sets (0 divergences).
+
+## Round 4 — Non-UTF-8 Path Handling (2026-12-10)
+
+A second adversarial sweep (17 new cells) found one real divergence: for a filename whose bytes are not valid UTF-8, the native arm reported a U+FFFD-mangled path that does not exist on disk, while the JS walk omitted the entry.
+
+**Fix.** The walk now consumes raw bytes, splits on the NUL separator, and decodes each path with `new TextDecoder('utf-8', { fatal: true })`. A decode failure marks the walk unusable and returns `null`, so the caller falls back to the JS implementation for the whole query. `fatal` keeps a filename that legitimately contains U+FFFD distinguishable from invalid byte sequences; both shapes have a regression test. An earlier draft carried two `invalidUtf8` checks in the close handler; the first was redundant (the second alone covers both the streaming and the final-flush path), so it was removed — a mutation disabling the single remaining guard is now killed.
+
+**Verification after the fix.** Core suites 199/199 across 7 files; the five earlier guard mutations plus the invalid-flag control still killed (baseline 121/121); both new UTF-8 mutations killed by their named test; all 17 adversarial cells agree (a `null` plan counts as agreement because the caller then delivers the JS result, and at the collection cap only count and `hitLimit` are contractual).
+
+Real-environment harnesses re-run on the rebuilt bundle:
+
+| Harness                      | Result                                                                                                                       |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------- |
+| Shipped CLI end-to-end       | 9/9 assertions PASS                                                                                                          |
+| Shared-process control plane | 5/5 assertions PASS — p50 365.1 → 3.1 ms, p95/max 1,120.4 → 49.6 ms, event-loop max 964.7 → 19.8 ms, both arms 1,000 matches |
