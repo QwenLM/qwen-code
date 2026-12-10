@@ -2981,6 +2981,8 @@ describe('refreshWorkspaceSessionPrStates', () => {
           headSha: 'a'.repeat(40),
           checks: 'failing',
           failingChecks: ['CI / unit'],
+          pendingChecks: ['CI / e2e'],
+          pendingChecksTotal: 3,
           mergeableObserved: 'unknown',
           latestComment: {
             id: 'PRRC_1',
@@ -3010,6 +3012,8 @@ describe('refreshWorkspaceSessionPrStates', () => {
           headSha: 'a'.repeat(40),
           checks: 'failing',
           failingChecks: ['CI / unit'],
+          pendingChecks: ['CI / e2e'],
+          pendingChecksTotal: 3,
           mergeable: 'unknown',
           latestComment: {
             id: 'PRRC_1',
@@ -5426,6 +5430,7 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
 
   beforeEach(async () => {
     vi.clearAllMocks();
+    fetchGitHubPullRequestIssuesMock.mockResolvedValue(prIssues([]));
     baseDir = await fsp.mkdtemp(path.join(os.tmpdir(), 'qwen-pr-timer-base-'));
     trustedCwd = await fsp.mkdtemp(
       path.join(os.tmpdir(), 'qwen-pr-timer-trusted-'),
@@ -5465,6 +5470,10 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     runtime: WorkspaceRuntime,
     sessionId: string,
     prNumber = 42,
+    options: {
+      url?: string;
+      state?: 'open' | 'merged' | 'closed';
+    } = {},
   ): Promise<string> {
     const service = createWorkspaceRuntimeSessionService(runtime);
     const chatsDir = path.join(
@@ -5488,8 +5497,8 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
     const prPath = service.getPrSessionPathForArchiveState(sessionId, 'active');
     await upsertSessionPr(prPath, {
       number: prNumber,
-      url: `https://github.com/o/r/pull/${prNumber}`,
-      state: 'open',
+      url: options.url ?? `https://github.com/o/r/pull/${prNumber}`,
+      state: options.state ?? 'open',
     });
     return prPath;
   }
@@ -9431,6 +9440,626 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       expect(fetchGitHubPullRequestsMock).not.toHaveBeenCalled();
     } finally {
       handle?.dispose();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('refreshNow coalesces one binding, persists both check lists, and leaves other bindings untouched', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const otherPrPath = await seedPendingBinding(trustedRuntime, SESSION_B, 43);
+    const otherBefore = await fsp.readFile(otherPrPath, 'utf8');
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-refresh-now-success-'),
+    );
+    const now = () => Date.parse('2026-12-10T00:00:00.000Z');
+    let releaseView!: () => void;
+    const viewGate = new Promise<void>((resolve) => {
+      releaseView = resolve;
+    });
+    const view = vi.fn(async () => {
+      await viewGate;
+      return {
+        kind: 'ok' as const,
+        view: {
+          url: 'https://github.com/o/r/pull/42',
+          title: 'PR 42',
+          state: 'open' as const,
+          headSha: 'b'.repeat(40),
+          checks: 'failing' as const,
+          failingChecks: ['CI / unit'],
+          pendingChecks: ['CI / e2e'],
+          pendingChecksTotal: 2,
+        },
+      };
+    });
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      now,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: view,
+        now,
+      }),
+    });
+    try {
+      const first = handle!.refreshNow(trustedRuntime, SESSION_A, 42);
+      const second = handle!.refreshNow(trustedRuntime, SESSION_A, 42);
+      await vi.waitFor(() => expect(view).toHaveBeenCalledTimes(1));
+      releaseView();
+      const [one, two] = await Promise.all([first, second]);
+      expect(one).toEqual(two);
+      expect(one.kind).toBe('ok');
+      if (one.kind !== 'ok') throw new Error('refresh did not succeed');
+      expect(one.pr.activity).toMatchObject({
+        observedAt: '2026-12-10T00:00:00.000Z',
+        headSha: 'b'.repeat(40),
+        checks: 'failing',
+        failingChecks: ['CI / unit'],
+        pendingChecks: ['CI / e2e'],
+        pendingChecksTotal: 2,
+      });
+      expect((await readSessionPrs(prPath))?.[0]?.activity).toEqual(
+        one.pr.activity,
+      );
+      expect(await fsp.readFile(otherPrPath, 'utf8')).toBe(otherBefore);
+      expect(
+        trustedRuntime.bridge.markSessionCatalogChanged,
+      ).toHaveBeenCalledTimes(1);
+    } finally {
+      handle?.dispose();
+      await handle?.stopWatch();
+      releaseView();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('refreshNow waits for the in-flight periodic view before observing a PR', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-refresh-now-periodic-'),
+    );
+    let releasePeriodic!: () => void;
+    const periodicGate = new Promise<void>((resolve) => {
+      releasePeriodic = resolve;
+    });
+    let viewStarted!: () => void;
+    const periodicStarted = new Promise<void>((resolve) => {
+      viewStarted = resolve;
+    });
+    const view = vi.fn(async () => {
+      viewStarted();
+      await periodicGate;
+      const headSha = view.mock.calls.length === 1 ? 'a' : 'b';
+      return {
+        kind: 'ok' as const,
+        view: {
+          url: 'https://github.com/o/r/pull/42',
+          title: 'PR 42',
+          state: 'open' as const,
+          headSha: headSha.repeat(40),
+          checks: 'passing' as const,
+          failingChecks: [],
+        },
+      };
+    });
+    vi.useFakeTimers();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: view,
+      }),
+    });
+    try {
+      const periodic = vi.advanceTimersByTimeAsync(60_000);
+      await periodicStarted;
+      const manual = handle!.refreshNow(trustedRuntime, SESSION_A, 42);
+      await Promise.resolve();
+      await Promise.resolve();
+      expect(view).toHaveBeenCalledTimes(1);
+      releasePeriodic();
+      await periodic;
+      await handle!.whenIdle();
+      const manualResult = await manual;
+      expect(manualResult).toMatchObject({
+        kind: 'ok',
+        pr: { activity: { headSha: 'b'.repeat(40) } },
+      });
+      expect((await readSessionPrs(prPath))?.[0]?.activity?.headSha).toBe(
+        'b'.repeat(40),
+      );
+      expect(view).toHaveBeenCalledTimes(2);
+    } finally {
+      releasePeriodic();
+      handle?.dispose();
+      await handle?.stopWatch();
+      await removeTempTree(watchDir);
+      vi.useRealTimers();
+    }
+  });
+
+  it('refreshNow refuses unbound, disallowed, terminal, and unsupported targets without a view', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A, 42, {
+      url: 'https://github.invalid/o/r/pull/42',
+    });
+    await upsertSessionPr(prPath, {
+      number: 43,
+      url: 'https://github.com/o/r/pull/43',
+      state: 'merged',
+    });
+    await upsertSessionPr(prPath, {
+      number: 44,
+      url: 'https://code.alibaba-inc.com/x/y/codereview/44',
+      state: 'open',
+    });
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-refresh-now-refused-'),
+    );
+    const view = vi.fn();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: view,
+      }),
+    });
+    try {
+      for (const [number, status, code] of [
+        [99, 404, 'pr_not_bound'],
+        [42, 403, 'pr_host_not_allowed'],
+        [43, 409, 'pr_terminal'],
+        [44, 400, 'pr_refresh_unsupported'],
+      ] as const) {
+        const result = await handle!.refreshNow(
+          trustedRuntime,
+          SESSION_A,
+          number,
+        );
+        expect(result).toMatchObject({ kind: 'error', status, code });
+      }
+      await fsp.rm(prPath);
+      const absent = await handle!.refreshNow(trustedRuntime, SESSION_A, 42);
+      expect(absent).toMatchObject({
+        kind: 'error',
+        status: 404,
+        code: 'pr_not_bound',
+        retryable: false,
+      });
+      await expect(fsp.stat(prPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      expect(view).not.toHaveBeenCalled();
+      expect(
+        trustedRuntime.bridge.markSessionCatalogChanged,
+      ).not.toHaveBeenCalled();
+    } finally {
+      handle?.dispose();
+      await handle?.stopWatch();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('refreshNow respects a live foreign watch owner without spawning a view', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const before = await fsp.readFile(prPath, 'utf8');
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-refresh-now-blocked-'),
+    );
+    const sleeper = spawn(
+      process.execPath,
+      ['-e', 'setTimeout(() => {}, 30000)'],
+      { stdio: 'ignore' },
+    );
+    const childPid = sleeper.pid!;
+    await fsp.writeFile(
+      prWatchOwnerPath(watchDir),
+      JSON.stringify({
+        ...buildPrWatchOwnerRecord(),
+        pid: childPid,
+        procStart: readPidfileProcessToken(childPid),
+      }),
+    );
+    const view = vi.fn();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: view,
+        log: () => {},
+      }),
+    });
+    try {
+      const result = await handle!.refreshNow(trustedRuntime, SESSION_A, 42);
+      expect(result).toMatchObject({
+        kind: 'error',
+        status: 503,
+        code: 'pr_watch_owner_blocked',
+        retryable: true,
+      });
+      expect(view).not.toHaveBeenCalled();
+      expect(await fsp.readFile(prPath, 'utf8')).toBe(before);
+      expect(
+        JSON.parse(await fsp.readFile(prWatchOwnerPath(watchDir), 'utf8')).pid,
+      ).toBe(childPid);
+    } finally {
+      handle?.dispose();
+      await handle?.stopWatch();
+      sleeper.kill('SIGTERM');
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('refreshNow publishes a terminal lifecycle without requiring activity', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-refresh-now-terminal-'),
+    );
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: async () => ({
+          kind: 'ok' as const,
+          view: {
+            url: 'https://github.com/o/r/pull/42',
+            title: 'PR 42',
+            state: 'merged' as const,
+            headSha: 'b'.repeat(40),
+            checks: 'passing' as const,
+            failingChecks: [],
+          },
+        }),
+      }),
+    });
+    try {
+      const result = await handle!.refreshNow(trustedRuntime, SESSION_A, 42);
+      expect(result.kind).toBe('ok');
+      if (result.kind !== 'ok') throw new Error('refresh did not succeed');
+      expect(result.pr.state).toBe('merged');
+      expect(result.pr.activity).toBeUndefined();
+      expect((await readSessionPrs(prPath))?.[0]?.state).toBe('merged');
+    } finally {
+      handle?.dispose();
+      await handle?.stopWatch();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('refreshNow treats an identical closed PR as a committed no-op', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A, 42, {
+      state: 'closed',
+    });
+    const before = await fsp.readFile(prPath, 'utf8');
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-refresh-now-closed-noop-'),
+    );
+    const view = vi.fn(async () => ({
+      kind: 'ok' as const,
+      view: {
+        url: 'https://github.com/o/r/pull/42',
+        title: 'Closed PR 42',
+        state: 'closed' as const,
+        headSha: 'a'.repeat(40),
+        checks: 'passing' as const,
+        failingChecks: [],
+      },
+    }));
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: view,
+      }),
+    });
+    try {
+      const result = await handle!.refreshNow(trustedRuntime, SESSION_A, 42);
+      expect(result.kind).toBe('ok');
+      if (result.kind !== 'ok') throw new Error('refresh did not succeed');
+      expect(result.pr.state).toBe('closed');
+      expect(result.pr.activity).toBeUndefined();
+      expect(await fsp.readFile(prPath, 'utf8')).toBe(before);
+      expect(view).toHaveBeenCalledTimes(1);
+      expect(
+        trustedRuntime.bridge.markSessionCatalogChanged,
+      ).not.toHaveBeenCalled();
+    } finally {
+      handle?.dispose();
+      await handle?.stopWatch();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('refreshNow preserves unobserved comments, not the old CI/pending fields', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    await updateSessionPrStates(
+      prPath,
+      new Map([
+        [
+          42,
+          {
+            url: 'https://github.com/o/r/pull/42',
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-01T00:00:00.000Z',
+              commentsObservedAt: '2026-12-01T00:00:00.000Z',
+              headSha: 'a'.repeat(40),
+              checks: 'pending',
+              pendingChecks: ['CI / old'],
+              latestComment: {
+                id: 'legacy-comment',
+                createdAt: '2026-12-01T00:00:00.000Z',
+                author: 'reviewer',
+              },
+              unresolvedReviewThreads: 2,
+              unresolvedReviewThreadsTruncated: true,
+            },
+          },
+        ],
+      ]),
+    );
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-refresh-now-preserve-comment-'),
+    );
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: async () => ({
+          kind: 'ok' as const,
+          view: {
+            url: 'https://github.com/o/r/pull/42',
+            title: 'New CI result',
+            state: 'open' as const,
+            headSha: 'b'.repeat(40),
+            checks: 'passing' as const,
+            failingChecks: [],
+          },
+        }),
+        viewCommentActivity: async () => ({
+          kind: 'failed' as const,
+          reason: 'graphql_failed' as const,
+          message: 'comment read failed',
+        }),
+      }),
+    });
+    try {
+      const result = await handle!.refreshNow(trustedRuntime, SESSION_A, 42);
+      expect(result.kind).toBe('ok');
+      if (result.kind !== 'ok') throw new Error('refresh did not succeed');
+      expect(result.pr.activity).toMatchObject({
+        headSha: 'b'.repeat(40),
+        commentsObservedAt: '2026-12-01T00:00:00.000Z',
+        latestComment: { id: 'legacy-comment', author: 'reviewer' },
+        unresolvedReviewThreads: 2,
+        unresolvedReviewThreadsTruncated: true,
+        checks: 'passing',
+      });
+      expect(result.pr.activity?.pendingChecks).toBeUndefined();
+      expect((await readSessionPrs(prPath))?.[0]?.activity).toEqual(
+        result.pr.activity,
+      );
+    } finally {
+      handle?.dispose();
+      await handle?.stopWatch();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('refreshNow clears comments replaced by an authoritative empty observation', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    await updateSessionPrStates(
+      prPath,
+      new Map([
+        [
+          42,
+          {
+            url: 'https://github.com/o/r/pull/42',
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-01T00:00:00.000Z',
+              commentsObservedAt: '2026-12-01T00:00:00.000Z',
+              headSha: 'a'.repeat(40),
+              checks: 'pending',
+              latestComment: {
+                id: 'legacy-comment',
+                createdAt: '2026-12-01T00:00:00.000Z',
+                author: 'reviewer',
+              },
+              unresolvedReviewThreads: 2,
+              unresolvedReviewThreadsTruncated: true,
+            },
+          },
+        ],
+      ]),
+    );
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-refresh-now-empty-comments-'),
+    );
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: async () => ({
+          kind: 'ok' as const,
+          view: {
+            url: 'https://github.com/o/r/pull/42',
+            title: 'Resolved PR',
+            state: 'open' as const,
+            headSha: 'b'.repeat(40),
+            checks: 'passing' as const,
+            failingChecks: [],
+          },
+        }),
+        viewCommentActivity: async () => ({
+          kind: 'ok' as const,
+          unresolvedReviewThreads: 0,
+        }),
+      }),
+    });
+    try {
+      const result = await handle!.refreshNow(trustedRuntime, SESSION_A, 42);
+      expect(result.kind).toBe('ok');
+      if (result.kind !== 'ok') throw new Error('refresh did not succeed');
+      expect(result.pr.activity?.latestComment).toBeUndefined();
+      expect(result.pr.activity?.unresolvedReviewThreads).toBeUndefined();
+      expect(
+        result.pr.activity?.unresolvedReviewThreadsTruncated,
+      ).toBeUndefined();
+      expect(result.pr.activity?.commentsObservedAt).not.toBe(
+        '2026-12-01T00:00:00.000Z',
+      );
+      expect((await readSessionPrs(prPath))?.[0]?.activity).toEqual(
+        result.pr.activity,
+      );
+    } finally {
+      handle?.dispose();
+      await handle?.stopWatch();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('refreshNow preserves the old sidecar when the new observation is unavailable', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    const prPath = await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    await updateSessionPrStates(
+      prPath,
+      new Map([
+        [
+          42,
+          {
+            url: 'https://github.com/o/r/pull/42',
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-01T00:00:00.000Z',
+              commentsObservedAt: '2026-12-01T00:00:00.000Z',
+              headSha: 'a'.repeat(40),
+              checks: 'pending',
+              pendingChecks: ['CI / old'],
+            },
+          },
+        ],
+      ]),
+    );
+    const before = await fsp.readFile(prPath, 'utf8');
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-refresh-now-failure-'),
+    );
+    const now = () => Date.parse('2026-12-10T00:00:00.000Z');
+    const view = vi.fn(async () => ({
+      kind: 'failed' as const,
+      reason: 'gh_failed' as const,
+      message: 'unavailable',
+    }));
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      now,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: view,
+        now,
+      }),
+    });
+    try {
+      const result = await handle!.refreshNow(trustedRuntime, SESSION_A, 42);
+      expect(result).toMatchObject({
+        kind: 'error',
+        status: 503,
+        code: 'pr_view_unavailable',
+      });
+      expect(await fsp.readFile(prPath, 'utf8')).toBe(before);
+      expect(
+        trustedRuntime.bridge.markSessionCatalogChanged,
+      ).not.toHaveBeenCalled();
+    } finally {
+      handle?.dispose();
+      await handle?.stopWatch();
+      await removeTempTree(watchDir);
+    }
+  });
+
+  it('refreshNow fails closed after the timer is disposed', async () => {
+    const trustedRuntime = timerRuntime('trusted', trustedCwd, true);
+    const registry = createWorkspaceRegistry([trustedRuntime]);
+    await seedPendingBinding(trustedRuntime, SESSION_A, 42);
+    const watchDir = await fsp.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-pr-refresh-now-disposed-'),
+    );
+    const view = vi.fn();
+    const handle = startSessionPrRefreshTimer({
+      workspaceRegistry: registry,
+      env: {},
+      observationEnabled: true,
+      getPrWatchDeps: () => ({
+        watchDir,
+        locks: new PathMutexRegistry(),
+        allowedHosts: new Set(['github.com']),
+        viewPullRequest: view,
+      }),
+    })!;
+    handle.dispose();
+    try {
+      const result = await handle.refreshNow(trustedRuntime, SESSION_A, 42);
+      expect(result).toMatchObject({
+        kind: 'error',
+        status: 503,
+        code: 'pr_refresh_disabled',
+        retryable: true,
+      });
+      expect(view).not.toHaveBeenCalled();
+    } finally {
+      handle.dispose();
+      await handle.stopWatch();
       await removeTempTree(watchDir);
     }
   });

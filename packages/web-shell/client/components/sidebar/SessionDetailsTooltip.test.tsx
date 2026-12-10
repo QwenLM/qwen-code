@@ -380,6 +380,8 @@ describe('SessionDetailsTooltip', () => {
                       checks: 'failing',
                       failingChecks: ['CI / unit'],
                       failingChecksTotal: 6,
+                      pendingChecks: ['CI / e2e'],
+                      pendingChecksTotal: 3,
                       reviewDecision: 'changes_requested',
                       unresolvedReviewThreads: 2,
                     },
@@ -407,6 +409,15 @@ describe('SessionDetailsTooltip', () => {
         details.querySelector('[data-pr-signal="ci"]')?.textContent,
       ).toContain('CI / unit (+5 more)');
       expect(
+        details.querySelector('[data-pr-signal="ci_pending"]')?.textContent,
+      ).toContain('Checks pending (3)');
+      expect(
+        details.querySelector('[data-pr-signal="ci_pending"]')?.textContent,
+      ).toContain('CI / e2e (+2 more)');
+      expect(
+        details.querySelector('[data-web-shell-session-pr-primary]'),
+      ).toBeNull();
+      expect(
         details.querySelector('[data-pr-signal="unresolved_threads"]')
           ?.textContent,
       ).toContain('2 unresolved review threads');
@@ -414,6 +425,9 @@ describe('SessionDetailsTooltip', () => {
         details.querySelector('[data-pr-signal="changes_requested"]')
           ?.textContent,
       ).toContain('Changes requested');
+      expect(details.querySelector('[data-pr-meta]')?.textContent).toContain(
+        'Remote head aaaaaaa',
+      );
       expect(details.querySelector('[data-pr-meta]')?.textContent).toContain(
         'Synced 2 min ago',
       );

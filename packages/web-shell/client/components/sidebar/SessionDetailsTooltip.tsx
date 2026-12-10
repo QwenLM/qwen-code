@@ -11,7 +11,11 @@ import {
   type ReactNode,
   type RefObject,
 } from 'react';
-import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import {
+  DaemonHttpError,
+  type DaemonSessionPrInfo,
+  type DaemonSessionSummary,
+} from '@qwen-code/sdk/daemon';
 import {
   CheckIcon,
   Clock3Icon,
@@ -19,6 +23,7 @@ import {
   FolderClosedIcon,
   GitBranchIcon,
   RadioTowerIcon,
+  RefreshCwIcon,
 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { useExternalLinkOpener } from '../../hooks/useExternalLinkOpener';
@@ -45,10 +50,13 @@ import {
 } from '../../utils/prAttention';
 import {
   PrAttentionDetailList,
+  PrAttentionSignalRow,
   describePrAttention,
   openableSessionPrs,
+  selectPrimaryPrAttentionItem,
 } from '../SessionPrBadge';
 import { AutofixPrActionButton } from '../autofixPr/AutofixPrActionButton';
+import { Button } from '../ui/button';
 import styles from './WebShellSidebar.module.css';
 import { resolveSessionDetailsCollisionBoundary } from './sessionDetailsCollisionBoundary';
 import {
@@ -66,12 +74,25 @@ export interface SessionDetailsContentProps {
   workspaceLabel?: string;
   details?: ReactNode;
   readOnly?: boolean;
+  onRefreshPr?: (pr: DaemonSessionPrInfo) => Promise<void>;
   variant?: 'popover' | 'sheet';
   actionTabIndex?: number;
   copyButtonTabIndex?: number;
   copyButtonRef?: RefObject<HTMLButtonElement | null>;
   resetSignal?: boolean;
   onActionTriggered?: () => void;
+}
+
+function canRefreshPr(pr: DaemonSessionPrInfo): boolean {
+  if (pr.state === 'merged' || pr.state === 'closed') return false;
+  let url: URL;
+  try {
+    url = new URL(pr.url);
+  } catch {
+    return false;
+  }
+  if (url.protocol !== 'https:' && url.protocol !== 'http:') return false;
+  return new RegExp(`^/[^/]+/[^/]+/pull/${pr.number}$`).test(url.pathname);
 }
 
 export function SessionDetailsContent({
@@ -83,6 +104,7 @@ export function SessionDetailsContent({
   workspaceLabel,
   details,
   readOnly = false,
+  onRefreshPr,
   variant = 'popover',
   actionTabIndex,
   copyButtonTabIndex,
@@ -97,6 +119,42 @@ export function SessionDetailsContent({
   );
   const copyAttemptRef = useRef(0);
   const copyResetTimerRef = useRef<number | undefined>(undefined);
+  const [refreshingPrUrls, setRefreshingPrUrls] = useState<ReadonlySet<string>>(
+    new Set(),
+  );
+  const [refreshError, setRefreshError] = useState<{
+    url: string;
+    message: string;
+  }>();
+  useEffect(() => setRefreshError(undefined), [session.sessionId]);
+  const refreshPr = async (pr: DaemonSessionPrInfo): Promise<void> => {
+    if (!onRefreshPr || refreshingPrUrls.has(pr.url)) return;
+    setRefreshingPrUrls((current) => new Set(current).add(pr.url));
+    setRefreshError(undefined);
+    try {
+      await onRefreshPr(pr);
+    } catch (error) {
+      setRefreshError({
+        url: pr.url,
+        message:
+          error instanceof DaemonHttpError &&
+          typeof error.body === 'object' &&
+          error.body !== null &&
+          'error' in error.body &&
+          typeof error.body.error === 'string'
+            ? error.body.error
+            : error instanceof Error
+              ? error.message
+              : String(error),
+      });
+    } finally {
+      setRefreshingPrUrls((current) => {
+        const next = new Set(current);
+        next.delete(pr.url);
+        return next;
+      });
+    }
+  };
 
   useEffect(() => {
     return () => {
@@ -218,6 +276,11 @@ export function SessionDetailsContent({
         const attention = derivePrAttention(session.sessionId, pr);
         const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
         const described = describePrAttention(attention, t);
+        const primaryItem = isSheet
+          ? selectPrimaryPrAttentionItem(described)
+          : undefined;
+        const refreshing = refreshingPrUrls.has(pr.url);
+        const refreshable = Boolean(onRefreshPr && canRefreshPr(pr));
         const srSuffix = [stateLabel, ...described.ariaLabels]
           .filter(Boolean)
           .join(' · ');
@@ -264,6 +327,39 @@ export function SessionDetailsContent({
                   <span className="sr-only">{` · ${srSuffix}`}</span>
                 ) : null}
               </a>
+              {refreshable && (
+                <Button
+                  type="button"
+                  variant="ghost"
+                  size="sm"
+                  tabIndex={actionTabIndex}
+                  disabled={refreshing}
+                  aria-busy={refreshing}
+                  aria-label={t(
+                    refreshing
+                      ? 'sidebar.sessionPrRefreshingFor'
+                      : 'sidebar.sessionPrRefreshFor',
+                    { number: pr.number },
+                  )}
+                  title={t(
+                    refreshing
+                      ? 'sidebar.sessionPrRefreshingFor'
+                      : 'sidebar.sessionPrRefreshFor',
+                    { number: pr.number },
+                  )}
+                  className="shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11"
+                  data-web-shell-session-pr-refresh={pr.url}
+                  onClick={() => void refreshPr(pr)}
+                >
+                  <RefreshCwIcon
+                    className={refreshing ? 'animate-spin' : undefined}
+                    aria-hidden="true"
+                  />
+                  {refreshing
+                    ? t('sidebar.sessionPrRefreshing')
+                    : t('sidebar.sessionPrRefresh')}
+                </Button>
+              )}
               {!readOnly && (
                 <AutofixPrActionButton
                   prNumber={pr.number}
@@ -282,10 +378,27 @@ export function SessionDetailsContent({
                 />
               )}
             </div>
+            {primaryItem && (
+              <div
+                className="rounded-md border border-border/60 bg-background/70 px-2 py-1.5 text-sm text-foreground"
+                data-web-shell-session-pr-primary={primaryItem.kind}
+              >
+                <PrAttentionSignalRow item={primaryItem} />
+              </div>
+            )}
             <PrAttentionDetailList
               described={described}
               className={styles.sessionDetailsPrAttention}
             />
+            {refreshError?.url === pr.url && (
+              <div
+                role="status"
+                className="text-xs text-destructive [overflow-wrap:anywhere]"
+                data-web-shell-session-pr-refresh-error={pr.url}
+              >
+                {t('sidebar.sessionPrRefreshFailed')} {refreshError.message}
+              </div>
+            )}
           </div>
         );
       })}
@@ -409,6 +522,7 @@ interface SessionDetailsTooltipProps {
   workspaceLabel?: string;
   details?: ReactNode;
   readOnly?: boolean;
+  onRefreshPr?: (pr: DaemonSessionPrInfo) => Promise<void>;
   openOnClick?: boolean;
   ownerToken?: string;
   open?: boolean;
@@ -426,6 +540,7 @@ export function SessionDetailsTooltip({
   workspaceLabel,
   details,
   readOnly = false,
+  onRefreshPr,
   openOnClick = false,
   ownerToken,
   open: controlledOpen,
@@ -661,6 +776,7 @@ export function SessionDetailsTooltip({
           workspaceLabel={workspaceLabel}
           details={details}
           readOnly={readOnly}
+          onRefreshPr={onRefreshPr}
           actionTabIndex={openOnClick ? undefined : -1}
           copyButtonTabIndex={openOnClick ? undefined : -1}
           copyButtonRef={copyButtonRef}

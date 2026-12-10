@@ -5111,13 +5111,9 @@ async function runQwenServeImpl(
   // The refresh module loads via dynamic import (see start site) because it
   // pulls the SessionService chain, which must stay out of the pre-listen
   // static closure; the generation guards dispose-vs-async-start races.
-  let sessionPrRefreshTimer:
-    | {
-        dispose(): void;
-        stopWatch(): Promise<void>;
-        drainNow(workspaceCwd: string, sessionId?: string): Promise<void>;
-      }
-    | undefined;
+  let sessionPrRefreshTimer: ReturnType<
+    typeof import('./server/session-pr-refresh.js').startSessionPrRefreshTimer
+  >;
   let sessionPrRefreshGeneration = 0;
   // Deferred until the timer handle exists AND the hosted channels committed:
   // the timer is created before listen and the alias needs the channel groups,
@@ -8323,6 +8319,20 @@ async function runQwenServeImpl(
           });
           const handle = sessionPrRefreshTimer;
           stopPrWatchOnShutdown = handle ? () => handle.stopWatch() : undefined;
+          (
+            app.locals as {
+              sessionPrRefreshBound?: (
+                runtime: WorkspaceRuntime,
+                sessionId: string,
+                prNumber: number,
+              ) => Promise<
+                import('./server/session-pr-refresh.js').RefreshBoundSessionPrResult
+              >;
+            }
+          ).sessionPrRefreshBound = handle
+            ? (runtime, sessionId, prNumber) =>
+                handle.refreshNow(runtime, sessionId, prNumber)
+            : undefined;
           // Design §2: a user's resume delivers the session's pending
           // transitions now instead of at the next tick. Read the timer at call
           // time so a re-entry that replaced it is honoured, and never await —

@@ -11375,6 +11375,80 @@ export function registerSessionRoutes(
     ),
   );
 
+  app.post(
+    '/workspaces/:workspace/session/:id/prs/:number/refresh',
+    mutate({ strict: true }),
+    async (req, res) => {
+      const route =
+        'POST /workspaces/:workspace/session/:id/prs/:number/refresh';
+      const runtime = requireTrustedRuntimeForWorkspaceRoute(req, res, route);
+      if (!runtime) return;
+      const sessionId = requireSessionId(req, res);
+      if (sessionId === null) return;
+      if (!isValidSessionId(sessionId)) {
+        res.status(400).json({
+          error: '`sessionId` must be a valid session id',
+          code: 'invalid_session_id',
+        });
+        return;
+      }
+      const rawNumber = req.params['number'] ?? '';
+      const prNumber = Number(rawNumber);
+      if (!/^[1-9]\d*$/.test(rawNumber) || !Number.isSafeInteger(prNumber)) {
+        res.status(400).json({
+          error: '`number` must be a positive pull request number',
+          code: 'invalid_pr_number',
+        });
+        return;
+      }
+      if (Object.keys(safeBody(req)).length > 0) {
+        res.status(400).json({
+          error: 'PR refresh accepts no request body or target override',
+          code: 'invalid_pr_refresh',
+        });
+        return;
+      }
+      const refresh = (
+        req.app.locals as {
+          sessionPrRefreshBound?: (
+            selected: WorkspaceRuntime,
+            id: string,
+            number: number,
+          ) => Promise<
+            import('../server/session-pr-refresh.js').RefreshBoundSessionPrResult
+          >;
+        }
+      ).sessionPrRefreshBound;
+      if (!refresh) {
+        res.status(503).json({
+          error:
+            'On-demand PR refresh is unavailable in this daemon configuration.',
+          code: 'pr_refresh_disabled',
+          retryable: true,
+        });
+        return;
+      }
+      try {
+        const result = await refresh(runtime, sessionId, prNumber);
+        if (result.kind === 'error') {
+          res.status(result.status).json({
+            error: result.message,
+            code: result.code,
+            retryable: result.retryable,
+          });
+          return;
+        }
+        res.status(200).json({ pr: result.pr });
+      } catch (error) {
+        sendBridgeError(res, error, {
+          route,
+          sessionId,
+          fallback: 'Could not refresh the session pull request',
+        });
+      }
+    },
+  );
+
   app.patch(
     '/workspaces/:workspace/session/:id/metadata',
     mutate({ strict: true }),

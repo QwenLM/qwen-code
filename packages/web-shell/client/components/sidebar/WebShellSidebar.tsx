@@ -165,6 +165,10 @@ import {
 } from './workspaceOverviewModel';
 import { writeClipboardText } from '../../utils/clipboard';
 import { isDesktopShell } from '../../utils/externalOpen';
+import {
+  createSessionPrRefreshAction,
+  type SessionPrWorkspaceScope,
+} from './session-pr-refresh';
 import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
 import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
@@ -749,12 +753,7 @@ interface GroupMenuState {
   returnFocus?: HTMLButtonElement;
 }
 
-type SessionWorkspaceScope =
-  | { kind: 'primary'; cwd: string }
-  | { kind: 'locked'; cwd: string; workspace: DaemonWorkspaceCapability }
-  | { kind: 'restricted'; cwd: string; workspace: DaemonWorkspaceCapability }
-  | { kind: 'untrusted'; cwd: string; workspace: DaemonWorkspaceCapability }
-  | { kind: 'unknown'; cwd: string };
+type SessionWorkspaceScope = SessionPrWorkspaceScope;
 
 export interface WebShellSidebarWorkspaceOverviewOptions {
   /**
@@ -5143,6 +5142,26 @@ export function WebShellSidebar({
     ],
   );
 
+  const getSessionPrRefreshAction = useCallback(
+    (session: DaemonSessionSummary, options: { standalone?: boolean } = {}) =>
+      createSessionPrRefreshAction(
+        {
+          scope: resolveSessionWorkspaceScope(session),
+          client: workspace.client,
+          workspaceQualifiedRestCoreEnabled,
+          standalone: Boolean(options.standalone),
+          refreshWorkspace: sessionCatalogController.refreshWorkspace,
+        },
+        session.sessionId,
+      ),
+    [
+      resolveSessionWorkspaceScope,
+      sessionCatalogController,
+      workspace.client,
+      workspaceQualifiedRestCoreEnabled,
+    ],
+  );
+
   const handleDeleteSession = useCallback(
     (session: DaemonSessionSummary) => {
       if (!canDeleteSession(session)) return;
@@ -6999,6 +7018,10 @@ export function WebShellSidebar({
               label={label}
               time={time}
               completedUnread={completedUnread}
+              onRefreshPr={getSessionPrRefreshAction(session, {
+                standalone:
+                  Boolean(standalone) || Boolean(recent?.isStandalone),
+              })}
               readOnly={
                 Boolean(standalone) ||
                 Boolean(recent?.isStandalone) ||
@@ -8008,6 +8031,7 @@ export function WebShellSidebar({
       canDeleteSession,
       canShowDeleteSession,
       canOrganizeSession,
+      getSessionPrRefreshAction,
       isSessionSelectable,
       canRenameSession,
       canMutateSessionMetadata,
@@ -9832,6 +9856,9 @@ export function WebShellSidebar({
       label,
       time,
       completedUnread,
+      onRefreshPr: getSessionPrRefreshAction(session, {
+        standalone: Boolean(standalone) || Boolean(recent?.isStandalone),
+      }),
       readOnly:
         Boolean(standalone) ||
         Boolean(recent?.isStandalone) ||
@@ -10042,6 +10069,7 @@ export function WebShellSidebar({
           label={actionSheetModel?.label ?? ''}
           time={actionSheetModel?.time ?? ''}
           completedUnread={actionSheetModel?.completedUnread ?? false}
+          onRefreshPr={actionSheetModel?.onRefreshPr}
           statusLabel={actionSheetModel?.statusLabel}
           workspaceLabel={actionSheetModel?.workspaceLabel}
           readOnly={actionSheetModel?.readOnly}

@@ -69,6 +69,7 @@ import {
   resolveGhBinary,
   GITHUB_PR_LIST_LIMIT,
   GITHUB_PR_VIEW_FAILING_CHECKS_MAX,
+  GITHUB_PR_VIEW_PENDING_CHECKS_MAX,
   GITHUB_PR_FILES_MAX,
 } from './github-prs.js';
 
@@ -1264,6 +1265,7 @@ describe('parseGhPrView', () => {
       mergeable: 'mergeable',
       checks: 'passing',
       failingChecks: [],
+      pendingChecks: [],
     });
   });
 
@@ -1329,6 +1331,7 @@ describe('parseGhPrView', () => {
     ]);
     // Nameless failures still count towards failingChecksTotal even when unnamed.
     expect(view.failingChecksTotal).toBe(7);
+    expect(view.pendingChecks).toEqual(['e2e']);
 
     // Nameless failures alone still fail the head, with nothing to name, and
     // a later nameless success cannot overwrite them.
@@ -1363,6 +1366,58 @@ describe('parseGhPrView', () => {
     expect(many.failingChecks).toEqual(
       Array.from({ length: 20 }, (_, i) => `job-${i}`),
     );
+  });
+
+  it('names pending checks independently of failing checks, with exact totals and a capped list', () => {
+    const mixed = parse({
+      statusCheckRollup: [
+        { __typename: 'CheckRun', name: 'lint', conclusion: 'FAILURE' },
+        {
+          __typename: 'CheckRun',
+          name: 'unit',
+          workflowName: 'CI',
+          conclusion: null,
+        },
+        {
+          __typename: 'StatusContext',
+          context: 'ci/legacy',
+          state: 'PENDING',
+        },
+        {
+          __typename: 'StatusContext',
+          context: 'ci/expected',
+          state: 'EXPECTED',
+        },
+        {
+          __typename: 'CheckRun',
+          name: 'unit',
+          workflowName: 'CI',
+          conclusion: null,
+        },
+        { __typename: 'CheckRun', conclusion: null },
+      ],
+    });
+    expect(mixed.checks).toBe('failing');
+    expect(mixed.failingChecks).toEqual(['lint']);
+    expect(mixed.pendingChecks).toEqual([
+      'CI / unit',
+      'ci/legacy',
+      'ci/expected',
+    ]);
+    expect(mixed.pendingChecksTotal).toBe(4);
+
+    expect(GITHUB_PR_VIEW_PENDING_CHECKS_MAX).toBe(20);
+    const many = parse({
+      statusCheckRollup: Array.from({ length: 21 }, (_, i) => ({
+        __typename: 'CheckRun',
+        name: `job-${i}`,
+        workflowName: 'CI',
+        status: 'QUEUED',
+        conclusion: null,
+      })),
+    });
+    expect(many.pendingChecks).toHaveLength(20);
+    expect(many.pendingChecksTotal).toBe(21);
   });
 
   it('drops a failed or cancelled attempt once a newer rerun succeeds or is in progress', () => {
@@ -1401,6 +1456,8 @@ describe('parseGhPrView', () => {
     expect(recovered.checks).toBe('passing');
     expect(recovered.failingChecks).toEqual([]);
     expect(recovered.failingChecksTotal).toBeUndefined();
+    expect(recovered.pendingChecks).toEqual([]);
+    expect(recovered.pendingChecksTotal).toBeUndefined();
 
     const rerunning = parse({
       statusCheckRollup: [
@@ -1425,6 +1482,7 @@ describe('parseGhPrView', () => {
     });
     expect(rerunning.checks).toBe('pending');
     expect(rerunning.failingChecks).toEqual([]);
+    expect(rerunning.pendingChecks).toEqual(['CI / build']);
 
     const maskedBySkip = parse({
       statusCheckRollup: [

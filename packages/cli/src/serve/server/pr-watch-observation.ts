@@ -70,6 +70,9 @@ export interface PrWatchObservation {
   failingChecks?: string[];
   /** Total distinct failing entries when greater than the capped list. */
   failingChecksTotal?: number;
+  pendingChecks?: string[];
+  /** Total distinct pending entries when greater than the capped list. */
+  pendingChecksTotal?: number;
 }
 
 /**
@@ -438,6 +441,32 @@ export function detectPrTransitions(
       ? Math.min(rawFailingTotal, 10_000)
       : undefined;
 
+  const hasPending =
+    observation.checks === undefined ||
+    observation.checks === 'pending' ||
+    Math.max(
+      observation.pendingChecks?.length ?? 0,
+      observation.pendingChecksTotal ?? 0,
+    ) > 0;
+  const persistedPendingChecks = hasPending
+    ? observation.pendingChecks !== undefined
+      ? sanitizeCheckNames(observation.pendingChecks)
+      : previous?.pendingChecks !== undefined
+        ? sanitizeCheckNames(previous.pendingChecks)
+        : undefined
+    : undefined;
+  const rawPendingTotal = hasPending
+    ? (observation.pendingChecksTotal ??
+      (observation.pendingChecks !== undefined
+        ? observation.pendingChecks.length
+        : previous?.pendingChecksTotal))
+    : undefined;
+  const persistedPendingTotal =
+    rawPendingTotal !== undefined &&
+    rawPendingTotal > (persistedPendingChecks?.length ?? 0)
+      ? Math.min(rawPendingTotal, 10_000)
+      : undefined;
+
   const normalizedUnresolvedThreads =
     observation.unresolvedReviewThreads !== undefined &&
     Number.isFinite(observation.unresolvedReviewThreads)
@@ -496,6 +525,12 @@ export function detectPrTransitions(
       : {}),
     ...(persistedFailingTotal !== undefined
       ? { failingChecksTotal: persistedFailingTotal }
+      : {}),
+    ...(persistedPendingChecks && persistedPendingChecks.length > 0
+      ? { pendingChecks: persistedPendingChecks }
+      : {}),
+    ...(persistedPendingTotal !== undefined
+      ? { pendingChecksTotal: persistedPendingTotal }
       : {}),
     ...(observation.reviewDecision === null
       ? {}
@@ -694,6 +729,10 @@ function observationFromView(
     failingChecks: view.failingChecks,
     ...(view.failingChecksTotal !== undefined
       ? { failingChecksTotal: view.failingChecksTotal }
+      : {}),
+    pendingChecks: view.pendingChecks,
+    ...(view.pendingChecksTotal !== undefined
+      ? { pendingChecksTotal: view.pendingChecksTotal }
       : {}),
   };
 }

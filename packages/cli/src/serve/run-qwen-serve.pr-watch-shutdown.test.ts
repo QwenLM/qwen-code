@@ -111,7 +111,13 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
     const drainNow = vi.fn(async () => {});
     const start = vi
       .spyOn(refreshModule, 'startSessionPrRefreshTimer')
-      .mockReturnValue({ dispose, stopWatch, whenIdle, drainNow });
+      .mockReturnValue({
+        dispose,
+        stopWatch,
+        whenIdle,
+        drainNow,
+        refreshNow: vi.fn(),
+      });
     vi.spyOn(acpBridge, 'createAcpSessionBridge').mockImplementation(
       () => bridge() as ReturnType<typeof acpBridge.createAcpSessionBridge>,
     );
@@ -177,6 +183,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
           stopWatch: vi.fn(async () => {}),
           whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
+          refreshNow: vi.fn(),
         };
       },
     );
@@ -289,6 +296,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
           stopWatch: vi.fn(async () => {}),
           whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
+          refreshNow: vi.fn(),
         };
       },
     );
@@ -404,6 +412,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
           stopWatch: vi.fn(async () => {}),
           whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
+          refreshNow: vi.fn(),
         };
       },
     );
@@ -564,6 +573,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
           stopWatch: vi.fn(async () => {}),
           whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
+          refreshNow: vi.fn(),
         };
       },
     );
@@ -733,6 +743,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
           stopWatch: vi.fn(async () => {}),
           whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
+          refreshNow: vi.fn(),
         };
       },
     );
@@ -828,11 +839,16 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
     const workspace = path.join(tmpDir, 'project');
     fs.mkdirSync(workspace);
     const drainNow = vi.fn(async () => {});
+    const refreshNow = vi.fn(async () => ({
+      kind: 'ok' as const,
+      pr: { number: 42, url: 'https://github.com/o/r/pull/42' },
+    }));
     vi.spyOn(refreshModule, 'startSessionPrRefreshTimer').mockReturnValue({
       dispose: vi.fn(),
       stopWatch: vi.fn(async () => {}),
       whenIdle: vi.fn(async () => {}),
       drainNow,
+      refreshNow,
     });
     let app: { locals: Record<string, unknown> } | undefined;
     const originalCreateServeApp = serverModule.createServeApp;
@@ -878,6 +894,22 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
     installed?.(workspace, 'session-install');
     await vi.waitFor(() =>
       expect(drainNow).toHaveBeenCalledWith(workspace, 'session-install'),
+    );
+
+    const refreshBound = app?.locals['sessionPrRefreshBound'] as
+      | ((
+          runtime: object,
+          sessionId: string,
+          prNumber: number,
+        ) => Promise<unknown>)
+      | undefined;
+    expect(refreshBound).toBeTypeOf('function');
+    const selectedRuntime = { workspaceCwd: workspace };
+    await refreshBound?.(selectedRuntime, 'session-refresh', 42);
+    expect(refreshNow).toHaveBeenCalledWith(
+      selectedRuntime,
+      'session-refresh',
+      42,
     );
 
     // A rejecting drain must be swallowed by the installer's own catch: the
@@ -936,6 +968,7 @@ describe('runQwenServe PR-watch shutdown wiring', () => {
           stopWatch: vi.fn(async () => {}),
           whenIdle: vi.fn(async () => {}),
           drainNow: vi.fn(async () => {}),
+          refreshNow: vi.fn(),
         };
       },
     );

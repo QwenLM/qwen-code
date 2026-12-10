@@ -1295,6 +1295,8 @@ const GH_PR_VIEW_FIELDS =
 
 /** Upper bound on the failing check names a view reports. */
 export const GITHUB_PR_VIEW_FAILING_CHECKS_MAX = 20;
+/** Upper bound on the pending check names a view reports. */
+export const GITHUB_PR_VIEW_PENDING_CHECKS_MAX = 20;
 
 export type GitHubPullRequestMergeable = 'mergeable' | 'conflicting';
 export type GitHubPullRequestMergeStateStatus = SessionPrMergeStateStatus;
@@ -1331,6 +1333,10 @@ export interface GitHubPullRequestView {
   failingChecks: string[];
   /** Total distinct failing rollup entries when greater than `failingChecks.length`. */
   failingChecksTotal?: number;
+  /** Pending rollup names, using the same labelling and deduplication as failing checks. */
+  pendingChecks?: string[];
+  /** Total distinct pending rollup entries when greater than `pendingChecks.length`. */
+  pendingChecksTotal?: number;
 }
 
 /**
@@ -1466,9 +1472,27 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
   const failingChecks: string[] = [];
   const seenFailing = new Set<string>();
   let failingChecksTotal = 0;
+  const pendingChecks: string[] = [];
+  const seenPending = new Set<string>();
+  let pendingChecksTotal = 0;
   for (const item of latestRollup) {
-    if (!isFailingRollupEntry(item)) continue;
+    const pending = isPendingRollupEntry(item);
+    if (!isFailingRollupEntry(item) && !pending) continue;
     const name = rollupEntryLabel(item);
+    if (pending) {
+      if (name !== undefined) {
+        if (!seenPending.has(name)) {
+          seenPending.add(name);
+          pendingChecksTotal += 1;
+          if (pendingChecks.length < GITHUB_PR_VIEW_PENDING_CHECKS_MAX) {
+            pendingChecks.push(name);
+          }
+        }
+      } else {
+        pendingChecksTotal += 1;
+      }
+      continue;
+    }
     if (name !== undefined) {
       if (seenFailing.has(name)) continue;
       seenFailing.add(name);
@@ -1489,6 +1513,10 @@ export function parseGhPrView(stdout: string): GitHubPullRequestView {
     failingChecks,
     ...(failingChecksTotal > failingChecks.length
       ? { failingChecksTotal }
+      : {}),
+    pendingChecks,
+    ...(pendingChecksTotal > pendingChecks.length
+      ? { pendingChecksTotal }
       : {}),
   };
   // UNKNOWN (still computing) and anything unrecognised map to absent, so a
