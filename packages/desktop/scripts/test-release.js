@@ -2909,6 +2909,8 @@ function testUpdateManifest(directory) {
     'Qwen-Code_0.1.0_x64-setup.exe',
     'Qwen-Code_0.1.0_amd64.AppImage',
     'Qwen-Code_0.1.0_aarch64.AppImage',
+    'Qwen-Code_0.1.0_amd64.deb',
+    'Qwen-Code_0.1.0_arm64.deb',
   ];
   for (const artifact of artifacts) {
     assert.ok(
@@ -2943,7 +2945,9 @@ function testUpdateManifest(directory) {
     'darwin-aarch64',
     'darwin-x86_64',
     'linux-aarch64',
+    'linux-aarch64-deb',
     'linux-x86_64',
+    'linux-x86_64-deb',
     'windows-x86_64',
   ]);
   for (const [platform, artifact] of [
@@ -2952,6 +2956,8 @@ function testUpdateManifest(directory) {
     ['windows-x86_64', artifacts[2]],
     ['linux-x86_64', artifacts[3]],
     ['linux-aarch64', artifacts[4]],
+    ['linux-x86_64-deb', artifacts[5]],
+    ['linux-aarch64-deb', artifacts[6]],
   ]) {
     assert.equal(
       manifest.platforms[platform].signature,
@@ -2985,6 +2991,8 @@ function testUpdateManifest(directory) {
     ['windows-x86_64', artifacts[2]],
     ['linux-x86_64', artifacts[3]],
     ['linux-aarch64', artifacts[4]],
+    ['linux-x86_64-deb', artifacts[5]],
+    ['linux-aarch64-deb', artifacts[6]],
   ]) {
     assert.equal(
       mirrorManifest.platforms[platform].url,
@@ -3038,7 +3046,9 @@ function testUpdateManifest(directory) {
       'darwin-aarch64',
       'darwin-x86_64',
       'linux-aarch64',
+      'linux-aarch64-deb',
       'linux-x86_64',
+      'linux-x86_64-deb',
       'windows-x86_64',
     ],
     'a tolerated platform whose artifact did upload must still be published',
@@ -3133,7 +3143,14 @@ function testUpdateManifest(directory) {
   assert.equal(tolerant.status, 0, tolerant.stderr);
   assert.deepEqual(
     Object.keys(JSON.parse(fs.readFileSync(output, 'utf8')).platforms).sort(),
-    ['darwin-aarch64', 'darwin-x86_64', 'linux-x86_64', 'windows-x86_64'],
+    [
+      'darwin-aarch64',
+      'darwin-x86_64',
+      'linux-aarch64-deb',
+      'linux-x86_64',
+      'linux-x86_64-deb',
+      'windows-x86_64',
+    ],
   );
   // A dropped key is otherwise invisible: the run exits 0 and its log is
   // byte-identical to a complete one, so the omission is only discoverable by
@@ -3161,7 +3178,13 @@ function testUpdateManifest(directory) {
     assert.equal(both.status, 0, both.stderr);
     assert.deepEqual(
       Object.keys(JSON.parse(fs.readFileSync(output, 'utf8')).platforms).sort(),
-      ['darwin-x86_64', 'linux-x86_64', 'windows-x86_64'],
+      [
+        'darwin-x86_64',
+        'linux-aarch64-deb',
+        'linux-x86_64',
+        'linux-x86_64-deb',
+        'windows-x86_64',
+      ],
     );
   }
 

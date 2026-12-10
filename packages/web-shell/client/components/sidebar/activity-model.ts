@@ -37,7 +37,7 @@ export interface ActivitySnapshot {
 
 export function activityRecency({ session }: ActivityEntry): number {
   return Math.max(
-    Date.parse(session.updatedAt ?? '') || 0,
+    Date.parse(session.recencyAt ?? session.updatedAt ?? '') || 0,
     Date.parse(session.createdAt ?? '') || 0,
   );
 }
