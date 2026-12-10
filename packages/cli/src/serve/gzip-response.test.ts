@@ -366,6 +366,38 @@ describe('gzipJsonResponses middleware', () => {
     expect(stale.headers['content-encoding']).toBe('gzip');
   });
 
+  // A strong validator is representation-specific (RFC 9110 §8.8.3), so it
+  // must not label the gzip representation nor satisfy a gzip conditional
+  // GET — only a weak tag may cross encodings.
+  it('does not carry a generated strong ETag onto the compressed path', async () => {
+    const app = express();
+    app.set('etag', 'strong');
+    app.use(gzipJsonResponses());
+    app.get('/strong-etag', (_req, res) => {
+      res.json(largeJsonPayload());
+    });
+
+    const identity = await supertest(app)
+      .get('/strong-etag')
+      .set('Accept-Encoding', 'identity');
+    const strongTag = identity.headers['etag'] as string;
+    expect(strongTag).toBeTruthy();
+    expect(strongTag.startsWith('W/')).toBe(false);
+
+    const compressed = await supertest(app)
+      .get('/strong-etag')
+      .set('Accept-Encoding', 'gzip');
+    expect(compressed.headers['content-encoding']).toBe('gzip');
+    expect(compressed.headers['etag']).toBeUndefined();
+
+    const replayed = await supertest(app)
+      .get('/strong-etag')
+      .set('Accept-Encoding', 'gzip')
+      .set('If-None-Match', strongTag);
+    expect(replayed.status).toBe(200);
+    expect(replayed.headers['content-encoding']).toBe('gzip');
+  });
+
   it('honours app.set("etag", false) on the compressed path', async () => {
     const app = express();
     app.set('etag', false);
