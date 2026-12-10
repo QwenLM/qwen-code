@@ -133,7 +133,7 @@ PR #19612 在本节所述评审修复落地前即已合并，因此本节由跟�
 
 配方现在**只有一处实现**。`scripts/build_session_scan.mjs --print-source-sha256` 打印它，helper 校验工作流与 core 的 helper 解析用例都改为向其索取而非各自再推导；原先存在的两份重复副本已删除——否则剥离逻辑正是会在副本间漂移。元测试钉住该委托关系、纯测试改动摘要不变而生产改动摘要变，以及移除剥离逻辑会让第一条断言变红。
 
-四个随仓辅助程序均内嵌生产摘要 `1c83813c6df1`。`x64-linux` 与 `riscv64-linux` 在本机用 `cargo` 重建；本机没有 ARM64 主机，故 ARM64 两份取自本分支自己的 `.github/workflows/verify-session-scan-helper.yml` run `48453348287` 的产物（`16356599094` / `16357458621`）。与 `main` 逐字节比对，`arm64-linux` 差 81 字节、`arm64-darwin` 差 140 字节，全部落在 ELF build-id note、Mach-O `LC_UUID` / `LC_CODE_SIGNATURE` 区域或摘要串内——可执行代码零字节差异。该重同步只在生产 Rust 改动时才需要，落地前摘要车道会判 ARM64 两份过期。
+生产摘要为 `ab353f3098f8`。`x64-linux` 与 `riscv64-linux` 在本机用 `cargo` 重建；本机没有 ARM64 主机，故 ARM64 两份从本分支自己的 `.github/workflows/verify-session-scan-helper.yml` 产物重同步。在其落地前它们携带 `main` 对同一份生产代码的构建，摘要车道会判其过期——这是合并前必修项而非已完成状态。每次重同步都以逐字节比对核验：新 ARM64 blob 与 `main` 的所有差异字节必须落在 ELF build-id note、Mach-O `LC_UUID` / `LC_CODE_SIGNATURE` 区域或摘要串内，可执行代码不得有任何一字节不同。该重同步只在生产 Rust 改动时才需要，落地前摘要车道会判 ARM64 两份过期。
 
 重同步的核验不止于摘要车道（它只报「过期」，不会发现功能被丢）：每个新 ARM64 blob 都与 `main` 的做逐字节比对，所有差异字节必须落在 ELF GNU build-id note、Mach-O `LC_UUID` / `LC_CODE_SIGNATURE` 区域或内嵌摘要字符串之内，可执行代码不得有任何一字节不同——本次重同步实测为 `arm64-linux` 82 字节、`arm64-darwin` 142 字节。上文原始状态行、「约束与风险」下的**跨平台预编译二进制同步**条目，以及验收清单中引用的摘要（`30f319575705`，run `47752764938`）描述的是 PR #19318 落地时的状态，作为历史记录原样保留，不代表当前二进制。
 
