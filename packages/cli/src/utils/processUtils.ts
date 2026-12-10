@@ -15,11 +15,11 @@ export const UPDATE_RELAUNCH_EXIT_CODE = 43;
 
 export const UPDATE_COMPLETE_EXIT_CODE = 44;
 
-export const SKIP_UPDATE_CHECK_ENV_VAR = 'QWEN_CODE_SKIP_UPDATE_CHECK_ONCE';
-
-export const CUSTOM_SANDBOX_IMAGE_ENV_VAR = 'QWEN_CODE_CUSTOM_SANDBOX_IMAGE';
-
-export const HOST_UPDATE_RELAUNCH_ENV_VAR = 'QWEN_CODE_HOST_UPDATE_RELAUNCH';
+export {
+  CUSTOM_SANDBOX_IMAGE_ENV_VAR,
+  HOST_UPDATE_RELAUNCH_ENV_VAR,
+  SKIP_UPDATE_CHECK_ENV_VAR,
+} from '@qwen-code/serve/support/utils/process-env-vars.js';
 
 export const UPDATE_ON_EXIT_MESSAGE = 'qwen-code:update-on-exit';
 

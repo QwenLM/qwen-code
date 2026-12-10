@@ -1220,6 +1220,10 @@ export const ZH: Messages = {
   'approval.goal.failed': '提交失败，请重试。',
   'approval.execQuestion': (v) => `允许执行：'${v?.tool ?? ''}'？`,
   'approval.changeQuestion': '是否继续？',
+  'approval.localOnly.hint':
+    '这台 daemon 只接受它本机的审批，在这里做的选择可能会被拒绝。',
+  'approval.localOnly.refused':
+    '这台 daemon 只接受它本机的审批。请到那台机器上批准这次请求；在这里只能拒绝。',
   'approval.launchAgentQuestion': '启动这个 agent？',
   'approval.explain': '解释',
   'approval.explanation': '命令解释',
