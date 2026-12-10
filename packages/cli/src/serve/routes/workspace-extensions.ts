@@ -2269,53 +2269,16 @@ export function registerWorkspaceExtensionRoutes(
       return;
     }
     const activationRecord = activation as Record<string, unknown>;
-    const versioned = activationRecord['versioned'];
-    const declarationOwnedParam = activationRecord['declarationOwned'];
-    if (versioned !== undefined && typeof versioned !== 'boolean') {
-      res
-        .status(400)
-        .json({ error: '`activation.versioned` must be a boolean' });
-      return;
-    }
-    if (
-      declarationOwnedParam !== undefined &&
-      typeof declarationOwnedParam !== 'boolean'
-    ) {
-      res
-        .status(400)
-        .json({ error: '`activation.declarationOwned` must be a boolean' });
-      return;
-    }
     let initialActivation:
       | { scope: 'user' }
-      | {
-          scope: 'workspace';
-          workspacePath: string;
-          versioned?: true;
-          declarationOwned?: boolean;
-        };
-    let targetRuntime: WorkspaceRuntime | undefined;
+      | { scope: 'workspace'; workspacePath: string };
     if (activationRecord['scope'] === 'user') {
-      if (versioned !== undefined || declarationOwnedParam !== undefined) {
-        res.status(400).json({
-          error:
-            '`activation.versioned` and `declarationOwned` require workspace scope',
-        });
-        return;
-      }
       initialActivation = { scope: 'user' };
     } else if (
       activationRecord['scope'] === 'workspace' &&
       typeof activationRecord['workspaceId'] === 'string' &&
       workspaceRegistry
     ) {
-      if (versioned !== true && declarationOwnedParam !== undefined) {
-        res.status(400).json({
-          error:
-            '`activation.declarationOwned` requires `activation.versioned: true`',
-        });
-        return;
-      }
       const runtime = workspaceRegistry.getByWorkspaceId(
         activationRecord['workspaceId'],
       );
@@ -2327,29 +2290,16 @@ export function registerWorkspaceExtensionRoutes(
         return;
       }
       if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
-      targetRuntime = runtime;
-      initialActivation =
-        versioned === true
-          ? {
-              scope: 'workspace',
-              workspacePath: runtime.workspaceCwd,
-              versioned: true,
-              declarationOwned: declarationOwnedParam !== false,
-            }
-          : {
-              scope: 'workspace',
-              workspacePath: runtime.workspaceCwd,
-            };
+      initialActivation = {
+        scope: 'workspace',
+        workspacePath: runtime.workspaceCwd,
+      };
     } else {
       res.status(400).json({ error: 'Invalid initial activation' });
       return;
     }
-    const installWorkspaceCwd =
-      targetRuntime && versioned === true
-        ? targetRuntime.workspaceCwd
-        : boundWorkspace;
     const manager = primaryController.createExtensionManager(
-      installWorkspaceCwd,
+      boundWorkspace,
       true,
     );
     sendOperation(
@@ -2401,7 +2351,7 @@ export function registerWorkspaceExtensionRoutes(
                 : {}),
             },
             requestConsent: () => Promise.resolve(),
-            cwd: installWorkspaceCwd,
+            cwd: boundWorkspace,
             initialActivation,
             signal,
             ...(gitCredential ? { gitCredential } : {}),
@@ -2420,15 +2370,8 @@ export function registerWorkspaceExtensionRoutes(
             ...(gitCredential?.persistence === 'one_time'
               ? {}
               : { source: sourceValue }),
-            extensionId: committed.identity.id,
             name: committed.identity.name,
             version: committed.version,
-            ...(committed.versionKey
-              ? { versionKey: committed.versionKey }
-              : {}),
-            ...(committed.versionSlot
-              ? { versionSlot: committed.versionSlot }
-              : {}),
             ...(gitCredential
               ? {
                   credentialPersistence: gitCredential.persistence,
@@ -2445,12 +2388,7 @@ export function registerWorkspaceExtensionRoutes(
       {
         deadlineMs: EXTENSION_PREPARE_DEADLINE_MS,
         ...(workspaceRegistry
-          ? {
-              refreshRuntimes:
-                targetRuntime && versioned === true
-                  ? [targetRuntime]
-                  : () => workspaceRegistry.listAll(),
-            }
+          ? { refreshRuntimes: () => workspaceRegistry.listAll() }
           : {}),
       },
     );

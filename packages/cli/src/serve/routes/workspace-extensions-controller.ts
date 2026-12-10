@@ -87,11 +87,8 @@ export type ExtensionMutationEvent = {
     | 'checked'
     | 'refreshed';
   source?: string;
-  extensionId?: string;
   name?: string;
   version?: string;
-  versionKey?: string;
-  versionSlot?: string;
   credentialPersistence?: 'stored' | 'one_time';
   credentialStorage?: 'keychain' | 'encrypted_file';
   updated?: boolean;

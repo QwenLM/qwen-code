@@ -67,7 +67,6 @@ Schema rules:
 - `source`: Strict non-secret allowlist covering `npm`, `github-release`, `git`, `archive-url`, `local`, and `link`. URLs with credentials, query strings or fragments, `snapshot` installs, and `credentialPersistence: "stored"` installs are rejected and stay host-local in `state.json`. The conventional password-free SSH `git` username is permitted. Relative `link` and `local` paths resolve against the workspace root.
 - `versionKey`: Exact deterministic locator produced by `computeVersionKey()`, except a workspace-relative link records `link:./relative/path`. The link key is materialized against the current checkout before `getExtensionId()` locates the exact cached artifact in `<QWEN_HOME>/extension-versions/`.
 - `enabled`: Optional boolean (default `true`). `false` force-disables the declared extension for this workspace (no fallback to global primary). When omitted or `true`, the selected version slot is active: the manifest is the per-workspace authority and overrides the store's host-local workspace override and user/global default activation for the declared name.
-- `settings` (optional, PR 2): Non-sensitive project default values only. Any key declared `sensitive: true` in `qwen-extension.json` is ignored with a warning. Precedence: `user extension settings < .qwen/extensions.json non-sensitive settings < host-local workspace-env override`.
 
 ### Selection Precedence and Security Boundaries
 
@@ -88,13 +87,16 @@ Schema rules:
 - **Explicit sync (PR 2)**: `qwen extensions sync` requires `isTrusted === true`, runs the standard consented install flow for each `missing` entry, and verifies that the installed artifact's computed `versionKey` / `extensionId` matches the declaration.
 - **Explicit prune (PR 2)**: `qwen extensions prune` remains manual and protects slots referenced by either `state.json` `workspaceOverrides` or the current workspace's `.qwen/extensions.json`. Reference-based reclamation of declaration-owned slots is retired: without a global workspace registry, prune cannot enumerate every workspace that may reference a declaration-owned slot, so it never reclaims declaration-owned slots from incomplete reference information. Reclaiming declaration-owned slots is deferred to a future design that tracks global references.
 - **Live refresh and mid-turn pinning (PR 2)**: `ExtensionFileWatcher` watches `<workspace>/.qwen/extensions.json` (`followSymlinks: false`) and marks `ExtensionRefreshState` stale on changes, reusing existing turn-boundary refresh pinning.
+- **Serve readback and readiness (PR 2)**: Serve reports the same effective activation as Core and tracks the workspace manifest revision separately from the store generation. It must not report a manifest edit made during reconciliation as already applied.
 
 ## Vertical Phased Delivery Plan
 
 1. **PR 1 — Design Docs + Manifest Module + Read-Only Selection Precedence (`packages/core`)**:
    - Add bilingual design docs, `workspace-extension-manifest.ts` (schema validation, symlink-confined read/atomic write, deterministic ID resolution), and wire read-only manifest selection, `missing`/`invalid_manifest` diagnostics, and source fingerprinting into `ExtensionManager`.
-2. **PR 2 — CLI Write Path + `qwen extensions sync` + Watcher & Non-Sensitive Defaults (`packages/core` + `packages/cli`)**:
-   - Route workspace-scoped `install`/`link`/`enable`/`disable`/`uninstall` writes to `.qwen/extensions.json` (with `--local-only` and credentialed fallback), add `qwen extensions sync`, display `missing` declarations in `list`, protect current workspace declarations during `prune`, watch `<workspace>/.qwen/extensions.json` in `ExtensionFileWatcher`, and layer non-sensitive `settings` defaults beneath host-local `workspace-env/` overrides.
+2. **PR 2 — Declaration Lifecycle, Serve Readback & Turn-Boundary Refresh (`packages/core` + `packages/cli`)**:
+   - Route CLI workspace writes to `.qwen/extensions.json`, support explicit sync and diagnostics, protect declaration-owned slots from pruning, and make Serve readback and turn-boundary refresh respect the manifest.
+
+Follow-ups: a versioned Serve install endpoint and any changes to the shared artifact write lease need separate DataAgent acceptance, covering both cached bindings and new artifact writes while another workspace is in a turn. Optional non-sensitive project setting defaults are also separate; this PR leaves extension settings unchanged.
 
 ## Constraints and Risks
 
@@ -108,4 +110,4 @@ Schema rules:
 2. **No-fallback on disabled or missing**: Setting `enabled: false` or pointing `.qwen/extensions.json` at an uninstalled `versionKey` hides global `foo@1.0.0` and, for missing artifacts, reports an actionable `missing` diagnostic.
 3. **Fail-closed trust and symlink confinement**: Untrusted workspaces ignore `.qwen/extensions.json`; symlinks escaping the workspace root are rejected.
 4. **Source change detection**: Editing `<workspace>/.qwen/extensions.json` causes `refreshCacheIfSourcesChanged()` to reload selection state.
-5. **PR 2 criteria**: Explicit `qwen extensions sync` installs missing declarations with consent and `versionKey` verification; failed declaration writes preserve prior selection; watcher updates take effect at turn boundaries without mutating an in-flight turn; non-sensitive project `settings` defaults apply below host-local workspace overrides while ignoring `sensitive: true` keys.
+5. **PR 2 criteria**: Explicit `qwen extensions sync` installs missing declarations with consent and `versionKey` verification; failed declaration writes preserve prior selection; Serve readback matches Core and does not certify an unconsumed manifest revision; watcher updates take effect at turn boundaries without mutating an in-flight turn.
