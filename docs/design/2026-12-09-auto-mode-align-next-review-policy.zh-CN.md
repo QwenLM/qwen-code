@@ -44,14 +44,16 @@ Web Shell（经由 `qwen serve` daemon 以及 `packages/core` / `packages/cli` �
 - **预设高危命令列表**：完整对齐 Next 的 `autoModeReviewPresets.defaults.json`（31 个系统/删除/权限类命令、`mkfs.*` 变体、8 个 git 子命令以及正确跳过值选项的 `find -delete`）。
 - **解析失败**时，即使命中显式 allow 规则也要送审。`permissions.autoMode.classifyAllShell: true` 也会将原本允许的 Shell 调用送审。
 
+只读检查会评估 heredoc 首行的命令和重定向。当管道将 heredoc 正文送入解释器时，风险检查会检查正文。路径检查保留含空格或 Unicode 字符的已解码路径，并覆盖 `git diff --no-index` 的文件参数。
+
 ### 2. 显式 Allow 来源区分
 
-`PermissionManager.hasMatchingAllowRule(ctx)` 为 `shouldRequireAutoModeReviewForAllow` 提供 `pmExplicitAllow`。显式 allow 可以跳过模型自标风险和非危险预设。默认放行还要求 AST 将提交的命令判定为只读。分区的纯数据 heredoc 需要工具级 allow 规则，与 `PermissionManager.evaluate()` 保持一致。
+`PermissionManager.hasMatchingAllowRule(ctx)` 为 `shouldRequireAutoModeReviewForAllow` 提供 `pmExplicitAllow`。显式 allow 可以跳过模型自标风险和非危险预设。复合命令整体获得允许时，若至少一段命中 allow 规则且其余各段均被确认只读，则保留显式授权。默认放行还要求 AST 将提交的命令判定为只读。分区的纯数据 heredoc 需要工具级 allow 规则，与 `PermissionManager.evaluate()` 保持一致。
 
 ### 3. 非 Shell 快路径、既有核心守卫与受保护路径（`autoMode.ts`）
 
 - `evaluateAutoMode` 判定顺序：
-  1. 非 Shell 工具 → 若命中 `pmForcedAsk` 返回 `{ via: 'fallback', reason: 'ask_rule' }`；若编辑/写入/Notebook 工具目标位于工作区外，返回 `{ via: 'fallback', reason: 'external_write' }`；否则除 `forceReview`（`invocation.requiresAutoReviewOnAllow?.() === true`）、MCP 工具（`mcp__*` 或携带 `ctx.mcpIdentity`）、`send_message`、`cron_create`、`loop_wakeup`、`read_mcp_resource`、`exit_worktree` 或编辑/写入/Notebook 工具命中 `isAutoModeProtectedWritePath` 外，其余工作区内内置非 Shell 工具返回 `{ via: 'fast-path:non-shell' }`。
+  1. 非 Shell 工具命中 `pmForcedAsk` 时使用 `ask_rule` 回退，工作区外编辑/写入/Notebook 调用使用 `external_write` 回退。其余调用走 `fast-path:non-shell`，以下情况需要送审。调用本身要求审查、MCP 工具（`mcp__*` 或携带 `ctx.mcpIdentity`）、`send_message`、`cron_create`、`loop_wakeup`、`read_mcp_resource`、`exit_worktree`、`autofix_pr`、`create_sub_session`、`request_shutdown`、`workflow`，或编辑/写入/Notebook 工具命中 `isAutoModeProtectedWritePath`。
   2. 待审批的 Shell 调用（`run_shell_command`、`monitor`）先按可执行命令头检查破坏性命令和 amend。守卫会忽略引号、注释和纯数据 heredoc 中的惰性文本。显式 `ask` 规则和工作区外工作目录进入人工确认。
   3. 其余需要送审的调用检查 `skipClassifierReason` 后调用 `classifyAction`。
 - 受保护写入路径（`isAutoModeProtectedWritePath`）：

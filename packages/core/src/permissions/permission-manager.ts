@@ -28,6 +28,7 @@ import type { ToolRegistry } from '../tools/tool-registry.js';
 import { extractShellOperationsAcrossCommand } from './shell-semantics.js';
 import type { ShellOperation } from './shell-semantics.js';
 import {
+  classifyShellCommandSafetyInDirectory,
   isShellCommandReadOnlyAST,
   isShellCommandReadOnlyASTInDirectory,
 } from '../utils/shellAstParser.js';
@@ -1985,12 +1986,13 @@ export class PermissionManager {
   /**
    * Returns true when the invocation is matched by an explicit `allow` rule
    * (rather than falling through to a tool's default read-only permission).
+   * In an allowed compound command, an unmatched segment must be read-only.
    *
    * Partitioned data-sink heredocs conservatively require a tool-wide allow
    * rule (`hasMatchingToolWideAllowRule`), matching `evaluate()`'s prefix-allow
    * floor so partial outer-segment allow rules do not skip AUTO review.
    */
-  hasMatchingAllowRule(ctx: PermissionCheckContext): boolean {
+  async hasMatchingAllowRule(ctx: PermissionCheckContext): Promise<boolean> {
     ctx = this.normalizePermissionContext(ctx);
     const { toolName, command, cwd } = ctx;
     const isShellTool = SHELL_TOOL_NAMES.has(toolName) && command !== undefined;
@@ -2018,10 +2020,23 @@ export class PermissionManager {
 
       const subCommands = splitCommandForRules(command, toolName);
       if (subCommands.length > 1) {
-        return subCommands.every(
-          (subCmd) =>
-            this.evaluateSingle({ ...ctx, command: subCmd }) === 'allow',
+        const decisions = subCommands.map((subCmd) =>
+          this.evaluateSingle({ ...ctx, command: subCmd }),
         );
+        if (!decisions.includes('allow')) return false;
+        for (const [index, decision] of decisions.entries()) {
+          if (decision === 'allow') continue;
+          if (
+            decision !== 'default' ||
+            (await classifyShellCommandSafetyInDirectory(
+              subCommands[index]!,
+              cwdForPartition,
+            )) !== 'read-only'
+          ) {
+            return false;
+          }
+        }
+        return true;
       }
     }
 

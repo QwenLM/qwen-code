@@ -152,7 +152,10 @@ export async function evaluatePermissionRules(
         // because ask has higher priority. Hide "Always allow" options.
         if (pmDecision === 'ask' && pm.hasMatchingAskRule(pmCtx)) {
           pmForcedAsk = true;
-        } else if (pmDecision === 'allow' && pm.hasMatchingAllowRule?.(pmCtx)) {
+        } else if (
+          pmDecision === 'allow' &&
+          (await pm.hasMatchingAllowRule?.(pmCtx))
+        ) {
           pmExplicitAllow = true;
         }
       }

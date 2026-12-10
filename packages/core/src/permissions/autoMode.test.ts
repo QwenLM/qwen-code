@@ -26,6 +26,8 @@ import {
   shouldRunAutoModeForCall,
 } from './autoMode.js';
 import { classifyAction } from './classifier.js';
+import { PermissionManager } from './permission-manager.js';
+import { evaluatePermissionRules } from '../core/permission-helpers.js';
 import { ApprovalMode } from '../config/config.js';
 import {
   getAllMemoryFilenames,
@@ -450,6 +452,42 @@ describe('shouldRequireAutoModeReviewForAllow', () => {
     ).toBe(false);
   });
 
+  it.each([
+    ['echo ok && npm test', true],
+    ['cat ./notes.txt', false],
+  ])(
+    'uses the Shell allow provenance in the Auto review decision: %s',
+    async (command, explicitAllow) => {
+      const pm = new PermissionManager({
+        getPermissionsAllow: () => ['Bash(npm test)', 'Read(./notes.txt)'],
+        getPermissionsAsk: () => [],
+        getPermissionsDeny: () => [],
+        getProjectRoot: () => PROJECT,
+        getCwd: () => PROJECT,
+      });
+      pm.initialize();
+      const ctx = {
+        toolName: ToolNames.SHELL,
+        command,
+        cwd: PROJECT,
+        toolParams: { risk: true },
+      };
+      expect(pm.hasRelevantRules(ctx)).toBe(true);
+      const permission = await evaluatePermissionRules(pm, 'ask', ctx);
+      expect(permission.finalPermission).toBe('allow');
+      expect(permission.pmExplicitAllow ?? false).toBe(explicitAllow);
+      expect(
+        await shouldRequireAutoModeReviewForAllow(
+          noOptIn,
+          ctx,
+          ToolNames.SHELL,
+          makeConfig([PROJECT]),
+          permission.pmExplicitAllow,
+        ),
+      ).toBe(!explicitAllow);
+    },
+  );
+
   it('honors classifyAllShell for read-only Shell calls that would otherwise be allowed', async () => {
     const cfg = makeConfig([PROJECT], { classifyAllShell: true });
     expect(
@@ -546,6 +584,10 @@ describe('evaluateAutoMode — Next-aligned risk-blacklist gating', () => {
     ToolNames.LOOP_WAKEUP,
     ToolNames.READ_MCP_RESOURCE,
     ToolNames.EXIT_WORKTREE,
+    ToolNames.AUTOFIX_PR,
+    ToolNames.CREATE_SUB_SESSION,
+    ToolNames.REQUEST_SHUTDOWN,
+    ToolNames.WORKFLOW,
   ])(
     'reviews %s when default permissions require approval',
     async (toolName) => {

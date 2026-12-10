@@ -8,7 +8,10 @@ import os from 'node:os';
 import { describe, expect, it, vi } from 'vitest';
 import { ToolNames } from '../tools/tool-names.js';
 import { isAutoModeProtectedWritePath } from './autoMode.js';
-import { evaluateShellAutoReview } from './auto-shell-review.js';
+import {
+  collectShellCommandHeads,
+  evaluateShellAutoReview,
+} from './auto-shell-review.js';
 
 const CWD = '/Users/test/project';
 
@@ -250,6 +253,25 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     }
   });
 
+  it('collects heredoc data as script input when piped to an interpreter', async () => {
+    const shell = await collectShellCommandHeads(
+      "cat <<'END' | sh\nprintf ok\nEND",
+    );
+    expect(shell.nestedScripts.map((script) => script.trim())).toContain(
+      'printf ok',
+    );
+    const node = await collectShellCommandHeads(
+      "cat <<'END' | node\nvoid 0\nEND",
+    );
+    expect(node.scriptPayloads.map((script) => script.trim())).toContain(
+      'void 0',
+    );
+    const chained = await collectShellCommandHeads(
+      "cat <<'END' && echo ok | node\nnotes\nEND",
+    );
+    expect(chained.scriptPayloads).toEqual([]);
+  });
+
   it.each([
     'wc -c < ~/.ssh/example-config',
     'wc -c 0< "$HOME/.ssh/example-config"',
@@ -345,6 +367,41 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     } finally {
       home.mockRestore();
     }
+  });
+
+  it.each(['/Users/Fixture Profile', '/Users/示例用户'])(
+    'checks credential arguments in a POSIX profile: %s',
+    async (profile) => {
+      const home = vi.spyOn(os, 'homedir').mockReturnValue(profile);
+      const protectedFile = profile + '/.ssh/test-config';
+      const ordinaryFile = profile + '/notes.txt';
+      try {
+        for (const command of [
+          `zip archive.zip '${protectedFile}'`,
+          `git diff --no-index -- '${protectedFile}' '${ordinaryFile}'`,
+        ]) {
+          expect(await review(command)).toEqual({
+            shouldReview: true,
+            reason: 'protected_path',
+          });
+        }
+        expect(
+          await review(`git diff --no-index -- '${ordinaryFile}' ./notes.txt`),
+        ).toEqual({ shouldReview: false, reason: 'no_match' });
+      } finally {
+        home.mockRestore();
+      }
+    },
+  );
+
+  it('keeps a decoded POSIX path intact after an option prefix', async () => {
+    const file = '/Users/示例用户/Fixture Profile/marker.txt';
+    expect(
+      await review(`node -e 'void 0' 'source=@${file}'`, {
+        explicitAllow: true,
+        isProtectedWritePath: (candidate) => candidate === file,
+      }),
+    ).toEqual({ shouldReview: true, reason: 'protected_path' });
   });
 
   it.each(['rg marker ~/.ssh', 'cat ~/.git-credentials'])(

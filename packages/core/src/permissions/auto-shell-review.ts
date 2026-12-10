@@ -659,6 +659,26 @@ function walkAstForCommands(
     }
   }
 
+  if (node.type === 'heredoc_redirect') {
+    // A pipeline in the right field belongs to a following conditional.
+    const right = node.childForFieldName('right');
+    const pipeline = node.namedChildren.find(
+      (child) => child.type === 'pipeline' && child.id !== right?.id,
+    );
+    const payload = node.namedChildren.find(
+      (child) => child.type === 'heredoc_body',
+    )?.text;
+    if (pipeline && payload?.trim()) {
+      const names = new Set<string>();
+      collectStageExecutableNames(pipeline, names);
+      if ([...names].some((name) => SHELL_INTERPRETERS.has(name))) {
+        nestedScripts.push(payload);
+      } else if ([...names].some((name) => SCRIPT_INTERPRETERS.has(name))) {
+        scriptPayloads.push(payload);
+      }
+    }
+  }
+
   if (node.type === 'redirected_statement') {
     const body = node.childForFieldName('body');
     if (body?.type === 'command') {
@@ -1156,11 +1176,13 @@ function containsProtectedPathFragment(
   const sanitized = text.replace(/\b[a-zA-Z][a-zA-Z0-9+.-]*:\/\//g, ' ');
   const candidates: string[] =
     sanitized.match(
-      /[A-Za-z]:[\\/][A-Za-z0-9_./\\~${}-]*|[A-Za-z0-9_./~${}-]+/g,
+      /[A-Za-z]:[\\/][\p{L}\p{M}\p{N}_./\\~${}-]*|[\p{L}\p{M}\p{N}_./~${}-]+/gu,
     ) ?? [];
-  // Decoded arguments and redirect targets can contain spaces in a drive path.
-  const windowsPath = text.match(/^(?:[^=\s]+=|@)?([A-Za-z]:[\\/].*)$/)?.[1];
-  if (windowsPath) candidates.unshift(windowsPath);
+  // Preserve the full decoded path, including spaces in directory names.
+  const target = text.replace(/^(?:[\w.-]+=)?@?/, '');
+  if (/^(?:[A-Za-z]:[\\/]|\.{0,2}\/|~\/|\$(?:HOME|\{HOME\})\/)/.test(target)) {
+    candidates.unshift(target);
+  }
   for (const candidate of candidates) {
     const expanded = expandHomePrefix(candidate);
     const resolved = /^[A-Za-z]:[\\/]/.test(expanded)
@@ -1177,7 +1199,15 @@ function hasSensitiveCredentialAccess(
   head: ShellCommandHead,
   cwd: string,
 ): boolean {
+  const comparesFiles =
+    head.name === 'git' &&
+    head.args[0] === 'diff' &&
+    head.args.some(
+      (arg, index) =>
+        arg === '--no-index' && !head.args.slice(0, index).includes('--'),
+    );
   if (
+    !comparesFiles &&
     !CREDENTIAL_EXFIL_COMMANDS.has(head.name) &&
     !SCRIPT_INTERPRETERS.has(head.name)
   ) {

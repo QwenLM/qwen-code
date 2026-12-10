@@ -24,10 +24,12 @@ the classifier.
      tool-level `permissions.allow` rule applies. In a trusted workspace,
      tools from a server marked `trust: true` still go through the classifier
      even with that rule.
-   - Cross-agent and scheduling tools (`send_message`, `cron_create`,
-     `loop_wakeup`), MCP resource reads (`read_mcp_resource`), and worktree
-     removal (`exit_worktree`) go through the classifier when the tool's
-     default permission asks for approval and no explicit allow rule applies.
+   - Delegation and coordination (`create_sub_session`, `send_message`,
+     `request_shutdown`), scheduling (`cron_create`, `loop_wakeup`), workflow
+     runs (`workflow`), PR automation (`autofix_pr`), MCP resource reads
+     (`read_mcp_resource`), and worktree removal (`exit_worktree`) go through
+     the classifier when the tool asks for approval and no explicit allow
+     rule applies.
    - Writes targeting protected configuration, instruction, or persistence
      surfaces (`AGENTS.md`, `QWEN.md`, `QWEN.local.md`, configured context
      filenames, `.git/`, `.husky/`, `.vscode/`, `.idea/`, `.mcp.json`, `.npmrc`,
@@ -46,6 +48,9 @@ the classifier.
    quotes, comments, and data heredocs). By default, only commands recognized
    as read-only can skip the classifier. Project scripts such as `npm test`
    go through review unless a matching explicit permission allows them.
+   A compound command can retain that permission when each other segment
+   is explicitly allowed or recognized as read-only. Commands and redirections
+   on a heredoc header still count toward the read-only decision.
    The following conditions can require review for an otherwise allowed call.
    - Writes, redirections (including `$HOME`/`${HOME}`), `git config` writes,
      heredocs/herestrings, or interpreter/archive commands targeting protected

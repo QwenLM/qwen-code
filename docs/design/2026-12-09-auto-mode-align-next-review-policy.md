@@ -44,14 +44,16 @@ Apply Qwen Code Next's risk checks and routine non-shell fast path in Core and W
 - **Review presets**: matches Next's `autoModeReviewPresets.defaults.json` (31 system/deletion/permission commands, `mkfs.*`, 8 git subcommands, and `find -delete` with proper option-value skipping).
 - **Parse failures** require review even under an explicit allow. `permissions.autoMode.classifyAllShell: true` also sends otherwise allowed Shell calls to review.
 
+The read-only check evaluates commands and redirections on the heredoc header line. The risk check inspects the body when a pipeline sends it to an interpreter. Path checks preserve decoded names with spaces or Unicode characters and include file operands of `git diff --no-index`.
+
 ### 2. Explicit Allow Provenance
 
-`PermissionManager.hasMatchingAllowRule(ctx)` supplies `pmExplicitAllow` to `shouldRequireAutoModeReviewForAllow`. An explicit allow can skip model-flagged risk and non-dangerous presets. A default allow also requires a positive read-only result from the AST check for the command as submitted. Partitioned data-sink heredocs require a tool-wide allow rule, matching `PermissionManager.evaluate()`.
+`PermissionManager.hasMatchingAllowRule(ctx)` supplies `pmExplicitAllow` to `shouldRequireAutoModeReviewForAllow`. An explicit allow can skip model-flagged risk and non-dangerous presets. An allowed compound command retains explicit authorization when at least one segment has an allow rule and every unmatched segment is confirmed read-only. A default allow also requires a positive read-only result from the AST check for the command as submitted. Partitioned data-sink heredocs require a tool-wide allow rule, matching `PermissionManager.evaluate()`.
 
 ### 3. Non-Shell Fast-Path, Preserved Core Guards & Protected Paths (`autoMode.ts`)
 
 - In `evaluateAutoMode`:
-  1. Non-shell tools → if `pmForcedAsk`, return `{ via: 'fallback', reason: 'ask_rule' }`; if an edit/write/notebook tool targets outside the workspace, return `{ via: 'fallback', reason: 'external_write' }`. Otherwise auto-allow via `{ via: 'fast-path:non-shell' }` unless `forceReview` (`invocation.requiresAutoReviewOnAllow?.() === true`), the call is an MCP tool (`mcp__*` or `ctx.mcpIdentity`), the tool is `send_message`, `cron_create`, `loop_wakeup`, `read_mcp_resource`, or `exit_worktree`, or an edit/write/notebook tool targets `isAutoModeProtectedWritePath`.
+  1. Non-shell tools with `pmForcedAsk` use `ask_rule` fallback, and edit/write/notebook calls outside the workspace use `external_write` fallback. Other calls take `fast-path:non-shell` unless the invocation requires review, the call is an MCP tool (`mcp__*` or `ctx.mcpIdentity`), the tool is `send_message`, `cron_create`, `loop_wakeup`, `read_mcp_resource`, `exit_worktree`, `autofix_pr`, `create_sub_session`, `request_shutdown`, or `workflow`, or an edit/write/notebook tool targets `isAutoModeProtectedWritePath`.
   2. Pending Shell calls (`run_shell_command`, `monitor`) run the deterministic destructive-command and amend guards on executable command heads. The guards ignore inert text in quotes, comments, and data heredocs. Explicit `ask` rules and a working directory outside the workspace use manual confirmation.
   3. Otherwise check `skipClassifierReason` and invoke `classifyAction`.
 - Protected write paths (`isAutoModeProtectedWritePath`):

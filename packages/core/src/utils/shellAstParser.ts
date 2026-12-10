@@ -1068,6 +1068,22 @@ function evaluateRedirectionSafety(node: SyntaxNode): ShellCommandSafety {
   for (const redirect of node.namedChildren) {
     if (!redirect.type.endsWith('_redirect')) continue;
     result = mergeSafety(result, evaluateSubstitutions(redirect));
+    if (redirect.type === 'heredoc_redirect') {
+      // Tree-sitter attaches the rest of the header line to the heredoc.
+      const headerStatements = redirect.namedChildren.filter(
+        (child) =>
+          !child.type.endsWith('_redirect') &&
+          !['heredoc_start', 'heredoc_body', 'heredoc_end', 'comment'].includes(
+            child.type,
+          ),
+      );
+      result = mergeSafety(
+        result,
+        evaluateRedirectionSafety(redirect),
+        ...headerStatements.map(evaluateStatementSafety),
+      );
+      continue;
+    }
     if (redirect.type !== 'file_redirect') continue;
     const operator = redirect.children.find(
       (child) => child.type !== 'file_descriptor',

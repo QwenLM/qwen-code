@@ -4997,7 +4997,7 @@ describe('PermissionManager.hasMatchingAllowRule', () => {
       cwd: '/repo',
     };
     expect(await denyOnlyPm.evaluate(echoCtx)).toBe('allow');
-    expect(denyOnlyPm.hasMatchingAllowRule(echoCtx)).toBe(false);
+    expect(await denyOnlyPm.hasMatchingAllowRule(echoCtx)).toBe(false);
 
     const allowPm = createPm({ allow: ['Bash(chmod *)'] });
     const chmodCtx: PermissionCheckContext = {
@@ -5006,26 +5006,30 @@ describe('PermissionManager.hasMatchingAllowRule', () => {
       cwd: '/repo',
     };
     expect(await allowPm.evaluate(chmodCtx)).toBe('allow');
-    expect(allowPm.hasMatchingAllowRule(chmodCtx)).toBe(true);
+    expect(await allowPm.hasMatchingAllowRule(chmodCtx)).toBe(true);
   });
 
-  it('requires every segment of a compound command to match an allow rule', () => {
-    const partialPm = createPm({ allow: ['Bash(echo *)'] });
-    expect(
-      partialPm.hasMatchingAllowRule({
+  it.each([
+    ['npm test && echo ok', 'allow', true],
+    ['npm test && npm test', 'allow', true],
+    ['npm run build && npm test', 'ask', false],
+    ['echo confirm && npm test', 'ask', false],
+    ['echo forbid && npm test', 'deny', false],
+  ])(
+    'retains explicit authorization only for an allowed compound command: %s',
+    async (command, permission, explicitAllow) => {
+      const pm = createPm({
+        allow: ['Bash(npm test)'],
+        ask: ['Bash(echo confirm)'],
+        deny: ['Bash(echo forbid)'],
+      });
+      const decision = await evaluatePermissionRules(pm, 'ask', {
         toolName: 'run_shell_command',
-        command: 'echo hi && ls',
+        command,
         cwd: '/repo',
-      }),
-    ).toBe(false);
-
-    const fullPm = createPm({ allow: ['Bash(echo *)', 'Bash(ls*)'] });
-    expect(
-      fullPm.hasMatchingAllowRule({
-        toolName: 'run_shell_command',
-        command: 'echo hi && ls -la',
-        cwd: '/repo',
-      }),
-    ).toBe(true);
-  });
+      });
+      expect(decision.finalPermission).toBe(permission);
+      expect(decision.pmExplicitAllow ?? false).toBe(explicitAllow);
+    },
+  );
 });

@@ -83,6 +83,10 @@ const NON_SHELL_REVIEW_TOOL_NAMES: ReadonlySet<string> = new Set<string>([
   ToolNames.LOOP_WAKEUP,
   ToolNames.READ_MCP_RESOURCE,
   ToolNames.EXIT_WORKTREE,
+  ToolNames.AUTOFIX_PR,
+  ToolNames.CREATE_SUB_SESSION,
+  ToolNames.REQUEST_SHUTDOWN,
+  ToolNames.WORKFLOW,
 ]);
 
 /**
