@@ -1460,5 +1460,64 @@ describe('useWorkspaceSessionLiveState', () => {
       expect(getLiveState).toHaveBeenCalledWith('/work/a');
       expect(getLiveState).toHaveBeenCalledWith('/work/b');
     });
+
+    it('invokes onCatalogVersionChange only after an accepted catalogVersion changes, not on initial load or steady ticks', async () => {
+      vi.useFakeTimers();
+      let revision = 1;
+      const getLiveState = vi.fn(async () => liveState(revision));
+      const client = {
+        getWorkspaceSessionLiveState: getLiveState,
+        listWorkspaceSessionsPage: vi.fn().mockResolvedValue({ sessions: [] }),
+        workspaceByCwd: vi.fn(() => ({
+          listWorkspaceSessionsPage: vi
+            .fn()
+            .mockResolvedValue({ sessions: [] }),
+          listSessionGroups: vi.fn().mockResolvedValue({
+            groups: [],
+            colorOptions: [],
+          }),
+        })),
+      } as unknown as DaemonClient;
+      const onCatalogVersionChange = vi.fn();
+
+      function Probe() {
+        useWorkspaceSessionLiveState(client, {
+          enabled: true,
+          workspaceCwds: ['/work/a'],
+          groupWorkspaceCwds: [],
+          onCatalogVersionChange,
+        });
+        return null;
+      }
+
+      await act(async () => {
+        root.render(<Probe />);
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+      // Steady tick with same revision does not notify.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(onCatalogVersionChange).not.toHaveBeenCalled();
+
+      // Advancing revision triggers reconcile and notifies once with the workspace cwd.
+      revision = 2;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(onCatalogVersionChange).toHaveBeenCalledTimes(1);
+      expect(onCatalogVersionChange).toHaveBeenCalledWith('/work/a');
+
+      // Subsequent steady ticks do not fire again.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(onCatalogVersionChange).toHaveBeenCalledTimes(1);
+    });
   });
 });

@@ -561,3 +561,126 @@ it('ignores ordinary checks after authentication rejection until explicit retry'
   await connection.check(true);
   expect(connection.getSnapshot()).toBe('available');
 });
+
+it('uses no-cache on /capabilities, sends If-None-Match on re-probes, and reuses cached capabilities on 304', async () => {
+  const native = vi
+    .fn()
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({
+          v: 1,
+          features: ['session_catalog_batch'],
+          workspaces: [{ id: 'p', cwd: '/repo', primary: true, trusted: true }],
+        }),
+        {
+          status: 200,
+          headers: {
+            'Content-Type': 'application/json',
+            ETag: 'W/"caps-v1"',
+            'Cache-Control': 'no-cache',
+          },
+        },
+      ),
+    )
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response(null, {
+        status: 304,
+        headers: { ETag: 'W/"caps-v1"', 'Cache-Control': 'no-cache' },
+      }),
+    );
+
+  const connection = connectionWith(native);
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('available');
+  expect(native.mock.calls[0]![1]?.cache).toBe('no-store');
+  expect(native.mock.calls[1]![1]?.cache).toBe('no-cache');
+  expect(
+    (native.mock.calls[1]![1]?.headers as Record<string, string>)?.[
+      'If-None-Match'
+    ],
+  ).toBeUndefined();
+
+  // Mutating the exposed recoveredCapabilities must not corrupt cached 304 replays.
+  connection.recoveredCapabilities?.features.push('caller-mutation');
+
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('available');
+  expect(native.mock.calls[2]![1]?.cache).toBe('no-store');
+  expect(native.mock.calls[3]![1]?.cache).toBe('no-cache');
+  expect(
+    (native.mock.calls[3]![1]?.headers as Record<string, string>)?.[
+      'If-None-Match'
+    ],
+  ).toBe('W/"caps-v1"');
+  expect(connection.recoveredCapabilities?.features).toEqual([
+    'session_catalog_batch',
+  ]);
+});
+
+it('clears cached /capabilities ETag on error or un-tagged 200 and rejects unsolicited 304', async () => {
+  const native = vi
+    .fn()
+    // 1. Prime ETag cache
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ v: 1, features: ['a'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json', ETag: '"e1"' },
+      }),
+    )
+    // 2. 401 clears validator
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(new Response('', { status: 401 }))
+    // 3. Explicit retry after 401 must not send stale If-None-Match; unsolicited 304 fails
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(new Response(null, { status: 304 }))
+    // 4. Subsequent 200 without ETag succeeds and leaves cache empty
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ v: 1, features: ['b'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    )
+    .mockResolvedValueOnce(health())
+    .mockResolvedValueOnce(
+      new Response(JSON.stringify({ v: 1, features: ['c'] }), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json' },
+      }),
+    );
+
+  const connection = connectionWith(native);
+  await connection.check(true);
+  expect(connection.recoveredCapabilities?.features).toEqual(['a']);
+
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('auth-required');
+  expect(
+    (native.mock.calls[3]![1]?.headers as Record<string, string>)?.[
+      'If-None-Match'
+    ],
+  ).toBe('"e1"');
+
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('unavailable');
+  expect(
+    (native.mock.calls[5]![1]?.headers as Record<string, string>)?.[
+      'If-None-Match'
+    ],
+  ).toBeUndefined();
+
+  await connection.check(true);
+  expect(connection.getSnapshot()).toBe('available');
+  expect(connection.recoveredCapabilities?.features).toEqual(['b']);
+
+  await connection.check(true);
+  expect(
+    (native.mock.calls[9]![1]?.headers as Record<string, string>)?.[
+      'If-None-Match'
+    ],
+  ).toBeUndefined();
+  expect(connection.recoveredCapabilities?.features).toEqual(['c']);
+});

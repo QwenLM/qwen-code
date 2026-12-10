@@ -1,8 +1,11 @@
-import { Fragment, useEffect, useState, type ReactNode } from 'react';
+import { Fragment, useEffect, useRef, useState, type ReactNode } from 'react';
 import { ChevronDownIcon, ChevronRightIcon, SquarePenIcon } from 'lucide-react';
 import type {
   DaemonClient,
+  DaemonSessionCatalogError,
+  DaemonSessionCatalogPage,
   DaemonSessionListPage,
+  DaemonSessionListPageOptions,
   DaemonSessionSummary,
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
@@ -18,6 +21,9 @@ import {
 import styles from './WebShellSidebar.module.css';
 
 const LIMIT = 20;
+const PAGE_SIZE = 50;
+export const RECENT_POLL_INTERVAL_MS = 10_000;
+export const RECENT_CATALOG_BATCH_MAX_WORKSPACES = 20;
 
 export interface RecentSessionEntry {
   session: DaemonSessionSummary;
@@ -67,17 +73,228 @@ async function readRecentPage(
   load: (cursor?: string) => Promise<DaemonSessionListPage>,
   workspaceCwd?: string,
   sortBy?: 'updatedAt' | 'lastUserPromptAt',
+  isDisposed?: () => boolean,
 ): Promise<RecentSessionEntry[]> {
   let cursor: string | undefined;
   const entries: RecentSessionEntry[] = [];
   do {
+    if (isDisposed?.()) return [];
     const page = await load(cursor);
+    if (isDisposed?.()) return [];
     entries.push(
       ...page.sessions.map((session) => ({ session, workspaceCwd })),
     );
-    cursor = page.nextCursor;
+    const nextCursor = page.nextCursor;
+    cursor = nextCursor && nextCursor !== cursor ? nextCursor : undefined;
   } while (cursor && sortRecentSessions(entries, sortBy).length < LIMIT);
   return sortRecentSessions(entries, sortBy);
+}
+
+function isBatchCatalogUnsupportedError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const record = error as {
+    name?: unknown;
+    status?: unknown;
+    code?: unknown;
+    body?: unknown;
+  };
+  if (
+    record.name === 'DaemonCapabilityMissingError' ||
+    record.name === 'DaemonUnsupportedCapabilityError'
+  ) {
+    return true;
+  }
+  if (record.status === 404 || record.status === 405 || record.status === 501) {
+    return true;
+  }
+  const bodyCode =
+    record.body && typeof record.body === 'object'
+      ? (record.body as { code?: unknown }).code
+      : undefined;
+  return (record.code ?? bodyCode) === 'unsupported_capability';
+}
+
+function isBatchMemberTooLargeError(
+  error: DaemonSessionCatalogError['error'] | undefined,
+): boolean {
+  return (
+    error !== undefined &&
+    (error.status === 413 || error.code === 'catalog_response_too_large')
+  );
+}
+
+interface BatchWorkspaceState {
+  cwd: string;
+  cursor?: string;
+  entries: RecentSessionEntry[];
+  done: boolean;
+  failed: boolean;
+}
+
+async function readBatchedWorkspacePages(
+  client: DaemonClient,
+  cwds: readonly string[],
+  workspaceOptions: Omit<DaemonSessionListPageOptions, 'cursor' | 'liveOnly'>,
+  sortBy: 'updatedAt' | 'lastUserPromptAt' | undefined,
+  onBatchUnsupported: () => void,
+  readSingleWorkspace: (cwd: string) => Promise<RecentSessionEntry[]>,
+  isDisposed: () => boolean,
+): Promise<{ entries: RecentSessionEntry[]; failed: boolean }> {
+  const states: BatchWorkspaceState[] = cwds.map((cwd) => ({
+    cwd,
+    entries: [],
+    done: false,
+    failed: false,
+  }));
+  let batchUnsupported = false;
+
+  while (!batchUnsupported && !isDisposed()) {
+    const active = states.filter((state) => !state.done && !state.failed);
+    if (active.length === 0) break;
+
+    const chunks: BatchWorkspaceState[][] = [];
+    for (
+      let i = 0;
+      i < active.length;
+      i += RECENT_CATALOG_BATCH_MAX_WORKSPACES
+    ) {
+      chunks.push(active.slice(i, i + RECENT_CATALOG_BATCH_MAX_WORKSPACES));
+    }
+
+    await Promise.all(
+      chunks.map(async (chunk) => {
+        if (isDisposed()) return;
+        let members: Array<
+          DaemonSessionCatalogPage | DaemonSessionCatalogError
+        >;
+        try {
+          const result = await client.listSessionsCatalog({
+            workspaces: chunk.map((state) => ({
+              workspace: state.cwd,
+              ...(state.cursor ? { cursor: state.cursor } : {}),
+            })),
+            options: workspaceOptions,
+          });
+          if (isDisposed()) return;
+          if (!result || !Array.isArray(result.workspaces)) {
+            for (const state of chunk) {
+              state.failed = true;
+              state.done = true;
+            }
+            return;
+          }
+          members = result.workspaces;
+        } catch (error) {
+          if (isDisposed()) return;
+          if (isBatchCatalogUnsupportedError(error)) {
+            batchUnsupported = true;
+            onBatchUnsupported();
+            return;
+          }
+          for (const state of chunk) {
+            state.failed = true;
+            state.done = true;
+          }
+          return;
+        }
+
+        const bySelector = new Map<
+          string,
+          DaemonSessionCatalogPage | DaemonSessionCatalogError
+        >();
+        const byCwd = new Map<
+          string,
+          DaemonSessionCatalogPage | DaemonSessionCatalogError
+        >();
+        for (const member of members) {
+          if (!member || typeof member !== 'object') continue;
+          if (typeof member.workspace === 'string') {
+            bySelector.set(member.workspace, member);
+          }
+          if (typeof member.cwd === 'string' && member.cwd) {
+            byCwd.set(member.cwd, member);
+          }
+        }
+
+        const tooLargeStates: BatchWorkspaceState[] = [];
+        for (const state of chunk) {
+          const member = bySelector.get(state.cwd) ?? byCwd.get(state.cwd);
+          if (!member) {
+            state.failed = true;
+            state.done = true;
+            continue;
+          }
+          if ('error' in member) {
+            if (isBatchMemberTooLargeError(member.error)) {
+              tooLargeStates.push(state);
+            } else {
+              state.failed = true;
+              state.done = true;
+            }
+            continue;
+          }
+          if (!Array.isArray(member.sessions)) {
+            state.failed = true;
+            state.done = true;
+            continue;
+          }
+          state.entries.push(
+            ...member.sessions.map((session) => ({
+              session,
+              workspaceCwd: state.cwd,
+            })),
+          );
+          const nextCursor = member.nextCursor;
+          if (
+            !nextCursor ||
+            nextCursor === state.cursor ||
+            sortRecentSessions(state.entries, sortBy).length >= LIMIT
+          ) {
+            state.entries = sortRecentSessions(state.entries, sortBy);
+            state.done = true;
+          } else {
+            state.cursor = nextCursor;
+          }
+        }
+
+        if (tooLargeStates.length > 0 && !isDisposed()) {
+          await Promise.all(
+            tooLargeStates.map(async (state) => {
+              state.entries = [];
+              state.cursor = undefined;
+              state.done = true;
+              try {
+                state.entries = await readSingleWorkspace(state.cwd);
+              } catch {
+                state.failed = true;
+              }
+            }),
+          );
+        }
+      }),
+    );
+  }
+
+  if (batchUnsupported && !isDisposed()) {
+    const remaining = states.filter((state) => !state.done);
+    await Promise.all(
+      remaining.map(async (state) => {
+        state.entries = [];
+        state.cursor = undefined;
+        state.done = true;
+        try {
+          state.entries = await readSingleWorkspace(state.cwd);
+        } catch {
+          state.failed = true;
+        }
+      }),
+    );
+  }
+
+  return {
+    entries: states.flatMap((state) => state.entries),
+    failed: states.some((state) => state.failed),
+  };
 }
 
 interface RecentSessionsProps {
@@ -87,6 +304,8 @@ interface RecentSessionsProps {
   includeStandalone: boolean;
   sourceMetadataEnabled: boolean;
   organizationEnabled: boolean;
+  batchCatalogEnabled?: boolean;
+  pollIntervalMs?: number;
   currentSessionId?: string;
   refreshKey: number;
   refreshPaused?: boolean;
@@ -103,6 +322,8 @@ export function RecentSessions({
   includeStandalone,
   sourceMetadataEnabled,
   organizationEnabled,
+  batchCatalogEnabled = false,
+  pollIntervalMs,
   currentSessionId,
   refreshKey,
   refreshPaused = false,
@@ -122,6 +343,10 @@ export function RecentSessions({
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
+  const batchUnsupportedClientRef = useRef<DaemonClient | undefined>(undefined);
+  if (!batchCatalogEnabled && batchUnsupportedClientRef.current === client) {
+    batchUnsupportedClientRef.current = undefined;
+  }
   const workspaceKey = JSON.stringify(
     workspaces.filter((ws) => ws.trusted).map((ws) => ws.cwd),
   );
@@ -146,67 +371,166 @@ export function RecentSessions({
   useEffect(() => {
     if (!expanded || refreshPaused) return;
     let disposed = false;
-    let timer: ReturnType<typeof setTimeout>;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    let inFlight = false;
+    let pendingVisibleReload = false;
+    const effectivePollIntervalMs =
+      pollIntervalMs !== undefined &&
+      Number.isFinite(pollIntervalMs) &&
+      pollIntervalMs > 0
+        ? pollIntervalMs
+        : RECENT_POLL_INTERVAL_MS;
+    const isHidden = () => typeof document !== 'undefined' && document.hidden;
+    const clearTimer = () => {
+      if (timer !== undefined) {
+        clearTimeout(timer);
+        timer = undefined;
+      }
+    };
+    const scheduleNextPoll = () => {
+      clearTimer();
+      if (disposed || isHidden()) return;
+      timer = setTimeout(() => {
+        timer = undefined;
+        if (!disposed && !isHidden()) {
+          void load();
+        }
+      }, effectivePollIntervalMs);
+    };
     const load = async () => {
-      const cwds: string[] = JSON.parse(workspaceKey);
-      const requests = cwds.map((cwd) =>
-        readRecentPage(
-          (cursor) =>
-            client.listWorkspaceSessionsPage(cwd, {
-              archiveState: 'active',
-              ...(sortBy !== undefined ? { sortBy } : {}),
-              ...(organizationEnabled
-                ? { view: 'organized' as const, group: 'all' }
-                : {}),
-              pageSize: 50,
-              cursor,
-              ...(sourceMetadataEnabled ? { sourceType: 'default' } : {}),
-            }),
-          cwd,
-          sortBy,
-        ),
-      );
-      if (includeStandalone)
-        requests.push(
+      clearTimer();
+      inFlight = true;
+      try {
+        const cwds: string[] = JSON.parse(workspaceKey);
+        const workspaceOptions = {
+          archiveState: 'active' as const,
+          ...(sortBy !== undefined ? { sortBy } : {}),
+          ...(organizationEnabled
+            ? { view: 'organized' as const, group: 'all' }
+            : {}),
+          pageSize: PAGE_SIZE,
+          ...(sourceMetadataEnabled ? { sourceType: 'default' } : {}),
+        };
+        const readSingleWorkspace = (cwd: string) =>
+          readRecentPage(
+            (cursor) =>
+              client.listWorkspaceSessionsPage(cwd, {
+                ...workspaceOptions,
+                cursor,
+              }),
+            cwd,
+            sortBy,
+            () => disposed,
+          );
+        const readStandalone = () =>
           readRecentPage(
             (cursor) =>
               client.listStandaloneSessionsPage({
                 archiveState: 'active',
                 ...(sortBy !== undefined ? { sortBy } : {}),
-                pageSize: 50,
+                pageSize: PAGE_SIZE,
                 cursor,
               }),
             undefined,
             sortBy,
-          ),
-        );
-      const results = await Promise.allSettled(requests);
-      if (disposed) return;
-      setEntries(
-        sortRecentSessions(
-          results.flatMap((result) =>
+            () => disposed,
+          );
+
+        const useBatch =
+          batchCatalogEnabled &&
+          cwds.length > 1 &&
+          batchUnsupportedClientRef.current !== client &&
+          typeof client.listSessionsCatalog === 'function';
+
+        let allEntries: RecentSessionEntry[];
+        let anyFailed: boolean;
+
+        if (useBatch) {
+          const [batchResult, standaloneResult] = await Promise.all([
+            readBatchedWorkspacePages(
+              client,
+              cwds,
+              workspaceOptions,
+              sortBy,
+              () => {
+                batchUnsupportedClientRef.current = client;
+              },
+              readSingleWorkspace,
+              () => disposed,
+            ),
+            includeStandalone
+              ? readStandalone().then(
+                  (value) => ({ status: 'fulfilled' as const, value }),
+                  (reason) => ({ status: 'rejected' as const, reason }),
+                )
+              : Promise.resolve(undefined),
+          ]);
+          allEntries = [
+            ...batchResult.entries,
+            ...(standaloneResult?.status === 'fulfilled'
+              ? standaloneResult.value
+              : []),
+          ];
+          anyFailed =
+            batchResult.failed || standaloneResult?.status === 'rejected';
+        } else {
+          const requests = cwds.map((cwd) => readSingleWorkspace(cwd));
+          if (includeStandalone) requests.push(readStandalone());
+          const results = await Promise.allSettled(requests);
+          allEntries = results.flatMap((result) =>
             result.status === 'fulfilled' ? result.value : [],
-          ),
-          sortBy,
-        ),
-      );
-      setFailed(results.some((result) => result.status === 'rejected'));
-      setLoading(false);
-      timer = setTimeout(() => {
-        void load();
-      }, 10_000);
+          );
+          anyFailed = results.some((result) => result.status === 'rejected');
+        }
+        if (disposed) return;
+        setEntries(sortRecentSessions(allEntries, sortBy));
+        setFailed(anyFailed);
+        setLoading(false);
+      } finally {
+        inFlight = false;
+        if (!disposed) {
+          if (pendingVisibleReload && !isHidden()) {
+            pendingVisibleReload = false;
+            void load();
+          } else {
+            scheduleNextPoll();
+          }
+        }
+      }
     };
-    void load();
+    const onVisibilityChange = () => {
+      if (disposed) return;
+      if (isHidden()) {
+        clearTimer();
+        return;
+      }
+      if (inFlight) {
+        pendingVisibleReload = true;
+        return;
+      }
+      void load();
+    };
+    if (typeof document !== 'undefined') {
+      document.addEventListener('visibilitychange', onVisibilityChange);
+    }
+    if (!isHidden()) {
+      void load();
+    }
     return () => {
       disposed = true;
-      clearTimeout(timer);
+      clearTimer();
+      if (typeof document !== 'undefined') {
+        document.removeEventListener('visibilitychange', onVisibilityChange);
+      }
     };
   }, [
+    batchCatalogEnabled,
     client,
     workspaceKey,
     includeStandalone,
     sourceMetadataEnabled,
     organizationEnabled,
+    pollIntervalMs,
     sortBy,
     expanded,
     refreshPaused,

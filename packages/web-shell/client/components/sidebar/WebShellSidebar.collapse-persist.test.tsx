@@ -3866,4 +3866,97 @@ describe('Recent sessions shared rows', () => {
     expect(archiveFor('Idle recent').disabled).toBe(false);
     expect(archiveFor('Background recent').disabled).toBe(true);
   });
+
+  it('wires session_catalog_batch and live-state catalogVersion updates into RecentSessions', async () => {
+    vi.useFakeTimers();
+    try {
+      enableRecentSessions();
+      const features = [
+        'session_organization',
+        'session_archive',
+        'workspace_qualified_rest_core',
+        'session_catalog_batch',
+        'workspace_session_live_state',
+      ];
+      const workspaces = [
+        { id: 'ws-a', cwd: '/tmp/project', primary: true, trusted: true },
+        { id: 'ws-b', cwd: '/tmp/other', primary: false, trusted: true },
+      ];
+      connection.capabilities = { v: 1, features, workspaces };
+      workspace.capabilities = { v: 1, features, workspaces };
+
+      let revision = 1;
+      const listSessionsCatalog = vi.fn().mockImplementation(async () => ({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/tmp/project',
+            cwd: '/tmp/project',
+            sessions: [
+              makeSession(revision === 1 ? 'rev1-session' : 'rev2-session', {
+                displayName: revision === 1 ? 'Rev 1 session' : 'Rev 2 session',
+              }),
+            ],
+          },
+          {
+            workspace: '/tmp/other',
+            cwd: '/tmp/other',
+            sessions: [],
+          },
+        ],
+      }));
+      const getWorkspaceSessionLiveState = vi
+        .fn()
+        .mockImplementation(async () => ({
+          v: 1,
+          catalogVersion: { generation: 'gen-1', revision },
+          sessions: [],
+        }));
+      (workspace.client as unknown as Record<string, unknown>)[
+        'listSessionsCatalog'
+      ] = listSessionsCatalog;
+      (workspace.client as unknown as Record<string, unknown>)[
+        'getWorkspaceSessionLiveState'
+      ] = getWorkspaceSessionLiveState;
+      workspace.client.listWorkspaceSessionsPage.mockClear();
+
+      renderSidebar();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+      expect(workspace.client.listWorkspaceSessionsPage).not.toHaveBeenCalled();
+      expect(
+        container.querySelector('[data-testid="recent-sessions"]')?.textContent,
+      ).toContain('Rev 1 session');
+
+      // Idle 15s tick must NOT re-poll RecentSessions (60s idle cadence when live-state covers workspaces).
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(15_000);
+      });
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+      // Bumping catalogVersion triggers an immediate RecentSessions refresh without waiting 60s.
+      revision = 2;
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(12_000);
+      });
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+      expect(
+        container.querySelector('[data-testid="recent-sessions"]')?.textContent,
+      ).toContain('Rev 2 session');
+    } finally {
+      delete (workspace.client as unknown as Record<string, unknown>)[
+        'listSessionsCatalog'
+      ];
+      delete (workspace.client as unknown as Record<string, unknown>)[
+        'getWorkspaceSessionLiveState'
+      ];
+      vi.useRealTimers();
+    }
+  });
 });

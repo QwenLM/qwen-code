@@ -52,6 +52,7 @@ interface WorkspaceSessionLiveStateOptions {
   pollIntervalMs?: number;
   workspaceCwds: readonly string[];
   groupWorkspaceCwds: readonly string[];
+  onCatalogVersionChange?: (workspaceCwd: string) => void;
 }
 
 interface ActivePollContext {
@@ -109,6 +110,7 @@ export function useWorkspaceSessionLiveState(
     pollIntervalMs: configuredPollIntervalMs,
     workspaceCwds,
     groupWorkspaceCwds,
+    onCatalogVersionChange,
   }: WorkspaceSessionLiveStateOptions,
 ): ReadonlyMap<string, DaemonSessionGroupCatalog> {
   const available = useDaemonAvailability() === 'available';
@@ -117,6 +119,8 @@ export function useWorkspaceSessionLiveState(
   availableRef.current = available;
   const batchEnabledRef = useRef(batchEnabled);
   batchEnabledRef.current = batchEnabled;
+  const onCatalogVersionChangeRef = useRef(onCatalogVersionChange);
+  onCatalogVersionChangeRef.current = onCatalogVersionChange;
   const catalogStore = useMemo(() => getSessionCatalogStore(client), [client]);
   const pollIntervalMs = resolveSessionLiveStatePollInterval(
     configuredPollIntervalMs,
@@ -290,10 +294,17 @@ export function useWorkspaceSessionLiveState(
           liveB.sessions,
           liveB.requestStartedAt,
         );
+        const previousAcceptedVersion = state.acceptedVersion;
         state.acceptedVersion = liveB.catalogVersion;
         state.reconcileRequested = false;
         state.invalidationRequested = false;
         publishGroups(state.workspaceCwd, groups);
+        if (
+          previousAcceptedVersion !== undefined &&
+          !versionsEqual(previousAcceptedVersion, liveB.catalogVersion)
+        ) {
+          onCatalogVersionChangeRef.current?.(state.workspaceCwd);
+        }
         return;
       }
       if (allowTrailing) await reconcile(state, liveB, false);

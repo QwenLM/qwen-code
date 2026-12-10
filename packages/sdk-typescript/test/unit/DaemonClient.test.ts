@@ -14407,4 +14407,250 @@ describe('message group deletion', () => {
       groupIds: ['group'],
     });
   });
+
+  describe('conditional GET ETag / 304 caching', () => {
+    it('sends If-None-Match and reuses cloned payloads on 304 for /capabilities, /workspace/:ws/sessions, and /workspaces/:ws/sessions', async () => {
+      const capsPayload = {
+        v: 1,
+        features: ['session_catalog_batch', 'workspace_qualified_rest_core'],
+      };
+      const wsPage = {
+        sessions: [{ sessionId: 's1', workspaceCwd: '/work/a' }],
+      };
+      const qualifiedPage = {
+        sessions: [{ sessionId: 's2', workspaceCwd: '/work/a' }],
+      };
+      const { fetch, calls } = recordingFetch((req) => {
+        const inm = req.headers['if-none-match'];
+        if (req.url === 'http://daemon/capabilities') {
+          if (inm === 'W/"caps-1"') {
+            return new Response(null, {
+              status: 304,
+              headers: { ETag: 'W/"caps-1"' },
+            });
+          }
+          return new Response(JSON.stringify(capsPayload), {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              ETag: 'W/"caps-1"',
+            },
+          });
+        }
+        if (req.url.startsWith('http://daemon/workspace/')) {
+          if (inm === 'W/"ws-1"') {
+            return new Response(null, {
+              status: 304,
+              headers: { ETag: 'W/"ws-1"' },
+            });
+          }
+          return new Response(JSON.stringify(wsPage), {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              ETag: 'W/"ws-1"',
+            },
+          });
+        }
+        if (req.url.startsWith('http://daemon/workspaces/')) {
+          if (inm === 'W/"q-1"') {
+            return new Response(null, {
+              status: 304,
+              headers: { ETag: 'W/"q-1"' },
+            });
+          }
+          return new Response(JSON.stringify(qualifiedPage), {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json',
+              ETag: 'W/"q-1"',
+            },
+          });
+        }
+        return jsonResponse(404, { error: 'not found' });
+      });
+
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+
+      const firstCaps = await client.capabilities();
+      firstCaps.features.push('mutated-by-caller');
+      const secondCaps = await client.capabilities();
+      expect(secondCaps).toEqual(capsPayload);
+      expect(calls[0]!.headers['if-none-match']).toBeUndefined();
+      expect(calls[1]!.headers['if-none-match']).toBe('W/"caps-1"');
+
+      const firstWs = await client.listWorkspaceSessionsPage('/work/a');
+      firstWs.sessions.push({
+        sessionId: 'mutated',
+        workspaceCwd: '/work/a',
+      });
+      const secondWs = await client.listWorkspaceSessionsPage('/work/a');
+      expect(secondWs).toEqual(wsPage);
+      expect(calls[2]!.headers['if-none-match']).toBeUndefined();
+      expect(calls[3]!.headers['if-none-match']).toBe('W/"ws-1"');
+
+      const firstQualified = await client
+        .workspaceByCwd('/work/a')
+        .listWorkspaceSessionsPage();
+      const secondQualified = await client
+        .workspaceByCwd('/work/a')
+        .listWorkspaceSessionsPage();
+      expect(firstQualified).toEqual(qualifiedPage);
+      expect(secondQualified).toEqual(qualifiedPage);
+      expect(calls[4]!.headers['if-none-match']).toBeUndefined();
+      expect(calls[5]!.headers['if-none-match']).toBe('W/"q-1"');
+    });
+
+    it('updates cache on 200 with new ETag, drops cache when ETag disappears or on error, and rejects unsolicited 304', async () => {
+      let step = 0;
+      const { fetch, calls } = recordingFetch(() => {
+        step += 1;
+        if (step === 1) {
+          return new Response(JSON.stringify({ v: 1, features: ['a'] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', ETag: '"e1"' },
+          });
+        }
+        if (step === 2) {
+          return new Response(JSON.stringify({ v: 1, features: ['a', 'b'] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', ETag: '"e2"' },
+          });
+        }
+        if (step === 3) {
+          return new Response(null, { status: 304 });
+        }
+        if (step === 4) {
+          return new Response(JSON.stringify({ v: 1, features: ['c'] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json' },
+          });
+        }
+        if (step === 5) {
+          return new Response(null, { status: 304 });
+        }
+        if (step === 6) {
+          return new Response(JSON.stringify({ v: 1, features: ['d'] }), {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', ETag: '"e3"' },
+          });
+        }
+        if (step === 7) {
+          return jsonResponse(503, { error: 'busy' });
+        }
+        return new Response(JSON.stringify({ v: 1, features: ['e'] }), {
+          status: 200,
+          headers: { 'Content-Type': 'application/json', ETag: '"e4"' },
+        });
+      });
+
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      expect((await client.capabilities()).features).toEqual(['a']);
+      expect((await client.capabilities()).features).toEqual(['a', 'b']);
+      expect(calls[1]!.headers['if-none-match']).toBe('"e1"');
+
+      expect((await client.capabilities()).features).toEqual(['a', 'b']);
+      expect(calls[2]!.headers['if-none-match']).toBe('"e2"');
+
+      // 200 without ETag clears the retained validator.
+      expect((await client.capabilities()).features).toEqual(['c']);
+      // An unsolicited 304 without a cached validator must fail with DaemonHttpError.
+      await expect(client.capabilities()).rejects.toMatchObject({
+        status: 304,
+      });
+      expect(calls[4]!.headers['if-none-match']).toBeUndefined();
+
+      // A 503 clears the retained validator and preserves error semantics.
+      expect((await client.capabilities()).features).toEqual(['d']);
+      await expect(client.capabilities()).rejects.toMatchObject({
+        status: 503,
+      });
+      expect(calls[6]!.headers['if-none-match']).toBe('"e3"');
+      expect((await client.capabilities()).features).toEqual(['e']);
+      expect(calls[7]!.headers['if-none-match']).toBeUndefined();
+    });
+
+    it('evicts the least-recently-used ETag entry beyond the 64-entry bound and keeps recently touched 304 entries', async () => {
+      const { fetch, calls } = recordingFetch((req) => {
+        const key = decodeURIComponent(req.url);
+        const tag = `W/"${key}"`;
+        if (req.headers['if-none-match'] === tag) {
+          return new Response(null, { status: 304 });
+        }
+        return new Response(
+          JSON.stringify({ sessions: [{ sessionId: key, workspaceCwd: key }] }),
+          {
+            status: 200,
+            headers: { 'Content-Type': 'application/json', ETag: tag },
+          },
+        );
+      });
+
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      for (let i = 0; i < 64; i++) {
+        await client.listWorkspaceSessionsPage(`/ws-${i}`);
+      }
+      // Touch /ws-0 via a 304 hit so /ws-1 becomes the least-recently-used entry.
+      await client.listWorkspaceSessionsPage('/ws-0');
+      expect(calls.at(-1)!.headers['if-none-match']).toBeDefined();
+
+      // Inserting the 65th unique key must evict /ws-1, not /ws-0.
+      await client.listWorkspaceSessionsPage('/ws-64');
+
+      await client.listWorkspaceSessionsPage('/ws-1');
+      expect(calls.at(-1)!.headers['if-none-match']).toBeUndefined();
+
+      await client.listWorkspaceSessionsPage('/ws-0');
+      expect(calls.at(-1)!.headers['if-none-match']).toBeDefined();
+    });
+
+    it('reuses cached /capabilities ETag on 304 in attachment capability preflight', async () => {
+      const { fetch, calls } = recordingFetch((req) => {
+        if (req.url === 'http://daemon/capabilities') {
+          if (req.headers['if-none-match'] === 'W/"cap-att"') {
+            return new Response(null, { status: 304 });
+          }
+          return new Response(
+            JSON.stringify({
+              v: 1,
+              features: [],
+            }),
+            {
+              status: 200,
+              headers: {
+                'Content-Type': 'application/json',
+                ETag: 'W/"cap-att"',
+              },
+            },
+          );
+        }
+        return jsonResponse(200, {
+          id: 'att-1',
+          name: 'large.bin',
+          mimeType: 'application/octet-stream',
+          size: 512 * 1024 + 1,
+          sha256: 'abc',
+        });
+      });
+
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      // Prime /capabilities ETag through capabilities().
+      await client.capabilities();
+      expect(calls[0]!.headers['if-none-match']).toBeUndefined();
+
+      // Attachment uploads >512 KiB preflight /capabilities via REST mode and reuse the shared ETag.
+      const largeBlob = new Blob([new Uint8Array(512 * 1024 + 1)]);
+      await client.uploadSessionAttachment(
+        's1',
+        largeBlob,
+        'large.bin',
+        'application/octet-stream',
+      );
+      const capabilityCalls = calls.filter(
+        (call) => call.url === 'http://daemon/capabilities',
+      );
+      expect(capabilityCalls).toHaveLength(2);
+      expect(capabilityCalls[1]!.headers['if-none-match']).toBe('W/"cap-att"');
+    });
+  });
 });

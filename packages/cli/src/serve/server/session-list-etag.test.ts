@@ -191,6 +191,7 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     const etag = initial.headers['etag'];
     expect(typeof etag).toBe('string');
     expect(etag).toMatch(/^W\/"sl-[0-9a-f]{24}"$/);
+    expect(initial.headers['cache-control']).toBe('private, no-cache');
     expect(initial.headers['content-encoding']).toBe('gzip');
     expect(listSpy).toHaveBeenCalledTimes(1);
 
@@ -199,12 +200,13 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     // and once settled the next conditional request must hit the pre-scan 304
     // short-circuit without entering PersistedSessionListCache.lookup at all.
     await new Promise((r) => setTimeout(r, 80));
-    await get(
+    const slowNotModified = await get(
       `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&sortBy=lastUserPromptAt&size=20`,
     )
       .set('Accept-Encoding', 'gzip')
       .set('If-None-Match', etag as string)
       .expect(304);
+    expect(slowNotModified.headers['cache-control']).toBe('private, no-cache');
     await new Promise((r) => setTimeout(r, 80));
     listSpy.mockClear();
     promptSpy.mockClear();
@@ -219,6 +221,7 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       .set('If-None-Match', etag as string)
       .expect(304);
     expect(notModified.headers['etag']).toBe(etag);
+    expect(notModified.headers['cache-control']).toBe('private, no-cache');
     expect(lookupSpy).not.toHaveBeenCalled();
     expect(listSpy).not.toHaveBeenCalled();
     expect(promptSpy).not.toHaveBeenCalled();
