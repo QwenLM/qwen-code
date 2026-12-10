@@ -88,26 +88,16 @@ test('context menus and unconfirmed Git input survive responsive placement @smok
     'true',
   );
   await expect(branchInput).toHaveCount(0);
+  await page.keyboard.press('Escape');
+  await expect(page.getByRole('radio')).toHaveCount(0);
   const workspace = page.getByRole('button', {
     name: 'Workspace',
     exact: true,
   });
   await expect(workspace).toHaveAttribute('aria-expanded', 'false');
-  // Switching directly from Git to Workspace without Escape must close Git
-  // and open Workspace exclusively.
   await workspace.tap();
-  await expect(page.getByRole('radio')).toHaveCount(0);
+  await expect(page.locator('[data-web-shell-workspace-sheet]')).toBeVisible();
   await expect(page.getByRole('menu')).toBeVisible();
-  for (const width of [390, 528]) {
-    await page.setViewportSize({ width, height: 844 });
-    await expect(actions).toHaveAttribute(
-      'data-mobile-layout',
-      width === 390 ? 'narrow' : 'medium',
-    );
-    await expect(page.getByRole('menu')).toBeVisible();
-    await expect(page.getByRole('menuitemradio')).toHaveCount(2);
-  }
-  await page.getByRole('menuitem', { name: 'New workspace' }).tap();
   const scratchItem = page.getByRole('menuitem', {
     name: 'Start from scratch',
   });
@@ -118,15 +108,12 @@ test('context menus and unconfirmed Git input survive responsive placement @smok
       'data-mobile-layout',
       width === 390 ? 'narrow' : 'medium',
     );
+    await expect(page.getByRole('menu')).toBeVisible();
+    await expect(page.getByRole('menuitemradio')).toHaveCount(2);
     await expect(scratchItem).toBeVisible();
   }
-  // Explicitly closing Workspace resets the nested submenu on the next open.
-  await page.keyboard.press('Escape');
   await page.keyboard.press('Escape');
   await expect(page.getByRole('menu')).toHaveCount(0);
-  await workspace.tap();
-  await expect(page.getByRole('menu')).toBeVisible();
-  await expect(scratchItem).toHaveCount(0);
 });
 
 test('narrow below-composer context buttons receive their first top-edge tap @smoke', async ({

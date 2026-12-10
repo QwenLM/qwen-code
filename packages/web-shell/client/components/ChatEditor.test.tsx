@@ -5871,6 +5871,89 @@ describe('ChatEditor model picker host content', () => {
     }
   });
 
+  it('hands off focus from an open mode bottom sheet when mode controls become disabled', () => {
+    const restoreMedia = mockCoarsePointerMedia();
+    try {
+      const baseProps = {
+        visibleToolbarActions: ['approvalMode', 'model'] as const,
+        currentMode: 'default',
+        availableModes: ['default', 'auto-edit'],
+        currentModel: 'qwen3.5-plus',
+        availableModels: [{ id: 'qwen3.5-plus', label: 'qwen3.5-plus' }],
+      };
+      const container = renderChatEditor({ ...baseProps });
+      act(() =>
+        container
+          .querySelector<HTMLButtonElement>('[data-web-shell-mode-button]')!
+          .click(),
+      );
+      const sheetOption = document.querySelector<HTMLButtonElement>(
+        '[data-web-shell-mode-sheet] button',
+      )!;
+      expect(sheetOption).not.toBeNull();
+      act(() => sheetOption.focus());
+      expect(document.activeElement).toBe(sheetOption);
+
+      rerenderChatEditor(container, {
+        ...baseProps,
+        modeControlsDisabled: true,
+      });
+      expect(document.querySelector('[data-web-shell-mode-sheet]')).toBeNull();
+      expect(document.activeElement).toBe(
+        container.querySelector('[data-web-shell-model-button]'),
+      );
+    } finally {
+      restoreMedia();
+    }
+  });
+
+  it('guards touch mousedown on the BranchPickerPopover trigger button without blocking mouse clicks', () => {
+    const FakeBranchPicker = ({ children }: { children: React.ReactNode }) => (
+      <>{children}</>
+    );
+    const container = renderChatEditor({
+      visibleToolbarActions: ['gitBranch'],
+      gitBranch: 'main',
+      composerIntegrations: {
+        BranchPickerPopover: FakeBranchPicker as unknown as NonNullable<
+          Parameters<typeof renderChatEditor>[0]
+        >['composerIntegrations'] extends { BranchPickerPopover?: infer T }
+          ? T
+          : never,
+      },
+    });
+    const branchBtn = container.querySelector<HTMLButtonElement>(
+      'button[aria-label*="main"]',
+    )!;
+    expect(branchBtn).not.toBeNull();
+
+    act(() => {
+      branchBtn.dispatchEvent(new Event('touchstart', { bubbles: true }));
+    });
+    const touchMouseDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      branchBtn.dispatchEvent(touchMouseDown);
+    });
+    expect(touchMouseDown.defaultPrevented).toBe(true);
+
+    const mousePointerDown = new MouseEvent('pointerdown', { bubbles: true });
+    Object.defineProperty(mousePointerDown, 'pointerType', { value: 'mouse' });
+    act(() => {
+      branchBtn.dispatchEvent(mousePointerDown);
+    });
+    const mouseDown = new MouseEvent('mousedown', {
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      branchBtn.dispatchEvent(mouseDown);
+    });
+    expect(mouseDown.defaultPrevented).toBe(false);
+  });
+
   it('omits below and inline context rows when contextChipPlacement is external', () => {
     const restoreMedia = mockCoarsePointerMedia();
     try {

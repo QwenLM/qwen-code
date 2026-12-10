@@ -2896,7 +2896,7 @@ export const ChatEditor = memo(
         // and an enabled trigger both keep their focus.
         if (!(active instanceof HTMLElement)) return;
         const inModeControl = active.closest(
-          '[data-web-shell-mode-popover], [data-web-shell-mode-button]',
+          '[data-web-shell-mode-popover], [data-web-shell-mode-sheet], [data-web-shell-mode-button]',
         );
         if (
           !modeControlGone ||
@@ -3560,6 +3560,7 @@ export const ChatEditor = memo(
               type="button"
               className={styles.gitBranchChipButton}
               aria-label={gitBranchAriaLabel(gitBranch, gitStatus, t)}
+              {...touchDownGuard}
             >
               <GitBranchIndicator
                 branch={gitBranch}

@@ -5,9 +5,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import postcss from 'postcss';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
+import {
+  MODEL_SHEET_QUERY,
+  TOUCH_COMPOSER_QUERY,
+} from '../hooks/useIsTouchComposer';
 import type {
   DaemonGitBranchesResult,
   DaemonGitRemotesResult,
@@ -6209,5 +6216,119 @@ describe('BranchPickerPopover remotes view', () => {
       release?.({ v: 1, workspaceCwd: '/repo', remotes: [] });
     });
     await flush();
+  });
+});
+
+describe('BranchPickerPopover mobile bottom sheet', () => {
+  it('renders a bottom sheet on coarse pointers without auto-focusing search and keeps autocapitalize/autocorrect off', async () => {
+    const sheetContainer = document.createElement('div');
+    document.body.appendChild(sheetContainer);
+    const sheetRoot = createRoot(sheetContainer);
+    workspaceGitBranches.mockResolvedValue({
+      v: 1,
+      workspaceCwd: '/repo',
+      available: true,
+      head: 'main',
+      detached: false,
+      local: [{ name: 'main', current: true, remote: false }],
+      remote: [],
+      tags: [],
+      recent: [],
+    });
+    workspaceGit.mockResolvedValue({
+      v: 2,
+      workspaceCwd: '/repo',
+      branch: 'main',
+      computedAt: 1,
+    });
+    const matchMediaSpy = vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query) =>
+        ({
+          matches:
+            query === MODEL_SHEET_QUERY || query === TOUCH_COMPOSER_QUERY,
+          media: query,
+          onchange: null,
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        }) as unknown as MediaQueryList,
+    );
+    try {
+      act(() => {
+        sheetRoot.render(
+          <I18nProvider language="en">
+            <BranchPickerPopover
+              open
+              onOpenChange={vi.fn()}
+              workspaceCwd="/repo"
+            >
+              <button type="button">main</button>
+            </BranchPickerPopover>
+          </I18nProvider>,
+        );
+      });
+      await flush();
+      await act(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 75));
+      });
+
+      const sheet = document.body.querySelector(
+        '[data-web-shell-branch-picker-sheet]',
+      );
+      expect(sheet).not.toBeNull();
+      expect(
+        document.body.querySelector('[data-slot="popover-content"]'),
+      ).toBeNull();
+
+      const search = sheet!.querySelector<HTMLInputElement>('input')!;
+      expect(search).not.toBeNull();
+      expect(document.activeElement).not.toBe(search);
+      expect(search.getAttribute('autocapitalize')).toBe('none');
+      expect(search.getAttribute('autocorrect')).toBe('off');
+      expect(search.getAttribute('spellcheck')).toBe('false');
+    } finally {
+      matchMediaSpy.mockRestore();
+      act(() => {
+        sheetRoot.unmount();
+      });
+      sheetContainer.remove();
+    }
+  });
+
+  it('pins >= 16px touch input sizing and 44px touch targets under TOUCH_COMPOSER_QUERY', () => {
+    const cssRoot = postcss.parse(
+      readFileSync(
+        resolve(__dirname, './BranchPickerPopover.module.css'),
+        'utf8',
+      ),
+    );
+    const touchRules: Array<{ selector: string; decls: string[] }> = [];
+    cssRoot.walkAtRules('media', (atRule) => {
+      if (atRule.params.replace(/\s+/g, ' ').trim() !== TOUCH_COMPOSER_QUERY) {
+        return;
+      }
+      atRule.walkRules((rule) => {
+        const decls: string[] = [];
+        rule.walkDecls((decl) => decls.push(`${decl.prop}: ${decl.value}`));
+        for (const selector of rule.selectors) {
+          touchRules.push({
+            selector: selector.replace(/\s+/g, ' ').trim(),
+            decls,
+          });
+        }
+      });
+    });
+
+    for (const cls of ['.searchInput', '.inlineInputField']) {
+      const rule = touchRules.find((entry) => entry.selector.includes(cls));
+      expect(rule?.decls).toContain('font-size: 16px');
+      expect(rule?.decls).toContain('min-height: 44px');
+    }
+    for (const cls of ['.item', '.actionItem', '.backButton']) {
+      const rule = touchRules.find((entry) => entry.selector.includes(cls));
+      expect(rule?.decls).toContain('min-height: 44px');
+    }
   });
 });

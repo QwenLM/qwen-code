@@ -7,6 +7,7 @@ import {
 } from 'react';
 import type { WebShellWorkspaceDirectoryPicker } from '../../customization';
 import { useI18n } from '../../i18n';
+import { isCoarsePointerDevice } from '../../hooks/useIsTouchComposer';
 import { getShadowAwareActiveElement } from '../../utils/dom';
 import { DialogShell } from './DialogShell';
 import { Button } from '../ui/button';
@@ -167,6 +168,9 @@ export function AddWorkspaceDialog({
   gitClone,
 }: AddWorkspaceDialogProps) {
   const { t } = useI18n();
+  const touchInputClass = isCoarsePointerDevice()
+    ? 'h-11 min-h-11 md:text-base'
+    : undefined;
   const [path, setPath] = useState(initialPath);
   const [displayName, setDisplayName] = useState('');
   const [error, setError] = useState<string | null>(null);
@@ -1148,6 +1152,7 @@ export function AddWorkspaceDialog({
                         ref={inputRef}
                         id="add-workspace-path"
                         type="text"
+                        className={touchInputClass}
                         placeholder={pathPlaceholder}
                         value={path}
                         onChange={(e) => {
@@ -1334,6 +1339,7 @@ export function AddWorkspaceDialog({
                     <Input
                       id="add-workspace-git-url"
                       type="text"
+                      className={touchInputClass}
                       placeholder={t('sidebar.gitCloneUrlPlaceholder')}
                       value={gitUrl}
                       onChange={(event) => {
@@ -1365,6 +1371,7 @@ export function AddWorkspaceDialog({
                         <Input
                           id="add-workspace-git-target"
                           type="text"
+                          className={touchInputClass}
                           placeholder={t('sidebar.gitCloneTargetPlaceholder')}
                           value={gitTarget}
                           onChange={(event) => {
@@ -1486,6 +1493,7 @@ export function AddWorkspaceDialog({
                   <Input
                     id="add-workspace-display-name"
                     type="text"
+                    className={touchInputClass}
                     value={displayName}
                     placeholder={
                       source === 'git'

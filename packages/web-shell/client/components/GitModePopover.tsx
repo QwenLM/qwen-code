@@ -429,12 +429,27 @@ export function GitModePopover({
       {mobileSheet ? (
         <Drawer
           open={open}
-          onOpenChange={handleOpenChange}
+          onOpenChange={(next) => {
+            if (next) setTooltipOpen(false);
+            handleOpenChange(next);
+          }}
           shouldScaleBackground={false}
         >
-          <DrawerTrigger ref={triggerRef} asChild>
-            {chipTrigger}
-          </DrawerTrigger>
+          <TooltipProvider delayDuration={300}>
+            <Tooltip open={!open && tooltipOpen} onOpenChange={setTooltipOpen}>
+              <TooltipTrigger asChild>
+                <DrawerTrigger ref={triggerRef} asChild>
+                  {chipTrigger}
+                </DrawerTrigger>
+              </TooltipTrigger>
+              <TooltipContent
+                side="top"
+                className="pointer-events-none [overflow-wrap:anywhere]"
+              >
+                {isBranch ? intent.name : branch}
+              </TooltipContent>
+            </Tooltip>
+          </TooltipProvider>
           <DrawerContent
             aria-describedby={undefined}
             data-web-shell-git-mode-sheet
@@ -443,7 +458,11 @@ export function GitModePopover({
             onOpenAutoFocus={(e) => e.preventDefault()}
             onCloseAutoFocus={(e) => {
               e.preventDefault();
-              triggerRef.current?.focus();
+              if (
+                triggerRef.current?.isConnected &&
+                !triggerRef.current.disabled
+              )
+                triggerRef.current.focus();
             }}
           >
             <DrawerTitle className="sr-only">{t('gitMode.title')}</DrawerTitle>

@@ -50,21 +50,24 @@
 
 - **审批模式（`ChatEditor.tsx` / `ChatEditor.module.css`）**：
   - 移除 `mobileSheet` 上的 `&& !modePopover` 排除条件。
-  - 审批模式抽屉使用独立标记 `data-web-shell-mode-sheet`（桌面仍保留 `[data-web-shell-mode-popover]`，且与模型抽屉 `[data-web-shell-model-sheet]` 互不干扰）。
+  - 审批模式抽屉使用独立标记 `data-web-shell-mode-sheet`（桌面仍保留 `[data-web-shell-mode-popover]`，且与模型抽屉 `[data-web-shell-model-sheet]` 互不干扰），并将 `[data-web-shell-mode-sheet]` 纳入 `ChatEditor` 模式禁用/卸载时的焦点交接查询。
   - 在审批模式抽屉中点选模式后立即关闭抽屉（不同于模型抽屉为调整推理强度而保持打开）。
   - 为 `[data-web-shell-mode-sheet]` 补齐粗指针 44 px 行高/按钮下限与标签换行规则。
 - **工作区选择器（`WorkspaceSelector.tsx` / `WorkspaceSelector.module.css`）**：
   - `menuItems` 支持结构化 `WorkspaceSelectorMenuItem[]`（同时在桌面端向后兼容既有 `ReactNode`，若外部调用方传入不透明的 Radix 菜单项则安全回退）。
-  - 移动端抽屉模式渲染 `DrawerContent[data-web-shell-workspace-sheet]`，列表保持 `role="menu"` 与 `role="menuitemradio"` 按钮，带底部安全区留白与自适应软键盘的滚动区；可选项达到 5 项及以上时展示搜索框（`type="search"`、16 px 字号、禁用自动大写与纠错、打开时不自动聚焦）；底部用扁平的「新建工作区」操作区（「从零开始 / 打开已有目录」）彻底替代 `DropdownMenuSub`。
+  - 移动端抽屉模式渲染 `DrawerContent[data-web-shell-workspace-sheet]`，列表保持 `role="menu"` 与 `role="menuitemradio"` 按钮，带底部安全区留白与自适应软键盘的滚动区；可选项达到 5 项及以上时展示搜索框（`type="search"`、16 px 字号、禁用自动大写与纠错、打开时不自动聚焦）；底部用扁平的「新建工作区」操作区（「从零开始 / 打开已有目录」）彻底替代 `DropdownMenuSub`，同时在触发器上保留悬停 `<Tooltip>` 以兼顾窄桌面窗口。
 - **Git 模式选择器（`GitModePopover.tsx` / `GitModePopover.module.css`）**：
-  - 移动端抽屉模式渲染 `DrawerContent[data-web-shell-git-mode-sheet]`，带底部安全区留白，高度受限于 `min(85dvh, calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px) - 16px))` 并支持内部滚动。
+  - 移动端抽屉模式渲染 `DrawerContent[data-web-shell-git-mode-sheet]`，带底部安全区留白，高度受限于 `min(85dvh, calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px) - 16px))` 并支持内部滚动，同时在触发器上保留悬停 `<Tooltip>` 以兼顾窄桌面窗口。
   - 桌面端与移动端分支 `<input>` 均补齐 `autoCapitalize="none"`、`autoCorrect="off"`、`spellCheck={false}`、`autoComplete="off"` 与 `enterKeyHint="done"`。
   - 在 `[data-web-shell-git-mode-sheet]` 内将粗指针选项、分支输入框（16 px / 44 px 高度）与确认按钮均提升至 44 px；桌面 `.popover` 同步补齐 `max-height` 与 `overflow-y: auto`。
+- **分支选择器与添加工作区弹窗（`BranchPickerPopover.tsx` / `BranchPickerPopover.module.css` / `AddWorkspaceDialog.tsx`）**：
+  - 在 `MODEL_SHEET_QUERY` 下将 `BranchPickerPopover` 渲染为 `DrawerContent[data-web-shell-branch-picker-sheet]`，粗指针下跳过搜索框与内联表单 `autoFocus`，全部分支与远端输入框禁用自动大写/纠错/拼写检查，在 `TOUCH_COMPOSER_QUERY` 下统一 16 px 输入框与 44 px 触控目标，保留 Escape 先退出远端视图行为，并为 `ChatEditor` 中的 `BranchPickerPopover` 触发按钮接上 `touchDownGuard`。
+  - 在粗指针设备上为 `AddWorkspaceDialog` 的 4 个 `<Input>` 字段加上 `h-11 min-h-11 md:text-base`，避免横屏大屏手机与平板（`>= 768px`）回落到 14 px 触发 iOS Safari 自动放大。
 
 ### 3. 移动端会话页顶栏一键「新建会话」与 44 px 触控区
 
 - 为 `ChatContextHeader` 新增可选属性 `onNewSession?: () => void`，渲染与侧栏一致的 `SquarePenIcon` 图标按钮（`data-testid="chat-header-new-session"`、`aria-label={t('sidebar.newChat')}`）。
-- 在 `App.tsx` 中仅于紧凑/触控移动端已有会话页传入 `onNewSession`（`!isChatEmptyState && mainView === 'chat' && !managedMode && (sidebarOptions.showCompactToggle || isTouchComposer)`）；点击后调用 `createNewSession({ kind: 'inherit', leaveLive: true })`，默认沿用当前会话所在工作区新建草稿，同时用户可在新建页顶栏一键切换其他仓库。
+- 在 `App.tsx` 中仅于紧凑/触控移动端已有会话页传入 `onNewSession`（`!isChatEmptyState && mainView === 'chat' && !managedMode && (sidebarOptions.showCompactToggle || isTouchComposer)`）；点击后调用 `createNewSession({ kind: 'inherit', leaveLive: true })`，默认沿用当前会话所在工作区新建草稿，同时用户可在新建页顶栏一键切换其他仓库。`createNewSession` 改为调度 `focusChatAfterNavigation`，避免触屏设备在非用户手势栈中对 textarea 调用 `.focus()`（规避 iOS Safari 抢占焦点却不弹键盘的卡死现象），桌面细指针仍保持自动聚焦编辑器。
 - 在 `@media (hover: none) and (pointer: coarse)` 下，将 `ChatContextHeader` 的 `.workspaceIcon` 与 `.action` 高度提升至 44 px（次要辅助图标 `min-width: 32px`，核心 `chat-header-new-session` 按钮保持 `44px × 44px`，避免在 390 px 屏宽下挤压会话标题），并将侧栏 `WebShellSidebar` 的 `.newChatButton` 高度提升至 44 px。
 
 ### 4. 空态切换工作区时自动迁移未发草稿
@@ -79,7 +82,7 @@
 ## 约束与风险
 
 - **文件行数棘轮**：`App.tsx`、`ChatEditor.tsx`、`useComposerCore.ts` 与 `WebShellSidebar.tsx` 受 `scripts/ts-file-size-ratchet.mjs` 约束；新增顶栏上下文条与工作区抽屉样式独立成模块（`MobileNewSessionHeaderContext.tsx`、`WorkspaceSelector.module.css`），确保受控文件净增量远低于上限。
-- **Portal 作用域与 React 18/19 兼容**：全部底部抽屉复用共享 `Drawer` / `DrawerContent` 原语，天然挂载到 `useWebShellPortalRoot()`、保持 `forwardRef` 兼容，并默认开启 `noBodyStyles = true`，防止 Vaul 在 iOS Safari 上把 `document.body` 改成 `position: fixed; height: auto` 导致全屏背景输入区上跳。
+- **Portal 作用域与 React 18/19 兼容**：全部底部抽屉复用共享 `Drawer` / `DrawerContent` 原语，天然挂载到 `useWebShellPortalRoot()`、保持 `forwardRef` 兼容，默认开启 `noBodyStyles = true` 防止 Vaul 在 iOS Safari 上把 `document.body` 改成 `position: fixed; height: auto` 导致全屏背景输入区上跳，并在 `DrawerOverlay` 与 `DrawerContent` 上添加 `data-[state=closed]:pointer-events-none!`，避免关闭抽屉后的 500 ms 退场动画期间吞掉紧随其后对相邻控件的点击。
 - **按指针门控触控尺寸**：所有 44 px 触控放大规则均保留在 `@media (hover: none) and (pointer: coarse)` 内，避免窄桌面鼠标窗口变得臃肿。
 - **既有 E2E 同步更新**：`web-shell.composer.mobile.spec.ts` 中此前针对窄屏空态断言 `[data-web-shell-mode-popover]` 或 `[data-web-shell-composer-context-row]` 的用例需同步更新为验证顶栏上下文条与底部抽屉，同时保持 480 px+ 平板/分屏用例不变。
 

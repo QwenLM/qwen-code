@@ -342,322 +342,367 @@ export function WorkspaceSelector({
     const selectedId = selectedStandalone ? STANDALONE_OPTION_ID : selected?.id;
 
     return (
-      <Drawer
-        open={menuOpen}
-        onOpenChange={(open) => {
-          menuOpenRef.current = open;
-          setMenuOpen(open);
-          if (!open) setNewWorkspaceOpen(false);
-        }}
-        shouldScaleBackground={false}
-      >
-        <DrawerTrigger ref={triggerRef} asChild disabled={disabled || busy}>
-          <button
-            type="button"
-            className={className}
-            aria-label={t('sidebar.workspaceSelectLabel')}
-            disabled={disabled || busy}
-            {...triggerTouchDownGuard}
-          >
-            {selectedStandalone ? (
-              <CircleDashedIcon size={16} strokeWidth={1.2} />
-            ) : (
-              <FolderClosedIcon size={16} strokeWidth={1.2} />
-            )}
-            <span data-slot="select-value">{triggerLabel}</span>
-          </button>
-        </DrawerTrigger>
-        <DrawerContent
-          aria-describedby={undefined}
-          data-web-shell-workspace-sheet
-          className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))] pb-[max(1rem,env(safe-area-inset-bottom))]"
-          onClick={(event) => event.stopPropagation()}
-          onOpenAutoFocus={(event) => event.preventDefault()}
-          onCloseAutoFocus={(event) => {
-            event.preventDefault();
-            triggerRef.current?.focus();
+      <TooltipProvider delayDuration={300}>
+        <Drawer
+          open={menuOpen}
+          onOpenChange={(open) => {
+            menuOpenRef.current = open;
+            setMenuOpen(open);
+            if (!open) setNewWorkspaceOpen(false);
+            suppressTooltipRef.current = true;
+            setTooltipOpen(false);
           }}
+          shouldScaleBackground={false}
         >
-          <DrawerTitle className="sr-only">
-            {t('sidebar.workspaceSelectLabel')}
-          </DrawerTitle>
-          <div
-            ref={sheetBodyRef}
-            tabIndex={-1}
-            className={styles.sheetBody}
-            data-vaul-no-drag
+          <Tooltip
+            open={tooltipOpen}
+            onOpenChange={(open) => {
+              if (open && (menuOpen || suppressTooltipRef.current)) {
+                return;
+              }
+              setTooltipOpen(open);
+            }}
           >
-            <div className={styles.sheetHeader}>
-              <span className={styles.sheetTitle}>
-                {t('sidebar.workspaceSelectLabel')}
-              </span>
-            </div>
-            {showSearch && (
-              <Input
-                type="search"
-                value={searchQuery}
-                aria-label={t('common.search')}
-                placeholder={t('common.search')}
-                autoComplete="off"
-                data-testid="workspace-sheet-search"
-                className={
-                  touchSearchField
-                    ? 'h-11 min-h-11 text-base md:text-base'
-                    : undefined
-                }
-                autoCapitalize={touchSearchField ? 'off' : undefined}
-                autoCorrect={touchSearchField ? 'off' : undefined}
-                spellCheck={touchSearchField ? false : undefined}
-                enterKeyHint={touchSearchField ? 'search' : undefined}
-                onChange={(event) => setSearchQuery(event.target.value)}
-              />
-            )}
-            <div
-              role="menu"
-              aria-label={t('sidebar.workspaceSelectLabel')}
-              className={styles.sheetList}
-            >
-              {filteredGroups.map((group, groupIndex) => (
-                <Fragment key={group.hostOrigin}>
-                  {groupedByHost && (
-                    <>
-                      {groupIndex > 0 && (
-                        <div className={styles.sheetSeparator} />
-                      )}
-                      <div
-                        className={cn(
-                          styles.sheetGroupLabel,
-                          'flex items-center gap-1.5',
-                        )}
-                        title={group.hostOrigin}
-                      >
-                        <HostLabel origin={group.hostOrigin} />
-                      </div>
-                    </>
+            <TooltipTrigger asChild>
+              <DrawerTrigger
+                ref={triggerRef}
+                asChild
+                disabled={disabled || busy}
+              >
+                <button
+                  type="button"
+                  className={className}
+                  aria-label={t('sidebar.workspaceSelectLabel')}
+                  disabled={disabled || busy}
+                  {...triggerTouchDownGuard}
+                  onPointerEnter={() => {
+                    if (!menuOpenRef.current) {
+                      suppressTooltipRef.current = false;
+                    }
+                  }}
+                  onPointerLeave={() => {
+                    setTooltipOpen(false);
+                  }}
+                  onBlur={() => {
+                    if (!menuOpenRef.current) {
+                      suppressTooltipRef.current = false;
+                      setTooltipOpen(false);
+                    }
+                  }}
+                >
+                  {selectedStandalone ? (
+                    <CircleDashedIcon size={16} strokeWidth={1.2} />
+                  ) : (
+                    <FolderClosedIcon size={16} strokeWidth={1.2} />
                   )}
-                  {group.items.map((workspace) => {
-                    const remoteHost =
-                      workspace.hostOrigin &&
-                      workspace.hostOrigin !== pageOrigin
-                        ? workspace.hostOrigin
-                        : undefined;
-                    const isSelected = selectedId === workspace.id;
-                    const showPathMeta =
-                      Boolean(workspace.cwd) &&
-                      workspace.cwd !== workspace.label &&
-                      workspace.cwd !== workspace.id;
-                    return (
-                      <button
-                        key={workspace.id}
-                        type="button"
-                        role="menuitemradio"
-                        aria-checked={isSelected}
-                        disabled={!workspace.trusted}
-                        title={
-                          remoteHost
-                            ? `${remoteHost} — ${workspace.cwd}`
-                            : workspace.cwd
-                        }
-                        className={cn(
-                          styles.sheetItem,
-                          isSelected && styles.sheetItemSelected,
+                  <span data-slot="select-value">{triggerLabel}</span>
+                </button>
+              </DrawerTrigger>
+            </TooltipTrigger>
+            <TooltipContent side="top">{triggerLabel}</TooltipContent>
+          </Tooltip>
+          <DrawerContent
+            aria-describedby={undefined}
+            data-web-shell-workspace-sheet
+            className="max-h-[min(85dvh,calc(100dvh-var(--web-shell-visual-viewport-inset-bottom,0px)-16px))] pb-[max(1rem,env(safe-area-inset-bottom))]"
+            onClick={(event) => event.stopPropagation()}
+            onOpenAutoFocus={(event) => event.preventDefault()}
+            onCloseAutoFocus={(event) => {
+              event.preventDefault();
+              if (
+                triggerRef.current?.isConnected &&
+                !triggerRef.current.disabled
+              )
+                triggerRef.current.focus();
+            }}
+          >
+            <DrawerTitle className="sr-only">
+              {t('sidebar.workspaceSelectLabel')}
+            </DrawerTitle>
+            <div
+              ref={sheetBodyRef}
+              tabIndex={-1}
+              className={styles.sheetBody}
+              data-vaul-no-drag
+            >
+              <div className={styles.sheetHeader}>
+                <span className={styles.sheetTitle}>
+                  {t('sidebar.workspaceSelectLabel')}
+                </span>
+              </div>
+              {showSearch && (
+                <Input
+                  type="search"
+                  value={searchQuery}
+                  aria-label={t('common.search')}
+                  placeholder={t('common.search')}
+                  autoComplete="off"
+                  data-testid="workspace-sheet-search"
+                  className={
+                    touchSearchField
+                      ? 'h-11 min-h-11 text-base md:text-base'
+                      : undefined
+                  }
+                  autoCapitalize={touchSearchField ? 'off' : undefined}
+                  autoCorrect={touchSearchField ? 'off' : undefined}
+                  spellCheck={touchSearchField ? false : undefined}
+                  enterKeyHint={touchSearchField ? 'search' : undefined}
+                  onChange={(event) => setSearchQuery(event.target.value)}
+                />
+              )}
+              <div
+                role="menu"
+                aria-label={t('sidebar.workspaceSelectLabel')}
+                className={styles.sheetList}
+              >
+                {filteredGroups.map((group, groupIndex) => (
+                  <Fragment key={group.hostOrigin}>
+                    {groupedByHost && (
+                      <>
+                        {groupIndex > 0 && (
+                          <div className={styles.sheetSeparator} />
                         )}
-                        onClick={() => {
-                          if (!workspace.trusted) return;
-                          setMenuOpen(false);
-                          handleSelectOptionId(workspace.id);
-                        }}
-                      >
-                        {remoteHost ? (
-                          <span
-                            className="relative inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground"
-                            data-testid="remote-workspace-folder-icon"
-                          >
+                        <div
+                          className={cn(
+                            styles.sheetGroupLabel,
+                            'flex items-center gap-1.5',
+                          )}
+                          title={group.hostOrigin}
+                        >
+                          <HostLabel origin={group.hostOrigin} />
+                        </div>
+                      </>
+                    )}
+                    {group.items.map((workspace) => {
+                      const remoteHost =
+                        workspace.hostOrigin &&
+                        workspace.hostOrigin !== pageOrigin
+                          ? workspace.hostOrigin
+                          : undefined;
+                      const isSelected = selectedId === workspace.id;
+                      const showPathMeta =
+                        Boolean(workspace.cwd) &&
+                        workspace.cwd !== workspace.label &&
+                        workspace.cwd !== workspace.id;
+                      return (
+                        <button
+                          key={workspace.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={isSelected}
+                          disabled={!workspace.trusted}
+                          title={
+                            remoteHost
+                              ? `${remoteHost} — ${workspace.cwd}`
+                              : workspace.cwd
+                          }
+                          className={cn(
+                            styles.sheetItem,
+                            isSelected && styles.sheetItemSelected,
+                          )}
+                          onClick={() => {
+                            if (!workspace.trusted) return;
+                            setMenuOpen(false);
+                            handleSelectOptionId(workspace.id);
+                          }}
+                        >
+                          {remoteHost ? (
+                            <span
+                              className="relative inline-flex size-4 shrink-0 items-center justify-center text-muted-foreground"
+                              data-testid="remote-workspace-folder-icon"
+                            >
+                              <FolderClosedIcon
+                                className="size-4"
+                                strokeWidth={1.4}
+                                aria-hidden="true"
+                              />
+                              <Globe2Icon
+                                className="absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full bg-popover text-[var(--agent-blue-500)]"
+                                strokeWidth={2}
+                                aria-hidden="true"
+                              />
+                            </span>
+                          ) : (
                             <FolderClosedIcon
-                              className="size-4"
+                              className="size-4 shrink-0 text-muted-foreground"
                               strokeWidth={1.4}
                               aria-hidden="true"
                             />
-                            <Globe2Icon
-                              className="absolute -end-0.5 -bottom-0.5 size-2.5 rounded-full bg-popover text-[var(--agent-blue-500)]"
-                              strokeWidth={2}
+                          )}
+                          <span className={styles.sheetItemContent}>
+                            <span className={styles.sheetItemLabel}>
+                              {workspace.label}
+                            </span>
+                            {!workspace.trusted ? (
+                              <span
+                                className={cn(
+                                  styles.sheetItemMeta,
+                                  'inline-flex items-center gap-1',
+                                )}
+                              >
+                                <LockIcon
+                                  className="size-3"
+                                  aria-hidden="true"
+                                />
+                                {t('sidebar.workspaceUntrusted')}
+                              </span>
+                            ) : remoteHost ? (
+                              <span className={styles.sheetItemMeta}>
+                                {new URL(remoteHost).host}
+                                {showPathMeta ? ` · ${workspace.cwd}` : ''}
+                              </span>
+                            ) : showPathMeta ? (
+                              <span className={styles.sheetItemMeta}>
+                                {workspace.cwd}
+                              </span>
+                            ) : null}
+                          </span>
+                          {isSelected && (
+                            <CheckIcon
+                              className={styles.sheetItemCheck}
                               aria-hidden="true"
                             />
-                          </span>
-                        ) : (
-                          <FolderClosedIcon
-                            className="size-4 shrink-0 text-muted-foreground"
-                            strokeWidth={1.4}
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span className={styles.sheetItemContent}>
-                          <span className={styles.sheetItemLabel}>
-                            {workspace.label}
-                          </span>
-                          {!workspace.trusted ? (
-                            <span
-                              className={cn(
-                                styles.sheetItemMeta,
-                                'inline-flex items-center gap-1',
-                              )}
-                            >
-                              <LockIcon className="size-3" aria-hidden="true" />
-                              {t('sidebar.workspaceUntrusted')}
-                            </span>
-                          ) : remoteHost ? (
-                            <span className={styles.sheetItemMeta}>
-                              {new URL(remoteHost).host}
-                              {showPathMeta ? ` · ${workspace.cwd}` : ''}
-                            </span>
-                          ) : showPathMeta ? (
-                            <span className={styles.sheetItemMeta}>
-                              {workspace.cwd}
-                            </span>
-                          ) : null}
-                        </span>
-                        {isSelected && (
-                          <CheckIcon
-                            className={styles.sheetItemCheck}
-                            aria-hidden="true"
-                          />
-                        )}
-                      </button>
-                    );
-                  })}
-                </Fragment>
-              ))}
-              {showStandaloneRow && (
-                <button
-                  type="button"
-                  role="menuitemradio"
-                  aria-checked={selectedId === STANDALONE_OPTION_ID}
-                  className={cn(
-                    styles.sheetItem,
-                    selectedId === STANDALONE_OPTION_ID &&
-                      styles.sheetItemSelected,
-                  )}
-                  onClick={() => {
-                    setMenuOpen(false);
-                    handleSelectOptionId(STANDALONE_OPTION_ID);
-                  }}
-                >
-                  <CircleDashedIcon
-                    className="size-4 shrink-0 text-muted-foreground"
-                    strokeWidth={1.4}
-                    aria-hidden="true"
-                  />
-                  <span className={styles.sheetItemContent}>
-                    <span className={styles.sheetItemLabel}>
-                      {t('sidebar.noWorkspace')}
-                    </span>
-                  </span>
-                  {selectedId === STANDALONE_OPTION_ID && (
-                    <CheckIcon
-                      className={styles.sheetItemCheck}
+                          )}
+                        </button>
+                      );
+                    })}
+                  </Fragment>
+                ))}
+                {showStandaloneRow && (
+                  <button
+                    type="button"
+                    role="menuitemradio"
+                    aria-checked={selectedId === STANDALONE_OPTION_ID}
+                    className={cn(
+                      styles.sheetItem,
+                      selectedId === STANDALONE_OPTION_ID &&
+                        styles.sheetItemSelected,
+                    )}
+                    onClick={() => {
+                      setMenuOpen(false);
+                      handleSelectOptionId(STANDALONE_OPTION_ID);
+                    }}
+                  >
+                    <CircleDashedIcon
+                      className="size-4 shrink-0 text-muted-foreground"
+                      strokeWidth={1.4}
                       aria-hidden="true"
                     />
-                  )}
-                </button>
-              )}
-              {filteredExtraItems.length > 0 && (
-                <>
-                  {(filteredGroups.length > 0 || showStandaloneRow) && (
+                    <span className={styles.sheetItemContent}>
+                      <span className={styles.sheetItemLabel}>
+                        {t('sidebar.noWorkspace')}
+                      </span>
+                    </span>
+                    {selectedId === STANDALONE_OPTION_ID && (
+                      <CheckIcon
+                        className={styles.sheetItemCheck}
+                        aria-hidden="true"
+                      />
+                    )}
+                  </button>
+                )}
+                {filteredExtraItems.length > 0 && (
+                  <>
+                    {(filteredGroups.length > 0 || showStandaloneRow) && (
+                      <div className={styles.sheetSeparator} />
+                    )}
+                    {filteredExtraItems.map((entry) =>
+                      entry.kind === 'separator' ? (
+                        <div
+                          key={entry.key}
+                          className={styles.sheetSeparator}
+                        />
+                      ) : (
+                        <button
+                          key={entry.key}
+                          type="button"
+                          role="menuitem"
+                          disabled={entry.disabled}
+                          title={entry.title}
+                          className={styles.sheetItem}
+                          onClick={() => {
+                            if (entry.disabled) return;
+                            setMenuOpen(false);
+                            entry.onSelect();
+                          }}
+                        >
+                          <span className="flex min-w-0 flex-1 items-center gap-2">
+                            {entry.label}
+                          </span>
+                        </button>
+                      ),
+                    )}
+                  </>
+                )}
+                {!hasVisibleOptions && (
+                  <div className={styles.sheetEmpty} role="status">
+                    {t('common.noResults')}
+                  </div>
+                )}
+                {canCreate && (
+                  <>
                     <div className={styles.sheetSeparator} />
-                  )}
-                  {filteredExtraItems.map((entry) =>
-                    entry.kind === 'separator' ? (
-                      <div key={entry.key} className={styles.sheetSeparator} />
-                    ) : (
+                    <div className={styles.sheetGroupLabel}>
+                      {t('sidebar.newWorkspace')}
+                    </div>
+                    {scratchSupported && (
                       <button
-                        key={entry.key}
                         type="button"
                         role="menuitem"
-                        disabled={entry.disabled}
-                        title={entry.title}
+                        disabled={busy}
+                        data-testid="workspace-sheet-new-scratch"
                         className={styles.sheetItem}
                         onClick={() => {
-                          if (entry.disabled) return;
                           setMenuOpen(false);
-                          entry.onSelect();
+                          onCreateScratch();
                         }}
                       >
-                        <span className="flex min-w-0 flex-1 items-center gap-2">
-                          {entry.label}
+                        <FolderPlusIcon
+                          className="size-4 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <span className={styles.sheetItemLabel}>
+                          {t('sidebar.startFromScratch')}
                         </span>
                       </button>
-                    ),
-                  )}
-                </>
-              )}
-              {!hasVisibleOptions && (
-                <div className={styles.sheetEmpty} role="status">
-                  {t('common.noResults')}
-                </div>
-              )}
-              {canCreate && (
-                <>
-                  <div className={styles.sheetSeparator} />
-                  <div className={styles.sheetGroupLabel}>
-                    {t('sidebar.newWorkspace')}
-                  </div>
-                  {scratchSupported && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={busy}
-                      data-testid="workspace-sheet-new-scratch"
-                      className={styles.sheetItem}
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onCreateScratch();
-                      }}
-                    >
-                      <FolderPlusIcon
-                        className="size-4 shrink-0 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                      <span className={styles.sheetItemLabel}>
-                        {t('sidebar.startFromScratch')}
-                      </span>
-                    </button>
-                  )}
-                  {existingFolderSupported && (
-                    <button
-                      type="button"
-                      role="menuitem"
-                      disabled={busy}
-                      data-testid="workspace-sheet-new-existing"
-                      className={styles.sheetItem}
-                      onClick={() => {
-                        setMenuOpen(false);
-                        onOpenExistingFolder();
-                      }}
-                    >
-                      <FolderOpenIcon
-                        className="size-4 shrink-0 text-muted-foreground"
-                        aria-hidden="true"
-                      />
-                      <span className={styles.sheetItemLabel}>
-                        {t('sidebar.useExistingFolder')}
-                      </span>
-                    </button>
-                  )}
-                </>
-              )}
+                    )}
+                    {existingFolderSupported && (
+                      <button
+                        type="button"
+                        role="menuitem"
+                        disabled={busy}
+                        data-testid="workspace-sheet-new-existing"
+                        className={styles.sheetItem}
+                        onClick={() => {
+                          setMenuOpen(false);
+                          onOpenExistingFolder();
+                        }}
+                      >
+                        <FolderOpenIcon
+                          className="size-4 shrink-0 text-muted-foreground"
+                          aria-hidden="true"
+                        />
+                        <span className={styles.sheetItemLabel}>
+                          {t('sidebar.useExistingFolder')}
+                        </span>
+                      </button>
+                    )}
+                  </>
+                )}
+              </div>
             </div>
-          </div>
-          <div className={styles.sheetFooter}>
-            <Button
-              className="w-full"
-              data-web-shell-workspace-sheet-done
-              onClick={() => setMenuOpen(false)}
-            >
-              {t('common.done')}
-            </Button>
-          </div>
-        </DrawerContent>
-      </Drawer>
+            <div className={styles.sheetFooter}>
+              <Button
+                className="w-full"
+                data-web-shell-workspace-sheet-done
+                onClick={() => setMenuOpen(false)}
+              >
+                {t('common.done')}
+              </Button>
+            </div>
+          </DrawerContent>
+        </Drawer>
+      </TooltipProvider>
     );
   }
 

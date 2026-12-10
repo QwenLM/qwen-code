@@ -18878,7 +18878,7 @@ export function App({
           ...(dropSessionContextOnClear ? { dropSessionContext: true } : {}),
           preserveFirstPrompt: true,
         });
-        focusRequest = scheduleChatFocus(() => editorRef.current?.focus());
+        focusRequest = scheduleChatFocus(focusChatAfterNavigation);
         await clearPromise;
         if (
           sessionOpenInvocationRef.current === invocation &&
@@ -18910,6 +18910,7 @@ export function App({
     [
       closeMobileDrawer,
       closePanel,
+      focusChatAfterNavigation,
       lockedWorkspaceCwd,
       pushToast,
       reportError,
