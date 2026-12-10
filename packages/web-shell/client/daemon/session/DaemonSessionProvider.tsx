@@ -471,7 +471,7 @@ function materializeTranscriptHistory(
     const text = (block as { text?: string }).text ?? '';
     const images = (block as { images?: unknown[] }).images?.length ?? 0;
     const files = (block as { files?: unknown[] }).files?.length ?? 0;
-    return `${text}\u0000img:${images}\u0000file:${files}`;
+    return `${text}^@img:${images}^@file:${files}`;
   };
   const oldestRetainedBlock = current.blocks[0];
   const boundaryEchoKey =
@@ -4222,7 +4222,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           const requestInitialConfigRead = () => {
             if (
               initialConfigReadRequested ||
-              replayingEvents ||
+              (replayingEvents && !isSameSessionReconnect) ||
               !isConfigOwner()
             )
               return;
@@ -4252,7 +4252,10 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
             if (sessionRef.current !== activeSession) {
               break;
             }
-            if (event.type === 'replay_complete') replayingEvents = false;
+            if (event.type === 'replay_complete') {
+              replayingEvents = false;
+              initialConfigReadRequested = false;
+            }
             requestInitialConfigRead();
             const configUpdate = getConfigOptionsUpdate(event);
             if (configUpdate && !replayingEvents && isConfigOwner()) {

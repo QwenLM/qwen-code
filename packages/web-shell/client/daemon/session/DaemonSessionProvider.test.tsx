@@ -29556,6 +29556,130 @@ describe('DaemonSessionProvider', () => {
       expect(context).toHaveBeenCalledTimes(2);
     });
 
+    it('settles unchanged workflow context after a same-session reload', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(null, { status: 204 })),
+      );
+      const context = vi.fn(async () => modeContext(true));
+      const initial = createMockSession({
+        context,
+        async *events(opts = {}) {
+          opts.onEpoch?.('epoch-1');
+          yield* createIdleEvents()(opts);
+        },
+      });
+      const h = await mountWorkflow(initial);
+      expect(h.getConnection()?.workflowModeStatus).toBe('ready');
+
+      const replacement = createMockSession({
+        context,
+        lastEventId: 10,
+        eventEpoch: 'epoch-2',
+        async *events(opts = {}) {
+          opts.onEpoch?.('epoch-2');
+          yield* createIdleEvents()(opts);
+        },
+      });
+      sdkMocks.MockDaemonSessionClient.load.mockResolvedValueOnce(replacement);
+
+      let reload: Promise<void> | undefined;
+      act(() => {
+        reload = h.getActions().reloadSession(new AbortController().signal);
+      });
+      await act(async () => {
+        await reload;
+        await flushPromises();
+      });
+
+      expect(h.getConnection()).toMatchObject({
+        workflowModeStatus: 'ready',
+        workflowMode: {
+          requested: true,
+          available: true,
+          effective: true,
+        },
+      });
+    });
+
+    it('refreshes workflow context after a same-session replay marker', async () => {
+      vi.stubGlobal(
+        'fetch',
+        vi.fn(async () => new Response(null, { status: 204 })),
+      );
+      const marker = createDeferred<void>();
+      const context = vi
+        .fn()
+        .mockResolvedValueOnce(modeContext(true))
+        .mockResolvedValueOnce(modeContext(true))
+        .mockResolvedValueOnce(modeContext(true))
+        .mockResolvedValueOnce(modeContext(true))
+        .mockResolvedValueOnce(modeContext(false));
+      const initial = createMockSession({
+        context,
+        async *events(opts = {}) {
+          opts.onEpoch?.('epoch-1');
+          yield* createIdleEvents()(opts);
+        },
+      });
+      const h = await mountWorkflow(initial);
+      expect(h.getConnection()?.workflowModeStatus).toBe('ready');
+
+      const replacement = createMockSession({
+        context,
+        lastEventId: 10,
+        eventEpoch: 'epoch-2',
+        async *events(opts = {}) {
+          opts.onEpoch?.('epoch-2');
+          yield {
+            v: 1,
+            id: 11,
+            type: 'session_update',
+            data: {
+              update: {
+                sessionUpdate: 'config_option_update',
+                configOptions: modeOptions(false),
+              },
+            },
+          };
+          await marker.promise;
+          yield {
+            v: 1,
+            id: 12,
+            type: 'replay_complete',
+            data: { sessionId: 'session-1' },
+          };
+          yield* createIdleEvents()(opts);
+        },
+      });
+      sdkMocks.MockDaemonSessionClient.load.mockResolvedValueOnce(replacement);
+
+      let reload: Promise<void> | undefined;
+      act(() => {
+        reload = h.getActions().reloadSession(new AbortController().signal);
+      });
+      await act(async () => {
+        await reload;
+        await flushPromises();
+      });
+      expect(h.getConnection()?.workflowMode?.requested).toBe(true);
+      expect(context).toHaveBeenCalledTimes(4);
+
+      await act(async () => {
+        marker.resolve();
+        await flushPromises();
+      });
+      expect(h.getConnection()).toMatchObject({
+        workflowModeStatus: 'ready',
+        workflowMode: {
+          requested: false,
+          available: true,
+          effective: false,
+        },
+      });
+      expect(context).toHaveBeenCalledTimes(5);
+    });
+
     it('uses a headerless first frame, accepts own config echoes, and rejects a pre-push context', async () => {
       const push = createDeferred<void>();
       const snapshot = createDeferred<void>();
