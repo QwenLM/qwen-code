@@ -105,9 +105,30 @@ quarter of the budget is unused.
 
 ### What the unit-test step's 55-minute cap is priced against
 
-The step runs two concurrent lanes; the main lane runs the CLI suite and then
-the core suite one after the other, so its wall clock is the sum of the two.
-Measured on shard 2/2, 2026-12-09:
+The step runs two concurrent lanes and **blocks on both**: the main lane runs
+`@qwen-code/qwen-code`, `@qwen-code/serve` and `@qwen-code/qwen-code-core` one
+after the other (`run-unit-test-lanes.sh:65`), while a side lane runs every
+other workspace, `scripts/tests`, and — on shard 1 only —
+`npm run test:standalone:runtimes:ci`. The step then waits for the side lane
+(`tail --pid` then `wait "$side_pid"`, `:359-360`), so its wall clock is
+`max(main lane, side lane)` plus the pre-lane setup, **not** the main lane
+alone.
+
+Current shape, measured on `a95c13c2b4e` (three-leg main lane, both shards):
+
+| Shard | CLI leg | serve leg | core leg | Main lane | Step wall clock |
+| ----- | ------- | --------- | -------- | --------- | --------------- |
+| 1/2   | 968.9s  | 12.6s     | 404.7s   | 23.1 min  | 23 min 19 s     |
+| 2/2   | 1137.8s | 1.4s      | 382.1s   | 25.4 min  | 25 min 33 s     |
+
+On that head both side lanes had already finished when the main lane ended
+(the replay printed and `Side lane exited with 0` within a second), so the
+step clock equalled the main lane. That is an observation on one head, not a
+bound: a shard-1 side lane carrying the standalone regression can outlast the
+main lane, and the table below never recorded the side lane at all.
+
+Why 45 was too low — four samples from 2026-12-09, when the main lane still had
+**two** legs (`serve` joined it later in #19554), all on shard 2/2:
 
 | Run                       | Event        | Coverage | CLI leg | core leg | Main lane | Outcome                                        |
 | ------------------------- | ------------ | -------- | ------- | -------- | --------- | ---------------------------------------------- |
@@ -116,31 +137,38 @@ Measured on shard 2/2, 2026-12-09:
 | `2efb2f55276`             | push         | on       | 2082s   | killed   | > 45 min  | step timeout, 0 assertion failures             |
 | `43be0fb3a4f` (attempt 1) | pull_request | off      | 2088s   | killed   | > 45 min  | step timeout; attempt 2 on another host passed |
 
-Two things follow, and both matter to anyone re-pricing this cap:
+Three things follow, and all three matter to anyone re-pricing this cap:
 
 - **Coverage is not the only route to the tail.** The fourth row had
-  `QWEN_CI_COVERAGE` empty. Host contention alone breaches the old 45-minute
+  `QWEN_CI_COVERAGE` empty. Host contention alone breached the old 45-minute
   cap on a pull_request run, so an event split (higher on push, 45 on
   pull_request) would leave the cheaper event exposed.
-- **The contention factor is measured, not assumed.** The two contended CLI
-  samples are +14.5% (2082 vs 1818) and +26.3% (2088 vs 1653) over their
-  healthy counterparts. Applying that range to the honest post-merge total
-  puts the contended main lane at roughly 46–52 minutes, which is what 55
-  covers. It is _not_ a 1.5x model: 41.1 min × 1.5 would be 61.7 min, above
-  this cap, and no measurement here supports that factor.
+- **The measured factor belongs to the CLI leg only and does not compose.**
+  The two contended CLI samples are +14.5% (2082 vs 1818) and +26.3% (2088 vs
+  1653). Multiplying either into a whole-lane total assumes the core leg
+  contends equally, and row 4 refutes that: killed at 2700s with the CLI leg
+  at 2088s, its core leg had ≤ 612s and still had not finished, against 416s
+  healthy — **≥ +47% and unbounded**. Composing the CLI range onto the cheaper
+  event gives 34.5 × 1.145–1.263 = 39.5–43.6 min, both _below_ the 45 that row
+  4 already breached. So there is no measured whole-lane contended figure
+  here; the pull_request tail is priced from row 4's observed **> 45 min**
+  breach, not from a composed product.
+- **The margin's derivation, stated plainly.** `job cap − step cap` is 20
+  minutes, which assumes the pre-step steps consume well under that. Measured
+  on a warm host: job `148373469245` started 14:26:34Z and reached this step at
+  14:28:36Z, two minutes. It is **not** a guarantee against a cold install —
+  `Install dependencies` in this same job carries `timeout-minutes: 30`
+  (`ci.yml:1191`), so an install within its own cap can push the step start
+  past minute 20 and let the **job** cap fire first, which cancels the run and
+  skips the failure-gated collectors. That residual is real and is not closed
+  by the margin pin.
 
-The step cap must stay below the job's outer ceiling by enough to leave the
-failure-gated collectors room after it fires. The pre-step offset is small on a
-warm host — job `148373469245` started 14:26:34Z and reached this step at
-14:28:36Z, two minutes — but the margin is priced against the conservative
-ten-minute allowance the workflow's own comment uses, so a cold install or a
-contended checkout does not eat the collector window.
-`scripts/tests/ci-platform-lanes.test.js` pins both literals and that
-margin (`job cap − step cap ≥ 15`). The **job** cap must also stay a numeric
-literal: `.github/scripts/check-ci-budget.mjs` reads job-level
-`timeout-minutes` only and counts an expression-valued one as an unbounded
-job, which would drop it out of the declared budget total. That constraint
-does not apply to the step key, which the checker never reads.
+`scripts/tests/ci-platform-lanes.test.js` pins both literals and the margin
+(`job cap − step cap ≥ 15`). The **job** cap must stay a numeric literal:
+`.github/scripts/check-ci-budget.mjs` reads job-level `timeout-minutes` only
+and counts an expression-valued one as an unbounded job, which would drop it
+out of the declared budget total. That constraint does not apply to the step
+key, which the checker never reads.
 
 ### Host load admission
 

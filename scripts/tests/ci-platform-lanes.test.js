@@ -372,12 +372,14 @@ it('gives the shared Linux test lane one ceiling on both pools', () => {
 
 it('prices the test step above the contended main lane on either event', () => {
   // The measurements behind these numbers are recorded in
-  // docs/developers/development/ci-variables.md: a healthy main lane (CLI then
-  // core) at 34.5min without coverage and 41.1min with it, and two contended
-  // runs — one per event — whose CLI leg alone reached ~34.8min and were
-  // killed at the old flat 45 with every reported test passing. Contention
-  // measured +14.5% and +26.3% on that leg, so the cap has to clear the
-  // contended tail on BOTH events, not just the coverage one.
+  // docs/developers/development/ci-variables.md. The step blocks on BOTH lanes
+  // (`wait "$side_pid"`), so its clock is max(main lane, side lane); the main
+  // lane runs CLI, serve and core in sequence. The 34.5min / 41.1min samples
+  // predate serve joining that lane, and the two contended runs — one per
+  // event — were killed at the old flat 45 with every reported test passing.
+  // The +14.5% / +26.3% factors are CLI-leg only and do not compose into a
+  // whole-lane figure; the pull_request tail is priced from its observed
+  // >45min breach, which is why one cap covers both events.
   const step = ci.jobs.test.steps.find(
     (s) => s.name === 'Run tests and generate reports',
   );
