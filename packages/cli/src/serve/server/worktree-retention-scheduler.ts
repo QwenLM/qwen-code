@@ -54,6 +54,7 @@ interface SharedRetentionScheduler<TScope, TBackoff> {
   timer: ReturnType<typeof setInterval> | undefined;
   effectiveIntervalMs: number;
   inFlightCycle: Promise<void> | undefined;
+  initialMicrotaskQueued: boolean;
   rerunRequested: boolean;
   lastScopeLogSignature: string | undefined;
 }
@@ -139,7 +140,10 @@ async function runSchedulerCycle<TScope, TBackoff>(
       break;
     }
   }
-  if (!anyEnabled) return;
+  if (!anyEnabled) {
+    scheduler.lastScopeLogSignature = undefined;
+    return;
+  }
 
   let preloadedScopes: TScope[] | undefined;
   for (const reg of initialRegs) scheduler.discoveringRegs.add(reg);
@@ -170,10 +174,9 @@ async function runSchedulerCycle<TScope, TBackoff>(
   await discoverTask;
   if (discoverFailed) return;
 
-  // Snapshot current registrations after scope discovery so workspaces added
-  // synchronously on the same startup tick share this single discovery pass.
-  const targets = [...scheduler.registrations];
-  for (const reg of targets) {
+  // Sweep only registrations captured in `initialRegs` so workspaces added
+  // mid-discovery receive a fresh `discoverScopes` pass via `rerunRequested`.
+  for (const reg of initialRegs) {
     if (reg.stopped) continue;
     const now = Date.now();
     const shouldPruneSnapshots =
@@ -226,6 +229,7 @@ export function registerWorkspaceRetention<TScope, TBackoff>(
       timer: undefined,
       effectiveIntervalMs: 0,
       inFlightCycle: undefined,
+      initialMicrotaskQueued: false,
       rerunRequested: false,
       lastScopeLogSignature: undefined,
     };
@@ -236,7 +240,15 @@ export function registerWorkspaceRetention<TScope, TBackoff>(
   }
   scheduler.registrations.add(registration);
   reconcileSchedulerTimer(scheduler);
-  scheduleSchedulerCycle(scheduler, { coalesceIfBusy: true });
+  // Coalesce synchronous startup registrations on the same tick into a single
+  // `discoverScopes` pass while guaranteeing mid-cycle additions re-run fresh.
+  if (!scheduler.initialMicrotaskQueued) {
+    scheduler.initialMicrotaskQueued = true;
+    queueMicrotask(() => {
+      scheduler.initialMicrotaskQueued = false;
+      scheduleSchedulerCycle(scheduler, { coalesceIfBusy: true });
+    });
+  }
 
   return {
     get activeWork() {

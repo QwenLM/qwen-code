@@ -503,9 +503,15 @@ async function collectEligible(
       set.add(`${archiveState}:${id}`);
     }
   }
-  const sidecarIndex = await buildWorktreeSidecarIndex(
-    scannedDirectories.map((d) => d.dir),
+  const allArchiveDirs = archiveStates.map((archiveState) =>
+    path.dirname(
+      service.getWorktreeSessionPathForArchiveState('', archiveState),
+    ),
   );
+  // Always index both active and archived directories (even if archive/ is
+  // ENOENT) so verifyWorktreeCleanupOwnership hits the O(S) index instead of
+  // falling back to O(E*S) unindexed scans when archive/ does not exist yet.
+  const sidecarIndex = await buildWorktreeSidecarIndex(allArchiveDirs);
   const organization = new SessionOrganizationService(
     scope.runtime.workspaceCwd,
   );

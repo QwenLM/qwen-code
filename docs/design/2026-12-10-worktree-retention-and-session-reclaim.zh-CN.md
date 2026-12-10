@@ -62,8 +62,8 @@
   - `readWorktreeSnapshotMeta` 同时接受 `version === 2`（历史全树快照）与 `version === 3`（增量快照）。旧版本程序遇到 `version: 3` 会明确拒绝，不会把增量归档误当全树校验。
   - `restoreWorktreeSnapshot` 恢复算法保持不变：调用方先通过 `git worktree add` 检出 `meta.headCommit`（或 `meta.branch`），随后 `restoreWorktreeSnapshot` 清理冲突的 HEAD 目标、应用纯删除列表 `meta.dirty.deleted` 及空未归档祖先目录清理、解压归档成员并重建硬链接与软链接。
 - **捕获路径（v3 增量）：**
-  1. 校验 `.git` 存在，用 `git ls-files -z` 检查 tracked 路径中是否存在保护路径大小写变体（`.git`、`.qwen-session`），读取 `matcher` 与 `git status --porcelain --untracked-files=all --ignored=matching -z`。
-  2. 异步遍历非排除目录（每处理 `1000` 个条目通过 `setImmediate` 让出事件循环），收集空目录、并检查非普通文件（FIFO/socket/设备文件）、保护路径大小写变体与非 UTF-8 软链接目标；对 `.git`、`.qwen-session` 与 `matcher.dirs` 直接 `O(1)` 跳过。
+  1. 校验 `.git` 存在，读取 `matcher` 与 `git status --porcelain --untracked-files=all --ignored=matching -z`。
+  2. 异步遍历非排除目录（每处理 `1000` 个条目通过 `setImmediate` 让出事件循环），收集空目录（自动抑制因排除整目录折叠或逐文件 `/**` glob 可再生子路径而产生的空祖先目录），并检查非普通文件（FIFO/socket/设备文件）、磁盘现存保护路径大小写变体（`.git`、`.qwen-session`）与非 UTF-8 软链接目标；对 `.git`、`.qwen-session` 与 `matcher.dirs` 直接 `O(1)` 跳过。
   3. 构造精确增量清单：磁盘上存在的已修改/新增/重命名/类型变更 tracked 文件、未跟踪文件/软链接（不含 `.qwen-session`）、非可再生忽略文件/软链接、非排除空目录及其父目录。
   4. 在调用 `tar.create` 前强制检查捕获预算：
      - `DEFAULT_SNAPSHOT_MAX_FILES = 25_000`（增量文件 + 软链接 + 空目录数）
