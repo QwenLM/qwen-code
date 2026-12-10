@@ -1,0 +1,110 @@
+# Native Ripgrep File-Walking Fast Path for Core `GlobTool`
+
+[English](2026-12-10-core-glob-native-walk.md) | [简体中文](2026-12-10-core-glob-native-walk.zh-CN.md)
+
+- **Status:** Implemented
+- **Date:** 2026-12-10
+- **Issue:** [#19829](https://github.com/QwenLM/qwen-code/issues/19829)
+- **Related Modules:** `packages/core/src/tools/glob.ts`, `packages/core/src/tools/glob-native.ts`, `packages/core/src/tools/glob-search.ts`, `packages/core/src/utils/ripgrepUtils.ts`
+
+## Problem Statement
+
+While `RipGrepTool` (`grep_search`) already offloads file traversal to the bundled Rust `ripgrep` binary, the core `GlobTool` still walks repositories in JavaScript via `globStream` and evaluates `.gitignore` / `.qwenignore` rules synchronously inside `FileDiscoveryService`:
+
+- **High latency on medium-to-large repositories:** On `qwen-code` (~21,743 non-ignored files, warm page cache, Linux x64), `GlobTool` takes **1,197–1,304 ms** median for repository-wide patterns (`**/*.ts`, `**/*session*`, `**/*.nonexistent`).
+- **Severe main-thread event-loop stalls in shared ACP daemon processes:** Standard CLI and ACP daemon `GlobTool` instances omit `executionTimeoutMs`, running `globStream` and `GitIgnoreParser` directly on the main thread. Each repository-wide call stalls the event loop for **185–532 ms** median, degrading sibling sessions and control-plane endpoints (`context`, `tasks`, `stats`, `sources`).
+- **Per-directory matcher heap growth:** During traversal pruning, `GitIgnoreParser` builds and caches a compiled `ignore` instance per visited directory chain, contributing to unbounded heap growth on large untracked trees (related to `#12151`).
+- **Async stream teardown hazard on early limit stop:** Calling `stream.destroy()` on `globStream` (`minipass`) after hitting `MAX_GLOB_COLLECTED_ENTRIES` without an `error` listener can emit an unhandled `ERR_STREAM_DESTROYED` error from in-flight walker callbacks.
+
+## Goals
+
+1. Accelerate default core `GlobTool` directory traversal by offloading directory walking and `.gitignore` pruning to the already-shipped Rust `ripgrep` binary (`rg --files`), cutting repository-wide query latency by **~15x–30x** and reducing main-thread event-loop stalls from hundreds of milliseconds to single-digit milliseconds.
+2. Preserve exact behavioral parity with `glob@14` (`globStream`) and `FileDiscoveryService` for pattern syntax (`nocase`, `dot`, brace expansion, literal special-character escaping, `#`/`!` leading characters), `.gitignore` (root-anchored rules, nested `.gitignore`, negation re-inclusion, `.git/info/exclude`, non-git directories, external search paths), `.qwenignore` / custom ignore files, `mtimeMs` sorting, `AbortSignal` cancellation, and `MAX_GLOB_COLLECTED_ENTRIES` truncation.
+3. Fall back transparently to the existing JavaScript `globStream` (or worker-isolated) implementation whenever `tools.useRipgrep` is disabled, `rg` is unavailable or fails unexpectedly, or an edge-case query requires semantics `rg --files` cannot provide.
+
+## Non-Goals
+
+- Adding new platform binaries or adding a glob subcommand to `qwen-session-scan` (which is zero-dependency std-only Rust and does not currently ship `win32` or `x64-darwin` prebuilts).
+- Accelerating `containmentRoot`-bounded / `executionTimeoutMs`-isolated Managed Session searches in this slice (see Constraints and Risks below).
+- Changing the `GlobTool` parameter schema, output format, `sortFileEntries` recency ordering, or `WorkspaceFileSystem.glob` (daemon HTTP endpoint).
+
+## Proposed Solution
+
+### 1. Reuse Existing Ripgrep Resolution Infrastructure
+
+Export the existing internal helpers `RipgrepSelection`, `resolveHealthyRipgrep`, and `isRipgrepThreadEagain` from `packages/core/src/utils/ripgrepUtils.ts`. `GlobTool` respects both `config.getUseRipgrep()` (falling back to JS when `false`) and `config.getUseBuiltinRipgrep()`, inheriting PATH-vs-bundled selection, cached health probing, and executable-bit healing without duplicating binary management.
+
+### 2. Native `rg --files` Walk + Streaming `Minimatch` Filtering (`packages/core/src/tools/glob-native.ts`)
+
+Rather than passing `--iglob` to `rg` (which in `ripgrep` acts as an override that supersedes file-level `.gitignore` rules and diverges from `glob@14` syntax on extglobs, numeric brace ranges, and escaping), the native fast path splits responsibility cleanly:
+
+1. **Pattern Eligibility & Compilation (`prepareNativeGlobPattern`)**:
+   - Applies the same literal-path escaping as `glob-search.ts` (`fs.lstatSync` check + `escape()`), falling back to JS if the literal target or any ancestor of it is a symlink.
+   - Rejects raw patterns with literal `.` or `..` segments before `Minimatch` `optimizationLevel: 2` can collapse `foo/../bar` or `./sub`.
+   - Compiles a single `Minimatch` instance using `glob@14`'s exact options (`braceExpandMax: 10_000`, `dot: true`, `nocase: true`, `nocomment: true`, `nonegate: true`, `optimizationLevel: 2`, `platform`).
+   - Rejects any expanded pattern in `matcher.globSet` or `matcher.set` that starts with an absolute root (`/`, `\`, Windows drive letter, UNC prefix) or contains any `.`/`..` segment (including `[.][.]`, `\.\.`, `{.,..}`).
+   - Derives an exact case-insensitive-safe `--max-depth` whenever no row in `matcher.set` contains `GLOBSTAR` (`**`), bounding root-only (`*.json` -> `--max-depth 1`) and fixed-depth (`sub/*.md` -> `--max-depth 2`) walks.
+   - Checks leading literal directory segments (`peek/*.ts`) for symlinks and falls back to JS when found, preserving `glob@14`'s literal-prefix symlink entry semantics.
+
+2. **Exact `.gitignore` & `.qwenignore` Alignment (`buildNativeWalkPlan`)**:
+   - **External `searchDir`** (outside `projectRoot`): passes `--no-ignore` so neither `projectRoot`'s nor `searchDir`'s `.gitignore` applies.
+   - **Subdirectory `searchDir` inside `projectRoot`**: walks the short ancestor chain from `projectRoot` to `searchDir` checking for symlinks (fallback) and `fileService.shouldIgnoreFile(rel + '/', fileFilteringOptions)` (short-circuits to empty when an ancestor or `searchDir` itself is ignored, avoiding `rg`'s CLI-target exemption). Runs `rg` with `cwd = projectRoot` and `targetArg = relSearchDir`.
+   - **`respectGitIgnore` inside `projectRoot`**:
+     - Disabled or `findGitRoot(projectRoot) === null`: passes `--no-ignore` (matching `FileDiscoveryService`, which does not enable `GitIgnoreParser` outside git repos).
+     - `gitRoot === projectRoot`: passes `--no-ignore-global --no-ignore-dot --glob=!.git --glob=!.git/**` without `--no-ignore-parent`; `rg` natively stops parent traversal at `projectRoot/.git`, honoring `projectRoot/.gitignore`, `.git/info/exclude`, and nested `.gitignore` files while isolating outer directories.
+     - `projectRoot` is a subdirectory of an outer git repo (`gitRoot !== projectRoot`): when `searchDir === projectRoot`, passes `--no-ignore-parent --no-ignore-global --no-ignore-dot --no-require-git --glob=!.git --glob=!.git/**`; when `searchDir` is a deeper subdirectory, falls back to JS.
+   - **`respectQwenIgnore` inside `projectRoot`**: checks `fileService.getQwenIgnorePatterns()`. When non-empty, passes existing root ignore files via `--ignore-file` for native subtree pruning, and verifies matched entries with `fileService.shouldQwenIgnoreFile(relFromProjectRoot)` to preserve exact per-file OR semantics even when `.gitignore` or a sibling custom ignore file contains a `!` negation.
+
+3. **Streaming Collection, Early Termination, Resilience, and Bounded `lstat`**:
+   - Spawns `rg --files --hidden --null --no-messages --path-separator / --threads 4 ... -- <targetArg>` off the main thread.
+   - Streams NUL-delimited (`\0`) paths chunk-by-chunk, matching against the compiled `Minimatch` instance and checking `entryLimit` before pushing each match (preserving exact `N` vs `N + 1` `hitLimit` semantics). Once `entryLimit` is exceeded, destroys stdio streams and sends `SIGKILL` immediately.
+   - Treats exit codes `0`, `1` (empty/no matches), and `2` with empty stderr (unreadable subdirectories suppressed by `--no-messages`) as valid completions. Retries once with `--threads 1` on thread-creation `EAGAIN` (`os error 11`), and falls back to JS on any remaining non-abort error.
+   - Propagates `AbortSignal` cancellations immediately by killing `rg` with `SIGKILL` and rejecting with `signal.reason` without falling back to JS.
+   - Stats only the collected matches (at most `MAX_GLOB_COLLECTED_ENTRIES = 1000`) via bounded concurrent `fs.promises.lstat` (concurrency `32`) to supply `mtimeMs` for `sortFileEntries`.
+
+### 3. Dispatch in `GlobTool` and Fallback Hardening
+
+- In `packages/core/src/tools/glob.ts`, `GlobToolInvocation.globInDirectory` tries `searchGlobDirectoryNative` before `searchGlobDirectory` when `executionTimeoutMs === undefined` and `config.getUseRipgrep?.() ?? true`.
+- Keeping `glob-native.ts` out of `glob-search.ts` ensures `glob-search-worker.js` stays small and never spawns child processes inside a `worker_threads` worker that could be orphaned by `worker.terminate()`.
+- In `packages/core/src/tools/glob-search.ts`, attaches a no-op `'error'` listener before `stream.destroy?.()` on `hitLimit` so the JS fallback path cannot throw an unhandled `ERR_STREAM_DESTROYED` error from `minipass`.
+
+## Design Decisions and Rationale
+
+| Decision                                 | Choice                                                                  | Rationale                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ---------------------------------------- | ----------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Native engine                            | Bundled/system Rust `ripgrep` (`rg --files`)                            | Ships on all 5 supported platforms (`x64/arm64` Linux/macOS + `x64` Windows) with existing health-check and fallback code; avoids adding cross-compiled binary maintenance.                                                                                                                                                                                                                                    |
+| Pattern matching layer                   | `rg --files` (no `--iglob`) + streaming `Minimatch`                     | In `rg`, positive `--iglob` overrides file-level `.gitignore` rules (leaking ignored files unless JS `GitIgnoreParser` re-filters every match, which re-introduces 136–1000 ms main-thread stalls and `#12151` cache growth) and differs from `minimatch` on extglobs/ranges/escaping. Keeping `.gitignore` in Rust and glob matching in compiled `Minimatch` gives exact parity with ~2–12 ms event-loop lag. |
+| Walk-bound optimization                  | `--max-depth` from `matcher.set`, no literal-prefix directory narrowing | `--max-depth` is 100% case-insensitive sound across POSIX/APFS/NTFS; case-insensitive literal-prefix narrowing risks Unicode/case-folding mismatches on case-sensitive filesystems for marginal gain (~40 ms is already fast).                                                                                                                                                                                 |
+| `containmentRoot` & `executionTimeoutMs` | Fall back to JS `globStream` / `glob-search-worker`                     | `containmentRoot` requires listing outward symlinks under their in-root name (`session/peek`, venv `bin/python`), climbing inward links with canonical-to-logical re-anchoring, and hard worker-thread termination guarantees pinned by `glob-search-worker.test.ts` and `managed-context-worker.test.ts`.                                                                                                     |
+
+## Constraints and Risks
+
+- **Symlink entries in non-`containmentRoot` walks:** Consistent with `RipGrepTool` (`grep_search`) and `packages/harness` `glob`, `rg --files` without `--follow` does not descend into symlinked directories and omits symlink entries during wildcard walks. Literal symlink targets (`pattern = 'link.ts'`), symlinked search roots, and literal symlinked directory prefixes (`pattern = 'peek/*.ts'`) are detected and fall back to JS `globStream`.
+- **Managed Sessions (`containmentRoot` + `executionTimeoutMs`):** Continue to run through `glob-search-worker` + JS `globStream` to preserve outward symlink visibility and worker-isolation guarantees. A future persistent native helper (`#19608` Phase 2) that emits symlink dirents without following them could extend native acceleration to `containmentRoot` paths as well.
+- **Root-only depth-1 queries (`*.json`):** Incur ~7 ms fixed child-process spawn overhead compared to in-process JS (~11.6 ms vs ~4.7 ms), while keeping event-loop lag lower (1.4 ms vs 2.5 ms).
+
+## Validation Plan and Acceptance Criteria
+
+1. **Unit tests (`packages/core/src/tools/glob-native.test.ts`, `glob.test.ts`, `glob-search-worker.test.ts`, `glob-dependency-security.test.ts`, `ripgrepUtils.test.ts`)**:
+   - Pattern eligibility unit tests covering `maxDepth`, `#`/`!` literals, and rejection of every escaping, dot-relative, absolute, Windows drive/UNC, and over-expanded pattern.
+   - Exact `entryLimit` boundary (`N` vs `N + 1`), case-insensitive dir/file matching, `mtimeMs` ordering, NUL-delimited special filenames (spaces, newlines, `[]`, `()`), empty dirs, unreadable subdirs (`0o000`), ignored subdirectory short-circuit, `.git/info/exclude`, nested `.gitignore` negation, outer-repo isolation, `.ignore`/`.rgignore` exclusion, non-git directories, `.qwenignore` negation OR semantics, symlink/containment fallbacks, ripgrep-unavailable fallback, EAGAIN single-thread retry, deterministic mid-walk `AbortSignal` cancellation, and multi-rule A/B parity against `searchGlobDirectory`.
+   - All existing `GlobTool` and worker isolation tests pass without weakening.
+2. **Full-repository parity check on `qwen-code`**:
+   - Assert exact sorted path-set equality between `searchGlobDirectoryNative` and JS `searchGlobDirectory` across 6 patterns (`**/*.ts`, `**/*.tsx`, `**/*session*`, `packages/core/src/**/*.ts`, `*.json`, `**/*.nonexistent`).
+3. **Process-isolated alternating A/B benchmark on `qwen-code`**:
+   - Measure wall-clock latency and `monitorEventLoopDelay` max lag across 5 warm trials per arm in isolated processes with alternating arm order.
+4. **Build, bundle, lint, typecheck, and CLI managed-worker regression verification**:
+   - Run `npm run build`, `npm run typecheck`, `npm run bundle`, lint/format checks, `packages/cli` `managed-context-worker.test.ts`, and `scripts/tests/ts-file-size-ratchet.test.js`.
+
+## Verified Results (Linux x64 Local Benchmark on `qwen-code`)
+
+Measured on Linux x64 (Node.js v26.12.1) against the `qwen-code` worktree (~21,743 non-ignored files, warm page cache, bundled `ripgrep 15.0.0`, 5 warm trials per arm in isolated processes with alternating arm order, `entryLimit = 1000` for `GlobTool` timing and `entryLimit = 50_000` for full-repo set parity):
+
+| Pattern                     | Arm Order    | JS `globStream` Median | JS Max Event-Loop Lag | Native `rg` Median | Native Max Event-Loop Lag | Speedup | Event-Loop Lag Reduction | Full-Repo Set Parity  |
+| --------------------------- | ------------ | ---------------------: | --------------------: | -----------------: | ------------------------: | ------: | -----------------------: | :-------------------: |
+| `**/*.ts`                   | `js->native` |             1,304.3 ms |              532.2 ms |            40.1 ms |                    1.7 ms |   32.5x |                   313.1x | 11,822 / 11,822 EXACT |
+| `**/*session*`              | `native->js` |             1,252.0 ms |              372.5 ms |            62.8 ms |                   12.6 ms |   19.9x |                    29.6x |  1,571 / 1,571 EXACT  |
+| `**/*.nonexistent`          | `js->native` |             1,196.7 ms |              185.5 ms |            68.3 ms |                    5.2 ms |   17.5x |                    35.7x |      0 / 0 EXACT      |
+| `packages/core/src/**/*.ts` | `native->js` |               240.4 ms |              130.4 ms |            54.8 ms |                    7.3 ms |    4.4x |                    17.9x |  2,264 / 2,264 EXACT  |
+| `*.json`                    | `js->native` |                 4.7 ms |                2.5 ms |            11.6 ms |                    1.4 ms |    0.4x |                     1.8x |      4 / 4 EXACT      |
+| `**/*.tsx`                  | —            |                      — |                     — |                  — |                         — |       — |                        — |  1,869 / 1,869 EXACT  |

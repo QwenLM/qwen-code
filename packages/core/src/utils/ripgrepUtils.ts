@@ -55,7 +55,7 @@ export interface RipgrepRecoveryMetadata {
   failureKind?: RipgrepFailureKind;
 }
 
-interface RipgrepSelection {
+export interface RipgrepSelection {
   mode: RipgrepMode;
   command: string;
 }
@@ -459,7 +459,7 @@ export async function ensureMacBinarySigned(
  * give way to the vendor copy — and a vendor copy that cannot execute (e.g.
  * arm64 kernels with 64K pages, #2676) still has to give way to PATH `rg`.
  */
-async function resolveHealthyRipgrep(
+export async function resolveHealthyRipgrep(
   useBuiltin: boolean,
   signal?: AbortSignal,
 ): Promise<RipgrepSelection | null> {
@@ -547,7 +547,7 @@ function isCanceledRipgrepExecution(
   );
 }
 
-function isRipgrepThreadEagain(stderr: string): boolean {
+export function isRipgrepThreadEagain(stderr: string): boolean {
   const lower = stderr.toLowerCase();
   // `os error 11` is the stable errno marker from ripgrep's worker creation
   // path; generic resource-unavailable text still needs thread context.
