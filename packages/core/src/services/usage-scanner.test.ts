@@ -3737,6 +3737,116 @@ describeWithBinary('usage-scanner dual-track parity & resilience', () => {
     expect(r3[0]?.models['qwen3-coder']?.inputTokens).toBe(2000);
   });
 
+  it('switches a single-directory workspace to native discovery once cachedCountForRoot meets the default 32 threshold', async () => {
+    delete process.env['QWEN_USAGE_DISCOVERY_MIN_DIRS'];
+    const proj = path.join(tmpHome, 'single-large-proj');
+    const chatsDir = path.join(new Storage(proj).getProjectDir(), 'chats');
+    const ts = '2026-12-08T10:00:00.000Z';
+    // Exactly 32 cached entries pins the `>= minDirs` boundary: a `>` or
+    // `>= minDirs + 2` regression must drop the warm flip below.
+    for (let i = 0; i < 32; i++) {
+      const sid = `19604000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+      writeSessionTranscript(proj, sid, [
+        makeTranscriptHeader(sid, proj, ts),
+        makeApiResponseLine({
+          sessionId: sid,
+          cwd: proj,
+          timestamp: ts,
+          model: 'qwen3-coder',
+          durationMs: 10,
+          input: 10,
+          output: 5,
+          cached: 0,
+          thoughts: 0,
+          total: 15,
+          executionId: `ex-${i}`,
+        }),
+      ]);
+    }
+
+    const spawnSpy = vi.fn(spawn);
+    setUsageScannerSpawnForTesting(spawnSpy as unknown as typeof spawn);
+    const readAt = Date.parse('2026-12-09T00:00:00.000Z');
+
+    // Cold load: only 1 project directory (< 32) and 0 cached entries -> Node discovery + --files-stdin
+    const coldRecs = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+    expect(coldRecs).toHaveLength(32);
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    expect(spawnSpy.mock.calls[0]?.[1]).toContain('--files-stdin');
+    expect(spawnSpy.mock.calls[0]?.[1]).not.toContain('--projects-dir');
+
+    // Warm load: still 1 project directory (< 32), but cachedCountForRoot = 32 (>= 32) -> native --projects-dir.
+    // Spy the Node fallback I/O so a native pass that spawns but then fails
+    // (returns null) cannot masquerade as a successful native contribution:
+    // the replay cache would serve every transcript with the same two-spawn
+    // total and identical records, but only the broken arm re-stats the chats.
+    const statSpy = vi.spyOn(fs.promises, 'stat');
+    const readdirSpy = vi.spyOn(fs.promises, 'readdir');
+    const warmRecs = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+    const warmChatsStats = statSpy.mock.calls.filter(([p]) =>
+      String(p).startsWith(chatsDir),
+    ).length;
+    const warmChatsReaddirs = readdirSpy.mock.calls.filter(
+      ([p]) => String(p) === chatsDir,
+    ).length;
+    statSpy.mockRestore();
+    readdirSpy.mockRestore();
+
+    expect(spawnSpy).toHaveBeenCalledTimes(2);
+    expect(spawnSpy.mock.calls[1]?.[1]).toContain('--projects-dir');
+    expect(warmRecs).toEqual(coldRecs);
+    // Native discovery served every cached transcript: no JS fallback stat or
+    // readdir over the chats dir. A null native pass re-stats all 32 here.
+    expect(warmChatsStats).toBe(0);
+    expect(warmChatsReaddirs).toBe(0);
+  });
+
+  it('keeps a single-directory workspace on Node discovery when cachedCountForRoot is below the default 32 threshold', async () => {
+    delete process.env['QWEN_USAGE_DISCOVERY_MIN_DIRS'];
+    const proj = path.join(tmpHome, 'single-small-proj');
+    const ts = '2026-12-08T10:00:00.000Z';
+    // 31 cached entries is one below the default 32: the warm load must NOT
+    // flip to native discovery. Pins the lower side of the exact boundary.
+    for (let i = 0; i < 31; i++) {
+      const sid = `19604000-0000-4000-8000-${String(i).padStart(12, '0')}`;
+      writeSessionTranscript(proj, sid, [
+        makeTranscriptHeader(sid, proj, ts),
+        makeApiResponseLine({
+          sessionId: sid,
+          cwd: proj,
+          timestamp: ts,
+          model: 'qwen3-coder',
+          durationMs: 10,
+          input: 10,
+          output: 5,
+          cached: 0,
+          thoughts: 0,
+          total: 15,
+          executionId: `ex-${i}`,
+        }),
+      ]);
+    }
+
+    const spawnSpy = vi.fn(spawn);
+    setUsageScannerSpawnForTesting(spawnSpy as unknown as typeof spawn);
+    const readAt = Date.parse('2026-12-09T00:00:00.000Z');
+
+    const coldRecs = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+    expect(coldRecs).toHaveLength(31);
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    expect(spawnSpy.mock.calls[0]?.[1]).toContain('--files-stdin');
+
+    // Warm: cachedCountForRoot = 31 (< 32) and 1 dir (< 32) -> still ineligible.
+    // The replay cache serves every transcript, so no second spawn at all and
+    // never a --projects-dir flip. Lowering the threshold to 31 would flip it.
+    const warmRecs = await loadUsageHistoryWithLive({ sinceMs: 0, readAt });
+    expect(spawnSpy).toHaveBeenCalledTimes(1);
+    expect(
+      spawnSpy.mock.calls.every((c) => !c[1]?.includes('--projects-dir')),
+    ).toBe(true);
+    expect(warmRecs).toEqual(coldRecs);
+  });
+
   it('distinguishes 10,001 duplicate vs distinct execution IDs under omission and hydrates multi-root future-backed collisions', async () => {
     process.env['QWEN_USAGE_DISCOVERY_MIN_DIRS'] = '0';
     const proj = path.join(tmpHome, 'cap-and-future');
@@ -4092,7 +4202,7 @@ describe('usage-scanner client resilience & schema invariants (binary-independen
       'utf8',
     );
     const rsSrc = fs.readFileSync(
-      path.join(coreRoot, 'vendor/session-scan/src/qwen-session-scan.rs'),
+      path.join(coreRoot, 'vendor/session-scan/src/ledger.rs'),
       'utf8',
     );
     const tsMatch = tsSrc.match(/const SCHEMA_VERSION\s*=\s*(\d+);/);
@@ -4691,5 +4801,53 @@ describe('usage-scanner client resilience & schema invariants (binary-independen
       }),
     ).toBeNull();
     expect(exit2Spy).toHaveBeenCalledTimes(1);
+  });
+
+  it('rejects discovery index holes with matching frame counts and unknown header versions without retiring the binary', async () => {
+    // 1. Sparse index hole (idx: 0 and idx: 2) where entriesByIdx.size === discovered (2).
+    // A simple count equality check would falsely accept this stream; the gap check must fail closed.
+    const holeSpy = createFakeSpawn((c) => {
+      c.stdout.end(
+        '{"version":1,"type":"header"}\n' +
+          '{"type":"disc","idx":0,"path":"/p/a.jsonl","reg":true,"size":10,"mtimeMs":100,"ms":0,"mn":100000000,"st":"unchanged"}\n' +
+          '{"type":"disc","idx":2,"path":"/p/b.jsonl","reg":true,"size":10,"mtimeMs":100,"ms":0,"mn":100000000,"st":"unchanged"}\n' +
+          '{"type":"done","discovered":2}\n',
+      );
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(holeSpy as unknown as typeof spawn);
+    expect(
+      await discoverAndSummarizeUsageWithRust({
+        projectsDir: '/fake/projects',
+      }),
+    ).toBeNull();
+    expect(
+      await discoverAndSummarizeUsageWithRust({
+        projectsDir: '/fake/projects',
+      }),
+    ).toBeNull();
+    expect(holeSpy).toHaveBeenCalledTimes(2);
+
+    // 2. Unknown header protocol version (version: 2) fails closed without retiring the binary.
+    const unknownVersionSpy = createFakeSpawn((c) => {
+      c.stdout.end(
+        '{"version":2,"type":"header"}\n{"type":"done","discovered":0}\n',
+      );
+      c.emit('close', 0, null);
+    });
+    setUsageScannerSpawnForTesting(
+      unknownVersionSpy as unknown as typeof spawn,
+    );
+    expect(
+      await discoverAndSummarizeUsageWithRust({
+        projectsDir: '/fake/projects',
+      }),
+    ).toBeNull();
+    expect(
+      await discoverAndSummarizeUsageWithRust({
+        projectsDir: '/fake/projects',
+      }),
+    ).toBeNull();
+    expect(unknownVersionSpy).toHaveBeenCalledTimes(2);
   });
 });
