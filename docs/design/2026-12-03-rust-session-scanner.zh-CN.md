@@ -52,13 +52,13 @@
 
 沿用 `packages/core/vendor/landlock-run/` 的目录与打包规范：
 
-- 源码：`packages/core/vendor/session-scan/src/qwen-session-scan.rs`
+- 源码：`packages/core/vendor/session-scan/`——现为 Cargo crate；本设计起步时的单文件 `src/qwen-session-scan.rs` 已由 #19611 拆分为 `src/*.rs` 多模块。
 - 构建脚本：`scripts/build_session_scan.mjs`
 - 预编译二进制：`packages/core/vendor/session-scan/<arch>-<platform>/qwen-session-scan[.exe]`（当前内置 `x64-linux`、`arm64-linux`、`riscv64-linux` 与 `arm64-darwin`；其余平台在 CI/发布补齐前自动走 JS 兜底轨）。
 - 打包与权限自愈：
   - `scripts/copy_bundle_assets.js` 已自动将整个 `packages/core/vendor/` 复制到 `dist/vendor/`。
   - `packages/core/scripts/postinstall.js` 与 `packages/cli/src/utils/managed-npm-update.ts` 恢复 `vendor/session-scan/*/qwen-session-scan` 的 `0o755` 执行位（macOS 同步清除 quarantine），在 `resolveSessionScanner()` 内提供懒自愈，并通过 `scripts/check-release-tarball-exec-bits.mjs` 在发布 tarball 阶段校验 `0111` 权限位。
-  - `scripts/build_session_scan.mjs` 将 `qwen-session-scan.rs` 的 sha256 通过 `QWEN_SESSION_SCAN_SOURCE_SHA256` 编入 `--source-sha256` 并用 `--remap-path-prefix` 消除本机路径；`.github/workflows/verify-session-scan-helper.yml` 在 `x64-linux`/`arm64-linux`/`riscv64-linux`（交叉编译静态 musl 并经 `qemu-riscv64` 验证）/`arm64-darwin` 四平台矩阵上重编校验 `--source-sha256` 并比对已提交与现编二进制在安全/边界夹具上的输出一致性。
+  - `scripts/build_session_scan.mjs` 将 Cargo 源码树（`Cargo.toml`、`Cargo.lock`、`src/**/*.rs`）的 sha256 通过 `QWEN_SESSION_SCAN_SOURCE_SHA256` 编入 `--source-sha256` 并用 `--remap-path-prefix` 消除本机路径；`.github/workflows/verify-session-scan-helper.yml` 在 `x64-linux`/`arm64-linux`/`riscv64-linux`（交叉编译静态 musl 并经 `qemu-riscv64` 验证）/`arm64-darwin` 四平台矩阵上重编校验 `--source-sha256` 并比对已提交与现编二进制在安全/边界夹具上的输出一致性。
 
 #### CLI 子命令与通信协议
 

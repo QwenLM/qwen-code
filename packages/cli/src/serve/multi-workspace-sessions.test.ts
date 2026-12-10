@@ -66,7 +66,7 @@ import {
   workspaceTranscriptCursorExceedsLimitForTesting,
 } from './routes/session.js';
 import { SessionArchiveCoordinator } from './server/session-archive.js';
-import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 
 const telemetryMocks = vi.hoisted(() => ({
   span: vi.fn(),
@@ -10176,3 +10176,52 @@ describe('session move between workspaces', () => {
     });
   });
 });
+
+it.each([false, true])(
+  'respects secondary trust when search initializes time sidecars: %s',
+  async (secondaryTrusted) => {
+    await withRuntimeDir(async () => {
+      const id = '550e8400-e29b-41d4-a716-446655440999';
+      await writeStoredSession({
+        sessionId: id,
+        cwd: SECONDARY_CWD,
+        timestamp: '2026-07-08T00:00:00.000Z',
+        prompt: 'qdrant content search',
+        mtime: new Date('2026-07-08T00:00:00.000Z'),
+      });
+      const dir = path.join(
+        new Storage(SECONDARY_CWD).getProjectDir(),
+        'chats',
+      );
+      const before = await fsp.readdir(dir);
+      const { app } = makeHarness({ secondaryTrusted });
+      const response = await request(app)
+        .get('/workspace/secondary-id/sessions/search?q=qdrant')
+        .set('Host', host());
+      const after = await fsp.readdir(dir);
+      expect(response.status).toBe(200);
+      expect(response.body.results).toHaveLength(1);
+      expect(response.body.results[0].session.recencyAt).toBe(
+        '2026-07-08T00:00:00.000Z',
+      );
+      if (secondaryTrusted) {
+        expect(after.filter((name) => !before.includes(name)).sort()).toEqual([
+          `${id}.prompt-time.json`,
+          `${id}.recency.json`,
+        ]);
+        for (const suffix of ['prompt-time', 'recency']) {
+          const sidecar = JSON.parse(
+            await fsp.readFile(path.join(dir, `${id}.${suffix}.json`), 'utf8'),
+          );
+          expect(sidecar).toMatchObject({
+            version: 1,
+            [suffix === 'recency' ? 'recencyAt' : 'lastUserPromptAt']:
+              '2026-07-08T00:00:00.000Z',
+          });
+        }
+      } else {
+        expect(after).toEqual(before);
+      }
+    });
+  },
+);

@@ -55,11 +55,11 @@ import {
   resolveSessionPrRefreshIntervalMs,
   startSessionPrRefreshTimer,
 } from './session-pr-refresh.js';
-import { arePermissionBitsEnforced } from '../../test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '@qwen-code/serve/support/test-utils/permission-bits.js';
 import {
   isSlowTestHost,
   slowHostBudgetMs,
-} from '../../test-utils/slow-test-host.js';
+} from '@qwen-code/serve/support/test-utils/slow-test-host.js';
 
 // The timer ceiling above is derived, so the waits under it have to be too:
 // a 15s fast ceiling cannot contain a hardcoded 10s + 10s + 30s chain, or
