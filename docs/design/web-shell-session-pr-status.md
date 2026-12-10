@@ -21,10 +21,10 @@ The required data and most of the presentation already exist:
 
 ## Goals
 
-1. Show an in-conversation PR summary without reopening the sidebar.
-2. Let a narrow-screen user tap that summary to inspect complete PR status in the existing bottom sheet (`variant="sheet"`), keeping the top PR conclusion visible instead of auto-scrolling to the bottom copy button.
-3. Keep the summary meaningful without GitHub: identify the PR and expose the most important current conclusion, including pending work rather than only failures.
-4. Keep the in-session summary in sync with the session catalog while avoiding initial layout jump and avoiding unnecessary 200-row legacy catalog rescans on detail open.
+1. Show an in-conversation PR trigger whenever the session sidebar is not visible (mobile/narrow touch layouts, collapsed desktop sidebar, or sidebar-disabled embedded hosts), without duplicating the sidebar badge when the desktop sidebar is already expanded.
+2. Preserve 100% of mobile vertical screen real estate: place the compact mobile PR trigger inline in the existing header action row (`0 px` extra header height) and open the existing bottom sheet (`variant="sheet"`) with `scrollTop === 0`.
+3. Keep PR status legible without GitHub: convey PR lifecycle state plus the highest-priority attention dot on the compact mobile trigger, full primary conclusion in the collapsed-desktop header pill, and complete PR details in the sheet/popover.
+4. Keep the in-session PR state in sync with the session catalog while avoiding initial flicker and avoiding unnecessary 200-row legacy catalog rescans on detail open.
 5. Reuse the existing status derivation and details instead of creating a second PR-status contract.
 
 ## Non-goals
@@ -32,72 +32,71 @@ The required data and most of the presentation already exist:
 - No rerun, approve, merge, or other GitHub write actions.
 - No new global polling loop or faster global PR-watch cadence.
 - No Change Overview redesign or PR file-diff integration in this slice.
-- No chat-message, composer-status, or full-width transcript PR feed.
+- No chat-message, composer-status, second header subrow, or full-width transcript PR feed.
 - No change to binding provenance, binding limits, or the latest-plus-overflow summary convention.
 - No new daemon or SDK response fields.
 
 ## Proposed design
 
-### Header layout and summary
+### Visibility gating and header layout
 
-When the current session has at least one openable PR binding, `App.tsx` renders a `SessionPrHeaderStatus` control. Sessions without an openable PR render nothing extra and preserve the original header layout.
+When the current session has at least one openable PR binding and the session sidebar is **not** currently visible (`compactShell || !sidebarOptions.enabled || sidebarCollapsedEffective || sidebarPage !== 'home'`), `App.tsx` renders `SessionPrHeaderStatus`. Sessions without an openable PR — and desktop sessions whose left Home sidebar is already expanded — render nothing extra in the conversation header.
 
-- **Wide layouts**: `ChatContextHeader` renders `secondaryContent` beside the title within the existing header row.
-- **Compact layouts (`compactShell`)**: `.chatHeaderRow` retains its exact 3-level DOM ancestry (`.appShell` → `.contextShell` → `.chatHeaderRow` → `header`) and keeps the leading hamburger menu, `ChatContextHeader`, and any workflow button vertically centered on one row (with `.chatHeaderRowWithPrSubrow` removing its bottom border while the subrow is shown). `.chatHeaderPrRow` sits immediately below as a normal-flow sibling carrying the bottom border, with no absolute positioning or hard-coded margin offset. When the mobile soft keyboard occludes the visual viewport (`data-visual-viewport-occluded`), `.chatHeaderPrRow` collapses and `.chatHeaderRowWithPrSubrow` restores its bottom border so vertical space stays available for typing and reading.
+- **Desktop when sidebar is collapsed / disabled / off-Home (`!compactShell`)**: `ChatContextHeader` renders `secondaryContent` beside the title within the existing single header row (`#N`, optional `+M`, lifecycle/draft icon, primary conclusion text from `describePrAttention` or lifecycle fallback, and `PrAttentionSignals`).
+- **Mobile / narrow touch layouts (`compactShell`)**: `App.tsx` passes a compact single-icon `SessionPrHeaderStatus` button (`30 × 30 px`) into `ChatContextHeader`'s existing `renderLeadingAction` slot alongside the header actions. `.chatHeaderRow` and `App.module.css` stay completely unchanged, preserving the original `52 px` single-row header height (`0 px` vertical cost) and exact 3-level DOM ancestry at both `390 px` and `320 px`.
 
-The summary follows the sidebar convention:
+Status presentation follows the shared sidebar semantics:
 
-- Show the latest openable binding as `#N`, with `+M` for additional bindings.
-- Reuse the lifecycle/draft icon and attention icons.
-- Show the highest-priority available text conclusion from `describePrAttention`, such as a conflict, failing or pending checks, unresolved review work, or merge readiness. If no attention item exists, show the lifecycle label.
-- Subdue terminal-only PR summaries (`merged` or `closed` with no open attention items) visually while keeping them clickable for history details.
-- Give the button an accessible name containing the PR number, lifecycle state, and all current attention labels, even when the visible text is truncated.
-- Do not carry the sidebar-only `data-web-shell-pr-badge` marker on the header button, and do not acknowledge comments or remote updates merely because the summary or details opened. Existing acknowledgement remains tied to actually opening the external PR.
+- **Compact mobile icon button**: reuses `SessionPrStateIcon` (`15 × 15 px`, colored by open/draft/merged/closed) and adds a `6 × 6 px` top-right semantic attention dot (prioritized as `danger` conflict/CI failure > `warning` unresolved threads/changes requested > pulsing `muted` pending CI > `success` ready to merge > static `muted` behind/blocked/review required > `success` approved > `info` comment/remote; none for terminal/quiet states). Full localized PR number, count, lifecycle state, and deduplicated attention labels are exposed on `aria-label` and `title`.
+- **Collapsed-desktop summary pill**: shows `#N` (with `+M` for additional bindings), the lifecycle/draft icon, the highest-priority text conclusion from `describePrAttention` (or lifecycle fallback), and `PrAttentionSignals`.
+- Terminal-only PR states (`merged` or `closed` with no open attention items) are visually subdued on both surfaces while remaining clickable for history details.
+- Neither surface carries the sidebar-only `data-web-shell-pr-badge` marker, and opening details does not acknowledge comments or remote updates (acknowledgement remains tied to opening the external PR).
 
-The summary is a button that opens details. It is not the existing external-link badge wrapped in another interactive element.
+The trigger is a button that opens details, not the existing external-link badge wrapped in another interactive element.
 
 ### Adaptive details presentation
 
-- **Desktop (wide layouts)** uses `SessionDetailsTooltip` with `openOnClick` and `side="bottom"`, rendering `SessionDetailsContent` in its popover variant.
-- **Mobile (`compactShell`)** uses `SessionActionSheet` with `showDetails`, an empty action list, and a callback-ref `returnFocusEl` pointing to the currently connected summary button. Because it renders `SessionDetailsContent` with `variant="sheet"`, mobile sessions automatically inherit sheet-specific decision enhancements (such as the mobile primary-conclusion view and future per-PR refresh controls), keep `scrollTop === 0` on open, and retain `85dvh`, safe-area padding, `touch-action: pan-y`, swipe dismissal, and an explicit close button.
+- **Desktop (`!compactShell`, sidebar hidden/collapsed)** uses `SessionDetailsTooltip` with `openOnClick` and `side="bottom"`, rendering `SessionDetailsContent` in its popover variant.
+- **Mobile (`compactShell`)** uses `SessionActionSheet` with `showDetails`, an empty action list, and a callback-ref `returnFocusEl` pointing to the currently connected trigger button. Because it renders `SessionDetailsContent` with `variant="sheet"`, mobile sessions automatically inherit sheet-specific decision enhancements (such as the mobile primary-conclusion view and future per-PR refresh controls), keep `scrollTop === 0` on open, and retain `85dvh`, safe-area padding, `touch-action: pan-y`, swipe dismissal, and an explicit close button.
 
-Crossing the `compactShell` breakpoint closes any open presentation so a popover and sheet never coexist.
+Crossing the `compactShell` breakpoint or re-expanding the desktop sidebar closes any open presentation so a popover and sheet never coexist and dismissed overlays never resurrect on round-trip resize.
 
 ### Catalog sync and lightweight refresh
 
-`SessionCatalogStore` exposes synchronous cache lookup (`peekSessionSummary`) and page-change subscription (`subscribeWorkspacePages`) without scheduling extra requests. `useSessionPrHeaderSync` coordinates three behaviors for the active session:
+`SessionCatalogStore` exposes synchronous cache lookup (`peekSessionSummary`, preferring non-stale pages) and workspace page-commit subscription (`subscribeWorkspacePages`, excluding 2 s `applyLiveState` ticks) without scheduling extra requests. `useSessionPrHeaderSync` coordinates three behaviors for the active session:
 
-1. **Synchronous seed**: on logical session switch, seed `currentSessionSummary` from the existing catalog cache in the same layout pass as the title seed, avoiding a late layout shift when `/status` returns.
-2. **Background catalog sync**: subscribe to workspace page commits so background PR-watch refreshes update the in-session summary automatically while the user stays in the conversation. Merging replaces `prs` and `prsUnreadable` authoritatively (so unbinding clears the header) while preserving `worktree`, `branch`, and `displayName` fallbacks.
-3. **Lightweight single-session refresh on open**: opening details fetches only `sessionStatus(sid)` (or `getStandaloneSession(sid)` for standalone sessions) under the shared request-generation, logical-session-key, and owner guards, without triggering a 200-row legacy catalog rescan. A failed refresh leaves the last good snapshot intact, and a delayed response from a previous session is discarded.
+1. **Synchronous seed**: on logical session switch, seed `currentSessionSummary` from the existing catalog cache in the same layout pass as the title seed, so mobile headers and newly collapsed desktop sidebars show PR state immediately without waiting for `/status`.
+2. **Background catalog sync**: subscribe to workspace page commits so background PR-watch refreshes update the in-session PR state automatically while the user stays in the conversation. Catalog merges replace `prs` and `prsUnreadable` authoritatively (so unbinding clears the header) while preserving `worktree`, `branch`, and `displayName` fallbacks.
+3. **Lightweight single-session refresh on open (non-regressing)**: opening details fetches only `sessionStatus(sid)` (or `getStandaloneSession(sid)` for standalone sessions) under the shared request-generation, logical-session-key, and owner guards, without triggering a 200-row legacy catalog rescan. Status merges apply canonical-URL non-regressing PR merge semantics so a live daemon's bind-time frozen `/status` snapshot cannot overwrite fresher catalog activity. A failed refresh leaves the last good snapshot intact, and a delayed response from a previous session is discarded.
 
 ## Affected files
 
 - `packages/web-shell/client/session-catalog/session-catalog-store.ts` and test: add `peekSessionSummary` and `subscribeWorkspacePages`.
-- `packages/web-shell/client/hooks/use-session-pr-header-sync.ts` and test: implement catalog seeding, background subscription, and lightweight guarded single-session refresh.
-- `packages/web-shell/client/App.tsx` and `App.module.css`: wire `useSessionPrHeaderSync`, render normal-flow primary and compact PR header rows, and collapse the PR subrow under soft-keyboard occlusion.
-- `packages/web-shell/client/components/ChatContextHeader.tsx` and CSS/test: support wide-layout `secondaryContent` beside the title.
-- `packages/web-shell/client/components/SessionPrHeaderStatus.tsx` and CSS/test: render the summary button, terminal visual styling, desktop popover, and compact bottom sheet.
-- `packages/web-shell/client/e2e/web-shell.session-pr-status.spec.ts` and `.mobile.spec.ts` plus `mockDaemon.ts`: cover desktop and real touch Chromium/WebKit flows.
+- `packages/web-shell/client/hooks/use-session-pr-header-sync.ts` and test: implement catalog seeding, background subscription, non-regressing status merge, and lightweight guarded single-session refresh.
+- `packages/web-shell/client/App.tsx`: wire `useSessionPrHeaderSync`, gate header PR display on sidebar visibility, pass desktop pill via `secondaryContent`, and pass compact mobile icon trigger via `renderLeadingAction` (`App.module.css` stays untouched).
+- `packages/web-shell/client/components/ChatContextHeader.tsx` and CSS/test: support wide-layout `secondaryContent` beside the title without clipping focus rings.
+- `packages/web-shell/client/components/SessionPrHeaderStatus.tsx` and CSS/test: render the compact single-icon action button with prioritized semantic dot (mobile) or summary pill (collapsed desktop), terminal visual styling, desktop popover, and compact bottom sheet.
+- `packages/web-shell/client/e2e/web-shell.session-pr-status.spec.ts` and `.mobile.spec.ts` plus `mockDaemon.ts`: cover desktop sidebar-open/collapsed gating and real touch Chromium/WebKit flows.
 
 Existing PR derivation, `SessionDetailsContent`, `SessionActionSheet`, and daemon/SDK implementations are reused without behavioral changes.
 
 ## Constraints and risks
 
-- The primary row (including the compact hamburger button) must remain vertically aligned and non-wrapping at 320 px and 390 px, with no horizontal overflow.
+- At `320 px` and `390 px`, the single-row header (hamburger, workspace icon, title, compact PR action button, and sibling actions) must stay vertically aligned on one row (`<= 56 px`, identical height to no-PR sessions) with zero horizontal overflow.
+- When the desktop Home sidebar is expanded, the header must not render a duplicate PR pill; collapsing the sidebar must reveal it immediately, and re-expanding must remove it and dismiss any open popover.
 - Opening details must not trigger extra 200-row legacy catalog fetches.
-- A multi-PR summary still describes only the latest binding; the details list all bindings newest first and must not imply that the latest status is an aggregate.
-- Stale or partial activity retains existing conservative semantics; missing observations must not become a green readiness claim.
+- A multi-PR trigger still reflects only the latest binding; the details list all bindings newest first and must not imply that the latest status is an aggregate.
+- Stale or partial activity retains existing conservative semantics; missing observations or pending CI must never display a green readiness signal.
 - Narrow viewport tests in desktop Chromium are not evidence of iOS touch behavior. Acceptance requires a `mobile-webkit` run and inspected WebKit screenshots.
 
 ## Validation and acceptance criteria
 
-1. A conversation with one bound PR shows the same latest number and current status semantics as its sidebar entry without opening the sidebar.
-2. With multiple bindings, the summary shows latest-plus-overflow and details list every openable binding newest first.
-3. Wide-layout click opens the details popover; compact-layout tap opens the bottom sheet (`variant="sheet"`) with `scrollTop === 0`, scrollable details, explicit close button, and focus restoration on close.
-4. Crossing the compact/wide boundary never leaves two overlays open; soft-keyboard occlusion hides the compact PR row and restoring the viewport brings it back.
-5. Opening details runs a lightweight single-session status refresh without re-scanning the 200-row legacy catalog; refresh failure preserves the last good snapshot, and a late response from session A cannot overwrite session B.
-6. A session with no openable PR renders no PR row or extra header height, and keeps hamburger, workspace, and action controls aligned on one row.
+1. On desktop with the Home sidebar expanded, no header PR pill is rendered; collapsing the sidebar immediately reveals the PR summary pill, and re-expanding hides it again.
+2. On mobile (`390 px` and `320 px`), a session with bound PR(s) renders a `30 × 30 px` PR icon + prioritized attention dot inline in the existing action row with `0 px` additional header height and zero horizontal overflow.
+3. Tapping the mobile PR button opens the bottom sheet (`variant="sheet"`) with `scrollTop === 0`, listing every openable binding newest first, explicit close button, and focus restoration on close; clicking the collapsed-desktop pill opens the details popover.
+4. Crossing the compact/wide boundary or re-expanding the desktop sidebar closes any open overlay cleanly and never leaves two overlays open or resurrects a dismissed overlay.
+5. Opening details runs a lightweight single-session status refresh without re-scanning the 200-row legacy catalog; refresh failure preserves the last good snapshot, stale `/status` payloads cannot regress fresher catalog snapshots, and a late response from session A cannot overwrite session B.
+6. A session with no openable PR renders no PR button and has the exact same single-row header height and alignment as a PR-bound session on mobile.
 7. Background catalog updates propagate into the open conversation without requiring a session switch.
 8. Focused unit tests, existing App tests, `mobile-chromium` and `mobile-webkit` E2E tests, WebKit screenshot inspection, lint, format, build, typecheck, and bundle pass.
 

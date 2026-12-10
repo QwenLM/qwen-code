@@ -17,6 +17,9 @@ import {
   describePrAttention,
   openableSessionPrs,
   PrAttentionSignals,
+  type PrAttentionDetailItem,
+  type PrAttentionSignalKind,
+  type PrAttentionTone,
 } from './SessionPrBadge';
 import { SessionPrStateIcon, sessionPrStateLabel } from './SessionPrStateIcon';
 import {
@@ -27,6 +30,48 @@ import { SessionDetailsTooltip } from './sidebar/SessionDetailsTooltip';
 import styles from './SessionPrHeaderStatus.module.css';
 
 const NO_SESSION_ACTIONS: readonly SessionActionSheetItem[] = [];
+
+const ATTENTION_DOT_CLASS = {
+  danger: styles.attentionDotDanger,
+  warning: styles.attentionDotWarning,
+  success: styles.attentionDotSuccess,
+  info: styles.attentionDotInfo,
+  muted: styles.attentionDotMuted,
+} as const satisfies Record<PrAttentionTone, string>;
+
+const COMPACT_DOT_PRIORITY = {
+  conflict: 0,
+  ci: 1,
+  unresolved_threads: 2,
+  changes_requested: 3,
+  ci_pending: 4,
+  ready_to_merge: 5,
+  behind: 6,
+  merge_blocked: 7,
+  review_required: 8,
+  approved: 9,
+  comment: 10,
+  remote: 11,
+} as const satisfies Record<PrAttentionSignalKind, number>;
+
+function selectCompactAttentionDot(
+  items: readonly PrAttentionDetailItem[],
+): { tone: PrAttentionTone; pulse: boolean } | undefined {
+  let chosen: PrAttentionDetailItem | undefined;
+  for (const item of items) {
+    if (
+      !chosen ||
+      COMPACT_DOT_PRIORITY[item.kind] < COMPACT_DOT_PRIORITY[chosen.kind]
+    ) {
+      chosen = item;
+    }
+  }
+  if (!chosen) return undefined;
+  return {
+    tone: chosen.tone,
+    pulse: chosen.kind === 'ci_pending',
+  };
+}
 
 export function resolveHeaderPrSession(
   summary: DaemonSessionSummary | undefined,
@@ -50,6 +95,7 @@ interface SessionPrHeaderStatusProps {
   session: DaemonSessionSummary;
   label: string;
   compact: boolean;
+  actionClassName?: string;
   onOpen: () => void;
 }
 
@@ -57,6 +103,7 @@ export function SessionPrHeaderStatus({
   session,
   label,
   compact,
+  actionClassName,
   onOpen,
 }: SessionPrHeaderStatusProps) {
   const { t } = useI18n();
@@ -111,42 +158,50 @@ export function SessionPrHeaderStatus({
     setOpenForCompact(nextOpen ? compact : null);
     if (nextOpen) onOpen();
   };
-  const summary = (
-    <button
-      ref={setSummaryElement}
-      type="button"
-      className={[
-        styles.summary,
-        compact ? styles.summaryCompact : undefined,
-        isTerminal ? styles.summaryTerminal : undefined,
-      ]
-        .filter(Boolean)
-        .join(' ')}
-      data-web-shell-session-pr-summary=""
-      data-pr-summary-terminal={isTerminal ? '' : undefined}
-      aria-label={ariaLabel}
-      aria-haspopup="dialog"
-      aria-expanded={detailsOpen}
-      onClick={compact ? () => handleOpenChange(true) : undefined}
-    >
-      <SessionPrStateIcon state={latest.state} isDraft={attention.isDraft} />
-      <span className={styles.number}>
-        #{latest.number}
-        {openable.length > 1 ? ` +${openable.length - 1}` : ''}
-      </span>
-      {primaryLabel ? (
-        <span className={styles.primaryLabel} data-pr-summary-status="">
-          {primaryLabel}
-        </span>
-      ) : null}
-      <PrAttentionSignals attention={attention} />
-    </button>
-  );
 
   if (compact) {
+    const compactDot = selectCompactAttentionDot(described.items);
     return (
       <>
-        {summary}
+        <button
+          ref={setSummaryElement}
+          type="button"
+          className={[
+            actionClassName,
+            styles.compactAction,
+            isTerminal ? styles.compactActionTerminal : undefined,
+          ]
+            .filter(Boolean)
+            .join(' ')}
+          data-web-shell-session-pr-summary=""
+          data-pr-summary-terminal={isTerminal ? '' : undefined}
+          data-pr-attention-tone={compactDot?.tone}
+          aria-label={ariaLabel}
+          title={ariaLabel}
+          aria-haspopup="dialog"
+          aria-expanded={detailsOpen}
+          onClick={() => handleOpenChange(!detailsOpen)}
+        >
+          <SessionPrStateIcon
+            state={latest.state}
+            isDraft={attention.isDraft}
+          />
+          {compactDot ? (
+            <span
+              className={[
+                styles.attentionDot,
+                ATTENTION_DOT_CLASS[compactDot.tone],
+                compactDot.pulse ? styles.attentionDotPulse : undefined,
+              ]
+                .filter(Boolean)
+                .join(' ')}
+              data-pr-attention-dot=""
+              data-pr-attention-tone={compactDot.tone}
+              data-pr-attention-pulse={compactDot.pulse ? '' : undefined}
+              aria-hidden="true"
+            />
+          ) : null}
+        </button>
         <SessionActionSheet
           open={detailsOpen}
           onOpenChange={handleOpenChange}
@@ -173,7 +228,32 @@ export function SessionPrHeaderStatus({
       onOpenChange={handleOpenChange}
       side="bottom"
     >
-      {summary}
+      <button
+        type="button"
+        className={[
+          styles.summary,
+          isTerminal ? styles.summaryTerminal : undefined,
+        ]
+          .filter(Boolean)
+          .join(' ')}
+        data-web-shell-session-pr-summary=""
+        data-pr-summary-terminal={isTerminal ? '' : undefined}
+        aria-label={ariaLabel}
+        aria-haspopup="dialog"
+        aria-expanded={detailsOpen}
+      >
+        <SessionPrStateIcon state={latest.state} isDraft={attention.isDraft} />
+        <span className={styles.number}>
+          #{latest.number}
+          {openable.length > 1 ? ` +${openable.length - 1}` : ''}
+        </span>
+        {primaryLabel ? (
+          <span className={styles.primaryLabel} data-pr-summary-status="">
+            {primaryLabel}
+          </span>
+        ) : null}
+        <PrAttentionSignals attention={attention} />
+      </button>
     </SessionDetailsTooltip>
   );
 }

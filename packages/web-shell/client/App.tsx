@@ -27265,23 +27265,21 @@ export function App({
     ],
   );
 
+  const sessionSidebarVisible =
+    !compactShell &&
+    sidebarOptions.enabled &&
+    !sidebarCollapsedEffective &&
+    sidebarPage === 'home';
   const headerPrSession =
-    mainView === 'chat' && !isChatEmptyState
+    mainView === 'chat' && !isChatEmptyState && !sessionSidebarVisible
       ? resolveHeaderPrSession(
           currentSessionSummary,
           connection.sessionId,
           sessionHasActivePrompt,
         )
       : undefined;
-  const headerPrStatus = headerPrSession ? (
-    <SessionPrHeaderStatus
-      key={headerPrSession.sessionId}
-      session={headerPrSession}
-      label={sessionDisplayName ?? t('session.new')}
-      compact={compactShell}
-      onOpen={refreshCurrentSessionStatus}
-    />
-  ) : undefined;
+  const headerPrLabel = sessionDisplayName ?? t('session.new');
+  const hasLeadingQrAction = showMobileAccess && workspaceContextActive;
 
   // BrandProvider sits above I18nProvider so portals and every pane see it. The
   // prettier-ignore keeps adding it from re-indenting the whole subtree, the
@@ -28300,17 +28298,7 @@ export function App({
                 (!isChatEmptyState || emptyStateChatHeader) &&
                 !activePanel &&
                 (mainView === 'chat' || mainView === 'cockpit') && (
-                <>
-                <div
-                  className={[
-                    styles.chatHeaderRow,
-                    compactShell && !renderChatHeader && headerPrStatus
-                      ? styles.chatHeaderRowWithPrSubrow
-                      : undefined,
-                  ]
-                    .filter(Boolean)
-                    .join(' ')}
-                >
+                <div className={styles.chatHeaderRow}>
                   {sidebarOptions.enabled &&
                     sidebarOptions.showCompactToggle && (
                       <button
@@ -28413,7 +28401,15 @@ export function App({
                           : null
                       }
                       secondaryContent={
-                        !compactShell ? headerPrStatus : undefined
+                        !compactShell && headerPrSession ? (
+                          <SessionPrHeaderStatus
+                            key={headerPrSession.sessionId}
+                            session={headerPrSession}
+                            label={headerPrLabel}
+                            compact={false}
+                            onOpen={refreshCurrentSessionStatus}
+                          />
+                        ) : undefined
                       }
                       workspaceName={headerWorkspaceName}
                       workspacePath={activeWorkspaceCwd}
@@ -28491,12 +28487,28 @@ export function App({
                       }
                       {...artifactsHeaderEntry}
                       renderLeadingAction={
-                        showMobileAccess && workspaceContextActive
+                        (compactShell && headerPrSession) || hasLeadingQrAction
                           ? (actionClassName) => (
-                              <LocalControlQrButton
-                                onOpenSettings={handleOpenLocalControlSettings}
-                                className={actionClassName}
-                              />
+                              <>
+                                {compactShell && headerPrSession ? (
+                                  <SessionPrHeaderStatus
+                                    key={headerPrSession.sessionId}
+                                    session={headerPrSession}
+                                    label={headerPrLabel}
+                                    compact
+                                    actionClassName={actionClassName}
+                                    onOpen={refreshCurrentSessionStatus}
+                                  />
+                                ) : null}
+                                {hasLeadingQrAction ? (
+                                  <LocalControlQrButton
+                                    onOpenSettings={
+                                      handleOpenLocalControlSettings
+                                    }
+                                    className={actionClassName}
+                                  />
+                                ) : null}
+                              </>
                             )
                           : undefined
                       }
@@ -28517,15 +28529,6 @@ export function App({
                       </Button>
                     )}
                 </div>
-                {compactShell && !renderChatHeader && headerPrStatus ? (
-                  <div
-                    className={styles.chatHeaderPrRow}
-                    data-web-shell-chat-header-pr-row=""
-                  >
-                    {headerPrStatus}
-                  </div>
-                ) : null}
-                </>
               )}
               {!artifactPanelFullscreen &&
                 (managedMode ||

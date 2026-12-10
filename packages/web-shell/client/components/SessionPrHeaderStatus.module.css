@@ -35,11 +35,6 @@
   outline-offset: 2px;
 }
 
-.summaryCompact {
-  min-height: 32px;
-  padding-inline: 10px;
-}
-
 .summaryTerminal {
   border-color: color-mix(in srgb, var(--border) 55%, transparent);
   background: transparent;
@@ -68,4 +63,109 @@
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+
+.compactAction {
+  position: relative;
+  display: inline-flex;
+  width: 30px;
+  height: 30px;
+  flex: 0 0 auto;
+  align-items: center;
+  justify-content: center;
+  padding: 0;
+  border: 1px solid transparent;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.compactAction:hover,
+.compactAction:focus-visible,
+.compactAction[aria-expanded='true'] {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.compactAction[data-web-shell-session-pr-summary]:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: 2px;
+}
+
+.compactAction svg {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
+  stroke-width: 1.7;
+}
+
+.compactActionTerminal {
+  opacity: 0.72;
+}
+
+.compactActionTerminal:hover,
+.compactActionTerminal:focus-visible,
+.compactActionTerminal[aria-expanded='true'] {
+  opacity: 1;
+}
+
+.attentionDot {
+  position: absolute;
+  top: 4px;
+  inset-inline-end: 4px;
+  width: 6px;
+  height: 6px;
+  border-radius: 999px;
+  box-shadow: 0 0 0 1.5px var(--background);
+  pointer-events: none;
+}
+
+.compactAction:hover .attentionDot,
+.compactAction:focus-visible .attentionDot,
+.compactAction[aria-expanded='true'] .attentionDot {
+  box-shadow: 0 0 0 1.5px var(--accent);
+}
+
+.attentionDotDanger {
+  background: var(--destructive, #ef4444);
+}
+
+.attentionDotWarning {
+  background: var(--warning-color, #f59e0b);
+}
+
+.attentionDotSuccess {
+  background: var(--success-color, #22c55e);
+}
+
+.attentionDotInfo {
+  background: var(--color-accent-fg, #3b82f6);
+}
+
+.attentionDotMuted {
+  background: var(--muted-foreground, #6b7280);
+}
+
+.attentionDotPulse {
+  animation: prAttentionDotPulse 1.6s ease-in-out infinite;
+}
+
+@keyframes prAttentionDotPulse {
+  0%,
+  100% {
+    opacity: 0.95;
+    transform: scale(1);
+  }
+
+  50% {
+    opacity: 0.45;
+    transform: scale(0.85);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .attentionDotPulse {
+    animation: none;
+  }
 }

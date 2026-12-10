@@ -84,7 +84,7 @@ async function waitForStableY(locator: Locator): Promise<void> {
     .toBe(true);
 }
 
-test('opens complete PR details in the bottom sheet from the in-session header on touch @smoke', async ({
+test('renders a single-row compact PR action button on touch with zero extra header height and opens bottom sheet @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 390, height: 844 });
@@ -121,56 +121,67 @@ test('opens complete PR details in the bottom sheet from the in-session header o
     'A long conversation title whose PR decision stays reachable',
     prs,
   );
-  const summary = page.locator('[data-web-shell-session-pr-summary]');
+  const summary = page.locator(
+    '[data-testid="chat-context-header"] [data-web-shell-session-pr-summary]',
+  );
   await expect(summary).toBeVisible();
-  await expect(summary).toContainText('#200 +1');
-  await expect(summary).toContainText('Merge conflict');
   await expect(summary).not.toHaveAttribute('data-web-shell-pr-badge');
-  const primaryLabel = summary.locator('[data-pr-summary-status]');
-  await expect(primaryLabel).toBeVisible();
-  expect(
-    await primaryLabel.evaluate(
-      (element) => element.scrollWidth <= element.clientWidth + 1,
-    ),
-  ).toBe(true);
+  await expect(summary).toHaveAttribute('data-pr-attention-tone', 'danger');
+  await expect(summary).toHaveAttribute('aria-label', /#200/);
+  await expect(summary).toHaveAttribute('aria-label', /Merge conflict/);
+  await expect(summary).toHaveAttribute('aria-label', /CI failing \(2\)/);
+  await expect(summary).toHaveAttribute(
+    'aria-label',
+    /3 unresolved review threads/,
+  );
+  await expect(
+    summary.locator('[data-pr-attention-dot][data-pr-attention-tone="danger"]'),
+  ).toBeVisible();
 
-  // Primary row controls — including the leading hamburger button — must stay
-  // vertically aligned on the first row while the PR strip sits in flow below.
+  // The compact PR trigger sits inline in the existing header action row with
+  // zero extra vertical header height and stays centered with sibling controls.
   const lineMetrics = await page.evaluate(() => {
+    const header = document
+      .querySelector('[data-testid="chat-context-header"]')!
+      .getBoundingClientRect();
     const hamburger = document
       .querySelector('button[aria-label="Toggle menu"]')!
       .getBoundingClientRect();
     const workspace = document
       .querySelector('[data-testid="chat-header-workspace"]')!
       .getBoundingClientRect();
+    const prAction = document
+      .querySelector('[data-web-shell-session-pr-summary]')!
+      .getBoundingClientRect();
     const action = document
       .querySelector('[data-web-shell-environment-toggle]')!
       .getBoundingClientRect();
-    const prRow = document
-      .querySelector('[data-web-shell-chat-header-pr-row]')!
-      .getBoundingClientRect();
     const centerY = (rect: DOMRect) => rect.top + rect.height / 2;
     return {
+      headerHeight: header.height,
+      prWidth: prAction.width,
+      prHeight: prAction.height,
       hamburgerCenterY: centerY(hamburger),
       workspaceCenterY: centerY(workspace),
+      prActionCenterY: centerY(prAction),
       actionCenterY: centerY(action),
-      primaryBottom: Math.max(
-        hamburger.bottom,
-        workspace.bottom,
-        action.bottom,
-      ),
-      prRowTop: prRow.top,
+      scrollWidth: document.documentElement.scrollWidth,
+      clientWidth: document.documentElement.clientWidth,
     };
   });
+  expect(lineMetrics.headerHeight).toBeLessThanOrEqual(56);
+  expect(lineMetrics.prWidth).toBeLessThanOrEqual(34);
+  expect(lineMetrics.prHeight).toBeLessThanOrEqual(34);
   expect(
     Math.abs(lineMetrics.hamburgerCenterY - lineMetrics.workspaceCenterY),
   ).toBeLessThan(2);
   expect(
-    Math.abs(lineMetrics.workspaceCenterY - lineMetrics.actionCenterY),
+    Math.abs(lineMetrics.workspaceCenterY - lineMetrics.prActionCenterY),
   ).toBeLessThan(2);
-  expect(lineMetrics.prRowTop).toBeGreaterThanOrEqual(
-    lineMetrics.primaryBottom - 1,
-  );
+  expect(
+    Math.abs(lineMetrics.prActionCenterY - lineMetrics.actionCenterY),
+  ).toBeLessThan(2);
+  expect(lineMetrics.scrollWidth).toBe(lineMetrics.clientWidth);
 
   await expect
     .poll(() => session.statusRequestCount())
@@ -241,7 +252,7 @@ test('opens complete PR details in the bottom sheet from the in-session header o
   await expect(summary).toBeFocused();
 });
 
-test('keeps pending status readable at 320px, hides when keyboard occludes, and switches cleanly to desktop popover @smoke', async ({
+test('keeps single-row compact PR action at 320px and hands off cleanly to desktop sidebar/collapsed rules @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 740 });
@@ -268,50 +279,41 @@ test('keeps pending status readable at 320px, hides when keyboard occludes, and 
     ],
   );
   const summary = page.locator('[data-web-shell-session-pr-summary]');
-  const prRow = page.locator('[data-web-shell-chat-header-pr-row]');
   await expect(summary).toBeVisible();
-  await expect(summary).toContainText('#201');
-  await expect(summary).toContainText('Checks pending');
-  const primaryLabel = summary.locator('[data-pr-summary-status]');
-  await expect(primaryLabel).toBeVisible();
-  expect(
-    await primaryLabel.evaluate(
-      (element) => element.scrollWidth <= element.clientWidth + 1,
+  await expect(summary).toHaveAttribute('aria-label', /#201/);
+  await expect(summary).toHaveAttribute('aria-label', /Checks pending/);
+  await expect(
+    summary.locator(
+      '[data-pr-attention-dot][data-pr-attention-tone="muted"][data-pr-attention-pulse]',
     ),
-  ).toBe(true);
-  expect(
-    await page.evaluate(() =>
-      Math.max(document.documentElement.scrollWidth, document.body.scrollWidth),
-    ),
-  ).toBe(320);
+  ).toBeVisible();
+  const narrowMetrics = await page.evaluate(() => {
+    const header = document
+      .querySelector('[data-testid="chat-context-header"]')!
+      .getBoundingClientRect();
+    const prAction = document
+      .querySelector('[data-web-shell-session-pr-summary]')!
+      .getBoundingClientRect();
+    return {
+      headerHeight: header.height,
+      prLeft: prAction.left,
+      prRight: prAction.right,
+      scrollWidth: Math.max(
+        document.documentElement.scrollWidth,
+        document.body.scrollWidth,
+      ),
+    };
+  });
+  expect(narrowMetrics.headerHeight).toBeLessThanOrEqual(56);
+  expect(narrowMetrics.prLeft).toBeGreaterThanOrEqual(0);
+  expect(narrowMetrics.prRight).toBeLessThanOrEqual(320);
+  expect(narrowMetrics.scrollWidth).toBe(320);
   const mobile320Screenshot = testInfo.outputPath('mobile-pr-status-320.png');
   await page.screenshot({ path: mobile320Screenshot });
   await testInfo.attach('mobile-pr-status-320', {
     path: mobile320Screenshot,
     contentType: 'image/png',
   });
-
-  // Soft-keyboard occlusion hides the compact PR subrow to preserve space and
-  // restores the primary row's bottom border; dismissing restores the subrow.
-  const headerRow = page.locator('[class*="chatHeaderRow"]').first();
-  await expect(headerRow).toHaveCSS('border-bottom-color', 'rgba(0, 0, 0, 0)');
-  await page.evaluate(() => {
-    document
-      .querySelector('[data-web-shell-root]')!
-      .setAttribute('data-visual-viewport-occluded', '');
-  });
-  await expect(prRow).toBeHidden();
-  await expect(headerRow).not.toHaveCSS(
-    'border-bottom-color',
-    'rgba(0, 0, 0, 0)',
-  );
-  await page.evaluate(() => {
-    document
-      .querySelector('[data-web-shell-root]')!
-      .removeAttribute('data-visual-viewport-occluded');
-  });
-  await expect(prRow).toBeVisible();
-  await expect(headerRow).toHaveCSS('border-bottom-color', 'rgba(0, 0, 0, 0)');
 
   await expect
     .poll(() => session.statusRequestCount())
@@ -325,15 +327,19 @@ test('keeps pending status readable at 320px, hides when keyboard occludes, and 
     .poll(() => session.statusRequestCount())
     .toBe(requestsBefore + 1);
 
-  // Resizing across the compact boundary dismisses the sheet and never leaves
-  // both overlays mounted together.
+  // Resizing to desktop with the sidebar expanded dismisses the mobile sheet
+  // and hides the header PR entry because the sidebar already displays it.
   await page.setViewportSize({ width: 1100, height: 800 });
   await expect(sheet).toHaveCount(0);
-  await expect(prRow).toHaveCount(0);
   const details = page.locator('[data-web-shell-session-details-content]');
   await expect(details).toHaveCount(0);
+  await expect(summary).toHaveCount(0);
 
+  // Collapsing the desktop sidebar brings back the desktop header pill.
+  await page.locator('[data-web-shell-sidebar-collapse]').click();
   await expect(summary).toBeVisible();
+  await expect(summary).toContainText('#201');
+  await expect(summary).toContainText('Checks pending');
   await summary.click();
   await expect(details).toBeVisible();
   await expect(details).toContainText('Checks pending');
@@ -343,7 +349,7 @@ test('keeps pending status readable at 320px, hides when keyboard occludes, and 
   await expect(summary).toBeFocused();
 });
 
-test('keeps the original compact header when a session has no bound PR @smoke', async ({
+test('keeps the exact same single-row compact header height whether or not a PR is bound @smoke', async ({
   page,
 }, testInfo) => {
   await page.setViewportSize({ width: 320, height: 740 });
@@ -370,13 +376,13 @@ test('keeps the original compact header when a session has no bound PR @smoke', 
 
   const header = page.getByTestId('chat-context-header');
   await expect(header).toBeVisible();
-  await expect(page.locator('[data-web-shell-chat-header-pr-row]')).toHaveCount(
-    0,
-  );
   await expect(page.locator('[data-web-shell-session-pr-summary]')).toHaveCount(
     0,
   );
   const lineMetrics = await page.evaluate(() => {
+    const headerBox = document
+      .querySelector('[data-testid="chat-context-header"]')!
+      .getBoundingClientRect();
     const hamburger = document
       .querySelector('button[aria-label="Toggle menu"]')!
       .getBoundingClientRect();
@@ -388,11 +394,13 @@ test('keeps the original compact header when a session has no bound PR @smoke', 
       .getBoundingClientRect();
     const centerY = (rect: DOMRect) => rect.top + rect.height / 2;
     return {
+      headerHeight: headerBox.height,
       hamburgerCenterY: centerY(hamburger),
       workspaceCenterY: centerY(workspace),
       actionCenterY: centerY(action),
     };
   });
+  expect(lineMetrics.headerHeight).toBeLessThanOrEqual(56);
   expect(
     Math.abs(lineMetrics.hamburgerCenterY - lineMetrics.workspaceCenterY),
   ).toBeLessThan(2);

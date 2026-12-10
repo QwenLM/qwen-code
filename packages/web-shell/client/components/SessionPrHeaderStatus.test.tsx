@@ -161,9 +161,38 @@ describe('SessionPrHeaderStatus', () => {
     expect(dialog!.textContent).toContain('CI / unit');
   });
 
-  it('opens the bottom action sheet on compact layouts and restores summary focus', async () => {
-    const { container, portalRoot, onOpen } = renderStatus({ compact: true });
+  it('renders a compact single-icon action on mobile, opens the bottom sheet, and restores focus', async () => {
+    const session = makeSession([
+      makePr(42, {
+        activity: {
+          observedAt: nowIso,
+          commentsObservedAt: nowIso,
+          headSha: 'b'.repeat(40),
+          mergeable: 'conflicting',
+          checks: 'failing',
+          failingChecks: ['CI / unit'],
+        },
+      }),
+    ]);
+    const { container, portalRoot, onOpen } = renderStatus({
+      session,
+      compact: true,
+      actionClassName: 'host-header-action',
+    });
     const trigger = summary(container);
+
+    expect(trigger.classList.contains('host-header-action')).toBe(true);
+    expect(trigger.textContent).toBe('');
+    expect(trigger.querySelector('[data-pr-summary-status]')).toBeNull();
+    expect(trigger.getAttribute('aria-label')).toContain('#42');
+    expect(trigger.getAttribute('aria-label')).toContain('Merge conflict');
+    expect(trigger.getAttribute('title')).toBe(
+      trigger.getAttribute('aria-label'),
+    );
+    const dot = trigger.querySelector('[data-pr-attention-dot]');
+    expect(dot).not.toBeNull();
+    expect(dot!.getAttribute('data-pr-attention-tone')).toBe('danger');
+    expect(dot!.hasAttribute('data-pr-attention-pulse')).toBe(false);
 
     act(() => trigger.click());
 
@@ -176,6 +205,7 @@ describe('SessionPrHeaderStatus', () => {
     );
     expect(sheet).not.toBeNull();
     expect(sheet!.textContent).toContain('#42');
+    expect(sheet!.textContent).toContain('Merge conflict');
     expect(sheet!.textContent).not.toContain('Pin');
     const close = Array.from(sheet!.querySelectorAll('button')).find(
       (button) => button.getAttribute('aria-label') === 'close',
@@ -189,6 +219,137 @@ describe('SessionPrHeaderStatus', () => {
 
     expect(onOpen).toHaveBeenCalledTimes(1);
     expect(document.activeElement).toBe(trigger);
+  });
+
+  it('prioritizes compact attention dot semantics across warning, pending CI, ready, blocked, info, and terminal states', () => {
+    // Warning (unresolved threads) outranks pending CI so actionable review feedback is not masked.
+    const { container, rerender } = renderStatus({
+      compact: true,
+      session: makeSession([
+        makePr(50, {
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'a'.repeat(40),
+            mergeable: 'mergeable',
+            checks: 'pending',
+            unresolvedReviewThreads: 2,
+          },
+        }),
+      ]),
+    });
+    let dot = summary(container).querySelector('[data-pr-attention-dot]');
+    expect(dot?.getAttribute('data-pr-attention-tone')).toBe('warning');
+    expect(dot?.hasAttribute('data-pr-attention-pulse')).toBe(false);
+
+    // Pending CI outranks approved so an in-flight run never displays a green ready dot.
+    rerender({
+      compact: true,
+      session: makeSession([
+        makePr(51, {
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'b'.repeat(40),
+            mergeable: 'mergeable',
+            checks: 'pending',
+            reviewDecision: 'approved',
+          },
+        }),
+      ]),
+    });
+    dot = summary(container).querySelector('[data-pr-attention-dot]');
+    expect(dot?.getAttribute('data-pr-attention-tone')).toBe('muted');
+    expect(dot?.hasAttribute('data-pr-attention-pulse')).toBe(true);
+
+    // Approved but behind base stays a static muted dot rather than a green dot.
+    rerender({
+      compact: true,
+      session: makeSession([
+        makePr(52, {
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'c'.repeat(40),
+            mergeable: 'mergeable',
+            mergeStateStatus: 'behind',
+            reviewDecision: 'approved',
+          },
+        }),
+      ]),
+    });
+    dot = summary(container).querySelector('[data-pr-attention-dot]');
+    expect(dot?.getAttribute('data-pr-attention-tone')).toBe('muted');
+    expect(dot?.hasAttribute('data-pr-attention-pulse')).toBe(false);
+
+    // Clean ready-to-merge PR renders a static green dot.
+    rerender({
+      compact: true,
+      session: makeSession([
+        makePr(53, {
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'd'.repeat(40),
+            mergeable: 'mergeable',
+            mergeStateStatus: 'clean',
+            checks: 'passing',
+            reviewDecision: 'approved',
+          },
+        }),
+      ]),
+    });
+    dot = summary(container).querySelector('[data-pr-attention-dot]');
+    expect(dot?.getAttribute('data-pr-attention-tone')).toBe('success');
+    expect(dot?.hasAttribute('data-pr-attention-pulse')).toBe(false);
+
+    // Unread comment/remote update without higher-priority signals renders an info dot.
+    rerender({
+      compact: true,
+      session: makeSession([
+        makePr(55, {
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'a'.repeat(40),
+            latestComment: {
+              id: 'c-1',
+              createdAt: nowIso,
+              author: 'octocat',
+            },
+          },
+        }),
+      ]),
+    });
+    rerender({
+      compact: true,
+      session: makeSession([
+        makePr(55, {
+          activity: {
+            observedAt: nowIso,
+            commentsObservedAt: nowIso,
+            headSha: 'e'.repeat(40),
+            latestComment: {
+              id: 'c-2',
+              createdAt: nowIso,
+              author: 'octocat',
+            },
+          },
+        }),
+      ]),
+    });
+    dot = summary(container).querySelector('[data-pr-attention-dot]');
+    expect(dot?.getAttribute('data-pr-attention-tone')).toBe('info');
+    expect(dot?.hasAttribute('data-pr-attention-pulse')).toBe(false);
+
+    // Terminal merged PR renders subdued with no extra attention dot.
+    rerender({
+      compact: true,
+      session: makeSession([makePr(54, { state: 'merged' })]),
+    });
+    const terminalTrigger = summary(container);
+    expect(terminalTrigger.hasAttribute('data-pr-summary-terminal')).toBe(true);
+    expect(terminalTrigger.querySelector('[data-pr-attention-dot]')).toBeNull();
   });
 
   it('closes the old presentation when crossing the compact boundary', () => {
@@ -268,9 +429,9 @@ describe('SessionPrHeaderStatus', () => {
       portalRoot.querySelector('[data-web-shell-session-action-sheet]'),
     ).not.toBeNull();
 
-    rerender({ session: makeSession([makePr(43)]) });
+    rerender({ compact: true, session: makeSession([makePr(43)]) });
     const current = summary(container);
-    expect(current.textContent).toContain('#43');
+    expect(current.getAttribute('aria-label')).toContain('#43');
 
     const close = portalRoot.querySelector<HTMLButtonElement>(
       '[data-web-shell-session-action-sheet] button[aria-label="close"]',

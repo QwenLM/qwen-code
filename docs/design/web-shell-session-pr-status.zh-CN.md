@@ -21,10 +21,10 @@
 
 ## 目标
 
-1. 不重新打开侧栏，也能在会话内看到 PR 摘要。
-2. 窄屏用户点按摘要后，能在既有底部抽屉（`variant="sheet"`）中查看完整 PR 状态，且打开时保持顶部 PR 结论可见，而不是自动滚到底部的复制按钮。
-3. 不打开 GitHub 也能理解摘要：明确指出 PR 和当前最重要的结论，包括待完成事项而不只是失败。
-4. 让会话内摘要与会话目录保持同步，避免进入会话时的布局跳动，也避免打开详情时附带重扫 200 条 legacy 目录。
+1. 仅在会话侧栏不可见时（移动端/窄屏、桌面侧栏折叠、或无侧栏嵌入模式）在会话顶部展示 PR 入口；桌面左侧 Home 会话栏展开时不重复展示，避免冗余。
+2. 移动端保持 100% 屏幕垂直利用率：将紧凑 PR 图标按钮收进现有顶栏右侧动作区（新增高度 `0 px`），点按弹出既有底部抽屉（`variant="sheet"`），且打开时保持 `scrollTop === 0`。
+3. 不打开 GitHub 也能清晰判断：移动端单图标按钮通过 PR 生命周期图标 + 最高优先级语义色点一眼传递状态，桌面折叠侧栏后顶栏胶囊直读主结论，点开均可查看完整 PR 详情。
+4. 让会话内 PR 状态与会话目录保持同步，避免进入会话或折叠侧栏时闪烁，也避免打开详情时附带重扫 200 条 legacy 目录。
 5. 复用既有状态派生和详情，不建立第二套 PR 状态合同。
 
 ## 非目标
@@ -32,72 +32,71 @@
 - 不做 rerun、approve、merge 或其他 GitHub 写操作。
 - 不新增全局轮询，也不加快全局 PR-watch 周期。
 - 本切片不重构 Change Overview，也不整合 PR 文件差异。
-- 不在聊天消息、composer/status row 或转录正文里增加全宽 PR 信息流。
+- 不在聊天消息、composer/status row、额外第二行顶栏或转录正文里增加 PR 信息流。
 - 不改变绑定来源、绑定上限或「最新一条加溢出数量」的摘要约定。
 - 不新增 daemon 或 SDK 响应字段。
 
 ## 方案
 
-### 头部布局与摘要
+### 显示门控与头部布局
 
-当前会话有至少一个可打开 PR 绑定时，`App.tsx` 渲染 `SessionPrHeaderStatus` 控件；没有可打开 PR 时不渲染额外内容，完全保持原头部布局。
+当且仅当当前会话有至少一个可打开 PR 绑定，且左侧会话列表**不可见**（`compactShell || !sidebarOptions.enabled || sidebarCollapsedEffective || sidebarPage !== 'home'`）时，`App.tsx` 才在顶栏渲染 `SessionPrHeaderStatus`。无可打开 PR 的会话，以及桌面左侧 Home 会话栏已展开的会话，不在会话头部增加任何控件。
 
-- **宽布局**：`ChatContextHeader` 在现有标题行内把 `secondaryContent` 放在标题旁。
-- **紧凑布局（`compactShell`）**：`.chatHeaderRow` 保留原本的 3 层 DOM 祖先结构（`.appShell` → `.contextShell` → `.chatHeaderRow` → `header`），保持左侧汉堡菜单、`ChatContextHeader` 与工作流按钮在单行垂直居中对齐（有次级行时通过 `.chatHeaderRowWithPrSubrow` 隐藏自身底边框）。`.chatHeaderPrRow` 作为紧随其后的正常文档流兄弟节点承载底边框，不用绝对定位，也不硬编码外边距。手机软键盘弹起遮挡视口（`data-visual-viewport-occluded`）时，`.chatHeaderPrRow` 自动收起且 `.chatHeaderRowWithPrSubrow` 恢复底边框，把纵向空间让给输入和对话。
+- **桌面端侧栏折叠 / 无侧栏 / 切离 Home 时（`!compactShell`）**：`ChatContextHeader` 在现有单行标题旁通过 `secondaryContent` 渲染 PR 摘要胶囊（`#N`、可选 `+M`、生命周期/draft 图标、`describePrAttention` 最高优先级文字结论或生命周期回退标签，以及 `PrAttentionSignals`）。
+- **移动端 / 窄屏（`compactShell`）**：`App.tsx` 通过 `ChatContextHeader` 既有的 `renderLeadingAction` 槽位，在右侧动作区放入一枚 `30 × 30 px` 的紧凑 PR 图标按钮。`.chatHeaderRow` 与 `App.module.css` 保持完全不变，在 `390 px` 与 `320 px` 下严格维持原本的 `52 px` 单行顶栏高度（`0 px` 垂直空间损耗）与 3 层 DOM 祖先结构。
 
-摘要沿用侧栏约定：
+状态呈现沿用共享侧栏语义：
 
-- 最新可打开绑定显示为 `#N`，额外绑定显示 `+M`。
-- 复用生命周期/draft 图标和 attention 图标。
-- 显示 `describePrAttention` 中优先级最高的现有文字结论，例如冲突、失败或待完成检查、未解决评审事项或可合并状态。没有 attention 项时显示生命周期标签。
-- 仅剩终态 PR（`merged` 或 `closed` 且无开放 attention 项）时降低视觉权重，同时仍可点开查看历史详情。
-- 即使可见文字被截断，按钮的可访问名称仍包含 PR 编号、生命周期和全部当前 attention 标签。
-- 头部按钮不挂侧栏专用的 `data-web-shell-pr-badge` 标记，也不因摘要或详情打开就确认评论或远端更新；既有 acknowledgement 仍只在实际打开外部 PR 后发生。
+- **移动端紧凑单图标按钮**：复用 `SessionPrStateIcon`（`15 × 15 px`，按 open/draft/merged/closed 着色），并在右上角叠加一枚 `6 × 6 px` 语义状态点（优先级：`danger` 冲突/CI 失败 > `warning` 未解决线程/Changes requested > 脉冲 `muted` 待完成 CI > `success` 可合并 > 静态 `muted` 落后/阻塞/待评审 > `success` 已批准 > `info` 新评论/远端更新；终态或无待办时不显示圆点）。完整的本地化 PR 编号、数量、生命周期和去重 attention 标签保留在 `aria-label` 与 `title` 上。
+- **桌面折叠态摘要胶囊**：显示 `#N`（额外绑定显示 `+M`）、生命周期/draft 图标、`describePrAttention` 最高优先级文字结论（或生命周期回退标签）与 `PrAttentionSignals`。
+- 仅剩终态 PR（`merged` 或 `closed` 且无开放 attention 项）时在两端均降低视觉权重，同时仍可点开查看历史详情。
+- 两端按钮均不挂侧栏专用的 `data-web-shell-pr-badge` 标记，也不因摘要或详情打开就确认评论或远端更新；既有 acknowledgement 仍只在实际打开外部 PR 后发生。
 
-摘要是打开详情的按钮，不是把既有外链徽章再包进另一个交互控件。
+该控件是打开详情的按钮，不是把既有外链徽章再包进另一个交互控件。
 
 ### 自适应详情展示
 
-- **桌面端（宽布局）**使用 `SessionDetailsTooltip`（`openOnClick`、`side="bottom"`），以 Popover 变体渲染 `SessionDetailsContent`。
-- **移动端（`compactShell`）**使用 `SessionActionSheet`（`showDetails`、空动作列表、通过 callback ref 指向当前已连接摘要按钮的 `returnFocusEl`）。它以 `variant="sheet"` 渲染 `SessionDetailsContent`，天然继承移动端决策增强（如移动端主结论视图与后续单 PR 刷新按钮），打开时保持 `scrollTop === 0`，并保留 `85dvh`、safe-area padding、`touch-action: pan-y`、下滑关闭与明确关闭按钮。
+- **桌面端（`!compactShell`，侧栏折叠/不可见时）**使用 `SessionDetailsTooltip`（`openOnClick`、`side="bottom"`），以 Popover 变体渲染 `SessionDetailsContent`。
+- **移动端（`compactShell`）**使用 `SessionActionSheet`（`showDetails`、空动作列表、通过 callback ref 指向当前已连接按钮的 `returnFocusEl`）。它以 `variant="sheet"` 渲染 `SessionDetailsContent`，天然继承移动端决策增强（如移动端主结论视图与后续单 PR 刷新按钮），打开时保持 `scrollTop === 0`，并保留 `85dvh`、safe-area padding、`touch-action: pan-y`、下滑关闭与明确关闭按钮。
 
-跨越 `compactShell` 断点时会关闭旧弹层，绝不同时出现 Popover 和 Sheet。
+跨越 `compactShell` 断点或重新展开桌面侧栏时会关闭旧弹层，绝不同时出现 Popover 和 Sheet，也不会在往返缩放后复活已关闭弹层。
 
 ### 目录同步与轻量刷新
 
-`SessionCatalogStore` 提供同步缓存读取（`peekSessionSummary`）与工作区页变更订阅（`subscribeWorkspacePages`），不额外调度网络请求。`useSessionPrHeaderSync` 统一协调三件事：
+`SessionCatalogStore` 提供同步缓存读取（`peekSessionSummary`，优先非 stale 页）与工作区页提交订阅（`subscribeWorkspacePages`，排除每 2 秒的 `applyLiveState`），不额外调度网络请求。`useSessionPrHeaderSync` 统一协调三件事：
 
-1. **首帧同步预读**：切换逻辑会话时，在与标题预读相同的 layout pass 里从目录缓存预填 `currentSessionSummary`，避免等 `/status` 返回后头部突然增高导致页面跳动。
-2. **后台目录实时同步**：订阅工作区目录页提交，用户停留在会话内时，后台 PR watch 刷新结果会自动反映到顶部摘要。合并时权威替换 `prs` 与 `prsUnreadable`（解绑 PR 时立即清空头部），同时保留 `worktree`、`branch` 和 `displayName` 回退值。
-3. **打开详情轻量单会话刷新**：打开详情时仅在共享的请求代际、逻辑会话键和 owner 守卫下调用 `sessionStatus(sid)`（standalone 会话调用 `getStandaloneSession(sid)`），绝不再触发 200 条 legacy 目录重扫。刷新失败时保留最后一份有效快照，先前会话的迟到响应会被丢弃。
+1. **首帧同步预读**：切换逻辑会话时，在与标题预读相同的 layout pass 里从目录缓存预填 `currentSessionSummary`，让移动端按钮和刚折叠的桌面侧栏零延迟呈现 PR 状态。
+2. **后台目录实时同步**：订阅工作区目录页提交，用户停留在会话内时，后台 PR watch 刷新结果会自动反映到顶部入口。目录合并权威替换 `prs` 与 `prsUnreadable`（解绑 PR 时立即清空），同时保留 `worktree`、`branch` 和 `displayName` 回退值。
+3. **打开详情轻量单会话刷新（无倒退）**：打开详情时仅在共享的请求代际、逻辑会话键和 owner 守卫下调用 `sessionStatus(sid)`（standalone 会话调用 `getStandaloneSession(sid)`），绝不再触发 200 条 legacy 目录重扫。状态合并按规范化 PR URL 执行单调无倒退合并，防止真实 daemon 绑定时冻结的 `/status` 快照覆盖较新的目录刷新结果。刷新失败保留最后一份有效快照，先前会话的迟到响应会被丢弃。
 
 ## 涉及文件
 
 - `packages/web-shell/client/session-catalog/session-catalog-store.ts` 及其测试：新增 `peekSessionSummary` 和 `subscribeWorkspacePages`。
-- `packages/web-shell/client/hooks/use-session-pr-header-sync.ts` 及其测试：实现目录预读、后台订阅与轻量单会话刷新。
-- `packages/web-shell/client/App.tsx` 与 `App.module.css`：接入 `useSessionPrHeaderSync`，实现正常文档流两行头部与软键盘自动收起。
-- `packages/web-shell/client/components/ChatContextHeader.tsx` 及其 CSS/测试：支持宽布局标题旁的 `secondaryContent`。
-- `packages/web-shell/client/components/SessionPrHeaderStatus.tsx` 及其 CSS/测试：实现摘要按钮、终态降噪样式、桌面 Popover 与紧凑底部 Sheet。
-- `packages/web-shell/client/e2e/web-shell.session-pr-status.spec.ts`、`.mobile.spec.ts` 及 `mockDaemon.ts`：覆盖桌面及 Chromium/WebKit 真实触摸链路。
+- `packages/web-shell/client/hooks/use-session-pr-header-sync.ts` 及其测试：实现目录预读、后台订阅、无倒退状态合并与轻量单会话刷新。
+- `packages/web-shell/client/App.tsx`：接入 `useSessionPrHeaderSync`，按侧栏可见性门控顶栏 PR 展示，桌面折叠态走 `secondaryContent`，移动端走 `renderLeadingAction`（`App.module.css` 零改动）。
+- `packages/web-shell/client/components/ChatContextHeader.tsx` 及其 CSS/测试：支持宽布局标题旁的 `secondaryContent` 且不裁切焦点环。
+- `packages/web-shell/client/components/SessionPrHeaderStatus.tsx` 及其 CSS/测试：实现移动端单图标按钮与优先级状态点、桌面折叠态摘要胶囊、终态降噪样式、桌面 Popover 与紧凑底部 Sheet。
+- `packages/web-shell/client/e2e/web-shell.session-pr-status.spec.ts`、`.mobile.spec.ts` 及 `mockDaemon.ts`：覆盖桌面侧栏展开/折叠门控及 Chromium/WebKit 真实触摸链路。
 
 现有 PR 派生、`SessionDetailsContent`、`SessionActionSheet` 与 daemon/SDK 实现只做复用，不改变既有行为。
 
 ## 约束与风险
 
-- 在 320 px 与 390 px 下，主行（含左侧汉堡按钮）必须保持单行垂直居中对齐且无横向溢出。
+- 在 `320 px` 与 `390 px` 下，单行顶栏（汉堡菜单、workspace 图标、标题、紧凑 PR 动作按钮及兄弟按钮）必须保持单行垂直居中对齐（`<= 56 px`，与无 PR 会话高度一致）且无横向溢出。
+- 桌面左侧 Home 侧栏展开时，顶栏不得重复渲染 PR 胶囊；折叠侧栏后应立即出现，重新展开后立即消失并关闭已打开的 Popover。
 - 打开详情不得触发额外的 200 条 legacy 目录扫描。
-- 多 PR 摘要仍只描述最新绑定；详情按最新在前列出全部绑定，不得把最新状态暗示为聚合状态。
-- 过期或部分 activity 继续使用现有保守语义，缺失观察不得变成绿色可合并结论。
+- 多 PR 触发器仍只反映最新绑定；详情按最新在前列出全部绑定，不得把最新状态暗示为聚合状态。
+- 过期、部分或待完成（pending CI）activity 继续保持保守语义，绝不误报绿色可合并圆点。
 - 桌面 Chromium 的窄视口测试不是 iOS 触摸证据；验收必须运行 `mobile-webkit` 并目检 WebKit 截图。
 
 ## 验证与验收标准
 
-1. 有一个绑定 PR 的会话，不打开侧栏也能看到与侧栏一致的最新编号和状态语义。
-2. 多个绑定时，摘要显示最新加溢出数量，详情按最新在前列出全部可打开绑定。
-3. 宽布局点击打开详情 Popover；紧凑布局点按打开底部抽屉（`variant="sheet"`），打开时 `scrollTop === 0`，可滚动、有明确关闭按钮，关闭后焦点恢复到摘要按钮。
-4. 跨越紧凑/宽屏断点时绝不同时存在两个弹层；软键盘遮挡时紧凑 PR 行隐藏，键盘收起后恢复。
-5. 打开详情执行轻量单会话状态刷新，不重扫 200 条 legacy 目录；刷新失败保留有效快照，会话 A 的迟到响应不得覆盖会话 B。
-6. 无可打开 PR 的会话不渲染 PR 行或额外高度，汉堡、workspace 与动作控件保持同一行对齐。
+1. 桌面左侧 Home 侧栏展开时不渲染顶栏 PR 胶囊；折叠侧栏后立即显示 PR 摘要胶囊，重新展开后再次隐藏。
+2. 移动端（`390 px` 与 `320 px`）有绑定 PR 时，在现有动作行内渲染 `30 × 30 px` PR 图标 + 优先级语义状态点，新增顶栏高度 `0 px`、零横向溢出。
+3. 移动端点击 PR 按钮打开底部抽屉（`variant="sheet"`），打开时 `scrollTop === 0`、按最新在前列出全部可打开绑定、带明确关闭按钮并在关闭后恢复焦点；桌面折叠态点击胶囊打开详情 Popover。
+4. 跨越紧凑/宽屏断点或重新展开桌面侧栏时，旧弹层干净关闭，绝不同时存在两个弹层或往返复活已关闭弹层。
+5. 打开详情执行轻量单会话状态刷新，不重扫 200 条 legacy 目录；刷新失败保留有效快照，过期 `/status` 载荷不会倒退覆盖较新的目录快照，会话 A 的迟到响应不得覆盖会话 B。
+6. 无可打开 PR 的会话不渲染 PR 按钮，且在移动端与有 PR 会话保持完全一致的单行顶栏高度与对齐。
 7. 后台目录更新会自动同步到当前打开的会话，无需切换会话。
 8. 聚焦单测、既有 App 测试、`mobile-chromium` 与 `mobile-webkit` E2E、WebKit 截图目检、lint、格式、build、typecheck 和 bundle 全部通过。
 

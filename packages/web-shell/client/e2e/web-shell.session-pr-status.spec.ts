@@ -8,7 +8,7 @@ import {
 
 const workspaceCwd = '/tmp/session-pr-header-desktop';
 
-test('shows current PR status in the ordinary conversation header and refreshes details @smoke', async ({
+test('hides desktop header PR summary while sidebar is open and reveals it when collapsed @smoke', async ({
   page,
 }, testInfo) => {
   const observedAt = new Date().toISOString();
@@ -112,7 +112,29 @@ test('shows current PR status in the ordinary conversation header and refreshes 
     }),
   );
 
+  // Wait for initial session-load status + catalog settle before sampling.
+  await expect.poll(() => statusRequestCount).toBeGreaterThanOrEqual(1);
+  await expect.poll(() => legacyCatalogRequestCount).toBeGreaterThanOrEqual(1);
+  await expect(page.getByTestId('chat-context-header')).toContainText(
+    'Desktop session PR status',
+  );
+
+  // Desktop sidebar is expanded by default and already shows the PR badge, so
+  // the conversation header must stay uncluttered and omit the duplicate pill.
   const summary = page.locator('[data-web-shell-session-pr-summary]');
+  await expect(
+    page.locator('[data-sidebar-shell] [data-web-shell-pr-badge]').first(),
+  ).toBeVisible();
+  await expect(summary).toHaveCount(0);
+
+  // Collapsing the sidebar immediately surfaces the header PR summary pill
+  // without issuing another 200-row catalog scan.
+  const collapseToggle = page.locator('[data-web-shell-sidebar-collapse]');
+  await expect(collapseToggle).toBeVisible();
+  const statusRequestsBefore = statusRequestCount;
+  const legacyCatalogBefore = legacyCatalogRequestCount;
+  await collapseToggle.click();
+
   await expect(summary).toBeVisible();
   await expect(summary).toContainText('#200 +1');
   await expect(summary).toContainText('Merge conflict');
@@ -125,14 +147,7 @@ test('shows current PR status in the ordinary conversation header and refreshes 
     ),
   ).toBe(true);
   expect(await summary.evaluate((element) => element.tagName)).toBe('BUTTON');
-  await expect(page.getByTestId('chat-context-header')).toContainText(
-    'Desktop session PR status',
-  );
-  // Wait for the initial session-load status + catalog settle before sampling.
-  await expect.poll(() => statusRequestCount).toBeGreaterThanOrEqual(1);
-  await expect.poll(() => legacyCatalogRequestCount).toBeGreaterThanOrEqual(1);
-  const statusRequestsBefore = statusRequestCount;
-  const legacyCatalogBefore = legacyCatalogRequestCount;
+  expect(legacyCatalogRequestCount).toBe(legacyCatalogBefore);
 
   failStatusRequests = true;
   const failedRefresh = page.waitForResponse(
@@ -205,4 +220,10 @@ test('shows current PR status in the ordinary conversation header and refreshes 
   await expect(details).toContainText('Ready to merge');
   // Opening details must not trigger extra 200-row legacy catalog scans.
   expect(legacyCatalogRequestCount).toBe(legacyCatalogBefore);
+
+  // Expanding the desktop sidebar again removes the duplicate header pill and
+  // dismisses its open popover cleanly.
+  await collapseToggle.click();
+  await expect(summary).toHaveCount(0);
+  await expect(details).toHaveCount(0);
 });
