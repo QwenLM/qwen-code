@@ -1460,241 +1460,261 @@ export class ManagedToolExecutor {
     // The dispatch journal leads every effect: a repeat of this callId joins
     // it exactly like the foreground path, before any process exists.
     if (this.entries.has(reference.callId)) return this.executeV3(request);
-    const entry: JournalEntry = {
-      version: 3,
-      measure: request.measure,
-      reference,
-      toolName: request.toolName,
-      input,
-      inputJson: JSON.stringify(input),
-      v3Capture: capture,
-      state: 'prepared',
-      lastSequence: 0,
-      controller: new AbortController(),
-    };
-    this.entries.set(reference.callId, entry);
-    let executionDurationMs: number | null = null;
-    const settle = (result: ToolResultEnvelope): ManagedToolV3View => {
-      if (entry.measure)
-        entry.measurements = {
-          protocol: 'managed-tool-measurements/1',
-          executionDurationMs,
-          executionOutcome: result.executionStatus,
-          file: null,
+    const resolvedEnv = backgroundEnv(
+      tools.sessionId,
+      reference.promptId,
+      reference.callId,
+    );
+    return runWithManagedToolContext(
+      tools.sessionId,
+      reference.promptId,
+      reference.callId,
+      async () => {
+        const entry: JournalEntry = {
+          version: 3,
+          measure: request.measure,
+          reference,
+          toolName: request.toolName,
+          input,
+          inputJson: JSON.stringify(input),
+          v3Capture: capture,
+          state: 'prepared',
+          lastSequence: 0,
+          controller: new AbortController(),
         };
-      entry.v3Result = result;
-      entry.state = 'settled';
-      entry.lastSequence = 1;
-      this.entries.set(reference.callId, entry);
-      return v3View(entry);
-    };
-    if (!this.backgroundSupervisor) {
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error: {
-          message:
-            'Background Shell requires a delegated Linux cgroup v2 root on this Runtime.',
-          type: 'managed_isolation_root_missing',
-        },
-      });
-    }
-    let directory: string;
-    const requestedDirectory = normalized['directory'];
-    if (typeof requestedDirectory === 'string' && requestedDirectory !== '') {
-      if (!tools.admitsDirectory(requestedDirectory)) {
+        this.entries.set(reference.callId, entry);
+        let executionDurationMs: number | null = null;
+        const settle = (result: ToolResultEnvelope): ManagedToolV3View => {
+          if (entry.measure)
+            entry.measurements = {
+              protocol: 'managed-tool-measurements/1',
+              executionDurationMs,
+              executionOutcome: result.executionStatus,
+              file: null,
+            };
+          entry.v3Result = result;
+          entry.state = 'settled';
+          entry.lastSequence = 1;
+          this.entries.set(reference.callId, entry);
+          return v3View(entry);
+        };
+        if (!this.backgroundSupervisor) {
+          return settle({
+            executionStatus: 'not_started',
+            responseParts: [],
+            capture: null,
+            error: {
+              message:
+                'Background Shell requires a delegated Linux cgroup v2 root on this Runtime.',
+              type: 'managed_isolation_root_missing',
+            },
+          });
+        }
+        let directory: string;
+        const requestedDirectory = normalized['directory'];
+        if (
+          typeof requestedDirectory === 'string' &&
+          requestedDirectory !== ''
+        ) {
+          if (!tools.admitsDirectory(requestedDirectory)) {
+            return settle({
+              executionStatus: 'not_started',
+              responseParts: [],
+              capture: null,
+              error: {
+                message: `Directory '${requestedDirectory}' is not within any of the registered workspace directories.`,
+              },
+            });
+          }
+          directory = requestedDirectory;
+        } else if (tools.directory !== undefined) {
+          directory = tools.directory;
+        } else {
+          return settle({
+            executionStatus: 'not_started',
+            responseParts: [],
+            capture: null,
+            error: {
+              message: 'Managed Runtime Session has no workspace directory.',
+            },
+          });
+        }
+        const command = normalized['command'];
+        if (typeof command !== 'string' || !command.trim()) {
+          return settle({
+            executionStatus: 'not_started',
+            responseParts: [],
+            capture: null,
+            error: { message: 'Hosted Shell requires a nonempty command.' },
+          });
+        }
+        if (
+          this.backgroundRegistry.countBySession(reference.sessionId) >=
+          MANAGED_BACKGROUND_MAX_SHELLS
+        ) {
+          return settle({
+            executionStatus: 'not_started',
+            responseParts: [],
+            capture: null,
+            error: {
+              message: `Session already runs ${MANAGED_BACKGROUND_MAX_SHELLS} background Shells.`,
+            },
+          });
+        }
+        let prepared: Awaited<
+          ReturnType<ManagedShellCapturePublisher['prepare']>
+        >;
+        try {
+          prepared = await this.capturePublisher!.prepare({
+            reference,
+            capture: { ...capture, background: true },
+          });
+        } catch (cause) {
+          // A refusal before any effect settles as an ordinary result, never a
+          // transport error: parking the entry here would hold the Session's
+          // Runtime forever and wedge its close.
+          return settle({
+            executionStatus: 'not_started',
+            responseParts: [],
+            capture: null,
+            error: {
+              message: `Background Shell capture could not be prepared: ${cause instanceof Error ? cause.message : String(cause)}`,
+            },
+          });
+        }
+        if (this.closing || tools.isActive?.() === false) {
+          (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
+            capture.executionCallId,
+          );
+          return settle({
+            executionStatus: 'not_started',
+            responseParts: [],
+            capture: null,
+            error: {
+              message: 'Managed Runtime worker is no longer active.',
+            },
+          });
+        }
+        const sink = prepared.sink;
+        const publisher = prepared.publisher ?? this.capturePublisher!;
+        const unitName = `qwen-bg-${reference.callId.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
+        const shellConfig = getShellConfiguration();
+        let process: ManagedChildRunProcess | undefined;
+        let bufferedBytes = 0;
+        let paused = false;
+        const applyPause = (next: boolean) => {
+          paused = next;
+          const child = process?.child;
+          if (!child) return;
+          for (const stream of [child.stdout, child.stderr]) {
+            if (!stream) continue;
+            if (next) {
+              if (!stream.isPaused()) stream.pause();
+            } else if (stream.isPaused()) {
+              stream.resume();
+            }
+          }
+        };
+        const launchStarted = entry.measure ? performance.now() : undefined;
+        try {
+          process = await this.backgroundSupervisor.start({
+            unitName,
+            executable: shellConfig.executable,
+            args: [...shellConfig.argsPrefix, command],
+            env: resolvedEnv,
+            cwd: directory,
+            onOutput: (stream, chunk) => {
+              bufferedBytes += chunk.byteLength;
+              // flushStdio resumes the paused pipes when the launcher exits;
+              // re-assert the pause behind every delivered chunk so a writer
+              // that outlives its launcher never balloons the queue (R5 G5).
+              if (paused) applyPause(true);
+              const written = sink.write(stream, chunk);
+              void written.then(
+                () => {
+                  bufferedBytes -= chunk.byteLength;
+                  if (
+                    paused &&
+                    bufferedBytes <= MANAGED_BACKGROUND_OUTPUT_RESUME_BYTES
+                  )
+                    applyPause(false);
+                },
+                () => {
+                  bufferedBytes -= chunk.byteLength;
+                  if (
+                    paused &&
+                    bufferedBytes <= MANAGED_BACKGROUND_OUTPUT_RESUME_BYTES
+                  )
+                    applyPause(false);
+                },
+              );
+              if (
+                !paused &&
+                bufferedBytes >= MANAGED_BACKGROUND_OUTPUT_PAUSE_BYTES
+              )
+                applyPause(true);
+            },
+          });
+          executionDurationMs = Math.max(
+            0,
+            Math.floor(
+              launchStarted === undefined
+                ? 0
+                : performance.now() - launchStarted,
+            ),
+          );
+        } catch (cause) {
+          executionDurationMs = Math.max(
+            0,
+            Math.floor(
+              launchStarted === undefined
+                ? 0
+                : performance.now() - launchStarted,
+            ),
+          );
+          publisher.discardWorkerRun?.(capture.executionCallId);
+          return settle({
+            executionStatus: 'not_started',
+            responseParts: [],
+            capture: null,
+            error:
+              cause instanceof HookCommandIsolationUnavailableError
+                ? isolationRefusal('Background Shell', cause)
+                : {
+                    message: `Background Shell could not start: ${cause instanceof Error ? cause.message : String(cause)}`,
+                  },
+          });
+        }
+        sink.setStarted(process.child.pid ?? 0);
+        if (paused) applyPause(true);
+        this.backgroundRegistry.register({
+          unitName,
+          sessionId: reference.sessionId,
+          process,
+          sink,
+          publisher,
+          identity: prepared.identity,
+        });
         return settle({
-          executionStatus: 'not_started',
-          responseParts: [],
-          capture: null,
-          error: {
-            message: `Directory '${requestedDirectory}' is not within any of the registered workspace directories.`,
+          executionStatus: 'success',
+          responseParts: [
+            {
+              text: `Background shell started under unit ${unitName}. It keeps running after this result and holds its Runtime until it exits; read its status and output through the task surface.`,
+            },
+          ],
+          // The handle owns no capture: the live output streams through the
+          // child_run record's output manifest instead, and the exit facts
+          // settle there, with the same physical evidence.
+          capture: {
+            captureStatus: 'detached',
+            captureReason: null,
+            manifest: null,
+            previewTruncated: false,
+            deliveryStatus: 'pending',
           },
         });
-      }
-      directory = requestedDirectory;
-    } else if (tools.directory !== undefined) {
-      directory = tools.directory;
-    } else {
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error: {
-          message: 'Managed Runtime Session has no workspace directory.',
-        },
-      });
-    }
-    const command = normalized['command'];
-    if (typeof command !== 'string' || !command.trim()) {
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error: { message: 'Hosted Shell requires a nonempty command.' },
-      });
-    }
-    if (
-      this.backgroundRegistry.countBySession(reference.sessionId) >=
-      MANAGED_BACKGROUND_MAX_SHELLS
-    ) {
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error: {
-          message: `Session already runs ${MANAGED_BACKGROUND_MAX_SHELLS} background Shells.`,
-        },
-      });
-    }
-    let prepared: Awaited<ReturnType<ManagedShellCapturePublisher['prepare']>>;
-    try {
-      prepared = await this.capturePublisher!.prepare({
-        reference,
-        capture: { ...capture, background: true },
-      });
-    } catch (cause) {
-      // A refusal before any effect settles as an ordinary result, never a
-      // transport error: parking the entry here would hold the Session's
-      // Runtime forever and wedge its close.
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error: {
-          message: `Background Shell capture could not be prepared: ${cause instanceof Error ? cause.message : String(cause)}`,
-        },
-      });
-    }
-    if (this.closing || tools.isActive?.() === false) {
-      (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
-        capture.executionCallId,
-      );
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error: {
-          message: 'Managed Runtime worker is no longer active.',
-        },
-      });
-    }
-    const sink = prepared.sink;
-    const publisher = prepared.publisher ?? this.capturePublisher!;
-    const unitName = `qwen-bg-${reference.callId.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
-    const shellConfig = getShellConfiguration();
-    let process: ManagedChildRunProcess | undefined;
-    let bufferedBytes = 0;
-    let paused = false;
-    const applyPause = (next: boolean) => {
-      paused = next;
-      const child = process?.child;
-      if (!child) return;
-      for (const stream of [child.stdout, child.stderr]) {
-        if (!stream) continue;
-        if (next) {
-          if (!stream.isPaused()) stream.pause();
-        } else if (stream.isPaused()) {
-          stream.resume();
-        }
-      }
-    };
-    const launchStarted = entry.measure ? performance.now() : undefined;
-    try {
-      process = await this.backgroundSupervisor.start({
-        unitName,
-        executable: shellConfig.executable,
-        args: [...shellConfig.argsPrefix, command],
-        env: backgroundEnv(
-          tools.sessionId,
-          reference.promptId,
-          reference.callId,
-        ),
-        cwd: directory,
-        onOutput: (stream, chunk) => {
-          bufferedBytes += chunk.byteLength;
-          // flushStdio resumes the paused pipes when the launcher exits;
-          // re-assert the pause behind every delivered chunk so a writer
-          // that outlives its launcher never balloons the queue (R5 G5).
-          if (paused) applyPause(true);
-          const written = sink.write(stream, chunk);
-          void written.then(
-            () => {
-              bufferedBytes -= chunk.byteLength;
-              if (
-                paused &&
-                bufferedBytes <= MANAGED_BACKGROUND_OUTPUT_RESUME_BYTES
-              )
-                applyPause(false);
-            },
-            () => {
-              bufferedBytes -= chunk.byteLength;
-              if (
-                paused &&
-                bufferedBytes <= MANAGED_BACKGROUND_OUTPUT_RESUME_BYTES
-              )
-                applyPause(false);
-            },
-          );
-          if (!paused && bufferedBytes >= MANAGED_BACKGROUND_OUTPUT_PAUSE_BYTES)
-            applyPause(true);
-        },
-      });
-      executionDurationMs = Math.max(
-        0,
-        Math.floor(
-          launchStarted === undefined ? 0 : performance.now() - launchStarted,
-        ),
-      );
-    } catch (cause) {
-      executionDurationMs = Math.max(
-        0,
-        Math.floor(
-          launchStarted === undefined ? 0 : performance.now() - launchStarted,
-        ),
-      );
-      publisher.discardWorkerRun?.(capture.executionCallId);
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error:
-          cause instanceof HookCommandIsolationUnavailableError
-            ? isolationRefusal('Background Shell', cause)
-            : {
-                message: `Background Shell could not start: ${cause instanceof Error ? cause.message : String(cause)}`,
-              },
-      });
-    }
-    sink.setStarted(process.child.pid ?? 0);
-    if (paused) applyPause(true);
-    this.backgroundRegistry.register({
-      unitName,
-      sessionId: reference.sessionId,
-      process,
-      sink,
-      publisher,
-      identity: prepared.identity,
-    });
-    return settle({
-      executionStatus: 'success',
-      responseParts: [
-        {
-          text: `Background shell started under unit ${unitName}. It keeps running after this result and holds its Runtime until it exits; read its status and output through the task surface.`,
-        },
-      ],
-      // The handle owns no capture: the live output streams through the
-      // child_run record's output manifest instead, and the exit facts
-      // settle there, with the same physical evidence.
-      capture: {
-        captureStatus: 'detached',
-        captureReason: null,
-        manifest: null,
-        previewTruncated: false,
-        deliveryStatus: 'pending',
       },
-    });
+    );
   }
 
   /**
@@ -1716,210 +1736,218 @@ export class ManagedToolExecutor {
   ): Promise<ManagedToolV3View> {
     const { reference, capture, input } = request;
     if (this.entries.has(reference.callId)) return this.executeV3(request);
-    const entry: JournalEntry = {
-      version: 3,
-      measure: request.measure,
-      reference,
-      toolName: request.toolName,
-      input,
-      inputJson: JSON.stringify(input),
-      v3Capture: capture,
-      state: 'prepared',
-      lastSequence: 0,
-      controller: new AbortController(),
-    };
-    this.entries.set(reference.callId, entry);
-    let executionDurationMs: number | null = null;
-    const settle = (result: ToolResultEnvelope): ManagedToolV3View => {
-      if (entry.measure)
-        entry.measurements = {
-          protocol: 'managed-tool-measurements/1',
-          executionDurationMs,
-          executionOutcome: result.executionStatus,
-          file: null,
+    return runWithManagedToolContext(
+      tools.sessionId,
+      reference.promptId,
+      reference.callId,
+      async () => {
+        const entry: JournalEntry = {
+          version: 3,
+          measure: request.measure,
+          reference,
+          toolName: request.toolName,
+          input,
+          inputJson: JSON.stringify(input),
+          v3Capture: capture,
+          state: 'prepared',
+          lastSequence: 0,
+          controller: new AbortController(),
         };
-      entry.v3Result = result;
-      entry.state = 'settled';
-      entry.lastSequence = 1;
-      this.entries.set(reference.callId, entry);
-      return v3View(entry);
-    };
-    if (this.monitorWatcher === undefined) {
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error: {
-          message:
-            'Monitor watch requires a delegated Linux cgroup v2 root on this Runtime.',
-          type: 'managed_isolation_root_missing',
-        },
-      });
-    }
-    const command = normalized['command'];
-    if (typeof command !== 'string' || !command.trim()) {
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error: { message: 'Monitor watch requires a nonempty command.' },
-      });
-    }
-    if (this.capturePublisher === undefined) {
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error: { message: 'Monitor watch capture is unavailable.' },
-      });
-    }
-    if (
-      this.monitorRegistry.countBySession(reference.sessionId) >=
-      MANAGED_MONITOR_MAX_WATCHES
-    ) {
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error: {
-          message: `Session already runs ${MANAGED_MONITOR_MAX_WATCHES} Monitor watches.`,
-        },
-      });
-    }
-    // Directory admission before any side effect: a refused watch is a
-    // plain not_started answer, never an attached capture abandoned by the
-    // refusal.
-    let directory = tools.directory;
-    if (
-      typeof normalized['directory'] === 'string' &&
-      normalized['directory'] !== ''
-    ) {
-      if (!tools.admitsDirectory(normalized['directory'])) {
-        return settle({
-          executionStatus: 'not_started',
-          responseParts: [],
-          capture: null,
-          error: {
-            message: `Directory '${normalized['directory']}' is not within any of the registered workspace directories.`,
-          },
-        });
-      }
-      directory = normalized['directory'];
-    }
-    let prepared: Awaited<ReturnType<ManagedShellCapturePublisher['prepare']>>;
-    try {
-      prepared = await this.capturePublisher.prepare({
-        reference,
-        capture: { ...capture, background: true, monitoring: true },
-      });
-    } catch (cause) {
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error: {
-          message: `Monitor watch capture could not be prepared: ${cause instanceof Error ? cause.message : String(cause)}`,
-        },
-      });
-    }
-    if (this.closing || tools.isActive?.() === false) {
-      // The composite capturePublisher does not forward discardWorkerRun;
-      // prepared.publisher is the registry that owns the prepared run.
-      (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
-        capture.executionCallId,
-      );
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error: {
-          message: 'Managed Runtime worker is no longer active.',
-        },
-      });
-    }
-    const sink = prepared.sink;
-    const publisher = prepared.publisher ?? this.capturePublisher;
-    const unitName = `qwen-mon-${reference.callId.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
-    // Phase 3b: when the worker owns the capture, it also owns the Monitor
-    // policy (line split, debounce, idle timeout, maxEvents). The sink routes
-    // stdout to the policy itself; a quota or idle stop terminates the unit,
-    // whose exit then settles the record through the terminal delivery entry.
-    if (sink instanceof WorkerBackgroundCaptureSink) {
-      const description =
-        typeof normalized['description'] === 'string' &&
-        normalized['description'].trim()
-          ? normalized['description']
-          : typeof normalized['command'] === 'string'
-            ? normalized['command']
-            : capture.executionCallId;
-      sink.attachMonitorPolicy(
-        new WorkerMonitorPolicy(
-          sink.run,
-          {
-            monitorId: capture.executionCallId,
-            executionCallId: capture.executionCallId,
-            description,
-            maxEvents: Math.min(
-              Math.max((normalized['max_events'] as number) ?? 1_000, 1),
-              10_000,
-            ),
-            idleTimeoutMs: Math.min(
-              Math.max((normalized['idle_timeout_ms'] as number) ?? 300_000, 1),
-              600_000,
-            ),
-            debounceMs: 1_000,
-            startSequence: 0,
-          },
-          async () => {
-            const receipt = await this.monitorRegistry.terminate(
-              unitName,
-              5_000,
-            );
-            return receipt?.evidence != null;
-          },
-        ),
-      );
-    }
-    let watchHandle: Awaited<ReturnType<ManagedMonitorWatcher['start']>>;
-    let bufferedBytes = 0;
-    let paused = false;
-    const applyPause = (next: boolean) => {
-      paused = next;
-      const child = watchHandle?.process?.child;
-      if (!child) return;
-      for (const stream of [child.stdout, child.stderr]) {
-        if (!stream) continue;
-        if (next) {
-          if (!stream.isPaused()) stream.pause();
-        } else if (stream.isPaused()) {
-          stream.resume();
+        this.entries.set(reference.callId, entry);
+        let executionDurationMs: number | null = null;
+        const settle = (result: ToolResultEnvelope): ManagedToolV3View => {
+          if (entry.measure)
+            entry.measurements = {
+              protocol: 'managed-tool-measurements/1',
+              executionDurationMs,
+              executionOutcome: result.executionStatus,
+              file: null,
+            };
+          entry.v3Result = result;
+          entry.state = 'settled';
+          entry.lastSequence = 1;
+          this.entries.set(reference.callId, entry);
+          return v3View(entry);
+        };
+        if (this.monitorWatcher === undefined) {
+          return settle({
+            executionStatus: 'not_started',
+            responseParts: [],
+            capture: null,
+            error: {
+              message:
+                'Monitor watch requires a delegated Linux cgroup v2 root on this Runtime.',
+              type: 'managed_isolation_root_missing',
+            },
+          });
         }
-      }
-    };
-    const acceptChunk = (stream: 'stdout' | 'stderr', chunk: Buffer) => {
-      bufferedBytes += chunk.byteLength;
-      // The launcher-exit flushStdio resumes the paused pipe; re-assert
-      // the pause behind every delivered chunk, like the Shell path.
-      if (paused) applyPause(true);
-      const written = sink.write(stream, chunk);
-      const release = () => {
-        bufferedBytes -= chunk.byteLength;
-        if (paused && bufferedBytes <= MANAGED_BACKGROUND_OUTPUT_RESUME_BYTES)
-          applyPause(false);
-      };
-      void written.then(release, release);
-      if (!paused && bufferedBytes >= MANAGED_BACKGROUND_OUTPUT_PAUSE_BYTES)
-        applyPause(true);
-    };
-    const monitorWatcher = this.monitorWatcher;
-    const launchStarted = entry.measure ? performance.now() : undefined;
-    try {
-      watchHandle = await runWithManagedToolContext(
-        tools.sessionId,
-        reference.promptId,
-        reference.callId,
-        () =>
-          monitorWatcher.start(
+        const command = normalized['command'];
+        if (typeof command !== 'string' || !command.trim()) {
+          return settle({
+            executionStatus: 'not_started',
+            responseParts: [],
+            capture: null,
+            error: { message: 'Monitor watch requires a nonempty command.' },
+          });
+        }
+        if (this.capturePublisher === undefined) {
+          return settle({
+            executionStatus: 'not_started',
+            responseParts: [],
+            capture: null,
+            error: { message: 'Monitor watch capture is unavailable.' },
+          });
+        }
+        if (
+          this.monitorRegistry.countBySession(reference.sessionId) >=
+          MANAGED_MONITOR_MAX_WATCHES
+        ) {
+          return settle({
+            executionStatus: 'not_started',
+            responseParts: [],
+            capture: null,
+            error: {
+              message: `Session already runs ${MANAGED_MONITOR_MAX_WATCHES} Monitor watches.`,
+            },
+          });
+        }
+        // Directory admission before any side effect: a refused watch is a
+        // plain not_started answer, never an attached capture abandoned by the
+        // refusal.
+        let directory = tools.directory;
+        if (
+          typeof normalized['directory'] === 'string' &&
+          normalized['directory'] !== ''
+        ) {
+          if (!tools.admitsDirectory(normalized['directory'])) {
+            return settle({
+              executionStatus: 'not_started',
+              responseParts: [],
+              capture: null,
+              error: {
+                message: `Directory '${normalized['directory']}' is not within any of the registered workspace directories.`,
+              },
+            });
+          }
+          directory = normalized['directory'];
+        }
+        let prepared: Awaited<
+          ReturnType<ManagedShellCapturePublisher['prepare']>
+        >;
+        try {
+          prepared = await this.capturePublisher.prepare({
+            reference,
+            capture: { ...capture, background: true, monitoring: true },
+          });
+        } catch (cause) {
+          return settle({
+            executionStatus: 'not_started',
+            responseParts: [],
+            capture: null,
+            error: {
+              message: `Monitor watch capture could not be prepared: ${cause instanceof Error ? cause.message : String(cause)}`,
+            },
+          });
+        }
+        if (this.closing || tools.isActive?.() === false) {
+          // The composite capturePublisher does not forward discardWorkerRun;
+          // prepared.publisher is the registry that owns the prepared run.
+          (prepared.publisher ?? this.capturePublisher)?.discardWorkerRun?.(
+            capture.executionCallId,
+          );
+          return settle({
+            executionStatus: 'not_started',
+            responseParts: [],
+            capture: null,
+            error: {
+              message: 'Managed Runtime worker is no longer active.',
+            },
+          });
+        }
+        const sink = prepared.sink;
+        const publisher = prepared.publisher ?? this.capturePublisher;
+        const unitName = `qwen-mon-${reference.callId.replace(/[^a-zA-Z0-9._-]/g, '-')}`;
+        // Phase 3b: when the worker owns the capture, it also owns the Monitor
+        // policy (line split, debounce, idle timeout, maxEvents). The sink routes
+        // stdout to the policy itself; a quota or idle stop terminates the unit,
+        // whose exit then settles the record through the terminal delivery entry.
+        if (sink instanceof WorkerBackgroundCaptureSink) {
+          const description =
+            typeof normalized['description'] === 'string' &&
+            normalized['description'].trim()
+              ? normalized['description']
+              : typeof normalized['command'] === 'string'
+                ? normalized['command']
+                : capture.executionCallId;
+          sink.attachMonitorPolicy(
+            new WorkerMonitorPolicy(
+              sink.run,
+              {
+                monitorId: capture.executionCallId,
+                executionCallId: capture.executionCallId,
+                description,
+                maxEvents: Math.min(
+                  Math.max((normalized['max_events'] as number) ?? 1_000, 1),
+                  10_000,
+                ),
+                idleTimeoutMs: Math.min(
+                  Math.max(
+                    (normalized['idle_timeout_ms'] as number) ?? 300_000,
+                    1,
+                  ),
+                  600_000,
+                ),
+                debounceMs: 1_000,
+                startSequence: 0,
+              },
+              async () => {
+                const receipt = await this.monitorRegistry.terminate(
+                  unitName,
+                  5_000,
+                );
+                return receipt?.evidence != null;
+              },
+            ),
+          );
+        }
+        let watchHandle: Awaited<ReturnType<ManagedMonitorWatcher['start']>>;
+        let bufferedBytes = 0;
+        let paused = false;
+        const applyPause = (next: boolean) => {
+          paused = next;
+          const child = watchHandle?.process?.child;
+          if (!child) return;
+          for (const stream of [child.stdout, child.stderr]) {
+            if (!stream) continue;
+            if (next) {
+              if (!stream.isPaused()) stream.pause();
+            } else if (stream.isPaused()) {
+              stream.resume();
+            }
+          }
+        };
+        const acceptChunk = (stream: 'stdout' | 'stderr', chunk: Buffer) => {
+          bufferedBytes += chunk.byteLength;
+          // The launcher-exit flushStdio resumes the paused pipe; re-assert
+          // the pause behind every delivered chunk, like the Shell path.
+          if (paused) applyPause(true);
+          const written = sink.write(stream, chunk);
+          const release = () => {
+            bufferedBytes -= chunk.byteLength;
+            if (
+              paused &&
+              bufferedBytes <= MANAGED_BACKGROUND_OUTPUT_RESUME_BYTES
+            )
+              applyPause(false);
+          };
+          void written.then(release, release);
+          if (!paused && bufferedBytes >= MANAGED_BACKGROUND_OUTPUT_PAUSE_BYTES)
+            applyPause(true);
+        };
+        const monitorWatcher = this.monitorWatcher;
+        const launchStarted = entry.measure ? performance.now() : undefined;
+        try {
+          watchHandle = await monitorWatcher.start(
             { command },
             (_observationLine) => {
               // Observations ride the remote executor and the hosted fan-out;
@@ -1927,69 +1955,74 @@ export class ManagedToolExecutor {
             },
             () => undefined,
             { unitName, cwd: directory, onChunk: acceptChunk },
-          ),
-      );
-      executionDurationMs = Math.max(
-        0,
-        Math.floor(
-          launchStarted === undefined ? 0 : performance.now() - launchStarted,
-        ),
-      );
-    } catch (cause) {
-      executionDurationMs = Math.max(
-        0,
-        Math.floor(
-          launchStarted === undefined ? 0 : performance.now() - launchStarted,
-        ),
-      );
-      publisher.discardWorkerRun?.(capture.executionCallId);
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error:
-          cause instanceof HookCommandIsolationUnavailableError
-            ? isolationRefusal('Monitor watch', cause)
-            : {
-                message: `Monitor watch could not start: ${cause instanceof Error ? cause.message : String(cause)}`,
-              },
-      });
-    }
-    const watchProcess = watchHandle.process;
-    if (watchProcess === undefined) {
-      publisher.discardWorkerRun?.(capture.executionCallId);
-      return settle({
-        executionStatus: 'not_started',
-        responseParts: [],
-        capture: null,
-        error: { message: 'Monitor watch reported no supervised unit.' },
-      });
-    }
-    sink.setStarted(watchProcess.child.pid ?? 0);
-    if (paused) applyPause(true);
-    this.monitorRegistry.register({
-      unitName,
-      sessionId: reference.sessionId,
-      process: watchProcess,
-      sink,
-      publisher,
-      identity: prepared.identity,
-    });
-    return settle({
-      executionStatus: 'success',
-      responseParts: [
-        {
-          text: `Monitor watch started under unit ${unitName}. It keeps running after this result and holds its Runtime until it exits; read its status and output through the task surface.`,
-        },
-      ],
-      capture: {
-        captureStatus: 'detached',
-        captureReason: null,
-        manifest: null,
-        previewTruncated: false,
-        deliveryStatus: 'pending',
+          );
+          executionDurationMs = Math.max(
+            0,
+            Math.floor(
+              launchStarted === undefined
+                ? 0
+                : performance.now() - launchStarted,
+            ),
+          );
+        } catch (cause) {
+          executionDurationMs = Math.max(
+            0,
+            Math.floor(
+              launchStarted === undefined
+                ? 0
+                : performance.now() - launchStarted,
+            ),
+          );
+          publisher.discardWorkerRun?.(capture.executionCallId);
+          return settle({
+            executionStatus: 'not_started',
+            responseParts: [],
+            capture: null,
+            error:
+              cause instanceof HookCommandIsolationUnavailableError
+                ? isolationRefusal('Monitor watch', cause)
+                : {
+                    message: `Monitor watch could not start: ${cause instanceof Error ? cause.message : String(cause)}`,
+                  },
+          });
+        }
+        const watchProcess = watchHandle.process;
+        if (watchProcess === undefined) {
+          publisher.discardWorkerRun?.(capture.executionCallId);
+          return settle({
+            executionStatus: 'not_started',
+            responseParts: [],
+            capture: null,
+            error: { message: 'Monitor watch reported no supervised unit.' },
+          });
+        }
+        sink.setStarted(watchProcess.child.pid ?? 0);
+        if (paused) applyPause(true);
+        this.monitorRegistry.register({
+          unitName,
+          sessionId: reference.sessionId,
+          process: watchProcess,
+          sink,
+          publisher,
+          identity: prepared.identity,
+        });
+        return settle({
+          executionStatus: 'success',
+          responseParts: [
+            {
+              text: `Monitor watch started under unit ${unitName}. It keeps running after this result and holds its Runtime until it exits; read its status and output through the task surface.`,
+            },
+          ],
+          capture: {
+            captureStatus: 'detached',
+            captureReason: null,
+            manifest: null,
+            previewTruncated: false,
+            deliveryStatus: 'pending',
+          },
+        });
       },
-    });
+    );
   }
 
   statusV3(reference: ManagedToolReference): ManagedToolV3View {

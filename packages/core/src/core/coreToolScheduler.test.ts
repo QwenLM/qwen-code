@@ -17947,6 +17947,8 @@ describe('CoreToolScheduler shell-tool promote integration (#3831 PR-2)', () => 
     // `promoteAbortController`; if the scheduler stops populating it the keybind
     // silently breaks, which direct ShellToolInvocation tests cannot see.
     let exposedAc: AbortController | undefined;
+    let observedShellToolCallId: string | undefined;
+    let observedShellPromptId: string | undefined;
     class TestShellInvocation extends ShellToolInvocation {
       override async execute(
         _signal: AbortSignal,
@@ -17957,6 +17959,8 @@ describe('CoreToolScheduler shell-tool promote integration (#3831 PR-2)', () => 
           ac: AbortController | undefined,
         ) => void,
       ): Promise<ToolResult> {
+        observedShellToolCallId = toolCallIdContext.getStore();
+        observedShellPromptId = promptIdContext.getStore();
         const ac = new AbortController();
         exposedAc = ac;
         setPidCallback?.(12345);
@@ -18010,6 +18014,8 @@ describe('CoreToolScheduler shell-tool promote integration (#3831 PR-2)', () => 
     );
     // The exact controller the shell combined into its signal, not a copy.
     expect(exposedAc).toBeInstanceOf(AbortController);
+    expect(observedShellToolCallId).toBe('shell-1');
+    expect(observedShellPromptId).toBe('p-shell');
     expect(
       executing.some(
         (call) =>
@@ -18022,6 +18028,91 @@ describe('CoreToolScheduler shell-tool promote integration (#3831 PR-2)', () => 
       pid: undefined,
       promoteAbortController: undefined,
     });
+  });
+
+  it('binds toolCallIdContext and promptIdContext during PreToolUse, PostToolUse, and PostToolUseFailure hooks', async () => {
+    const observedHooks: Array<{
+      event: string;
+      toolCallId: string | undefined;
+      promptId: string | undefined;
+    }> = [];
+    const messageBus = {
+      request: vi.fn(async (req: { eventName?: string }) => {
+        const event = req.eventName ?? 'unknown';
+        observedHooks.push({
+          event,
+          toolCallId: toolCallIdContext.getStore(),
+          promptId: promptIdContext.getStore(),
+        });
+        return { output: { continue: true } };
+      }),
+      subscribe: vi.fn(),
+      unsubscribe: vi.fn(),
+      publish: vi.fn(),
+    };
+
+    const okTool = new MockTool({
+      name: 'hook_ctx_ok',
+      execute: async () => textResult('ok'),
+    });
+    const failTool = new MockTool({
+      name: 'hook_ctx_fail',
+      execute: async () => {
+        throw new Error('boom');
+      },
+    });
+    const lookupTool = (name: string) =>
+      name === 'hook_ctx_ok' ? okTool : failTool;
+    const { scheduler, onAllToolCallsComplete } = schedulerWithCallbacks(
+      makeSchedulerConfig(
+        makeToolRegistry(okTool, {
+          getTool: lookupTool,
+          ensureTool: async (name: string) => lookupTool(name),
+          getToolByName: lookupTool,
+          getToolByDisplayName: lookupTool,
+        }),
+        {
+          getApprovalMode: () => ApprovalMode.YOLO,
+          getDisableAllHooks: () => false,
+          getMessageBus: () => messageBus as unknown as MessageBus,
+          ...WITHOUT_TRUNCATION_LIMITS,
+        },
+      ),
+    );
+
+    await scheduler.schedule(
+      [
+        toolRequest('call-hook-ok', 'hook_ctx_ok', {}, 'prompt-hook-1'),
+        toolRequest('call-hook-fail', 'hook_ctx_fail', {}, 'prompt-hook-1'),
+      ],
+      new AbortController().signal,
+    );
+    await vi.waitFor(() => expect(onAllToolCallsComplete).toHaveBeenCalled());
+
+    expect(observedHooks).toEqual(
+      expect.arrayContaining([
+        {
+          event: 'PreToolUse',
+          toolCallId: 'call-hook-ok',
+          promptId: 'prompt-hook-1',
+        },
+        {
+          event: 'PostToolUse',
+          toolCallId: 'call-hook-ok',
+          promptId: 'prompt-hook-1',
+        },
+        {
+          event: 'PreToolUse',
+          toolCallId: 'call-hook-fail',
+          promptId: 'prompt-hook-1',
+        },
+        {
+          event: 'PostToolUseFailure',
+          toolCallId: 'call-hook-fail',
+          promptId: 'prompt-hook-1',
+        },
+      ]),
+    );
   });
 });
 

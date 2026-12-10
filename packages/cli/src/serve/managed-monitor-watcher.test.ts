@@ -235,4 +235,40 @@ describe('ManagedMonitorWatcher', () => {
       QWEN_CODE_TOOL_CALL_ID: 'call-watch',
     });
   });
+
+  it('overrides stale inherited QWEN_CODE_* env vars with active call context', async () => {
+    const prevSession = process.env['QWEN_CODE_SESSION_ID'];
+    const prevPrompt = process.env['QWEN_CODE_PROMPT_ID'];
+    const prevCall = process.env['QWEN_CODE_TOOL_CALL_ID'];
+    process.env['QWEN_CODE_SESSION_ID'] = 'stale-parent-session';
+    process.env['QWEN_CODE_PROMPT_ID'] = 'stale-parent-prompt';
+    process.env['QWEN_CODE_TOOL_CALL_ID'] = 'stale-parent-call';
+    try {
+      const { supervisor, watcher } = rig();
+      await sessionIdContext.run('runtime-session-fresh', () =>
+        promptIdContext.run('turn-fresh', () =>
+          toolCallIdContext.run('call-fresh', () =>
+            watcher.start(
+              { command: 'tail -f build.log' },
+              () => {},
+              () => {},
+              { unitName: 'qwen-mon-watch-stale', cwd: '/workspace' },
+            ),
+          ),
+        ),
+      );
+      expect(supervisor.spec.given?.env).toMatchObject({
+        QWEN_CODE_SESSION_ID: 'runtime-session-fresh',
+        QWEN_CODE_PROMPT_ID: 'turn-fresh',
+        QWEN_CODE_TOOL_CALL_ID: 'call-fresh',
+      });
+    } finally {
+      if (prevSession === undefined) delete process.env['QWEN_CODE_SESSION_ID'];
+      else process.env['QWEN_CODE_SESSION_ID'] = prevSession;
+      if (prevPrompt === undefined) delete process.env['QWEN_CODE_PROMPT_ID'];
+      else process.env['QWEN_CODE_PROMPT_ID'] = prevPrompt;
+      if (prevCall === undefined) delete process.env['QWEN_CODE_TOOL_CALL_ID'];
+      else process.env['QWEN_CODE_TOOL_CALL_ID'] = prevCall;
+    }
+  });
 });
