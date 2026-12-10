@@ -1,0 +1,339 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { execFileSync } from 'node:child_process';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { createWorkspaceRegistry } from '../workspace-registry.js';
+import {
+  createWorkspaceRuntimeSessionService,
+  runWithWorkspaceRuntimeStorage,
+} from '../workspace-runtime-storage.js';
+import {
+  SessionArchiveCoordinator,
+  deleteDaemonSessions,
+} from './session-archive.js';
+import { restoreWorktreeFromSessionSnapshot } from './session-worktree-restore.js';
+import {
+  getActiveRetentionSchedulerCountForTesting,
+  startWorktreeRetention,
+  sweepWorktreeRetentionOnce,
+} from './worktree-retention.js';
+import {
+  configureRetention,
+  makeRetainedSession,
+  makeRetentionRepo,
+} from '../../test-utils/worktree-session-retention-fixtures.js';
+
+const captureBarrier = vi.hoisted(() => ({
+  active: 0,
+  maxActive: 0,
+  calls: 0,
+  delayMs: 0,
+}));
+
+vi.mock(
+  '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/worktree-snapshot-service.js')
+      >();
+    return {
+      ...actual,
+      captureWorktreeSnapshot: vi.fn(
+        async (
+          options: Parameters<typeof actual.captureWorktreeSnapshot>[0],
+        ) => {
+          captureBarrier.calls += 1;
+          captureBarrier.active += 1;
+          captureBarrier.maxActive = Math.max(
+            captureBarrier.maxActive,
+            captureBarrier.active,
+          );
+          try {
+            if (captureBarrier.delayMs > 0) {
+              await new Promise((resolve) =>
+                setTimeout(resolve, captureBarrier.delayMs),
+              );
+            }
+            return await actual.captureWorktreeSnapshot(options);
+          } finally {
+            captureBarrier.active -= 1;
+          }
+        },
+      ),
+    };
+  },
+);
+
+function git(cwd: string, home: string, ...args: string[]): string {
+  return execFileSync('git', args, {
+    cwd,
+    encoding: 'utf8',
+    env: {
+      PATH: process.env['PATH'],
+      HOME: home,
+      GIT_CONFIG_GLOBAL: '/dev/null',
+      GIT_CONFIG_SYSTEM: '/dev/null',
+    },
+    stdio: ['ignore', 'pipe', 'pipe'],
+  }).trim();
+}
+
+function listSnapshots(dir: string, sessionId: string): string[] {
+  if (!fs.existsSync(dir)) return [];
+  return fs
+    .readdirSync(dir)
+    .filter(
+      (f) => f.startsWith(`${sessionId}.`) && f.includes('.worktree-snapshot.'),
+    )
+    .sort();
+}
+
+describe('shared daemon worktree retention scheduler and snapshot lifecycle', () => {
+  let root: string;
+  let coordinator: SessionArchiveCoordinator;
+
+  beforeEach(() => {
+    captureBarrier.active = 0;
+    captureBarrier.maxActive = 0;
+    captureBarrier.calls = 0;
+    captureBarrier.delayMs = 0;
+    root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-wt-retention-scheduler-'),
+    );
+    coordinator = new SessionArchiveCoordinator();
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  it('uses a single shared timer, O(W) scope discovery, serialized captures, and change-only scope logs across multiple workspaces', async () => {
+    const w1 = makeRetentionRepo(root, 'primary');
+    const w2 = makeRetentionRepo(root, 'ws-2');
+    const w3 = makeRetentionRepo(root, 'ws-3');
+    configureRetention(w1, 1);
+    configureRetention(w2, 1);
+    configureRetention(w3, 1);
+
+    const old1 = await makeRetainedSession(w1, {
+      slug: 'old-1',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(w1, {
+      slug: 'new-1',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const old2 = await makeRetainedSession(w2, {
+      slug: 'old-2',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(w2, {
+      slug: 'new-2',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const old3 = await makeRetainedSession(w3, {
+      slug: 'old-3',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(w3, {
+      slug: 'new-3',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+
+    const registry = createWorkspaceRegistry([
+      w1.runtime,
+      w2.runtime,
+      w3.runtime,
+    ]);
+    captureBarrier.delayMs = 40;
+    const scopeLines: string[] = [];
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation((chunk) => {
+        const text = String(chunk);
+        if (text.includes('retention scopes=')) {
+          scopeLines.push(text);
+        }
+        return true;
+      });
+    const repoTopSpy = vi.spyOn(
+      GitWorktreeService.prototype,
+      'getRepoTopLevel',
+    );
+
+    const c1 = startWorktreeRetention(w1.runtime, registry, coordinator, 40);
+    const c2 = startWorktreeRetention(w2.runtime, registry, coordinator, 40);
+    const c3 = startWorktreeRetention(w3.runtime, registry, coordinator, 40);
+
+    try {
+      expect(getActiveRetentionSchedulerCountForTesting(registry)).toBe(1);
+      await vi.waitFor(
+        () => {
+          expect(fs.existsSync(old1.worktreePath)).toBe(false);
+          expect(fs.existsSync(old2.worktreePath)).toBe(false);
+          expect(fs.existsSync(old3.worktreePath)).toBe(false);
+        },
+        { timeout: 15_000, interval: 25 },
+      );
+
+      // Wait for at least one more idle interval tick to verify scope log dedup.
+      await new Promise((resolve) => setTimeout(resolve, 120));
+
+      expect(captureBarrier.calls).toBe(3);
+      expect(captureBarrier.maxActive).toBe(1);
+      expect(scopeLines).toHaveLength(1);
+      // Stopping one workspace preserves the shared timer for remaining ones.
+      await c1.stop();
+      expect(getActiveRetentionSchedulerCountForTesting(registry)).toBe(1);
+      await c2.stop();
+      expect(getActiveRetentionSchedulerCountForTesting(registry)).toBe(1);
+      await c3.stop();
+      expect(getActiveRetentionSchedulerCountForTesting(registry)).toBe(0);
+      expect(repoTopSpy).toHaveBeenCalled();
+    } finally {
+      await Promise.all([c1.stop(), c2.stop(), c3.stop()]);
+      stderrSpy.mockRestore();
+    }
+  });
+
+  it('skips git repo discovery completely when all registered workspaces have maxRetained=0', async () => {
+    const w1 = makeRetentionRepo(root, 'primary');
+    const w2 = makeRetentionRepo(root, 'disabled-2');
+    configureRetention(w1, 0);
+    configureRetention(w2, 0);
+
+    const registry = createWorkspaceRegistry([w1.runtime, w2.runtime]);
+    const repoTopSpy = vi.spyOn(
+      GitWorktreeService.prototype,
+      'getRepoTopLevel',
+    );
+    const c1 = startWorktreeRetention(w1.runtime, registry, coordinator, 30);
+    const c2 = startWorktreeRetention(w2.runtime, registry, coordinator, 30);
+    try {
+      await new Promise((resolve) => setTimeout(resolve, 90));
+      expect(repoTopSpy).not.toHaveBeenCalled();
+    } finally {
+      await Promise.all([c1.stop(), c2.stop()]);
+    }
+  });
+
+  it('removes retained snapshot pairs when the user explicitly deletes the session', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    const old = await makeRetainedSession(target, {
+      slug: 'old-retained',
+      dirty: true,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(target, {
+      slug: 'new-retained',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+
+    const registry = createWorkspaceRegistry([target.runtime]);
+    const sweepReport = await runWithWorkspaceRuntimeStorage(
+      target.runtime,
+      () => sweepWorktreeRetentionOnce(target.runtime, registry, coordinator),
+    );
+    expect(sweepReport.removed).toEqual([old.id]);
+    const chatsDir = path.dirname(old.sidecarPath);
+    expect(listSnapshots(chatsDir, old.id)).toHaveLength(2);
+
+    const service = createWorkspaceRuntimeSessionService(target.runtime);
+    const deleted = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
+      deleteDaemonSessions({
+        sessionIds: [old.id],
+        service,
+        bridge: {
+          closeSession: async () => {},
+          deleteSessionAttachments: async () => {},
+        },
+        coordinator,
+      }),
+    );
+    expect(deleted.removed).toEqual([old.id]);
+    expect(listSnapshots(chatsDir, old.id)).toEqual([]);
+  });
+
+  it('anchors detached commits orphaned by branch rewrite against git gc so delta snapshots restore cleanly', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    // Commit a unique file on main, create the detached worktree there, then
+    // rewrite main so that the worktree's detached HEAD becomes unreachable
+    // from every branch ref once the worktree is removed.
+    fs.writeFileSync(
+      path.join(target.repo, 'orphaned-base.txt'),
+      'only-in-orphaned-detached-commit\n',
+    );
+    git(target.repo, target.home, 'add', 'orphaned-base.txt');
+    git(
+      target.repo,
+      target.home,
+      'commit',
+      '-qm',
+      'base commit to orphan',
+      '--no-verify',
+    );
+    const originalHead = target.head;
+    target.head = git(target.repo, target.home, 'rev-parse', 'HEAD');
+    const old = await makeRetainedSession(target, {
+      slug: 'detached-orphaned',
+      dirty: false,
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    fs.writeFileSync(
+      path.join(old.worktreePath, 'uncommitted-note.txt'),
+      'dirty-overlay\n',
+    );
+    // Rewrite main away from the commit old was created on.
+    git(target.repo, target.home, 'reset', '--hard', 'HEAD~1');
+    target.head = originalHead;
+    await makeRetainedSession(target, {
+      slug: 'newer-control',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+
+    const registry = createWorkspaceRegistry([target.runtime]);
+    const sweepReport = await runWithWorkspaceRuntimeStorage(
+      target.runtime,
+      () => sweepWorktreeRetentionOnce(target.runtime, registry, coordinator),
+    );
+    expect(sweepReport.removed).toEqual([old.id]);
+    expect(fs.existsSync(old.worktreePath)).toBe(false);
+
+    // Aggressively garbage-collect unreachable objects.
+    git(target.repo, target.home, 'reflog', 'expire', '--expire=now', '--all');
+    git(target.repo, target.home, 'gc', '--prune=now');
+
+    const restored = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
+      restoreWorktreeFromSessionSnapshot({
+        runtime: target.runtime,
+        sessionId: old.id,
+        archiveCoordinator: coordinator,
+      }),
+    );
+    expect(restored.reconstructed).toBe(true);
+    expect(
+      fs.readFileSync(path.join(old.worktreePath, 'orphaned-base.txt'), 'utf8'),
+    ).toBe('only-in-orphaned-detached-commit\n');
+    expect(
+      fs.readFileSync(
+        path.join(old.worktreePath, 'uncommitted-note.txt'),
+        'utf8',
+      ),
+    ).toBe('dirty-overlay\n');
+  });
+});
