@@ -1062,6 +1062,91 @@ describe('restoreSessionStatusSummary', () => {
     expect(args.setCurrentSessionSummary).not.toHaveBeenCalled();
   });
 
+  it('drops a successful restore once the captured session owner is no longer current', async () => {
+    let ownerCurrent = true;
+    const args = makeArgs({
+      sessionOwnerGuard: {
+        capture: () => {
+          const captured = ownerCurrent;
+          return { isCurrent: () => captured && ownerCurrent };
+        },
+      },
+    });
+    const client = args.client as unknown as {
+      sessionStatus: ReturnType<typeof vi.fn>;
+      listWorkspaceSessionsPage: ReturnType<typeof vi.fn>;
+    };
+    const pending = deferred<DaemonSessionSummary>();
+    client.sessionStatus.mockReturnValue(pending.promise);
+    // The catalog read is a shared, deduplicated resource, so a stale owner
+    // still lets it run; only applying its result is gated. Serve a row that
+    // would visibly change the PR list if the second guard were missing.
+    client.listWorkspaceSessionsPage.mockResolvedValue({
+      sessions: [
+        makeSummary('s1', {
+          prs: [
+            {
+              number: 999,
+              url: 'https://github.com/example/repo/pull/999',
+              state: 'open',
+            },
+          ],
+        }),
+      ],
+    } satisfies DaemonSessionListPage);
+
+    restoreSessionStatusSummary(args);
+    // The session owner hands off before the response lands.
+    ownerCurrent = false;
+    await act(async () => {
+      pending.resolve(
+        makeSummary('s1', {
+          worktree: { slug: 'wt', path: '/repo/wt', branch: 'feat/pr' },
+        }),
+      );
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(args.setSessionWorktree).not.toHaveBeenCalled();
+    expect(args.setSessionBranch).not.toHaveBeenCalled();
+    expect(args.setWorktreeResolvedSessionId).not.toHaveBeenCalled();
+    expect(args.setCurrentSessionSummary).not.toHaveBeenCalled();
+    expect(args.setSessionStatusDisplayName).not.toHaveBeenCalled();
+    getSessionCatalogStore(args.client).dispose();
+  });
+
+  it('drops a failed restore once the captured session owner is no longer current', async () => {
+    let ownerCurrent = true;
+    const args = makeArgs({
+      sessionOwnerGuard: {
+        capture: () => {
+          const captured = ownerCurrent;
+          return { isCurrent: () => captured && ownerCurrent };
+        },
+      },
+    });
+    const client = args.client as unknown as {
+      sessionStatus: ReturnType<typeof vi.fn>;
+    };
+    const pending = deferred<DaemonSessionSummary>();
+    client.sessionStatus.mockReturnValue(pending.promise);
+
+    restoreSessionStatusSummary(args);
+    ownerCurrent = false;
+    await act(async () => {
+      pending.reject(new Error('HTTP 503'));
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(args.setSessionWorktree).not.toHaveBeenCalled();
+    expect(args.setSessionBranch).not.toHaveBeenCalled();
+    expect(args.setWorktreeResolvedSessionId).not.toHaveBeenCalled();
+  });
+
   it('drops a failed refresh that a newer session already superseded', async () => {
     const args = makeArgs();
     const client = args.client as unknown as {
