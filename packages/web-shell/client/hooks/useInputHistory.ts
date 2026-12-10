@@ -171,7 +171,9 @@ function readMeta(storageKey: string): InputHistoryMetaMap | null {
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
       return {};
     }
-    const out: InputHistoryMetaMap = {};
+    // Prompt text is the key, so a prompt named `__proto__` must stay an own
+    // property instead of invoking the prototype setter.
+    const out = Object.create(null) as InputHistoryMetaMap;
     for (const [key, value] of Object.entries(
       parsed as Record<string, unknown>,
     )) {
@@ -316,7 +318,7 @@ function pruneEntriesWithMeta(
     }
   }
 
-  const nextMeta: InputHistoryMetaMap = {};
+  const nextMeta = Object.create(null) as InputHistoryMetaMap;
   for (const item of prunedItems) {
     const existing = meta[item.text];
     if (existing) {
@@ -649,7 +651,10 @@ export function useInputHistory(
       const h = readCurrentHistory().slice();
       const currentMeta = readCurrentMeta();
       const existing = currentMeta[trimmed];
-      const nextMeta: InputHistoryMetaMap = { ...currentMeta };
+      const nextMeta = Object.assign(
+        Object.create(null) as InputHistoryMetaMap,
+        currentMeta,
+      );
 
       if (pinned) {
         nextMeta[trimmed] = {
@@ -856,7 +861,7 @@ export function useInputHistory(
       // Build authoritative metadata map for retained entries.
       const pendingTextSet = new Set(pending.map((entry) => entry.text));
       const mergedTrimmedSet = new Set(merged.map((entry) => entry.trim()));
-      const nextMeta: InputHistoryMetaMap = {};
+      const nextMeta = Object.create(null) as InputHistoryMetaMap;
       if (remoteItems) {
         for (const text of mergedTrimmedSet) {
           const remoteItem = remoteMetaByText.get(text);

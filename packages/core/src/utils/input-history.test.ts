@@ -99,6 +99,40 @@ describe('input-history utilities', () => {
       );
     });
 
+    it('keeps exactly the newest 30 regular entries even when older entries all outscore them', () => {
+      // The guard is only load-bearing when the evictable pool outranks the
+      // protected window: 101 older count-50 items plus 31 newest count-1 items.
+      // Without protection every newest item loses on frecency and is dropped.
+      const older: InputHistoryItem[] = Array.from({ length: 101 }, (_, i) => ({
+        text: `older-${i + 1}`,
+        count: 50,
+        lastUsedAt: NOW - 200_000 + i,
+      }));
+      const newest: InputHistoryItem[] = Array.from({ length: 31 }, (_, i) => ({
+        text: `new-${i + 1}`,
+        count: 1,
+        lastUsedAt: NOW - (31 - i) * 1000,
+      }));
+
+      const pruned = pruneInputHistoryItems([...older, ...newest], NOW);
+      const kept = pruned.map((item) => item.text);
+
+      expect(pruned).toHaveLength(MAX_INPUT_HISTORY_ENTRIES);
+      // Exactly the newest 30 survive; the 31st-newest is evictable and loses.
+      expect(kept).not.toContain('new-1');
+      for (let i = 2; i <= 31; i++) {
+        expect(kept).toContain(`new-${i}`);
+      }
+      expect(pruned.slice(-PROTECTED_RECENT_INPUT_HISTORY_ENTRIES)).toEqual(
+        newest.slice(1),
+      );
+      // The remaining budget goes to the highest-scoring older entries.
+      expect(kept.filter((text) => text.startsWith('older-'))).toHaveLength(
+        MAX_INPUT_HISTORY_ENTRIES - PROTECTED_RECENT_INPUT_HISTORY_ENTRIES,
+      );
+      expect(kept[0]).toBe('older-32');
+    });
+
     it('never evicts pinned entries due to ordinary history growth and caps pins at 30', () => {
       const pinned: InputHistoryItem[] = Array.from(
         { length: MAX_PINNED_INPUT_HISTORY_ENTRIES + 3 },

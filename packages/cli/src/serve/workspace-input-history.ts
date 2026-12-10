@@ -71,18 +71,28 @@ function pruneExpiredEchoes(
   }
 }
 
+// Echo tokens are only useful for a few seconds, but an idle workspace never
+// calls back in to prune its own entry. Sweep every path so prompt text is not
+// retained for the lifetime of the daemon.
+function sweepExpiredEchoes(now: number): void {
+  for (const [filePath, byText] of pendingEchoByPath) {
+    pruneExpiredEchoes(byText, now);
+    if (byText.size === 0) pendingEchoByPath.delete(filePath);
+  }
+}
+
 function recordCrossSourceEcho(
   filePath: string,
   text: string,
   source: WorkspaceInputHistoryAppendSource,
   now: number,
 ): void {
+  sweepExpiredEchoes(now);
   let byText = pendingEchoByPath.get(filePath);
   if (!byText) {
     byText = new Map();
     pendingEchoByPath.set(filePath, byText);
   }
-  pruneExpiredEchoes(byText, now);
   const existing = byText.get(text) ?? [];
   existing.push({ source, at: now });
   byText.set(text, existing);
@@ -94,9 +104,9 @@ function consumeCrossSourceEcho(
   source: WorkspaceInputHistoryAppendSource,
   now: number,
 ): boolean {
+  sweepExpiredEchoes(now);
   const byText = pendingEchoByPath.get(filePath);
   if (!byText) return false;
-  pruneExpiredEchoes(byText, now);
   const entries = byText.get(text);
   if (!entries || entries.length === 0) {
     if (byText.size === 0) pendingEchoByPath.delete(filePath);
@@ -119,6 +129,15 @@ function clearCrossSourceEcho(filePath: string, text: string): void {
   if (!byText) return;
   byText.delete(text);
   if (byText.size === 0) pendingEchoByPath.delete(filePath);
+}
+
+/**
+ * Number of workspace history files still holding cross-source echo tokens.
+ * Expired tokens must not survive an idle workspace, so this stays bounded by
+ * recent activity rather than by every workspace the daemon ever served.
+ */
+export function getPendingInputHistoryEchoPathCountForTesting(): number {
+  return pendingEchoByPath.size;
 }
 
 export function isWorkspaceInputHistoryKind(

@@ -828,3 +828,20 @@ it('preserves local pinned entries when syncing against a legacy daemon without 
     .filter((m) => m.section === 'pinned');
   expect(pinned.map((m) => m.item.text)).toEqual(['local-pin']);
 });
+
+it('preserves metadata for a prompt whose text is __proto__', () => {
+  pushInputHistoryEntry('workspace', '__proto__');
+  pushInputHistoryEntry('workspace', '__proto__');
+  render('workspace');
+  const item = history.getItems().find((entry) => entry.text === '__proto__');
+  expect(item?.count).toBe(2);
+  expect(
+    Object.keys(JSON.parse(localStorage.getItem('workspace:meta')!)),
+  ).toEqual(['__proto__']);
+
+  // A later unrelated push must not silently drop the stored metadata.
+  act(() => history.push('another prompt'));
+  const stored = JSON.parse(localStorage.getItem('workspace:meta')!);
+  expect(Object.keys(stored).sort()).toEqual(['__proto__', 'another prompt']);
+  expect(stored['__proto__'].count).toBe(2);
+});

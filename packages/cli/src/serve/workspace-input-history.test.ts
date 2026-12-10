@@ -13,6 +13,7 @@ import {
   appendWorkspaceInputHistory,
   deleteWorkspaceInputHistoryEntry,
   extractPromptHistoryText,
+  getPendingInputHistoryEchoPathCountForTesting,
   getWorkspaceInputHistoryFilePath,
   MAX_WORKSPACE_INPUT_HISTORY_ENTRIES,
   MAX_WORKSPACE_INPUT_HISTORY_ENTRY_CHARS,
@@ -470,5 +471,46 @@ describe('workspace-input-history', () => {
       sessionFollow?.items?.find((i) => i.text === '/autofix-pr --watch')
         ?.count,
     ).toBe(1);
+  });
+
+  it('drops expired echo tokens for idle workspaces instead of retaining their prompt text', async () => {
+    const t0 = 1_765_350_000_000;
+    const idleWorkspaces = [workspaceA, workspaceB];
+    for (const [i, ws] of idleWorkspaces.entries()) {
+      await appendWorkspaceInputHistory(
+        ws,
+        'prompt',
+        `idle prompt ${i}`,
+        t0,
+        'session',
+      );
+    }
+    expect(getPendingInputHistoryEchoPathCountForTesting()).toBe(
+      idleWorkspaces.length,
+    );
+
+    // A later append on an unrelated workspace must sweep the expired idle
+    // entries; otherwise their prompt text lives as long as the daemon does.
+    const laterWorkspace = path.join(scratch, 'workspace-later');
+    await fs.mkdir(laterWorkspace, { recursive: true });
+    await appendWorkspaceInputHistory(
+      laterWorkspace,
+      'prompt',
+      'later prompt',
+      t0 + 60_000,
+      'session',
+    );
+    expect(getPendingInputHistoryEchoPathCountForTesting()).toBe(1);
+
+    // Sweeping must not weaken dedupe for the still-active workspace.
+    const echo = await appendWorkspaceInputHistory(
+      laterWorkspace,
+      'prompt',
+      'later prompt',
+      t0 + 60_500,
+      'client',
+    );
+    expect(echo?.items?.find((i) => i.text === 'later prompt')?.count).toBe(1);
+    expect(getPendingInputHistoryEchoPathCountForTesting()).toBe(0);
   });
 });
