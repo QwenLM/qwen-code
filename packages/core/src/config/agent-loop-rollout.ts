@@ -44,7 +44,7 @@ export const UNIFIED_SURFACE_DEFAULTS: Record<AgentLoopSurface, boolean> = {
   opentui: true,
   'agent-core': true,
   speculation: true,
-  hosted: false,
+  hosted: true,
 };
 
 // Surfaces whose legacy loop is removed (#17045 step 5): they always run the
@@ -59,7 +59,7 @@ export const EVENT_BUS_SURFACE_DEFAULTS: Record<AgentLoopSurface, boolean> = {
   headless: true,
   acp: true,
   ink: true,
-  opentui: false,
+  opentui: true,
   'agent-core': true,
   speculation: false,
   hosted: false,

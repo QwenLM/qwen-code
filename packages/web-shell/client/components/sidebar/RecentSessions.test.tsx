@@ -40,7 +40,7 @@ async function render(
   currentSessionId = 'standalone',
   refreshPaused = false,
   renderSessionOverride?: (entry: RecentSessionEntry) => ReactNode,
-  sortBy?: 'updatedAt' | 'lastUserPromptAt',
+  sortBy?: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt',
   scope?: {
     workspaces: DaemonWorkspaceCapability[];
     includeStandalone: boolean;
@@ -482,4 +482,29 @@ it('merges global recent candidates by question time without activity fallback',
   expect(
     sortRecentSessions(entries).map((entry) => entry.session.sessionId),
   ).toEqual(['unknown', 'a', 'b']);
+});
+
+it('sorts recent sessions by turn start even when older work finishes later', () => {
+  const entries = [
+    {
+      session: session('older', '2026-08-17T00:00:04Z', {
+        recencyAt: '2026-08-17T00:00:01Z',
+      }),
+    },
+    {
+      session: session('newer', '2026-08-17T00:00:02Z', {
+        recencyAt: '2026-08-17T00:00:02Z',
+      }),
+    },
+  ];
+  expect(
+    sortRecentSessions(entries, 'recencyAt').map(
+      (item) => item.session.sessionId,
+    ),
+  ).toEqual(['newer', 'older']);
+  expect(
+    sortRecentSessions(entries, 'updatedAt').map(
+      (item) => item.session.sessionId,
+    ),
+  ).toEqual(['older', 'newer']);
 });
