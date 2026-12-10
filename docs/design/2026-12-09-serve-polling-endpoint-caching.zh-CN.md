@@ -136,5 +136,5 @@
 
 - 负载较轻时重跑改动后臂：15 s 均值 8.91 ms / p50 7.61 ms，60 s 均值 16.10 ms / p50 7.58 ms，命中率与子进程数不变（100% / 83.3%，0 / 2）。60 s 的 p95 就是每个 TTL 上限周期里仍付冷扫描的那一次轮询；负载高时这一次可能超过改动前臂的 p95——这是保留硬上限而非滑动窗口的真实代价。
 - 抗无关写入的测量方式：在两次轮询之间往某兄弟 worktree 的 `.qwen/tmp` 写一个无关文件，改动前的下一次轮询拉起 `git` 并重扫（64.44 ms）；改动后仍是缓存命中、0 子进程（6.66 ms）。
-- 一致性：各臂都返回同一条 watch 且 `available: true`；`autofix-pr-watches.test.ts` 的 35 条与 `commands/autofix-pr/status.test.ts` 的 25 条用例全绿，含既有的全部失效、TOCTOU、目录不可观测与代际关闭臂。
+- 一致性：各臂都返回同一条 watch 且 `available: true`；合并树上 `autofix-pr-watches.test.ts` 的 36 条与 `commands/autofix-pr/status.test.ts` 的 25 条用例全绿，含既有的全部失效、TOCTOU、目录不可观测与代际关闭臂。
 - 变异见证（每条均已还原并复跑全绿）：去掉 `observeTmpWatchNames` 中的 `STATE_FILE_RE` 过滤会让抗无关写入臂失败（`parseWorktreePaths` 实际 2 次、期望 1 次）；把 `AUTOFIX_PR_WATCHES_CACHE_TTL_MS` 还原为 `10_000`、以及把上限缩到 `90_000`，都会让两条周期臂在所声明的关系上失败（分别为 `expected 10000 to be greater than or equal to 300000` 与 `expected 90000 to be greater than or equal to 300000`）；命中时刷新 `expiresAt`（滑动窗口）会让两条周期臂在绝对过期步失败（`parseWorktreePaths` 实际 1 次、期望 2 次）；把「可 stat 但不可列出」的兄弟当作不可观测，会让不可列出兄弟臂失败（`parseWorktreePaths` 实际 2 次、期望 1 次）；去掉「选中根列举失败即标记不可缓存」会让读取中途臂失败（`expected [ 7 ] to deeply equal [ 7, 42 ]`）——改动前的目录签名实现能通过该臂，因为 `chmod` 会改动 `ctime`。
