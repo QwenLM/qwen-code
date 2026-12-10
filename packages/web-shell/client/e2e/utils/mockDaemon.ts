@@ -317,6 +317,17 @@ export function applyScenarioCurrentModel(
   };
 }
 
+export const DEFAULT_DAEMON_CAPABILITIES_FEATURES = [
+  'session_events',
+  'permission_vote',
+  'session_permission_vote',
+  'session_scope_override',
+  'session_source_metadata',
+  'session_btw_stream',
+  'workspace_settings',
+  'workspace_voice',
+] as const;
+
 export function createWebShellDaemonScenario(
   overrides: ScenarioOverrides = {},
 ): WebShellDaemonScenario {
@@ -354,16 +365,7 @@ export function createWebShellDaemonScenario(
   const capabilities: DaemonCapabilities = {
     v: 1,
     mode: 'http-bridge',
-    features: [
-      'session_events',
-      'permission_vote',
-      'session_permission_vote',
-      'session_scope_override',
-      'session_source_metadata',
-      'session_btw_stream',
-      'workspace_settings',
-      'workspace_voice',
-    ],
+    features: [...DEFAULT_DAEMON_CAPABILITIES_FEATURES],
     modelServices: ['qwen-test'],
     transports: ['rest-sse'],
     workspaceCwd,
