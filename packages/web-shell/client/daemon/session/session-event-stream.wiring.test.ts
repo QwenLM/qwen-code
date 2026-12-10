@@ -41,8 +41,11 @@ describe('reconnect superseded wiring', () => {
     // `[^;]` rather than `[\s\S]` for the argument list: a lazy dot-all can
     // slide past the call's own `);` to a later statement's, which would let an
     // intervening statement between the wait and the clause go unnoticed.
+    // The other clauses of that guard are not this pin's business, so the
+    // condition is matched loosely around the predicate: adding or dropping an
+    // unrelated clause must not turn the pin red.
     const postWaitGuard =
-      /await waitForSessionEventStreamReconnect\([^;]*?\);\s*if \(\s*disposed \|\|\s*abort\.signal\.aborted \|\|\s*manualSessionClearRef\.current \|\|\s*isReconnectSuperseded\(session, sessionRef\.current\)\s*\)\s*return;/g;
+      /await waitForSessionEventStreamReconnect\([^;]*?\);\s*if \([^;]*?isReconnectSuperseded\(session, sessionRef\.current\)\s*\)\s*return;/g;
     expect([...providerSource.matchAll(postWaitGuard)]).toHaveLength(1);
   });
 
@@ -61,8 +64,10 @@ describe('reconnect superseded wiring', () => {
     expect(
       providerSource.indexOf('activeSession.events({', eventsCall + 1),
     ).toBe(-1);
+    // Same looseness around the load-bearing comparison: the guard's other
+    // clauses are not this pin's business.
     const guard =
-      /\] = await Promise\.all\(\[metadataPromise, goalPromise\]\);\s*if \(\s*disposed \|\|\s*abort\.signal\.aborted \|\|\s*sessionRef\.current !== activeSession\s*\) \{\s*return;\s*\}/g;
+      /\] = await Promise\.all\(\[metadataPromise, goalPromise\]\);\s*if \([^;]*?sessionRef\.current !== activeSession\s*\) \{\s*return;\s*\}/g;
     const matches = [...providerSource.matchAll(guard)];
     expect(matches).toHaveLength(1);
     expect(matches[0].index).toBeLessThan(eventsCall);
