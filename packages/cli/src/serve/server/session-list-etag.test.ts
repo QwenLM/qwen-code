@@ -1563,6 +1563,141 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
       lookupSpy.mockRestore();
     }
   });
+
+  it('skips fast-304 memoization at record time when a non-restorable active removed row still has both pair files in chats/ or carries a hostile archiveKey', async () => {
+    const remSid = '550e8400-e29b-41d4-a716-446655440811';
+    const wtRoot = path.join(workspaceCwd, '.qwen', 'worktrees');
+    const remWtPath = path.join(wtRoot, 'removed-direct');
+    const remArchiveKey = `${remSid}.1700000000000.1.worktree-snapshot.tar.gz`;
+    const remMetaKey = `${remSid}.1700000000000.1.worktree-snapshot.json`;
+    await fs.mkdir(wtRoot, { recursive: true });
+    await writeTranscript(remSid, 'direct record-boundary test');
+
+    const { get } = makeApp();
+    const url = `/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?view=organized&size=50`;
+    const resolvedRuntimeBaseDir = new Storage(
+      workspaceCwd,
+      runtimeBaseDir,
+    ).getRuntimeBaseDir();
+    const ctx = {
+      bridge,
+      workspaceCwd,
+      runtimeBaseDir,
+      worktreeRoot: undefined,
+      usePersisted: true,
+      liveOnly: false,
+      mergeLive: true,
+      allowSidecarWrite: false,
+      options: { view: 'organized' as const, size: 50 },
+    };
+    const scope = {
+      runtimeBaseDir: resolvedRuntimeBaseDir,
+      workspaceCwd,
+      archiveState: 'active' as const,
+    };
+
+    const makeRemovedResult = (archiveKey: string) => ({
+      sessions: [
+        {
+          sessionId: remSid,
+          workspaceCwd,
+          createdAt: '2026-06-01T00:00:00.000Z',
+          clientCount: 0,
+          hasActivePrompt: false,
+          worktree: {
+            slug: 'removed-direct',
+            path: remWtPath,
+            branch: 'worktree/removed-direct',
+            worktreeRemoved: { archiveKey },
+            canRestore: false,
+          },
+        },
+      ],
+      hasMore: false,
+    });
+
+    const warmAndGetVersions = async () => {
+      await get(url).expect(200);
+      await new Promise((r) => setTimeout(r, 80));
+      await get(url).expect(200);
+      await new Promise((r) => setTimeout(r, 80));
+      const versions = getPersistedSessionListCacheVersions(scope);
+      expect(versions).toBeDefined();
+      return versions!;
+    };
+
+    // 1. Positive control: valid archiveKey with pair absent from chats/ DOES
+    // memoize fast-304 when versions are unchanged.
+    let versions = await warmAndGetVersions();
+    clearSessionListEtagCache();
+    const posEtag = 'W/"sl-direct-positive-0001"';
+    const posCapture = await captureSessionListEtagBefore(ctx);
+    await recordSessionListResponseEtag(
+      ctx,
+      posCapture,
+      makeRemovedResult(remArchiveKey),
+      posEtag,
+      [],
+      versions,
+    );
+    expect(await tryFastSessionListNotModified(posEtag, ctx)).toBe(posEtag);
+
+    // 2. Hostile archiveKey per-clause isolation: each clause (!.tar.gz, '/',
+    // '\\', '..', '\0') must independently reject memoization BEFORE calling
+    // fs.lstat on the derived path.
+    const hostileKeys = [
+      `${remSid}.worktree-snapshot.zip`,
+      `sub/${remArchiveKey}`,
+      `sub\\${remArchiveKey}`,
+      `..${remArchiveKey}`,
+      `${remSid}\0.worktree-snapshot.tar.gz`,
+    ];
+    for (const [idx, hostileKey] of hostileKeys.entries()) {
+      clearSessionListEtagCache();
+      const lstatSpy = vi.spyOn(fs, 'lstat');
+      try {
+        const hostileEtag = `W/"sl-direct-hostile-${idx}"`;
+        const capture = await captureSessionListEtagBefore(ctx);
+        await recordSessionListResponseEtag(
+          ctx,
+          capture,
+          makeRemovedResult(hostileKey),
+          hostileEtag,
+          [],
+          versions,
+        );
+        expect(await tryFastSessionListNotModified(hostileEtag, ctx)).toBe(
+          undefined,
+        );
+        const touchedHostilePath = lstatSpy.mock.calls.some(([arg]) =>
+          String(arg).includes(hostileKey),
+        );
+        expect(touchedHostilePath).toBe(false);
+      } finally {
+        lstatSpy.mockRestore();
+      }
+    }
+
+    // 3. R1-4 direct record-boundary pin: when BOTH snapshot pair files exist
+    // in chats/ yet the row reports canRestore=false (e.g. transient EIO or
+    // temporary fence) with unchanged catalog versions, recordSessionListResponseEtag
+    // must skip memoization so the fast-entry map stays empty.
+    await fs.writeFile(path.join(chatsDir, remArchiveKey), 'fake-tar-gz');
+    await fs.writeFile(path.join(chatsDir, remMetaKey), '{}');
+    versions = await warmAndGetVersions();
+    clearSessionListEtagCache();
+    const r14Etag = 'W/"sl-direct-r14-both-exist"';
+    const r14Capture = await captureSessionListEtagBefore(ctx);
+    await recordSessionListResponseEtag(
+      ctx,
+      r14Capture,
+      makeRemovedResult(remArchiveKey),
+      r14Etag,
+      [],
+      versions,
+    );
+    expect(await tryFastSessionListNotModified(r14Etag, ctx)).toBe(undefined);
+  });
 });
 
 describe('resolveUsePersistedForSessionList', () => {
