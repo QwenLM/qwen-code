@@ -12120,11 +12120,11 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
     it('yields between retired deliveredAt tasks so probes fire before the RECOVERY_YIELD_BUDGET boundary', async () => {
       // The production incident went through the recovery-side per-branch
       // yields, not the runner: a large backlog of accepted-then-retired
-      // tasks does a full-file read+write per task. Coupled to
-      // yieldToEventLoop()'s setImmediate ordering: probes are armed BEFORE
-      // the pass and must fire while tasks remain — and before the
-      // RECOVERY_YIELD_BUDGET yield could fire them, so deleting the
-      // per-branch yield is killed even with the budget yield intact.
+      // tasks does a full-file read+write per task. Keeping taskCount below
+      // RECOVERY_YIELD_BUDGET ensures the periodic budget yield never fires,
+      // so deleting the deliveredAt yield is killed directly, and busy-waiting
+      // 3ms after the first real store write deterministically crosses the
+      // 1ms libuv timer floor without writing hundreds of KB to disk.
       await initChannel(
         {
           groupPolicy: 'allowlist',
@@ -12132,20 +12132,31 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         },
         { boundSessions },
       );
-      const taskCount = RECOVERY_YIELD_BUDGET + 44;
+      const taskCount = 5;
       writeInboundTasks(
         makePublicInboundTasks(taskCount, {
           idPrefix: 'retired',
           messageIdPrefix: 'retired-msg',
-          textLen: 2048,
+          textLen: 256,
           overrides: { deliveredAt: Date.now() },
         }),
       );
 
-      const removeSpy = vi.spyOn(
-        channel as unknown as { removeInboundTask: (id: string) => void },
-        'removeInboundTask',
-      );
+      const target = channel as unknown as {
+        removeInboundTask: (id: string) => void;
+      };
+      const origRemove = target.removeInboundTask.bind(channel);
+      const removeSpy = vi
+        .spyOn(target, 'removeInboundTask')
+        .mockImplementation((id: string) => {
+          origRemove(id);
+          if (removeSpy.mock.calls.length === 1) {
+            const end = performance.now() + 3;
+            while (performance.now() < end) {
+              // cross the 1ms timer floor deterministically before the yield
+            }
+          }
+        });
       let recoveryInFlight = false;
       let timerRemovedAtFire = -1;
       let immediateRemovedAtFire = -1;
@@ -12169,11 +12180,12 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
       }
 
       // The immediate is queued before the pass, so it fires at the first
-      // per-branch yield — exactly one task retired. The timer needs the
-      // 1ms floor crossed by the first full-file rewrite; it must fire
-      // before the RECOVERY_YIELD_BUDGET yield could.
+      // per-branch yield — exactly one task retired. The timer fires after
+      // the 3ms busy-wait crosses the 1ms floor, well before the pass ends
+      // and before the RECOVERY_YIELD_BUDGET boundary.
       expect(immediateRemovedAtFire).toBe(1);
       expect(timerRemovedAtFire).toBeGreaterThan(0);
+      expect(timerRemovedAtFire).toBeLessThan(taskCount);
       expect(timerRemovedAtFire).toBeLessThan(RECOVERY_YIELD_BUDGET);
       expect(existsSync(inboundTaskPath())).toBe(false);
     });
@@ -20464,7 +20476,14 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
     });
 
     it('caps the reported session count at the retention cap', async () => {
-      await initChannel({ deliverToBoundSessions: true }, { boundSessions });
+      // Disable unrelated PR comment watch so polling 1,100 distinct PRs does
+      // not run 1,100 synchronous savePrWatchState() rewrites on the first pass
+      // (which pushed this refreshBoundSessions() test over the 5s timeout on
+      // slower container filesystems).
+      await initChannel(
+        { deliverToBoundSessions: true, prCommentWatch: false },
+        { boundSessions },
+      );
       // Nine partial scans list 1100 sessions each (listed rows are never
       // capped); the tenth lists NOTHING, so retention holds the newest 1024
       // (MAX_PARTIAL_RETAINED) of the 1100 and prunes the rest — exactly when
@@ -24604,6 +24623,86 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
 
         expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
         expect(existsSync(inboundTaskPath())).toBe(false);
+      });
+
+      it('transitions a backpressure task with a matching pending delivery to reply_pending before retargeting so no bound delivery or sibling task runs', async () => {
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: {
+              'fix:comment': 'Fix it.',
+              'review:comment': 'Review it.',
+            },
+          },
+          { boundSessions },
+        );
+        const makePr = (role: 'fix' | 'review') => ({
+          number: 42,
+          url: 'https://github.com/owner/repo/pull/42',
+          state: 'open',
+          role,
+        });
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({ sessionId: 'fixer-1', prs: [makePr('fix')] }),
+            makeBinding({ sessionId: 'reviewer-1', prs: [makePr('review')] }),
+          ],
+          partial: false,
+        });
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-has-pending-delivery',
+            issueNumber: 42,
+            state: 'running',
+            backpressure: true,
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_674',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_674',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_674'] },
+          }),
+        ]);
+        const pendingPath = inboundTaskPath().replace(
+          'github-inbound-tasks.json',
+          'github-pending-deliveries.json',
+        );
+        writeFileSync(
+          pendingPath,
+          `${JSON.stringify([
+            {
+              id: 'pending-delivery-674',
+              createdAt: '2026-07-02T10:01:00.000Z',
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              fullText: 'Already generated public reply',
+              sessionId: 'public-sess-1',
+              sourceMessageId: 'IC_674',
+            },
+          ])}\n`,
+          'utf-8',
+        );
+        const recovery = channel as unknown as {
+          refreshBoundSessions: () => Promise<void>;
+          recoverInboundTasks: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+
+        expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+        const persisted = readInboundTasks();
+        expect(persisted).toHaveLength(1);
+        expect(persisted[0]!['id']).toBe('bp-has-pending-delivery');
+        expect(persisted[0]!['state']).toBe('reply_pending');
+        expect(persisted[0]!['delivery']).toBeUndefined();
+        expect(persisted[0]!['envelope']).toBeUndefined();
       });
 
       it.each([
