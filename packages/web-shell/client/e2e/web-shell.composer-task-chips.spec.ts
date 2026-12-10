@@ -1081,7 +1081,42 @@ function snapshotRowGeometry(page: Page) {
   });
 }
 
-test('streaming status and background shell chips share a single row on wide viewports and wrap cleanly on narrow viewports', async ({
+type RowGeometry = Awaited<ReturnType<typeof snapshotRowGeometry>>;
+
+/**
+ * The composer column animates its width after a viewport resize, so a box read
+ * straight after `setViewportSize` can land mid-transition: measured here, the
+ * chip x traverses 1030 -> 1150 -> 1100.69 over ~1.6s after a 220 -> 1280 resize.
+ * Comparing such a sample against a settled one is a race, so cross-state reads
+ * wait until two consecutive samples agree.
+ */
+async function settledRowGeometry(page: Page): Promise<RowGeometry> {
+  let previous = await snapshotRowGeometry(page);
+  for (let attempt = 0; attempt < 60; attempt += 1) {
+    await page.waitForTimeout(50);
+    const next = await snapshotRowGeometry(page);
+    if (
+      JSON.stringify(next.row) === JSON.stringify(previous.row) &&
+      JSON.stringify(next.chips) === JSON.stringify(previous.chips)
+    ) {
+      return next;
+    }
+    previous = next;
+  }
+  return previous;
+}
+
+/** Chips must sit flush with the row's inline-end edge in the same snapshot. */
+function expectChipsAnchoredInlineEnd(geometry: RowGeometry) {
+  expect(geometry.chips).not.toBeNull();
+  expect(geometry.row).not.toBeNull();
+  const rightEdge = (box: { x: number; width: number }) => box.x + box.width;
+  expect(
+    Math.abs(rightEdge(geometry.chips!) - rightEdge(geometry.row!)),
+  ).toBeLessThanOrEqual(2);
+}
+
+test('streaming status and background shell chips share a single row on wide viewports and wrap cleanly on narrow viewports @smoke', async ({
   page,
 }, testInfo) => {
   const firstShell: DaemonSessionShellTaskStatus = {
@@ -1124,8 +1159,9 @@ test('streaming status and background shell chips share a single row on wide vie
   const shellChip = chips.getByRole('button', { name: '1 shell' });
   await expect(shellChip).toBeVisible();
   await expect(streaming).toHaveCount(0);
-  const idleBeforeStream = await snapshotRowGeometry(page);
+  const idleBeforeStream = await settledRowGeometry(page);
   expect(idleBeforeStream.chips).not.toBeNull();
+  expectChipsAnchoredInlineEnd(idleBeforeStream);
 
   // Streaming lapses after a few seconds of silence, so every geometry read is
   // one evaluate right after re-arming the turn instead of a chain of locator
@@ -1139,7 +1175,7 @@ test('streaming status and background shell chips share a single row on wide vie
       }),
     );
     await expect(streaming).toBeVisible();
-    return snapshotRowGeometry(page);
+    return settledRowGeometry(page);
   };
 
   // Streaming status and the shell chip share a single row, and the chip stays
@@ -1161,6 +1197,7 @@ test('streaming status and background shell chips share a single row on wide vie
   expect(wide.childOverhang!).toBeLessThanOrEqual(0);
   expect(wide.controlOverhang).not.toBeNull();
   expect(wide.controlOverhang!).toBeLessThanOrEqual(0);
+  expectChipsAnchoredInlineEnd(wide);
   expect(
     Math.abs(wide.chips!.x - idleBeforeStream.chips!.x),
   ).toBeLessThanOrEqual(2);
@@ -1249,14 +1286,18 @@ test('streaming status and background shell chips share a single row on wide vie
     }),
   );
   await expect(streaming).toHaveCount(0);
-  const idleAfter = await snapshotRowGeometry(page);
+  const idleAfter = await settledRowGeometry(page);
   expect(idleAfter.chips).not.toBeNull();
+  // Anchor invariant holds inside each snapshot, so it cannot be satisfied or
+  // broken by where a resize transition happens to be sampled.
+  expectChipsAnchoredInlineEnd(restored);
+  expectChipsAnchoredInlineEnd(idleAfter);
   expect(Math.abs(idleAfter.chips!.x - restored.chips!.x)).toBeLessThanOrEqual(
     2,
   );
 });
 
-test('the shared status row collapses when empty and only tightens the streaming line when chips share it', async ({
+test('the shared status row collapses when empty and only tightens the streaming line when chips share it @smoke', async ({
   page,
 }, testInfo) => {
   const shell: DaemonSessionShellTaskStatus = {
@@ -1373,7 +1414,7 @@ const suggestionEvents: DaemonEvent[] = [
   turnCompleteEvent('suggestion-setup', { id: 3 }),
 ];
 
-test('the new-session suggestion tip wraps inside the composer on a narrow viewport', async ({
+test('the new-session suggestion tip wraps inside the composer on a narrow viewport @smoke', async ({
   page,
 }, testInfo) => {
   await openSession(page, testInfo, [], suggestionEvents, {
@@ -1402,7 +1443,7 @@ test('the new-session suggestion tip wraps inside the composer on a narrow viewp
   });
 });
 
-test('the Esc-clear hint wraps inside the composer on a narrow viewport in a longer locale', async ({
+test('the Esc-clear hint wraps inside the composer on a narrow viewport in a longer locale @smoke', async ({
   page,
 }, testInfo) => {
   await page.addInitScript(() => {
