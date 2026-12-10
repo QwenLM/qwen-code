@@ -23,7 +23,11 @@ import {
   fetchGitHubPullRequestIssues,
   isGhRepoUnresolvedMessage,
 } from '@qwen-code/qwen-code-core/utils/github-pr-issues.js';
-import { fetchGitHubPullRequests } from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import {
+  fetchGitHubPullRequests,
+  fetchAttributionRepoKeys,
+  terminateAndReapActiveGhSubprocesses,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type {
   FetchGitHubPullRequestIssuesResult,
   FetchGitHubPullRequestsResult,
@@ -54,10 +58,6 @@ import {
   pullRequestRepoSelector,
   samePullRequest,
 } from './session-pr-url.js';
-import {
-  fetchAttributionRepoKeys,
-  terminateAndReapActiveGhSubprocesses,
-} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   claimPrWatchOwnership,

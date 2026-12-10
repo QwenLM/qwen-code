@@ -13,14 +13,14 @@ registry, tree-sitter, or the file watcher. They are nevertheless reachable from
 the daemon's static import graph, and every one of those modules is resolved,
 read, wrapped, and linked before the listener can answer its first request.
 
-Measured on `origin/main` (`f52a79d5ab5`), the static closures of the three
+Measured on `origin/main` (`f6db90d2ba0`), the static closures of the three
 lazy entry chunks are:
 
 | Entry chunk      | Static closure | Chunk files |
 | ---------------- | -------------- | ----------- |
-| `run-qwen-serve` | 4,149.3 KB     | 130         |
-| `core-runtime`   | 10,904.7 KB    | 206         |
-| `server`         | 21,517.2 KB    | 420         |
+| `run-qwen-serve` | 4,152.2 KB     | 130         |
+| `core-runtime`   | 10,906.9 KB    | 206         |
+| `server`         | 21,526.9 KB    | 421         |
 
 Enabling `NODE_COMPILE_CACHE` does not remove this cost: the per-module
 `resolve`/`stat`/`read`/`ModuleWrap`/`link` work still scales with the file count.
@@ -198,8 +198,9 @@ mode starts eagerly so work polling does not wait for an HTTP hit.
 - `scripts/tests/ts-file-size-ratchet.test.js` ceilings must hold. Both
   `run-qwen-serve.ts` and `server.ts` were already above their ceilings on
   `origin/main`; this change brings both back under.
-- The pre-existing `packages/core/src/services/sessionService.ts` ceiling
-  violation on `origin/main` is untouched and out of scope.
+- The `packages/core/src/services/sessionService.ts` ceiling violation that
+  existed at the original branch point is resolved by merging `origin/main`;
+  this change does not touch that file.
 - `process-env-guard` still passes: no new direct `process.env` reads were added
   to guarded modules.
 
@@ -211,8 +212,9 @@ mode starts eagerly so work polling does not wait for an HTTP hit.
 - A subsystem that starts timers at registration could leak if it loads during
   shutdown. Mitigated by `stop()` awaiting the in-flight load.
 - Deferring a module moves its first Vitest transform from collection into the
-  test body, where `testTimeout` applies. `hosted-harness-listenerless.test.ts`
-  preloads the hosted mount at module scope to keep that transform in collection.
+  test body, where `testTimeout` applies. The hosted-harness listener-less and
+  Live discovery suites preload the modules they drive at module scope to keep
+  that transform in collection.
 
 ## Validation plan
 
@@ -245,15 +247,42 @@ bundle`: static closure bytes and chunk counts from the esbuild metafile;
 
 ## Measured results
 
-Static closures, from the esbuild metafile of each arm:
+Both arms built with `npm run build && npm run bundle` from the same merge base
+(`f6db90d2ba0`). Static closures come from each arm's esbuild metafile. Latency
+is the median of five interleaved rounds on one host, each sample in a fresh
+process; the end-to-end rows run the real bundled CLI under a temporary `HOME`.
+
+Static closures:
 
 | Entry chunk      | Before                  | After                   | Change                   |
 | ---------------- | ----------------------- | ----------------------- | ------------------------ |
-| `run-qwen-serve` | 4,149.3 KB / 130 files  | 1,916.0 KB / 108 files  | −53.8% bytes, −22 files  |
-| `core-runtime`   | 10,904.7 KB / 206 files | 353.9 KB / 28 files     | −96.8% bytes, −178 files |
-| `server`         | 21,517.2 KB / 420 files | 10,966.9 KB / 378 files | −49.0% bytes, −42 files  |
+| `run-qwen-serve` | 4,152.2 KB / 130 files  | 1,916.8 KB / 108 files  | −53.8% bytes, −22 files  |
+| `core-runtime`   | 10,906.9 KB / 206 files | 353.9 KB / 28 files     | −96.8% bytes, −178 files |
+| `server`         | 21,526.9 KB / 421 files | 10,973.1 KB / 378 files | −49.0% bytes, −43 files  |
 
-Latency and end-to-end startup numbers are recorded in the pull request body.
+`import()` latency of each entry chunk, in milliseconds. "Warm" means a
+populated `NODE_COMPILE_CACHE`; "cold" means none.
+
+| Entry chunk      | Cold before | Cold after | Warm before | Warm after |
+| ---------------- | ----------- | ---------- | ----------- | ---------- |
+| `run-qwen-serve` | 495.3       | 215.6      | 356.2       | 194.2      |
+| `core-runtime`   | 1,120.5     | 83.8       | 651.4       | 81.5       |
+| `server`         | 1,798.4     | 955.4      | 981.2       | 629.7      |
+
+End-to-end `serve --port 0 --no-web`, in milliseconds:
+
+| Metric                   | Cold before | Cold after | Warm before | Warm after |
+| ------------------------ | ----------- | ---------- | ----------- | ---------- |
+| `processToListenMs`      | 1,154.0     | 402.0      | 782.0       | 382.0      |
+| `runQwenServeToListenMs` | 743.0       | 156.0      | 435.0       | 120.0      |
+| `listenToReadyMs`        | 814.7       | 1,186.5    | 567.1       | 780.3      |
+| total to ready           | 1,985.0     | 1,596.2    | 1,235.0     | 1,174.1    |
+
+`listenToReadyMs` regresses by 45.6% cold and 37.6% warm. That is the intended
+trade: work that used to block the listener now happens after it, so the socket
+accepts connections and `/health` answers far sooner while full readiness moves
+later. Total time to ready still improves in both cache states (−19.6% cold,
+−4.9% warm), so the deferral does not merely relocate the same cost.
 
 ## Open questions
 

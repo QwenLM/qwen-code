@@ -16,10 +16,17 @@ import { z } from 'zod';
 import {
   hashDaemonWorkspace,
   withDaemonSpan,
+  addDaemonRequestAttribute,
 } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { GENERATED_UI_CARD_ID_PATTERN } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
 import { writeSessionBranchSidecar } from '@qwen-code/qwen-code-core/services/session-branch-sidecar.js';
-import { encodeSessionTranscriptCursor } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import {
+  encodeSessionTranscriptCursor,
+  SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
+  SessionTranscriptCursorCodec,
+  SessionTranscriptReader,
+  SessionTranscriptSnapshotUnavailableError,
+} from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import type { SessionTranscriptCursorState } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { APPROVAL_MODES } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import { parseGoalControlRequest } from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
@@ -53,12 +60,6 @@ import {
   upsertSessionPr,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
-  SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
-  SessionTranscriptCursorCodec,
-  SessionTranscriptReader,
-  SessionTranscriptSnapshotUnavailableError,
-} from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
-import {
   SessionTranscriptChangedError,
   SessionTranscriptIdentityUnavailableError,
 } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
@@ -69,7 +70,6 @@ import {
   clearWorktreeSession,
   writeWorktreeSession,
 } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
-import { addDaemonRequestAttribute } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { readArtifactSnapshot } from '@qwen-code/qwen-code-core/tools/artifact/artifact-snapshots.js';
 import { BTW_MAX_INPUT_LENGTH } from '@qwen-code/qwen-code-core/utils/btwUtils.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';

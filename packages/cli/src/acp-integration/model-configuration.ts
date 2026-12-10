@@ -9,13 +9,6 @@ import {
   mandatoryReasoningLadder,
   normalizeMandatoryReasoning,
   normalizeReasoningEffort,
-} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
-import {
-  resolveModelPreferenceReasoning,
-  type ModelPreference,
-} from '@qwen-code/qwen-code-core/models/model-preferences.js';
-import { isOpenRouterHostname } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/provider/openrouter.js';
-import {
   parseModelReasoningCapabilities,
   REASONING_EFFORT_TIERS,
   getGptReasoningCapabilities,
@@ -23,6 +16,11 @@ import {
   clampReasoningEffort,
   reasoningEffortsForCapability,
 } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import {
+  resolveModelPreferenceReasoning,
+  type ModelPreference,
+} from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import { isOpenRouterHostname } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/provider/openrouter.js';
 import type {
   Config,
   ContentGeneratorConfig,

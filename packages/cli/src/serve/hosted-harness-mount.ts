@@ -73,7 +73,6 @@ export function mountHostedHarnessSubsystem(
     daemonLog,
   } = input;
 
-  let stopHostedPackagePreparation: (() => Promise<void>) | undefined;
   let stopHostedWorkPoll: (() => Promise<void>) | undefined;
   let drainHostedHarness: (() => Promise<void>) | undefined;
 
@@ -110,7 +109,7 @@ export function mountHostedHarnessSubsystem(
     hostedHarness,
     ordinary,
   );
-  stopHostedPackagePreparation = preparation.close;
+  const stopHostedPackagePreparation = preparation.close;
   registerHostedSideQueryRoutes(routeTarget, hostedHarness, ordinary);
 
   if (workUrl !== undefined && instanceId !== undefined) {

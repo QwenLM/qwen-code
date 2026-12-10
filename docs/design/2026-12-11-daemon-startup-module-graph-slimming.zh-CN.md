@@ -8,13 +8,13 @@
 
 `qwen serve` 为一张启动路径根本用不到的模块图付了钱。在 `http-bridge` 模式下，推理与工具执行都发生在 `qwen --acp` 子进程里，Daemon 自身并不需要 LLM SDK、全量工具注册表、tree-sitter 或文件监视器。但它们都能从 Daemon 的静态导入图到达，于是在监听器能回答第一个请求之前，这些模块全部要被 resolve、read、wrap、link 一遍。
 
-在 `origin/main`（`f52a79d5ab5`）上实测，三个懒加载入口 chunk 的静态闭包为：
+在 `origin/main`（`f6db90d2ba0`）上实测，三个懒加载入口 chunk 的静态闭包为：
 
 | 入口 chunk       | 静态闭包    | chunk 文件数 |
 | ---------------- | ----------- | ------------ |
-| `run-qwen-serve` | 4,149.3 KB  | 130          |
-| `core-runtime`   | 10,904.7 KB | 206          |
-| `server`         | 21,517.2 KB | 420          |
+| `run-qwen-serve` | 4,152.2 KB  | 130          |
+| `core-runtime`   | 10,906.9 KB | 206          |
+| `server`         | 21,526.9 KB | 421          |
 
 开启 `NODE_COMPILE_CACHE` 并不能消除这项开销：逐模块的 `resolve`/`stat`/`read`/`ModuleWrap`/`link` 工作量仍随文件数增长。
 
@@ -98,14 +98,14 @@ hosted-harness 挂载器位于 `hosted-harness-mount.ts`。`runQwenServe` 只在
 ## 约束
 
 - 必须守住 `scripts/tests/ts-file-size-ratchet.test.js` 的上限。`run-qwen-serve.ts` 与 `server.ts` 在 `origin/main` 上就已超限；本次改动把两者都压回上限以内。
-- `origin/main` 上既有的 `packages/core/src/services/sessionService.ts` 超限问题未被触碰，不在本次范围内。
+- 分支起点上存在的 `packages/core/src/services/sessionService.ts` 超限问题，已由合并 `origin/main` 解决；本次改动未触碰该文件。
 - `process-env-guard` 仍然通过：没有向受守卫模块新增直接的 `process.env` 读取。
 
 ## 风险
 
 - 谓词漏掉某条路径的懒路由会静默 404。缓解办法是在写谓词前枚举每个候选模块注册的全部路径，并依靠既有路由套件。
 - 在注册时启动定时器的子系统，若在关闭期间加载可能泄漏。由 `stop()` 等待进行中的加载来缓解。
-- 推迟一个模块，会把它在 Vitest 中的首次转译从 collect 阶段挪进测试体，而测试体受 `testTimeout` 约束。`hosted-harness-listenerless.test.ts` 在模块顶层预热 hosted 挂载器，把该转译留在 collect 阶段。
+- 推迟一个模块，会把它在 Vitest 中的首次转译从 collect 阶段挪进测试体，而测试体受 `testTimeout` 约束。hosted-harness 无监听器套件与 Live 发现套件都在模块顶层预热它们驱动的模块，把该转译留在 collect 阶段。
 
 ## 验证计划
 
@@ -125,15 +125,34 @@ hosted-harness 挂载器位于 `hosted-harness-mount.ts`。`runQwenServe` 只在
 
 ## 实测结果
 
-静态闭包，取自两臂各自的 esbuild metafile：
+两臂均在同一 merge base（`f6db90d2ba0`）上经 `npm run build && npm run bundle` 构建。静态闭包取自各臂的 esbuild metafile。耗时为同一台机器上五轮交错取样的中位数，每次取样都在新进程中进行；端到端各行在临时 `HOME` 下运行真实打包 CLI。
+
+静态闭包：
 
 | 入口 chunk       | 改动前                 | 改动后                 | 变化                   |
 | ---------------- | ---------------------- | ---------------------- | ---------------------- |
-| `run-qwen-serve` | 4,149.3 KB / 130 文件  | 1,916.0 KB / 108 文件  | 字节 −53.8%，−22 文件  |
-| `core-runtime`   | 10,904.7 KB / 206 文件 | 353.9 KB / 28 文件     | 字节 −96.8%，−178 文件 |
-| `server`         | 21,517.2 KB / 420 文件 | 10,966.9 KB / 378 文件 | 字节 −49.0%，−42 文件  |
+| `run-qwen-serve` | 4,152.2 KB / 130 文件  | 1,916.8 KB / 108 文件  | 字节 −53.8%，−22 文件  |
+| `core-runtime`   | 10,906.9 KB / 206 文件 | 353.9 KB / 28 文件     | 字节 −96.8%，−178 文件 |
+| `server`         | 21,526.9 KB / 421 文件 | 10,973.1 KB / 378 文件 | 字节 −49.0%，−43 文件  |
 
-耗时与端到端启动数据记录在 PR 正文中。
+各入口 chunk 的 `import()` 耗时（毫秒）。「暖」指 `NODE_COMPILE_CACHE` 已填充，「冷」指未启用。
+
+| 入口 chunk       | 冷·改动前 | 冷·改动后 | 暖·改动前 | 暖·改动后 |
+| ---------------- | --------- | --------- | --------- | --------- |
+| `run-qwen-serve` | 495.3     | 215.6     | 356.2     | 194.2     |
+| `core-runtime`   | 1,120.5   | 83.8      | 651.4     | 81.5      |
+| `server`         | 1,798.4   | 955.4     | 981.2     | 629.7     |
+
+端到端 `serve --port 0 --no-web`（毫秒）：
+
+| 指标                     | 冷·改动前 | 冷·改动后 | 暖·改动前 | 暖·改动后 |
+| ------------------------ | --------- | --------- | --------- | --------- |
+| `processToListenMs`      | 1,154.0   | 402.0     | 782.0     | 382.0     |
+| `runQwenServeToListenMs` | 743.0     | 156.0     | 435.0     | 120.0     |
+| `listenToReadyMs`        | 814.7     | 1,186.5   | 567.1     | 780.3     |
+| 到就绪总耗时             | 1,985.0   | 1,596.2   | 1,235.0   | 1,174.1   |
+
+`listenToReadyMs` 冷态回退 45.6%、暖态回退 37.6%。这正是本次的取舍：原本阻塞监听器的工作改到监听之后执行，因此套接字更早接受连接、`/health` 更早应答，而完全就绪相应后移。两种缓存状态下到就绪的总耗时仍然改善（冷 −19.6%、暖 −4.9%），说明推迟并非只是把同样的开销挪了个位置。
 
 ## 待决问题
 

@@ -4826,7 +4826,7 @@ export function createServeApp(
   });
   app.locals['localControlService'] = localControlService;
 
-  mountLazyRemoteAccessRoutes(
+  const remoteAccessHandle = mountLazyRemoteAccessRoutes(
     app,
     {
       credentials,
@@ -4845,6 +4845,7 @@ export function createServeApp(
       isDraining: deps.isChannelControlDraining,
     },
   );
+  serveAppLifecycle.addAppDrain(remoteAccessHandle.stop);
 
   registerWorkspaceLocalControlRoutes(app, {
     service: localControlService,

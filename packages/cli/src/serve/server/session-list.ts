@@ -6,7 +6,10 @@
 
 import path from 'node:path';
 import * as fs from 'node:fs/promises';
-import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import {
+  GitWorktreeService,
+  readWorktreeSessionMarker,
+} from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { CATALOG_HEAD_WINDOW_BUF_SIZE } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import {
   collectPromptTimeScanBatchCandidates,
@@ -19,10 +22,10 @@ import {
   formatSessionCursor,
   isAfterSessionCursor,
   parseSessionCursor as parseStorageCursorBound,
+  SessionService,
 } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { selectWorktreeSnapshot } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
-import { readWorktreeSessionMarker } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
 import { SessionOrganizationError } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import {
   SESSION_PR_LIST_LIMIT,
@@ -30,7 +33,6 @@ import {
   readSessionPrsDetailed,
   toSessionPrInfo,
 } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
-import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { readWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
 import { addDaemonRequestAttribute } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import type {

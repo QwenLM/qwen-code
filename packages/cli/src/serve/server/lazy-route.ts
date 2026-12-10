@@ -52,12 +52,16 @@ export interface LazyRouteHandle {
   /** Ensures the route module is loaded and mounted (idempotent). */
   ensureLoaded: () => Promise<Router>;
   /**
-   * Tears down any resources registered by the route module.
-   * No-op if the module was never loaded; if loading is in flight, waits for
-   * load completion and tears down immediately so no timers or handles leak.
+   * Tears down any resources registered by the route module, waiting for an
+   * in-flight load first so a subsystem that finishes loading during shutdown
+   * cannot leak timers or handles. No-op if the module was never loaded.
    */
   stop: () => Promise<void>;
-  /** Synchronous best-effort teardown for sync cleanup hooks (`app.locals.stop*`). */
+  /**
+   * Teardown for the synchronous `app.locals.stop*` hooks. A load still in
+   * flight is not awaited here; its cleanup runs as soon as registration
+   * completes, because the mount observes that teardown was already requested.
+   */
   stopSync: () => void;
 }
 
@@ -363,8 +367,8 @@ export function mountLazyRemoteAccessRoutes(
   app: Application,
   serviceOptions: Omit<RemoteAccessServiceOptions, 'app'>,
   routeDeps: Omit<RemoteAccessRouteDeps, 'service'>,
-): void {
-  mountLazyRoutes(app, {
+): LazyRouteHandle {
+  return mountLazyRoutes(app, {
     match: (req) => /^\/remote-access(?:\/|$)/i.test(req.path),
     register: async (router) => {
       const [{ RemoteAccessService }, { registerRemoteAccessRoutes }] =
@@ -375,6 +379,9 @@ export function mountLazyRemoteAccessRoutes(
       const service = new RemoteAccessService({ app, ...serviceOptions });
       app.locals['remoteAccessService'] = service;
       registerRemoteAccessRoutes(router, { ...routeDeps, service });
+      return async () => {
+        await service.dispose();
+      };
     },
   });
 }

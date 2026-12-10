@@ -72,31 +72,28 @@ function getExportFormatDefinition(
   exp: ExportModule,
   format: SessionExportFormat,
 ): ExportFormatDefinition {
-  switch (format) {
-    case 'html':
-      return {
-        mimeType: 'text/html; charset=utf-8',
-        render: exp.toHtmlAsync,
-      };
-    case 'md':
-      return {
-        mimeType: 'text/markdown; charset=utf-8',
-        render: exp.toMarkdown,
-        iterateChunks: exp.iterateMarkdownChunks,
-      };
-    case 'json':
-      return {
-        mimeType: 'application/json; charset=utf-8',
-        render: exp.toJson,
-        iterateChunks: exp.iterateJsonChunks,
-      };
-    case 'jsonl':
-      return {
-        mimeType: 'application/jsonl; charset=utf-8',
-        render: exp.toJsonl,
-        iterateChunks: exp.iterateJsonlChunks,
-      };
-  }
+  const definitions: Record<SessionExportFormat, ExportFormatDefinition> = {
+    html: {
+      mimeType: 'text/html; charset=utf-8',
+      render: exp.toHtmlAsync,
+    },
+    md: {
+      mimeType: 'text/markdown; charset=utf-8',
+      render: exp.toMarkdown,
+      iterateChunks: exp.iterateMarkdownChunks,
+    },
+    json: {
+      mimeType: 'application/json; charset=utf-8',
+      render: exp.toJson,
+      iterateChunks: exp.iterateJsonChunks,
+    },
+    jsonl: {
+      mimeType: 'application/jsonl; charset=utf-8',
+      render: exp.toJsonl,
+      iterateChunks: exp.iterateJsonlChunks,
+    },
+  };
+  return definitions[format];
 }
 
 export interface SessionExportResult {
