@@ -1,0 +1,314 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it, vi } from 'vitest';
+import type { Content } from '@google/genai';
+import type { Config, ResumedSessionData } from '@qwen-code/qwen-code-core';
+import { SessionTranscriptTooLargeError } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import {
+  cancelSessionTitleSuggestion,
+  handleSessionTitleSuggest,
+  type SessionTitleSuggestionHost,
+} from './session-title-suggestion.js';
+
+const VALID_ID = '11111111-1111-4111-8111-111111111111';
+const STORAGE_ID = '22222222-2222-4222-8222-222222222222';
+
+function makeConfig(opts?: {
+  fastModel?: string;
+  mainModel?: string;
+  history?: Content[];
+  displayTexts?: Array<string | null | undefined>;
+  modPromptKeys?: Set<string>;
+  generateJson?: ReturnType<typeof vi.fn>;
+}): { config: Config; generateJson: ReturnType<typeof vi.fn> } {
+  const generateJson =
+    opts?.generateJson ??
+    vi.fn(async () => ({ title: 'Add AI title button to rename' }));
+  const config = {
+    getTargetDir: () => '/tmp/workspace',
+    getFastModel: () => opts?.fastModel,
+    getModel: () => opts?.mainModel ?? 'qwen-plus',
+    getLlmClient: () => ({
+      getHistoryShallow: () => opts?.history ?? [],
+    }),
+    getChatRecordingService: () => ({
+      getUserDisplayTextsForTitle: () => opts?.displayTexts ?? [],
+      getModPromptKeysForTitle: () => opts?.modPromptKeys ?? new Set<string>(),
+    }),
+    getBaseLlmClient: () => ({ generateJson }),
+    getOutputLanguageFilePath: () => undefined,
+  } as unknown as Config;
+  return { config, generateJson };
+}
+
+function makeResumedData(sessionId: string): ResumedSessionData {
+  return {
+    conversation: {
+      sessionId,
+      projectHash: 'hash',
+      startTime: '2026-12-10T00:00:00.000Z',
+      lastUpdated: '2026-12-10T00:01:00.000Z',
+      messages: [
+        {
+          uuid: 'u-1',
+          parentUuid: null,
+          sessionId,
+          timestamp: '2026-12-10T00:00:00.000Z',
+          type: 'user',
+          cwd: '/tmp/workspace',
+          version: '0.29.8',
+          message: {
+            role: 'user',
+            parts: [{ text: 'Investigate flaky webkit focus behavior' }],
+          },
+        },
+        {
+          uuid: 'a-1',
+          parentUuid: 'u-1',
+          sessionId,
+          timestamp: '2026-12-10T00:00:05.000Z',
+          type: 'assistant',
+          cwd: '/tmp/workspace',
+          version: '0.29.8',
+          message: {
+            role: 'model',
+            parts: [{ text: 'Checking pointer event focus transitions.' }],
+          },
+        },
+      ],
+    },
+    filePath: `/tmp/workspace/${sessionId}.jsonl`,
+    lastCompletedUuid: 'a-1',
+  };
+}
+
+describe('handleSessionTitleSuggest', () => {
+  it('uses live session config and falls back to main model when fast model is unset', async () => {
+    const { config: workspaceConfig } = makeConfig({ mainModel: 'ws-model' });
+    const { config: liveConfig, generateJson } = makeConfig({
+      fastModel: undefined,
+      mainModel: 'session-main-model',
+      history: [
+        { role: 'user', parts: [{ text: 'Optimize session list caching' }] },
+        { role: 'model', parts: [{ text: 'Adding ETag support now.' }] },
+      ],
+      generateJson: vi.fn(async () => ({
+        title: 'Optimize session list caching',
+      })),
+    });
+
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig,
+      hostExecutionEngine: 'local',
+      controllers: new Map(),
+      getLiveSession: (id) =>
+        id === VALID_ID ? { getConfig: () => liveConfig } : undefined,
+      runWithPinnedRuntimeBaseDir: vi.fn(),
+    };
+
+    const result = await handleSessionTitleSuggest(host, {
+      sessionId: VALID_ID,
+    });
+
+    expect(result).toEqual({
+      sessionId: VALID_ID,
+      title: 'Optimize session list caching',
+    });
+    expect(generateJson).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'session-main-model' }),
+    );
+    expect(host.runWithPinnedRuntimeBaseDir).not.toHaveBeenCalled();
+  });
+
+  it('loads cold active sessions read-only via SessionService using workspaceConfig', async () => {
+    const { config: workspaceConfig, generateJson } = makeConfig({
+      fastModel: 'qwen-turbo',
+      generateJson: vi.fn(async () => ({ title: 'Fix webkit focus flake' })),
+    });
+    const loadSession = vi.fn(async () => makeResumedData(VALID_ID));
+    const loadArchivedSession = vi.fn();
+    const createSessionService = vi.fn(() => ({
+      getSessionLocation: vi.fn(async () => 'active' as const),
+      loadSession,
+      loadArchivedSession,
+    }));
+
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig,
+      hostExecutionEngine: 'local',
+      controllers: new Map(),
+      getLiveSession: () => undefined,
+      runWithPinnedRuntimeBaseDir: async (_cwd, fn) =>
+        fn({ merged: { worktree: { root: '/tmp/wt' } } }),
+      createSessionService,
+    };
+
+    const result = await handleSessionTitleSuggest(host, {
+      sessionId: VALID_ID,
+    });
+
+    expect(result).toEqual({
+      sessionId: VALID_ID,
+      title: 'Fix webkit focus flake',
+    });
+    expect(createSessionService).toHaveBeenCalledWith('/tmp/workspace', {
+      worktreeRoot: '/tmp/wt',
+    });
+    expect(loadSession).toHaveBeenCalledWith(VALID_ID, {
+      throwOnNonEnoentError: true,
+    });
+    expect(loadArchivedSession).not.toHaveBeenCalled();
+    expect(generateJson).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'qwen-turbo' }),
+    );
+  });
+
+  it('loads archived standalone sessions using archiveState and storageSessionId', async () => {
+    const { config: workspaceConfig } = makeConfig({
+      generateJson: vi.fn(async () => ({ title: 'Archived standalone task' })),
+    });
+    const loadArchivedSession = vi.fn(async () => makeResumedData(STORAGE_ID));
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig,
+      hostExecutionEngine: 'local',
+      controllers: new Map(),
+      getLiveSession: () => undefined,
+      runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
+      createSessionService: () => ({
+        getSessionLocation: vi.fn(),
+        loadSession: vi.fn(),
+        loadArchivedSession,
+      }),
+    };
+
+    const result = await handleSessionTitleSuggest(host, {
+      sessionId: VALID_ID,
+      storageSessionId: STORAGE_ID,
+      archiveState: 'archived',
+    });
+
+    expect(result).toEqual({
+      sessionId: VALID_ID,
+      title: 'Archived standalone task',
+    });
+    expect(loadArchivedSession).toHaveBeenCalledWith(STORAGE_ID, {
+      maxBytes: 256 * 1024 * 1024,
+      throwOnNonEnoentError: true,
+    });
+  });
+
+  it('returns transcript_too_large when SessionTranscriptTooLargeError is thrown', async () => {
+    const { config: workspaceConfig } = makeConfig();
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig,
+      hostExecutionEngine: 'local',
+      controllers: new Map(),
+      getLiveSession: () => undefined,
+      runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
+      createSessionService: () => ({
+        getSessionLocation: vi.fn(async () => 'active' as const),
+        loadSession: vi.fn(async () => {
+          throw new SessionTranscriptTooLargeError('too large', 2048, 1024);
+        }),
+        loadArchivedSession: vi.fn(),
+      }),
+    };
+
+    const result = await handleSessionTitleSuggest(host, {
+      sessionId: VALID_ID,
+    });
+
+    expect(result).toEqual({
+      sessionId: VALID_ID,
+      title: null,
+      reason: 'transcript_too_large',
+    });
+  });
+
+  it('throws resourceNotFound when missing and session_conflict when conflicted', async () => {
+    const { config: workspaceConfig } = makeConfig();
+    const missingHost: SessionTitleSuggestionHost = {
+      workspaceConfig,
+      hostExecutionEngine: 'local',
+      controllers: new Map(),
+      getLiveSession: () => undefined,
+      runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
+      createSessionService: () => ({
+        getSessionLocation: vi.fn(async () => undefined),
+        loadSession: vi.fn(),
+        loadArchivedSession: vi.fn(),
+      }),
+    };
+    await expect(
+      handleSessionTitleSuggest(missingHost, { sessionId: VALID_ID }),
+    ).rejects.toMatchObject({ code: -32002 });
+
+    const conflictHost: SessionTitleSuggestionHost = {
+      ...missingHost,
+      createSessionService: () => ({
+        getSessionLocation: vi.fn(async () => 'conflict' as const),
+        loadSession: vi.fn(),
+        loadArchivedSession: vi.fn(),
+      }),
+    };
+    await expect(
+      handleSessionTitleSuggest(conflictHost, { sessionId: VALID_ID }),
+    ).rejects.toMatchObject({
+      code: -32602,
+      data: { errorKind: 'session_conflict' },
+    });
+  });
+
+  it('aborts an in-flight suggestion when cancelSessionTitleSuggestion is called', async () => {
+    let observedSignal: AbortSignal | undefined;
+    const { config: workspaceConfig } = makeConfig({
+      generateJson: vi.fn(
+        async (args: { abortSignal: AbortSignal }) =>
+          await new Promise<Record<string, unknown>>((_resolve, reject) => {
+            observedSignal = args.abortSignal;
+            args.abortSignal.addEventListener(
+              'abort',
+              () => reject(new Error('aborted')),
+              { once: true },
+            );
+          }),
+      ),
+    });
+    const controllers = new Map<string, AbortController>();
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig,
+      hostExecutionEngine: 'local',
+      controllers,
+      getLiveSession: () => undefined,
+      runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
+      createSessionService: () => ({
+        getSessionLocation: vi.fn(async () => 'active' as const),
+        loadSession: vi.fn(async () => makeResumedData(VALID_ID)),
+        loadArchivedSession: vi.fn(),
+      }),
+    };
+
+    const pending = handleSessionTitleSuggest(host, {
+      sessionId: VALID_ID,
+      requestId: 'req-42',
+    });
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(
+      cancelSessionTitleSuggestion(controllers, { requestId: 'req-42' }),
+    ).toEqual({ requestId: 'req-42', cancelled: true });
+
+    const result = await pending;
+    expect(observedSignal?.aborted).toBe(true);
+    expect(result).toEqual({
+      sessionId: VALID_ID,
+      title: null,
+      reason: 'aborted',
+    });
+    expect(controllers.size).toBe(0);
+  });
+});

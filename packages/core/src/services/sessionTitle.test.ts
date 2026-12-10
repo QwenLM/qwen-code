@@ -32,6 +32,7 @@ import {
   sanitizeTitle,
   modPromptTitleKey,
   tryGenerateSessionTitle,
+  tryGenerateSessionTitleFromHistory,
 } from './sessionTitle.js';
 import { content, modelText, userText } from '../test-utils/model-fixtures.js';
 
@@ -1626,5 +1627,129 @@ describe('normalizeForEchoCompare', () => {
     expect(normalizeForEchoCompare('Fix login button styling')).not.toBe(
       normalizeForEchoCompare('Fix login button on mobile'),
     );
+  });
+});
+
+describe('tryGenerateSessionTitleFromHistory', () => {
+  it('prefers the fast model when configured even with allowMainModelFallback', async () => {
+    const { config, generateJson } = makeConfig({
+      fastModel: 'qwen-turbo',
+      generateJsonResult: { title: 'Debug sidebar rename flow' },
+    });
+
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      DIALOG_HISTORY,
+      new AbortController().signal,
+      { allowMainModelFallback: true },
+    );
+
+    expect(outcome).toEqual({
+      ok: true,
+      title: 'Debug sidebar rename flow',
+      modelUsed: 'qwen-turbo',
+    });
+    expect(generateJson).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'qwen-turbo' }),
+    );
+  });
+
+  it('falls back to the main model when fast model is unset and allowMainModelFallback is true', async () => {
+    const { config, generateJson } = makeConfig({
+      fastModel: undefined,
+      generateJsonResult: { title: 'Fix mobile login button' },
+    });
+
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      DIALOG_HISTORY,
+      new AbortController().signal,
+      { allowMainModelFallback: true },
+    );
+
+    expect(outcome).toEqual({
+      ok: true,
+      title: 'Fix mobile login button',
+      modelUsed: 'qwen-plus',
+    });
+    expect(generateJson).toHaveBeenCalledWith(
+      expect.objectContaining({ model: 'qwen-plus' }),
+    );
+  });
+
+  it('does not require LlmClient when reading caller-supplied history', async () => {
+    const { config } = makeConfig({
+      fastModel: undefined,
+      generateJsonResult: { title: 'Inspect cold session transcript' },
+    });
+    (config.getLlmClient as ReturnType<typeof vi.fn>).mockReturnValue(
+      undefined,
+    );
+
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      DIALOG_HISTORY,
+      new AbortController().signal,
+      { allowMainModelFallback: true },
+    );
+
+    expect(outcome).toEqual({
+      ok: true,
+      title: 'Inspect cold session transcript',
+      modelUsed: 'qwen-plus',
+    });
+  });
+
+  it('returns no_fast_model when allowMainModelFallback is false and fast model is unset', async () => {
+    const { config, generateJson } = makeConfig({
+      fastModel: undefined,
+      generateJsonResult: { title: 'Should not run' },
+    });
+
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      DIALOG_HISTORY,
+      new AbortController().signal,
+    );
+
+    expect(outcome).toEqual({ ok: false, reason: 'no_fast_model' });
+    expect(generateJson).not.toHaveBeenCalled();
+  });
+
+  it('returns no_model when allowMainModelFallback is true and neither fast nor main model is configured', async () => {
+    const { config, generateJson } = makeConfig({
+      fastModel: undefined,
+      generateJsonResult: { title: 'Should not run' },
+    });
+    (config.getModel as ReturnType<typeof vi.fn>).mockReturnValue('');
+
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      DIALOG_HISTORY,
+      new AbortController().signal,
+      { allowMainModelFallback: true },
+    );
+
+    expect(outcome).toEqual({ ok: false, reason: 'no_model' });
+    expect(generateJson).not.toHaveBeenCalled();
+  });
+
+  it('returns no_client when BaseLlmClient is unavailable', async () => {
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      generateJsonResult: { title: 'Should not run' },
+    });
+    (config.getBaseLlmClient as ReturnType<typeof vi.fn>).mockReturnValue(
+      undefined,
+    );
+
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      DIALOG_HISTORY,
+      new AbortController().signal,
+      { allowMainModelFallback: true },
+    );
+
+    expect(outcome).toEqual({ ok: false, reason: 'no_client' });
   });
 });

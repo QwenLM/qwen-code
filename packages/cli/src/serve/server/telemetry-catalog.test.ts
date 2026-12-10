@@ -10,6 +10,7 @@ import { registerA2uiActionRoutes } from '../routes/a2ui-action.js';
 import { registerPermissionRoutes } from '../routes/permission.js';
 import { registerSessionCatalogRoutes } from '../routes/session-catalog.js';
 import { registerSessionRoutes } from '../routes/session.js';
+import { registerSessionTitleSuggestionRoutes } from '../routes/session-title-suggestion.js';
 import { registerSseEventsRoutes } from '../routes/sse-events.js';
 import { legacySessionTelemetryRoutes } from './telemetry.js';
 
@@ -60,6 +61,16 @@ describe('legacy session telemetry route drift guard', () => {
       app,
       {} as Parameters<typeof registerSessionCatalogRoutes>[1],
     );
+    registerSessionTitleSuggestionRoutes(app, {
+      workspaceRegistry: {} as Parameters<
+        typeof registerSessionTitleSuggestionRoutes
+      >[1]['workspaceRegistry'],
+      archiveCoordinator: {} as Parameters<
+        typeof registerSessionTitleSuggestionRoutes
+      >[1]['archiveCoordinator'],
+      mutate,
+      sendBridgeError: vi.fn(),
+    });
     registerSessionRoutes(app, {
       boundWorkspace: '/workspace/primary',
       bridge: {} as Parameters<typeof registerSessionRoutes>[1]['bridge'],

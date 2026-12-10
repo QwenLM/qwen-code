@@ -69,6 +69,12 @@ function createHarness({
       sessionId,
       displayName,
     })),
+    suggestTitle: vi.fn(
+      async (id: string, _clientId?: string, _signal?: AbortSignal) => ({
+        sessionId: id,
+        title: 'Suggested standalone title',
+      }),
+    ),
     export: vi.fn(
       async (_sessionId: string, _format: string, _signal?: AbortSignal) => ({
         format: 'md' as const,
@@ -636,6 +642,32 @@ describe('standalone session routes', () => {
       'Named session',
       'client-1',
     );
+  });
+
+  it('suggests a title with the request client identity and abort signal', async () => {
+    const { app, service } = createHarness();
+
+    const response = await request(app)
+      .post(`/standalone/sessions/${sessionId}/title/suggest`)
+      .set('X-Qwen-Client-Id', 'client-1')
+      .send({});
+
+    expect(response.status).toBe(200);
+    expect(response.body).toEqual({
+      sessionId,
+      title: 'Suggested standalone title',
+    });
+    expect(service.suggestTitle).toHaveBeenCalledWith(
+      sessionId,
+      'client-1',
+      expect.any(AbortSignal),
+    );
+
+    const unknownBody = await request(app)
+      .post(`/standalone/sessions/${sessionId}/title/suggest`)
+      .send({ unexpected: true });
+    expect(unknownBody.status).toBe(400);
+    expect(service.suggestTitle).toHaveBeenCalledTimes(1);
   });
 
   it('streams an export with the existing renderer metadata', async () => {

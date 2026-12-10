@@ -155,6 +155,7 @@ export const DAEMON_CHAT_CAPABILITY_MAP: Record<
   workspace_input_history: [],
   workspace_mcp_restart: [],
   session_recap: [],
+  session_title_suggestion: [],
   session_mod_rows: [],
   session_generation: [],
   workspace_generation: [],

@@ -4,8 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { Response } from 'express';
+import type { Application, Response } from 'express';
 import type { DaemonLogger } from '../daemon-logger.js';
+import type { RequestedSessionIdAdmission } from '../session-id-admission.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -127,4 +128,28 @@ export function requireSessionRuntime(opts: {
       : {}),
   });
   return undefined;
+}
+
+export function attachSessionRouteLocals(
+  app: Application,
+  requestedSessionIdAdmission: RequestedSessionIdAdmission,
+  liveConversationWorkspace?: {
+    materializeConversationDirectory(sessionId: string): Promise<string>;
+  },
+): void {
+  const locals = app.locals as {
+    requestedSessionIdAdmission?: RequestedSessionIdAdmission;
+    materializeLiveConversationDirectory?: (
+      sessionId: string,
+    ) => Promise<string>;
+  };
+  // The PR watch's in-process wake shares this instance with the routes: a
+  // second tracker would not see these reservations and could restore over one.
+  locals.requestedSessionIdAdmission = requestedSessionIdAdmission;
+  // Same reason: a live-conversation restore throws without this, so the wake
+  // would report every session in such a workspace unavailable.
+  if (liveConversationWorkspace) {
+    locals.materializeLiveConversationDirectory = (sessionId: string) =>
+      liveConversationWorkspace.materializeConversationDirectory(sessionId);
+  }
 }

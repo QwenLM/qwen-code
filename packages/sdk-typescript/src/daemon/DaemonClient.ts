@@ -19,6 +19,14 @@ import {
 import { CHANNEL_CONTROL_DEFAULT_TIMEOUT_MS } from '@qwen-code/acp-bridge/channelControlTimeouts';
 import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
+import {
+  parseSessionGenerationEvent,
+  postDaemonJsonNoTimeout,
+} from './sessionTitleSuggestion.js';
+import type {
+  DaemonSessionTitleSuggestionOptions,
+  DaemonSessionTitleSuggestionResult,
+} from './titleSuggestionTypes.js';
 import { isDaemonSessionPrInfo } from './session-pr.js';
 import {
   channelEventsQuerySuffix,
@@ -524,67 +532,6 @@ function parseArtifactLibraryStreamEvent(
     default:
       return undefined;
   }
-}
-
-function parseSessionGenerationEvent(
-  value: unknown,
-): DaemonSessionGenerationEvent | undefined {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    return undefined;
-  }
-  const event = value as Record<string, unknown>;
-  if (event['v'] !== 1 || typeof event['type'] !== 'string') return undefined;
-
-  const requestId = event['requestId'];
-  const modelSource = event['modelSource'];
-  const validRequestId = typeof requestId === 'string' && requestId.length > 0;
-  const validModelSource = modelSource === 'fast' || modelSource === 'main';
-  const validTokenCount = (count: unknown) =>
-    count === undefined ||
-    (typeof count === 'number' && Number.isSafeInteger(count) && count >= 0);
-
-  if (event['type'] === 'started') {
-    if (
-      !validRequestId ||
-      typeof event['model'] !== 'string' ||
-      !validModelSource
-    ) {
-      return undefined;
-    }
-  } else if (event['type'] === 'thinking') {
-    if (!validRequestId) return undefined;
-  } else if (event['type'] === 'delta') {
-    if (
-      !validRequestId ||
-      !Number.isSafeInteger(event['seq']) ||
-      (event['seq'] as number) < 0 ||
-      typeof event['text'] !== 'string' ||
-      event['text'].length === 0
-    ) {
-      return undefined;
-    }
-  } else if (event['type'] === 'done') {
-    if (
-      !validRequestId ||
-      typeof event['model'] !== 'string' ||
-      !validModelSource ||
-      !validTokenCount(event['inputTokens']) ||
-      !validTokenCount(event['outputTokens'])
-    ) {
-      return undefined;
-    }
-  } else if (event['type'] === 'error') {
-    if (
-      typeof event['code'] !== 'string' ||
-      typeof event['message'] !== 'string'
-    ) {
-      return undefined;
-    }
-  } else {
-    return undefined;
-  }
-
-  return event as unknown as DaemonSessionGenerationEvent;
 }
 
 /**
@@ -5197,77 +5144,77 @@ export class DaemonClient {
     );
   }
 
-  /**
-   * Generate a one-sentence "where did I leave off"
-   * recap of the session. Wraps `generateSessionRecap` (core/services/
-   * sessionRecap.ts) via an ACP control-channel ext-method, so the
-   * summary is computed against the active LlmClient chat history
-   * inside the daemon's ACP child.
-   *
-   * Non-strict mutation gate — posture matches `/session/:id/prompt`
-   * (the route costs tokens but mutates no state). Calls `_fetch`
-   * directly without the per-call `fetchTimeoutMs` wrapper because the
-   * underlying side-query can take longer than the default 30s under
-   * a slow model. Older daemons (pre-recap support) return 404 —
-   * pre-flight `caps.features.session_recap` before calling.
-   *
-   * Cancellation: the optional `signal` aborts only the LOCAL HTTP
-   * fetch. It does NOT propagate to the daemon — the bridge-side wait
-   * continues until the 60s `SESSION_RECAP_TIMEOUT_MS` backstop, and
-   * the side-query inside the ACP child always runs to completion (no
-   * cross-process abort plumbing in v1). A future request-id-based
-   * cancel ext-method will plumb a real signal end-to-end if/when the
-   * bandwidth cost justifies it.
-   *
-   * `recap` may be `null` on too-short histories or transient model
-   * failures (a 200 response with `recap: null`), per the best-effort
-   * contract of the core helper.
-   */
-  async recapSession(
+  /** @internal */
+  postNoTimeout<T>(
+    path: string,
+    label: string,
+    opts?: DaemonSessionTitleSuggestionOptions,
+    body: unknown = {},
+    restOnly = true,
+  ): Promise<T> {
+    return postDaemonJsonNoTimeout(
+      {
+        baseUrl: this.baseUrl,
+        fetch: restOnly
+          ? this._fetch
+          : this.transport.fetch.bind(this.transport),
+        headers: this.headers.bind(this),
+        failOnError: this.failOnError.bind(this),
+      },
+      path,
+      label,
+      opts,
+      body,
+    );
+  }
+
+  recapSession(
     sessionId: string,
     opts?: { signal?: AbortSignal; clientId?: string },
   ): Promise<DaemonSessionRecapResult> {
-    const res = await this.transport.fetch(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/recap`,
-      {
-        method: 'POST',
-        headers: this.headers(
-          { 'Content-Type': 'application/json' },
-          opts?.clientId,
-        ),
-        body: '{}',
-        signal: opts?.signal,
-      },
+    return this.postNoTimeout(
+      `/session/${urlEncode(sessionId)}/recap`,
+      'POST /session/:id/recap',
+      opts,
+      {},
+      false,
     );
-    if (!res.ok) throw await this.failOnError(res, 'POST /session/:id/recap');
-    return (await res.json()) as DaemonSessionRecapResult;
   }
 
-  /**
-   * Ask a live session's Mods for a transcript row over REST. Check for
-   * `session_mod_rows` in `capabilities.features` before calling. The daemon
-   * waits for the row's `ui.render` hooks, which can take as long as a model
-   * call. `signal` aborts only the local fetch.
-   */
-  async askSessionModRow(
+  suggestSessionTitle(
+    sessionId: string,
+    opts?: DaemonSessionTitleSuggestionOptions,
+  ): Promise<DaemonSessionTitleSuggestionResult> {
+    return this.postNoTimeout(
+      `/session/${urlEncode(sessionId)}/title/suggest`,
+      'POST /session/:id/title/suggest',
+      opts,
+    );
+  }
+
+  async suggestStandaloneSessionTitle(
+    sessionId: string,
+    opts?: DaemonSessionTitleSuggestionOptions,
+  ): Promise<DaemonSessionTitleSuggestionResult> {
+    await this.requireCapability(STANDALONE_SESSIONS_CAPABILITY);
+    return this.postNoTimeout(
+      `/standalone/sessions/${urlEncode(sessionId)}/title/suggest`,
+      'POST /standalone/sessions/:id/title/suggest',
+      opts,
+    );
+  }
+
+  askSessionModRow(
     sessionId: string,
     row: DaemonModRow,
     opts?: { signal?: AbortSignal; clientId?: string },
   ): Promise<DaemonModRowAnswer> {
-    const res = await this._fetch(
-      `${this.baseUrl}/session/${urlEncode(sessionId)}/mod-row`,
-      {
-        method: 'POST',
-        headers: this.headers(
-          { 'Content-Type': 'application/json' },
-          opts?.clientId,
-        ),
-        body: JSON.stringify(row),
-        signal: opts?.signal,
-      },
+    return this.postNoTimeout(
+      `/session/${urlEncode(sessionId)}/mod-row`,
+      'POST /session/:id/mod-row',
+      opts,
+      row,
     );
-    if (!res.ok) throw await this.failOnError(res, 'POST /session/:id/mod-row');
-    return (await res.json()) as DaemonModRowAnswer;
   }
 
   async *generateSessionContent(
@@ -10317,6 +10264,17 @@ export class WorkspaceDaemonClient {
       `/session/${urlEncode(sessionId)}/metadata`,
       'PATCH /workspaces/:workspace/session/:id/metadata',
       { method: 'PATCH', body: metadata, clientId, mode: 'rest' },
+    );
+  }
+
+  suggestSessionTitle(
+    sessionId: string,
+    opts?: DaemonSessionTitleSuggestionOptions,
+  ): Promise<DaemonSessionTitleSuggestionResult> {
+    return this.client.postNoTimeout(
+      `/workspaces/${this.workspaceSelector}/session/${urlEncode(sessionId)}/title/suggest`,
+      'POST /workspaces/:workspace/session/:id/title/suggest',
+      opts,
     );
   }
 

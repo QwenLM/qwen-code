@@ -135,6 +135,8 @@ const TRAILING_PAIRED_BRACKETS_RE =
  *
  * - `no_fast_model`: config.getFastModel() returned undefined.
  *   User needs to configure one via `/model --fast <name>`.
+ * - `no_model`: neither config.getFastModel() nor config.getModel() returned
+ *   a model when main-model fallback is enabled.
  * - `no_client`: BaseLlmClient or LlmClient not yet initialized. Rare,
  *   usually means the session hasn't authenticated yet.
  * - `empty_history`: the conversation has fewer than 2 turns of usable text.
@@ -148,6 +150,7 @@ const TRAILING_PAIRED_BRACKETS_RE =
  */
 export type SessionTitleFailureReason =
   | 'no_fast_model'
+  | 'no_model'
   | 'no_client'
   | 'empty_history'
   | 'empty_result'
@@ -168,38 +171,50 @@ export interface SessionTitleOptions {
   preferOpening?: boolean;
 }
 
+export interface SessionTitleFromHistoryOptions extends SessionTitleOptions {
+  userDisplayTexts?: ReadonlyArray<string | null | undefined>;
+  modPromptKeys?: ReadonlySet<string>;
+  /**
+   * Fall back to `config.getModel()` when no fast model is configured.
+   * Reserved for explicit user-triggered title suggestions; background
+   * auto-titling leaves this false so it never silently spends main-model
+   * tokens.
+   */
+  allowMainModelFallback?: boolean;
+}
+
 /**
- * Generate a short title for the current session using the configured fast
- * model. Best-effort — never throws.
- *
- * Returns a discriminated result so callers can either handle failures
- * generically (`if (!outcome.ok) return null`) or map failure reasons to
- * actionable messages (as `/rename --auto` does).
+ * Generate a short title from caller-supplied conversation history. Used for
+ * both live sessions and read-only persisted/archived sessions. Best-effort —
+ * never throws.
  */
-export async function tryGenerateSessionTitle(
+export async function tryGenerateSessionTitleFromHistory(
   config: Config,
+  history: readonly Content[],
   abortSignal: AbortSignal,
-  // One entry per user turn: its display text, `undefined` when the turn
-  // recorded none, or `null` for a turn the person did not type, which offers
-  // the title nothing either way.
-  userDisplayTexts: ReadonlyArray<string | null | undefined> = [],
-  // The keys ({@link modPromptTitleKey}) of the messages the Mods submitted,
-  // which a title drawn from the conversation leaves out too.
-  modPromptKeys: ReadonlySet<string> = new Set(),
-  options?: SessionTitleOptions,
+  options?: SessionTitleFromHistoryOptions,
 ): Promise<SessionTitleOutcome> {
   try {
-    const model = config.getFastModel();
-    if (!model) return { ok: false, reason: 'no_fast_model' };
+    const fastModel = config.getFastModel?.();
+    const model =
+      fastModel ||
+      (options?.allowMainModelFallback ? config.getModel?.() : undefined);
+    if (!model) {
+      return {
+        ok: false,
+        reason: options?.allowMainModelFallback ? 'no_model' : 'no_fast_model',
+      };
+    }
 
-    const llmClient = config.getLlmClient();
-    if (!llmClient) return { ok: false, reason: 'no_client' };
+    if (!config.getBaseLlmClient?.()) {
+      return { ok: false, reason: 'no_client' };
+    }
 
-    const fullHistory = withoutAutoMemorySnapshots(
-      llmClient.getHistoryShallow(),
-    );
+    const fullHistory = withoutAutoMemorySnapshots([...history]);
     if (fullHistory.length < 2) return { ok: false, reason: 'empty_history' };
 
+    const userDisplayTexts = options?.userDisplayTexts ?? [];
+    const modPromptKeys = options?.modPromptKeys ?? new Set<string>();
     const hasDisplayProjection = userDisplayTexts.some(
       (displayText) => typeof displayText === 'string',
     );
@@ -279,6 +294,53 @@ export async function tryGenerateSessionTitle(
     }
 
     return { ok: true, title, modelUsed: model };
+  } catch (err) {
+    debugLogger.warn(
+      `Session title generation failed: ${err instanceof Error ? err.message : String(err)}`,
+    );
+    if (abortSignal.aborted) return { ok: false, reason: 'aborted' };
+    return { ok: false, reason: 'model_error' };
+  }
+}
+
+/**
+ * Generate a short title for the current session using the configured fast
+ * model. Best-effort — never throws.
+ *
+ * Returns a discriminated result so callers can either handle failures
+ * generically (`if (!outcome.ok) return null`) or map failure reasons to
+ * actionable messages (as `/rename --auto` does).
+ */
+export async function tryGenerateSessionTitle(
+  config: Config,
+  abortSignal: AbortSignal,
+  // One entry per user turn: its display text, `undefined` when the turn
+  // recorded none, or `null` for a turn the person did not type, which offers
+  // the title nothing either way.
+  userDisplayTexts: ReadonlyArray<string | null | undefined> = [],
+  // The keys ({@link modPromptTitleKey}) of the messages the Mods submitted,
+  // which a title drawn from the conversation leaves out too.
+  modPromptKeys: ReadonlySet<string> = new Set(),
+  options?: SessionTitleOptions,
+): Promise<SessionTitleOutcome> {
+  try {
+    const model = config.getFastModel();
+    if (!model) return { ok: false, reason: 'no_fast_model' };
+
+    const llmClient = config.getLlmClient();
+    if (!llmClient) return { ok: false, reason: 'no_client' };
+
+    return await tryGenerateSessionTitleFromHistory(
+      config,
+      llmClient.getHistoryShallow(),
+      abortSignal,
+      {
+        ...options,
+        userDisplayTexts,
+        modPromptKeys,
+        allowMainModelFallback: false,
+      },
+    );
   } catch (err) {
     debugLogger.warn(
       `Session title generation failed: ${err instanceof Error ? err.message : String(err)}`,

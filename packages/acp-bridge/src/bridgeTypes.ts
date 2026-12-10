@@ -2037,6 +2037,30 @@ export interface BridgeTurnStatus {
 }
 
 /** A per-turn satisfied/not-satisfied mark bound for telemetry. */
+export type BridgeSessionTitleSuggestionReason =
+  | 'empty_history'
+  | 'no_model'
+  | 'no_client'
+  | 'empty_result'
+  | 'aborted'
+  | 'model_error'
+  | 'transcript_too_large';
+
+export interface BridgeSuggestSessionTitleOptions {
+  /** Authoritative archive state resolved for a cold/persisted session. */
+  archiveState?: 'active' | 'archived';
+  /** Underlying storage session id when standalone storage differs. */
+  storageSessionId?: string;
+  /** Caller cancellation signal (e.g. HTTP client disconnect). */
+  signal?: AbortSignal;
+}
+
+export interface BridgeSessionTitleSuggestionResult {
+  sessionId: string;
+  title: string | null;
+  reason?: BridgeSessionTitleSuggestionReason;
+}
+
 export interface BridgeSessionFeedbackRequest {
   /** The turn's admitted prompt id — the daemon's per-turn identity. */
   promptId: string;
@@ -3246,6 +3270,17 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     sessionId: string,
     context?: BridgeClientRequestContext,
   ): Promise<{ sessionId: string; recap: string | null }>;
+
+  /**
+   * Generate a suggested title for a live or persisted (active/archived)
+   * session without mutating session state. Prefers the fast model and falls
+   * back to the workspace/session main model when unset.
+   */
+  suggestSessionTitle?(
+    sessionId: string,
+    options?: BridgeSuggestSessionTitleOptions,
+    context?: BridgeClientRequestContext,
+  ): Promise<BridgeSessionTitleSuggestionResult>;
 
   /**
    * Ask a live session's Mods for a transcript row the client draws,

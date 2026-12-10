@@ -177,6 +177,8 @@ import {
   tryReadRuntimeWorktreeRoot,
 } from './server/worktree-root.js';
 import { registerSessionCatalogRoutes } from './routes/session-catalog.js';
+import { registerSessionTitleSuggestionRoutes } from './routes/session-title-suggestion.js';
+import { attachSessionRouteLocals } from './routes/session-runtime.js';
 import { registerSessionPrBackfillRoutes } from './routes/session-pr-backfill.js';
 import { registerSessionPrBindingsRoutes } from './routes/session-pr-bindings.js';
 import { registerSessionPostedCommentsRoutes } from './routes/session-posted-comments.js';
@@ -184,7 +186,6 @@ import { registerStandaloneSessionRoutes } from './routes/standalone-sessions.js
 import {
   createRequestedSessionIdAdmission,
   requestedSessionIdPersistenceExists,
-  type RequestedSessionIdAdmission,
 } from './session-id-admission.js';
 import { sessionAttachmentsRoots } from './session-attachments-root.js';
 import {
@@ -3993,27 +3994,18 @@ export function createServeApp(
         }
       : {}),
   });
-  // The PR watch's in-process wake shares this instance with the routes: a
-  // second tracker would not see these reservations and could restore over one.
-  (
-    app.locals as {
-      requestedSessionIdAdmission?: RequestedSessionIdAdmission;
-    }
-  ).requestedSessionIdAdmission = requestedSessionIdAdmission;
-  // Same reason: a live-conversation restore throws without this, so the wake
-  // would report every session in such a workspace unavailable.
-  if (liveConversationWorkspaceForRoutes) {
-    (
-      app.locals as {
-        materializeLiveConversationDirectory?: (
-          sessionId: string,
-        ) => Promise<string>;
-      }
-    ).materializeLiveConversationDirectory = (sessionId: string) =>
-      liveConversationWorkspaceForRoutes.materializeConversationDirectory(
-        sessionId,
-      );
-  }
+  attachSessionRouteLocals(
+    app,
+    requestedSessionIdAdmission,
+    liveConversationWorkspaceForRoutes,
+  );
+  registerSessionTitleSuggestionRoutes(app, {
+    workspaceRegistry,
+    archiveCoordinator,
+    mutate,
+    sendBridgeError,
+    daemonLog,
+  });
 
   if (standaloneSessionService) {
     registerStandaloneSessionRoutes(app, {

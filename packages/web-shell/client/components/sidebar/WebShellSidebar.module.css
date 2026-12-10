@@ -2353,6 +2353,9 @@ button.livePendingSession:hover {
 }
 
 .renameForm {
+  position: relative;
+  display: flex;
+  align-items: center;
   flex: 1 1 auto;
   min-width: 0;
 }
@@ -2366,6 +2369,51 @@ button.livePendingSession:hover {
   background: var(--background);
   color: var(--foreground);
   font: inherit;
+}
+
+.renameInputWithAction {
+  padding-inline-end: 30px;
+}
+
+.renameAiButton {
+  position: absolute;
+  inset-inline-end: 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  cursor: pointer;
+}
+
+.renameAiButton:hover:not(:disabled) {
+  background: var(--sidebar-accent);
+  color: var(--foreground);
+}
+
+.renameAiButton:focus-visible {
+  outline: 2px solid var(--ring);
+  outline-offset: -1px;
+}
+
+.renameAiButton:disabled {
+  cursor: progress;
+  opacity: 0.7;
+}
+
+.renameAiSpinner {
+  animation: sidebarSpin 0.8s linear infinite;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .renameAiSpinner {
+    animation: none;
+  }
 }
 
 .notice,

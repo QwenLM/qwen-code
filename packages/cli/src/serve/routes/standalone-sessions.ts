@@ -532,6 +532,44 @@ export function registerStandaloneSessionRoutes(
       }),
   );
 
+  app.post(
+    '/standalone/sessions/:id/title/suggest',
+    deps.mutate({ strict: true }),
+    (req, res) =>
+      handle(
+        'POST /standalone/sessions/:id/title/suggest',
+        req,
+        res,
+        async () => {
+          const body = requireExactBody(req, res, []);
+          if (!body) return;
+          const clientId = parseClientIdHeader(req, res);
+          if (clientId === null) return;
+          const suggestAbort = new AbortController();
+          const onResponseClose = (): void => {
+            if (!res.writableEnded) {
+              suggestAbort.abort();
+            }
+          };
+          res.once('close', onResponseClose);
+          try {
+            const result = await deps.service.suggestTitle(
+              req.params['id'] ?? '',
+              clientId,
+              suggestAbort.signal,
+            );
+            if (suggestAbort.signal.aborted || res.writableEnded) return;
+            res.status(200).json(result);
+          } catch (err) {
+            if (suggestAbort.signal.aborted || res.writableEnded) return;
+            throw err;
+          } finally {
+            res.off('close', onResponseClose);
+          }
+        },
+      ),
+  );
+
   app.get('/standalone/sessions/:id/export', (req, res) =>
     handle('GET /standalone/sessions/:id/export', req, res, async () => {
       if (!Object.keys(req.query).every((key) => key === 'format')) {

@@ -276,6 +276,10 @@ import {
   UserFeedbackRating,
 } from '@qwen-code/qwen-code-core/telemetry/types.js';
 import { formatBtwToolCallNotice } from '../ui/utils/btw-view.js';
+import {
+  cancelSessionTitleSuggestion,
+  handleSessionTitleSuggest,
+} from './session-title-suggestion.js';
 import { persistSessionUsageOnClose } from '../utils/usage-persistence.js';
 import type { Stats } from 'node:fs';
 import { realpathSync } from 'node:fs';
@@ -14500,6 +14504,25 @@ class QwenAgent implements Agent {
           `recap ext-method completed for session=${sessionId} result=${recap ? `len=${recap.length}` : 'null'}`,
         );
         return { sessionId, recap };
+      }
+      case SERVE_CONTROL_EXT_METHODS.sessionTitleSuggest: {
+        return (await handleSessionTitleSuggest(
+          {
+            workspaceConfig: this.config,
+            hostExecutionEngine: this.hostExecutionEngine,
+            controllers: this.workspaceGenerationControllers,
+            getLiveSession: (id) => this.sessions.get(id),
+            runWithPinnedRuntimeBaseDir: (targetCwd, fn) =>
+              this.runWithPinnedRuntimeBaseDirForRequest(targetCwd, fn),
+          },
+          params,
+        )) as unknown as Record<string, unknown>;
+      }
+      case SERVE_CONTROL_EXT_METHODS.sessionTitleSuggestCancel: {
+        return cancelSessionTitleSuggestion(
+          this.workspaceGenerationControllers,
+          params,
+        );
       }
       case SERVE_CONTROL_EXT_METHODS.sessionGenerationStart: {
         const sessionId = params['sessionId'];
