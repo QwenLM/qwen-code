@@ -8,6 +8,7 @@ on:
       - 'packages/cli/**'
       - 'packages/acp-bridge/**'
       - 'packages/serve/**'
+      - 'packages/settings/**'
       - 'packages/sdk-typescript/**'
       - 'integration-tests/managed-loop/**'
       - 'integration-tests/helpers/hosted-*'
