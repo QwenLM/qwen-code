@@ -125,7 +125,7 @@ PR #19612 在本节所述评审修复落地前即已合并，因此本节由跟�
 
 只改这四处中的任意一处而不同步其余，会让同一条超限物理行因应答通道不同而报出不同字节数。
 
-两条腿都由测试强制而非仅靠注释。`session-scan read-grid contract` 套件放在 `session-transcript-reader.test.ts`、紧邻 `READ_CHUNK_SIZE` 本身，因此调整该常量的人就会跑到它：它从各自的 Rust 模块读出声明并断言三者均等于 `READ_CHUNK_SIZE`，并另行读取 `session-artifact-scanner.ts`，断言 `readArtifactLibraryRecordsWithJs` 中的 `highWaterMark` 是导入的别名而非字面量。缺了第二条断言，TypeScript 这条腿可被换成字面量而所有平价夹具仍通过——因为它们的超限行长度是两种网格的公倍数。该生产文件恰好处于行数棘轮上限，故本 PR 对它只改动 `export` 关键字一处；指引放在守卫与本记录中，而不是常量上方的注释。
+两条腿都由测试强制而非仅靠注释。`session-scan read-grid contract` 套件放在 `session-transcript-reader.test.ts`、紧邻 `READ_CHUNK_SIZE` 本身，因此调整该常量的人就会跑到它：它从各自的 Rust 模块读出声明——匹配锚定行首，使被注释掉的声明无法冒充真实声明，并对 cfg 分平台的每一臂都评分——并断言三者均等于 `READ_CHUNK_SIZE`，并另行读取 `session-artifact-scanner.ts`，断言 `readArtifactLibraryRecordsWithJs` 中的 `highWaterMark` 是导入的别名而非字面量。缺了第二条断言，TypeScript 这条腿可被换成字面量而所有平价夹具仍通过——因为它们的超限行长度是两种网格的公倍数。该生产文件恰好处于行数棘轮上限，故本 PR 对它只改动 `export` 关键字一处；指引放在守卫与本记录中，而不是常量上方的注释。
 
 **批处理与预算。** 每工作线程的 `ArtifactScanScratch`（读缓冲、`pending` 尾行、未知键缓冲）在批内跨文件复用；`reset_for_next_file` 清空尾行，使正在追加、末条记录缺少换行的转录不会粘连到下一个文件。共享保留预算改为本地分批记账后再触碰全局原子量，消除跨核缓存行争用，同时保持延后重扫行为不变。
 

@@ -13134,6 +13134,31 @@ describe('session-scan read-grid contract', () => {
     ['PROMPT_TIME_READ_BUF_SIZE', 'prompt_time.rs'],
   ] as const;
 
+  // Anchored at line start so a `//`-commented declaration cannot answer for the
+  // real one, and global so a cfg-gated pair is graded in full rather than only
+  // its first arm. Integer literals may use `_` separators and `*` / `<<` chains.
+  // Boundary: this is a text guard, so a declaration sitting on its own line
+  // inside a `/* */` block would still match, and a spelling outside the grammar
+  // below fails loudly rather than being silently skipped.
+  const DECL =
+    /^[ \t]*const ([A-Z0-9_]+):[ \t]*u(?:64|size)[ \t]*=[ \t]*([0-9_]+(?:[ \t]*(?:\*|<<)[ \t]*[0-9_]+)*)[ \t]*;/gm;
+
+  function gridValues(src: string, name: string): number[] {
+    const values: number[] = [];
+    for (const m of src.matchAll(DECL)) {
+      if (m[1] !== name) continue;
+      // Rust binds `*` tighter than `<<`, so evaluate each product first and
+      // then apply the shifts left-associatively.
+      const shifts = m[2]!.replace(/_/g, '').split('<<');
+      const product = (s: string) =>
+        s.split('*').reduce((acc, part) => acc * Number(part.trim()), 1);
+      let acc = product(shifts[0]!);
+      for (const shift of shifts.slice(1)) acc *= 2 ** product(shift);
+      values.push(acc);
+    }
+    return values;
+  }
+
   it('pins every Rust read-grid constant to the exported READ_CHUNK_SIZE', async () => {
     const coreRoot = path.resolve(import.meta.dirname, '../..');
     // Floor: emptying the list would otherwise make the loop below vacuous.
@@ -13143,22 +13168,37 @@ describe('session-scan read-grid contract', () => {
         path.join(coreRoot, 'vendor/session-scan/src', module),
         'utf8',
       );
-      const match = rsSrc.match(
-        new RegExp(
-          `const ${name}:\\s*u(?:64|size)\\s*=\\s*(\\d+(?:\\s*\\*\\s*\\d+)*);`,
-        ),
-      );
+      const values = gridValues(rsSrc, name);
       expect(
-        match,
-        `${name} declaration not found in ${module}`,
-      ).not.toBeNull();
-      const value = match![1]!
-        .split('*')
-        .reduce((acc, part) => acc * Number(part.trim()), 1);
-      expect(value, `${name} drifted from READ_CHUNK_SIZE`).toBe(
-        READ_CHUNK_SIZE,
-      );
+        values.length,
+        `${name} declaration not found in ${module}; extend the guard if the spelling changed`,
+      ).toBeGreaterThan(0);
+      for (const value of values) {
+        expect(value, `${name} drifted from READ_CHUNK_SIZE`).toBe(
+          READ_CHUNK_SIZE,
+        );
+      }
     }
+  });
+
+  it('grades the real declaration, not a commented one, and accepts equivalent spellings', () => {
+    const decl = (v: string) =>
+      `const ARTIFACT_JS_STREAM_CHUNK_BYTES: u64 = ${v};\n`;
+    const N = 'ARTIFACT_JS_STREAM_CHUNK_BYTES';
+    // A stale commented declaration above a differing real one must not answer.
+    expect(
+      gridValues(`// ${decl('64 * 1024')}${decl('32 * 1024')}`, N),
+    ).toEqual([32 * 1024]);
+    expect(gridValues(decl('65_536'), N)).toEqual([65536]);
+    expect(gridValues(decl('1 << 16'), N)).toEqual([65536]);
+    // `*` binds tighter than `<<`: 1 << (8 * 2), not (1 << 8) * 2.
+    expect(gridValues(decl('1 << 8 * 2'), N)).toEqual([65536]);
+    // A cfg-gated pair is graded in full, so one differing arm cannot hide.
+    expect(gridValues(decl('64 * 1024') + decl('32 * 1024'), N)).toEqual([
+      65536, 32768,
+    ]);
+    // Floor: an unrelated constant must not be picked up by name.
+    expect(gridValues(decl('64 * 1024'), 'PRUNE_READ_BUF_SIZE')).toEqual([]);
   });
 
   it('pins the JS artifact reader to the same imported grid, not a literal', async () => {
