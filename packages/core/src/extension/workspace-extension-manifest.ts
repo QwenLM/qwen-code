@@ -840,6 +840,9 @@ export async function adoptDeclaredWorkspaceSlots<
     const policy = current.extensions[id];
     const loaded = loadedById.get(id);
     if (!policy?.versionSlot || !loaded) continue;
+    // A declaration whose resolved id belongs to a differently named artifact
+    // must not be adopted: sync rejects it with an integrity mismatch.
+    if (loaded.name.toLowerCase() !== name.toLowerCase()) continue;
     const hasWorkspaceBinding = Object.hasOwn(
       policy.workspaceOverrides,
       workspace,

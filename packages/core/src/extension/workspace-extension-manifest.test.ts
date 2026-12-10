@@ -551,6 +551,57 @@ describe('workspace-extension-manifest', () => {
     expect(clearActivation).toHaveBeenCalledWith(loaded[0], ws);
   });
 
+  it('does not adopt a declared slot whose resolved id belongs to a differently named extension', async () => {
+    const ws = await makeTempDir('qwen-ws-adopt-mismatch-');
+    const workspace = canonicalizeWorkspacePath(ws);
+    const manifest: WorkspaceExtensionsManifest = {
+      version: 1,
+      extensions: {
+        'declared-bar': {
+          source: { type: 'npm', source: '@acme/bar' },
+          versionKey: 'npm:default:bar@1.0.0',
+        },
+      },
+    };
+    const snapshot = {
+      version: 2,
+      generation: 1,
+      legacyProjectionHash: '',
+      extensions: {
+        'npm:default:bar@1.0.0': {
+          name: 'actual-foo',
+          versionSlot: 'npm:default:bar@1.0.0',
+          declarationOwned: false,
+          defaultActivation: 'disabled',
+          workspaceOverrides: { [workspace]: 'disabled' },
+        },
+      },
+    } as unknown as ExtensionStoreSnapshot;
+    const markOwned = vi.fn().mockResolvedValue(snapshot);
+    const clearActivation = vi.fn().mockResolvedValue(snapshot);
+    const store = {
+      markDeclarationOwned: markOwned,
+      clearWorkspaceActivation: clearActivation,
+    } as unknown as ExtensionStore;
+    const loaded = [{ id: 'npm:default:bar@1.0.0', name: 'actual-foo' }];
+
+    await adoptDeclaredWorkspaceSlots({
+      isWorkspaceTrusted: true,
+      manifest,
+      loadedExtensions: loaded,
+      extensionStore: store,
+      snapshot,
+      workspacePath: ws,
+      resolveId: () => 'npm:default:bar@1.0.0',
+    });
+
+    // The declaration "declared-bar" resolves to the id of a differently named
+    // "actual-foo" artifact, so adoption must skip it entirely: neither the
+    // declaration-owned flag nor the host-local "disabled" selection changes.
+    expect(markOwned).not.toHaveBeenCalled();
+    expect(clearActivation).not.toHaveBeenCalled();
+  });
+
   it.each(['enabled', 'disabled'] as const)(
     'restores a pre-existing %s workspace activation when the declaration write fails',
     async (previousActivation) => {
