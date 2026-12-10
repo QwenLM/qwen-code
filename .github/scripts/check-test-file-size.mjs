@@ -310,22 +310,23 @@ export async function measure({
   }
 }
 
-async function main() {
+export async function main({ measureFn = measure } = {}) {
   const jsonMode = process.argv.includes('--json');
   const { GITHUB_TOKEN, BASE_SHA, HEAD_SHA, GITHUB_REPOSITORY, PR_NUMBER } =
     process.env;
   if (!GITHUB_TOKEN || !BASE_SHA || !HEAD_SHA || !GITHUB_REPOSITORY) {
     console.log(
-      '::warning::test file size: BASE_SHA, HEAD_SHA, GITHUB_REPOSITORY or ' +
-        'GITHUB_TOKEN missing; skipping the check',
+      '::error::test file size: BASE_SHA, HEAD_SHA, GITHUB_REPOSITORY or ' +
+        'GITHUB_TOKEN missing; failing the check',
     );
+    process.exitCode = 1;
     return;
   }
 
   const fetchJson = (path) => curlJson(path, GITHUB_TOKEN);
   let measured;
   try {
-    measured = await measure({
+    measured = await measureFn({
       fetchJson,
       runGit: git,
       repo: GITHUB_REPOSITORY,
@@ -335,8 +336,9 @@ async function main() {
   } catch (error) {
     const reason = String(error.message).split('\n')[0];
     console.log(
-      `::warning::test file size check could not run (${reason}); skipping it`,
+      `::error::test file size check could not run (${reason}); failing the check`,
     );
+    process.exitCode = 1;
     return;
   }
 

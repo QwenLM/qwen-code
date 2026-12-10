@@ -13,6 +13,7 @@ import {
   evaluateTestFileSizes,
   hasBypassLabel,
   isTrackedTestFile,
+  main,
   measure,
   parseNameStatus,
   renderAnnotations,
@@ -327,6 +328,56 @@ test('hasBypassLabel checks live PR labels for large-test-approved', async () =>
     }),
     false,
   );
+});
+
+test('main fails closed when required environment variables are missing', async () => {
+  const prevExitCode = process.exitCode;
+  const keys = ['GITHUB_TOKEN', 'BASE_SHA', 'HEAD_SHA', 'GITHUB_REPOSITORY'];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  try {
+    process.exitCode = 0;
+    for (const k of keys) delete process.env[k];
+    await main();
+    assert.equal(process.exitCode, 1);
+  } finally {
+    process.exitCode = prevExitCode;
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
+});
+
+test('main fails closed when measurement throws', async () => {
+  const prevExitCode = process.exitCode;
+  const keys = [
+    'GITHUB_TOKEN',
+    'BASE_SHA',
+    'HEAD_SHA',
+    'GITHUB_REPOSITORY',
+    'PR_NUMBER',
+  ];
+  const saved = Object.fromEntries(keys.map((k) => [k, process.env[k]]));
+  try {
+    process.exitCode = 0;
+    process.env.GITHUB_TOKEN = 'x';
+    process.env.BASE_SHA = 'base';
+    process.env.HEAD_SHA = 'head';
+    process.env.GITHUB_REPOSITORY = 'o/r';
+    delete process.env.PR_NUMBER;
+    await main({
+      measureFn: async () => {
+        throw new Error('merge-base fetch failed');
+      },
+    });
+    assert.equal(process.exitCode, 1);
+  } finally {
+    process.exitCode = prevExitCode;
+    for (const k of keys) {
+      if (saved[k] === undefined) delete process.env[k];
+      else process.env[k] = saved[k];
+    }
+  }
 });
 
 test('ci.yml wires check-test-file-size in lint_and_static before incremental lint fetch', () => {
