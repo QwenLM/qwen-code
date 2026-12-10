@@ -28,6 +28,7 @@ import {
   textParts,
   agentMessageChunks,
   setTestSession,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 
@@ -500,6 +501,7 @@ describe('Session', () => {
     });
 
     it('preserves feature-off Stop hook loop reporting before token rejection', async () => {
+      pinLegacyLoop();
       mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
       mockConfig.getStopHookBlockingCap = vi.fn().mockReturnValue(3);
       mockLlmClient.tryCompressChat.mockResolvedValue({
@@ -576,6 +578,7 @@ describe('Session', () => {
     });
 
     it('lets cancellation win while a loop-detected Stop continuation is preserved', async () => {
+      pinLegacyLoop();
       mockConfig.getMaxToolCallsPerTurn = vi.fn().mockReturnValue(1);
       mockChat.sendMessageStream = vi
         .fn()
@@ -626,6 +629,7 @@ describe('Session', () => {
     });
 
     it('rejects a foreground turn whose Stop continuation trips loop protection', async () => {
+      pinLegacyLoop();
       // Pins rejectOnLoopDetected=true at the foreground #handleStopHookLoop
       // call site: without it this turn would resolve end_turn.
       mockConfig.getMaxToolCallsPerTurn = vi.fn().mockReturnValue(1);
@@ -673,6 +677,7 @@ describe('Session', () => {
     });
 
     it('runs exactly two continuations and emits replayable status', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -751,6 +756,7 @@ describe('Session', () => {
     });
 
     it('counts a started stream that fails and resumes only the final attempt on trusted retry', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       const failedGuardStream = createFailingStream('guard stream failed');
@@ -809,6 +815,7 @@ describe('Session', () => {
     });
 
     it('resumes an API-paused chain for its related background result', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       const callback =
@@ -915,6 +922,7 @@ describe('Session', () => {
     });
 
     it('clears a failed guard chain when a new ordinary prompt starts', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       const failedGuardStream = createFailingStream('guard stream failed');
@@ -961,6 +969,7 @@ describe('Session', () => {
     });
 
     it('recaptures the background baseline when retry has no trusted Guard state', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       const execute = installPendingTodoTool();
       execute.mockImplementation(async () => {
@@ -1061,6 +1070,7 @@ describe('Session', () => {
     });
 
     it('keeps FIFO priority when Guard trust clears during queue inspection', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -1101,6 +1111,7 @@ describe('Session', () => {
     });
 
     it('does not let a late Todo write re-arm after Guard trust clears as its stream starts', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       let guardSendStarted!: () => void;
@@ -1174,6 +1185,7 @@ describe('Session', () => {
     });
 
     it('drains deferred automatic work after an active Guard is invalidated and the prompt errors', async () => {
+      pinLegacyLoop();
       mockBackgroundTaskRegistry.getAll.mockReturnValue([
         {
           id: 'old-before-invalidation-error',
@@ -1260,6 +1272,7 @@ describe('Session', () => {
     });
 
     it('still runs when external hooks are disabled', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard({ disableHooks: true });
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -1270,6 +1283,7 @@ describe('Session', () => {
     });
 
     it('preserves drained input without consuming or reviving the guard when token limits block the continuation stream', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -1340,6 +1354,7 @@ describe('Session', () => {
     });
 
     it('preserves pre-compression drain input when a queued prompt wins the claim', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -1375,6 +1390,7 @@ describe('Session', () => {
     });
 
     it('revalidates plan mode before claiming a continuation', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -1494,6 +1510,7 @@ describe('Session', () => {
     );
 
     it('fails closed when continuation claim times out', async () => {
+      pinLegacyLoop();
       vi.useFakeTimers();
       try {
         rebuildSessionWithGuard();
@@ -1532,6 +1549,7 @@ describe('Session', () => {
     });
 
     it('does not send a continuation when hard-suspended during claim', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -1571,6 +1589,7 @@ describe('Session', () => {
     });
 
     it('preserves queued-prompt priority when hard-suspended during claim', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -1618,6 +1637,7 @@ describe('Session', () => {
     });
 
     it('does not restore queued-prompt priority while the session is closing', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -1657,6 +1677,7 @@ describe('Session', () => {
     it.each([false, true])(
       'consumes a queued-prompt release before the claim response with per_task=%s',
       async (perTask) => {
+        pinLegacyLoop();
         rebuildSessionWithGuard();
         installPendingTodoTool();
         queuePendingTodoThenNaturalStops();
@@ -1726,6 +1747,7 @@ describe('Session', () => {
     );
 
     it('does not reopen queue admission after a continuation claim', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -1786,6 +1808,7 @@ describe('Session', () => {
     });
 
     it('selects a drained image model before Guard claims and skips primary-model compression', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -1860,6 +1883,7 @@ describe('Session', () => {
     });
 
     it('does not persist an unsent Guard prompt when compression is cancelled', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -1907,6 +1931,7 @@ describe('Session', () => {
     ])(
       'does not count a failed Guard compression status %s or block later automatic work',
       async (compressionStatus) => {
+        pinLegacyLoop();
         rebuildSessionWithGuard();
         installPendingTodoTool();
         queuePendingTodoThenNaturalStops();
@@ -1967,6 +1992,7 @@ describe('Session', () => {
     );
 
     it('keeps external Stop hook continuation when Guard compression throws', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -2044,6 +2070,7 @@ describe('Session', () => {
     ])(
       'keeps $label ahead of an external hook when Guard compression fails',
       async ({ priorityResponse, expectedCalls, expectedGuardAttempts }) => {
+        pinLegacyLoop();
         rebuildSessionWithGuard();
         installPendingTodoTool();
         queuePendingTodoThenNaturalStops();
@@ -2117,6 +2144,7 @@ describe('Session', () => {
     );
 
     it('counts every Guard-attributable tool follow-up as a model call', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       const todoTool = mockToolRegistry.getTool(core.ToolNames.TODO_WRITE);
@@ -2230,6 +2258,7 @@ describe('Session', () => {
     ])(
       '%s when stream creation fails',
       async (_label, historyAlreadyAdvanced, replaceChatAfterCompression) => {
+        pinLegacyLoop();
         rebuildSessionWithGuard();
         installPendingTodoTool();
         const todoTool = mockToolRegistry.getTool(core.ToolNames.TODO_WRITE);
@@ -2364,6 +2393,7 @@ describe('Session', () => {
     );
 
     it('closes Guard tools with the remaining attempt after Todo completion', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       const execute = installPendingTodoTool();
       const completedTodos = pendingTodos.map((todo) => ({
@@ -2457,6 +2487,7 @@ describe('Session', () => {
     });
 
     it('drains background input when completed-Todo tool closure fails', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       const execute = installPendingTodoTool();
       const completedTodos = pendingTodos.map((todo) => ({
@@ -2547,6 +2578,7 @@ describe('Session', () => {
     });
 
     it('lets mid-turn input sponsor the tool response after Todo completion', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       const execute = installPendingTodoTool();
       const completedTodos = pendingTodos.map((todo) => ({
@@ -2637,6 +2669,7 @@ describe('Session', () => {
     });
 
     it('does not close completed Todo tools after PostToolUse stops the chain', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       const execute = installPendingTodoTool();
       const completedTodos = pendingTodos.map((todo) => ({
@@ -2737,6 +2770,7 @@ describe('Session', () => {
     });
 
     it('lets a queued prompt preempt completed Todo tool closure', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       const execute = installPendingTodoTool();
       const completedTodos = pendingTodos.map((todo) => ({
@@ -2812,6 +2846,7 @@ describe('Session', () => {
     });
 
     it('keeps tool responses when mid-turn input supersedes a nested Guard call', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       const todoTool = mockToolRegistry.getTool(core.ToolNames.TODO_WRITE);
@@ -2896,6 +2931,7 @@ describe('Session', () => {
     });
 
     it('keeps the external Stop hook count when nested Guard work yields to the user', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       const todoTool = mockToolRegistry.getTool(core.ToolNames.TODO_WRITE);
@@ -3002,6 +3038,7 @@ describe('Session', () => {
     });
 
     it('does not let mid-turn input revive a PostToolUse-stopped guard', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -3113,6 +3150,7 @@ describe('Session', () => {
     });
 
     it('yields to a queued complete prompt and preserves simultaneously drained input', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -3152,6 +3190,7 @@ describe('Session', () => {
     });
 
     it('releases FIFO priority when the queued prompt is a trusted retry', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -3235,6 +3274,7 @@ describe('Session', () => {
     });
 
     it('retains observed FIFO priority while preserving simultaneous mid-turn input', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       const execute = installPendingTodoTool();
       const callback =
@@ -3380,6 +3420,7 @@ describe('Session', () => {
     });
 
     it('terminates a yielded guard when the queued prompt is cancelled', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -3510,6 +3551,7 @@ describe('Session', () => {
     });
 
     it('drains deferred work after FIFO cancellation without running simultaneous mid-turn input first', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       const callback =
@@ -3577,6 +3619,7 @@ describe('Session', () => {
     });
 
     it('does not re-arm after the matching queued owner is released', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -3622,6 +3665,7 @@ describe('Session', () => {
     });
 
     it('runs mid-turn user input first and resets the continuation budget', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -3657,6 +3701,7 @@ describe('Session', () => {
     });
 
     it('ignores background tasks that predate the work chain', async () => {
+      pinLegacyLoop();
       mockBackgroundTaskRegistry.getAll.mockReturnValue([
         {
           id: 'old-agent',
@@ -4100,6 +4145,7 @@ describe('Session', () => {
     );
 
     it('preserves newer prompt state and includes tasks created while the superseded prompt unwinds', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       const internals = session as unknown as {
@@ -4167,6 +4213,7 @@ describe('Session', () => {
     });
 
     it('reclassifies queued notifications when a new work chain starts', async () => {
+      pinLegacyLoop();
       mockBackgroundTaskRegistry.getAll.mockReturnValue([]);
       rebuildSessionWithGuard();
       const internals = session as unknown as {
@@ -4220,6 +4267,7 @@ describe('Session', () => {
     });
 
     it('defers while a background task created by the work chain is running', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       vi.mocked(mockChat.getHistory).mockReturnValue([
         { role: 'model', parts: [{ text: 'waiting for background work' }] },
@@ -4398,6 +4446,7 @@ describe('Session', () => {
     });
 
     it('continues the same guard when its background task reports completion', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       const execute = installPendingTodoTool();
       execute.mockImplementation(async () => {
@@ -4455,6 +4504,7 @@ describe('Session', () => {
     });
 
     it('does not let an old notification displace a chain waiting on its own task', async () => {
+      pinLegacyLoop();
       mockBackgroundTaskRegistry.getAll.mockReturnValue([
         {
           id: 'old-agent',
@@ -4557,6 +4607,7 @@ describe('Session', () => {
     });
 
     it('protects a related notification from unrelated queue overflow', async () => {
+      pinLegacyLoop();
       const oldAgents = Array.from({ length: 20 }, (_value, index) => ({
         id: `old-agent-${index}`,
         description: `old-agent-${index}`,
@@ -4623,6 +4674,7 @@ describe('Session', () => {
     });
 
     it('preserves queued related notifications when the queue is full', async () => {
+      pinLegacyLoop();
       const relatedAgents = Array.from({ length: 21 }, (_value, index) => ({
         id: `related-agent-${index}`,
         description: `related-agent-${index}`,
@@ -4744,6 +4796,7 @@ describe('Session', () => {
     });
 
     it('unblocks deferred automatic work when history restoration clears trust', async () => {
+      pinLegacyLoop();
       mockBackgroundTaskRegistry.getAll.mockReturnValue([
         {
           id: 'old-agent',
@@ -5061,6 +5114,7 @@ describe('Session', () => {
     });
 
     it('retains an already-used attempt when a related background task completes', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       mockChat.sendMessageStream = vi
@@ -5137,6 +5191,7 @@ describe('Session', () => {
     });
 
     it('does not let a pre-existing task notification revive an exhausted guard', async () => {
+      pinLegacyLoop();
       mockBackgroundTaskRegistry.getAll.mockReturnValue([
         {
           id: 'old-agent',
@@ -5199,6 +5254,7 @@ describe('Session', () => {
     });
 
     it('coalesces a blocking external Stop hook with the guard', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -5237,6 +5293,7 @@ describe('Session', () => {
     });
 
     it('preserves the external Stop hook tool loop after Guard exhaustion', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       const todoTool = mockToolRegistry.getTool(core.ToolNames.TODO_WRITE);
@@ -5458,6 +5515,7 @@ describe('Session', () => {
     });
 
     it('preserves an external Stop hook tool result when a nested Guard claim is unavailable', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       const todoTool = mockToolRegistry.getTool(core.ToolNames.TODO_WRITE);
@@ -5566,6 +5624,7 @@ describe('Session', () => {
     });
 
     it('reports Guard exhaustion before a coalesced external Stop hook reaches its cap', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -5606,6 +5665,7 @@ describe('Session', () => {
     });
 
     it('resets consecutive Stop-hook blocks after a nonblocking allow', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -5646,6 +5706,7 @@ describe('Session', () => {
     });
 
     it('reports stop_hook_active false after mid-turn user input replaces a hook-forced turn', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -5697,6 +5758,7 @@ describe('Session', () => {
       expect(stopActiveFlags.slice(0, 3)).toEqual([false, true, false]);
     });
     it('reports stop_hook_active false and restarts the block count when user input is drained before a Stop check', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       // No pending todos, so the Guard never adds a continuation of its own
       // (which would drain input inside that continuation instead).
@@ -5768,6 +5830,7 @@ describe('Session', () => {
     });
 
     it('restarts the consecutive-block count when user input replaces the turn after a Stop check', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -5826,6 +5889,7 @@ describe('Session', () => {
     });
 
     it('preserves a coalesced Stop-loop event when token rejection skips the final send', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       mockConfig.getSessionTokenLimit = vi.fn().mockReturnValue(100);
@@ -5915,6 +5979,7 @@ describe('Session', () => {
     });
 
     it('rechecks user input after a slow external Stop hook', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -5977,6 +6042,7 @@ describe('Session', () => {
     });
 
     it('accounts for a slow blocking Stop hook after handling mid-turn input', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -6082,6 +6148,7 @@ describe('Session', () => {
         expectedStopCalls,
         keepsHookOutput,
       }) => {
+        pinLegacyLoop();
         rebuildSessionWithGuard();
         installPendingTodoTool();
         queuePendingTodoThenNaturalStops();
@@ -6202,6 +6269,7 @@ describe('Session', () => {
     });
 
     it('sends drained user input when a Guard preparation claim is unavailable', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -6269,6 +6337,7 @@ describe('Session', () => {
     });
 
     it('does not wait for a same-chain notification withheld by Guard lineage', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       const monitor = {
         id: 'owned-monitor',
@@ -6349,6 +6418,7 @@ describe('Session', () => {
     });
 
     it('drains related per_task output before admitting an unrelated queue head', async () => {
+      pinLegacyLoop();
       const daemonPromptId = 'waiting-channel-with-unrelated-head';
       const daemon = bindDaemonGuardBridge(daemonPromptId);
       const task = {
@@ -6473,6 +6543,7 @@ describe('Session', () => {
     });
 
     it('readmits a notification independently when its per_task owner cancels during admission', async () => {
+      pinLegacyLoop();
       const daemonPromptId = 'cancelled-before-background-admission';
       const daemon = bindDaemonGuardBridge(daemonPromptId);
       const task = {
@@ -6591,6 +6662,7 @@ describe('Session', () => {
     it.each(['foreground', 'background'] as const)(
       'cancels the per_task wait when the %s Guard yields to a queued prompt',
       async (yieldPhase) => {
+        pinLegacyLoop();
         rebuildSessionWithGuard();
         session.dispose();
         const agents = new core.BackgroundTaskRegistry();
@@ -6692,6 +6764,7 @@ describe('Session', () => {
     it.each(['unrelated', 'cancelled', 'cancelled-before-claim'] as const)(
       'keeps background Guard ownership isolated for a %s per_task capture',
       async (boundary) => {
+        pinLegacyLoop();
         rebuildSessionWithGuard();
         installPendingTodoTool();
         queuePendingTodoThenNaturalStops();
@@ -6847,6 +6920,7 @@ describe('Session', () => {
     it.each([undefined, 'per_task'] as const)(
       'routes background notification Guard continuations with one final boundary in %s mode',
       async (outputMode) => {
+        pinLegacyLoop();
         rebuildSessionWithGuard();
         const daemonPromptId = 'guard-channel-prompt';
         const daemon = bindDaemonGuardBridge(daemonPromptId);
@@ -7052,6 +7126,7 @@ describe('Session', () => {
     );
 
     it('automatic guard claims its actual background execution owner', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -7095,6 +7170,7 @@ describe('Session', () => {
     it.each(['inactive', 'foreign'] as const)(
       'rejects %s background context when claiming ordinary guard',
       async (scope) => {
+        pinLegacyLoop();
         rebuildSessionWithGuard();
         installPendingTodoTool();
         queuePendingTodoThenNaturalStops();
@@ -7129,6 +7205,7 @@ describe('Session', () => {
     );
 
     it('lets an independent background notification arm its own guard', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -7229,6 +7306,7 @@ describe('Session', () => {
     });
 
     it('lets an independent cron turn arm its own guard', async () => {
+      pinLegacyLoop();
       let fireCron!: (job: {
         prompt: string;
         cronExpr: string;
@@ -7315,6 +7393,7 @@ describe('Session', () => {
     });
 
     it('keeps a cron turn graceful when its Stop continuation trips loop protection', async () => {
+      pinLegacyLoop();
       let fireCron!: (job: {
         prompt: string;
         cronExpr: string;
@@ -7415,6 +7494,7 @@ describe('Session', () => {
     });
 
     it('keeps a background-notification turn graceful when its Stop continuation trips loop protection', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       mockChat.sendMessageStream = vi
@@ -7594,6 +7674,7 @@ describe('Session', () => {
     });
 
     it('treats a queued pre-prompt wakeup as part of the new baseline', async () => {
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -7668,6 +7749,7 @@ describe('Session', () => {
     });
 
     it('drains a related wakeup before an older unrelated cron item', async () => {
+      pinLegacyLoop();
       let fireCron!: (job: {
         id: string;
         prompt: string;
@@ -7752,6 +7834,7 @@ describe('Session', () => {
     });
 
     it('coalesces unrelated recurring cron fires while a guard is waiting', async () => {
+      pinLegacyLoop();
       let fireCron!: (job: {
         id?: string;
         prompt: string;
@@ -7899,6 +7982,7 @@ describe('Session', () => {
     });
 
     it('retains a same-owner wakeup while coalescing only same-source cron fires', async () => {
+      pinLegacyLoop();
       let fireCron!: (job: {
         id?: string;
         prompt: string;

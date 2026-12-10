@@ -1553,12 +1553,13 @@ describe('qwen serve — session approval-mode recovery', () => {
           .toBe(true);
       };
       await client.setSessionApprovalMode(session.sessionId, 'yolo');
-      await client.detachSession(session.sessionId, session.clientId);
+      await client.closeSession(session.sessionId);
       await waitUntilClosed();
 
       const restored = await client.loadSession(session.sessionId, {
         workspaceCwd: REPO_ROOT,
       });
+      expect(restored.attached).toBe(false);
       const modes = restored.state.modes as { currentModeId?: string };
       const configOptions = restored.state.configOptions as Array<{
         id: string;
@@ -1580,22 +1581,24 @@ describe('qwen serve — session approval-mode recovery', () => {
       await client.detachSession(session.sessionId, afterReload.clientId);
 
       expect(restored.clientId).toBeTypeOf('string');
-      await client.detachSession(session.sessionId, restored.clientId);
+      await client.closeSession(session.sessionId);
       await waitUntilClosed();
       const overridden = await client.loadSession(session.sessionId, {
         workspaceCwd: REPO_ROOT,
         approvalMode: 'default',
       });
+      expect(overridden.attached).toBe(false);
       expect(
         (overridden.state.modes as { currentModeId?: string }).currentModeId,
       ).toBe('default');
 
       expect(overridden.clientId).toBeTypeOf('string');
-      await client.detachSession(session.sessionId, overridden.clientId);
+      await client.closeSession(session.sessionId);
       await waitUntilClosed();
       const restoredOverride = await client.loadSession(session.sessionId, {
         workspaceCwd: REPO_ROOT,
       });
+      expect(restoredOverride.attached).toBe(false);
       expect(
         (restoredOverride.state.modes as { currentModeId?: string })
           .currentModeId,
@@ -1609,12 +1612,13 @@ describe('qwen serve — session approval-mode recovery', () => {
         planMode: true,
       });
       expect(restoredOverride.clientId).toBeTypeOf('string');
-      await client.detachSession(session.sessionId, restoredOverride.clientId);
+      await client.closeSession(session.sessionId);
       await waitUntilClosed();
 
       const restoredPlan = await client.loadSession(session.sessionId, {
         workspaceCwd: REPO_ROOT,
       });
+      expect(restoredPlan.attached).toBe(false);
       const planModes = restoredPlan.state.modes as {
         currentModeId?: string;
         _meta?: { planExecutionMode?: string };
