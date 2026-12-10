@@ -9,6 +9,12 @@ import { settingsCommand } from './settings.js';
 import yargs from 'yargs';
 
 const mockGetLoadedExtensions = vi.hoisted(() => vi.fn());
+const mockGetExtensionSettingsPathOptions = vi.hoisted(() =>
+  vi.fn((extension: { path: string }) => ({
+    workspaceDir: process.cwd(),
+    extensionDir: extension.path,
+  })),
+);
 const mockGetScopedEnvContents = vi.hoisted(() => vi.fn());
 const mockUpdateSetting = vi.hoisted(() => vi.fn());
 const mockPromptForSetting = vi.hoisted(() => vi.fn());
@@ -23,10 +29,7 @@ vi.mock('../../utils/stdioHelpers.js', () => ({
 vi.mock('./utils.js', () => ({
   getExtensionManager: vi.fn().mockResolvedValue({
     getLoadedExtensions: mockGetLoadedExtensions,
-    getExtensionSettingsPathOptions: (extension: { path: string }) => ({
-      workspaceDir: process.cwd(),
-      extensionDir: extension.path,
-    }),
+    getExtensionSettingsPathOptions: mockGetExtensionSettingsPathOptions,
   }),
 }));
 
@@ -357,5 +360,58 @@ describe('settings list handler', () => {
     expect(mockWriteStdoutLine).toHaveBeenCalledWith(
       '  Value: [value stored in keychain] (user)',
     );
+  });
+
+  it('should display non-sensitive workspace declaration defaults above user settings and below workspace overrides while ignoring sensitive defaults', async () => {
+    const mockExtension = {
+      name: 'my-extension',
+      id: 'ext-id-123',
+      path: '/extensions/my-extension',
+      config: { name: 'my-extension' },
+      settings: [
+        {
+          name: 'Base URL',
+          envVar: 'API_BASE_URL',
+          description: 'API base',
+          sensitive: false,
+        },
+        {
+          name: 'Mode',
+          envVar: 'MODE',
+          description: 'Mode',
+          sensitive: false,
+        },
+        {
+          name: 'Secret Token',
+          envVar: 'SECRET_TOKEN',
+          description: 'Secret',
+          sensitive: true,
+        },
+      ],
+    };
+    mockGetLoadedExtensions.mockReturnValueOnce([mockExtension]);
+    mockGetExtensionSettingsPathOptions.mockReturnValueOnce({
+      workspaceDir: process.cwd(),
+      extensionDir: mockExtension.path,
+      projectDefaults: {
+        API_BASE_URL: 'https://declared.example.com',
+        MODE: 'declared-mode',
+        SECRET_TOKEN: 'leaked-in-repo',
+      },
+    });
+    mockGetScopedEnvContents
+      .mockResolvedValueOnce({ API_BASE_URL: 'https://user.example.com' })
+      .mockResolvedValueOnce({ MODE: 'host-workspace' });
+
+    const parser = yargs([]).command(settingsCommand);
+    await parser.parseAsync('settings list my-extension');
+
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      '  Value: https://declared.example.com (workspace default)',
+    );
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith(
+      '  Value: host-workspace (workspace)',
+    );
+    expect(mockWriteStdoutLine).toHaveBeenCalledWith('  Value: [not set]');
   });
 });

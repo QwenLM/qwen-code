@@ -19,6 +19,7 @@ import {
 import {
   ExtensionSettingScope,
   getEnvContents,
+  getScopedEnvContents,
   updateSetting,
 } from './extensionSettings.js';
 import {
@@ -1765,5 +1766,73 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
       /Cannot update.*symlink/i,
     );
     expect((await mgr.getExtensionStoreSnapshot()).extensions).toEqual({});
+  });
+
+  it('does not re-prompt or write a host-local workspace override on reinstall when declared defaults already supply the setting', async () => {
+    const { sourcesDir, wsMain, makeManager } = await setupHarness();
+    const srcV1 = path.join(sourcesDir, 'prompt-ext-v1');
+    const srcV2 = path.join(sourcesDir, 'prompt-ext-v2');
+    for (const [dir, version] of [
+      [srcV1, '1.0.0'],
+      [srcV2, '2.0.0'],
+    ] as const) {
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(
+        path.join(dir, 'qwen-extension.json'),
+        JSON.stringify({
+          name: 'prompt-ext',
+          version,
+          settings: [
+            {
+              name: 'Base URL',
+              description: 'API base',
+              envVar: 'API_BASE_URL',
+              sensitive: false,
+            },
+          ],
+        }),
+      );
+    }
+
+    const mgr = await makeManager(wsMain);
+    await writeWorkspaceExtensionsManifest(wsMain, {
+      version: 1,
+      extensions: {
+        'prompt-ext': {
+          source: { type: 'local', source: srcV1 },
+          versionKey: 'local:placeholder-v1',
+          enabled: true,
+          settings: { API_BASE_URL: 'https://declared.example.com' },
+        },
+      },
+    });
+
+    const requestSetting = vi.fn().mockResolvedValue('prompted-override');
+    const v2 = await mgr.installExtension(
+      { type: 'local', source: srcV2 },
+      undefined,
+      requestSetting,
+      wsMain,
+      undefined,
+      {
+        scope: 'workspace',
+        workspacePath: wsMain,
+        versioned: true,
+        declarationOwned: true,
+      },
+    );
+
+    expect(requestSetting).not.toHaveBeenCalled();
+    expect(
+      readWorkspaceExtensionsManifest(wsMain).manifest?.extensions['prompt-ext']
+        ?.settings,
+    ).toEqual({ API_BASE_URL: 'https://declared.example.com' });
+    const workspaceOnly = await getScopedEnvContents(
+      v2.config,
+      v2.id,
+      ExtensionSettingScope.WORKSPACE,
+      mgr.getExtensionSettingsPathOptions(v2),
+    );
+    expect(workspaceOnly['API_BASE_URL']).toBeUndefined();
   });
 });
