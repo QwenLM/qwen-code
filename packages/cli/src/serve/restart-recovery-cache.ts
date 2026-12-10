@@ -287,6 +287,10 @@ function carryRetryDeadlines(
       if (
         before !== undefined &&
         after !== undefined &&
+        // A ledger this reinstall already read successfully needs no retry,
+        // even when its identity is unchanged: a transient read failure arms a
+        // backoff without touching the file.
+        after.state === undefined &&
         hasSameLedgerIdentity(before, after)
       ) {
         deadlines.set(sessionId, deadline);

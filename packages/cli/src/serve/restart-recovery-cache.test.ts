@@ -2165,4 +2165,100 @@ describe('RestartRecoveryCache', () => {
     virtualNow += 2_500; // past the unwatched TTL, inside the 5 s backoff
     expect((await scan()).map((item) => item.sessionId)).toEqual([id]);
   });
+
+  it('lists a backed-off ledger repaired out-of-window with its mtime preserved', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    let virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const mtime = realNow - 3 * day;
+    const id = randomUUID();
+    const ledgerPath = ws.sessionService.getPromptLedgerPath(id);
+    mkdirSync(ws.chatsDir, { recursive: true });
+    fs.writeFileSync(ledgerPath, '{"v":1,"promptId":"p1"\n');
+    utimesSync(ledgerPath, new Date(mtime), new Date(mtime));
+    utimesSync(ws.chatsDir, new Date(mtime), new Date(mtime));
+
+    const cache = makeCache({
+      watchDirectory: null,
+      watchedTtlMs: 30_000,
+      unwatchedTtlMs: 2_000,
+      now: () => virtualNow,
+    });
+    const scan = (windowMs: number) =>
+      cache.scan({
+        sessionService: ws.sessionService,
+        sinceMs: virtualNow - windowMs,
+      });
+    await scan(day);
+    await scan(7 * day);
+    await scan(7 * day); // backoff armed
+
+    // Repair the file but restore its mtime, so only size/ctime differ. The
+    // reinstall below does not read it (out of window), so the carry loop's
+    // identity check is the only thing that can drop the stale deadline.
+    fs.writeFileSync(
+      ledgerPath,
+      JSON.stringify({ v: 1, promptId: 'p1', state: 'in_flight', at: mtime }) +
+        '\n',
+    );
+    utimesSync(ledgerPath, new Date(mtime), new Date(mtime));
+
+    virtualNow += 2_500; // cross the unwatched TTL, still inside the backoff
+    await scan(day);
+    expect((await scan(7 * day)).map((item) => item.sessionId)).toEqual([id]);
+  });
+
+  it('drops the deadline for a ledger that healed during the reinstall', async () => {
+    const ws = makeWorkspace();
+    const realNow = Date.now();
+    let virtualNow = realNow + 10_000;
+    const day = 24 * 60 * 60 * 1000;
+    const mtime = realNow - 60_000;
+    const id = randomUUID();
+    const ledgerPath = ws.seedLedger(id, [inFlight('p1', mtime)], mtime);
+    utimesSync(ws.chatsDir, new Date(mtime), new Date(mtime));
+
+    const cache = makeCache({
+      watchDirectory: null,
+      watchedTtlMs: 30_000,
+      unwatchedTtlMs: 2_000,
+      now: () => virtualNow,
+    });
+    const scan = () =>
+      cache.scan({
+        sessionService: ws.sessionService,
+        sinceMs: virtualNow - day,
+      });
+
+    // Two transient read failures arm the backoff without touching the file.
+    const origOpen = fs.promises.open.bind(fs.promises);
+    let failures = 0;
+    vi.spyOn(fs.promises, 'open').mockImplementation((async (
+      target: fs.PathLike,
+      flags: string | number | undefined,
+      mode: fs.Mode | undefined,
+    ) => {
+      if (failures < 2 && String(target) === ledgerPath) {
+        failures += 1;
+        throw Object.assign(new Error('busy'), { code: 'EMFILE' });
+      }
+      return origOpen(target, flags, mode);
+    }) as unknown as typeof fs.promises.open);
+
+    await scan();
+    await scan(); // backoff armed, file untouched
+
+    // Past both the TTL and the backoff: the reinstall reads it successfully.
+    virtualNow += 6_000;
+    expect((await scan()).map((item) => item.sessionId)).toEqual([id]);
+
+    // The healed ledger needs no further retry, so the next request is a warm
+    // hit with no open at all.
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    await scan();
+    expect(
+      openSpy.mock.calls.some(([target]) => String(target) === ledgerPath),
+    ).toBe(false);
+  });
 });
