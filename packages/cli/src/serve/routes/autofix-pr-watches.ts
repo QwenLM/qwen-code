@@ -126,9 +126,14 @@ export function clearAutofixPrWatchesCacheForTesting(): void {
 }
 
 /**
- * Watch-state file names under `tmpPath`, or `null` when the directory cannot
- * be observed. A missing directory reads as no names, so a sibling that never
- * held a watch costs one failed `readdir` and nothing else.
+ * Watch-state file names under `tmpPath`, or `null` when the path cannot be
+ * observed at all. A missing directory reads as no names, so a sibling that
+ * never held a watch costs one failed `readdir` and nothing else.
+ *
+ * A directory that can be stat'ed but not listed reads as no names too: it
+ * holds no watch this listing could read, because `runStatusAsync` skips a
+ * non-primary root it cannot list. Refusing to cache over it would let one
+ * such sibling on a shared clone force a full cold scan on every poll.
  */
 async function observeTmpWatchNames(tmpPath: string): Promise<string | null> {
   let entries: string[];
@@ -137,7 +142,12 @@ async function observeTmpWatchNames(tmpPath: string): Promise<string | null> {
   } catch (err) {
     const code =
       err && typeof err === 'object' && 'code' in err ? err.code : undefined;
-    return code === 'ENOENT' || code === 'ENOTDIR' ? '' : null;
+    if (code === 'ENOENT' || code === 'ENOTDIR') return '';
+    try {
+      return (await stat(tmpPath)).isDirectory() ? '' : null;
+    } catch {
+      return null;
+    }
   }
   return entries
     .filter((name) => STATE_FILE_RE.test(name))

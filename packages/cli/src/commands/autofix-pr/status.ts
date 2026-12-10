@@ -482,6 +482,11 @@ export async function runStatusAsync(args: {
       } else if (root === primary) {
         throw err;
       } else {
+        // This root was handed in as worth reading and could not be observed.
+        // It contributes no watch and no file signature, so a caller that
+        // caches this snapshot would have nothing to invalidate against when
+        // the directory becomes readable again.
+        cacheable = false;
         continue;
       }
     }

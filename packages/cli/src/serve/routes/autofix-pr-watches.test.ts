@@ -1635,7 +1635,7 @@ describe('autofix-pr watch routes', () => {
     expect(second.watches[0]?.fix?.fresh).toBe(false);
   });
 
-  it('captures pre-scan .qwen/tmp signatures before reading watches so mid-scan watch creation cannot poison the cache', async () => {
+  it('captures pre-scan .qwen/tmp watch-state names before reading watches so mid-scan watch creation cannot poison the cache', async () => {
     const linked = join(dirname(root), `${basename(root)}-mid-scan`);
     git(root, 'worktree', 'add', '-q', '--detach', linked);
     const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
@@ -1665,8 +1665,8 @@ describe('autofix-pr watch routes', () => {
       expect(first.watches.map((w) => w.pr)).toEqual([7]);
       expect(parseSpy).toHaveBeenCalledTimes(1);
 
-      // Next poll must see linked/.qwen/tmp changed from its pre-scan 'missing'
-      // sig, bypass the cache, and immediately observe PR #19.
+      // Next poll must see linked/.qwen/tmp gained a name against its pre-scan
+      // empty set, bypass the cache, and immediately observe PR #19.
       const second = await listAutofixPrWatches(root);
       expect(second.watches.map((w) => w.pr)).toEqual([7, 19]);
       expect(parseSpy).toHaveBeenCalledTimes(2);
@@ -1675,6 +1675,55 @@ describe('autofix-pr watch routes', () => {
       rmSync(linked, { recursive: true, force: true });
     }
   });
+
+  // A sibling that was listable at pre-scan is selected for reading; if it
+  // becomes unlistable exactly while the read runs, `runStatusAsync` skips it
+  // and contributes neither a watch nor a file signature. Caching that scan
+  // would hide the watch until the ceiling, because the next poll sees the
+  // same names and has no signature to compare.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'refuses to cache a scan whose selected sibling could not be read mid-scan',
+    async () => {
+      const linked = join(dirname(root), `${basename(root)}-mid-read`);
+      git(root, 'worktree', 'add', '-q', '--detach', linked);
+      const linkedTmp = join(linked, '.qwen', 'tmp');
+      mkdirSync(linkedTmp, { recursive: true });
+      writeFileSync(
+        join(linkedTmp, 'autofix-pr-42-state.json'),
+        JSON.stringify(
+          watchState({
+            prNumber: 42,
+            branch: autofixPrPaths(linked, 42).branch,
+            worktreePath: autofixPrPaths(linked, 42).worktreePath,
+          }),
+        ),
+      );
+      const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+      const origRunStatusAsync = autofixPrStatus.runStatusAsync;
+      vi.spyOn(autofixPrStatus, 'runStatusAsync').mockImplementationOnce(
+        async (args) => {
+          chmodSync(linkedTmp, 0o300);
+          try {
+            return await origRunStatusAsync(args);
+          } finally {
+            chmodSync(linkedTmp, 0o700);
+          }
+        },
+      );
+      try {
+        const first = await listAutofixPrWatches(root);
+        expect(first.watches.map((w) => w.pr)).toEqual([7]);
+        expect(parseSpy).toHaveBeenCalledTimes(1);
+
+        const second = await listAutofixPrWatches(root);
+        expect(second.watches.map((w) => w.pr)).toEqual([7, 42]);
+        expect(parseSpy).toHaveBeenCalledTimes(2);
+      } finally {
+        git(root, 'worktree', 'remove', '--force', linked);
+        rmSync(linked, { recursive: true, force: true });
+      }
+    },
+  );
 
   // A shared clone's siblings write unrelated scratch into their own
   // `.qwen/tmp`. Directory-mtime validation treated every such write as a
@@ -1725,28 +1774,52 @@ describe('autofix-pr watch routes', () => {
     }
   });
 
-  it('serves both Web Shell poll cadences from cache and still expires at the TTL ceiling', async () => {
-    const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
-    let clock = Date.now();
-    vi.spyOn(Date, 'now').mockImplementation(() => clock);
+  // Mirrors AUTOFIX_PR_WATCHES_RELOAD_MS and
+  // AUTOFIX_PR_WATCHES_BACKGROUND_RELOAD_MS in
+  // packages/web-shell/client/hooks/useAutofixPrWatches.ts, which pins them on
+  // its own side; packages/cli cannot import across packages.
+  const WEB_SHELL_ACTIVE_CADENCE_MS = 15_000;
+  const WEB_SHELL_AMBIENT_CADENCE_MS = 60_000;
 
-    await listAutofixPrWatches(root);
-    expect(parseSpy).toHaveBeenCalledTimes(1);
+  it.each([WEB_SHELL_ACTIVE_CADENCE_MS, WEB_SHELL_AMBIENT_CADENCE_MS])(
+    'serves the %i ms Web Shell cadence from cache for a whole ceiling window, then expires at the absolute ceiling',
+    async (cadenceMs) => {
+      // The ceiling is justified by the slowest cadence, not by the one this
+      // arm replays: trimming it below five ambient intervals restores the
+      // near-zero steady-state hit rate this cache exists to remove.
+      expect(AUTOFIX_PR_WATCHES_CACHE_TTL_MS).toBeGreaterThanOrEqual(
+        5 * WEB_SHELL_AMBIENT_CADENCE_MS,
+      );
+      const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+      const t0 = Date.now();
+      let clock = t0;
+      vi.spyOn(Date, 'now').mockImplementation(() => clock);
 
-    // The active-view (15 s) and ambient (60 s) cadences both schedule the next
-    // poll after the previous one completes, so each interval is at least the
-    // cadence; neither may expire the entry.
-    for (const cadenceMs of [15_000, 60_000]) {
-      clock += cadenceMs;
-      const view = await listAutofixPrWatches(root);
-      expect(view.watches.map((w) => w.pr)).toEqual([7]);
+      await listAutofixPrWatches(root);
       expect(parseSpy).toHaveBeenCalledTimes(1);
-    }
 
-    clock += AUTOFIX_PR_WATCHES_CACHE_TTL_MS;
-    await listAutofixPrWatches(root);
-    expect(parseSpy).toHaveBeenCalledTimes(2);
-  });
+      // Steady polling schedules the next poll only after the previous one
+      // completes, so every interval is at least the cadence. Replay a whole
+      // ceiling window: exactly one cold scan, every later poll a hit.
+      for (
+        let elapsed = cadenceMs;
+        elapsed < AUTOFIX_PR_WATCHES_CACHE_TTL_MS;
+        elapsed += cadenceMs
+      ) {
+        clock = t0 + elapsed;
+        const view = await listAutofixPrWatches(root);
+        expect(view.watches.map((w) => w.pr)).toEqual([7]);
+        expect(parseSpy).toHaveBeenCalledTimes(1);
+      }
+
+      // Absolute from the store, not refreshed by the hits above: a sliding
+      // window would still hit here, letting a same-inode/same-size/same-mtime
+      // edit stay invisible indefinitely instead of for at most one ceiling.
+      clock = t0 + AUTOFIX_PR_WATCHES_CACHE_TTL_MS;
+      await listAutofixPrWatches(root);
+      expect(parseSpy).toHaveBeenCalledTimes(2);
+    },
+  );
 
   // Paired arms on one fixture: the cacheable arm is the positive control that
   // the module mock really observes `realpath`, so the refusal arm's empty
@@ -1791,8 +1864,9 @@ describe('autofix-pr watch routes', () => {
     const linkedQwen = join(linked, '.qwen');
     mkdirSync(linkedQwen, { recursive: true });
     const linkedTmp = join(linkedQwen, 'tmp');
-    // statSigAsync(..., true) follows the link, so a self-reference raises ELOOP
-    // (a dangling link would only read as 'missing', which is observable).
+    // Both readdir and the stat behind it follow the link, so a self-reference
+    // raises ELOOP (a dangling link would only read as missing, which is
+    // observable).
     symlinkSync(linkedTmp, linkedTmp);
     const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
     try {
@@ -1809,6 +1883,48 @@ describe('autofix-pr watch routes', () => {
       rmSync(linked, { recursive: true, force: true });
     }
   });
+
+  // A sibling whose `.qwen/tmp` can be stat'ed but not listed (mode 0300, a
+  // search-only ACL, a network-backed directory) contributes no readable watch
+  // either way — `runStatusAsync` skips a non-primary root it cannot list. It
+  // must not disable the whole clone's cache: one such sibling on a shared
+  // clone would otherwise make every poll pay the full cold scan.
+  // Windows ignores the Unix read bit and root bypasses it, so the fixture
+  // only produces an unlistable directory on a non-root POSIX host.
+  it.skipIf(process.platform === 'win32' || process.getuid?.() === 0)(
+    'keeps caching when a sibling .qwen/tmp can be stat ed but not listed',
+    async () => {
+      const linked = join(dirname(root), `${basename(root)}-tmp-unlistable`);
+      git(root, 'worktree', 'add', '-q', '--detach', linked);
+      const linkedTmp = join(linked, '.qwen', 'tmp');
+      mkdirSync(linkedTmp, { recursive: true });
+      writeFileSync(
+        join(linkedTmp, 'autofix-pr-42-state.json'),
+        JSON.stringify(
+          watchState({
+            prNumber: 42,
+            branch: autofixPrPaths(linked, 42).branch,
+            worktreePath: autofixPrPaths(linked, 42).worktreePath,
+          }),
+        ),
+      );
+      chmodSync(linkedTmp, 0o300);
+      const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
+      try {
+        const first = await listAutofixPrWatches(root);
+        expect(first.watches.map((w) => w.pr)).toEqual([7]);
+        expect(parseSpy).toHaveBeenCalledTimes(1);
+
+        const second = await listAutofixPrWatches(root);
+        expect(second.watches.map((w) => w.pr)).toEqual([7]);
+        expect(parseSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        chmodSync(linkedTmp, 0o700);
+        git(root, 'worktree', 'remove', '--force', linked);
+        rmSync(linked, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('refuses to cache a scan whose primary worktree resolved to another clone mid-scan', async () => {
     const otherClone = realpathSync(
