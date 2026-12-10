@@ -1,0 +1,448 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash } from 'node:crypto';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import {
+  ManagedSessionStoreHttpError,
+  type ManagedDeliverableRecord,
+  type ManagedDeliverableRecordItem,
+  type ManagedDeliverableStoreClient,
+} from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
+import {
+  checkHostedRecordArtifactInput,
+  HostedDeliverablePublisher,
+  isHostedRecordArtifactEnabled,
+  type HostedDeliverableChunkReader,
+} from './hosted-deliverable-publisher.js';
+
+async function collectBody(
+  body: Uint8Array | ReadableStream<Uint8Array>,
+): Promise<Buffer> {
+  if (body instanceof Uint8Array) return Buffer.from(body);
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  for (;;) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    chunks.push(value);
+  }
+  return Buffer.concat(chunks);
+}
+
+describe('hosted-deliverable-publisher', () => {
+  afterEach(() => {
+    vi.unstubAllEnvs();
+  });
+
+  it('defaults record_artifact off and enables only on explicit true', () => {
+    vi.stubEnv('QWEN_MANAGED_AGENT_RECORD_ARTIFACT_ENABLED', '');
+    expect(isHostedRecordArtifactEnabled()).toBe(false);
+    vi.stubEnv('QWEN_MANAGED_AGENT_RECORD_ARTIFACT_ENABLED', '1');
+    expect(isHostedRecordArtifactEnabled()).toBe(false);
+    vi.stubEnv('QWEN_MANAGED_AGENT_RECORD_ARTIFACT_ENABLED', 'true');
+    expect(isHostedRecordArtifactEnabled()).toBe(true);
+    expect(isHostedRecordArtifactEnabled(false)).toBe(false);
+    expect(isHostedRecordArtifactEnabled(true)).toBe(true);
+  });
+
+  it('validates record_artifact inputs strictly', () => {
+    expect(
+      checkHostedRecordArtifactInput({
+        title: 'Summary',
+        workspacePath: 'reports/summary.md',
+      }),
+    ).toEqual({
+      input: { title: 'Summary', workspacePath: 'reports/summary.md' },
+    });
+    expect(
+      checkHostedRecordArtifactInput({
+        title: 'Legacy',
+        path: 'reports/summary.md',
+      }).error,
+    ).toContain('"path" is not supported');
+    expect(
+      checkHostedRecordArtifactInput({
+        title: 'Escape',
+        workspacePath: '../secret.txt',
+      }).error,
+    ).toContain('relative');
+    expect(
+      checkHostedRecordArtifactInput({
+        title: 'Absolute',
+        workspacePath: '/etc/passwd',
+      }).error,
+    ).toContain('relative');
+    expect(
+      checkHostedRecordArtifactInput({
+        title: 'Root',
+        workspacePath: '.',
+      }).error,
+    ).toContain('file inside the Session working directory');
+    expect(
+      checkHostedRecordArtifactInput({
+        title: 'Bad URL',
+        url: 'javascript:alert(1)',
+      }).error,
+    ).toContain('HTTP or HTTPS');
+    expect(
+      checkHostedRecordArtifactInput({
+        title: 'Cred URL',
+        url: 'https://user:pass@example.com/a',
+      }).error,
+    ).toContain('credentials');
+    expect(
+      checkHostedRecordArtifactInput({
+        title: 'Both',
+        workspacePath: 'a.md',
+        url: 'https://example.com/a',
+      }).error,
+    ).toContain('exactly one');
+  });
+
+  it('streams multi-chunk workspace deliverables without buffering whole file upfront', async () => {
+    const recordedCalls: Array<readonly ManagedDeliverableRecordItem[]> = [];
+    const uploadedPayloads: Array<{
+      deliverableId: string;
+      bytes: Buffer;
+      expectedRevision?: number;
+      mimeType?: string;
+    }> = [];
+    const store: ManagedDeliverableStoreClient = {
+      async recordDeliverables(req) {
+        recordedCalls.push(req.deliverables);
+        return {
+          turnId: 'turn-1',
+          deliverables: req.deliverables.map(
+            (item, idx): ManagedDeliverableRecord => ({
+              id: `deliv_${idx + 1}`,
+              revision: 1,
+              storage: item.storage ?? 'workspace',
+              content_status: item.contentStatus ?? 'none',
+              workspace_path: item.workspacePath,
+            }),
+          ),
+        };
+      },
+      async uploadDeliverableContent(req) {
+        const bytes = await collectBody(req.body);
+        uploadedPayloads.push({
+          deliverableId: req.deliverableId,
+          bytes,
+          expectedRevision: req.expectedRevision,
+          mimeType: req.mimeType,
+        });
+        return {
+          id: req.deliverableId,
+          revision: 1,
+          storage: 'workspace',
+          content_status: 'available',
+          size_bytes: bytes.byteLength,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+        };
+      },
+    };
+
+    const chunk1 = Buffer.from('A'.repeat(16));
+    const chunk2 = Buffer.from('B'.repeat(12));
+    const full = Buffer.concat([chunk1, chunk2]);
+    const offsetsSeen: number[] = [];
+    const readChunk: HostedDeliverableChunkReader = async (input) => {
+      offsetsSeen.push(input.offset);
+      if (input.offset === 0) {
+        return {
+          status: 'ok',
+          workspacePath: 'reports/chart.png',
+          sizeBytes: full.byteLength,
+          offset: 0,
+          bytesBase64: chunk1.toString('base64'),
+          eof: false,
+          fingerprint: 'fp-1',
+          mimeType: 'image/png',
+        };
+      }
+      expect(input.expectedFingerprint).toBe('fp-1');
+      return {
+        status: 'ok',
+        workspacePath: 'reports/chart.png',
+        sizeBytes: full.byteLength,
+        offset: chunk1.byteLength,
+        bytesBase64: chunk2.toString('base64'),
+        eof: true,
+        fingerprint: 'fp-1',
+        mimeType: 'image/png',
+      };
+    };
+
+    const publisher = new HostedDeliverablePublisher(store, readChunk, 1024);
+    await publisher.publish(
+      {
+        promptId: 'prompt-1',
+        toolCallId: 'call-1',
+        toolName: 'run_shell_command',
+        source: 'hook',
+        hookEventName: 'PostToolUse',
+      },
+      [
+        {
+          title: 'chart.png',
+          kind: 'image',
+          storage: 'workspace',
+          workspacePath: 'reports/chart.png',
+        },
+        {
+          title: 'PR Link',
+          kind: 'link',
+          storage: 'external_url',
+          url: 'https://example.com/pull/42',
+        },
+      ],
+    );
+
+    expect(offsetsSeen).toEqual([0, 16]);
+    expect(recordedCalls).toHaveLength(2);
+    expect(recordedCalls[0]![0]).toMatchObject({
+      source: 'hook',
+      hookEventName: 'PostToolUse',
+      toolName: 'run_shell_command',
+      toolCallId: 'call-1',
+      workspacePath: 'reports/chart.png',
+      sizeBytes: 28,
+      mimeType: 'image/png',
+    });
+    expect(recordedCalls[1]![0]).toMatchObject({
+      source: 'hook',
+      storage: 'external_url',
+      url: 'https://example.com/pull/42',
+    });
+    expect(uploadedPayloads).toHaveLength(1);
+    expect(uploadedPayloads[0]!.bytes.equals(full)).toBe(true);
+    expect(uploadedPayloads[0]!.mimeType).toBe('image/png');
+  });
+
+  it('records contentStatus=oversized when worker preflight or server 413 reports oversize without throwing', async () => {
+    const recorded: ManagedDeliverableRecordItem[] = [];
+    let uploadCalls = 0;
+    const store: ManagedDeliverableStoreClient = {
+      async recordDeliverables(req) {
+        recorded.push(...req.deliverables);
+        return {
+          turnId: 'turn-1',
+          deliverables: req.deliverables.map((item) => ({
+            id: 'deliv_1',
+            revision: 1,
+            storage: item.storage ?? 'workspace',
+            content_status: item.contentStatus ?? 'none',
+            workspace_path: item.workspacePath,
+          })),
+        };
+      },
+      async uploadDeliverableContent() {
+        uploadCalls++;
+        throw new ManagedSessionStoreHttpError(
+          413,
+          'deliverable_content_too_large',
+          'Too large',
+        );
+      },
+    };
+
+    const readChunk: HostedDeliverableChunkReader = async (input) => {
+      if (input.path === 'huge.bin') {
+        return {
+          status: 'oversized',
+          workspacePath: 'huge.bin',
+          sizeBytes: 64 * 1024 * 1024,
+        };
+      }
+      return {
+        status: 'ok',
+        workspacePath: input.path,
+        sizeBytes: 100,
+        offset: 0,
+        bytesBase64: Buffer.from('x'.repeat(100)).toString('base64'),
+        eof: true,
+        fingerprint: 'fp-2',
+      };
+    };
+
+    const publisher = new HostedDeliverablePublisher(store, readChunk, 1024);
+    await publisher.publish(
+      {
+        promptId: 'prompt-1',
+        toolCallId: 'call-1',
+        toolName: 'write_file',
+        source: 'tool',
+      },
+      [
+        {
+          title: 'huge.bin',
+          storage: 'workspace',
+          workspacePath: 'huge.bin',
+        },
+        {
+          title: 'server-oversized.md',
+          storage: 'workspace',
+          workspacePath: 'server-oversized.md',
+        },
+      ],
+    );
+
+    expect(uploadCalls).toBe(1);
+    expect(recorded).toHaveLength(3);
+    expect(recorded[0]).toMatchObject({
+      workspacePath: 'huge.bin',
+      contentStatus: 'oversized',
+      sizeBytes: 64 * 1024 * 1024,
+    });
+    expect(recorded[1]).toMatchObject({
+      workspacePath: 'server-oversized.md',
+    });
+    expect(recorded[2]).toMatchObject({
+      workspacePath: 'server-oversized.md',
+      contentStatus: 'oversized',
+    });
+  });
+
+  it('skips upload when updateOnly=true returns no deliverable and swallows transient errors', async () => {
+    const uploads = vi.fn();
+    let callCount = 0;
+    const store: ManagedDeliverableStoreClient = {
+      async recordDeliverables(req) {
+        callCount++;
+        if (req.deliverables[0]?.title === 'boom') {
+          throw new Error('store unavailable');
+        }
+        return { turnId: 'turn-1', deliverables: [] };
+      },
+      uploadDeliverableContent: uploads,
+    };
+    const readChunk: HostedDeliverableChunkReader = async (input) => ({
+      status: 'ok',
+      workspacePath: input.path,
+      sizeBytes: 5,
+      offset: 0,
+      bytesBase64: Buffer.from('hello').toString('base64'),
+      eof: true,
+      fingerprint: 'fp-3',
+    });
+
+    const publisher = new HostedDeliverablePublisher(store, readChunk, 1024);
+    await expect(
+      publisher.publish(
+        {
+          promptId: 'prompt-1',
+          toolCallId: 'call-1',
+          toolName: 'write_file',
+          source: 'tool',
+        },
+        [
+          {
+            title: 'boom',
+            storage: 'external_url',
+            url: 'https://example.com/1',
+          },
+          {
+            title: 'notes.txt',
+            storage: 'workspace',
+            workspacePath: 'notes.txt',
+            updateOnly: true,
+          },
+        ],
+      ),
+    ).resolves.toBeUndefined();
+
+    expect(callCount).toBe(2);
+    expect(uploads).not.toHaveBeenCalled();
+  });
+
+  it('normalizes leading ./ workspace paths and drops out-of-workspace hook paths', async () => {
+    const recorded: ManagedDeliverableRecordItem[] = [];
+    const uploaded: Buffer[] = [];
+    const store: ManagedDeliverableStoreClient = {
+      async recordDeliverables(req) {
+        recorded.push(...req.deliverables);
+        return {
+          turnId: 'turn-1',
+          deliverables: req.deliverables.map((item) => ({
+            id: 'deliv_norm',
+            revision: 1,
+            storage: item.storage ?? 'workspace',
+            content_status: item.contentStatus ?? 'none',
+            workspace_path: item.workspacePath,
+          })),
+        };
+      },
+      async uploadDeliverableContent(req) {
+        const bytes = await collectBody(req.body);
+        uploaded.push(bytes);
+        return {
+          id: req.deliverableId,
+          revision: 1,
+          storage: 'workspace',
+          content_status: 'available',
+          size_bytes: bytes.byteLength,
+          sha256: createHash('sha256').update(bytes).digest('hex'),
+        };
+      },
+    };
+    const seenPaths: string[] = [];
+    const readChunk: HostedDeliverableChunkReader = async (input) => {
+      seenPaths.push(input.path);
+      if (input.path === 'escape.bin') {
+        return { status: 'outside_workspace' };
+      }
+      return {
+        status: 'ok',
+        workspacePath: input.path,
+        sizeBytes: 3,
+        offset: 0,
+        bytesBase64: Buffer.from('abc').toString('base64'),
+        eof: true,
+        fingerprint: 'fp-norm',
+      };
+    };
+
+    const publisher = new HostedDeliverablePublisher(store, readChunk, 1024);
+    await publisher.publish(
+      {
+        promptId: 'prompt-1',
+        toolCallId: 'call-1',
+        toolName: 'read_file',
+        source: 'hook',
+        hookEventName: 'PostToolUse',
+      },
+      [
+        {
+          title: 'plot.png',
+          storage: 'workspace',
+          workspacePath: './charts/plot.png',
+        },
+        {
+          title: 'dot',
+          storage: 'workspace',
+          workspacePath: '.',
+        },
+        {
+          title: 'traversal',
+          storage: 'workspace',
+          workspacePath: '../secret.txt',
+        },
+        {
+          title: 'symlink-escape',
+          storage: 'workspace',
+          workspacePath: 'escape.bin',
+        },
+      ],
+    );
+
+    expect(seenPaths).toEqual(['charts/plot.png', 'escape.bin']);
+    expect(recorded).toHaveLength(1);
+    expect(recorded[0]!.workspacePath).toBe('charts/plot.png');
+    expect(uploaded).toHaveLength(1);
+    expect(uploaded[0]!.toString('utf8')).toBe('abc');
+  });
+});

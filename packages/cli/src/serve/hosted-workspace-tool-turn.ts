@@ -101,6 +101,7 @@ import {
   HOSTED_WORKSPACE_READ_PROFILE,
   isHostedWorkspaceProfile,
   isHostedWorkspaceShellProfile,
+  isHostedWorkspaceExternalProfile,
   isHostedWorkspaceExternalShellProfile,
   isHostedWorkspacePublicShellProfile,
   isHostedWorkspaceSearchProfile,
@@ -108,6 +109,13 @@ import {
   isHostedWorkspaceReadProfile,
   type HostedWorkspaceToolProfile,
 } from './hosted-workspace-profiles.js';
+import {
+  HOSTED_RECORD_ARTIFACT_TOOL,
+  HostedDeliverablePublisher,
+  checkHostedRecordArtifactInput,
+  isHostedRecordArtifactEnabled,
+  type HostedDeliverablePublishContext,
+} from './hosted-deliverable-publisher.js';
 import {
   type HostedTurnHostActionLane,
   type HostedTurnHostActionSpec,
@@ -127,7 +135,10 @@ import {
   ManagedSessionStoreHttpError,
   ManagedSessionStoreTransportError,
   HTTP_MANAGED_SESSION_STORE_CONTRACT,
+  type HttpToolPublicationOwner,
+  type ManagedDeliverableStoreClient,
 } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
+import type { ToolArtifact } from '@qwen-code/qwen-code-core/tools/tools.js';
 import type { FunctionDeclaration, Part } from '@google/genai';
 import {
   HOSTED_PUBLIC_PLAN_TOOL,
@@ -163,7 +174,6 @@ import {
   parseToolPublicationBinding,
   type ToolPublicationBinding,
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-publication.js';
-import type { HttpToolPublicationOwner } from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
 import {
   parseToolResultEnvelope,
   type ToolResultEnvelope,
@@ -2098,6 +2108,9 @@ export class HostedWorkspaceToolTurn {
   private readonly skills?: HostedSkillCatalog;
   private readonly skillGrants?: HostedSkillGrantRuntime;
   private readonly extensionConfig?: HostedExtensionToolConfig;
+  private readonly deliverables?: ManagedDeliverableStoreClient;
+  private readonly recordArtifactEnabled: boolean;
+  private readonly deliverableMaxContentBytes?: number;
   private toolOutputBudget = DEFAULT_TOOL_OUTPUT_BATCH_BUDGET;
   /** b3b: whether this Session's run carries a member preamble (once read). */
   private memberPreamble?: boolean;
@@ -2208,6 +2221,9 @@ export class HostedWorkspaceToolTurn {
       memberPlanMode?: boolean;
       publicPlanMode?: boolean;
       recoveryBroker?: HostedWorkspaceBroker;
+      deliverables?: ManagedDeliverableStoreClient;
+      recordArtifactEnabled?: boolean;
+      deliverableMaxContentBytes?: number;
     },
   ) {
     const externalShellLane = isHostedWorkspaceExternalShellProfile(
@@ -2308,6 +2324,11 @@ export class HostedWorkspaceToolTurn {
     this.commands = this.foregroundOnly ? undefined : extras?.commands;
     this.skills = extras?.skills;
     this.skillGrants = this.foregroundOnly ? undefined : extras?.skillGrants;
+    this.deliverables = extras?.deliverables;
+    this.recordArtifactEnabled = isHostedRecordArtifactEnabled(
+      extras?.recordArtifactEnabled,
+    );
+    this.deliverableMaxContentBytes = extras?.deliverableMaxContentBytes;
     this.extensionAgents = extras?.extensionAgents ?? [];
     this.allowedToolNames = extras?.allowedToolNames;
     this.extensionChild = extras?.extensionChild;
@@ -2414,6 +2435,38 @@ export class HostedWorkspaceToolTurn {
       this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V3 ||
       this.profile === HOSTED_WORKSPACE_SHELL_PROFILE_V4
     );
+  }
+
+  private declaresRecordArtifactTool(): boolean {
+    return (
+      this.recordArtifactEnabled &&
+      !this.confined &&
+      !this.residentWorkspace &&
+      !this.memoryOnly &&
+      !this.planning &&
+      !isHostedWorkspaceReadProfile(this.profile) &&
+      !isHostedWorkspaceExternalProfile(this.profile)
+    );
+  }
+
+  private async publishDeliverables(
+    context: HostedDeliverablePublishContext,
+    artifacts: readonly ToolArtifact[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (!this.deliverables || artifacts.length === 0) return;
+    const canReadWorkspace =
+      (this.acquired || this.hooks !== undefined) &&
+      !this.confined &&
+      !this.memoryOnly;
+    const publisher = new HostedDeliverablePublisher(
+      this.deliverables,
+      canReadWorkspace
+        ? (chunk) => this.broker.readDeliverableFileChunk(chunk)
+        : undefined,
+      this.deliverableMaxContentBytes,
+    );
+    await publisher.publish(context, artifacts, signal);
   }
 
   private declaresLoopTool(): boolean {
@@ -2682,6 +2735,7 @@ export class HostedWorkspaceToolTurn {
     const memberCommands = await this.memberCommandsDeclared();
     const skill = this.skills?.declaration();
     const todoTool = this.declaresTodoTool();
+    const recordArtifactTool = this.declaresRecordArtifactTool();
     const clientFilesTools = this.clientFilesDeclarations();
     const loopTool = this.declaresLoopTool();
     const cronTools = this.declaresCronTools();
@@ -2693,6 +2747,7 @@ export class HostedWorkspaceToolTurn {
           : [...HOSTED_WORKSPACE_FILE_TOOLS, HOSTED_WEB_FETCH_TOOL]),
         ...(search ? [HOSTED_GLOB_TOOL] : []),
         ...(todoTool ? [HOSTED_TODO_WRITE_TOOL] : []),
+        ...(recordArtifactTool ? [HOSTED_RECORD_ARTIFACT_TOOL] : []),
         ...(loopTool ? [HOSTED_LOOP_WAKEUP_TOOL] : []),
         ...(cronCreate ? [HOSTED_CRON_CREATE_TOOL] : []),
         ...(cronTools ? [HOSTED_CRON_LIST_TOOL, HOSTED_CRON_DELETE_TOOL] : []),
@@ -3804,6 +3859,20 @@ export class HostedWorkspaceToolTurn {
           failed ? HookEventName.PostToolUseFailure : HookEventName.PostToolUse,
           result,
         );
+      const hookArtifacts = output?.getArtifacts() ?? [];
+      if (hookArtifacts.length > 0) {
+        await this.publishDeliverables(
+          {
+            promptId: this.promptId,
+            toolCallId: call.callId,
+            toolName: call.name,
+            source: 'hook',
+            hookEventName: event,
+          },
+          hookArtifacts,
+          signal,
+        );
+      }
       if (output?.shouldStopExecution())
         this.hookStopReason ??=
           output.getEffectiveReason() || 'Stopped by Hook.';
@@ -4601,6 +4670,7 @@ export class HostedWorkspaceToolTurn {
               'edit',
               'glob',
               'todo_write',
+              ...(this.declaresRecordArtifactTool() ? ['record_artifact'] : []),
               'web_fetch',
             ].includes(request.call.name)
           ),
@@ -5142,6 +5212,17 @@ export class HostedWorkspaceToolTurn {
           const check = checkHostedTodoWriteInput(call.args);
           input = check.input;
           if (check.error) validationError = check.error;
+        } else if (call.name === 'record_artifact') {
+          if (!this.declaresRecordArtifactTool()) {
+            validationError = denied(
+              'Hosted record_artifact is unavailable on this Session profile.',
+            );
+            input = { ...call.args };
+          } else {
+            const check = checkHostedRecordArtifactInput(call.args);
+            input = check.input;
+            if (check.error) validationError = check.error;
+          }
         } else if (call.name === 'loop_wakeup') {
           const args = call.args;
           const delaySeconds = args['delaySeconds'];
@@ -7715,6 +7796,22 @@ export class HostedWorkspaceToolTurn {
     await this.commit('tool_result', converted, model);
     await this.harness.resolveAwaitRuntime(executionCallId, outcomeRef);
     if (receipt) await this.broker.acknowledge(executionCallId, receipt);
+    if (
+      result.executionStatus === 'success' &&
+      Array.isArray(result.artifacts) &&
+      result.artifacts.length > 0
+    ) {
+      await this.publishDeliverables(
+        {
+          promptId: this.promptId,
+          toolCallId: request.call.callId,
+          toolName: request.call.name,
+          source: 'tool',
+        },
+        result.artifacts,
+        signal,
+      );
+    }
     responses.push(...converted);
   }
 
@@ -10565,15 +10662,29 @@ export class HostedWorkspaceToolTurn {
             signal,
             this.promptHookRunner,
           );
-          if (
-            output &&
-            createHookOutput(
-              failed
-                ? HookEventName.PostToolUseFailure
-                : HookEventName.PostToolUse,
-              output,
-            ).shouldStopExecution()
-          ) {
+          const hookOutput = output
+            ? createHookOutput(
+                failed
+                  ? HookEventName.PostToolUseFailure
+                  : HookEventName.PostToolUse,
+                output,
+              )
+            : undefined;
+          const hookArtifacts = hookOutput?.getArtifacts() ?? [];
+          if (hookArtifacts.length > 0) {
+            await this.publishDeliverables(
+              {
+                promptId: this.promptId,
+                toolCallId: id,
+                toolName: name === 'shell' ? 'run_shell_command' : name,
+                source: 'hook',
+                hookEventName: event,
+              },
+              hookArtifacts,
+              signal,
+            );
+          }
+          if (hookOutput?.shouldStopExecution()) {
             this.hookStopReason ??=
               'Command preprocessing was stopped by a Hook.';
             throw new HostedCommandExpansionRefusedError(

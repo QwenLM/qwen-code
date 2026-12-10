@@ -11,6 +11,8 @@ import {
 } from '@qwen-code/qwen-code-core/managed-runtime/managed-delivery-entry.js';
 import {
   parseManagedRuntimeProviderResult,
+  type DeliverableFileChunkOperation,
+  type DeliverableFileChunkResult,
   type ManagedWorkspaceContextFile,
 } from './managed-runtime-provider-protocol.js';
 import type {
@@ -349,6 +351,24 @@ export class HostedWorkspaceBroker {
       ...this.identity,
       turnKind: 'bootstrap',
     }) as ManagedWorkspaceContextFile[];
+  }
+
+  /** Reads one bounded chunk of a Workspace deliverable file outside the execution ledger. */
+  async readDeliverableFileChunk(
+    input: Omit<DeliverableFileChunkOperation, 'kind'>,
+  ): Promise<DeliverableFileChunkResult> {
+    const operation: DeliverableFileChunkOperation = {
+      kind: 'deliverable-file-chunk',
+      ...input,
+    };
+    const response = await this.request(
+      `/tool-sessions/${encodeURIComponent(this.identity.runtimeSessionId)}/control`,
+      { operation },
+    );
+    return parseManagedRuntimeProviderResult(operation, response['result'], {
+      ...this.identity,
+      turnKind: 'bootstrap',
+    }) as DeliverableFileChunkResult;
   }
 
   async warm(): Promise<void> {
@@ -1073,7 +1093,9 @@ export class HostedWorkspaceBroker {
           (result['executionStatus'] === 'success' &&
             !Array.isArray(result['responseParts'])) ||
           (result['responseParts'] !== undefined &&
-            !Array.isArray(result['responseParts']))
+            !Array.isArray(result['responseParts'])) ||
+          (result['artifacts'] !== undefined &&
+            !Array.isArray(result['artifacts']))
         )
           throw new Error('Runtime execution result is invalid.');
         return {
@@ -1647,7 +1669,8 @@ function settledResult(
       String(result['executionStatus']),
     ) ||
     (result['responseParts'] !== undefined &&
-      !Array.isArray(result['responseParts']))
+      !Array.isArray(result['responseParts'])) ||
+    (result['artifacts'] !== undefined && !Array.isArray(result['artifacts']))
   )
     throw new Error('Runtime execution result is invalid.');
   return {

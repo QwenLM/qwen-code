@@ -3528,3 +3528,235 @@ describe('ManagedToolExecutor acknowledgement', () => {
     expect(executor.status(sessionReference)).toBeNull();
   });
 });
+
+describe.skipIf(process.platform === 'win32')(
+  'deliverable artifacts & bounded chunk reads in the Worker',
+  () => {
+    let workspace: string;
+    let outside: string;
+    let runtimeDir: string;
+
+    function ref(callId: string, input: unknown): ManagedToolReference {
+      return {
+        sessionId: 'session-deliv',
+        promptId: 'prompt-deliv',
+        callId,
+        argsDigest: managedToolDigest(input as Record<string, unknown>),
+      };
+    }
+
+    beforeEach(async () => {
+      workspace = await mkdtemp(path.join(tmpdir(), 'qwen-worker-deliv-'));
+      outside = await mkdtemp(path.join(tmpdir(), 'qwen-worker-outside-'));
+      runtimeDir = await mkdtemp(path.join(tmpdir(), 'qwen-worker-rt-'));
+      Storage.setRuntimeBaseDir(runtimeDir);
+    });
+
+    afterEach(async () => {
+      Storage.setRuntimeBaseDir(undefined);
+      await rm(workspace, { recursive: true, force: true });
+      await rm(outside, { recursive: true, force: true });
+      await rm(runtimeDir, { recursive: true, force: true });
+    });
+
+    it('emits bounded artifact metadata on write_file and edit without altering llmContent reminders', async () => {
+      const exec = ManagedToolExecutor.forWorkspace(workspace, 'session-deliv');
+      try {
+        const mdWrite = await exec.execute(
+          ref('w-md', {
+            file_path: 'reports/summary.md',
+            content: '# Summary\n',
+          }),
+          'write_file',
+          { file_path: 'reports/summary.md', content: '# Summary\n' },
+        );
+        expect(mdWrite.executionStatus).toBe('success');
+        expect(mdWrite.artifacts).toEqual([
+          expect.objectContaining({
+            title: 'summary.md',
+            kind: 'file',
+            storage: 'workspace',
+            workspacePath: 'reports/summary.md',
+          }),
+        ]);
+        expect(mdWrite.artifacts![0]!.updateOnly).toBeUndefined();
+        expect(JSON.stringify(mdWrite.responseParts)).not.toContain(
+          formatRecordArtifactReminder('reports/summary.md'),
+        );
+
+        const mdEdit = await exec.execute(
+          ref('e-md', {
+            file_path: 'reports/summary.md',
+            old_string: '# Summary',
+            new_string: '# Updated Summary',
+          }),
+          'edit',
+          {
+            file_path: 'reports/summary.md',
+            old_string: '# Summary',
+            new_string: '# Updated Summary',
+          },
+        );
+        expect(mdEdit.executionStatus).toBe('success');
+        expect(mdEdit.artifacts).toEqual([
+          expect.objectContaining({
+            workspacePath: 'reports/summary.md',
+            storage: 'workspace',
+          }),
+        ]);
+
+        const txtWrite = await exec.execute(
+          ref('w-txt', { file_path: 'notes.txt', content: 'plain text\n' }),
+          'write_file',
+          { file_path: 'notes.txt', content: 'plain text\n' },
+        );
+        expect(txtWrite.executionStatus).toBe('success');
+        expect(txtWrite.artifacts).toEqual([
+          expect.objectContaining({
+            workspacePath: 'notes.txt',
+            storage: 'workspace',
+            updateOnly: true,
+          }),
+        ]);
+      } finally {
+        await exec.close();
+      }
+    });
+
+    it('executes record_artifact, scrubs physical host directory, and enforces containment', async () => {
+      await writeFile(path.join(workspace, 'report.csv'), 'a,b\n1,2\n');
+      await writeFile(path.join(outside, 'secret.csv'), 'x,y\n9,9\n');
+      await symlink(
+        path.join(outside, 'secret.csv'),
+        path.join(workspace, 'escape.csv'),
+      );
+      const exec = ManagedToolExecutor.forWorkspace(workspace, 'session-deliv');
+      try {
+        expect(exec.hasTool('record_artifact')).toBe(true);
+        const recorded = await exec.execute(
+          ref('rec-1', { title: 'Report', workspacePath: 'report.csv' }),
+          'record_artifact',
+          { title: 'Report', workspacePath: 'report.csv' },
+        );
+        expect(recorded.executionStatus).toBe('success');
+        expect(recorded.artifacts).toEqual([
+          expect.objectContaining({
+            title: 'report.csv',
+            storage: 'workspace',
+            workspacePath: 'report.csv',
+          }),
+        ]);
+        expect(JSON.stringify(recorded.responseParts)).not.toContain(workspace);
+
+        const escaped = await exec.execute(
+          ref('rec-escape', { title: 'Escape', workspacePath: 'escape.csv' }),
+          'record_artifact',
+          { title: 'Escape', workspacePath: 'escape.csv' },
+        );
+        expect(escaped.executionStatus).toBe('error');
+        expect(escaped.artifacts).toBeUndefined();
+      } finally {
+        await exec.close();
+      }
+    });
+
+    it('streams bounded chunks safely, rejects symlinks, detects mutations and oversized files', async () => {
+      const payload = Buffer.from('0123456789abcdefXYZ');
+      await mkdir(path.join(workspace, 'sub'), { recursive: true });
+      await writeFile(path.join(workspace, 'sub', 'data.bin'), payload);
+      await writeFile(path.join(outside, 'secret.bin'), 'secret');
+      await symlink(
+        path.join(outside, 'secret.bin'),
+        path.join(workspace, 'link.bin'),
+      );
+      const exec = ManagedToolExecutor.forWorkspace(workspace, 'session-deliv');
+      try {
+        const first = await exec.readDeliverableFileChunk('session-deliv', {
+          kind: 'deliverable-file-chunk',
+          path: 'sub/data.bin',
+          offset: 0,
+          maxBytes: 10,
+          maxTotalBytes: 1024,
+        });
+        expect(first.status).toBe('ok');
+        if (first.status !== 'ok') throw new Error('expected ok');
+        expect(first.eof).toBe(false);
+        expect(first.workspacePath).toBe('sub/data.bin');
+        expect(first.sizeBytes).toBe(payload.byteLength);
+
+        const second = await exec.readDeliverableFileChunk('session-deliv', {
+          kind: 'deliverable-file-chunk',
+          path: 'sub/data.bin',
+          offset: 10,
+          maxBytes: 10,
+          maxTotalBytes: 1024,
+          expectedFingerprint: first.fingerprint,
+        });
+        expect(second.status).toBe('ok');
+        if (second.status !== 'ok') throw new Error('expected ok');
+        expect(second.eof).toBe(true);
+        const reassembled = Buffer.concat([
+          Buffer.from(first.bytesBase64, 'base64'),
+          Buffer.from(second.bytesBase64, 'base64'),
+        ]);
+        expect(reassembled.equals(payload)).toBe(true);
+
+        const oversized = await exec.readDeliverableFileChunk('session-deliv', {
+          kind: 'deliverable-file-chunk',
+          path: 'sub/data.bin',
+          offset: 0,
+          maxBytes: 10,
+          maxTotalBytes: 5,
+        });
+        expect(oversized).toEqual({
+          status: 'oversized',
+          workspacePath: 'sub/data.bin',
+          sizeBytes: payload.byteLength,
+        });
+
+        await writeFile(path.join(workspace, 'sub', 'data.bin'), 'changed!');
+        const changed = await exec.readDeliverableFileChunk('session-deliv', {
+          kind: 'deliverable-file-chunk',
+          path: 'sub/data.bin',
+          offset: 10,
+          maxBytes: 10,
+          maxTotalBytes: 1024,
+          expectedFingerprint: first.fingerprint,
+        });
+        expect(changed).toEqual({ status: 'changed' });
+
+        expect(
+          await exec.readDeliverableFileChunk('session-deliv', {
+            kind: 'deliverable-file-chunk',
+            path: 'link.bin',
+            offset: 0,
+            maxBytes: 10,
+            maxTotalBytes: 1024,
+          }),
+        ).toEqual({ status: 'outside_workspace' });
+
+        expect(
+          await exec.readDeliverableFileChunk('session-deliv', {
+            kind: 'deliverable-file-chunk',
+            path: '../outside.bin',
+            offset: 0,
+            maxBytes: 10,
+            maxTotalBytes: 1024,
+          }),
+        ).toEqual({ status: 'outside_workspace' });
+
+        expect(
+          await exec.readDeliverableFileChunk('session-deliv', {
+            kind: 'deliverable-file-chunk',
+            path: 'missing.bin',
+            offset: 0,
+            maxBytes: 10,
+            maxTotalBytes: 1024,
+          }),
+        ).toEqual({ status: 'not_found' });
+      } finally {
+        await exec.close();
+      }
+    });
+  },
+);

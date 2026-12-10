@@ -592,6 +592,43 @@ class ProviderRuntimeTransportTest {
         assertThrows(CompletionException.class, () -> transport.release(lease, session).toCompletableFuture().join());
     }
 
+    @Test
+    void forwardsDeliverableFileChunkStatelesslyAndValidatesBounds() {
+        Map<String, Object> chunkOp = Map.of(
+                "kind", "deliverable-file-chunk",
+                "path", "reports/summary.md",
+                "offset", 0,
+                "maxBytes", 65536,
+                "maxTotalBytes", 33554432);
+        result = Map.of(
+                "status", "ok",
+                "workspacePath", "reports/summary.md",
+                "sizeBytes", 4,
+                "offset", 0,
+                "bytesBase64", "dGVzdA==",
+                "eof", true,
+                "fingerprint", "1:2:4:10:10");
+        Object answer = transport.control(lease, session, chunkOp)
+                .toCompletableFuture().join();
+        assertEquals(result, answer);
+        assertEquals(1, requests.size());
+        assertEquals(chunkOp, requests.getFirst().get("operation"));
+
+        for (Map<String, Object> invalid : List.of(
+                Map.<String, Object>of("kind", "deliverable-file-chunk", "path", "a.md",
+                        "offset", -1, "maxBytes", 1024, "maxTotalBytes", 4096),
+                Map.<String, Object>of("kind", "deliverable-file-chunk", "path", "a.md",
+                        "offset", 0, "maxBytes", 512 * 1024 + 1, "maxTotalBytes", 4096),
+                Map.<String, Object>of("kind", "deliverable-file-chunk", "path", "a.md",
+                        "offset", 0, "maxBytes", 1024, "maxTotalBytes", 0),
+                Map.<String, Object>of("kind", "deliverable-file-chunk", "path", "a.md",
+                        "offset", 0, "maxBytes", 1024, "maxTotalBytes", 4096, "extra", true))) {
+            RuntimeBrokerException err = assertThrows(RuntimeBrokerException.class,
+                    () -> ProviderRuntimeProtocol.control(invalid, HARNESS, SESSION));
+            assertEquals("runtime_control_operation_invalid", err.getCode());
+        }
+    }
+
     private static Map<String, Object> reference() {
         return Map.of("sessionId", SESSION, "promptId", "turn-1", "callId", "call-1",
                 "capabilityDigest", "a".repeat(64), "policyRevision", "policy-1",

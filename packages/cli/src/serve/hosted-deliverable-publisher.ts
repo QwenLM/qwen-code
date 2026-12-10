@@ -1,0 +1,680 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash } from 'node:crypto';
+import type { FunctionDeclaration } from '@google/genai';
+import { isToolArtifactLike } from '@qwen-code/qwen-code-core/hooks/types.js';
+import {
+  ManagedSessionStoreHttpError,
+  type ManagedDeliverableRecordItem,
+  type ManagedDeliverableStoreClient,
+} from '@qwen-code/qwen-code-core/managed-runtime/http-managed-session-store.js';
+import type { ToolArtifact } from '@qwen-code/qwen-code-core/tools/tools.js';
+import {
+  ARTIFACT_TITLE_MAX_LENGTH,
+  ARTIFACT_WORKSPACE_PATH_MAX_LENGTH,
+  hasControlCharacter,
+  hasUnsafeDisplayPayload,
+} from '@qwen-code/qwen-code-core/tools/record-artifact.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import {
+  MANAGED_DELIVERABLE_MAX_CHUNK_BYTES,
+  type DeliverableFileChunkOperation,
+  type DeliverableFileChunkResult,
+} from './managed-runtime-provider-protocol.js';
+import {
+  InvalidWorkspaceRelativePathError,
+  normalizeWorkspaceRelativePath,
+} from './managed-workspace-binding.js';
+
+const debugLogger = createDebugLogger('HOSTED_DELIVERABLE_PUBLISHER');
+
+export const DEFAULT_HOSTED_DELIVERABLE_MAX_CONTENT_BYTES = 32 * 1024 * 1024;
+export const HOSTED_DELIVERABLE_CHUNK_BYTES =
+  MANAGED_DELIVERABLE_MAX_CHUNK_BYTES;
+export const HOSTED_DELIVERABLE_MAX_ARTIFACTS = 20;
+
+const RECORD_ARTIFACT_KINDS = new Set([
+  'file',
+  'link',
+  'html',
+  'image',
+  'video',
+  'audio',
+  'pdf',
+  'notebook',
+  'document',
+  'other',
+]);
+const RECORD_ARTIFACT_STORAGES = new Set([
+  'workspace',
+  'external_url',
+  'managed',
+]);
+const RECORD_ARTIFACT_ALLOWED_KEYS = new Set([
+  'title',
+  'kind',
+  'storage',
+  'description',
+  'workspacePath',
+  'managedId',
+  'url',
+  'mimeType',
+  'sizeBytes',
+  'metadata',
+]);
+
+export function isHostedRecordArtifactEnabled(explicit?: boolean): boolean {
+  if (explicit !== undefined) return explicit;
+  return process.env['QWEN_MANAGED_AGENT_RECORD_ARTIFACT_ENABLED'] === 'true';
+}
+
+export function hostedDeliverableMaxContentBytes(explicit?: number): number {
+  if (
+    typeof explicit === 'number' &&
+    Number.isSafeInteger(explicit) &&
+    explicit > 0
+  ) {
+    return explicit;
+  }
+  const raw = process.env['QWEN_MANAGED_AGENT_DELIVERABLE_MAX_CONTENT_BYTES'];
+  if (raw) {
+    const parsed = Number(raw);
+    if (Number.isSafeInteger(parsed) && parsed > 0) {
+      return parsed;
+    }
+  }
+  return DEFAULT_HOSTED_DELIVERABLE_MAX_CONTENT_BYTES;
+}
+
+export const HOSTED_RECORD_ARTIFACT_TOOL: FunctionDeclaration = {
+  name: 'record_artifact',
+  description:
+    'Registers a deliverable artifact for this Session so clients can list and download it. Provide exactly one locator: workspacePath (relative to the Session working directory), managedId, or an HTTP/HTTPS url.',
+  parametersJsonSchema: {
+    type: 'object',
+    additionalProperties: false,
+    properties: {
+      title: {
+        type: 'string',
+        description:
+          'Concise display title for the deliverable artifact (up to 200 characters).',
+      },
+      kind: {
+        type: 'string',
+        enum: [
+          'file',
+          'link',
+          'html',
+          'image',
+          'video',
+          'audio',
+          'pdf',
+          'notebook',
+          'document',
+          'other',
+        ],
+        description: 'Best-effort artifact type for client rendering.',
+      },
+      storage: {
+        type: 'string',
+        enum: ['workspace', 'external_url', 'managed'],
+        description:
+          'Storage class. Omit it to infer from the provided locator.',
+      },
+      description: {
+        type: 'string',
+        description: 'Optional short description for the user.',
+      },
+      workspacePath: {
+        type: 'string',
+        description:
+          'Path relative to the saved Session working directory in its remote Workspace.',
+      },
+      managedId: {
+        type: 'string',
+        description:
+          'Opaque identifier for a resource managed by an extension or tool.',
+      },
+      url: {
+        type: 'string',
+        description: 'HTTP or HTTPS URL that the user can open for details.',
+      },
+      mimeType: {
+        type: 'string',
+        description: 'Optional MIME type.',
+      },
+      sizeBytes: {
+        type: 'integer',
+        minimum: 0,
+        description: 'Optional size in bytes.',
+      },
+      metadata: {
+        type: 'object',
+        additionalProperties: {
+          anyOf: [
+            { type: 'string' },
+            { type: 'number' },
+            { type: 'boolean' },
+            { type: 'null' },
+          ],
+        },
+        description: 'Small primitive metadata bag for client display hints.',
+      },
+    },
+    required: ['title'],
+  },
+};
+
+function trimOptionalString(value: unknown): string | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function checkHostedRecordArtifactInput(raw: Record<string, unknown>): {
+  input: Record<string, unknown>;
+  error?: string;
+} {
+  if ('path' in raw && raw['path'] !== undefined) {
+    return {
+      input: { ...raw },
+      error:
+        '"path" is not supported; use "workspacePath" relative to the saved Session working directory.',
+    };
+  }
+  const unknownKey = Object.keys(raw).find(
+    (key) => !RECORD_ARTIFACT_ALLOWED_KEYS.has(key),
+  );
+  if (unknownKey !== undefined) {
+    return {
+      input: { ...raw },
+      error: `Hosted record_artifact received unsupported argument ${JSON.stringify(unknownKey)}.`,
+    };
+  }
+  const title = trimOptionalString(raw['title']);
+  if (
+    !title ||
+    title.length > ARTIFACT_TITLE_MAX_LENGTH ||
+    hasControlCharacter(title) ||
+    hasUnsafeDisplayPayload(title)
+  ) {
+    return {
+      input: { ...raw },
+      error: `Hosted record_artifact requires a safe nonempty title of at most ${ARTIFACT_TITLE_MAX_LENGTH} characters.`,
+    };
+  }
+  const workspacePathRaw = raw['workspacePath'];
+  const managedIdRaw = raw['managedId'];
+  const urlRaw = raw['url'];
+  for (const [field, value] of [
+    ['workspacePath', workspacePathRaw],
+    ['managedId', managedIdRaw],
+    ['url', urlRaw],
+    ['description', raw['description']],
+    ['mimeType', raw['mimeType']],
+    ['kind', raw['kind']],
+    ['storage', raw['storage']],
+  ] as const) {
+    if (value !== undefined && typeof value !== 'string') {
+      return {
+        input: { ...raw },
+        error: `Hosted record_artifact "${field}" must be a string.`,
+      };
+    }
+  }
+
+  let workspacePath: string | undefined;
+  if (typeof workspacePathRaw === 'string' && workspacePathRaw.trim()) {
+    try {
+      workspacePath = normalizeWorkspaceRelativePath(workspacePathRaw.trim());
+    } catch (cause) {
+      if (!(cause instanceof InvalidWorkspaceRelativePathError)) throw cause;
+      return {
+        input: { ...raw },
+        error:
+          'Hosted record_artifact requires workspacePath relative to the saved Session working directory. Absolute paths and ".." traversal are not allowed.',
+      };
+    }
+    if (workspacePath === '.') {
+      return {
+        input: { ...raw },
+        error:
+          'Hosted record_artifact workspacePath must point to a file inside the Session working directory.',
+      };
+    }
+    if (
+      workspacePath.length > ARTIFACT_WORKSPACE_PATH_MAX_LENGTH ||
+      hasControlCharacter(workspacePath) ||
+      hasUnsafeDisplayPayload(workspacePath)
+    ) {
+      return {
+        input: { ...raw },
+        error: `Hosted record_artifact workspacePath exceeds ${ARTIFACT_WORKSPACE_PATH_MAX_LENGTH} characters or contains unsafe characters.`,
+      };
+    }
+  }
+  const managedId = trimOptionalString(managedIdRaw);
+  const url = trimOptionalString(urlRaw);
+  const locators = [workspacePath, managedId, url].filter(Boolean);
+  if (locators.length !== 1) {
+    return {
+      input: { ...raw },
+      error:
+        'Hosted record_artifact requires exactly one of "workspacePath", "managedId", or "url".',
+    };
+  }
+  if (url !== undefined) {
+    if (url.length > 2048 || hasControlCharacter(url)) {
+      return {
+        input: { ...raw },
+        error: 'Hosted record_artifact "url" is invalid.',
+      };
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(url);
+    } catch {
+      return {
+        input: { ...raw },
+        error:
+          'Hosted record_artifact "url" must be a valid HTTP or HTTPS URL.',
+      };
+    }
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') ||
+      parsed.username ||
+      parsed.password
+    ) {
+      return {
+        input: { ...raw },
+        error:
+          'Hosted record_artifact "url" must be an HTTP or HTTPS URL without credentials.',
+      };
+    }
+  }
+  const inferredStorage = workspacePath
+    ? 'workspace'
+    : url
+      ? 'external_url'
+      : 'managed';
+  const storage = trimOptionalString(raw['storage']);
+  if (storage !== undefined) {
+    if (!RECORD_ARTIFACT_STORAGES.has(storage)) {
+      return {
+        input: { ...raw },
+        error:
+          'Hosted record_artifact "storage" must be workspace, external_url, or managed.',
+      };
+    }
+    if (storage !== inferredStorage) {
+      return {
+        input: { ...raw },
+        error: `Hosted record_artifact "storage" must be "${inferredStorage}" for the provided locator.`,
+      };
+    }
+  }
+  const kind = trimOptionalString(raw['kind']);
+  if (kind !== undefined && !RECORD_ARTIFACT_KINDS.has(kind)) {
+    return {
+      input: { ...raw },
+      error: 'Hosted record_artifact "kind" must be a supported artifact kind.',
+    };
+  }
+  const description = trimOptionalString(raw['description']);
+  if (description !== undefined && description.length > 1000) {
+    return {
+      input: { ...raw },
+      error:
+        'Hosted record_artifact "description" must be at most 1000 characters.',
+    };
+  }
+  const mimeType = trimOptionalString(raw['mimeType']);
+  if (mimeType !== undefined && mimeType.length > 120) {
+    return {
+      input: { ...raw },
+      error:
+        'Hosted record_artifact "mimeType" must be at most 120 characters.',
+    };
+  }
+  const sizeBytes = raw['sizeBytes'];
+  if (
+    sizeBytes !== undefined &&
+    (typeof sizeBytes !== 'number' ||
+      !Number.isSafeInteger(sizeBytes) ||
+      sizeBytes < 0)
+  ) {
+    return {
+      input: { ...raw },
+      error:
+        'Hosted record_artifact "sizeBytes" must be a non-negative integer.',
+    };
+  }
+  const metadata = raw['metadata'];
+  if (metadata !== undefined) {
+    if (
+      !metadata ||
+      typeof metadata !== 'object' ||
+      Array.isArray(metadata) ||
+      Object.values(metadata).some(
+        (value) =>
+          value !== null &&
+          typeof value !== 'string' &&
+          typeof value !== 'boolean' &&
+          !(typeof value === 'number' && Number.isFinite(value)),
+      )
+    ) {
+      return {
+        input: { ...raw },
+        error:
+          'Hosted record_artifact "metadata" must be an object of primitive values.',
+      };
+    }
+  }
+  const input: Record<string, unknown> = {
+    title,
+    ...(kind !== undefined ? { kind } : {}),
+    ...(storage !== undefined ? { storage } : {}),
+    ...(description !== undefined ? { description } : {}),
+    ...(workspacePath !== undefined ? { workspacePath } : {}),
+    ...(managedId !== undefined ? { managedId } : {}),
+    ...(url !== undefined ? { url } : {}),
+    ...(mimeType !== undefined ? { mimeType } : {}),
+    ...(sizeBytes !== undefined ? { sizeBytes } : {}),
+    ...(metadata !== undefined ? { metadata } : {}),
+  };
+  return { input };
+}
+
+export interface HostedDeliverablePublishContext {
+  readonly promptId: string;
+  readonly toolCallId: string;
+  readonly toolName: string;
+  readonly source: 'tool' | 'hook';
+  readonly hookEventName?: string;
+}
+
+export type HostedDeliverableChunkReader = (
+  input: Omit<DeliverableFileChunkOperation, 'kind'>,
+) => Promise<DeliverableFileChunkResult>;
+
+function inferArtifactStorage(artifact: ToolArtifact): string | undefined {
+  if (artifact.storage) return artifact.storage;
+  if (trimOptionalString(artifact.workspacePath)) return 'workspace';
+  if (trimOptionalString(artifact.url)) return 'external_url';
+  if (trimOptionalString(artifact.managedId)) return 'managed';
+  return undefined;
+}
+
+export class HostedDeliverablePublisher {
+  private readonly maxContentBytes: number;
+
+  constructor(
+    private readonly store: ManagedDeliverableStoreClient,
+    private readonly readChunk?: HostedDeliverableChunkReader,
+    maxContentBytes?: number,
+  ) {
+    this.maxContentBytes = hostedDeliverableMaxContentBytes(maxContentBytes);
+  }
+
+  /**
+   * Best-effort publication of tool or hook deliverable artifacts to the
+   * Managed Session Store. Failures are logged and never interrupt tool
+   * execution or turn completion.
+   */
+  async publish(
+    context: HostedDeliverablePublishContext,
+    rawArtifacts: readonly unknown[],
+    signal?: AbortSignal,
+  ): Promise<void> {
+    if (signal?.aborted || rawArtifacts.length === 0) return;
+    const artifacts: ToolArtifact[] = [];
+    for (const candidate of rawArtifacts) {
+      if (artifacts.length >= HOSTED_DELIVERABLE_MAX_ARTIFACTS) break;
+      if (isToolArtifactLike(candidate) && candidate.title.trim().length > 0) {
+        artifacts.push(candidate);
+      }
+    }
+    if (artifacts.length === 0) return;
+
+    for (const artifact of artifacts) {
+      if (signal?.aborted) break;
+      try {
+        await this.publishOne(context, artifact, signal);
+      } catch (cause) {
+        debugLogger.warn('Failed to publish hosted deliverable artifact', {
+          toolName: context.toolName,
+          toolCallId: context.toolCallId,
+          source: context.source,
+          title: artifact.title,
+          error: cause instanceof Error ? cause.message : String(cause),
+        });
+      }
+    }
+  }
+
+  private async publishOne(
+    context: HostedDeliverablePublishContext,
+    artifact: ToolArtifact,
+    signal?: AbortSignal,
+  ): Promise<void> {
+    const storage = inferArtifactStorage(artifact);
+    if (!storage) return;
+    let normalizedWorkspacePath: string | undefined;
+    if (artifact.workspacePath && artifact.workspacePath.trim()) {
+      try {
+        const candidate = normalizeWorkspaceRelativePath(
+          artifact.workspacePath.trim().replaceAll('\\', '/'),
+        );
+        if (candidate === '.') return;
+        normalizedWorkspacePath = candidate;
+      } catch (cause) {
+        if (!(cause instanceof InvalidWorkspaceRelativePathError)) throw cause;
+        return;
+      }
+    }
+    const baseItem: ManagedDeliverableRecordItem = {
+      title: artifact.title.trim(),
+      ...(artifact.kind ? { kind: artifact.kind } : {}),
+      storage,
+      source: context.source,
+      ...(artifact.description ? { description: artifact.description } : {}),
+      ...(normalizedWorkspacePath
+        ? { workspacePath: normalizedWorkspacePath }
+        : {}),
+      ...(artifact.managedId ? { managedId: artifact.managedId.trim() } : {}),
+      ...(artifact.url ? { url: artifact.url.trim() } : {}),
+      ...(artifact.mimeType ? { mimeType: artifact.mimeType.trim() } : {}),
+      ...(artifact.sizeBytes !== undefined
+        ? { sizeBytes: artifact.sizeBytes }
+        : {}),
+      ...(artifact.metadata ? { metadata: artifact.metadata } : {}),
+      toolName: context.toolName,
+      toolCallId: context.toolCallId,
+      ...(context.hookEventName
+        ? { hookEventName: context.hookEventName }
+        : {}),
+      ...(artifact.updateOnly === true ? { updateOnly: true } : {}),
+    };
+
+    if (storage !== 'workspace' || !baseItem.workspacePath || !this.readChunk) {
+      await this.store.recordDeliverables({
+        promptId: context.promptId,
+        deliverables: [baseItem],
+      });
+      return;
+    }
+
+    const first = await this.readChunk({
+      path: baseItem.workspacePath,
+      offset: 0,
+      maxBytes: Math.min(HOSTED_DELIVERABLE_CHUNK_BYTES, this.maxContentBytes),
+      maxTotalBytes: this.maxContentBytes,
+    });
+
+    if (first.status === 'oversized') {
+      await this.store.recordDeliverables({
+        promptId: context.promptId,
+        deliverables: [
+          {
+            ...baseItem,
+            workspacePath: first.workspacePath,
+            sizeBytes: first.sizeBytes,
+            contentStatus: 'oversized',
+          },
+        ],
+      });
+      return;
+    }
+
+    if (first.status === 'outside_workspace') {
+      return;
+    }
+
+    if (first.status !== 'ok') {
+      await this.store.recordDeliverables({
+        promptId: context.promptId,
+        deliverables: [
+          {
+            ...baseItem,
+            contentStatus: 'unavailable',
+          },
+        ],
+      });
+      return;
+    }
+
+    const effectiveMimeType = baseItem.mimeType ?? first.mimeType;
+    const recorded = await this.store.recordDeliverables({
+      promptId: context.promptId,
+      deliverables: [
+        {
+          ...baseItem,
+          workspacePath: first.workspacePath,
+          sizeBytes: first.sizeBytes,
+          ...(effectiveMimeType ? { mimeType: effectiveMimeType } : {}),
+        },
+      ],
+    });
+    const saved = recorded.deliverables[0];
+    if (!saved) {
+      // updateOnly=true for an untracked file creates no deliverable row.
+      return;
+    }
+
+    try {
+      if (first.eof) {
+        const bytes = Buffer.from(first.bytesBase64, 'base64');
+        const digest = createHash('sha256').update(bytes).digest('hex');
+        if (saved.content_status === 'available' && saved.sha256 === digest) {
+          return;
+        }
+        await this.store.uploadDeliverableContent({
+          deliverableId: saved.id,
+          body: bytes,
+          expectedRevision: saved.revision,
+          sha256: digest,
+          mimeType: effectiveMimeType,
+          signal,
+        });
+        return;
+      }
+
+      const stream = this.createChunkStream(first, signal);
+      await this.store.uploadDeliverableContent({
+        deliverableId: saved.id,
+        body: stream,
+        expectedRevision: saved.revision,
+        mimeType: effectiveMimeType,
+        signal,
+      });
+    } catch (cause) {
+      if (cause instanceof ManagedSessionStoreHttpError) {
+        if (cause.status === 413) {
+          await this.store.recordDeliverables({
+            promptId: context.promptId,
+            deliverables: [
+              {
+                ...baseItem,
+                workspacePath: first.workspacePath,
+                sizeBytes: first.sizeBytes,
+                ...(effectiveMimeType ? { mimeType: effectiveMimeType } : {}),
+                contentStatus: 'oversized',
+              },
+            ],
+          });
+          return;
+        }
+        if (cause.status === 501) {
+          // Deployment has no deliverable object store configured; keep
+          // metadata intact without failing the tool call.
+          return;
+        }
+      }
+      throw cause;
+    }
+  }
+
+  private createChunkStream(
+    first: Extract<DeliverableFileChunkResult, { status: 'ok' }>,
+    signal?: AbortSignal,
+  ): ReadableStream<Uint8Array> {
+    const readChunk = this.readChunk!;
+    const maxContentBytes = this.maxContentBytes;
+    let firstSent = false;
+    let offset = 0;
+
+    return new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        if (signal?.aborted) {
+          controller.error(new Error('Deliverable upload aborted.'));
+          return;
+        }
+        if (!firstSent) {
+          firstSent = true;
+          const chunk = Buffer.from(first.bytesBase64, 'base64');
+          offset = chunk.byteLength;
+          if (chunk.byteLength > 0) {
+            controller.enqueue(chunk);
+          }
+          if (first.eof) {
+            controller.close();
+          }
+          return;
+        }
+        const next = await readChunk({
+          path: first.workspacePath,
+          offset,
+          maxBytes: HOSTED_DELIVERABLE_CHUNK_BYTES,
+          maxTotalBytes: maxContentBytes,
+          expectedFingerprint: first.fingerprint,
+        });
+        if (next.status !== 'ok') {
+          controller.error(
+            new Error(
+              `Workspace deliverable changed during upload (${next.status}).`,
+            ),
+          );
+          return;
+        }
+        const chunk = Buffer.from(next.bytesBase64, 'base64');
+        if (chunk.byteLength === 0 && !next.eof) {
+          controller.error(
+            new Error('Workspace deliverable stream returned an empty chunk.'),
+          );
+          return;
+        }
+        offset += chunk.byteLength;
+        if (chunk.byteLength > 0) {
+          controller.enqueue(chunk);
+        }
+        if (next.eof) {
+          controller.close();
+        }
+      },
+    });
+  }
+}
