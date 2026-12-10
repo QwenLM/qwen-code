@@ -36,6 +36,10 @@ import type {
 import { ExtensionStore } from './extension-store.js';
 import { ExtensionPreferencesStore } from './extensionPreferences.js';
 import {
+  readWorkspaceExtensionsManifest,
+  writeWorkspaceExtensionsManifest,
+} from './workspace-extension-manifest.js';
+import {
   AGENT_PLUGIN_MCP_SCHEMA,
   AGENT_PLUGIN_SCHEMA,
 } from './agent-plugins-v1/index.js';
@@ -1386,6 +1390,39 @@ describe('extension tests', () => {
       await manager.disposePreparedExtension(prepared);
       await manager.disposePreparedExtension(prepared);
       expect(events).toEqual(lifecycle('installExtension'));
+    });
+
+    it('reports the post-adoption store generation for a workspace declaration install', async () => {
+      mockDownloadFromNpmRegistry.mockImplementation(
+        writesTo(extracted('declared-extension', '1.0.0'), {
+          version: '1.0.0',
+          type: 'npm',
+        }),
+      );
+      const { manager } = await ready();
+
+      const prepared = await prepare(
+        manager,
+        { type: 'npm', source: 'declared-extension' },
+        {
+          initialActivation: {
+            scope: 'workspace',
+            workspacePath: tempWorkspaceDir,
+            versioned: true,
+            declarationOwned: true,
+          },
+        },
+      );
+      const committed = await manager.commitPreparedExtension(prepared);
+
+      const authoritative = await manager.getExtensionStoreSnapshot();
+      const policy = authoritative.extensions[committed.identity.id];
+      expect(committed.generation).toBe(authoritative.generation);
+      expect(policy?.declarationOwned).toBe(true);
+      expect(
+        policy?.workspaceOverrides[fs.realpathSync.native(tempWorkspaceDir)],
+      ).toBeUndefined();
+      await manager.disposePreparedExtension(prepared);
     });
 
     it('reads an uploaded archive from a local path without persisting that path', async () => {
@@ -3291,6 +3328,71 @@ describe('extension tests', () => {
         effective: 'enabled',
         source: 'default',
       });
+    });
+
+    it('removes a declared extension on batch inherit instead of disabling it', async () => {
+      const declaredName = 'declared-extension';
+      await writeWorkspaceExtensionsManifest(tempWorkspaceDir, {
+        version: 1,
+        extensions: {
+          [declaredName]: {
+            source: {
+              type: 'npm',
+              source: '@acme/declared-extension',
+              releaseTag: '9.9.9',
+            },
+            versionKey: 'npm:default:declared-extension@9.9.9',
+            enabled: true,
+          },
+        },
+      });
+      const { manager } = await ready();
+
+      const snapshot = await manager.setExtensionWorkspaceActivations(
+        [declaredName],
+        tempWorkspaceDir,
+        'inherit',
+      );
+
+      expect(snapshot.updated).toBe(true);
+      expect(
+        readWorkspaceExtensionsManifest(tempWorkspaceDir).manifest?.extensions[
+          declaredName
+        ],
+      ).toBeUndefined();
+    });
+
+    it('leaves the declaration unchanged when a mixed batch has an invalid store-backed name', async () => {
+      const declaredName = 'declared-extension';
+      await writeWorkspaceExtensionsManifest(tempWorkspaceDir, {
+        version: 1,
+        extensions: {
+          [declaredName]: {
+            source: {
+              type: 'npm',
+              source: '@acme/declared-extension',
+              releaseTag: '9.9.9',
+            },
+            versionKey: 'npm:default:declared-extension@9.9.9',
+            enabled: true,
+          },
+        },
+      });
+      const { manager } = await ready();
+
+      await expect(
+        manager.setExtensionWorkspaceActivations(
+          [declaredName, 'invalid/name'],
+          tempWorkspaceDir,
+          'disabled',
+        ),
+      ).rejects.toThrow(/Invalid extension name/);
+
+      expect(
+        readWorkspaceExtensionsManifest(tempWorkspaceDir).manifest?.extensions[
+          declaredName
+        ],
+      ).toMatchObject({ enabled: true });
     });
 
     it('updates loaded and declared extensions with one generation and refresh', async () => {
