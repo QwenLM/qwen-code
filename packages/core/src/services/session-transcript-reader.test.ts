@@ -13026,7 +13026,15 @@ describe('Rust transcript index dual-track parity and fallback', () => {
       });
       await fs.appendFile(filePath, `${u2}\n`, 'utf8');
       clearSessionTranscriptIndexCacheEntriesForTest();
-      await reader.readPage(sid, { limit: 10 });
+      const extendedPage = await reader.readPage(sid, { limit: 10 });
+      // Pin the extension's content, not just a non-empty page: a boundary slip
+      // in reconstructPrefixChunkStateFromDigest would drop or duplicate a delta
+      // record while the build still reports `incremental`.
+      expect(extendedPage.records.map((r) => r.uuid)).toEqual([
+        'c-u1',
+        'c-a1',
+        'c-u2',
+      ]);
 
       // 3) getLastUserPromptAt hits index_cache and MUST persist .prompt-time.json
       // with prefixChunkDigest even though prefixSha256 is empty.
