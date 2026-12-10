@@ -28,7 +28,7 @@ import {
 import type { ParsedSessionRestoreFields } from './restore-request-fields.js';
 import { parseClientIdHeader } from '../server/request-helpers.js';
 
-export function parseHistoryPageSize(
+function parseHistoryPageSize(
   body: Record<string, unknown>,
   res: Response,
 ): number | undefined | null {
