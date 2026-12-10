@@ -56,6 +56,7 @@ import {
   verifyWorkerTlsTrust,
   waitForRuntimeStartingForShutdown,
 } from './run-qwen-serve.js';
+import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { countSseStream } from './sse-occupancy.js';
 import { isBrowserAutomationMcpAvailable } from './cdp-mcp-command.js';
 import * as nativeDirectoryPicker from './native-directory-picker.js';
@@ -142,6 +143,7 @@ import type { WorkspaceFileSystemFactory } from './fs/workspace-file-system.js';
 import { ConversationWorkspace } from './conversations/conversation-workspace.js';
 import type { WorkspaceRuntimeProvenance } from './managed-scratch-workspace.js';
 import * as scheduledTaskKeepalive from './scheduled-task-keepalive.js';
+import * as daemonHousekeeping from './daemon-housekeeping.js';
 import { createDaemonUpdateRestarter } from './daemon-update-restart.js';
 
 const originalTestRuntimeDir = process.env['QWEN_RUNTIME_DIR'];
@@ -7435,6 +7437,74 @@ exec ${JSON.stringify(realGit)} "$@"
       await handle.close();
     }
   });
+
+  it('triggers detached-session reclamation from the 5s metrics sampler in observe mode but not off mode', async () => {
+    tmpDir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'qws-mp-')));
+    const baseMem = process.memoryUsage();
+    vi.spyOn(process, 'memoryUsage').mockReturnValue({
+      ...baseMem,
+      rss: 1024 * 1024 * 1024 * 1024,
+      heapUsed: baseMem.heapUsed,
+    });
+    vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
+    try {
+      const observeRelease = vi.fn(async () => {});
+      const observeBridge = {
+        ...makeRuntimeBridge(),
+        releaseDetachedRetainedSessions: observeRelease,
+      };
+      const observeHandle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace: tmpDir,
+          maxSessions: 1,
+          memoryPressureMode: 'observe',
+          serveWebShell: false,
+        },
+        {
+          bridge: observeBridge,
+          daemonLogBaseDir: path.join(tmpDir, 'debug-observe'),
+        },
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(observeRelease).toHaveBeenCalled();
+      } finally {
+        await observeHandle.close();
+      }
+
+      const offRelease = vi.fn(async () => {});
+      const offBridge = {
+        ...makeRuntimeBridge(),
+        releaseDetachedRetainedSessions: offRelease,
+      };
+      const offHandle = await runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace: tmpDir,
+          maxSessions: 1,
+          memoryPressureMode: 'off',
+          serveWebShell: false,
+        },
+        {
+          bridge: offBridge,
+          daemonLogBaseDir: path.join(tmpDir, 'debug-off'),
+        },
+      );
+      try {
+        await vi.advanceTimersByTimeAsync(5_000);
+        expect(offRelease).not.toHaveBeenCalled();
+      } finally {
+        await offHandle.close();
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 });
 
 describe('runQwenServe paired execution engines', () => {
@@ -7981,6 +8051,52 @@ describe('runQwenServe deployment profiles', () => {
       fs.rmSync(workspace, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    { hosted: false, expectedCalls: 1 },
+    { hosted: true, expectedCalls: 0 },
+  ])(
+    'attaches daemon housekeeping only to ordinary serve profiles (Hosted: $hosted)',
+    async ({ hosted, expectedCalls }) => {
+      const workspace = fs.realpathSync(
+        fs.mkdtempSync(path.join(os.tmpdir(), 'qws-housekeeping-profile-')),
+      );
+      const attach = vi.spyOn(
+        daemonHousekeeping,
+        'attachServeDaemonHousekeeping',
+      );
+      let handle: RunHandle | undefined;
+      try {
+        handle = await runQwenServe(
+          {
+            port: 0,
+            hostname: '127.0.0.1',
+            mode: 'http-bridge',
+            workspace,
+            serveWebShell: false,
+            ...(hosted
+              ? {
+                  profile: 'hosted-harness' as const,
+                  token: 'hosted-secret',
+                  hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
+                  managedRuntimeBrokerUrl: 'https://broker.internal',
+                  managedRuntimeBrokerToken: 'broker-secret',
+                }
+              : {}),
+          },
+          {
+            bridge: makeRuntimeBridge(),
+            daemonLogBaseDir: path.join(workspace, 'debug'),
+          },
+        );
+        expect(attach).toHaveBeenCalledTimes(expectedCalls);
+      } finally {
+        await handle?.close();
+        attach.mockRestore();
+        fs.rmSync(workspace, { recursive: true, force: true });
+      }
+    },
+  );
 
   it.each([
     { hosted: false, deferred: false },
@@ -15769,7 +15885,7 @@ describe('runQwenServe runtime startup failures', () => {
           writerIdleTimeoutMs: 60_000,
           channelIdleTimeoutMs: 0,
           sessionIdleTimeoutMs: 1_800_000,
-          sessionPromptSettledCloseGraceMs: 0,
+          sessionPromptSettledCloseGraceMs: 90_000,
           acpConnectionCap: null,
           memory: expect.objectContaining({ enforced: false }),
         },
@@ -19288,11 +19404,7 @@ describe('runQwenServe channel worker supervisor', () => {
     }
   });
 
-  it.skipIf(
-    !['x64-linux', 'arm64-linux', 'riscv64-linux', 'arm64-darwin'].includes(
-      `${process.arch}-${process.platform}`,
-    ),
-  )(
+  it.skipIf(!inspectSessionScannerHealth().sessionScanShipped)(
     'reports native degradation through the bootstrap daemon status with a disabled control',
     async () => {
       tmpDir = fs.realpathSync(

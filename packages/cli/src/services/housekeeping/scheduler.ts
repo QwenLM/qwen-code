@@ -12,12 +12,8 @@ import {
   getSubagentsRootDir,
   sessionIdContext,
 } from '@qwen-code/qwen-code-core';
-import {
-  cleanupEmptyProjectDirs,
-  DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
-} from '@qwen-code/qwen-code-core/services/project-dir-cleanup.js';
+import { cleanupEmptyProjectDirs } from '@qwen-code/qwen-code-core/services/project-dir-cleanup.js';
 import type { LoadedSettings } from '../../config/settings.js';
-import { isValidSessionId } from '../../config/session-id.js';
 import {
   cleanupOldDebugLogs,
   cleanupOldFileHistoryBackups,
@@ -27,14 +23,15 @@ import {
 import { runThrottledOnce } from '@qwen-code/serve/support/utils/housekeeping/throttledOnce.js';
 import {
   FILE_HISTORY_MARKER,
-  PSEUDO_DEBUG_SESSION_STEMS,
   RECURRING_INTERVAL_MS,
   STARTUP_DELAY_CATCHUP_MS,
   STARTUP_DELAY_MS,
   getDebugLogsMarkerPath,
+  getEmptyProjectsCutoffDate,
   getEmptyProjectsMarkerPath,
   getOpenAILogsMarkerPath,
   getSubagentMarkerPath,
+  isHousekeepingDebugLogSessionStem,
   needsCatchUp,
   resolveOpenAILogCleanupTarget,
   runOpenAILogCleanup,
@@ -414,8 +411,7 @@ async function runHousekeeping(
       const r = await cleanupOldDebugLogs({
         cutoffDate: cutoff,
         excludeSessionIds: new Set([currentSessionId]),
-        isValidSessionId: (v) =>
-          isValidSessionId(v) || PSEUDO_DEBUG_SESSION_STEMS.has(v),
+        isValidSessionId: isHousekeepingDebugLogSessionStem,
       });
       debugLogger.debug(`debug-logs: removed=${r.removed} errors=${r.errors}`);
     },
@@ -470,12 +466,7 @@ async function runHousekeeping(
     qwenDir,
     projectsDir,
   );
-  const emptyProjectCutoff = new Date(
-    Math.max(
-      cutoff.getTime(),
-      Date.now() - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
-    ),
-  );
+  const emptyProjectCutoff = getEmptyProjectsCutoffDate(days);
   const excludeProjectDirs = projectDir ? [projectDir] : [];
   const excludeProjectRoots = [
     ...new Set(

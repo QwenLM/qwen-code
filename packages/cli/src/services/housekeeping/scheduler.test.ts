@@ -90,6 +90,8 @@ describe('_needsCatchUpForTesting', () => {
 
   it('returns false when marker mtime is within threshold', async () => {
     fs.writeFileSync(markerPath, '');
+    const fresh = new Date(Date.now());
+    fs.utimesSync(markerPath, fresh, fresh);
     expect(await _needsCatchUpForTesting(markerPath)).toBe(false);
   });
 

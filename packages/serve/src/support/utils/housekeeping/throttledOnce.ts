@@ -79,7 +79,8 @@ export async function runThrottledOnce(
     // best-effort semantics — losers just skip and retry next cycle.
     try {
       const s = await stat(opts.lockPath);
-      if (Date.now() - s.mtimeMs > staleLockMs) {
+      const age = Date.now() - s.mtimeMs;
+      if (Math.abs(age) > staleLockMs) {
         await unlink(opts.lockPath).catch(() => {});
         acquired = await tryAcquire(opts.lockPath);
       }
@@ -142,9 +143,11 @@ async function markerFreshForMs(
   try {
     const s = await stat(markerPath);
     const age = Date.now() - s.mtimeMs;
-    if (age < minIntervalMs) {
+    if (age < 0 && -age > minIntervalMs) return undefined;
+    const effectiveAge = Math.max(age, 0);
+    if (effectiveAge < minIntervalMs) {
       debugLogger.debug(`${name}: skipping, ran ${age}ms ago`);
-      return minIntervalMs - age;
+      return minIntervalMs - effectiveAge;
     }
   } catch {
     // marker missing — treat as not fresh.

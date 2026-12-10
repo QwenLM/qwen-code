@@ -41,6 +41,8 @@ export interface CleanupEmptyProjectDirsOptions {
    * `getProjectKey`) must never be removed.
    */
   excludeProjectRoots?: Iterable<string>;
+  /** Stop before any more project-directory inspection or removal. */
+  signal?: AbortSignal;
 }
 
 export interface EmptyProjectDirCleanupResult {
@@ -387,6 +389,7 @@ export async function cleanupEmptyProjectDirs(
   const resolvedProjectsDir = path.resolve(
     options.projectsDir ?? Storage.getProjectsDir(),
   );
+  if (options.signal?.aborted) return result;
 
   let dirHandle: Awaited<ReturnType<typeof fs.opendir>>;
   try {
@@ -436,6 +439,7 @@ export async function cleanupEmptyProjectDirs(
 
   const worker = async (): Promise<void> => {
     while (cursor < entries.length) {
+      if (options.signal?.aborted) return;
       const entry = entries[cursor++]!;
       result.scanned++;
 
@@ -453,6 +457,7 @@ export async function cleanupEmptyProjectDirs(
         projectDir,
         effectiveCutoffMs,
       );
+      if (options.signal?.aborted) return;
 
       if (inspected.kind === 'error') {
         result.errors++;
@@ -480,6 +485,7 @@ export async function cleanupEmptyProjectDirs(
 
   const workerCount = Math.min(SWEEP_CONCURRENCY, entries.length);
   await Promise.all(Array.from({ length: workerCount }, () => worker()));
+  if (options.signal?.aborted) return result;
 
   // Reaching the end of the listing completes the pass even if individual
   // entries returned errors (e.g. a persistent EACCES dir on a shared $HOME)

@@ -4,16 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { realpathSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { sessionIdContext } from '@qwen-code/qwen-code-core/utils/sessionIdContext.js';
 import { getSubagentsRootDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
-import {
-  cleanupEmptyProjectDirs,
-  DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
-} from '@qwen-code/qwen-code-core/services/project-dir-cleanup.js';
-import { isValidSessionId } from '@qwen-code/serve/support/config/session-id.js';
+import { cleanupEmptyProjectDirs } from '@qwen-code/qwen-code-core/services/project-dir-cleanup.js';
 import {
   cleanupOldDebugLogs,
   cleanupOldFileHistoryBackups,
@@ -23,14 +20,15 @@ import {
 import { runThrottledOnce } from '@qwen-code/serve/support/utils/housekeeping/throttledOnce.js';
 import {
   FILE_HISTORY_MARKER,
-  PSEUDO_DEBUG_SESSION_STEMS,
   RECURRING_INTERVAL_MS,
   STARTUP_DELAY_CATCHUP_MS,
   STARTUP_DELAY_MS,
   getDebugLogsMarkerPath,
+  getEmptyProjectsCutoffDate,
   getEmptyProjectsMarkerPath,
   getOpenAILogsMarkerPath,
   getSubagentMarkerPath,
+  isHousekeepingDebugLogSessionStem,
   needsCatchUp,
   resolveOpenAILogCleanupTarget,
   runOpenAILogCleanup,
@@ -54,7 +52,11 @@ export interface DaemonHousekeepingOptions {
   readonly getWorkspaces: () => readonly DaemonHousekeepingWorkspace[];
   readonly loadSettings: (
     workspaceCwd: string,
-    options: { workspaceTrusted: boolean; skipLoadEnvironment: boolean },
+    options: {
+      workspaceTrusted: boolean;
+      skipLoadEnvironment: boolean;
+      skipWorkspaceSettings?: boolean;
+    },
   ) => LoadedSettings;
 }
 
@@ -77,11 +79,13 @@ function safeLoadSettings(
   loadSettings: DaemonHousekeepingOptions['loadSettings'],
   workspaceCwd: string,
   workspaceTrusted: boolean,
+  skipWorkspaceSettings = false,
 ): LoadedSettings | undefined {
   try {
     return loadSettings(workspaceCwd, {
       workspaceTrusted,
       skipLoadEnvironment: true,
+      skipWorkspaceSettings,
     });
   } catch (err) {
     debugLogger.error(
@@ -97,7 +101,12 @@ function collectRuntimeGroups(
 ): Map<string, RuntimeBaseGroup> {
   const groups = new Map<string, RuntimeBaseGroup>();
   for (const ws of workspaces) {
-    const runtimeBaseDir = resolve(ws.sessionRuntimeBaseDir);
+    let runtimeBaseDir = resolve(ws.sessionRuntimeBaseDir);
+    try {
+      runtimeBaseDir = realpathSync.native(runtimeBaseDir);
+    } catch {
+      // A missing root has nothing to reclaim yet; its path remains scoped.
+    }
     let group = groups.get(runtimeBaseDir);
     if (!group) {
       group = {
@@ -159,6 +168,7 @@ async function getDaemonFirstPassDelay(
       options.loadSettings,
       ws.workspaceCwd,
       ws.trusted,
+      !ws.trusted,
     );
     if (!wsSettings) continue;
     const target = resolveOpenAILogCleanupTarget(wsSettings, ws.workspaceCwd);
@@ -192,9 +202,11 @@ export async function runDaemonHousekeepingPass(
     options.loadSettings,
     workspaces[0]!.workspaceCwd,
     false,
+    true,
   );
+  if (!globalSettings) return;
   const globalDays =
-    globalSettings?.merged.general?.cleanupPeriodDays ??
+    globalSettings.merged.general?.cleanupPeriodDays ??
     DEFAULT_CLEANUP_PERIOD_DAYS;
   const globalCutoff = getCutoffDate(globalDays);
 
@@ -236,8 +248,7 @@ export async function runDaemonHousekeepingPass(
             const r = await cleanupOldDebugLogs({
               cutoffDate: globalCutoff,
               excludeSessionIds: liveSessionIds,
-              isValidSessionId: (v) =>
-                isValidSessionId(v) || PSEUDO_DEBUG_SESSION_STEMS.has(v),
+              isValidSessionId: isHousekeepingDebugLogSessionStem,
               signal,
             });
             debugLogger.debug(
@@ -253,12 +264,7 @@ export async function runDaemonHousekeepingPass(
           qwenDir,
           projectsDir,
         );
-        const emptyProjectCutoff = new Date(
-          Math.max(
-            globalCutoff.getTime(),
-            Date.now() - DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
-          ),
-        );
+        const emptyProjectCutoff = getEmptyProjectsCutoffDate(globalDays);
         await runThrottledOnce(
           {
             name: 'empty-projects-cleanup',
@@ -271,6 +277,7 @@ export async function runDaemonHousekeepingPass(
               cutoffDate: emptyProjectCutoff,
               excludeProjectDirs: [...group.projectDirs],
               excludeProjectRoots: [...group.projectRoots],
+              signal,
             });
             debugLogger.debug(
               `daemon empty-projects (${projectsDir}): scanned=${r.scanned} removed=${r.removed} skipped=${r.skipped} errors=${r.errors} completed=${r.completed}`,
@@ -287,7 +294,12 @@ export async function runDaemonHousekeepingPass(
 
   for (const ws of workspaces) {
     if (signal.aborted) return;
-    const runtimeBaseDir = resolve(ws.sessionRuntimeBaseDir);
+    let runtimeBaseDir = resolve(ws.sessionRuntimeBaseDir);
+    try {
+      runtimeBaseDir = realpathSync.native(runtimeBaseDir);
+    } catch {
+      // A missing root has nothing to reclaim yet; its path remains scoped.
+    }
     const projectDir = new Storage(
       ws.workspaceCwd,
       runtimeBaseDir,
@@ -296,9 +308,11 @@ export async function runDaemonHousekeepingPass(
       options.loadSettings,
       ws.workspaceCwd,
       ws.trusted,
+      !ws.trusted,
     );
 
-    const wsDays = wsSettings?.merged.general?.cleanupPeriodDays ?? globalDays;
+    if (!wsSettings) continue;
+    const wsDays = wsSettings.merged.general?.cleanupPeriodDays ?? globalDays;
     const wsCutoff = getCutoffDate(wsDays);
     const existingSubagent = subagentTargets.get(projectDir);
     if (
@@ -446,12 +460,12 @@ export function startDaemonHousekeeping(
 export function attachServeDaemonHousekeeping(
   app: { locals?: Record<string, unknown> },
   serveAppLifecycle: Pick<ServeAppLifecycleController, 'addAppDrain'>,
-  workspaceRegistry: Pick<WorkspaceRegistry, 'list'>,
+  workspaceRegistry: Pick<WorkspaceRegistry, 'listManaged'>,
   loadSettings: DaemonHousekeepingOptions['loadSettings'],
 ): DaemonHousekeepingController {
   const controller = startDaemonHousekeeping({
     getWorkspaces: () =>
-      workspaceRegistry.list().map((runtime) => ({
+      workspaceRegistry.listManaged().map((runtime) => ({
         workspaceCwd: runtime.workspaceCwd,
         trusted: runtime.trusted,
         sessionRuntimeBaseDir: runtime.sessionRuntimeBaseDir,

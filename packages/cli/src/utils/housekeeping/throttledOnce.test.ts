@@ -11,6 +11,7 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import type { FileHandle } from 'node:fs/promises';
 import { runThrottledOnce } from './throttledOnce.js';
+import { needsCatchUp } from '@qwen-code/serve/support/utils/housekeeping/shared.js';
 
 vi.mock('node:fs/promises', { spy: true });
 
@@ -259,5 +260,70 @@ describe('runThrottledOnce', () => {
       ),
     ).rejects.toMatchObject({ code: 'ENOENT' });
     expect(task).not.toHaveBeenCalled();
+  });
+});
+
+describe('runThrottledOnce future timestamps', () => {
+  let tempDir: string;
+  let marker: string;
+  let lock: string;
+
+  beforeEach(() => {
+    tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-future-marker-'));
+    marker = path.join(tempDir, '.marker');
+    lock = path.join(tempDir, '.marker.lock');
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(tempDir, { recursive: true, force: true });
+  });
+
+  it('runs through a future marker and requests a catch-up pass', async () => {
+    fs.writeFileSync(marker, '');
+    const future = new Date(Date.now() + 365 * 24 * MS_PER_HOUR);
+    fs.utimesSync(marker, future, future);
+    expect(await needsCatchUp(marker)).toBe(true);
+    const result = await runThrottledOnce(
+      { name: 'future', markerPath: marker, lockPath: lock },
+      async () => {},
+    );
+    expect(result.status).toBe('completed');
+  });
+
+  it('takes over a future lock left at an unsafe wall-clock timestamp', async () => {
+    fs.writeFileSync(lock, '');
+    const future = new Date(Date.now() + 365 * 24 * MS_PER_HOUR);
+    fs.utimesSync(lock, future, future);
+    const result = await runThrottledOnce(
+      { name: 'future', markerPath: marker, lockPath: lock },
+      async () => {},
+    );
+    expect(result.status).toBe('completed');
+    expect(fs.existsSync(lock)).toBe(false);
+  });
+
+  it('does not steal a live lock merely because the wall clock moved slightly backwards', async () => {
+    fs.writeFileSync(lock, '');
+    const nearFuture = new Date(Date.now() + 60_000);
+    fs.utimesSync(lock, nearFuture, nearFuture);
+    const result = await runThrottledOnce(
+      { name: 'future', markerPath: marker, lockPath: lock },
+      async () => {},
+    );
+    expect(result.status).toBe('locked');
+    expect(fs.existsSync(lock)).toBe(true);
+  });
+
+  it('treats a near-future marker as recent rather than forcing an unsafe sweep', async () => {
+    fs.writeFileSync(marker, '');
+    const nearFuture = new Date(Date.now() + 60_000);
+    fs.utimesSync(marker, nearFuture, nearFuture);
+    const result = await runThrottledOnce(
+      { name: 'future', markerPath: marker, lockPath: lock },
+      async () => {},
+    );
+    expect(result.status).toBe('fresh');
+    expect(await needsCatchUp(marker)).toBe(false);
   });
 });

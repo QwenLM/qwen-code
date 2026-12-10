@@ -24,14 +24,17 @@ import {
   ACTIVE_WORK_HEARTBEAT_META_KEY,
   ACTIVE_WORK_HEARTBEAT_VERSION,
   ACTIVE_WORK_HOLD_CATEGORIES,
+  ACTIVE_WORK_NOTIFICATION_METHOD,
   type AcpSessionBridge,
 } from './bridgeTypes.js';
 import {
+  createCapacityEvictionController,
   DEFAULT_IDLE_EVICTION_MIN_IDLE_MS,
   getIdleEvictionLastActiveAt,
   parseMaxSessions,
   resolveEffectiveIdleEvictionMinIdleMs,
   selectOldestIdleEvictionCandidate,
+  type CapacityEvictionController,
   type IdleEvictionCandidateSnapshot,
 } from './idle-session-eviction.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
@@ -60,6 +63,25 @@ function activeWorkInitializeResponse(): InitializeResponse {
       },
     },
   };
+}
+
+async function sendActiveWorkSnapshot(
+  handle: ReturnType<typeof makeChannel>,
+  seq: number,
+  sessions: Array<{
+    sessionId: string;
+    holds: Array<{ id: string; category: string }>;
+    hasRunningBackgroundTasks?: boolean;
+  }>,
+): Promise<void> {
+  await handle.agentConnection.extNotification(
+    ACTIVE_WORK_NOTIFICATION_METHOD,
+    {
+      v: ACTIVE_WORK_HEARTBEAT_VERSION,
+      seq,
+      sessions,
+    },
+  );
 }
 
 function openSseSubscription(
@@ -960,6 +982,505 @@ describe('maxSessions LRU idle session eviction', () => {
       );
       expect(liveIds).not.toContain(sIdle.sessionId);
       await subSource.close();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('preserves a branch session source during detached-retained capacity reclamation', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const handle = makeChannel({
+      sessionIdPrefix: 'branch-retained',
+      extMethodImpl: (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionBranch) {
+          return { newSessionId: 'detached-branch-child', name: 'Child' };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 2,
+      sessionPromptSettledCloseGraceMs: 300_000,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const source = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.sendPrompt(source.sessionId, {
+        sessionId: source.sessionId,
+        prompt: [{ type: 'text', text: 'settle parent turn' }],
+      });
+      await bridge.detachClient(source.sessionId, source.clientId);
+      await vi.advanceTimersByTimeAsync(DEFAULT_IDLE_EVICTION_MIN_IDLE_MS);
+      const sibling = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+
+      const branch = await bridge.branchSession(source.sessionId, {});
+      expect(branch.sessionId).toBe('detached-branch-child');
+      expect(() => bridge.getSessionSummary(source.sessionId)).not.toThrow();
+      expect(() => bridge.getSessionSummary(sibling.sessionId)).toThrow();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('allows one idle-eviction admission at time while slot sync reservations are locked out', async () => {
+    let slots = 1;
+    let closes = 0;
+    const closeStarted = deferred<void>();
+    const controller: CapacityEvictionController =
+      createCapacityEvictionController({
+        maxSessions: 1,
+        getUsedSlots: () => slots + controller.reservedSlots,
+        getCandidates: () => [
+          { sessionId: 'old', createdAt: '2026-01-01T00:00:00.000Z' },
+        ],
+        isEligible: () => true,
+        evictCandidate: async () => {
+          closes++;
+          slots = 0;
+          closeStarted.resolve();
+          return true;
+        },
+        minIdleMs: 0,
+      });
+
+    const admission = controller.acquireSlotWithEviction({
+      holdMutexUntilRelease: true,
+    });
+    await closeStarted.promise;
+
+    // The eviction has yielded a free slot but has not yet been reserved for
+    // its owner; a concurrent synchronous admission must not steal it.
+    expect(controller.tryReserveSlotSync()).toBeNull();
+    const acquired = await admission;
+    expect(acquired.bypassed).toBe(false);
+    expect(controller.reservedSlots).toBe(1);
+    expect(closes).toBe(1);
+
+    acquired.release();
+    const later = controller.tryReserveSlotSync();
+    expect(later).not.toBeNull();
+    later?.();
+  });
+
+  it('never evicts a session whose child reports running background tasks even with zero client holds', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const handle = makeChannel({
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: (method) =>
+        method === SERVE_CONTROL_EXT_METHODS.sessionClose
+          ? { closed: true, holds: [] }
+          : {},
+    });
+    let spawnSeq = 0;
+    const bridge = makeBridge({
+      channelFactory: async () => {
+        if (++spawnSeq === 1) return handle.channel;
+        return makeChannel({
+          sessionIdPrefix: `background-idle-${spawnSeq}`,
+          initializeImpl: () => activeWorkInitializeResponse(),
+          extMethodImpl: (method) =>
+            method === SERVE_CONTROL_EXT_METHODS.sessionClose
+              ? { closed: true, holds: [] }
+              : {},
+        }).channel;
+      },
+      maxSessions: 1,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+      await sendActiveWorkSnapshot(handle, 1, [
+        {
+          sessionId: session.sessionId,
+          holds: [],
+          hasRunningBackgroundTasks: true,
+        },
+      ]);
+      await expect(
+        bridge.spawnOrAttach({ workspaceCwd: WS_A }),
+      ).rejects.toBeInstanceOf(SessionLimitExceededError);
+      expect(bridge.getSessionSummary(session.sessionId)).toBeDefined();
+
+      // Once the same child reports it is truly idle, the normal LRU path
+      // still reclaims that session instead of leaving it permanently pinned.
+      await sendActiveWorkSnapshot(handle, 2, [
+        {
+          sessionId: session.sessionId,
+          holds: [],
+          hasRunningBackgroundTasks: false,
+        },
+      ]);
+      const next = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(next.sessionId).not.toBe(session.sessionId);
+      expect(() => bridge.getSessionSummary(session.sessionId)).toThrow();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('releases a restore capacity reservation when fresh-session admission fails after eviction', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    let rejectAdmission = false;
+    let channelSeq = 0;
+    const bridge = makeBridge({
+      channelFactory: async () =>
+        makeChannel({ sessionIdPrefix: `restore-fail-${++channelSeq}` })
+          .channel,
+      maxSessions: 1,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+      freshSessionAdmission: () => {
+        if (rejectAdmission) throw new TotalSessionLimitExceededError(1);
+        return { release: () => {} };
+      },
+    });
+    try {
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+      rejectAdmission = true;
+      await expect(
+        bridge.loadSession({ workspaceCwd: WS_A, sessionId: 'restore-fails' }),
+      ).rejects.toBeInstanceOf(TotalSessionLimitExceededError);
+      expect(bridge.sessionCount).toBe(0);
+
+      rejectAdmission = false;
+      const next = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(next.sessionId).not.toBe('restore-fails');
+      expect(bridge.sessionCount).toBe(1);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('honors an explicit sessionIdleTimeoutMs shorter than the default min-idle eviction grace', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    let channelSeq = 0;
+    const bridge = makeBridge({
+      channelFactory: async () =>
+        makeChannel({ sessionIdPrefix: `short-idle-${++channelSeq}` }).channel,
+      maxSessions: 1,
+      sessionIdleTimeoutMs: 15_000,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const old = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(20_000);
+      const next = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(next.sessionId).not.toBe(old.sessionId);
+      expect(bridge.sessionCount).toBe(1);
+      expect(() => bridge.getSessionSummary(old.sessionId)).toThrow();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('protects a fork source without SSE for the whole async branch operation', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const branchStarted = deferred<void>();
+    const branchFinish = deferred<void>();
+    const handle = makeChannel({
+      sessionIdPrefix: 'fork-live',
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionBranch) {
+          branchStarted.resolve();
+          await branchFinish.promise;
+          return { newSessionId: 'branch-live-child' };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 2,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const source = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(DEFAULT_IDLE_EVICTION_MIN_IDLE_MS);
+      const sibling = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+      const branchPromise = bridge.branchSession(source.sessionId, {});
+      await branchStarted.promise;
+      await expect(
+        bridge.spawnOrAttach({ workspaceCwd: WS_A }),
+      ).rejects.toBeInstanceOf(SessionLimitExceededError);
+      expect(() => bridge.getSessionSummary(source.sessionId)).not.toThrow();
+      expect(() => bridge.getSessionSummary(sibling.sessionId)).toThrow();
+
+      branchFinish.resolve();
+      const branch = await branchPromise;
+      expect(branch.sessionId).toBe('branch-live-child');
+      expect(() => bridge.getSessionSummary(source.sessionId)).not.toThrow();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('reclaims an older non-source detached session before rejecting a branch', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const handle = makeChannel({
+      sessionIdPrefix: 'detached-other',
+      extMethodImpl: (method) =>
+        method === SERVE_CONTROL_EXT_METHODS.sessionBranch
+          ? { newSessionId: 'detached-other-child' }
+          : {},
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 2,
+      sessionPromptSettledCloseGraceMs: 300_000,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const detached = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.detachClient(detached.sessionId, detached.clientId);
+      const source = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+
+      const branch = await bridge.branchSession(source.sessionId, {});
+      expect(branch.sessionId).toBe('detached-other-child');
+      expect(() => bridge.getSessionSummary(source.sessionId)).not.toThrow();
+      expect(() => bridge.getSessionSummary(detached.sessionId)).toThrow();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('refreshes LRU eligibility after a successful warm reattach', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const first = makeChannel({ sessionIdPrefix: 'warm-original' });
+    const second = makeChannel({ sessionIdPrefix: 'warm-watched' });
+    let channelSeq = 0;
+    const bridge = makeBridge({
+      channelFactory: async () =>
+        channelSeq++ === 0 ? first.channel : second.channel,
+      maxSessions: 2,
+      sessionScope: 'thread',
+      sessionPromptSettledCloseGraceMs: 300_000,
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const source = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.detachClient(source.sessionId, source.clientId);
+      await vi.advanceTimersByTimeAsync(DEFAULT_IDLE_EVICTION_MIN_IDLE_MS);
+      const watched = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const subscription = openSseSubscription(bridge, watched.sessionId);
+
+      await vi.advanceTimersByTimeAsync(DEFAULT_IDLE_EVICTION_MIN_IDLE_MS);
+      const reattached = await bridge.loadSession({
+        workspaceCwd: WS_A,
+        sessionId: source.sessionId,
+      });
+      expect(reattached.attached).toBe(true);
+      await expect(
+        bridge.spawnOrAttach({ workspaceCwd: WS_A }),
+      ).rejects.toBeInstanceOf(SessionLimitExceededError);
+      expect(() => bridge.getSessionSummary(source.sessionId)).not.toThrow();
+      await subscription.close();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('preserves daemon standalone provenance across a queued restore bypass', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const loadGate = deferred<void>();
+    const handle = makeChannel({
+      loadSessionImpl: async () => {
+        await loadGate.promise;
+        return {};
+      },
+    });
+    let channelSeq = 0;
+    const bridge = makeBridge({
+      channelFactory: async () => {
+        channelSeq++;
+        if (channelSeq === 1) return handle.channel;
+        return makeChannel({
+          loadSessionImpl: async () => {
+            await loadGate.promise;
+            return {};
+          },
+        }).channel;
+      },
+      maxSessions: 1,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+      const loading = bridge.loadSession({
+        workspaceCwd: WS_A,
+        sessionId: 'standalone-conflict',
+      });
+      const standaloneError = bridge
+        .spawnStandaloneSession({
+          workspaceCwd: WS_A,
+          sessionId: 'standalone-conflict',
+        })
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      loadGate.resolve();
+      await loading;
+      const error = (await standaloneError) as Error & { cause?: unknown };
+      expect(error?.cause).toBeInstanceOf(RestoreInProgressError);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('rejects new subscribers while conditional close is awaiting the child', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const closeStarted = deferred<void>();
+    const closeFinish = deferred<void>();
+    const handle = makeChannel({
+      sessionIdPrefix: 'closing-subscriber',
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionClose) {
+          closeStarted.resolve();
+          await closeFinish.promise;
+          return { closed: true };
+        }
+        return {};
+      },
+    });
+    let channelSeq = 0;
+    const bridge = makeBridge({
+      channelFactory: async () => {
+        channelSeq++;
+        if (channelSeq === 1) return handle.channel;
+        return makeChannel({
+          initializeImpl: () => activeWorkInitializeResponse(),
+        }).channel;
+      },
+      maxSessions: 1,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const old = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+      const spawning = bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await closeStarted.promise;
+      expect(() => bridge.subscribeEvents(old.sessionId)).toThrow(
+        'session is closing',
+      );
+      closeFinish.resolve();
+      await spawning;
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('releases the source work hold after branch admission fails', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const first = makeChannel({ sessionIdPrefix: 'failed-branch' });
+    let channelSeq = 0;
+    const bridge = makeBridge({
+      channelFactory: async () =>
+        channelSeq++ === 0
+          ? first.channel
+          : makeChannel({ sessionIdPrefix: `failed-branch-${channelSeq}` })
+              .channel,
+      maxSessions: 1,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const source = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+      await expect(
+        bridge.branchSession(source.sessionId, { persistOnly: true }),
+      ).rejects.toBeInstanceOf(SessionLimitExceededError);
+      await bridge.detachClient(source.sessionId, source.clientId);
+
+      const replacement = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(replacement.sessionId).not.toBe(source.sessionId);
+      expect(() => bridge.getSessionSummary(source.sessionId)).toThrow();
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('accounts for another branch reservation before stopping detached reclaim', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const branchStarted = deferred<void>();
+    const branchFinish = deferred<void>();
+    const handle = makeChannel({
+      sessionIdPrefix: 'reserved-detached',
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionBranch) {
+          branchStarted.resolve();
+          await branchFinish.promise;
+          return { newSessionId: 'third-child' };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 3,
+      sessionPromptSettledCloseGraceMs: 300_000,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const detached = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.detachClient(detached.sessionId, detached.clientId);
+      const source = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+
+      const branchPromise = bridge.branchSession(source.sessionId, {});
+      await branchStarted.promise;
+      const next = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(() => bridge.getSessionSummary(detached.sessionId)).toThrow();
+      expect(() => bridge.getSessionSummary(next.sessionId)).not.toThrow();
+      expect(bridge.sessionCount).toBe(2);
+      branchFinish.resolve();
+      const branch = await branchPromise;
+      expect(branch.sessionId).toBe('third-child');
+      expect(bridge.sessionCount).toBe(3);
     } finally {
       await bridge.shutdown();
     }

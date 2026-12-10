@@ -22,10 +22,20 @@ import {
   getDebugLogsMarkerPath,
   getEmptyProjectsMarkerPath,
   getOpenAILogsMarkerPath,
+  getSubagentMarkerPath,
+  needsCatchUp,
+  resolveOpenAILogCleanupTarget,
   runOpenAILogCleanup,
 } from '@qwen-code/serve/support/utils/housekeeping/shared.js';
+import { DEFAULT_OPENAI_LOG_RETENTION_DAYS } from '@qwen-code/qwen-code-core/utils/openaiLogger.js';
+import { DEFAULT_OPENAI_LOG_RETENTION_DAYS as SCHEMA_OPENAI_LOG_RETENTION_DAYS } from '../config/settingsSchema.js';
 import type { LoadedSettings } from '../config/settings.js';
 import { ServeAppLifecycleController } from './serve-app-lifecycle.js';
+import { loadSettings as loadRealSettings } from '../config/settings.js';
+import {
+  createWorkspaceRegistry,
+  type WorkspaceRuntime,
+} from './workspace-registry.js';
 import {
   attachServeDaemonHousekeeping,
   runDaemonHousekeepingPass,
@@ -148,6 +158,7 @@ describe('daemon-housekeeping', () => {
   let wsA: string;
   let wsB: string;
   let wsC: string;
+  let wsD: string;
 
   beforeEach(() => {
     tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-daemon-hk-'));
@@ -155,10 +166,12 @@ describe('daemon-housekeeping', () => {
     wsA = path.join(tempRoot, 'ws-a');
     wsB = path.join(tempRoot, 'ws-b');
     wsC = path.join(tempRoot, 'ws-c');
+    wsD = path.join(tempRoot, 'ws-d');
     fs.mkdirSync(fakeQwenDir, { recursive: true });
     fs.mkdirSync(wsA, { recursive: true });
     fs.mkdirSync(wsB, { recursive: true });
     fs.mkdirSync(wsC, { recursive: true });
+    fs.mkdirSync(wsD, { recursive: true });
     vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(fakeQwenDir);
   });
 
@@ -262,8 +275,11 @@ describe('daemon-housekeeping', () => {
       getOpenAILogsMarkerPath(fakeQwenDir, sharedOpenAIDir),
     ];
     for (const marker of markers) {
-      fs.writeFileSync(marker, '');
+      seedFileWithAge(marker, 0);
     }
+    await expect(
+      Promise.all(markers.map((marker) => needsCatchUp(marker))),
+    ).resolves.toEqual([false, false, false, false]);
 
     const staleSubagent = path.join(
       getSubagentsRootDir(new Storage(wsA, fakeQwenDir).getProjectDir()),
@@ -385,6 +401,44 @@ describe('daemon-housekeeping', () => {
     ).toBe(false);
   });
 
+  it('registers an active pass before its synchronous prefix can trigger stop', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const stopInputs: unknown[][] = [];
+    const allSettled = Promise.allSettled.bind(Promise);
+    vi.spyOn(Promise, 'allSettled').mockImplementation((iterable) => {
+      const inputs = [...iterable];
+      if (stopInputs.length === 0) stopInputs.push(inputs);
+      return allSettled(inputs);
+    });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    let workspaceCalls = 0;
+    const controller = startDaemonHousekeeping({
+      getWorkspaces: () => {
+        workspaceCalls++;
+        if (workspaceCalls === 2) {
+          expect(stopInputs).toHaveLength(0);
+          void controller.stop();
+        }
+        return [
+          {
+            workspaceCwd: wsA,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+        ];
+      },
+      loadSettings: () => makeSettings({}),
+    });
+
+    await waitForRealIo(() => timerSpy.mock.calls.length >= 1);
+    await vi.advanceTimersByTimeAsync(STARTUP_DELAY_CATCHUP_MS);
+    await controller.stop();
+    expect(workspaceCalls).toBe(2);
+    expect(stopInputs).toHaveLength(1);
+    expect(stopInputs[0]?.[0]).toBeInstanceOf(Promise);
+    expect(stopInputs[0]?.[1]).toBeInstanceOf(Promise);
+  });
+
   it('deduplicates shared runtimeBaseDir across W workspaces and sweeps distinct runtimeBaseDirs separately', async () => {
     const rtShared = path.join(tempRoot, 'rt-shared');
     const rtIsolated = path.join(tempRoot, 'rt-isolated');
@@ -414,12 +468,14 @@ describe('daemon-housekeeping', () => {
       'projects',
       'orphan-empty-b',
     );
-    const registeredEmptyWsA = new Storage(wsA, rtShared).getProjectDir();
-    const registeredEmptyWsB = new Storage(wsB, rtShared).getProjectDir();
+    const wsAProjectDir = new Storage(wsA, rtShared).getProjectDir();
+    const wsBProjectDir = new Storage(wsB, rtShared).getProjectDir();
+    const registeredEmptyWsD = new Storage(wsD, rtShared).getProjectDir();
     seedDirWithAge(orphanEmptyShared, 45 * MS_PER_DAY);
     seedDirWithAge(orphanEmptyIsolated, 45 * MS_PER_DAY);
-    seedDirWithAge(registeredEmptyWsA, 45 * MS_PER_DAY);
-    seedDirWithAge(registeredEmptyWsB, 45 * MS_PER_DAY);
+    seedDirWithAge(wsAProjectDir, 45 * MS_PER_DAY);
+    seedDirWithAge(wsBProjectDir, 45 * MS_PER_DAY);
+    seedDirWithAge(registeredEmptyWsD, 45 * MS_PER_DAY);
 
     const userChatsProj = path.join(rtShared, 'projects', 'old-user-project');
     const userTranscript = path.join(
@@ -429,18 +485,9 @@ describe('daemon-housekeeping', () => {
     );
     seedFileWithAge(userTranscript, 90 * MS_PER_DAY, '{"type":"user"}\n');
 
-    const staleSubA = path.join(
-      getSubagentsRootDir(registeredEmptyWsA),
-      UUID_STALE,
-    );
-    const liveSubA = path.join(
-      getSubagentsRootDir(registeredEmptyWsA),
-      UUID_LIVE,
-    );
-    const staleSubB = path.join(
-      getSubagentsRootDir(registeredEmptyWsB),
-      UUID_STALE,
-    );
+    const staleSubA = path.join(getSubagentsRootDir(wsAProjectDir), UUID_STALE);
+    const liveSubA = path.join(getSubagentsRootDir(wsAProjectDir), UUID_LIVE);
+    const staleSubB = path.join(getSubagentsRootDir(wsBProjectDir), UUID_STALE);
     seedDirWithAge(staleSubA, 45 * MS_PER_DAY, 'sub.jsonl');
     seedDirWithAge(liveSubA, 45 * MS_PER_DAY, 'sub.jsonl');
     seedDirWithAge(staleSubB, 45 * MS_PER_DAY, 'sub.jsonl');
@@ -469,6 +516,12 @@ describe('daemon-housekeeping', () => {
         workspaceCwd: wsC,
         trusted: true,
         sessionRuntimeBaseDir: rtIsolated,
+        liveSessionIds: () => [],
+      },
+      {
+        workspaceCwd: wsD,
+        trusted: true,
+        sessionRuntimeBaseDir: rtShared,
         liveSessionIds: () => [],
       },
     ];
@@ -503,8 +556,9 @@ describe('daemon-housekeeping', () => {
     expect(fs.existsSync(orphanEmptyShared)).toBe(false);
     expect(fs.existsSync(orphanEmptyIsolated)).toBe(false);
 
-    expect(fs.existsSync(registeredEmptyWsA)).toBe(true);
-    expect(fs.existsSync(registeredEmptyWsB)).toBe(true);
+    expect(fs.existsSync(wsAProjectDir)).toBe(true);
+    expect(fs.existsSync(wsBProjectDir)).toBe(true);
+    expect(fs.existsSync(registeredEmptyWsD)).toBe(true);
     expect(fs.existsSync(userTranscript)).toBe(true);
 
     expect(fs.existsSync(staleSubA)).toBe(false);
@@ -523,61 +577,65 @@ describe('daemon-housekeeping', () => {
     ).toBe(true);
   });
 
-  it('isolates untrusted workspace retention settings and protects custom openAILoggingDir', async () => {
-    const sharedOpenAIDir = path.join(tempRoot, 'shared-openai');
-    fs.mkdirSync(sharedOpenAIDir, { recursive: true });
-    const openaiFile = path.join(
-      sharedOpenAIDir,
-      'openai-2025-01-01T00-00-00.000Z-a1b2c3d4.json',
-    );
-    seedFileWithAge(openaiFile, 5 * MS_PER_DAY, '{}');
+  it.each([{ trustedFirst: false }, { trustedFirst: true }])(
+    'isolates untrusted workspace retention settings with either workspace first',
+    async ({ trustedFirst }) => {
+      const sharedOpenAIDir = path.join(tempRoot, 'shared-openai');
+      fs.mkdirSync(sharedOpenAIDir, { recursive: true });
+      const openaiFile = path.join(
+        sharedOpenAIDir,
+        'openai-2025-01-01T00-00-00.000Z-a1b2c3d4.json',
+      );
+      seedFileWithAge(openaiFile, 5 * MS_PER_DAY, '{}');
 
-    const fiveDayFh = path.join(fakeQwenDir, 'file-history', UUID_STALE);
-    seedDirWithAge(fiveDayFh, 5 * MS_PER_DAY, 'snap');
+      const fiveDayFh = path.join(fakeQwenDir, 'file-history', UUID_STALE);
+      seedDirWithAge(fiveDayFh, 5 * MS_PER_DAY, 'snap');
 
-    const fiveDaySubA = path.join(
-      getSubagentsRootDir(new Storage(wsA, fakeQwenDir).getProjectDir()),
-      UUID_STALE,
-    );
-    seedDirWithAge(fiveDaySubA, 5 * MS_PER_DAY, 'sub.jsonl');
+      const fiveDaySubA = path.join(
+        getSubagentsRootDir(new Storage(wsA, fakeQwenDir).getProjectDir()),
+        UUID_STALE,
+      );
+      seedDirWithAge(fiveDaySubA, 5 * MS_PER_DAY, 'sub.jsonl');
 
-    await runDaemonHousekeepingPass(
-      {
-        getWorkspaces: () => [
-          {
-            workspaceCwd: wsA,
-            trusted: false,
-            sessionRuntimeBaseDir: fakeQwenDir,
-          },
-          {
-            workspaceCwd: wsB,
-            trusted: true,
-            sessionRuntimeBaseDir: fakeQwenDir,
-          },
-        ],
-        loadSettings: (cwd, opts) => {
-          if (cwd === wsA) {
+      const untrusted = {
+        workspaceCwd: wsA,
+        trusted: false,
+        sessionRuntimeBaseDir: fakeQwenDir,
+      };
+      const trusted = {
+        workspaceCwd: wsB,
+        trusted: true,
+        sessionRuntimeBaseDir: fakeQwenDir,
+      };
+      await runDaemonHousekeepingPass(
+        {
+          getWorkspaces: () =>
+            trustedFirst ? [trusted, untrusted] : [untrusted, trusted],
+          loadSettings: (cwd, opts) => {
+            if (cwd === wsA) {
+              return makeSettings({
+                cleanupPeriodDays: 30,
+                workspaceCleanupPeriodDays: 1,
+                isTrusted: opts.workspaceTrusted,
+              });
+            }
             return makeSettings({
               cleanupPeriodDays: 30,
               workspaceCleanupPeriodDays: 1,
+              openAILoggingDir: sharedOpenAIDir,
+              workspaceOpenAIRetentionDays: 1,
               isTrusted: opts.workspaceTrusted,
             });
-          }
-          return makeSettings({
-            cleanupPeriodDays: 30,
-            openAILoggingDir: sharedOpenAIDir,
-            workspaceOpenAIRetentionDays: 1,
-            isTrusted: opts.workspaceTrusted,
-          });
+          },
         },
-      },
-      new AbortController().signal,
-    );
+        new AbortController().signal,
+      );
 
-    expect(fs.existsSync(fiveDayFh)).toBe(true);
-    expect(fs.existsSync(fiveDaySubA)).toBe(true);
-    expect(fs.existsSync(openaiFile)).toBe(true);
-  });
+      expect(fs.existsSync(fiveDayFh)).toBe(true);
+      expect(fs.existsSync(fiveDaySubA)).toBe(true);
+      expect(fs.existsSync(openaiFile)).toBe(true);
+    },
+  );
 
   it('shares OpenAI log throttle markers and locks across schedulers to avoid duplicate sweeps', async () => {
     const logDir = path.join(wsA, 'openai-custom');
@@ -660,7 +718,7 @@ describe('daemon-housekeeping', () => {
       app,
       lifecycle,
       {
-        list: () => [
+        listManaged: () => [
           {
             workspaceCwd: wsA,
             trusted: true,
@@ -671,7 +729,7 @@ describe('daemon-housekeeping', () => {
               }),
             },
           } as unknown as ReturnType<
-            Parameters<typeof attachServeDaemonHousekeeping>[2]['list']
+            Parameters<typeof attachServeDaemonHousekeeping>[2]['listManaged']
           >[number],
         ],
       },
@@ -725,5 +783,237 @@ describe('daemon-housekeeping', () => {
 
     expect(fs.existsSync(threeDayLog)).toBe(true);
     expect(fs.existsSync(thirtyDayLog)).toBe(false);
+  });
+
+  it('uses the core default OpenAI retention period in both schema and cleaner policy', () => {
+    const target = resolveOpenAILogCleanupTarget(
+      {
+        isTrusted: false,
+        merged: { general: {}, model: {} },
+      },
+      wsA,
+    );
+    expect(SCHEMA_OPENAI_LOG_RETENTION_DAYS).toBe(
+      DEFAULT_OPENAI_LOG_RETENTION_DAYS,
+    );
+    expect(target?.retentionDays).toBe(DEFAULT_OPENAI_LOG_RETENTION_DAYS);
+    expect(target?.logDir).toBe(path.resolve(wsA, 'logs', 'openai'));
+  });
+
+  it('loads global retention without reading or rewriting a hostile workspace config', async () => {
+    const hostilePath = path.join(wsA, '.qwen', 'settings.json');
+    fs.mkdirSync(path.dirname(hostilePath), { recursive: true });
+    fs.writeFileSync(hostilePath, '{untrusted-invalid-json');
+    fs.writeFileSync(
+      path.join(fakeQwenDir, 'settings.json'),
+      JSON.stringify({ general: { cleanupPeriodDays: 365 } }),
+    );
+    const oldHistory = path.join(fakeQwenDir, 'file-history', UUID_STALE);
+    seedDirWithAge(oldHistory, 100 * MS_PER_DAY, 'snapshot');
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const controller = startDaemonHousekeeping({
+      getWorkspaces: () => [
+        {
+          workspaceCwd: wsA,
+          trusted: false,
+          sessionRuntimeBaseDir: fakeQwenDir,
+        },
+      ],
+      loadSettings: loadRealSettings,
+    });
+    await vi.advanceTimersByTimeAsync(STARTUP_DELAY_CATCHUP_MS);
+    await controller.stop();
+
+    expect(fs.existsSync(oldHistory)).toBe(true);
+    expect(fs.readFileSync(hostilePath, 'utf8')).toBe(
+      '{untrusted-invalid-json',
+    );
+  });
+
+  it('protects live internal runtime sessions even when the ordinary workspace list hides them', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const internalHistory = path.join(fakeQwenDir, 'file-history', UUID_LIVE);
+    seedDirWithAge(internalHistory, 45 * MS_PER_DAY, 'snapshot');
+    const workspace = (id: string, cwd: string, primary: boolean) =>
+      ({
+        workspaceId: id,
+        workspaceCwd: cwd,
+        trusted: true,
+        sessionRuntimeBaseDir: fakeQwenDir,
+        primary,
+        bridge: {
+          getDaemonStatusSnapshot: () => ({
+            sessions: [{ sessionId: UUID_LIVE }],
+          }),
+        },
+        ...(primary ? {} : { provenance: 'live-conversation' }),
+      }) as unknown as WorkspaceRuntime;
+    const registry = createWorkspaceRegistry([
+      workspace('ordinary', wsA, true),
+      workspace('live-conversation', wsB, false),
+    ]);
+    const lifecycle = new ServeAppLifecycleController();
+    lifecycle.bindListenerless({ drainHost: async () => undefined });
+    const app = { locals: {} as Record<string, unknown> };
+    attachServeDaemonHousekeeping(app, lifecycle, registry, () =>
+      makeSettings({}),
+    );
+    await vi.advanceTimersByTimeAsync(STARTUP_DELAY_CATCHUP_MS);
+    await waitForRealIo(() =>
+      fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER)),
+    );
+    expect(fs.existsSync(internalHistory)).toBe(true);
+    await lifecycle.close();
+  });
+
+  it('shares one canonical marker and longest retention across symlinked OpenAI roots', async () => {
+    const realLogs = path.join(wsA, 'logs', 'openai');
+    const linkedLogs = path.join(wsB, 'logs', 'openai');
+    fs.mkdirSync(realLogs, { recursive: true });
+    fs.mkdirSync(path.dirname(linkedLogs), { recursive: true });
+    fs.symlinkSync(realLogs, linkedLogs, 'dir');
+    const inGrace = path.join(
+      realLogs,
+      `openai-${new Date(Date.now() - 3 * MS_PER_DAY).toISOString().replace(/:/g, '-')}-a1b2c3d4.json`,
+    );
+    seedFileWithAge(inGrace, 3 * MS_PER_DAY, '{}');
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+          {
+            workspaceCwd: wsB,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+        ],
+        loadSettings: (cwd) =>
+          makeSettings({
+            openAILogRetentionDays: cwd === wsA ? 30 : 1,
+          }),
+      },
+      new AbortController().signal,
+    );
+    expect(fs.existsSync(inGrace)).toBe(true);
+    expect(fs.existsSync(getOpenAILogsMarkerPath(fakeQwenDir, realLogs))).toBe(
+      true,
+    );
+    expect(
+      fs.existsSync(getOpenAILogsMarkerPath(fakeQwenDir, linkedLogs)),
+    ).toBe(false);
+  });
+
+  it('skips an OpenAI log root that escapes an untrusted workspace through a symlink', async () => {
+    const outside = path.join(tempRoot, 'outside-openai');
+    const staleLog = path.join(
+      outside,
+      'openai-2025-01-01T00-00-00.000Z-a1b2c3d4.json',
+    );
+    seedFileWithAge(staleLog, 45 * MS_PER_DAY, '{}');
+    const linkedRoot = path.join(wsA, 'logs', 'openai');
+    fs.mkdirSync(path.dirname(linkedRoot), { recursive: true });
+    fs.symlinkSync(outside, linkedRoot, 'dir');
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: false,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+        ],
+        loadSettings: () => makeSettings({ isTrusted: false }),
+      },
+      new AbortController().signal,
+    );
+    expect(fs.existsSync(staleLog)).toBe(true);
+  });
+
+  it('deduplicates symlinked runtime roots without losing any registered empty-project exclusions', async () => {
+    const actualRoot = path.join(tempRoot, 'runtime-real');
+    const linkedRoot = path.join(tempRoot, 'runtime-alias');
+    const registered = new Storage(wsB, actualRoot).getProjectDir();
+    seedDirWithAge(registered, 45 * MS_PER_DAY);
+    fs.mkdirSync(actualRoot, { recursive: true });
+    fs.symlinkSync(actualRoot, linkedRoot, 'dir');
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: true,
+            sessionRuntimeBaseDir: linkedRoot,
+          },
+          {
+            workspaceCwd: wsB,
+            trusted: true,
+            sessionRuntimeBaseDir: actualRoot,
+          },
+        ],
+        loadSettings: () => makeSettings({}),
+      },
+      new AbortController().signal,
+    );
+    expect(fs.existsSync(registered)).toBe(true);
+  });
+
+  it('refuses a relative custom OpenAI root that escapes through a symlink', async () => {
+    const outside = path.join(tempRoot, 'outside-relative-openai');
+    const staleLog = path.join(
+      outside,
+      'openai-2025-01-01T00-00-00.000Z-a1b2c3d4.json',
+    );
+    seedFileWithAge(staleLog, 45 * MS_PER_DAY, '{}');
+    const linkedRoot = path.join(wsA, 'logs', 'openai');
+    fs.mkdirSync(path.dirname(linkedRoot), { recursive: true });
+    fs.symlinkSync(outside, linkedRoot, 'dir');
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: false,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+        ],
+        loadSettings: () =>
+          makeSettings({
+            isTrusted: false,
+            openAILoggingDir: 'logs/openai',
+          }),
+      },
+      new AbortController().signal,
+    );
+    expect(fs.existsSync(staleLog)).toBe(true);
+  });
+
+  it('skips a subagent target when its workspace retention settings cannot be read', async () => {
+    fs.mkdirSync(path.join(wsA, '.qwen', 'settings.json'), {
+      recursive: true,
+    });
+    const projectDir = new Storage(wsA, fakeQwenDir).getProjectDir();
+    const oldSubagent = path.join(getSubagentsRootDir(projectDir), UUID_STALE);
+    seedDirWithAge(oldSubagent, 100 * MS_PER_DAY, 'sub.jsonl');
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+        ],
+        loadSettings: loadRealSettings,
+      },
+      new AbortController().signal,
+    );
+    expect(fs.existsSync(oldSubagent)).toBe(true);
+    expect(fs.existsSync(getSubagentMarkerPath(fakeQwenDir, projectDir))).toBe(
+      false,
+    );
   });
 });

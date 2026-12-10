@@ -835,4 +835,25 @@ describe('cleanupEmptyProjectDirs', () => {
     expect(fs.existsSync(unreadableChats)).toBe(true);
     expect(fs.existsSync(healthy)).toBe(false);
   });
+
+  it('stops before inspecting or removing anything after an AbortSignal is raised', async () => {
+    const oldEmpty = mkProjectTree(projectsDir, 'old-empty', [], oldDate);
+    const abort = new AbortController();
+    abort.abort();
+
+    const result = await cleanupEmptyProjectDirs({
+      projectsDir,
+      cutoffDate: oldDate,
+      signal: abort.signal,
+    });
+
+    expect(result).toEqual({
+      scanned: 0,
+      removed: 0,
+      skipped: 0,
+      errors: 0,
+      completed: false,
+    });
+    expect(fs.existsSync(oldEmpty)).toBe(true);
+  });
 });

@@ -249,6 +249,11 @@ export interface CapacityEvictionDeps<T extends IdleEvictionCandidateSnapshot> {
   readonly isEligible: (candidate: T) => boolean;
   /** Attempts to close `candidate`; returns true iff `candidate` was actually closed. */
   readonly evictCandidate: (candidate: T) => Promise<boolean>;
+  /** Reclaims detached-retained sessions before generic LRU eviction. */
+  readonly reclaimDetachedForCapacity?: (
+    excludeSessionId?: string,
+    shouldStop?: () => boolean,
+  ) => Promise<boolean>;
   readonly minIdleMs: number;
 }
 
@@ -320,6 +325,16 @@ export function createCapacityEvictionController<
       opts.beforeCheck?.();
       if (opts.shouldBypass?.()) {
         return { bypassed: true, release: () => {} };
+      }
+      if (deps.reclaimDetachedForCapacity) {
+        await deps.reclaimDetachedForCapacity(
+          opts.excludeSessionId,
+          () => deps.getUsedSlots() < deps.maxSessions,
+        );
+        opts.beforeCheck?.();
+        if (opts.shouldBypass?.()) {
+          return { bypassed: true, release: () => {} };
+        }
       }
 
       const attemptedIds = new Set<string>();
