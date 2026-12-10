@@ -4012,4 +4012,123 @@ describe('Recent sessions shared rows', () => {
       vi.useRealTimers();
     }
   });
+
+  it('lets a slow Recent reload commit while volatile live-state wakes keep arriving', async () => {
+    vi.useFakeTimers();
+    try {
+      enableRecentSessions();
+      const features = [
+        'session_organization',
+        'session_archive',
+        'workspace_qualified_rest_core',
+        'session_catalog_batch',
+        'workspace_session_live_state',
+      ];
+      const workspaces = [
+        { id: 'ws-a', cwd: '/tmp/project', primary: true, trusted: true },
+        { id: 'ws-b', cwd: '/tmp/other', primary: false, trusted: true },
+      ];
+      connection.capabilities = { v: 1, features, workspaces };
+      workspace.capabilities = { v: 1, features, workspaces };
+
+      const page = (displayName: string) => ({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/tmp/project',
+            cwd: '/tmp/project',
+            sessions: [makeSession('slow-session', { displayName })],
+          },
+          { workspace: '/tmp/other', cwd: '/tmp/other', sessions: [] },
+        ],
+      });
+      const resolvers: Array<() => void> = [];
+      const listSessionsCatalog = vi
+        .fn()
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolvers.push(() => resolve(page('Slow first read')));
+            }),
+        )
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              resolvers.push(() => resolve(page('Coalesced follow-up')));
+            }),
+        )
+        .mockImplementation(async () => page('Later read'));
+
+      // `updatedAt` advances on every live-state tick while catalogVersion is
+      // pinned, so each tick is a volatile wake with no catalog change.
+      let tick = 0;
+      const getWorkspaceSessionLiveState = vi
+        .fn()
+        .mockImplementation(async () => ({
+          v: 1,
+          catalogVersion: { generation: 'gen-1', revision: 1 },
+          sessions: [
+            {
+              sessionId: 'slow-session',
+              clientCount: 1,
+              hasActivePrompt: true,
+              isWaitingForPermission: false,
+              isWaitingForUserQuestion: false,
+              updatedAt: `2026-10-20T12:00:${String(tick).padStart(2, '0')}Z`,
+            },
+          ],
+        }));
+      (workspace.client as unknown as Record<string, unknown>)[
+        'listSessionsCatalog'
+      ] = listSessionsCatalog;
+      (workspace.client as unknown as Record<string, unknown>)[
+        'getWorkspaceSessionLiveState'
+      ] = getWorkspaceSessionLiveState;
+
+      renderSidebar();
+      await act(async () => {
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+      // Three volatile wakes arrive while the first read is still in flight.
+      // Summing the wake counter into refreshKey would restart the load effect
+      // here and discard this read, so the list would never render a row.
+      for (let i = 0; i < 3; i++) {
+        tick += 1;
+        await act(async () => {
+          await vi.advanceTimersByTimeAsync(6_000);
+        });
+      }
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+      await act(async () => {
+        resolvers[0]?.();
+      });
+      expect(
+        container.querySelector('[data-testid="recent-sessions"]')?.textContent,
+      ).toContain('Slow first read');
+      // One coalesced follow-up, not one per wake.
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+
+      await act(async () => {
+        resolvers[1]?.();
+      });
+      expect(
+        container.querySelector('[data-testid="recent-sessions"]')?.textContent,
+      ).toContain('Coalesced follow-up');
+      expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+    } finally {
+      delete (workspace.client as unknown as Record<string, unknown>)[
+        'listSessionsCatalog'
+      ];
+      delete (workspace.client as unknown as Record<string, unknown>)[
+        'getWorkspaceSessionLiveState'
+      ];
+      vi.useRealTimers();
+    }
+  });
 });
