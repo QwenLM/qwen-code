@@ -8,7 +8,9 @@ import * as fs from 'node:fs/promises';
 import * as fsSync from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import lockfile from 'proper-lockfile';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { QWEN_DIR } from '../utils/paths.js';
 import {
   ExtensionStore,
   canonicalizeWorkspacePath,
@@ -21,6 +23,7 @@ import {
 } from './extensionManager.js';
 import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 import {
+  WORKSPACE_MANIFEST_LOCK_FILENAME,
   adoptDeclaredWorkspaceSlots,
   buildWorkspaceExtensionDeclaration,
   commitWorkspaceInstallDeclaration,
@@ -30,6 +33,7 @@ import {
   resolveDeclaredInstallMetadata,
   resolveWorkspaceManifestActivation,
   resolveWorkspaceManifestActivationForName,
+  syncWorkspaceManifestDeclarations,
   upsertWorkspaceExtensionDeclaration,
   validateWorkspaceExtensionsManifest,
   writeWorkspaceExtensionsManifest,
@@ -403,6 +407,31 @@ describe('workspace-extension-manifest', () => {
     const manifest = readWorkspaceExtensionsManifest(ws).manifest;
     expect(manifest?.extensions['foo']).toBeDefined();
     expect(manifest?.extensions['bar']).toBeDefined();
+  });
+
+  it('serializes manifest mutations through a cross-process file lock', async () => {
+    const ws = await makeTempDir('qwen-ws-filelock-');
+    const lockPath = path.join(ws, QWEN_DIR, WORKSPACE_MANIFEST_LOCK_FILENAME);
+    await fs.mkdir(path.join(ws, QWEN_DIR), { recursive: true });
+    // Hold the on-disk lock exactly as a concurrent CLI process would.
+    const release = await lockfile.lock(lockPath, {
+      realpath: false,
+      stale: 10_000,
+    });
+    let settled = false;
+    const upsert = upsertWorkspaceExtensionDeclaration(ws, 'foo', {
+      source: { type: 'npm', source: '@acme/foo' },
+      versionKey: 'npm:default:foo@1.0.0',
+    }).then(() => {
+      settled = true;
+    });
+    // The mutation must wait for the external holder to release the lock; an
+    // in-memory mutex would finish immediately and fail this assertion.
+    await new Promise((resolve) => setTimeout(resolve, 150));
+    expect(settled).toBe(false);
+    await release();
+    await upsert;
+    expect(settled).toBe(true);
   });
 
   it('keeps the declared workspace preference distinct from a CLI override', () => {
@@ -1141,6 +1170,118 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(policies.find(({ name }) => name === 'baz')?.declarationOwned).toBe(
       true,
     );
+  });
+
+  it.each(['enabled', 'disabled'] as const)(
+    'restores a pre-existing %s workspace binding when a sync install mismatches the declaration',
+    async (previousActivation) => {
+      const ws = await makeTempDir('qwen-ws-sync-mismatch-');
+      const workspace = canonicalizeWorkspacePath(ws);
+      const manifest: WorkspaceExtensionsManifest = {
+        version: 1,
+        extensions: {
+          foo: {
+            source: { type: 'npm', source: '@acme/foo' },
+            versionKey: 'npm:default:foo@9.9.9',
+            enabled: true,
+          },
+        },
+      };
+      const mismatched = { id: 'npm:default:foo@1.0.0', name: 'foo' };
+      const snapshot = {
+        version: 2,
+        generation: 1,
+        legacyProjectionHash: '',
+        extensions: {
+          [mismatched.id]: {
+            name: 'foo',
+            versionSlot: mismatched.id,
+            defaultActivation: 'disabled',
+            workspaceOverrides: { [workspace]: previousActivation },
+          },
+        },
+      } as unknown as ExtensionStoreSnapshot;
+      const setActivation = vi.fn().mockResolvedValue(snapshot);
+      const clearActivation = vi.fn().mockResolvedValue(snapshot);
+      const store = {
+        readSnapshot: vi.fn().mockResolvedValue(snapshot),
+        setWorkspaceActivation: setActivation,
+        clearWorkspaceActivation: clearActivation,
+        markDeclarationOwned: vi.fn().mockResolvedValue(snapshot),
+      } as unknown as ExtensionStore;
+
+      await expect(
+        syncWorkspaceManifestDeclarations({
+          manifest,
+          manifestError: undefined,
+          workspaceDir: ws,
+          extensionStore: store,
+          getAllLoadedExtensions: () => [],
+          resolveExpectedId: () => 'npm:default:foo@9.9.9',
+          install: async () => mismatched,
+          extractCommittedWarnings: () => undefined,
+        }),
+      ).rejects.toThrow(/Integrity mismatch/);
+
+      expect(setActivation).toHaveBeenCalledWith(
+        mismatched,
+        ws,
+        previousActivation,
+      );
+      expect(clearActivation).not.toHaveBeenCalled();
+    },
+  );
+
+  it('clears the just-committed binding when a sync mismatch has no prior workspace selection', async () => {
+    const ws = await makeTempDir('qwen-ws-sync-mismatch-clear-');
+    const manifest: WorkspaceExtensionsManifest = {
+      version: 1,
+      extensions: {
+        foo: {
+          source: { type: 'npm', source: '@acme/foo' },
+          versionKey: 'npm:default:foo@9.9.9',
+          enabled: true,
+        },
+      },
+    };
+    const mismatched = { id: 'npm:default:foo@1.0.0', name: 'foo' };
+    const snapshot = {
+      version: 2,
+      generation: 1,
+      legacyProjectionHash: '',
+      extensions: {
+        [mismatched.id]: {
+          name: 'foo',
+          versionSlot: mismatched.id,
+          defaultActivation: 'disabled',
+          workspaceOverrides: {},
+        },
+      },
+    } as unknown as ExtensionStoreSnapshot;
+    const setActivation = vi.fn().mockResolvedValue(snapshot);
+    const clearActivation = vi.fn().mockResolvedValue(snapshot);
+    const store = {
+      readSnapshot: vi.fn().mockResolvedValue(snapshot),
+      setWorkspaceActivation: setActivation,
+      clearWorkspaceActivation: clearActivation,
+      markDeclarationOwned: vi.fn().mockResolvedValue(snapshot),
+    } as unknown as ExtensionStore;
+
+    await expect(
+      syncWorkspaceManifestDeclarations({
+        manifest,
+        manifestError: undefined,
+        workspaceDir: ws,
+        extensionStore: store,
+        getAllLoadedExtensions: () => [],
+        resolveExpectedId: () => 'npm:default:foo@9.9.9',
+        install: async () => mismatched,
+        extractCommittedWarnings: () => undefined,
+      }),
+    ).rejects.toThrow(/Integrity mismatch/);
+
+    expect(clearActivation).toHaveBeenCalledWith(mismatched, ws);
+    expect(setActivation).not.toHaveBeenCalled();
   });
 
   it('keeps synchronizing after adopting an install committed with warnings', async () => {

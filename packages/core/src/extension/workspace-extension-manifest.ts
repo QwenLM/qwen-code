@@ -8,8 +8,9 @@ import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
 import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
-import { Mutex } from 'async-mutex';
+import lockfile from 'proper-lockfile';
 import type { ExtensionInstallMetadata } from '../config/config.js';
+import { createDebugLogger } from '../utils/debugLogger.js';
 import { QWEN_DIR } from '../utils/paths.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { realPathWithin } from './gemini-converter.js';
@@ -26,6 +27,8 @@ import {
 } from './extension-store.js';
 import { clearWorkspaceExtensionSettings } from './extensionSettings.js';
 import { computeVersionKey } from './extension-version-key.js';
+
+const debugLogger = createDebugLogger('WORKSPACE_EXTENSIONS');
 
 export const WORKSPACE_EXTENSIONS_FILENAME = 'extensions.json';
 export const WORKSPACE_EXTENSIONS_SCHEMA_VERSION = 1;
@@ -301,16 +304,56 @@ export function readWorkspaceExtensionsManifest(
   }
 }
 
-const manifestMutexes = new Map<string, Mutex>();
+export const WORKSPACE_MANIFEST_LOCK_FILENAME = '.extensions-manifest.lock';
 
-function getManifestMutex(workspaceDir: string): Mutex {
-  const key = canonicalizeWorkspacePath(workspaceDir);
-  let mutex = manifestMutexes.get(key);
-  if (!mutex) {
-    mutex = new Mutex();
-    manifestMutexes.set(key, mutex);
+const MANIFEST_LOCK_OPTIONS: lockfile.LockOptions = {
+  realpath: false,
+  retries: {
+    retries: 8,
+    minTimeout: 25,
+    maxTimeout: 500,
+    factor: 2,
+    randomize: true,
+  },
+  stale: 10_000,
+  onCompromised: (error) => {
+    debugLogger.warn('workspace manifest lock compromised:', error);
+  },
+};
+
+// The declaration is authoritative for workspace selection, and independent
+// CLI processes read-modify-write the same `.qwen/extensions.json`. An
+// in-memory mutex cannot serialize those processes; lock the file so atomic
+// replacement cannot lose a concurrent update.
+async function withWorkspaceManifestLock<T>(
+  workspaceDir: string,
+  operation: () => Promise<T>,
+): Promise<T> {
+  const qwenDir = path.join(workspaceDir, QWEN_DIR);
+  try {
+    await fsp.mkdir(qwenDir, { recursive: true });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'EEXIST') {
+      // A file already occupies the .qwen path, so the manifest cannot be
+      // read or written. Run without the lock and let the read below surface
+      // the corruption with its own error rather than masking it here.
+      return await operation();
+    }
+    throw error;
   }
-  return mutex;
+  const lockPath = path.join(qwenDir, WORKSPACE_MANIFEST_LOCK_FILENAME);
+  // proper-lockfile acquires `${lockPath}.lock` with an atomic mkdir; do not
+  // create `lockPath` itself or every operation would leave a placeholder.
+  const release = await lockfile.lock(lockPath, MANIFEST_LOCK_OPTIONS);
+  try {
+    return await operation();
+  } finally {
+    try {
+      await release();
+    } catch {
+      // The mutation already committed; stale-lock cleanup is non-fatal.
+    }
+  }
 }
 
 export async function writeWorkspaceExtensionsManifest(
@@ -480,7 +523,7 @@ export function upsertWorkspaceExtensionDeclaration(
   name: string,
   declaration: WorkspaceExtensionDeclaration,
 ): Promise<WorkspaceExtensionsManifest> {
-  return getManifestMutex(workspaceDir).runExclusive(async () => {
+  return withWorkspaceManifestLock(workspaceDir, async () => {
     const manifest: WorkspaceExtensionsManifest = readManifestForUpdate(
       workspaceDir,
     ) ?? {
@@ -507,7 +550,7 @@ export function setWorkspaceExtensionDeclarationEnabled(
   name: string,
   enabled: boolean,
 ): Promise<WorkspaceExtensionsManifest | null> {
-  return getManifestMutex(workspaceDir).runExclusive(async () => {
+  return withWorkspaceManifestLock(workspaceDir, async () => {
     const manifest = readManifestForUpdate(workspaceDir);
     const found = findWorkspaceExtensionDeclaration(manifest, name);
     if (!manifest || !found) return null;
@@ -525,7 +568,7 @@ export function removeWorkspaceExtensionDeclaration(
   declaration: WorkspaceExtensionDeclaration;
   manifest: WorkspaceExtensionsManifest;
 } | null> {
-  return getManifestMutex(workspaceDir).runExclusive(async () => {
+  return withWorkspaceManifestLock(workspaceDir, async () => {
     const { manifest } = readWorkspaceExtensionsManifest(workspaceDir);
     const found = findWorkspaceExtensionDeclaration(manifest, name);
     // A malformed manifest must not block uninstall of a host-local extension.
@@ -903,6 +946,26 @@ export async function syncWorkspaceManifestDeclarations<
   const alreadyPresent: string[] = [];
   const warnings: Array<{ code: string; error: string }> = [];
   const cwd = params.workspaceDir;
+  const workspaceKey = canonicalizeWorkspacePath(cwd);
+  // A rejected mismatched install must not discard a host-local workspace
+  // selection that predated this sync. Capture the pre-sync bindings so the
+  // rollback can restore them instead of unconditionally clearing.
+  const startSnapshot = await params.extensionStore.readSnapshot();
+  const rollbackMismatchedInstall = async (
+    identity: ExtensionIdentity,
+  ): Promise<void> => {
+    const previous =
+      startSnapshot.extensions[identity.id]?.workspaceOverrides[workspaceKey];
+    if (previous === 'enabled' || previous === 'disabled') {
+      await params.extensionStore.setWorkspaceActivation(
+        identity,
+        cwd,
+        previous,
+      );
+    } else {
+      await params.extensionStore.clearWorkspaceActivation(identity, cwd);
+    }
+  };
   let disabledCount = 0;
   let mismatch: Error | undefined;
   for (const [name, declaration] of Object.entries(
@@ -927,10 +990,7 @@ export async function syncWorkspaceManifestDeclarations<
         const committed = params.extractCommittedWarnings(error);
         if (!committed) throw error;
         if (committed.identity.id !== expectedId) {
-          await params.extensionStore.clearWorkspaceActivation(
-            committed.identity,
-            cwd,
-          );
+          await rollbackMismatchedInstall(committed.identity);
           mismatch ??= new Error(
             `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to a different artifact.`,
           );
@@ -949,7 +1009,7 @@ export async function syncWorkspaceManifestDeclarations<
         continue;
       }
       if (extension.id !== expectedId) {
-        await params.extensionStore.clearWorkspaceActivation(extension, cwd);
+        await rollbackMismatchedInstall(extension);
         mismatch ??= new Error(
           `Integrity mismatch for "${name}": declared version "${declaration.versionKey}" resolved to a different artifact.`,
         );
