@@ -2037,18 +2037,17 @@ export class ExtensionStore {
     if (existing.extensions[identity.id]?.declarationOwned) {
       return existing;
     }
-    const workspace =
-      workspacePath && existing.extensions[identity.id]?.versionSlot
-        ? canonicalizeWorkspacePath(workspacePath)
-        : undefined;
+    if (workspacePath && !existing.extensions[identity.id]?.versionSlot) {
+      throw new Error(
+        `Cannot scope declaration ownership of non-versioned extension "${identity.name}" to a workspace.`,
+      );
+    }
+    const workspace = workspacePath
+      ? canonicalizeWorkspacePath(workspacePath)
+      : undefined;
     return await this.mutate(
       identity,
       (policy) => {
-        if (workspace !== undefined && !policy.versionSlot) {
-          throw new Error(
-            `Cannot scope declaration ownership of non-versioned extension "${policy.name}" to a workspace.`,
-          );
-        }
         policy.declarationOwned = true;
       },
       workspace,

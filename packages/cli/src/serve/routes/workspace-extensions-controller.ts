@@ -625,6 +625,7 @@ export function createExtensionsController(
         storeGeneration: number;
       };
       assertGenerationOpen?: () => void;
+      warningWorkspace?: { workspaceId?: string; workspaceCwd: string };
     } = {},
   ): void => {
     const assertGenerationOpen =
@@ -805,7 +806,11 @@ export function createExtensionsController(
             }
             for (const warning of result.warnings ?? []) {
               commitWarnings.push({
-                workspaceCwd: boundWorkspace,
+                ...(options.warningWorkspace?.workspaceId
+                  ? { workspaceId: options.warningWorkspace.workspaceId }
+                  : {}),
+                workspaceCwd:
+                  options.warningWorkspace?.workspaceCwd ?? boundWorkspace,
                 code: warning.code,
                 error: sanitizeDaemonMessage(warning.error).slice(0, 500),
               });

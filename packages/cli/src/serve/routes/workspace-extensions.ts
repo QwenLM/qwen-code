@@ -2302,6 +2302,17 @@ export function registerWorkspaceExtensionRoutes(
         .json({ error: '`activation.declarationOwned` must be a boolean' });
       return;
     }
+    if (
+      versioned === true &&
+      declarationOwnedParam !== false &&
+      gitCredential !== undefined
+    ) {
+      res.status(400).json({
+        error:
+          '`activation.declarationOwned` is not supported for credentialed Git install sources',
+      });
+      return;
+    }
     let initialActivation:
       | { scope: 'user' }
       | {
@@ -2460,6 +2471,16 @@ export function registerWorkspaceExtensionRoutes(
       },
       {
         deadlineMs: EXTENSION_PREPARE_DEADLINE_MS,
+        ...(targetRuntime && versioned === true
+          ? {
+              assertGenerationOpen: () =>
+                targetRuntime.generationGuard?.assertOpen(),
+              warningWorkspace: {
+                workspaceId: targetRuntime.workspaceId,
+                workspaceCwd: targetRuntime.workspaceCwd,
+              },
+            }
+          : {}),
         ...(workspaceRegistry
           ? {
               refreshRuntimes:
