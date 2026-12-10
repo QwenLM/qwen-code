@@ -1410,8 +1410,11 @@ jobs:
         # files, and cutting the shard count to two cuts the burst concurrency
         # that produced the contended tail. Even with two shards, main runs
         # 48267801289 and 48271296421 hit the 45-minute cap before completing
-        # all workspace suites. Allow 55 minutes while keeping the diagnostic
-        # steps below alive under the outer job ceiling.
+        # all workspace suites. Allow 55 minutes: on a warm entry the
+        # diagnostic steps below still fit under the outer job ceiling. A cold
+        # install can invert that order, so the margin is not a guarantee — see
+        # the doc. The measurements this cap is priced against, on both events,
+        # are recorded in docs/developers/development/ci-variables.md.
         timeout-minutes: 55
         env:
           NO_COLOR: true
