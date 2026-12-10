@@ -109,7 +109,7 @@ import {
 import { AcpDispatcher } from './dispatch.js';
 import { ConnectionRegistry } from './connection-registry.js';
 import type { TransportStream } from './transport-stream.js';
-import { expectWithinLatencyBudget } from '../../test-utils/latency-budget.js';
+import { expectWithinLatencyBudget } from '@qwen-code/serve/support/test-utils/latency-budget.js';
 
 const stdioMocks = vi.hoisted(() => ({
   writeStderrLine: vi.fn(),
@@ -9922,12 +9922,15 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     // cancel (otherwise the bridge mediator is stuck forever). Retention is
     // observable as a SECOND cancel attempt during teardown.
     const calls: unknown[] = [];
+    const contexts: unknown[] = [];
     bridge.respondToSessionPermission = ((
       _s: string,
       _r: string,
       resp: unknown,
+      context: unknown,
     ) => {
       calls.push(resp);
+      contexts.push(context);
       throw new Error('mediator unavailable'); // vote AND every cancel fail
     }) as never;
     bridge.promptBehavior = async (_s, q) => {
@@ -9987,6 +9990,10 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
       // would be exactly ONE cancel — so ≥2 is the retention invariant.
       expect(cancels.length).toBeGreaterThanOrEqual(2);
       expect(calls.length).toBeGreaterThanOrEqual(3);
+      expect(contexts[0]).not.toHaveProperty('abandonedPermission');
+      for (const context of contexts.slice(1)) {
+        expect(context).toMatchObject({ abandonedPermission: true });
+      }
     } finally {
       reader.close();
     }
@@ -9994,12 +10001,15 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
 
   it('client error response to a permission request → cancellation', async () => {
     let resolvedWith: unknown;
+    let resolvedContext: unknown;
     bridge.respondToSessionPermission = ((
       _s: string,
       _r: string,
       resp: unknown,
+      context: unknown,
     ) => {
       resolvedWith = resp;
+      resolvedContext = context;
       return true;
     }) as never;
     bridge.promptBehavior = async (_s, q) => {
@@ -10035,6 +10045,7 @@ describe('ACP Streamable HTTP transport (over the wire)', () => {
     });
     await new Promise((r) => setTimeout(r, 50));
     expect(resolvedWith).toEqual({ outcome: { outcome: 'cancelled' } });
+    expect(resolvedContext).toMatchObject({ abandonedPermission: true });
   });
 
   it('DELETE without a connection id → 400', async () => {

@@ -375,6 +375,7 @@ let mockChatRecordingService: {
   recordTurnAttempt: ReturnType<typeof vi.fn>;
   recordTurnResult: ReturnType<typeof vi.fn>;
   recordUserMessage: ReturnType<typeof vi.fn>;
+  recordTurnStarted: ReturnType<typeof vi.fn>;
   recordCronPrompt: ReturnType<typeof vi.fn>;
   recordGoalRuntimeMessage: ReturnType<typeof vi.fn>;
   recordGoalTurnEnd: ReturnType<typeof vi.fn>;
@@ -964,6 +965,7 @@ export function setupSessionTests() {
       recordTurnAttempt: vi.fn().mockResolvedValue(undefined),
       recordTurnResult: vi.fn(),
       recordUserMessage: vi.fn(),
+      recordTurnStarted: vi.fn(),
       recordCronPrompt: vi.fn(),
       recordGoalRuntimeMessage: vi.fn(),
       recordGoalTurnEnd: vi.fn().mockResolvedValue(undefined),

@@ -28,7 +28,6 @@ interface SessionStatsCacheState {
 }
 
 export interface SessionStatsCacheOptions {
-  ttlMs?: number;
   now?: () => number;
 }
 
@@ -39,11 +38,9 @@ export interface SessionStatsCacheOptions {
  */
 export class SessionStatsCache {
   private readonly states = new WeakMap<object, SessionStatsCacheState>();
-  private readonly ttlMs: number;
   private readonly now: () => number;
 
   constructor(options: SessionStatsCacheOptions = {}) {
-    this.ttlMs = options.ttlMs ?? SESSION_STATS_CACHE_TTL_MS;
     this.now = options.now ?? Date.now;
   }
 
@@ -78,7 +75,7 @@ export class SessionStatsCache {
           state.snapshot = {
             generation: requestGeneration,
             value,
-            expiresAt: this.now() + this.ttlMs,
+            expiresAt: this.now() + SESSION_STATS_CACHE_TTL_MS,
           };
         }
         return value;
