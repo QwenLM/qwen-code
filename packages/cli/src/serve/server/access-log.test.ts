@@ -517,6 +517,31 @@ describe('installAccessLogMiddleware', () => {
     expect(h.logger.info).toHaveBeenCalledTimes(60);
   });
 
+  it('releases a pending reject summary on a 304-only tail without touching the operator budget', () => {
+    const h = harness();
+    for (let i = 0; i < 40; i += 1) {
+      h.begin({
+        method: 'POST',
+        path: '/session',
+        status: 403,
+        locals: { [ACCESS_LOG_REJECT_LOCAL]: true },
+      }).response.emit('finish');
+    }
+    expect(h.logger.warn).toHaveBeenCalledTimes(30);
+    const operatorRecords = vi.mocked(h.logger.info).mock.calls.length;
+
+    // The reject budget refills at 1/s, so a full second is needed.
+    h.setNow(2_000);
+    h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');
+
+    // The reject overflow surfaces from the poll path, on the reject budget.
+    expect(h.logger.warn).toHaveBeenLastCalledWith(
+      'access logs suppressed',
+      expect.objectContaining({ suppressed: 10 }),
+    );
+    expect(vi.mocked(h.logger.info).mock.calls).toHaveLength(operatorRecords);
+  });
+
   it('reports the real span when a rollover flush is late', () => {
     const h = harness();
     h.begin({ path: '/capabilities', status: 304 }).response.emit('finish');

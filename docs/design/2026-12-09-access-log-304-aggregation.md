@@ -38,7 +38,7 @@ The signal the issue asked to preserve is kept: an operator still sees which rou
 ## Scope boundaries
 
 - Only `304` is aggregated. `301`, `302`, `307`, `308`, errors, and lifecycle records keep their per-request behavior.
-- The existing exclusions (`GET /health`, `POST */heartbeat`, successful `GET */events`) and the rate-limit budgets and counters are unchanged. A `304` does not spend a token, but it does release an already-pending `access logs suppressed` summary, which still charges its own token: a client that drains the operator budget and then settles into conditional polling must not hide the dropped records for the rest of the run.
+- The existing exclusions (`GET /health`, `POST */heartbeat`, successful `GET */events`) and the rate-limit budgets and counters are unchanged. A `304` does not spend a token, but it does release an already-pending `access logs suppressed` summary from either budget, each charging its own token: a client that drains a budget and then settles into conditional polling must not hide the dropped records for the rest of the run. Releasing a reject summary still never spends an operator token.
 - No new environment variable, setting, or CLI flag. The window and the route cap are constants.
 - The aggregate is a diagnostic record, not an admission control: HTTP results, headers, and caching behavior are untouched.
 

@@ -178,12 +178,21 @@ export function installAccessLogMiddleware(
     return true;
   };
 
-  // A restored summary keeps charging its own token, as the stable-rotation
-  // design requires; only the record that triggered the flush is free.
+  // A restored summary keeps charging its own budget's token, as the
+  // stable-rotation design requires; only the record that triggered the
+  // flush is free. The two budgets stay separate: releasing a reject summary
+  // must never spend an operator token.
   const flushPendingSuppressed = (): void => {
     if (suppressed.suppressed > 0 && tokens >= 1) {
       tokens -= 1;
       flushSuppressed(suppressed);
+    }
+  };
+
+  const flushPendingRejects = (): void => {
+    if (suppressedRejects.suppressed > 0 && rejectTokens >= 1) {
+      rejectTokens -= 1;
+      flushSuppressed(suppressedRejects);
     }
   };
 
@@ -258,7 +267,9 @@ export function installAccessLogMiddleware(
           // the operator budget and then settles into conditional polling
           // must not hide the dropped records for the rest of the run.
           refill();
+          refillReject();
           flushPendingSuppressed();
+          flushPendingRejects();
           const now = monotonicNow();
           const elapsed = now - notModifiedWindowStart;
           if (elapsed >= NOT_MODIFIED_WINDOW_MS) {
@@ -286,10 +297,7 @@ export function installAccessLogMiddleware(
         // Select the accumulator and the budget BEFORE flushing: a reject
         // flood must never spend an operator token, not even on the flush.
         if (isPreAuthReject) {
-          if (suppressedRejects.suppressed > 0 && rejectTokens >= 1) {
-            rejectTokens -= 1;
-            flushSuppressed(suppressedRejects);
-          }
+          flushPendingRejects();
           if (rejectTokens < 1) {
             countSuppressed(suppressedRejects, status);
             return;
