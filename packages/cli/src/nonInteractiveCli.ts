@@ -1895,20 +1895,24 @@ export async function runNonInteractive(
       let loopDetected = false;
       let loopDetectedMessage = formatLoopDetectedMessage(undefined);
 
-      // Shared terminal block for the structured-output success
-      // contract. Both the main-turn loop and the drain-turn post-loop
+      // Shared terminal block when a structured submission ends the run.
+      // Both the main-turn loop and the drain-turn post-loop
       // previously reproduced this block verbatim
       // (`registry.abortAll()` → bounded holdback for in-flight
       // background-task `task_notification` events → flush localQueue →
-      // finalize one-shot monitors → `adapter.emitResult` → return 0).
+      // finalize one-shot monitors → `adapter.emitResult`).
       // `finalizeOneShotMonitors` is idempotent (the
       // `oneShotMonitorsFinalized` guard makes the second call a
       // no-op), so unconditional invocation is safe even when the drain
       // path already finalized monitors before reaching here.
-      const emitStructuredSuccess = async (): Promise<0> => {
+      const emitStructuredResult = async (
+        errorMessage: string | undefined,
+      ): Promise<0 | 1> => {
         await modTurn?.complete();
+        const isError = errorMessage !== undefined;
         const owner = captureActiveInteractionOwner();
         if (
+          !isError &&
           owner &&
           getActiveInteractionSpan(activeInteractionPromptId) === owner
         ) {
@@ -1957,15 +1961,16 @@ export async function runNonInteractive(
             ? uiTelemetryService.getMetrics()
             : undefined;
         await emitResult({
-          isError: false,
+          isError,
           durationMs: Date.now() - startTime,
           apiDurationMs: totalApiDurationMs,
           numTurns: turnCount,
           usage,
           stats,
-          structuredResult: structuredSubmission,
+          errorMessage,
+          structuredResult: isError ? undefined : structuredSubmission,
         });
-        return 0;
+        return isError ? 1 : 0;
       };
 
       const emitLoopDetectedResult = async (): Promise<1> => {
@@ -2422,7 +2427,7 @@ export async function runNonInteractive(
       // teammate id would drop every later foreground send from the ledger for
       // the rest of the run (R8-F2).
       let teammateTurnActive = false;
-      let userResponseTruncated = false;
+      let truncationError: string | undefined;
       while (true) {
         // Drain pending teammate messages into the conversation.
         // sendMessageStream only reads currentMessages[0].parts,
@@ -2633,10 +2638,26 @@ export async function runNonInteractive(
               tracksPreview: true,
             },
           );
+          // A truncated tool call can be repaired into schema-valid JSON.
+          if (
+            (result.reason === 'completed' ||
+              result.reason === 'surface_ended') &&
+            ownsAdapter &&
+            initialSendType === SendMessageType.UserQuery &&
+            !teammateTurnActive &&
+            goalTurn?.origin !== 'runtime' &&
+            result.turn?.finishReason === FinishReason.MAX_TOKENS
+          ) {
+            truncationError = 'Response truncated due to token limits.';
+            endActiveInteraction('error', {
+              errorMessage: truncationError,
+              errorType: 'max_tokens',
+            });
+          }
           switch (result.reason) {
             case 'surface_ended':
               // Awaited, so the run's finally closes the Mods after it.
-              return await emitStructuredSuccess();
+              return await emitStructuredResult(truncationError);
             case 'duplicate_provider_call':
               loopDetectedMessage = emitLoopDetectedMessage(
                 config,
@@ -2652,22 +2673,6 @@ export async function runNonInteractive(
             case 'max_session_turns':
               // The client counts turns across the whole session (#15325).
               return await exitForSessionTurnLimit();
-            case 'completed':
-              shouldFinalizeTurn = true;
-              if (
-                ownsAdapter &&
-                initialSendType === SendMessageType.UserQuery &&
-                !teammateTurnActive &&
-                goalTurn?.origin !== 'runtime' &&
-                result.turn?.finishReason === FinishReason.MAX_TOKENS
-              ) {
-                userResponseTruncated = true;
-                endActiveInteraction('error', {
-                  errorMessage: 'response truncated due to token limits',
-                  errorType: 'max_tokens',
-                });
-              }
-              break;
             case 'next_round':
               currentMessages = [{ role: 'user', parts: result.parts ?? [] }];
               hasUnsentToolResponse = true;
@@ -3123,7 +3128,7 @@ export async function runNonInteractive(
             if (loopDetected) return await emitLoopDetectedResult();
             // A drain-turn structured_output captured the terminal
             // contract — bail out of the holdback loop early and let the
-            // post-loop code emit the success result.
+            // post-loop code emit the terminal result.
             if (structuredSubmission !== undefined) break;
             // Wait for every background task's terminal notification, not
             // just the running ones: cancel() marks status 'cancelled'
@@ -3160,15 +3165,11 @@ export async function runNonInteractive(
               ? uiTelemetryService.getMetrics()
               : undefined;
 
-          // A drain-turn structured_output captured the terminal contract
-          // — emit the structured success envelope rather than falling
-          // through to the "Model produced plain text..." failure path.
-          // Same helper as the main-turn path; recomputes its own
-          // metrics snapshot after the holdback so any task notifications
-          // that landed during shutdown contribute to the totals.
-          if (structuredSubmission !== undefined && !userResponseTruncated) {
+          // Drain submissions use the same shutdown and terminal result as
+          // foreground submissions, including any existing truncation error.
+          if (structuredSubmission !== undefined) {
             // Awaited, so the run's finally closes the Mods after it.
-            return await emitStructuredSuccess();
+            return await emitStructuredResult(truncationError);
           }
 
           // --json-schema contract: the model MUST terminate via the
@@ -3177,10 +3178,8 @@ export async function runNonInteractive(
           // returning whatever free-form summary the adapter collected.
           // Returning a non-zero exit code (rather than throwing) avoids
           // the outer catch re-emitting the result a second time.
-          let errorMessage: string | undefined;
-          if (userResponseTruncated) {
-            errorMessage = 'Response truncated due to token limits.';
-          } else if (config.getJsonSchema()) {
+          let errorMessage = truncationError;
+          if (errorMessage === undefined && config.getJsonSchema()) {
             // Enrich the static contract message with diagnostic context:
             // turn count (how many tries the model got) + a preview of
             // what it actually said (truncated). Operators debugging a

@@ -12610,6 +12610,71 @@ describe('runNonInteractive', () => {
         : undefined;
     };
 
+    it('reports truncation when structured_output succeeds in the truncated foreground round', async () => {
+      useSharedLoopWithModToolHooks();
+      vi.mocked(mockConfig.getJsonSchema).mockReturnValue({
+        type: 'object',
+        properties: { summary: { type: 'string' } },
+        required: ['summary'],
+      });
+      vi.mocked(mockConfig.getOutputFormat).mockReturnValue(OutputFormat.JSON);
+      setupMetricsMock();
+      const turn = new Turn({} as LlmChat, 'prompt-structured-truncated');
+      turn.finishReason = FinishReason.MAX_TOKENS;
+      mockCoreExecuteToolCall.mockResolvedValue({
+        responseParts: [{ text: 'ok' }],
+      });
+      mockLlmClient.sendMessageStream.mockReturnValueOnce(
+        createStreamFromEvents(
+          [
+            {
+              type: LlmEventType.ToolCallRequest,
+              value: {
+                callId: 'tool-structured-truncated',
+                name: ToolNames.STRUCTURED_OUTPUT,
+                args: { summary: 'valid payload' },
+                isClientInitiated: false,
+                prompt_id: 'prompt-structured-truncated',
+                wasOutputTruncated: true,
+              },
+            },
+            {
+              type: LlmEventType.Finished,
+              value: {
+                reason: FinishReason.MAX_TOKENS,
+                usageMetadata: undefined,
+              },
+            },
+          ],
+          turn,
+        ),
+      );
+
+      await expect(
+        runNonInteractive(
+          mockConfig,
+          mockSettings,
+          'Emit structured output',
+          'prompt-structured-truncated',
+        ),
+      ).resolves.toBe(1);
+
+      expect(mockCoreExecuteToolCall).toHaveBeenCalledOnce();
+      expect(mockLlmClient.sendMessageStream).toHaveBeenCalledOnce();
+      const frames = processStdoutSpy.mock.calls.flatMap(
+        ([chunk]) => JSON.parse(String(chunk)) as CLIMessage[],
+      );
+      const results = frames.filter((frame) => frame.type === 'result');
+      expect(results).toMatchObject([
+        {
+          is_error: true,
+          subtype: 'error_during_execution',
+          error: { message: 'Response truncated due to token limits.' },
+        },
+      ]);
+      expect(results[0]).not.toHaveProperty('structured_result');
+    });
+
     it('stops executing remaining tool calls from the same turn once structured_output succeeds', async () => {
       useSharedLoopWithModToolHooks();
       (mockConfig.getJsonSchema as Mock).mockReturnValue({
@@ -13516,18 +13581,13 @@ describe('runNonInteractive', () => {
       ).toContain('args invalid');
     });
 
-    it('captures structured_output emitted from a drain-turn (queued notification)', async () => {
+    it.each([
+      { reason: FinishReason.STOP, code: 0 },
+      { reason: FinishReason.MAX_TOKENS, code: 1 },
+    ])('drain output after foreground $reason', async ({ reason, code }) => {
       useSharedLoopWithModToolHooks();
-      // Main turn ends with plain text → control falls into the drain
-      // block. A monitor notification then arrives and the model's reply
-      // to it calls structured_output. The synthetic tool is registered
-      // for the whole session, so the drain turn must apply the same
-      // terminal handling as the main loop — capture the args, abort
-      // background work, and emit the structured success envelope.
-      // Without this fix the drain treated structured_output as a regular
-      // tool, sent its response back to the model, and the run exited
-      // with the "Model produced plain text..." failure even though a
-      // valid structured payload had already been accepted.
+      // A notification can submit structured output after the foreground
+      // reply. Only a successful foreground reply can use that submission.
       (mockConfig.getJsonSchema as Mock).mockReturnValue({
         type: 'object',
         properties: { summary: { type: 'string' } },
@@ -13585,18 +13645,23 @@ describe('runNonInteractive', () => {
       // First turn: plain text, no tool calls — drains into the queue.
       // Drain turn: model invokes structured_output as the reply to the
       // notification.
+      const foregroundTurn = new Turn({} as LlmChat, 'prompt-drain-struct');
+      foregroundTurn.finishReason = reason;
       mockLlmClient.sendMessageStream
         .mockReturnValueOnce(
-          createStreamFromEvents([
-            { type: LlmEventType.Content, value: 'Monitor launched.' },
-            {
-              type: LlmEventType.Finished,
-              value: {
-                reason: undefined,
-                usageMetadata: { totalTokenCount: 2 },
+          createStreamFromEvents(
+            [
+              { type: LlmEventType.Content, value: 'Monitor launched.' },
+              {
+                type: LlmEventType.Finished,
+                value: {
+                  reason,
+                  usageMetadata: { totalTokenCount: 2 },
+                },
               },
-            },
-          ]),
+            ],
+            foregroundTurn,
+          ),
         )
         .mockReturnValueOnce(createStreamFromEvents([drainStructuredCall]));
 
@@ -13611,9 +13676,7 @@ describe('runNonInteractive', () => {
         'prompt-drain-struct',
       );
 
-      // The drain turn captured structured_output → success exit, not the
-      // "Model produced plain text..." failure path.
-      expect(exitCode).toBe(0);
+      expect(exitCode).toBe(code);
 
       // Two stream calls: main + drain reply. structured_output executed
       // exactly once (during drain).
@@ -13624,8 +13687,6 @@ describe('runNonInteractive', () => {
       };
       expect(drainCallArg.name).toBe('structured_output');
 
-      // The terminating result event must carry the drain-captured args
-      // under structured_result, not be flagged as an error.
       const events = writes
         .join('')
         .split('\n')
@@ -13638,8 +13699,17 @@ describe('runNonInteractive', () => {
           (m as { type?: string }).type === 'result',
       );
       expect(result).toBeDefined();
-      expect(result.is_error).toBe(false);
-      expect(result.structured_result).toEqual(drainStructuredArgs);
+      if (reason === FinishReason.MAX_TOKENS) {
+        expect(result).toMatchObject({
+          is_error: true,
+          subtype: 'error_during_execution',
+          error: { message: 'Response truncated due to token limits.' },
+        });
+        expect(result.structured_result).toBeUndefined();
+      } else {
+        expect(result.is_error).toBe(false);
+        expect(result.structured_result).toEqual(drainStructuredArgs);
+      }
     });
 
     it('holds back for in-flight background tasks before emitting structured success', async () => {
