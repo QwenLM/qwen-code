@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type RefObject,
+} from 'react';
 import type {
   DaemonCapabilities,
   DaemonClient,
@@ -91,4 +97,105 @@ export function useSidebarSessionTitleSuggester(
       ),
     [client, capabilities, getSessionWorkspaceCwd],
   );
+}
+
+export interface UseSessionTitleSuggestionOptions {
+  onSuggestTitle?: SessionTitleSuggestionHandler;
+  inputRef: RefObject<HTMLInputElement | null>;
+  disabled?: boolean;
+  t: (key: string) => string;
+  onStart?: () => void;
+  onAccept: (title: string) => void;
+  onError?: (err: unknown, fallbackMessage: string) => void;
+}
+
+/**
+ * Shared state machine for on-demand AI title generation inside inline and
+ * dialog rename surfaces: manages abort/rAF lifecycles, preserves input focus
+ * across button disable, trims/caps drafts, and ignores stale late responses.
+ */
+export function useSessionTitleSuggestion({
+  onSuggestTitle,
+  inputRef,
+  disabled = false,
+  t,
+  onStart,
+  onAccept,
+  onError,
+}: UseSessionTitleSuggestionOptions) {
+  const [suggesting, setSuggesting] = useState(false);
+  const abortRef = useRef<AbortController | null>(null);
+  const rafRef = useRef<number | null>(null);
+
+  const cancelPendingFocus = useCallback(() => {
+    if (rafRef.current !== null) {
+      cancelAnimationFrame(rafRef.current);
+      rafRef.current = null;
+    }
+  }, []);
+
+  const cancelSuggest = useCallback(() => {
+    cancelPendingFocus();
+    const active = abortRef.current;
+    if (active) {
+      abortRef.current = null;
+      active.abort();
+    }
+    setSuggesting(false);
+  }, [cancelPendingFocus]);
+
+  useEffect(
+    () => () => {
+      cancelPendingFocus();
+      abortRef.current?.abort();
+      abortRef.current = null;
+    },
+    [cancelPendingFocus],
+  );
+
+  const handleSuggest = async () => {
+    if (!onSuggestTitle || suggesting || disabled) return;
+    cancelPendingFocus();
+    // Keep focus inside the input so disabling the button cannot drop focus
+    // to document.body (which would also trigger blur-to-cancel on inline forms).
+    inputRef.current?.focus();
+    onStart?.();
+    const controller = new AbortController();
+    abortRef.current = controller;
+    setSuggesting(true);
+    try {
+      const result = await onSuggestTitle(controller.signal);
+      if (controller.signal.aborted || abortRef.current !== controller) return;
+      abortRef.current = null;
+      setSuggesting(false);
+      const suggested = result.title?.trim() ?? '';
+      if (suggested) {
+        onAccept(suggested.slice(0, 256));
+        rafRef.current = requestAnimationFrame(() => {
+          rafRef.current = null;
+          inputRef.current?.focus();
+          inputRef.current?.select();
+        });
+      } else if (result.reason !== 'aborted') {
+        onError?.(
+          null,
+          describeSessionTitleSuggestionFailure(result.reason, t),
+        );
+      }
+    } catch (err) {
+      if (controller.signal.aborted || abortRef.current !== controller) return;
+      abortRef.current = null;
+      setSuggesting(false);
+      onError?.(err, t('sidebar.renameAiSuggestFailed'));
+    }
+  };
+
+  return {
+    suggesting,
+    cancelSuggest,
+    handleSuggest,
+    suggestLabel: suggesting
+      ? t('sidebar.renameAiSuggesting')
+      : t('sidebar.renameAiSuggest'),
+  };
 }

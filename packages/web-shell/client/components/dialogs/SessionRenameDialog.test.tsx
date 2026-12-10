@@ -238,4 +238,28 @@ describe('SessionRenameDialog', () => {
       'Failed to generate title',
     );
   });
+
+  it('aborts an in-flight AI suggestion when the dialog unmounts', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const hanging = vi.fn(
+      (signal: AbortSignal) =>
+        new Promise<{ sessionId: string; title: string | null }>(() => {
+          capturedSignal = signal;
+        }),
+    );
+    await render('Old name', false, undefined, hanging);
+    await act(async () => {
+      document
+        .querySelector<HTMLButtonElement>(
+          'button[aria-label="Generate title with AI"]',
+        )!
+        .click();
+    });
+    expect(capturedSignal?.aborted).toBe(false);
+
+    act(() => root.unmount());
+    expect(capturedSignal?.aborted).toBe(true);
+    // Re-create root so afterEach cleanup stays valid.
+    root = createRoot(container);
+  });
 });

@@ -10,6 +10,7 @@ import type { Config, ResumedSessionData } from '@qwen-code/qwen-code-core';
 import { SessionTranscriptTooLargeError } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import { SESSION_TITLE_SUGGESTION_TIMEOUT_MS } from '@qwen-code/acp-bridge';
 import {
+  COLD_TITLE_SUGGESTION_MAX_BYTES,
   SESSION_TITLE_SUGGESTION_CHILD_TIMEOUT_MS,
   cancelSessionTitleSuggestion,
   handleSessionTitleSuggest,
@@ -198,9 +199,41 @@ describe('handleSessionTitleSuggest', () => {
       title: 'Archived standalone task',
     });
     expect(loadArchivedSession).toHaveBeenCalledWith(STORAGE_ID, {
-      maxBytes: 256 * 1024 * 1024,
+      maxBytes: COLD_TITLE_SUGGESTION_MAX_BYTES,
       throwOnNonEnoentError: true,
     });
+  });
+
+  it('enforces the same cold byte cap on active transcripts before calling loadSession', async () => {
+    const { config: workspaceConfig } = makeConfig();
+    const loadSession = vi.fn();
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig,
+      hostExecutionEngine: 'local',
+      controllers: new Map(),
+      getLiveSession: () => undefined,
+      runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
+      createSessionService: () => ({
+        getSessionLocation: vi.fn(async () => 'active' as const),
+        getChatsDirForArchiveState: () => '/tmp/workspace/chats',
+        loadSession,
+        loadArchivedSession: vi.fn(),
+      }),
+      statFile: vi.fn(async () => ({
+        size: COLD_TITLE_SUGGESTION_MAX_BYTES + 1,
+      })),
+    };
+
+    const result = await handleSessionTitleSuggest(host, {
+      sessionId: VALID_ID,
+    });
+
+    expect(result).toEqual({
+      sessionId: VALID_ID,
+      title: null,
+      reason: 'transcript_too_large',
+    });
+    expect(loadSession).not.toHaveBeenCalled();
   });
 
   it('returns transcript_too_large when SessionTranscriptTooLargeError is thrown', async () => {
@@ -314,7 +347,76 @@ describe('handleSessionTitleSuggest', () => {
     expect(controllers.size).toBe(0);
   });
 
-  it('accepts cold Arena sub-agent session ids matching daemon isValidSessionId', async () => {
+  it('does not delete a replacement controller when an earlier cancelled request settles later with the same requestId', async () => {
+    let releaseFirst: (() => void) | undefined;
+    let callCount = 0;
+    let secondSignal: AbortSignal | undefined;
+    const { config: workspaceConfig } = makeConfig({
+      generateJson: vi.fn(
+        async ({ abortSignal }: { abortSignal: AbortSignal }) => {
+          callCount += 1;
+          if (callCount === 1) {
+            await new Promise<void>((resolve) => {
+              releaseFirst = resolve;
+            });
+            throw new Error('aborted');
+          }
+          secondSignal = abortSignal;
+          return await new Promise<Record<string, unknown>>(
+            (_resolve, reject) => {
+              abortSignal.addEventListener(
+                'abort',
+                () => reject(new Error('aborted')),
+                { once: true },
+              );
+            },
+          );
+        },
+      ),
+    });
+    const controllers = new Map<string, AbortController>();
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig,
+      hostExecutionEngine: 'local',
+      controllers,
+      getLiveSession: () => undefined,
+      runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
+      createSessionService: () => ({
+        getSessionLocation: vi.fn(async () => 'active' as const),
+        loadSession: vi.fn(async () => makeResumedData(VALID_ID)),
+        loadArchivedSession: vi.fn(),
+      }),
+    };
+
+    const first = handleSessionTitleSuggest(host, {
+      sessionId: VALID_ID,
+      requestId: 'reused-req',
+    });
+    await vi.waitFor(() => expect(releaseFirst).toBeDefined());
+
+    // Cancel removes the first controller from the map before its finally runs.
+    expect(
+      cancelSessionTitleSuggestion(controllers, { requestId: 'reused-req' }),
+    ).toEqual({ requestId: 'reused-req', cancelled: true });
+
+    // A second request reuses the same requestId before the first settles.
+    const second = handleSessionTitleSuggest(host, {
+      sessionId: VALID_ID,
+      requestId: 'reused-req',
+    });
+    await vi.waitFor(() => expect(secondSignal).toBeDefined());
+
+    // Settling the first request must NOT evict the second controller.
+    releaseFirst?.();
+    await first;
+    expect(
+      cancelSessionTitleSuggestion(controllers, { requestId: 'reused-req' }),
+    ).toEqual({ requestId: 'reused-req', cancelled: true });
+    expect(secondSignal?.aborted).toBe(true);
+    await second;
+  });
+
+  it('accepts Arena-suffixed session ids at the handler validation boundary (matching daemon isValidSessionId)', async () => {
     const arenaId = `${VALID_ID}-agent-coder`;
     const { config: workspaceConfig } = makeConfig({
       generateJson: vi.fn(async () => ({ title: 'Arena coder sub-session' })),

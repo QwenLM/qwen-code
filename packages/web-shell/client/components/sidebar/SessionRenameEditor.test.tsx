@@ -257,4 +257,44 @@ describe('SessionRenameEditor', () => {
     );
     third.unmount();
   });
+
+  it('aborts an in-flight AI suggestion and cancels pending focus rAF on unmount', async () => {
+    let capturedSignal: AbortSignal | undefined;
+    const hanging = vi.fn(
+      (signal: AbortSignal) =>
+        new Promise<{ sessionId: string; title: string | null }>(() => {
+          capturedSignal = signal;
+        }),
+    );
+    const first = renderEditor({ onSuggestTitle: hanging });
+    act(() => {
+      first.container.querySelector<HTMLButtonElement>('button')!.click();
+    });
+    expect(capturedSignal?.aborted).toBe(false);
+    first.unmount();
+    expect(capturedSignal?.aborted).toBe(true);
+
+    const rafSpy = vi
+      .spyOn(globalThis, 'requestAnimationFrame')
+      .mockReturnValue(77);
+    const cancelRafSpy = vi
+      .spyOn(globalThis, 'cancelAnimationFrame')
+      .mockImplementation(() => undefined);
+    try {
+      const resolved = vi.fn(async () => ({
+        sessionId: 's-1',
+        title: 'Suggested before unmount',
+      }));
+      const second = renderEditor({ onSuggestTitle: resolved });
+      await act(async () => {
+        second.container.querySelector<HTMLButtonElement>('button')!.click();
+      });
+      expect(rafSpy).toHaveBeenCalledTimes(1);
+      second.unmount();
+      expect(cancelRafSpy).toHaveBeenCalledWith(77);
+    } finally {
+      rafSpy.mockRestore();
+      cancelRafSpy.mockRestore();
+    }
+  });
 });

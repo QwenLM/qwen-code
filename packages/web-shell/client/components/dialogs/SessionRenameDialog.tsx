@@ -1,8 +1,8 @@
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Loader2Icon, SparklesIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
-  describeSessionTitleSuggestionFailure,
+  useSessionTitleSuggestion,
   type SessionTitleSuggestionHandler,
 } from '../sidebar/sessionTitleSuggestion';
 import { Button } from '../ui/button';
@@ -29,80 +29,24 @@ export function SessionRenameDialog({
   onSuggestTitle,
 }: SessionRenameDialogProps) {
   const { t } = useI18n();
-  const [suggesting, setSuggesting] = useState(false);
   const [suggestError, setSuggestError] = useState<string | null>(null);
   const inputRef = useRef<HTMLInputElement>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const rafRef = useRef<number | null>(null);
-
-  const cancelPendingFocus = () => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-  };
-
-  const cancelSuggest = () => {
-    cancelPendingFocus();
-    const active = abortRef.current;
-    if (active) {
-      abortRef.current = null;
-      active.abort();
-    }
-    setSuggesting(false);
-  };
-
-  useEffect(
-    () => () => {
-      cancelPendingFocus();
-      abortRef.current?.abort();
-      abortRef.current = null;
-    },
-    [],
-  );
+  const { suggesting, cancelSuggest, handleSuggest, suggestLabel } =
+    useSessionTitleSuggestion({
+      onSuggestTitle,
+      inputRef,
+      disabled: busy,
+      t,
+      onStart: () => setSuggestError(null),
+      onAccept: onChange,
+      onError: (_err, message) => setSuggestError(message),
+    });
 
   const handleClose = () => {
     cancelSuggest();
     onClose();
   };
 
-  const handleSuggest = async () => {
-    if (!onSuggestTitle || suggesting || busy) return;
-    cancelPendingFocus();
-    inputRef.current?.focus();
-    setSuggestError(null);
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setSuggesting(true);
-    try {
-      const result = await onSuggestTitle(controller.signal);
-      if (controller.signal.aborted || abortRef.current !== controller) return;
-      abortRef.current = null;
-      setSuggesting(false);
-      const suggested = result.title?.trim() ?? '';
-      if (suggested) {
-        onChange(suggested.slice(0, 256));
-        rafRef.current = requestAnimationFrame(() => {
-          rafRef.current = null;
-          inputRef.current?.focus();
-          inputRef.current?.select();
-        });
-      } else if (result.reason !== 'aborted') {
-        setSuggestError(
-          describeSessionTitleSuggestionFailure(result.reason, t),
-        );
-      }
-    } catch {
-      if (controller.signal.aborted || abortRef.current !== controller) return;
-      abortRef.current = null;
-      setSuggesting(false);
-      setSuggestError(t('sidebar.renameAiSuggestFailed'));
-    }
-  };
-
-  const suggestLabel = suggesting
-    ? t('sidebar.renameAiSuggesting')
-    : t('sidebar.renameAiSuggest');
   const alertMessage = error || suggestError;
 
   return (
@@ -128,7 +72,7 @@ export function SessionRenameDialog({
             value={value}
             disabled={busy}
             onChange={(event) => {
-              if (abortRef.current) cancelSuggest();
+              cancelSuggest();
               if (suggestError) setSuggestError(null);
               onChange(event.target.value);
             }}

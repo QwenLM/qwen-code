@@ -592,6 +592,61 @@ describe('qwen serve — capabilities envelope', () => {
       'web_terminal',
     ]);
   });
+
+  it('mounts the legacy, workspace-qualified, and standalone title suggestion routes', async () => {
+    const absentId = randomUUID();
+    const headers = {
+      'Content-Type': 'application/json',
+      Authorization: `Bearer ${TOKEN}`,
+    };
+
+    const legacyMissing = await fetch(
+      `${base}/session/${absentId}/title/suggest`,
+      { method: 'POST', headers, body: '{}' },
+    );
+    expect(legacyMissing.status).toBe(404);
+    expect(await legacyMissing.json()).toMatchObject({
+      code: 'session_not_found',
+    });
+
+    const invalidId = await fetch(`${base}/session/..%2Fescape/title/suggest`, {
+      method: 'POST',
+      headers,
+      body: '{}',
+    });
+    expect(invalidId.status).toBe(400);
+    expect(await invalidId.json()).toMatchObject({
+      code: 'invalid_session_id',
+    });
+
+    const workspaceMissing = await fetch(
+      `${base}/workspaces/${encodeURIComponent(REPO_ROOT)}/session/${absentId}/title/suggest`,
+      { method: 'POST', headers, body: '{}' },
+    );
+    expect(workspaceMissing.status).toBe(404);
+    expect(await workspaceMissing.json()).toMatchObject({
+      code: 'session_not_found',
+    });
+
+    const standaloneBadBody = await fetch(
+      `${base}/standalone/sessions/${absentId}/title/suggest`,
+      {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ unexpected: true }),
+      },
+    );
+    expect(standaloneBadBody.status).toBe(400);
+
+    const standaloneMissing = await fetch(
+      `${base}/standalone/sessions/${absentId}/title/suggest`,
+      { method: 'POST', headers, body: '{}' },
+    );
+    expect(standaloneMissing.status).toBe(404);
+    expect(await standaloneMissing.json()).toMatchObject({
+      code: expect.any(String),
+    });
+  });
 });
 
 describe('qwen serve — local Extension install', () => {

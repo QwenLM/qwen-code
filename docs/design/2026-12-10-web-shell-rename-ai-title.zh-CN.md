@@ -32,7 +32,7 @@
 
 ### 1. Core 层（`packages/core/src/services/sessionTitle.ts`）
 
-- 新增导出 `extractSessionTitleInputs(records: readonly ChatRecord[])`，复用 `buildApiHistoryFromConversation` 与 `ChatRecordingService` 相同的展示文本 / Mod 提示词提取规则，从持久化 JSONL 记录构造 `{ history, userDisplayTexts, modPromptKeys }`。
+- 新增导出 `extractSessionTitleInputs(records: readonly ChatRecord[])`，先将大转录按有界尾窗切片（`MAX_TITLE_TAIL_RECORDS = 400`，回溯收集最近 40 条对话记录或在压缩边界处截断），再复用 `buildApiHistoryFromConversation` 与 `ChatRecordingService` 相同的展示文本 / Mod 提示词提取规则，从持久化 JSONL 记录构造 `{ history, userDisplayTexts, modPromptKeys }`。
 - 新增导出 `tryGenerateSessionTitleFromHistory(config, history, abortSignal, options)`，支持 `{ preferOpening?, userDisplayTexts?, modPromptKeys?, allowMainModelFallback? }`：
   - 当 `allowMainModelFallback` 为 `true` 时，模型解析优先使用 `config.getFastModel()`，未配置时回退到 `config.getModel()`。
   - 在允许回退的情况下若两者均为空，返回 `{ ok: false, reason: 'no_model' }`。
@@ -50,7 +50,7 @@
   - **冷会话 / 归档会话路径**：若会话未在内存中活跃（或内存历史尚为空），在 `runWithPinnedRuntimeBaseDirForRequest(this.config.getTargetDir(), ...)` 内通过 `SessionService` 只读加载：
     - 优先按显式传入的 `archiveState` 加载，否则通过 `sessionService.getSessionLocation(lookupId)` 定位。
     - 遇 `'conflict'` 返回结构化 `session_conflict`（409），缺失时返回 `resourceNotFound`（404）。
-    - 捕获 `SessionTranscriptTooLargeError` 并映射为 `{ sessionId, title: null, reason: 'transcript_too_large' }`。
+    - 对冷活跃（在调用 `loadSession` 前做 `fs.stat` 预检）与归档（`loadArchivedSession(..., { maxBytes })`）统一施加对称的 16 MiB 字节上限（`COLD_TITLE_SUGGESTION_MAX_BYTES`），超限与 `SessionTranscriptTooLargeError` 均映射为 `{ sessionId, title: null, reason: 'transcript_too_large' }`。
     - 用 `extractSessionTitleInputs` 提取输入后，使用 `this.config` 以 `preferOpening: false`、`allowMainModelFallback: true` 调用 `tryGenerateSessionTitleFromHistory`。
 - 在 `packages/acp-bridge/src/session-title-suggestion.ts` 中实现：
   - 若 `sessionId` 在 `byId` 中活跃且对应 harness 存活，则在 `beginSideRequest` 下通过该会话通道派发，并校验 `resolveTrustedClientId`。

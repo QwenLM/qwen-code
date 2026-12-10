@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs/promises';
+import * as path from 'node:path';
 import { RequestError } from '@agentclientprotocol/sdk';
 import type {
   BridgeSessionTitleSuggestionReason,
@@ -24,7 +26,21 @@ const REQUEST_KEY_PREFIX = 'title-suggest:';
 // so the child aborts cleanly and returns a structured `aborted` result before
 // the bridge's backstop timer rejects with a transport timeout.
 export const SESSION_TITLE_SUGGESTION_CHILD_TIMEOUT_MS = 25_000;
-const ARCHIVED_TITLE_SUGGESTION_MAX_BYTES = 256 * 1024 * 1024;
+// Symmetric byte cap applied to both cold active and archived transcripts so
+// on-demand title generation never allocates hundreds of MiB inside the shared
+// ACP child just to read the recent tail.
+export const COLD_TITLE_SUGGESTION_MAX_BYTES = 16 * 1024 * 1024;
+
+export function abortControllerMaps(
+  ...maps: ReadonlyArray<Map<string, AbortController>>
+): void {
+  for (const map of maps) {
+    for (const controller of map.values()) {
+      controller.abort();
+    }
+    map.clear();
+  }
+}
 
 export interface LiveSessionTitleContext {
   getConfig(): Config;
@@ -47,7 +63,10 @@ export interface SessionTitleSuggestionHost {
   ) => Pick<
     SessionService,
     'getSessionLocation' | 'loadSession' | 'loadArchivedSession'
-  >;
+  > & {
+    getChatsDirForArchiveState?: SessionService['getChatsDirForArchiveState'];
+  };
+  statFile?: (filePath: string) => Promise<{ size: number }>;
 }
 
 function mapTitleOutcome(
@@ -170,10 +189,30 @@ export async function handleSessionTitleSuggest(
           throw RequestError.resourceNotFound(`session:${sessionId}`);
         }
         try {
+          if (
+            location === 'active' &&
+            sessionService.getChatsDirForArchiveState
+          ) {
+            const activeFilePath = path.join(
+              sessionService.getChatsDirForArchiveState('active'),
+              `${lookupId}.jsonl`,
+            );
+            const statFn = host.statFile ?? fs.stat;
+            try {
+              const stats = await statFn(activeFilePath);
+              if (stats.size > COLD_TITLE_SUGGESTION_MAX_BYTES) {
+                return { status: 'too_large' };
+              }
+            } catch (statErr) {
+              if ((statErr as NodeJS.ErrnoException).code !== 'ENOENT') {
+                throw statErr;
+              }
+            }
+          }
           const loaded =
             location === 'archived'
               ? await sessionService.loadArchivedSession(lookupId, {
-                  maxBytes: ARCHIVED_TITLE_SUGGESTION_MAX_BYTES,
+                  maxBytes: COLD_TITLE_SUGGESTION_MAX_BYTES,
                   throwOnNonEnoentError: true,
                 })
               : await sessionService.loadSession(lookupId, {

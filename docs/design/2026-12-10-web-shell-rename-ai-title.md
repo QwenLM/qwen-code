@@ -32,7 +32,7 @@ This creates three practical gaps:
 
 ### 1. Core (`packages/core/src/services/sessionTitle.ts`)
 
-- Export `extractSessionTitleInputs(records: readonly ChatRecord[])` to derive `{ history, userDisplayTexts, modPromptKeys }` from persisted JSONL records using `buildApiHistoryFromConversation` and the same display-text / mod-prompt extraction rules as `ChatRecordingService`.
+- Export `extractSessionTitleInputs(records: readonly ChatRecord[])` to derive `{ history, userDisplayTexts, modPromptKeys }` from persisted JSONL records by slicing large transcripts to a bounded tail (`MAX_TITLE_TAIL_RECORDS = 400`, stopping at a compression boundary or after 40 recent dialog records) before running `buildApiHistoryFromConversation` and the same display-text / mod-prompt extraction rules as `ChatRecordingService`.
 - Export `tryGenerateSessionTitleFromHistory(config, history, abortSignal, options)` accepting `{ preferOpening?, userDisplayTexts?, modPromptKeys?, allowMainModelFallback? }`.
   - When `allowMainModelFallback` is `true`, model resolution prefers `config.getFastModel()` and falls back to `config.getModel()`.
   - If no model is configured under fallback mode, returns `{ ok: false, reason: 'no_model' }`.
@@ -50,7 +50,7 @@ This creates three practical gaps:
   - **Cold / archived session path**: if the session is not live (or its live `LlmClient` has no history yet), reads persisted records read-only via `runWithPinnedRuntimeBaseDirForRequest(this.config.getTargetDir(), ...)` and `SessionService`:
     - Uses explicit `archiveState` when supplied, otherwise `sessionService.getSessionLocation(lookupId)`.
     - Returns structured `session_conflict` (409) on `'conflict'` and `resourceNotFound` (404) when missing.
-    - Maps `SessionTranscriptTooLargeError` to `{ sessionId, title: null, reason: 'transcript_too_large' }`.
+    - Enforces a symmetric 16 MiB cold-read byte cap (`COLD_TITLE_SUGGESTION_MAX_BYTES`) on both active (via `fs.stat` pre-check before `loadSession`) and archived (`loadArchivedSession(..., { maxBytes })`) transcripts, mapping oversized files and `SessionTranscriptTooLargeError` to `{ sessionId, title: null, reason: 'transcript_too_large' }`.
     - Extracts inputs with `extractSessionTitleInputs` and runs `tryGenerateSessionTitleFromHistory(this.config, ...)` with `preferOpening: false` and `allowMainModelFallback: true`.
 - In `packages/acp-bridge/src/session-title-suggestion.ts`:
   - If `sessionId` is live in `byId` with a live harness, dispatches over that session's channel under `beginSideRequest` and enforces `resolveTrustedClientId`.

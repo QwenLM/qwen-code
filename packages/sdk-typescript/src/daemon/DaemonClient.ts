@@ -20,10 +20,8 @@ import { CHANNEL_CONTROL_DEFAULT_TIMEOUT_MS } from '@qwen-code/acp-bridge/channe
 import { SESSION_MODEL_PERSIST_DEFAULT_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
 import { DaemonAuthFlow } from './DaemonAuthFlow.js';
 import { DaemonEtagCache } from './etag-cache.js';
-import {
-  parseSessionGenerationEvent,
-  postDaemonJsonNoTimeout,
-} from './sessionTitleSuggestion.js';
+import { postDaemonJsonNoTimeout } from './restJson.js';
+import { parseSessionGenerationEvent } from './sessionGenerationEvent.js';
 import type {
   DaemonSessionTitleSuggestionOptions,
   DaemonSessionTitleSuggestionResult,

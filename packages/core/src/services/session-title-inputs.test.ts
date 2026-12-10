@@ -6,7 +6,10 @@
 
 import { describe, expect, it } from 'vitest';
 import type { ChatRecord } from './chatRecordingService.js';
-import { extractSessionTitleInputs } from './session-title-inputs.js';
+import {
+  MAX_TITLE_TAIL_RECORDS,
+  extractSessionTitleInputs,
+} from './session-title-inputs.js';
 
 function makeRecord(overrides: Partial<ChatRecord>): ChatRecord {
   return {
@@ -141,5 +144,33 @@ describe('extractSessionTitleInputs', () => {
     expect(inputs.userDisplayTexts).toEqual([undefined]);
     expect(inputs.modPromptKeys.size).toBe(0);
     expect(inputs.history.length).toBeGreaterThanOrEqual(2);
+  });
+
+  it('slices very long transcripts to a bounded tail before building API history', () => {
+    const records: ChatRecord[] = [];
+    for (let i = 0; i < 600; i++) {
+      records.push(
+        makeRecord({
+          uuid: `u-${i}`,
+          parentUuid: i === 0 ? null : `a-${i - 1}`,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `question-${i}` }] },
+        }),
+        makeRecord({
+          uuid: `a-${i}`,
+          parentUuid: `u-${i}`,
+          type: 'assistant',
+          message: { role: 'model', parts: [{ text: `answer-${i}` }] },
+        }),
+      );
+    }
+
+    const inputs = extractSessionTitleInputs(records);
+
+    expect(inputs.history.length).toBeLessThanOrEqual(MAX_TITLE_TAIL_RECORDS);
+    expect(inputs.history.length).toBeLessThan(records.length);
+    const lastText = inputs.history.at(-1)?.parts?.[0]?.text;
+    expect(lastText).toBe('answer-599');
+    expect(inputs.userDisplayTexts).toHaveLength(20);
   });
 });

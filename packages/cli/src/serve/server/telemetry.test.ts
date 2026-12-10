@@ -634,6 +634,33 @@ describe('daemonTelemetryMiddleware — recordRequest seam', () => {
     );
   });
 
+  it('attributes workspace-qualified title suggestions to the target workspace and decoded session id', () => {
+    const mw = daemonTelemetryMiddleware(() => '/workspace/secondary');
+    const res = mockRes(200);
+    const req = mockReq(
+      'POST',
+      '/workspaces/%2Ftmp%2Fws/session/session%2F1/title/suggest',
+    );
+
+    expect(resolveDaemonTelemetryRoute(req)).toEqual({
+      route: 'POST /workspaces/:workspace/session/:id/title/suggest',
+      sessionId: 'session/1',
+    });
+
+    mw(req, res, vi.fn() as unknown as NextFunction);
+    res.emit('finish');
+
+    expect(coreMocks.withDaemonRequestSpan).toHaveBeenCalledWith(
+      expect.objectContaining({
+        method: 'POST',
+        route: 'POST /workspaces/:workspace/session/:id/title/suggest',
+        sessionId: 'session/1',
+        workspaceHash: 'hash:/workspace/secondary',
+      }),
+      expect.any(Function),
+    );
+  });
+
   it('attributes archived workspace exports to the target workspace and session', () => {
     const mw = daemonTelemetryMiddleware(() => '/workspace/secondary');
     const res = mockRes(200);

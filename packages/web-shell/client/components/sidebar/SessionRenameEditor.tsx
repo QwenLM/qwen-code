@@ -4,11 +4,11 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useRef, useState } from 'react';
 import { Loader2Icon, SparklesIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import {
-  describeSessionTitleSuggestionFailure,
+  useSessionTitleSuggestion,
   type SessionTitleSuggestionHandler,
 } from './sessionTitleSuggestion';
 import styles from './WebShellSidebar.module.css';
@@ -41,78 +41,18 @@ export function SessionRenameEditor({
 }: SessionRenameEditorProps) {
   const { t } = useI18n();
   const [name, setName] = useState(initialName ?? label);
-  const [suggesting, setSuggesting] = useState(false);
   const inputRef = useRef<HTMLInputElement>(null);
-  const abortRef = useRef<AbortController | null>(null);
-  const rafRef = useRef<number | null>(null);
-
-  const cancelPendingFocus = () => {
-    if (rafRef.current !== null) {
-      cancelAnimationFrame(rafRef.current);
-      rafRef.current = null;
-    }
-  };
-
-  const cancelSuggest = () => {
-    cancelPendingFocus();
-    const active = abortRef.current;
-    if (active) {
-      abortRef.current = null;
-      active.abort();
-    }
-    setSuggesting(false);
-  };
-
-  useEffect(
-    () => () => {
-      cancelPendingFocus();
-      abortRef.current?.abort();
-      abortRef.current = null;
-    },
-    [],
-  );
-
-  const handleSuggest = async () => {
-    if (!onSuggestTitle || suggesting) return;
-    cancelPendingFocus();
-    // Keep focus inside the input so disabling the button cannot drop focus
-    // to document.body and trigger the form's blur-to-cancel handler.
-    inputRef.current?.focus();
-    const controller = new AbortController();
-    abortRef.current = controller;
-    setSuggesting(true);
-    try {
-      const result = await onSuggestTitle(controller.signal);
-      if (controller.signal.aborted || abortRef.current !== controller) return;
-      abortRef.current = null;
-      setSuggesting(false);
-      const suggested = result.title?.trim() ?? '';
-      if (suggested) {
-        const next = suggested.slice(0, 256);
+  const { suggesting, cancelSuggest, handleSuggest, suggestLabel } =
+    useSessionTitleSuggestion({
+      onSuggestTitle,
+      inputRef,
+      t,
+      onAccept: (next) => {
         setName(next);
         onDraftChange?.(next);
-        rafRef.current = requestAnimationFrame(() => {
-          rafRef.current = null;
-          inputRef.current?.focus();
-          inputRef.current?.select();
-        });
-      } else if (result.reason !== 'aborted') {
-        onSuggestError?.(
-          null,
-          describeSessionTitleSuggestionFailure(result.reason, t),
-        );
-      }
-    } catch (err) {
-      if (controller.signal.aborted || abortRef.current !== controller) return;
-      abortRef.current = null;
-      setSuggesting(false);
-      onSuggestError?.(err, t('sidebar.renameAiSuggestFailed'));
-    }
-  };
-
-  const suggestLabel = suggesting
-    ? t('sidebar.renameAiSuggesting')
-    : t('sidebar.renameAiSuggest');
+      },
+      onError: onSuggestError,
+    });
 
   return (
     <form
@@ -148,7 +88,7 @@ export function SessionRenameEditor({
         maxLength={256}
         value={name}
         onChange={(event) => {
-          if (abortRef.current) cancelSuggest();
+          cancelSuggest();
           setName(event.target.value);
           onDraftChange?.(event.target.value);
         }}
