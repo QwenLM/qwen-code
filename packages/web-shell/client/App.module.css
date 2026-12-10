@@ -1369,6 +1369,14 @@
   );
 }
 
+/* Reserve top clearance for the floating compact sidebar toggle (top: 12px,
+   height: 40px -> bottom 52px) so tall collapsed welcome views never slide
+   under the menu button when vertically centered. */
+.appChatEmpty.appWithSidebar[data-compact-sidebar]
+  .mobileWelcomeGroupCollapsed {
+  padding-top: 56px;
+}
+
 .queuedPrompts {
   container-type: inline-size;
   display: flex;
