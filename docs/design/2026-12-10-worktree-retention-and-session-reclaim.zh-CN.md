@@ -146,6 +146,7 @@
 - **每次删除只建一个 pinned checker：** `removeRetainedCheckout` 只构造一次 `createPinnedAcrossHoldersChecker(effectiveHolders)`，并在入口、`beforeRemoval`、`beforePhysicalRemoval` 三处复用；一次性包装 `isSessionPinnedAcrossHolders` 已移除。新鲜度不变，因为 `isSessionPinnedStrict` 每次调用都会重读状态。
 - **调度器符号单一导入路径：** 从 `worktree-retention.ts` 移除 `getActiveRetentionSchedulerCountForTesting` / `triggerWorktreeRetentionSweep` 的 re-export 块；测试改从 `worktree-retention-scheduler.js` 导入，与生产归档路径一致。
 - **探针契约由测试钉住：** 未超限用例现在对 `readSessionPrsDetailed` 与 `worktreeHasWork` 埋 spy 并断言两者均未被调用（§3.5.2 的零探针契约）；另新增一条用例让脏检测探针对干净终态 PR 候选抛错，钉住 fail-closed 分区：该候选留在活跃层级、清扫以 `issues: []` 继续、更早的活跃会话仍被淘汰。
+- **修掉已合入切片带来的棘轮回归：** 已合入切片把 `sessionService.ts` 从恰好等于上限（`7498`）推到 `7500`，使 `main` 上的 `ts-file-size-ratchet` 门禁转红。现把两态 worktree sidecar 清理体搬入本就负责快照生命周期回收的 `worktree-snapshot-prune.ts`，导出 `removeWorktreeSidecarsAndSnapshotsSync`，会话服务只留一次委托调用。行为保持不变（缺失 sidecar 静默、其它 unlink 失败仅告警不中止、仍按每态清理快照对），文件回到 `7485` 行。剩余的 `run-qwen-serve.ts` 棘轮违规早于本次合入，本 PR 未触碰。
 
 ## 4. 约束、风险与缓解
 

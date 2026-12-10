@@ -72,6 +72,41 @@ export function removeWorktreeSnapshotsForSessionSync(
   return removed;
 }
 
+/**
+ * Removes a session's worktree sidecars and the snapshot pairs beside them,
+ * for every supplied archive-state path. Missing sidecars stay silent; other
+ * unlink failures are reported through `warn` without aborting the cleanup.
+ */
+export function removeWorktreeSidecarsAndSnapshotsSync(
+  sidecarPaths: readonly string[],
+  sessionId: string,
+  warn: (message: string) => void,
+): void {
+  for (const sidecar of sidecarPaths) {
+    let present = false;
+    try {
+      present =
+        fsSync.lstatSync(sidecar, { throwIfNoEntry: false }) !== undefined;
+    } catch {
+      present = false;
+    }
+    if (present) {
+      try {
+        fsSync.unlinkSync(sidecar);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          warn(
+            `worktree sidecar not removed: ${sidecar}: ${
+              error instanceof Error ? error.message : String(error)
+            }`,
+          );
+        }
+      }
+    }
+    removeWorktreeSnapshotsForSessionSync(path.dirname(sidecar), sessionId);
+  }
+}
+
 function snapshotRefName(sessionId: string): string | undefined {
   if (!SAFE_REF_SESSION_ID_RE.test(sessionId)) return undefined;
   return `${SNAPSHOT_REF_PREFIX}${sessionId}`;

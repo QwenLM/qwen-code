@@ -58,7 +58,7 @@ export {
 };
 
 import { Storage } from '../config/storage.js';
-import { removeWorktreeSnapshotsForSessionSync } from './worktree-snapshot-prune.js';
+import { removeWorktreeSidecarsAndSnapshotsSync } from './worktree-snapshot-prune.js';
 import {
   commitUsageBeforeTranscriptDeletion,
   prepareUsageBeforeTranscriptDeletion,
@@ -2016,28 +2016,13 @@ export class SessionService {
   }
 
   private removeWorktreeSidecars(sessionId: string): void {
-    for (const state of ['active', 'archived'] as const) {
-      const sidecar = this.getWorktreeSessionPathForState(sessionId, state);
-      let present = false;
-      try {
-        present =
-          fs.lstatSync(sidecar, { throwIfNoEntry: false }) !== undefined;
-      } catch {
-        present = false;
-      }
-      if (present) {
-        try {
-          this.removeFileIfExists(sidecar);
-        } catch (error) {
-          this.warn(
-            `worktree sidecar not removed: ${sidecar}: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
-          );
-        }
-      }
-      removeWorktreeSnapshotsForSessionSync(path.dirname(sidecar), sessionId);
-    }
+    removeWorktreeSidecarsAndSnapshotsSync(
+      (['active', 'archived'] as const).map((state) =>
+        this.getWorktreeSessionPathForState(sessionId, state),
+      ),
+      sessionId,
+      (message) => this.warn(message),
+    );
   }
 
   private removePrSidecars(sessionId: string): void {
