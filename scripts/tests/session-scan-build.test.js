@@ -463,6 +463,44 @@ describe('session-scan Cargo source tree digest', () => {
     expect(
       mk('pub fn f() {}\n#[cfg(test)]\nmod tests;\npub fn backdoor() { }\n'),
     ).toThrow(/must open a brace on its declaration line/);
+    // A column-0 fake marker written inside a raw string is not a marker. With
+    // the string still open the file is malformed; either way the production
+    // code after it must not be cut out of the digest.
+    expect(
+      mk(
+        'pub fn real() {}\nconst DOC: &str = r#"\n#[cfg(test)]\nmod fake {\npub fn after() {}\n}\n',
+      ),
+    ).toThrow(/unterminated raw string/);
+  });
+
+  it('ignores a fake cfg(test) marker inside a closed raw string', () => {
+    const doc = 'const DOC: &str = r#"\n#[cfg(test)]\nmod fake {\n}\n"#;\n';
+    const real = '#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n';
+    const mk = (after) => {
+      const d = createTempCrate({
+        'Cargo.toml': 'm',
+        'Cargo.lock': 'l',
+        'src/main.rs': 'mod a;\nfn main() {}\n',
+        'src/a.rs': 'pub fn real() {}\n' + doc + after + real,
+      });
+      return computeSessionScanSourceSha256(d);
+    };
+    const plain = mk('pub fn after() {}\n');
+    // The production item between the fake marker and the real module survives
+    // in the digest, so editing it must move the digest.
+    expect(mk('pub fn after() { let _ = 1; }\n')).not.toBe(plain);
+    // Editing only the real test module must not.
+    const withExtraTest = createTempCrate({
+      'Cargo.toml': 'm',
+      'Cargo.lock': 'l',
+      'src/main.rs': 'mod a;\nfn main() {}\n',
+      'src/a.rs':
+        'pub fn real() {}\n' +
+        doc +
+        'pub fn after() {}\n' +
+        '#[cfg(test)]\nmod tests {\n    fn t() {}\n    fn u() {}\n}\n',
+    });
+    expect(computeSessionScanSourceSha256(withExtraTest)).toBe(plain);
   });
 
   it('does not let fixture braces or comments close the test module early', () => {

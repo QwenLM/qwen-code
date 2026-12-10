@@ -99,16 +99,26 @@ export function listSessionScanSourceFiles(
 // silently hashed in full, so a layout change reds the build instead of quietly
 // widening the digest input again.
 export function sessionScanProductionSource(content, relPath) {
-  const lines = content.toString('utf8').split('\n');
+  const text = content.toString('utf8');
+  // One lexical pass decides what is code. Both the marker search and the brace
+  // matching consult it, so a `#[cfg(test)]` written inside a string literal is
+  // neither a marker nor a brace — scanning raw line text accepted such a fake
+  // module and silently cut real production code out of the digest.
+  const code = rustCodeMask(text, relPath);
+  const lines = text.split('\n');
   const markers = [];
+  let offset = 0;
   for (let i = 0; i < lines.length; i++) {
-    if (!lines[i].includes('#[cfg(test)]')) continue;
-    if (lines[i] !== '#[cfg(test)]') {
-      throw new Error(
-        `${relPath}: #[cfg(test)] must sit alone at column 0 to be excluded from the source digest`,
-      );
+    const line = lines[i];
+    if (line.includes('#[cfg(test)]') && code[offset]) {
+      if (line !== '#[cfg(test)]') {
+        throw new Error(
+          `${relPath}: #[cfg(test)] must sit alone at column 0 to be excluded from the source digest`,
+        );
+      }
+      markers.push(i);
     }
-    markers.push(i);
+    offset += line.length + 1;
   }
   if (markers.length === 0) return content;
   if (markers.length > 1) {
@@ -117,27 +127,22 @@ export function sessionScanProductionSource(content, relPath) {
     );
   }
   const at = markers[0];
-  const tail = lines.slice(at + 1);
-  const next = tail.find((l) => l.trim() !== '');
+  const cut = lines.slice(0, at + 1).join('\n').length;
+  const tail = text.slice(cut + 1);
+  const tailCode = code.slice(cut + 1);
+  const next = tail.split('\n').find((l) => l.trim() !== '');
   if (!next || !/^(pub(\([^)]*\))? )?mod\s/.test(next)) {
     throw new Error(
       `${relPath}: #[cfg(test)] must be followed by a module declaration`,
     );
   }
-  // Truncating at the marker only excludes tests if the module really is the
-  // trailing item. Column-0 lines are not a proxy for that: Rust is
-  // whitespace-insensitive, so an indented `fn backdoor()` after an indented
-  // module close would slip through and never enter the digest. Find the
-  // module's true closing brace instead, and require the rest to be blank.
-  const tailText = tail.join('\n');
-  // The brace must belong to the declaration itself. `mod tests;` declares an
-  // external module and has no body here, so a later item's brace must not be
-  // mistaken for the module's own.
-  const declIdx = tail.findIndex((l) => l.trim() !== '');
+  // The brace must belong to the declaration itself: `mod tests;` declares an
+  // external module with no body here.
+  const declIdx = tail.split('\n').findIndex((l) => l.trim() !== '');
   const declStart =
-    tail.slice(0, declIdx).join('\n').length + (declIdx ? 1 : 0);
-  const declEnd = tailText.indexOf('\n', declStart);
-  const declLine = tailText.slice(declStart, declEnd < 0 ? undefined : declEnd);
+    tail.split('\n').slice(0, declIdx).join('\n').length + (declIdx ? 1 : 0);
+  const declEnd = tail.indexOf('\n', declStart);
+  const declLine = tail.slice(declStart, declEnd < 0 ? undefined : declEnd);
   const rel = declLine.indexOf('{');
   if (rel < 0) {
     throw new Error(
@@ -145,8 +150,25 @@ export function sessionScanProductionSource(content, relPath) {
     );
   }
   const open = declStart + rel;
-  const close = findModuleClose(tailText, open, relPath);
-  if (tailText.slice(close + 1).trim() !== '') {
+  let depth = 0;
+  let close = -1;
+  for (let i = open; i < tail.length; i++) {
+    if (!tailCode[i]) continue;
+    if (tail[i] === '{') depth++;
+    else if (tail[i] === '}') {
+      depth--;
+      if (depth === 0) {
+        close = i;
+        break;
+      }
+    }
+  }
+  if (close < 0) {
+    throw new Error(`${relPath}: #[cfg(test)] module is not closed`);
+  }
+  // Rust is whitespace-insensitive, so an indented production item after the
+  // module is still top level; require the remainder to be blank.
+  if (tail.slice(close + 1).trim() !== '') {
     throw new Error(
       `${relPath}: #[cfg(test)] module must be the trailing item; found code after its closing brace`,
     );
@@ -154,17 +176,15 @@ export function sessionScanProductionSource(content, relPath) {
   return Buffer.from(lines.slice(0, at).join('\n'), 'utf8');
 }
 
-// Brace matching over Rust source, skipping comments, strings, raw strings and
-// char literals so a fixture's braces cannot close the module early. Anything
-// it cannot delimit confidently throws rather than guessing.
-function findModuleClose(text, open, relPath) {
-  let depth = 0;
-  for (let i = open; i < text.length; i++) {
-    const c = text[i];
+// 1 where the byte is Rust code, 0 inside a comment, string, raw string or char
+// literal. Anything it cannot delimit confidently throws rather than guessing.
+function rustCodeMask(text, relPath) {
+  const mask = new Uint8Array(text.length);
+  for (let i = 0; i < text.length; i++) {
     const two = text.slice(i, i + 2);
     if (two === '//') {
       const nl = text.indexOf('\n', i);
-      i = nl < 0 ? text.length : nl;
+      i = nl < 0 ? text.length : nl - 1;
       continue;
     }
     if (two === '/*') {
@@ -191,7 +211,7 @@ function findModuleClose(text, open, relPath) {
       i = end + fence.length - 1;
       continue;
     }
-    if (c === '"') {
+    if (text[i] === '"') {
       i++;
       while (i < text.length && text[i] !== '"') {
         if (text[i] === '\\') i++;
@@ -200,22 +220,16 @@ function findModuleClose(text, open, relPath) {
       if (i >= text.length) throw new Error(`${relPath}: unterminated string`);
       continue;
     }
-    if (c === "'") {
-      // Char literal vs lifetime: only a closed short literal is skipped.
+    if (text[i] === "'") {
       const lit = /^'(\\.|[^\\'])'/.exec(text.slice(i, i + 12));
       if (lit) {
         i += lit[0].length - 1;
         continue;
       }
-      continue;
     }
-    if (c === '{') depth++;
-    else if (c === '}') {
-      depth--;
-      if (depth === 0) return i;
-    }
+    mask[i] = 1;
   }
-  throw new Error(`${relPath}: #[cfg(test)] module is not closed`);
+  return mask;
 }
 
 export function computeSessionScanSourceSha256(
