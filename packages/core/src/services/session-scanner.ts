@@ -732,7 +732,10 @@ function runSessionScanner(
                   latest.consecutiveFailures >=
                     SCAN_TRANSIENT_FAILURE_THRESHOLD;
                 let creditMs = latest?.backoffMs ?? SCAN_TRANSIENT_COOLDOWN_MS;
-                if (isRecoveryCycle) {
+                // An empty-SIGKILL never advances the credit (it is decoupled from
+                // the ladder, matching the probe path); only a non-SIGKILL recovery
+                // cycle doubles it (R3-1).
+                if (!emptySigkill && isRecoveryCycle) {
                   creditMs = Math.min(
                     creditMs * 2,
                     SCAN_TRANSIENT_COOLDOWN_MAX_MS,
