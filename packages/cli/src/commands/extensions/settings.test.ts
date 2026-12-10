@@ -7,13 +7,16 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { settingsCommand } from './settings.js';
 import yargs from 'yargs';
+import type { ExtensionSettingsPathOptions } from '@qwen-code/qwen-code-core';
 
 const mockGetLoadedExtensions = vi.hoisted(() => vi.fn());
 const mockGetExtensionSettingsPathOptions = vi.hoisted(() =>
-  vi.fn((extension: { path: string }) => ({
-    workspaceDir: process.cwd(),
-    extensionDir: extension.path,
-  })),
+  vi.fn(
+    (extension: { path: string }): ExtensionSettingsPathOptions => ({
+      workspaceDir: process.cwd(),
+      extensionDir: extension.path,
+    }),
+  ),
 );
 const mockGetScopedEnvContents = vi.hoisted(() => vi.fn());
 const mockUpdateSetting = vi.hoisted(() => vi.fn());
