@@ -764,6 +764,7 @@ export async function adoptDeclaredWorkspaceSlots<
   loadedExtensions: readonly TExtension[];
   extensionStore: ExtensionStore;
   snapshot: ExtensionStoreSnapshot;
+  workspacePath: string;
   resolveId: (
     name: string,
     declaration: WorkspaceExtensionDeclaration,
@@ -774,20 +775,38 @@ export async function adoptDeclaredWorkspaceSlots<
   const loadedById = new Map(
     params.loadedExtensions.map((extension) => [extension.id, extension]),
   );
+  const workspace = canonicalizeWorkspacePath(params.workspacePath);
   for (const [name, declaration] of Object.entries(
     params.manifest.extensions,
   )) {
     const id = params.resolveId(name, declaration);
     const policy = current.extensions[id];
     const loaded = loadedById.get(id);
-    if (!policy?.versionSlot || policy.declarationOwned || !loaded) continue;
-    try {
-      // A copied declaration needs cross-workspace prune protection even
-      // before the user explicitly runs sync.
-      current = await params.extensionStore.markDeclarationOwned(loaded);
-    } catch (error) {
-      if (error instanceof ExtensionStoreInUseError) return current;
-      throw error;
+    if (!policy?.versionSlot || !loaded) continue;
+    const hasWorkspaceBinding = Object.hasOwn(
+      policy.workspaceOverrides,
+      workspace,
+    );
+    if (!policy.declarationOwned || hasWorkspaceBinding) {
+      try {
+        // A copied declaration needs cross-workspace prune protection even
+        // before the user explicitly runs sync.
+        if (!policy.declarationOwned) {
+          current = await params.extensionStore.markDeclarationOwned(loaded);
+        }
+        // A turn lease can block the install-time cleanup, leaving the
+        // temporary workspace activation behind. Clear it on a later refresh
+        // once the lease is free.
+        if (hasWorkspaceBinding) {
+          current = await params.extensionStore.clearWorkspaceActivation(
+            loaded,
+            params.workspacePath,
+          );
+        }
+      } catch (error) {
+        if (error instanceof ExtensionStoreInUseError) return current;
+        throw error;
+      }
     }
   }
   return current;

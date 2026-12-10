@@ -2082,6 +2082,7 @@ export class ExtensionManager {
       loadedExtensions: this.getAllLoadedExtensions(),
       extensionStore: this.extensionStore,
       snapshot,
+      workspacePath: this.workspaceDir,
       resolveId: this.resolveWorkspaceId,
     });
   }

@@ -9,7 +9,11 @@ import * as fsSync from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { ExtensionStore } from './extension-store.js';
+import {
+  ExtensionStore,
+  canonicalizeWorkspacePath,
+  type ExtensionStoreSnapshot,
+} from './extension-store.js';
 import {
   ExtensionManager,
   SettingScope,
@@ -17,6 +21,7 @@ import {
 } from './extensionManager.js';
 import { arePermissionBitsEnforced } from '../test-utils/permission-bits.js';
 import {
+  adoptDeclaredWorkspaceSlots,
   buildWorkspaceExtensionDeclaration,
   getWorkspaceExtensionsManifestPath,
   readWorkspaceExtensionsManifest,
@@ -440,6 +445,54 @@ describe('workspace-extension-manifest', () => {
       getByIdentity,
     );
     expect(active?.effective).toBe('enabled');
+  });
+
+  it('clears a lingering temporary workspace activation on a later adoption', async () => {
+    const ws = await makeTempDir('qwen-ws-adopt-cleanup-');
+    const workspace = canonicalizeWorkspacePath(ws);
+    const manifest: WorkspaceExtensionsManifest = {
+      version: 1,
+      extensions: {
+        foo: {
+          source: { type: 'npm', source: '@acme/foo' },
+          versionKey: 'npm:default:foo@9.9.9',
+        },
+      },
+    };
+    const snapshot = {
+      version: 2,
+      generation: 1,
+      legacyProjectionHash: '',
+      extensions: {
+        'npm:default:foo@9.9.9': {
+          name: 'foo',
+          versionSlot: 'npm:default:foo@9.9.9',
+          declarationOwned: true,
+          defaultActivation: 'enabled',
+          workspaceOverrides: { [workspace]: 'enabled' },
+        },
+      },
+    } as unknown as ExtensionStoreSnapshot;
+    const markOwned = vi.fn();
+    const clearActivation = vi.fn().mockResolvedValue(snapshot);
+    const store = {
+      markDeclarationOwned: markOwned,
+      clearWorkspaceActivation: clearActivation,
+    } as unknown as ExtensionStore;
+    const loaded = [{ id: 'npm:default:foo@9.9.9', name: 'foo' }];
+
+    await adoptDeclaredWorkspaceSlots({
+      isWorkspaceTrusted: true,
+      manifest,
+      loadedExtensions: loaded,
+      extensionStore: store,
+      snapshot,
+      workspacePath: ws,
+      resolveId: () => 'npm:default:foo@9.9.9',
+    });
+
+    expect(markOwned).not.toHaveBeenCalled();
+    expect(clearActivation).toHaveBeenCalledWith(loaded[0], ws);
   });
 });
 
