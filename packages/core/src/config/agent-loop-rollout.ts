@@ -43,7 +43,7 @@ export const UNIFIED_SURFACE_DEFAULTS: Record<AgentLoopSurface, boolean> = {
   ink: true,
   opentui: true,
   'agent-core': true,
-  speculation: false,
+  speculation: true,
   hosted: false,
 };
 
@@ -59,7 +59,7 @@ export const EVENT_BUS_SURFACE_DEFAULTS: Record<AgentLoopSurface, boolean> = {
   headless: true,
   acp: true,
   ink: true,
-  opentui: false,
+  opentui: true,
   'agent-core': true,
   speculation: false,
   hosted: false,
