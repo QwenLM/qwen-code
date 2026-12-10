@@ -2470,7 +2470,7 @@ async function loadServeRuntimeModules() {
     import('./prompt-terminal-ledger.js'),
     import('./session-execution-engine-selector.js'),
     import('./managed-execution-engine.js'),
-    import('../services/housekeeping/daemon-housekeeping.js'),
+    import('./daemon-housekeeping.js'),
   ]);
   return {
     createServeApp: serverModule.createServeApp,

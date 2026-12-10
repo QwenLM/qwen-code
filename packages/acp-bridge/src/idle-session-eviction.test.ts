@@ -11,6 +11,7 @@ import type {
   PromptResponse,
 } from '@agentclientprotocol/sdk';
 import {
+  RestoreInProgressError,
   SessionLimitExceededError,
   TotalSessionLimitExceededError,
 } from './bridgeErrors.js';
@@ -834,5 +835,133 @@ describe('maxSessions LRU idle session eviction', () => {
     expect(spawnError).toBeInstanceOf(Error);
     expect((spawnError as Error).message).toMatch(/shutting down/i);
     await shutdownPromise;
+  });
+
+  it('bypasses eviction when a queued loadSession collides with a concurrent spawnOrAttach reserving the same sessionId', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+
+    const spawnGate = deferred<void>();
+    let gateRequestedSpawn = false;
+    let resvSeq = 0;
+    const handle = makeChannel({
+      sessionIdPrefix: 'resv',
+      newSessionImpl: async () => {
+        if (gateRequestedSpawn) {
+          await spawnGate.promise;
+          return { sessionId: 'requested-same-id' };
+        }
+        return { sessionId: `resv-sess-${++resvSeq}` };
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 2,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+
+    try {
+      const s1 = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const s2 = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+
+      gateRequestedSpawn = true;
+      const pSpawn = bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionId: 'requested-same-id',
+      });
+      const pLoad = bridge
+        .loadSession({
+          workspaceCwd: WS_A,
+          sessionId: 'requested-same-id',
+        })
+        .then(
+          () => undefined,
+          (err: unknown) => err,
+        );
+
+      const loadError = await pLoad;
+      expect(loadError).toBeInstanceOf(RestoreInProgressError);
+
+      spawnGate.resolve();
+      const spawned = await pSpawn;
+      expect(spawned.sessionId).toBe('requested-same-id');
+
+      // Only s1 (oldest) was evicted for pSpawn; s2 survived because pLoad bypassed!
+      const liveIds = bridge
+        .getDaemonStatusSnapshot()
+        .sessions.map((s) => s.sessionId);
+      expect(liveIds).toEqual(
+        expect.arrayContaining([s2.sessionId, 'requested-same-id']),
+      );
+      expect(liveIds).not.toContain(s1.sessionId);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('holds the branchSession capacity reservation across async sessionBranch extMethod so concurrent spawns cannot exceed maxSessions', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+
+    const branchStarted = deferred<void>();
+    const branchFinish = deferred<void>();
+    const handle = makeChannel({
+      sessionIdPrefix: 'brhold',
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionBranch) {
+          branchStarted.resolve();
+          await branchFinish.promise;
+          return { newSessionId: 'branched-reserved', name: 'Reserved' };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 2,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+
+    try {
+      const sIdle = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(5_000);
+      const source = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const subSource = openSseSubscription(bridge, source.sessionId);
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+
+      // branchSession evicts sIdle, holds pendingReservations=1, and pauses inside extMethod.
+      const pBranch = bridge.branchSession(source.sessionId, {});
+      await branchStarted.promise;
+      expect(bridge.sessionCount).toBe(1);
+
+      // While extMethod is in flight, a concurrent spawn MUST see the reserved slot
+      // and reject with SessionLimitExceededError instead of stealing it and exceeding maxSessions=2.
+      await expect(
+        bridge.spawnOrAttach({ workspaceCwd: WS_A }),
+      ).rejects.toBeInstanceOf(SessionLimitExceededError);
+
+      branchFinish.resolve();
+      const branched = await pBranch;
+      expect(branched.sessionId).toBe('branched-reserved');
+      expect(bridge.sessionCount).toBe(2);
+      const liveIds = bridge
+        .getDaemonStatusSnapshot()
+        .sessions.map((s) => s.sessionId);
+      expect(liveIds).toEqual(
+        expect.arrayContaining([source.sessionId, 'branched-reserved']),
+      );
+      expect(liveIds).not.toContain(sIdle.sessionId);
+      await subSource.close();
+    } finally {
+      await bridge.shutdown();
+    }
   });
 });

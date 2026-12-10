@@ -4518,11 +4518,13 @@ export function createSessionControlPlane(
         abandonedNewSessionSettlements.size +
         capacityEviction.reservedSlots,
       getCandidates: () => byId.values(),
-      isEligible: (entry) =>
-        entryIsAutoCloseCandidate(entry, { allowChannelSubscribers: false }) &&
-        !hasLocalIdleEvictionBlocker(entry, retiringSessions),
-      evictCandidate: (entry) =>
-        closeUnheldForReason(entry, 'max_sessions_eviction'),
+      isEligible: (e) =>
+        entryIsAutoCloseCandidate(e, { allowChannelSubscribers: false }) &&
+        !hasLocalIdleEvictionBlocker(e, retiringSessions),
+      evictCandidate: async (e) => (
+        await closeUnheldForReason(e, 'max_sessions_eviction'),
+        byId.get(e.sessionId) !== e
+      ),
       minIdleMs: resolveEffectiveIdleEvictionMinIdleMs(sessionIdleTimeoutMs),
     });
   const forwardRunningPromptCancel = async (
@@ -9253,12 +9255,13 @@ export function createSessionControlPlane(
         const acquired = await capacityEviction.acquireSlotWithEviction({
           beforeCheck: assertFreshSessionAdmissionOpen,
           shouldBypass: () =>
-            byId.has(req.sessionId) || inFlightRestores.has(req.sessionId),
+            byId.has(req.sessionId) ||
+            inFlightRestores.has(req.sessionId) ||
+            inFlightSessionIdReservations.has(req.sessionId),
           holdMutexUntilRelease: true,
         });
-        if (acquired.bypassed) {
+        if (acquired.bypassed)
           return restoreSessionWithReplay(action, req, options);
-        }
         releaseCapacity = acquired.release;
       }
     }

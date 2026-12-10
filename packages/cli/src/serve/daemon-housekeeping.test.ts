@@ -10,12 +10,10 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { getSubagentsRootDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
-import type { LoadedSettings } from '../../config/settings.js';
-import { ServeAppLifecycleController } from '../../serve/serve-app-lifecycle.js';
 import {
   cleanupOldFileHistoryBackups,
   getCutoffDate,
-} from '../../utils/housekeeping/cleanup.js';
+} from '@qwen-code/serve/support/utils/housekeeping/cleanup.js';
 import {
   FILE_HISTORY_MARKER,
   RECURRING_INTERVAL_MS,
@@ -24,9 +22,10 @@ import {
   getDebugLogsMarkerPath,
   getEmptyProjectsMarkerPath,
   getOpenAILogsMarkerPath,
-  startNonInteractiveOpenAILogHousekeeping,
-  _resetNonInteractiveForTesting,
-} from './scheduler.js';
+  runOpenAILogCleanup,
+} from '@qwen-code/serve/support/utils/housekeeping/shared.js';
+import type { LoadedSettings } from '../config/settings.js';
+import { ServeAppLifecycleController } from './serve-app-lifecycle.js';
 import {
   attachServeDaemonHousekeeping,
   runDaemonHousekeepingPass,
@@ -163,14 +162,13 @@ describe('daemon-housekeeping', () => {
     vi.spyOn(Storage, 'getGlobalQwenDir').mockReturnValue(fakeQwenDir);
   });
 
-  afterEach(async () => {
+  afterEach(() => {
     vi.useRealTimers();
-    await _resetNonInteractiveForTesting();
     vi.restoreAllMocks();
     fs.rmSync(tempRoot, { recursive: true, force: true });
   });
 
-  it('runs catch-up first pass after 60s with unref timer and reschedules every 24h', async () => {
+  it('runs catch-up first pass after 60s with a single unref timer across W workspaces and reschedules every 24h', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const unrefSpy = vi.fn();
     const realSetTimeout = globalThis.setTimeout;
@@ -214,14 +212,12 @@ describe('daemon-housekeeping', () => {
     });
 
     try {
-      // Wait for initial async marker stat to settle: exactly 1 timer across all 3 workspaces.
       await waitForRealIo(() => setTimeoutSpy.mock.calls.length >= 1);
       expect(setTimeoutSpy).toHaveBeenCalledTimes(1);
       expect(unrefSpy).toHaveBeenCalledTimes(1);
       expect(setTimeoutSpy.mock.calls[0]?.[1]).toBe(STARTUP_DELAY_CATCHUP_MS);
       expect(fs.existsSync(staleHistoryDir)).toBe(true);
 
-      // Advance to the 60s catch-up trigger and wait for real fs sweep to finish.
       await vi.advanceTimersByTimeAsync(STARTUP_DELAY_CATCHUP_MS);
       await waitForRealIo(() =>
         setTimeoutSpy.mock.calls.some(
@@ -234,7 +230,6 @@ describe('daemon-housekeeping', () => {
       );
       expect(unrefSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
 
-      // Seed another expired item and advance 24h + 1s: second pass cleans it.
       const secondStale = path.join(
         fakeQwenDir,
         'file-history',
@@ -292,11 +287,9 @@ describe('daemon-housekeeping', () => {
       await waitForRealIo(() => setTimeoutSpy.mock.calls.length >= 1);
       expect(setTimeoutSpy.mock.calls[0]?.[1]).toBe(STARTUP_DELAY_MS);
 
-      // After 60s catch-up window, pass has NOT fired yet.
       await vi.advanceTimersByTimeAsync(STARTUP_DELAY_CATCHUP_MS + 1_000);
       expect(fs.existsSync(staleSubagent)).toBe(true);
 
-      // After full 10-minute startup delay, pass fires and cleans subagents.
       await vi.advanceTimersByTimeAsync(STARTUP_DELAY_MS);
       await waitForRealIo(() => !fs.existsSync(staleSubagent));
       expect(fs.existsSync(staleSubagent)).toBe(false);
@@ -306,7 +299,7 @@ describe('daemon-housekeeping', () => {
   });
 
   it('stops cleanly before first pass fires and is idempotent on double stop()', async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const staleHistoryDir = path.join(fakeQwenDir, 'file-history', UUID_STALE);
     seedDirWithAge(staleHistoryDir, 45 * MS_PER_DAY, 'snap');
 
@@ -321,7 +314,6 @@ describe('daemon-housekeeping', () => {
       loadSettings: () => makeSettings({}),
     });
 
-    // Stop immediately (before bootstrap / first timer fires) and call twice.
     await Promise.all([controller.stop(), controller.stop()]);
     await vi.advanceTimersByTimeAsync(48 * MS_PER_HOUR);
 
@@ -332,8 +324,6 @@ describe('daemon-housekeeping', () => {
   });
 
   it('aborts an in-flight pass on stop(), drains before resolving, and skips advancing markers', async () => {
-    // 1. Direct batch-level abort check on cleanupOldFileHistoryBackups: with
-    //    pre-aborted signal, zero dirs are removed despite 25 expired entries.
     const fhRoot = path.join(fakeQwenDir, 'file-history');
     for (let i = 0; i < 25; i++) {
       seedDirWithAge(
@@ -354,7 +344,6 @@ describe('daemon-housekeeping', () => {
     const staleDebug = path.join(fakeQwenDir, 'debug', `${UUID_STALE}.txt`);
     seedFileWithAge(staleDebug, 45 * MS_PER_DAY);
 
-    // 2. Abort via controller.stop() inside a live scheduled pass.
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
     let loadCount = 0;
@@ -369,8 +358,6 @@ describe('daemon-housekeeping', () => {
       ],
       loadSettings: () => {
         loadCount++;
-        // Call #1 runs during getDaemonFirstPassDelay; call #2 is the global
-        // settings load inside runDaemonHousekeepingPass right before sweeps.
         if (loadCount === 2) {
           stopTriggered = true;
           void controller.stop();
@@ -387,9 +374,6 @@ describe('daemon-housekeeping', () => {
     await controller.stop();
 
     expect(stopTriggered).toBe(true);
-    // Because stop() aborted the pass right after global settings load,
-    // subsequent file-history and debug-logs sweeps were skipped and their
-    // 24h markers were never written.
     expect(fs.existsSync(staleDebug)).toBe(true);
     expect(fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER))).toBe(
       false,
@@ -407,7 +391,6 @@ describe('daemon-housekeeping', () => {
     fs.mkdirSync(rtShared, { recursive: true });
     fs.mkdirSync(rtIsolated, { recursive: true });
 
-    // Stale debug logs in both runtime bases
     const staleDebugShared = path.join(rtShared, 'debug', `${UUID_STALE}.txt`);
     const staleDebugIsolated = path.join(
       rtIsolated,
@@ -425,7 +408,6 @@ describe('daemon-housekeeping', () => {
     seedFileWithAge(liveDebugShared, 45 * MS_PER_DAY);
     seedFileWithAge(pseudoDebugShared, 45 * MS_PER_DAY);
 
-    // Unregistered stale empty project dirs in both runtime bases + registered workspace project dirs
     const orphanEmptyShared = path.join(rtShared, 'projects', 'orphan-empty-a');
     const orphanEmptyIsolated = path.join(
       rtIsolated,
@@ -439,7 +421,6 @@ describe('daemon-housekeeping', () => {
     seedDirWithAge(registeredEmptyWsA, 45 * MS_PER_DAY);
     seedDirWithAge(registeredEmptyWsB, 45 * MS_PER_DAY);
 
-    // User main .jsonl transcript in an old project dir must NEVER be deleted
     const userChatsProj = path.join(rtShared, 'projects', 'old-user-project');
     const userTranscript = path.join(
       userChatsProj,
@@ -448,7 +429,6 @@ describe('daemon-housekeeping', () => {
     );
     seedFileWithAge(userTranscript, 90 * MS_PER_DAY, '{"type":"user"}\n');
 
-    // Stale + live subagents in wsA and wsB
     const staleSubA = path.join(
       getSubagentsRootDir(registeredEmptyWsA),
       UUID_STALE,
@@ -465,7 +445,6 @@ describe('daemon-housekeeping', () => {
     seedDirWithAge(liveSubA, 45 * MS_PER_DAY, 'sub.jsonl');
     seedDirWithAge(staleSubB, 45 * MS_PER_DAY, 'sub.jsonl');
 
-    // Stale + live file-history
     const staleFh = path.join(fakeQwenDir, 'file-history', UUID_STALE);
     const liveFh = path.join(fakeQwenDir, 'file-history', UUID_LIVE);
     const recentFh = path.join(fakeQwenDir, 'file-history', UUID_RECENT);
@@ -509,17 +488,14 @@ describe('daemon-housekeeping', () => {
       new AbortController().signal,
     );
 
-    // Every loadSettings call must skip .env loading
     expect(loadCalls.every((c) => c.opts.skipLoadEnvironment === true)).toBe(
       true,
     );
 
-    // Global file-history cleaned stale, preserved live & recent
     expect(fs.existsSync(staleFh)).toBe(false);
     expect(fs.existsSync(liveFh)).toBe(true);
     expect(fs.existsSync(recentFh)).toBe(true);
 
-    // Both distinct runtimeBaseDirs had stale debug logs & orphan empty dirs swept
     expect(fs.existsSync(staleDebugShared)).toBe(false);
     expect(fs.existsSync(staleDebugIsolated)).toBe(false);
     expect(fs.existsSync(pseudoDebugShared)).toBe(false);
@@ -527,17 +503,14 @@ describe('daemon-housekeeping', () => {
     expect(fs.existsSync(orphanEmptyShared)).toBe(false);
     expect(fs.existsSync(orphanEmptyIsolated)).toBe(false);
 
-    // Registered workspace project dirs and user .jsonl main transcripts survive!
     expect(fs.existsSync(registeredEmptyWsA)).toBe(true);
     expect(fs.existsSync(registeredEmptyWsB)).toBe(true);
     expect(fs.existsSync(userTranscript)).toBe(true);
 
-    // Per-workspace subagents cleaned stale, preserved live
     expect(fs.existsSync(staleSubA)).toBe(false);
     expect(fs.existsSync(staleSubB)).toBe(false);
     expect(fs.existsSync(liveSubA)).toBe(true);
 
-    // Distinct markers written for each unique runtimeBaseDir
     expect(
       fs.existsSync(
         getDebugLogsMarkerPath(fakeQwenDir, path.join(rtShared, 'debug')),
@@ -559,7 +532,6 @@ describe('daemon-housekeeping', () => {
     );
     seedFileWithAge(openaiFile, 5 * MS_PER_DAY, '{}');
 
-    // Global file-history is 5 days old; untrusted wsA asks for cleanupPeriodDays=1.
     const fiveDayFh = path.join(fakeQwenDir, 'file-history', UUID_STALE);
     seedDirWithAge(fiveDayFh, 5 * MS_PER_DAY, 'snap');
 
@@ -591,8 +563,6 @@ describe('daemon-housekeeping', () => {
               isTrusted: opts.workspaceTrusted,
             });
           }
-          // Trusted wsB tries to override retention on a custom openAILoggingDir
-          // without a system override -> must be skipped by safety guard.
           return makeSettings({
             cleanupPeriodDays: 30,
             openAILoggingDir: sharedOpenAIDir,
@@ -604,14 +574,12 @@ describe('daemon-housekeeping', () => {
       new AbortController().signal,
     );
 
-    // Neither global file-history nor untrusted wsA's subagent was shortened to 1 day.
     expect(fs.existsSync(fiveDayFh)).toBe(true);
     expect(fs.existsSync(fiveDaySubA)).toBe(true);
-    // Custom openAILoggingDir was skipped because workspace tried to override retention.
     expect(fs.existsSync(openaiFile)).toBe(true);
   });
 
-  it('shares throttle markers with startNonInteractiveOpenAILogHousekeeping to avoid duplicate sweeps', async () => {
+  it('shares OpenAI log throttle markers and locks across schedulers to avoid duplicate sweeps', async () => {
     const logDir = path.join(wsA, 'openai-custom');
     fs.mkdirSync(logDir, { recursive: true });
     const oldLog = path.join(
@@ -620,27 +588,15 @@ describe('daemon-housekeeping', () => {
     );
     seedFileWithAge(oldLog, 30 * MS_PER_DAY, '{}');
 
-    const settings = makeSettings({
-      openAILoggingDir: logDir,
-      openAILogRetentionDays: 14,
-    });
-    const fakeConfig = {
-      getWorkingDir: () => wsA,
-      getContentGeneratorConfig: () => ({ openAILoggingDir: logDir }),
-    } as unknown as Parameters<
-      typeof startNonInteractiveOpenAILogHousekeeping
-    >[0];
-
-    // Simulate ACP child process having already swept this OpenAI log dir.
-    startNonInteractiveOpenAILogHousekeeping(fakeConfig, settings);
-    await vi.waitFor(() => {
-      expect(fs.existsSync(oldLog)).toBe(false);
-    });
     const sharedMarker = getOpenAILogsMarkerPath(fakeQwenDir, logDir);
+    const first = await runOpenAILogCleanup(
+      { logDir, retentionDays: 7 },
+      sharedMarker,
+    );
+    expect(first.status).toBe('completed');
+    expect(fs.existsSync(oldLog)).toBe(false);
     expect(fs.existsSync(sharedMarker)).toBe(true);
 
-    // Seed a second old file right after; daemon housekeeping sees the fresh
-    // shared marker and skips duplicate scanning within 24h.
     const secondOldLog = path.join(
       logDir,
       'openai-2025-01-02T00-00-00.000Z-deadbeef.json',
@@ -656,7 +612,11 @@ describe('daemon-housekeeping', () => {
             sessionRuntimeBaseDir: fakeQwenDir,
           },
         ],
-        loadSettings: () => settings,
+        loadSettings: () =>
+          makeSettings({
+            openAILoggingDir: logDir,
+            openAILogRetentionDays: 7,
+          }),
       },
       new AbortController().signal,
     );
@@ -689,7 +649,7 @@ describe('daemon-housekeeping', () => {
   });
 
   it('attachServeDaemonHousekeeping registers lifecycle drain and stops cleanly on close', async () => {
-    vi.useFakeTimers();
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const lifecycle = new ServeAppLifecycleController();
     lifecycle.bindListenerless({ drainHost: async () => undefined });
     const app = { locals: {} as Record<string, unknown> };
@@ -720,9 +680,50 @@ describe('daemon-housekeeping', () => {
 
     expect(typeof app.locals['stopDaemonHousekeeping']).toBe('function');
 
-    // Closing serveAppLifecycle must stop housekeeping so future timers never fire.
     await lifecycle.close();
     await vi.advanceTimersByTimeAsync(48 * MS_PER_HOUR);
     expect(fs.existsSync(staleFh)).toBe(true);
+  });
+
+  it('keeps the longer effective retention when two workspaces collide on a shared openAILoggingDir with NaN vs 7 days', async () => {
+    const sharedOpenAIDir = path.join(tempRoot, 'shared-openai-nan');
+    fs.mkdirSync(sharedOpenAIDir, { recursive: true });
+    // 3 days old: would be deleted if NaN clamped to 1h, preserved under 7d.
+    const threeDayLog = path.join(
+      sharedOpenAIDir,
+      `openai-${new Date(Date.now() - 3 * MS_PER_DAY).toISOString().slice(0, 10)}T00-00-00.000Z-a1b2c3d4.json`,
+    );
+    seedFileWithAge(threeDayLog, 3 * MS_PER_DAY, '{}');
+    const thirtyDayLog = path.join(
+      sharedOpenAIDir,
+      'openai-2025-01-01T00-00-00.000Z-deadbeef.json',
+    );
+    seedFileWithAge(thirtyDayLog, 30 * MS_PER_DAY, '{}');
+
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+          {
+            workspaceCwd: wsB,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+        ],
+        loadSettings: (cwd) =>
+          makeSettings({
+            openAILoggingDir: sharedOpenAIDir,
+            openAILogRetentionDays: cwd === wsA ? Number.NaN : 7,
+          }),
+      },
+      new AbortController().signal,
+    );
+
+    expect(fs.existsSync(threeDayLog)).toBe(true);
+    expect(fs.existsSync(thirtyDayLog)).toBe(false);
   });
 });

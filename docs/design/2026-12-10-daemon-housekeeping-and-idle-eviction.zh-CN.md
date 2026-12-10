@@ -24,7 +24,7 @@
 
 ### 3.1 架构设计
 
-新增独立模块 `packages/cli/src/services/housekeeping/daemon-housekeeping.ts`，导出 `startDaemonHousekeeping` 与 `attachServeDaemonHousekeeping`。
+新增位于 serve 侧的独立模块 `packages/cli/src/serve/daemon-housekeeping.ts`，导出 `startDaemonHousekeeping` 与 `attachServeDaemonHousekeeping`，并遵循 `#19476` serve 包边界将共享清理器、节流锁与 marker/目标解析收拢到 `packages/serve/src/support/utils/housekeeping/{cleanup,throttledOnce,shared}.ts`（原 `packages/cli/src/utils/housekeeping/{cleanup,throttledOnce}.ts` 保留重导出兼容旧导入方）。
 
 - **单控制器、单定时器：** 无论 Daemon 注册了多少个工作区（`W`），整个 Daemon 进程仅维护 1 个控制器与 1 个 `.unref()` 定时器，不出现 `W` 倍重复定时器。
 - **调度节奏：**
@@ -42,13 +42,13 @@
 
 每轮执行时惰性快照 `workspaceRegistry.list()` 当前注册的工作区（自动感知动态增删工作区，无需新增定时器），并汇总所有工作区 bridge 的活跃 `sessionId` 到 `excludeSessionIds`：
 
-| 清理目标       | 去重维度                                              | 保留期配置作用域                                                                                                                                                                                    | 标记/锁文件共享                                                                                                          |
-| -------------- | ----------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
-| `file-history` | 全局每轮一次（`Storage.getGlobalQwenDir()`）          | 用户/系统 `general.cleanupPeriodDays`（默认 `30`；非正数经 `getCutoffDate` 钳位为 1 小时）                                                                                                          | `.file-history-cleanup`（与交互式 CLI 共用）                                                                             |
-| `debug` 日志   | 去重后的规范 `sessionRuntimeBaseDir`                  | 用户/系统 `general.cleanupPeriodDays`（默认 `30`；非正数钳位为 1 小时）                                                                                                                             | `getDebugLogsMarkerPath(qwenDir, debugDir)`（与交互式 CLI 共用）                                                         |
-| 空项目目录     | 去重后的规范 `sessionRuntimeBaseDir`                  | 用户/系统 `general.cleanupPeriodDays`，并受 `DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS` 约束                                                                                                             | `getEmptyProjectsMarkerPath(qwenDir, projectsDir)`（与交互式 CLI 共用）                                                  |
-| Subagent 转录  | 去重后的 `(runtimeBaseDir, projectDir)`               | 按工作区解析 `general.cleanupPeriodDays`（`workspaceTrusted: ws.trusted`、`skipLoadEnvironment: true`）                                                                                             | `getSubagentMarkerPath(qwenDir, projectDir)`（与交互式 CLI 共用）                                                        |
-| OpenAI 日志    | 去重后的规范 `logDir`（冲突时取最大 `retentionDays`） | 复用 `scheduler.ts` 同源 `resolveOpenAILogCleanupTarget` 规则（`model.openAILogRetentionDays` 默认 `14`，`workspaceTrusted: ws.trusted`，自定义 `model.openAILoggingDir` 保留防工作区越权缩短守卫） | `getOpenAILogsMarkerPath(qwenDir, logDir)`（与交互式 CLI 及 ACP 子进程 `startNonInteractiveOpenAILogHousekeeping` 共用） |
+| 清理目标       | 去重维度                                              | 保留期配置作用域                                                                                                                                                                                   | 标记/锁文件共享                                                                                                          |
+| -------------- | ----------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| `file-history` | 全局每轮一次（`Storage.getGlobalQwenDir()`）          | 用户/系统 `general.cleanupPeriodDays`（默认 `30`；非正数经 `getCutoffDate` 钳位为 1 小时）                                                                                                         | `.file-history-cleanup`（与交互式 CLI 共用）                                                                             |
+| `debug` 日志   | 去重后的规范 `sessionRuntimeBaseDir`                  | 用户/系统 `general.cleanupPeriodDays`（默认 `30`；非正数钳位为 1 小时）                                                                                                                            | `getDebugLogsMarkerPath(qwenDir, debugDir)`（与交互式 CLI 共用）                                                         |
+| 空项目目录     | 去重后的规范 `sessionRuntimeBaseDir`                  | 用户/系统 `general.cleanupPeriodDays`，并受 `DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS` 约束                                                                                                            | `getEmptyProjectsMarkerPath(qwenDir, projectsDir)`（与交互式 CLI 共用）                                                  |
+| Subagent 转录  | 去重后的 `(runtimeBaseDir, projectDir)`               | 按工作区解析 `general.cleanupPeriodDays`（`workspaceTrusted: ws.trusted`、`skipLoadEnvironment: true`）                                                                                            | `getSubagentMarkerPath(qwenDir, projectDir)`（与交互式 CLI 共用）                                                        |
+| OpenAI 日志    | 去重后的规范 `logDir`（冲突时取最大 `retentionDays`） | 复用 `scheduler.ts` 同源 `resolveOpenAILogCleanupTarget` 规则（`model.openAILogRetentionDays` 默认 `7`，`workspaceTrusted: ws.trusted`，自定义 `model.openAILoggingDir` 保留防工作区越权缩短守卫） | `getOpenAILogsMarkerPath(qwenDir, logDir)`（与交互式 CLI 及 ACP 子进程 `startNonInteractiveOpenAILogHousekeeping` 共用） |
 
 核心安全不变量：
 
@@ -118,7 +118,7 @@
 
 ### 验证计划
 
-1. **能力 A 单元测试（`packages/cli/src/services/housekeeping/daemon-housekeeping.test.ts`）：**
+1. **能力 A 单元测试（`packages/cli/src/serve/daemon-housekeeping.test.ts`）：**
    - 首轮延迟（60 秒 catch-up vs 10 分钟常规）、24 小时周期调度及定时器 `.unref()`。
    - 优雅停止 `stop()`：首轮触发前取消、pass 执行中通过 `AbortSignal` 立即中断且不提前写标记、以及幂等重复调用。
    - 多工作区按 `runtimeBaseDir` 去重（共享与独立目录）、排除在线会话、保留用户 `.jsonl` 主转录、非受信任工作区配置隔离、`cleanupPeriodDays` 保留期截断（默认 30 天及 `0` 钳位 1 小时）、与 `startNonInteractiveOpenAILogHousekeeping` 共享标记/锁免重复清扫，以及 `attachServeDaemonHousekeeping` 生命周期接入。

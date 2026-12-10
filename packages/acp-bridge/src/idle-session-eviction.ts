@@ -247,7 +247,8 @@ export interface CapacityEvictionDeps<T extends IdleEvictionCandidateSnapshot> {
   readonly getUsedSlots: () => number;
   readonly getCandidates: () => Iterable<T>;
   readonly isEligible: (candidate: T) => boolean;
-  readonly evictCandidate: (candidate: T) => Promise<void>;
+  /** Attempts to close `candidate`; returns true iff `candidate` was actually closed. */
+  readonly evictCandidate: (candidate: T) => Promise<boolean>;
   readonly minIdleMs: number;
 }
 
@@ -337,17 +338,15 @@ export function createCapacityEvictionController<
           throw new SessionLimitExceededError(deps.maxSessions);
         }
         attemptedIds.add(candidate.sessionId);
-        const slotsBefore = deps.getUsedSlots();
-        await deps.evictCandidate(candidate);
+        const closed = await deps.evictCandidate(candidate);
 
         opts.beforeCheck?.();
         if (opts.shouldBypass?.()) {
           return { bypassed: true, release: () => {} };
         }
-        const slotsAfter = deps.getUsedSlots();
         // Evict at most one live session per admission; only continue to a
         // subsequent candidate when the chosen session refused to close.
-        if (slotsAfter < slotsBefore && slotsAfter >= deps.maxSessions) {
+        if (closed && deps.getUsedSlots() >= deps.maxSessions) {
           throw new SessionLimitExceededError(deps.maxSessions);
         }
       }

@@ -13,17 +13,14 @@ import {
   cleanupEmptyProjectDirs,
   DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
 } from '@qwen-code/qwen-code-core/services/project-dir-cleanup.js';
-import type { LoadedSettings } from '../../config/settings.js';
-import { isValidSessionId } from '../../config/session-id.js';
+import { isValidSessionId } from '@qwen-code/serve/support/config/session-id.js';
 import {
   cleanupOldDebugLogs,
   cleanupOldFileHistoryBackups,
   cleanupOldSubagentTranscripts,
   getCutoffDate,
-} from '../../utils/housekeeping/cleanup.js';
-import { runThrottledOnce } from '../../utils/housekeeping/throttledOnce.js';
-import type { ServeAppLifecycleController } from '../../serve/serve-app-lifecycle.js';
-import type { WorkspaceRegistry } from '../../serve/workspace-registry.js';
+} from '@qwen-code/serve/support/utils/housekeeping/cleanup.js';
+import { runThrottledOnce } from '@qwen-code/serve/support/utils/housekeeping/throttledOnce.js';
 import {
   FILE_HISTORY_MARKER,
   PSEUDO_DEBUG_SESSION_STEMS,
@@ -38,7 +35,10 @@ import {
   resolveOpenAILogCleanupTarget,
   runOpenAILogCleanup,
   type OpenAILogCleanupTarget,
-} from './scheduler.js';
+} from '@qwen-code/serve/support/utils/housekeeping/shared.js';
+import type { LoadedSettings } from '../config/settings.js';
+import type { ServeAppLifecycleController } from './serve-app-lifecycle.js';
+import type { WorkspaceRegistry } from './workspace-registry.js';
 
 const debugLogger = createDebugLogger('HOUSEKEEPING');
 const DEFAULT_CLEANUP_PERIOD_DAYS = 30;
@@ -318,7 +318,8 @@ export async function runDaemonHousekeepingPass(
         const existingOpenAI = openAILogTargets.get(key);
         if (
           !existingOpenAI ||
-          openaiTarget.retentionDays > existingOpenAI.retentionDays
+          getCutoffDate(openaiTarget.retentionDays).getTime() <
+            getCutoffDate(existingOpenAI.retentionDays).getTime()
         ) {
           openAILogTargets.set(key, openaiTarget);
         }
@@ -383,23 +384,29 @@ export function startDaemonHousekeeping(
 
   const triggerPass = (): void => {
     if (stopped || abortController.signal.aborted) return;
-    const pass = sessionIdContext.exit(() =>
-      runDaemonHousekeepingPass(options, abortController.signal)
-        .catch((err) => {
-          debugLogger.error(
-            'daemon housekeeping pass failed; will retry next cycle',
-            err,
-          );
-        })
-        .finally(() => {
-          if (activePassPromise === pass) {
-            activePassPromise = undefined;
-          }
-          if (!stopped && !abortController.signal.aborted) {
-            armTimer(RECURRING_INTERVAL_MS);
-          }
-        }),
-    );
+    // Defer entry by one microtask so activePassPromise is always assigned
+    // before runDaemonHousekeepingPass runs; a stop() triggered during the
+    // synchronous prefix of a pass will therefore still await its drain.
+    const pass = Promise.resolve()
+      .then(() =>
+        sessionIdContext.exit(() =>
+          runDaemonHousekeepingPass(options, abortController.signal),
+        ),
+      )
+      .catch((err) => {
+        debugLogger.error(
+          'daemon housekeeping pass failed; will retry next cycle',
+          err,
+        );
+      })
+      .finally(() => {
+        if (activePassPromise === pass) {
+          activePassPromise = undefined;
+        }
+        if (!stopped && !abortController.signal.aborted) {
+          armTimer(RECURRING_INTERVAL_MS);
+        }
+      });
     activePassPromise = pass;
   };
 
