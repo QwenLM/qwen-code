@@ -39,6 +39,11 @@ import {
   computeDaemonMemoryPressure,
   type DaemonMemoryPressure,
 } from './daemon-memory-pressure.js';
+import {
+  buildDiskPressureIssueMessage,
+  type DaemonDiskPressureSnapshot,
+} from './daemon-disk-pressure.js';
+import type { DaemonHousekeepingSnapshot } from './daemon-housekeeping.js';
 import { isLoopbackBind } from './loopback-binds.js';
 import type { RateLimiterInstance, RateLimitTier } from './rate-limit.js';
 import type { ServeOptions } from './types.js';
@@ -122,6 +127,7 @@ export interface DaemonStatusIssue {
     | 'daemon_runtime_failed'
     | 'daemon_log_degraded'
     | 'daemon_memory_pressure'
+    | 'daemon_disk_pressure'
     | 'system_overloaded'
     | 'native_scanner_unavailable';
   severity: IssueSeverity;
@@ -166,6 +172,27 @@ export interface BuildDaemonStatusOptions {
   getCommittedAcpChildCount?: () => number;
   childAdmissionEnforced?: boolean;
   getNativeScannerHealth?: () => DaemonStatusNativeScanner;
+  getDiskPressureSnapshot?: () => DaemonDiskPressureSnapshot | undefined;
+  getHousekeepingSnapshot?: () => DaemonHousekeepingSnapshot | undefined;
+}
+
+export function summarizeDaemonDiskPressure(
+  snapshot?: DaemonDiskPressureSnapshot,
+): { disk: DaemonDiskPressureSnapshot; issue?: DaemonStatusIssue } | undefined {
+  if (!snapshot) return undefined;
+  const message = buildDiskPressureIssueMessage(snapshot);
+  return {
+    disk: snapshot,
+    ...(message
+      ? {
+          issue: {
+            code: 'daemon_disk_pressure' as const,
+            severity: 'warning' as const,
+            message,
+          },
+        }
+      : {}),
+  };
 }
 
 export interface DaemonStatusNativeScanner {
@@ -470,6 +497,8 @@ interface DaemonStatusRuntime {
    * Absent when no budget resolved.
    */
   memory?: DaemonStatusRuntimeMemory;
+  disk?: DaemonDiskPressureSnapshot;
+  housekeeping?: DaemonHousekeepingSnapshot;
   /**
    * Load-based fresh-session admission state. `enabled: false` when the
    * operator passed `--no-load-admission`; `overloaded` is the cached
@@ -1057,6 +1086,13 @@ export async function buildDaemonStatusResponse(
     // in sync with this code, so a summary poll clears it once healthy again.
     issues.push(nativeScannerStatus.issue);
   }
+  const diskPressureStatus = summarizeDaemonDiskPressure(
+    input.getDiskPressureSnapshot?.(),
+  );
+  if (diskPressureStatus?.issue) {
+    issues.push(diskPressureStatus.issue);
+  }
+  const runtimeHousekeeping = input.getHousekeepingSnapshot?.();
 
   if (detail === 'full') {
     full = await buildFullStatus(
@@ -1272,6 +1308,8 @@ export async function buildDaemonStatusResponse(
             : null,
       },
       ...(runtimeMemory ? { memory: runtimeMemory } : {}),
+      ...(diskPressureStatus ? { disk: diskPressureStatus.disk } : {}),
+      ...(runtimeHousekeeping ? { housekeeping: runtimeHousekeeping } : {}),
       ...(loadAdmissionSnapshot
         ? { loadAdmission: loadAdmissionSnapshot }
         : {}),

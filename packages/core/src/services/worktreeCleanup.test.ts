@@ -649,6 +649,18 @@ describe('cleanupStaleAgentWorktrees', () => {
     await fs.mkdir(orphan);
     await expect(worktreeHasWork(orphan)).resolves.toBe(true);
   });
+
+  it('counts stale clean agent worktrees in dryRun mode without deleting them', async () => {
+    const wtPath = await createAgentWorktree('agent-deadbee');
+    await agePastCutoff(wtPath);
+
+    const preview = await cleanupStaleAgentWorktrees(repoRoot, {
+      dryRun: true,
+    });
+
+    expect(preview).toBe(1);
+    await expect(fs.access(wtPath)).resolves.toBeUndefined();
+  });
 });
 
 describe('worktreeHasWork', () => {

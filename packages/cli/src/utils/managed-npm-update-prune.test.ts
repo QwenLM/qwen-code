@@ -1,0 +1,199 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import lockfile from 'proper-lockfile';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  DEFAULT_MANAGED_NPM_MIN_AGE_MS,
+  pruneManagedNpmUpdateVersions,
+} from './managed-npm-update.js';
+
+const LAUNCHER_ID = '574c8526593fb595';
+const DAY_MS = 24 * 60 * 60 * 1000;
+
+function writeVersion(
+  versionsDir: string,
+  version: string,
+  mtime: Date,
+  payload = 'x'.repeat(128),
+): string {
+  const dir = path.join(versionsDir, version);
+  fs.mkdirSync(path.join(dir, 'node_modules'), { recursive: true });
+  fs.writeFileSync(path.join(dir, 'node_modules', 'bundle.js'), payload);
+  fs.utimesSync(dir, mtime, mtime);
+  return dir;
+}
+
+describe('pruneManagedNpmUpdateVersions', () => {
+  const tempDirs: string[] = [];
+
+  const mkTempRoot = () => {
+    const dir = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-managed-npm-prune-'),
+    );
+    tempDirs.push(dir);
+    return dir;
+  };
+
+  afterEach(() => {
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps active, pinned, newest N, and within-grace versions while pruning older versions and dead staging dirs', async () => {
+    const root = mkTempRoot();
+    const launcherRoot = path.join(root, LAUNCHER_ID);
+    const versionsDir = path.join(launcherRoot, 'versions');
+    fs.mkdirSync(versionsDir, { recursive: true });
+
+    const nowMs = Date.parse('2026-12-10T12:00:00.000Z');
+    const oldDate = new Date(nowMs - 5 * DAY_MS);
+    const recentDate = new Date(nowMs - 2 * 60 * 60 * 1000); // within 24h grace
+
+    // 0.29.8 and 0.29.7 are newest 2 (kept by keepVersions=2)
+    const v298 = writeVersion(versionsDir, '0.29.8', oldDate);
+    const v297 = writeVersion(versionsDir, '0.29.7', oldDate);
+    // 0.29.6 is recent (< 24h grace) -> kept
+    const v296 = writeVersion(versionsDir, '0.29.6', recentDate);
+    // 0.29.5 is pinned by running process -> kept
+    const v295 = writeVersion(versionsDir, '0.29.5', oldDate);
+    // 0.29.4 is pointed to by active.json -> kept
+    const v294 = writeVersion(versionsDir, '0.29.4', oldDate);
+    // 0.29.3 and 0.29.2 are old and unreferenced -> pruned
+    const v293 = writeVersion(versionsDir, '0.29.3', oldDate, 'a'.repeat(200));
+    const v292 = writeVersion(versionsDir, '0.29.2', oldDate, 'b'.repeat(300));
+
+    // Orphan staging dir from a guaranteed dead PID -> pruned
+    const deadStaging = path.join(versionsDir, '.0.29.9-99999999-abc123');
+    fs.mkdirSync(deadStaging, { recursive: true });
+    fs.writeFileSync(path.join(deadStaging, 'partial.bin'), 'c'.repeat(50));
+
+    fs.writeFileSync(
+      path.join(launcherRoot, 'active.json'),
+      JSON.stringify({ version: '0.29.4' }),
+    );
+
+    const preview = await pruneManagedNpmUpdateVersions({
+      updateRoot: root,
+      keepVersions: 2,
+      minAgeMs: DEFAULT_MANAGED_NPM_MIN_AGE_MS,
+      dryRun: true,
+      now: () => nowMs,
+      pinned: { launcherId: LAUNCHER_ID, version: '0.29.5' },
+    });
+    expect(preview).toEqual({
+      removed: 2,
+      kept: 5,
+      orphanedStagingRemoved: 1,
+      reclaimedBytes: 550,
+      errors: 0,
+      removedVersions: ['0.29.3', '0.29.2'],
+    });
+    expect(fs.existsSync(v293)).toBe(true);
+    expect(fs.existsSync(v292)).toBe(true);
+    expect(fs.existsSync(deadStaging)).toBe(true);
+
+    const actual = await pruneManagedNpmUpdateVersions({
+      updateRoot: root,
+      keepVersions: 2,
+      minAgeMs: DEFAULT_MANAGED_NPM_MIN_AGE_MS,
+      dryRun: false,
+      now: () => nowMs,
+      pinned: { launcherId: LAUNCHER_ID, version: '0.29.5' },
+    });
+    expect(actual).toEqual(preview);
+
+    expect(fs.existsSync(v298)).toBe(true);
+    expect(fs.existsSync(v297)).toBe(true);
+    expect(fs.existsSync(v296)).toBe(true);
+    expect(fs.existsSync(v295)).toBe(true);
+    expect(fs.existsSync(v294)).toBe(true);
+    expect(fs.existsSync(v293)).toBe(false);
+    expect(fs.existsSync(v292)).toBe(false);
+    expect(fs.existsSync(deadStaging)).toBe(false);
+  });
+
+  it('fails closed when active.json is corrupt JSON', async () => {
+    const root = mkTempRoot();
+    const launcherRoot = path.join(root, LAUNCHER_ID);
+    const versionsDir = path.join(launcherRoot, 'versions');
+    fs.mkdirSync(versionsDir, { recursive: true });
+    const oldDate = new Date(Date.now() - 10 * DAY_MS);
+    const v1 = writeVersion(versionsDir, '0.29.1', oldDate);
+    const v2 = writeVersion(versionsDir, '0.29.2', oldDate);
+    const v3 = writeVersion(versionsDir, '0.29.3', oldDate);
+    fs.writeFileSync(path.join(launcherRoot, 'active.json'), '{broken');
+
+    const res = await pruneManagedNpmUpdateVersions({
+      updateRoot: root,
+      keepVersions: 1,
+      minAgeMs: 0,
+      pinned: null,
+    });
+    expect(res.removed).toBe(0);
+    expect(fs.existsSync(v1)).toBe(true);
+    expect(fs.existsSync(v2)).toBe(true);
+    expect(fs.existsSync(v3)).toBe(true);
+  });
+
+  it('skips a launcher when active.json is locked by an active update', async () => {
+    const root = mkTempRoot();
+    const launcherRoot = path.join(root, LAUNCHER_ID);
+    const versionsDir = path.join(launcherRoot, 'versions');
+    fs.mkdirSync(versionsDir, { recursive: true });
+    const oldDate = new Date(Date.now() - 10 * DAY_MS);
+    const v1 = writeVersion(versionsDir, '0.29.1', oldDate);
+    writeVersion(versionsDir, '0.29.2', oldDate);
+    const activeFile = path.join(launcherRoot, 'active.json');
+    fs.writeFileSync(activeFile, JSON.stringify({ version: '0.29.2' }));
+
+    const release = await lockfile.lock(activeFile, { realpath: false });
+    try {
+      const res = await pruneManagedNpmUpdateVersions({
+        updateRoot: root,
+        keepVersions: 1,
+        minAgeMs: 0,
+        pinned: null,
+      });
+      expect(res.removed).toBe(0);
+      expect(res.errors).toBe(0);
+      expect(fs.existsSync(v1)).toBe(true);
+    } finally {
+      await release();
+    }
+  });
+
+  it('clamps keepVersions <= 0 to 1 and never follows symlinks outside updateRoot', async () => {
+    const root = mkTempRoot();
+    const externalDir = mkTempRoot();
+    const externalVictim = path.join(externalDir, 'victim');
+    fs.mkdirSync(externalVictim, { recursive: true });
+    fs.writeFileSync(path.join(externalVictim, 'keep.txt'), 'safe');
+
+    const launcherRoot = path.join(root, LAUNCHER_ID);
+    const versionsDir = path.join(launcherRoot, 'versions');
+    fs.mkdirSync(versionsDir, { recursive: true });
+    const oldDate = new Date(Date.now() - 10 * DAY_MS);
+
+    const v2 = writeVersion(versionsDir, '0.29.2', oldDate);
+    fs.symlinkSync(externalVictim, path.join(versionsDir, '0.29.1'));
+
+    const res = await pruneManagedNpmUpdateVersions({
+      updateRoot: root,
+      keepVersions: 0,
+      minAgeMs: 0,
+      pinned: null,
+    });
+    expect(res.removed).toBe(0);
+    expect(res.kept).toBe(1);
+    expect(fs.existsSync(v2)).toBe(true);
+    expect(fs.existsSync(path.join(externalVictim, 'keep.txt'))).toBe(true);
+  });
+});

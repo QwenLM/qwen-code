@@ -16,18 +16,21 @@ const mocks = vi.hoisted(() => ({
   runThrottledOnce: vi.fn(),
 }));
 
-vi.mock('../../utils/housekeeping/cleanup.js', async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import('../../utils/housekeeping/cleanup.js')
-    >();
-  return {
-    ...actual,
-    cleanupOldOpenAILogs: mocks.cleanupOldOpenAILogs,
-  };
-});
+vi.mock(
+  '@qwen-code/serve/support/utils/housekeeping/cleanup.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/serve/support/utils/housekeeping/cleanup.js')
+      >();
+    return {
+      ...actual,
+      cleanupOldOpenAILogs: mocks.cleanupOldOpenAILogs,
+    };
+  },
+);
 
-vi.mock('../../utils/housekeeping/throttledOnce.js', () => ({
+vi.mock('@qwen-code/serve/support/utils/housekeeping/throttledOnce.js', () => ({
   runThrottledOnce: mocks.runThrottledOnce,
 }));
 

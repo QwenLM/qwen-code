@@ -298,4 +298,27 @@ describe('cleanupOldToolResults', () => {
     expect(fs.existsSync(externalToolResults)).toBe(true);
     expect(fs.lstatSync(hashDir).isSymbolicLink()).toBe(true);
   });
+
+  it('counts expired files, bytes, and empty hash dirs in dryRun mode without deleting them', async () => {
+    const hashDir = path.join(globalTempDir, sha256('dryrun-hash-dir'));
+    const toolResultsDir = path.join(hashDir, 'tool-results');
+    fs.mkdirSync(toolResultsDir, { recursive: true });
+    const oldFile = path.join(toolResultsDir, 'call-1.txt');
+    fs.writeFileSync(oldFile, 'hello-world-bytes');
+    fs.utimesSync(oldFile, oldDate, oldDate);
+    fs.utimesSync(toolResultsDir, oldDate, oldDate);
+    fs.utimesSync(hashDir, oldDate, oldDate);
+
+    const preview = await cleanupOldToolResults(globalTempDir, MS_PER_DAY, {
+      dryRun: true,
+    });
+    expect(preview).toEqual({
+      filesDeleted: 1,
+      bytesFreed: Buffer.byteLength('hello-world-bytes'),
+      dirsRemoved: 1,
+      errors: 0,
+    });
+    expect(fs.existsSync(oldFile)).toBe(true);
+    expect(fs.existsSync(hashDir)).toBe(true);
+  });
 });

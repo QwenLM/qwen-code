@@ -10,6 +10,7 @@ import {
   nativePlatformPackageName,
   resolveNativePlatformPackageRoot,
 } from '@qwen-code/qwen-code-core/utils/native-platform-package.js';
+import { measurePathBytes } from '@qwen-code/serve/support/utils/housekeeping/cleanup.js';
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import * as fs from 'node:fs';
@@ -639,5 +640,392 @@ export async function cleanupManagedNpmUpdate(
     .catch(() => {});
 }
 
-// ponytail: immutable versions are retained because a live older session may
-// still import them; add measured, lease-based GC only if disk use warrants it.
+export const DEFAULT_MANAGED_NPM_KEEP_VERSIONS = 2;
+export const DEFAULT_MANAGED_NPM_MIN_AGE_MS = 24 * 60 * 60 * 1000;
+const LAUNCHER_ID_RE = /^[0-9a-f]{16}$/;
+const ORPHAN_STAGING_RE = /^\.(.+)-([1-9]\d*)-[A-Za-z0-9]{6}$/;
+
+export interface PruneManagedNpmUpdatesOptions {
+  /** Managed npm updates root; defaults to `QWEN_CODE_MANAGED_NPM_ROOT` or `~/.qwen/updates/npm`. */
+  updateRoot?: string;
+  /** Minimum number of newest semver versions to keep per launcher (clamped to >= 1). Default 2. */
+  keepVersions?: number;
+  /** Minimum age in ms before an unreferenced older version can be pruned. Default 24h. */
+  minAgeMs?: number;
+  /** When true, report what would be removed without deleting anything. */
+  dryRun?: boolean;
+  /** Clock seam for tests. */
+  now?: () => number;
+  /** Override for the running process's pinned launcher/version (defaults to `QWEN_CODE_MANAGED_NPM_PIN`). */
+  pinned?: { launcherId: string; version: string } | null;
+}
+
+export interface PruneManagedNpmUpdatesResult {
+  removed: number;
+  kept: number;
+  orphanedStagingRemoved: number;
+  reclaimedBytes: number;
+  errors: number;
+  removedVersions: string[];
+}
+
+function isStrictlyWithin(parentReal: string, childReal: string): boolean {
+  const rel = path.relative(parentReal, childReal);
+  return Boolean(
+    rel &&
+      rel !== '.' &&
+      rel !== '..' &&
+      !rel.startsWith(`..${path.sep}`) &&
+      !path.isAbsolute(rel),
+  );
+}
+
+function readPinnedLauncherVersion(): {
+  launcherId: string;
+  version: string;
+} | null {
+  const raw = process.env['QWEN_CODE_MANAGED_NPM_PIN'];
+  if (!raw) return null;
+  try {
+    const parsed = JSON.parse(raw) as {
+      bootstrap?: unknown;
+      version?: unknown;
+    };
+    if (
+      typeof parsed.bootstrap !== 'string' ||
+      typeof parsed.version !== 'string' ||
+      semver.valid(parsed.version) !== parsed.version
+    ) {
+      return null;
+    }
+    let resolvedBootstrap = parsed.bootstrap;
+    try {
+      resolvedBootstrap = fs.realpathSync(parsed.bootstrap);
+    } catch {
+      // Fall back to the recorded bootstrap string if the entry moved.
+    }
+    return {
+      launcherId: launcherId(resolvedBootstrap),
+      version: parsed.version,
+    };
+  } catch {
+    return null;
+  }
+}
+
+async function readActiveVersionForPrune(
+  activeFile: string,
+): Promise<
+  | { status: 'active'; version: string }
+  | { status: 'missing' }
+  | { status: 'unreadable' }
+> {
+  let raw: string;
+  try {
+    raw = await fsPromises.readFile(activeFile, 'utf8');
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return { status: 'missing' };
+    }
+    return { status: 'unreadable' };
+  }
+  try {
+    const parsed = JSON.parse(raw) as { version?: unknown };
+    if (
+      typeof parsed.version === 'string' &&
+      semver.valid(parsed.version) === parsed.version
+    ) {
+      return { status: 'active', version: parsed.version };
+    }
+    return { status: 'unreadable' };
+  } catch {
+    return { status: 'unreadable' };
+  }
+}
+
+/**
+ * Reclaims old immutable managed npm update version directories under
+ * `~/.qwen/updates/npm/<launcherId>/versions/`.
+ *
+ * Fail-closed guarantees:
+ * - Always protects the active pointer in `active.json`, the currently pinned
+ *   running version (`QWEN_CODE_MANAGED_NPM_PIN`), the newest `keepVersions`
+ *   versions (at least 1), and any version directory modified within `minAgeMs`.
+ * - If `active.json` exists on disk but cannot be read or parsed, skips that
+ *   launcher rather than risking deletion of the live version.
+ * - Acquires the same `active.json` lock as `activateManagedNpmUpdate` before
+ *   deleting so pruning never races with an in-flight activation.
+ * - Verifies `realpath` containment under `updateRoot` and `versionsDir` before
+ *   every removal.
+ */
+export async function pruneManagedNpmUpdateVersions(
+  options: PruneManagedNpmUpdatesOptions = {},
+): Promise<PruneManagedNpmUpdatesResult> {
+  const result: PruneManagedNpmUpdatesResult = {
+    removed: 0,
+    kept: 0,
+    orphanedStagingRemoved: 0,
+    reclaimedBytes: 0,
+    errors: 0,
+    removedVersions: [],
+  };
+
+  const dryRun = options.dryRun === true;
+  const keepVersions =
+    typeof options.keepVersions === 'number' &&
+    Number.isFinite(options.keepVersions)
+      ? Math.max(1, Math.floor(options.keepVersions))
+      : DEFAULT_MANAGED_NPM_KEEP_VERSIONS;
+  const minAgeMs =
+    typeof options.minAgeMs === 'number' &&
+    Number.isFinite(options.minAgeMs) &&
+    options.minAgeMs >= 0
+      ? options.minAgeMs
+      : DEFAULT_MANAGED_NPM_MIN_AGE_MS;
+  const nowMs = (options.now ?? Date.now)();
+  const updateRoot =
+    options.updateRoot ??
+    process.env['QWEN_CODE_MANAGED_NPM_ROOT'] ??
+    path.join(Storage.getGlobalQwenDir(), 'updates', 'npm');
+  const pinned =
+    options.pinned !== undefined ? options.pinned : readPinnedLauncherVersion();
+
+  let realUpdateRoot: string;
+  try {
+    realUpdateRoot = await fsPromises.realpath(updateRoot);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return result;
+    }
+    debugLogger.warn(
+      `Cannot resolve managed npm update root ${updateRoot}:`,
+      error,
+    );
+    result.errors++;
+    return result;
+  }
+
+  let launcherEntries: fs.Dirent[];
+  try {
+    launcherEntries = await fsPromises.readdir(realUpdateRoot, {
+      withFileTypes: true,
+    });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+      return result;
+    }
+    debugLogger.warn(
+      `Cannot read managed npm update root ${realUpdateRoot}:`,
+      error,
+    );
+    result.errors++;
+    return result;
+  }
+
+  for (const launcherEntry of launcherEntries) {
+    if (
+      !launcherEntry.isDirectory() ||
+      launcherEntry.isSymbolicLink() ||
+      !LAUNCHER_ID_RE.test(launcherEntry.name)
+    ) {
+      continue;
+    }
+
+    const launcherRoot = path.join(realUpdateRoot, launcherEntry.name);
+    let realLauncherRoot: string;
+    try {
+      realLauncherRoot = await fsPromises.realpath(launcherRoot);
+    } catch {
+      continue;
+    }
+    if (!isStrictlyWithin(realUpdateRoot, realLauncherRoot)) {
+      continue;
+    }
+
+    const versionsDir = path.join(realLauncherRoot, 'versions');
+    let versionsStat: fs.Stats;
+    try {
+      versionsStat = await fsPromises.lstat(versionsDir);
+    } catch {
+      continue;
+    }
+    if (!versionsStat.isDirectory() || versionsStat.isSymbolicLink()) {
+      continue;
+    }
+    let realVersionsDir: string;
+    try {
+      realVersionsDir = await fsPromises.realpath(versionsDir);
+    } catch {
+      continue;
+    }
+    if (!isStrictlyWithin(realLauncherRoot, realVersionsDir)) {
+      continue;
+    }
+
+    const activeFile = path.join(realLauncherRoot, 'active.json');
+    let release: (() => Promise<void>) | undefined;
+    let lockCompromised = false;
+    if (!dryRun) {
+      try {
+        release = await lockfile.lock(activeFile, {
+          realpath: false,
+          stale: 30_000,
+          retries: { retries: 3, minTimeout: 20, maxTimeout: 100 },
+          onCompromised: (err) => {
+            lockCompromised = true;
+            debugLogger.warn('managed npm update prune lock compromised:', err);
+          },
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ELOCKED') {
+          debugLogger.debug(
+            `Skipping managed npm update prune for ${launcherEntry.name}: lock held`,
+          );
+          continue;
+        }
+        debugLogger.warn(
+          `Failed to acquire prune lock for ${launcherEntry.name}:`,
+          error,
+        );
+        result.errors++;
+        continue;
+      }
+    }
+
+    try {
+      const activeRead = await readActiveVersionForPrune(activeFile);
+      if (activeRead.status === 'unreadable') {
+        debugLogger.warn(
+          `Skipping managed npm update prune for ${launcherEntry.name}: unreadable active.json`,
+        );
+        continue;
+      }
+
+      let entries: fs.Dirent[];
+      try {
+        entries = await fsPromises.readdir(realVersionsDir, {
+          withFileTypes: true,
+        });
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+          result.errors++;
+        }
+        continue;
+      }
+
+      const validVersions: string[] = [];
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.isSymbolicLink()) {
+          continue;
+        }
+        const stagingMatch = ORPHAN_STAGING_RE.exec(entry.name);
+        if (
+          stagingMatch &&
+          semver.valid(stagingMatch[1]) === stagingMatch[1] &&
+          processDoesNotExist(stagingMatch[2])
+        ) {
+          const stagingPath = path.join(realVersionsDir, entry.name);
+          try {
+            const realStaging = await fsPromises.realpath(stagingPath);
+            if (!isStrictlyWithin(realVersionsDir, realStaging)) {
+              continue;
+            }
+            const bytes = await measurePathBytes(realStaging);
+            if (!dryRun) {
+              await fsPromises.rm(realStaging, {
+                recursive: true,
+                force: true,
+              });
+            }
+            result.orphanedStagingRemoved++;
+            result.reclaimedBytes += bytes;
+          } catch (error) {
+            debugLogger.warn(
+              `Failed to prune orphaned staging dir ${stagingPath}:`,
+              error,
+            );
+            result.errors++;
+          }
+          continue;
+        }
+
+        if (semver.valid(entry.name) === entry.name) {
+          validVersions.push(entry.name);
+        }
+      }
+
+      validVersions.sort((a, b) => semver.rcompare(a, b));
+
+      const protectedVersions = new Set<string>(
+        validVersions.slice(0, keepVersions),
+      );
+      if (activeRead.status === 'active') {
+        protectedVersions.add(activeRead.version);
+      }
+      if (pinned && pinned.launcherId === launcherEntry.name) {
+        protectedVersions.add(pinned.version);
+      }
+
+      for (const version of validVersions) {
+        if (lockCompromised) {
+          break;
+        }
+        if (protectedVersions.has(version)) {
+          result.kept++;
+          continue;
+        }
+        const versionDir = path.join(realVersionsDir, version);
+        let realVersionDir: string;
+        let versionStat: fs.Stats;
+        try {
+          const lst = await fsPromises.lstat(versionDir);
+          if (!lst.isDirectory() || lst.isSymbolicLink()) {
+            continue;
+          }
+          realVersionDir = await fsPromises.realpath(versionDir);
+          if (!isStrictlyWithin(realVersionsDir, realVersionDir)) {
+            continue;
+          }
+          versionStat = await fsPromises.stat(realVersionDir);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+            result.errors++;
+          }
+          continue;
+        }
+
+        if (nowMs - versionStat.mtimeMs < minAgeMs) {
+          result.kept++;
+          continue;
+        }
+
+        try {
+          const bytes = await measurePathBytes(realVersionDir);
+          if (!dryRun) {
+            await fsPromises.rm(realVersionDir, {
+              recursive: true,
+              force: true,
+            });
+          }
+          result.removed++;
+          result.reclaimedBytes += bytes;
+          result.removedVersions.push(version);
+        } catch (error) {
+          debugLogger.warn(
+            `Failed to prune managed npm update version ${versionDir}:`,
+            error,
+          );
+          result.errors++;
+        }
+      }
+    } finally {
+      if (release) {
+        await release().catch((error) => {
+          debugLogger.warn('Failed to release managed npm prune lock:', error);
+        });
+      }
+    }
+  }
+
+  return result;
+}

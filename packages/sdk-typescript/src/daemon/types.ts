@@ -18,6 +18,10 @@ import {
   type PermissionMode,
 } from '../types/permission-mode.js';
 import type {
+  DaemonDiskPressureSnapshot,
+  DaemonHousekeepingSnapshot,
+} from './cleanup-types.js';
+import type {
   DaemonExtensionInstallType,
   DaemonExtensionOriginSource,
   DaemonExtensionCapabilities,
@@ -1445,6 +1449,8 @@ export interface DaemonStatusReport {
       };
     };
     /** Optional daemon-process performance counters. */
+    disk?: DaemonDiskPressureSnapshot;
+    housekeeping?: DaemonHousekeepingSnapshot;
     perf?: {
       eventLoop: {
         meanMs: number;

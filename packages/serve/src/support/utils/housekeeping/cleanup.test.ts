@@ -673,4 +673,41 @@ describe('cleanupOldDebugLogs', () => {
       }
     },
   );
+
+  it('supports dryRun and measureBytes without deleting logs or session directories', async () => {
+    const oldDate = new Date(Date.now() - 60 * MS_PER_DAY);
+    const oldLog = mkSessionLog(UUID_A, oldDate);
+    const logBytes = fs.statSync(oldLog).size;
+
+    const logPreview = await cleanupDebugLogs({
+      cutoffDate: cutoff,
+      dryRun: true,
+      measureBytes: true,
+    });
+    expect(logPreview).toEqual({
+      removed: 1,
+      errors: 0,
+      reclaimedBytes: logBytes,
+    });
+    expect(fs.existsSync(oldLog)).toBe(true);
+
+    const fileHistoryRoot = path.join(qwenHome, FILE_HISTORY_DIR);
+    const oldSessionDir = mkSessionDir(fileHistoryRoot, UUID_B, oldDate);
+    const externalFile = path.join(qwenHome, 'external-target.bin');
+    fs.writeFileSync(externalFile, 'x'.repeat(1024));
+    fs.symlinkSync(externalFile, path.join(oldSessionDir, 'link-to-external'));
+    setMtime(oldSessionDir, oldDate);
+
+    const historyPreview = await cleanupOldFileHistoryBackups({
+      cutoffDate: cutoff,
+      dryRun: true,
+      measureBytes: true,
+    });
+    expect(historyPreview).toEqual({
+      removed: 1,
+      errors: 0,
+      reclaimedBytes: 1, // only the 1-byte 'snapshot' file, never follows symlink
+    });
+    expect(fs.existsSync(oldSessionDir)).toBe(true);
+  });
 });

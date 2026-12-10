@@ -28,8 +28,8 @@ import {
   cleanupOldOpenAILogs,
   cleanupOldSubagentTranscripts,
   getCutoffDate,
-} from '../../utils/housekeeping/cleanup.js';
-import { runThrottledOnce } from '../../utils/housekeeping/throttledOnce.js';
+} from '@qwen-code/serve/support/utils/housekeeping/cleanup.js';
+import { runThrottledOnce } from '@qwen-code/serve/support/utils/housekeeping/throttledOnce.js';
 import { msSinceLastInteraction } from '../../utils/housekeeping/lastInteractionAt.js';
 
 const debugLogger = createDebugLogger('HOUSEKEEPING');

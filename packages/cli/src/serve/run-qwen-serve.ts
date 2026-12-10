@@ -253,6 +253,7 @@ import {
   type DaemonStartupSnapshot,
   type DaemonStatusResponse,
 } from './daemon-status.js';
+import { sampleBootstrapDaemonDiskPressure } from './daemon-maintenance.js';
 import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { getSseOccupancy } from './sse-occupancy.js';
 import {
@@ -2976,6 +2977,11 @@ function createBootstrapServeApp(input: {
     if (nativeScannerStatus?.issue) {
       issues.push(nativeScannerStatus.issue);
     }
+    const diskStatus = await sampleBootstrapDaemonDiskPressure(
+      boundWorkspace,
+      opts.profile === 'hosted-harness',
+    );
+    if (diskStatus?.issue) issues.push(diskStatus.issue);
     const response: DaemonStatusResponse = {
       v: 1,
       detail: detail.detail,
@@ -3095,6 +3101,7 @@ function createBootstrapServeApp(input: {
         ...(nativeScannerStatus
           ? { nativeScanner: nativeScannerStatus.nativeScanner }
           : {}),
+        ...(diskStatus ? { disk: diskStatus.disk } : {}),
         sessions: { active: 0 },
         permissions: {
           pending: 0,
@@ -11549,6 +11556,11 @@ async function runQwenServeImpl(
                 const appForCleanup = runtimeApp ?? runtimeAppForCleanup;
                 await (
                   appForCleanup?.locals?.['cleanupDaemonUpdate'] as
+                    | (() => Promise<void>)
+                    | undefined
+                )?.();
+                await (
+                  appForCleanup?.locals?.['cleanupDaemonMaintenance'] as
                     | (() => Promise<void>)
                     | undefined
                 )?.();

@@ -70,6 +70,80 @@
               "additionalProperties": true
             }
           }
+        },
+        "cleanup": {
+          "description": "Automatic background housekeeping and disk-pressure thresholds for qwen serve. Honored from user, system, and system-defaults settings only — workspace settings cannot alter daemon-wide retention policies.",
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "description": "Run periodic safe housekeeping in qwen serve (empty project dirs, expired file-history/debug/subagent/tool-result artifacts, old managed npm update versions, and stale clean agent worktrees).",
+              "type": "boolean",
+              "default": true
+            },
+            "intervalHours": {
+              "description": "Hours between scheduled daemon housekeeping passes (minimum 1).",
+              "type": "number",
+              "default": 6,
+              "minimum": 1
+            },
+            "keepUpdateVersions": {
+              "description": "Number of newest managed npm update versions to retain per launcher in addition to the active and pinned versions.",
+              "type": "integer",
+              "default": 2,
+              "minimum": 1
+            },
+            "staleAgentWorktreeDays": {
+              "description": "Age in days before clean, merged ephemeral agent-<7hex> worktrees are eligible for automatic removal by the daemon.",
+              "type": "number",
+              "default": 7,
+              "minimum": 1
+            },
+            "diskPressure": {
+              "description": "Thresholds that classify filesystem pressure for /daemon/status and early housekeeping triggers.",
+              "type": "object",
+              "properties": {
+                "softUsedPercent": {
+                  "description": "Filesystem space usage percentage that raises soft disk pressure.",
+                  "type": "number",
+                  "default": 85,
+                  "minimum": 50,
+                  "maximum": 99
+                },
+                "hardUsedPercent": {
+                  "description": "Filesystem space usage percentage that raises hard disk pressure.",
+                  "type": "number",
+                  "default": 92,
+                  "minimum": 55,
+                  "maximum": 99
+                },
+                "criticalUsedPercent": {
+                  "description": "Filesystem space usage percentage that raises critical disk pressure.",
+                  "type": "number",
+                  "default": 97,
+                  "minimum": 60,
+                  "maximum": 99
+                },
+                "softFreeGb": {
+                  "description": "Free space floor in GiB for soft disk pressure on volumes larger than twice this floor (0 disables the absolute floor).",
+                  "type": "number",
+                  "default": 10,
+                  "minimum": 0
+                },
+                "hardFreeGb": {
+                  "description": "Free space floor in GiB for hard disk pressure on volumes larger than twice this floor (0 disables the absolute floor).",
+                  "type": "number",
+                  "default": 5,
+                  "minimum": 0
+                },
+                "criticalFreeGb": {
+                  "description": "Free space floor in GiB for critical disk pressure on volumes larger than twice this floor (0 disables the absolute floor).",
+                  "type": "number",
+                  "default": 2,
+                  "minimum": 0
+                }
+              }
+            }
+          }
         }
       }
     },

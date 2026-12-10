@@ -73,7 +73,7 @@ function isEphemeralSlug(slug: string): boolean {
  */
 export async function cleanupStaleAgentWorktrees(
   projectRoot: string,
-  options: { cutoffMs?: number; worktreeRoot?: string } = {},
+  options: { cutoffMs?: number; worktreeRoot?: string; dryRun?: boolean } = {},
 ): Promise<number> {
   const cutoffMs = options.cutoffMs ?? STALE_WORKTREE_CUTOFF_MS;
   const cutoffDate = Date.now() - cutoffMs;
@@ -174,6 +174,11 @@ export async function cleanupStaleAgentWorktrees(
           dirty ? 'uncommitted changes' : 'unmerged commits'
         })`,
       );
+      continue;
+    }
+
+    if (options.dryRun === true) {
+      removed += 1;
       continue;
     }
 

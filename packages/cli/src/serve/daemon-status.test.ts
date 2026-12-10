@@ -3250,3 +3250,78 @@ describe('SSE capacity normalization and effective writer-stall budget', () => {
     expect(warn).toHaveBeenCalledTimes(1);
   });
 });
+
+describe('daemon disk pressure and housekeeping status projection', () => {
+  it('exposes runtime.disk and runtime.housekeeping and raises daemon_disk_pressure only above normal', async () => {
+    const housekeeping = {
+      enabled: true,
+      running: false,
+      intervalMs: 6 * 60 * 60 * 1000,
+      lastRun: null,
+    };
+
+    const healthy = await buildDaemonStatusResponse('summary', {
+      ...makeOptions(),
+      getDiskPressureSnapshot: () => ({
+        level: 'normal',
+        source: 'space',
+        sampledAt: '2026-12-10T12:00:00.000Z',
+        mounts: [
+          {
+            path: '/',
+            labels: ['qwenHome'],
+            level: 'normal',
+            source: 'space',
+            totalBytes: 100_000,
+            freeBytes: 50_000,
+            usedRatio: 0.5,
+            totalInodes: 1000,
+            freeInodes: 900,
+            inodeUsedRatio: 0.1,
+          },
+        ],
+      }),
+      getHousekeepingSnapshot: () => housekeeping,
+    });
+    expect(healthy.runtime.disk?.level).toBe('normal');
+    expect(healthy.runtime.housekeeping).toEqual(housekeeping);
+    expect(
+      healthy.issues.filter((i) => i.code === 'daemon_disk_pressure'),
+    ).toEqual([]);
+
+    const pressured = await buildDaemonStatusResponse('summary', {
+      ...makeOptions(),
+      getDiskPressureSnapshot: () => ({
+        level: 'hard',
+        source: 'space',
+        sampledAt: '2026-12-10T12:00:00.000Z',
+        mounts: [
+          {
+            path: '/',
+            labels: ['qwenHome', 'workspace'],
+            level: 'hard',
+            source: 'space',
+            totalBytes: 100 * 1024 ** 3,
+            freeBytes: 4 * 1024 ** 3,
+            usedRatio: 0.96,
+            totalInodes: 1000,
+            freeInodes: 500,
+            inodeUsedRatio: 0.5,
+          },
+        ],
+      }),
+      getHousekeepingSnapshot: () => housekeeping,
+    });
+    expect(pressured.status).toBe('warning');
+    expect(pressured.runtime.disk?.level).toBe('hard');
+    expect(
+      pressured.issues.filter((i) => i.code === 'daemon_disk_pressure'),
+    ).toEqual([
+      expect.objectContaining({
+        code: 'daemon_disk_pressure',
+        severity: 'warning',
+        message: expect.stringContaining('qwen daemon cleanup'),
+      }),
+    ]);
+  });
+});

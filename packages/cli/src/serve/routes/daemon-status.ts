@@ -13,6 +13,8 @@ import type {
   DeviceFlowProviderId,
   DeviceFlowRegistry,
 } from '../auth/device-flow.js';
+import type { DaemonDiskPressureSnapshot } from '../daemon-disk-pressure.js';
+import type { DaemonHousekeepingSnapshot } from '../daemon-housekeeping.js';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
   buildDaemonStatusResponse,
@@ -67,6 +69,8 @@ interface RegisterDaemonStatusRoutesDeps {
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   getCommittedAcpChildCount?: () => number;
   childAdmissionEnforced?: boolean;
+  getDiskPressureSnapshot?: () => DaemonDiskPressureSnapshot | undefined;
+  getHousekeepingSnapshot?: () => DaemonHousekeepingSnapshot | undefined;
 }
 
 export function registerDaemonStatusRoutes(
@@ -118,6 +122,8 @@ export function registerDaemonStatusRoutes(
           getNativeScannerHealth: () =>
             summarizeNativeScannerHealth(inspectSessionScannerHealth())!
               .nativeScanner,
+          getDiskPressureSnapshot: deps.getDiskPressureSnapshot,
+          getHousekeepingSnapshot: deps.getHousekeepingSnapshot,
         }),
       );
     } catch (err) {
