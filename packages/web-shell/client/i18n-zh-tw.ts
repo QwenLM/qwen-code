@@ -2805,6 +2805,13 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrCiFailedCount': (v) => `CI 失敗（${v?.count ?? 0}）`,
   'sidebar.sessionPrCiFailedMore': (v) => `另有 ${v?.count ?? 0} 項`,
   'sidebar.sessionPrCiPending': '檢查待完成',
+  'sidebar.sessionPrRefresh': '重新整理',
+  'sidebar.sessionPrRefreshing': '正在重新整理…',
+  'sidebar.sessionPrRefreshFor': (v) => `重新整理 PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshingFor': (v) =>
+    `正在重新整理 PR #${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshFailed': '重新整理失敗，仍顯示上一份快照。',
+  'sidebar.sessionPrCiPendingCount': (v) => `檢查待完成（${v?.count ?? 0}）`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
     `${v?.count ?? 0} 則未解決行內留言`,
   'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
