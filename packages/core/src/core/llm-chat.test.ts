@@ -17911,9 +17911,14 @@ describe('LlmChat', async () => {
       expect(clear).not.toHaveBeenCalled();
     });
 
-    it('disarms the tools’ normalised file path, not the raw @-completion argument', async () => {
-      // The recorders key the cache by `unescapePath(file_path.trim())`, so the
-      // escaped form history keeps cannot name the entry this cut armed.
+    it('disarms the tools’ normalized native file path', async () => {
+      // Windows backslashes are separators. POSIX @-completion can escape
+      // shell metacharacters in the same directory name.
+      const absolutePath = path.resolve('/repo', '(My Project)', 'cut.txt');
+      const historyPath =
+        os.platform() === 'win32'
+          ? absolutePath
+          : '/repo/\\(My\\ Project\\)/cut.txt';
       const stat = { dev: 1, ino: 100 } as Stats;
       vi.mocked(fsPromises.stat).mockResolvedValue(stat);
       const markReadEvictedFromHistory = vi.fn().mockReturnValue(true);
@@ -17932,7 +17937,7 @@ describe('LlmChat', async () => {
                 'tool_call',
                 {
                   name: 'read_file',
-                  arguments: { file_path: '/repo/My\\ Project/cut.txt' },
+                  arguments: { file_path: `  ${historyPath}  ` },
                 },
                 'escaped-cut',
               ),
@@ -17955,9 +17960,7 @@ describe('LlmChat', async () => {
         'second',
       );
 
-      expect(vi.mocked(fsPromises.stat)).toHaveBeenCalledWith(
-        '/repo/My Project/cut.txt',
-      );
+      expect(vi.mocked(fsPromises.stat)).toHaveBeenCalledWith(absolutePath);
       expect(markReadEvictedFromHistory).toHaveBeenCalledWith(stat);
       expect(markAllReadsEvictedFromHistory).not.toHaveBeenCalled();
       expect(clear).not.toHaveBeenCalled();
