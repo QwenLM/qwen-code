@@ -13159,6 +13159,22 @@ describe('session-scan read-grid contract', () => {
     return values;
   }
 
+  // The grading the real loop performs, factored out so a multi-arm fixture can
+  // be driven through it: no committed module has a cfg-gated pair, so without
+  // this a `values.slice(0, 1)` regression would survive every read-grid test.
+  function gradeModule(rsSrc: string, name: string, module: string): void {
+    const values = gridValues(rsSrc, name);
+    expect(
+      values.length,
+      `${name} declaration not found in ${module}; extend the guard if the spelling changed`,
+    ).toBeGreaterThan(0);
+    for (const value of values) {
+      expect(value, `${name} drifted from READ_CHUNK_SIZE`).toBe(
+        READ_CHUNK_SIZE,
+      );
+    }
+  }
+
   it('pins every Rust read-grid constant to the exported READ_CHUNK_SIZE', async () => {
     const coreRoot = path.resolve(import.meta.dirname, '../..');
     // Floor: emptying the list would otherwise make the loop below vacuous.
@@ -13168,17 +13184,23 @@ describe('session-scan read-grid contract', () => {
         path.join(coreRoot, 'vendor/session-scan/src', module),
         'utf8',
       );
-      const values = gridValues(rsSrc, name);
-      expect(
-        values.length,
-        `${name} declaration not found in ${module}; extend the guard if the spelling changed`,
-      ).toBeGreaterThan(0);
-      for (const value of values) {
-        expect(value, `${name} drifted from READ_CHUNK_SIZE`).toBe(
-          READ_CHUNK_SIZE,
-        );
-      }
+      gradeModule(rsSrc, name, module);
     }
+  });
+
+  it('grades every arm of a cfg-gated pair, not just the first', () => {
+    const N = 'ARTIFACT_JS_STREAM_CHUNK_BYTES';
+    const decl = (v: string) => `const ${N}: u64 = ${v};\n`;
+    const good = decl('64 * 1024') + decl('64 * 1024');
+    expect(() => gradeModule(good, N, 'fixture.rs')).not.toThrow();
+    // Second arm differs: grading only the first value would pass this.
+    expect(() =>
+      gradeModule(decl('64 * 1024') + decl('32 * 1024'), N, 'fixture.rs'),
+    ).toThrow(/drifted from READ_CHUNK_SIZE/);
+    // First arm differs too, so the fixture is not order-dependent.
+    expect(() =>
+      gradeModule(decl('32 * 1024') + decl('64 * 1024'), N, 'fixture.rs'),
+    ).toThrow(/drifted from READ_CHUNK_SIZE/);
   });
 
   it('grades the real declaration, not a commented one, and accepts equivalent spellings', () => {

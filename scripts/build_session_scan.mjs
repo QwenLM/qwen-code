@@ -117,11 +117,29 @@ export function sessionScanProductionSource(content, relPath) {
     );
   }
   const at = markers[0];
-  const next = lines.slice(at + 1).find((l) => l.trim() !== '');
+  const tail = lines.slice(at + 1);
+  const next = tail.find((l) => l.trim() !== '');
   if (!next || !/^(pub(\([^)]*\))? )?mod\s/.test(next)) {
     throw new Error(
       `${relPath}: #[cfg(test)] must be followed by a module declaration`,
     );
+  }
+  // Truncating at the marker only excludes tests if the module really is the
+  // trailing item. Anything else at column 0 after it would be production code
+  // silently dropped from the digest, so refuse the layout instead.
+  const topLevel = tail.filter((l) => l !== '' && !/^\s/.test(l));
+  if (
+    topLevel.length !== 2 ||
+    !/^(pub(\([^)]*\))? )?mod\s/.test(topLevel[0]) ||
+    topLevel[1] !== '}'
+  ) {
+    throw new Error(
+      `${relPath}: #[cfg(test)] module must be the trailing item; found ${topLevel.length} top-level lines after it`,
+    );
+  }
+  const lastNonEmpty = [...tail].reverse().find((l) => l.trim() !== '');
+  if (lastNonEmpty !== '}') {
+    throw new Error(`${relPath}: #[cfg(test)] module must close the file`);
   }
   return Buffer.from(lines.slice(0, at).join('\n'), 'utf8');
 }

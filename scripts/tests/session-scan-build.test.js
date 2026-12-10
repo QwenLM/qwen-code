@@ -441,6 +441,18 @@ describe('session-scan Cargo source tree digest', () => {
     expect(mk('pub fn f() {}\n#[cfg(test)]\nfn helper() {}\n')).toThrow(
       /must be followed by a module declaration/,
     );
+    // Production code after the test module would be silently dropped by a
+    // truncate-at-marker recipe, so the layout must be refused instead.
+    expect(
+      mk(
+        'pub fn f() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n\npub fn g() {}\n',
+      ),
+    ).toThrow(/must be the trailing item/);
+    expect(
+      mk(
+        'pub fn f() {}\n#[cfg(test)]\nmod tests {\n    fn t() {}\n}\n#[cfg(other)]\nmod u {}\n',
+      ),
+    ).toThrow(/must be the trailing item/);
   });
 
   it('removes the temporary cargo target directory and propagates exit code when cargo build fails', () => {
