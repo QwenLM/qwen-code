@@ -21,7 +21,7 @@ That global-only binding model leaves three practical gaps in day-to-day workflo
 ### Goals
 
 - Let each workspace declare its selected extensions, exact version keys, and enabled/disabled state in `<workspace>/.qwen/extensions.json`, while keeping installed executable artifacts shared in host-local `<QWEN_HOME>/extension-versions/`.
-- Ensure declarations are strictly non-secret and portable across machines and Git worktrees by storing only reproducible source locators and deterministic `versionKey` values.
+- Ensure declarations are strictly non-secret and portable across machines and Git worktrees by storing only reproducible source locators, deterministic `versionKey` values, and optional non-sensitive setting defaults.
 - Enforce strict fail-closed trust and no-auto-install semantics: untrusted/undecided workspaces ignore `.qwen/extensions.json`, and opening a trusted workspace never automatically downloads or executes missing extensions.
 - Preserve strict no-fallback semantics: a declared extension that is disabled or missing locally never falls back to a global primary install.
 - Support explicit user-consented installation of missing declared extensions via `qwen extensions sync` with `versionKey` integrity verification.
@@ -54,7 +54,10 @@ Each workspace owns a dedicated manifest at `<workspace>/.qwen/extensions.json` 
         "releaseTag": "2.1.0"
       },
       "versionKey": "npm:https://registry.npmjs.org:my-ext@2.1.0",
-      "enabled": true
+      "enabled": true,
+      "settings": {
+        "API_BASE_URL": "https://api.example.com"
+      }
     }
   }
 }
@@ -112,3 +115,4 @@ Follow-ups: a versioned Serve install endpoint and any changes to the shared art
 3. **Fail-closed trust and symlink confinement**: Untrusted workspaces ignore `.qwen/extensions.json`; symlinks escaping the workspace root are rejected.
 4. **Source change detection**: Editing `<workspace>/.qwen/extensions.json` causes `refreshCacheIfSourcesChanged()` to reload selection state.
 5. **PR 2 criteria**: Explicit `qwen extensions sync` installs missing declarations with consent and `versionKey` verification; failed declaration writes preserve prior selection; Serve readback matches Core and does not certify an unconsumed manifest revision; watcher updates take effect at turn boundaries without mutating an in-flight turn.
+6. **Non-sensitive setting defaults**: A declared non-sensitive value takes precedence over a user-level value but yields to a host-local workspace override; a declared value for a `sensitive: true` key is never applied.
