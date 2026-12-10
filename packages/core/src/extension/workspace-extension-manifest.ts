@@ -389,6 +389,7 @@ export function resolveDeclaredInstallMetadata(
     return {
       ...resolved,
       versionKey:
+        !path.isAbsolute(source.source) &&
         declaration.versionKey === `link:${source.source}`
           ? computeVersionKey({ name, version: '' }, resolved)
           : declaration.versionKey,

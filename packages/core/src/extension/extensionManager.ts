@@ -4678,6 +4678,10 @@ export class ExtensionManager {
         installed.push(extension);
       }
       await this.extensionStore.markDeclarationOwned(extension);
+      // The workspace-scoped install records a host-local workspace override.
+      // Drop it once adopted: the manifest, not a global workspace reference,
+      // is the selection authority for declaration-owned selections.
+      await this.extensionStore.clearWorkspaceActivation(extension, cwd);
     }
     if (mismatch) throw mismatch;
     await this.refreshCache();

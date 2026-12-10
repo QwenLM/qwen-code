@@ -222,6 +222,28 @@ describe('workspace-extension-manifest', () => {
     expect(resolved.versionKey).toBe(`link:${await fs.realpath(real)}`);
   });
 
+  it('preserves an absolute link version pin instead of rematerializing it', async () => {
+    const root = await makeTempDir('qwen-ws-decl-link-pin-');
+    const real = path.join(root, 'real-ext');
+    await fs.mkdir(real, { recursive: true });
+    const symlink = path.join(root, 'symlink-ext');
+    fsSync.symlinkSync(real, symlink);
+
+    // An absolute source whose versionKey repeats the raw source must keep its
+    // recorded identity, even though canonicalization would rematerialize the
+    // key to the symlink target. Only portable relative locators rematerialize.
+    const resolved = resolveDeclaredInstallMetadata(
+      'ext',
+      {
+        source: { type: 'link', source: symlink },
+        versionKey: `link:${symlink}`,
+      },
+      root,
+    );
+    expect(resolved.source).toBe(await fs.realpath(real));
+    expect(resolved.versionKey).toBe(`link:${symlink}`);
+  });
+
   it('keeps signed URLs and stored credentials host-local but permits standard SSH git locators', () => {
     const source = 'https://example.com/extension.zip?signature=fixture';
     expect(
@@ -1015,6 +1037,13 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     expect(synced.installed.map((ext) => ext.id)).toEqual([installed.id]);
     expect(mgrWorktree.getWorkspaceExtensionDiagnostics()).toEqual([]);
     expect(mgrWorktree.getLoadedExtensions()[0]!.id).toBe(installed.id);
+    // A successful sync must leave the manifest as the sole selection
+    // authority: the slot is declaration-owned with no host-local workspace
+    // reference recorded in the global store.
+    const syncedPolicy = (await mgrWorktree.getExtensionStoreSnapshot())
+      .extensions[installed.id];
+    expect(syncedPolicy?.declarationOwned).toBe(true);
+    expect(syncedPolicy?.workspaceOverrides).toEqual({});
 
     // Tampering with source content causes integrity mismatch on sync: the
     // declaration pins the untampered content key, so the tampered artifact's
