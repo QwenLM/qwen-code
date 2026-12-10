@@ -1,15 +1,10 @@
 /**
  * @license
- * Copyright 2026 Qwen Code
+ * Copyright 2025 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import path from 'node:path';
-import {
-  isGeneratedUiStateRecord,
-  isLifecycleUiTelemetryEvent,
-  selectActiveGeneratedUiStateRecordUuids,
-} from '../utils/transcript-records.js';
+import { isLifecycleUiTelemetryEvent } from '../utils/transcript-records.js';
 import type {
   ChatRecord,
   FileHistorySnapshotRecordPayload,
@@ -20,12 +15,7 @@ import {
   serializeSnapshot,
   type FileHistorySnapshot,
 } from './fileHistoryService.js';
-import { readFileHistorySnapshotPayload } from './session-file-history-state.js';
-import {
-  isSessionArtifactRecord,
-  remapSessionArtifactPayloadForFork,
-  selectActiveSideArtifactRecordUuids,
-} from './session-artifact-persistence.js';
+import { remapSessionArtifactPayloadForFork } from './session-artifact-persistence.js';
 
 export function remapForkPromptId(
   promptId: string,
@@ -188,126 +178,4 @@ export function remapSystemPayloadForFork(
     ) as ChatRecord['systemPayload'];
   }
   return record.systemPayload;
-}
-
-/**
- * Side records hang beside the active tail without moving it: session
- * artifacts and Generated UI view state. A fork keeps their attachment.
- */
-export function isForkSideRecord(record: ChatRecord): boolean {
-  return isSessionArtifactRecord(record) || isGeneratedUiStateRecord(record);
-}
-
-/**
- * Artifacts can be registered before the first prompt; these valid
- * sessions have no conversation turns at all — every record is system
- * metadata (creation-time records such as session_source/session_model,
- * titles, artifact events, UI state). The gate states that property
- * instead of enumerating subtypes, so every creation-time record the
- * product writes before the first prompt keeps it true, today and later.
- * Shared by the library mutation guard and the load-time sidecar seed so
- * both accept the same transcript shape. Deliberately NOT
- * `!records.some(isTranscriptConversationRecord)`: that predicate counts
- * creation-time system metadata (e.g. session_source) as conversation
- * records and would re-break the daemon creation shape.
- */
-export function isSideRecordsOnlyTranscript(records: ChatRecord[]): boolean {
-  return records.every((record) => record.type === 'system');
-}
-
-/**
- * The records fed to the artifact rebuild: a side-records-only journal
- * feeds the whole transcript, any other journal only its active-branch
- * side records. Shared by the load-time seed (both restore funnels) and
- * the library mutation guard so the composition cannot drift.
- */
-export function artifactRebuildRecords(
-  records: ChatRecord[],
-  messages: ChatRecord[],
-): ChatRecord[] {
-  return isSideRecordsOnlyTranscript(records)
-    ? records
-    : includeActiveSideArtifactRecords(records, messages);
-}
-
-export function includeActiveSideArtifactRecords(
-  records: ChatRecord[],
-  activeRecords: ChatRecord[],
-): ChatRecord[] {
-  const activeByUuid = new Map(
-    activeRecords.map((record) => [record.uuid, record]),
-  );
-  const activeUuids = activeRecords.map((record) => record.uuid);
-  const artifactUuids = new Set([
-    ...selectActiveSideArtifactRecordUuids(records, activeUuids),
-    ...selectActiveGeneratedUiStateRecordUuids(records, activeUuids),
-  ]);
-  const selected: ChatRecord[] = [];
-  for (const record of records) {
-    const activeRecord = activeByUuid.get(record.uuid);
-    if (activeRecord) {
-      selected.push(activeRecord);
-      activeByUuid.delete(record.uuid);
-      continue;
-    }
-    if (artifactUuids.has(record.uuid)) selected.push(record);
-  }
-  return selected;
-}
-
-export function collectFileHistorySnapshotPromptIds(
-  records: ChatRecord[],
-): Set<string> {
-  const ids = new Set<string>();
-  for (const record of records) {
-    const payload = readFileHistorySnapshotPayload(record);
-    if (!payload) continue;
-    try {
-      for (const snapshot of deserializeSnapshots(payload.snapshots)) {
-        ids.add(snapshot.promptId);
-      }
-    } catch {
-      // Malformed snapshot records are ignored the same way loadSession does.
-    }
-  }
-  return ids;
-}
-
-export function collectReferencedFileHistoryBackupNames(
-  records: readonly ChatRecord[],
-): Set<string> {
-  const names = new Set<string>();
-  for (const record of records) {
-    const payload = readFileHistorySnapshotPayload(
-      record as Pick<ChatRecord, 'type' | 'subtype' | 'systemPayload'>,
-    );
-    if (!payload) continue;
-    for (const snapshot of payload.snapshots) {
-      if (
-        !snapshot ||
-        typeof snapshot !== 'object' ||
-        !snapshot.trackedFileBackups ||
-        typeof snapshot.trackedFileBackups !== 'object'
-      ) {
-        continue;
-      }
-      for (const backup of [
-        ...Object.values(snapshot.trackedFileBackups),
-        ...Object.values(snapshot.diffAfterBackups ?? {}),
-      ]) {
-        if (
-          backup &&
-          backup.failed !== true &&
-          typeof backup.backupFileName === 'string' &&
-          backup.backupFileName.length > 0 &&
-          backup.backupFileName !== '.' &&
-          backup.backupFileName !== '..' &&
-          path.basename(backup.backupFileName) === backup.backupFileName
-        ) {
-          names.add(backup.backupFileName);
-        }
-      }
-    }
-  }
-  return names;
 }

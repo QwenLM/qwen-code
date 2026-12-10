@@ -1,7 +1,9 @@
 package com.alibaba.qwen.code.managedagent.contracts.telemetry;
 
 import java.nio.charset.StandardCharsets;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.regex.Pattern;
 
 /**
@@ -15,10 +17,13 @@ public record TraceContext(String traceparent, String tracestate) {
     public static final int MAX_TRACEPARENT_LENGTH = 128;
     public static final int MAX_TRACESTATE_BYTES = 512;
 
+    private static final int MAX_TRACESTATE_MEMBERS = 32;
     private static final String ZERO_TRACE_ID = "00000000000000000000000000000000";
     private static final String ZERO_SPAN_ID = "0000000000000000";
     private static final Pattern TRACEPARENT_PATTERN = Pattern.compile(
             "^([0-9a-f]{2})-([0-9a-f]{32})-([0-9a-f]{16})-([0-9a-f]{2})(?:-[\\x21-\\x7E]+)?$");
+    private static final Pattern TRACESTATE_KEY_PATTERN = Pattern.compile(
+            "^(?:[a-z][a-z0-9_*/-]{0,255}|[a-z0-9][a-z0-9_*/-]{0,240}@[a-z][a-z0-9_*/-]{0,13})$");
 
     public TraceContext {
         String normalized = normalizeTraceparent(traceparent);
@@ -95,7 +100,7 @@ public record TraceContext(String traceparent, String tracestate) {
         if (raw == null) {
             return null;
         }
-        String trimmed = raw.trim();
+        String trimmed = trimOws(raw);
         if (trimmed.isEmpty()) {
             return null;
         }
@@ -103,12 +108,55 @@ public record TraceContext(String traceparent, String tracestate) {
         if (bytes.length > MAX_TRACESTATE_BYTES) {
             return null;
         }
-        for (int i = 0; i < trimmed.length(); i++) {
-            char ch = trimmed.charAt(i);
-            if (ch < 0x20 || ch > 0x7E) {
+        String[] parts = trimmed.split(",", -1);
+        if (parts.length > MAX_TRACESTATE_MEMBERS) {
+            return null;
+        }
+        Set<String> seenKeys = new HashSet<>(parts.length);
+        for (String part : parts) {
+            String member = trimOws(part);
+            int separator = member.indexOf('=');
+            if (separator <= 0 || separator >= member.length() - 1) {
+                return null;
+            }
+            String key = member.substring(0, separator);
+            String value = member.substring(separator + 1);
+            if (!TRACESTATE_KEY_PATTERN.matcher(key).matches()
+                    || !seenKeys.add(key)
+                    || !isValidTracestateValue(value)) {
                 return null;
             }
         }
         return trimmed;
+    }
+
+    private static String trimOws(String value) {
+        int start = 0;
+        int end = value.length();
+        while (start < end && isOws(value.charAt(start))) {
+            start++;
+        }
+        while (end > start && isOws(value.charAt(end - 1))) {
+            end--;
+        }
+        return value.substring(start, end);
+    }
+
+    private static boolean isOws(char ch) {
+        return ch == ' ' || ch == '\t';
+    }
+
+    private static boolean isValidTracestateValue(String value) {
+        int length = value.length();
+        if (length == 0) {
+            return false;
+        }
+        for (int i = 0; i < length; i++) {
+            char ch = value.charAt(i);
+            if (ch < 0x20 || ch > 0x7E || ch == ',' || ch == '=') {
+                return false;
+            }
+        }
+        return value.charAt(length - 1) != ' ';
     }
 }

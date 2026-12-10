@@ -79,9 +79,11 @@ import { pathToFileURL } from 'node:url';
 import * as jsonl from '../utils/jsonl-utils.js';
 import type { HistoryGap } from '../utils/conversation-chain.js';
 import {
+  isGeneratedUiStateRecord,
   isLifecycleUiTelemetryEvent,
   isTranscriptConversationRecord,
   prepareTranscriptRecords,
+  selectActiveGeneratedUiStateRecordUuids,
 } from '../utils/transcript-records.js';
 import type {
   ChatRecord,
@@ -90,8 +92,15 @@ import type {
   UiTelemetryRecordPayload,
 } from './chatRecordingService.js';
 import type { FileHistorySnapshot } from './fileHistoryService.js';
-import { FILE_HISTORY_DIR, serializeSnapshot } from './fileHistoryService.js';
-import { SessionFileHistoryAccumulator } from './session-file-history-state.js';
+import {
+  deserializeSnapshots,
+  FILE_HISTORY_DIR,
+  serializeSnapshot,
+} from './fileHistoryService.js';
+import {
+  readFileHistorySnapshotPayload,
+  SessionFileHistoryAccumulator,
+} from './session-file-history-state.js';
 import { uiTelemetryService, type UiEvent } from '../telemetry/uiTelemetry.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { hasVerifiableInode } from '../utils/file-identity.js';
@@ -121,19 +130,14 @@ import {
   isRestorablePersistedArtifact,
   type PersistedSessionArtifact,
   rebuildSessionArtifactSnapshot,
+  selectActiveSideArtifactRecordUuids,
   type RebuiltSessionArtifactSnapshot,
 } from './session-artifact-persistence.js';
 import {
-  artifactRebuildRecords,
-  collectFileHistorySnapshotPromptIds,
-  collectReferencedFileHistoryBackupNames,
-  includeActiveSideArtifactRecords,
-  isForkSideRecord,
-  isSideRecordsOnlyTranscript,
   remapForkPromptId,
   remapSnapshotPromptId,
   remapSystemPayloadForFork,
-} from './session-fork-helpers.js';
+} from './session-fork-record-remap.js';
 import { SessionOrganizationService } from './session-organization-service.js';
 import {
   readDeletedTelemetryIds,
@@ -6991,6 +6995,14 @@ export class SessionService {
 }
 
 /**
+ * Side records hang beside the active tail without moving it: session
+ * artifacts and Generated UI view state. A fork keeps their attachment.
+ */
+function isForkSideRecord(record: ChatRecord): boolean {
+  return isSessionArtifactRecord(record) || isGeneratedUiStateRecord(record);
+}
+
+/**
  * Transcript size cap for the best-effort first-open artifact summary seed's
  * size gate: it declines to seed an oversized conversation-less transcript.
  * The library mutation read streams and strips non-artifact bodies under
@@ -6998,6 +7010,120 @@ export class SessionService {
  * bounded by this cap — the seed's size gate runs after that read.
  */
 const MAX_TRANSCRIPT_READ_BYTES = 64 * 1024 * 1024;
+
+/**
+ * Artifacts can be registered before the first prompt; these valid
+ * sessions have no conversation turns at all — every record is system
+ * metadata (creation-time records such as session_source/session_model,
+ * titles, artifact events, UI state). The gate states that property
+ * instead of enumerating subtypes, so every creation-time record the
+ * product writes before the first prompt keeps it true, today and later.
+ * Shared by the library mutation guard and the load-time sidecar seed so
+ * both accept the same transcript shape. Deliberately NOT
+ * `!records.some(isTranscriptConversationRecord)`: that predicate counts
+ * creation-time system metadata (e.g. session_source) as conversation
+ * records and would re-break the daemon creation shape.
+ */
+function isSideRecordsOnlyTranscript(records: ChatRecord[]): boolean {
+  return records.every((record) => record.type === 'system');
+}
+
+/**
+ * The records fed to the artifact rebuild: a side-records-only journal
+ * feeds the whole transcript, any other journal only its active-branch
+ * side records. Shared by the load-time seed (both restore funnels) and
+ * the library mutation guard so the composition cannot drift.
+ */
+function artifactRebuildRecords(
+  records: ChatRecord[],
+  messages: ChatRecord[],
+): ChatRecord[] {
+  return isSideRecordsOnlyTranscript(records)
+    ? records
+    : includeActiveSideArtifactRecords(records, messages);
+}
+
+function includeActiveSideArtifactRecords(
+  records: ChatRecord[],
+  activeRecords: ChatRecord[],
+): ChatRecord[] {
+  const activeByUuid = new Map(
+    activeRecords.map((record) => [record.uuid, record]),
+  );
+  const activeUuids = activeRecords.map((record) => record.uuid);
+  const artifactUuids = new Set([
+    ...selectActiveSideArtifactRecordUuids(records, activeUuids),
+    ...selectActiveGeneratedUiStateRecordUuids(records, activeUuids),
+  ]);
+  const selected: ChatRecord[] = [];
+  for (const record of records) {
+    const activeRecord = activeByUuid.get(record.uuid);
+    if (activeRecord) {
+      selected.push(activeRecord);
+      activeByUuid.delete(record.uuid);
+      continue;
+    }
+    if (artifactUuids.has(record.uuid)) selected.push(record);
+  }
+  return selected;
+}
+
+function collectFileHistorySnapshotPromptIds(
+  records: ChatRecord[],
+): Set<string> {
+  const ids = new Set<string>();
+  for (const record of records) {
+    const payload = readFileHistorySnapshotPayload(record);
+    if (!payload) continue;
+    try {
+      for (const snapshot of deserializeSnapshots(payload.snapshots)) {
+        ids.add(snapshot.promptId);
+      }
+    } catch {
+      // Malformed snapshot records are ignored the same way loadSession does.
+    }
+  }
+  return ids;
+}
+
+function collectReferencedFileHistoryBackupNames(
+  records: readonly ChatRecord[],
+): Set<string> {
+  const names = new Set<string>();
+  for (const record of records) {
+    const payload = readFileHistorySnapshotPayload(
+      record as Pick<ChatRecord, 'type' | 'subtype' | 'systemPayload'>,
+    );
+    if (!payload) continue;
+    for (const snapshot of payload.snapshots) {
+      if (
+        !snapshot ||
+        typeof snapshot !== 'object' ||
+        !snapshot.trackedFileBackups ||
+        typeof snapshot.trackedFileBackups !== 'object'
+      ) {
+        continue;
+      }
+      for (const backup of [
+        ...Object.values(snapshot.trackedFileBackups),
+        ...Object.values(snapshot.diffAfterBackups ?? {}),
+      ]) {
+        if (
+          backup &&
+          backup.failed !== true &&
+          typeof backup.backupFileName === 'string' &&
+          backup.backupFileName.length > 0 &&
+          backup.backupFileName !== '.' &&
+          backup.backupFileName !== '..' &&
+          path.basename(backup.backupFileName) === backup.backupFileName
+        ) {
+          names.add(backup.backupFileName);
+        }
+      }
+    }
+  }
+  return names;
+}
 
 /**
  * Replays stored UI telemetry events to rebuild metrics when resuming a session.
