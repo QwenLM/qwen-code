@@ -31,6 +31,7 @@ import { McpClientManager } from './mcp-client-manager.js';
 import type { ToolRegistry } from './tool-registry.js';
 import {
   _resetNonJsonRpcCapturesForTest,
+  _setNonJsonRpcCaptureForTest,
   connectToMcpServer,
   createStreamableHttpCompatibilityFetch,
   getMCPServerLastError,
@@ -84,6 +85,11 @@ type ServerMode =
   | 'auth200'
   | 'secret200'
   | 'secretCode200'
+  | 'secretDigits200'
+  | 'digitCode200'
+  | 'problemJson200'
+  | 'mentionsJsonrpc200'
+  | 'emptyBody200'
   | 'econnrefused200'
   | 'bigBody513'
   | 'bigBody4k'
@@ -148,6 +154,46 @@ describe('non-JSON-RPC 200 response error surface', () => {
         if (mode === 'secretCode200') {
           res.writeHead(200, { 'content-type': 'application/json' });
           res.end(SECRET_CODE_200_BODY);
+          return;
+        }
+        if (mode === 'secretDigits200') {
+          // A phone/account-shaped digit string: content, not a machine code.
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ code: '4155551234', msg: 'auth failed' }));
+          return;
+        }
+        if (mode === 'digitCode200') {
+          // An HTTP-shaped string code is still a machine code.
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(JSON.stringify({ code: '401', msg: 'auth failed' }));
+          return;
+        }
+        if (mode === 'problemJson200') {
+          // RFC 6839 structured suffix: a JSON body with a non-plain type.
+          res.writeHead(200, {
+            'content-type': 'application/problem+json; charset=utf-8',
+          });
+          res.end(JSON.stringify({ code: 401, detail: 'token expired' }));
+          return;
+        }
+        if (mode === 'mentionsJsonrpc200') {
+          // `jsonrpc` appears only as a value; the body is still an error
+          // envelope, not a JSON-RPC message.
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end(
+            JSON.stringify({
+              code: 422,
+              error: {
+                message: "Missing required parameter: 'jsonrpc'.",
+                param: 'jsonrpc',
+              },
+            }),
+          );
+          return;
+        }
+        if (mode === 'emptyBody200') {
+          res.writeHead(200, { 'content-type': 'application/json' });
+          res.end();
           return;
         }
         if (mode === 'econnrefused200') {
@@ -278,6 +324,25 @@ describe('non-JSON-RPC 200 response error surface', () => {
         fetch,
         config(),
       ),
+    });
+  }
+
+  async function captureViaCompat(): Promise<void> {
+    const compat = createStreamableHttpCompatibilityFetch(
+      serverName,
+      fetch,
+      config(),
+    );
+    await compat(url, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'initialize' }),
+    });
+  }
+
+  function zodLike(message = 'parse failed'): Error & { issues: unknown[] } {
+    return Object.assign(new Error(message), {
+      issues: [{ code: 'invalid_union' }],
     });
   }
 
@@ -503,6 +568,60 @@ describe('non-JSON-RPC 200 response error surface', () => {
     expect(message).not.toContain(TEST_MARKER);
   });
 
+  it('R1-3: a phone-shaped digit string code is rejected as content', async () => {
+    mode = 'secretDigits200';
+    await captureViaCompat();
+    const message = (
+      improveMcpNonJsonRpcError(serverName, zodLike(), config()) as Error
+    ).message;
+    expect(message).toContain('HTTP 200');
+    expect(message).not.toContain('code=');
+    expect(message).not.toContain('4155551234');
+  });
+
+  it('R1-3: an HTTP-shaped string code is still surfaced', async () => {
+    mode = 'digitCode200';
+    await captureViaCompat();
+    const message = (
+      improveMcpNonJsonRpcError(serverName, zodLike(), config()) as Error
+    ).message;
+    expect(message).toContain('code=401');
+  });
+
+  it('R1-4: classifies an application/problem+json gateway body', async () => {
+    mode = 'problemJson200';
+    await captureViaCompat();
+    const message = (
+      improveMcpNonJsonRpcError(serverName, zodLike(), config()) as Error
+    ).message;
+    expect(message).toContain('application/problem+json');
+    expect(message).toContain('code=401');
+    expect(message).not.toContain('charset');
+    expect(message).not.toContain('invalid_union');
+  });
+
+  it('R1-4: classifies a body that merely mentions jsonrpc as a value', async () => {
+    mode = 'mentionsJsonrpc200';
+    await captureViaCompat();
+    const message = (
+      improveMcpNonJsonRpcError(serverName, zodLike(), config()) as Error
+    ).message;
+    expect(message).toContain('code=422');
+    expect(message).not.toContain('invalid_union');
+    expect(message).not.toContain('Missing required parameter');
+  });
+
+  it('R1-6: an empty JSON body is captured without a truncated label', async () => {
+    mode = 'emptyBody200';
+    await captureViaCompat();
+    const message = (
+      improveMcpNonJsonRpcError(serverName, zodLike(), config()) as Error
+    ).message;
+    expect(message).toContain('HTTP 200');
+    expect(message).toContain('application/json');
+    expect(message).not.toContain('body truncated');
+  });
+
   it('keeps safe gateway metadata when the body mentions ECONNREFUSED', async () => {
     // Witness for the network-classification bug: the gateway answered HTTP 200
     // with a body naming an upstream ECONNREFUSED. The safe metadata keeps
@@ -579,8 +698,89 @@ describe('non-JSON-RPC 200 response error surface', () => {
     // Second POST: valid JSON-RPC -> capture cleared, no misattribution.
     mode = 'jsonrpc-ok';
     await compat(url, postInit);
-    expect(improveMcpNonJsonRpcError(serverName, zodLike, config())).toBe(
-      zodLike,
+    // Use a fresh failure: the earlier error object legitimately remembers its
+    // own capture (one failure is seen by multiple carriers), but a new
+    // failure must not inherit the cleared capture.
+    const nextZodLike = Object.assign(new Error('parse failed again'), {
+      issues: [{ code: 'invalid_union' }],
+    });
+    expect(improveMcpNonJsonRpcError(serverName, nextZodLike, config())).toBe(
+      nextZodLike,
+    );
+  });
+
+  it('R1-2: consumes a capture once but remembers it for the same failure', async () => {
+    mode = 'auth200';
+    await captureViaCompat();
+    const failure = zodLike();
+    expect(improveMcpNonJsonRpcError(serverName, failure, config())).not.toBe(
+      failure,
+    );
+    // A second carrier observing the SAME failure still gets the capture.
+    const second = improveMcpNonJsonRpcError(serverName, failure, config());
+    expect(second).not.toBe(failure);
+    expect((second as Error).message).toContain('code=401');
+    // A different failure must not inherit the consumed capture.
+    const otherFailure = zodLike('other parse failure');
+    expect(improveMcpNonJsonRpcError(serverName, otherFailure, config())).toBe(
+      otherFailure,
+    );
+  });
+
+  it('R1-2: prefers the newest capture under a server-name prefix', () => {
+    _setNonJsonRpcCaptureForTest(
+      serverName,
+      { status: 200, contentType: 'application/json', code: '401' },
+      { httpUrl: 'http://old.example/mcp' },
+    );
+    _setNonJsonRpcCaptureForTest(
+      serverName,
+      { status: 200, contentType: 'application/json', code: '502' },
+      { httpUrl: 'http://new.example/mcp' },
+    );
+    const message = (improveMcpNonJsonRpcError(serverName, zodLike()) as Error)
+      .message;
+    expect(message).toContain('code=502');
+    expect(message).not.toContain('code=401');
+  });
+
+  it('R1-2: an unrelated error does not consume the capture', async () => {
+    mode = 'auth200';
+    await captureViaCompat();
+    const unrelated = new Error('not a parse failure');
+    expect(improveMcpNonJsonRpcError(serverName, unrelated, config())).toBe(
+      unrelated,
+    );
+    const failure = zodLike();
+    expect(improveMcpNonJsonRpcError(serverName, failure, config())).not.toBe(
+      failure,
+    );
+  });
+
+  it('R1-2: clears captures on disconnect', async () => {
+    mode = 'jsonrpc-ok';
+    const workspaceContext = {
+      getDirectories: () => [],
+      onDirectoriesChanged: () => () => {},
+    } as unknown as WorkspaceContext;
+    const client = new McpClient(
+      serverName,
+      config(),
+      {} as ToolRegistry,
+      {} as PromptRegistry,
+      workspaceContext,
+      false,
+    );
+    await client.connect();
+    _setNonJsonRpcCaptureForTest(
+      serverName,
+      { status: 200, contentType: 'application/json', code: '401' },
+      config(),
+    );
+    await client.disconnect();
+    const failure = zodLike();
+    expect(improveMcpNonJsonRpcError(serverName, failure, config())).toBe(
+      failure,
     );
   });
 
@@ -672,7 +872,7 @@ describe('non-JSON-RPC 200 response error surface', () => {
     expect(message).not.toContain('invalid_union');
   });
 
-  it('F2: a body past the classification bound is labelled truncated, not dropped', async () => {
+  it('F2: a truncated prefix without a jsonrpc marker stays unclassified', async () => {
     mode = 'bigBody12k';
     const client = new Client({ name: 'error-surface-test', version: '0.0.1' });
     let caught: unknown;
@@ -681,14 +881,12 @@ describe('non-JSON-RPC 200 response error surface', () => {
     } catch (error) {
       caught = error;
     }
-    const message = (
-      improveMcpNonJsonRpcError(serverName, caught, config()) as Error
-    ).message;
-    expect(message).toContain('non-JSON-RPC response');
-    expect(message).toContain('HTTP 200');
-    expect(message).toContain('body truncated');
-    expect(message).not.toContain('invalid_union');
-    expect(message).not.toContain('x'.repeat(600));
+    // The marker may sit past the 8 KiB bound, so a truncated prefix is not
+    // evidence of an error envelope. Do not fabricate a "body truncated"
+    // capture for what may be a valid JSON-RPC response.
+    expect(improveMcpNonJsonRpcError(serverName, caught, config())).toBe(
+      caught,
+    );
   });
 
   it('F3: an array body with no jsonrpc key is captured with its item count', async () => {
