@@ -1947,6 +1947,9 @@ export function WebShellSidebar({
       SESSION_LIVE_STATE_BATCH_FEATURE,
     ) && typeof workspace.client.getSessionsLiveState === 'function',
   );
+  const sessionCatalogBatchSupported = Boolean(
+    connection.capabilities?.features?.includes('session_catalog_batch'),
+  );
   const sessionCatalogRequestsEnabled =
     sessionContent === undefined && connection.capabilities !== undefined;
   const workspaceSessionMetadataEnabled = Boolean(
@@ -2961,6 +2964,7 @@ export function WebShellSidebar({
     currentRowIdentity,
     pendingRecentCreation,
   ]);
+  const [catalogChangeToken, setCatalogChangeToken] = useState(0);
   const liveStateGroupCatalogs = useWorkspaceSessionLiveState(
     workspace.client,
     {
@@ -2969,6 +2973,7 @@ export function WebShellSidebar({
       pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
       workspaceCwds: liveStateWorkspaceCwds,
       groupWorkspaceCwds: liveStateGroupWorkspaceCwds,
+      onCatalogVersionChange: () => setCatalogChangeToken((count) => count + 1),
     },
   );
   const primaryLiveStateGroupCatalog = primaryWorkspaceCwd
@@ -11934,11 +11939,15 @@ export function WebShellSidebar({
                     includeStandalone={standaloneSessionsVisible}
                     sourceMetadataEnabled={sourceMetadataEnabled}
                     organizationEnabled={organizationEnabled}
+                    batchCatalogEnabled={sessionCatalogBatchSupported}
+                    liveStateEnabled={workspaceSessionLiveStateEnabled}
+                    liveStateWorkspaceCwds={liveStateWorkspaceCwds}
                     currentSessionId={connection.sessionId}
                     refreshKey={
                       standaloneRefreshKey +
                       standaloneSessionsReloadToken +
-                      workspaceSessionsReloadToken
+                      workspaceSessionsReloadToken +
+                      catalogChangeToken
                     }
                     renderSession={(entry) => {
                       const isStandalone = entry.workspaceCwd === undefined;
