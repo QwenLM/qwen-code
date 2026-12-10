@@ -1781,4 +1781,39 @@ describe('autofix-pr watch routes', () => {
       rmSync(otherClone, { recursive: true, force: true });
     }
   });
+
+  // `git worktree list` keeps a worktree whose directory was deleted (marked
+  // prunable), so the realpath fan-out meets an ENOENT member as a stable
+  // real state rather than a race. Both listing paths must drop it and still
+  // serve the clone, not fail the whole request.
+  it('tolerates a prunable worktree whose directory is gone on both listing paths', async () => {
+    const gone = join(dirname(root), `${basename(root)}-prunable`);
+    git(root, 'worktree', 'add', '-q', '--detach', gone);
+    rmSync(gone, { recursive: true, force: true });
+    try {
+      expect(git(root, 'worktree', 'list', '--porcelain')).toContain(gone);
+
+      const single = await listAutofixPrWatches(root);
+      expect(single.watches.map((w) => w.pr)).toEqual([7]);
+
+      // The batch path must run its own fan-out, not join the entry above.
+      clearAutofixPrWatchesCacheForTesting();
+      const app = express();
+      app.use(express.json());
+      registerWorkspaceQualifiedAutofixPrWatchesRoutes(app, {
+        workspaceRegistry: createWorkspaceRegistry([
+          runtime('primary', root, true),
+        ]),
+      });
+      const res = await request(app)
+        .post('/autofix-pr/watches')
+        .send({ workspaces: ['primary'] });
+      expect(res.status).toBe(200);
+      expect(res.body.workspaces).toMatchObject([
+        { workspace: 'primary', available: true, cloneKey: root },
+      ]);
+    } finally {
+      git(root, 'worktree', 'prune');
+    }
+  });
 });
