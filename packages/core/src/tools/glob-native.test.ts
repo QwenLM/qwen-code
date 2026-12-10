@@ -349,6 +349,106 @@ describe('searchGlobDirectoryNative', () => {
       new AbortController().signal,
     );
     expect(pkgSubRes).toBeNull();
+
+    // Case 3: outer git repo .gitignore ignores the projectRoot directory
+    // itself (e.g. `/packages/foo/`). Neither GitIgnoreParser(foo) nor the
+    // native walk reads parent rules above projectRoot, so both match.
+    await put(outer, '.gitignore', '/packages/foo/\n');
+    const foo = path.join(outer, 'packages', 'foo');
+    const fooRoot = await put(foo, 'a.ts');
+    const fooNested = await put(foo, 'sub/b.ts');
+    const fooFds = new FileDiscoveryService(foo);
+    const fooOpts: GlobDirectorySearch = {
+      searchDir: foo,
+      pattern: '**/*.ts',
+      entryLimit: 1000,
+      projectRoot: foo,
+      fileFilteringOptions: DEFAULT_FILTERING,
+    };
+    const fooSignal = new AbortController().signal;
+    const fooNat = await searchGlobDirectoryNative(fooOpts, fooFds, fooSignal);
+    const fooJs = await searchGlobDirectory(fooOpts, fooFds, fooSignal);
+    expect(fooNat).not.toBeNull();
+    expect(sortedPaths(fooNat!.entries)).toEqual([fooRoot, fooNested].sort());
+    expect(sortedPaths(fooNat!.entries)).toEqual(sortedPaths(fooJs.entries));
+  });
+
+  it('honors an injected FileDiscoveryService customIgnoreFiles even when fileFilteringOptions omits them', async () => {
+    await put(repoDir, '.cursorignore', 'cursor-hidden.ts\ncursor-dir/\n');
+    await put(repoDir, '.agentignore', 'agent-only.ts\n');
+    await put(repoDir, 'cursor-hidden.ts');
+    await put(repoDir, 'cursor-dir/nested.ts');
+    const agentOnly = await put(repoDir, 'agent-only.ts');
+    const visible = await put(repoDir, 'visible.ts');
+
+    const injectedService = new FileDiscoveryService(repoDir, [
+      '.cursorignore',
+    ]);
+    const opts = makeSearch({
+      pattern: '**/*.ts',
+      fileFilteringOptions: {
+        respectGitIgnore: true,
+        respectQwenIgnore: true,
+      },
+    });
+    const signal = new AbortController().signal;
+
+    const nativeRes = await searchGlobDirectoryNative(
+      opts,
+      injectedService,
+      signal,
+    );
+    const jsRes = await searchGlobDirectory(opts, injectedService, signal);
+
+    expect(nativeRes).not.toBeNull();
+    expect(sortedPaths(nativeRes!.entries)).toEqual(
+      [agentOnly, visible].sort(),
+    );
+    expect(sortedPaths(nativeRes!.entries)).toEqual(sortedPaths(jsRes.entries));
+  });
+
+  it('matches JS for extra directories outside projectRoot and falls back when fileService root differs from projectRoot', async () => {
+    const extraDir = path.join(tmpDir, 'extra-workspace');
+    await put(repoDir, '.agentignore', 'repo-only.ts\n');
+    await put(extraDir, '.agentignore', 'extra-only.ts\n');
+    const extraIgnoredName = await put(extraDir, 'extra-only.ts');
+    const extraVisible = await put(extraDir, 'visible.ts');
+    await put(repoDir, 'repo-only.ts');
+    await put(repoDir, 'extra-only.ts');
+    await put(repoDir, 'visible.ts');
+
+    const repoFds = new FileDiscoveryService(repoDir);
+    const signal = new AbortController().signal;
+    const extraOpts: GlobDirectorySearch = {
+      searchDir: extraDir,
+      pattern: '*.ts',
+      entryLimit: 1000,
+      projectRoot: repoDir,
+      fileFilteringOptions: DEFAULT_FILTERING,
+    };
+    const extraNat = await searchGlobDirectoryNative(
+      extraOpts,
+      repoFds,
+      signal,
+    );
+    const extraJs = await searchGlobDirectory(extraOpts, repoFds, signal);
+    expect(extraNat).not.toBeNull();
+    expect(sortedPaths(extraNat!.entries)).toEqual(
+      [extraIgnoredName, extraVisible].sort(),
+    );
+    expect(sortedPaths(extraNat!.entries)).toEqual(
+      sortedPaths(extraJs.entries),
+    );
+
+    // When the injected service is rooted at a different directory from
+    // projectRoot, fall back cleanly to JS rather than mixing root ignore files.
+    const mismatchedService = new FileDiscoveryService(extraDir);
+    const mismatchedRes = await searchGlobDirectoryNative(
+      makeSearch({ pattern: '*.ts' }),
+      mismatchedService,
+      signal,
+    );
+    expect(mismatchedRes).toBeNull();
   });
 
   it('does not apply .gitignore in a non-git directory', async () => {

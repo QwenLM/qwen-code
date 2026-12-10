@@ -207,17 +207,16 @@ function hasSymlinkedLiteralDirPrefix(
 }
 
 function collectQwenIgnoreFiles(
+  fileService: FileDiscoveryService,
   projectRoot: string,
   customIgnoreFiles: readonly string[] | undefined,
 ): string[] {
-  const files: string[] = [];
-  for (const ignoreFileName of getQwenIgnoreFileNames(customIgnoreFiles)) {
-    const filePath = path.join(projectRoot, ignoreFileName);
-    if (fs.existsSync(filePath)) {
-      files.push(filePath);
-    }
-  }
-  return files;
+  const candidates =
+    fileService.getQwenIgnoreFilePaths?.() ??
+    getQwenIgnoreFileNames(customIgnoreFiles).map((ignoreFileName) =>
+      path.join(projectRoot, ignoreFileName),
+    );
+  return candidates.filter((filePath) => fs.existsSync(filePath));
 }
 
 function buildNativeWalkPlan(
@@ -295,6 +294,14 @@ function buildNativeWalkPlan(
   if (!withinProjectRoot) {
     ignoreArgs.push('--no-ignore');
   } else {
+    const serviceRoot = fileService.getProjectRoot?.();
+    if (
+      serviceRoot !== undefined &&
+      path.resolve(serviceRoot) !== resolvedProjectRoot
+    ) {
+      return null;
+    }
+
     const relSearchDir = path.relative(resolvedProjectRoot, resolvedSearchDir);
     if (relSearchDir) {
       const relSearchParts = relSearchDir.split(path.sep);
@@ -372,6 +379,7 @@ function buildNativeWalkPlan(
         // --ignore-file negations can override earlier ones, matched paths are
         // still verified by `shouldQwenIgnoreFile` to preserve OR semantics.
         for (const ignoreFilePath of collectQwenIgnoreFiles(
+          fileService,
           resolvedProjectRoot,
           options.fileFilteringOptions.customIgnoreFiles,
         )) {

@@ -5,7 +5,7 @@
 - **Status:** Implemented
 - **Date:** 2026-12-10
 - **Issue:** [#19829](https://github.com/QwenLM/qwen-code/issues/19829)
-- **Related Modules:** `packages/core/src/tools/glob.ts`, `packages/core/src/tools/glob-native.ts`, `packages/core/src/tools/glob-search.ts`, `packages/core/src/utils/ripgrepUtils.ts`
+- **Related Modules:** `packages/core/src/tools/glob.ts`, `packages/core/src/tools/glob-native.ts`, `packages/core/src/tools/glob-search.ts`, `packages/core/src/services/fileDiscoveryService.ts`, `packages/core/src/utils/ripgrepUtils.ts`
 
 ## Problem Statement
 
@@ -53,7 +53,7 @@ Rather than passing `--iglob` to `rg` (which in `ripgrep` acts as an override th
      - Disabled or `findGitRoot(projectRoot) === null`: passes `--no-ignore` (matching `FileDiscoveryService`, which does not enable `GitIgnoreParser` outside git repos).
      - `gitRoot === projectRoot`: passes `--no-ignore-global --no-ignore-dot --glob=!.git --glob=!.git/**` without `--no-ignore-parent`; `rg` natively stops parent traversal at `projectRoot/.git`, honoring `projectRoot/.gitignore`, `.git/info/exclude`, and nested `.gitignore` files while isolating outer directories.
      - `projectRoot` is a subdirectory of an outer git repo (`gitRoot !== projectRoot`): when `searchDir === projectRoot`, passes `--no-ignore-parent --no-ignore-global --no-ignore-dot --no-require-git --glob=!.git --glob=!.git/**`; when `searchDir` is a deeper subdirectory, falls back to JS.
-   - **`respectQwenIgnore` inside `projectRoot`**: checks `fileService.getQwenIgnorePatterns()`. When non-empty, passes existing root ignore files via `--ignore-file` for native subtree pruning, and verifies matched entries with `fileService.shouldQwenIgnoreFile(relFromProjectRoot)` to preserve exact per-file OR semantics even when `.gitignore` or a sibling custom ignore file contains a `!` negation.
+   - **`respectQwenIgnore` inside `projectRoot`**: verifies that `fileService.getProjectRoot()` matches `projectRoot` (falling back to JS if an injected service is bound to a different root), then checks `fileService.getQwenIgnorePatterns()`. When non-empty, passes existing root ignore files reported by `fileService.getQwenIgnoreFilePaths()` (so injected services with custom ignore files such as `.cursorignore` never leak default `.agentignore` rules when `fileFilteringOptions` omits `customIgnoreFiles`) via `--ignore-file` for native subtree pruning, and verifies matched entries with `fileService.shouldQwenIgnoreFile(relFromProjectRoot)` to preserve exact per-file OR semantics even when `.gitignore` or a sibling custom ignore file contains a `!` negation.
 
 3. **Streaming Collection, Early Termination, Resilience, and Bounded `lstat`**:
    - Spawns `rg --files --hidden --null --no-messages --path-separator / --threads 4 ... -- <targetArg>` off the main thread.

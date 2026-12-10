@@ -5,7 +5,7 @@
 - **状态：** 已实现
 - **日期：** 2026-12-10
 - **关联工单：** [#19829](https://github.com/QwenLM/qwen-code/issues/19829)
-- **关联模块：** `packages/core/src/tools/glob.ts`、`packages/core/src/tools/glob-native.ts`、`packages/core/src/tools/glob-search.ts`、`packages/core/src/utils/ripgrepUtils.ts`
+- **关联模块：** `packages/core/src/tools/glob.ts`、`packages/core/src/tools/glob-native.ts`、`packages/core/src/tools/glob-search.ts`、`packages/core/src/services/fileDiscoveryService.ts`、`packages/core/src/utils/ripgrepUtils.ts`
 
 ## 问题陈述
 
@@ -53,7 +53,7 @@
      - 关闭或 `findGitRoot(projectRoot) === null`：传 `--no-ignore`（与 `FileDiscoveryService` 在非 git 目录不启用 `GitIgnoreParser` 保持一致）。
      - `gitRoot === projectRoot`：传 `--no-ignore-global --no-ignore-dot --glob=!.git --glob=!.git/**` 且不传 `--no-ignore-parent`；`rg` 会天然止步于 `projectRoot/.git`，在子目录搜索时正确加载 `projectRoot/.gitignore`、`.git/info/exclude` 和嵌套 `.gitignore`，同时隔离外层目录。
      - `projectRoot` 位于外层 git 仓库子目录中（`gitRoot !== projectRoot`）：当 `searchDir === projectRoot` 时传 `--no-ignore-parent --no-ignore-global --no-ignore-dot --no-require-git --glob=!.git --glob=!.git/**`；若 `searchDir` 还是更深子目录，则回退到 JS。
-   - **`projectRoot` 内的 `respectQwenIgnore`**：读取 `fileService.getQwenIgnorePatterns()`。非空时将存在的根级忽略文件通过 `--ignore-file` 传给 `rg` 以在原生层剪枝被忽略子树，并对匹配到的条目执行 `fileService.shouldQwenIgnoreFile(relFromProjectRoot)` 校验，确保即使 `.gitignore` 或其他自定义忽略文件中包含 `!` 否定规则，仍严格保持按文件取 OR 的语义。
+   - **`projectRoot` 内的 `respectQwenIgnore`**：先核对 `fileService.getProjectRoot()` 与 `projectRoot` 一致（若注入服务绑定到不同根目录则回退 JS），再读取 `fileService.getQwenIgnorePatterns()`。非空时按 `fileService.getQwenIgnoreFilePaths()` 返回的实际配置路径将存在的根级忽略文件通过 `--ignore-file` 传给 `rg` 以在原生层剪枝被忽略子树（避免注入了 `.cursorignore` 等自定义忽略文件的服务在 `fileFilteringOptions` 未显式传 `customIgnoreFiles` 时误读默认 `.agentignore`），并对匹配到的条目执行 `fileService.shouldQwenIgnoreFile(relFromProjectRoot)` 校验，确保即使 `.gitignore` 或其他自定义忽略文件中包含 `!` 否定规则，仍严格保持按文件取 OR 的语义。
 
 3. **流式收集、早停、弹性重试与有界并发 `lstat`**：
    - 在独立子进程中启动 `rg --files --hidden --null --no-messages --path-separator / --threads 4 ... -- <targetArg>`，完全脱离 Node.js 主线程。
