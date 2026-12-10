@@ -49,11 +49,18 @@ import {
 import {
   createBatchDedupeApplier,
   evictDispatchedComments as evictCursorDispatchedComments,
+  inboundTaskSourceKey,
   isInboundTaskRecord,
+  isRecoverableInboundTask,
   pruneCommentTimes as pruneCursorCommentTimes,
+  RECOVERY_YIELD_BUDGET,
   reportPrunedGroupPolicyTasks,
+  selectLegacyBoundTargets,
+  selectRoleAwareBoundTargets,
   staticGroupDenialReason,
+  toAuthorExcludeSet,
   yieldToEventLoop,
+  type BoundTargetResolution,
   type InboundTaskDedupe,
   type InboundTaskRecord,
   type InboundTaskState,
@@ -4056,21 +4063,13 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     // template also catches a comment delivered under another reason.
     const laneClass =
       dedupe.dispatchedComments !== undefined ? 'comment' : undefined;
-    const resolved = this.resolveBoundTargets(
+    const { targets, followed, excludedByAuthor } = this.resolveBoundTargets(
       envelope.chatId,
       issueNumber,
       eventClass,
       laneClass,
+      excludeSessionIds,
     );
-    // The bound PR comment watch withholds a comment from the session that
-    // posted it (authorship attribution), keeping every other bound target.
-    const targets =
-      excludeSessionIds && excludeSessionIds.size > 0
-        ? resolved.targets.filter(
-            (target) => !excludeSessionIds.has(target.sessionId),
-          )
-        : resolved.targets;
-    const followed = resolved.followed;
     if (targets.length > 0) {
       // Fan-out: one durable task per (event, target). Each settles
       // independently — a queue-full role defers without head-of-line
@@ -4115,45 +4114,36 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     }
     if (
       followed &&
-      (this.boundRoleAware || this.requireBoundWatch) &&
+      (excludedByAuthor || this.boundRoleAware || this.requireBoundWatch) &&
       this.boundSnapshotTrusted &&
       !this.lastBindingsPartial &&
       !this.boundRefreshFailed
     ) {
-      // Followers exist but no role's template chain matched this event
-      // class, on a COMPLETE fresh snapshot: an operator subscription
-      // decision, not an absence. Retire privately — the public path would
-      // answer an event the operator explicitly scoped away from every
-      // role. Under a partial or failing scan an unscanned role might
-      // still match, so fall through to the untargeted claim: the absence
-      // gate defers it as backpressure instead of consuming the event on
-      // incomplete evidence. The watch gate retires the same way in legacy
-      // mode: every follower is bound but none is watch-eligible. The
-      // journal reason names the ACTUAL filter: a gate exclusion is
-      // bound_watch_required in BOTH modes, not the role-aware template
-      // reason that would send the operator to templates that matched fine.
-      const gateExcludedAll = this.gateExcludedAllFollowers(
-        envelope.chatId,
-        issueNumber,
-      );
+      // Followers exist but no eligible non-author target matched on a
+      // COMPLETE fresh snapshot: retire privately instead of falling through
+      // to public. Name the ACTUAL filter (author exclusion, watch gate, or
+      // role templates) so diagnostics never point at the wrong knob.
+      const gateExcludedAll =
+        !excludedByAuthor &&
+        this.gateExcludedAllFollowers(envelope.chatId, issueNumber);
       this.applyTaskDedupe(dedupe);
       process.stderr.write(
         `[Channel:${this.name}] event ${envelope.messageId} ${
-          gateExcludedAll
-            ? 'has no watch-eligible bound session (requireBoundWatch)'
-            : "matched no role's boundSessionActions"
+          excludedByAuthor
+            ? 'had only author-excluded bound sessions (authorExclude)'
+            : gateExcludedAll
+              ? 'has no watch-eligible bound session (requireBoundWatch)'
+              : "matched no role's boundSessionActions"
         }; retiring without public fallback\n`,
       );
-      // Retired before any task was claimed, so there is no task row to
-      // close: the skip is the event's only journal trace. The dedupe cursor
-      // is still in memory here — the base saves it after pollOnce returns —
-      // so this row is at-least-once: if that cursor write fails or the daemon
-      // dies first, the notification re-lists and the same event may produce a
-      // second identical skip row.
       this.recordChannelEvent({
         type: 'inbound',
         outcome: 'skipped',
-        reason: gateExcludedAll ? 'bound_watch_required' : 'no_role_matched',
+        reason: excludedByAuthor
+          ? 'comment_watch_no_target'
+          : gateExcludedAll
+            ? 'bound_watch_required'
+            : 'no_role_matched',
         triggerKind: parseTriggerKind(envelope.metadata),
         repository: envelope.chatId,
         thread: envelope.threadId,
@@ -4170,7 +4160,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
       undefined,
       undefined,
       privateOnly,
-      undefined,
+      excludeSessionIds,
       boundText,
     );
     // The claim is durable; execution belongs to the background runner.
@@ -4706,7 +4696,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           // it is the same event, so the same sessions authored it. Without
           // this the reselection filter receives an empty set and can route
           // the comment to its author once that session becomes the newest.
-          task.authorExclude ? new Set(task.authorExclude) : undefined,
+          toAuthorExcludeSet(task.authorExclude),
           task.boundText,
         );
         reconstructed = true;
@@ -4759,7 +4749,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
 
     try {
       for (let index = 0; index < tasks.length; index++) {
-        if (index > 0 && index % 256 === 0) {
+        if (index > 0 && index % RECOVERY_YIELD_BUDGET === 0) {
           await yieldToEventLoop();
         }
         if (generation !== this.publicTaskRunnerGeneration) break;
@@ -4799,21 +4789,42 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
           continue;
         }
         if (
+          pendingDeliveries.some(
+            (record) =>
+              record.chatId === task.source.chatId &&
+              record.threadId === task.source.threadId &&
+              record.sourceMessageId === task.source.messageId,
+          )
+        ) {
+          this.transitionInboundTask(task.id, 'reply_pending', {
+            envelope: undefined,
+          });
+          if (index + 1 < tasks.length) await yieldToEventLoop();
+          continue;
+        }
+        if (publicationAuditKeys.has(inboundTaskSourceKey(task))) {
+          batchRemovals.add(task.id);
+          continue;
+        }
+        if (
           !task.delivery &&
           task.backpressure === true &&
           this.deliverToBoundSessions &&
           task.envelope.messageId?.startsWith('watch:') !== true
         ) {
+          const authorExclude = toAuthorExcludeSet(task.authorExclude);
           // An unmatched event deferred while the snapshot was incomplete:
-          // re-resolve it against the current map, so a complete snapshot
-          // that has since landed routes it privately instead of publicly.
+          // re-resolve it against the current map, excluding comment authors
+          // before picking per-role or legacy winners.
           if (this.boundRoleAware) {
-            const { targets, followed } = this.resolveBoundTargets(
-              task.envelope.chatId,
-              task.issueNumber,
-              this.boundEventClass(task.envelope),
-              this.boundLaneClass(task.dedupe),
-            );
+            const { targets, followed, excludedByAuthor } =
+              this.resolveBoundTargets(
+                task.envelope.chatId,
+                task.issueNumber,
+                this.boundEventClass(task.envelope),
+                this.boundLaneClass(task.dedupe),
+                authorExclude,
+              );
             const [first, ...rest] = targets;
             if (first) {
               const delivery: NonNullable<InboundTaskRecord['delivery']> = {
@@ -4823,14 +4834,9 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
               };
               this.transitionInboundTask(task.id, 'running', {
                 delivery,
-                // Same durable fan-out intent as a fresh dispatch: a crash
-                // between this retarget and the sibling claims must not lose
-                // the unclaimed roles to the event-wide dedupe key.
                 ...(targets.length > 1 ? { fanout: targets } : {}),
               });
               task.delivery = delivery;
-              // Sibling targets get their own durable tasks; this pass's
-              // snapshot does not include them, the next recovery runs them.
               for (const target of rest) {
                 if (
                   this.boundTargetCompleted(task.envelope, target.sessionId) ||
@@ -4849,7 +4855,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
                   },
                   undefined,
                   task.privateOnly === true,
-                  undefined,
+                  authorExclude,
                   task.boundText,
                 );
               }
@@ -4859,70 +4865,65 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
               !this.lastBindingsPartial &&
               !this.boundRefreshFailed
             ) {
-              // Followers exist but no role matched, on a COMPLETE fresh
-              // snapshot: the operator's subscription scoping retires this
-              // event, not an absence. Under a partial or failing scan an
-              // unscanned role might still match — leave the task untargeted
-              // so the absence gate keeps deferring it as backpressure. Name
-              // the gate when the gate (not the templates) excluded everyone.
               this.retireBoundTask(
                 task,
-                this.gateExcludedAllFollowers(
-                  task.envelope.chatId,
-                  task.issueNumber,
-                )
-                  ? 'no watch-eligible bound session (requireBoundWatch)'
-                  : 'no role matched the event class (operator subscription)',
+                excludedByAuthor
+                  ? 'all matching bound sessions authored this comment (authorExclude)'
+                  : this.gateExcludedAllFollowers(
+                        task.envelope.chatId,
+                        task.issueNumber,
+                      )
+                    ? 'no watch-eligible bound session (requireBoundWatch)'
+                    : 'no role matched the event class (operator subscription)',
               );
               if (index + 1 < tasks.length) await yieldToEventLoop();
               continue;
             }
           } else {
-            const delivery = this.resolveBoundDelivery(
-              task.envelope.chatId,
-              task.issueNumber,
-            );
+            const delivery = authorExclude
+              ? this.resolveBoundDeliveryExcluding(
+                  task.envelope.chatId,
+                  task.issueNumber,
+                  authorExclude,
+                )
+              : this.resolveBoundDelivery(
+                  task.envelope.chatId,
+                  task.issueNumber,
+                );
             if (delivery) {
               this.transitionInboundTask(task.id, 'running', { delivery });
               task.delivery = delivery;
             } else if (
-              this.requireBoundWatch &&
               this.boundSnapshotTrusted &&
               !this.lastBindingsPartial &&
-              !this.boundRefreshFailed &&
-              this.boundFollowersOf(task.envelope.chatId, task.issueNumber)
-                .length > 0
+              !this.boundRefreshFailed
             ) {
-              // The filtered map has no winner but raw followers exist on a
-              // COMPLETE fresh snapshot: every follower is bound but none is
-              // watch-eligible. The operator's scoping retires this event,
-              // not an absence — same rule as the role-aware branch above.
-              this.retireBoundTask(
-                task,
-                'no watch-eligible bound session (requireBoundWatch)',
+              const followers = this.boundFollowersOf(
+                task.envelope.chatId,
+                task.issueNumber,
               );
-              if (index + 1 < tasks.length) await yieldToEventLoop();
-              continue;
+              const authorExcluded =
+                !!authorExclude &&
+                followers.some(
+                  (follower) =>
+                    authorExclude.has(follower.summary.sessionId) &&
+                    !this.watchGateExcludes(follower.role, follower.watching),
+                );
+              if (
+                authorExcluded ||
+                (this.requireBoundWatch && followers.length > 0)
+              ) {
+                this.retireBoundTask(
+                  task,
+                  authorExcluded
+                    ? 'all matching bound sessions authored this comment (authorExclude)'
+                    : 'no watch-eligible bound session (requireBoundWatch)',
+                );
+                if (index + 1 < tasks.length) await yieldToEventLoop();
+                continue;
+              }
             }
           }
-        }
-        if (
-          pendingDeliveries.some(
-            (record) =>
-              record.chatId === task.source.chatId &&
-              record.threadId === task.source.threadId &&
-              record.sourceMessageId === task.source.messageId,
-          )
-        ) {
-          this.transitionInboundTask(task.id, 'reply_pending', {
-            envelope: undefined,
-          });
-          if (index + 1 < tasks.length) await yieldToEventLoop();
-          continue;
-        }
-        if (publicationAuditKeys.has(this.inboundTaskSourceKey(task))) {
-          batchRemovals.add(task.id);
-          continue;
         }
         if (
           task.delivery?.kind === 'bound-session' &&
@@ -4990,12 +4991,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
   }
 
   private isRecoverableInboundTask(task: InboundTaskRecord): boolean {
-    return (
-      task.state === 'accepted' ||
-      task.state === 'running' ||
-      (task.state === 'failed' &&
-        (task.attempts ?? 0) < MAX_INBOUND_TASK_ATTEMPTS)
-    );
+    return isRecoverableInboundTask(task, MAX_INBOUND_TASK_ATTEMPTS);
   }
 
   private hasRecoverableInboundTasks(): boolean {
@@ -5137,10 +5133,6 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     );
   }
 
-  private inboundTaskSourceKey(task: InboundTaskRecord): string {
-    return `${task.source.chatId}|${task.source.threadId ?? ''}|${task.source.messageId ?? ''}`;
-  }
-
   private publicationAuditKeysCache: Set<string> | undefined;
   private publicationAuditBlocked = false;
 
@@ -5220,6 +5212,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         | 'attempts'
         | 'errorCommentPosted'
         | 'delivery'
+        | 'fanout'
         | 'deliveredAt'
         | 'deferCount'
         | 'backpressure'
@@ -6611,22 +6604,20 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     issueNumber: number,
     eventClass: string | undefined,
     laneClass?: string,
-  ): {
-    targets: Array<{ sessionId: string; role?: PrBindingRole }>;
-    followed: boolean;
-  } {
+    excludeSessionIds?: ReadonlySet<string>,
+  ): BoundTargetResolution {
     if (!this.deliverToBoundSessions) {
       return { targets: [], followed: false };
     }
-    if (!this.boundRoleAware) {
+    const excluded =
+      excludeSessionIds && excludeSessionIds.size > 0
+        ? excludeSessionIds
+        : undefined;
+    if (!this.boundRoleAware && !excluded) {
       const summary = this.boundSessionByPr.get(
         this.prBindingKey(chatId, issueNumber),
       );
       if (!summary) {
-        // The routing map holds only watch-eligible winners under the gate,
-        // so its absence is not "unbound": raw followers may still exist
-        // (all ineligible). `followed` must keep naming them, or the
-        // absence gate would open the public path for a bound PR.
         return {
           targets: [],
           followed:
@@ -6640,40 +6631,32 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         followed: true,
       };
     }
-    const followers = this.boundFollowersOf(chatId, issueNumber);
-    const byRole = new Map<
-      string,
-      { summary: PrBindingSummary; role?: PrBindingRole }
-    >();
-    for (const follower of followers) {
-      if (this.watchGateExcludes(follower.role, follower.watching)) continue;
-      const groupKey = follower.role ?? '';
-      const existing = byRole.get(groupKey);
-      if (
-        !existing ||
-        (follower.summary.updatedAt ?? '') > (existing.summary.updatedAt ?? '')
-      ) {
-        byRole.set(groupKey, follower);
-      }
+    const followers = this.boundFollowersOf(chatId, issueNumber).map((f) => ({
+      sessionId: f.summary.sessionId,
+      updatedAt: f.summary.updatedAt,
+      role: f.role,
+      watching: f.watching,
+    }));
+    if (!this.boundRoleAware) {
+      return selectLegacyBoundTargets(
+        followers,
+        (role, watching) => this.watchGateExcludes(role, watching),
+        this.requireBoundWatch,
+        excluded,
+      );
     }
-    const targets: Array<{ sessionId: string; role?: PrBindingRole }> = [];
-    for (const winner of byRole.values()) {
-      if (
+    return selectRoleAwareBoundTargets(
+      followers,
+      (role, watching) => this.watchGateExcludes(role, watching),
+      (role) =>
         resolveBoundActionTemplate(
           this.boundSessionActions,
-          winner.role,
+          role,
           eventClass,
           laneClass,
-        ) === undefined
-      ) {
-        continue;
-      }
-      targets.push({
-        sessionId: winner.summary.sessionId,
-        ...(winner.role ? { role: winner.role } : {}),
-      });
-    }
-    return { targets, followed: followers.length > 0 };
+        ) !== undefined,
+      excluded,
+    );
   }
 
   /**
@@ -6944,7 +6927,7 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         task.issueNumber,
         this.boundEventClass(envelope),
         this.boundLaneClass(task.dedupe),
-        task.authorExclude ? new Set(task.authorExclude) : undefined,
+        toAuthorExcludeSet(task.authorExclude),
       );
       // The ROLE is part of the target, not just the session: a deferred
       // legacy delivery whose binding was re-roled in the meantime must not

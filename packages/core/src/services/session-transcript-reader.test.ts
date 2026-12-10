@@ -21,6 +21,7 @@ import {
   appendPermissionContext,
   getPermissionContextSnapshot,
 } from '../core/permission-context.js';
+import { classifySessionPromptReconciliation } from './session-prompt-reconciliation.js';
 
 const {
   mockDebugLogger,
@@ -762,6 +763,256 @@ describe('SessionTranscriptReader', () => {
     expect(uuids(page.records)).toEqual(ids);
     expect(page.hasMore).toBe(hasMore);
   }
+
+  it('reconciles a completed prompt from the existing restore projection', async () => {
+    const records = chain('question', 'answer');
+    await writeRecords(records);
+    const projection = await coldProjection({
+      ...recent(1),
+      promptReconciliation: {
+        v: 1,
+        promptId: 'target',
+        at: Date.parse(records[0]!.timestamp),
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(projection?.promptReconciliation).toEqual({
+      v: 1,
+      promptId: 'target',
+      at: Date.parse(records[0]!.timestamp),
+      latestOtherTerminalAt: 0,
+      wedgedOtherTerminal: false,
+      outcome: 'completed',
+    });
+    expect(projection?.replay?.records.map((record) => record.uuid)).toEqual([
+      'u1',
+      'a1',
+    ]);
+    expect(projection?.replay?.hasMore).toBe(false);
+  });
+
+  it('never stamps a trailing local slash command completed when outputHistoryItems contains null', async () => {
+    const command = record('u1', null, '/help');
+    const malformedOutput = sys('slash', command.uuid, 'slash_command', {
+      phase: 'result',
+      rawCommand: '/help',
+      sentToModel: false,
+      outputHistoryItems: [null],
+    });
+    await writeRecords([command, malformedOutput]);
+
+    const target = {
+      v: 1 as const,
+      promptId: 'malformed-slash',
+      at: Date.parse(command.timestamp) - 1,
+      latestOtherTerminalAt: 0,
+      wedgedOtherTerminal: false,
+    };
+    const malformed = await coldProjection({
+      ...NONE,
+      promptReconciliation: target,
+    });
+    // Because the malformed slash result is not popped from apiHistory, the
+    // unanswered user message classifies as interrupted rather than completed
+    // (and must not throw on the null item).
+    expect(malformed?.promptReconciliation?.outcome).toBe('interrupted');
+    expect(
+      classifySessionPromptReconciliation({
+        target,
+        messages: [command, malformedOutput],
+        apiHistory: [],
+      }),
+    ).toBe('unknown');
+
+    const validOutput = sys('slash', command.uuid, 'slash_command', {
+      phase: 'result',
+      rawCommand: '/help',
+      sentToModel: false,
+      outputHistoryItems: [{ type: 'assistant', text: 'Help' }],
+    });
+    await writeRecords([command, validOutput]);
+    const valid = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        ...target,
+        promptId: 'valid-slash',
+      },
+    });
+    expect(valid?.promptReconciliation?.outcome).toBe('completed');
+  });
+
+  it('enforces tailUuid dispatch-marker presence and post-marker writes in coldProjection', async () => {
+    const records = chain('older q', 'older a', 'new q', 'new a');
+    await writeRecords(records);
+
+    const afterMarker = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        v: 1,
+        promptId: 'p-after-marker',
+        at: Date.parse(records[1]!.timestamp),
+        tailUuid: records[1]!.uuid,
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(afterMarker?.promptReconciliation?.outcome).toBe('completed');
+
+    const atTail = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        v: 1,
+        promptId: 'p-no-write-after-marker',
+        at: Date.parse(records[0]!.timestamp),
+        tailUuid: records.at(-1)!.uuid,
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(atTail?.promptReconciliation?.outcome).toBe('unknown');
+
+    const missingMarker = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        v: 1,
+        promptId: 'p-missing-marker',
+        at: Date.parse(records[0]!.timestamp),
+        tailUuid: 'nonexistent-uuid',
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(missingMarker?.promptReconciliation?.outcome).toBe('unknown');
+  });
+
+  it('computes promptReconciliation on Managed-header restore projections', async () => {
+    const fixture = await openManagedFixture([
+      { uuid: 'u1', parent: null, text: 'managed question' },
+      { uuid: 'a1', parent: 'u1', text: 'managed answer' },
+    ]);
+    try {
+      // `openManagedFixture` commits user-type records by default; verify both
+      // completed (assistant write) and unknown (post-tail admission) outcomes.
+      const answerRecord: ChatRecord = {
+        ...record('a2', 'a1', 'assistant reply'),
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'assistant reply' }] },
+      };
+      const projectionWriter = new ManagedSessionMessageProjection(
+        fixture.authority,
+        fixture.store,
+      );
+      await projectionWriter.commit(
+        {
+          operation: 'commitMessage',
+          commandId: 'a2',
+          sessionKey: fixture.sessionKey,
+          contentDigest: 'e'.repeat(64),
+        },
+        { record: answerRecord },
+        { class: 'trusted_entry' },
+      );
+
+      const completed = await coldProjection({
+        ...NONE,
+        promptReconciliation: {
+          v: 1,
+          promptId: 'managed-done',
+          at: Date.parse(answerRecord.timestamp) - 1_000,
+          latestOtherTerminalAt: 0,
+          wedgedOtherTerminal: false,
+        },
+      });
+      expect(completed?.promptReconciliation?.outcome).toBe('completed');
+
+      const unknown = await coldProjection({
+        ...NONE,
+        promptReconciliation: {
+          v: 1,
+          promptId: 'managed-before-write',
+          at: Date.parse(answerRecord.timestamp) + 1_000,
+          latestOtherTerminalAt: 0,
+          wedgedOtherTerminal: false,
+        },
+      });
+      expect(unknown?.promptReconciliation?.outcome).toBe('unknown');
+    } finally {
+      await fixture.authority.close();
+    }
+  });
+
+  it('reconciles an interrupted tool call from the same projection', async () => {
+    const records = chain('question', 'calling tool');
+    records[1]!.message = {
+      role: 'model',
+      parts: [{ functionCall: { name: 'shell', args: {} } }],
+    };
+    await writeRecords(records);
+    const projection = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        v: 1,
+        promptId: 'target',
+        at: Date.parse(records[0]!.timestamp),
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(projection?.promptReconciliation?.outcome).toBe('interrupted');
+  });
+
+  it('keeps a prompt with no post-admission write unknown', async () => {
+    const records = chain('question', 'answer');
+    await writeRecords(records);
+    const projection = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        v: 1,
+        promptId: 'target',
+        at: Date.parse(records[1]!.timestamp) + 1_000,
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(projection?.promptReconciliation?.outcome).toBe('unknown');
+  });
+
+  it('reads runtime records outside model/metadata/replay sets when promptReconciliation is requested', async () => {
+    const prior = chain('older q1', 'older a1', 'older q2', 'older a2');
+    const compression = sys(
+      'c1',
+      prior.at(-1)!.uuid,
+      'chat_compression',
+      compressedTurn(),
+    );
+    const command = record('u3', compression.uuid, '/help');
+    const output = sys('slash', command.uuid, 'slash_command', {
+      phase: 'result',
+      rawCommand: '/help',
+      sentToModel: false,
+      outputHistoryItems: [{ type: 'assistant', text: 'Help' }],
+    });
+    await writeRecords([...prior, compression, command, output]);
+
+    const target = {
+      v: 1 as const,
+      promptId: 'local-slash-after-compression',
+      at: Date.parse(compression.timestamp),
+      tailUuid: compression.uuid,
+      latestOtherTerminalAt: 0,
+      wedgedOtherTerminal: false,
+    };
+    const projection = await coldProjection({
+      ...NONE,
+      promptReconciliation: target,
+    });
+
+    expect(projection?.promptReconciliation).toEqual({
+      ...target,
+      outcome: 'completed',
+    });
+  });
 
   /** Writes a chain of these texts and reads its first one-record page. */
   async function firstPage(...texts: string[]) {
@@ -2289,6 +2540,32 @@ describe('SessionTranscriptReader', () => {
     expectRestoreAttribute('index_cache_state', 'miss');
     expectRestoreAttribute('replay_mode', 'none');
     expectRestoreAttribute('compression_selected', expect.any(Boolean));
+  });
+
+  it('includes a pre-read Goal bootstrap in prompt reconciliation coverage', async () => {
+    const records = [
+      ...chain('question', 'answer'),
+      sys('goal', 'a1', 'goal_state', goalStatePayload('visible goal')),
+      ...chain('next question', 'next answer').map((record, index) => ({
+        ...record,
+        uuid: index === 0 ? 'u2' : 'a2',
+        parentUuid: index === 0 ? 'goal' : 'u2',
+      })),
+    ];
+    await writeRecords(records);
+    const projection = await coldProjection({
+      ...recent(),
+      promptReconciliation: {
+        v: 1,
+        promptId: 'goal-boundary',
+        at: Date.parse(records[2]!.timestamp),
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+
+    expect(projection?.promptReconciliation).toBeDefined();
+    expect(projection?.promptReconciliation?.outcome).toBe('completed');
   });
 
   it('skips lifecycle ui_telemetry records during selected-record reads', async () => {
