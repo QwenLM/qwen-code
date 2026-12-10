@@ -105,6 +105,10 @@ function hostOf(url: string | undefined): string | undefined {
   return url && URL.canParse(url) ? new URL(url).host : undefined;
 }
 
+function preferenceHost(row: DaemonModelPreferenceRow | undefined) {
+  return row?.provider?.split(' · ', 1)[0];
+}
+
 /**
  * Resolves the single row that is "current", returning its row key. Preferring a
  * provider-qualified `modelId` match identifies an endpoint variant precisely.
@@ -201,11 +205,37 @@ function buildEntries(
         (config) => config.key === model.configurationKey,
       );
       const rowKey = rowKeyFor(provider, model);
-      const host = hostOf(model.baseUrl);
-      const preferenceRow = model.preferenceKey
+      const canSelect = providers.some((source) =>
+        source.models.includes(model),
+      );
+      let preferenceRow = model.preferenceKey
         ? byKey.get(model.preferenceKey)
         : undefined;
+      if (
+        preferenceRow?.providerModelId &&
+        preferenceRow.providerModelId !== model.modelId
+      ) {
+        preferenceRow = undefined;
+      }
+      // Refreshed subscription rows can be matched by their ACP model ID.
+      if (
+        joinable &&
+        canSelect &&
+        provider.authType === 'qwen-subscription' &&
+        !model.preferenceKey &&
+        !model.configurationKey &&
+        !model.isRuntime
+      ) {
+        const matches = preferences.filter(
+          (row) =>
+            row.authType === provider.authType &&
+            (row.providerModelId ?? `${row.modelId}(${row.authType})`) ===
+              model.modelId,
+        );
+        if (matches.length === 1) preferenceRow = byKey.get(matches[0].key);
+      }
       if (preferenceRow) byKey.delete(preferenceRow.key);
+      const host = model.endpointHost ?? hostOf(model.baseUrl);
       entries.push({
         rowKey,
         name: model.name || model.baseModelId,
@@ -217,19 +247,20 @@ function buildEntries(
         provider,
         model,
         configuration: candidates.length === 1 ? candidates[0] : undefined,
-        canSelect: providers.some((source) => source.models.includes(model)),
+        canSelect,
         preferences: preferenceRow,
       });
     }
   }
   if (joinable) {
     for (const row of byKey.values()) {
+      const host = preferenceHost(row);
       entries.push({
         rowKey: `preference:${row.key}`,
         name: row.name,
         modelId: row.modelId,
-        group: row.provider ?? row.authType,
-        host: row.provider,
+        group: host ?? row.authType,
+        host,
         current: row.isCurrent && currentRowKey === undefined,
         contextLimit: row.contextLimit,
         canSelect: false,
@@ -313,8 +344,13 @@ export function ModelManagementSection({
     currentModelId,
     defaultsState ? defaults.rows : [],
   );
+  const showFilter = entries.length > FILTER_THRESHOLD;
+  useEffect(() => {
+    if (!showFilter) setFilter('');
+  }, [showFilter]);
+
   const current = entries.find((entry) => entry.current);
-  const query = filter.trim().toLowerCase();
+  const query = showFilter ? filter.trim().toLowerCase() : '';
   const visible = query
     ? entries.filter((entry) =>
         [entry.name, entry.modelId, entry.host ?? '']
@@ -361,7 +397,7 @@ export function ModelManagementSection({
         )}
       </div>
 
-      {entries.length > FILTER_THRESHOLD && (
+      {showFilter && (
         <div className={styles.filter}>
           <Input
             id={filterId}
@@ -512,6 +548,7 @@ function ModelRow({
   onDelete: () => void;
 }) {
   const { t } = useI18n();
+  const [hasOpened, setHasOpened] = useState(false);
   const { model, configuration } = entry;
   const canSetCurrent = !entry.current && entry.canSelect;
   const canDelete = allowDelete && model !== undefined && !model.isRuntime;
@@ -527,7 +564,12 @@ function ModelRow({
   ].filter(Boolean);
 
   return (
-    <Collapsible className={styles.row}>
+    <Collapsible
+      className={styles.row}
+      onOpenChange={(open) => {
+        if (open) setHasOpened(true);
+      }}
+    >
       <div className={styles.rowHeader}>
         <CollapsibleTrigger className={styles.rowToggle}>
           <ChevronRightIcon className={styles.chevron} aria-hidden="true" />
@@ -590,7 +632,10 @@ function ModelRow({
           </DropdownMenu>
         )}
       </div>
-      <CollapsibleContent className={styles.rowBody}>
+      <CollapsibleContent
+        className={styles.rowBody}
+        forceMount={hasOpened || undefined}
+      >
         {entry.preferences && defaults && (
           <ModelDefaultsEditor
             model={entry.preferences}

@@ -175,6 +175,10 @@
   padding-inline-start: 2.5rem;
 }
 
+.rowBody[data-state='closed'] {
+  display: none;
+}
+
 .note {
   display: flex;
   flex-wrap: wrap;

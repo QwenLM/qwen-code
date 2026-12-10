@@ -178,13 +178,18 @@ describe('createWorkspaceProvidersStatusProvider', () => {
           ...(proxy ? { OPENAI_BASE_URL: proxy } : {}),
         },
       })(workspace, false);
+      const models = status.providers
+        .filter(({ authType }) => authType === 'openai')
+        .flatMap((provider) => provider.models);
+      expect(new Set(models.map((model) => model.preferenceKey))).toEqual(
+        new Set(rows.map(({ key }) => key)),
+      );
       expect(
-        new Set(
-          status.providers
-            .filter(({ authType }) => authType === 'openai')
-            .flatMap(({ models }) => models.map((m) => m.preferenceKey)),
-        ),
-      ).toEqual(new Set(rows.map(({ key }) => key)));
+        models.find(({ baseModelId }) => baseModelId === 'another'),
+      ).toMatchObject({
+        baseUrl: 'https://api.openai.com/v1',
+        endpointHost: new URL(implicit).host,
+      });
     },
   );
 
@@ -226,14 +231,24 @@ describe('createWorkspaceProvidersStatusProvider', () => {
         ],
       },
     });
+    const env = { OPENAI_BASE_URL: baseUrl };
     const rows = listWorkspacePreferenceModels(
       workspace,
       loadSettings(workspace, { skipLoadEnvironment: true }),
-      { OPENAI_BASE_URL: baseUrl },
+      env,
     ).filter(({ authType }) => authType === 'openai');
+    const status = await createWorkspaceProvidersStatusProvider({ env })(
+      workspace,
+      false,
+    );
+    const selected = status.providers
+      .find(({ authType }) => authType === 'openai')
+      ?.models.find(({ name }) => name === 'Selected route');
+    expect(selected?.modelId).toBeDefined();
     expect(rows).toEqual([
       expect.objectContaining({
         key: getModelPreferenceKey('openai', 'shared', baseUrl),
+        providerModelId: selected?.modelId,
         name: 'Selected route',
         isCurrent: true,
         contextLimit: 128000,

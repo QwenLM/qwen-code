@@ -4913,6 +4913,7 @@ export interface DaemonModelPreference {
 export interface DaemonModelPreferenceRow {
   key: string;
   modelId: string;
+  providerModelId?: string;
   authType: string;
   name: string;
   provider?: string;

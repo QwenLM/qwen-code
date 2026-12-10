@@ -94,6 +94,16 @@ function buttonByText(root: ParentNode, text: string): HTMLButtonElement {
   return button;
 }
 
+function enterText(field: HTMLInputElement, value: string) {
+  act(() => {
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )?.set?.call(field, value);
+    field.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
 /** Opens every collapsed row so its details render. */
 function expandAll(container: HTMLElement) {
   for (const trigger of container.querySelectorAll<HTMLButtonElement>(
@@ -222,6 +232,41 @@ describe('ModelManagementSection', () => {
       );
     },
   );
+
+  it('keeps the provider window limit draft when the row is collapsed', () => {
+    const { container } = renderSection({
+      providers: [],
+      configurations: [
+        {
+          key: 'saved-model',
+          authType: 'openai',
+          modelId: 'gpt-4o',
+          contextWindowSize: 65536,
+          purpose: 'chat',
+          canEditContextWindow: true,
+        },
+      ],
+      onUpdateContextWindow: vi.fn(),
+    });
+    const toggle = container.querySelector<HTMLButtonElement>(
+      '[data-slot="collapsible-trigger"]',
+    )!;
+    act(() => toggle.click());
+    act(() =>
+      container
+        .querySelector<HTMLButtonElement>(
+          '[aria-label="Provider window limit gpt-4o"]',
+        )!
+        .click(),
+    );
+    const field = () => container.querySelector<HTMLInputElement>('form input');
+    enterText(field()!, '120000');
+    expect(field()?.value).toBe('120000');
+    act(() => toggle.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    act(() => toggle.click());
+    expect(field()?.value).toBe('120000');
+  });
 
   it('labels an ambiguous saved row and keeps its exact delete action without an ineffective window editor', () => {
     const { container, props } = renderSection({
@@ -463,18 +508,11 @@ describe('ModelManagementSection', () => {
         'input[type="search"]',
       ),
     ).toBeNull();
-    const { container } = renderSection({ providers: many(9) });
+    const { container, props } = renderSection({ providers: many(9) });
     const filter = container.querySelector<HTMLInputElement>(
       'input[aria-label="Filter models"]',
     )!;
-    const type = (value: string) =>
-      act(() => {
-        Object.getOwnPropertyDescriptor(
-          HTMLInputElement.prototype,
-          'value',
-        )?.set?.call(filter, value);
-        filter.dispatchEvent(new Event('input', { bubbles: true }));
-      });
+    const type = (value: string) => enterText(filter, value);
     const names = () =>
       Array.from(container.querySelectorAll('[class*="nameText"]')).map(
         (name) => name.textContent,
@@ -486,6 +524,24 @@ describe('ModelManagementSection', () => {
     type('nothing');
     expect(names()).toEqual([]);
     expect(container.textContent).toContain('No models match the filter.');
+
+    type('Model 8');
+    chooseAction(container, 'Model 8', 'Delete');
+    confirmDelete();
+    expect(props.onDeleteModel).toHaveBeenCalledWith({
+      authType: 'openai',
+      modelId: 'model-8',
+    });
+    const { root } = mounted.at(-1)!;
+    act(() =>
+      root.render(
+        <I18nProvider language="en">
+          <ModelManagementSection {...props} providers={many(8)} />
+        </I18nProvider>,
+      ),
+    );
+    expect(container.querySelector('input[type="search"]')).toBeNull();
+    expect(names()).toHaveLength(8);
   });
 
   it('marks the current model by base id when currentModelId is the base form', () => {

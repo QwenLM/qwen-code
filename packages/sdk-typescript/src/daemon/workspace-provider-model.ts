@@ -8,6 +8,8 @@ export interface DaemonWorkspaceProviderModel {
   configurationKey?: string;
   /** Key of this route in the workspace model-preferences catalog. */
   preferenceKey?: string;
+  /** Effective endpoint host, including any inherited endpoint setting. */
+  endpointHost?: string;
   modelId: string;
   baseModelId: string;
   name: string;

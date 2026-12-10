@@ -82,6 +82,7 @@ export function createWorkspaceProvidersStatusProvider(
 export interface WorkspacePreferenceModel {
   key: string;
   modelId: string;
+  providerModelId?: string;
   authType: string;
   name: string;
   provider?: string;
@@ -110,7 +111,7 @@ export function listWorkspacePreferenceModels(
     false,
     { env },
     loaded,
-    (generation, name, isCurrent, opaqueRoute) => {
+    (generation, name, isCurrent, providerModelId) => {
       const enforcedAuth = loaded.merged.security?.auth?.enforcedType;
       if (
         !generation.authType ||
@@ -132,7 +133,7 @@ export function listWorkspacePreferenceModels(
           generation,
           capabilities,
           fallback,
-          opaqueRoute,
+          providerModelId?.startsWith(ACP_ROUTE_ID_PREFIX) ?? false,
           preference,
         )?.[0];
       const option = preview();
@@ -175,6 +176,7 @@ export function listWorkspacePreferenceModels(
       models.set(key, {
         key,
         modelId: generation.model,
+        ...(providerModelId ? { providerModelId } : {}),
         authType: generation.authType,
         name,
         ...(provider ? { provider } : {}),
@@ -242,7 +244,7 @@ function buildWorkspaceProvidersStatus(
     generation: ContentGeneratorConfig,
     name: string,
     isCurrent: boolean,
-    opaqueRoute: boolean,
+    providerModelId?: string,
   ) => void,
 ): ServeWorkspaceProvidersStatus {
   try {
@@ -383,40 +385,37 @@ function buildWorkspaceProvidersStatus(
       const opaqueRoute = modelId.startsWith(ACP_ROUTE_ID_PREFIX);
       // The defaults catalog keys each route by this endpoint, so provider
       // rows must resolve it the same way to carry a matching preferenceKey.
-      const preferenceBaseUrl = (fallback: () => string | undefined) =>
-        model.registryBaseUrl ??
-        resolveModelConfig({
-          authType: model.authType,
-          cli: { baseUrl: argv.openaiBaseUrl },
-          settings: { baseUrl: settings.security?.auth?.baseUrl },
-          env,
-        }).config.baseUrl ??
-        fallback();
+      const preferenceBaseUrl = model.visionOnly
+        ? undefined
+        : (model.registryBaseUrl ??
+          resolveModelConfig({
+            authType: model.authType,
+            cli: { baseUrl: argv.openaiBaseUrl },
+            settings: { baseUrl: settings.security?.auth?.baseUrl },
+            env,
+          }).config.baseUrl ??
+          (collectPreferenceModel
+            ? generation.baseUrl
+            : modelsConfig.getResolvedModel(model.authType, model.id, null)
+                ?.baseUrl));
       if (collectPreferenceModel) {
         if (!model.visionOnly) {
           collectPreferenceModel(
-            {
-              ...generation,
-              baseUrl: preferenceBaseUrl(() => generation.baseUrl),
-            },
+            { ...generation, baseUrl: preferenceBaseUrl },
             model.label,
             isCurrent,
-            opaqueRoute,
+            modelId,
           );
         }
         continue;
       }
       const preferenceKey = model.visionOnly
         ? undefined
-        : getModelPreferenceKey(
-            authType,
-            model.id,
-            preferenceBaseUrl(
-              () =>
-                modelsConfig.getResolvedModel(model.authType, model.id, null)
-                  ?.baseUrl,
-            ),
-          );
+        : getModelPreferenceKey(authType, model.id, preferenceBaseUrl);
+      const endpointHost =
+        preferenceBaseUrl && URL.canParse(preferenceBaseUrl)
+          ? new URL(preferenceBaseUrl).host
+          : undefined;
       const configOptions = buildModelReasoningRoutePreview(
         generation,
         resolveReasoningForModel(undefined, generation),
@@ -434,6 +433,7 @@ function buildWorkspaceProvidersStatus(
       const providerModel: ServeWorkspaceProviderModel = {
         ...(configurationKey ? { configurationKey } : {}),
         ...(preferenceKey ? { preferenceKey } : {}),
+        ...(endpointHost ? { endpointHost } : {}),
         modelId,
         baseModelId: parseAcpBaseModelId(effectiveModelId),
         name: model.label,
@@ -477,7 +477,6 @@ function buildWorkspaceProvidersStatus(
         },
         currentModelId,
         true,
-        false,
       );
     }
 

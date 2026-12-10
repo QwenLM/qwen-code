@@ -302,7 +302,7 @@ describe('model defaults in the settings model list', () => {
     expect(view.saveButton()).toBeNull();
   });
 
-  it('keeps the other scope editable while a save is pending', async () => {
+  it('keeps the saving row read-only and the other scope editable', async () => {
     const pending = Promise.withResolvers<void>();
     const view = render(
       [chat],
@@ -310,8 +310,11 @@ describe('model defaults in the settings model list', () => {
     );
     input(view.windowInput(), '160000');
     act(() => view.saveButton()!.click());
+    expect(view.windowInput().disabled).toBe(true);
+    expect(view.find('Chat · Thinking').hasAttribute('disabled')).toBe(true);
 
     view.scope('user');
+    expect(view.windowInput().disabled).toBe(false);
     input(view.windowInput(), '150000');
     expect(view.windowInput().value).toBe('150000');
     expect(view.saveButton()?.disabled).toBe(true);
@@ -448,6 +451,103 @@ describe('model defaults in the settings model list', () => {
       view.container.querySelector('[class*="summaryText"]')?.textContent,
     ).toBe('Effort · High · Context window · 128,000');
   });
+
+  it.each([true, false])(
+    'uses the catalog route for shared defaults when the status agrees about current = %s',
+    (statusMatchesCatalog) => {
+      const selected = {
+        ...chat,
+        name: 'Selected route',
+        providerModelId: 'explicit-route',
+        contextLimit: 128_000,
+      };
+      const [provider] = providersFor([selected]);
+      const [current] = provider.models;
+      provider.models = [
+        {
+          ...current,
+          modelId: 'implicit-route',
+          name: 'Implicit route',
+          contextLimit: 200_000,
+          isCurrent: !statusMatchesCatalog,
+        },
+        {
+          ...current,
+          modelId: 'explicit-route',
+          isCurrent: statusMatchesCatalog,
+        },
+      ];
+      const view = render([selected], undefined, undefined, [provider]);
+      view.open('Selected route');
+      expect(view.find('Selected route · Context window').tagName).toBe(
+        'INPUT',
+      );
+      view.open('Implicit route');
+      expect(
+        view.container.querySelector(
+          '[aria-label="Implicit route · Context window"]',
+        ),
+      ).toBeNull();
+    },
+  );
+
+  it('groups and filters models by the effective host before defaults load', () => {
+    const others = Array.from({ length: 8 }, (_, index) => ({
+      ...chat,
+      key: 'openai/other-' + index,
+      modelId: 'other-' + index,
+      name: 'Other ' + index,
+      isCurrent: false,
+    }));
+    const [provider] = providersFor([chat, ...others]);
+    provider.models[0].baseUrl = 'https://api.openai.com/v1';
+    provider.models[0].endpointHost = 'proxy.example';
+    const view = render([], undefined, undefined, [provider]);
+    const filter = view.container.querySelector<HTMLInputElement>(
+      'input[type="search"]',
+    )!;
+    input(filter, 'proxy.example');
+    expect(
+      view.container.querySelector('[class*="groupName"]')?.textContent,
+    ).toBe('proxy.example');
+    expect(
+      view.container.querySelector('[class*="nameText"]')?.textContent,
+    ).toBe('Chat');
+    expect(
+      view.container.querySelectorAll('[data-slot="collapsible-trigger"]'),
+    ).toHaveLength(1);
+  });
+
+  it.each(['coding-plan', 'coding-plan(beta)'])(
+    'joins the refreshed subscription model %s to its defaults',
+    (modelId) => {
+      const subscription = {
+        ...chat,
+        authType: 'qwen-subscription',
+        key: `qwen-subscription/${modelId}`,
+        modelId,
+        name: 'Coding Plan',
+        isCurrent: false,
+      };
+      const providers = providersFor([chat]);
+      const [status] = providersFor([subscription]);
+      status.authType = subscription.authType;
+      status.models[0].modelId = `${modelId}(qwen-subscription)`;
+      status.models[0].baseModelId = 'coding-plan';
+      delete status.models[0].preferenceKey;
+      const view = render([chat, subscription], undefined, undefined, [
+        ...providers,
+        status,
+      ]);
+      const names = [...view.container.querySelectorAll('[class*="nameText"]')];
+      expect(
+        names.filter((name) => name.textContent === 'Coding Plan'),
+      ).toHaveLength(1);
+      view.open('Coding Plan');
+      expect(view.find('Coding Plan · Context window').tagName).toBe('INPUT');
+      expect(view.find('Model actions · Coding Plan').tagName).toBe('BUTTON');
+    },
+  );
 
   it('lists a defaults-only route once and skips defaults for daemons without keys', () => {
     const runtime = {

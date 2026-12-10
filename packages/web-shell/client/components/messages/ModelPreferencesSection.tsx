@@ -110,7 +110,7 @@ export function useModelDefaults(state: ModelDefaultsState | undefined) {
     Partial<Record<DaemonModelPreferenceScope, Record<string, DraftRow>>>
   >({});
   const [feedback, setFeedback] = useState<Record<string, Feedback>>({});
-  const [saving, setSaving] = useState(false);
+  const [savingId, setSavingId] = useState<string>();
   const [staleData, setStaleData] = useState<DaemonModelPreferences>();
   const scope = state?.scope ?? 'user';
   const data = state?.data;
@@ -145,7 +145,8 @@ export function useModelDefaults(state: ModelDefaultsState | undefined) {
     scope,
     writable,
     needsReload,
-    saving,
+    saving: savingId !== undefined,
+    isSaving: (key: string) => savingId === id(key),
     draft,
     status: (key: string) => feedback[id(key)],
     edit(key: string, value: DraftRow) {
@@ -160,7 +161,7 @@ export function useModelDefaults(state: ModelDefaultsState | undefined) {
       if (!state) return;
       const { contextWindow, enabled, effort } = draft(key);
       const savedScope = scope;
-      setSaving(true);
+      setSavingId(id(key));
       setStatus(key, undefined);
       try {
         await state.onSave({
@@ -209,7 +210,7 @@ export function useModelDefaults(state: ModelDefaultsState | undefined) {
           },
         }));
       } finally {
-        setSaving(false);
+        setSavingId(undefined);
       }
     },
   };
@@ -266,7 +267,7 @@ export function ModelDefaultsEditor({
   const { scope } = defaults;
   const draft = defaults.draft(model.key);
   const status = defaults.status(model.key);
-  const readOnly = !defaults.writable;
+  const readOnly = !defaults.writable || defaults.isSaving(model.key);
   const onEdit = (value: DraftRow) => defaults.edit(model.key, value);
   const scoped = model.values[scope];
   const inherited = model.values.inherited[scope];
