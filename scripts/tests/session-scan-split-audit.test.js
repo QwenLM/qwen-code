@@ -4,15 +4,22 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawnSync } from 'node:child_process';
 import { describe, expect, it } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import {
   audit,
   loadAllow,
   validateAllow,
 } from '../session-scan-split-audit.mjs';
+
+const repoRoot = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../..',
+);
 
 // A minimal monolith and its faithful two-module split. The foundation module
 // carries the shared helpers; the capability module carries two subcommands so
@@ -390,5 +397,120 @@ describe('session-scan split audit', () => {
     expect(stats.used).toEqual([]);
     expect(stats.unused).toHaveLength(1);
     expect(stats.records).toEqual([]);
+  });
+
+  it('records the applied exemption and a line-free record for what differs', () => {
+    const doc =
+      '/// Parses a strict ISO-8601 timestamp; callers fall back to V8 Date.parse.';
+    const item = {
+      kind: 'item',
+      key: 'fn parse_ts',
+      file: 'json.rs',
+      stack: '/// Rewritten contract.|#[inline]',
+      reason: 'deliberate rewrite',
+    };
+    const stats = {};
+    const findings = audit({
+      monolithLines: MONOLITH.split('\n'),
+      moduleMap: modules({
+        'json.rs': FOUNDATION.replace(doc, '/// Rewritten contract.'),
+      }),
+      allow: [item],
+      stats,
+    });
+    // The rewritten stack is exempted; the monolith's doc line is still gone.
+    expect(findings).toEqual([`line-multiset: missing 1x "${doc}"`]);
+    expect(stats.used).toEqual([item]);
+    expect(stats.unused).toEqual([]);
+    expect(stats.records).toEqual([
+      { kind: 'line-multiset', key: doc, file: null },
+    ]);
+  });
+
+  // --json and the printed report exist only in main(), so they are exercised
+  // through the real entry point. The monolith is a real crate file at HEAD,
+  // which keeps the fixture independent of the split's own history.
+  const MONOLITH_PATH = 'packages/core/vendor/session-scan/src/json.rs';
+  const cliCrate = (lines) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'split-audit-cli-'));
+    fs.mkdirSync(path.join(dir, 'src'));
+    fs.writeFileSync(path.join(dir, 'src', 'json.rs'), lines.join('\n'));
+    return dir;
+  };
+  const runCli = (dir, extra = []) =>
+    spawnSync(
+      process.execPath,
+      [
+        path.join(repoRoot, 'scripts/session-scan-split-audit.mjs'),
+        '--monolith',
+        'HEAD',
+        '--monolith-path',
+        MONOLITH_PATH,
+        '--crate-dir',
+        dir,
+        ...extra,
+      ],
+      { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+    );
+  const headJson = () =>
+    spawnSync('git', ['show', `HEAD:${MONOLITH_PATH}`], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    }).stdout.split('\n');
+
+  it('emits line-free records and an exit status from the CLI in --json mode', () => {
+    const lines = headJson();
+    const dirs = [];
+    try {
+      const clean = cliCrate(lines);
+      dirs.push(clean);
+      const ok = runCli(clean, ['--json']);
+      expect(ok.status).toBe(0);
+      expect(JSON.parse(ok.stdout)).toEqual({
+        findings: [],
+        used: [],
+        unused: loadAllow(),
+      });
+
+      const i = lines.findIndex((l) => l.trim().startsWith('///'));
+      expect(i).toBeGreaterThan(-1);
+      const drifted = cliCrate(lines.filter((_, k) => k !== i));
+      dirs.push(drifted);
+      const bad = runCli(drifted, ['--json']);
+      expect(bad.status).toBe(1);
+      const report = JSON.parse(bad.stdout);
+      expect(report.findings.length).toBeGreaterThan(0);
+      for (const r of report.findings)
+        expect(Object.keys(r).sort()).toEqual(['file', 'key', 'kind']);
+      expect(report.findings).toContainEqual({
+        kind: 'line-multiset',
+        key: lines[i].trim(),
+        file: null,
+      });
+    } finally {
+      for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it('prints every finding, not a truncated prefix', () => {
+    const lines = headJson();
+    expect(lines.length).toBeGreaterThan(400);
+    const dir = cliCrate(lines.filter((_, k) => k < 100 || k >= 300));
+    try {
+      const res = runCli(dir);
+      expect(res.status).toBe(1);
+      const err = res.stderr.split('\n');
+      const total = Number(
+        err[0].match(/^session-scan split audit: (\d+) difference\(s\)$/)?.[1],
+      );
+      expect(total).toBeGreaterThan(40);
+      const printed = err.filter(
+        (l) => l.startsWith('  ') && !l.includes('unused allow entry'),
+      );
+      expect(printed).toHaveLength(total);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 });
