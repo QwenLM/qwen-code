@@ -5,6 +5,7 @@
  */
 
 import { runModelRound, type AgentLoopRound } from '../core/agent-loop.js';
+import type { ToolCallRequestInfo } from '../core/turn.js';
 import type { LoopEventBus } from './bus.js';
 import type { AnyBusEvent } from './events.js';
 import { publishFor } from './handler-support.js';
@@ -50,16 +51,63 @@ export class LlmHandler {
     const { client, signal, host = {} } = state.input;
     const isFinished = () =>
       state.finished !== undefined || this.store.get(state.runId) !== state;
-    const { turn, calls, stop } = await runModelRound(
-      client,
-      send,
-      signal,
-      host,
-      isFinished,
-    );
+    let callSeq = 0;
+    const streaming = state.streamingDispatch
+      ? {
+          onToolCall: (call: ToolCallRequestInfo, attempt: number) => {
+            if (isFinished() || state.round !== round) return;
+            publishFor(
+              this.bus,
+              state,
+              'llm.tool_call',
+              { round, attempt, seq: callSeq++, call },
+              round,
+            );
+          },
+          onAttemptReset: (
+            attempt: number,
+            reason: 'retry' | 'model_fallback',
+          ) => {
+            callSeq = 0;
+            publishFor(
+              this.bus,
+              state,
+              'tool.cancel',
+              { round, attempt, reason },
+              round,
+            );
+          },
+          onStop: (attempt: number, reason: string) => {
+            publishFor(
+              this.bus,
+              state,
+              'tool.cancel',
+              { round, attempt, reason },
+              round,
+            );
+          },
+        }
+      : undefined;
+    const {
+      turn,
+      calls,
+      stop,
+      attempt = 0,
+    } = await runModelRound(client, send, signal, host, isFinished, streaming);
     // A late round (the run already moved on or finished) writes nothing.
-    if (isFinished() || state.round !== round) return;
-    state.model = { turn, calls, stop };
+    if (isFinished() || state.round !== round) {
+      if (state.streamingDispatch) {
+        publishFor(
+          this.bus,
+          state,
+          'tool.cancel',
+          { round, attempt, reason: 'stale_round' },
+          round,
+        );
+      }
+      return;
+    }
+    state.model = { turn, calls, stop, attempt };
     publishFor(this.bus, state, 'llm.settled', { round }, round);
   }
 }

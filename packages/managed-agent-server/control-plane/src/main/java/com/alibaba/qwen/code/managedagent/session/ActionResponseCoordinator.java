@@ -175,7 +175,10 @@ public class ActionResponseCoordinator {
             if (settled(op, current, currentAction)) {
                 return;
             }
-            span.recordError(error);
+            boolean projectionLag = error instanceof DecisionNotYetProjected;
+            if (!projectionLag) {
+                span.recordError(error);
+            }
             // The answer is durable, not per-attempt: an answered attempt
             // reschedules budget-exempt, and the row's watermark keeps every
             // later attempt of the same answer waiting on the projection
@@ -194,6 +197,9 @@ public class ActionResponseCoordinator {
             // records its own. It stays java_durable: with no projection
             // there is nothing the Harness confirmed that Java could certify.
             if (answered && decisionExpired(currentAction)) {
+                if (projectionLag) {
+                    span.recordError(error);
+                }
                 LOG.error(
                         "Action response outlived its Action tenant={} session={}"
                                 + " operation={} attempts={}",

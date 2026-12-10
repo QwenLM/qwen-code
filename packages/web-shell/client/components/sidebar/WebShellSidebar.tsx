@@ -167,6 +167,11 @@ import {
 } from './workspaceOverviewModel';
 import { writeClipboardText } from '../../utils/clipboard';
 import { isDesktopShell } from '../../utils/externalOpen';
+import {
+  useSessionPrRefreshFactory,
+  resolveSessionPrWorkspaceScope,
+  type SessionPrWorkspaceScope,
+} from './session-pr-refresh';
 import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
 import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
@@ -751,12 +756,7 @@ interface GroupMenuState {
   returnFocus?: HTMLButtonElement;
 }
 
-type SessionWorkspaceScope =
-  | { kind: 'primary'; cwd: string }
-  | { kind: 'locked'; cwd: string; workspace: DaemonWorkspaceCapability }
-  | { kind: 'restricted'; cwd: string; workspace: DaemonWorkspaceCapability }
-  | { kind: 'untrusted'; cwd: string; workspace: DaemonWorkspaceCapability }
-  | { kind: 'unknown'; cwd: string };
+type SessionWorkspaceScope = SessionPrWorkspaceScope;
 
 export interface WebShellSidebarWorkspaceOverviewOptions {
   /**
@@ -3276,32 +3276,15 @@ export function WebShellSidebar({
     [orderedProjectWorkspaces, saveOrder],
   );
   const resolveSessionWorkspaceScope = useCallback(
-    (session: DaemonSessionSummary): SessionWorkspaceScope => {
-      const explicitCwd = session.workspaceCwd;
-      const cwd = explicitCwd || primaryWorkspaceCwd || '';
-      const workspaceEntry = workspaces.find((entry) => entry.cwd === cwd);
-
-      if (explicitCwd && !workspaceEntry) {
-        if (!workspaceCatalogAdvertised && cwd === primaryWorkspaceCwd) {
-          return { kind: 'primary', cwd };
-        }
-        return { kind: 'unknown', cwd };
-      }
-      if (workspaceEntry && !workspaceEntry.trusted) {
-        return { kind: 'untrusted', cwd, workspace: workspaceEntry };
-      }
-      if (
-        workspaceEntry?.primary ||
-        (!explicitCwd && cwd === primaryWorkspaceCwd)
-      ) {
-        return { kind: 'primary', cwd };
-      }
-      if (!workspaceEntry) return { kind: 'unknown', cwd };
-      if (lockedWorkspaceCwd === cwd) {
-        return { kind: 'locked', cwd, workspace: workspaceEntry };
-      }
-      return { kind: 'restricted', cwd, workspace: workspaceEntry };
-    },
+    (session: DaemonSessionSummary): SessionWorkspaceScope =>
+      resolveSessionPrWorkspaceScope({
+        sessionWorkspaceCwd: session.workspaceCwd,
+        workspaces,
+        workspaceCatalogAdvertised,
+        primaryWorkspaceCwd,
+        lockedWorkspaceCwd,
+        allowImplicitPrimaryFallback: true,
+      }),
     [
       lockedWorkspaceCwd,
       primaryWorkspaceCwd,
@@ -5148,7 +5131,13 @@ export function WebShellSidebar({
       workspace.client,
     ],
   );
-
+  const getSessionPrRefreshAction = useSessionPrRefreshFactory({
+    resolveScope: resolveSessionWorkspaceScope,
+    features:
+      connection.capabilities?.features ?? workspace.capabilities?.features,
+    client: workspace.client,
+    refreshWorkspace: sessionCatalogController.refreshWorkspace,
+  });
   const handleDeleteSession = useCallback(
     (session: DaemonSessionSummary) => {
       if (!canDeleteSession(session)) return;
@@ -7008,6 +6997,10 @@ export function WebShellSidebar({
               label={label}
               time={time}
               completedUnread={completedUnread}
+              onRefreshPr={getSessionPrRefreshAction(session, {
+                standalone:
+                  Boolean(standalone) || Boolean(recent?.isStandalone),
+              })}
               readOnly={
                 Boolean(standalone) ||
                 Boolean(recent?.isStandalone) ||
@@ -8016,6 +8009,7 @@ export function WebShellSidebar({
       canDeleteSession,
       canShowDeleteSession,
       canOrganizeSession,
+      getSessionPrRefreshAction,
       isSessionSelectable,
       canRenameSession,
       canMutateSessionMetadata,
@@ -9846,6 +9840,9 @@ export function WebShellSidebar({
       label,
       time,
       completedUnread,
+      onRefreshPr: getSessionPrRefreshAction(session, {
+        standalone: Boolean(standalone) || Boolean(recent?.isStandalone),
+      }),
       readOnly:
         Boolean(standalone) ||
         Boolean(recent?.isStandalone) ||
@@ -10057,6 +10054,7 @@ export function WebShellSidebar({
           label={actionSheetModel?.label ?? ''}
           time={actionSheetModel?.time ?? ''}
           completedUnread={actionSheetModel?.completedUnread ?? false}
+          onRefreshPr={actionSheetModel?.onRefreshPr}
           statusLabel={actionSheetModel?.statusLabel}
           workspaceLabel={actionSheetModel?.workspaceLabel}
           readOnly={actionSheetModel?.readOnly}
@@ -11945,9 +11943,9 @@ export function WebShellSidebar({
                     refreshKey={
                       standaloneRefreshKey +
                       standaloneSessionsReloadToken +
-                      workspaceSessionsReloadToken +
-                      catalogChangeToken
+                      workspaceSessionsReloadToken
                     }
+                    liveStateChangeToken={catalogChangeToken}
                     renderSession={(entry) => {
                       const isStandalone = entry.workspaceCwd === undefined;
                       const session = isStandalone

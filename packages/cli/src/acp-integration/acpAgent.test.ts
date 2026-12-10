@@ -36985,6 +36985,94 @@ describe('QwenAgent loadSession / unstable_resumeSession', () => {
     await agentPromise;
   });
 
+  it('forwards a valid promptReconciliation target and echoes its verdict in loadSession _meta', async () => {
+    const target = {
+      v: 1 as const,
+      promptId: 'dangling-acp',
+      at: 100,
+      tailUuid: 'u1',
+      latestOtherTerminalAt: 50,
+      wedgedOtherTerminal: false,
+    };
+    const verdict = { ...target, outcome: 'completed' as const };
+    const innerConfig = bindRestoreMocks({
+      sessionExists: true,
+      resumedConversation: { messages: [] },
+    });
+    const readProjection = innerConfig.getSessionService()
+      .readRestoreProjection as ReturnType<typeof vi.fn>;
+    readProjection.mockResolvedValue({
+      sessionId: 'persisted-1',
+      filePath: '/tmp/session.jsonl',
+      startTime: '2026-07-16T00:00:00.000Z',
+      lastUpdated: '2026-07-16T00:00:02.000Z',
+      runtime: {
+        apiHistory: [],
+        uiTelemetryEvents: [],
+        recording: { lastCompletedUuid: 'a1', turnParentUuids: [] },
+        goalRecords: [],
+        initialTurn: 0,
+        backgroundNotificationTaskIds: [],
+      },
+      replay: { records: [], gaps: [], hasMore: false },
+      promptReconciliation: verdict,
+    });
+    const { agent, agentPromise } = await spawnAgent();
+
+    const response = (await agent.loadSession({
+      cwd: '/tmp',
+      sessionId: 'persisted-1',
+      mcpServers: [],
+      _meta: {
+        'qwen.session.loadReplayMode': 'bulk',
+        'qwen.session.promptReconciliation': target,
+      },
+    })) as { _meta?: Record<string, unknown> };
+
+    expect(readProjection).toHaveBeenCalledWith(
+      'persisted-1',
+      expect.objectContaining({ promptReconciliation: target }),
+    );
+    expect(response._meta?.['qwen.session.loadReplay']).toBeDefined();
+    expect(response._meta?.['qwen.session.promptReconciliation']).toEqual(
+      verdict,
+    );
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
+  it('ignores a malformed promptReconciliation target in loadSession _meta', async () => {
+    const innerConfig = bindRestoreMocks({
+      sessionExists: true,
+      resumedConversation: { messages: [] },
+    });
+    const readProjection = innerConfig.getSessionService()
+      .readRestoreProjection as ReturnType<typeof vi.fn>;
+    const { agent, agentPromise } = await spawnAgent();
+
+    const response = (await agent.loadSession({
+      cwd: '/tmp',
+      sessionId: 'persisted-1',
+      mcpServers: [],
+      _meta: {
+        'qwen.session.loadReplayMode': 'bulk',
+        'qwen.session.promptReconciliation': { v: 1, promptId: '' },
+      },
+    })) as { _meta?: Record<string, unknown> };
+
+    const passedOptions = readProjection.mock.calls[0]?.[1] as
+      | Record<string, unknown>
+      | undefined;
+    expect(passedOptions?.['promptReconciliation']).toBeUndefined();
+    expect(
+      response._meta?.['qwen.session.promptReconciliation'],
+    ).toBeUndefined();
+
+    mockConnectionState.resolve();
+    await agentPromise;
+  });
+
   it('fails a hide-inherited load closed when Goal filtering fails', async () => {
     const innerConfig = bindRestoreMocks({
       sessionExists: true,

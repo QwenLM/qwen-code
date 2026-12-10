@@ -15,6 +15,7 @@ import {
   type DurableCronTask,
   type SessionLocation,
 } from '@qwen-code/qwen-code-core';
+import { unanchorDetachedSnapshotCommit } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   SessionArchivedError,
@@ -43,7 +44,12 @@ import {
   verifyWorktreeCleanupOwnership,
   withWorktreeArchiveMove,
 } from './worktree-orphan-cleanup.js';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
 import { moveWorktreeSnapshotsWithSession } from './worktree-snapshot-pairs.js';
+import {
+  triggerWorktreeRetentionSweep,
+  triggerWorktreeRetentionSweepForCoordinator,
+} from './worktree-retention-scheduler.js';
 
 export interface DaemonArchiveSessionsResult {
   archived: string[];
@@ -652,7 +658,15 @@ export async function deleteDaemonSessions(params: {
       { worktreeRoot: service.getWorktreeRoot?.() },
     );
     if (!cleanupPlan) {
-      return coordinator.runExclusiveMany([sessionId], mutateSession);
+      const result = await coordinator.runExclusiveMany(
+        [sessionId],
+        mutateSession,
+      );
+      const repoDir = runtimeWorkspaceCwd ?? service.getProjectRoot?.();
+      if (result.kind === 'removed' && repoDir) {
+        await unanchorDetachedSnapshotCommit(repoDir, sessionId);
+      }
+      return result;
     }
     const releaseCleanupLock = await acquireWorktreeCleanupLock(cleanupPlan);
     try {
@@ -667,14 +681,24 @@ export async function deleteDaemonSessions(params: {
         [sessionId],
         mutateSession,
       );
-      if (ownership.ok && result.kind === 'removed') {
-        try {
-          assertCanMutate?.();
-          await executeWorktreeCleanup(cleanupPlan);
-        } catch (error) {
-          logWorktreeCleanupPreserve(
+      if (result.kind === 'removed') {
+        let keepAnchor = false;
+        if (ownership.ok) {
+          try {
+            assertCanMutate?.();
+            const outcome = await executeWorktreeCleanup(cleanupPlan);
+            keepAnchor = outcome.snapshot !== undefined;
+          } catch (error) {
+            logWorktreeCleanupPreserve(
+              sessionId,
+              `cleanup execution failed: ${errorMessage(error)}`,
+            );
+          }
+        }
+        if (!keepAnchor) {
+          await unanchorDetachedSnapshotCommit(
+            cleanupPlan.sidecar.originalCwd,
             sessionId,
-            `cleanup execution failed: ${errorMessage(error)}`,
           );
         }
       }
@@ -1017,6 +1041,7 @@ export async function archiveDaemonSessions(params: {
   resolveConflicts?: boolean;
   requireIdle?: boolean;
   assertCanMutate?: () => void;
+  workspaceRegistry?: WorkspaceRegistry;
 }): Promise<DaemonArchiveSessionsResult> {
   const {
     sessionIds,
@@ -1027,6 +1052,7 @@ export async function archiveDaemonSessions(params: {
     resolveConflicts = false,
     requireIdle = false,
     assertCanMutate,
+    workspaceRegistry,
   } = params;
   const uniqueSessionIds = [
     ...new Set(sessionIds.map(normalizeSessionIdForLookup)),
@@ -1192,6 +1218,23 @@ export async function archiveDaemonSessions(params: {
     notFound,
     errors,
   });
+
+  if (
+    archived.some((sessionId) => !areWorktreeSidecarsAbsent(service, sessionId))
+  ) {
+    const trigger = () => {
+      if (workspaceRegistry !== undefined) {
+        triggerWorktreeRetentionSweep(workspaceRegistry);
+      } else {
+        triggerWorktreeRetentionSweepForCoordinator(coordinator);
+      }
+    };
+    if (coordinatorLockHeld) {
+      setImmediate(trigger).unref();
+    } else {
+      trigger();
+    }
+  }
 
   return {
     archived,

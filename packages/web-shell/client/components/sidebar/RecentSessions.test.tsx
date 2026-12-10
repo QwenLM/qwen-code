@@ -65,6 +65,7 @@ async function render(
     liveStateEnabled?: boolean;
     liveStateWorkspaceCwds?: readonly string[];
     refreshKey?: number;
+    liveStateChangeToken?: number;
   },
 ) {
   const client = (stableClient ??= {
@@ -98,6 +99,7 @@ async function render(
         liveStateWorkspaceCwds={extra?.liveStateWorkspaceCwds}
         currentSessionId={currentSessionId}
         refreshKey={extra?.refreshKey ?? 0}
+        liveStateChangeToken={extra?.liveStateChangeToken}
         refreshPaused={refreshPaused}
         sortBy={sortBy}
         renderSession={
@@ -512,16 +514,20 @@ describe('recent sessions', () => {
       batchCatalogEnabled: true,
     });
     expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
-    expect(listSessionsCatalog).toHaveBeenCalledWith({
-      workspaces: [{ workspace: '/project' }, { workspace: '/other' }],
-      options: {
-        archiveState: 'active',
-        view: 'organized',
-        group: 'all',
-        pageSize: 50,
-        sourceType: 'default',
+    expect(listSessionsCatalog).toHaveBeenCalledWith(
+      {
+        workspaces: [{ workspace: '/project' }, { workspace: '/other' }],
+        options: {
+          archiveState: 'active',
+          view: 'organized',
+          group: 'all',
+          pageSize: 50,
+          sourceType: 'default',
+        },
       },
-    });
+      { signal: expect.any(AbortSignal) },
+    );
+    expect(listSessionsCatalog.mock.calls[0]?.[1]?.signal.aborted).toBe(false);
     expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
     expect(buttons().map((button) => button.title)).toEqual([
       'o1 · other',
@@ -830,6 +836,139 @@ describe('recent sessions', () => {
 
     await act(async () => vi.advanceTimersByTimeAsync(10_000));
     expect(listSessionsCatalog).toHaveBeenCalledTimes(3);
+  });
+
+  it('commits an in-flight reload that outlives live-state wakes and coalesces them into one follow-up', async () => {
+    vi.useFakeTimers();
+    const scope = {
+      workspaces: [
+        { id: 'p', cwd: '/project', primary: true, trusted: true },
+        { id: 'o', cwd: '/other', primary: false, trusted: true },
+      ],
+      includeStandalone: false,
+    };
+    const page = (id: string, at: string) => ({
+      v: 1,
+      workspaces: [
+        {
+          workspace: '/project',
+          cwd: '/project',
+          sessions: [session(id, at)],
+        },
+        { workspace: '/other', cwd: '/other', sessions: [] },
+      ],
+    });
+    const resolvers: Array<() => void> = [];
+    listSessionsCatalog.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(() => resolve(page('p1', '2026-10-20T10:00:00Z')));
+        }),
+    );
+    listSessionsCatalog.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          resolvers.push(() => resolve(page('p2', '2026-10-20T12:00:00Z')));
+        }),
+    );
+    listSessionsCatalog.mockResolvedValue(page('p3', '2026-10-20T13:00:00Z'));
+
+    await render(undefined, false, undefined, undefined, scope, {
+      batchCatalogEnabled: true,
+      liveStateChangeToken: 0,
+    });
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+    expect(buttons()).toEqual([]);
+
+    // Three wakes land while the first reload is still in flight. Each must be
+    // absorbed, not restart the effect: a restart discards the pending rows.
+    for (const token of [1, 2, 3]) {
+      await render(undefined, false, undefined, undefined, scope, {
+        batchCatalogEnabled: true,
+        liveStateChangeToken: token,
+      });
+    }
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      resolvers[0]?.();
+    });
+    // The slow load still commits its own rows instead of being abandoned,
+    // and exactly one coalesced follow-up is now in flight (not one per wake).
+    expect(buttons().map((button) => button.title)).toEqual(['p1 · project']);
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      resolvers[1]?.();
+    });
+    expect(buttons().map((button) => button.title)).toEqual(['p2 · project']);
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(3);
+  });
+
+  it('refreshes immediately on a live-state wake while idle, without waiting for the poll interval', async () => {
+    vi.useFakeTimers();
+    const scope = {
+      workspaces: [
+        { id: 'p', cwd: '/project', primary: true, trusted: true },
+        { id: 'o', cwd: '/other', primary: false, trusted: true },
+      ],
+      includeStandalone: false,
+    };
+    listSessionsCatalog.mockResolvedValue({
+      v: 1,
+      workspaces: [
+        {
+          workspace: '/project',
+          cwd: '/project',
+          sessions: [session('p1', '2026-10-20T10:00:00Z')],
+        },
+        { workspace: '/other', cwd: '/other', sessions: [] },
+      ],
+    });
+
+    await render(undefined, false, undefined, undefined, scope, {
+      batchCatalogEnabled: true,
+      liveStateChangeToken: 0,
+    });
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+    await render(undefined, false, undefined, undefined, scope, {
+      batchCatalogEnabled: true,
+      liveStateChangeToken: 1,
+    });
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+
+    // A re-render that does not advance the token must not reload.
+    await render(undefined, false, undefined, undefined, scope, {
+      batchCatalogEnabled: true,
+      liveStateChangeToken: 1,
+    });
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+  });
+
+  it('aborts the in-flight batch catalog request when the list unmounts', async () => {
+    vi.useFakeTimers();
+    const scope = {
+      workspaces: [
+        { id: 'p', cwd: '/project', primary: true, trusted: true },
+        { id: 'o', cwd: '/other', primary: false, trusted: true },
+      ],
+      includeStandalone: false,
+    };
+    listSessionsCatalog.mockImplementation(() => new Promise(() => {}));
+
+    await render(undefined, false, undefined, undefined, scope, {
+      batchCatalogEnabled: true,
+    });
+    const signal = listSessionsCatalog.mock.calls[0]?.[1]?.signal;
+    expect(signal).toBeInstanceOf(AbortSignal);
+    expect(signal.aborted).toBe(false);
+
+    await act(async () => root.unmount());
+    expect(signal.aborted).toBe(true);
   });
 
   it('defers initial polling when mounted hidden until the tab becomes visible', async () => {
