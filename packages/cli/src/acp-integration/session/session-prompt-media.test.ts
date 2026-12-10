@@ -28,6 +28,7 @@ import {
   firstSentMessage,
   textParts,
   agentMessageChunks,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 
@@ -228,6 +229,7 @@ describe('Session', () => {
     });
 
     it('continues ACP prompt ids after replaying resumed history', async () => {
+      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValue(createEmptyStream());
@@ -310,6 +312,7 @@ describe('Session', () => {
     });
 
     it('embeds text file resource blocks as File reference parts', async () => {
+      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValue(createEmptyStream());
@@ -791,6 +794,7 @@ describe('Session', () => {
     );
 
     it('routes an agent-capable image prompt for that ACP prompt only', async () => {
+      pinLegacyLoop();
       const runtimeView = {
         contentGenerator: {},
         contentGeneratorConfig: {
@@ -916,6 +920,7 @@ describe('Session', () => {
     });
 
     it('clamps full-turn images before selecting the ACP route', async () => {
+      pinLegacyLoop();
       const ENV_KEY = 'QWEN_CODE_MAX_INLINE_MEDIA_BYTES';
       const original = process.env[ENV_KEY];
       process.env[ENV_KEY] = '8';
@@ -1675,6 +1680,7 @@ describe('Session', () => {
       });
 
       it('stops an ACP prompt with a visible loop-detected error after a repeated duplicate provider id', async () => {
+        pinLegacyLoop();
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
         vi.mocked(mockChat.getHistoryToolCallFingerprints)
           .mockReturnValueOnce(new Map<string, string>())
@@ -2084,6 +2090,7 @@ describe('Session', () => {
       });
 
       it('stops an ACP prompt after exceeding the daemon tool-call cap', async () => {
+        pinLegacyLoop();
         mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
         // Pin the cap via the config mock — the daemon halts at whatever the
         // resolved getter returns. An explicit value is a hard cap (core's
@@ -2392,6 +2399,7 @@ describe('Session', () => {
       };
 
       it('runs a streak of matching failures with no reminder and no stop', async () => {
+        pinLegacyLoop();
         const execute = installFailingTool();
         queueMatchingFailureStreak();
 
@@ -2700,6 +2708,7 @@ describe('Session', () => {
 
     describe('tool outcome telemetry (#4602 review)', () => {
       it.each([false, true])('failure (isError=%s)', async (isError) => {
+        pinLegacyLoop();
         const logToolCallSpy = vi
           .spyOn(core, 'logToolCall')
           .mockImplementation(() => {});
