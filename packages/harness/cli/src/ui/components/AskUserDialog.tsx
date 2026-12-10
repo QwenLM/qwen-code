@@ -221,6 +221,7 @@ function ownAt<T>(record: Record<string, T>, key: string): T | undefined {
 function withKey<T>(
   record: Record<string, T>,
   key: string,
+  // `undefined` is the remove signal, not a storable value; no caller stores it.
   value: T | undefined,
 ): Record<string, T> {
   if (value === undefined) {
@@ -273,10 +274,10 @@ function askUserDialogReducerLogic(
         return state;
       return {
         ...state,
-        annotations: {
-          ...state.annotations,
-          [questionText]: { ...ownAt(state.annotations, questionText), notes },
-        },
+        annotations: withKey(state.annotations, questionText, {
+          ...ownAt(state.annotations, questionText),
+          notes,
+        }),
       };
     }
     case 'SET_EDITING_CUSTOM': {

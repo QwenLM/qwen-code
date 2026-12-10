@@ -689,4 +689,90 @@ describe('AskUserDialog ReviewView recommended badge (mounted)', () => {
     );
   });
 
+  it('stores notes for a question named __proto__', async () => {
+    // SET_NOTES is the fourth write path into the annotations record.
+    const questions: Question[] = [
+      {
+        question: '__proto__',
+        header: 'Layout',
+        options: [
+          {
+            label: 'Compact',
+            description: 'Dense rows',
+            preview: 'compact preview',
+          },
+        ],
+        multiSelect: false,
+      },
+      cacheQuestion(),
+    ];
+    const onSubmit = vi.fn();
+    const result = await renderWithProviders(
+      <AskUserDialog
+        questions={questions}
+        onSubmit={onSubmit}
+        onCancel={vi.fn()}
+        width={100}
+      />,
+      { width: 100 },
+    );
+    await result.waitUntilReady();
+
+    writeKey(result.stdin, 'n');
+    await result.waitUntilReady();
+    writeKey(result.stdin, 'looks fine');
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\r');
+    await result.waitUntilReady();
+    writeKey(result.stdin, '\r');
+    await result.waitUntilReady();
+
+    writeKey(result.stdin, '\r');
+    await waitFor(() =>
+      expect(onSubmit).toHaveBeenCalledWith(
+        { ['__proto__']: NOTES_ONLY_ANSWER, 'Pick a cache?': 'Redis' },
+        { ['__proto__']: { notes: 'looks fine' } },
+      ),
+    );
+  });
+
+  it('reports an unanswered prototype-key question as unanswered in the chat context', async () => {
+    // The chat context reads the same record; a bare read would interpolate
+    // Object.prototype.constructor instead of "No answer provided.".
+    const questions: Question[] = [
+      {
+        question: 'constructor',
+        header: 'DB',
+        options: [
+          { label: 'PostgreSQL', description: 'Relational' },
+          { label: 'SQLite', description: 'Embedded' },
+        ],
+        multiSelect: false,
+      },
+      cacheQuestion(),
+    ];
+    const onCancel = vi.fn();
+    const result = await renderWithProviders(
+      <AskUserDialog
+        questions={questions}
+        onSubmit={vi.fn()}
+        onCancel={onCancel}
+        width={100}
+      />,
+      { width: 100 },
+    );
+    await result.waitUntilReady();
+
+    // Walk past both options and the custom row to "Chat about this".
+    for (const key of ['\x1b[B', '\x1b[B', '\x1b[B', '\r']) {
+      writeKey(result.stdin, key);
+      await result.waitUntilReady();
+    }
+
+    await waitFor(() => expect(onCancel).toHaveBeenCalled());
+    const context = String(onCancel.mock.calls[0][0]);
+    expect(context).toContain('Question: constructor');
+    expect(context).toContain('No answer provided.');
+    expect(context).not.toContain('function Object()');
+  });
 });
