@@ -8332,6 +8332,132 @@ describe('task activity key', () => {
     },
   );
 
+  it.each(['transient', 'persistent', 'repeated cursor'] as const)(
+    'handles a %s error during archived side-task pagination',
+    async (failure) => {
+      mockConnection.capabilities.features = [
+        'session_side_task',
+        'session_archive',
+      ];
+      const storageKey = 'qwen-code-web-shell-right-panel-state';
+      const sessionKey = '/tmp/project\0session-1';
+      const tab = {
+        id: 'side-task:old',
+        kind: 'side_task',
+        title: 'Old side task',
+        sessionId: 'old-side-session',
+        parentSessionId: 'session-1',
+        workspaceCwd: '/tmp/project',
+      };
+      window.localStorage.setItem(
+        storageKey,
+        JSON.stringify({
+          [sessionKey]: { open: true, activeTabId: tab.id, tabs: [tab] },
+        }),
+      );
+      let laterPageCalls = 0;
+      let recovered = false;
+      mockWorkspace.client.listWorkspaceSessionsPage = vi.fn(
+        async (
+          _cwd: string,
+          options?: { archiveState?: string; cursor?: string },
+        ) => {
+          if (options?.archiveState !== 'archived') return { sessions: [] };
+          if (options.cursor === undefined) {
+            return {
+              sessions: [{ ...tab, sessionId: 'another-archived-task' }],
+              nextCursor: 'next',
+            };
+          }
+          laterPageCalls += 1;
+          if (recovered || (failure === 'transient' && laterPageCalls === 2)) {
+            return { sessions: [tab] };
+          }
+          if (failure === 'repeated cursor') {
+            return { sessions: [tab], nextCursor: 'next' };
+          }
+          throw new Error('Archived catalog unavailable');
+        },
+      );
+
+      renderApp();
+      await flush();
+      await flush();
+
+      if (failure !== 'transient') {
+        expect(testState.latestArtifactPanelProps).toMatchObject({
+          archivedSideTasks: [],
+          sideTaskArchiveLoadFailed: true,
+          sideTasksLoading: false,
+          tabs: [expect.objectContaining({ id: tab.id })],
+        });
+        recovered = true;
+        await act(async () => {
+          testState.latestArtifactPanelProps?.onSideTaskMenuOpen?.();
+        });
+        await flush();
+        await flush();
+      }
+
+      expect(laterPageCalls).toBe(failure === 'persistent' ? 3 : 2);
+      expect(testState.latestArtifactPanelProps).toMatchObject({
+        archivedSideTasks: [
+          expect.objectContaining({ sessionId: 'another-archived-task' }),
+          expect.objectContaining({ sessionId: tab.sessionId }),
+        ],
+        sideTaskArchiveLoadFailed: false,
+      });
+      const stored = JSON.parse(
+        window.localStorage.getItem(storageKey) ?? '{}',
+      );
+      expect(stored[sessionKey]?.tabs ?? []).toEqual([]);
+    },
+  );
+
+  it('does not load the side-task archive for a closed panel with only a file tab', async () => {
+    mockConnection.capabilities.features = [
+      'session_side_task',
+      'session_archive',
+    ];
+    window.localStorage.setItem(
+      'qwen-code-web-shell-right-panel-state',
+      JSON.stringify({
+        '/tmp/project\0session-1': {
+          open: false,
+          activeTabId: 'file:notes',
+          tabs: [
+            {
+              id: 'file:notes',
+              kind: 'file',
+              title: 'notes.md',
+              workspacePath: 'notes.md',
+            },
+          ],
+        },
+      }),
+    );
+    const list = vi.fn(async () => ({ sessions: [] }));
+    mockWorkspace.client.listWorkspaceSessionsPage = list;
+
+    renderApp();
+    await flush();
+    const stored = JSON.parse(
+      window.localStorage.getItem('qwen-code-web-shell-right-panel-state') ??
+        '{}',
+    );
+    expect(stored['/tmp/project\0session-1']?.tabs).toContainEqual(
+      expect.objectContaining({ id: 'file:notes' }),
+    );
+    expect(list).not.toHaveBeenCalledWith(
+      '/tmp/project',
+      expect.objectContaining({
+        archiveState: 'archived',
+        sourceType: 'side_task',
+        sourceId: 'session-1',
+      }),
+    );
+  });
+
   it('shows an error when a restored attachment cannot be read', async () => {
     mockSessionActions.readAttachment.mockRejectedValueOnce(
       new Error('attachment gone'),

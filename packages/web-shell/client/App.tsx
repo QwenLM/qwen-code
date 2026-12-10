@@ -3331,6 +3331,7 @@ interface SideTaskCatalogState {
   parentSessionId?: string;
   items: SideTaskListItem[];
   loaded: boolean;
+  loadFailed?: boolean;
 }
 
 export function canArchiveSideTaskSummary(
@@ -6417,6 +6418,10 @@ export function App({
     archivedSideTaskCatalog.parentSessionId === connection.sessionId
       ? archivedSideTaskCatalog.items
       : [];
+  const sideTaskArchiveLoadFailed =
+    sideTaskRestoreAvailable &&
+    archivedSideTaskCatalog.parentSessionId === connection.sessionId &&
+    archivedSideTaskCatalog.loadFailed === true;
   const sideTasksLoading =
     visibleSideTasks.length === 0 &&
     visibleArchivedSideTasks.length === 0 &&
@@ -6424,7 +6429,7 @@ export function App({
       !sideTaskCatalog.loaded ||
       (sideTaskRestoreAvailable &&
         (archivedSideTaskCatalog.parentSessionId !== connection.sessionId ||
-          !archivedSideTaskCatalog.loaded)));
+          (!archivedSideTaskCatalog.loaded && !sideTaskArchiveLoadFailed))));
   const nextSideTaskTabIdRef = useRef(0);
   const createSideTask = useCallback(
     (
@@ -6961,17 +6966,19 @@ export function App({
         while (true) {
           const page = await loadSideTasks('archived', cursor).catch(
             (error: unknown) => {
-              if (cursor === undefined) throw error;
-              return undefined;
+              if (!requestIsCurrent()) throw error;
+              return loadSideTasks('archived', cursor);
             },
           );
           if (!requestIsCurrent()) return;
-          if (!page) break;
           for (const session of page.sessions) {
             items.set(session.sessionId, toSideTaskListItem(session));
           }
           cursor = page.nextCursor;
-          if (!cursor || seenCursors.has(cursor)) break;
+          if (!cursor) break;
+          if (seenCursors.has(cursor)) {
+            throw new Error('The side-task archive repeated a page cursor.');
+          }
           seenCursors.add(cursor);
         }
         setArchivedSideTaskCatalog({
@@ -6984,7 +6991,7 @@ export function App({
         if (!requestIsCurrent()) return;
         setArchivedSideTaskCatalog((catalog) =>
           catalog.parentSessionId === parentSessionId
-            ? { ...catalog, loaded: true }
+            ? { ...catalog, loaded: false, loadFailed: true }
             : catalog,
         );
       });
@@ -27187,6 +27194,7 @@ export function App({
     sideTasks: visibleSideTasks,
     archivedSideTasks: visibleArchivedSideTasks,
     sideTasksLoading,
+    sideTaskArchiveLoadFailed,
     overloadPaused: overloadPaused && !managedMode,
     onCreateSideTask: createEmptySideTask,
     onOpenSideTask: openSideTask,

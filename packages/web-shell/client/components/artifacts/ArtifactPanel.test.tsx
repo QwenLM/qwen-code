@@ -3867,6 +3867,51 @@ describe('ArtifactPanel add menu', () => {
     expect(onCreateSideTask).toHaveBeenCalledOnce();
   });
 
+  it('offers an archive retry when the side-task lists are empty', () => {
+    const refreshCatalog = vi.fn();
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    mounted.push({ root, container });
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <ArtifactPanel
+            artifacts={[]}
+            tabs={[]}
+            activeTabId={null}
+            reviewChanges={[]}
+            selectedReviewPath={null}
+            sideTaskAvailable
+            sideTaskArchiveLoadFailed
+            onCreateSideTask={vi.fn()}
+            onSideTaskMenuOpen={refreshCatalog}
+            onSelectTab={() => {}}
+            onCloseTab={() => {}}
+            onOpenFilePreview={() => {}}
+            onClose={() => {}}
+          />
+        </I18nProvider>,
+      );
+    });
+    const trigger = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="right-panel-empty-actions"] button',
+      ),
+    ).find((button) => button.textContent?.includes('Side task'));
+    act(() => {
+      trigger?.dispatchEvent(new MouseEvent('mouseover', { bubbles: true }));
+    });
+    const retry = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((item) => item.textContent?.includes('Click to retry'));
+    expect(retry).toBeDefined();
+    refreshCatalog.mockClear();
+    act(() => retry!.click());
+    expect(refreshCatalog).toHaveBeenCalledOnce();
+  });
+
   it('offers reversible archive actions for completed side tasks', () => {
     const onArchiveSideTasks = vi.fn();
     const onUnarchiveSideTasks = vi.fn();

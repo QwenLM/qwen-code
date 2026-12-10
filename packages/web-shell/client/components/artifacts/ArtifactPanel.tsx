@@ -550,6 +550,7 @@ interface ArtifactPanelProps {
   sideTasks?: readonly SideTaskListItem[];
   archivedSideTasks?: readonly SideTaskListItem[];
   sideTasksLoading?: boolean;
+  sideTaskArchiveLoadFailed?: boolean;
   /** Disables New side task controls while daemon load admission is paused. */
   overloadPaused?: boolean;
   onCreateSideTask?: () => void;
@@ -799,6 +800,7 @@ export function ArtifactPanel({
   sideTasks = [],
   archivedSideTasks = [],
   sideTasksLoading = false,
+  sideTaskArchiveLoadFailed = false,
   overloadPaused = false,
   onCreateSideTask,
   onOpenSideTask,
@@ -1479,7 +1481,9 @@ export function ArtifactPanel({
             {items.includes('sideTask') &&
               sideTaskAvailable &&
               onCreateSideTask &&
-              (sideTasks.length === 0 && archivedSideTasks.length === 0 ? (
+              (sideTasks.length === 0 &&
+              archivedSideTasks.length === 0 &&
+              !sideTaskArchiveLoadFailed ? (
                 <button
                   type="button"
                   className={styles.emptyAction}
@@ -1610,6 +1614,13 @@ export function ArtifactPanel({
                         <ArchiveIcon />
                         <span className={styles.sideTaskListTitle}>
                           {t('sideTask.archiveCompleted')}
+                        </span>
+                      </DropdownMenuItem>
+                    )}
+                    {sideTaskArchiveLoadFailed && (
+                      <DropdownMenuItem onSelect={onSideTaskMenuOpen}>
+                        <span className={styles.sideTaskListTitle}>
+                          {t('sidebar.loadFailed')}
                         </span>
                       </DropdownMenuItem>
                     )}
