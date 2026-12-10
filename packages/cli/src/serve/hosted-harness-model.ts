@@ -34,6 +34,11 @@ import {
 } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { ToolNames } from '@qwen-code/qwen-code-core/tools/tool-names.js';
+import { getActiveInteractionSpan } from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
+import {
+  addAgentInputMessageAttributes,
+  addAgentOutputMessageAttributes,
+} from '@qwen-code/qwen-code-core/telemetry/detailed-span-attributes.js';
 import { DEFAULT_TOOL_OUTPUT_BATCH_BUDGET } from '@qwen-code/qwen-code-core/config/config.js';
 import type { ToolCallRequestInfo } from '@qwen-code/qwen-code-core/core/turn.js';
 import type {
@@ -463,6 +468,7 @@ export async function runHostedHarnessTextTurn(input: {
         | 'hookStopReason'
         | 'setModelRound'
         | 'setToolOutputBudget'
+        | 'setTelemetryConfig'
         | 'capturesChildModelRoute'
         | 'setChildModelRoute'
         | 'setChildModelResolver'
@@ -541,6 +547,7 @@ export async function runHostedHarnessTextTurn(input: {
   const outputBudget = config.getToolOutputBatchBudget?.();
   if (outputBudget !== undefined)
     input.toolTurn?.setToolOutputBudget?.(outputBudget);
+  input.toolTurn?.setTelemetryConfig?.(config);
   const model = sessionModelConfig
     ? { id: sessionModelConfig.model }
     : input.modelSelection
@@ -785,6 +792,20 @@ async function runPreparedHostedHarnessTextTurn(
         input.publicChildModelRoute.providerPin
     ) {
       throw new HostedModelUnavailableError();
+    }
+    const interactionSpan = getActiveInteractionSpan(input.promptId);
+    if (interactionSpan) {
+      const resolvedModel = config.getModel();
+      if (resolvedModel) {
+        interactionSpan.setAttribute?.('qwen-code.model', resolvedModel);
+      }
+      const userId = config.getTelemetryUserId?.();
+      if (userId) {
+        interactionSpan.setAttribute?.('gen_ai.user.id', userId);
+      }
+      if (!input.resumeFromToolResults && !input.resumeModel && input.prompt) {
+        addAgentInputMessageAttributes(config, interactionSpan, input.prompt);
+      }
     }
     const captureChildRoute = async (prepared: LlmPreparedRequest) => {
       if (
@@ -1301,6 +1322,7 @@ async function runPreparedHostedHarnessTextTurn(
       let calls: ToolCallRequestInfo[] = [];
       let text = '';
       let finished = false;
+      let finishReason: string | undefined;
       let modelFailure = true;
       let completeAttempt:
         | Awaited<ReturnType<ManagedHookModelScope['beginMainAttempt']>>
@@ -1392,6 +1414,7 @@ async function runPreparedHostedHarnessTextTurn(
         markHostedTurn('modelStarted');
         modelOccurrence = completeAttempt?.attemptId ?? modelOccurrence;
         finished = false;
+        finishReason = undefined;
         usage.length = 0;
       };
       prepare.maxSnapshotBytes =
@@ -1412,6 +1435,9 @@ async function runPreparedHostedHarnessTextTurn(
           // already delivered content replays the request, and the RETRY
           // handling below retracts the orphaned prefix (#13319).
           retractDeliveredOutputOnRetry: true,
+          // The Turn route opened this span; without it core opens its own
+          // root and ends the route's span as cancelled.
+          interactionSpan: getActiveInteractionSpan(input.promptId),
           ...(input.prepareModel ||
           input.modelScope?.diagnosticsEnabled ||
           input.publicChildModelRoute ||
@@ -1461,6 +1487,7 @@ async function runPreparedHostedHarnessTextTurn(
                   await textDeltas?.delta(event.value);
                 } else if (event.type === LlmEventType.Finished) {
                   finished = true;
+                  finishReason = event.value?.reason;
                   const reported = event.value?.usageMetadata;
                   if (reported) {
                     const snapshot: Record<string, unknown> = { ...reported };
@@ -1474,12 +1501,14 @@ async function runPreparedHostedHarnessTextTurn(
                     usage.push(snapshot);
                   } else usage.push(null);
                 } else if (event.type === LlmEventType.Retry) {
+                  finishReason = undefined;
                   if (!event.isContinuation) {
                     await textDeltas?.retract();
                     text = '';
                   }
                 } else if (event.type === LlmEventType.ModelFallback) {
                   contextWindowSize = undefined;
+                  finishReason = undefined;
                   if (!input.prepareModel && input.modelScope) {
                     const previous = completeAttempt;
                     completeAttempt = undefined;
@@ -1564,6 +1593,7 @@ async function runPreparedHostedHarnessTextTurn(
               await textDeltas?.delta(event.value);
             } else if (event.type === LlmEventType.Finished) {
               finished = true;
+              finishReason = event.value?.reason;
               const reported = event.value?.usageMetadata;
               if (reported) {
                 const snapshot: Record<string, unknown> = { ...reported };
@@ -1578,6 +1608,7 @@ async function runPreparedHostedHarnessTextTurn(
               } else usage.push(null);
             } else if (event.type === LlmEventType.Retry) {
               calls = [];
+              finishReason = undefined;
               if (!event.isContinuation) {
                 // A restarted attempt replaces what the failed one published:
                 // retract the orphaned prefix from the durable feed before the
@@ -1587,6 +1618,7 @@ async function runPreparedHostedHarnessTextTurn(
               }
             } else if (event.type === LlmEventType.ModelFallback) {
               contextWindowSize = undefined;
+              finishReason = undefined;
               if (!input.prepareModel && input.modelScope) {
                 const previous = completeAttempt;
                 completeAttempt = undefined;
@@ -1757,12 +1789,25 @@ async function runPreparedHostedHarnessTextTurn(
           continue;
         }
       }
-      if (!input.toolTurn)
+      const recordInteractionOutput = () => {
+        const span = getActiveInteractionSpan(input.promptId);
+        if (!span) return;
+        const finalModel = config.getModel();
+        if (finalModel) {
+          span.setAttribute?.('qwen-code.model', finalModel);
+        }
+        if (!suppressDisplay && finishReason) {
+          addAgentOutputMessageAttributes(config, span, text, finishReason);
+        }
+      };
+      if (!input.toolTurn) {
+        recordInteractionOutput();
         return {
           text,
           parts: suppressDisplay ? [] : parts,
           model: config.getModel(),
         };
+      }
       const functions = parts.filter((part) => part.functionCall);
       if (functions.length !== calls.length)
         throw new Error('Hosted model call history is inconsistent.');
@@ -1772,12 +1817,14 @@ async function runPreparedHostedHarnessTextTurn(
           throw new Error('Hosted model call identity changed.');
         part.functionCall!.id = call.callId;
       }
-      if (calls.length === 0)
+      if (calls.length === 0) {
+        recordInteractionOutput();
         return {
           text,
           parts: suppressDisplay ? [] : parts,
           model: config.getModel(),
         };
+      }
       request = await input.toolTurn.execute(
         calls,
         parts,

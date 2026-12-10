@@ -52,13 +52,13 @@
 
 沿用 `packages/core/vendor/landlock-run/` 的目录与打包规范：
 
-- 源码：`packages/core/vendor/session-scan/src/qwen-session-scan.rs`
+- 源码：`packages/core/vendor/session-scan/`——现为 Cargo crate；本设计起步时的单文件 `src/qwen-session-scan.rs` 已由 #19611 拆分为 `src/*.rs` 多模块。
 - 构建脚本：`scripts/build_session_scan.mjs`
 - 预编译二进制：`packages/core/vendor/session-scan/<arch>-<platform>/qwen-session-scan[.exe]`（当前内置 `x64-linux`、`arm64-linux`、`riscv64-linux` 与 `arm64-darwin`；其余平台在 CI/发布补齐前自动走 JS 兜底轨）。
 - 打包与权限自愈：
   - `scripts/copy_bundle_assets.js` 已自动将整个 `packages/core/vendor/` 复制到 `dist/vendor/`。
   - `packages/core/scripts/postinstall.js` 与 `packages/cli/src/utils/managed-npm-update.ts` 恢复 `vendor/session-scan/*/qwen-session-scan` 的 `0o755` 执行位（macOS 同步清除 quarantine），在 `resolveSessionScanner()` 内提供懒自愈，并通过 `scripts/check-release-tarball-exec-bits.mjs` 在发布 tarball 阶段校验 `0111` 权限位。
-  - `scripts/build_session_scan.mjs` 将 `qwen-session-scan.rs` 的 sha256 通过 `QWEN_SESSION_SCAN_SOURCE_SHA256` 编入 `--source-sha256` 并用 `--remap-path-prefix` 消除本机路径；`.github/workflows/verify-session-scan-helper.yml` 在 `x64-linux`/`arm64-linux`/`riscv64-linux`（交叉编译静态 musl 并经 `qemu-riscv64` 验证）/`arm64-darwin` 四平台矩阵上重编校验 `--source-sha256` 并比对已提交与现编二进制在安全/边界夹具上的输出一致性。
+  - `scripts/build_session_scan.mjs` 将 Cargo 源码树（`Cargo.toml`、`Cargo.lock`、`src/**/*.rs`）的 sha256 通过 `QWEN_SESSION_SCAN_SOURCE_SHA256` 编入 `--source-sha256` 并用 `--remap-path-prefix` 消除本机路径；`.github/workflows/verify-session-scan-helper.yml` 在 `x64-linux`/`arm64-linux`/`riscv64-linux`（交叉编译静态 musl 并经 `qemu-riscv64` 验证）/`arm64-darwin` 四平台矩阵上重编校验 `--source-sha256` 并比对已提交与现编二进制在安全/边界夹具上的输出一致性。
 
 #### CLI 子命令与通信协议
 
@@ -91,7 +91,7 @@
   - 对每条 `"fallback"` 记录执行原 `readCatalogTranscriptFallback` / `jsonl.readLines`
 - **小目录直通阈值：** 当目录内会话文件数低于 `RUST_SCAN_MIN_FILES`（`32`）时留在进程内 JS 快路径，避免小工作区承担子进程 spawn 延迟（测试可通过 `QWEN_SESSION_SCAN_MIN_FILES` 覆盖）。
 - **紧急开关与路径覆盖：** `QWEN_DISABLE_RUST_SESSION_SCAN=1` 关闭 Rust 轨；`QWEN_SESSION_SCAN_BIN` 覆盖二进制路径。任何 spawn/退出码/JSON 校验失败均返回 `undefined` 并无缝回退 JS（对缺失或不可执行二进制缓存永久不可用状态）。
-- **瞬态失败冷却：** 按 `(resolvedBinary, subcommand, targetDir)` 维度隔离（有界 Map，上限 `256` 条），避免兄弟工作区或 `scan-project-ids` 抹掉慢目录的 `scan-catalog` 冷却。连续 `2` 次瞬态失败（`killed`/`signal`、`ENOBUFS`、`ERR_CHILD_PROCESS_STDIO_MAXBUFFER` 或 `ETIMEDOUT`）后短路回退 JS `60 s`。冷却到期后通过占用者 token 仅放行单个并发探针（防惊群，并隔离冷却前在途旧请求的完成回调）：探针成功清除状态；探针以瞬态或未分类非零错误结束则立即重入 `60 s` 冷却；同步抛错或调用方 `AbortSignal` 中止则干净释放探针位且不武装冷却。永久性启动错误清除该二进制对应的全部瞬态条目；调用方主动中止绝不计入冷却。
+- **瞬态失败冷却与外部 `SIGKILL` 熔断：** 瞬态冷却按 `(resolvedBinary, subcommand, targetDir)` 维度隔离（有界 Map，上限 `256` 条），避免兄弟工作区或 `scan-project-ids` 抹掉慢目录的 `scan-catalog` 冷却。连续 `2` 次瞬态失败（`killed`/`signal`、`ENOBUFS`、`ERR_CHILD_PROCESS_STDIO_MAXBUFFER` 或 `ETIMEDOUT`）后短路回退 JS `60 s`。冷却到期后通过占用者 token 仅放行单个并发探针（防惊群，并隔离冷却前在途旧请求的完成回调）：探针成功清除状态；探针以瞬态或未分类非零错误结束则立即重入 `60 s` 冷却；同步抛错或调用方 `AbortSignal` 中止则干净释放探针位且不武装冷却。此外，按已解析二进制维护一张有界连续计数表（上限 `256` 条、`5 min` 滑动时间窗），并通过 `recordSessionScannerOutcome` 在 `session-scanner.ts` 与四个兄弟扫描器（`session-search-scanner.ts`、`session-artifact-scanner.ts`、`usage-scanner.ts`、`pr-command-scanner.ts`）之间共享结果记录：若在 `5 min` 窗内未触发调用方中止或内部超时/协议中止的情况下连续 `2` 次以外部 `SIGKILL` 且空 stdout 退出（例如 macOS EDR / Gatekeeper 拦截 ad-hoc 签名二进制），则将该路径永久加入 `failedBinaryReasons` 并在当前进程剩余生命周期内退役（同时清理该二进制的全部瞬态条目、输出一次 debug 告警日志、所有调用方直接回退 JS，且 `inspectSessionScannerHealth()` 与 `/daemon/status` 的 `runtime.nativeScanner` 翻转为 `available: false`、`retired: true` 并附带无路径泄露的 `retiredReason`）。单次空 stdout 外部 `SIGKILL` 后，若恢复成功（含与调用方中止竞态的正常退出、或裁剪 `onLine` 回调抛错）、出现任意不符合熔断条件的失败（非 `SIGKILL` 退出、带部分 stdout 的 `SIGKILL`、内部超时、协议中止或非永久启动错误），或超出 `5 min` 时间窗，则清零连续计数。`session-scanner.ts` 路径的永久性启动错误清除该二进制对应的全部瞬态条目并记录无路径 `retiredReason`；兄弟扫描器保留各自的子命令级永久退役集合。调用方主动中止绝不计入冷却或退役。后续待办：非 `SIGKILL` 瞬态失败的指数退避或异步短超时健康探测（issue #19601 预期结果 1）留待后续跟进。
 - **取消传播：** 将 `AbortSignal` 传入 `execFile`，中止时立即终止子进程并原样抛出 `signal.reason`。
 
 ### 3. 事件驱动的 `PersistedSessionListCache`

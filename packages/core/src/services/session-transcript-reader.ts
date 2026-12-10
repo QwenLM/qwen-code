@@ -4,13 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  mergeHookExecution,
-  parseHookLifecycle,
-  summarizeHookExecutions,
-  type HookExecutionEntry,
-  type HookTurnPage,
-} from '../telemetry/hook-lifecycle-contract.js';
+import type { HookTurnPage } from '../telemetry/hook-lifecycle-contract.js';
 
 import {
   restoreSessionSources,
@@ -23,7 +17,7 @@ import * as fsp from 'node:fs/promises';
 import * as path from 'node:path';
 import { performance } from 'node:perf_hooks';
 import { getHeapStatistics } from 'node:v8';
-import type { Content, Part } from '@google/genai';
+import type { Content } from '@google/genai';
 import { Storage } from '../config/storage.js';
 import { userPromptTimestamp } from './last-user-prompt-time.js';
 import {
@@ -31,15 +25,34 @@ import {
   RustTranscriptLineTooLargeError,
 } from './session-scanner.js';
 import {
+  INDEX_CONTAINER_BASE_BYTES,
+  INDEX_ENTRY_BASE_BYTES,
+  INDEX_HINT_BASE_BYTES,
+  INDEX_MAP_ENTRY_BYTES,
+  estimatePromptScanNodeBytes,
+  estimateStringBytes,
+  finalizePromptScanActiveChain,
+  isPromptTimeSidecarEligibleForFastPath,
+  parsePromptScanEnvelope,
+  tryScanPromptTimeWithRust,
+  verifyAndExtendPromptPrefixSha256,
+  type PrefetchedPromptTimeIdentity,
+  type PromptScanNode,
+  type PromptTimeScanLimits,
+} from './session-prompt-time-scanner.js';
+import {
+  encodeSerializedPrefixChunkDigest,
   estimatePrefixHashMetadataBytes,
+  isValidPrefixChunkDigest,
   openRegularTranscriptFile,
   PREFIX_SHA256_HEX_LENGTH,
   PREFIX_SHA256_PLACEHOLDER,
   recordIndexCacheAdmissionForTest as noteAdmission,
   shouldAvoidPureJsMidstateDelta,
+  toPrefixChunkDigest,
   TranscriptDeltaHasher,
   tryRunRustTranscriptIndexPass,
-  updateHashFromRange,
+  verifyAndExtendSerializedChunkDigest,
   verifyByteIsNewline,
   verifyIncrementalBasePrefix,
   verifyPrefixSha256,
@@ -122,10 +135,13 @@ import {
   buildPromptUuidBloom,
   decodePromptUuidBloom,
   encodePromptUuidBloom,
+  isMetadataReanchorRecord,
   promptUuidBloomMayContain,
   readSessionPromptTimeSidecarAsync,
+  resolveSidecarLeaf,
   sessionPromptTimeSidecarPath,
   writeSessionPromptTimeSidecar,
+  type SessionPromptTimeChunkDigest,
   type SessionPromptTimeSidecar,
   type SessionPromptTimeUuidBloom,
 } from './session-prompt-time-sidecar.js';
@@ -137,18 +153,15 @@ import {
 import {
   aggregateTranscriptRecordFragments,
   isLifecycleUiTelemetryEvent,
-  isUserPromptSubmitContextPartText,
   isTranscriptConversationRecord,
   projectUserTranscriptForDisplay,
-  stripGeneratedAttachmentTokens,
   type TranscriptRecordInput,
-  type TranscriptRecordType,
   validateTranscriptRecord,
   walkTranscriptUuidChain,
 } from '../utils/transcript-records.js';
 import {
-  parseBranchCheckpointPayload,
-  resolveBranchPoints,
+  appendSparseBranchPointRecord,
+  resolveBranchPointsForReplayChain,
   type BranchPointRecord,
 } from './branch-points.js';
 import {
@@ -157,6 +170,7 @@ import {
   lookupPersistedTranscriptIndex,
   persistedTranscriptIndexCacheDir,
   persistedTranscriptIndexCachePath,
+  persistedTranscriptTurnProjectionCachePath,
   resetPersistedTranscriptIndexCacheConfigForTest,
   setPersistedTranscriptIndexBodyDecodeHookForTest,
   setPersistedTranscriptIndexCacheMinBytesForTest,
@@ -169,6 +183,29 @@ import {
   type PersistedTranscriptNavigationTurnHint as TranscriptNavigationTurnHint,
   type PersistedUuidIndexEntry as UuidIndexEntry,
 } from './session-transcript-index-cache.js';
+import {
+  buildCompactTurnHookProjectionFromIndex,
+  buildHookTurnAggregate,
+  clearTurnProjectionCache,
+  getCachedProjectionHookTurn,
+  getCachedTurnProjection,
+  getTurnProjectionCacheStatsForTest,
+  isAssistantPreviewCandidate,
+  managedNavigationTurns,
+  navigationKindForRecord,
+  projectNavigationDetail,
+  projectNavigationLabel,
+  putCachedTurnProjection,
+  resolveCompactTurnProjectionSnapshot,
+  setCachedProjectionHookTurn,
+  setTurnProjectionModeHookForTest,
+  writePersistedTurnHookProjection,
+  type CachedHookTurnAggregate,
+  type CompactTurnHookProjection,
+  type TurnProjectionModeEvent,
+} from './session-transcript-turn-projection.js';
+
+export { navigationKindForRecord };
 
 // `limit` counts active ChatRecords (replay uuids), not replay events: one
 // record can produce several events, and a backward page may expand past
@@ -659,13 +696,8 @@ const INDEX_CACHE_OVERSIZED_MAX_BYTES = 256 * 1024 * 1024;
 // still fail closed before exhausting a 1 GiB heap.
 export const SESSION_TRANSCRIPT_MAX_INDEX_ESTIMATE_BYTES = 512 * 1024 * 1024;
 const INDEX_CACHE_TTL_MS = 5 * 60 * 1000;
-const INDEX_ENTRY_BASE_BYTES = 256;
 const INDEX_SEGMENT_BYTES = 64;
-const INDEX_STRING_BYTES = 2;
-const INDEX_HINT_BASE_BYTES = 64;
-const INDEX_CONTAINER_BASE_BYTES = 64;
 const INDEX_CONTAINER_SLOT_BYTES = 8;
-const INDEX_MAP_ENTRY_BYTES = 48;
 const READ_CHUNK_SIZE = 64 * 1024;
 const COOPERATIVE_READ_BYTE_BUDGET = 2 * 1024 * 1024;
 const COOPERATIVE_READ_TIME_BUDGET_MS = 8;
@@ -1021,88 +1053,6 @@ class CooperativeReadScheduler {
 
 function getExpandedPageBytes(): number {
   return expandedPageBytesForTest ?? SESSION_TRANSCRIPT_MAX_EXPANDED_PAGE_BYTES;
-}
-
-function projectBranchPointParts(record: ChatRecord): Part[] {
-  return ((record.message?.parts ?? []) as unknown[]).flatMap((rawPart) => {
-    const projected: Part[] = [];
-    if (rawPart === null || typeof rawPart !== 'object') return projected;
-    const part = rawPart as Part;
-    if (part.functionCall) {
-      projected.push({
-        functionCall: {
-          ...(part.functionCall.id !== undefined
-            ? { id: part.functionCall.id }
-            : {}),
-          ...(part.functionCall.name !== undefined
-            ? { name: part.functionCall.name }
-            : {}),
-        },
-      });
-    }
-    if (part.functionResponse) {
-      projected.push({
-        functionResponse: {
-          ...(part.functionResponse.id !== undefined
-            ? { id: part.functionResponse.id }
-            : {}),
-          ...(part.functionResponse.name !== undefined
-            ? { name: part.functionResponse.name }
-            : {}),
-        },
-      });
-    }
-    if (
-      record.type === 'assistant' &&
-      part.thought !== true &&
-      typeof part.text === 'string' &&
-      part.text.trim().length > 0
-    ) {
-      projected.push({ text: 'visible' });
-    }
-    return projected;
-  });
-}
-
-function projectBranchPointRecord(record: ChatRecord): BranchPointRecord {
-  const parts = projectBranchPointParts(record);
-  const checkpointPayload =
-    record.subtype === 'branch_checkpoint'
-      ? parseBranchCheckpointPayload(record.systemPayload)
-      : undefined;
-  return {
-    uuid: record.uuid,
-    parentUuid: record.parentUuid,
-    type: record.type,
-    ...(record.subtype !== undefined ? { subtype: record.subtype } : {}),
-    ...(parts.length > 0 ? { message: { parts } } : {}),
-    ...(checkpointPayload !== undefined
-      ? { systemPayload: checkpointPayload }
-      : {}),
-  };
-}
-
-function appendBranchPointRecord(
-  records: Map<string, BranchPointRecord>,
-  record: ChatRecord,
-): void {
-  const projected = projectBranchPointRecord(record);
-  const existing = records.get(record.uuid);
-  if (!existing) {
-    records.set(record.uuid, projected);
-    return;
-  }
-  const parts = [
-    ...(existing.message?.parts ?? []),
-    ...(projected.message?.parts ?? []),
-  ];
-  // Duplicate uuids merge strictly first-wins for identity fields, matching
-  // the byUuid index and fragment aggregation, so the reader never advertises
-  // a branch marker that the first-wins fork path cannot honor.
-  records.set(record.uuid, {
-    ...existing,
-    ...(parts.length > 0 ? { message: { parts } } : {}),
-  });
 }
 
 function makeSessionTranscriptNotFoundError(
@@ -1515,155 +1465,6 @@ function normalizeMaxBytes(maxBytes: number | undefined): number | undefined {
     );
   }
   return maxBytes;
-}
-
-function navigationDisplayText(text: string, systemPayload: unknown): string {
-  const stripped = stripGeneratedAttachmentTokens(text, systemPayload);
-  return isUserPromptSubmitContextPartText(stripped) ? '' : stripped;
-}
-
-export function navigationKindForRecord(
-  record: ChatRecord,
-): SessionTranscriptNavigationTurnKind | undefined {
-  if (record.type !== 'user') return undefined;
-  if (
-    record.subtype === 'goal_runtime' ||
-    record.subtype === 'notification' ||
-    record.subtype === 'mid_turn_user_message' ||
-    record.subtype === 'agent_mention' ||
-    record.subtype === 'agent_message'
-  ) {
-    return undefined;
-  }
-  if (record.subtype === 'cron') {
-    const payload = isObjectRecord(record.systemPayload)
-      ? record.systemPayload
-      : undefined;
-    const displayText =
-      typeof payload?.['displayText'] === 'string'
-        ? navigationDisplayText(payload['displayText'], record.systemPayload)
-        : '';
-    return displayText.trim().length > 0 ? 'scheduled' : undefined;
-  }
-
-  const projection = projectUserTranscriptForDisplay(record);
-  const displayText =
-    projection.displayText === undefined
-      ? undefined
-      : navigationDisplayText(projection.displayText, record.systemPayload);
-  const hasVisibleText =
-    displayText !== undefined
-      ? displayText.trim().length > 0
-      : projection.parts.some(
-          (part) =>
-            isObjectRecord(part) &&
-            typeof part['text'] === 'string' &&
-            part['text'].trim().length > 0 &&
-            !isUserPromptSubmitContextPartText(part['text']),
-        );
-  const hasVisibleAttachment =
-    projection.parts.some((part) => {
-      if (!isObjectRecord(part) || !isObjectRecord(part['inlineData'])) {
-        return false;
-      }
-      const inlineData = part['inlineData'];
-      return (
-        typeof inlineData['data'] === 'string' &&
-        typeof inlineData['mimeType'] === 'string' &&
-        inlineData['mimeType'].startsWith('image/')
-      );
-    }) ||
-    (isObjectRecord(record.systemPayload) &&
-      Array.isArray(record.systemPayload['attachmentReferences']) &&
-      record.systemPayload['attachmentReferences'].some(
-        (reference) =>
-          isObjectRecord(reference) &&
-          (reference['type'] === 'image' || reference['type'] === 'resource') &&
-          typeof reference['attachmentId'] === 'string' &&
-          typeof reference['mimeType'] === 'string' &&
-          typeof reference['size'] === 'number',
-      ));
-  if (!hasVisibleText && !hasVisibleAttachment) return undefined;
-  return record.subtype === 'realtime_message' ? 'realtime' : 'prompt';
-}
-
-function isAssistantPreviewCandidate(record: ChatRecord): boolean {
-  return (
-    record.type === 'assistant' &&
-    (record.message?.parts ?? []).some(
-      (part) =>
-        isObjectRecord(part) &&
-        part['thought'] !== true &&
-        typeof part['text'] === 'string' &&
-        part['text'].trim().length > 0,
-    )
-  );
-}
-
-function compactPreviewText(text: string, maxCodePoints: number): string {
-  const compacted = text.replace(/\s+/gu, ' ').trim();
-  const codePoints = Array.from(compacted);
-  if (codePoints.length <= maxCodePoints) return compacted;
-  return `${codePoints.slice(0, maxCodePoints - 1).join('')}…`;
-}
-
-function projectNavigationLabel(
-  record: ChatRecord,
-  kind: SessionTranscriptNavigationTurnKind,
-): string {
-  const payload = isObjectRecord(record.systemPayload)
-    ? record.systemPayload
-    : undefined;
-  let text = '';
-  if (kind === 'scheduled') {
-    if (typeof payload?.['displayText'] === 'string') {
-      text = navigationDisplayText(
-        payload['displayText'],
-        record.systemPayload,
-      );
-    }
-  } else {
-    const projection = projectUserTranscriptForDisplay(record);
-    const projectedText =
-      projection.displayText === undefined
-        ? projection.parts
-            .flatMap((part) =>
-              isObjectRecord(part) &&
-              typeof part['text'] === 'string' &&
-              !isUserPromptSubmitContextPartText(part['text'])
-                ? [part['text']]
-                : [],
-            )
-            .join(' ')
-        : projection.displayText;
-    text = navigationDisplayText(projectedText, record.systemPayload);
-  }
-  const label = compactPreviewText(text, 160);
-  if (label.length > 0) return label;
-  return kind === 'scheduled'
-    ? 'Scheduled prompt'
-    : kind === 'realtime'
-      ? 'Realtime message'
-      : 'Prompt';
-}
-
-function projectNavigationDetail(record: ChatRecord): string | undefined {
-  const detail = compactPreviewText(
-    stripGeneratedAttachmentTokens(
-      (record.message?.parts ?? [])
-        .flatMap((part) =>
-          isObjectRecord(part) &&
-          part['thought'] !== true &&
-          typeof part['text'] === 'string'
-            ? [part['text']]
-            : [],
-        )
-        .join(' '),
-      record.systemPayload,
-    ),
-    240,
-  );
-  return detail.length > 0 ? detail : undefined;
 }
 
 function recordSegmentBytes(index: TranscriptIndex, uuid: string): number {
@@ -2108,12 +1909,6 @@ export function getSessionTranscriptMaxLineBytes(): number {
 
 function getMaxAllReplayBytes(): number {
   return maxAllReplayBytesForTest ?? SESSION_TRANSCRIPT_MAX_ALL_REPLAY_BYTES;
-}
-
-function estimateStringBytes(value: unknown): number {
-  return typeof value === 'string' && value.length > 0
-    ? value.length * INDEX_STRING_BYTES
-    : 0;
 }
 
 function estimatePhysicalRecordHintBytes(record: PhysicalRecordHint): number {
@@ -2619,7 +2414,11 @@ function findExtendableBaseIndex(
       continue;
     }
     const state = incrementalIndexStates.get(candidate);
-    if (!state || !state.endsWithNewline || !state.prefixSha256) {
+    if (
+      !state ||
+      !state.endsWithNewline ||
+      (!state.prefixSha256 && !state.chunkState && !state.chunkDigest)
+    ) {
       continue;
     }
     if (!best || candidate.snapshotSize > best.index.snapshotSize) {
@@ -2819,6 +2618,49 @@ async function readSegmentRecords(
     throw new SessionTranscriptSnapshotUnavailableError(anomalySessionId);
   }
   return [record];
+}
+
+async function forEachAggregatedRecordFromSegments(
+  filePath: string,
+  items: ReadonlyArray<{ uuid: string; segments: readonly RecordSegment[] }>,
+  onRecord: (record: ChatRecord) => void | Promise<void>,
+  signal?: AbortSignal,
+): Promise<void> {
+  signal?.throwIfAborted();
+  const handle = await openRegularTranscriptFile(filePath, signal);
+  if (!handle) {
+    throw new SessionTranscriptSnapshotUnavailableError(
+      path.basename(filePath, '.jsonl'),
+    );
+  }
+  const scheduler = new CooperativeReadScheduler();
+  const lineCache: { value?: CachedPhysicalLine } = {};
+  try {
+    for (const item of items) {
+      signal?.throwIfAborted();
+      const physicalRecords: ChatRecord[] = [];
+      for (const segment of item.segments) {
+        physicalRecords.push(
+          ...(await readSegmentRecords(
+            handle,
+            filePath,
+            segment,
+            item.uuid,
+            lineCache,
+          )),
+        );
+      }
+      if (physicalRecords.length > 0) {
+        await onRecord(aggregateTranscriptRecordFragments(physicalRecords));
+      }
+      await scheduler.afterUnit(
+        item.segments.reduce((total, segment) => total + segment.length, 0),
+        signal,
+      );
+    }
+  } finally {
+    await handle.close().catch(() => {});
+  }
 }
 
 async function forEachAggregatedRecord(
@@ -3115,7 +2957,15 @@ async function buildIndex(params: {
       params.base.index.snapshotSize < snapshotSize
     ) {
       const expectedBaseSha256 = params.base.state.prefixSha256;
-      if (expectedBaseSha256.length === PREFIX_SHA256_HEX_LENGTH) {
+      const baseChunkDigest =
+        params.base.state.chunkState ?? params.base.state.chunkDigest;
+      if (
+        expectedBaseSha256.length === PREFIX_SHA256_HEX_LENGTH ||
+        isValidPrefixChunkDigest(
+          baseChunkDigest,
+          params.base.index.snapshotSize,
+        )
+      ) {
         const verifyScheduler = new CooperativeReadScheduler();
         const deltaBytes = snapshotSize - params.base.index.snapshotSize;
         verifiedBase = await verifyIncrementalBasePrefix({
@@ -3124,6 +2974,7 @@ async function buildIndex(params: {
           expectedSha256: expectedBaseSha256,
           linearMidstate: params.base.state.linearMidstate,
           chunkState: params.base.state.chunkState,
+          chunkDigest: params.base.state.chunkDigest,
           preferMidstate: deltaBytes >= getRustTranscriptIndexMinBytes(),
           signal,
           afterChunk: (bytes, s) => verifyScheduler.afterUnit(bytes, s),
@@ -3212,15 +3063,16 @@ async function buildIndex(params: {
           acc.firstRecordUuid = record.uuid;
           acc.firstRecordTimestamp = record.timestamp;
         }
+        const existing = acc.byUuid.get(record.uuid);
         if (isTranscriptConversationRecord(record)) {
-          appendBranchPointRecord(
+          appendSparseBranchPointRecord(
             acc.branchPointRecords,
             record as unknown as ChatRecord,
+            existing,
           );
           if (record.timestamp) acc.startTime ??= record.timestamp;
           acc.leafUuid = record.uuid;
         }
-        const existing = acc.byUuid.get(record.uuid);
         const physicalHint: PhysicalRecordHint = {
           uuid: record.uuid,
           parentUuid: record.parentUuid,
@@ -3404,6 +3256,12 @@ async function buildIndex(params: {
     if (!finalizedHash) {
       let jsVerifiedBase = verifiedBase;
       const deltaBytes = snapshotSize - scanStartOffset;
+      // Only midstate bases take this recovery. A chunk_only base is deliberately
+      // left on the incremental path: resetting it would drop its chunkState, so
+      // the persisted state would carry a linear SHA only and every later append
+      // would lose the parallel chunk-root verify for good. On scanner-less hosts
+      // a large delta therefore still hashes in pure JS — a known cost, bounded by
+      // shouldAvoidPureJsMidstateDelta, not a silent permanent downgrade.
       if (
         usedBase &&
         jsVerifiedBase?.kind === 'midstate' &&
@@ -3411,7 +3269,17 @@ async function buildIndex(params: {
       ) {
         // Mirror the base-side pure-JS size guard when the delta is both above
         // the cap and large enough relative to the base (delta*16 >= base) that
-        // re-verifying the base on native OpenSSL beats pure-JS double hashing.
+        // hashing natively beats pure-JS double hashing.
+        const resetToFull = (outcome: string): void => {
+          debugLogger.debug(
+            `index build large-delta native re-verify session=${sessionId} baseBytes=${scanStartOffset} deltaBytes=${deltaBytes} outcome=${outcome}`,
+          );
+          usedBase = undefined;
+          scanStartOffset = 0;
+          lastByte = -1;
+          acc = createScanAccumulators();
+          jsVerifiedBase = undefined;
+        };
         const reverifyScheduler = new CooperativeReadScheduler();
         const nativeHash = await verifyPrefixSha256(
           filePath,
@@ -3426,14 +3294,7 @@ async function buildIndex(params: {
           );
           jsVerifiedBase = { kind: 'legacy', hash: nativeHash };
         } else {
-          debugLogger.debug(
-            `index build large-delta native re-verify session=${sessionId} baseBytes=${scanStartOffset} deltaBytes=${deltaBytes} outcome=reset_to_full`,
-          );
-          usedBase = undefined;
-          scanStartOffset = 0;
-          lastByte = -1;
-          acc = createScanAccumulators();
-          jsVerifiedBase = undefined;
+          resetToFull('reset_to_full');
         }
       }
       const deltaHasher = new TranscriptDeltaHasher(jsVerifiedBase);
@@ -3586,15 +3447,10 @@ async function buildIndex(params: {
       );
     }
 
-    const branchPointsByAssistantUuid = new Map(
-      [
-        ...resolveBranchPoints(
-          replayUuids.flatMap((uuid) => {
-            const record = branchPointRecords.get(uuid);
-            return record ? [record] : [];
-          }),
-        ).values(),
-      ].map((point) => [point.assistantRecordUuid, point.checkpointUuid]),
+    const branchPointsByAssistantUuid = resolveBranchPointsForReplayChain(
+      replayUuids,
+      byUuid,
+      branchPointRecords,
     );
 
     debugLogger.debug(
@@ -3642,6 +3498,9 @@ async function buildIndex(params: {
       prefixSha256: finalizedHash.prefixSha256,
       linearMidstate: finalizedHash.linearMidstate,
       chunkState: finalizedHash.chunkState,
+      ...(finalizedHash.chunkState
+        ? { chunkDigest: toPrefixChunkDigest(finalizedHash.chunkState) }
+        : {}),
       endsWithNewline: lastByte === 0x0a,
     };
     pendingIncrementalIndexStates.set(builtIndex, incrementalState);
@@ -3959,6 +3818,17 @@ async function getCachedIndex(params: {
           incrementalState: incrementalForPersist,
           estimatedIndexBytes: estimateIndexCacheBytes(value),
         });
+        if (!indexHasManagedHeader(value)) {
+          const projection = buildCompactTurnHookProjectionFromIndex(
+            value,
+            incrementalForPersist,
+          );
+          putCachedTurnProjection(projection);
+          await writePersistedTurnHookProjection({
+            runtimeBaseDir: params.runtimeBaseDir!,
+            projection,
+          });
+        }
       }
       return value;
     } catch (error) {
@@ -4310,60 +4180,6 @@ function managedReplayPage(
 }
 
 /**
- * Derives navigation turns from projected records.
- *
- * The physical log of a Managed session holds only wrapper records, which carry
- * no navigation kind, so deriving turns from the index would report a session
- * with history as having no turns at all. The rules mirror the index builder's:
- * the projection is the replay, so a record's position in it is its replay
- * position.
- */
-function managedNavigationTurns(
-  records: readonly ChatRecord[],
-): TranscriptNavigationTurnHint[] {
-  const turns: TranscriptNavigationTurnHint[] = [];
-  let currentPromptTurn: TranscriptNavigationTurnHint | undefined;
-  let currentRealtimeTurn: TranscriptNavigationTurnHint | undefined;
-  for (const [position, record] of records.entries()) {
-    const navigationKind = navigationKindForRecord(record);
-    if (navigationKind) {
-      const turn: TranscriptNavigationTurnHint = {
-        turnId: record.uuid,
-        replayPosition: position,
-        kind: navigationKind,
-        ...(typeof record.daemonPromptId === 'string' && record.daemonPromptId
-          ? { promptId: record.daemonPromptId }
-          : {}),
-      };
-      turns.push(turn);
-      if (navigationKind === 'realtime') {
-        currentRealtimeTurn = turn;
-      } else {
-        currentPromptTurn = turn;
-        currentRealtimeTurn = undefined;
-      }
-      continue;
-    }
-    if (isAssistantPreviewCandidate(record)) {
-      const targetTurn =
-        record.subtype === 'realtime_message'
-          ? currentRealtimeTurn
-          : currentPromptTurn;
-      if (targetTurn) targetTurn.finalAssistantRecordId = record.uuid;
-    }
-    if (
-      record.subtype === 'turn_result' &&
-      isTurnResultRecordPayload(record.systemPayload) &&
-      currentPromptTurn
-    ) {
-      currentPromptTurn.promptId ??= record.systemPayload.promptId;
-      currentPromptTurn = undefined;
-    }
-  }
-  return turns;
-}
-
-/**
  * Projections of the snapshots the index cache still holds.
  *
  * Weakly keyed so it inherits that cache's invalidation exactly: a new file
@@ -4463,9 +4279,10 @@ function managedPageIndex(
         fragmentIndex: 0,
       },
     ]);
+    const existing = byUuid.get(record.uuid);
     byUuid.set(record.uuid, entry);
     projectedRecords.set(record.uuid, record);
-    appendBranchPointRecord(branchPointRecords, record);
+    appendSparseBranchPointRecord(branchPointRecords, record, existing);
     if (entry.type === 'system' && entry.subtype === 'goal_state') {
       goalStatePositions.push(position);
     }
@@ -4488,42 +4305,13 @@ function managedPageIndex(
     // never reports a hole the way a broken physical chain does.
     gaps: [],
     byUuid,
-    branchPointsByAssistantUuid: new Map(
-      [
-        ...resolveBranchPoints(
-          replayUuids.flatMap((uuid) => {
-            const record = branchPointRecords.get(uuid);
-            return record ? [record] : [];
-          }),
-        ).values(),
-      ].map((point) => [point.assistantRecordUuid, point.checkpointUuid]),
+    branchPointsByAssistantUuid: resolveBranchPointsForReplayChain(
+      replayUuids,
+      byUuid,
+      branchPointRecords,
     ),
     projectedRecords,
   };
-}
-
-const PROMPT_SCAN_RECORD_TYPES = new Set<TranscriptRecordType>([
-  'user',
-  'assistant',
-  'tool_result',
-  'system',
-]);
-
-interface PromptScanEnvelope {
-  uuid: string;
-  parentUuid: string | null;
-  sessionId: string;
-  type: TranscriptRecordType;
-  subtype?: string;
-  cwd?: string;
-  lastUserPromptAt?: string;
-}
-
-interface PromptScanNode {
-  parentUuid: string | null;
-  conversation: boolean;
-  metadataReanchor?: boolean;
-  lastUserPromptAt?: string;
 }
 
 interface PromptTimeResolution {
@@ -4531,87 +4319,13 @@ interface PromptTimeResolution {
   leafUuid?: string;
   anchorLeafUuid?: string;
   prefixSha256?: string;
+  prefixChunkDigest?: SessionPromptTimeChunkDigest;
   prefixUuidBloom?: SessionPromptTimeUuidBloom;
   managed?: boolean;
   shouldPersistSidecar: boolean;
 }
 
 const MAX_PROMPT_TAIL_EXTENSION_RECORDS = 10_000;
-
-function parsePromptScanEnvelope(
-  value: unknown,
-): PromptScanEnvelope | undefined {
-  if (!isObjectRecord(value)) return undefined;
-  const uuid = value['uuid'];
-  const parentUuid = value['parentUuid'];
-  const sessionId = value['sessionId'];
-  const type = value['type'];
-  if (
-    typeof uuid !== 'string' ||
-    uuid.length === 0 ||
-    (typeof parentUuid !== 'string' && parentUuid !== null) ||
-    typeof sessionId !== 'string' ||
-    sessionId.length === 0 ||
-    typeof type !== 'string' ||
-    !PROMPT_SCAN_RECORD_TYPES.has(type as TranscriptRecordType)
-  ) {
-    return undefined;
-  }
-  const subtype =
-    typeof value['subtype'] === 'string' ? value['subtype'] : undefined;
-  const cwd = typeof value['cwd'] === 'string' ? value['cwd'] : undefined;
-  let lastUserPromptAt: string | undefined;
-  if (type === 'user') {
-    const rawTimestamp = value['timestamp'];
-    const validTimestamp =
-      typeof rawTimestamp === 'string' &&
-      Number.isFinite(new Date(rawTimestamp).getTime())
-        ? rawTimestamp
-        : undefined;
-    lastUserPromptAt = userPromptTimestamp({
-      type: 'user',
-      subtype,
-      timestamp: validTimestamp,
-      forkedFrom: value['forkedFrom'],
-      agentId: value['agentId'],
-      isSidechain: value['isSidechain'],
-      provenance: value['provenance'],
-    } as ChatRecord);
-  }
-  return {
-    uuid,
-    parentUuid,
-    sessionId,
-    type: type as TranscriptRecordType,
-    ...(subtype !== undefined ? { subtype } : {}),
-    ...(cwd !== undefined ? { cwd } : {}),
-    ...(lastUserPromptAt !== undefined ? { lastUserPromptAt } : {}),
-  };
-}
-
-function estimatePromptScanNodeBytes(
-  uuid: string,
-  node: PromptScanNode,
-): number {
-  return (
-    INDEX_ENTRY_BASE_BYTES +
-    INDEX_HINT_BASE_BYTES * 2 +
-    INDEX_MAP_ENTRY_BYTES +
-    estimateStringBytes(uuid) * 2 +
-    estimateStringBytes(node.parentUuid) +
-    estimateStringBytes(node.lastUserPromptAt)
-  );
-}
-
-function isMetadataReanchorRecord(
-  envelope: Pick<PromptScanEnvelope, 'type' | 'subtype'>,
-): boolean {
-  return (
-    envelope.type === 'system' &&
-    (envelope.subtype === 'custom_title' ||
-      envelope.subtype === 'session_source')
-  );
-}
 
 function promptTimeFromProjectedRecords(
   records: readonly ChatRecord[],
@@ -4637,31 +4351,6 @@ function promptTimeFromProjectedRecords(
     if (ts !== undefined) return ts;
   }
   return undefined;
-}
-
-function resolveSidecarLeaf(
-  leafUuid: string,
-  lookup: (uuid: string) =>
-    | {
-        parentUuid: string | null;
-        conversation: boolean;
-        metadataReanchor: boolean;
-      }
-    | undefined,
-): { leafUuid: string; anchorLeafUuid?: string } {
-  let baseLeafUuid = leafUuid;
-  const seen = new Set<string>();
-  while (!seen.has(baseLeafUuid)) {
-    seen.add(baseLeafUuid);
-    const node = lookup(baseLeafUuid);
-    if (!node?.metadataReanchor || node.parentUuid === null) break;
-    const parentNode = lookup(node.parentUuid);
-    if (!parentNode || !parentNode.conversation) break;
-    baseLeafUuid = node.parentUuid;
-  }
-  return baseLeafUuid !== leafUuid
-    ? { leafUuid: baseLeafUuid, anchorLeafUuid: leafUuid }
-    : { leafUuid: baseLeafUuid };
 }
 
 export interface SessionTranscriptReaderOptions {
@@ -4755,6 +4444,7 @@ export class SessionTranscriptReader {
       anchorLeafUuid?: string;
       firstRecordOwner: { sessionId: string; cwd: string };
       prefixSha256?: string;
+      prefixChunkDigest?: SessionPromptTimeChunkDigest;
       prefixUuidBloom?: SessionPromptTimeUuidBloom;
     };
     signal: AbortSignal;
@@ -4769,12 +4459,11 @@ export class SessionTranscriptReader {
       signal,
     } = params;
     // Require both a prefix UUID Bloom filter (zero false negatives against
-    // duplicate UUIDs) and a full-prefix SHA-256 digest (rejects any in-place
-    // prefix edit before appending).
+    // duplicate UUIDs) and a prefix integrity digest (SHA-256 or chunk digest).
     const bloom = sidecar.prefixUuidBloom
       ? decodePromptUuidBloom(sidecar.prefixUuidBloom)
       : undefined;
-    if (!bloom || !sidecar.prefixSha256) {
+    if (!bloom || (!sidecar.prefixSha256 && !sidecar.prefixChunkDigest)) {
       return undefined;
     }
     let linear = true;
@@ -4795,6 +4484,7 @@ export class SessionTranscriptReader {
     let tailChunks: Buffer[] | undefined = [];
     let tailBufferedBytes = 0;
     let nextPrefixSha256: string | undefined;
+    let nextPrefixChunkDigest: SessionPromptTimeChunkDigest | undefined;
 
     const releaseBuild = await transcriptBuildSemaphore.acquire(signal);
     try {
@@ -4894,32 +4584,36 @@ export class SessionTranscriptReader {
       // the prefix.
       const hashScheduler = new CooperativeReadScheduler();
       const afterHashUnit = hashScheduler.afterUnit.bind(hashScheduler);
-      const prefixHash = await verifyPrefixSha256(
-        filePath,
-        sidecar.snapshotSize,
-        sidecar.prefixSha256,
-        signal,
-        afterHashUnit,
-      );
-      if (!prefixHash) {
-        return undefined;
-      }
-      if (tailChunks !== undefined) {
-        for (const chunk of tailChunks) {
-          prefixHash.update(chunk);
-        }
-        nextPrefixSha256 = prefixHash.digest('hex');
-      } else if (
-        await updateHashFromRange(
+      if (sidecar.prefixSha256) {
+        const verified = await verifyAndExtendPromptPrefixSha256({
           filePath,
-          sidecar.snapshotSize,
+          prefixSize: sidecar.snapshotSize,
           snapshotSize,
-          prefixHash,
+          expectedSha256: sidecar.prefixSha256,
+          tailChunks,
+          tailBufferedBytes,
           signal,
           afterHashUnit,
-        )
-      ) {
-        nextPrefixSha256 = prefixHash.digest('hex');
+        });
+        if (!verified.matched) {
+          return undefined;
+        }
+        nextPrefixSha256 = verified.nextPrefixSha256;
+      } else if (sidecar.prefixChunkDigest) {
+        nextPrefixChunkDigest = await verifyAndExtendSerializedChunkDigest({
+          filePath,
+          baseSize: sidecar.snapshotSize,
+          snapshotSize,
+          serialized: sidecar.prefixChunkDigest,
+          tailChunks,
+          signal,
+          afterChunk: afterHashUnit,
+        });
+        if (!nextPrefixChunkDigest) {
+          return undefined;
+        }
+      } else {
+        return undefined;
       }
     } catch (error) {
       if (isFileMissingError(error)) {
@@ -4959,6 +4653,9 @@ export class SessionTranscriptReader {
       ...(nextPrefixSha256 !== undefined
         ? { prefixSha256: nextPrefixSha256 }
         : {}),
+      ...(nextPrefixChunkDigest !== undefined
+        ? { prefixChunkDigest: nextPrefixChunkDigest }
+        : {}),
       ...(nextBloom !== undefined ? { prefixUuidBloom: nextBloom } : {}),
       managed: false,
       shouldPersistSidecar: true,
@@ -4988,161 +4685,226 @@ export class SessionTranscriptReader {
       maxIndexBuildBytes,
       transientHeapPressure,
     } = computeIndexHeapBudgets();
+    const maxLineBytes = getSessionTranscriptMaxLineBytes();
 
-    let estimatedBytes =
-      INDEX_ENTRY_BASE_BYTES +
-      INDEX_CONTAINER_BASE_BYTES * 2 +
-      estimateStringBytes(filePath);
-    const nodes = new Map<string, PromptScanNode>();
-    let recordCount = 0;
     let leafUuid: string | undefined;
+    let anchorLeafUuid: string | undefined;
     let firstRecordOwner: Pick<ChatRecord, 'sessionId' | 'cwd'> | undefined;
     let hasManagedHeader = false;
-    let sessionIdMismatch = false;
     let timestamp: string | undefined;
-    const prefixHash = crypto.createHash('sha256');
+    let prefixSha256: string | undefined;
+    let prefixUuidBloom: SessionPromptTimeUuidBloom | undefined;
 
     const releaseBuild = await transcriptBuildSemaphore.acquire(signal);
     try {
       signal.throwIfAborted();
-      try {
-        await forEachLineInSnapshot(
+      const rustResult = await tryScanPromptTimeWithRust({
+        filePath,
+        expectedSessionId: sessionId,
+        snapshotSize,
+        dev: fileIdentity.dev,
+        ino: fileIdentity.ino,
+        lastUpdated,
+        maxLineBytes,
+        maxIndexBuildBytes,
+        signal,
+      });
+      signal.throwIfAborted();
+      if (rustResult) {
+        if (rustResult.status === 'line_too_large') {
+          throw new SessionTranscriptPageTooLargeError(
+            sessionId,
+            rustResult.measuredBytes,
+            maxLineBytes,
+          );
+        }
+        if (rustResult.status === 'index_too_large') {
+          const retryable =
+            transientHeapPressure &&
+            rustResult.measuredBytes <= maxIndexEstimateBytes;
+          throw new SessionTranscriptTooLargeError(
+            sessionId,
+            snapshotSize,
+            maxIndexBuildBytes,
+            {
+              dimension: 'index',
+              measuredBytes: rustResult.measuredBytes,
+              ...(retryable ? { retryable: true } : {}),
+            },
+          );
+        }
+        if (rustResult.status === 'session_mismatch') {
+          throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+        }
+        if (rustResult.status === 'empty') {
+          throw new EmptySessionTranscriptError(sessionId);
+        }
+        readStreamBytesHookForTest?.({
           filePath,
-          snapshotSize,
-          sessionId,
-          (line) => {
-            const text = line.toString('utf8').trim();
-            if (text.length === 0) return;
-            const parsed = jsonl.parseLineTolerantWithIntegrity<unknown>(
-              text,
-              filePath,
-            );
-            for (const value of parsed.records) {
-              const envelope = parsePromptScanEnvelope(value);
-              if (!envelope) continue;
-              recordCount += 1;
-              if (firstRecordOwner === undefined) {
-                firstRecordOwner = {
-                  sessionId: envelope.sessionId,
-                  cwd: envelope.cwd as string,
-                };
-              }
-              if (envelope.sessionId !== sessionId) {
-                sessionIdMismatch = true;
-              }
-              if (envelope.subtype === MANAGED_SESSION_HEADER_SUBTYPE) {
-                hasManagedHeader = true;
-              }
-              const conversation = isTranscriptConversationRecord(envelope);
-              const metadataReanchor = isMetadataReanchorRecord(envelope);
-              if (conversation) {
-                leafUuid = envelope.uuid;
-              }
-              if (!nodes.has(envelope.uuid)) {
-                const node: PromptScanNode = {
-                  parentUuid: envelope.parentUuid,
-                  conversation,
-                  ...(metadataReanchor ? { metadataReanchor: true } : {}),
-                  ...(envelope.lastUserPromptAt !== undefined
-                    ? { lastUserPromptAt: envelope.lastUserPromptAt }
-                    : {}),
-                };
-                nodes.set(envelope.uuid, node);
-                estimatedBytes += estimatePromptScanNodeBytes(
-                  envelope.uuid,
-                  node,
-                );
-              }
-              if (estimatedBytes > maxIndexBuildBytes) {
-                const retryable =
-                  transientHeapPressure &&
-                  estimatedBytes <= maxIndexEstimateBytes;
-                throw new SessionTranscriptTooLargeError(
-                  sessionId,
-                  snapshotSize,
-                  maxIndexBuildBytes,
-                  {
-                    dimension: 'index',
-                    measuredBytes: estimatedBytes,
-                    ...(retryable ? { retryable: true } : {}),
-                  },
-                );
-              }
-              if ((recordCount & 1023) === 1) {
-                const heapGrowth =
-                  process.memoryUsage().heapUsed - buildHeapUsedStart;
-                if (heapGrowth > maxHeapGrowthBytes) {
+          startOffset: 0,
+          bytesRead: snapshotSize,
+        });
+        if (rustResult.status === 'managed') {
+          hasManagedHeader = true;
+          leafUuid = rustResult.leafUuid;
+          firstRecordOwner = rustResult.firstRecordOwner;
+          signal.throwIfAborted();
+          timestamp = await this.readManagedPromptTime(
+            sessionId,
+            filePath,
+            snapshotSize,
+            signal,
+          );
+        } else if (rustResult.status === 'ok') {
+          timestamp = rustResult.lastUserPromptAt;
+          leafUuid = rustResult.leafUuid;
+          anchorLeafUuid = rustResult.anchorLeafUuid;
+          firstRecordOwner = rustResult.firstRecordOwner;
+          prefixSha256 = rustResult.prefixSha256;
+          prefixUuidBloom = rustResult.prefixUuidBloom;
+        }
+      } else {
+        let estimatedBytes =
+          INDEX_ENTRY_BASE_BYTES +
+          INDEX_CONTAINER_BASE_BYTES * 2 +
+          estimateStringBytes(filePath);
+        const nodes = new Map<string, PromptScanNode>();
+        let recordCount = 0;
+        let sessionIdMismatch = false;
+        const prefixHash = crypto.createHash('sha256');
+        try {
+          await forEachLineInSnapshot(
+            filePath,
+            snapshotSize,
+            sessionId,
+            (line) => {
+              const text = line.toString('utf8').trim();
+              if (text.length === 0) return;
+              const parsed = jsonl.parseLineTolerantWithIntegrity<unknown>(
+                text,
+                filePath,
+              );
+              for (const value of parsed.records) {
+                const envelope = parsePromptScanEnvelope(value);
+                if (!envelope) continue;
+                recordCount += 1;
+                if (firstRecordOwner === undefined) {
+                  firstRecordOwner = {
+                    sessionId: envelope.sessionId,
+                    cwd: envelope.cwd as string,
+                  };
+                }
+                if (envelope.sessionId !== sessionId) {
+                  sessionIdMismatch = true;
+                }
+                if (envelope.subtype === MANAGED_SESSION_HEADER_SUBTYPE) {
+                  hasManagedHeader = true;
+                }
+                const conversation = isTranscriptConversationRecord(envelope);
+                const metadataReanchor = isMetadataReanchorRecord(envelope);
+                if (conversation) {
+                  leafUuid = envelope.uuid;
+                }
+                if (!nodes.has(envelope.uuid)) {
+                  const node: PromptScanNode = {
+                    parentUuid: envelope.parentUuid,
+                    conversation,
+                    ...(metadataReanchor ? { metadataReanchor: true } : {}),
+                    ...(envelope.lastUserPromptAt !== undefined
+                      ? { lastUserPromptAt: envelope.lastUserPromptAt }
+                      : {}),
+                  };
+                  nodes.set(envelope.uuid, node);
+                  estimatedBytes += estimatePromptScanNodeBytes(
+                    envelope.uuid,
+                    node,
+                  );
+                }
+                if (estimatedBytes > maxIndexBuildBytes) {
+                  const retryable =
+                    transientHeapPressure &&
+                    estimatedBytes <= maxIndexEstimateBytes;
                   throw new SessionTranscriptTooLargeError(
                     sessionId,
                     snapshotSize,
-                    maxHeapGrowthBytes,
+                    maxIndexBuildBytes,
                     {
                       dimension: 'index',
-                      measuredBytes: heapGrowth,
-                      retryable: true,
+                      measuredBytes: estimatedBytes,
+                      ...(retryable ? { retryable: true } : {}),
                     },
                   );
                 }
+                if ((recordCount & 1023) === 1) {
+                  const heapGrowth =
+                    process.memoryUsage().heapUsed - buildHeapUsedStart;
+                  if (heapGrowth > maxHeapGrowthBytes) {
+                    throw new SessionTranscriptTooLargeError(
+                      sessionId,
+                      snapshotSize,
+                      maxHeapGrowthBytes,
+                      {
+                        dimension: 'index',
+                        measuredBytes: heapGrowth,
+                        retryable: true,
+                      },
+                    );
+                  }
+                }
               }
-            }
-          },
-          {
-            signal,
-            onRawChunk: (chunk) => {
-              if (chunk.length > 0) prefixHash.update(chunk);
             },
-          },
-        );
-      } catch (error) {
-        if (isFileMissingError(error)) {
+            {
+              signal,
+              onRawChunk: (chunk) => {
+                if (chunk.length > 0) prefixHash.update(chunk);
+              },
+            },
+          );
+        } catch (error) {
+          if (isFileMissingError(error)) {
+            throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+          }
+          throw error;
+        }
+
+        if (sessionIdMismatch) {
           throw new SessionTranscriptSnapshotUnavailableError(sessionId);
         }
-        throw error;
-      }
-
-      if (sessionIdMismatch) {
-        throw new SessionTranscriptSnapshotUnavailableError(sessionId);
-      }
-      if (!leafUuid || !firstRecordOwner) {
-        throw new EmptySessionTranscriptError(sessionId);
-      }
-
-      if (hasManagedHeader) {
-        signal.throwIfAborted();
-        timestamp = await this.readManagedPromptTime(
-          sessionId,
-          filePath,
-          snapshotSize,
-          signal,
-        );
-      } else {
-        const visited = new Set<string>();
-        let currentUuid: string | null = leafUuid;
-        while (currentUuid !== null && !visited.has(currentUuid)) {
-          visited.add(currentUuid);
-          const node = nodes.get(currentUuid);
-          if (!node || !node.conversation) break;
-          if (node.lastUserPromptAt !== undefined) {
-            timestamp = node.lastUserPromptAt;
-            break;
-          }
-          currentUuid = node.parentUuid;
+        if (!leafUuid || !firstRecordOwner) {
+          throw new EmptySessionTranscriptError(sessionId);
         }
-      }
 
-      const finalHeapGrowth =
-        process.memoryUsage().heapUsed - buildHeapUsedStart;
-      if (finalHeapGrowth > maxHeapGrowthBytes) {
-        throw new SessionTranscriptTooLargeError(
-          sessionId,
-          snapshotSize,
-          maxHeapGrowthBytes,
-          {
-            dimension: 'index',
-            measuredBytes: finalHeapGrowth,
-            retryable: true,
-          },
-        );
+        if (hasManagedHeader) {
+          signal.throwIfAborted();
+          timestamp = await this.readManagedPromptTime(
+            sessionId,
+            filePath,
+            snapshotSize,
+            signal,
+          );
+        } else {
+          const finalized = finalizePromptScanActiveChain(nodes, leafUuid);
+          timestamp = finalized.timestamp;
+          leafUuid = finalized.leafUuid;
+          anchorLeafUuid = finalized.anchorLeafUuid;
+          prefixUuidBloom = finalized.prefixUuidBloom;
+          prefixSha256 = prefixHash.digest('hex');
+        }
+
+        const finalHeapGrowth =
+          process.memoryUsage().heapUsed - buildHeapUsedStart;
+        if (finalHeapGrowth > maxHeapGrowthBytes) {
+          throw new SessionTranscriptTooLargeError(
+            sessionId,
+            snapshotSize,
+            maxHeapGrowthBytes,
+            {
+              dimension: 'index',
+              measuredBytes: finalHeapGrowth,
+              retryable: true,
+            },
+          );
+        }
       }
     } finally {
       releaseBuild();
@@ -5166,33 +4928,13 @@ export class SessionTranscriptReader {
     ) {
       throw new SessionTranscriptSnapshotUnavailableError(sessionId);
     }
-    const prefixUuidBloom = hasManagedHeader
-      ? undefined
-      : buildPromptUuidBloom(nodes.keys(), nodes.size);
-    const prefixSha256 = hasManagedHeader
-      ? undefined
-      : prefixHash.digest('hex');
-    const resolvedLeaf = hasManagedHeader
-      ? { leafUuid }
-      : resolveSidecarLeaf(leafUuid, (uuid) => {
-          const node = nodes.get(uuid);
-          return node
-            ? {
-                parentUuid: node.parentUuid,
-                conversation: node.conversation,
-                metadataReanchor: node.metadataReanchor === true,
-              }
-            : undefined;
-        });
     return {
       snapshot: {
         lastUserPromptAt: timestamp,
-        firstRecordOwner,
+        firstRecordOwner: firstRecordOwner!,
       },
-      leafUuid: resolvedLeaf.leafUuid,
-      ...(resolvedLeaf.anchorLeafUuid !== undefined
-        ? { anchorLeafUuid: resolvedLeaf.anchorLeafUuid }
-        : {}),
+      leafUuid: leafUuid!,
+      ...(anchorLeafUuid !== undefined ? { anchorLeafUuid } : {}),
       ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
       ...(prefixUuidBloom !== undefined ? { prefixUuidBloom } : {}),
       managed: hasManagedHeader,
@@ -5268,6 +5010,14 @@ export class SessionTranscriptReader {
         resolvedPrefixSha256.length === PREFIX_SHA256_HEX_LENGTH
           ? resolvedPrefixSha256
           : undefined;
+      const prefixChunkDigest =
+        managed || prefixSha256 !== undefined
+          ? undefined
+          : encodeSerializedPrefixChunkDigest(
+              indexIncrementalState?.chunkState ??
+                indexIncrementalState?.chunkDigest,
+              snapshotSize,
+            );
       const prefixUuidBloom = managed
         ? undefined
         : buildPromptUuidBloom(index.byUuid.keys(), index.byUuid.size);
@@ -5302,10 +5052,14 @@ export class SessionTranscriptReader {
           ? { anchorLeafUuid: resolvedLeaf.anchorLeafUuid }
           : {}),
         ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
+        ...(prefixChunkDigest !== undefined ? { prefixChunkDigest } : {}),
         ...(prefixUuidBloom !== undefined ? { prefixUuidBloom } : {}),
         managed,
         shouldPersistSidecar:
-          managed || !indexIncrementalState || prefixSha256 !== undefined,
+          managed ||
+          !indexIncrementalState ||
+          prefixSha256 !== undefined ||
+          prefixChunkDigest !== undefined,
       };
     }
 
@@ -5417,6 +5171,84 @@ export class SessionTranscriptReader {
         `prompt-time sidecar write skipped session=${sessionId} path=${sidecarPath}`,
       );
     }
+  }
+
+  getPromptTimeScanLimits(): PromptTimeScanLimits {
+    return {
+      maxLineBytes: getSessionTranscriptMaxLineBytes(),
+      maxIndexBuildBytes: computeIndexHeapBudgets().maxIndexBuildBytes,
+    };
+  }
+
+  async resolveColdPromptTimeScanCandidate(
+    sessionId: string,
+    archiveState: 'active' | 'archived' = 'active',
+    options: { preferCache?: boolean; signal?: AbortSignal } = {},
+  ): Promise<PrefetchedPromptTimeIdentity | undefined> {
+    options.signal?.throwIfAborted();
+    const filePath = this.getSessionFilePath(sessionId, archiveState);
+    const key = JSON.stringify([filePath, this.workspaceCwd]);
+    if (options.preferCache) {
+      const warm = promptTimeScope(filePath, this.workspaceCwd).get(key);
+      if (warm && !warm.task?.aborted()) return undefined;
+    }
+    const stats = await fsp.stat(filePath).catch(() => undefined);
+    options.signal?.throwIfAborted();
+    if (
+      !stats ||
+      stats.size <= 0 ||
+      stats.size > SESSION_TRANSCRIPT_MAX_PROMPT_TIME_BYTES
+    ) {
+      return undefined;
+    }
+    const fileIdentity = fileIdentityFromStats(stats);
+    if (process.platform !== 'win32' && fileIdentity.ino <= 0) return undefined;
+    const lastUpdated = new Date(stats.mtimeMs).toISOString();
+    const cached = promptTimeScope(filePath, this.workspaceCwd).get(key);
+    if (
+      cached &&
+      !cached.task?.aborted() &&
+      ((fileIdentity.ino === 0 &&
+        cached.fileIdentity.ino === 0 &&
+        (stats.size !== cached.size || lastUpdated !== cached.lastUpdated)) ||
+        (sameFileIdentity(cached.fileIdentity, fileIdentity) &&
+          stats.size >= cached.size &&
+          (stats.size !== cached.size || lastUpdated === cached.lastUpdated)))
+    ) {
+      return undefined;
+    }
+    const indexKey = makeCacheKey(
+      filePath,
+      fileIdentity,
+      stats.size,
+      lastUpdated,
+    );
+    const cachedIndexEntry = indexCache.get(indexKey);
+    if (cachedIndexEntry?.value && cachedIndexEntry.expiresAt > Date.now()) {
+      return undefined;
+    }
+    const sidecar = await readSessionPromptTimeSidecarAsync(
+      sessionPromptTimeSidecarPath(path.dirname(filePath), sessionId),
+      { signal: options.signal },
+    );
+    if (
+      isPromptTimeSidecarEligibleForFastPath(
+        sidecar,
+        fileIdentity,
+        stats.size,
+        lastUpdated,
+      )
+    ) {
+      return undefined;
+    }
+    return {
+      filePath,
+      expectedSessionId: sessionId,
+      size: stats.size,
+      dev: fileIdentity.dev,
+      ino: fileIdentity.ino,
+      lastUpdated,
+    };
   }
 
   async getLastUserPromptAt(
@@ -5577,6 +5409,9 @@ export class SessionTranscriptReader {
               ...(resolved.prefixSha256 !== undefined
                 ? { prefixSha256: resolved.prefixSha256 }
                 : {}),
+              ...(resolved.prefixChunkDigest !== undefined
+                ? { prefixChunkDigest: resolved.prefixChunkDigest }
+                : {}),
               ...(resolved.prefixUuidBloom !== undefined
                 ? { prefixUuidBloom: resolved.prefixUuidBloom }
                 : {}),
@@ -5716,6 +5551,123 @@ export class SessionTranscriptReader {
     const lastUpdated =
       snapshot?.lastUpdated ?? new Date(stats.mtimeMs).toISOString();
 
+    const exactKey = makeCacheKey(
+      filePath,
+      fileIdentity,
+      snapshotSize,
+      lastUpdated,
+    );
+    const warmIndexEntry = indexCache.get(exactKey);
+    const hasWarmFullIndex =
+      warmIndexEntry?.value !== undefined &&
+      warmIndexEntry.expiresAt > Date.now();
+
+    let projection: CompactTurnHookProjection | undefined;
+    if (snapshotSize > 0 && !hasWarmFullIndex) {
+      const scheduler = new CooperativeReadScheduler();
+      projection = await resolveCompactTurnProjectionSnapshot({
+        sessionId,
+        filePath,
+        fileIdentity,
+        snapshotSize,
+        lastUpdated,
+        isFrozen: snapshot !== undefined,
+        expectedLeafUuid: snapshot?.leafUuid,
+        runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+        allowPersistedIndexCache: this.allowPersistedIndexCache,
+        maxLineBytes: getSessionTranscriptMaxLineBytes(),
+        signal,
+        acquireBuildPermit: (s) => transcriptBuildSemaphore.acquire(s),
+        computeHeapBudgets: computeIndexHeapBudgets,
+        createTooLargeError: (measuredBytes, limitBytes, retryable) =>
+          new SessionTranscriptTooLargeError(
+            sessionId,
+            snapshotSize,
+            limitBytes,
+            { dimension: 'index', measuredBytes, retryable },
+          ),
+        hasSnapshotSignature: async (allowAppend) => {
+          try {
+            const lst = await fsp.lstat(filePath);
+            if (!lst.isFile() || lst.isSymbolicLink()) return false;
+          } catch {
+            return false;
+          }
+          return hasSnapshotSignature(
+            filePath,
+            fileIdentity,
+            snapshotSize,
+            lastUpdated,
+            allowAppend,
+          );
+        },
+        createSnapshotUnavailableError: () =>
+          new SessionTranscriptSnapshotUnavailableError(sessionId),
+        forEachLineInRange: async (
+          fp,
+          startOffset,
+          endSize,
+          _maxLineBytes,
+          onLine,
+          onRawChunk,
+          s,
+        ) => {
+          let bytesRead = 0;
+          let lastByte = -1;
+          try {
+            await forEachLineInSnapshot(
+              fp,
+              endSize,
+              sessionId,
+              (line, offset, length) =>
+                onLine(line.toString('utf8').trim(), offset, length),
+              {
+                startOffset,
+                signal: s,
+                onRawChunk: (chunk) => {
+                  if (chunk.length > 0) {
+                    bytesRead += chunk.length;
+                    lastByte = chunk[chunk.length - 1]!;
+                    onRawChunk(chunk);
+                  }
+                },
+              },
+            );
+          } catch (error) {
+            if (isFileMissingError(error)) {
+              throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+            }
+            throw error;
+          }
+          return { bytesRead, lastByte };
+        },
+        afterUnit: (bytes, s) => scheduler.afterUnit(bytes, s),
+        onIncrementalBuildComplete: async (startOffset) => {
+          indexBuildModeHookForTest?.({
+            filePath,
+            mode: 'incremental',
+            startOffset,
+            snapshotSize,
+          });
+          await indexBuildCompleteHookForTest?.(filePath);
+        },
+      });
+    }
+
+    if (projection) {
+      const snapshotState: SessionTranscriptSnapshotState = {
+        v: SESSION_TRANSCRIPT_TURN_INDEX_VERSION,
+        kind: 'turn_index',
+        sessionId,
+        fileIdentity,
+        snapshotSize,
+        leafUuid: projection.leafUuid,
+        startTime: projection.startTime,
+        lastUpdated,
+      };
+      return { projection, snapshotState };
+    }
+
     let index: TranscriptIndex | undefined;
     try {
       index = await getCachedIndex({
@@ -5732,6 +5684,28 @@ export class SessionTranscriptReader {
     }
     if (snapshot && snapshot.leafUuid !== (index?.leafUuid ?? '')) {
       throw new SessionTranscriptSnapshotUnavailableError(sessionId);
+    }
+    if (
+      index &&
+      !indexHasManagedHeader(index) &&
+      this.allowPersistedIndexCache &&
+      snapshotSize >= getPersistedTranscriptIndexCacheMinBytes() &&
+      !getCachedTurnProjection({
+        filePath,
+        fileIdentity,
+        snapshotSize,
+        lastUpdated,
+      })
+    ) {
+      const healed = buildCompactTurnHookProjectionFromIndex(
+        index,
+        incrementalIndexStates.get(index),
+      );
+      putCachedTurnProjection(healed);
+      await writePersistedTurnHookProjection({
+        runtimeBaseDir: this.storage.getRuntimeBaseDir(),
+        projection: healed,
+      });
     }
 
     const startTime = index?.startTime ?? snapshot?.startTime ?? lastUpdated;
@@ -5762,11 +5736,12 @@ export class SessionTranscriptReader {
     ) {
       throw new RangeError('Transcript turn index start must be non-negative');
     }
-    const { index, snapshotState } = await this.readTurnIndexSnapshot(
-      sessionId,
-      options.snapshot,
-      options.signal,
-    );
+    const { index, projection, snapshotState } =
+      await this.readTurnIndexSnapshot(
+        sessionId,
+        options.snapshot,
+        options.signal,
+      );
     options.signal?.throwIfAborted();
     const { startTime, lastUpdated } = snapshotState;
     const projected =
@@ -5776,9 +5751,11 @@ export class SessionTranscriptReader {
           })
         : undefined;
     options.signal?.throwIfAborted();
-    const navigationTurns = projected
-      ? managedNavigationTurns(projected)
-      : (index?.navigationTurns ?? []);
+    const navigationTurns = projection
+      ? projection.navigationTurns
+      : projected
+        ? managedNavigationTurns(projected)
+        : (index?.navigationTurns ?? []);
     const totalTurns = navigationTurns.length;
     const start =
       options.start ?? Math.max(0, totalTurns - Math.min(limit, totalTurns));
@@ -5814,7 +5791,37 @@ export class SessionTranscriptReader {
       }
     };
     options.signal?.throwIfAborted();
-    if (projected) {
+    if (projection) {
+      const seen = new Set<string>();
+      const items: Array<{ uuid: string; segments: readonly RecordSegment[] }> =
+        [];
+      for (const turn of projection.navigationTurns.slice(
+        start,
+        start + limit,
+      )) {
+        if (!seen.has(turn.turnId) && turn.turnSegments.length > 0) {
+          seen.add(turn.turnId);
+          items.push({ uuid: turn.turnId, segments: turn.turnSegments });
+        }
+        if (
+          turn.finalAssistantRecordId &&
+          turn.finalAssistantSegments &&
+          !seen.has(turn.finalAssistantRecordId)
+        ) {
+          seen.add(turn.finalAssistantRecordId);
+          items.push({
+            uuid: turn.finalAssistantRecordId,
+            segments: turn.finalAssistantSegments,
+          });
+        }
+      }
+      await forEachAggregatedRecordFromSegments(
+        projection.filePath,
+        items,
+        collectPreview,
+        options.signal,
+      );
+    } else if (projected) {
       const wanted = new Set(selectedUuids);
       for (const record of projected) {
         if (wanted.has(record.uuid)) collectPreview(record);
@@ -5829,9 +5836,11 @@ export class SessionTranscriptReader {
     options.signal?.throwIfAborted();
     const turns = selectedTurns.map((turn, offset) => {
       const preview = labels.get(turn.turnId);
-      const historyPromptId = projected
-        ? undefined
-        : index?.byUuid.get(turn.turnId)?.turnHint.turnPromptId;
+      const historyPromptId = projection
+        ? projection.navigationTurns[start + offset]?.historyPromptId
+        : projected
+          ? undefined
+          : index?.byUuid.get(turn.turnId)?.turnHint.turnPromptId;
       const detail = turn.finalAssistantRecordId
         ? details.get(turn.finalAssistantRecordId)
         : undefined;
@@ -5878,128 +5887,119 @@ export class SessionTranscriptReader {
       !isFiniteNonNegativeInteger(start)
     )
       throw new InvalidSessionTranscriptCursorError();
-    const { index, snapshotState } = await this.readTurnIndexSnapshot(
-      sessionId,
-      options.snapshot,
-      options.signal,
-    );
+    const { index, projection, snapshotState } =
+      await this.readTurnIndexSnapshot(
+        sessionId,
+        options.snapshot,
+        options.signal,
+      );
     options.signal?.throwIfAborted();
-    if (!index) return undefined;
+    if (!index && !projection) return undefined;
     const base = {
       sessionId,
       promptId,
       snapshot: this.encodeSnapshot(snapshotState),
       start,
     };
-    if (indexHasManagedHeader(index)) {
-      return {
-        ...base,
-        totalExecutions: 0,
-        executions: [],
-        summary: null,
-        coverage: 'unsupported',
-      };
-    }
-    const cacheKey = makeCacheKey(
-      index.filePath,
-      index.fileIdentity,
-      index.snapshotSize,
-      index.lastUpdated,
-    );
-    const cached = indexCache.get(cacheKey);
-    let turn =
-      cached?.value === index ? cached.hookTurns?.get(promptId) : undefined;
-    if (!turn) {
-      const executionsById = new Map<string, HookExecutionEntry>();
-      let partial = !index.sourceReadComplete || index.gaps.length > 0;
-      await forEachAggregatedRecord(
-        index,
-        index.replayUuids.filter(
-          (uuid) =>
-            index.byUuid.get(uuid)?.turnHint.hookTurn?.promptId === promptId,
-        ),
-        (record) => {
-          const value = (
-            record.systemPayload as UiTelemetryRecordPayload | undefined
-          )?.uiEvent;
-          if (value?.['event.name'] !== 'hook_lifecycle') return;
-          const event = parseHookLifecycle(value);
-          if (!event) {
-            partial = true;
-            return;
-          }
-          if (event.sessionId !== sessionId || event.promptId !== promptId) {
-            partial = true;
-            return;
-          }
-          executionsById.set(
-            event.executionId,
-            mergeHookExecution(
-              executionsById.get(event.executionId),
-              event,
-              'replay',
+    const estimateHookTurnBytes = (turn: CachedHookTurnAggregate): number =>
+      INDEX_CONTAINER_BASE_BYTES +
+      INDEX_MAP_ENTRY_BYTES +
+      turn.executions.length *
+        (INDEX_ENTRY_BASE_BYTES + INDEX_CONTAINER_SLOT_BYTES) +
+      estimateStringBytes(promptId) +
+      estimateStringBytes(JSON.stringify(turn));
+
+    let turn: CachedHookTurnAggregate | undefined;
+    if (projection) {
+      turn = getCachedProjectionHookTurn<CachedHookTurnAggregate>(
+        projection,
+        promptId,
+      );
+      if (!turn) {
+        const hookItems = projection.hookRecordsByPromptId.get(promptId) ?? [];
+        turn = await buildHookTurnAggregate({
+          sessionId,
+          promptId,
+          initialPartial: !projection.sourceReadComplete || projection.hasGaps,
+          hasTurnPromptId: () => projection.turnPromptIds.has(promptId),
+          forEachRecord: (onRecord) =>
+            forEachAggregatedRecordFromSegments(
+              projection.filePath,
+              hookItems,
+              onRecord,
+              options.signal,
             ),
-          );
-        },
+        });
+        if (!turn) return undefined;
+        setCachedProjectionHookTurn(
+          projection,
+          promptId,
+          turn,
+          estimateHookTurnBytes(turn),
+        );
+      }
+    } else if (index) {
+      if (indexHasManagedHeader(index)) {
+        return {
+          ...base,
+          totalExecutions: 0,
+          executions: [],
+          summary: null,
+          coverage: 'unsupported',
+        };
+      }
+      const cacheKey = makeCacheKey(
+        index.filePath,
+        index.fileIdentity,
+        index.snapshotSize,
+        index.lastUpdated,
       );
-      if (
-        executionsById.size === 0 &&
-        !index.replayUuids.some(
-          (uuid) => index.byUuid.get(uuid)?.turnHint.turnPromptId === promptId,
-        )
-      )
-        return undefined;
-      const entries = [...executionsById.values()].sort(
-        (a, b) =>
-          a.event.startedAt - b.event.startedAt ||
-          a.event.executionId.localeCompare(b.event.executionId),
-      );
-      partial ||= entries.some(
-        (entry) => entry.conflicted || entry.status === 'unknown',
-      );
-      turn = {
-        executions: entries,
-        summary: entries.length > 0 ? summarizeHookExecutions(entries) : null,
-        coverage: partial
-          ? 'partial'
-          : entries.length > 0
-            ? 'recorded'
-            : 'unrecorded',
-      };
-      if (
-        cached?.value === index &&
-        indexCache.get(cacheKey) === cached &&
-        !cached.hookTurns?.has(promptId)
-      ) {
-        const byteSize =
-          INDEX_CONTAINER_BASE_BYTES +
-          INDEX_MAP_ENTRY_BYTES +
-          entries.length *
-            (INDEX_ENTRY_BASE_BYTES + INDEX_CONTAINER_SLOT_BYTES) +
-          estimateStringBytes(promptId) +
-          estimateStringBytes(JSON.stringify(turn));
-        // Account against the entry's post-add budget class: an oversized
-        // index cached elsewhere must not block hook retention on shared
-        // entries, and an aggregate that pushes a shared entry past the
-        // shared budget moves it into the oversized class. The snapshot is
-        // frozen: reclaim compares candidates against a fresh stat of the
-        // live file, so an in-place truncation under the read cannot make
-        // the current full index look like a historical prefix.
-        const current = await frozenReclaimContext(index.filePath);
-        // The stat yielded; re-check slot ownership and concurrent
-        // retention before the synchronous fit/reclaim/write tail.
+      const cached = indexCache.get(cacheKey);
+      turn =
+        cached?.value === index ? cached.hookTurns?.get(promptId) : undefined;
+      if (!turn) {
+        turn = await buildHookTurnAggregate({
+          sessionId,
+          promptId,
+          initialPartial: !index.sourceReadComplete || index.gaps.length > 0,
+          hasTurnPromptId: () =>
+            index.replayUuids.some(
+              (uuid) =>
+                index.byUuid.get(uuid)?.turnHint.turnPromptId === promptId,
+            ),
+          forEachRecord: (onRecord) =>
+            forEachAggregatedRecord(
+              index,
+              index.replayUuids.filter(
+                (uuid) =>
+                  index.byUuid.get(uuid)?.turnHint.hookTurn?.promptId ===
+                  promptId,
+              ),
+              onRecord,
+            ),
+        });
+        if (!turn) return undefined;
         if (
+          cached?.value === index &&
           indexCache.get(cacheKey) === cached &&
-          cached.value === index &&
-          !cached.hookTurns?.has(promptId) &&
-          cacheAdditionFitsClassBudget(cached, byteSize, current)
+          !cached.hookTurns?.has(promptId)
         ) {
-          cached.hookTurns ??= new Map();
-          cached.hookTurns.set(promptId, turn);
-          cached.byteSize = (cached.byteSize ?? 0) + byteSize;
+          const byteSize = estimateHookTurnBytes(turn);
+          const current = await frozenReclaimContext(index.filePath);
+          if (
+            indexCache.get(cacheKey) === cached &&
+            cached.value === index &&
+            !cached.hookTurns?.has(promptId) &&
+            cacheAdditionFitsClassBudget(cached, byteSize, current)
+          ) {
+            cached.hookTurns ??= new Map();
+            cached.hookTurns.set(promptId, turn);
+            cached.byteSize = (cached.byteSize ?? 0) + byteSize;
+          }
         }
       }
     }
+    if (!turn) return undefined;
     const entries = turn.executions;
     if (start > entries.length) throw new InvalidSessionTranscriptCursorError();
     const executions = entries.slice(start, start + limit);
@@ -7214,6 +7214,8 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
   lastUserPromptScopes.clear();
   lastUserPromptUpdates.clear();
   indexCache.clear();
+  clearTurnProjectionCache();
+  setTurnProjectionModeHookForTest(undefined);
   cursorHmacKeys.clear();
   indexCacheMaxBytesForTest = undefined;
   indexCacheOversizedMaxBytesForTest = undefined;
@@ -7237,10 +7239,14 @@ export function resetSessionTranscriptIndexCacheForTest(): void {
 }
 
 export {
+  getTurnProjectionCacheStatsForTest as getSessionTranscriptTurnProjectionCacheStatsForTest,
   persistedTranscriptIndexCacheDir as getSessionTranscriptPersistedIndexCacheDirForTest,
   persistedTranscriptIndexCachePath as getSessionTranscriptPersistedIndexCachePathForTest,
+  persistedTranscriptTurnProjectionCachePath as getSessionTranscriptTurnProjectionCachePathForTest,
   setPersistedTranscriptIndexBodyDecodeHookForTest as setSessionTranscriptPersistedIndexBodyDecodeHookForTest,
   setPersistedTranscriptIndexCacheMinBytesForTest as setSessionTranscriptPersistedIndexCacheMinBytesForTest,
+  setTurnProjectionModeHookForTest as setSessionTranscriptTurnProjectionModeHookForTest,
+  type TurnProjectionModeEvent,
 };
 
 export function setSessionTranscriptMaxConcurrentBuildsForTest(
@@ -7282,6 +7288,7 @@ export function getSessionTranscriptBuildSemaphoreStatsForTest(): {
 
 export function clearSessionTranscriptIndexCacheEntriesForTest(): void {
   indexCache.clear();
+  clearTurnProjectionCache();
 }
 
 export function setSessionTranscriptCooperativeReadBudgetForTest(

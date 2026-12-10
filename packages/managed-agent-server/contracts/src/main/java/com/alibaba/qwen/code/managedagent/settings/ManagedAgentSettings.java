@@ -229,6 +229,16 @@ public interface ManagedAgentSettings {
             return false;
         }
 
+        /**
+         * Whether external Shell workers ({@code hosted-workspace-external-shell/1}
+         * and developer-capability {@code hosted-workspace-shell/1}) admit direct
+         * user-initiated {@code !cmd} commands. Kept distinct from {@link #isWebTerminal()}
+         * so external hosts opt in explicitly without exposing interactive WebSocket PTYs.
+         */
+        public default boolean isExternalUserShell() {
+            return false;
+        }
+
         public List<? extends WorkspaceMount> getWorkspaceMounts();
         public String getWorkspaceCreationRoot();
         public boolean isLocalDirectoryImportEnabled();

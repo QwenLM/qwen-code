@@ -17,12 +17,12 @@
     "packages/cli/src/serve/server.ts": 5001,
     "packages/cli/src/ui/AppContainer.tsx": 5900,
     "packages/cli/src/ui/hooks/use-llm-stream.ts": 8587,
-    "packages/core/src/config/config.ts": 15108,
-    "packages/core/src/core/client.ts": 6921,
+    "packages/core/src/config/config.ts": 15109,
+    "packages/core/src/core/client.ts": 6899,
     "packages/core/src/core/coreToolScheduler.ts": 9591,
     "packages/core/src/core/llm-chat.ts": 8530,
     "packages/core/src/managed-runtime/managed-session-authority.ts": 5281,
-    "packages/core/src/services/chatRecordingService.ts": 5869,
+    "packages/core/src/services/chatRecordingService.ts": 5854,
     "packages/core/src/services/gitWorktreeService.ts": 6079,
     "packages/core/src/services/session-transcript-reader.ts": 7368,
     "packages/core/src/services/sessionService.ts": 7473,
@@ -36,6 +36,6 @@
     "packages/web-shell/client/components/artifacts/ArtifactPanel.tsx": 5751,
     "packages/web-shell/client/components/sidebar/WebShellSidebar.tsx": 12129,
     "packages/web-shell/client/daemon/session/DaemonSessionProvider.tsx": 7647,
-    "packages/web-shell/client/hooks/useComposerCore.ts": 7482
+    "packages/web-shell/client/hooks/useComposerCore.ts": 7385
   }
 }

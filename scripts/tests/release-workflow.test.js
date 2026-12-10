@@ -2219,15 +2219,17 @@ describe('release workflow', () => {
   });
 
   it('keeps the dist producer ahead of the pack step', () => {
-    // Pack hardcodes the repo-root `dist`, which only exists as a side
-    // effect of check:serve-fast-path-bundle (the check runs the esbuild
-    // bundle with outdir dist; scripts/build.js never writes it). The
-    // dependency must stay documented and ordered: moving the check after
-    // Pack, or dropping it, leaves tar without the bundle outputs.
+    // Pack hardcodes the repo-root `dist`, which is produced by the bundle step
+    // inside Check Serve Fast Path Bundle (scripts/build.js never writes root
+    // dist). Build Project must run once ahead of it so the check reuses the
+    // full workspace build instead of running a duplicate --cli-only build, and
+    // Pack must stay after it so tar receives the bundle outputs.
     const names = releaseYaml.jobs.quality_build.steps.map((step) => step.name);
+    const build = names.indexOf('Build Project');
     const producer = names.indexOf('Check Serve Fast Path Bundle');
     const pack = names.indexOf('Pack Build Outputs');
-    expect(producer).toBeGreaterThanOrEqual(0);
+    expect(build).toBeGreaterThanOrEqual(0);
+    expect(producer).toBeGreaterThan(build);
     expect(pack).toBeGreaterThan(producer);
     expect(workflow).toContain(
       '# This materializes the repo-root dist packed below.',
@@ -5991,8 +5993,36 @@ describe('release lane runner routing', () => {
     const testStep = job.steps.find((step) =>
       String(step.run ?? '').includes('test:integration:'),
     );
-    expect(testStep?.run).toBe(
-      'npm run test:integration:${{ matrix.suite }}:sandbox:none',
+    expect(testStep?.env?.VITEST_MAX_FORKS).toBe(
+      "${{ vars.QWEN_RELEASE_INTEGRATION_MAX_FORKS || '2' }}",
+    );
+    expect(testStep?.run).toContain(
+      'npm run test:integration:cli:sandbox:none --',
+    );
+    expect(testStep?.run).toContain(
+      'npm run test:integration:interactive:sandbox:none',
+    );
+    // Pin the isolation arrangement, not just the filenames: each name also
+    // appears inside an --exclude glob, so a bare `toContain` stays green when
+    // either exclusion or the single-fork re-run prefix is dropped.
+    expect(
+      testStep?.run.match(/--exclude '\*\*\/qwen-serve-routes\.test\.ts'/g),
+    ).toHaveLength(1);
+    expect(
+      testStep?.run.match(
+        /--exclude '\*\*\/cli\/qwen-serve-liveness-grace\.test\.ts'/g,
+      ),
+    ).toHaveLength(1);
+    // Both excluded suites must be re-included in the single-fork re-run, or
+    // the exclusion above silently drops them from release CI entirely.
+    expect(testStep?.run).toMatch(
+      /VITEST_MAX_FORKS=1 npm run test:integration:sandbox:none --[\s\\]+cli\/qwen-serve-routes\.test\.ts[\s\\]+cli\/qwen-serve-liveness-grace\.test\.ts/,
+    );
+    const dockerTestStep = releaseYaml.jobs.integration_docker.steps.find(
+      (step) => step.name === 'Run Docker Integration Tests',
+    );
+    expect(dockerTestStep?.env?.VITEST_MAX_FORKS).toBe(
+      "${{ vars.QWEN_RELEASE_INTEGRATION_MAX_FORKS || '2' }}",
     );
   });
 
@@ -6005,7 +6035,6 @@ describe('release lane runner routing', () => {
       'npm run build:sandbox -- -s ${prebuilt_args[@]+"${prebuilt_args[@]}"} --no-prune -i "$sandbox_image" 7>&- 8>&- 9>&-',
     );
   });
-
   it('passes the runner environment to integration test configuration', () => {
     for (const [name, expectedSteps] of [
       ['integration_none', 1],
