@@ -12,7 +12,18 @@ const WORKFLOW = '.github/workflows/verify-session-scan-helper.yml';
 const BATTERY = '.github/scripts/verify-session-scan-helper-parity.cjs';
 
 const workflow = readFileSync(WORKFLOW, 'utf8');
-const on = parse(workflow).on ?? parse(workflow)[true];
+const parsed = parse(workflow);
+const on = parsed.on ?? parsed[true];
+
+// A commented-out invocation still matches a raw-text search, so read the
+// parsed run bodies and drop comment lines before looking for the command.
+const commandLines = Object.values(parsed.jobs)
+  .flatMap((job) => job.steps ?? [])
+  .map((step) => step.run)
+  .filter((run) => typeof run === 'string')
+  .flatMap((run) => run.split('\n'))
+  .map((line) => line.trim())
+  .filter((line) => line !== '' && !line.startsWith('#'));
 
 describe('verify-session-scan-helper triggers on its own parity battery', () => {
   // The assertion battery lives in a script, not inline in the workflow. If the
@@ -31,9 +42,25 @@ describe('verify-session-scan-helper triggers on its own parity battery', () => 
     expect(on.push.paths).toContain(WORKFLOW);
   });
 
-  it('invokes the battery script rather than carrying it inline', () => {
-    expect(workflow).toContain(`node ${BATTERY}`);
-    expect(workflow).not.toContain("node -e '");
+  // The two path lists are duplicated by hand; pinning the battery in each
+  // still lets every other entry drift apart unseen.
+  it('keeps the pull_request and push path lists identical', () => {
+    expect([...on.push.paths].sort()).toEqual(
+      [...on.pull_request.paths].sort(),
+    );
+  });
+
+  it('invokes the battery script from a live run step', () => {
+    expect(
+      commandLines.filter((line) => line.startsWith(`node ${BATTERY} `)),
+    ).toHaveLength(1);
+  });
+
+  it('carries no inline node -e payload in any run step', () => {
+    expect(commandLines.length).toBeGreaterThan(0);
+    expect(
+      commandLines.filter((line) => /\bnode (-e|--eval)\b/.test(line)),
+    ).toEqual([]);
   });
 
   it('has the battery script present in the tree', () => {
