@@ -343,15 +343,12 @@ export async function readWorkflowSnapshot(
 }
 
 /**
- * Load all persisted snapshots, newest-first by `startTime`. Tolerates a
- * missing directory and skips unparseable files.
+ * Load all persisted snapshots from a workflow runs directory, newest-first
+ * by `startTime`. Tolerates a missing directory and skips unparseable files.
  */
-export async function listWorkflowSnapshots(
-  config: Config,
+export async function listWorkflowSnapshotsInDir(
+  dir: string,
 ): Promise<WorkflowSnapshot[]> {
-  const storage = config.storage;
-  if (!storage) return [];
-  const dir = storage.getWorkflowRunsDir();
   let files: string[];
   try {
     files = (await fs.readdir(dir)).filter((f) => f.endsWith('.json'));
@@ -361,7 +358,7 @@ export async function listWorkflowSnapshots(
   const snapshots: WorkflowSnapshot[] = [];
   for (const file of files) {
     try {
-      const raw = await fs.readFile(`${dir}/${file}`, 'utf8');
+      const raw = await fs.readFile(path.join(dir, file), 'utf8');
       const parsed: unknown = JSON.parse(raw);
       if (!isWorkflowSnapshot(parsed)) {
         debugLogger.warn(`skipping invalid workflow snapshot ${file}`);
@@ -374,6 +371,18 @@ export async function listWorkflowSnapshots(
   }
   snapshots.sort((a, b) => (b.startTime ?? 0) - (a.startTime ?? 0));
   return snapshots;
+}
+
+/**
+ * Load all persisted snapshots, newest-first by `startTime`. Tolerates a
+ * missing directory and skips unparseable files.
+ */
+export async function listWorkflowSnapshots(
+  config: Config,
+): Promise<WorkflowSnapshot[]> {
+  const storage = config.storage;
+  if (!storage) return [];
+  return listWorkflowSnapshotsInDir(storage.getWorkflowRunsDir());
 }
 
 /**
