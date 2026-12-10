@@ -4,11 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
+import fs, {
   mkdirSync,
   mkdtempSync,
   rmSync,
   statSync,
+  utimesSync,
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -35,6 +36,7 @@ import {
   withPromptTerminals,
 } from './prompt-terminal-ledger.js';
 import * as stdioHelpers from '../utils/stdioHelpers.js';
+import { RestartRecoveryCache } from './restart-recovery-cache.js';
 
 const tmpRoot = mkdtempSync(path.join(tmpdir(), 'prompt-terminals-test-'));
 afterAll(() => {
@@ -1646,5 +1648,59 @@ describe('async prompt ledger usage and size ceiling', () => {
       `refetch read exceeded ${RECONCILE_LEDGER_MAX_BYTES} bytes`,
     );
     expect(stderrSpy.mock.calls[0]?.[0]).toContain(fixture.sessionId);
+  });
+});
+
+describe('reconcileDanglingPromptTerminals restart-recovery invalidation', () => {
+  it('invalidates a warmed unwatched recovery cache for exactly the reconciled session', async () => {
+    const fixture = makeFixture();
+    const admissionAt = Date.now() - 60_000;
+    writeLedger(fixture, [
+      { v: 1, promptId: 'p1', state: 'in_flight', at: admissionAt },
+    ]);
+    writeTranscript(fixture, [
+      recordAt(fixture, 'u1', null, 'question', admissionAt + 1000),
+      recordAt(fixture, 'a1', 'u1', 'answer', admissionAt + 2000),
+    ]);
+    // Age the ledger past the coarse clock window so the warm path is reachable
+    // and only the synchronous notify can observe the in-place append.
+    const aged = new Date(admissionAt);
+    utimesSync(fixture.ledgerPath, aged, aged);
+    await new Promise((resolve) => setTimeout(resolve, 75));
+
+    const cache = new RestartRecoveryCache({ watchDirectory: null });
+    try {
+      const sinceMs = Date.now() - 24 * 60 * 60 * 1000;
+      expect(
+        (
+          await cache.scan({
+            sessionService: fixture.sessionService,
+            sinceMs,
+          })
+        ).map((item) => item.sessionId),
+      ).toEqual([fixture.sessionId]);
+
+      const listSpy = vi.spyOn(
+        fixture.sessionService,
+        'listPromptLedgerSessionIds',
+      );
+      const lstatSpy = vi.spyOn(fs.promises, 'lstat');
+
+      await reconcileDanglingPromptTerminals(
+        fixture.sessionService,
+        fixture.sessionId,
+      );
+
+      expect(
+        await cache.scan({
+          sessionService: fixture.sessionService,
+          sinceMs: Date.now() - 24 * 60 * 60 * 1000,
+        }),
+      ).toEqual([]);
+      expect(listSpy).not.toHaveBeenCalled();
+      expect(lstatSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      cache.close();
+    }
   });
 });

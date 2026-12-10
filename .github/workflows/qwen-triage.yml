@@ -49,6 +49,7 @@ jobs:
       contains(fromJSON('["opened","synchronize","reopened","ready_for_review"]'), github.event.action)
     permissions:
       contents: 'read'
+      issues: 'read'
       pull-requests: 'read'
       statuses: 'write'
     uses: './.github/workflows/approval-gate.yml'
