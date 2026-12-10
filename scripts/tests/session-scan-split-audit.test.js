@@ -13,6 +13,7 @@ import { fileURLToPath } from 'node:url';
 import {
   audit,
   loadAllow,
+  runCli,
   validateAllow,
 } from '../session-scan-split-audit.mjs';
 
@@ -323,6 +324,21 @@ describe('session-scan split audit', () => {
     expect(() =>
       validateAllow([{ kind: 'line', key: 'x', stack: 's', reason: 'y' }]),
     ).toThrow(/cannot name a stack or file/);
+    expect(() => validateAllow({})).toThrow(/must be an array/);
+    expect(() => validateAllow([null])).toThrow(/must be an object/);
+    expect(() =>
+      validateAllow([{ kind: 'line', key: 42, reason: 'y' }]),
+    ).toThrow(/needs kind, key and reason/);
+    expect(() =>
+      validateAllow([
+        { kind: 'item', key: 'fn parse_ts', stack: 's', file: '', reason: 'y' },
+      ]),
+    ).toThrow(/needs a file/);
+    expect(() =>
+      validateAllow([
+        { kind: 'line', key: 'x', reason: 'y', files: ['json.rs'] },
+      ]),
+    ).toThrow(/unknown allow field "files"/);
     expect(() =>
       audit({
         monolithLines: MONOLITH.split('\n'),
@@ -542,6 +558,148 @@ describe('session-scan split audit', () => {
     });
   });
 
+  it('catches missing variants and dropped attributes on duplicate item names', () => {
+    // Real crate has 10 `fn new` and Unix/non-Unix `fn file_stamp` siblings.
+    // A set-membership check would see the surviving sibling and return clean.
+    const baseline = [
+      '#[inline(always)]',
+      'fn new() -> usize {',
+      '    1',
+      '}',
+      '',
+      'fn new() -> usize {',
+      '    2',
+      '}',
+      '',
+      '#[cfg(unix)]',
+      'fn file_stamp() -> usize {',
+      '    10',
+      '}',
+      '',
+      '#[cfg(not(unix))]',
+      'fn file_stamp() -> usize {',
+      '    20',
+      '}',
+    ];
+    // Drop #[inline(always)] from the first `fn new`: both now have empty stack.
+    const droppedInline = baseline.filter((l) => l !== '#[inline(always)]');
+    const s1 = {};
+    audit({
+      monolithLines: baseline,
+      moduleMap: new Map([['json.rs', droppedInline]]),
+      stats: s1,
+    });
+    expect(s1.records).toContainEqual({
+      kind: 'attribute-stack',
+      key: 'fn new',
+      file: null,
+      stack: '#[inline(always)]',
+      missing: 1,
+    });
+
+    // Delete the entire #[cfg(not(unix))] `fn file_stamp` sibling.
+    const idx = baseline.indexOf('#[cfg(not(unix))]');
+    const droppedSibling = baseline.slice(0, idx);
+    const s2 = {};
+    audit({
+      monolithLines: baseline,
+      moduleMap: new Map([['platform.rs', droppedSibling]]),
+      stats: s2,
+    });
+    expect(s2.records).toContainEqual({
+      kind: 'attribute-stack',
+      key: 'fn file_stamp',
+      file: null,
+      stack: '#[cfg(not(unix))]',
+      missing: 1,
+    });
+    expect(
+      s2.records.some(
+        (r) =>
+          r.kind === 'fn-body' &&
+          r.key === 'file_stamp' &&
+          r.file === null &&
+          r.missing === 1 &&
+          /^[0-9a-f]{64}$/.test(r.body),
+      ),
+    ).toBe(true);
+
+    // Same-file siblings drifting to the same replacement stack must still
+    // produce distinct record sets depending on which baseline variant was lost.
+    const siblings = [
+      '/// First.',
+      'fn dup() -> usize {',
+      '    1',
+      '}',
+      '/// Second.',
+      'fn dup() -> usize {',
+      '    2',
+      '}',
+    ];
+    const recordsOf = (from) => {
+      const stats = {};
+      audit({
+        monolithLines: siblings,
+        moduleMap: new Map([
+          ['json.rs', siblings.map((l) => (l === from ? '/// Third.' : l))],
+        ]),
+        stats,
+      });
+      return stats.records.filter((r) => r.kind === 'attribute-stack');
+    };
+    expect(recordsOf('/// First.')).not.toEqual(recordsOf('/// Second.'));
+  });
+
+  it('tracks generic impl blocks, const fn, and single-line fn bodies', () => {
+    const mono = [
+      '/// Releases held budget on drop.',
+      "impl<'a> Drop for Guard<'a> {",
+      '    fn drop(&mut self) {}',
+      '}',
+      'const fn limit() -> usize {',
+      '    64',
+      '}',
+      'fn tiny() -> usize { 1 }',
+    ];
+    const brokenImpl = mono.filter((l) => !l.startsWith('///'));
+    const sImpl = {};
+    audit({
+      monolithLines: mono,
+      moduleMap: new Map([['platform.rs', brokenImpl]]),
+      stats: sImpl,
+    });
+    expect(sImpl.records).toContainEqual({
+      kind: 'attribute-stack',
+      key: 'impl Drop',
+      file: 'platform.rs',
+      stack: '',
+    });
+
+    const brokenConst = mono.map((l) => (l === '    64' ? '    128' : l));
+    const sConst = {};
+    audit({
+      monolithLines: mono,
+      moduleMap: new Map([['platform.rs', brokenConst]]),
+      stats: sConst,
+    });
+    expect(
+      sConst.records.some((r) => r.kind === 'fn-body' && r.key === 'limit'),
+    ).toBe(true);
+
+    const brokenSingle = mono.map((l) =>
+      l === 'fn tiny() -> usize { 1 }' ? 'fn tiny() -> usize { 2 }' : l,
+    );
+    const sSingle = {};
+    audit({
+      monolithLines: mono,
+      moduleMap: new Map([['platform.rs', brokenSingle]]),
+      stats: sSingle,
+    });
+    expect(
+      sSingle.records.some((r) => r.kind === 'fn-body' && r.key === 'tiny'),
+    ).toBe(true);
+  });
+
   // --json and the printed report exist only in main(), so they are exercised
   // through the real entry point. The monolith is a real crate file at HEAD,
   // which keeps the fixture independent of the split's own history.
@@ -552,7 +710,7 @@ describe('session-scan split audit', () => {
     fs.writeFileSync(path.join(dir, 'src', 'json.rs'), lines.join('\n'));
     return dir;
   };
-  const runCli = (dir, extra = []) =>
+  const spawnCli = (dir, extra = []) =>
     spawnSync(
       process.execPath,
       [
@@ -591,7 +749,7 @@ describe('session-scan split audit', () => {
       expect(shipped.length).toBeGreaterThan(0);
       expect(loadAllow()).toEqual(shipped);
 
-      const ok = runCli(clean, ['--json']);
+      const ok = spawnCli(clean, ['--json']);
       expect(ok.status).toBe(0);
       expect(JSON.parse(ok.stdout)).toEqual({
         findings: [],
@@ -603,7 +761,7 @@ describe('session-scan split audit', () => {
       expect(i).toBeGreaterThan(-1);
       const drifted = cliCrate(lines.filter((_, k) => k !== i));
       dirs.push(drifted);
-      const bad = runCli(drifted, ['--json']);
+      const bad = spawnCli(drifted, ['--json']);
       expect(bad.status).toBe(1);
       const report = JSON.parse(bad.stdout);
       // One lost doc line: the multiset deficit and the item's stack drift.
@@ -638,51 +796,225 @@ describe('session-scan split audit', () => {
   });
 
   it('reports which exemptions applied and warns about the ones that did not', () => {
-    // A baseline crate that carries exactly one shipped exemption's line, so
-    // the applied list is non-empty and the other entries must be reported.
-    const shipped = loadAllow();
-    const entry = shipped.find((e) => e.kind === 'line');
-    expect(entry).toBeDefined();
-    const lines = headJson();
-    const baseline = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'split-audit-base-'),
-    );
-    const crate = cliCrate(lines);
-    try {
-      fs.writeFileSync(
-        path.join(baseline, 'json.rs'),
-        [entry.key, ...lines].join('\n'),
-      );
-      const args = [
-        path.join(repoRoot, 'scripts/session-scan-split-audit.mjs'),
-        '--monolith-dir',
-        baseline,
-        '--crate-dir',
-        crate,
-      ];
-      const opts = {
-        cwd: repoRoot,
+    // Exercise runCli against a real one-commit git repo with its own allow
+    // file so --monolith loads exemptions, applies exactly one, and warns on
+    // the rest without depending on outer-repo git history depth.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'split-audit-repo-'));
+    const gitEnv = {
+      ...process.env,
+      GIT_CONFIG_SYSTEM: '/dev/null',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+    };
+    const git = (args) => {
+      const r = spawnSync('git', args, {
+        cwd: root,
+        env: gitEnv,
         encoding: 'utf8',
-        maxBuffer: 64 * 1024 * 1024,
+      });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    };
+    try {
+      const applied = {
+        kind: 'line',
+        key: '// Stale section note.',
+        reason: 'deliberate rewrite',
       };
-      const json = spawnSync(process.execPath, [...args, '--json'], opts);
-      expect(json.status).toBe(0);
-      const report = JSON.parse(json.stdout);
-      expect(report.findings).toEqual([]);
-      expect(report.used).toEqual([entry]);
-      expect(report.unused).toEqual(shipped.filter((e) => e !== entry));
+      const unused = {
+        kind: 'line',
+        key: '// Never matched.',
+        reason: 'unused control',
+      };
+      fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'crate/src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(root, 'scripts/session-scan-split-audit.allow.json'),
+        JSON.stringify([applied, unused]),
+      );
+      fs.writeFileSync(
+        path.join(root, 'mono.rs'),
+        ['// Stale section note.', 'fn ok() -> usize {', '    1', '}'].join(
+          '\n',
+        ),
+      );
+      fs.writeFileSync(
+        path.join(root, 'crate/src/json.rs'),
+        ['pub(crate) fn ok() -> usize {', '    1', '}'].join('\n'),
+      );
+      git(['init', '-q']);
+      git(['add', 'mono.rs']);
+      git([
+        '-c',
+        'user.name=test',
+        '-c',
+        'user.email=test@example.com',
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '-q',
+        '-m',
+        'monolith',
+      ]);
 
-      const human = spawnSync(process.execPath, args, opts);
-      expect(human.status).toBe(0);
-      expect(human.stdout).toContain('1 reasoned exemption(s) applied');
-      expect(human.stderr).toContain('unused allow entry');
+      const args = [
+        '--monolith',
+        'HEAD',
+        '--monolith-path',
+        'mono.rs',
+        '--crate-dir',
+        path.join(root, 'crate'),
+      ];
+      const jsonOut = [];
+      const jsonErr = [];
+      const jsonCode = runCli([...args, '--json'], {
+        root,
+        stdout: (s) => jsonOut.push(s),
+        stderr: (s) => jsonErr.push(s),
+      });
+      expect(jsonCode).toBe(0);
+      expect(JSON.parse(jsonOut.join('\n'))).toEqual({
+        findings: [],
+        used: [applied],
+        unused: [unused],
+      });
+
+      const humanOut = [];
+      const humanErr = [];
+      const humanCode = runCli(args, {
+        root,
+        stdout: (s) => humanOut.push(s),
+        stderr: (s) => humanErr.push(s),
+      });
+      expect(humanCode).toBe(0);
+      expect(humanOut.join('\n')).toContain('1 reasoned exemption(s) applied');
+      expect(humanErr.join('\n')).toContain('unused allow entry');
     } finally {
-      fs.rmSync(baseline, { recursive: true, force: true });
-      fs.rmSync(crate, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 
-  it('requires exactly one baseline, so neither flag silently wins', () => {
+  it('does not apply monolith exemptions during a --monolith-dir reverse run', () => {
+    // The shipped allow file excuses post-split rewrites against the pre-split
+    // monolith (including fn parse_key). A reverse crate-to-crate run must NOT
+    // load it, otherwise an upstream attribute added to fn parse_key that a
+    // merge drops would be silently waived.
+    const lines = headJson();
+    const keyIdx = lines.findIndex((l) =>
+      l.includes('pub(crate) fn parse_key(&mut self)'),
+    );
+    expect(keyIdx).toBeGreaterThan(-1);
+    const baseline = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-rev-base-'),
+    );
+    const crate = cliCrate([
+      ...lines,
+      '#[inline]',
+      'fn unrelated_branch_helper() {}',
+    ]);
+    const cleanCrate = cliCrate(lines);
+    const script = path.join(repoRoot, 'scripts/session-scan-split-audit.mjs');
+    const opts = {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    };
+    try {
+      const upstreamWithInline = [
+        ...lines.slice(0, keyIdx),
+        '    #[inline]',
+        ...lines.slice(keyIdx),
+      ];
+      fs.writeFileSync(
+        path.join(baseline, 'json.rs'),
+        upstreamWithInline.join('\n'),
+      );
+      const bad = spawnSync(
+        process.execPath,
+        [script, '--monolith-dir', baseline, '--crate-dir', crate, '--json'],
+        opts,
+      );
+      expect(bad.status).toBe(1);
+      const report = JSON.parse(bad.stdout);
+      expect(report.used).toEqual([]);
+      expect(report.unused).toEqual([]);
+      expect(
+        report.findings.some(
+          (r) =>
+            r.kind === 'attribute-stack' &&
+            r.key === 'fn parse_key' &&
+            r.file === 'json.rs',
+        ),
+      ).toBe(true);
+
+      // Identical crate-to-crate reverse run is clean with zero unused noise.
+      fs.writeFileSync(path.join(baseline, 'json.rs'), lines.join('\n'));
+      const ok = spawnSync(
+        process.execPath,
+        [script, '--monolith-dir', baseline, '--crate-dir', cleanCrate],
+        opts,
+      );
+      expect(ok.status).toBe(0);
+      expect(ok.stderr).not.toContain('unused allow entry');
+    } finally {
+      fs.rmSync(baseline, { recursive: true, force: true });
+      fs.rmSync(crate, { recursive: true, force: true });
+      fs.rmSync(cleanCrate, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when --monolith-dir or --crate-dir/src has no .rs files', () => {
+    const script = path.join(repoRoot, 'scripts/session-scan-split-audit.mjs');
+    const opts = { cwd: repoRoot, encoding: 'utf8' };
+    const emptyBase = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-empty-base-'),
+    );
+    const emptyCrate = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-empty-crate-'),
+    );
+    fs.mkdirSync(path.join(emptyCrate, 'src'));
+    const fCrate = cliCrate(headJson());
+    try {
+      // Empty baseline against a foundation-only crate would exit 0 without
+      // a fail-closed check because `order` skips foundation modules.
+      const r1 = spawnSync(
+        process.execPath,
+        [script, '--monolith-dir', emptyBase, '--crate-dir', fCrate, '--json'],
+        opts,
+      );
+      expect(r1.status).not.toBe(0);
+      expect(r1.stderr).toContain('no .rs files found');
+
+      // Passing the crate root instead of its src/ subdirectory must fail loud.
+      const r2 = spawnSync(
+        process.execPath,
+        [script, '--monolith-dir', fCrate, '--crate-dir', fCrate],
+        opts,
+      );
+      expect(r2.status).not.toBe(0);
+      expect(r2.stderr).toContain("pass the crate's src/ directory");
+
+      const r3 = spawnSync(
+        process.execPath,
+        [
+          script,
+          '--monolith',
+          'HEAD',
+          '--monolith-path',
+          MONOLITH_PATH,
+          '--crate-dir',
+          emptyCrate,
+        ],
+        opts,
+      );
+      expect(r3.status).not.toBe(0);
+      expect(r3.stderr).toContain('no .rs files found');
+    } finally {
+      fs.rmSync(emptyBase, { recursive: true, force: true });
+      fs.rmSync(emptyCrate, { recursive: true, force: true });
+      fs.rmSync(fCrate, { recursive: true, force: true });
+    }
+  });
+
+  it('requires exactly one baseline and rejects missing or flag-shaped values', () => {
     const script = path.join(repoRoot, 'scripts/session-scan-split-audit.mjs');
     const opts = { cwd: repoRoot, encoding: 'utf8' };
     const none = spawnSync(process.execPath, [script], opts);
@@ -695,6 +1027,18 @@ describe('session-scan split audit', () => {
     );
     expect(both.status).not.toBe(0);
     expect(both.stderr).toContain('mutually exclusive');
+    for (const [argv, flag] of [
+      [['--monolith', '--json'], '--monolith'],
+      [['--monolith', '-p'], '--monolith'],
+      [['--monolith-dir'], '--monolith-dir'],
+      [['--monolith-dir', '--json'], '--monolith-dir'],
+      [['--crate-dir', '--json'], '--crate-dir'],
+      [['--monolith-path', '--json'], '--monolith-path'],
+    ]) {
+      const res = spawnSync(process.execPath, [script, ...argv], opts);
+      expect(res.status).not.toBe(0);
+      expect(res.stderr).toContain(`${flag} requires a value`);
+    }
   });
 
   it('prints every finding, not a truncated prefix', () => {
@@ -702,7 +1046,7 @@ describe('session-scan split audit', () => {
     expect(lines.length).toBeGreaterThan(400);
     const dir = cliCrate(lines.filter((_, k) => k < 100 || k >= 300));
     try {
-      const res = runCli(dir);
+      const res = spawnCli(dir);
       expect(res.status).toBe(1);
       const err = res.stderr.split('\n');
       const total = Number(
@@ -715,7 +1059,7 @@ describe('session-scan split audit', () => {
       expect(printed).toHaveLength(total);
       // The same fixture through --json: a cap before serialization would
       // otherwise be invisible, since the text path is a separate branch.
-      const json = runCli(dir, ['--json']);
+      const json = spawnCli(dir, ['--json']);
       expect(json.status).toBe(1);
       expect(JSON.parse(json.stdout).findings).toHaveLength(total);
     } finally {
