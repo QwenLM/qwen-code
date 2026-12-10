@@ -1,0 +1,147 @@
+// @vitest-environment jsdom
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import { getTranslator, I18nProvider } from '../../i18n';
+import { MAX_SPLIT_PANES } from '../../utils/splitUrl';
+import {
+  getSidebarSplitMenuState,
+  SidebarSplitIndicator,
+} from './SidebarSplitIndicator';
+
+Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
+
+describe('SidebarSplitIndicator', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('renders nothing when Split View is not active', () => {
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SidebarSplitIndicator
+            sessionId="s1"
+            canAddToSplit
+            onAddToSplit={vi.fn()}
+            onFocusSplitPane={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('renders a numbered pane badge for open split sessions and focuses without bubbling row click', () => {
+    const onRowClick = vi.fn();
+    const onFocusSplitPane = vi.fn();
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <div onClick={onRowClick}>
+            <SidebarSplitIndicator
+              sessionId="s2"
+              splitSessionIds={['s1', 's2', 's3']}
+              canAddToSplit
+              onFocusSplitPane={onFocusSplitPane}
+              onAddToSplit={vi.fn()}
+            />
+          </div>
+        </I18nProvider>,
+      );
+    });
+
+    const badge = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-split-badge"]',
+    )!;
+    expect(badge.textContent).toBe('2');
+    expect(badge.getAttribute('data-web-shell-split-pane-index')).toBe('2');
+
+    act(() => badge.click());
+    expect(onFocusSplitPane).toHaveBeenCalledExactlyOnceWith('s2');
+    expect(onRowClick).not.toHaveBeenCalled();
+  });
+
+  it('renders a one-click quick-add button when not in split and below capacity', () => {
+    const onRowClick = vi.fn();
+    const onAddToSplit = vi.fn();
+
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <div onClick={onRowClick}>
+            <SidebarSplitIndicator
+              sessionId="s4"
+              splitSessionIds={['s1', 's2']}
+              canAddToSplit
+              onAddToSplit={onAddToSplit}
+            />
+          </div>
+        </I18nProvider>,
+      );
+    });
+
+    const addBtn = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-split-quick-add"]',
+    )!;
+    act(() => addBtn.click());
+    expect(onAddToSplit).toHaveBeenCalledExactlyOnceWith('s4');
+    expect(onRowClick).not.toHaveBeenCalled();
+  });
+
+  it('hides quick-add button when Split View is already at MAX_SPLIT_PANES', () => {
+    const full = Array.from({ length: MAX_SPLIT_PANES }, (_, i) => `s${i + 1}`);
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SidebarSplitIndicator
+            sessionId="s-extra"
+            splitSessionIds={full}
+            canAddToSplit
+            onAddToSplit={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(container.innerHTML).toBe('');
+  });
+
+  it('computes disabled state and title consistently for Add to Split View menu items', () => {
+    const t = getTranslator('en');
+    const full = Array.from({ length: MAX_SPLIT_PANES }, (_, i) => `s${i + 1}`);
+
+    expect(getSidebarSplitMenuState('s-extra', false, full, t)).toEqual({
+      disabled: true,
+      disabledTitle: t('sidebar.splitAtCapacity', { max: MAX_SPLIT_PANES }),
+    });
+    expect(getSidebarSplitMenuState('s1', true, ['s1', 's2'], t)).toEqual({
+      disabled: true,
+      disabledTitle: t('sidebar.splitAlreadyOpen'),
+    });
+    expect(getSidebarSplitMenuState('s1', true, undefined, t)).toEqual({
+      disabled: true,
+      disabledTitle: t('sidebar.splitCurrentDisabled'),
+    });
+    expect(getSidebarSplitMenuState('s1', true, ['s2', 's3'], t)).toEqual({
+      disabled: false,
+      disabledTitle: undefined,
+    });
+  });
+});

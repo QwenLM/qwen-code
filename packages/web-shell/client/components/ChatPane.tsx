@@ -66,6 +66,10 @@ import { useAnimationFrameTranscriptSnapshot } from '../hooks/useAnimationFrameT
 import { useMessagesFromBlocks } from '../hooks/useMessages';
 import { useSessionArtifacts } from '../hooks/useSessionArtifacts';
 import { ReportedArtifactRegistration } from './ReportedArtifactRegistration';
+import {
+  SplitPaneDragHandle,
+  SplitPaneMoveButtons,
+} from './SplitPaneOrderControls';
 import { useFollowupTranscriptTail } from './FollowupSuggestions';
 import { useBackgroundTasks } from '../hooks/useBackgroundTasks';
 import { extractPendingPermission } from '../adapters/transcriptAdapter';
@@ -303,6 +307,14 @@ export interface ChatPaneProps {
   onToggleMaximize?: () => void;
   /** Whether this pane is currently the maximized (solo) one. */
   isMaximized?: boolean;
+  /** 0-based position in SplitView when pane reordering is enabled. */
+  paneOrderIndex?: number;
+  /** Total open panes in SplitView when pane reordering is enabled. */
+  paneOrderCount?: number;
+  /** Move this pane earlier (-1) or later (+1) in SplitView. */
+  onMovePane?: (direction: -1 | 1) => void;
+  onPaneDragStart?: (event: React.DragEvent<HTMLButtonElement>) => void;
+  onPaneDragEnd?: (event: React.DragEvent<HTMLButtonElement>) => void;
   onError?: (error: unknown, fallback: string) => void;
   onImageIngestionNotice?: (tone: 'warning' | 'error', message: string) => void;
   /** Host slash-command callback shared with the main chat composer. */
@@ -363,6 +375,11 @@ export function ChatPane({
   onClose,
   onToggleMaximize,
   isMaximized = false,
+  paneOrderIndex,
+  paneOrderCount,
+  onMovePane,
+  onPaneDragStart,
+  onPaneDragEnd,
   onError,
   onImageIngestionNotice,
   onSlashCommand,
@@ -2219,6 +2236,20 @@ export function ChatPane({
         <header
           className={`${styles.header} ${workspaceAccentClass ?? ''}`.trim()}
         >
+          {onMovePane &&
+            paneOrderIndex !== undefined &&
+            paneOrderCount !== undefined &&
+            paneOrderCount > 1 &&
+            !isMaximized && (
+              <SplitPaneDragHandle
+                title={headerLabel}
+                canMoveEarlier={paneOrderIndex > 0}
+                canMoveLater={paneOrderIndex + 1 < paneOrderCount}
+                onMove={onMovePane}
+                onDragStart={onPaneDragStart}
+                onDragEnd={onPaneDragEnd}
+              />
+            )}
           {workspaceLabel && (
             <span
               // role="img" so the whole dot+name badge is announced as its
@@ -2263,8 +2294,25 @@ export function ChatPane({
           )}
           <PaneHeaderActions
             trailing={
-              onToggleMaximize || onClose ? (
+              (onMovePane &&
+                paneOrderIndex !== undefined &&
+                paneOrderCount !== undefined &&
+                paneOrderCount > 1 &&
+                !isMaximized) ||
+              onToggleMaximize ||
+              onClose ? (
                 <>
+                  {onMovePane &&
+                    paneOrderIndex !== undefined &&
+                    paneOrderCount !== undefined &&
+                    paneOrderCount > 1 &&
+                    !isMaximized && (
+                      <SplitPaneMoveButtons
+                        canMoveEarlier={paneOrderIndex > 0}
+                        canMoveLater={paneOrderIndex + 1 < paneOrderCount}
+                        onMove={onMovePane}
+                      />
+                    )}
                   {onToggleMaximize && (
                     <button
                       type="button"

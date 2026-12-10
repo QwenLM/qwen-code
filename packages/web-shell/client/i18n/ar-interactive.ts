@@ -2319,6 +2319,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.splitAtCapacity': (v) =>
     `يعرض العرض المقسم بالفعل ${v?.['max'] ?? 6} جلسات — أغلق جزءًا لإضافة جلسة أخرى`,
   'sidebar.splitAlreadyOpen': 'هذه الجلسة مفتوحة بالفعل في العرض المقسم',
+  'sidebar.splitPaneBadge': (v) =>
+    `الجزء ${v?.['index'] ?? 1} — التركيز على الجزء`,
   'sidebar.splitCurrentDisabled':
     'لا يمكن إضافة الجلسة الحالية بينما العرض المقسم مغلق',
   'sidebar.settings': 'الإعدادات',
@@ -4027,6 +4029,23 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'splitView.noOtherSessions': 'لا توجد جلسات أخرى',
   'splitView.empty': 'لا توجد جلسات في العرض المقسم. أضف جلسة للبدء.',
   'splitView.composerPlaceholder': 'أرسل رسالة لهذه الجلسة…',
+  'splitView.layoutGroup': 'تخطيط العرض المقسم',
+  'splitView.layoutColumns': 'أعمدة',
+  'splitView.layoutGrid': 'شبكة',
+  'splitView.resizePanes': (v) =>
+    `تغيير حجم ${v?.['left'] ?? ''} و${v?.['right'] ?? ''} (نقر مزدوج لإعادة التعيين)`,
+  'splitView.dragPaneToReorder': (v) =>
+    `اسحب لإعادة ترتيب ${v?.['title'] ?? ''}`,
+  'splitView.movePaneEarlier': 'نقل الجزء للخلف',
+  'splitView.movePaneLater': 'نقل الجزء للأمام',
+  'splitView.newSession': 'جلسة جديدة',
+  'splitView.newSessionCreating': 'جارٍ الإنشاء…',
+  'splitView.newSessionSelectWorkspace': 'جلسة جديدة في مساحة العمل',
+  'splitView.newSessionFailed': 'تعذر إنشاء الجلسة',
+  'splitView.copyLink': 'نسخ رابط العرض المقسم',
+  'splitView.linkCopied': 'تم نسخ رابط العرض المقسم',
+  'splitView.copyLinkFailed': 'تعذر نسخ رابط العرض المقسم',
+  'splitView.openInNewTab': 'فتح العرض المقسم في علامة تبويب جديدة',
   'channels.title': 'القنوات',
   'channels.description':
     'اربط Qwen Code بالأماكن التي يعمل فيها فريقك بالفعل.',

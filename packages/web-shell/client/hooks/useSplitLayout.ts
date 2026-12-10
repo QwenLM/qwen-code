@@ -1,0 +1,270 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { useCallback, useMemo, useRef, useState } from 'react';
+import {
+  loadSplitLayoutMode,
+  saveSplitLayoutMode,
+  type SplitLayoutMode,
+} from '../utils/splitUrl';
+
+export const SPLIT_MIN_PANE_WIDTH_PX = 300;
+export const SPLIT_DIVIDER_WIDTH_PX = 10;
+export const SPLIT_MIN_WEIGHT_FLOOR = 0.2;
+export const SPLIT_KEYBOARD_RESIZE_RATIO = 0.05;
+
+export type EffectiveSplitLayoutMode = 'solo' | 'columns' | 'grid';
+
+export function resolveEffectiveLayoutMode(
+  preferred: SplitLayoutMode,
+  paneCount: number,
+  isMaximized: boolean,
+): EffectiveSplitLayoutMode {
+  if (isMaximized) return 'solo';
+  if (preferred === 'grid' && paneCount >= 3) return 'grid';
+  return 'columns';
+}
+
+export function resolveGridColumns(paneCount: number): 2 | 3 {
+  return paneCount >= 5 ? 3 : 2;
+}
+
+export function reconcilePaneWeights(
+  paneIds: readonly string[],
+  currentWeights: Readonly<Record<string, number>>,
+): Record<string, number> {
+  if (paneIds.length === 0) return {};
+
+  const raw: Record<string, number> = {};
+  let sum = 0;
+  for (const id of paneIds) {
+    const candidate = currentWeights[id];
+    const value =
+      typeof candidate === 'number' &&
+      Number.isFinite(candidate) &&
+      candidate > 0
+        ? candidate
+        : 1;
+    raw[id] = value;
+    sum += value;
+  }
+
+  if (!Number.isFinite(sum) || sum <= 0) {
+    const equal: Record<string, number> = {};
+    for (const id of paneIds) equal[id] = 1;
+    return equal;
+  }
+
+  const scale = paneIds.length / sum;
+  const normalized: Record<string, number> = {};
+  for (const id of paneIds) {
+    normalized[id] = raw[id]! * scale;
+  }
+  return normalized;
+}
+
+export function resetPaneWeights(
+  paneIds: readonly string[],
+): Record<string, number> {
+  const equal: Record<string, number> = {};
+  for (const id of paneIds) equal[id] = 1;
+  return equal;
+}
+
+export interface ResizeAdjacentPanesParams {
+  paneIds: readonly string[];
+  weights: Readonly<Record<string, number>>;
+  leftIndex: number;
+  deltaPx: number;
+  containerWidth: number;
+  minPaneWidth?: number;
+  dividerWidth?: number;
+}
+
+export function resizeAdjacentPanes({
+  paneIds,
+  weights,
+  leftIndex,
+  deltaPx,
+  containerWidth,
+  minPaneWidth = SPLIT_MIN_PANE_WIDTH_PX,
+  dividerWidth = SPLIT_DIVIDER_WIDTH_PX,
+}: ResizeAdjacentPanesParams): Record<string, number> {
+  const reconciled = reconcilePaneWeights(paneIds, weights);
+  if (
+    !Number.isInteger(leftIndex) ||
+    leftIndex < 0 ||
+    leftIndex + 1 >= paneIds.length ||
+    !Number.isFinite(deltaPx) ||
+    deltaPx === 0 ||
+    !Number.isFinite(containerWidth) ||
+    containerWidth <= 0
+  ) {
+    return reconciled;
+  }
+
+  const leftId = paneIds[leftIndex]!;
+  const rightId = paneIds[leftIndex + 1]!;
+  const leftWeight = reconciled[leftId]!;
+  const rightWeight = reconciled[rightId]!;
+  const pairSum = leftWeight + rightWeight;
+  const totalWeight = paneIds.length;
+
+  const dividerCount = Math.max(0, paneIds.length - 1);
+  const effectiveWidth = Math.max(
+    1,
+    containerWidth - dividerCount * dividerWidth,
+  );
+  const deltaWeight = (deltaPx / effectiveWidth) * totalWeight;
+  const minWeightByPx = (minPaneWidth / effectiveWidth) * totalWeight;
+  // Cap the minimum bound at half the pair sum so narrow viewports never
+  // invert the clamp interval or lock the divider.
+  const minBound = Math.min(
+    pairSum / 2,
+    Math.max(SPLIT_MIN_WEIGHT_FLOOR, minWeightByPx),
+  );
+  const maxLeft = pairSum - minBound;
+  const nextLeft = Math.min(
+    maxLeft,
+    Math.max(minBound, leftWeight + deltaWeight),
+  );
+  const nextRight = pairSum - nextLeft;
+
+  if (!Number.isFinite(nextLeft) || !Number.isFinite(nextRight)) {
+    return reconciled;
+  }
+  return {
+    ...reconciled,
+    [leftId]: nextLeft,
+    [rightId]: nextRight,
+  };
+}
+
+export function reorderPaneIds(
+  paneIds: readonly string[],
+  fromIndex: number,
+  toIndex: number,
+): string[] {
+  if (
+    !Number.isInteger(fromIndex) ||
+    !Number.isInteger(toIndex) ||
+    fromIndex < 0 ||
+    toIndex < 0 ||
+    fromIndex >= paneIds.length ||
+    toIndex >= paneIds.length ||
+    fromIndex === toIndex
+  ) {
+    return paneIds as string[];
+  }
+  const next = [...paneIds];
+  const [moved] = next.splice(fromIndex, 1);
+  next.splice(toIndex, 0, moved!);
+  return next;
+}
+
+export interface UseSplitLayoutResult {
+  layoutMode: SplitLayoutMode;
+  setLayoutMode: (mode: SplitLayoutMode) => void;
+  weights: Readonly<Record<string, number>>;
+  beginResize: () => void;
+  resizeFromStart: (
+    leftIndex: number,
+    totalDeltaPx: number,
+    containerWidth: number,
+  ) => void;
+  endResize: () => void;
+  nudgeDivider: (
+    leftIndex: number,
+    direction: -1 | 1,
+    containerWidth: number,
+  ) => void;
+  resetWeights: () => void;
+}
+
+export function useSplitLayout(
+  paneIds: readonly string[],
+): UseSplitLayoutResult {
+  const [layoutMode, setLayoutModeState] = useState<SplitLayoutMode>(() =>
+    loadSplitLayoutMode(),
+  );
+  const [rawWeights, setRawWeights] = useState<Record<string, number>>({});
+
+  const weights = useMemo(
+    () => reconcilePaneWeights(paneIds, rawWeights),
+    [paneIds, rawWeights],
+  );
+
+  const paneIdsRef = useRef(paneIds);
+  paneIdsRef.current = paneIds;
+  const weightsRef = useRef(weights);
+  weightsRef.current = weights;
+  const dragBaseWeightsRef = useRef<Record<string, number> | null>(null);
+
+  const setLayoutMode = useCallback((mode: SplitLayoutMode) => {
+    setLayoutModeState(mode);
+    saveSplitLayoutMode(mode);
+  }, []);
+
+  const beginResize = useCallback(() => {
+    dragBaseWeightsRef.current = weightsRef.current;
+  }, []);
+
+  const resizeFromStart = useCallback(
+    (leftIndex: number, totalDeltaPx: number, containerWidth: number) => {
+      const base = dragBaseWeightsRef.current ?? weightsRef.current;
+      const next = resizeAdjacentPanes({
+        paneIds: paneIdsRef.current,
+        weights: base,
+        leftIndex,
+        deltaPx: totalDeltaPx,
+        containerWidth,
+      });
+      setRawWeights(next);
+    },
+    [],
+  );
+
+  const endResize = useCallback(() => {
+    dragBaseWeightsRef.current = null;
+  }, []);
+
+  const nudgeDivider = useCallback(
+    (leftIndex: number, direction: -1 | 1, containerWidth: number) => {
+      const effectiveWidth =
+        Number.isFinite(containerWidth) && containerWidth > 0
+          ? containerWidth
+          : paneIdsRef.current.length * SPLIT_MIN_PANE_WIDTH_PX;
+      const deltaPx =
+        direction * Math.max(24, effectiveWidth * SPLIT_KEYBOARD_RESIZE_RATIO);
+      setRawWeights((current) =>
+        resizeAdjacentPanes({
+          paneIds: paneIdsRef.current,
+          weights: current,
+          leftIndex,
+          deltaPx,
+          containerWidth: effectiveWidth,
+        }),
+      );
+    },
+    [],
+  );
+
+  const resetWeights = useCallback(() => {
+    dragBaseWeightsRef.current = null;
+    setRawWeights(resetPaneWeights(paneIdsRef.current));
+  }, []);
+
+  return {
+    layoutMode,
+    setLayoutMode,
+    weights,
+    beginResize,
+    resizeFromStart,
+    endResize,
+    nudgeDivider,
+    resetWeights,
+  };
+}

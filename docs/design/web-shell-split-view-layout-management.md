@@ -1,0 +1,126 @@
+# Web Shell Split View Slice 2: Grid Layout, Resize, Reorder, New Session Pane, Sidebar Coordination, and Link Sharing
+
+Language: English | [简体中文](./web-shell-split-view-layout-management.zh-CN.md)
+
+Status: Implemented
+Date: 2026-12-10
+Related: [Sidebar Session Split View](./sidebar-session-split-view.md)
+
+## 1. Motivation & Goals
+
+The existing Web Shell Split View renders all open panes in a single equal-width horizontal flex row (`display: flex; overflow-x: auto; min-width: 340px`). While workable for 2 panes, common multi-agent workflows with 3–6 parallel sessions hit several friction points:
+
+1. **Horizontal overflow with 3–6 panes**: single-row columns force horizontal scrolling and waste vertical space on desktop displays.
+2. **Fixed equal widths**: users cannot widen an active coding pane while shrinking a monitoring pane.
+3. **Immutable pane order**: panes remain locked in the order they were added; comparing two sessions side-by-side requires closing and re-adding.
+4. **No in-split session creation**: starting a new parallel task forces leaving Split View.
+5. **Weak sidebar coordination**: the sidebar only disables "Add to Split View" inside the overflow menu without showing at a glance which sessions are open in Split View or providing one-click coordination.
+6. **No in-toolbar link sharing**: although `buildSplitUrl` exists for `?split=...`, users in Split View have no direct control to copy a safe shareable split link or open the current split in a new tab.
+
+## 2. Scope & Explicit Non-Goals
+
+### In Scope (Slice 2)
+
+1. **Columns / Grid layout mode** with per-tab `sessionStorage` persistence (`columns` default for backward compatibility; `grid` auto-arranges 3–4 panes into 2×2 and 5–6 panes into 3×2; maximized single pane still fills the entire viewport).
+2. **Draggable vertical column dividers** in `columns` mode (non-maximized) with `role="separator"`, keyboard resizing, RTL awareness, double-click/Home equal-width reset, and minimum pane width enforcement without NaN or deadlock.
+3. **Pane reordering** via both a dedicated header drag handle (without interfering with title tooltips, text selection, or header buttons) and keyboard-accessible move-earlier/move-later controls, synced via `onPanesChange` in both controlled and uncontrolled modes without remounting `DaemonSessionProvider`.
+4. **In-split "New session" pane creation**: single-click creation on single-workspace daemons; trusted-workspace selector on multi-workspace daemons; reuses the create-time `clientId` on the newly mounted `DaemonSessionProvider` to avoid duplicate attachment leaks or cold restarts, and rolls back via `detachSession` on unmount/capacity races.
+5. **Sidebar split indicators & quick coordination**: compact pane-index badge (`1`..`6`) on open split sessions (clicking focuses the corresponding pane without breaking regular row click-to-open single chat), plus one-click quick-add button for non-split sessions while Split View is active.
+6. **Split link sharing & open in new tab**: copy shareable URL **strictly without** daemon bearer token; open in new tab reuses the existing controlled `buildSplitUrl(..., getDaemonToken())` + `noopener,noreferrer` pattern from `SessionOverviewPanel`.
+
+### Explicit Non-Goals
+
+- **Slice 1 concerns** (untouched): `LocalControlQrButton` placement, `handleSplitExit` return target, `Cmd/Ctrl+\` toggle, maximized tab strip, and picker search.
+- **Slice 3 concerns** (untouched): SSE transport layer and outer `DaemonSessionProvider` connection lifecycle.
+- **Optional item 7 — docked right Artifact Panel in split mode (deferred by design)**:
+  - `packages/web-shell/client/App.tsx` (31,334 / 31,414 lines) and `packages/web-shell/client/components/artifacts/ArtifactPanel.tsx` (5,751 / 5,751 lines — zero headroom) are both strictly pinned by `scripts/ts-file-size-ratchet.json`.
+  - Existing tests (`AppRuntimeAndPanels.test.tsx`) explicitly assert floating-drawer portal rendering for right-panel tabs opened from Split View.
+  - Properly docking a shared multi-session right panel requires source-session provenance chrome inside `ArtifactPanel` and refactoring `ArtifactPanel` below its ratchet ceiling first. Keeping Split View right-panel rendering as the floating drawer keeps `App.tsx` and `ArtifactPanel.tsx` safe and minimizes merge conflicts with parallel slices; docked multi-pane right panel should be handled in a dedicated follow-up after `ArtifactPanel.tsx` modularization.
+
+## 3. Architecture & Module Design
+
+To minimize merge conflicts in `SplitView.tsx`, `App.tsx`, and `WebShellSidebar.tsx` — and to stay strictly inside the TypeScript file-size ratchet (`WebShellSidebar.tsx` has only 14 lines of headroom) — new logic is isolated into focused modules:
+
+| Module                                                                                   | Responsibility                                                                                                                                                                                                                       |
+| ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `packages/web-shell/client/utils/splitUrl.ts`                                            | Extend with `SplitLayoutMode` (`'columns' \| 'grid'`), `buildShareableSplitUrl()` (token-stripping share URL helper), and `loadSplitLayoutMode()` / `saveSplitLayoutMode()` in `sessionStorage` (`qwen-webshell-split-layout-mode`). |
+| `packages/web-shell/client/hooks/useSplitLayout.ts`                                      | Pure layout/weight/reorder math (`resolveEffectiveLayoutMode`, `resolveGridColumns`, `reconcilePaneWeights`, `resizeAdjacentPanes`, `resetPaneWeights`, `reorderPaneIds`) and `useSplitLayout` hook.                                 |
+| `packages/web-shell/client/components/SplitViewDivider.tsx` + `.module.css`              | Accessible vertical resize separator (`role="separator"`, pointer capture + window fallback, keyboard `ArrowLeft`/`ArrowRight`/`Home`/`Enter`, RTL-aware, double-click reset).                                                       |
+| `packages/web-shell/client/components/SplitNewSessionControl.tsx` + `.module.css`        | In-toolbar "New session" trigger: single click when ≤1 trusted workspace, popover/dropdown menu of trusted workspaces when ≥2, busy state and overload guard.                                                                        |
+| `packages/web-shell/client/components/SplitShareControls.tsx` + `.module.css`            | Copy shareable split link (token-free, with 2s visual & `aria-live` confirmation) and open split in new tab.                                                                                                                         |
+| `packages/web-shell/client/components/SplitPaneOrderControls.tsx` + `.module.css`        | Compact drag grip handle (with keyboard arrow reorder) and move-earlier/move-later buttons for `ChatPane` headers.                                                                                                                   |
+| `packages/web-shell/client/components/sidebar/SidebarSplitIndicator.tsx` + `.module.css` | Compact `1..6` pane index badge (clicks focus the pane) and quick-add-to-split action for sidebar rows during Split View.                                                                                                            |
+
+### 3.1 Grid Layout Semantics
+
+- Default mode is `'columns'` for full backward compatibility.
+- Toolbar displays the Columns / Grid toggle when `paneIds.length >= 3 && maximizedPaneId === null`.
+- Effective layout:
+  - When `maximizedPaneId !== null`: single maximized pane fills 100% of the viewport (`flex: 1; min-height: 0; min-width: 0`); hidden panes remain mounted (`display: none`) to preserve SSE streams and drafts.
+  - When `layoutMode === 'grid'` and `paneIds.length >= 3`: CSS Grid with `grid-template-columns: repeat(2, minmax(0, 1fr))` for 3–4 panes and `repeat(3, minmax(0, 1fr))` for 5–6 panes, `grid-auto-rows: minmax(0, 1fr)`, `overflow: hidden`. Every grid cell sets `min-height: 0; min-width: 0` so each pane scrolls its transcript independently without squeezing its composer.
+  - When `paneIds.length < 3` and the user previously chose `'grid'`: preference stays `'grid'` in state and `sessionStorage`, while visually rendering as 1–2 columns; adding a 3rd pane immediately restores the grid.
+
+### 3.2 Column Resize Math & Edge Cases
+
+- In `columns` mode (not maximized), a `SplitViewDivider` renders between `paneIds[i]` and `paneIds[i + 1]`.
+- Each pane receives `flex: <weight> 1 0%` with CSS `min-width: 300px` (or `min-width: 0` when maximized).
+- `reconcilePaneWeights`:
+  - Drops weights for removed panes; assigns `1` to newly added panes; clamps any corrupted non-finite or `<= 0` value to `1`; re-normalizes finite positive weights so their mean stays `1` (sum equals `paneIds.length`) without distorting existing relative ratios.
+- `resizeAdjacentPanes`:
+  - Preserves `weights[left] + weights[right]` so non-adjacent panes do not jump.
+  - Computes `effectiveWidth = max(1, containerWidth - dividerCount * DIVIDER_WIDTH_PX)` and `minWeight = min(pairSum / 2, (MIN_PANE_WIDTH_PX / effectiveWidth) * totalWeight)` with a strict positive floor (`MIN_WEIGHT_FLOOR = 0.2`).
+  - Clamps `nextLeft` within `[minBound, pairSum - minBound]` so neither pane can hit `0`, negative, `NaN`, or lock the divider.
+- Double-clicking a divider or pressing `Home` / `Enter` on a focused divider calls `resetWeights()`.
+
+### 3.3 Pane Reordering Without Remounting
+
+- `ChatPane` accepts optional reorder props (`paneOrderIndex`, `paneOrderCount`, `onMovePane`, `onPaneDragStart`, `onPaneDragEnd`) rendered only when `paneIds.length > 1 && !isMaximized`.
+- The drag handle is an isolated grip element at the start of the header — leaving the session title (`SessionDetailsTooltip`), workspace badge, and all action buttons completely untouched.
+- Drop targets live on each `paneSlot` wrapper in `SplitView`: `onDragOver` sets visual drop-target state (`data-pane-drop-target`), `onDrop` calls `reorderPane(fromIndex, toIndex)`.
+- Because every `paneSlot` keeps its stable React `key` (`sessionId`, or `${sessionId}:${paneWorkspaceCwd}` in multi-workspace mode), React moves the existing DOM subtree in place without unmounting `DaemonSessionProvider`, preserving active streams, scroll positions, and unsent composer drafts.
+
+### 3.4 In-Split New Session Creation Lifecycle
+
+1. Target workspace resolution:
+   - If `SplitView` receives a fixed `workspaceCwd` prop, creation targets that workspace directly.
+   - Otherwise, trusted ordinary workspaces are collected via `(connection.capabilities?.workspaces ?? []).filter((ws) => ws.kind !== 'live' && ws.trusted)`.
+   - With 0–1 trusted workspaces, clicking the toolbar button creates immediately (when `capabilities.workspaces` is explicitly advertised and contains no eligible trusted ordinary workspace, creation is disabled); with ≥2 trusted workspaces, a dropdown lets the user pick which trusted workspace to spawn in.
+2. Client identity & attachment handoff:
+   - Before calling `workspace.client.createOrAttachSession`, SplitView allocates a unique pane client id `split-pane:${instanceId}:new:${seq}`.
+   - `createOrAttachSession({ sessionScope: 'thread', workspaceCwd: targetCwd }, paneClientId)` spawns the live session under that client id.
+   - If SplitView unmounted while the request was in flight, or `paneIdsRef.current` reached `MAX_SPLIT_PANES`, or the id already exists, SplitView immediately calls `workspace.client.detachSession(created.sessionId, created.clientId ?? paneClientId)` to prevent leaked daemon attachments.
+   - Otherwise, SplitView records:
+     - `createdPaneClientIdsRef`: maps `sessionId -> created.clientId ?? paneClientId` so the newly mounted `<DaemonSessionProvider>` reuses the exact same `clientId` (zero duplicate attachment, zero cold restart).
+     - `createdPaneWorkspacesRef`: records `created.workspaceCwd ?? targetCwd` so `workspaceCwdById` resolves on frame 1 (no multi-workspace remount or 409).
+     - `pendingCreatedPaneIdsRef`: exempts the freshly created id from catalog-absence pruning until `knownSessionIds` observes it (while still honoring authoritative `terminalArchivedIds`).
+   - Appends `created.sessionId` through the same controlled/uncontrolled path (`onPanesChange` vs `setStatePaneIds`), clears maximize, focuses the new pane, and triggers `reload()` / `reloadOther()` asynchronously.
+   - On failure, reports via `onError` (surfaced as toast by `App.tsx`) without altering existing panes.
+
+### 3.5 Sidebar Visual Markers & Quick Coordination
+
+- `App.tsx` passes `onFocusSplitPane` to `WebShellSidebar` (and a monotonic `{ sessionId, nonce }` `focusPaneRequest` prop to `SplitView`).
+- `WebShellSidebar` renders `<SidebarSplitIndicator>` inside workspace session rows when `splitSessionIds !== undefined` and sidebar bulk `selectionMode` is inactive:
+  - If `session.sessionId` is in `splitSessionIds` at 0-based index `idx`: renders a compact numbered badge (`idx + 1`) with `data-web-shell-split-pane-index`. Clicking the badge stops propagation and calls `onFocusSplitPane(session.sessionId)`, scrolling to and focusing that pane (and switching maximize target if another pane was maximized). Clicking elsewhere on the row keeps existing single-chat open behavior.
+  - If `session.sessionId` is not in `splitSessionIds`, Split View has capacity (`< MAX_SPLIT_PANES`), and `onAddSessionToSplitView` is provided: renders a compact hover/focus-revealed quick-add icon button that stops propagation and adds the session directly to Split View.
+  - Existing overflow-menu "Add to Split View" item (including disabled state and tooltips) remains unchanged.
+
+### 3.6 Split Link Sharing Security Boundary
+
+- **Copy link**: calls `buildShareableSplitUrl(paneIds, window.location.href)`, which reuses `buildSplitUrl` without a token and explicitly strips any `token` parameter from both query params and fragment hash, guaranteeing the copied clipboard URL never leaks daemon bearer tokens even if the current URL previously contained one.
+- **Open in new tab**: reuses `SessionOverviewPanel`'s established pattern `buildSplitUrl(paneIds, window.location.href, getDaemonToken())` opened via `window.open(url, '_blank', 'noopener,noreferrer')`, placing any token only in the URL fragment (`#token=...`) for the newly opened local tab.
+
+## 4. Accessibility, i18n, and CSS Conventions
+
+- All new UI labels, tooltips, and `aria-label`s are localized across all 5 shipped Web Shell languages (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`) and verified by `i18n.test.ts`.
+- All styling uses CSS Modules with existing Web Shell semantic tokens (`--foreground`, `--background`, `--border`, `--muted`, `--muted-foreground`, `--primary`, `--status-done-fg`) and `data-web-shell-*` attributes.
+- Keyboard navigation works end-to-end for layout toggle, column resize (`ArrowLeft`/`ArrowRight`/`Home`/`Enter`), pane reorder (grip arrow keys + move buttons), new session workspace menu, share controls, and sidebar split indicators.
+
+## 5. Acceptance Criteria
+
+1. Columns / Grid toggle switches 3–4 panes to 2×2 and 5–6 panes to 3×2 with independent pane scrolling, persists per tab in `sessionStorage`, and preserves maximized single-pane fullscreen behavior.
+2. Vertical dividers resize adjacent columns smoothly via pointer drag and keyboard, enforce minimum pane widths without NaN/overflow deadlock, normalize weights on add/remove, and reset to equal widths on double-click or `Home`/`Enter`.
+3. Dragging a pane grip handle or clicking move buttons reorders panes in both controlled and uncontrolled modes, syncs via `onPanesChange`, and preserves mounted `DaemonSessionProvider` instances (and drafts/streams).
+4. In-split "New session" creates a session in the active or chosen trusted workspace, appends it without remounting existing panes or leaking `clientId` attachments, and surfaces errors via toast without disrupting open panes.
+5. Sidebar rows display `1..6` split pane badges (clicking focuses the pane) and one-click add-to-split actions during Split View without breaking single-chat clicks or existing sidebar tests.
+6. "Copy split link" never includes bearer tokens; "Open in new tab" uses `noopener,noreferrer` and matches `SessionOverviewPanel` behavior.
+7. `npm run build`, `npm run typecheck`, `npm run lint`, `npm run format`, `scripts/tests/ts-file-size-ratchet.test.js`, and all affected `packages/web-shell` unit tests pass.

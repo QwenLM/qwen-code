@@ -2010,3 +2010,42 @@ describe('background rounds catalog parity', () => {
     }
   });
 });
+
+describe('split view slice 2 catalog parity', () => {
+  const SPLIT_SLICE2_KEYS: ReadonlyArray<{
+    key: string;
+    vars?: Record<string, string | number>;
+  }> = [
+    { key: 'splitView.layoutGroup' },
+    { key: 'splitView.layoutColumns' },
+    { key: 'splitView.layoutGrid' },
+    { key: 'splitView.resizePanes', vars: { left: 'One', right: 'Two' } },
+    { key: 'splitView.dragPaneToReorder', vars: { title: 'One' } },
+    { key: 'splitView.movePaneEarlier' },
+    { key: 'splitView.movePaneLater' },
+    { key: 'splitView.newSession' },
+    { key: 'splitView.newSessionCreating' },
+    { key: 'splitView.newSessionSelectWorkspace' },
+    { key: 'splitView.newSessionFailed' },
+    { key: 'splitView.copyLink' },
+    { key: 'splitView.linkCopied' },
+    { key: 'splitView.copyLinkFailed' },
+    { key: 'splitView.openInNewTab' },
+    { key: 'sidebar.splitPaneBadge', vars: { index: 2 } },
+  ];
+
+  it('localizes all split layout, reorder, new session, share, and sidebar badge keys across every shipped language', () => {
+    for (const { key, vars } of SPLIT_SLICE2_KEYS) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});

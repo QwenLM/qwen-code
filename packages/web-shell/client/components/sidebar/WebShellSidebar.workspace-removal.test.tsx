@@ -382,6 +382,7 @@ function renderSidebar(
     standaloneSessionsReloadToken?: number;
     onLoadSession?: (sessionId: string, workspaceCwd?: string) => void;
     onAddSessionToSplitView?: (sessionId: string) => void;
+    onFocusSplitPane?: (sessionId: string) => void;
     canOpenSplitView?: boolean;
     splitSessionIds?: readonly string[];
     onLoadStandaloneSession?: (sessionId: string) => void;
@@ -430,6 +431,7 @@ function renderSidebar(
           onOpenSessions={() => {}}
           onOpenSplitView={() => {}}
           onAddSessionToSplitView={overrides.onAddSessionToSplitView}
+          onFocusSplitPane={overrides.onFocusSplitPane}
           canOpenSplitView={overrides.canOpenSplitView}
           splitSessionIds={overrides.splitSessionIds}
           onNewSession={overrides.onNewSession ?? (() => false)}
@@ -1015,6 +1017,68 @@ describe('WebShellSidebar session split action', () => {
     expect(item.title).toBe('This session is already open in Split View');
     await act(async () => click(item));
     expect(onAddSessionToSplitView).not.toHaveBeenCalled();
+  });
+
+  it('renders numbered pane badges and one-click add actions in Split View without hijacking row click', async () => {
+    active.sessions.push(
+      {
+        sessionId: 'current',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Current session',
+      },
+      {
+        sessionId: 'pane-two',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Second pane',
+      },
+      {
+        sessionId: 'candidate',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Candidate session',
+      },
+    );
+    const onLoadSession = vi.fn();
+    const onFocusSplitPane = vi.fn();
+    const onAddSessionToSplitView = vi.fn();
+    renderSidebar({
+      canOpenSplitView: true,
+      splitSessionIds: ['current', 'pane-two'],
+      onLoadSession,
+      onFocusSplitPane,
+      onAddSessionToSplitView,
+    });
+    await ensureWorkspaceExpanded('project');
+
+    const badges = Array.from(
+      container!.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="sidebar-split-badge"]',
+      ),
+    );
+    expect(
+      badges.map((b) => b.getAttribute('data-web-shell-split-pane-index')),
+    ).toEqual(['1', '2']);
+
+    // Clicking a pane badge focuses that split pane instead of loading single chat.
+    await act(async () => click(badges[1]!));
+    expect(onFocusSplitPane).toHaveBeenCalledExactlyOnceWith('pane-two');
+    expect(onLoadSession).not.toHaveBeenCalled();
+
+    // Non-split session exposes a one-click add-to-split action.
+    const quickAdd = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-split-quick-add"]',
+    )!;
+    await act(async () => click(quickAdd));
+    expect(onAddSessionToSplitView).toHaveBeenCalledExactlyOnceWith(
+      'candidate',
+    );
+    expect(onLoadSession).not.toHaveBeenCalled();
+
+    // Clicking the row body itself still opens single-session chat as before.
+    const candidateText = Array.from(
+      container!.querySelectorAll('[data-web-shell-session-title]'),
+    ).find((el) => el.textContent?.includes('Candidate session'))!;
+    await act(async () => click(candidateText as HTMLElement));
+    expect(onLoadSession).toHaveBeenCalledWith('candidate', '/tmp/project');
   });
 
   it('allows sessions from a trusted secondary workspace', async () => {

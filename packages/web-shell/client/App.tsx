@@ -12899,6 +12899,16 @@ export function App({
     workspace.status,
     workspaceCapabilitiesReady,
   ]);
+  const [splitFocusPaneRequest, setSplitFocusPaneRequest] = useState<{
+    sessionId: string;
+    nonce: number;
+  } | null>(null);
+  const focusSplitPane = useCallback((sessionId: string) => {
+    setSplitFocusPaneRequest((previous) => ({
+      sessionId,
+      nonce: (previous?.nonce ?? 0) + 1,
+    }));
+  }, []);
   const handleSplitPanesChange = useCallback(
     (sessionIds: string[]) => {
       const nextIds = new Set(sessionIds);
@@ -28002,6 +28012,9 @@ export function App({
                   onOpenSplitView={openSplitViewFromSidebar}
                   canOpenSplitView={canOpenSplitView}
                   onAddSessionToSplitView={addSessionToSplitView}
+                  onFocusSplitPane={
+                    mainView === 'split' ? focusSplitPane : undefined
+                  }
                   splitSessionIds={
                     mainView === 'split'
                       ? splitSessionIds
@@ -29758,6 +29771,8 @@ export function App({
                             : undefined
                         }
                         sessionWorkflowEnabled={sessionWorkflowEnabled}
+                        overloadPaused={overloadPaused && !managedMode}
+                        focusPaneRequest={splitFocusPaneRequest}
                       />
                     </McpAppVisibilityContext.Provider>
                   </WebShellCustomizationProvider>

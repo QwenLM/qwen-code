@@ -50,6 +50,10 @@ import {
 } from '@qwen-code/sdk/daemon';
 import type { ManagedArchivedSessionsStatus } from '../managed/ManagedArchivedSessions';
 import {
+  getSidebarSplitMenuState,
+  SidebarSplitIndicator,
+} from './SidebarSplitIndicator';
+import {
   HouseIcon,
   CheckIcon,
   ListChecksIcon,
@@ -104,7 +108,6 @@ import { WebShellThemeId, type WebShellTheme } from '../../themeContext';
 import { useBrand, useBrandName } from '../../brandContext';
 import { useI18n } from '../../i18n';
 import { useWebShellNavigation } from '../../navigation';
-import { MAX_SPLIT_PANES } from '../../utils/splitUrl';
 import { McpAppGeneratedUiOwnerContext } from '../../mcpAppHostContext';
 import { Input } from '../ui/input';
 import { Button } from '../ui/button';
@@ -805,6 +808,7 @@ interface WebShellSidebarProps {
   onOpenWorkspacesOverview?: () => void;
   onOpenSplitView: () => void;
   onAddSessionToSplitView?: (sessionId: string) => void;
+  onFocusSplitPane?: (sessionId: string) => void;
   splitSessionIds?: readonly string[];
   /** Whether to offer the in-window split view (large screens only). */
   canOpenSplitView?: boolean;
@@ -1512,6 +1516,7 @@ export function WebShellSidebar({
   onOpenWorkspacesOverview,
   onOpenSplitView,
   onAddSessionToSplitView,
+  onFocusSplitPane,
   splitSessionIds,
   canOpenSplitView,
   onNewSession,
@@ -7371,20 +7376,12 @@ export function WebShellSidebar({
         Boolean(onAddSessionToSplitView) &&
         sessionActionItems.has('split') &&
         canUseWorkspaceQualifiedActions(resolveSessionWorkspaceScope(session));
-      const splitAtCapacity =
-        (splitSessionIds?.length ?? 0) >= MAX_SPLIT_PANES &&
-        !splitSessionIds?.includes(session.sessionId);
-      // A pane that is already in the open split: adding it again is a
-      // no-op, so offer the same disabled treatment as the capacity case.
-      const splitAlreadyOpen = Boolean(
-        splitSessionIds?.includes(session.sessionId),
+      const splitMenu = getSidebarSplitMenuState(
+        session.sessionId,
+        isCurrent,
+        splitSessionIds,
+        t,
       );
-      // Current session with the split closed: the click would seed a
-      // one-pane split of the session being viewed — a dead end, so disable
-      // it like the archive sibling does for the current session. While the
-      // split is open (splitSessionIds set), appending the current session
-      // is a legitimate add and stays enabled.
-      const splitCurrentDisabled = isCurrent && !splitSessionIds;
       const inlineActionCount =
         Number(showPin && inlineActionItems.has('pin')) +
         Number(showRename && inlineActionItems.has('rename')) +
@@ -7608,6 +7605,15 @@ export function WebShellSidebar({
               {prBadge}
               {hasGoalMarker && session.goal && (
                 <SessionGoalMarker goal={session.goal} onOpen={openRow} />
+              )}
+              {!standalone && !recent?.isStandalone && !selectionMode && (
+                <SidebarSplitIndicator
+                  sessionId={session.sessionId}
+                  splitSessionIds={splitSessionIds}
+                  canAddToSplit={showSplit && !useActionSheet}
+                  onFocusSplitPane={onFocusSplitPane}
+                  onAddToSplit={onAddSessionToSplitView}
+                />
               )}
               <div
                 className={cx(
@@ -7845,23 +7851,8 @@ export function WebShellSidebar({
                           <DropdownMenuGroup>
                             {showSplit && (
                               <DropdownMenuItem
-                                disabled={
-                                  busy ||
-                                  splitAtCapacity ||
-                                  splitAlreadyOpen ||
-                                  splitCurrentDisabled
-                                }
-                                title={
-                                  splitAtCapacity
-                                    ? t('sidebar.splitAtCapacity', {
-                                        max: MAX_SPLIT_PANES,
-                                      })
-                                    : splitAlreadyOpen
-                                      ? t('sidebar.splitAlreadyOpen')
-                                      : splitCurrentDisabled
-                                        ? t('sidebar.splitCurrentDisabled')
-                                        : undefined
-                                }
+                                disabled={busy || splitMenu.disabled}
+                                title={splitMenu.disabledTitle}
                                 onSelect={() =>
                                   onAddSessionToSplitView?.(session.sessionId)
                                 }
@@ -8022,6 +8013,7 @@ export function WebShellSidebar({
       canUnarchiveSession,
       canMutateSessionArchive,
       canOpenSplitView,
+      onFocusSplitPane,
       canUseWorkspaceQualifiedActions,
       cancelRename,
       completedUnreadIds,
@@ -9680,13 +9672,12 @@ export function WebShellSidebar({
         Boolean(onAddSessionToSplitView) &&
         sessionActionItems.has('split') &&
         canUseWorkspaceQualifiedActions(resolveSessionWorkspaceScope(session));
-      const splitAtCapacity =
-        (splitSessionIds?.length ?? 0) >= MAX_SPLIT_PANES &&
-        !splitSessionIds?.includes(session.sessionId);
-      const splitAlreadyOpen = Boolean(
-        splitSessionIds?.includes(session.sessionId),
+      const splitMenu = getSidebarSplitMenuState(
+        session.sessionId,
+        isCurrent,
+        splitSessionIds,
+        t,
       );
-      const splitCurrentDisabled = isCurrent && !splitSessionIds;
 
       if (showPin) {
         items.push({
@@ -9798,15 +9789,8 @@ export function WebShellSidebar({
         items.push({
           id: 'split',
           label: t('sidebar.addToSplitView'),
-          disabled:
-            busy || splitAtCapacity || splitAlreadyOpen || splitCurrentDisabled,
-          disabledTitle: splitAtCapacity
-            ? t('sidebar.splitAtCapacity', { max: MAX_SPLIT_PANES })
-            : splitAlreadyOpen
-              ? t('sidebar.splitAlreadyOpen')
-              : splitCurrentDisabled
-                ? t('sidebar.splitCurrentDisabled')
-                : undefined,
+          disabled: busy || splitMenu.disabled,
+          disabledTitle: splitMenu.disabledTitle,
           onSelect: () => onAddSessionToSplitView?.(session.sessionId),
         });
       }
