@@ -8,11 +8,13 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { afterAll, describe, expect, it } from 'vitest';
+import { afterAll, describe, expect, it, vi } from 'vitest';
 import {
   SessionService,
   TURN_INTERRUPTION_HISTORY_TAIL_COUNT,
   type ChatRecord,
+  type SessionPromptReconciliationResult,
+  type SessionPromptReconciliationTarget,
 } from '@qwen-code/qwen-code-core';
 import {
   appendPromptLedgerRecord,
@@ -21,6 +23,7 @@ import {
 } from '@qwen-code/acp-bridge/promptLedger';
 import {
   createPromptLedgerSink,
+  danglingPromptReconciliationTarget,
   readRecentPromptTerminals,
   readTranscriptTailUuid,
   reconcileDanglingPromptTerminals,
@@ -194,6 +197,21 @@ function writeTranscript(
   );
 }
 
+function projectedReconciliation(
+  outcome: SessionPromptReconciliationResult['outcome'],
+  overrides: Partial<SessionPromptReconciliationTarget> = {},
+): SessionPromptReconciliationResult {
+  return {
+    v: 1,
+    promptId: 'p1',
+    at: 1,
+    latestOtherTerminalAt: 0,
+    wedgedOtherTerminal: false,
+    ...overrides,
+    outcome,
+  };
+}
+
 function writeLedger(
   fixture: Fixture,
   records: readonly PromptLedgerRecord[],
@@ -226,6 +244,112 @@ describe('reconcileDanglingPromptTerminals', () => {
         stopReason: 'reconstructed_from_transcript',
         at: expect.any(Number),
       },
+    ]);
+  });
+
+  it('uses the cold restore verdict without loading the transcript again', async () => {
+    const fixture = makeFixture();
+    writeLedger(fixture, [{ v: 1, promptId: 'p1', state: 'in_flight', at: 1 }]);
+    const load = vi
+      .spyOn(fixture.sessionService, 'loadSession')
+      .mockRejectedValue(new Error('unexpected legacy transcript load'));
+    expect(
+      danglingPromptReconciliationTarget(
+        readPromptLedgerRecords(fixture.ledgerPath),
+      ),
+    ).toEqual({
+      v: 1,
+      promptId: 'p1',
+      at: 1,
+      latestOtherTerminalAt: 0,
+      wedgedOtherTerminal: false,
+    });
+
+    await reconcileDanglingPromptTerminals(
+      fixture.sessionService,
+      fixture.sessionId,
+      projectedReconciliation('completed'),
+    );
+
+    expect(load).not.toHaveBeenCalled();
+    expect(readPromptLedgerRecords(fixture.ledgerPath).at(-1)).toEqual({
+      v: 1,
+      promptId: 'p1',
+      terminal: 'completed',
+      stopReason: 'reconstructed_from_transcript',
+      at: expect.any(Number),
+    });
+  });
+
+  it('consumes an interrupted cold restore verdict without a legacy load', async () => {
+    const fixture = makeFixture();
+    writeLedger(fixture, [{ v: 1, promptId: 'p1', state: 'in_flight', at: 1 }]);
+    const load = vi.spyOn(fixture.sessionService, 'loadSession');
+
+    await reconcileDanglingPromptTerminals(
+      fixture.sessionService,
+      fixture.sessionId,
+      projectedReconciliation('interrupted'),
+    );
+
+    expect(load).not.toHaveBeenCalled();
+    expect(readPromptLedgerRecords(fixture.ledgerPath).at(-1)).toEqual({
+      v: 1,
+      promptId: 'p1',
+      terminal: 'interrupted',
+      code: 'daemon_lost',
+      at: expect.any(Number),
+    });
+  });
+
+  it('rejects a verdict whose ledger attribution snapshot has changed', async () => {
+    const fixture = makeFixture();
+    writeLedger(fixture, [
+      { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
+      {
+        v: 1,
+        promptId: 'p2',
+        terminal: 'completed',
+        stopReason: 'end_turn',
+        at: 2,
+      },
+    ]);
+    writeTranscript(fixture, [
+      record(fixture, 'u1', null, 'question'),
+      record(fixture, 'a1', 'u1', 'answer'),
+    ]);
+    const load = vi.spyOn(fixture.sessionService, 'loadSession');
+
+    await reconcileDanglingPromptTerminals(
+      fixture.sessionService,
+      fixture.sessionId,
+      projectedReconciliation('completed'),
+    );
+
+    expect(load).toHaveBeenCalledTimes(1);
+    expect(readPromptLedgerRecords(fixture.ledgerPath).at(-1)).toEqual({
+      v: 1,
+      promptId: 'p1',
+      terminal: 'completed',
+      stopReason: 'reconstructed_from_transcript',
+      at: expect.any(Number),
+    });
+  });
+
+  it('keeps an unknown cold restore verdict unsettled without a legacy load', async () => {
+    const fixture = makeFixture();
+    writeLedger(fixture, [{ v: 1, promptId: 'p1', state: 'in_flight', at: 1 }]);
+    const load = vi.spyOn(fixture.sessionService, 'loadSession');
+
+    await reconcileDanglingPromptTerminals(
+      fixture.sessionService,
+      fixture.sessionId,
+      projectedReconciliation('unknown'),
+    );
+
+    expect(load).not.toHaveBeenCalled();
+    expect(readPromptLedgerRecords(fixture.ledgerPath)).toEqual([
+      { v: 1, promptId: 'p1', state: 'in_flight', at: 1 },
     ]);
   });
 
@@ -1219,6 +1343,41 @@ describe('reconcileDanglingPromptTerminals', () => {
         at: expect.any(Number),
       },
     ]);
+  });
+
+  it('does not attribute a local command to a later unanswered prompt', async () => {
+    const fixture = makeFixture();
+    writeLedger(fixture, [
+      {
+        v: 1,
+        promptId: 'p1',
+        state: 'in_flight',
+        tailUuid: 'u1',
+        at: 1,
+      },
+    ]);
+    const help = record(fixture, 'u1', null, '/help');
+    writeTranscript(fixture, [
+      help,
+      systemRecord(fixture, 's1', 'u1', 'slash_command', {
+        phase: 'result',
+        rawCommand: '/help',
+        outputHistoryItems: [{ type: 'assistant', text: 'Done.' }],
+      }),
+      record(
+        fixture,
+        'u2',
+        's1',
+        '<task-notification><status>completed</status></task-notification>',
+      ),
+    ]);
+
+    await reconcileDanglingPromptTerminals(
+      fixture.sessionService,
+      fixture.sessionId,
+    );
+
+    expect(readPromptLedgerRecords(fixture.ledgerPath)).toHaveLength(1);
   });
 
   it('is idempotent: a second reconcile appends nothing new', async () => {

@@ -158,6 +158,7 @@ import {
   getServeProtocolVersions,
   SERVE_CAPABILITY_REGISTRY,
 } from './capabilities.js';
+import { reclaimDetachedSessionsUnderMemoryPressure } from './daemon-memory-pressure.js';
 import { isNativeDirectoryPickerAvailable } from './native-directory-picker.js';
 import { isGitAvailable } from './git-availability.js';
 import {
@@ -514,7 +515,7 @@ const MAX_EVENT_RING_SIZE = 1_000_000;
 const DEFAULT_MAX_SESSIONS = 32;
 const DEFAULT_MAX_PENDING_PROMPTS_PER_SESSION = 5;
 const DEFAULT_SESSION_IDLE_TIMEOUT_MS = 30 * 60_000;
-const DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS = 0;
+const DEFAULT_SESSION_PROMPT_SETTLED_CLOSE_GRACE_MS = 60_000;
 const WORKSPACE_SETTING_SCOPE =
   'Workspace' as import('../config/settings.js').SettingScope;
 
@@ -6552,12 +6553,9 @@ async function runQwenServeImpl(
         ...(opts.sessionIdleTimeoutMs !== undefined
           ? { sessionIdleTimeoutMs: opts.sessionIdleTimeoutMs }
           : {}),
-        ...(opts.sessionPromptSettledCloseGraceMs !== undefined
-          ? {
-              sessionPromptSettledCloseGraceMs:
-                opts.sessionPromptSettledCloseGraceMs,
-            }
-          : {}),
+        sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
+          opts.sessionPromptSettledCloseGraceMs,
+        ),
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -7202,12 +7200,9 @@ async function runQwenServeImpl(
         ...(opts.sessionIdleTimeoutMs !== undefined
           ? { sessionIdleTimeoutMs: opts.sessionIdleTimeoutMs }
           : {}),
-        ...(opts.sessionPromptSettledCloseGraceMs !== undefined
-          ? {
-              sessionPromptSettledCloseGraceMs:
-                opts.sessionPromptSettledCloseGraceMs,
-            }
-          : {}),
+        sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
+          opts.sessionPromptSettledCloseGraceMs,
+        ),
         ...(opts.permissionResponseTimeoutMs !== undefined
           ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
           : {}),
@@ -7498,6 +7493,21 @@ async function runQwenServeImpl(
       const eventLoopLagP99Ms = metricsLoopDelay.percentile(99) / 1_000_000;
       try {
         const mem = process.memoryUsage();
+        if (opts.daemonMemoryBudget !== undefined) {
+          reclaimDetachedSessionsUnderMemoryPressure({
+            memoryPressureMode: opts.memoryPressureMode,
+            availableMemoryMb: opts.daemonMemoryBudget.availableMemoryMb,
+            rssBytes: mem.rss,
+            heapUsedBytes: mem.heapUsed,
+            runtimes: workspaceRegistry.listManaged(),
+            onError: (workspaceId, error) => {
+              daemonLog.warn('Detached session reclamation failed', {
+                workspaceId,
+                error: error instanceof Error ? error.message : String(error),
+              });
+            },
+          });
+        }
         // CPU%: computeCpuPercent returns 0 (and we leave the baseline
         // untouched) when cpuUsage() throws, so a transient failure can't turn
         // the next successful read's since-start total into one giant spike.
@@ -8232,12 +8242,9 @@ async function runQwenServeImpl(
           ...(opts.sessionIdleTimeoutMs !== undefined
             ? { sessionIdleTimeoutMs: opts.sessionIdleTimeoutMs }
             : {}),
-          ...(opts.sessionPromptSettledCloseGraceMs !== undefined
-            ? {
-                sessionPromptSettledCloseGraceMs:
-                  opts.sessionPromptSettledCloseGraceMs,
-              }
-            : {}),
+          sessionPromptSettledCloseGraceMs: sessionPromptSettledCloseGraceMs(
+            opts.sessionPromptSettledCloseGraceMs,
+          ),
           ...(opts.permissionResponseTimeoutMs !== undefined
             ? { permissionResponseTimeoutMs: opts.permissionResponseTimeoutMs }
             : {}),

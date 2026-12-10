@@ -61,6 +61,7 @@ vi.mock('../../runtime/live-session-source.js', async (importOriginal) => ({
 vi.mock('../prompt-terminal-ledger.js', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../prompt-terminal-ledger.js')>()),
   reconcileDanglingPromptTerminals: mocks.reconcileDanglingPromptTerminals,
+  readDanglingPromptReconciliationTarget: vi.fn(() => undefined),
   readRecentPromptTerminals: mocks.readRecentPromptTerminals,
 }));
 
@@ -180,6 +181,34 @@ beforeEach(() => {
 });
 
 describe('restoreSessionCore', () => {
+  it('forwards the cold verdict through deferred reconciliation', async () => {
+    const verdict = {
+      v: 1 as const,
+      promptId: 'dangling',
+      at: 1,
+      latestOtherTerminalAt: 0,
+      wedgedOtherTerminal: false,
+      outcome: 'completed' as const,
+    };
+    const bridge = fakeBridge({
+      loadSession: vi.fn(async () => ({
+        ...restoredSession(),
+        promptTerminalReconciliation: verdict,
+      })),
+      fireDeferredRestoreAskUserQuestionPrompt: vi.fn(async () => false),
+      discardDeferredRestoreAskUserQuestionPrompt: vi.fn(async () => {}),
+    });
+
+    const { options } = coreOptions(fakeRuntime(bridge));
+    await restoreSessionCore(options);
+
+    expect(
+      mocks.reconcileDanglingPromptTerminals.mock.calls.map((call) =>
+        call.slice(1),
+      ),
+    ).toEqual([[SESSION_ID, verdict]]);
+  });
+
   it('returns the restored session and releases the reservation', async () => {
     const bridge = fakeBridge();
     const { options, release } = coreOptions(fakeRuntime(bridge));

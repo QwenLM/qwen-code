@@ -89,6 +89,8 @@ import {
   InvalidSessionTranscriptTurnAnchorError,
   SESSION_TRANSCRIPT_MAX_LIMIT,
   SESSION_TRANSCRIPT_MAX_PAGE_BYTES,
+  SESSION_PROMPT_RECONCILIATION_META_KEY,
+  isSessionPromptReconciliationTarget,
   SessionTranscriptReader,
   SessionTranscriptPageTooLargeError,
   SessionTranscriptSnapshotUnavailableError,
@@ -1141,13 +1143,23 @@ function loadRestoreOptions(
   params: LoadSessionRequest,
 ): SelectiveSessionRestoreOptions {
   const hideInheritedHistory = shouldHideInheritedHistory(params);
-  if (!isBulkLoadReplayRequest(params)) {
-    return { replay: { kind: 'all', hideInheritedHistory } };
-  }
-  const limit = getLoadReplayPageSize(params);
-  return limit === undefined
-    ? { replay: { kind: 'all', hideInheritedHistory } }
-    : { replay: { kind: 'recent', limit, hideInheritedHistory } };
+  const limit = isBulkLoadReplayRequest(params)
+    ? getLoadReplayPageSize(params)
+    : undefined;
+  const options = {
+    replay:
+      limit === undefined
+        ? ({ kind: 'all', hideInheritedHistory } as const)
+        : ({ kind: 'recent', limit, hideInheritedHistory } as const),
+  };
+  const meta = isObjectRecord(params._meta) ? params._meta : undefined;
+  const promptReconciliation = meta?.[SESSION_PROMPT_RECONCILIATION_META_KEY];
+  return {
+    ...options,
+    ...(isSessionPromptReconciliationTarget(promptReconciliation)
+      ? { promptReconciliation }
+      : {}),
+  };
 }
 
 const RESUME_RESTORE_OPTIONS: SelectiveSessionRestoreOptions = {
@@ -6442,10 +6454,18 @@ class QwenAgent implements Agent {
           ...(projection?.runtime.artifactSnapshot
             ? { artifactSnapshot: projection.runtime.artifactSnapshot }
             : {}),
-          ...(replayEnvelope
+          ...(replayEnvelope || projection?.promptReconciliation
             ? {
                 _meta: {
-                  [LOAD_REPLAY_META_KEY]: replayEnvelope,
+                  ...(replayEnvelope
+                    ? { [LOAD_REPLAY_META_KEY]: replayEnvelope }
+                    : {}),
+                  ...(projection?.promptReconciliation
+                    ? {
+                        [SESSION_PROMPT_RECONCILIATION_META_KEY]:
+                          projection.promptReconciliation,
+                      }
+                    : {}),
                 },
               }
             : {}),

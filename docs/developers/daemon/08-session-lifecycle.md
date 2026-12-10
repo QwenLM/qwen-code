@@ -248,7 +248,14 @@ REST authentication.
 
 `POST /session/:id/detach` explicitly detaches a client from a session by
 decrementing `attachCount`; it does not close the session by itself. If no other
-attach or subscriber remains, the session is reaped. The endpoint returns 204.
+attach or subscriber remains, the session is reaped. In `qwen serve`, an
+otherwise-idle detached session is instead retained for up to
+`sessionPromptSettledCloseGraceMs` (60 seconds by default), with at most four
+such retained entries per workspace runtime. Reattaching restarts the next
+detach's window. A full retention set or `maxSessions` preserves immediate
+close for admission headroom; active or child-held work blocks retention.
+Explicit close/delete/archive, reset, kill and runtime shutdown keep their
+immediate teardown semantics. The endpoint returns 204.
 
 ### Batch Session Delete
 

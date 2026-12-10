@@ -865,10 +865,10 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       .option('session-prompt-settled-close-grace-ms', {
         type: 'number',
         description:
-          'Grace period after a prompt settles before an otherwise-idle ' +
-          'session may be auto-closed (ms). Poll-based SSE clients use this ' +
-          'window to reconnect without triggering a session rebuild. ' +
-          '0 = disabled (immediate close). Default: 0.',
+          'Grace period after a prompt settles or the last client detaches ' +
+          'before an otherwise-idle session may be auto-closed (ms). Clients ' +
+          'use this window to reconnect without triggering a session rebuild. ' +
+          '0 = disabled (immediate close). Default: 60000.',
       })
       .option('permission-response-timeout-ms', {
         type: 'number',

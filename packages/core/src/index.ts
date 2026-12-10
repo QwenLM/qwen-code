@@ -475,6 +475,16 @@ export type {
   SessionTranscriptSnapshotState,
   SessionTranscriptTurnIndexPage,
 } from './services/session-transcript-reader.js';
+export {
+  classifySessionPromptReconciliation,
+  isSessionPromptReconciliationResult,
+  isSessionPromptReconciliationTarget,
+  SESSION_PROMPT_RECONCILIATION_META_KEY,
+} from './services/session-prompt-reconciliation.js';
+export type {
+  SessionPromptReconciliationResult,
+  SessionPromptReconciliationTarget,
+} from './services/session-prompt-reconciliation.js';
 export * from './utils/conversation-chain.js';
 export * from './utils/transcript-records.js';
 export * from './utils/conversation-branches.js';

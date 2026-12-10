@@ -87,6 +87,11 @@ import {
   type SessionExecutionEngineState,
 } from './session-execution-engine.js';
 import {
+  classifySessionPromptReconciliation,
+  type SessionPromptReconciliationResult,
+  type SessionPromptReconciliationTarget,
+} from './session-prompt-reconciliation.js';
+import {
   selectActiveSideArtifactRecordUuids,
   SessionArtifactSnapshotAccumulator,
   type RebuiltSessionArtifactSnapshot,
@@ -271,6 +276,7 @@ export type SessionRestoreReplaySelection =
 
 export interface SelectiveSessionRestoreOptions {
   replay: SessionRestoreReplaySelection;
+  promptReconciliation?: SessionPromptReconciliationTarget;
 }
 
 export interface SessionRestoreReplayPage {
@@ -323,6 +329,7 @@ export interface SessionRestoreProjection {
   runtime: SessionRuntimeResumeState;
   executionEngine?: SessionExecutionEngineState;
   replay?: SessionRestoreReplayPage;
+  promptReconciliation?: SessionPromptReconciliationResult;
 }
 
 interface ManagedSessionRestoreProjectionInput {
@@ -3710,6 +3717,7 @@ export class SessionTranscriptReader {
       GoalStateRecordPayloadV2 | undefined
     >();
     const replayRecordsByUuid = new Map<string, ChatRecord>();
+    const reconciliationRecords = new Map<string, ChatRecord>();
     let attributionSnapshot: AttributionSnapshot | undefined;
     let parentSessionId: string | undefined;
     let sourceType: string | undefined;
@@ -3721,6 +3729,9 @@ export class SessionTranscriptReader {
     let firstRecordSeen = false;
     const deferredPreReadRecords = new Map<string, ChatRecord>();
     const dispatchRecord = (record: ChatRecord): void => {
+      if (options.promptReconciliation) {
+        reconciliationRecords.set(record.uuid, record);
+      }
       if (modelSet.has(record.uuid)) apiHistory.add(record);
       if (record.uuid === tokenUuid) resumeTokenCounts.add(record);
       if (uiTelemetrySet.has(record.uuid)) {
@@ -3808,6 +3819,9 @@ export class SessionTranscriptReader {
             index,
             preReadUuids,
             async (record) => {
+              if (options.promptReconciliation) {
+                reconciliationRecords.set(record.uuid, record);
+              }
               if (record.uuid === index.firstRecordUuid) {
                 if (
                   readOptions.validateFirstRecord &&
@@ -3864,6 +3878,7 @@ export class SessionTranscriptReader {
             selectGoalRecoveryFromRecords(goalRecords);
           const selectedRuntimeUuids = index.runtimeUuids.filter(
             (uuid) =>
+              options.promptReconciliation !== undefined ||
               modelSet.has(uuid) ||
               uuid === tokenUuid ||
               uuid === attributionUuid ||
@@ -4016,6 +4031,23 @@ export class SessionTranscriptReader {
         turnStateValue.backgroundNotificationTaskIds,
     };
 
+    const promptReconciliationTarget = options.promptReconciliation;
+    const promptReconciliationMessages = promptReconciliationTarget
+      ? index.runtimeUuids
+          .map((uuid) => reconciliationRecords.get(uuid))
+          .filter((record): record is ChatRecord => record !== undefined)
+      : [];
+    const promptReconciliationOutcome =
+      promptReconciliationTarget &&
+      promptReconciliationMessages.length === index.runtimeUuids.length
+        ? classifySessionPromptReconciliation({
+            target: promptReconciliationTarget,
+            messages: promptReconciliationMessages,
+            apiHistory: runtime.apiHistory,
+            completedToolCallIds,
+          })
+        : undefined;
+
     await assertIndexSnapshotUnchanged(index, sessionId);
     offerFreshIndexToCache(index);
     return {
@@ -4026,6 +4058,14 @@ export class SessionTranscriptReader {
       runtime,
       executionEngine: index.executionEngine,
       ...(replay ? { replay } : {}),
+      ...(promptReconciliationTarget && promptReconciliationOutcome
+        ? {
+            promptReconciliation: {
+              ...promptReconciliationTarget,
+              outcome: promptReconciliationOutcome,
+            },
+          }
+        : {}),
     };
   }
 

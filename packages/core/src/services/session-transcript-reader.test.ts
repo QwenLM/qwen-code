@@ -534,6 +534,94 @@ describe('SessionTranscriptReader', () => {
     expect(page.hasMore).toBe(hasMore);
   }
 
+  it('reconciles a completed prompt from the existing restore projection', async () => {
+    const records = chain('question', 'answer');
+    await writeRecords(records);
+    const projection = await coldProjection({
+      ...recent(1),
+      promptReconciliation: {
+        v: 1,
+        promptId: 'target',
+        at: Date.parse(records[0]!.timestamp),
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(projection?.promptReconciliation).toEqual({
+      v: 1,
+      promptId: 'target',
+      at: Date.parse(records[0]!.timestamp),
+      latestOtherTerminalAt: 0,
+      wedgedOtherTerminal: false,
+      outcome: 'completed',
+    });
+    expect(projection?.replay?.records.map((record) => record.uuid)).toEqual([
+      'u1',
+      'a1',
+    ]);
+    expect(projection?.replay?.hasMore).toBe(false);
+  });
+
+  it('ignores malformed slash output items without inventing a verdict', async () => {
+    const question = chain('/help', '');
+    const output = sys('slash', question[0]!.uuid, 'slash_command', {
+      phase: 'result',
+      rawCommand: '/help',
+      outputHistoryItems: [null],
+    });
+    const answer = record('a1', output.uuid, 'answer');
+
+    await writeRecords([...question, output, answer]);
+    const projection = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        v: 1,
+        promptId: 'malformed-root',
+        at: Date.parse(question[0]!.timestamp),
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+
+    expect(projection?.promptReconciliation?.outcome).toBe('completed');
+  });
+
+  it('reconciles an interrupted tool call from the same projection', async () => {
+    const records = chain('question', 'calling tool');
+    records[1]!.message = {
+      role: 'model',
+      parts: [{ functionCall: { name: 'shell', args: {} } }],
+    };
+    await writeRecords(records);
+    const projection = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        v: 1,
+        promptId: 'target',
+        at: Date.parse(records[0]!.timestamp),
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(projection?.promptReconciliation?.outcome).toBe('interrupted');
+  });
+
+  it('keeps a prompt with no post-admission write unknown', async () => {
+    const records = chain('question', 'answer');
+    await writeRecords(records);
+    const projection = await coldProjection({
+      ...NONE,
+      promptReconciliation: {
+        v: 1,
+        promptId: 'target',
+        at: Date.parse(records[1]!.timestamp) + 1_000,
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+    expect(projection?.promptReconciliation?.outcome).toBe('unknown');
+  });
+
   /** Writes a chain of these texts and reads its first one-record page. */
   async function firstPage(...texts: string[]) {
     const filePath = await writeRecords(chain(...texts));
@@ -1983,6 +2071,32 @@ describe('SessionTranscriptReader', () => {
     expectRestoreAttribute('index_cache_state', 'fresh');
     expectRestoreAttribute('replay_mode', 'none');
     expectRestoreAttribute('compression_selected', expect.any(Boolean));
+  });
+
+  it('includes a pre-read Goal bootstrap in prompt reconciliation coverage', async () => {
+    const records = [
+      ...chain('question', 'answer'),
+      sys('goal', 'a1', 'goal_state', goalStatePayload('visible goal')),
+      ...chain('next question', 'next answer').map((record, index) => ({
+        ...record,
+        uuid: index === 0 ? 'u2' : 'a2',
+        parentUuid: index === 0 ? 'goal' : 'u2',
+      })),
+    ];
+    await writeRecords(records);
+    const projection = await coldProjection({
+      ...recent(),
+      promptReconciliation: {
+        v: 1,
+        promptId: 'goal-boundary',
+        at: Date.parse(records[2]!.timestamp),
+        latestOtherTerminalAt: 0,
+        wedgedOtherTerminal: false,
+      },
+    });
+
+    expect(projection?.promptReconciliation).toBeDefined();
+    expect(projection?.promptReconciliation?.outcome).toBe('completed');
   });
 
   it('uses the bounded persisted-title picker instead of the full active chain', async () => {
