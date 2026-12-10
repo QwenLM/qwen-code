@@ -10,9 +10,9 @@ The Web Shell requests a directory with `chapterTimeZone` on the newest `/turn-i
 
 ## Rail and selection
 
-Keep the single-turn horizontal marks at 8 by 2 CSS pixels. When all turns fit, show a mark per turn. When space is limited, show marks for the current chapter and an 8 by 6 pixel mark with square corners for every collapsed chapter. All adjacent marks have an 8 pixel edge-to-edge gap, including at a transition between chapters and single turns. The chapter mark uses the single-turn mark's colors and brightens on hover or focus. Preserve the existing scrollable rail, theme, keyboard navigation, narrow layout behavior and single-turn fallback.
+Keep the single-turn horizontal marks at 8 by 2 CSS pixels. When all turns fit, show a mark per turn. When space is limited, show marks for the current chapter and a 3-bar staggered stack (10, 8, and 6 by 1.5 CSS pixels with rounded corners, tapering opacity, and a 2.25 pixel inner gap for a 9 pixel total height) for every collapsed chapter, flush with the single-turn marks and without a side vertical line. All adjacent marks have an 8 pixel edge-to-edge gap, including at a transition between chapters and single turns. The chapter stack uses the single-turn mark's colors, fans out (to 22, 17, and 12 pixels with a 3 pixel gap) and brightens on hover, focus, or while its popover is open, and participates in the adjacent hover wave. Preserve the existing scrollable rail, theme, keyboard navigation, narrow layout behavior and single-turn fallback.
 
-Hover a chapter mark or use the keyboard to see an interactive popover with the chapter's time range, turn count and turn previews. A chapter mark click selects the first turn and a preview click selects that turn. Rendered rail rows map to turn ordinals. Both entries use the existing `selectOrdinal` history loader, transcript anchor and message scroll.
+Hover a chapter mark or use the keyboard to see an interactive popover aligned with single-turn preview cards, showing the chapter's title or date heading, time range, turn count badge, and turn previews. A chapter mark click selects the first turn and a preview click selects that turn. Rendered rail rows map to turn ordinals. Both entries use the existing `selectOrdinal` history loader, transcript anchor and message scroll.
 
 ## Titles
 
@@ -20,4 +20,4 @@ On first preview of a closed chapter, request its title from the session's ownin
 
 ## Verification
 
-Cover midnight, exactly 16 elapsed hours, 25 turns, missing times, legacy caches, and closed versus open segments. In a browser, check the compact marks and the thicker collapsed marker before and during hover, then select a non-first turn from a chapter card before that turn's transcript is loaded. Confirm the request anchors to that exact turn and the row appears in the history viewport. Test repeat title requests, fast-model failure and stale chapter ranges after a history rewrite.
+Cover midnight, exactly 16 elapsed hours, 25 turns, missing times, legacy caches, and closed versus open segments. In a browser, check the compact marks and the 3-bar collapsed chapter stack before and during hover, then select a non-first turn from a chapter card before that turn's transcript is loaded. Confirm the request anchors to that exact turn and the row appears in the history viewport. Test repeat title requests, fast-model failure and stale chapter ranges after a history rewrite.

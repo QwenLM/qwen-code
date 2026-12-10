@@ -32,7 +32,7 @@ import timelineStyles from './MessageList.module.css';
 
 const MARK_GAP = 8;
 const ROW_HEIGHT = 2 + MARK_GAP;
-const CHAPTER_ROW_HEIGHT = 6 + MARK_GAP;
+const CHAPTER_ROW_HEIGHT = 9 + MARK_GAP;
 const MAX_RAIL_HEIGHT = 360;
 const OVERSCAN = 4;
 
@@ -63,16 +63,19 @@ function revealRow(
   topEdge: number,
   rowHeight: number,
   height: number,
+  maxScroll: number,
 ): boolean {
+  const current = Math.min(element.scrollTop, maxScroll);
   const bottomEdge = topEdge + rowHeight;
   const target =
-    topEdge < element.scrollTop
+    topEdge < current
       ? topEdge
-      : bottomEdge > element.scrollTop + height
+      : bottomEdge > current + height
         ? bottomEdge - height
-        : undefined;
-  if (target === undefined) return false;
-  element.scrollTop = target;
+        : current;
+  const clamped = Math.max(0, Math.min(target, maxScroll));
+  if (clamped === element.scrollTop) return false;
+  element.scrollTop = clamped;
   return true;
 }
 
@@ -152,6 +155,8 @@ export function GlobalTurnNavigation({
   const rowTop = (row: number) => chapterRows?.[row]?.top ?? row * ROW_HEIGHT;
   const rowHeight = (row: number) => chapterRows?.[row]?.height ?? ROW_HEIGHT;
   const contentHeight = rowTop(rowCount - 1) + rowHeight(rowCount - 1);
+  const maxScroll = Math.max(0, contentHeight - height);
+  const clampedTop = Math.min(top, maxScroll);
   const findRow = (ordinal: number) =>
     chapterRows?.findIndex(
       (row) =>
@@ -166,11 +171,11 @@ export function GlobalTurnNavigation({
   const currentHeight = rowHeight(currentRow);
   const start = Math.max(
     0,
-    Math.min(rowCount - 1, rowAtOffset(chapterRows, top) - OVERSCAN),
+    Math.min(rowCount - 1, rowAtOffset(chapterRows, clampedTop) - OVERSCAN),
   );
   const end = Math.min(
     rowCount,
-    rowAtOffset(chapterRows, top + height) + 1 + OVERSCAN,
+    rowAtOffset(chapterRows, clampedTop + height) + 1 + OVERSCAN,
   );
   const entries = useMemo(
     () =>
@@ -217,13 +222,21 @@ export function GlobalTurnNavigation({
     if (currentOrdinal === undefined || currentTop === undefined) return;
     const element = viewport.current;
     if (!element) return;
-    if (!revealRow(element, currentTop, currentHeight, height)) return;
+    if (!revealRow(element, currentTop, currentHeight, height, maxScroll))
+      return;
     if (element.contains(document.activeElement)) {
       pendingFocus.current = true;
       setFocus(currentOrdinal);
     }
     setTop(element.scrollTop);
-  }, [currentOrdinal, currentTop, currentHeight, contentHeight, height]);
+  }, [
+    currentOrdinal,
+    currentTop,
+    currentHeight,
+    contentHeight,
+    height,
+    maxScroll,
+  ]);
 
   const missing = new Set<number>();
   for (
@@ -345,7 +358,13 @@ export function GlobalTurnNavigation({
                   event.preventDefault();
                   const target = Math.max(0, Math.min(rowCount - 1, next));
                   const element = viewport.current!;
-                  revealRow(element, rowTop(target), rowHeight(target), height);
+                  revealRow(
+                    element,
+                    rowTop(target),
+                    rowHeight(target),
+                    height,
+                    maxScroll,
+                  );
                   setTop(element.scrollTop);
                   const targetOrdinal =
                     chapterRows?.[target]?.ordinal ?? target;
@@ -377,6 +396,7 @@ export function GlobalTurnNavigation({
                       chapter={chapter}
                       entries={entries}
                       store={store}
+                      triggerWidth={triggerWidth}
                       buttonProps={buttonProps}
                       onSelect={onSelect}
                     />

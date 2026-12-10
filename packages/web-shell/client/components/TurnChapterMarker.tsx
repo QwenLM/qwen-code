@@ -19,12 +19,14 @@ export function TurnChapterMarker({
   chapter,
   entries,
   store,
+  triggerWidth = 0,
   buttonProps,
   onSelect,
 }: {
   chapter: DaemonSessionTurnChapter;
   entries: ReadonlyMap<number, DaemonSessionTurnIndexEntry>;
   store: DaemonHistoryNavigationStore;
+  triggerWidth?: number;
   buttonProps: ComponentProps<'button'>;
   onSelect: (ordinal: number) => void;
 }) {
@@ -62,6 +64,9 @@ export function TurnChapterMarker({
       : startTime;
   const count = chapter.endExclusive - chapter.start;
   const turnCount = t('timeline.chapterTurns', { count });
+  const subtitle = [title ? heading : undefined, range]
+    .filter(Boolean)
+    .join(' · ');
   const missingPages = new Set<number>();
   if (open) {
     for (
@@ -140,14 +145,18 @@ export function TurnChapterMarker({
             } else buttonProps.onKeyDown?.(event);
           }}
         >
-          <span className={styles.sessionTimelineChapter} aria-hidden="true" />
+          <span className={styles.sessionTimelineChapter} aria-hidden="true">
+            <span className={styles.sessionTimelineChapterBar} />
+            <span className={styles.sessionTimelineChapterBar} />
+            <span className={styles.sessionTimelineChapterBar} />
+          </span>
         </button>
       </PopoverTrigger>
       <PopoverContent
         side={isRtl ? 'left' : 'right'}
-        sideOffset={8}
+        sideOffset={36 - triggerWidth}
         collisionPadding={12}
-        className="pointer-events-auto w-80 max-w-[calc(100vw-2rem)] gap-1.5"
+        className={`${styles.sessionTimelineChapterPreview} max-w-none ring-0`}
         aria-label={title ?? heading}
         data-turn-chapter-preview
         onPointerEnter={() => clearTimeout(timer.current)}
@@ -161,13 +170,22 @@ export function TurnChapterMarker({
           if (!openedByKeyboard.current) event.preventDefault();
         }}
       >
-        <div className="font-semibold">{title ?? heading}</div>
-        <div className="text-xs text-muted-foreground">
-          {[title ? heading : undefined, range, turnCount]
-            .filter(Boolean)
-            .join(' · ')}
+        <div className="flex items-start justify-between gap-2 border-b border-border/60 pb-2.5">
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-sm font-semibold leading-snug">
+              {title ?? heading}
+            </div>
+            {subtitle && (
+              <div className="mt-0.5 truncate text-xs text-muted-foreground">
+                {subtitle}
+              </div>
+            )}
+          </div>
+          <span className="shrink-0 rounded-full bg-muted px-2 py-0.5 text-xs font-medium tabular-nums text-muted-foreground">
+            {turnCount}
+          </span>
         </div>
-        <ul className="m-0 max-h-56 list-none overflow-y-auto p-0">
+        <ul className="m-0 max-h-56 list-none space-y-0.5 overflow-y-auto p-0 pt-2">
           {Array.from({ length: count }, (_, index) => {
             const ordinal = chapter.start + index;
             const entry = entries.get(ordinal);
@@ -177,7 +195,7 @@ export function TurnChapterMarker({
                 <button
                   type="button"
                   data-chapter-turn-ordinal={ordinal}
-                  className="flex w-full min-w-0 gap-2 rounded-sm px-1.5 py-1 text-start hover:bg-muted focus-visible:bg-muted"
+                  className="flex w-full min-w-0 items-center gap-2.5 rounded-md px-2 py-1.5 text-start text-[13px] transition-colors hover:bg-muted focus-visible:bg-muted focus-visible:outline-none"
                   onClick={() => select(ordinal)}
                 >
                   {Number.isFinite(timestamp) && (
