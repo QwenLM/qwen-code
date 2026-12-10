@@ -995,6 +995,210 @@ class ManagedDeliverableApiIntegrationTest {
         assertThat(page.deliverables()).hasSize(6);
     }
 
+    @Test
+    void downgradeAndRestoreFromRemovedCleanUpObsoleteObjects()
+            throws Exception {
+        // 1. Upload content then downgrade available -> oversized and available -> unavailable.
+        JsonNode recorded = readJson(mvc.perform(
+                        post("/internal/managed-session-store/v1/sessions/"
+                                + SESSION + "/deliverables:record")
+                                .header(TenantContextFilter.HEADER, TENANT)
+                                .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                        writerToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("""
+                                        {
+                                          "workspaceId": "%s",
+                                          "writerId": "%s",
+                                          "writerGeneration": %d,
+                                          "promptId": "prompt-1",
+                                          "deliverables": [
+                                            {
+                                              "title": "grow.bin",
+                                              "storage": "workspace",
+                                              "source": "tool",
+                                              "workspacePath": "out/grow.bin"
+                                            },
+                                            {
+                                              "title": "vanish.bin",
+                                              "storage": "workspace",
+                                              "source": "tool",
+                                              "workspacePath": "out/vanish.bin"
+                                            },
+                                            {
+                                              "title": "recreate.md",
+                                              "storage": "workspace",
+                                              "source": "tool",
+                                              "workspacePath": "out/recreate.md"
+                                            }
+                                          ]
+                                        }
+                                        """.formatted(WORKSPACE, WRITER_ID,
+                                        writerGeneration)))
+                .andExpect(status().isOk())
+                .andReturn());
+
+        String growId = null;
+        String vanishId = null;
+        String recreateId = null;
+        for (JsonNode item : recorded.path("deliverables")) {
+            switch (item.path("workspace_path").asText()) {
+                case "out/grow.bin" -> growId = item.path("id").asText();
+                case "out/vanish.bin" -> vanishId = item.path("id").asText();
+                case "out/recreate.md" -> recreateId = item.path("id").asText();
+                default -> throw new AssertionError("Unexpected deliverable: " + item);
+            }
+        }
+        assertThat(growId).isNotBlank();
+        assertThat(vanishId).isNotBlank();
+        assertThat(recreateId).isNotBlank();
+
+        for (String id : List.of(growId, vanishId, recreateId)) {
+            mvc.perform(post("/internal/managed-session-store/v1/sessions/"
+                            + SESSION + "/deliverables/" + id + "/content:upload")
+                            .header(TenantContextFilter.HEADER, TENANT)
+                            .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                    writerToken)
+                            .param("workspaceId", WORKSPACE)
+                            .param("writerId", WRITER_ID)
+                            .param("writerGeneration", String.valueOf(writerGeneration))
+                            .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                            .content(("payload-" + id).getBytes(StandardCharsets.UTF_8)))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$.deliverable.content_status").value("available"));
+        }
+
+        String growKey = deliverableStore.findDeliverable(TENANT, SESSION, growId)
+                .orElseThrow().objectKey();
+        String vanishKey = deliverableStore.findDeliverable(TENANT, SESSION, vanishId)
+                .orElseThrow().objectKey();
+        String recreateKey1 = deliverableStore.findDeliverable(TENANT, SESSION, recreateId)
+                .orElseThrow().objectKey();
+        assertThat(objectStore.storedKeys()).containsExactlyInAnyOrder(
+                growKey, vanishKey, recreateKey1);
+
+        // Downgrade grow.bin -> oversized and vanish.bin -> unavailable.
+        mvc.perform(post("/internal/managed-session-store/v1/sessions/"
+                        + SESSION + "/deliverables:record")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                writerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "workspaceId": "%s",
+                                  "writerId": "%s",
+                                  "writerGeneration": %d,
+                                  "promptId": "prompt-2",
+                                  "deliverables": [
+                                    {
+                                      "title": "grow.bin",
+                                      "storage": "workspace",
+                                      "source": "tool",
+                                      "contentStatus": "oversized",
+                                      "workspacePath": "out/grow.bin",
+                                      "sizeBytes": 99999999
+                                    },
+                                    {
+                                      "title": "vanish.bin",
+                                      "storage": "workspace",
+                                      "source": "tool",
+                                      "contentStatus": "unavailable",
+                                      "workspacePath": "out/vanish.bin"
+                                    }
+                                  ]
+                                }
+                                """.formatted(WORKSPACE, WRITER_ID,
+                                writerGeneration)))
+                .andExpect(status().isOk());
+
+        assertThat(objectStore.deletedKeys).contains(growKey, vanishKey);
+        assertThat(objectStore.storedKeys()).doesNotContain(growKey, vanishKey);
+        assertThat(deliverableStore.findDeliverable(TENANT, SESSION, growId)
+                .orElseThrow().objectKey()).isNull();
+        assertThat(deliverableStore.findDeliverable(TENANT, SESSION, vanishId)
+                .orElseThrow().objectKey()).isNull();
+
+        // 2. Delete then recreate via public create() cleans up removed tombstone's object key.
+        mvc.perform(authed(
+                        delete("/v1/agents/sessions/" + SESSION
+                                + "/deliverables/" + recreateId + "?turn_id=turn-2"),
+                        OPERATOR))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("removed"));
+
+        mvc.perform(authed(
+                        post("/v1/agents/sessions/" + SESSION + "/deliverables"),
+                        OPERATOR)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "title": "recreate.md",
+                                  "storage": "workspace",
+                                  "workspace_path": "out/recreate.md",
+                                  "turn_id": "turn-3"
+                                }
+                                """))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.status").value("available"))
+                .andExpect(jsonPath("$.content_status").value("none"));
+
+        assertThat(objectStore.deletedKeys).contains(recreateKey1);
+        assertThat(objectStore.storedKeys()).doesNotContain(recreateKey1);
+
+        // 3. Upload again, delete again, then recreate via internal recordInternal().
+        mvc.perform(post("/internal/managed-session-store/v1/sessions/"
+                        + SESSION + "/deliverables/" + recreateId + "/content:upload")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                writerToken)
+                        .param("workspaceId", WORKSPACE)
+                        .param("writerId", WRITER_ID)
+                        .param("writerGeneration", String.valueOf(writerGeneration))
+                        .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                        .content("recreate-v2".getBytes(StandardCharsets.UTF_8)))
+                .andExpect(status().isOk());
+        String recreateKey2 = deliverableStore.findDeliverable(TENANT, SESSION, recreateId)
+                .orElseThrow().objectKey();
+        assertThat(objectStore.storedKeys()).contains(recreateKey2);
+
+        mvc.perform(authed(
+                        delete("/v1/agents/sessions/" + SESSION
+                                + "/deliverables/" + recreateId),
+                        OPERATOR))
+                .andExpect(status().isOk());
+
+        mvc.perform(post("/internal/managed-session-store/v1/sessions/"
+                        + SESSION + "/deliverables:record")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                writerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "workspaceId": "%s",
+                                  "writerId": "%s",
+                                  "writerGeneration": %d,
+                                  "promptId": "prompt-3",
+                                  "deliverables": [
+                                    {
+                                      "title": "recreate.md",
+                                      "storage": "workspace",
+                                      "source": "tool",
+                                      "workspacePath": "out/recreate.md"
+                                    }
+                                  ]
+                                }
+                                """.formatted(WORKSPACE, WRITER_ID,
+                                writerGeneration)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliverables[0].status").value("available"))
+                .andExpect(jsonPath("$.deliverables[0].content_status").value("none"));
+
+        assertThat(objectStore.deletedKeys).contains(recreateKey2);
+        assertThat(objectStore.storedKeys()).isEmpty();
+    }
+
     private MockHttpServletRequestBuilder authed(
             MockHttpServletRequestBuilder builder, String actor) {
         builder.header(TenantContextFilter.HEADER, TENANT);

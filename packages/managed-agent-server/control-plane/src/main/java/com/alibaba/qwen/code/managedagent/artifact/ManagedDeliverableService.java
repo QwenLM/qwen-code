@@ -206,6 +206,7 @@ public class ManagedDeliverableService {
                 objectMapper);
         List<UpsertResult> results = store.recordBatch(tenant.tenantId(),
                 sessionId, turnId, List.of(command));
+        cleanupObsoleteObjects(results);
         if (results.isEmpty()) {
             throw notFound();
         }
@@ -405,6 +406,7 @@ public class ManagedDeliverableService {
         }
         List<UpsertResult> saved = store.recordBatch(tenantId, sessionId,
                 resolvedTurnId, commands);
+        cleanupObsoleteObjects(saved);
         List<PublicDeliverableArtifact> deliverables = saved.stream()
                 .map(result -> toPublic(result.deliverable())).toList();
         return new InternalRecordDeliverablesResponse(resolvedTurnId, deliverables);
@@ -501,7 +503,23 @@ public class ManagedDeliverableService {
                 + revision + "/" + UUID.randomUUID();
     }
 
+    private void cleanupObsoleteObjects(List<UpsertResult> results) {
+        if (objects == null || results == null) {
+            return;
+        }
+        for (UpsertResult result : results) {
+            String obsoleteKey = result.obsoleteObjectKey();
+            if (obsoleteKey != null
+                    && !obsoleteKey.equals(result.deliverable().objectKey())) {
+                deleteQuietly(obsoleteKey);
+            }
+        }
+    }
+
     private void deleteQuietly(String objectKey) {
+        if (objects == null) {
+            return;
+        }
         try {
             objects.deleteIfPresent(objectKey);
         } catch (RuntimeException ignored) {
