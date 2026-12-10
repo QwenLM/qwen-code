@@ -94,6 +94,8 @@ export class DaemonAvailability implements ServiceAvailabilityController {
   private attempt = 0;
   private generation = 0;
   private disposed = false;
+  private capabilitiesEtag?: string;
+  private cachedCapabilities?: DaemonCapabilities;
   recoveredCapabilities?: DaemonCapabilities;
 
   constructor(
@@ -210,11 +212,18 @@ export class DaemonAvailability implements ServiceAvailabilityController {
         );
         return response;
       } catch (error) {
+        const request = input instanceof Request ? input : undefined;
+        const method = init?.method ?? request?.method ?? 'GET';
+        const [path] = (request?.url ?? String(input)).split(/[?#]/, 1);
+        const inputHistoryRead =
+          method.toUpperCase() === 'GET' &&
+          /\/(?:workspace|workspaces\/[^/]+)\/input-history\/?$/.test(path);
+        // A best-effort history read needs a health check before pausing session actions.
         this.reportFailure(
           error,
           init?.signal ?? undefined,
           generation,
-          'fetch',
+          inputHistoryRead ? 'consumer' : 'fetch',
         );
         throw error;
       }
@@ -299,7 +308,10 @@ export class DaemonAvailability implements ServiceAvailabilityController {
     };
     // Each leg gets its own deadline: a slow /health must not consume the
     // budget /capabilities needs to answer a cold-starting runtime.
-    const probeFetch = async (url: string): Promise<Response> => {
+    const probeFetch = async (
+      url: string,
+      opts?: { cache?: RequestCache; headers?: Record<string, string> },
+    ): Promise<Response> => {
       const controller = new AbortController();
       this.controller = controller;
       const timeout = setTimeout(
@@ -308,8 +320,11 @@ export class DaemonAvailability implements ServiceAvailabilityController {
       );
       try {
         return await this.nativeFetch(url, {
-          headers: this.token ? { Authorization: `Bearer ${this.token}` } : {},
-          cache: 'no-store' as const,
+          headers: {
+            ...(this.token ? { Authorization: `Bearer ${this.token}` } : {}),
+            ...opts?.headers,
+          },
+          cache: opts?.cache ?? ('no-store' as const),
           signal: controller.signal,
         });
       } finally {
@@ -330,17 +345,65 @@ export class DaemonAvailability implements ServiceAvailabilityController {
         throw new Error('Daemon health check failed');
       }
       if (!isCurrent()) return;
-      const response = await probeFetch(`${this.baseUrl}/capabilities`);
+      const sentEtag =
+        this.capabilitiesEtag && this.cachedCapabilities
+          ? this.capabilitiesEtag
+          : undefined;
+      const sentCachedCapabilities = sentEtag
+        ? this.cachedCapabilities
+        : undefined;
+      const response = await probeFetch(`${this.baseUrl}/capabilities`, {
+        cache: 'no-cache',
+        headers: sentEtag ? { 'If-None-Match': sentEtag } : undefined,
+      });
       authenticated = response.status !== 401 && response.status !== 403;
-      if (!response.ok) {
-        retryAfterMs = retryAfterMsFrom(response);
-        throw new Error('Daemon capabilities check failed');
+      let capabilities: DaemonCapabilities;
+      if (response.status === 304 && sentCachedCapabilities) {
+        if (!isCurrent()) return;
+        const refreshedEtag = response.headers?.get?.('etag')?.trim();
+        if (refreshedEtag) this.capabilitiesEtag = refreshedEtag;
+        capabilities = structuredClone(sentCachedCapabilities);
+      } else {
+        if (!response.ok) {
+          if (isCurrent()) {
+            this.capabilitiesEtag = undefined;
+            this.cachedCapabilities = undefined;
+          }
+          retryAfterMs = retryAfterMsFrom(response);
+          throw new Error('Daemon capabilities check failed');
+        }
+        let parsed: unknown;
+        try {
+          parsed = await response.json();
+        } catch (parseError) {
+          if (isCurrent()) {
+            this.capabilitiesEtag = undefined;
+            this.cachedCapabilities = undefined;
+          }
+          throw parseError;
+        }
+        if (
+          !parsed ||
+          typeof parsed !== 'object' ||
+          !Array.isArray((parsed as { features?: unknown }).features)
+        ) {
+          if (isCurrent()) {
+            this.capabilitiesEtag = undefined;
+            this.cachedCapabilities = undefined;
+          }
+          throw new Error('Invalid daemon capabilities');
+        }
+        capabilities = parsed as DaemonCapabilities;
+        if (!isCurrent()) return;
+        const etag = response.headers?.get?.('etag')?.trim();
+        if (etag) {
+          this.capabilitiesEtag = etag;
+          this.cachedCapabilities = structuredClone(capabilities);
+        } else {
+          this.capabilitiesEtag = undefined;
+          this.cachedCapabilities = undefined;
+        }
       }
-      const capabilities = (await response.json()) as DaemonCapabilities;
-      if (!Array.isArray(capabilities.features)) {
-        throw new Error('Invalid daemon capabilities');
-      }
-      if (!isCurrent()) return;
       this.recoveredCapabilities = capabilities;
       this.attempt = 0;
       this.publish('available');
@@ -368,6 +431,8 @@ export class DaemonAvailability implements ServiceAvailabilityController {
   dispose() {
     this.disposed = true;
     this.state = 'unavailable';
+    this.capabilitiesEtag = undefined;
+    this.cachedCapabilities = undefined;
     clearTimeout(this.timer);
     this.controller?.abort();
     for (const listener of this.listeners) listener();

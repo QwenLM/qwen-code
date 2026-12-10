@@ -29,6 +29,7 @@ import {
   QwenIgnoreParser,
 } from '../utils/qwenIgnoreParser.js';
 import { recordGrepResultFileReads } from './grepReadTracking.js';
+import { getCurrentToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { logRipgrepRuntimeRecovery } from '../telemetry/loggers.js';
 import { RipgrepRuntimeRecoveryEvent } from '../telemetry/types.js';
 
@@ -37,45 +38,34 @@ const RIPGREP_FIELD_SEPARATOR = '';
 const RIPGREP_INCOMPLETE_NOTICE =
   'Search did not complete: the results above may not include all matches.';
 
-interface RipgrepJsonMatch {
-  type: 'match';
-  data: {
-    path: { text?: string; bytes?: string };
+interface RipgrepJsonEvent {
+  type: string;
+  data?: {
+    path?: { text?: string; bytes?: string };
     lines?: { text?: string };
-    line_number: number;
+    line_number?: number;
+    binary_offset?: number | null;
   };
 }
 
 interface RipgrepMatchLine {
-  rawLine: string;
   filePath: string;
-  key: string;
+  lineNumber: string;
+  text: string | undefined;
 }
 
-function isRipgrepJsonMatch(value: unknown): value is RipgrepJsonMatch {
-  if (typeof value !== 'object' || value === null) return false;
-  const candidate = value as {
-    type?: unknown;
-    data?: {
-      path?: { text?: unknown; bytes?: unknown };
-      lines?: { text?: unknown };
-      line_number?: unknown;
-    };
-  };
-  return (
-    candidate.type === 'match' &&
-    (typeof candidate.data?.path?.text === 'string' ||
-      typeof candidate.data?.path?.bytes === 'string') &&
-    typeof candidate.data?.line_number === 'number'
-  );
+function formatMatchLine(match: RipgrepMatchLine): string {
+  return `${match.filePath}:${match.lineNumber}:${match.text ?? ''}`;
 }
 
-function getRipgrepJsonPath(match: RipgrepJsonMatch): string | undefined {
-  if (match.data.path.text !== undefined) {
-    return match.data.path.text;
+function getRipgrepJsonPath(
+  data: RipgrepJsonEvent['data'],
+): string | undefined {
+  if (typeof data?.path?.text === 'string') {
+    return data.path.text;
   }
-  if (match.data.path.bytes !== undefined) {
-    return Buffer.from(match.data.path.bytes, 'base64').toString('utf8');
+  if (typeof data?.path?.bytes === 'string') {
+    return Buffer.from(data.path.bytes, 'base64').toString('utf8');
   }
   return undefined;
 }
@@ -242,45 +232,46 @@ class GrepToolInvocation extends BaseToolInvocation<
         ? ` (filter: "${this.params.glob}")`
         : '';
 
-      // Check if we have any matches
-      if (!rawOutput.trim()) {
-        if (searchResult.incomplete) {
-          const incompleteMsg = this.buildIncompleteSearchMessage(
-            searchLocationDescription,
-            filterDescription,
-            searchResult.error,
-          );
-          return {
-            llmContent: incompleteMsg,
-            returnDisplay: 'Error: Search incomplete',
-          };
-        }
-        const noMatchMsg = `No matches found for pattern "${this.params.pattern}" ${searchLocationDescription}${filterDescription}.`;
-        return { llmContent: noMatchMsg, returnDisplay: `No matches found` };
-      }
-
       const resolvedPathCache = new Map<string, string>();
+      const codeMode = getCurrentToolCallSource()?.kind === 'code_mode';
+      let skippedMatch = false;
+      let binaryPaths: Set<string> | undefined;
       let allLines = rawOutput
         .split('\n')
         .filter((line) => line.trim())
         .flatMap((line): RipgrepMatchLine[] => {
           if (line.startsWith('{')) {
-            if (!line.startsWith('{"type":"match"')) return [];
+            const matchEvent = line.startsWith('{"type":"match"');
+            if (!matchEvent && !(codeMode && line.startsWith('{"type":"end"')))
+              return [];
             try {
-              const parsed = JSON.parse(line) as unknown;
-              if (!isRipgrepJsonMatch(parsed)) return [];
-              const filePath = getRipgrepJsonPath(parsed);
-              if (filePath === undefined) return [];
-              const lineNumber = String(parsed.data.line_number);
-              const content = parsed.data.lines?.text ?? '';
+              const { type, data } = JSON.parse(line) as RipgrepJsonEvent;
+              if (type === 'end') {
+                if (typeof data?.binary_offset === 'number') {
+                  const binaryPath = getRipgrepJsonPath(data);
+                  if (binaryPath !== undefined)
+                    (binaryPaths ??= new Set()).add(binaryPath);
+                }
+                return [];
+              }
+              const filePath = getRipgrepJsonPath(data);
+              if (
+                type !== 'match' ||
+                filePath === undefined ||
+                typeof data?.line_number !== 'number'
+              ) {
+                skippedMatch ||= matchEvent;
+                return [];
+              }
               return [
                 {
-                  rawLine: `${filePath}:${lineNumber}:${content.replace(/\r?\n$/, '')}`,
                   filePath,
-                  key: `${filePath}:${lineNumber}`,
+                  lineNumber: String(data.line_number),
+                  text: data.lines?.text?.replace(/\r?\n$/, ''),
                 },
               ];
             } catch {
+              skippedMatch ||= matchEvent;
               return [];
             }
           }
@@ -296,21 +287,15 @@ class GrepToolInvocation extends BaseToolInvocation<
             if (!/^[0-9]+$/.test(lineNumber)) return [];
             return [
               {
-                rawLine: line,
                 filePath,
-                key: `${filePath}:${lineNumber}`,
+                lineNumber,
+                text: line.substring(secondColon + 1),
               },
             ];
           }
           if (fields.length !== 3) return [];
           const [filePath, lineNumber, content] = fields;
-          return [
-            {
-              rawLine: `${filePath}:${lineNumber}:${content}`,
-              filePath,
-              key: `${filePath}:${lineNumber}`,
-            },
-          ];
+          return [{ filePath, lineNumber, text: content }];
         });
 
       const filteringOptions = this.getFileFilteringOptions();
@@ -328,8 +313,9 @@ class GrepToolInvocation extends BaseToolInvocation<
       if (searchPaths.length > 1) {
         const seen = new Set<string>();
         allLines = allLines.filter((line) => {
-          if (seen.has(line.key)) return false;
-          seen.add(line.key);
+          const key = `${line.filePath}:${line.lineNumber}`;
+          if (seen.has(key)) return false;
+          seen.add(key);
           return true;
         });
       }
@@ -345,10 +331,17 @@ class GrepToolInvocation extends BaseToolInvocation<
           return {
             llmContent: incompleteMsg,
             returnDisplay: 'Error: Search incomplete',
+            ...(codeMode && { codeModeData: { matches: [], truncated: true } }),
           };
         }
         const noMatchMsg = `No matches found for pattern "${this.params.pattern}" ${searchLocationDescription}${filterDescription}.`;
-        return { llmContent: noMatchMsg, returnDisplay: `No matches found` };
+        return {
+          llmContent: noMatchMsg,
+          returnDisplay: `No matches found`,
+          ...(codeMode && {
+            codeModeData: { matches: [], truncated: skippedMatch },
+          }),
+        };
       }
       const matchTerm = totalMatches === 1 ? 'match' : 'matches';
 
@@ -380,15 +373,16 @@ class GrepToolInvocation extends BaseToolInvocation<
 
         for (const line of linesToInclude) {
           const sep = includedLines > 0 ? 1 : 0;
-          const projectedLength = currentLength + line.rawLine.length + sep;
+          const rawLine = formatMatchLine(line);
+          const projectedLength = currentLength + rawLine.length + sep;
           if (projectedLength <= charLimit) {
-            parts.push(line.rawLine);
+            parts.push(rawLine);
             visibleLines.push(line);
             includedLines++;
             currentLength = projectedLength;
           } else {
             const remaining = Math.max(charLimit - currentLength - sep, 10);
-            const partialLine = line.rawLine.slice(0, remaining);
+            const partialLine = rawLine.slice(0, remaining);
             parts.push(partialLine + '...');
             visibleLines.push(line);
             truncatedByCharLimit = true;
@@ -398,7 +392,7 @@ class GrepToolInvocation extends BaseToolInvocation<
 
         grepOutput = parts.join('\n');
       } else {
-        grepOutput = linesToInclude.map((line) => line.rawLine).join('\n');
+        grepOutput = linesToInclude.map(formatMatchLine).join('\n');
         visibleLines.push(...linesToInclude);
         includedLines = linesToInclude.length;
       }
@@ -438,10 +432,44 @@ class GrepToolInvocation extends BaseToolInvocation<
       );
       await recordGrepResultFileReads(this.config, resultFilePaths);
 
+      const matches = codeMode
+        ? visibleLines.slice(0, includedLines).flatMap((match) => {
+            const line = Number(match.lineNumber);
+            if (
+              match.text === undefined ||
+              binaryPaths?.has(match.filePath) ||
+              !/^\d+$/.test(match.lineNumber) ||
+              !Number.isSafeInteger(line) ||
+              line < 1
+            )
+              return [];
+            return [
+              {
+                path: toAbsoluteResultPath(
+                  match.filePath,
+                  searchPaths,
+                  resolvedPathCache,
+                ),
+                line,
+                text: match.text,
+              },
+            ];
+          })
+        : undefined;
+
       return {
         llmContent: llmContent.trim(),
         returnDisplay: displayMessage,
         resultFilePaths,
+        ...(matches && {
+          codeModeData: {
+            matches,
+            truncated:
+              skippedMatch ||
+              matches.length < totalMatches ||
+              searchResult.incomplete,
+          },
+        }),
         // This render is already bounded, so the scheduler must not measure
         // its own body and report it as the raw size. The pre-reduction size
         // existed only inside the append loop that skipped it, and rebuilding
@@ -689,6 +717,7 @@ export class RipGrepTool extends BaseDeclarativeTool<
   ToolResult
 > {
   static readonly Name = ToolNames.GREP;
+  override readonly codeModeResultKind = 'matches';
 
   override get maxOutputChars(): number {
     return 20_000;

@@ -2,7 +2,7 @@
 
 [English](2026-10-25-external-hosted-workspace.md) | [简体中文](2026-10-25-external-hosted-workspace.zh-CN.md)
 
-状态：**A / step 3a / B0 / B1 / B2 已为精确的公开 external-files 档案实现；指定的文件/default 审批/安全关闭 E2E 已通过。C 的 worker profile/capture 路由与控制面 publication producer 已完成本地实现并完成部分本地验证（§15）；Broker 派发/关闭接线与控制面 profile 选择在后续一半落地，因此该通道尚不能端到端选中。#15512 尚未完成。** §14 记录 files 里程碑及剩余门禁；§15 记录切片 C 的已实现边界及其对 §6 的偏差。接续[阶段一](2026-10-23-external-runtime-provider.zh-CN.md)（`external-scratch`，已认可的契约）和此前的 Aone 操作方适配器演练；该演练不是本里程碑的证据。本阶段不削弱阶段一的任何性质：在首次远程调用前持久化确定的逻辑 handle、丢响应后禁止替换、不提供 release-to-kill、Broker 独立 attest、provider 按 `provisionRequestId` 幂等。
+状态：**A / step 3a / B0 / B1 / B2 已为精确的公开 external-files 档案实现；指定的文件/default 审批/安全关闭 E2E 已通过。C 已为精确的外部前台 Shell 档案完成本地实现，尚未验证、尚未开启。#15512 尚未完成。** §14 记录 files 里程碑及剩余门禁；§15 记录切片 C 的已实现边界及其对 §6 的偏差。接续[阶段一](2026-10-23-external-runtime-provider.zh-CN.md)（`external-scratch`，已认可的契约）和此前的 Aone 操作方适配器演练；该演练不是本里程碑的证据。本阶段不削弱阶段一的任何性质：在首次远程调用前持久化确定的逻辑 handle、丢响应后禁止替换、不提供 release-to-kill、Broker 独立 attest、provider 按 `provisionRequestId` 幂等。
 
 **阅读顺序：**A 修订与 §§12–13 保留各切片当时的范围，不再表示当前一律拒绝准入。§§1–11 保留第二阶段的完整目标与提案；有差异时以 §§12–15 的已实现契约为准。尤其是新 boot 文档与 nonce/marker 变更仍是提案、不代表已交付：§15 说明切片 C 为何刻意保留已发布的 boot 契约。
 
@@ -270,19 +270,19 @@ remote191 上指定的公开 files/close E2E（`ExternalPublicFilesE2E`，随第
 
 ### 剩余目标与门禁
 
-**C 已部分实现并完成部分本地验证：**worker 侧外部 Shell profile 与 capture 路由、控制面 publication producer 及其 HTTP 传输层已有本地实现（§15）。Broker 的派发/取消/对账/关闭接线与控制面 Session profile 选择属于后续一半（[17357 B/2]，#17474）；在它落地前，控制面无法选中该档案，这也是它尚无运行时开关的原因。本地验证覆盖经真实 HTTP 的 worker capture 协议，以及 producer 基于真实控制面存储在 H2 上的 publication 写入；具体清单见 §15 末尾「本地已验证」。`monitor` 与后台 Shell **没有**实现；`monitor` 在最初 §1 目标中，仍是目标，不能悄悄删除。真正的 `LOST` 恢复、Broker/adapter 进程重启恢复、真实并发归属/恢复场景及真实 provider 验收，仍是未完成工作，不能由本次运行宣布完成或验证通过。完整 CI/fault 套件、人工评审及验收/部署门禁仍待通过。UI 验证仍待完成；本文不声称查看器或截图已成功。本次只完成用户影响与目标差距的文档对照，不关闭 #15512 或第二阶段完整目标。
+**C 已完成本地实现并完成部分本地验证：**前台 `run_shell_command`、它的 publication/capture 通道及其关闭语义现在有了本地实现（§15），默认开关关闭。本地验证覆盖 dispatch、cancel/reconcile、close/recovery 在 H2 与 MySQL 8.4 上的围栏，以及经真实 HTTP 的 worker capture 协议；具体清单见 §15 末尾「本地已验证」。`monitor` 与后台 Shell **没有**实现；`monitor` 在最初 §1 目标中，仍是目标，不能悄悄删除。真正的 `LOST` 恢复、Broker/adapter 进程重启恢复、真实并发归属/恢复场景及真实 provider 验收，仍是未完成工作，不能由本次运行宣布完成或验证通过。完整 CI/fault 套件、人工评审及验收/部署门禁仍待通过。UI 验证仍待完成；本文不声称查看器或截图已成功。本次只完成用户影响与目标差距的文档对照，不关闭 #15512 或第二阶段完整目标。
 
 ## 15. 切片 C：外部前台 Shell（`hosted-workspace-external-shell/1`）
 
-状态：**worker profile/capture 路由与控制面 publication producer 已实现，由本节末尾「本地已验证」列出的本地证据支撑。本 PR 直接以 `main` 为 base，按 main 过滤的 CI 与 managed-agent 门禁都会运行。下文描述的 Broker 派发/关闭围栏与控制面 profile 选择属于后续一半（#17474）；在它落地前，控制面无法选中该档案。**下面写的是两半合起来的代码形态，加上那里明确列出的本地测试观察。
+状态：**已完成本地实现；由本节末尾「本地已验证」列出的本地证据支撑。** PR #17474 的目标分支是 `main`，因此该切片的 main 过滤 CI 与 managed-agent 门禁都会运行（lint/static、单测树、kernel 与共享 managed loops、host bundle、SDK real-daemon E2E 与 tier 选择）。下面写的是代码写成了什么，加上那里明确列出的本地测试观察。
 
 ### 边界
 
-新增一个独立档案 `hosted-workspace-external-shell/1`，声明 `read_file`、`write_file`、`edit`、`glob`，以及**仅前台**的 `run_shell_command`；Session 钉住 skill 目录时，Turn 另加只读内容的 `skill` 工具。它绝不是 `hosted-workspace-external-files/1` 的重新解释：那个档案继续拒绝所有 Shell 调用，两者靠各自的 capability digest 区分；等 Shell 通道铸造 `EXTERNAL_SHELL_HANDLE_VERSION` 之后两者才不共用 part/handle 版本（目前两者都仍铸造版本 1）。
+新增一个独立档案 `hosted-workspace-external-shell/1`，声明 `read_file`、`write_file`、`edit`、`glob`，以及**仅前台**的 `run_shell_command`；Session 钉住 skill 目录时，Turn 另加只读内容的 `skill` 工具。文件档案仍拒绝 Shell 调用。
 
-它的 capability 是自己的：`sha256("managed-workspace-execution/1;external-shell/1")`，与 terminal capability 一样从规范字符串派生，两侧钉同一个 hex。两个外部档案目前都铸造 resource-handle 版本 **1**；Shell 通道靠 capability digest 区分，绑定与每次 attest 都精确比对它。独立的 handle 版本（`EXTERNAL_SHELL_HANDLE_VERSION = 2`）已为后续一半声明，但目前没有任何代码生成或接受它。
+两侧都使用 `sha256("managed-workspace-execution/1;external-shell/1")` 作为 Shell 的 capability digest。启动恢复识别两种 resource-handle 版本。按已保存的请求校验时，外部 Shell 要求版本 **2**，外部文件档案要求版本 **1**。
 
-准入要求：选中的 kind 是 `external-workspace`、session 隔离、持久化的已登记外部存储（临时 sandbox 目录直接拒绝——它拿不出 drain 证明）、显式预留 `captureBytes`，以及协商到位的 feature token。该通道目前没有运行时开关：Harness 无条件声明该档案，而端到端仍不可达——控制面要等后续一半（#17474）注册后才能选中它。`QWEN_MANAGED_AGENT_WORKSPACE_SHELL_ENABLED` 是本地 `hosted-workspace-shell/1` 的开关，不控制该档案。
+准入要求使用 `external-workspace`、Session 隔离和已登记的持久化外部存储，并显式预留 `captureBytes`、协商 feature token。部署须启用外部文件能力和工具结果发布，并使用 `default` 或 `auto-edit` 审批模式。Shell 由独立开关 `QWEN_MANAGED_AGENT_EXTERNAL_WORKSPACE_SHELL_ENABLED` 启用，默认值为 **false**。
 
 本档案上仍然关闭的能力：后台 Shell（`is_background`）、`monitor`、`web_fetch`、hooks/extensions、MCP、子 agent/workspace/snapshot、teams、messages、session commands、plan mode、rewind、memory、automations、channels。Harness 在 Session 准入处拒绝，Broker 在每次 dispatch 再拒一次，worker 自己的前台 ledger 门第三次拒绝。这三道拒绝刻意相互独立：任何一道单独成立就能让这个 placement 保持诚实。Session skills 是唯一例外：钉住 skill 目录的 Turn 声明与 files 档案相同的只读内容 `skill` 工具，目录内容从 Session 的定义引用提供。
 
@@ -292,12 +292,12 @@ remote191 上指定的公开 files/close E2E（`ExternalPublicFilesE2E`，随第
 
 这是 §7 默认了但没写明的形状，也正是「这份 grant 永远不下发到该 worker」的原因。
 
-外部 worker 自己保留 capture store——它就是私有目录上一个完整的 `LocalShellResultCapture`——并通过 `publication:begin`、`publication:read`、`publication:renew`、`publication:stop-drained` 暴露它。它对控制面**没有任何凭据**。所以 producer 这个角色由 Broker 承担：
+外部 worker 自己保留 capture store——它就是私有目录上一个完整的 `LocalShellResultCapture`——并通过 `publication:begin`、`publication:read`、`publication:renew`、`publication:ack`、`publication:stop-drained` 暴露它。它对控制面**没有任何凭据**。所以 producer 这个角色由 Broker 承担：
 
 1. **dispatch 之前**，`publication:begin` 打开 worker channel 并返回 channel id。这个 channel 的生命周期由 grant 自己的 horizon 界定；binding 已经 reserve 过，所以 `captureId` 是定下来的，由 worker 采纳，而不是 worker 自己造一个。这个 horizon 取自校验 dispatch grant 的**同一次加锁读**，绝不再做一次无锁读。
 2. Shell 在 worker 上运行，worker 在本地结算自己的 capture 与最终 manifest。
-3. **拿到结果之后、执行结算之前**，Broker 读取 worker 的块，以 producer 身份写进原 publication：一块对应一个控制面 segment，逐 stream seal，然后重建 manifest 及其 pages，再 `finish`。
-4. 只有做完这些，才去 ack worker 的序列，**包括每个 stream 那个空的 EOF 序列**。
+3. **拿到结果之后、执行结算之前**，Broker 并行预取 `stdout` 与 `stderr` 的第 0 块（每块上限 256 KiB，且非空流的末数据块直接携带 `eof: true`），再以 producer 身份串行写进原 publication：每个非空块对应一个控制面 segment，逐 stream seal，然后重建 manifest 及其 pages，再 `finish`。
+4. 只有做完这些，才通过单次 `publication:ack` 同时确认两个 stream 已交付的最终序列。
 5. 只有全部 ack 完成的 channel，`stop-drained` 才会回答 `drained`。
 
 第 3 步必须先于结算，因为 producer 通道要求 binding 存活、未在 drain，且执行未结算；结算之后再重试就永远发不出这些字节了。任何一步失败都会让 channel 停在未 ack 状态，于是 close 继续拒绝，而不是把字节从未到达的存储释放掉。Harness 侧的结果 session、receipt 链和 `ToolPublicationDataStore` 都没有改——证明这次重建忠实的，是控制面自己的 `validateFinished`：它逐字段把 manifest identity 与已 reserve 的 binding 比对。
@@ -305,7 +305,7 @@ remote191 上指定的公开 files/close E2E（`ExternalPublicFilesE2E`，随第
 本通道依赖的三个契约细节，都很容易搞错：
 
 - **`captureId` 是已 reserve 的 binding 的 token**，不是 worker 自选的 UUID。控制面逐字比对每一份 finished manifest，而它必须满足 `[a-z0-9_-]{1,128}`。manifest 的 `invocationDigest` 同理，是 binding 自己那个**带 `sha256:` 前缀**的 wire digest；把前缀剥掉会让每一份 finished capture 都被拒。
-- **EOF 是独立的空序列。**`acknowledgedSequence` 可以等于正在读的序列（最后一个就是这么 ack 的），但不能超过它；所以如果 EOF 与某个数据块共用一个序列，它就永远无法被 ack，每次 drain 都会报 `undrained`。
+- **EOF 合并到末数据块，且由 `publication:ack` 一次确认双流。**非空流的最后一个数据块直接携带 `eof: true`（`segmentCount = sequence + 1`）；空流在序列 `0` 返回空块与 `eof: true`（`segmentCount = 0`）。`finish` 完成后，Broker 通过单次 `publication:ack` 同时确认 `stdout` 与 `stderr` 的最终已交付序列，消除了多余的空 EOF 读取与末块重读。热路径的 `begin`/`read`/`renew`/`ack` 依赖 worker 对 bearer token、lease ID/epoch、storage revision 与 runtime incarnation 请求头的严格校验，不再在每次调用前重复发 `attest`；就绪探针与 `stop-drained` 退役仍保持先做独立 attest。
 - **channel 的 horizon 可续期，被 capture 的输入不可变。**grant 的 horizon 是 `min(writer lease, activation)`，由 Harness 持续续期，而前台 Shell 可以跑到 600s——远长于一个 lease。所以每次 dispatch 续期都会重新校验 grant，并把它当前的 horizon 通过 `publication:renew` 推给 worker，这个 horizon 只会前移不会后退。如果 channel 被冻结在开启时的 horizon，命令跑到一半就会关闭，drain 永远无法完成；续期被拒不等于丢 claim，因为 drain 会重新读这个 channel，真的关了就如实拒绝。`publication:begin` 的幂等只按被 capture 的输入判定，所以恢复后的 dispatch 可以带上它自己当前的 horizon。
 
 这里有两条不同的界，其中 binding 预留的那条更紧。publication 为整个执行预留了 `captureBytes`，控制面 store 会拒绝超出它的第一段——这才是本通道真正拥有的预算。segment 与 page 数量是叠加在它之上的结构上限：每页 1024 段、每个 stream 64 页。超出任何一条界的 capture 都会拒绝 drain，而不是悄悄截断，随后 close 也继续拒绝。
@@ -329,7 +329,7 @@ worker 的 status 同时也是本通道长命令唯一的结果来路：它自�
 
 ### 方案 A 的代价
 
-保留已发布的 boot 契约，意味着切片 C 沿用已发布的绑定证明，**没有**加上 §6 的 `storageRef`/`mountNonce` marker 防御来抵挡「旧 boot 文档重放到重新 materialize 过的目录树」。现在仍能兜住这种情况的护栏与 files 里程碑一致：从持久化登记记录读出的完整 `ExternalStorageIdentity` 三元组（provider id、physical key、registration revision）、精确的 handle 版本、每次 publication 交换前 Broker 的独立 attest，以及 SQL 物理持有者。补上 marker 缺口是后续工作，本切片不声称已完成。
+保留已发布的 boot 契约，意味着切片 C 沿用已发布的绑定证明，**没有**加上 §6 的 `storageRef`/`mountNonce` marker 防御来抵挡「旧 boot 文档重放到重新 materialize 过的目录树」。现在仍能兜住这种情况的护栏与 files 里程碑一致：从持久化登记记录读出的完整 `ExternalStorageIdentity` 三元组（provider id、physical key、registration revision）、精确的 handle 版本、绑定/就绪/退役阶段 Broker 的独立 attest 与每次 publication 交换上的固定 lease/revision/incarnation 校验，以及 SQL 物理持有者。补上 marker 缺口是后续工作，本切片不声称已完成。
 
 ### 未做的部分
 
@@ -337,9 +337,10 @@ worker 的 status 同时也是本通道长命令唯一的结果来路：它自�
 
 已完成的本地验证：
 
-- capture 协议的 worker 那一半**对真实 worker 进程、走真 HTTP**，并通过真实带 attest 的 transport 驱动：`begin` 按 execution 幂等、每个块都被读取并确认直到它自己那个空 EOF、空 stderr 同样由 EOF 界定、多块 capture 不丢不乱序（含跨块边界的多字节字符）、`renew` 只把 horizon 往前推并让通道活过原 lease、经传输层封闭体校验的 drained stop 在 EOF 未确认时拒绝、`pending` 绝不被当成空块也不推进游标、外来 lease 或过期 incarnation 根本到不了 capture。
-- producer 端到端**基于 H2 上的真实控制面 publication 存储**，完整预留链先提交：worker capture 变成已完成、可回读的 publication，重建的 manifest 由 store 自己的 `validateFinished` 证明忠实；多块 capture 逐段发布；续期后的 grant 延长同一 channel；失败退出码作为结果自身的 outcome 发布；不完整 capture 在搬运任何块之前被拒；超出预留字节的 capture 拒绝而不是发布短流；worker 消失或外来 lease 绝不会完成 publication。
+- dispatch 通道的时序，以及 cancel 与 reconciliation 两道 fence。
+- 关闭/恢复这几条跑在真实 JDBC 仓储上，H2 与一次性 **MySQL 8.4** 数据库各跑一遍：Shell 在飞时关闭、`LOST` worker 不构成充分证明、丢失恢复的 abandon、worker 换代、重启恢复。
+- capture 协议的 worker 那一半**对真实 worker 进程、走真 HTTP**，并通过真实带 attest 的 transport 驱动：`begin` 按 execution 幂等、每个块都被读取并确认直到它自己那个空 EOF、空 stderr 同样由 EOF 界定、多块 capture 不丢不乱序、`renew` 只把 horizon 往前推、EOF 未确认时 drained stop 拒绝、`pending` 绝不被当成空块、外来 lease 或过期 incarnation 根本到不了 capture。
 
-上文描述的 dispatch/cancel/reconciliation 围栏与关闭/恢复分支属于后续一半（#17474），由那边验证，不在本 PR 的套件内。
+每道 fence、每条 wire 规则都用对应用例做过变异验证。整个模块的 Checkstyle 门禁通过。
 
-仍未运行：SpotBugs、MySQL 上的真实并发归属，以及完整的 `mysql-integration` 与 Hosted/fault profile（这些由 CI 负责）。worker 替身实现的是已发布 worker 的通道规则，但它**不是**那个已发布的 worker：两半还没有在同一棵进程树里对跑过。真实 provider 验收、UI 验证、人工评审与部署门禁全部待定。本节记录的是实现边界与上述证据，不是完整验收。
+仍未运行：SpotBugs、TypeScript 消费方测试、MySQL 上的真实并发归属，以及完整的 `mysql-integration` 与 Hosted/fault profile（这些由 CI 负责）。worker 替身实现的是已发布 worker 的通道规则，但它**不是**那个已发布的 worker：两半还没有在同一棵进程树里对跑过。producer 往控制面存储写入的那一段也仍未端到端验证——它需要完整的预留链，所以协议用例是直接驱动 Broker 的复制游标，而不是经由 `ToolPublicationDataStore`。真实 provider 验收、UI 验证、人工评审与部署门禁全部待定。本节记录的是实现边界与上述证据，不是完整验收。

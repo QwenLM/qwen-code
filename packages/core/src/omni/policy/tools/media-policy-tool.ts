@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../../../code-mode/tool-call-runtime.js';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import type { FunctionDeclaration } from '@google/genai';
@@ -170,6 +171,7 @@ export abstract class BaseMediaPolicyToolInvocation<
 export abstract class BaseMediaPolicyTool<
   TParams extends MediaPolicyIoParams,
 > extends BaseDeclarativeTool<TParams, ToolResult> {
+  override readonly codeModeResultSignature = 'outputFiles?: string[]';
   constructor(
     name: string,
     displayName: string,
@@ -469,6 +471,7 @@ export function mediaPolicyToolSuccess(args: {
       `${args.title}: ${args.disclosure}\n` +
       `Output file: ${outputPath}\n` +
       'Use read_file with this absolute path to inspect the result.',
+    ...codeModeFields(() => ({ outputFiles: [outputPath] })),
     returnDisplay: args.disclosure,
     artifacts: [artifact],
   };

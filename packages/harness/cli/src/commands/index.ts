@@ -27,6 +27,8 @@ import {
   type CommandUnknownOpts,
 } from '@commander-js/extra-typings';
 import {
+  traceStartupStep,
+  traceStartupStepAsync,
   BRAND_CLI_BIN,
   BRAND_CLI_NAME,
   BRAND_ENV_PREFIX,
@@ -36,11 +38,13 @@ import {
   isHeadlessMode,
   runLogger,
   sessionLogger,
+  startupProfiler,
   writeToStderr,
 } from '@qwen-code/core';
 import { createMcpCommand } from './mcp/index.js';
 import { createPluginsCommand } from './plugins/index.js';
 import { createSkillsCommand } from './skills/index.js';
+import { createEditSkillOverridesCommand } from './editSkillOverrides.js';
 import { createHooksCommand } from './hooks/index.js';
 import { createAgentsCommand } from './agents/index.js';
 import {
@@ -62,6 +66,7 @@ import {
   StartupInputError,
   reportStartupInputError,
 } from '../config/startupInputError.js';
+import { stopParseArgsTimer } from '../utils/processStartClock.js';
 import type { CliArgs } from '../config/config.js';
 import {
   clearSettingsCache,
@@ -140,13 +145,17 @@ function loadStartupSettings(
   settingsService: SettingsService,
   settingSources?: readonly SettingSource[],
 ): LoadedSettings {
-  const settings = settingsService.resolve(
-    getSettingsResolveOptions(resourceRoot, settingSources),
-  );
-  settings.errors.forEach((error) =>
-    coreEvents.emitFeedback('warning', error.message),
-  );
-  return settings;
+  return traceStartupStep('command_tree.settings', () => {
+    const handle = startupProfiler.start('load_settings');
+    const settings = settingsService.resolve(
+      getSettingsResolveOptions(resourceRoot, settingSources),
+    );
+    handle?.end();
+    settings.errors.forEach((error) =>
+      coreEvents.emitFeedback('warning', error.message),
+    );
+    return settings;
+  });
 }
 
 const PUBLIC_PERMISSION_MODE_VALUES = [
@@ -911,6 +920,11 @@ export async function createCommand(
       'Load additional settings from a JSON file path or inline JSON string',
     )
     .version(await getVersion(), '-v, --version')
+    // Subcommand telemetry bridge: the removed runDeferredCommand mechanism
+    // doubled as the telemetry bus for one-shot subcommand invocations. A
+    // program-level preAction hook reproduces its timing (argv parsed, action
+    // not yet started) without deferring execution. The root command is
+    // excluded — handleRootCommand owns its own telemetry pipeline.
     .action(async (query, options) => {
       if (!builtinRootOptions.hasAction()) builtinRootOptions.validate(options);
       let cliArgs: CliArgs | undefined;
@@ -947,6 +961,7 @@ export async function createCommand(
               ...cliArgs,
             });
             if (action) {
+              stopParseArgsTimer();
               try {
                 await action(query);
               } catch (error) {
@@ -993,13 +1008,17 @@ export async function createCommand(
         rawArgv,
         buildSuggestionCandidates(program),
       );
-      // argv is fully known here; the root command's startup tail follows.
+      // argv is fully known here, so the parse timer stops before the startup
+      // tail begins: the tail flushes startup metrics, and a phase still being
+      // timed at flush time is dropped and marks the report partial.
+      stopParseArgsTimer();
       // The startup tail is imported lazily so subcommand routes never pay for
       // the root command's module graph. Failures are tagged so main()'s
       // parse-error epilogue cannot mistake them for bad argv and drop their
       // exit code.
-      const { handleRootCommand } = await import(
-        '../startup/rootCommandHandler.js'
+      const { handleRootCommand } = await traceStartupStepAsync(
+        'command_tree.import_root_handler',
+        () => import('../startup/rootCommandHandler.js'),
       );
       try {
         // main supplies the startup callback; parser-only callers stub the root handler.
@@ -1028,6 +1047,7 @@ export async function createCommand(
       .addCommand(createMcpCommand())
       .addCommand(createPluginsCommand())
       .addCommand(createSkillsCommand())
+      .addCommand(createEditSkillOverridesCommand())
       .addCommand(createHooksCommand())
       .addCommand(createAgentsCommand());
     registerAppPluginTerminalCommands(

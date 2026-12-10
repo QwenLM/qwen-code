@@ -10,6 +10,7 @@ import {
   type ReactElement,
 } from 'react';
 import type {
+  DaemonSessionArtifact,
   DaemonTranscriptBlock,
   SessionSource,
   DaemonSessionAttachmentReference,
@@ -37,6 +38,7 @@ import { DAEMON_STATUS_CARD_RENDERERS } from './messages/daemon-status-cards';
 import { RootErrorFallback } from './RootErrorFallback';
 import {
   I18nProvider,
+  languageDirection,
   normalizeLanguage,
   useTranslator,
   type WebShellLanguage,
@@ -44,6 +46,7 @@ import {
 import { transcriptBlocksToLocalizedMessages } from '../adapters/localizedMessages';
 import { WebShellPortalRootContext } from '../portalRoot';
 import { computeTodoDetails, computeTodoTimeline } from '../utils/todos';
+import { useShallowMemo } from '../hooks/useShallowMemo';
 import {
   ThemeProvider,
   WebShellThemeId,
@@ -77,7 +80,9 @@ export interface WebShellTranscriptProps {
     | 'zh-MO'
     | 'zh-mo'
     | 'ru'
-    | 'ru-ru';
+    | 'ru-ru'
+    | 'ar'
+    | 'ar-sa';
   className?: string;
   style?: CSSProperties;
   chatMaxWidth?: number;
@@ -99,6 +104,11 @@ export interface WebShellTranscriptProps {
   composerTagIcons?: WebShellComposerTagIconMap;
   renderToolHeaderExtra?: ToolHeaderExtraRenderer;
   artifact?: WebShellArtifactCustomization;
+  /**
+   * Artifacts keyed by the ID of the transcript block that starts each turn.
+   * Reuse the map while its contents are unchanged and pass a new map for updates.
+   */
+  turnArtifacts?: ReadonlyMap<string, readonly DaemonSessionArtifact[]>;
   parseUserMessageContent?: UserMessageContentParser;
   renderUserMessageContent?: UserMessageContentRenderer;
   renderComposerTag?: ComposerTagRenderer;
@@ -162,7 +172,8 @@ function WebShellTranscriptContent({
   getAssistantSourcesIcon,
   onSourceOpen,
   composerTagIcons,
-  artifact,
+  artifact: artifactProp,
+  turnArtifacts,
   renderToolHeaderExtra,
   parseUserMessageContent,
   renderUserMessageContent,
@@ -176,6 +187,7 @@ function WebShellTranscriptContent({
     !documentMode && (collapseCompletedTurns ?? true);
   const effectiveMarkdownTableMode = documentMode ? 'basic' : markdownTableMode;
   const resolvedLanguage = resolveLanguage(language);
+  const artifact = useShallowMemo(artifactProp);
   const t = useTranslator(resolvedLanguage);
   const messages = useMemo(
     () => transcriptBlocksToLocalizedMessages(blocks, t, documentMode),
@@ -264,6 +276,7 @@ function WebShellTranscriptContent({
       portalRoot.dataset.webShellShadcn = '';
       portalRoot.classList.toggle('dark', theme === WebShellThemeId.Dark);
       portalRoot.lang = resolvedLanguage;
+      portalRoot.dir = languageDirection(resolvedLanguage);
       for (let index = 0; index < computedStyle.length; index += 1) {
         const name = computedStyle[index];
         if (!name.startsWith('--')) continue;
@@ -287,7 +300,7 @@ function WebShellTranscriptContent({
     while (element) {
       observer.observe(element, {
         attributes: true,
-        attributeFilter: ['class', 'style', 'data-theme', 'lang'],
+        attributeFilter: ['class', 'style', 'data-theme', 'lang', 'dir'],
       });
       element = element.parentElement;
     }
@@ -329,6 +342,7 @@ function WebShellTranscriptContent({
                             documentMode ? String(documentExpanded) : undefined
                           }
                           lang={resolvedLanguage}
+                          dir={languageDirection(resolvedLanguage)}
                         >
                           <div
                             className={`${styles.content} ${styles.contentHasMessages}`}
@@ -336,6 +350,9 @@ function WebShellTranscriptContent({
                             <MessageList
                               messages={messages}
                               sourceSessionId={sourceSessionId}
+                              turnArtifacts={
+                                documentMode ? undefined : turnArtifacts
+                              }
                               sourceEntries={
                                 documentMode ? undefined : sourceEntries
                               }

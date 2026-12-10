@@ -405,6 +405,21 @@ export interface BridgeSpawnRequest {
     baseCommit?: string;
     baseBranch?: string;
   };
+  /**
+   * Optional initial working directory when a fresh session starts directly in
+   * a directory other than `workspaceCwd` (e.g. a daemon-created worktree).
+   */
+  initialCwd?: {
+    path: string;
+    allowedRoots?: string[];
+  };
+  /**
+   * Optional observer invoked when a failed spawn leaves an in-flight or
+   * abandoned child session/channel whose teardown settles asynchronously
+   * (or could not be confirmed). Resolves to `true` only once the child
+   * session/channel is definitely gone.
+   */
+  onFailedSpawnTeardown?: (settlement: Promise<boolean>) => void;
   /** Branch metadata, set by the daemon route before spawn. */
   branch?: { name: string; baseBranch: string; baseCommit?: string };
   /**
@@ -718,6 +733,7 @@ export const ACTIVE_WORK_MAX_SNAPSHOT_SESSIONS = 1024;
  *  oversized close refusals retain the Session without replacing its cache. */
 export const ACTIVE_WORK_MAX_SESSION_HOLDS = 1024;
 export const WORKTREE_MCP_DEFER_META_KEY = 'qwen.session.deferMcpDiscovery';
+export const SESSION_INITIAL_CWD_META_KEY = 'qwen.session.initialCwd';
 
 /**
  * Work categories a child reports holds for. The category travels on every
@@ -936,6 +952,12 @@ export interface BridgeSessionTranscriptPageRequest {
   /** Internal newest-page read used to refresh an attached session's UI. */
   direction?: 'backward';
   limit?: number;
+  /**
+   * Flush the child recorder without reading or replaying transcript records.
+   * Older children that do not recognize `flushOnly` ignore it and honor
+   * `limit`/`direction`.
+   */
+  flushOnly?: boolean;
 }
 
 export interface BridgeSessionTranscriptPage {
@@ -1163,7 +1185,11 @@ export interface BridgePendingUserQuestion {
   answerKey: string;
   header?: string;
   question?: string;
-  options?: Array<{ label?: string; description?: string }>;
+  options?: Array<{
+    label?: string;
+    description?: string;
+    recommended?: boolean;
+  }>;
   multiSelect?: boolean;
   [key: string]: unknown;
 }
@@ -1273,6 +1299,8 @@ export interface BridgeSessionSummary {
   workspaceCwd: string;
   createdAt: string;
   updatedAt?: string;
+  /** Latest logical turn start, independent of output and maintenance writes. */
+  recencyAt?: string;
   /** Recorded ISO time of the latest real user input on the active main branch.
    * Absent when unavailable; never substitute createdAt or updatedAt. */
   lastUserPromptAt?: string;
@@ -1423,11 +1451,50 @@ export interface BridgeSessionGoal {
   } | null;
 }
 
+export interface SessionPrCommentActivityInfo {
+  id: string;
+  createdAt: string;
+  author?: string;
+}
+
+export type SessionPrReviewDecisionInfo =
+  | 'approved'
+  | 'changes_requested'
+  | 'review_required';
+
+export type SessionPrMergeStateStatusInfo =
+  | 'behind'
+  | 'blocked'
+  | 'clean'
+  | 'dirty'
+  | 'draft'
+  | 'has_hooks'
+  | 'unknown'
+  | 'unstable';
+
+export interface SessionPrActivityInfo {
+  observedAt: string;
+  commentsObservedAt?: string;
+  headSha?: string;
+  isDraft?: boolean;
+  mergeable?: 'mergeable' | 'conflicting' | 'unknown';
+  mergeStateStatus?: SessionPrMergeStateStatusInfo;
+  checks?: 'none' | 'passing' | 'failing' | 'pending';
+  failingChecks?: string[];
+  failingChecksTotal?: number;
+  reviewDecision?: SessionPrReviewDecisionInfo;
+  latestComment?: SessionPrCommentActivityInfo;
+  unresolvedReviewThreads?: number;
+  unresolvedReviewThreadsTruncated?: true;
+}
+
 export interface SessionPrInfo {
   number: number;
   url: string;
   /** Snapshot of the PR's state at last bind/refresh; optional. */
   state?: 'open' | 'merged' | 'closed';
+  /** Daemon-derived GitHub activity; absent until a full view succeeds. */
+  activity?: SessionPrActivityInfo;
   /**
    * Binding provenance: `create`/`worktree` are the session's own delivery
    * units; `review` is a PR merely mentioned in a review/verify command and is
@@ -1453,8 +1520,8 @@ export interface SessionPrIssueInfo {
 export interface SessionMetadataUpdate {
   displayName?: string;
   titleSource?: 'manual' | 'auto';
-  /** Issues are daemon-derived, never client-bound — the input omits them. */
-  pr?: Omit<SessionPrInfo, 'issues'>;
+  /** Observations are daemon-derived, never client-bound — input omits them. */
+  pr?: Omit<SessionPrInfo, 'issues' | 'activity'>;
   /** Full binding list after the update (return value only; ignored on input). */
   prs?: SessionPrInfo[];
 }
@@ -1507,6 +1574,8 @@ export interface CloseSessionOpts {
 export interface BridgeClientRequestContext {
   /** Daemon-issued client id echoed through the HTTP transport header. */
   clientId?: string;
+  /** Internal permission cleanup, not a user decline. Never read from wire input. */
+  abandonedPermission?: true;
   /**
    * `true` when the request arrived from a loopback peer (kernel-stamped
    * `req.socket.remoteAddress` ∈ {`127.0.0.1`, `::1`, `::ffff:127.0.0.1`}).
@@ -1684,6 +1753,7 @@ export const DAEMON_ATTACHMENT_REFERENCES_META_KEY =
   'qwen.daemon.attachmentReferences';
 export const DAEMON_ATTACHMENT_CONTEXT_META_KEY =
   'qwen.daemon.attachmentContext';
+export const DAEMON_ATTACHMENT_PATH_META_KEY = 'qwen.daemon.attachmentPath';
 export const MAX_TRUSTED_MODEL_PROMPT_CHARS = 64 * 1024;
 
 export function isValidTrustedModelPrompt(value: unknown): value is string {
@@ -2137,6 +2207,11 @@ export type BridgeWorkspaceGenerationNotificationEvent = Exclude<
   BridgeWorkspaceGenerationStreamEvent,
   { type: 'done' }
 >;
+
+export interface BridgeWorkspaceGenerationOptions {
+  modelPolicy?: 'fast-only';
+  reasoningEffort?: Exclude<SessionStartupConfig['reasoningEffort'], 'default'>;
+}
 
 /** A daemon-owned worker completion injected into its parent session. */
 /**
@@ -2743,7 +2818,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * Returns `idle()` when no child is running. Used by DaemonWorkspaceService
    * to forward status methods without coupling to their concrete shapes.
    */
-  queryWorkspaceStatus<T>(method: string, idle: () => T): Promise<T>;
+  queryWorkspaceStatus<T>(
+    method: string,
+    idle: () => T,
+    params?: Record<string, unknown>,
+  ): Promise<T>;
 
   /**
    * Generic workspace command invocation delegated through the live ACP
@@ -3319,6 +3398,9 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     context?: BridgeClientRequestContext,
   ): Promise<SessionAttachmentReference[]>;
 
+  /** Check the selected bridge's live or persisted attachment store for maintenance. */
+  hasSessionAttachments(sessionId: string): Promise<boolean>;
+
   removeSessionAttachment(
     sessionId: string,
     attachmentId: string,
@@ -3521,6 +3603,7 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
     prompt: string,
     signal: AbortSignal,
     originatorClientId: string | undefined,
+    options?: BridgeWorkspaceGenerationOptions,
   ): AsyncIterable<BridgeWorkspaceGenerationStreamEvent>;
 
   /**
@@ -3719,7 +3802,10 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * cold-start latency. Fire-and-forget; failures are logged and the
    * first session falls back to lazy spawn.
    */
-  preheat(options?: { keepAliveMs?: number }): Promise<void>;
+  preheat(options?: {
+    keepAliveMs?: number;
+    signal?: AbortSignal;
+  }): Promise<void>;
 }
 
 export interface BridgeShutdownOptions {

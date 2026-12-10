@@ -532,11 +532,18 @@ export async function truncateLlmContent(
   },
   promptId?: string,
   callId?: string,
-): Promise<{ content: PartListUnion; outputFile?: string }> {
+): Promise<{
+  content: PartListUnion;
+  outputFile?: string;
+  normalizedEmpty?: true;
+}> {
   // --- string path ---
   if (typeof content === 'string') {
     if (content.trim() === '') {
-      return { content: `(${toolName} completed with no output)` };
+      return {
+        content: `(${toolName} completed with no output)`,
+        normalizedEmpty: true,
+      };
     }
     // Idempotency: a genuine truncation prefix sits at position 0. Use
     // startsWith (not includes) so a tool whose own output merely contains the
@@ -563,7 +570,10 @@ export async function truncateLlmContent(
   const combined = textParts.map((p) => p.text).join('\n');
 
   if (combined.trim() === '' && mediaParts.length === 0) {
-    return { content: `(${toolName} completed with no output)` };
+    return {
+      content: `(${toolName} completed with no output)`,
+      normalizedEmpty: true,
+    };
   }
   // Idempotency, mirroring the string path: a part counts as already-truncated
   // only if it STARTS with the sentinel (MCP's truncateTextParts emits such a

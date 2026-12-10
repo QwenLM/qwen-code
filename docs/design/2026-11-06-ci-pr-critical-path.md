@@ -60,9 +60,12 @@ flowchart LR
     C --> L[Lint & Static]
     B --> U[unit shards 1..2]
     B --> I[no-AK integration shards 1..2]
-    B --> W[web-shell smoke shards 1..2]
     U --> T{{Test ubuntu}}
     I --> R{{Integration Tests no-AK, No Sandbox}}
+    B -.->|off the PR critical path| W[web-shell smoke shards 1..2]
+    L --> W
+    T --> W
+    R --> W
     W --> WR{{web-shell E2E Smoke}}
 ```
 
@@ -93,7 +96,11 @@ host.
   `Integration Tests (no-AK, No Sandbox)` and passes only when the build and
   every shard pass.
 - `web_shell_e2e_smoke` drops its hash/restore/build/pack/save steps, needs
-  `test_build`, and unpacks the same tree.
+  `test_build`, and unpacks the same tree. On pull requests it also needs
+  `lint_and_static`, `test_ubuntu` and `integration_no_ak_result` and starts
+  only after all three pass, so browser smoke does not take runner capacity
+  before the required checks. Manual dispatch keeps its ungated `if`, but
+  `needs` still delays it behind Lint and Test.
 - `test_build` builds with `DEV=true`, whose only effect is writing
   `dist/esbuild.json`, and then runs `Check serve fast-path bundle closure`
   and `Check core subpath exports resolve` against the built tree (under two
@@ -134,6 +141,8 @@ host.
 - **Integration and the browser smoke now wait for `test_build`.** With the
   cache restoring the base build, `test_build` should take about 3–4
   minutes, less than the ~10 minutes each lane spent building.
+- **Browser smoke runs after the required checks on pull requests**, so its
+  verdict arrives later, after the longest required lane.
 - **The first runs after merge start cold**, because the key format changed.
   They stay cold until `main` pushes save `v2` entries.
 - **Cross-arch trees** were already used before this change (ARM64-built

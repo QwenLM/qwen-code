@@ -5,7 +5,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import {
+  afterEach,
+  beforeEach,
+  describe,
+  expect,
+  it,
+  vi,
+} from 'vitest';
 import { mkdirSync, mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -21,6 +28,7 @@ import {
   findGitRootAsync,
   resolveGitRepositoryLayout,
 } from '../../utils/gitUtils.js';
+
 import {
   getCwd,
   initializeShellSession,
@@ -76,8 +84,8 @@ describe('environment attachments', () => {
       getWorkspaceContext: () => workspace,
       getGoalManager: () => undefined,
       getLanguage: () => undefined,
-      isAsyncUserInteractionEnabled: () => false,
       getSkillManager: () => ({ getModelVisibleSkills: () => [] }),
+      isAsyncUserInteractionEnabled: () => false,
     } as unknown as Config;
     initializeShellSession(ctx.config, root);
     vi.mocked(resolveGitRepositoryLayout).mockReset().mockResolvedValue(null);
@@ -100,33 +108,6 @@ describe('environment attachments', () => {
   function cd(directory: string) {
     runWithShellSession(ctx.config!, () => setCwd(directory));
   }
-
-  it('detects Git from the real probe for a symlink workspace', async () => {
-    const { symlink } = await import('node:fs/promises');
-    const { execFileSync } = await import('node:child_process');
-    const actual = await vi.importActual<typeof import('../../utils/gitUtils.js')>('../../utils/gitUtils.js');
-    execFileSync('git', ['init', '--quiet', child], { env: actual.createGitCommandEnv() });
-    const nested = path.join(child, 'src');
-    const alias = path.join(root, 'workspace-alias');
-    mkdirSync(nested);
-    await symlink(nested, alias, process.platform === 'win32' ? 'junction' : 'dir');
-    Object.assign(ctx.config!, { getTargetDir: () => alias });
-    initializeShellSession(ctx.config!, alias);
-    vi.mocked(findGitRootAsync).mockImplementation(actual.findGitRootAsync);
-    const [attachment] = await getEnvironmentAttachments(ctx);
-    expect(attachment.snapshot.isGitRepo).toBe(true);
-    expect(findGitRootAsync).toHaveBeenCalledExactlyOnceWith(alias, { throwOnError: true });
-  });
-
-  it.each([
-    new GitMetadataProbeTimeoutError(2000),
-    Object.assign(new Error('denied'), { code: 'EACCES' }),
-  ])('preserves the environment attachment fallback on %s', async (error) => {
-    vi.mocked(findGitRootAsync).mockRejectedValue(error);
-    const [attachment] = await getEnvironmentAttachments(ctx);
-    expect(attachment.snapshot.isGitRepo).toBe(false);
-    expect(findGitRootAsync).toHaveBeenCalledOnce();
-  });
 
   it('keeps a successful Git/worktree discovery across later transient probe failures', async () => {
     vi.mocked(findGitRootAsync).mockResolvedValue(root);

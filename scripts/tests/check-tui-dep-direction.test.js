@@ -27,7 +27,7 @@ import {
   listSourceFiles,
   symlinkedPathComponents,
 } from '../check-tui-dep-direction.mjs';
-import { arePermissionBitsEnforced } from '../../packages/cli/src/test-utils/permission-bits.js';
+import { arePermissionBitsEnforced } from '../../packages/serve/src/support/test-utils/permission-bits.js';
 
 const temporaryDirectories = [];
 

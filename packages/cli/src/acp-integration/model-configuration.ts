@@ -5,6 +5,16 @@
  */
 
 import {
+  isPositiveReasoningBudget,
+  mandatoryReasoningLadder,
+  normalizeMandatoryReasoning,
+  normalizeReasoningEffort,
+} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import {
+  resolveModelPreferenceReasoning,
+  type ModelPreference,
+} from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import {
   parseModelReasoningCapabilities,
   REASONING_EFFORT_TIERS,
   getGptReasoningCapabilities,
@@ -31,6 +41,8 @@ import {
 import { getRequestModel } from '@qwen-code/qwen-code-core/core/request-model.js';
 import { isTieredEffortQwenPrefix } from '@qwen-code/qwen-code-core/core/modalityDefaults.js';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import type { SubscriptionThinkingStrength } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
+import { formatReasoningEffortBudget } from '../utils/reasoning-display.js';
 import type { SessionConfigOption } from '@agentclientprotocol/sdk';
 import type { LoadedSettings } from '../config/settings.js';
 import { ACP_ROUTE_ID_PREFIX } from '../utils/acpModelUtils.js';
@@ -117,6 +129,7 @@ export type ReasoningSelection =
 
 export const PERSIST_REASONING_SELECTION_META_KEY =
   'qwenCode/persistReasoningSelection';
+export const SEED_REASONING_DEFAULT_META_KEY = 'qwenCode/seedReasoningDefault';
 export const REASONING_SELECTION_PERSISTED_META_KEY =
   'qwenCode/reasoningSelectionPersisted';
 
@@ -200,13 +213,17 @@ export function getGptReasoningOverrideState(
     | false
     | null
     | undefined;
-  const openRouter =
-    profile === 'openai-reasoning' || isOpenRouterHostname(generation);
-  const removedFlatNone =
-    ((model === generation.model && generation.thinkingMandatory === true) ||
-      reasoning?.canDisable === false ||
-      capabilities?.thinkingMandatory) &&
-    flat === REASONING_EFFORT_NONE;
+  const isOpenRouterHost = isOpenRouterHostname(generation);
+  const openRouter = profile === 'openai-reasoning' || isOpenRouterHost;
+  const thinkingMandatory =
+    (model === generation.model && generation.thinkingMandatory === true) ||
+    reasoning?.canDisable === false ||
+    capabilities?.thinkingMandatory === true;
+  const parsedConfigured = parseModelReasoningCapabilities(configuredReasoning);
+  const restoresMandatoryDefault = Boolean(
+    profile || (parsedConfigured && !parsedConfigured.toggleOnly),
+  );
+  const removedFlatNone = thinkingMandatory && flat === REASONING_EFFORT_NONE;
   if (!openRouter && !isReasoningEffortPlaceholder(flat) && !removedFlatNone) {
     const effort = efforts.find((tier) => tier === flat);
     return {
@@ -221,12 +238,12 @@ export function getGptReasoningOverrideState(
       ? getBuiltinKimiK3Reasoning({ ...generation, model })
         ? !removedFlatNone &&
           hasOpenRouterReasoningEffortOverride(config, generation, model)
-        : !parseModelReasoningCapabilities(configuredReasoning) &&
+        : !parsedConfigured &&
           !isReasoningEffortPlaceholder(
             generation.samplingParams?.['reasoning_effort'],
           ) &&
           !isReasoningEffortPlaceholder(flat)
-      : removedFlatNone;
+      : removedFlatNone && !restoresMandatoryDefault;
     const effort = removedFlatNone
       ? undefined
       : efforts.find((tier) => tier === flat);
@@ -241,6 +258,65 @@ export function getGptReasoningOverrideState(
         }
       : undefined;
   }
+  const nestedObject =
+    nested && typeof nested === 'object' && !Array.isArray(nested)
+      ? nested
+      : undefined;
+  const nestedEffort = nestedObject?.effort;
+  const hasExplicitNestedEffort =
+    typeof nestedEffort === 'string' &&
+    nestedEffort.length > 0 &&
+    nestedEffort !== REASONING_EFFORT_NONE;
+  const hasPositiveMaxTokens = isPositiveReasoningBudget(
+    nestedObject?.max_tokens,
+  );
+  const effort = nestedObject
+    ? efforts.find((tier) => tier === nestedObject.effort)
+    : undefined;
+  const isNestedDisable =
+    nested === false ||
+    nestedObject?.enabled === false ||
+    nestedObject?.effort === REASONING_EFFORT_NONE;
+  if (thinkingMandatory && isNestedDisable) {
+    // Same reconciliation the pipeline applies to the wire, on every host:
+    // a real flat tier wins, then the cleaned nested payload (budget beats
+    // tier), both clamped against the one ladder the pipeline clamps against.
+    const ladder = mandatoryReasoningLadder(model, reasoning);
+    if (!removedFlatNone && !isReasoningEffortPlaceholder(flat)) {
+      const flatEffort = ladder.find((tier) => tier === flat);
+      return {
+        enabled: flat !== REASONING_EFFORT_NONE,
+        ...(flatEffort ? { effort: flatEffort } : {}),
+        useDefaultEffort: flatEffort === undefined,
+        blocksTierChange: true,
+      };
+    }
+    const cleaned = normalizeMandatoryReasoning(nestedObject ?? {}, ladder);
+    const cleanedEffort = ladder.find((tier) => tier === cleaned['effort']);
+    if (cleanedEffort) {
+      return {
+        enabled: true,
+        effort: cleanedEffort,
+        useDefaultEffort: false,
+        blocksTierChange: true,
+      };
+    }
+    if (isPositiveReasoningBudget(cleaned['max_tokens'])) {
+      return {
+        enabled: true,
+        useDefaultEffort: true,
+        blocksTierChange: true,
+      };
+    }
+    if (restoresMandatoryDefault) {
+      return undefined;
+    }
+    return {
+      enabled: true,
+      useDefaultEffort: true,
+      blocksTierChange: true,
+    };
+  }
   if (!openRouter || nested === null) {
     return {
       enabled: defaultEnabled,
@@ -248,20 +324,13 @@ export function getGptReasoningOverrideState(
       blocksTierChange: true,
     };
   }
-  const effort =
-    nested === false
-      ? undefined
-      : efforts.find((tier) => tier === nested.effort);
-  const enabled =
-    nested === false ||
-    nested.enabled === false ||
-    nested.effort === REASONING_EFFORT_NONE
-      ? false
-      : nested.enabled === true ||
-          (typeof nested.effort === 'string' && nested.effort.length > 0) ||
-          (nested.max_tokens ?? 0) > 0
-        ? true
-        : defaultEnabled;
+  const enabled = isNestedDisable
+    ? false
+    : nestedObject?.enabled === true ||
+        hasExplicitNestedEffort ||
+        hasPositiveMaxTokens
+      ? true
+      : defaultEnabled;
   return {
     enabled,
     ...(effort ? { effort } : {}),
@@ -419,6 +488,31 @@ export function getReasoningEffortsForConfig(
   );
 }
 
+export function getThinkingStrengthForConfig(
+  config: Config,
+): SubscriptionThinkingStrength | undefined {
+  if (config.getActiveRuntimeModelSnapshot?.()) return undefined;
+  const generation = config.getContentGeneratorConfig?.();
+  const authType = generation?.authType ?? config.getAuthType?.();
+  const model = getRequestModel(generation ?? {}, config.getModel?.());
+  if (authType !== AuthType.QWEN_SUBSCRIPTION || !model) return undefined;
+  return config.getResolvedModelConfig?.(
+    authType,
+    model,
+    config.getCurrentModelRegistryBaseUrl?.() ?? generation?.baseUrl,
+  )?.thinkingStrength;
+}
+
+export function getReasoningEffortForDisplay(
+  config: Config,
+): ReasoningEffort | undefined {
+  const generation = config.getContentGeneratorConfig?.();
+  if (generation?.authType !== AuthType.QWEN_SUBSCRIPTION)
+    return config.getReasoningEffort?.();
+  const reasoning = getReasoningForDisplay(config, generation);
+  return reasoning ? reasoning.effort : undefined;
+}
+
 export function parseReasoningSelection(
   value: unknown,
 ): ReasoningSelection | undefined {
@@ -562,6 +656,7 @@ export function buildModelReasoningConfigOption(
   modelId: string | undefined,
   state: ModelReasoningConfigState = {},
   configuredReasoning?: ModelReasoningConfiguration,
+  thinkingStrength?: SubscriptionThinkingStrength,
 ): SessionConfigOption | undefined {
   const reasoning = getModelConfiguration(
     modelId,
@@ -630,7 +725,9 @@ export function buildModelReasoningConfigOption(
             ...reasoning.efforts.map((effort) => ({
               value: effort,
               name: REASONING_EFFORT_NAMES[effort],
-              description: 'Apply this effort to the next request',
+              description:
+                formatReasoningEffortBudget(effort, thinkingStrength) ??
+                'Apply this effort to the next request',
             })),
           ]),
     ],
@@ -658,6 +755,7 @@ export function buildModelReasoningConfigPreview(
   state: ModelReasoningConfigState = {},
   configuredReasoning?: ModelReasoningConfiguration,
   generation?: ContentGeneratorConfig,
+  thinkingStrength?: SubscriptionThinkingStrength,
 ): SessionConfigOption[] | undefined {
   const reasoning = getModelConfiguration(
     modelId,
@@ -692,10 +790,21 @@ export function buildModelReasoningConfigPreview(
       { ...generation, reasoning: undefined },
       configuredReasoning,
     );
+  const requestedEffort =
+    state.effort ??
+    (effectiveReasoning ? effectiveReasoning.effort : undefined);
+  const subscriptionEffort =
+    generation?.authType === AuthType.QWEN_SUBSCRIPTION &&
+    !reasoning.toggleOnly &&
+    effectiveReasoning !== false &&
+    requestedEffort
+      ? clampReasoningEffort(requestedEffort, reasoning.efforts)
+      : undefined;
   const option = buildModelReasoningConfigOption(
     modelId,
     {
       ...state,
+      ...(subscriptionEffort ? { effort: subscriptionEffort } : {}),
       ...(override
         ? {
             enabled: override.enabled,
@@ -712,6 +821,7 @@ export function buildModelReasoningConfigPreview(
         : {}),
     },
     configuredReasoning,
+    thinkingStrength,
   );
   return option ? [option] : undefined;
 }
@@ -721,6 +831,8 @@ export function buildModelReasoningRoutePreview(
   reasoning: ResolvedReasoning | undefined,
   selection: unknown,
   opaqueRoute = false,
+  preference?: ModelPreference['reasoning'],
+  thinkingStrength?: SubscriptionThinkingStrength,
 ): SessionConfigOption[] | undefined {
   const model = getRequestModel(generation);
   const thinkingMandatory =
@@ -740,6 +852,24 @@ export function buildModelReasoningRoutePreview(
     !getDeepSeekReasoningState(generation, routeReasoning)
   )
     return undefined;
+  if (preference) {
+    const capability = getModelConfiguration(model, routeReasoning)?.reasoning;
+    generation = {
+      ...generation,
+      reasoning: resolveModelPreferenceReasoning(
+        generation.reasoning,
+        preference,
+        selection === REASONING_EFFORT_NONE
+          ? selection
+          : normalizeReasoningEffort(
+              typeof selection === 'string' ? selection : undefined,
+            ),
+        !thinkingMandatory && capability?.canDisable !== false,
+        routeReasoning ?? getGptReasoningCapabilities(model),
+      ),
+    };
+    selection = undefined;
+  }
   const parsedSelection = parseReasoningSelection(selection);
   const usesConfiguredState =
     !parsedSelection ||
@@ -781,6 +911,7 @@ export function buildModelReasoningRoutePreview(
     },
     routeReasoning,
     generation,
+    thinkingStrength,
   );
 }
 

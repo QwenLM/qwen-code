@@ -17,7 +17,7 @@ Do not use it in these cases:
 - The user asks for a file, a web page, a component or code in their project: write the files they asked for.
 - The answer needs live data, network access or more than a small local calculation.
 
-When the user wants to interact and has not asked for a file, show the view here instead of writing a standalone HTML file to the workspace. If the user needs edits to survive a reload, use a bundled card with a state-capable host and daemon. When persistence is unavailable or support is unknown, explain the limitation before relying on the card for saved work. This tool creates a new complete card; it cannot update an older card, open files, fetch data, send messages or perform actions on the user's behalf. A bundled card can copy or download its current result only when the user clicks for it (see Copy and download below).
+When the user wants to interact and has not asked for a file, show the view here instead of writing a standalone HTML file to the workspace. If the user needs edits to survive a reload, use a bundled card with a state-capable host and daemon. When persistence is unavailable or support is unknown, explain the limitation before relying on the card for saved work. Each call creates a new complete card; a bundled card can replace an earlier one only as a whole new version (see Revising a card below). It cannot open files, fetch data, send messages or perform actions on the user's behalf. A bundled card can copy or download its current result only when the user clicks for it (see Copy and download below).
 
 1. Establish the actual question, supplied data, units and assumptions from the conversation. Label illustrative data and uncertain inputs. Do not turn model guesses into measured facts.
 2. Produce one complete set of `title`, `summary`, `html`, `css`, and `javascript` strings for `generated_ui_show`. The summary must remain useful without the interface: include the initial result, the assumptions, and what can be varied.
@@ -34,7 +34,7 @@ After calling `generated_ui_show`, keep your reply short. The card already shows
 
 ## Exact input and supported API
 
-The input object has exactly five fields, all strings: `title` (1–120 characters), `summary` (1–2,000), `html` (1–12,000), `css` (0–6,000), and `javascript` (0–12,000). Titles and summaries must contain text beyond whitespace and zero-width joiners after display normalization. The entire serialized result, including duplicated title/summary, metadata and JSON escaping, must fit 24,000 characters **and** 24,000 UTF-8 bytes. Leave headroom, especially for non-ASCII text. No source is truncated to fit.
+The input object has five required string fields: `title` (1–120 characters), `summary` (1–2,000), `html` (1–12,000), `css` (0–6,000), and `javascript` (0–12,000). It also accepts an optional `revises` string containing the card ID of the version to replace. Titles and summaries must contain text beyond whitespace and zero-width joiners after display normalization. The entire serialized result, including duplicated title/summary, metadata and JSON escaping, must fit 24,000 characters **and** 24,000 UTF-8 bytes. Leave headroom, especially for non-ASCII text. No source is truncated to fit.
 
 `html` is body content, not a full page. Use headings, text, labels, lists, tables, supported inputs, buttons and basic SVG. Maximum 512 elements and 64 controls. IDs must be unique, start with an ASCII letter and contain only letters, digits, underscores or hyphens, up to 64 characters. Supported controls are text/number/range/checkbox/radio inputs, single-value selects and textareas; `multiple` selects are rejected. Put styling in `css` and all computation in `javascript`. Do not include URLs, external images/fonts/scripts, links, forms, iframes, embeds, event-handler attributes, file inputs or navigation. HTML updates are sanitized again. CSS cannot import or load external resources.
 
@@ -80,6 +80,16 @@ ui.state.set({ items: items, history: history });
 - The value must be plain data: objects, arrays without holes, strings, finite numbers, booleans and `null`. Functions, `undefined` fields, `NaN`, dates, maps and objects with getters or `toJSON` throw a `TypeError`, and a value whose JSON exceeds 16 KiB (UTF-8) throws a `RangeError`. Unlike other `ui` failures, both can be caught without ending the activation. Cap lists such as undo history, and when `set` throws a `RangeError`, drop the oldest entries and set again.
 - The saved value comes back after a reload, when the conversation is reopened, and in a fork of it. Rewinding the conversation to before a change brings back the earlier value. Other conversations and other cards never see it, even an identical card shown again.
 - Rely on the host bar for persistence outcomes. Do not add your own save confirmation. You do not see the saved value, and Continue analysis sends only control values, so keep the summary about the initial view.
+
+## Revising a card
+
+When the user asks to change or extend a card you showed earlier, such as "add a support option" or "put it back the way it started", call `generated_ui_show` again with the complete new document and pass that card's `cardId` as `revises`. Each successful result names its card in its structured content, for example `"cardId":"gc_..."`; revise the latest version, not an older one.
+
+- In Web Shell the earlier card then becomes a static entry that says a newer version replaced it and links to it; only the new version stays interactive.
+- Keep the element IDs, labels and amount formats that the user and earlier answers rely on, and change only what was asked.
+- If a revision returns `VIEW_ERROR`, keep the same `revises` value when retrying the corrected document.
+- Start from the current values attached to the user's message, unless the user asks to reset them. Saved `ui.state` is not carried over: a revised card starts without saved state.
+- Omit `revises` when the user wants a separate card next to the earlier one. With the manually installed extension Web Shell ignores `revises` and keeps every card.
 
 ## Copy and download
 

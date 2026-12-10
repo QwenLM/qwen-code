@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from '../../code-mode/tool-call-runtime.js';
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { PUBLISHED_CONTENT_SHA256_METADATA_KEY } from '../../services/session-artifact-persistence.js';
@@ -292,6 +293,7 @@ class ArtifactToolInvocation extends BaseToolInvocation<
           llmContent: message,
           returnDisplay: message,
           artifacts,
+          ...codeModeFields(() => ({ url })),
           resultFilePaths: filePath ? [filePath] : undefined,
         };
       }
@@ -299,6 +301,7 @@ class ArtifactToolInvocation extends BaseToolInvocation<
     const llmContent = `Published artifact "${title}" to ${url}${saveVersion ? ' and saved a separate local HTML version for this turn' : ''}. Share or open this URL to view the latest interactive page. Re-run Artifact with the same file path to update it${saveVersion ? '; earlier saved versions remain unchanged' : ''}.`;
     return {
       llmContent,
+      ...codeModeFields(() => ({ url })),
       returnDisplay: `Published artifact **${title}**\n\n${url}`,
       resultFilePaths: filePath ? [filePath] : undefined,
       artifacts,
@@ -315,6 +318,7 @@ export class ArtifactTool extends BaseDeclarativeTool<
   ArtifactToolParams,
   ToolResult
 > {
+  override readonly codeModeResultSignature = 'url?: string';
   static readonly Name: string = ToolNames.ARTIFACT;
 
   private readonly publisher: ArtifactPublisher;

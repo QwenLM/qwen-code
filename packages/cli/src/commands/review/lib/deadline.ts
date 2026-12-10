@@ -59,7 +59,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { join } from 'node:path';
-import { resolveReviewWorkflowConcurrency } from '@qwen-code/qwen-code-core';
+import { resolveReviewWorkflowConcurrency } from '@qwen-code/qwen-code-core/agents/runtime/review-workflow.js';
 import { promptRecordDir, runEpochMs } from './prompt-record.js';
 import { currentSessionEntry } from './run-ledger.js';
 import { sizeTier, type DiffSize, type SizeTier } from './budget.js';

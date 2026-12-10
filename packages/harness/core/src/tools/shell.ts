@@ -5,7 +5,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { shellContract } from '../codemode/contracts.js';
+import { MONITOR_HINT, shellContract } from '../codemode/contracts.js';
 import type { Config } from '../config/config.js';
 import { parse as parseShell } from 'shell-quote';
 import type {
@@ -62,7 +62,7 @@ import {
   initializeShellParsers,
   stripShellWrapper,
 } from '../utils/shell-utils.js';
-import { SHELL_TOOL_NAME } from './tool-names.js';
+import { MONITOR_TOOL_NAME, SHELL_TOOL_NAME } from './tool-names.js';
 import type { InterruptBehavior, ToolUseContext } from './tool-types.js';
 import {
   getShellDeclaration,
@@ -146,7 +146,7 @@ function formatBackgroundMessage(
   }
 }
 
-function extractLiveOutputStats(
+function extractLiveOutputMetrics(
   output: ToolLiveOutput,
 ): { totalLines?: number; totalBytes: number } | Record<string, never> {
   return isShellLiveOutput(output)
@@ -255,12 +255,13 @@ export class ShellToolInvocation extends BaseToolInvocation<
   }
 
   override executeWithContext(ctx: ToolUseContext): Promise<ToolResult> {
-    if (
-      ctx.resultConsumption === 'programmatic' &&
-      (this.params.pty || this.params.run_in_background)
-    ) {
+    if (ctx.resultConsumption === 'programmatic' && this.params.pty) {
+      const monitor = ctx.agentLoopContext?.toolRegistry
+        .getModelFunctionDeclarations(ctx.modelKey)
+        .some(({ name }) => name === MONITOR_TOOL_NAME);
       const message =
-        'CodeMode Bash supports foreground commands only; pty and run_in_background are unavailable.';
+        'CodeMode Bash does not support pty. Run the command without pty, or with run_in_background: true and Read its outputFile later.' +
+        (monitor ? MONITOR_HINT : '');
       return Promise.resolve({
         llmContent: message,
         returnDisplay: message,
@@ -346,9 +347,9 @@ export class ShellToolInvocation extends BaseToolInvocation<
   ): Promise<ToolResult> {
     const { shellExecutionConfig, setExecutionIdCallback } = options ?? {};
     const strippedCommand = stripShellWrapper(this.params.command);
+    // A script may background a command; the owners below still may not.
     const suppressBackground =
       shellExecutionConfig?.foregroundOnly === true ||
-      toolUseContext?.resultConsumption === 'programmatic' ||
       (internalExecutionOwner?.kind === 'workflow-agent' &&
         internalExecutionOwner.disableShellAutoBackground);
     const requestedBackground =
@@ -448,6 +449,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
       startInBackground = { reason: 'model' };
     } else if (
       !suppressBackground &&
+      // A script backgrounds a command only on request or on timeout.
+      toolUseContext?.resultConsumption !== 'programmatic' &&
       toolUseContext?.invocationOrigin !== 'user-shell' &&
       (absoluteTimeoutMs === 0 ||
         absoluteTimeoutMs >= longBashSleepSeconds * 1000) &&
@@ -483,7 +486,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
             signal,
           })
         : [];
-    const { result: resultPromise, pid } = await ShellExecutionService.execute(
+    const { result: resultPromise, pid, processId } = await ShellExecutionService.execute(
       commandToExecute,
       cwd,
       (event: ShellOutputEvent) => {
@@ -542,6 +545,11 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ),
       },
     );
+    const activeTelemetryExecutionId =
+      pid === undefined
+        ? undefined
+        : ShellExecutionService.getTelemetryExecutionId(pid);
+
     if (pid) {
       if (setExecutionIdCallback) {
         setExecutionIdCallback(pid);
@@ -556,14 +564,16 @@ export class ShellToolInvocation extends BaseToolInvocation<
         );
         const toolUseResult: ShellToolExecutionData = {
           kind: 'backgrounded',
+          telemetryExecutionId: activeTelemetryExecutionId,
           taskId,
           outputFile: ShellExecutionService.getOutputFilePath(pid),
           command: this.params.command,
           stdout: `Background process started with ID ${taskId}.`,
           initialOutput: cumulativeOutput,
           pid,
+          ...(processId !== undefined && processId !== pid && { processId }),
           backgroundReason: startInBackground.reason,
-          ...extractLiveOutputStats(latestLiveOutput),
+          ...extractLiveOutputMetrics(latestLiveOutput),
         };
         return {
           llmContent: `${message}${cumulativeOutput ? ` Initial output:\n${cumulativeOutput}` : ''}`,
@@ -597,6 +607,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
     }
 
     const result = await resultPromise;
+    const telemetryExecutionId =
+      result.telemetryExecutionId ?? activeTelemetryExecutionId;
     // Lifecycle-generated background results carry the execution ID in
     // result.pid. Fall back to the ID returned by the execution handle so a
     // structurally valid but partially populated result cannot leak an
@@ -669,6 +681,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         'Command was cancelled by user before it could complete.';
       data = {
         kind: 'cancelled',
+        telemetryExecutionId,
         stdout: result.output ?? '',
         stderr: result.error?.message ?? '',
         timedOut: result.timedOut ?? false,
@@ -676,7 +689,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         outputLimitExceeded: result.outputLimitExceeded,
         ...(terminatedByLimit ? { isError: true as const } : {}),
         persistedOutput,
-        ...extractLiveOutputStats(latestLiveOutput),
+        ...extractLiveOutputMetrics(latestLiveOutput),
       };
       const cancelledBody = shellOutputBody(data).trim();
       llmContent += cancelledBody
@@ -691,14 +704,16 @@ export class ShellToolInvocation extends BaseToolInvocation<
       );
       data = {
         kind: 'backgrounded',
+        telemetryExecutionId,
         pid: backgroundPid,
+        ...(processId !== undefined && processId !== backgroundPid && { processId }),
         taskId,
         outputFile: ShellExecutionService.getOutputFilePath(backgroundPid),
         command: this.params.command,
         stdout: formatBackgroundMessage(taskId, result.backgroundReason),
         initialOutput: result.output,
         backgroundReason: result.backgroundReason,
-        ...extractLiveOutputStats(latestLiveOutput),
+        ...extractLiveOutputMetrics(latestLiveOutput),
       };
     } else {
       const finalError = result.error
@@ -713,6 +728,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
 
       data = {
         kind: 'completed',
+        telemetryExecutionId,
         stdout: result.output ?? '',
         stderr: finalError,
         exitCode: result.exitCode,
@@ -723,7 +739,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
         ...exitStatus,
         ...(finalError ? { errorMessage: finalError } : {}),
         persistedOutput,
-        ...extractLiveOutputStats(latestLiveOutput),
+        ...extractLiveOutputMetrics(latestLiveOutput),
       };
     }
 
@@ -794,15 +810,15 @@ export class ShellToolInvocation extends BaseToolInvocation<
         : cwdResetMessage.trimStart();
     }
 
-    let recordedFile: string | undefined;
+    let recordedFiles: string[] = [];
     if (
       completed &&
-      completed.exitCode === 0 &&
+      completed.exitCode !== null &&
       !completed.signal &&
       !signal.aborted &&
       fileStateCache
     ) {
-      recordedFile = await recordShellFileReads(
+      recordedFiles = await recordShellFileReads(
         this.params.command,
         cwd,
         fileStateCache,
@@ -815,6 +831,7 @@ export class ShellToolInvocation extends BaseToolInvocation<
                 SHELL_TOOL_NAME
               ]),
         ),
+        completed.stdout,
       );
     }
 
@@ -873,8 +890,8 @@ export class ShellToolInvocation extends BaseToolInvocation<
       ...(data.isError === true ? { isError: true as const } : {}),
       ...executionError,
     };
-    return recordedFile && fileStateCache
-      ? trackFileStateResult(toolResult, fileStateCache, recordedFile)
+    return recordedFiles.length && fileStateCache
+      ? trackFileStateResult(toolResult, fileStateCache, recordedFiles)
       : toolResult;
   }
 }
@@ -887,12 +904,49 @@ export async function recordShellFileReads(
   exitCode: number | null,
   signal: AbortSignal,
   outputHidden = false,
-): Promise<string | undefined> {
-  if (signal.aborted || /[|<>`$\n]/.test(command)) return;
+  stdout?: string,
+): Promise<string[]> {
+  if (signal.aborted || /[|<>`$]/.test(command)) return [];
   await initializeShellParsers();
   const segments = getBashClampCommandSegments(command);
-  if (!segments || segments.length !== 1) return;
-  const entries = parseShell(command);
+  if (!segments) return [];
+  const reads: ShellFileRead[] = [];
+  for (const segment of segments) {
+    if (/^(?:echo|printf|true)(?:\s|$)/.test(segment)) continue;
+    const read = parseShellFileRead(
+      segment,
+      segments.length === 1 && exitCode === 0,
+    );
+    if (!read) return [];
+    reads.push(read);
+  }
+  const output =
+    outputHidden || stdout === undefined
+      ? undefined
+      : normalizeFileStateContent(stdout);
+  const recorded = [];
+  for (const read of reads) {
+    if (signal.aborted) break;
+    const file = await recordShellFileRead(read, cwd, cache, signal, output);
+    if (file !== undefined) recorded.push(file);
+  }
+  return recorded;
+}
+
+interface ShellFileRead {
+  file: string;
+  offset: number | undefined;
+  limit: number | undefined;
+  tail: boolean;
+  search: boolean;
+  numbered: boolean;
+}
+
+function parseShellFileRead(
+  segment: string,
+  allowSearch: boolean,
+): ShellFileRead | undefined {
+  const entries = parseShell(segment);
   if (!entries.every((entry): entry is string => typeof entry === 'string'))
     return;
   const [name, ...args] = entries;
@@ -901,6 +955,7 @@ export async function recordShellFileReads(
   let limit: number | undefined;
   let tail = false;
   let search = false;
+  let numbered = false;
   const plainFlags: Record<string, string[]> = {
     cat: ['-n', '--number'],
     nl: [],
@@ -908,6 +963,7 @@ export async function recordShellFileReads(
     batcat: ['-n', '--number', '-p', '--plain'],
   };
   if (name in plainFlags) {
+    numbered = name === 'nl' || args.includes('-n') || args.includes('--number');
     for (const arg of args) {
       if (plainFlags[name].includes(arg)) continue;
       if (arg.startsWith('-') || file) return;
@@ -937,9 +993,8 @@ export async function recordShellFileReads(
         file = arg;
       }
     }
-  } else if (['rg', 'grep', 'egrep', 'fgrep'].includes(name)) {
+  } else if (allowSearch && ['rg', 'grep', 'egrep', 'fgrep'].includes(name)) {
     search = true;
-    if (exitCode !== 0) return;
     let pattern: string | undefined;
     const flags = name === 'rg' ? /^-[iSswxFnNHUP]+$/ : /^-[niwxEFGPHh]+$/;
     const long = new Set([
@@ -997,18 +1052,30 @@ export async function recordShellFileReads(
     (offset !== undefined && offset < 1)
   )
     return;
-  const filePath = path.resolve(cwd, file);
+  return { file, offset, limit, tail, search, numbered };
+}
+
+async function recordShellFileRead(
+  read: ShellFileRead,
+  cwd: string,
+  cache: FileStateCache,
+  signal: AbortSignal,
+  output: string | undefined,
+): Promise<string | undefined> {
+  const filePath = path.resolve(cwd, read.file);
   if (cache.has(filePath)) return;
+  let { offset, limit } = read;
   try {
     const stat = await fs.promises.stat(filePath);
     if (!stat.isFile() || stat.size > 10 * 1024 * 1024 || signal.aborted)
       return;
-    let content = normalizeFileStateContent(
+    const fileContent = normalizeFileStateContent(
       await fs.promises.readFile(filePath, 'utf8'),
     );
+    let content = fileContent;
     if (limit !== undefined) {
       const lines = content.split('\n');
-      if (tail) {
+      if (read.tail) {
         if (lines.at(-1) === '') lines.pop();
         if (!lines.length) return;
         limit = Math.min(limit, lines.length);
@@ -1019,13 +1086,26 @@ export async function recordShellFileReads(
         .slice((offset ?? 1) - 1, (offset ?? 1) - 1 + limit)
         .join('\n');
     }
+    if (!content.trim() && fileContent.trim()) return;
+    if (output !== undefined && !read.search) {
+      const shown = content.replace(/^(?:[ \t]*\n)+/, '').trimEnd();
+      if (
+        !output.includes(shown) &&
+        !(
+          read.numbered &&
+          output.replace(/^[ \t]*(?:\d+[ \t]|$)/gm, '').includes(shown)
+        )
+      ) {
+        return;
+      }
+    }
     if (signal.aborted || cache.has(filePath)) return;
     cache.set(filePath, {
       content,
       timestamp: Math.floor(stat.mtimeMs),
       offset,
       limit,
-      contentNotInModelContext: search || outputHidden,
+      contentNotInModelContext: read.search || output === undefined,
     });
     return filePath;
   } catch {

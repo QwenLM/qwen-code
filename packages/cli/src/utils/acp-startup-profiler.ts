@@ -37,8 +37,6 @@ export type AcpStartupMark =
   | 'hooksEnd'
   | 'skillsStart'
   | 'skillsEnd'
-  | 'extensionsFinalStart'
-  | 'extensionsFinalEnd'
   | 'hierarchicalMemoryStart'
   | 'hierarchicalMemoryEnd'
   | 'toolRegistryStart'
@@ -55,8 +53,6 @@ const CONFIG_EVENT_MARKS = {
   config_initialize_hooks_end: 'hooksEnd',
   config_initialize_skills_start: 'skillsStart',
   config_initialize_skills_end: 'skillsEnd',
-  config_initialize_extensions_final_start: 'extensionsFinalStart',
-  config_initialize_extensions_final_end: 'extensionsFinalEnd',
   config_initialize_hierarchical_memory_start: 'hierarchicalMemoryStart',
   config_initialize_hierarchical_memory_end: 'hierarchicalMemoryEnd',
   config_initialize_tool_registry_start: 'toolRegistryStart',
@@ -170,7 +166,8 @@ export function buildAndFreezeAcpStartupProfile():
     ),
     hooksMs: duration('hooksStart', 'hooksEnd'),
     skillsMs: duration('skillsStart', 'skillsEnd'),
-    extensionsFinalMs: duration('extensionsFinalStart', 'extensionsFinalEnd'),
+    // The V1 bridge requires this field for a complete profile.
+    extensionsFinalMs: 0,
     hierarchicalMemoryMs: duration(
       'hierarchicalMemoryStart',
       'hierarchicalMemoryEnd',
@@ -206,7 +203,6 @@ export function buildAndFreezeAcpStartupProfile():
     config.extensionsInitialMs,
     config.hooksMs,
     config.skillsMs,
-    config.extensionsFinalMs,
     config.hierarchicalMemoryMs,
     config.toolRegistryMs,
     config.toolWarmupMs,

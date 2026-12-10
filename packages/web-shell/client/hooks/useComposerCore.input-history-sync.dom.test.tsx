@@ -287,6 +287,65 @@ describe('useComposerCore cross-device input history sync', () => {
     ]);
   });
 
+  it('refreshes remote history on the first touch editing-row Up', async () => {
+    const loadInputHistory = vi
+      .fn()
+      .mockResolvedValueOnce({
+        notModified: false,
+        kind: 'prompt',
+        entries: ['from desktop 1'],
+        revision: 'rev1',
+      } satisfies DaemonInputHistoryResult)
+      .mockResolvedValueOnce({
+        notModified: false,
+        kind: 'prompt',
+        entries: ['from desktop 1', 'from desktop 2'],
+        revision: 'rev2',
+      } satisfies DaemonInputHistoryResult);
+
+    currentWorkspace = {
+      workspaceCwd: '/repo/a',
+      capabilities: {
+        features: ['workspace_input_history', 'workspace_qualified_rest_core'],
+        workspaces: [
+          { id: 'ws-a', cwd: '/repo/a', primary: true, trusted: true },
+        ],
+      },
+      actions: { loadInputHistory, recordInputHistory: vi.fn() },
+      client: makeFakeClient(),
+    };
+
+    await mount({ atWorkspaceCwd: '/repo/a' });
+    expect(loadInputHistory).toHaveBeenCalledTimes(1);
+
+    await act(async () => {
+      latest!.pressEditingKey('up');
+      await Promise.resolve();
+    });
+    expect(loadInputHistory).toHaveBeenCalledTimes(2);
+    expect(loadInputHistory).toHaveBeenLastCalledWith({
+      kind: 'prompt',
+      workspaceId: undefined,
+      ifNoneMatch: '"v1:rev1"',
+    });
+    expect(latest!.mobileComposer!.value).toBe('from desktop 1');
+
+    // The run keeps its starting snapshot, then the next run picks up the
+    // refreshed entry without opening the panel.
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('from desktop 1');
+    act(() => latest!.pressEditingKey('down'));
+    expect(latest!.mobileComposer!.value).toBe('');
+    act(() => latest!.pressEditingKey('up'));
+    expect(latest!.mobileComposer!.value).toBe('from desktop 2');
+    expect(loadInputHistory).toHaveBeenCalledTimes(3);
+    expect(loadInputHistory).toHaveBeenLastCalledWith({
+      kind: 'prompt',
+      workspaceId: undefined,
+      ifNoneMatch: '"v1:rev2"',
+    });
+  });
+
   it('refreshes prompt history when another client submits on the same session via SSE sidechannel', async () => {
     const loadInputHistory = vi
       .fn()

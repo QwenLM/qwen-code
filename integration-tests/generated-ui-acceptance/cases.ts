@@ -534,28 +534,41 @@ export async function runChecklist(
   const added = await checks.guard('add', 'case 2', async () => {
     await setValue(view, 'new-item', 'Agenda');
     const add = view.locator('#add');
-    // Commit any draft change before observing the Add click.
-    await add.focus();
-    await waitForStill(add);
-    firstAdd.outcome = await saveOutcome(card, () => add.click());
     const expected = [{ text: 'Agenda', checked: false }];
-    if (
-      sameState(await readState(card, expected), expected) &&
-      firstAdd.outcome === 'saved'
-    ) {
+    const readback = async () => {
+      if (!sameState(await readState(card, expected), expected)) {
+        return 'the first item did not appear';
+      }
+      if (firstAdd.outcome !== 'saved') return;
       let probe: Page | undefined;
       try {
         probe = await env.context.newPage();
         const opened = await openChecklist(probe, new URL(sessionUrl));
         const restored = await readState(opened.card, expected);
-        firstAdd.readbackError = sameState(restored, expected)
+        return sameState(restored, expected)
           ? undefined
           : `first Add showed "saved", but a new tab restored ${JSON.stringify(restored)}`;
       } catch (error) {
-        firstAdd.readbackError = `could not verify the first Add in a new tab: ${String(error)}`;
+        return `could not verify the first Add in a new tab: ${String(error)}`;
       } finally {
         await probe?.close().catch(() => {});
       }
+    };
+    let addedOnBlur = false;
+    firstAdd.outcome = await saveOutcome(card, async () => {
+      await add.focus();
+      await waitForStill(add);
+      addedOnBlur = sameState(await itemStates(view), expected);
+      return addedOnBlur;
+    });
+    if (firstAdd.outcome === 'saved') firstAdd.readbackError = await readback();
+    if (
+      firstAdd.readbackError !== undefined &&
+      firstAdd.outcome !== 'saving' &&
+      (!addedOnBlur || (await add.isEnabled()))
+    ) {
+      firstAdd.outcome = await saveOutcome(card, () => add.click());
+      firstAdd.readbackError = await readback();
     }
     for (const label of ['Notes', 'Actions']) {
       await addItem(view, label);
@@ -1328,6 +1341,7 @@ export async function runComparator(
   await env.startSession(prompts.initial);
   const first = await env.waitForCard(0);
   await env.waitForIdle();
+  const firstId = await comparatorCardId(first.view).catch(() => null);
   // A view without a contract control still reports every check: the reads
   // degrade to null and the checks that need them fail with the reason.
   const initialSeats = await first.view
@@ -1402,12 +1416,27 @@ export async function runComparator(
         .locator('#support')
         .isChecked()
         .catch(() => false);
-      const reusedView = updated.view === first.view;
+      // A revision replaces the first card with a static entry that points
+      // at the follow-up card and runs nothing.
+      const firstEntry = env.page.locator(
+        `[data-transcript-tool-call-id="${firstId}"]`,
+      );
+      const replacedBy = await settle(
+        () =>
+          firstEntry
+            .locator('[data-generated-ui-replaced-by]')
+            .first()
+            .getAttribute('data-generated-ui-replaced-by', { timeout: 1_000 })
+            .catch(() => null),
+        (value) => value === updated.id,
+        Math.min(env.cardTimeoutMs, 5_000),
+      );
+      const firstFrames = await firstEntry.locator('iframe').count();
       return checks.expect(
         'extends-existing-card',
         'R5',
-        reusedView && support,
-        `follow-up call=${updated.id}, reused original view=${reusedView}, support=${support}`,
+        !!firstId && replacedBy === updated.id && firstFrames === 0 && support,
+        `first call=${firstId}, follow-up call=${updated.id}, first replaced by=${replacedBy}, frames left in the first card=${firstFrames}, support=${support}`,
       );
     },
     [

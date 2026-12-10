@@ -80,6 +80,7 @@ describe('runAcpOption', () => {
       connection,
       manager,
       managerReady,
+      onInitialized: expect.any(Function),
     });
   });
 });
