@@ -373,8 +373,9 @@ it('gives the shared Linux test lane one ceiling on both pools', () => {
 it('prices the test step above the measured lane cost on either event', () => {
   // The measurements behind these numbers are recorded in
   // docs/developers/development/ci-variables.md. The step blocks on BOTH lanes
-  // (`wait "$side_pid"`), so its clock is max(main lane, side lane); the main
-  // lane runs CLI, serve and core in sequence. The 34.5min / 41.1min samples
+  // (`wait "$side_pid"`), so its clock is max(main lane, side lane) plus the
+  // step's own setup, inter-leg and teardown overhead; the main lane runs CLI,
+  // serve and core in sequence. The 34.5min / 41.1min samples
   // predate serve joining that lane, and the two contended runs — one per
   // event — were killed at the old flat 45 with every reported test passing.
   // The +14.5% / +26.3% factors are CLI-leg only and do not compose into a
