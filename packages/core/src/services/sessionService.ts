@@ -58,6 +58,7 @@ export {
 };
 
 import { Storage } from '../config/storage.js';
+import { removeWorktreeSnapshotsForSessionSync } from './worktree-snapshot-prune.js';
 import {
   commitUsageBeforeTranscriptDeletion,
   prepareUsageBeforeTranscriptDeletion,
@@ -2035,6 +2036,7 @@ export class SessionService {
           );
         }
       }
+      removeWorktreeSnapshotsForSessionSync(path.dirname(sidecar), sessionId);
     }
   }
 
