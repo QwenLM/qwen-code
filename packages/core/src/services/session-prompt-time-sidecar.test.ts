@@ -33,6 +33,7 @@ describe('session-prompt-time-sidecar', () => {
   });
 
   afterEach(() => {
+    setPromptTimeSidecarBeforeWriteHookForTest(undefined);
     fs.rmSync(tmpDir, { recursive: true, force: true });
   });
 
@@ -559,6 +560,180 @@ describe('session-prompt-time-sidecar', () => {
       const final = await readSessionPromptTimeSidecarAsync(sidecarPath);
       expect(final?.snapshotSize).toBe(2048);
       expect(final?.leafUuid).toBe('new-leaf');
+    } finally {
+      setPromptTimeSidecarBeforeWriteHookForTest(undefined);
+    }
+  });
+
+  it('re-reads existing sidecar inside the serialized section so an older snapshot queued behind a newer one is skipped', async () => {
+    const sidecarPath = sessionPromptTimeSidecarPath(tmpDir, 'sess-reverse');
+    const transcriptPath = path.join(tmpDir, 'sess-reverse.jsonl');
+    fs.writeFileSync(transcriptPath, 'x'.repeat(2048), 'utf8');
+    const st = fs.statSync(transcriptPath);
+    const mk = (snapshotSize: number, leafUuid: string) => ({
+      fileIdentity: { dev: st.dev, ino: st.ino },
+      snapshotSize,
+      lastUpdated: '2026-12-10T00:00:00.000Z',
+      lastUserPromptAt: '2026-12-10T00:00:00.000Z',
+      leafUuid,
+      firstRecordOwner: { sessionId: 'sess-reverse', cwd: '/repo' },
+      prefixSha256: 'a'.repeat(64),
+    });
+    const newer = mk(2048, 'new-leaf');
+    const older = mk(1024, 'old-leaf');
+
+    const reached: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    setPromptTimeSidecarBeforeWriteHookForTest(async () => {
+      reached.push('write');
+      if (reached.length === 1) await firstGate;
+    });
+    try {
+      const newWrite = writeSessionPromptTimeSidecarIfFreshAsync(
+        sidecarPath,
+        transcriptPath,
+        newer,
+      );
+      while (reached.length === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      const oldWrite = writeSessionPromptTimeSidecarIfFreshAsync(
+        sidecarPath,
+        transcriptPath,
+        older,
+      );
+      for (let i = 0; i < 20; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(reached).toHaveLength(1);
+
+      releaseFirst();
+      expect(await newWrite).toBe('written');
+      expect(await oldWrite).toBe('skipped');
+      expect(reached).toHaveLength(1);
+      const final = await readSessionPromptTimeSidecarAsync(sidecarPath);
+      expect(final?.snapshotSize).toBe(2048);
+      expect(final?.leafUuid).toBe('new-leaf');
+    } finally {
+      setPromptTimeSidecarBeforeWriteHookForTest(undefined);
+    }
+  });
+
+  it('resolves skipped without writing when stat fails because the transcript was unlinked', async () => {
+    const sidecarPath = sessionPromptTimeSidecarPath(tmpDir, 'sess-gone');
+    const transcriptPath = path.join(tmpDir, 'sess-gone.jsonl');
+    fs.writeFileSync(transcriptPath, 'x'.repeat(1024), 'utf8');
+    const st = fs.statSync(transcriptPath);
+    const pending = {
+      fileIdentity: { dev: st.dev, ino: st.ino },
+      snapshotSize: 1024,
+      lastUpdated: '2026-12-10T00:00:00.000Z',
+      lastUserPromptAt: '2026-12-10T00:00:00.000Z',
+      leafUuid: 'u1',
+      firstRecordOwner: { sessionId: 'sess-gone', cwd: '/repo' },
+      prefixSha256: 'a'.repeat(64),
+    };
+    fs.unlinkSync(transcriptPath);
+
+    await expect(
+      writeSessionPromptTimeSidecarIfFreshAsync(
+        sidecarPath,
+        transcriptPath,
+        pending,
+      ),
+    ).resolves.toBe('skipped');
+    expect(fs.existsSync(sidecarPath)).toBe(false);
+  });
+
+  it('shares the per-path queue between the raw writer and the freshness-checked writer, across non-canonical path aliases and prior failures', async () => {
+    const sidecarPath = sessionPromptTimeSidecarPath(tmpDir, 'sess-shared');
+    const nestedDir = path.join(tmpDir, 'sub');
+    fs.mkdirSync(nestedDir, { recursive: true });
+    // Keep raw ".." segments so the two path strings differ before resolution
+    // (path.join would normalize them away up front).
+    const rawAliasSidecarPath = `${tmpDir}${path.sep}.${path.sep}${path.basename(sidecarPath)}`;
+    const ifFreshAliasSidecarPath = `${nestedDir}${path.sep}..${path.sep}${path.basename(sidecarPath)}`;
+    expect(rawAliasSidecarPath).not.toBe(sidecarPath);
+    expect(ifFreshAliasSidecarPath).not.toBe(sidecarPath);
+    expect(rawAliasSidecarPath).not.toBe(ifFreshAliasSidecarPath);
+    expect(path.resolve(rawAliasSidecarPath)).toBe(path.resolve(sidecarPath));
+    expect(path.resolve(ifFreshAliasSidecarPath)).toBe(
+      path.resolve(sidecarPath),
+    );
+    const transcriptPath = path.join(tmpDir, 'sess-shared.jsonl');
+    fs.writeFileSync(transcriptPath, 'x'.repeat(2048), 'utf8');
+    const st = fs.statSync(transcriptPath);
+    const mk = (snapshotSize: number, leafUuid: string) => ({
+      fileIdentity: { dev: st.dev, ino: st.ino },
+      snapshotSize,
+      lastUpdated: '2026-12-10T00:00:00.000Z',
+      lastUserPromptAt: '2026-12-10T00:00:00.000Z',
+      leafUuid,
+      firstRecordOwner: { sessionId: 'sess-shared', cwd: '/repo' },
+      prefixSha256: 'a'.repeat(64),
+    });
+    const newer = mk(2048, 'writer-leaf');
+    const older = mk(1024, 'reader-old-leaf');
+
+    const reached: string[] = [];
+    let releaseFirst!: () => void;
+    const firstGate = new Promise<void>((resolve) => {
+      releaseFirst = resolve;
+    });
+    setPromptTimeSidecarBeforeWriteHookForTest(async () => {
+      reached.push('write');
+      if (reached.length === 1) await firstGate;
+    });
+    try {
+      // Raw writer (ChatRecordingService path) starts first and parks inside
+      // the shared queue; the freshness-checked writer (reader path) arrives
+      // via a non-canonical path alias for the same file and must wait, then
+      // see the newer checkpoint on disk and skip.
+      const rawWrite = writeSessionPromptTimeSidecarAsync(
+        rawAliasSidecarPath,
+        newer,
+      );
+      while (reached.length === 0) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      const ifFreshWrite = writeSessionPromptTimeSidecarIfFreshAsync(
+        ifFreshAliasSidecarPath,
+        transcriptPath,
+        older,
+      );
+      for (let i = 0; i < 20; i++) {
+        await new Promise((resolve) => setImmediate(resolve));
+      }
+      expect(reached).toHaveLength(1);
+      expect(fs.existsSync(sidecarPath)).toBe(false);
+
+      releaseFirst();
+      expect(await rawWrite).toBe(true);
+      expect(await ifFreshWrite).toBe('skipped');
+      expect(reached).toHaveLength(1);
+      const final = await readSessionPromptTimeSidecarAsync(sidecarPath);
+      expect(final?.snapshotSize).toBe(2048);
+      expect(final?.leafUuid).toBe('writer-leaf');
+
+      // A failing write must not wedge subsequent writes on the same path.
+      setPromptTimeSidecarBeforeWriteHookForTest(() => {
+        throw new Error('simulated transient write error');
+      });
+      expect(
+        await writeSessionPromptTimeSidecarAsync(sidecarPath, mk(2048, 'err')),
+      ).toBe(false);
+      setPromptTimeSidecarBeforeWriteHookForTest(undefined);
+      expect(
+        await writeSessionPromptTimeSidecarAsync(
+          sidecarPath,
+          mk(2048, 'recovered-leaf'),
+        ),
+      ).toBe(true);
+      const recovered = await readSessionPromptTimeSidecarAsync(sidecarPath);
+      expect(recovered?.leafUuid).toBe('recovered-leaf');
     } finally {
       setPromptTimeSidecarBeforeWriteHookForTest(undefined);
     }

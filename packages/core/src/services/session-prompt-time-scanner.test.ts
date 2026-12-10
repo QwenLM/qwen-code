@@ -2458,7 +2458,7 @@ describe('warm prompt prefix cache bounds', () => {
     const stats = getWarmPromptPrefixCacheStatsForTesting();
     expect(stats.entries).toBe(MAX_ENTRIES);
     expect(stats.bytes).toBe(MAX_ENTRIES * (BASE_BYTES + 32));
-    // The four oldest keys are gone; the boundary and newest survive.
+    // The 44 oldest keys are gone; the boundary and newest survive.
     for (let i = 0; i < 44; i++) {
       expect(hasWarmPromptPrefixStateForTesting(`/repo/s-${i}.jsonl`)).toBe(
         false,
@@ -2471,14 +2471,16 @@ describe('warm prompt prefix cache bounds', () => {
   });
 
   it('evicts on the byte cap even while under the entry cap', () => {
-    // 1024 full chunks => 32 KiB of hashes per entry, so the byte cap binds
-    // before the 256-entry cap does.
-    const perEntry = BASE_BYTES + 1024 * 32;
-    const seeded = 260;
+    // 2048 full chunks => 64 KiB + 256 B per entry; seeding 140 entries stays
+    // strictly below the 256-entry cap so every eviction is driven solely by
+    // the 8 MiB byte budget.
+    const perEntry = BASE_BYTES + 2048 * 32;
+    const seeded = 140;
+    expect(seeded).toBeLessThan(MAX_ENTRIES);
     for (let i = 0; i < seeded; i++) {
       rememberWarmPromptPrefixState(
         `/repo/big-${i}.jsonl`,
-        mkState(i + 1, 1024),
+        mkState(i + 1, 2048),
       );
     }
     const stats = getWarmPromptPrefixCacheStatsForTesting();
@@ -2487,14 +2489,28 @@ describe('warm prompt prefix cache bounds', () => {
     expect(stats.entries).toBeLessThan(seeded);
     expect(stats.bytes).toBe(stats.entries * perEntry);
     expect(hasWarmPromptPrefixStateForTesting('/repo/big-0.jsonl')).toBe(false);
+    expect(
+      hasWarmPromptPrefixStateForTesting(`/repo/big-${seeded - 1}.jsonl`),
+    ).toBe(true);
   });
 
-  it('rejects an oversize state without disturbing entries already cached', () => {
-    rememberWarmPromptPrefixState('/repo/keep.jsonl', mkState(1, 1));
-    const oversizeChunks = Math.ceil(MAX_BYTES / 32);
+  it('accepts an exact-budget state and rejects an oversize state without disturbing entries already cached', () => {
+    const exactBudgetChunks = (MAX_BYTES - BASE_BYTES) / 32;
+    rememberWarmPromptPrefixState(
+      '/repo/exact.jsonl',
+      mkState(1, exactBudgetChunks),
+    );
+    expect(getWarmPromptPrefixCacheStatsForTesting()).toEqual({
+      entries: 1,
+      bytes: MAX_BYTES,
+    });
+    expect(hasWarmPromptPrefixStateForTesting('/repo/exact.jsonl')).toBe(true);
+
+    clearWarmPromptPrefixCache();
+    rememberWarmPromptPrefixState('/repo/keep.jsonl', mkState(2, 1));
     rememberWarmPromptPrefixState(
       '/repo/huge.jsonl',
-      mkState(2, oversizeChunks),
+      mkState(3, exactBudgetChunks + 1),
     );
     // Rejecting up front matters: relying on the eviction loop instead would
     // insert the oversize state and then evict the whole cache, including the

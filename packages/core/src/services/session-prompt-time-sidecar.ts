@@ -8,6 +8,7 @@ import * as fs from 'node:fs';
 import * as fsPromises from 'node:fs/promises';
 import * as path from 'node:path';
 import { z } from 'zod';
+import { serializeFileOperation } from '../omni/json-cache-file.js';
 import { atomicWriteFile } from '../utils/atomicFileWrite.js';
 import { PREFIX_CHUNK_SIZE } from './session-transcript-prefix-hash.js';
 
@@ -550,7 +551,7 @@ export async function writeSessionPromptTimeSidecarIfFreshAsync(
   transcriptPath: string,
   pending: Omit<SessionPromptTimeSidecar, 'version'>,
 ): Promise<'written' | 'skipped' | 'failed'> {
-  return enqueueSidecarWrite(sidecarPath, async () => {
+  return serializeFileOperation(path.resolve(sidecarPath), async () => {
     // Read inside the serialized section so the decision cannot be made
     // against a snapshot that another write already superseded.
     const [currentStats, existing] = await Promise.all([
@@ -585,14 +586,11 @@ export async function writeSessionPromptTimeSidecarAsync(
   filePath: string,
   data: Omit<SessionPromptTimeSidecar, 'version'>,
 ): Promise<boolean> {
-  return enqueueSidecarWrite(filePath, () =>
+  return serializeFileOperation(path.resolve(filePath), () =>
     writeSidecarPayloadAsync(filePath, data),
   );
 }
 
-// Writes to one sidecar must not interleave: an older snapshot whose rename
-// lands last would silently regress a newer checkpoint.
-const sidecarWriteChains = new Map<string, Promise<unknown>>();
 let beforeSidecarWriteHookForTest:
   | ((sidecarPath: string) => Promise<void> | void)
   | undefined;
@@ -601,25 +599,6 @@ export function setPromptTimeSidecarBeforeWriteHookForTest(
   hook: ((sidecarPath: string) => Promise<void> | void) | undefined,
 ): void {
   beforeSidecarWriteHookForTest = hook;
-}
-
-function enqueueSidecarWrite<T>(
-  sidecarPath: string,
-  fn: () => Promise<T>,
-): Promise<T> {
-  const prev = sidecarWriteChains.get(sidecarPath) ?? Promise.resolve();
-  const run = prev.then(fn, fn);
-  const tail = run.then(
-    () => undefined,
-    () => undefined,
-  );
-  sidecarWriteChains.set(sidecarPath, tail);
-  void tail.then(() => {
-    if (sidecarWriteChains.get(sidecarPath) === tail) {
-      sidecarWriteChains.delete(sidecarPath);
-    }
-  });
-  return run;
 }
 
 async function writeSidecarPayloadAsync(
