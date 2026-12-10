@@ -106,7 +106,9 @@ export class QwenIgnoreParser implements QwenIgnoreFilter {
       const patternsFilePath = path.join(this.projectRoot, ignoreFileName);
       let content: string;
       try {
-        content = fs.readFileSync(patternsFilePath, 'utf-8');
+        content = fs
+          .readFileSync(patternsFilePath, 'utf-8')
+          .replace(/^\uFEFF/, '');
       } catch (_error) {
         const error = _error as NodeJS.ErrnoException;
         if (error.code !== 'ENOENT') {

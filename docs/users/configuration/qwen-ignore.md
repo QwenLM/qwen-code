@@ -10,6 +10,7 @@ When you add a path to one of these ignore files, tools that respect Qwen ignore
 
 For the most part, these ignore files follow the conventions of `.gitignore` files:
 
+- A UTF-8 byte order mark (BOM) at the start of an ignore file is skipped.
 - Blank lines and lines starting with `#` are ignored.
 - Standard glob patterns are supported (such as `*`, `?`, and `[]`).
 - Putting a `/` at the end will only match directories.
