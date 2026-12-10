@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.AutomationLedgerStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
@@ -11,6 +12,7 @@ import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaContract.ReceiptS
 import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import com.fasterxml.jackson.databind.JsonNode;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
@@ -65,6 +67,12 @@ public class JdbcAutomationLedgerStore
 
     private final JdbcTemplate jdbc;
     private final TransactionTemplate commands;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
+
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value;
+    }
 
     public JdbcAutomationLedgerStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc) {
         this.jdbc = jdbc;
@@ -398,19 +406,18 @@ public class JdbcAutomationLedgerStore
         return commands.execute(status -> {
             ToolPublicationRetentionStore.lockSessionRoot(jdbc, row.tenantId(), row.sessionId());
             boolean terminal = readRunTerminal(row.tenantId(), row.sessionId(), row.runId());
+            var trace = tracer.currentContext().orElse(null);
             jdbc.update("INSERT IGNORE INTO ma_schedule_occurrence"
-                            + " (tenant_id, schedule_id, occurrence_key, run_id,"
-                            + " session_id, slot, trigger_kind, outcome, reason,"
-                            + " definition_revision, fence, attempts,"
-                            + " next_retry_at, last_error, gmt_create, gmt_modified, is_run_terminal)"
-                            + " SELECT s.tenant_id, s.schedule_id, ?, ?, ?, ?, ?,"
-                            + " ?, ?, ?, s.fence, 0, 0, NULL, ?, ?, ?"
-                            + " FROM ma_schedule s"
-                            + " WHERE s.tenant_id = ? AND s.schedule_id = ?"
+                            + " (tenant_id, schedule_id, occurrence_key, run_id, session_id, slot, trigger_kind,"
+                            + " outcome, reason, definition_revision, fence, attempts, next_retry_at, last_error,"
+                            + " gmt_create, gmt_modified, is_run_terminal, traceparent, tracestate)"
+                            + " SELECT s.tenant_id, s.schedule_id, ?, ?, ?, ?, ?, ?, ?, ?, s.fence, 0, 0, NULL,"
+                            + " ?, ?, ?, ?, ? FROM ma_schedule s WHERE s.tenant_id = ? AND s.schedule_id = ?"
                             + " AND s.lease_owner = ? AND s.fence = ?",
                     row.occurrenceKey(), row.runId(), row.sessionId(), row.slot(),
                     row.trigger(), row.outcome(), row.reason(),
                     row.definitionRevision(), row.createdAt(), row.updatedAt(), terminal ? 1 : 0,
+                    trace == null ? null : trace.traceparent(), trace == null ? null : trace.tracestate(),
                     row.tenantId(), row.scheduleId(), owner, row.fence());
             return jdbc.query(AutomationLedgerRows.OCCURRENCE_SELECT + " AND o.occurrence_key = ? FOR UPDATE",
                     AutomationLedgerRows.OCCURRENCE, row.tenantId(), row.scheduleId(), row.occurrenceKey())

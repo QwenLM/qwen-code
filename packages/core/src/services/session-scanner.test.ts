@@ -288,7 +288,7 @@ describe('session-scanner helper resolution', () => {
   it('pins Linux x86_64, aarch64, and riscv64 O_NOFOLLOW literals in session-scan source', () => {
     const rsPath = path.resolve(
       path.dirname(fileURLToPath(import.meta.url)),
-      '../../vendor/session-scan/src/qwen-session-scan.rs',
+      '../../vendor/session-scan/src/platform.rs',
     );
     const source = fs.readFileSync(rsPath, 'utf8');
     expect(source).toMatch(
@@ -303,16 +303,53 @@ describe('session-scanner helper resolution', () => {
   });
 
   it.skipIf(!hasLocalScanner)(
-    'stamps the local helper binary with the exact sha256 of qwen-session-scan.rs',
+    'stamps the local helper binary with the exact sha256 of the session-scan Cargo source tree',
     () => {
       const binary = resolveSessionScanner()!;
-      const rsPath = path.resolve(
+      const crateDir = path.resolve(
         path.dirname(fileURLToPath(import.meta.url)),
-        '../../vendor/session-scan/src/qwen-session-scan.rs',
+        '../../vendor/session-scan',
       );
-      const expectedSha = createHash('sha256')
-        .update(fs.readFileSync(rsPath))
-        .digest('hex');
+      const cmp = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0);
+      const files: string[] = ['Cargo.toml', 'Cargo.lock'];
+      for (const manifest of files) {
+        const mst = fs.lstatSync(path.join(crateDir, manifest));
+        expect(mst.isSymbolicLink()).toBe(false);
+        expect(mst.isFile()).toBe(true);
+      }
+      const srcRoot = path.join(crateDir, 'src');
+      const srcRootSt = fs.lstatSync(srcRoot);
+      expect(srcRootSt.isSymbolicLink()).toBe(false);
+      expect(srcRootSt.isDirectory()).toBe(true);
+      const walk = (absDir: string, relDir: string) => {
+        for (const entry of fs.readdirSync(absDir).sort(cmp)) {
+          const absPath = path.join(absDir, entry);
+          const relPath = `${relDir}/${entry}`;
+          const st = fs.lstatSync(absPath);
+          expect(st.isSymbolicLink()).toBe(false);
+          if (st.isDirectory()) {
+            walk(absPath, relPath);
+          } else if (st.isFile() && entry.endsWith('.rs')) {
+            files.push(relPath);
+          }
+        }
+      };
+      walk(srcRoot, 'src');
+      files.sort(cmp);
+      expect(files).toContain('src/main.rs');
+      expect(files.filter((f) => f.endsWith('.rs')).length).toBeGreaterThan(1);
+
+      const hash = createHash('sha256');
+      for (const relPath of files) {
+        const content = fs.readFileSync(path.join(crateDir, relPath));
+        hash.update(relPath, 'utf8');
+        hash.update('\0');
+        hash.update(String(content.byteLength), 'utf8');
+        hash.update('\0');
+        hash.update(content);
+        hash.update('\0');
+      }
+      const expectedSha = hash.digest('hex');
       const stampedSha = execFileSync(binary, ['--source-sha256'], {
         encoding: 'utf8',
       }).trim();

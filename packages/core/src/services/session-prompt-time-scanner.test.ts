@@ -799,6 +799,11 @@ describe('session-prompt-time-scanner protocol and guards', () => {
 
 const realBinary = resolveSessionScanner();
 const describeRealHelper = realBinary ? describe : describe.skip;
+if (!realBinary) {
+  process.stderr.write(
+    'Skipping native prompt-time parity tests: qwen-session-scan is disabled or unavailable.\n',
+  );
+}
 
 describeRealHelper(
   'session-prompt-time-scanner real-helper dual-track parity',
