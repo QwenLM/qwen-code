@@ -68,6 +68,10 @@ import type {
 } from './workspace-service/index.js';
 import type { TotalSessionAdmissionSnapshot } from './total-session-admission.js';
 import type { LoadAdmissionSnapshot } from './load-admission.js';
+import {
+  buildDiskSpaceIssue,
+  type DiskSpaceSnapshot,
+} from './disk-space-monitor.js';
 import type {
   WorkspaceRegistry,
   WorkspaceRuntime,
@@ -132,6 +136,8 @@ export interface DaemonStatusIssue {
     | 'daemon_log_degraded'
     | 'daemon_memory_pressure'
     | 'daemon_disk_pressure'
+    | 'daemon_disk_low'
+    | 'daemon_disk_critical'
     | 'system_overloaded'
     | 'native_scanner_unavailable';
   severity: IssueSeverity;
@@ -171,6 +177,7 @@ export interface BuildDaemonStatusOptions {
   getSlowRoutes?: () => DaemonSlowRouteSummary[];
   getTotalSessionAdmissionSnapshot?: () => TotalSessionAdmissionSnapshot;
   getLoadAdmissionSnapshot?: () => LoadAdmissionSnapshot;
+  getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
   /** Returns undefined when no policy was built — direct-embed, or no budget. */
   getChildHeapPolicySnapshot?: () => ChildHeapPolicySnapshot | undefined;
   getCommittedAcpChildCount?: () => number;
@@ -200,20 +207,19 @@ export function summarizeDaemonDiskPressure(
 }
 
 /**
- * Lightweight cold-bootstrap disk status sampler that stays inside the serve
- * fast-path bundle (zero settings/housekeeping imports).
+ * Lightweight cold-bootstrap disk pressure probe that stays inside the serve
+ * fast-path bundle (zero settings/housekeeping imports). Pushes its own issue
+ * and returns the snapshot for the response body.
  */
-export async function sampleBootstrapDaemonDiskStatus(
+export async function applyDiskPressure(
+  issues: DaemonStatusIssue[],
   boundWorkspace: string,
-  hostedHarness: boolean,
-  runtimeOutputDir?: string,
-): Promise<
-  { disk: DaemonDiskPressureSnapshot; issue?: DaemonStatusIssue } | undefined
-> {
-  if (hostedHarness) return undefined;
+  opts: { profile?: string },
+): Promise<DaemonDiskPressureSnapshot | undefined> {
+  if (opts.profile === 'hosted-harness') return undefined;
   try {
     const qwenHome = path.dirname(
-      resolveDaemonLogBaseDir(runtimeOutputDir, boundWorkspace),
+      resolveDaemonLogBaseDir(undefined, boundWorkspace),
     );
     const disk = await sampleDaemonDiskPressure(
       [
@@ -222,7 +228,9 @@ export async function sampleBootstrapDaemonDiskStatus(
       ],
       DEFAULT_DISK_PRESSURE_THRESHOLDS,
     );
-    return summarizeDaemonDiskPressure(disk);
+    const summarized = summarizeDaemonDiskPressure(disk);
+    if (summarized?.issue) issues.push(summarized.issue);
+    return disk;
   } catch {
     return undefined;
   }
@@ -540,6 +548,7 @@ interface DaemonStatusRuntime {
    * gated by it.
    */
   loadAdmission?: LoadAdmissionSnapshot;
+  diskSpace?: DiskSpaceSnapshot;
   nativeScanner?: DaemonStatusNativeScanner;
   perf?: DaemonPerfSnapshot;
   /**
@@ -1126,6 +1135,13 @@ export async function buildDaemonStatusResponse(
     issues.push(diskPressureStatus.issue);
   }
   const runtimeHousekeeping = input.getHousekeepingSnapshot?.();
+  const diskSpaceSnapshot = input.getDiskSpaceSnapshot?.();
+  const diskSpaceIssue = buildDiskSpaceIssue(diskSpaceSnapshot);
+  if (diskSpaceIssue) {
+    // Keep SUMMARY_REDERIVED_ISSUE_CODES in the Web Shell DaemonStatusDialog
+    // in sync with daemon_disk_low / daemon_disk_critical.
+    issues.push(diskSpaceIssue);
+  }
 
   if (detail === 'full') {
     full = await buildFullStatus(
@@ -1346,6 +1362,7 @@ export async function buildDaemonStatusResponse(
       ...(loadAdmissionSnapshot
         ? { loadAdmission: loadAdmissionSnapshot }
         : {}),
+      ...(diskSpaceSnapshot ? { diskSpace: diskSpaceSnapshot } : {}),
       ...(nativeScannerStatus
         ? { nativeScanner: nativeScannerStatus.nativeScanner }
         : {}),
