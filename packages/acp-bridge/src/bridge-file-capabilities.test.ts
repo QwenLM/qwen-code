@@ -477,6 +477,22 @@ describe('ACP bridge file capabilities', () => {
     ]);
   });
 
+  it('rejects an unregistered session before workflow history lookup', async () => {
+    const sessionId = '33333333-3333-4333-8333-333333333333';
+    const handle = makeChannel({ extMethodImpl: vi.fn() });
+    const readLocalWorkflowHistory = vi.fn().mockResolvedValue([]);
+    bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      readLocalWorkflowHistory,
+    });
+
+    await expect(
+      bridge.getSessionTasksStatus!(sessionId, { includeWorkflows: true }),
+    ).rejects.toThrow(sessionId);
+    expect(handle.agent.extMethodCalls).toHaveLength(0);
+    expect(readLocalWorkflowHistory).not.toHaveBeenCalled();
+  });
+
   it('keeps the relocated cwd when tasks outlives an in-flight close', async () => {
     const seen: Array<{
       workspaceCwd: string;

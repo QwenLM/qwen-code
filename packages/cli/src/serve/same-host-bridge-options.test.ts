@@ -62,6 +62,7 @@ import type { DaemonLogger } from './daemon-logger.js';
 import '../acp-integration/session/history-replay-page.js';
 import {
   createSameHostBridgeOptions,
+  createServerSameHostBridgeOptions,
   mapLocalTranscriptReadError,
 } from './same-host-bridge-options.js';
 
@@ -1027,6 +1028,51 @@ describe('local workflow history failure paths', () => {
       await fs.rm(runtimeBaseDir, { recursive: true, force: true });
     }
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'uses the runtime base dir for embedded server workflow history',
+    async () => {
+      const workspaceCwd = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-server-ws-')),
+      );
+      const runtimeBaseDir = await fs.realpath(
+        await fs.mkdtemp(path.join(os.tmpdir(), 'qws-wf-server-rt-')),
+      );
+      const workflowDir = new Storage(
+        workspaceCwd,
+        runtimeBaseDir,
+      ).getWorkflowRunsDir();
+      await fs.mkdir(path.dirname(workflowDir), { recursive: true });
+      await fs.symlink(workflowDir, workflowDir, 'dir');
+      const daemonLog = { warn: vi.fn() };
+      const runtimeBaseDirSpy = vi
+        .spyOn(Storage, 'getRuntimeBaseDir')
+        .mockReturnValue(runtimeBaseDir);
+      try {
+        const opts = createServerSameHostBridgeOptions({
+          workspaceCwd,
+          fsFactory: (() => {}) as never,
+          isWorkspaceTrusted: () => true,
+          daemonLog,
+        });
+        expect(
+          await opts.readLocalWorkflowHistory!({
+            workspaceCwd,
+            effectiveCwd: workspaceCwd,
+            anchor: 'workspace',
+          }),
+        ).toEqual([]);
+        expect(daemonLog.warn).toHaveBeenCalledExactlyOnceWith(
+          'skipping unreadable workflow dir',
+          expect.objectContaining({ directory: workflowDir, errno: 'ELOOP' }),
+        );
+      } finally {
+        runtimeBaseDirSpy.mockRestore();
+        await fs.rm(workspaceCwd, { recursive: true, force: true });
+        await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('stays silent for missing and non-directory workflow paths', async () => {
     const workspaceCwd = await fs.realpath(

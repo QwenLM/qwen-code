@@ -15096,7 +15096,7 @@ export function createSessionControlPlane(
             p,
           ),
         readLocalWorkflowHistory: opts.readLocalWorkflowHistory,
-        lookupEntry: () => entryBeforeTasks ?? byId.get(sessionId),
+        lookupEntry: () => entryBeforeTasks,
         fallbackCwd: boundWorkspace,
       });
     },

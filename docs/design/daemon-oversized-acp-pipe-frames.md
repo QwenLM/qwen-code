@@ -221,12 +221,13 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   A successful or missing-directory read re-arms that directory's warning.
   ENOENT/ENOTDIR stay silent for ordinary absent-directory handling. No
   session-local error log is promised for this daemon-level route.
-- The daemon samples the session entry **after** the `sessionTasks` round
-  trip, so if `session/cd` changes the session cwd while that RPC is in flight,
-  the local history read for this poll uses the updated cwd. If close deletes
-  or same-id session recreation replaces the entry during the round trip,
-  the request keeps its originally captured entry, including its later
-  in-place cwd updates, rather than adopting a different session's workspace.
+- The daemon uses the entry captured before the `sessionTasks` round trip
+  after that request completes, so if `session/cd` changes the session cwd in
+  place while the RPC is in flight, the local history read for this poll uses
+  the updated cwd. If close deletes or same-id session recreation replaces
+  the entry, the request retains its own entry rather than adopting a
+  different session's workspace. An unregistered id is rejected before the
+  RPC; late registration is not a workspace source for that failed request.
 - The child ships at most `MAX_REPORTED_WORKFLOW_TOMBSTONES` (64) deletion
   tombstones per poll — the most recent ones, ordered by deletion sequence
   rather than Map insertion order (re-deleting a re-run id keeps its Map

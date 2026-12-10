@@ -183,11 +183,12 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   不同错误种类仍会各自报告；读取成功或目录缺失后重新武装该目录的告警。
   普通的 `ENOENT`/`ENOTDIR` 缺目录场景保持静默，不为这类 daemon 级读取
   承诺某会话本地 error log。
-- Daemon 在 `sessionTasks` 往返**之后**才取样会话条目，因此该 RPC 进行中
-  `session/cd` 改变会话 cwd 时，本次轮询的本地历史读取使用更新后的 cwd。
-  若 close 在往返完成前删除条目，或相同 ID 的会话重建替换了该条目，
-  本次请求仍使用最初捕获的会话条目（包括其原地 cwd 更新），不能采用后来
-  同 ID 新实例的 workspace。
+- Daemon 在 `sessionTasks` 往返**之前**捕获会话条目，并在请求完成后
+  使用该条目。RPC 进行中 `session/cd` 原地改变 cwd 时，本次轮询的
+  本地历史读取使用更新后的 cwd。若 close 删除条目，或相同 ID 的会话
+  重建替换了该条目，本次请求仍使用自己的会话条目，不能采用另一个
+  会话的 workspace。未注册 ID 在 RPC 之前即被拒绝；迟到的注册不会
+  成为该失败请求的 workspace 来源。
 - 子进程每次轮询最多上报 `MAX_REPORTED_WORKFLOW_TOMBSTONES`（64）条删除墓碑，
   且按删除序号（而非 Map 插入顺序——重跑后再删会保持原位置）取最近的一批，
   只有它们可能与目录读取竞争。会话会保留历史上所有删除 id，
