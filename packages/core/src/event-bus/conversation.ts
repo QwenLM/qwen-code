@@ -70,6 +70,9 @@ export class ConversationHandler {
         return;
       }
       case 'loop.cancelled': {
+        if (state.streamingDispatch) {
+          publishFor(this.bus, state, 'tool.cancel', { reason: 'abort' });
+        }
         // End an unsettled run at the cap unless the host needs its active
         // tool batch to finish before it can safely reuse the workspace.
         state.settleTimer ??= setTimeout(() => {
@@ -107,10 +110,28 @@ export class ConversationHandler {
         const stop = model.stop ?? hostStop;
         const rounds = round + 1;
         if (stop) {
+          if (state.streamingDispatch) {
+            publishFor(
+              this.bus,
+              state,
+              'tool.cancel',
+              { round, reason: stop },
+              round,
+            );
+          }
           this.finish(state, { reason: stop, rounds, turn: model.turn });
           return;
         }
         if (model.calls.length === 0) {
+          if (state.streamingDispatch) {
+            publishFor(
+              this.bus,
+              state,
+              'tool.cancel',
+              { round, reason: 'no_calls' },
+              round,
+            );
+          }
           this.finish(state, { reason: 'completed', rounds, turn: model.turn });
           return;
         }
