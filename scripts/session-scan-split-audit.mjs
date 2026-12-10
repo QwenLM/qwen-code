@@ -99,13 +99,15 @@ const ITEM_RE = new RegExp(
 const FN_RE = new RegExp(
   `^(\\s*)${VIS_RE}${MOD_RE}fn\\s+([A-Za-z0-9_]+)\\s*(<[^>]*>)?\\(`,
 );
-const FIELD_RE = new RegExp(`^\\s*${VIS_RE}([A-Za-z0-9_]+)\\s*:(?!:)`);
-const VARIANT_RE = /^\s*([A-Za-z0-9_]+)\s*(?:[,({=]|$)/;
+const FIELD_RE = new RegExp(`^\\s*${VIS_RE}((?:r#)?[A-Za-z0-9_]+)\\s*:(?!:)`);
+const VARIANT_RE = /^\s*((?:r#)?[A-Za-z0-9_]+)\s*(?:[,({=]|$)/;
+const TUPLE_FIELD_RE = new RegExp(`^\\s*${VIS_RE}[A-Za-z0-9_:<>, &\\[\\]()]`);
 
 function scanCodeLine(line) {
   let braces = 0;
   let parens = 0;
   let hasOpenBrace = false;
+  let hasOpenParen = false;
   let hasSemi = false;
   let inStr = false;
   let esc = false;
@@ -130,13 +132,14 @@ function scanCodeLine(line) {
       braces--;
     } else if (ch === '(') {
       parens++;
+      hasOpenParen = true;
     } else if (ch === ')') {
       parens--;
     } else if (ch === ';') {
       hasSemi = true;
     }
   }
-  return { braces, parens, hasOpenBrace, hasSemi };
+  return { braces, parens, hasOpenBrace, hasOpenParen, hasSemi };
 }
 
 // Declarations (top-level, nested, struct/union fields, enum variants) with
@@ -146,12 +149,17 @@ function items(lines) {
   const out = new Map();
   let stack = [];
   let pending = null;
-  let container = null;
+  const containers = [];
+  let tupleIdx = 0;
   const record = (key, line, indent) => {
     const arr = out.get(key) ?? [];
     arr.push({ attrs: stack.slice(), line, indent });
     out.set(key, arr);
     stack = [];
+  };
+  const pushContainer = (kind, name, braces, parens) => {
+    containers.push({ kind, name, braces, parens });
+    tupleIdx = 0;
   };
   for (let i = 0; i < lines.length; i++) {
     const l = lines[i].trim();
@@ -172,36 +180,57 @@ function items(lines) {
     // monolith and a module; their presence is covered by the line multiset.
     if (l.startsWith('//')) continue;
 
-    if (container) {
+    if (containers.length > 0) {
+      const container = containers.at(-1);
       const { braces, parens } = scanCodeLine(lines[i]);
-      if (
-        container.braces === 1 &&
-        container.parens === 0 &&
-        !l.startsWith('}')
-      ) {
-        const mm =
-          container.kind === 'enum'
-            ? lines[i].match(VARIANT_RE)
-            : lines[i].match(FIELD_RE);
-        if (mm) {
-          const prefix = container.kind === 'enum' ? 'variant' : 'field';
-          record(`${prefix} ${container.name}::${mm[1]}`, i + 1, '');
-        } else if (l !== '') {
-          stack = [];
+      const inBody =
+        (container.braces === 1 && container.parens === 0) ||
+        (container.braces === 0 && container.parens === 1);
+      if (inBody && !l.startsWith('}') && !l.startsWith(')')) {
+        if (container.kind === 'enum') {
+          const vm = lines[i].match(VARIANT_RE);
+          if (vm) {
+            record(`variant ${container.name}::${vm[1]}`, i + 1, '');
+            if (scanCodeLine(lines[i]).hasOpenBrace && braces > 0) {
+              pushContainer(
+                'struct',
+                `${container.name}::${vm[1]}`,
+                braces,
+                parens,
+              );
+              continue;
+            }
+          } else if (l !== '') {
+            stack = [];
+          }
+        } else {
+          const fm = lines[i].match(FIELD_RE);
+          if (fm) {
+            record(`field ${container.name}::${fm[1]}`, i + 1, '');
+          } else if (l.endsWith(',') && TUPLE_FIELD_RE.test(lines[i])) {
+            record(`field ${container.name}::${tupleIdx++}`, i + 1, '');
+          } else if (l !== '') {
+            stack = [];
+          }
         }
       } else if (l !== '') {
         stack = [];
       }
       container.braces += braces;
       container.parens += parens;
-      if (container.braces <= 0) container = null;
+      if (container.braces <= 0 && container.parens <= 0) {
+        containers.pop();
+        tupleIdx = 0;
+      }
       continue;
     }
 
     if (pending) {
-      const { braces, parens, hasOpenBrace, hasSemi } = scanCodeLine(lines[i]);
-      if (hasOpenBrace) {
-        if (braces > 0) container = { ...pending, braces, parens };
+      const { braces, parens, hasOpenBrace, hasOpenParen, hasSemi } =
+        scanCodeLine(lines[i]);
+      if (hasOpenBrace || hasOpenParen) {
+        if (braces > 0 || parens > 0)
+          pushContainer(pending.kind, pending.name, braces, parens);
         pending = null;
         stack = [];
         continue;
@@ -217,12 +246,11 @@ function items(lines) {
     if (m) {
       record(`${m[2]} ${m[3]}`, i + 1, m[1]);
       if (m[2] === 'struct' || m[2] === 'enum' || m[2] === 'union') {
-        const { braces, parens, hasOpenBrace, hasSemi } = scanCodeLine(
-          lines[i],
-        );
-        if (hasOpenBrace) {
-          if (braces > 0)
-            container = { kind: m[2], name: m[3], braces, parens };
+        const { braces, parens, hasOpenBrace, hasOpenParen, hasSemi } =
+          scanCodeLine(lines[i]);
+        if (hasOpenBrace || hasOpenParen) {
+          if (braces > 0 || parens > 0)
+            pushContainer(m[2], m[3], braces, parens);
         } else if (!hasSemi) {
           pending = { kind: m[2], name: m[3] };
         }

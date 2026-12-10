@@ -777,6 +777,91 @@ describe('session-scan split audit', () => {
     ).toEqual(['field Row::a', 'field Row::b']);
   });
 
+  it('tracks tuple-struct fields, raw-identifier fields, and inline-struct variant fields', () => {
+    const cases = [
+      {
+        label: 'tuple struct',
+        base: [
+          'pub(crate) struct Pair(',
+          '    /// First.',
+          '    pub(crate) usize,',
+          '    /// Second.',
+          '    pub(crate) bool,',
+          ');',
+        ],
+        port: [
+          'pub(crate) struct Pair(',
+          '    /// Second.',
+          '    pub(crate) usize,',
+          '    /// First.',
+          '    pub(crate) bool,',
+          ');',
+        ],
+        expected: ['field Pair::0', 'field Pair::1'],
+      },
+      {
+        label: 'raw identifier field',
+        base: [
+          'pub(crate) struct Raw {',
+          '    /// First.',
+          '    pub(crate) r#type: usize,',
+          '    /// Second.',
+          '    pub(crate) r#match: bool,',
+          '}',
+        ],
+        port: [
+          'pub(crate) struct Raw {',
+          '    /// Second.',
+          '    pub(crate) r#type: usize,',
+          '    /// First.',
+          '    pub(crate) r#match: bool,',
+          '}',
+        ],
+        expected: ['field Raw::r#match', 'field Raw::r#type'],
+      },
+      {
+        label: 'inline struct variant',
+        base: [
+          'pub(crate) enum Outcome {',
+          '    Ready {',
+          '        /// First.',
+          '        code: usize,',
+          '        /// Second.',
+          '        flag: bool,',
+          '    },',
+          '    Skip,',
+          '}',
+        ],
+        port: [
+          'pub(crate) enum Outcome {',
+          '    Ready {',
+          '        /// Second.',
+          '        code: usize,',
+          '        /// First.',
+          '        flag: bool,',
+          '    },',
+          '    Skip,',
+          '}',
+        ],
+        expected: ['field Outcome::Ready::code', 'field Outcome::Ready::flag'],
+      },
+    ];
+    for (const { base, port, expected } of cases) {
+      const stats = {};
+      audit({
+        monolithLines: base,
+        moduleMap: new Map([['json.rs', port]]),
+        stats,
+      });
+      expect(
+        stats.records
+          .filter((r) => r.kind === 'attribute-stack')
+          .map((r) => r.key)
+          .sort(),
+      ).toEqual(expected.sort());
+    }
+  });
+
   it('tracks generic impl blocks, const fn, and single-line fn bodies', () => {
     const mono = [
       '/// Releases held budget on drop.',
