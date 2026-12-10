@@ -10,10 +10,8 @@ import type { Duplex } from 'node:stream';
 import type { Application, Request, Response } from 'express';
 import { WebSocketServer, type WebSocket } from 'ws';
 import type { HttpAcpBridge } from '@qwen-code/acp-bridge/bridgeTypes';
-import {
-  RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG,
-  Storage,
-} from '@qwen-code/qwen-code-core';
+import { RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG } from '@qwen-code/qwen-code-core/config/mcp-server-config.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { normalizeSessionIdForLookup } from '@qwen-code/serve/support/config/session-id.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import type { DaemonWorkspaceService } from '../workspace-service/types.js';

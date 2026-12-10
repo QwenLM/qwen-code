@@ -21,20 +21,22 @@ import {
   parseSessionCursor as parseStorageCursorBound,
 } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import { selectWorktreeSnapshot } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { readWorktreeSessionMarker } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+import { SessionOrganizationError } from '@qwen-code/qwen-code-core/services/session-organization-service.js';
 import {
-  addDaemonRequestAttribute,
   SESSION_PR_LIST_LIMIT,
-  SessionService,
-  SessionOrganizationError,
-  Storage,
-  readWorktreeSession,
-  readWorktreeSessionMarker,
   canonicalSessionPrUrl,
   readSessionPrsDetailed,
   toSessionPrInfo,
-  type SessionArchiveState,
-  type SessionGroupPresetColor,
-  type SessionPr,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
+import { readWorktreeSession } from '@qwen-code/qwen-code-core/services/worktreeSessionService.js';
+import { addDaemonRequestAttribute } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
+import type {
+  SessionArchiveState,
+  SessionGroupPresetColor,
+  SessionPr,
 } from '@qwen-code/qwen-code-core';
 import {
   GROUP_COLOR_OPTIONS,

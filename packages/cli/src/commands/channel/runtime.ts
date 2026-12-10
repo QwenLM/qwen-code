@@ -1,7 +1,8 @@
 import { createHash } from 'node:crypto';
 import * as path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { hashDaemonWorkspace, Storage } from '@qwen-code/qwen-code-core';
+import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { hashDaemonWorkspace } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import type {
   SessionRouter,
   ChannelAgentBridge,
@@ -13,10 +14,9 @@ import type {
   PermissionResolvedEvent,
   ToolCallEvent,
 } from '@qwen-code/channel-base';
-import { sanitizeLogText } from '@qwen-code/channel-base';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import { loadSettings, type LoadedSettings } from '../../config/settings.js';
 import { writeStderrLine, writeStdoutLine } from '../../utils/stdioHelpers.js';
-import { getExtensionManager } from '../extensions/utils.js';
 import { getPlugin, registerPlugin } from './channel-registry.js';
 import { parseChannelConfig } from './config-utils.js';
 
@@ -111,6 +111,7 @@ export function resolveExtensionChannelEntrySpecifier(
 export async function loadChannelsFromExtensions(): Promise<number> {
   let loaded = 0;
   try {
+    const { getExtensionManager } = await import('../extensions/utils.js');
     const extensionManager = await getExtensionManager();
     const extensions = extensionManager
       .getLoadedExtensions()

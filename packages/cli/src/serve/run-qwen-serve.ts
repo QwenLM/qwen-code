@@ -75,7 +75,6 @@ import type {
   NdJsonQueueSaturationInfo,
 } from '@qwen-code/acp-bridge/ndJsonStream';
 import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
-import { getDeviceFlowRegistry } from './auth/device-flow.js';
 import { getEnvironmentBeforeLoad } from '../config/environment-snapshot.js';
 import {
   consumeServeFastPathRejectedLoaderKeys,
@@ -102,8 +101,6 @@ import {
   translateAndCheckAbsoluteWorkspacePath,
 } from '@qwen-code/acp-bridge/workspacePaths';
 import type {
-  AuthType,
-  ProviderSetupInputs,
   TelemetryRuntimeConfig,
   TelemetrySettings,
 } from '@qwen-code/qwen-code-core';
@@ -133,7 +130,6 @@ import {
 } from './server/self-origin.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 import { resolveRemoteServeToken } from './serve-token.js';
-import { createDaemonUpdateRestarter } from './daemon-update-restart.js';
 import {
   printRemoteQuickstart,
   tokenQrNoEffectReason,
@@ -187,7 +183,6 @@ import {
 import {
   CAPABILITIES_SCHEMA_VERSION,
   type CapabilitiesEnvelope,
-  type ServeAuthProviderInstallRequest,
   type ServeAuthProviderInstallResult,
   type ServeOptions,
   type ServeChannelSelection,
@@ -240,7 +235,6 @@ import { getRateLimiter } from './rate-limit.js';
 import { enableSocketKeepalive } from './socket-keepalive.js';
 import type { AcpHttpHandle } from './acp-http/index.js';
 import { resolveAcpHttpEnabled } from './acp-http-enabled.js';
-import { recoverBranchWorktreePreparations } from './branch-worktree-preparation.js';
 import type { ChannelManagementService } from './channel-management-service.js';
 import type { WorkspaceRuntimeRemovalController } from './routes/workspace-management.js';
 import {
@@ -259,7 +253,6 @@ import {
   type DaemonStartupSnapshot,
   type DaemonStatusResponse,
 } from './daemon-status.js';
-import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
 import { getSseOccupancy } from './sse-occupancy.js';
 import {
   buildDaemonPerfSnapshot,
@@ -307,7 +300,7 @@ import {
   resolveStartupChannelSelection,
   type StartupChannelDiagnostic,
 } from './channel-startup-restore.js';
-import { type ChannelWorkerGroupSnapshot } from './channel-worker-group.js';
+import type { ChannelWorkerGroupSnapshot } from './channel-worker-group.js';
 import type {
   ChannelWorkerControlState,
   ChannelWorkerManager,
@@ -323,9 +316,8 @@ import type {
   ServiceInfo,
   ServiceInfoWorker,
 } from '../commands/channel/pidfile.js';
-import { sanitizeLogText } from '@qwen-code/channel-base';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import { isBrowserAutomationMcpAvailable } from './cdp-mcp-command.js';
-import { WorkspaceVoiceCoordinator } from './voice/workspace-voice-coordinator.js';
 import {
   ACCESS_LOG_CONTROLLER_LOCAL,
   type AccessLogAppLocals,
@@ -2078,7 +2070,6 @@ function hasRetryableChannelWorkerShutdownError(error: unknown): boolean {
 
 type CoreRuntime = typeof import('./core-runtime.js');
 type LiveDiscoveryRuntime = typeof import('./live/discovery.js');
-type ProviderConfig = NonNullable<ReturnType<CoreRuntime['findProviderById']>>;
 type SettingsRuntime = typeof import('../config/settings.js');
 type EnvironmentRuntime = typeof import('../config/environment.js');
 type LoadedSettingsAdapterRuntime =
@@ -2204,45 +2195,6 @@ function channelServiceStartingConflictError(): Error {
     // gate does not latch on it — the runtime lease re-check handles the race.
     { code: 'channel_service_conflict', starting: true },
   );
-}
-
-function normalizeInstallModelIds(
-  req: ServeAuthProviderInstallRequest,
-  provider: ProviderConfig,
-  getDefaultModelIds: CoreRuntime['getDefaultModelIds'],
-): string[] {
-  const fromRequest = req.modelIds
-    ?.map((id) => id.trim())
-    .filter((id) => id.length > 0);
-  const modelIds =
-    fromRequest && fromRequest.length > 0
-      ? fromRequest
-      : getDefaultModelIds(provider);
-  return [...new Set(modelIds)];
-}
-
-function buildProviderSetupInputs(
-  req: ServeAuthProviderInstallRequest,
-  provider: ProviderConfig,
-  helpers: {
-    getDefaultModelIds: CoreRuntime['getDefaultModelIds'];
-    resolveBaseUrl: CoreRuntime['resolveBaseUrl'];
-  },
-): ProviderSetupInputs {
-  const protocol = (req.protocol ?? provider.protocol) as AuthType;
-  const baseUrl = helpers.resolveBaseUrl(provider, req.baseUrl);
-  return {
-    ...(provider.protocolOptions ? { protocol } : {}),
-    ...(req.wireApi ? { wireApi: req.wireApi } : {}),
-    baseUrl,
-    apiKey: req.apiKey.trim(),
-    modelIds: normalizeInstallModelIds(
-      req,
-      provider,
-      helpers.getDefaultModelIds,
-    ),
-    ...(req.advancedConfig ? { advancedConfig: req.advancedConfig } : {}),
-  };
 }
 
 export interface RunQwenServeDeps {
@@ -2441,7 +2393,7 @@ function loadChannelWebhookConfigRuntime(): Promise<ChannelWebhookConfigRuntime>
   return channelWebhookConfigRuntimePromise;
 }
 
-async function loadServeRuntimeModules() {
+async function loadServeRuntimeModules(options?: { hostedHarness?: boolean }) {
   const [
     serverModule,
     bridgeModule,
@@ -2451,7 +2403,7 @@ async function loadServeRuntimeModules() {
     workspaceTypesModule,
     daemonStatusProviderModule,
     workspaceProvidersStatusModule,
-    workspaceSkillsStatusModule,
+    lazyRouteModule,
     totalSessionAdmissionModule,
     loadAdmissionModule,
     workspaceRegistryModule,
@@ -2459,6 +2411,7 @@ async function loadServeRuntimeModules() {
     promptLedgerModule,
     sessionExecutionEngineSelectorModule,
     managedExecutionEngineModule,
+    hostedHarnessMountModule,
   ] = await Promise.all([
     import('./server.js'),
     import('@qwen-code/acp-bridge/bridge'),
@@ -2468,7 +2421,7 @@ async function loadServeRuntimeModules() {
     import('./workspace-service/types.js'),
     import('./daemon-status-provider.js'),
     import('./workspace-providers-status.js'),
-    import('./workspace-skills-status.js'),
+    import('./server/lazy-route.js'),
     import('./total-session-admission.js'),
     import('./load-admission.js'),
     import('./workspace-registry.js'),
@@ -2476,6 +2429,9 @@ async function loadServeRuntimeModules() {
     import('./prompt-terminal-ledger.js'),
     import('./session-execution-engine-selector.js'),
     import('./managed-execution-engine.js'),
+    options?.hostedHarness
+      ? import('./hosted-harness-mount.js')
+      : Promise.resolve(undefined),
   ]);
   return {
     createServeApp: serverModule.createServeApp,
@@ -2495,7 +2451,9 @@ async function loadServeRuntimeModules() {
     createWorkspaceProvidersStatusProvider:
       workspaceProvidersStatusModule.createWorkspaceProvidersStatusProvider,
     createWorkspaceSkillsStatusProvider:
-      workspaceSkillsStatusModule.createWorkspaceSkillsStatusProvider,
+      lazyRouteModule.createLazyWorkspaceSkillsStatusProvider,
+    mountHostedHarnessSubsystem:
+      hostedHarnessMountModule?.mountHostedHarnessSubsystem,
     createTotalSessionAdmissionController:
       totalSessionAdmissionModule.createTotalSessionAdmissionController,
     createLoadAdmissionMonitor: loadAdmissionModule.createLoadAdmissionMonitor,
@@ -2979,6 +2937,9 @@ function createBootstrapServeApp(input: {
           'Daemon file logging is degraded; inspect full status for details.',
       });
     }
+    const { inspectSessionScannerHealth } = await import(
+      '@qwen-code/qwen-code-core/services/session-scanner.js'
+    );
     const nativeScannerStatus = summarizeNativeScannerHealth(
       inspectSessionScannerHealth(),
     );
@@ -5069,21 +5030,6 @@ async function runQwenServeImpl(
   // collapses to "did we resolve real assets".
   const webShellMounted = !!webShellDir;
   const serveAppLifecycle = new ServeAppLifecycleController();
-  const restartForUpdate = deps.updateRestartArgv
-    ? createDaemonUpdateRestarter({
-        argv: deps.updateRestartArgv,
-        env: {
-          ...daemonRuntimeBaseEnv,
-          QWEN_CONVERSATIONS_DIR: liveConversationWorkspace.rootPath,
-        },
-        token,
-        externalToolGuardToken: optsIn.externalToolGuard?.token,
-        managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
-        managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
-        getPort: () => actualPort,
-        close: () => serveAppLifecycle.close(),
-      })
-    : undefined;
   const liveDiscoveryStableBaseDir = path.resolve(
     deps.liveDiscoveryStableBaseDir ?? path.join(os.homedir(), '.qwen'),
   );
@@ -5548,7 +5494,9 @@ async function runQwenServeImpl(
 
     // Cancel IdP polling before disposing transports that may share its HTTP
     // agents.
-    const deviceFlowRegistry = getDeviceFlowRegistry(app);
+    const deviceFlowRegistry = app.locals?.['deviceFlowRegistry'] as
+      | { dispose(): void }
+      | undefined;
     if (deviceFlowRegistry) {
       try {
         deviceFlowRegistry.dispose();
@@ -5663,7 +5611,9 @@ async function runQwenServeImpl(
       trustPolicy,
       workflowTrust,
     ] = await Promise.all([
-      loadServeRuntimeModules(),
+      loadServeRuntimeModules({
+        hostedHarness: opts.profile === 'hosted-harness',
+      }),
       loadCoreRuntime(),
       loadSettingsRuntimeModules(),
       cliVersionPromise,
@@ -7148,6 +7098,9 @@ async function runQwenServeImpl(
       const recoveryWorktreeRoot = await loadRuntimeWorktreeRootSetting(
         workspaceRuntimes[0],
       );
+      const { recoverBranchWorktreePreparations } = await import(
+        './branch-worktree-preparation.js'
+      );
       await recoverBranchWorktreePreparations({
         workspaceCwd: boundWorkspace,
         sessionService: await createBranchRecoverySessionService(
@@ -7826,6 +7779,9 @@ async function runQwenServeImpl(
     subSessionWorkspaces.register(
       workspaceRegistry.primary,
       subSessionLauncher,
+    );
+    const { WorkspaceVoiceCoordinator } = await import(
+      './voice/workspace-voice-coordinator.js'
     );
     const workspaceVoiceCoordinator = new WorkspaceVoiceCoordinator();
 
@@ -8986,6 +8942,9 @@ async function runQwenServeImpl(
       ) {
         const recoveryWorktreeRoot =
           await loadRuntimeWorktreeRootSetting(wsRuntime);
+        const { recoverBranchWorktreePreparations } = await import(
+          './branch-worktree-preparation.js'
+        );
         await recoverBranchWorktreePreparations({
           workspaceCwd: cwd,
           sessionService: await createBranchRecoverySessionService(
@@ -9507,8 +9466,29 @@ async function runQwenServeImpl(
       throw new Error('Workspace runtime publication validation failed.');
     };
 
+    const restartForUpdate = deps.updateRestartArgv
+      ? (
+          await import('./daemon-update-restart.js')
+        ).createDaemonUpdateRestarter({
+          argv: deps.updateRestartArgv,
+          env: {
+            ...daemonRuntimeBaseEnv,
+            QWEN_CONVERSATIONS_DIR: liveConversationWorkspace.rootPath,
+          },
+          token,
+          externalToolGuardToken: optsIn.externalToolGuard?.token,
+          managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
+          managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
+          getPort: () => actualPort,
+          close: () => serveAppLifecycle.close(),
+        })
+      : undefined;
+
     const app = runtime.createServeApp(opts, () => actualPort, {
       managedLocalWeb: deps.managedLocalWeb,
+      ...(runtime.mountHostedHarnessSubsystem
+        ? { mountHostedHarnessSubsystem: runtime.mountHostedHarnessSubsystem }
+        : {}),
       restartForUpdate,
       maxChannelControlWorkspaces: MAX_CHANNEL_CONTROL_WORKSPACES,
       serveAppLifecycle,
@@ -9645,19 +9625,17 @@ async function runQwenServeImpl(
           boundWorkspace,
           async (): Promise<ServeAuthProviderInstallResult> => {
             assertGenerationOpen?.();
-            const provider = core.findProviderById(req.providerId);
+            const providers = await core.loadProviderInstallRuntime();
+            const provider = providers.findProviderById(req.providerId);
             if (!provider) {
               throw new Error(`Unsupported auth provider: ${req.providerId}`);
             }
-            const inputs = buildProviderSetupInputs(req, provider, {
-              getDefaultModelIds: core.getDefaultModelIds,
-              resolveBaseUrl: core.resolveBaseUrl,
-            });
+            const inputs = providers.buildProviderSetupInputs(req, provider);
             const fresh = loadSettingsForPersistence(boundWorkspace);
-            const plan = core.buildInstallPlan(
+            const plan = providers.buildInstallPlan(
               provider,
               inputs,
-              core.getModelsForProviderProtocol(
+              providers.getModelsForProviderProtocol(
                 fresh.merged.modelProviders,
                 inputs.protocol ?? provider.protocol,
                 fresh.merged.providerProtocol,
@@ -9678,7 +9656,7 @@ async function runQwenServeImpl(
             const hasConversationAuth =
               adapter.getValue('security.auth.selectedType') ||
               getAuthTypeFromEnv(primaryRuntimeEnv.effectiveEnv);
-            await core.applyProviderInstallPlan(plan, {
+            await providers.applyProviderInstallPlan(plan, {
               settings: adapter,
               doRefreshAuth: false,
             });

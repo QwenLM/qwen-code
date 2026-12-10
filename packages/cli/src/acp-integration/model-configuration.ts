@@ -14,17 +14,19 @@ import {
   resolveModelPreferenceReasoning,
   type ModelPreference,
 } from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import { isOpenRouterHostname } from '@qwen-code/qwen-code-core/core/openaiContentGenerator/provider/openrouter.js';
 import {
   parseModelReasoningCapabilities,
   REASONING_EFFORT_TIERS,
   getGptReasoningCapabilities,
   isReasoningEffortPlaceholder,
-  isOpenRouterHostname,
   clampReasoningEffort,
   reasoningEffortsForCapability,
-  type Config,
-  type ContentGeneratorConfig,
-  type ReasoningEffort,
+} from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import type {
+  Config,
+  ContentGeneratorConfig,
+  ReasoningEffort,
 } from '@qwen-code/qwen-code-core';
 import {
   resolveReasoningForModel,

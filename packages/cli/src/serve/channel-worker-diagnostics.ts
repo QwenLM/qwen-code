@@ -5,7 +5,7 @@
  */
 
 import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
-import { sanitizeLogText } from '@qwen-code/channel-base';
+import { sanitizeLogText } from '@qwen-code/channel-base/sanitize';
 import stripAnsi from 'strip-ansi';
 import { isCredentialName } from '@qwen-code/serve/support/utils/credential-names.js';
 

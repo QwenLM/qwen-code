@@ -13,7 +13,7 @@ import {
   buildBoundEventPrompt,
   type BoundActionValues,
   type BoundPromptLanguage,
-} from '@qwen-code/channel-base';
+} from '@qwen-code/channel-base/bound-session-prompt';
 import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
 import type { WorkspaceRuntime } from '../workspace-registry.js';
 import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';

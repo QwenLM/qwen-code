@@ -19,10 +19,8 @@ import {
   buildSubscriptionModelProviders,
   getSubscriptionModelConfig,
 } from '../config/subscription-model-persistence.js';
-import {
-  isImageGenerationCapable,
-  tryResolveModelProtocol,
-} from '@qwen-code/qwen-code-core';
+import { isImageGenerationCapable } from '@qwen-code/qwen-code-core/models/image-generation-capability.js';
+import { tryResolveModelProtocol } from '@qwen-code/qwen-code-core/models/modelRegistry.js';
 import type { ProviderModelConfig } from '@qwen-code/qwen-code-core';
 import { LoadedSettings, SettingScope } from '../config/settings.js';
 import { getWritableScopes } from '../config/modelProvidersScope.js';

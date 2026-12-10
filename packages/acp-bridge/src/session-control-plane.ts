@@ -53,30 +53,44 @@ import type {
   SessionPromptReconciliationResult,
   TurnResultRecordPayload,
 } from '@qwen-code/qwen-code-core';
+import { TrustGateError } from '@qwen-code/qwen-code-core/config/approval-mode.js';
 import {
-  DAEMON_TRACEPARENT_META_KEY,
-  DAEMON_TRACESTATE_META_KEY,
-  INVOCATION_CONTEXT_META_KEY,
-  PRIVATE_CONVERSATIONS_RUNTIME_ENABLE,
-  PRIVATE_CONVERSATIONS_RUNTIME_ENV,
-  PRIVATE_PARENT_CAPABILITY_META_KEY,
-  SESSION_ARTIFACT_PERSISTENCE_VERSION,
-  SESSION_PR_LIST_LIMIT,
-  SESSION_PR_URL_MAX_LENGTH,
-  SESSION_TRANSCRIPT_MAX_LIMIT,
   TURN_RESULT_CODE_TEXT_TRUNCATED,
   TURN_RESULT_TEXT_MAX_CHARS,
-  TrustGateError,
-  SessionSourceError,
-  GeneratedUiStateError,
-  validateSessionSourceInput,
+  normalizeTurnResultError,
+} from '@qwen-code/qwen-code-core/services/chatRecordingService.js';
+import { GeneratedUiStateError } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
+import {
+  SESSION_ARTIFACT_PERSISTENCE_VERSION,
+  normalizeSnapshotPayload,
+} from '@qwen-code/qwen-code-core/services/session-artifact-persistence.js';
+import {
+  SESSION_PR_LIST_LIMIT,
+  SESSION_PR_URL_MAX_LENGTH,
   canonicalSessionPrUrl,
   isSessionPrRole,
   toSessionPrInfo,
-  normalizeTurnResultError,
-  normalizeSnapshotPayload,
-  type InvocationContextV1,
-  type ShellOutputEvent,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import {
+  SessionSourceError,
+  validateSessionSourceInput,
+} from '@qwen-code/qwen-code-core/services/session-sources.js';
+import { SESSION_TRANSCRIPT_MAX_LIMIT } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import {
+  DAEMON_TRACEPARENT_META_KEY,
+  DAEMON_TRACESTATE_META_KEY,
+} from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
+import {
+  PRIVATE_CONVERSATIONS_RUNTIME_ENABLE,
+  PRIVATE_CONVERSATIONS_RUNTIME_ENV,
+} from '@qwen-code/qwen-code-core/utils/conversations-runtime-marker.js';
+import {
+  INVOCATION_CONTEXT_META_KEY,
+  PRIVATE_PARENT_CAPABILITY_META_KEY,
+} from '@qwen-code/qwen-code-core/utils/invocation-context.js';
+import type {
+  InvocationContextV1,
+  ShellOutputEvent,
 } from '@qwen-code/qwen-code-core';
 import type { ShellCommandResult } from './bridgeTypes.js';
 import type { AcpChannel, AcpChannelExitInfo } from './channel.js';

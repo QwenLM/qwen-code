@@ -1,0 +1,262 @@
+# Daemon startup module graph slimming (batch 2-A)
+
+[English](2026-12-11-daemon-startup-module-graph-slimming.md) | [简体中文](2026-12-11-daemon-startup-module-graph-slimming.zh-CN.md)
+
+Status: implemented and measured on this branch.
+
+## Problem
+
+`qwen serve` pays for a module graph that its startup path never uses. Under
+`http-bridge` mode inference and tool execution both run inside the `qwen --acp`
+child process, so the daemon itself does not need the LLM SDKs, the full tool
+registry, tree-sitter, or the file watcher. They are nevertheless reachable from
+the daemon's static import graph, and every one of those modules is resolved,
+read, wrapped, and linked before the listener can answer its first request.
+
+Measured on `origin/main` (`f52a79d5ab5`), the static closures of the three
+lazy entry chunks are:
+
+| Entry chunk      | Static closure | Chunk files |
+| ---------------- | -------------- | ----------- |
+| `run-qwen-serve` | 4,149.3 KB     | 130         |
+| `core-runtime`   | 10,904.7 KB    | 206         |
+| `server`         | 21,517.2 KB    | 420         |
+
+Enabling `NODE_COMPILE_CACHE` does not remove this cost: the per-module
+`resolve`/`stat`/`read`/`ModuleWrap`/`link` work still scales with the file count.
+
+## Current state
+
+Six distinct mechanisms feed unrelated code into those closures.
+
+1. **Root barrel value imports.** `packages/cli/src/serve/core-runtime.ts`
+   re-exported its runtime surface from `@qwen-code/qwen-code-core`, which
+   evaluates all of core. Across the `server` closure, 55 further modules did
+   the same.
+2. **Inline type-only imports kept as side effects.** With
+   `verbatimModuleSyntax`, `import { type X } from './m.js'` is emitted as a bare
+   `import './m.js'`. Two instances were load-bearing:
+   `run-qwen-serve.ts` importing `ChannelWorkerGroupSnapshot` pulled
+   `channel-worker-group` → `@agentclientprotocol/sdk` → `zod` (614 KB) into the
+   pre-listen path even though the module was already loaded dynamically;
+   `chatRecordingService.ts` importing `type Config` pulled `config.ts` and its
+   ~19 MB source closure into every route that touches `SessionService`.
+3. **Constants and small error classes hosted in heavy modules.**
+   `telemetry/config.ts` imported `TelemetryTarget` from `telemetry/index.ts`,
+   creating a cycle whose closure equalled the whole telemetry barrel.
+   `TrustGateError`, `isValidAdvisorMaxUses`, the three `DEFAULT_TOOL_OUTPUT_*`
+   limits, and `parseVisionModelSetting` lived in `config/config.ts`;
+   `RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG` lived in `tools/mcp-client-manager.ts`;
+   the web-search limits lived in `tools/web-search.ts`;
+   `isRecordableDerivedChild` lived in `tools/record-artifact.ts`;
+   `sanitizeMonitorLine` lived in `tools/monitor.ts`. Each import dragged the
+   host module's whole graph along.
+4. **SDK and channel root barrels.** `capabilities.ts` re-exported from
+   `@qwen-code/sdk/daemon`, pulling `DaemonClient` plus the UI normalizer
+   (~469 KB). Eight serve modules imported `sanitizeLogText`, and several
+   imported small pure helpers, from the `@qwen-code/channel-base` root barrel,
+   pulling `ChannelBase` (~370 KB).
+5. **Pre-listen eager imports.** `run-qwen-serve.ts` statically imported
+   worktree recovery, the update restarter, the native scanner health probe,
+   the device-flow registry, and the voice coordinator, none of which run before
+   `listen()`. `loadServeRuntimeModules()` also eagerly loaded
+   `workspace-skills-status.ts`, which reaches `ExtensionManager` and `chokidar`.
+6. **Low-frequency routes mounted eagerly.** `server.ts` statically imported
+   the hosted-harness subsystem, A2A, voice, Weixin/subscription auth, memory
+   import, workspace generation, remote access, the MCP app sandbox, extension
+   and skill management, usage stats, brand, GitHub PR helpers, and the session
+   export renderers (which reach `katex` and `web-templates`).
+
+## Goals
+
+- Remove every non-type-only import of the `@qwen-code/qwen-code-core` root
+  barrel reachable from the `core-runtime` and `server` static closures.
+- Shrink the `run-qwen-serve` pre-listen closure and the `server` closure by
+  deferring work that is not needed to bind and answer the first request.
+- Keep behavior identical: route order, auth/CORS/rate-limit middleware order,
+  error response shapes, capability advertisement, and shutdown/drain semantics.
+
+## Scope boundaries
+
+- No change to batch 1-A (`deferredChannelWebhookAuth`, multi-`--workspace`
+  fast path) or batch 1-B (channel worker / `runtimeReady` decoupling).
+- No change to inference or tool execution; those stay in the ACP child.
+- Core package changes are limited to moving existing declarations into leaf
+  modules and re-exporting them from their original locations. No behavior
+  change and no new public core surface.
+
+## Proposed solution
+
+### Precise subpath imports
+
+Rewrite the root-barrel value imports in the serve closure to the module that
+defines each symbol, resolved through the TypeScript checker rather than by
+name matching. Type-only imports of the barrel are left in place, since they
+are erased and are explicitly exempt from the repository's import rule.
+
+Drop the corresponding entries from `eslint.legacy-core-barrel-imports.mjs` as
+each file moves off the root, per `AGENTS.md`.
+
+### Leaf modules for shared constants
+
+Extract the declarations listed in "Current state" item 3 into leaf modules and
+re-export them from their original hosts so every existing consumer keeps
+working:
+
+- `telemetry/constants.ts` gains `TelemetryTarget`,
+  `DEFAULT_TELEMETRY_TARGET`, `DEFAULT_OTLP_ENDPOINT`.
+- `config/subagent-limits.ts` gains the sub-agent nesting cap helpers, mirroring
+  the existing `config/goal-limits.ts`.
+- `config/config-constants.ts` gains the tool-output limits,
+  `isValidAdvisorMaxUses`, and `parseVisionModelSetting`.
+- `config/approval-mode.ts` gains `TrustGateError`.
+- `config/mcp-server-config.ts` gains `RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG`.
+- `tools/web-search-constants.ts`, `tools/artifact/derived-child.ts`, and
+  `tools/monitor-sanitize.ts` gain the corresponding pure helpers.
+
+Convert the two load-bearing inline type imports to `import type`.
+
+### Minimal subpath exports
+
+Add the smallest export entries needed, following each package's existing
+convention:
+
+- `@qwen-code/channel-base`: `./sanitize`, `./paths`, `./output-mode`,
+  `./private-policy`, `./channel-agent-bridge`, `./bound-session-prompt`,
+  `./types`.
+- `@qwen-code/sdk`: `./daemon/capabilities` and `./daemon/pwa-assets`, built by
+  the SDK build script with the same browser-safe assertion the other daemon
+  subpaths use.
+
+### Pre-listen deferral
+
+In `run-qwen-serve.ts`, move worktree recovery, the update restarter, the native
+scanner probe, and the voice coordinator to `import()` at their call sites.
+The device-flow registry is read from `app.locals` instead of importing the
+device-flow module. Provider installation moves behind
+`loadProviderInstallRuntime()` in `core-runtime.ts`, which also builds the
+provider setup inputs so the request-shaping helpers leave the pre-listen
+closure. `loadServeRuntimeModules()` takes the lazy skills-status provider
+instead of the eager one, and only loads the hosted-harness mount when
+`profile === 'hosted-harness'`.
+
+### Route-level lazy mounting
+
+`server/lazy-route.ts` provides `mountLazyRoutes(app, { match, register })`. It
+installs one synchronous middleware at the route's original position. Requests
+whose path does not match call `next()` immediately, so ordering and fallthrough
+are unchanged. The first matching request awaits a cached module promise,
+registers handlers onto an `express.Router()`, and dispatches through it. The
+router forwards `app.locals` to the parent application so registrars that read
+or populate locals behave as before. A rejected load clears the cache so a later
+request can retry.
+
+The handle exposes `stop()` and `stopSync()`. `stop()` awaits an in-flight load
+before tearing down, so a subsystem that finishes loading during shutdown does
+not leak timers; `stopSync()` serves the existing synchronous
+`app.locals.stop*` hooks. Both are no-ops when the module was never loaded.
+
+Applied to: hosted harness, A2A, A2UI action, workspace extensions, workspace
+skills, channel management, daemon link, brand, usage stats, Weixin auth,
+subscription auth, memory import, workspace generation, workspace agents,
+remote access, the MCP app sandbox, GitHub PR and git remote helpers, setup
+GitHub, and voice (HTTP routes plus the WebSocket connection handler).
+`session-export.ts` loads the export renderers on demand.
+
+Two cases need explicit care:
+
+- **Extension generation reconciler.** The 30-second external-generation poller
+  must still run without any HTTP traffic. `server.ts` keeps a lightweight
+  30-second bootstrap timer that triggers the first load and asks the registrar
+  to reconcile immediately; `app.locals.stopExtensionGenerationReconciler`
+  clears both the bootstrap timer and the loaded poller.
+- **Capability advertisement.** `workspaceGenerationAvailable` and
+  `workspaceGenerationOptionsAvailable` read the active runtime directly instead
+  of importing `workspace-generation.ts`, so `/capabilities` stays synchronous
+  and accurate before any generation request arrives.
+
+The hosted-harness mount lives in `hosted-harness-mount.ts`. `runQwenServe`
+preloads it only for the hosted profile and injects it; a direct
+`createServeApp({ profile: 'hosted-harness' })` caller loads it lazily, and pull
+mode starts eagerly so work polling does not wait for an HTTP hit.
+
+## Design decisions and rationale
+
+- **Match on request path, not on route pattern.** A synchronous predicate keeps
+  non-matching requests on the original synchronous path, which is what
+  preserves middleware order and 404 fallthrough.
+- **Cache the module promise, not the router.** Concurrent first requests share
+  one load; a failed load must not poison the route permanently.
+- **Keep re-exports when extracting constants.** Moving a declaration without
+  re-exporting would be a breaking change for every existing consumer, including
+  consumers outside this diff.
+- **Do not touch the two parallel batches.** Their files are left alone so the
+  three PRs can land independently.
+
+## Constraints
+
+- `scripts/tests/ts-file-size-ratchet.test.js` ceilings must hold. Both
+  `run-qwen-serve.ts` and `server.ts` were already above their ceilings on
+  `origin/main`; this change brings both back under.
+- The pre-existing `packages/core/src/services/sessionService.ts` ceiling
+  violation on `origin/main` is untouched and out of scope.
+- `process-env-guard` still passes: no new direct `process.env` reads were added
+  to guarded modules.
+
+## Risks
+
+- A lazy route whose predicate misses a path would silently 404. Mitigated by
+  enumerating every registered path of each candidate module before writing the
+  predicate, and by the existing route suites.
+- A subsystem that starts timers at registration could leak if it loads during
+  shutdown. Mitigated by `stop()` awaiting the in-flight load.
+- Deferring a module moves its first Vitest transform from collection into the
+  test body, where `testTimeout` applies. `hosted-harness-listenerless.test.ts`
+  preloads the hosted mount at module scope to keep that transform in collection.
+
+## Validation plan
+
+- `npm run build && npm run bundle && npm run typecheck`.
+- Unit suites: `packages/cli` fast path, `server`, `run-qwen-serve` and its
+  sibling suites, the lazily mounted route suites, `process-env-guard`;
+  `packages/core` config, telemetry, agent transcript, chat recording, cron gate,
+  monitor, record artifact, web search; the whole `packages/acp-bridge` and
+  `packages/channels/base` suites; the SDK daemon public-surface suite.
+- `scripts/tests/ts-file-size-ratchet`.
+- `npm run lint` and `npm run format:check`.
+- A/B against the merge base, both arms built with `npm run build && npm run
+bundle`: static closure bytes and chunk counts from the esbuild metafile;
+  cold and warm `NODE_COMPILE_CACHE` `import()` latency in isolated processes;
+  real `dist/cli.js serve --port 0 --no-web` under a temporary `HOME`, reporting
+  `processToListenMs`, `runQwenServeToListenMs`, and `listenToReadyMs`, interleaved
+  across arms with medians over repeated rounds.
+
+## Acceptance criteria
+
+- No non-type-only `@qwen-code/qwen-code-core` root barrel import remains in the
+  `core-runtime` or `server` static closures.
+- Neither closure contains `openai`, `@google/genai`,
+  `@modelcontextprotocol/client`, the tool registry, LSP, `chokidar`, `katex`,
+  `ChannelBase`, or `DaemonClient`.
+- All three closures shrink materially in both bytes and file count.
+- Route behavior, middleware order, capability advertisement, and shutdown
+  semantics are unchanged, evidenced by the existing suites.
+- Both touched ratchet files are back under their ceilings.
+
+## Measured results
+
+Static closures, from the esbuild metafile of each arm:
+
+| Entry chunk      | Before                  | After                   | Change                   |
+| ---------------- | ----------------------- | ----------------------- | ------------------------ |
+| `run-qwen-serve` | 4,149.3 KB / 130 files  | 1,916.0 KB / 108 files  | −53.8% bytes, −22 files  |
+| `core-runtime`   | 10,904.7 KB / 206 files | 353.9 KB / 28 files     | −96.8% bytes, −178 files |
+| `server`         | 21,517.2 KB / 420 files | 10,966.9 KB / 378 files | −49.0% bytes, −42 files  |
+
+Latency and end-to-end startup numbers are recorded in the pull request body.
+
+## Open questions
+
+- The remaining `server` closure is dominated by session transcript reading,
+  the ACP session control plane, and `zod`. Whether those can be deferred
+  without changing session semantics is left to a later slice.

@@ -16,6 +16,10 @@ import {
   type HostedHarnessHealthRecord,
 } from './hosted-harness-health.js';
 import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
+// The daemon loads the hosted-harness mount lazily, so its module graph is no
+// longer transformed during collection. Preload it here to keep that transform
+// out of the per-test budget.
+import './hosted-harness-mount.js';
 
 const DIGEST = `sha256:${'a'.repeat(64)}`;
 const TOKEN = 'listenerless-harness-token';

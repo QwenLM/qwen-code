@@ -6,10 +6,8 @@
 
 import * as path from 'node:path';
 import type { NewSessionRequest } from '@agentclientprotocol/sdk';
-import {
-  ShellExecutionService,
-  type ShellOutputEvent,
-} from '@qwen-code/qwen-code-core';
+import { ShellExecutionService } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
+import type { ShellOutputEvent } from '@qwen-code/qwen-code-core';
 import { createHarnessConnection } from './channel-connection.js';
 import {
   SESSION_INITIAL_CWD_META_KEY,

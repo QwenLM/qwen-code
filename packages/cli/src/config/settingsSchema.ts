@@ -19,26 +19,32 @@ import type {
   ModelProvidersConfig,
   ProviderProtocolConfig,
 } from '@qwen-code/qwen-code-core';
+import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD } from '@qwen-code/qwen-code-core/config/clearContextDefaults.js';
 import {
-  ApprovalMode,
-  DEFAULT_MAX_SUBAGENT_DEPTH,
+  DEFAULT_TOOL_OUTPUT_BATCH_BUDGET,
+  DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
+  DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
+} from '@qwen-code/qwen-code-core/config/config-constants.js';
+import {
   GOAL_MAX_ACTIVE_MINUTES_CAP,
   GOAL_MAX_TURNS_CAP,
+} from '@qwen-code/qwen-code-core/config/goal-limits.js';
+import { DEFAULT_MAX_SUBAGENT_DEPTH } from '@qwen-code/qwen-code-core/config/subagent-limits.js';
+import { REASONING_EFFORT_TIERS } from '@qwen-code/qwen-code-core/core/reasoning-effort.js';
+import { DEFAULT_STOP_HOOK_BLOCK_CAP } from '@qwen-code/qwen-code-core/hooks/stopHookCap.js';
+import { OutputFormat } from '@qwen-code/qwen-code-core/output/types.js';
+import {
+  DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
+  SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
+} from '@qwen-code/qwen-code-core/telemetry/constants.js';
+import {
   DEFAULT_WEB_SEARCH_MAX_PER_SESSION,
   DEFAULT_WEB_SEARCH_TIMEOUT_MS,
   MAX_WEB_SEARCH_MAX_PER_SESSION,
   MAX_WEB_SEARCH_TIMEOUT_MS,
-  DEFAULT_SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH,
-  DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES,
-  DEFAULT_STOP_HOOK_BLOCK_CAP,
-  DEFAULT_TOOL_OUTPUT_BATCH_BUDGET,
-  DEFAULT_TOOL_RESULTS_TOTAL_CHARS_THRESHOLD,
-  DEFAULT_TRUNCATE_TOOL_OUTPUT_LINES,
-  DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
-  OutputFormat,
-  REASONING_EFFORT_TIERS,
-  SENSITIVE_SPAN_ATTRIBUTE_MAX_LENGTH_LIMIT,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/tools/web-search-constants.js';
+import { DEFAULT_QWEN_CUSTOM_IGNORE_FILE_NAMES } from '@qwen-code/qwen-code-core/utils/qwenIgnoreParser.js';
 import type { CustomTheme } from './custom-theme.js';
 import type { ModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { getLanguageSettingsOptions } from '../i18n/languages.js';

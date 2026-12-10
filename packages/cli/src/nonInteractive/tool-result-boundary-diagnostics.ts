@@ -6,10 +6,10 @@
 
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import { LOAD_REPLAY_META_KEY } from '@qwen-code/acp-bridge/bridgeTypes';
-import {
-  observeToolResultBoundary,
-  type ToolResultBoundaryArtifact,
-  type ToolResultBoundaryValue,
+import { observeToolResultBoundary } from '@qwen-code/qwen-code-core/tools/tool-result-boundary-diagnostics.js';
+import type {
+  ToolResultBoundaryArtifact,
+  ToolResultBoundaryValue,
 } from '@qwen-code/qwen-code-core';
 import type { CLIMessage, ToolResultBlock } from './types.js';
 

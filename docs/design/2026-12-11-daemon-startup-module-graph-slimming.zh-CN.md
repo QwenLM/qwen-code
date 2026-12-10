@@ -1,0 +1,140 @@
+# Daemon 启动模块图瘦身（第二批-A）
+
+[English](2026-12-11-daemon-startup-module-graph-slimming.md) | [简体中文](2026-12-11-daemon-startup-module-graph-slimming.zh-CN.md)
+
+状态：已在本分支实现并完成实测。
+
+## 问题
+
+`qwen serve` 为一张启动路径根本用不到的模块图付了钱。在 `http-bridge` 模式下，推理与工具执行都发生在 `qwen --acp` 子进程里，Daemon 自身并不需要 LLM SDK、全量工具注册表、tree-sitter 或文件监视器。但它们都能从 Daemon 的静态导入图到达，于是在监听器能回答第一个请求之前，这些模块全部要被 resolve、read、wrap、link 一遍。
+
+在 `origin/main`（`f52a79d5ab5`）上实测，三个懒加载入口 chunk 的静态闭包为：
+
+| 入口 chunk       | 静态闭包    | chunk 文件数 |
+| ---------------- | ----------- | ------------ |
+| `run-qwen-serve` | 4,149.3 KB  | 130          |
+| `core-runtime`   | 10,904.7 KB | 206          |
+| `server`         | 21,517.2 KB | 420          |
+
+开启 `NODE_COMPILE_CACHE` 并不能消除这项开销：逐模块的 `resolve`/`stat`/`read`/`ModuleWrap`/`link` 工作量仍随文件数增长。
+
+## 现状
+
+有六种彼此独立的机制把无关代码送进了这些闭包。
+
+1. **根 barrel 值导入。** `packages/cli/src/serve/core-runtime.ts` 从 `@qwen-code/qwen-code-core` 重导出它的运行时接口，这会求值整个 core。在 `server` 闭包里另有 55 个模块同样如此。
+2. **内联 type-only 导入被保留为副作用导入。** 在 `verbatimModuleSyntax` 下，`import { type X } from './m.js'` 会被产出为裸的 `import './m.js'`。其中两处是承重的：`run-qwen-serve.ts` 导入 `ChannelWorkerGroupSnapshot`，把 `channel-worker-group` → `@agentclientprotocol/sdk` → `zod`（614 KB）拖进了预监听路径，尽管该模块早已改为动态加载；`chatRecordingService.ts` 导入 `type Config`，把 `config.ts` 及其约 19 MB 源码闭包拖进了每一条触达 `SessionService` 的路由。
+3. **常量与小型错误类寄居在重模块里。** `telemetry/config.ts` 从 `telemetry/index.ts` 导入 `TelemetryTarget`，形成一条闭包等于整个 telemetry barrel 的环。`TrustGateError`、`isValidAdvisorMaxUses`、三个 `DEFAULT_TOOL_OUTPUT_*` 上限与 `parseVisionModelSetting` 都住在 `config/config.ts`；`RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG` 住在 `tools/mcp-client-manager.ts`；web-search 的各项上限住在 `tools/web-search.ts`；`isRecordableDerivedChild` 住在 `tools/record-artifact.ts`；`sanitizeMonitorLine` 住在 `tools/monitor.ts`。每一处导入都会把宿主模块的整张图一并带走。
+4. **SDK 与 channel 的根 barrel。** `capabilities.ts` 从 `@qwen-code/sdk/daemon` 重导出，拖入 `DaemonClient` 与 UI normalizer（约 469 KB）。八个 serve 模块从 `@qwen-code/channel-base` 根 barrel 导入 `sanitizeLogText`，另有若干模块导入小型纯函数助手，拖入 `ChannelBase`（约 370 KB）。
+5. **预监听阶段的及早导入。** `run-qwen-serve.ts` 静态导入了 worktree 恢复、更新重启器、原生扫描器健康探针、设备流注册表与语音协调器，而它们没有一个在 `listen()` 之前运行。`loadServeRuntimeModules()` 还会及早加载 `workspace-skills-status.ts`，后者可达 `ExtensionManager` 与 `chokidar`。
+6. **低频路由被及早挂载。** `server.ts` 静态导入了 hosted-harness 子系统、A2A、语音、微信/订阅鉴权、记忆导入、工作区生成、远程访问、MCP app 沙箱、扩展与技能管理、用量统计、品牌、GitHub PR 助手，以及会话导出渲染器（后者可达 `katex` 与 `web-templates`）。
+
+## 目标
+
+- 消除 `core-runtime` 与 `server` 静态闭包可达范围内全部对 `@qwen-code/qwen-code-core` 根 barrel 的非 type-only 导入。
+- 通过推迟「绑定并回答首个请求」所不需要的工作，压低 `run-qwen-serve` 的预监听闭包与 `server` 闭包。
+- 保持行为完全一致：路由顺序、鉴权/CORS/限流中间件顺序、错误响应形状、能力广告，以及关闭/排空语义。
+
+## 范围边界
+
+- 不改动第一批-A（`deferredChannelWebhookAuth`、多 `--workspace` 快路径）与第一批-B（channel worker 与 `runtimeReady` 解耦）。
+- 不改动推理与工具执行；它们仍留在 ACP 子进程。
+- core 包的改动仅限于把既有声明搬进叶子模块，并从原位置原样重导出。零行为变更，不新增 core 公共接口。
+
+## 方案
+
+### 精确 subpath 导入
+
+把 serve 闭包内的根 barrel 值导入改写到定义各符号的模块，符号归属由 TypeScript checker 解析，而不是靠名字匹配。barrel 的 type-only 导入保留原样：它们会被擦除，且仓库的导入规则明确豁免它们。
+
+按 `AGENTS.md` 的要求，每个文件脱离根 barrel 的同时，从 `eslint.legacy-core-barrel-imports.mjs` 删除对应条目。
+
+### 共享常量的叶子模块
+
+把「现状」第 3 条列出的声明抽到叶子模块，并从原宿主原样重导出，使所有既有消费方继续可用：
+
+- `telemetry/constants.ts` 接收 `TelemetryTarget`、`DEFAULT_TELEMETRY_TARGET`、`DEFAULT_OTLP_ENDPOINT`。
+- `config/subagent-limits.ts` 接收子代理嵌套上限助手，与既有的 `config/goal-limits.ts` 同构。
+- `config/config-constants.ts` 接收工具输出上限、`isValidAdvisorMaxUses` 与 `parseVisionModelSetting`。
+- `config/approval-mode.ts` 接收 `TrustGateError`。
+- `config/mcp-server-config.ts` 接收 `RUNTIME_MCP_IF_ABSENT_CONFIG_FLAG`。
+- `tools/web-search-constants.ts`、`tools/artifact/derived-child.ts` 与 `tools/monitor-sanitize.ts` 接收对应的纯函数助手。
+
+把两处承重的内联 type 导入改为 `import type`。
+
+### 极简 subpath 导出
+
+按各包既有约定，补齐所需的最小导出条目：
+
+- `@qwen-code/channel-base`：`./sanitize`、`./paths`、`./output-mode`、`./private-policy`、`./channel-agent-bridge`、`./bound-session-prompt`、`./types`。
+- `@qwen-code/sdk`：`./daemon/capabilities` 与 `./daemon/pwa-assets`，由 SDK 构建脚本产出，并沿用其它 daemon subpath 相同的浏览器安全断言。
+
+### 预监听推迟
+
+在 `run-qwen-serve.ts` 中，把 worktree 恢复、更新重启器、原生扫描器探针与语音协调器改到调用点 `import()`。设备流注册表改为从 `app.locals` 读取，不再导入设备流模块。provider 安装移到 `core-runtime.ts` 的 `loadProviderInstallRuntime()` 之后，该函数同时构造 provider setup inputs，使请求整形助手离开预监听闭包。`loadServeRuntimeModules()` 改用懒加载的技能状态 provider，并且只在 `profile === 'hosted-harness'` 时加载 hosted-harness 挂载器。
+
+### 路由级懒挂载
+
+`server/lazy-route.ts` 提供 `mountLazyRoutes(app, { match, register })`。它在路由原本的位置安装一条同步中间件。路径不匹配的请求立即 `next()`，因此顺序与穿透行为不变。首个匹配的请求等待一个被缓存的模块 promise，把处理器注册到一个 `express.Router()` 上，再经它分发。该 router 把 `app.locals` 转发给父应用，使读写 locals 的注册器行为与之前一致。加载失败会清空缓存，让后续请求可以重试。
+
+句柄暴露 `stop()` 与 `stopSync()`。`stop()` 会先等待进行中的加载再拆除，因此在关闭期间才完成加载的子系统不会泄漏定时器；`stopSync()` 服务于既有的同步 `app.locals.stop*` 钩子。模块从未加载时两者都是 no-op。
+
+已应用于：hosted harness、A2A、A2UI action、工作区扩展、工作区技能、通道管理、daemon link、品牌、用量统计、微信鉴权、订阅鉴权、记忆导入、工作区生成、工作区 agents、远程访问、MCP app 沙箱、GitHub PR 与 git remote 助手、setup GitHub，以及语音（HTTP 路由与 WebSocket 连接处理器）。`session-export.ts` 按需加载导出渲染器。
+
+有两处需要显式照顾：
+
+- **扩展代际对账器。** 30 秒的外部代际轮询必须在没有任何 HTTP 流量时照常运行。`server.ts` 保留一个轻量的 30 秒引导定时器，由它触发首次加载并要求注册器立即对账一次；`app.locals.stopExtensionGenerationReconciler` 同时清理引导定时器与已加载的轮询器。
+- **能力广告。** `workspaceGenerationAvailable` 与 `workspaceGenerationOptionsAvailable` 直接读取活跃 runtime，而不再导入 `workspace-generation.ts`，使 `/capabilities` 在任何生成请求到达之前都保持同步且准确。
+
+hosted-harness 挂载器位于 `hosted-harness-mount.ts`。`runQwenServe` 只在 hosted profile 下预加载并注入它；直接调用 `createServeApp({ profile: 'hosted-harness' })` 的一方走懒加载，且 pull 模式会及早启动，使工作轮询不必等待 HTTP 命中。
+
+## 设计决策与理由
+
+- **按请求路径匹配，而不是按路由模式匹配。** 同步谓词让不匹配的请求留在原本的同步路径上，这正是保住中间件顺序与 404 穿透的关键。
+- **缓存模块 promise，而不是缓存 router。** 并发的首批请求共享同一次加载；加载失败不得永久毒化该路由。
+- **抽取常量时保留重导出。** 只搬不重导出，对每一个既有消费方（包括本 diff 之外的消费方）都是破坏性变更。
+- **不碰两个并行批次。** 它们的文件保持原样，使三个 PR 可以各自独立落地。
+
+## 约束
+
+- 必须守住 `scripts/tests/ts-file-size-ratchet.test.js` 的上限。`run-qwen-serve.ts` 与 `server.ts` 在 `origin/main` 上就已超限；本次改动把两者都压回上限以内。
+- `origin/main` 上既有的 `packages/core/src/services/sessionService.ts` 超限问题未被触碰，不在本次范围内。
+- `process-env-guard` 仍然通过：没有向受守卫模块新增直接的 `process.env` 读取。
+
+## 风险
+
+- 谓词漏掉某条路径的懒路由会静默 404。缓解办法是在写谓词前枚举每个候选模块注册的全部路径，并依靠既有路由套件。
+- 在注册时启动定时器的子系统，若在关闭期间加载可能泄漏。由 `stop()` 等待进行中的加载来缓解。
+- 推迟一个模块，会把它在 Vitest 中的首次转译从 collect 阶段挪进测试体，而测试体受 `testTimeout` 约束。`hosted-harness-listenerless.test.ts` 在模块顶层预热 hosted 挂载器，把该转译留在 collect 阶段。
+
+## 验证计划
+
+- `npm run build && npm run bundle && npm run typecheck`。
+- 单测套件：`packages/cli` 的快路径、`server`、`run-qwen-serve` 及其兄弟套件、被懒挂载的路由套件、`process-env-guard`；`packages/core` 的 config、telemetry、agent transcript、chat recording、cron gate、monitor、record artifact、web search；`packages/acp-bridge` 与 `packages/channels/base` 全量套件；SDK daemon 公共接口套件。
+- `scripts/tests/ts-file-size-ratchet`。
+- `npm run lint` 与 `npm run format:check`。
+- 与 merge base 做 A/B，两臂都经 `npm run build && npm run bundle`：静态闭包字节数与 chunk 文件数取自 esbuild metafile；在独立进程中测冷/暖 `NODE_COMPILE_CACHE` 下的 `import()` 耗时；在临时 `HOME` 下跑真实 `dist/cli.js serve --port 0 --no-web`，报告 `processToListenMs`、`runQwenServeToListenMs` 与 `listenToReadyMs`，两臂交错取样并对多轮取中位数。
+
+## 验收标准
+
+- `core-runtime` 与 `server` 静态闭包内不再残留任何非 type-only 的 `@qwen-code/qwen-code-core` 根 barrel 导入。
+- 两个闭包都不再包含 `openai`、`@google/genai`、`@modelcontextprotocol/client`、工具注册表、LSP、`chokidar`、`katex`、`ChannelBase` 或 `DaemonClient`。
+- 三个闭包在字节数与文件数上都显著下降。
+- 路由行为、中间件顺序、能力广告与关闭语义保持不变，由既有套件提供证据。
+- 两个被改动的棘轮文件都回到上限以内。
+
+## 实测结果
+
+静态闭包，取自两臂各自的 esbuild metafile：
+
+| 入口 chunk       | 改动前                 | 改动后                 | 变化                   |
+| ---------------- | ---------------------- | ---------------------- | ---------------------- |
+| `run-qwen-serve` | 4,149.3 KB / 130 文件  | 1,916.0 KB / 108 文件  | 字节 −53.8%，−22 文件  |
+| `core-runtime`   | 10,904.7 KB / 206 文件 | 353.9 KB / 28 文件     | 字节 −96.8%，−178 文件 |
+| `server`         | 21,517.2 KB / 420 文件 | 10,966.9 KB / 378 文件 | 字节 −49.0%，−42 文件  |
+
+耗时与端到端启动数据记录在 PR 正文中。
+
+## 待决问题
+
+- `server` 剩余闭包主要由会话转录读取、ACP 会话控制面与 `zod` 构成。它们能否在不改变会话语义的前提下继续推迟，留给后续切片。

@@ -7,7 +7,7 @@
 import type { AvailableModel } from '@qwen-code/qwen-code-core';
 import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
-import { parseVisionModelSetting } from '@qwen-code/qwen-code-core/config/config.js';
+import { parseVisionModelSetting } from '@qwen-code/qwen-code-core/config/config-constants.js';
 import { QwenSubscriptionSession } from '@qwen-code/qwen-code-core/qwen/subscription-session.js';
 import { SubscriptionOAuthError } from '@qwen-code/qwen-code-core/qwen/subscription-oauth-client.js';
 import { SUBSCRIPTION_SIGN_IN_REQUIRED_MESSAGE } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';

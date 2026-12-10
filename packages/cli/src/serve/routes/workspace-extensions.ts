@@ -578,6 +578,10 @@ interface RegisterWorkspaceExtensionRoutesDeps {
   // Enables V2 workspace projection and targeted reconciliation routes.
   workspaceRegistry?: WorkspaceRegistry;
   conversationRuntimeActivity?: ConversationRuntimeActivityGate;
+  /** Run one reconciliation pass immediately (used when the 30s lazy timer triggers first load). */
+  runInitialReconcile?: boolean;
+  /** Register the reconciler stop hook with the caller instead of overwriting `app.locals`. */
+  onReconcilerStop?: (stop: () => void) => void;
 }
 
 /**
@@ -967,9 +971,17 @@ export function registerWorkspaceExtensionRoutes(
       30_000,
     );
     generationPoller.unref();
-    (
-      app.locals as { stopExtensionGenerationReconciler?: () => void }
-    ).stopExtensionGenerationReconciler = () => clearInterval(generationPoller);
+    const stopReconciler = () => clearInterval(generationPoller);
+    if (deps.onReconcilerStop) {
+      deps.onReconcilerStop(stopReconciler);
+    } else {
+      (
+        app.locals as { stopExtensionGenerationReconciler?: () => void }
+      ).stopExtensionGenerationReconciler = stopReconciler;
+    }
+    if (deps.runInitialReconcile) {
+      void reconcileExternalGeneration();
+    }
   }
 
   const registerFor = (base: string, resolve: ResolveController) => {

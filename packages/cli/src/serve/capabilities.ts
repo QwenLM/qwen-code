@@ -11,7 +11,7 @@ import {
   type ServeFeature,
   type ServeProtocolVersion,
   type ServeProtocolVersions,
-} from '@qwen-code/sdk/daemon';
+} from '@qwen-code/sdk/daemon/capabilities';
 
 export {
   SERVE_CAPABILITY_REGISTRY,
@@ -21,7 +21,7 @@ export {
   type ServeFeature,
   type ServeProtocolVersion,
   type ServeProtocolVersions,
-} from '@qwen-code/sdk/daemon';
+} from '@qwen-code/sdk/daemon/capabilities';
 
 /**
  * Per-deployment feature toggles surfaced through `/capabilities`.

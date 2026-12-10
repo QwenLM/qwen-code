@@ -18,6 +18,34 @@
     "./markdown-chunks": {
       "types": "./dist/markdown-chunks.d.ts",
       "default": "./dist/markdown-chunks.js"
+    },
+    "./sanitize": {
+      "types": "./dist/sanitize.d.ts",
+      "default": "./dist/sanitize.js"
+    },
+    "./paths": {
+      "types": "./dist/paths.d.ts",
+      "default": "./dist/paths.js"
+    },
+    "./output-mode": {
+      "types": "./dist/output-mode.d.ts",
+      "default": "./dist/output-mode.js"
+    },
+    "./private-policy": {
+      "types": "./dist/private-policy.d.ts",
+      "default": "./dist/private-policy.js"
+    },
+    "./channel-agent-bridge": {
+      "types": "./dist/ChannelAgentBridge.d.ts",
+      "default": "./dist/ChannelAgentBridge.js"
+    },
+    "./bound-session-prompt": {
+      "types": "./dist/bound-session-prompt.d.ts",
+      "default": "./dist/bound-session-prompt.js"
+    },
+    "./types": {
+      "types": "./dist/types.d.ts",
+      "default": "./dist/types.js"
     }
   },
   "files": [

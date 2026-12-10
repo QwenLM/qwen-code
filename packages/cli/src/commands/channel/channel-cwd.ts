@@ -5,7 +5,7 @@
  */
 
 import * as path from 'node:path';
-import { resolvePath } from '@qwen-code/channel-base';
+import { resolvePath } from '@qwen-code/channel-base/paths';
 
 function isHomeRelative(value: string): boolean {
   return value === '~' || value.startsWith('~/') || value.startsWith('~\\');

@@ -7,10 +7,10 @@
 import {
   ApprovalMode,
   APPROVAL_MODES,
-  createDebugLogger,
-  ModelsConfig,
-  tokenLimit,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/config/approval-mode.js';
+import { tokenLimit } from '@qwen-code/qwen-code-core/core/tokenLimits.js';
+import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import {
   captureReasoningSnapshot,
   resolveReasoningForModel,

@@ -4,7 +4,7 @@ import type {
   ChannelPlugin,
   SessionScope,
 } from '@qwen-code/channel-base';
-import { CHANNEL_OUTPUT_MODE_FIELD } from '@qwen-code/channel-base';
+import { CHANNEL_OUTPUT_MODE_FIELD } from '@qwen-code/channel-base/output-mode';
 import { MAX_CHANNEL_DELIVERY_TARGET_ID_LENGTH } from '@qwen-code/qwen-code-core/services/cronTasksFile.js';
 
 export interface ChannelTypeDescriptor {
