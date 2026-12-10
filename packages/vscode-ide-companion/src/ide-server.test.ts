@@ -171,14 +171,17 @@ describe('IDEServer', () => {
     expect(fs.chmod).toHaveBeenCalledWith(expectedLockFile, 0o600);
   });
 
-  it('normalizes the lock directory mode to 0o700 for a pre-existing dir', async () => {
-    await ideServer.start(mockContext);
+  it.skipIf(process.platform === 'win32')(
+    'normalizes the lock directory mode to 0o700 for a pre-existing dir',
+    async () => {
+      await ideServer.start(mockContext);
 
-    const replaceMock = mockContext.environmentVariableCollection.replace;
-    getPortFromMock(replaceMock);
-    const ideDir = path.join('/home/test', '.qwen', 'ide');
-    expect(fs.chmod).toHaveBeenCalledWith(ideDir, 0o700);
-  });
+      const replaceMock = mockContext.environmentVariableCollection.replace;
+      getPortFromMock(replaceMock);
+      const ideDir = path.join('/home/test', '.qwen', 'ide');
+      expect(fs.chmod).toHaveBeenCalledWith(ideDir, 0o700);
+    },
+  );
 
   it('should set a single folder path', async () => {
     vscodeMock.workspace.workspaceFolders = [{ uri: { fsPath: '/foo/bar' } }];
