@@ -6,7 +6,8 @@ Status: in progress, tracked in #19476. Done: the boundary check
 (`scripts/check-serve-boundary.mjs`) and its rules for moved modules (#19509);
 the split of the argument parser out of `packages/cli/src/config/config.ts`
 (#19477); the package with its first module (#19498); nine modules of
-`runtime/` (#19537). In progress: block L, moving leaf modules in batches. The
+`runtime/` (#19537). In progress: block L, moving leaf modules in batches, and
+block T, starting with the settings layer's references to the terminal UI. The
 rest is proposed.
 
 ## Problem
