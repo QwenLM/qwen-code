@@ -33,6 +33,7 @@ import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionStage;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.ScheduledThreadPoolExecutor;
@@ -188,8 +189,9 @@ final class RuntimeObservationCoordinator {
         if (bindingRegistry.session(runtimeId) != null) {
             return bindingRegistry.requireReadySession(harnessId, runtimeId);
         }
+        Executor inCaller = bindingProvisioning.tracing().tracer().inCurrentContext();
         return bindingRegistry.persistedSession(harnessId, runtimeId)
-                .thenCompose(saved -> {
+                .thenComposeAsync(saved -> {
                     RuntimeBindingRecord binding = bindingRepository.findById(saved.getBindingId());
                     if (!observation && !isExternalRequestBinding(binding)) {
                         throw notFound("runtime_session_not_found",
@@ -203,9 +205,9 @@ final class RuntimeObservationCoordinator {
                                     && binding.getState() != RuntimeBindingRecord.State.DRAINING)) {
                         throw conflict("runtime_admission_closed", "Runtime generation is no longer live");
                     }
-                    return ensureLiveBinding(binding).thenCompose(live -> adoptSession(saved, live, observation));
-                })
-                .thenCompose(ignored -> bindingRegistry.requireReadySession(harnessId, runtimeId));
+                    return adoptBindingAndSession(saved, binding, observation);
+                }, inCaller)
+                .thenComposeAsync(ignored -> bindingRegistry.requireReadySession(harnessId, runtimeId), inCaller);
     }
 
     static boolean isExternalRequestBinding(RuntimeBindingRecord binding) {
@@ -223,7 +225,16 @@ final class RuntimeObservationCoordinator {
 
     CompletionStage<SessionContext> adoptExternalRelease(RuntimeSessionRecord saved, RuntimeBindingRecord binding) {
         // The binding must be locally attested before the release path can use it.
-        return ensureLiveBinding(binding).thenCompose(live -> adoptSession(saved, live, false));
+        return adoptBindingAndSession(saved, binding, false);
+    }
+
+    private CompletionStage<SessionContext> adoptBindingAndSession(
+            RuntimeSessionRecord saved, RuntimeBindingRecord binding, boolean scanExecutions) {
+        return bindingProvisioning.tracing().traceLifecycle("managed_agent.runtime.adopt", binding, () -> {
+            Executor inAdopt = bindingProvisioning.tracing().tracer().inCurrentContext();
+            return ensureLiveBinding(binding)
+                    .thenComposeAsync(live -> adoptSession(saved, live, scanExecutions), inAdopt);
+        });
     }
 
     CompletionStage<Map<String, Object>> installPublisher(
@@ -612,7 +623,7 @@ final class RuntimeObservationCoordinator {
      */
     private CompletionStage<Map<String, Object>> pull(RuntimeLease lease, PullableRun run,
             long afterSeq, long ackThrough, int waitMs, int maxEntries) {
-        ManagedTracer.SpanHandle span = bindingProvisioning.tracer()
+        ManagedTracer.SpanHandle span = bindingProvisioning.tracing().tracer()
                 .spanBuilder("managed_agent.runtime.observation_pull")
                 .root()
                 .link(run.trace())
