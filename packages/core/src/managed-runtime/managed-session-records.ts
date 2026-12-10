@@ -17,7 +17,10 @@ import { createHash } from 'node:crypto';
 import { parseBranchCheckpointPayload } from '../services/branch-points.js';
 import type { ChatRecord } from '../services/chatRecordingService.js';
 
-import { stripAnsiAndControl } from '../utils/textUtils.js';
+import {
+  containsControlCharacters,
+  stripAnsiAndControl,
+} from '../utils/textUtils.js';
 import { validateTranscriptRecord } from '../utils/transcript-records.js';
 
 export type ManagedSessionJsonValue =
@@ -503,9 +506,17 @@ interface JsonShape {
   readonly shared: boolean;
 }
 
+// A child's label is built only when a check fails. Sanitizing one for every
+// key was a large share of the CPU a Hosted restore spends on validation.
+type JsonLabel = string | (() => string);
+
+function labelText(label: JsonLabel): string {
+  return typeof label === 'string' ? label : label();
+}
+
 function assertJsonValue(
   value: unknown,
-  label: string,
+  label: JsonLabel,
   ancestors = new Set<object>(),
   depth = 1,
   shapes = new Map<object, JsonShape>(),
@@ -518,18 +529,20 @@ function assertJsonValue(
     return;
   }
   if (typeof value === 'number') {
-    if (!Number.isFinite(value)) fail(`${label} numbers must be finite.`);
+    if (!Number.isFinite(value))
+      fail(`${labelText(label)} numbers must be finite.`);
     return;
   }
   if (typeof value !== 'object') {
-    fail(`${label} must contain only JSON values.`);
+    fail(`${labelText(label)} must contain only JSON values.`);
   }
   if (depth > MANAGED_SESSION_LIMITS.maxJsonDepth) {
     fail(
-      `${label} exceeds the maximum JSON depth of ${MANAGED_SESSION_LIMITS.maxJsonDepth}.`,
+      `${labelText(label)} exceeds the maximum JSON depth of ${MANAGED_SESSION_LIMITS.maxJsonDepth}.`,
     );
   }
-  if (ancestors.has(value)) fail(`${label} must not contain cycles.`);
+  if (ancestors.has(value))
+    fail(`${labelText(label)} must not contain cycles.`);
   // Sharing references is legal, but the ancestors set is path-scoped, so a
   // shared DAG would be walked once per path — exponentially. Memo the
   // subtree height so each distinct object is walked once per call while
@@ -538,7 +551,7 @@ function assertJsonValue(
   if (seen !== undefined) {
     if (depth + seen.height - 1 > MANAGED_SESSION_LIMITS.maxJsonDepth) {
       fail(
-        `${label} exceeds the maximum JSON depth of ${MANAGED_SESSION_LIMITS.maxJsonDepth}.`,
+        `${labelText(label)} exceeds the maximum JSON depth of ${MANAGED_SESSION_LIMITS.maxJsonDepth}.`,
       );
     }
     return;
@@ -549,32 +562,13 @@ function assertJsonValue(
     const descriptors = Object.getOwnPropertyDescriptors(value);
     const keys = Reflect.ownKeys(descriptors);
     const prototype = Object.getPrototypeOf(value) as object | null;
-    let height = 1;
-    let bytes = 2;
-    let shared = false;
-    // JSON.stringify expands every path of a shared graph, so the expanded
-    // size is what serialization will cost. A tree never reaches this bound
-    // through sharing (its size is its own), so only shared subgraphs are
-    // held to the largest budget any caller serializes into.
-    const visit = (child: unknown, childLabel: string, keyBytes: number) => {
-      const isObject = typeof child === 'object' && child !== null;
-      const reached = isObject && shapes.has(child);
-      assertJsonValue(child, childLabel, ancestors, depth + 1, shapes);
-      const shape = isObject ? shapes.get(child) : undefined;
-      height = Math.max(height, (shape?.height ?? 0) + 1);
-      bytes +=
-        keyBytes +
-        (shape?.bytes ?? (typeof child === 'string' ? child.length + 2 : 1));
-      shared = shared || reached || shape?.shared === true;
-      if (shared && bytes > MANAGED_SESSION_LIMITS.maxTransactionBytes) {
-        fail(
-          `${label} expands past ${MANAGED_SESSION_LIMITS.maxTransactionBytes} bytes through shared references.`,
-        );
-      }
-    };
+    // The CLI bundle keeps function names, so each named closure created here
+    // would cost a defineProperty per object or key. Labels stay anonymous and
+    // the child visit lives at module level.
+    const shape = { height: 1, bytes: 2, shared: false };
     if (Array.isArray(value)) {
       if (prototype !== Array.prototype) {
-        fail(`${label} must be a plain JSON array.`);
+        fail(`${labelText(label)} must be a plain JSON array.`);
       }
       if (
         keys.length !== value.length + 1 ||
@@ -588,32 +582,84 @@ function assertJsonValue(
               !('value' in descriptors[key])),
         )
       ) {
-        fail(`${label} must be a dense JSON array.`);
+        fail(`${labelText(label)} must be a dense JSON array.`);
       }
       for (let index = 0; index < value.length; index++) {
-        visit(descriptors[String(index)].value, `${label}[${index}]`, 0);
+        visitJsonChild(
+          descriptors[String(index)].value,
+          () => `${labelText(label)}[${index}]`,
+          0,
+          label,
+          shape,
+          ancestors,
+          depth,
+          shapes,
+        );
       }
-      shapes.set(value, { height, bytes, shared });
+      shapes.set(value, shape);
       return;
     }
 
     if (prototype !== Object.prototype && prototype !== null) {
-      fail(`${label} objects must be plain JSON objects.`);
+      fail(`${labelText(label)} objects must be plain JSON objects.`);
     }
     for (const key of keys) {
       if (typeof key !== 'string') {
-        fail(`${label} objects must not contain symbol keys.`);
+        fail(`${labelText(label)} objects must not contain symbol keys.`);
       }
-      const keyLabel = safeErrorValue(`${label}.${key}`);
       const descriptor = descriptors[key];
       if (!descriptor.enumerable || !('value' in descriptor)) {
-        fail(`${keyLabel} must be an enumerable data property.`);
+        fail(
+          `${safeErrorValue(`${labelText(label)}.${key}`)} must be an enumerable data property.`,
+        );
       }
-      visit(descriptor.value, keyLabel, key.length + 3);
+      visitJsonChild(
+        descriptor.value,
+        () => safeErrorValue(`${labelText(label)}.${key}`),
+        key.length + 3,
+        label,
+        shape,
+        ancestors,
+        depth,
+        shapes,
+      );
     }
-    shapes.set(value, { height, bytes, shared });
+    shapes.set(value, shape);
   } finally {
     ancestors.delete(value);
+  }
+}
+
+// JSON.stringify expands every path of a shared graph, so the expanded size is
+// what serialization will cost. A tree never reaches this bound through sharing
+// (its size is its own), so only shared subgraphs are held to the largest
+// budget any caller serializes into.
+function visitJsonChild(
+  child: unknown,
+  childLabel: JsonLabel,
+  keyBytes: number,
+  label: JsonLabel,
+  shape: { height: number; bytes: number; shared: boolean },
+  ancestors: Set<object>,
+  depth: number,
+  shapes: Map<object, JsonShape>,
+): void {
+  const isObject = typeof child === 'object' && child !== null;
+  const reached = isObject && shapes.has(child);
+  assertJsonValue(child, childLabel, ancestors, depth + 1, shapes);
+  const childShape = isObject ? shapes.get(child) : undefined;
+  shape.height = Math.max(shape.height, (childShape?.height ?? 0) + 1);
+  shape.bytes +=
+    keyBytes +
+    (childShape?.bytes ?? (typeof child === 'string' ? child.length + 2 : 1));
+  shape.shared = shape.shared || reached || childShape?.shared === true;
+  if (
+    shape.shared &&
+    shape.bytes > MANAGED_SESSION_LIMITS.maxTransactionBytes
+  ) {
+    fail(
+      `${labelText(label)} expands past ${MANAGED_SESSION_LIMITS.maxTransactionBytes} bytes through shared references.`,
+    );
   }
 }
 
@@ -640,9 +686,7 @@ export function boundedString(
   if (Buffer.byteLength(value, 'utf8') > maxBytes) {
     fail(`${label} exceeds ${maxBytes} UTF-8 bytes.`);
   }
-  // Shared rule from textUtils: every stripped sequence holds a control
-  // character, so a changed result means control content was present.
-  if (stripAnsiAndControl(value) !== value) {
+  if (containsControlCharacters(value)) {
     fail(`${label} must not contain control characters.`);
   }
   return value;
@@ -2079,8 +2123,20 @@ export function parseManagedSessionRecordJson(
   } catch {
     return fail('record is not valid JSON.');
   }
-  assertJsonValue(parsed, 'record');
-  return parsed;
+  // JSON.parse builds only plain objects and dense arrays, and the scan above
+  // has bounded their depth, so the full check can fail only on an exponent
+  // overflow such as 1e400. It still runs then, to name the offending path.
+  if (!hasOnlyFiniteNumbers(parsed)) assertJsonValue(parsed, 'record');
+  return parsed as ManagedSessionJsonValue;
+}
+
+function hasOnlyFiniteNumbers(value: unknown): boolean {
+  if (typeof value === 'number') return Number.isFinite(value);
+  if (typeof value !== 'object' || value === null) return true;
+  for (const child of Array.isArray(value) ? value : Object.values(value)) {
+    if (!hasOnlyFiniteNumbers(child)) return false;
+  }
+  return true;
 }
 
 const JSON_ESCAPES: Readonly<Record<string, string>> = {
@@ -2105,16 +2161,19 @@ function assertNoDuplicateJsonKeys(text: string): void {
     }
     stack.push(new Set<string>());
   };
+  // Copies each run between escapes in one slice rather than per character.
   const readString = (): string => {
     let out = '';
-    index++;
+    let run = ++index;
     while (index < text.length) {
       const char = text[index];
       if (char === '"') {
+        out += text.slice(run, index);
         index++;
         return out;
       }
       if (char === '\\') {
+        out += text.slice(run, index);
         const escape = text[index + 1];
         index += 2;
         if (escape === 'u') {
@@ -2124,6 +2183,7 @@ function assertNoDuplicateJsonKeys(text: string): void {
           }
           index += 4;
           out += String.fromCharCode(Number.parseInt(code, 16));
+          run = index;
           continue;
         }
         const decoded = JSON_ESCAPES[escape];
@@ -2131,9 +2191,9 @@ function assertNoDuplicateJsonKeys(text: string): void {
           fail('record has an invalid JSON string escape.');
         }
         out += decoded;
+        run = index;
         continue;
       }
-      out += char;
       index++;
     }
     return fail('record has an unterminated JSON string.');

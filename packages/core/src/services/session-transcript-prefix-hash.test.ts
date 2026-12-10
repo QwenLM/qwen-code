@@ -22,19 +22,26 @@ import {
   buildPrefixChunkStateFromRustHash,
   buildVerifiedPrefixFromRustUpgrade,
   computePrefixChunkRoot,
+  encodeSerializedPrefixChunkDigest,
   MAX_JS_MIDSTATE_DELTA_BYTES,
+  OpenSslPrefixChunkHasher,
   parseSha256Midstate,
   PREFIX_CHUNK_SIZE,
   PREFIX_HASH_CHUNK_BYTES,
   PrefixChunkAccumulator,
+  reconstructPrefixChunkStateFromDigest,
   serializeSha256Midstate,
   setRustTranscriptHashOutcomeForTest,
   Sha256Incremental,
   shouldAvoidPureJsMidstateDelta,
+  toPrefixChunkDigest,
+  TranscriptDeltaHasher,
   tryRunRustTranscriptIndexPass,
   updateHashFromRange,
+  verifyAndSeedOpenSslChunkHasherAsync,
   verifyByteIsNewline,
   verifyIncrementalBasePrefix,
+  verifyPrefixChunkRoot,
   verifyPrefixSha256,
 } from './session-transcript-prefix-hash.js';
 
@@ -811,4 +818,406 @@ describe('session-transcript-prefix-hash', () => {
       }
     },
   );
+
+  it('verifies one-way PrefixChunkDigest via Rust Mode A and JS fallback, reconstructs tailMidstate with chunkRoot cross-check, and extends chunk_only cleanly', async () => {
+    const file = path.join(tempDir, 'chunk-digest.jsonl');
+    const chunkSize = 1024;
+    const baseLines = Array.from({ length: 40 }, (_, i) =>
+      JSON.stringify({
+        uuid: `b-${i}`,
+        parentUuid: i === 0 ? null : `b-${i - 1}`,
+        sessionId: '11111111-1111-4111-8111-111111111111',
+        timestamp: '2026-12-09T00:00:00.000Z',
+        type: 'user',
+        message: {
+          role: 'user',
+          parts: [{ text: `payload-${i}-${'x'.repeat(80)}` }],
+        },
+      }),
+    );
+    const baseBuf = Buffer.from(`${baseLines.join('\n')}\n`, 'utf8');
+    expect(baseBuf.length).toBeGreaterThan(chunkSize * 3);
+    fs.writeFileSync(file, baseBuf);
+
+    const acc = PrefixChunkAccumulator.create(chunkSize);
+    acc.update(baseBuf);
+    const fullChunkState = acc.finalizeState();
+    const digest = toPrefixChunkDigest(fullChunkState);
+
+    // Direct tail reconstruction matches the exact tailMidstate.
+    const reconstructed = await reconstructPrefixChunkStateFromDigest(
+      file,
+      digest,
+    );
+    expect(reconstructed).toEqual(fullChunkState);
+
+    // JS fallback verifyPrefixChunkRoot matches fullChunkState and detects tamper.
+    const verifiedJs = await verifyPrefixChunkRoot(
+      file,
+      baseBuf.length,
+      chunkSize,
+      digest.chunkRoot,
+    );
+    expect(verifiedJs).toEqual(fullChunkState);
+    expect(
+      await verifyPrefixChunkRoot(
+        file,
+        baseBuf.length,
+        chunkSize,
+        '0'.repeat(64),
+      ),
+    ).toBeUndefined();
+
+    // verifyIncrementalBasePrefix with chunkDigest only (no linearMidstate, no sha256)
+    // produces kind='chunk_only' on BOTH JS fallback and Rust Mode A!
+    vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '1');
+    const verifiedChunkOnlyJs = await verifyIncrementalBasePrefix({
+      filePath: file,
+      baseSize: baseBuf.length,
+      expectedSha256: '',
+      chunkDigest: digest,
+    });
+    expect(verifiedChunkOnlyJs?.kind).toBe('chunk_only');
+    if (verifiedChunkOnlyJs?.kind === 'chunk_only') {
+      expect(verifiedChunkOnlyJs.chunkState).toEqual(fullChunkState);
+    }
+
+    // Append delta and extend via TranscriptDeltaHasher(chunk_only).
+    const deltaBuf = Buffer.from(
+      `${JSON.stringify({
+        uuid: 'b-40',
+        parentUuid: 'b-39',
+        sessionId: '11111111-1111-4111-8111-111111111111',
+        timestamp: '2026-12-09T00:01:00.000Z',
+        type: 'assistant',
+        message: { role: 'model', parts: [{ text: 'delta reply' }] },
+      })}\n`,
+      'utf8',
+    );
+    fs.appendFileSync(file, deltaBuf);
+    const totalBuf = Buffer.concat([baseBuf, deltaBuf]);
+    const expectedAcc = PrefixChunkAccumulator.create(chunkSize);
+    expectedAcc.update(totalBuf);
+    const expectedState = expectedAcc.finalizeState();
+
+    const stepper = new TranscriptDeltaHasher(verifiedChunkOnlyJs);
+    stepper.update(deltaBuf);
+    const stepped = stepper.finalize();
+    expect(stepped.prefixSha256).toBe('');
+    expect(stepped.chunkState).toEqual(expectedState);
+
+    if (hasScanner) {
+      // Rust Mode A (--expected-chunk-root) on chunkDigest only (no linearMidstate).
+      vi.stubEnv('QWEN_DISABLE_RUST_TRANSCRIPT_INDEX', '');
+      vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1024');
+      const verifiedRust = await verifyIncrementalBasePrefix({
+        filePath: file,
+        baseSize: baseBuf.length,
+        expectedSha256: '',
+        chunkDigest: digest,
+      });
+      expect(verifiedRust?.kind).toBe('chunk_only');
+      if (verifiedRust?.kind === 'chunk_only') {
+        expect(verifiedRust.chunkState).toEqual(fullChunkState);
+      }
+
+      // Rust single-pass incremental prune-transcript with chunk_only base!
+      const bigDeltaBuf = Buffer.from(
+        `${Array.from({ length: 12 }, (_, i) =>
+          JSON.stringify({
+            uuid: `d-${i}`,
+            parentUuid: i === 0 ? 'b-40' : `d-${i - 1}`,
+            sessionId: '11111111-1111-4111-8111-111111111111',
+            timestamp: '2026-12-09T00:02:00.000Z',
+            type: 'user',
+            message: {
+              role: 'user',
+              parts: [{ text: `big-${i}-${'y'.repeat(120)}` }],
+            },
+          }),
+        ).join('\n')}\n`,
+        'utf8',
+      );
+      fs.appendFileSync(file, bigDeltaBuf);
+      const finalSize = totalBuf.length + bigDeltaBuf.length;
+      const expectedFinalAcc = PrefixChunkAccumulator.create(chunkSize);
+      expectedFinalAcc.update(Buffer.concat([totalBuf, bigDeltaBuf]));
+      const rustPass = await tryRunRustTranscriptIndexPass({
+        filePath: file,
+        scanStartOffset: totalBuf.length,
+        snapshotSize: finalSize,
+        maxLineBytes: 1024 * 1024,
+        verifiedBase: { kind: 'chunk_only', chunkState: expectedState },
+        verifySnapshotStable: async () => true,
+        afterUnit: async () => {},
+        onLine: () => {},
+      });
+      expect(rustPass).toBeDefined();
+      expect(rustPass!.prefixSha256).toBe('');
+      expect(rustPass!.chunkState).toEqual(expectedFinalAcc.finalizeState());
+    }
+
+    // Tampering a single byte in the tail chunk fails reconstructPrefixChunkStateFromDigest.
+    const tamperedBuf = Buffer.from(baseBuf);
+    tamperedBuf[tamperedBuf.length - 5] ^= 0x01;
+    fs.writeFileSync(file, tamperedBuf);
+    expect(
+      await reconstructPrefixChunkStateFromDigest(file, digest),
+    ).toBeUndefined();
+  });
+
+  it('reconstructs and verifies exact chunk-boundary (tailLength === 0) digests and rejects non-newline-terminated aligned prefixes', async () => {
+    const chunkSize = 1024;
+    const alignedSize = chunkSize * 4;
+    const alignedBuf = Buffer.alloc(alignedSize, 0x61);
+    alignedBuf[alignedSize - 1] = 0x0a;
+    const alignedFile = path.join(tempDir, 'aligned-boundary.jsonl');
+    fs.writeFileSync(alignedFile, alignedBuf);
+
+    const acc = PrefixChunkAccumulator.create(chunkSize);
+    acc.update(alignedBuf);
+    const expectedState = acc.finalizeState();
+    expect(expectedState.tailMidstate.totalLength).toBe(0);
+    const digest = toPrefixChunkDigest(expectedState);
+
+    const reconstructed = await reconstructPrefixChunkStateFromDigest(
+      alignedFile,
+      digest,
+    );
+    expect(reconstructed).toEqual(expectedState);
+
+    const verified = await verifyPrefixChunkRoot(
+      alignedFile,
+      alignedSize,
+      chunkSize,
+      digest.chunkRoot,
+    );
+    expect(verified).toEqual(expectedState);
+
+    // Exact chunk-aligned file whose final byte is NOT 0x0a must be rejected.
+    const badAlignedBuf = Buffer.alloc(alignedSize, 0x62);
+    const badAlignedFile = path.join(tempDir, 'aligned-no-nl.jsonl');
+    fs.writeFileSync(badAlignedFile, badAlignedBuf);
+    const badAcc = PrefixChunkAccumulator.create(chunkSize);
+    badAcc.update(badAlignedBuf);
+    const badDigest = toPrefixChunkDigest(badAcc.finalizeState());
+    expect(
+      await reconstructPrefixChunkStateFromDigest(badAlignedFile, badDigest),
+    ).toBeUndefined();
+    expect(
+      await verifyPrefixChunkRoot(
+        badAlignedFile,
+        alignedSize,
+        chunkSize,
+        badDigest.chunkRoot,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('keeps OpenSslPrefixChunkHasher byte-for-byte identical to PrefixChunkAccumulator and verifies via Mode A and JS fallback', async () => {
+    const chunkSize = 256;
+    for (const totalLen of [120, chunkSize, chunkSize * 2 + 73]) {
+      const data = crypto.randomBytes(totalLen);
+      const refAcc = PrefixChunkAccumulator.create(chunkSize);
+      const sslAcc = OpenSslPrefixChunkHasher.create(chunkSize);
+      // Feed irregular slice sizes to exercise cross-boundary splitting.
+      let offset = 0;
+      for (const step of [19, 97, 300, 500]) {
+        if (offset >= data.length) break;
+        const end = Math.min(data.length, offset + step);
+        refAcc.update(data.subarray(offset, end));
+        sslAcc.update(data.subarray(offset, end));
+        offset = end;
+      }
+      if (offset < data.length) {
+        refAcc.update(data.subarray(offset));
+        sslAcc.update(data.subarray(offset));
+      }
+      const refState = refAcc.finalizeState();
+      const sslDigest = sslAcc.toDigest();
+      expect(sslDigest).toEqual(toPrefixChunkDigest(refState));
+    }
+
+    // fromFullChunkHashes continuation parity + invalid-argument rejection.
+    const prefix = Buffer.concat([
+      Buffer.alloc(PREFIX_CHUNK_SIZE + 511, 0x61),
+      Buffer.from('\n'),
+    ]);
+    const tail = Buffer.from('{"uuid":"t1"}\n');
+    const whole = OpenSslPrefixChunkHasher.create(PREFIX_CHUNK_SIZE);
+    whole.update(prefix);
+    whole.update(tail);
+
+    const baseHasher = OpenSslPrefixChunkHasher.create(PREFIX_CHUNK_SIZE);
+    baseHasher.update(prefix);
+    const baseDigest = baseHasher.toDigest()!;
+    const restored = OpenSslPrefixChunkHasher.fromFullChunkHashes(
+      baseDigest.fullChunkHashes,
+      prefix.subarray(PREFIX_CHUNK_SIZE),
+      PREFIX_CHUNK_SIZE,
+    );
+    expect(restored).toBeDefined();
+    restored!.update(tail);
+    expect(restored!.toSerializedDigest()).toEqual(whole.toSerializedDigest());
+    expect(
+      OpenSslPrefixChunkHasher.fromFullChunkHashes(
+        Buffer.alloc(31),
+        Buffer.alloc(0),
+        PREFIX_CHUNK_SIZE,
+      ),
+    ).toBeUndefined();
+    expect(
+      OpenSslPrefixChunkHasher.fromFullChunkHashes(
+        Buffer.alloc(0),
+        Buffer.alloc(PREFIX_CHUNK_SIZE),
+        PREFIX_CHUNK_SIZE,
+      ),
+    ).toBeUndefined();
+
+    // verifyAndSeedOpenSslChunkHasherAsync: Rust Mode A + tamper + JS fallback.
+    const filePath = path.join(tempDir, 'seed-chunk-hasher.jsonl');
+    fs.writeFileSync(filePath, Buffer.concat([prefix, tail]));
+    const serialized = encodeSerializedPrefixChunkDigest(
+      baseDigest,
+      prefix.length,
+    )!;
+
+    if (hasScanner) {
+      const verifyArgs: string[][] = [];
+      const realChildProcess = await import('node:child_process');
+      setSessionScannerExecFileForTesting(((file, args, opts, cb) => {
+        if (Array.isArray(args) && args[0] === 'verify-prefix') {
+          verifyArgs.push([...args]);
+        }
+        return realChildProcess.execFile(
+          file,
+          args as string[],
+          opts as Parameters<typeof realChildProcess.execFile>[2],
+          cb as Parameters<typeof realChildProcess.execFile>[3],
+        );
+      }) as SessionScannerExecFile);
+      try {
+        const seededRust = await verifyAndSeedOpenSslChunkHasherAsync({
+          filePath,
+          prefixSize: prefix.length,
+          serialized,
+          allowRust: true,
+          rustMinBytes: 0,
+          requireTrailingNewline: true,
+        });
+        expect(seededRust).toBeDefined();
+        expect(
+          verifyArgs.some((a) => a.includes('--expected-chunk-root')),
+        ).toBe(true);
+        seededRust!.update(tail);
+        expect(seededRust!.toSerializedDigest()).toEqual(
+          whole.toSerializedDigest(),
+        );
+      } finally {
+        setSessionScannerExecFileForTesting(undefined);
+      }
+    }
+
+    // JS fallback succeeds on valid file and rejects forged fullChunkHashes.
+    const seededJs = await verifyAndSeedOpenSslChunkHasherAsync({
+      filePath,
+      prefixSize: prefix.length,
+      serialized,
+      allowRust: false,
+      requireTrailingNewline: true,
+    });
+    expect(seededJs).toBeDefined();
+    seededJs!.update(tail);
+    expect(seededJs!.toSerializedDigest()).toEqual(whole.toSerializedDigest());
+
+    const badFullHashes = {
+      ...serialized,
+      fullChunkHashes: Buffer.alloc(32, 0xff).toString('base64'),
+    };
+    expect(
+      await verifyAndSeedOpenSslChunkHasherAsync({
+        filePath,
+        prefixSize: prefix.length,
+        serialized: badFullHashes,
+        allowRust: false,
+      }),
+    ).toBeUndefined();
+
+    // requireTrailingNewline: false accepts non-newline ending, true rejects.
+    const noNlBuf = Buffer.alloc(128, 0x7a);
+    const noNlFile = path.join(tempDir, 'no-nl-chunk.jsonl');
+    fs.writeFileSync(noNlFile, noNlBuf);
+    const noNlHasher = OpenSslPrefixChunkHasher.create(PREFIX_CHUNK_SIZE);
+    noNlHasher.update(noNlBuf);
+    const noNlSerialized = noNlHasher.toSerializedDigest()!;
+    expect(
+      await verifyAndSeedOpenSslChunkHasherAsync({
+        filePath: noNlFile,
+        prefixSize: noNlBuf.length,
+        serialized: noNlSerialized,
+        allowRust: false,
+        requireTrailingNewline: true,
+      }),
+    ).toBeUndefined();
+    expect(
+      await verifyAndSeedOpenSslChunkHasherAsync({
+        filePath: noNlFile,
+        prefixSize: noNlBuf.length,
+        serialized: noNlSerialized,
+        allowRust: false,
+        requireTrailingNewline: false,
+      }),
+    ).toBeDefined();
+
+    // In-place 1-byte tamper in the first chunk must fail closed.
+    const tampered = Buffer.concat([prefix, tail]);
+    tampered[100] ^= 0x01;
+    fs.writeFileSync(filePath, tampered);
+    expect(
+      await verifyAndSeedOpenSslChunkHasherAsync({
+        filePath,
+        prefixSize: prefix.length,
+        serialized,
+        allowRust: true,
+        rustMinBytes: 0,
+      }),
+    ).toBeUndefined();
+    expect(
+      await verifyAndSeedOpenSslChunkHasherAsync({
+        filePath,
+        prefixSize: prefix.length,
+        serialized,
+        allowRust: false,
+      }),
+    ).toBeUndefined();
+
+    // Tail-only tamper: an equal-length edit inside the trailing partial chunk
+    // leaves every full-chunk hash intact, so only the chunk-root comparison
+    // can reject it. This is the arm the fullChunkHashes check cannot cover.
+    const tailTampered = Buffer.concat([prefix, tail]);
+    tailTampered[PREFIX_CHUNK_SIZE + 10] ^= 0x01;
+    expect(
+      tailTampered
+        .subarray(0, PREFIX_CHUNK_SIZE)
+        .equals(prefix.subarray(0, PREFIX_CHUNK_SIZE)),
+    ).toBe(true);
+    fs.writeFileSync(filePath, tailTampered);
+    expect(
+      await verifyAndSeedOpenSslChunkHasherAsync({
+        filePath,
+        prefixSize: prefix.length,
+        serialized,
+        allowRust: false,
+      }),
+    ).toBeUndefined();
+    expect(
+      await verifyAndSeedOpenSslChunkHasherAsync({
+        filePath,
+        prefixSize: prefix.length,
+        serialized,
+        allowRust: true,
+        rustMinBytes: 0,
+      }),
+    ).toBeUndefined();
+  });
 });

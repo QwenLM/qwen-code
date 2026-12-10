@@ -26,6 +26,8 @@ import type {
   TurnResultErrorPayload,
   SessionExternalRecordRequest,
   SessionExternalRecordResponse,
+  SessionPromptReconciliationResult,
+  SessionPromptReconciliationTarget,
 } from '@qwen-code/qwen-code-core';
 import type {
   CancelNotification,
@@ -589,6 +591,8 @@ export interface BridgeRestoreSessionRequest {
   historyReplay?: 'stream' | 'response';
   /** Optional newest persisted-record page requested for response replay. */
   historyPageSize?: number;
+  /** Private cold-load request for transcript-backed prompt reconciliation. */
+  promptReconciliationTarget?: SessionPromptReconciliationTarget;
   /** Load-only live-turn replay projection; defaults to the complete journal. */
   liveReplayMode?: LiveReplayMode;
   /** Load response projection for durable replay; defaults to full. */
@@ -886,6 +890,8 @@ export type BridgeSessionState = (
 export interface BridgeRestoredSession extends BridgeSession {
   /** ACP state returned by `session/load` / `session/resume`. */
   state: BridgeSessionState;
+  /** Private non-enumerable cold-load verdict consumed by the serve ledger. */
+  promptTerminalReconciliation?: SessionPromptReconciliationResult;
   /** Artifact restore warnings surfaced during session load/resume. */
   artifactWarnings?: string[];
   /**
@@ -952,6 +958,12 @@ export interface BridgeSessionTranscriptPageRequest {
   /** Internal newest-page read used to refresh an attached session's UI. */
   direction?: 'backward';
   limit?: number;
+  /**
+   * Flush the child recorder without reading or replaying transcript records.
+   * Older children that do not recognize `flushOnly` ignore it and honor
+   * `limit`/`direction`.
+   */
+  flushOnly?: boolean;
 }
 
 export interface BridgeSessionTranscriptPage {
@@ -1293,6 +1305,8 @@ export interface BridgeSessionSummary {
   workspaceCwd: string;
   createdAt: string;
   updatedAt?: string;
+  /** Latest logical turn start, independent of output and maintenance writes. */
+  recencyAt?: string;
   /** Recorded ISO time of the latest real user input on the active main branch.
    * Absent when unavailable; never substitute createdAt or updatedAt. */
   lastUserPromptAt?: string;
@@ -1474,6 +1488,8 @@ export interface SessionPrActivityInfo {
   checks?: 'none' | 'passing' | 'failing' | 'pending';
   failingChecks?: string[];
   failingChecksTotal?: number;
+  pendingChecks?: string[];
+  pendingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecisionInfo;
   latestComment?: SessionPrCommentActivityInfo;
   unresolvedReviewThreads?: number;
@@ -1566,6 +1582,8 @@ export interface CloseSessionOpts {
 export interface BridgeClientRequestContext {
   /** Daemon-issued client id echoed through the HTTP transport header. */
   clientId?: string;
+  /** Internal permission cleanup, not a user decline. Never read from wire input. */
+  abandonedPermission?: true;
   /**
    * `true` when the request arrived from a loopback peer (kernel-stamped
    * `req.socket.remoteAddress` ∈ {`127.0.0.1`, `::1`, `::ffff:127.0.0.1`}).
@@ -2808,7 +2826,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * Returns `idle()` when no child is running. Used by DaemonWorkspaceService
    * to forward status methods without coupling to their concrete shapes.
    */
-  queryWorkspaceStatus<T>(method: string, idle: () => T): Promise<T>;
+  queryWorkspaceStatus<T>(
+    method: string,
+    idle: () => T,
+    params?: Record<string, unknown>,
+  ): Promise<T>;
 
   /**
    * Generic workspace command invocation delegated through the live ACP
@@ -3612,6 +3634,9 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * session has no other live attaches/subscribers.
    */
   detachClient(sessionId: string, clientId?: string): Promise<void>;
+
+  /** Release detached grace entries, oldest first, under daemon memory pressure. */
+  releaseDetachedRetainedSessions?(): Promise<void>;
 
   /**
    * Suspend one disconnected ACP registration for designated workflow

@@ -195,6 +195,10 @@ import {
 } from '@qwen-code/qwen-code-core';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
+  SESSION_PROMPT_RECONCILIATION_META_KEY,
+  isSessionPromptReconciliationTarget,
+} from '@qwen-code/qwen-code-core/services/session-prompt-reconciliation.js';
+import {
   GeneratedUiStateError,
   GeneratedUiStateService,
 } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
@@ -293,6 +297,7 @@ import {
 import { loadSettingsCached } from '../config/settings-cache.js';
 import {
   canonicalWorkspacePath,
+  isContainedRelative,
   isSameWorkspaceRoot,
   loadFreshSettingsForWorkspace,
   loadRequestSettings,
@@ -316,7 +321,10 @@ import {
   hashProjectHooks,
   summarizeProjectHooks,
 } from '../config/hook-approvals.js';
-import { assembleMcpServers } from '../config/mcpServers.js';
+import {
+  assembleMcpServers,
+  getDisplayMcpServerConfig,
+} from '../config/mcpServers.js';
 import { recomputeMcpGating } from '../config/hot-reload.js';
 import {
   REDACTED_MCP_SECRET,
@@ -366,7 +374,10 @@ import {
 import { Session, registerCreateSubSessionTool } from './session/Session.js';
 import { acpModRowSites } from './session/acp-mod-session.js';
 import { restoreSessionModelThenAuthenticate } from './session-model-persistence.js';
-import { copyModelPreferences } from '@qwen-code/qwen-code-core/models/model-preferences.js';
+import {
+  copyModelPreferences,
+  getModelPreferenceKey,
+} from '@qwen-code/qwen-code-core/models/model-preferences.js';
 import { applyRestoredSessionApprovalMode } from './session-approval-mode-persistence.js';
 import { HistoryReplayer } from './session/history-replayer.js';
 import { renderPreparedGoalUpdate } from './session/recovered-goal-update.js';
@@ -419,7 +430,6 @@ import {
 } from './skill-management.js';
 import {
   buildSessionAgentsStatus,
-  buildSessionTasksStatus,
   serializeShellTask,
 } from './session/tasksSnapshot.js';
 import {
@@ -470,7 +480,6 @@ import {
 } from '../i18n/index.js';
 import {
   createLocalWorkflowAncestorTrustProvider,
-  isWorkspaceTrusted,
   loadTrustedFolders,
 } from '../config/trustedFolders.js';
 import { createParentWorkflowAncestorTrustProvider } from './workflow-ancestor-trust.js';
@@ -578,7 +587,6 @@ import {
   LOAD_REPLAY_HIDE_INHERITED_META_KEY,
   LOAD_REPLAY_MAX_BYTES,
   LOAD_REPLAY_MAX_UPDATES,
-  LOAD_REPLAY_META_KEY,
   LOAD_REPLAY_MODE_META_KEY,
   LOAD_REPLAY_PAGE_SIZE_META_KEY,
   LOAD_REPLAY_VERSION,
@@ -597,6 +605,13 @@ import {
   type BridgeConversationDirectoryExpectation,
   type BridgeLoadReplayEnvelope,
 } from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  buildLoadReplayMetaWithStaging,
+  buildSessionTasksStatusForAgent,
+  cleanupStagedReplayFile,
+  parseSessionTranscriptParams,
+  resolveTrustedSameHostStaging,
+} from './session/same-host-replay-staging.js';
 import {
   beginAcpBootstrapConfigProfiling,
   buildAndFreezeAcpStartupProfile,
@@ -1211,13 +1226,23 @@ function loadRestoreOptions(
   params: LoadSessionRequest,
 ): SelectiveSessionRestoreOptions {
   const hideInheritedHistory = shouldHideInheritedHistory(params);
-  if (!isBulkLoadReplayRequest(params)) {
-    return { replay: { kind: 'all', hideInheritedHistory } };
-  }
-  const limit = getLoadReplayPageSize(params);
-  return limit === undefined
-    ? { replay: { kind: 'all', hideInheritedHistory } }
-    : { replay: { kind: 'recent', limit, hideInheritedHistory } };
+  const limit = isBulkLoadReplayRequest(params)
+    ? getLoadReplayPageSize(params)
+    : undefined;
+  const options = {
+    replay:
+      limit === undefined
+        ? ({ kind: 'all', hideInheritedHistory } as const)
+        : ({ kind: 'recent', limit, hideInheritedHistory } as const),
+  };
+  const meta = isObjectRecord(params._meta) ? params._meta : undefined;
+  const promptReconciliation = meta?.[SESSION_PROMPT_RECONCILIATION_META_KEY];
+  return {
+    ...options,
+    ...(isSessionPromptReconciliationTarget(promptReconciliation)
+      ? { promptReconciliation }
+      : {}),
+  };
 }
 
 const RESUME_RESTORE_OPTIONS: SelectiveSessionRestoreOptions = {
@@ -1720,6 +1745,7 @@ type QwenHookConfig = {
   env?: Record<string, string>;
   async?: boolean;
   once?: boolean;
+  if?: string;
   statusMessage?: string;
   shell?: 'bash' | 'powershell';
 };
@@ -2812,6 +2838,7 @@ function normalizeHookConfig(
     config.allowedEnvVars = normalizeStringArray(input['allowedEnvVars']);
     if (typeof input['once'] === 'boolean') config.once = input['once'];
   }
+  if (typeof input['if'] === 'string' && input['if']) config.if = input['if'];
   const timeout = normalizeOptionalNumber(input['timeout']);
   if (timeout !== undefined) config.timeout = timeout;
   for (const key of ['name', 'description', 'statusMessage'] as const) {
@@ -5645,6 +5672,7 @@ class QwenAgent implements Agent {
       registerSession({
         sessionId,
         cwd: config.getTargetDir(),
+        projectRoot: config.storage?.getProjectRoot?.(),
         qwenVersion: config.getCliVersion() ?? null,
         // What spawned this process, as far as it can tell: the daemon
         // marks the children it starts, and anything else running
@@ -6684,13 +6712,24 @@ class QwenAgent implements Agent {
               renderGoalUpdates(),
               maxReplayBytes,
             );
+            const stagedReplay = await buildLoadReplayMetaWithStaging(
+              envelope,
+              resolveTrustedSameHostStaging(
+                this.isTrustedManagedParent(),
+                this.clientCapabilities?._meta,
+              ),
+              debugLogger,
+            );
             const loadResponse = withRestoreHint(liveSession, {
               ...response,
-              _meta: {
-                [LOAD_REPLAY_META_KEY]: envelope,
-              },
+              _meta: stagedReplay.meta,
             });
-            assertLoadResponseFitsFrame(sessionId, loadResponse);
+            try {
+              assertLoadResponseFitsFrame(sessionId, loadResponse);
+            } catch (error) {
+              await cleanupStagedReplayFile(stagedReplay.stagedFilePath);
+              throw error;
+            }
             return loadResponse;
           },
         );
@@ -6777,6 +6816,8 @@ class QwenAgent implements Agent {
           projection.replay?.goalRecoverySourceUuid;
       const bulkReplay = isBulkLoadReplayRequest(params);
       let replayEnvelope: BridgeLoadReplayEnvelope | undefined;
+      let replayMeta: Record<string, unknown> | undefined;
+      let stagedReplayFilePath: string | undefined;
       const replayUsage = createReplayCumulativeUsage();
       let recoveredGoalPublicationKey: string | undefined;
       let suppressedRecoveredGoalId: string | undefined;
@@ -6794,10 +6835,16 @@ class QwenAgent implements Agent {
             ...(projection?.runtime.artifactSnapshot
               ? { artifactSnapshot: projection.runtime.artifactSnapshot }
               : {}),
-            ...(replayEnvelope
+            ...(replayMeta || projection?.promptReconciliation
               ? {
                   _meta: {
-                    [LOAD_REPLAY_META_KEY]: replayEnvelope,
+                    ...replayMeta,
+                    ...(projection?.promptReconciliation
+                      ? {
+                          [SESSION_PROMPT_RECONCILIATION_META_KEY]:
+                            projection.promptReconciliation,
+                        }
+                      : {}),
                   },
                 }
               : {}),
@@ -6929,6 +6976,18 @@ class QwenAgent implements Agent {
                 // the subscription does not publish the same state twice.
                 if (!appended) streamGoalUpdates = rendered.updates;
               }
+              if (replayEnvelope) {
+                const staged = await buildLoadReplayMetaWithStaging(
+                  replayEnvelope,
+                  resolveTrustedSameHostStaging(
+                    this.isTrustedManagedParent(),
+                    this.clientCapabilities?._meta,
+                  ),
+                  debugLogger,
+                );
+                replayMeta = staged.meta;
+                stagedReplayFilePath = staged.stagedFilePath;
+              }
             },
             beforeSessionPublish: () => {
               response = buildResponse();
@@ -7012,6 +7071,7 @@ class QwenAgent implements Agent {
         return this.cleanupAfterRequestFailure(
           error,
           async () => {
+            await cleanupStagedReplayFile(stagedReplayFilePath);
             if (
               this.sessions
                 .get(normalizeSessionIdForLookup(config.getSessionId()))
@@ -8152,9 +8212,10 @@ class QwenAgent implements Agent {
     >;
     const mergedSettings = settings.merged as Record<string, unknown>;
 
+    let extensionManager: ExtensionManager;
     let extensions: ReturnType<ExtensionManager['getLoadedExtensions']> = [];
     try {
-      const extensionManager = new ExtensionManager({
+      extensionManager = new ExtensionManager({
         workspaceDir: cwd,
         isWorkspaceTrusted: settings.isTrusted,
         locale: getCurrentLanguage(),
@@ -8170,16 +8231,13 @@ class QwenAgent implements Agent {
 
     const extensionEntries = await Promise.all(
       extensions.map(async (extension) => {
-        const userEnv = await getScopedEnvContents(
-          extension.config,
-          extension.id,
-          ExtensionSettingScope.USER,
-        );
-        const workspaceEnv = await getScopedEnvContents(
-          extension.config,
-          extension.id,
-          ExtensionSettingScope.WORKSPACE,
-        );
+        const { config, id } = extension;
+        const pathOptions =
+          extensionManager.getExtensionSettingsPathOptions(extension);
+        const readEnv = (scope: ExtensionSettingScope) =>
+          getScopedEnvContents(config, id, scope, pathOptions);
+        const userEnv = await readEnv(ExtensionSettingScope.USER);
+        const workspaceEnv = await readEnv(ExtensionSettingScope.WORKSPACE);
         const settingDefs = extension.settings ?? [];
         return {
           id: extension.id,
@@ -8646,7 +8704,11 @@ class QwenAgent implements Agent {
               configOrigin === 'user_settings' ||
               configOrigin === 'workspace_settings';
             if (server && typeof server === 'object') {
-              const candidate = server as {
+              const candidate = getDisplayMcpServerConfig(
+                config,
+                name,
+                server,
+              ) as {
                 command?: unknown;
                 args?: unknown;
                 httpUrl?: unknown;
@@ -9261,12 +9323,21 @@ class QwenAgent implements Agent {
 
   private buildWorkspaceProvidersStatus(
     config: Config,
+    workspaceModelPreferences: boolean,
   ): ServeWorkspaceProvidersStatus {
     try {
       const workspaceCwd = liveWorkspaceCwd(config);
       // Sole caller passes the daemon-level config, so both coordinates would
       // be the same directory: the guard could never take its foreign branch.
       const settings = loadSettingsCached(workspaceCwd);
+      const preferences =
+        workspaceModelPreferences &&
+        settings.isTrusted &&
+        this.isTrustedManagedParent() &&
+        !this.conversationsRuntimeProvenance &&
+        this.hostExecutionEngine !== 'managed'
+          ? settings.merged.model?.preferences
+          : undefined;
       const currentAuthType = config.getAuthType?.();
       const activeRuntimeSnapshot = config.getActiveRuntimeModelSnapshot?.();
       const currentModelId = activeRuntimeSnapshot
@@ -9345,6 +9416,16 @@ class QwenAgent implements Agent {
           reasoningSnapshot,
           reasoningRouteBaseUrl: model.registryBaseUrl ?? null,
         };
+        const savedReasoning =
+          model.authType === AuthType.QWEN_SUBSCRIPTION && !model.visionOnly
+            ? preferences?.[
+                getModelPreferenceKey(
+                  authType,
+                  model.id,
+                  QWEN_SUBSCRIPTION_BASE_URL,
+                )
+              ]?.reasoning
+            : undefined;
         const configOptions = model.isRuntimeModel
           ? undefined
           : buildModelReasoningRoutePreview(
@@ -9352,7 +9433,7 @@ class QwenAgent implements Agent {
               resolveReasoningForModel(undefined, generation),
               settings.merged.model?.reasoningEffort,
               modelId.startsWith(ACP_ROUTE_ID_PREFIX),
-              undefined,
+              savedReasoning,
               model.thinkingStrength,
             );
         const providerModel: ServeWorkspaceProviderModel = {
@@ -9989,16 +10070,21 @@ class QwenAgent implements Agent {
   private async buildSessionTasksStatus(
     sessionId: string,
     includeWorkflows = false,
+    includeWorkflowHistory = true,
   ): Promise<ServeSessionTasksStatus> {
     const session = this.sessionOrThrow(sessionId);
-    if (includeWorkflows) await this.recoverInterruptedWorkflows(session);
-    return buildSessionTasksStatus(
+    return buildSessionTasksStatusForAgent({
       sessionId,
-      session.getConfig(),
-      Date.now(),
-      includeWorkflows ? await session.refreshWorkflowHistory() : [],
-      { includeWorkflows },
-    );
+      config: session.getConfig(),
+      includeWorkflows,
+      includeWorkflowHistory,
+      recoverInterruptedWorkflows: () =>
+        this.recoverInterruptedWorkflows(session),
+      refreshWorkflowHistory: () => session.refreshWorkflowHistory(),
+      getUnpersistedWorkflowHistory: () =>
+        session.getUnpersistedWorkflowHistory(),
+      getDeletedWorkflowRunIds: () => session.getDeletedWorkflowRunIds(),
+    });
   }
 
   private async recoverInterruptedWorkflows(session: Session): Promise<void> {
@@ -11193,6 +11279,7 @@ class QwenAgent implements Agent {
       case SERVE_STATUS_EXT_METHODS.workspaceProviders:
         return this.buildWorkspaceProvidersStatus(
           this.config,
+          params['workspaceModelPreferences'] === true,
         ) as unknown as Record<string, unknown>;
       case SERVE_STATUS_EXT_METHODS.workspacePreflight:
         return (await this.buildAcpPreflightCells(
@@ -11300,6 +11387,7 @@ class QwenAgent implements Agent {
           sessionId,
           params['includeWorkflows'] === true &&
             this.canUseWorkflowControls(session.getConfig()),
+          params['includeWorkflowHistory'] !== false,
         )) as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.sessionTaskRuntime: {
@@ -11400,116 +11488,26 @@ class QwenAgent implements Agent {
         )) as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.sessionTranscript: {
-        const sessionId = params['sessionId'];
-        if (typeof sessionId !== 'string' || !SESSION_ID_RE.test(sessionId)) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid or missing sessionId',
-          );
-        }
-        const rawCursor = params['cursor'];
-        if (rawCursor !== undefined && typeof rawCursor !== 'string') {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid transcript cursor',
-          );
-        }
-        const rawAtRecordId = params['atRecordId'];
-        if (
-          rawAtRecordId !== undefined &&
-          (typeof rawAtRecordId !== 'string' || rawAtRecordId.length === 0)
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid transcript turn anchor',
-          );
-        }
-        const rawSnapshot = params['snapshot'];
-        if (
-          rawSnapshot !== undefined &&
-          (typeof rawSnapshot !== 'string' || rawSnapshot.length === 0)
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid transcript snapshot',
-          );
-        }
-        const rawBeforeRecordId = params['beforeRecordId'];
-        if (
-          rawBeforeRecordId !== undefined &&
-          (typeof rawBeforeRecordId !== 'string' ||
-            rawBeforeRecordId.length === 0)
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid transcript record boundary',
-          );
-        }
-        if (
-          rawCursor !== undefined &&
-          (rawBeforeRecordId !== undefined ||
-            rawAtRecordId !== undefined ||
-            rawSnapshot !== undefined)
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Transcript cursor and record boundary are mutually exclusive',
-          );
-        }
-        const rawDirection = params['direction'];
-        if (rawDirection !== undefined && rawDirection !== 'backward') {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid transcript direction',
-          );
-        }
-        if (rawCursor !== undefined && rawDirection !== undefined) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Transcript cursor and direction are mutually exclusive',
-          );
-        }
-        if (rawBeforeRecordId !== undefined && rawDirection !== undefined) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Transcript record boundary and direction are mutually exclusive',
-          );
-        }
-        if (
-          rawAtRecordId !== undefined &&
-          (rawBeforeRecordId !== undefined ||
-            rawDirection !== undefined ||
-            rawSnapshot === undefined)
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Transcript turn anchor requires its snapshot and no other anchor',
-          );
-        }
-        if (
-          rawSnapshot !== undefined &&
-          rawAtRecordId === undefined &&
-          rawBeforeRecordId === undefined
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Transcript snapshot requires a record anchor',
-          );
-        }
-        const rawLimit = params['limit'];
-        if (
-          rawLimit !== undefined &&
-          (!Number.isSafeInteger(rawLimit) ||
-            (rawLimit as number) < 1 ||
-            (rawLimit as number) > SESSION_TRANSCRIPT_MAX_LIMIT)
-        ) {
-          throw RequestError.invalidParams(
-            undefined,
-            'Invalid transcript limit',
-          );
-        }
+        const {
+          sessionId,
+          cursor: rawCursor,
+          atRecordId: rawAtRecordId,
+          snapshot: rawSnapshot,
+          beforeRecordId: rawBeforeRecordId,
+          direction: rawDirection,
+          limit: rawLimit,
+          flushOnly: rawFlushOnly,
+        } = parseSessionTranscriptParams(params, SESSION_ID_RE);
 
         try {
+          if (rawFlushOnly) {
+            await this.sessions
+              .get(sessionId)
+              ?.getConfig()
+              .getChatRecordingService()
+              ?.flush();
+            return { v: 1, sessionId, events: [], hasMore: false };
+          }
           const readTranscriptPage = async (settings: LoadedSettings) => {
             if (rawDirection === 'backward') {
               await this.sessions
@@ -13960,6 +13958,10 @@ class QwenAgent implements Agent {
             );
           }
           const relativeTarget = path.relative(canonicalRoot, canonicalPath);
+          // The shared escape test keeps this gate consistent with the other
+          // containment sites. Conversation directories are system-named
+          // `conversation-<sha256 hex>`; the escape test also covers the generic
+          // managed-relocation branch, which admits any owner-only direct child.
           if (
             !isOwnerOnlyDirectory(targetBefore) ||
             !isOwnerOnlyDirectory(targetAfter) ||
@@ -13974,8 +13976,7 @@ class QwenAgent implements Agent {
                   conversationDirectoryExpectation.child,
                 ))) ||
             relativeTarget.length === 0 ||
-            relativeTarget.startsWith('..') ||
-            path.isAbsolute(relativeTarget) ||
+            !isContainedRelative(relativeTarget) ||
             relativeTarget.includes(path.sep)
           ) {
             if (conversationDirectoryExpectation !== undefined) {
@@ -14030,7 +14031,7 @@ class QwenAgent implements Agent {
           const contained = containmentRoots.some((root: unknown) => {
             if (typeof root !== 'string') return false;
             const rel = path.relative(root, canonicalPath);
-            return !rel.startsWith('..') && !path.isAbsolute(rel);
+            return isContainedRelative(rel);
           });
           if (!contained) {
             if (conversationDirectoryExpectation !== undefined) {
@@ -16538,8 +16539,7 @@ class QwenAgent implements Agent {
         const settings = loadRequestSettings(settingsCwd);
         const extensionManager = new ExtensionManager({
           workspaceDir: settingsCwd,
-          isWorkspaceTrusted:
-            isWorkspaceTrusted(settings.merged).isTrusted ?? true,
+          isWorkspaceTrusted: settings.isTrusted,
           locale: getCurrentLanguage(),
         });
         await extensionManager.refreshCache();
@@ -16553,12 +16553,22 @@ class QwenAgent implements Agent {
           toSettingsScope(params['scope']) === SettingScope.Workspace
             ? ExtensionSettingScope.WORKSPACE
             : ExtensionSettingScope.USER;
+        if (
+          extScope === ExtensionSettingScope.WORKSPACE &&
+          !settings.isTrusted
+        ) {
+          throw RequestError.invalidParams(
+            undefined,
+            'Workspace is not trusted for workspace extension settings',
+          );
+        }
         await updateSetting(
           extension.config,
           extension.id,
           settingKey,
           async () => value,
           extScope,
+          extensionManager.getExtensionSettingsPathOptions(extension),
         );
         // Unlike the sibling core-setting handlers, this persists through
         // `updateSetting` (extension settings store), not `settings.setValue`,
@@ -18544,7 +18554,10 @@ class QwenAgent implements Agent {
 
   private setupFileSystem(config: Config): void {
     if (!this.clientCapabilities?.fs) return;
-
+    const writeStaging = resolveTrustedSameHostStaging(
+      this.isTrustedManagedParent(),
+      this.clientCapabilities._meta,
+    );
     const acpFileSystemService = new AcpFileSystemService(
       this.connection,
       config.getSessionId(),
@@ -18556,6 +18569,7 @@ class QwenAgent implements Agent {
             config.getSessionRuntimeBaseDir(),
             () => buildAcpLocalReadRoots(config),
           ),
+        ...(writeStaging ? { writeStaging } : {}),
       },
     );
     config.setFileSystemService(acpFileSystemService);

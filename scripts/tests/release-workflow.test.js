@@ -463,6 +463,7 @@ describe('release workflow', () => {
       'integration_none',
       'integration_docker',
       'build_release',
+      'reconcile_failure',
     ]);
     for (const [id, job] of checkoutJobs) {
       const restoreIndex = job.steps.findIndex(
@@ -536,11 +537,16 @@ describe('release workflow', () => {
     // on an instance with headroom. Jobs without a checkout are exempt: the
     // gate rides a checkout, and the only such pool-routed job (quality) is
     // a workspace-free three-second aggregation with nothing heavy to lose.
+    // reconcile_failure also stays exempt: it checks out only the release
+    // scripts and does no post-checkout disk work, so it carries no disk
+    // floor gate step of its own.
+    const GATE_EXEMPT = new Set(['reconcile_failure']);
     const isPoolRouted = (job) =>
       /ecs-qwen-(?:hk4-host|release-host)/.test(String(job['runs-on'] ?? ''));
     const gated = [];
     for (const [id, job] of Object.entries(releaseYaml.jobs)) {
       if (!isPoolRouted(job)) continue;
+      if (GATE_EXEMPT.has(id)) continue;
       if (
         !(job.steps ?? []).some((step) =>
           String(step.uses ?? '').includes('actions/checkout'),
@@ -1861,6 +1867,8 @@ describe('release workflow', () => {
     const job = releaseYaml.jobs.reconcile_failure;
     // notify_failure is skipped the moment a re-run passes, so the close path
     // has to be a sibling gated on success rather than a step inside it.
+    expect(job['runs-on']).toContain('ecs-qwen-hk4-host');
+    expect(job['runs-on']).toContain('ubuntu-latest');
     expect(job.if).toContain('always()');
     expect(job.if).toContain("needs.publish.result == 'success'");
     expect(job.if).toContain("github.event.inputs.dry_run != 'true'");
@@ -1884,6 +1892,20 @@ describe('release workflow', () => {
     );
     // A reconciliation failure must never turn a shipped release red.
     expect(step['continue-on-error']).toBe(true);
+    // The preflight can fail on a saturated pool instance; the close step
+    // (and the script checkout it depends on) must still run so a stale
+    // release-failure issue is not stranded (#15705). It must not, however,
+    // run against a failed trusted checkout: the script it executes lives in
+    // the path that checkout populates, so the close step gates on checkout
+    // success rather than running unconditionally.
+    expect(step.if).toBe(
+      "${{ always() && steps.scripts.outcome == 'success' }}",
+    );
+    const checkoutStep = job.steps.find(
+      (entry) => entry.name === 'Checkout release workflow scripts',
+    );
+    expect(checkoutStep.id).toBe('scripts');
+    expect(checkoutStep.if).toBe('${{ always() }}');
   });
 
   it.skipIf(process.platform === 'win32')(
@@ -2106,6 +2128,115 @@ describe('release workflow', () => {
     },
   );
 
+  it.skipIf(process.platform === 'win32')(
+    'clamps a malformed label-release-prs concurrency knob instead of disabling the throttle',
+    () => {
+      const directory = mkdtempSync(join(tmpdir(), 'release-label-prs-'));
+      const bin = join(directory, 'bin');
+      const ghLog = join(directory, 'gh-calls');
+      const ghLock = join(directory, 'gh-lock');
+      const ghInFlight = join(directory, 'gh-inflight');
+      const ghMax = join(directory, 'gh-max');
+      const classify = join(
+        directory,
+        '.release-workflow',
+        '.github',
+        'scripts',
+        'classify-release-notes.mjs',
+      );
+      mkdirSync(bin);
+      mkdirSync(dirname(classify), { recursive: true });
+      writeFileSync(ghInFlight, '0');
+      writeFileSync(ghMax, '0');
+      writeFileSync(
+        classify,
+        'process.stdin.resume(); process.stdin.on("end", () => process.exit(0));\n',
+      );
+      writeFileSync(
+        join(bin, 'gh'),
+        '#!/bin/sh\n' +
+          'printf "%s\\n" "$*" >> "$GH_CALL_LOG"\n' +
+          'if [ "$1" = label ] && [ "$2" = create ]; then exit 0; fi\n' +
+          'while ! mkdir "$GH_LOCK" 2>/dev/null; do :; done\n' +
+          'cur=$(cat "$GH_INFLIGHT"); cur=$((cur + 1)); printf "%s\\n" "$cur" > "$GH_INFLIGHT"\n' +
+          'max=$(cat "$GH_MAX"); [ "$cur" -gt "$max" ] && printf "%s\\n" "$cur" > "$GH_MAX"\n' +
+          'rmdir "$GH_LOCK"\n' +
+          'sleep 0.05\n' +
+          'while ! mkdir "$GH_LOCK" 2>/dev/null; do :; done\n' +
+          'cur=$(cat "$GH_INFLIGHT"); cur=$((cur - 1)); printf "%s\\n" "$cur" > "$GH_INFLIGHT"\n' +
+          'rmdir "$GH_LOCK"\n' +
+          'exit 0\n',
+        { mode: 0o755 },
+      );
+      // Enough real commits for the loop to attempt fan-out past the default.
+      spawnSync('git', ['init', '-q'], { cwd: directory });
+      spawnSync(
+        'git',
+        [
+          '-c',
+          'user.email=a@b.c',
+          '-c',
+          'user.name=t',
+          'commit',
+          '--allow-empty',
+          '-q',
+          '-m',
+          'seed',
+        ],
+        { cwd: directory },
+      );
+      spawnSync('git', ['tag', 'PREVIOUS_RELEASE_TAG'], { cwd: directory });
+      for (let i = 0; i < 20; i++) {
+        spawnSync(
+          'git',
+          [
+            '-c',
+            'user.email=a@b.c',
+            '-c',
+            'user.name=t',
+            'commit',
+            '--allow-empty',
+            '-q',
+            '-m',
+            `c${i}`,
+          ],
+          { cwd: directory },
+        );
+      }
+      try {
+        const result = spawnSync(
+          'bash',
+          [releaseStepScriptAbsolutePath, 'label-release-prs'],
+          {
+            cwd: directory,
+            encoding: 'utf8',
+            env: {
+              ...process.env,
+              PATH: `${bin}:${process.env.PATH}`,
+              GH_CALL_LOG: ghLog,
+              GH_LOCK: ghLock,
+              GH_INFLIGHT: ghInFlight,
+              GH_MAX: ghMax,
+              GITHUB_REPOSITORY: 'QwenLM/qwen-code',
+              RUNNER_TEMP: directory,
+              PREVIOUS_RELEASE_TAG: 'PREVIOUS_RELEASE_TAG',
+              LABEL_RELEASE_PRS_CONCURRENCY: '08',
+            },
+          },
+        );
+        expect(result.status, result.stderr).toBe(0);
+        const calls = readFileSync(ghLog, 'utf8');
+        expect(calls).toContain('label create');
+        // 20 commits each spawn a pulls lookup; the malformed octal must
+        // clamp back to 8 rather than erroring the arithmetic and skipping
+        // every wait, which would let all 20 run in flight at once.
+        expect(Number(readFileSync(ghMax, 'utf8'))).toBeLessThanOrEqual(8);
+      } finally {
+        rmSync(directory, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('pins validation and publishing to the commit resolved by prepare', () => {
     expect(releaseYaml.jobs.prepare.outputs.release_sha).toBe(
       '${{ steps.source.outputs.release_sha }}',
@@ -2161,13 +2292,15 @@ describe('release workflow', () => {
   });
 
   it('downloads and unpacks the build artifact in every consumer job', () => {
-    // The build-once contract has one producer and three consumers; the
+    // The build-once contract has one producer and five consumers; the
     // upload pin alone leaves a consumer free to drop the download/unpack
     // and silently test a checkout without build outputs.
     for (const id of [
       'quality_typecheck',
       'workspace_tests',
       'quality_scripts',
+      'integration_none',
+      'integration_docker',
     ]) {
       const steps = releaseYaml.jobs[id].steps;
       // The download only waits for the upload when the needs edge
@@ -2219,15 +2352,17 @@ describe('release workflow', () => {
   });
 
   it('keeps the dist producer ahead of the pack step', () => {
-    // Pack hardcodes the repo-root `dist`, which only exists as a side
-    // effect of check:serve-fast-path-bundle (the check runs the esbuild
-    // bundle with outdir dist; scripts/build.js never writes it). The
-    // dependency must stay documented and ordered: moving the check after
-    // Pack, or dropping it, leaves tar without the bundle outputs.
+    // Pack hardcodes the repo-root `dist`, which is produced by the bundle step
+    // inside Check Serve Fast Path Bundle (scripts/build.js never writes root
+    // dist). Build Project must run once ahead of it so the check reuses the
+    // full workspace build instead of running a duplicate --cli-only build, and
+    // Pack must stay after it so tar receives the bundle outputs.
     const names = releaseYaml.jobs.quality_build.steps.map((step) => step.name);
+    const build = names.indexOf('Build Project');
     const producer = names.indexOf('Check Serve Fast Path Bundle');
     const pack = names.indexOf('Pack Build Outputs');
-    expect(producer).toBeGreaterThanOrEqual(0);
+    expect(build).toBeGreaterThanOrEqual(0);
+    expect(producer).toBeGreaterThan(build);
     expect(pack).toBeGreaterThan(producer);
     expect(workflow).toContain(
       '# This materializes the repo-root dist packed below.',
@@ -6033,6 +6168,27 @@ describe('release lane runner routing', () => {
       'npm run build:sandbox -- -s ${prebuilt_args[@]+"${prebuilt_args[@]}"} --no-prune -i "$sandbox_image" 7>&- 8>&- 9>&-',
     );
   });
+  it('reuses quality_build outputs in integration jobs instead of rebuilding workspaces', () => {
+    for (const id of ['integration_none', 'integration_docker']) {
+      const job = releaseYaml.jobs[id];
+      expect(job.needs, id).toEqual(['prepare', 'quality_build']);
+      const steps = job.steps ?? [];
+      const downloadIndex = steps.findIndex(
+        (step) => step.name === 'Download Build Outputs',
+      );
+      const unpackIndex = steps.findIndex(
+        (step) => step.name === 'Unpack Build Outputs',
+      );
+      const bundleIndex = steps.findIndex(
+        (step) => step.name === 'Build Bundle',
+      );
+      expect(downloadIndex, id).toBeGreaterThan(0);
+      expect(unpackIndex, id).toBe(downloadIndex + 1);
+      expect(bundleIndex, id).toBeGreaterThan(unpackIndex);
+      expect(steps[bundleIndex].run, id).toBe('npm run bundle');
+    }
+  });
+
   it('passes the runner environment to integration test configuration', () => {
     for (const [name, expectedSteps] of [
       ['integration_none', 1],
@@ -6144,7 +6300,9 @@ describe('release artifact handoff', () => {
     {
       name: 'failed tests',
       quality: 'failure',
-      expectedBuild: false,
+      // build_release runs in parallel with validation once audio prebuilds
+      // are ready; publish still blocks on failed tests.
+      expectedBuild: true,
       expectedPublish: false,
     },
     {
@@ -6213,6 +6371,10 @@ describe('release artifact handoff', () => {
   });
 
   it('skips hosted builds only after importing a successful same-run handoff', () => {
+    expect(releaseYaml.jobs.build_release.needs).toEqual([
+      'prepare',
+      'audio_capture_prebuilds',
+    ]);
     const publish = releaseYaml.jobs.publish;
     expect(publish.needs).toContain('build_release');
     expect(

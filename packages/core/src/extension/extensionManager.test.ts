@@ -36,6 +36,10 @@ import type {
 import { ExtensionStore } from './extension-store.js';
 import { ExtensionPreferencesStore } from './extensionPreferences.js';
 import {
+  readWorkspaceExtensionsManifest,
+  writeWorkspaceExtensionsManifest,
+} from './workspace-extension-manifest.js';
+import {
   AGENT_PLUGIN_MCP_SCHEMA,
   AGENT_PLUGIN_SCHEMA,
 } from './agent-plugins-v1/index.js';
@@ -160,6 +164,9 @@ type Writer = (destination: string) => unknown;
 type Consent = (options?: unknown) => Promise<void>;
 type LoaderInternals = {
   loadExtensionsFromExtensionsDir: (...args: unknown[]) => Promise<unknown>;
+  loadExtensionsFromVersionsDir: (
+    ...args: unknown[]
+  ) => Promise<Array<{ id: string } | null>>;
 };
 
 /** Writes each file (strings as-is, anything else as JSON) under `root`. */
@@ -1332,26 +1339,33 @@ describe('extension tests', () => {
       expect(fs.existsSync(installed.path)).toBe(false);
     });
 
-    it('commits workspace initial activation with the installed artifact', async () => {
+    it('installs a primary artifact when only workspace activation is requested', async () => {
       const archivePath = archive('workspace-ext.zip', 'workspace-ext');
       const { manager } = await ready();
 
-      const extension = await manager.installExtension(
-        { type: 'local', source: archivePath },
-        () => Promise.resolve(),
-        undefined,
-        tempWorkspaceDir,
-        undefined,
-        { scope: 'workspace', workspacePath: tempWorkspaceDir },
-      );
+      const prepared = await prepare(manager, archivePath, {
+        cwd: tempWorkspaceDir,
+        initialActivation: {
+          scope: 'workspace',
+          workspacePath: tempWorkspaceDir,
+        },
+      });
+      const { extension } = await manager.commitPreparedExtension(prepared);
 
+      expect(extension?.installDir).toBe(
+        path.join(userExtensionsDir, 'workspace-ext'),
+      );
+      expect(extension?.versionSlot).toBeUndefined();
       await expect(
-        manager.getExtensionActivation(extension.id, tempWorkspaceDir),
+        manager.getExtensionActivation(prepared.identity.id, tempWorkspaceDir),
       ).resolves.toMatchObject({
         default: 'disabled',
         workspace: 'enabled',
         effective: 'enabled',
       });
+      await expect(
+        manager.getExtensionActivation(prepared.identity.id, tempHomeDir),
+      ).resolves.toMatchObject({ effective: 'disabled' });
     });
 
     it('prepares without mutating the store and commits exactly once', async () => {
@@ -1376,6 +1390,39 @@ describe('extension tests', () => {
       await manager.disposePreparedExtension(prepared);
       await manager.disposePreparedExtension(prepared);
       expect(events).toEqual(lifecycle('installExtension'));
+    });
+
+    it('reports the post-adoption store generation for a workspace declaration install', async () => {
+      mockDownloadFromNpmRegistry.mockImplementation(
+        writesTo(extracted('declared-extension', '1.0.0'), {
+          version: '1.0.0',
+          type: 'npm',
+        }),
+      );
+      const { manager } = await ready();
+
+      const prepared = await prepare(
+        manager,
+        { type: 'npm', source: 'declared-extension' },
+        {
+          initialActivation: {
+            scope: 'workspace',
+            workspacePath: tempWorkspaceDir,
+            versioned: true,
+            declarationOwned: true,
+          },
+        },
+      );
+      const committed = await manager.commitPreparedExtension(prepared);
+
+      const authoritative = await manager.getExtensionStoreSnapshot();
+      const policy = authoritative.extensions[committed.identity.id];
+      expect(committed.generation).toBe(authoritative.generation);
+      expect(policy?.declarationOwned).toBe(true);
+      expect(
+        policy?.workspaceOverrides[fs.realpathSync.native(tempWorkspaceDir)],
+      ).toBeUndefined();
+      await manager.disposePreparedExtension(prepared);
     });
 
     it('reads an uploaded archive from a local path without persisting that path', async () => {
@@ -2149,6 +2196,22 @@ describe('extension tests', () => {
       await manager.uninstallExtension('my-extension', false);
 
       expect(events).toEqual(lifecycle('uninstallExtension'));
+    });
+
+    it('uninstalls by the source path the CLI documents', async () => {
+      const { manager } = await readyInstalled();
+
+      await expect(
+        manager.uninstallExtension(tempWorkspaceDir, false),
+      ).resolves.toBeDefined();
+    });
+
+    it('uninstalls by a differently cased name', async () => {
+      const { manager } = await readyInstalled();
+
+      await expect(
+        manager.uninstallExtension('My-Extension', false),
+      ).resolves.toBeDefined();
     });
 
     it('uninstalls a committed extension by id when it cannot be loaded', async () => {
@@ -3022,6 +3085,38 @@ describe('extension tests', () => {
       expect(extensions[0].name).toBe('ext2');
     });
 
+    it('loads versioned extension slots in bounded batches', async () => {
+      const manager = createExtensionManager();
+      let active = 0;
+      let maximumActive = 0;
+      let completed = 0;
+      vi.spyOn(manager, 'loadExtension').mockImplementation(async (context) => {
+        active++;
+        maximumActive = Math.max(maximumActive, active);
+        await new Promise((resolve) => setTimeout(resolve, 5));
+        active--;
+        completed++;
+        return { id: context.extensionDir } as Awaited<
+          ReturnType<ExtensionManager['loadExtension']>
+        >;
+      });
+      const versionsDir = path.join(tempHomeDir, 'extension-versions', 'demo');
+      for (let index = 0; index < 9; index++) {
+        fs.mkdirSync(path.join(versionsDir, `slot-${index}`), {
+          recursive: true,
+        });
+      }
+      const internals = manager as unknown as LoaderInternals;
+      const loaded = await internals.loadExtensionsFromVersionsDir(
+        path.dirname(versionsDir),
+        tempHomeDir,
+      );
+      expect(completed).toBe(9);
+      expect(loaded).toHaveLength(9);
+      expect(maximumActive).toBeGreaterThan(1);
+      expect(maximumActive).toBeLessThanOrEqual(4);
+    });
+
     it('keeps the previous cache when refreshCache fails before replacement', async () => {
       addExt({ name: 'stable-ext' });
       const { manager } = await ready();
@@ -3233,6 +3328,71 @@ describe('extension tests', () => {
         effective: 'enabled',
         source: 'default',
       });
+    });
+
+    it('removes a declared extension on batch inherit instead of disabling it', async () => {
+      const declaredName = 'declared-extension';
+      await writeWorkspaceExtensionsManifest(tempWorkspaceDir, {
+        version: 1,
+        extensions: {
+          [declaredName]: {
+            source: {
+              type: 'npm',
+              source: '@acme/declared-extension',
+              releaseTag: '9.9.9',
+            },
+            versionKey: 'npm:default:declared-extension@9.9.9',
+            enabled: true,
+          },
+        },
+      });
+      const { manager } = await ready();
+
+      const snapshot = await manager.setExtensionWorkspaceActivations(
+        [declaredName],
+        tempWorkspaceDir,
+        'inherit',
+      );
+
+      expect(snapshot.updated).toBe(true);
+      expect(
+        readWorkspaceExtensionsManifest(tempWorkspaceDir).manifest?.extensions[
+          declaredName
+        ],
+      ).toBeUndefined();
+    });
+
+    it('leaves the declaration unchanged when a mixed batch has an invalid store-backed name', async () => {
+      const declaredName = 'declared-extension';
+      await writeWorkspaceExtensionsManifest(tempWorkspaceDir, {
+        version: 1,
+        extensions: {
+          [declaredName]: {
+            source: {
+              type: 'npm',
+              source: '@acme/declared-extension',
+              releaseTag: '9.9.9',
+            },
+            versionKey: 'npm:default:declared-extension@9.9.9',
+            enabled: true,
+          },
+        },
+      });
+      const { manager } = await ready();
+
+      await expect(
+        manager.setExtensionWorkspaceActivations(
+          [declaredName, 'invalid/name'],
+          tempWorkspaceDir,
+          'disabled',
+        ),
+      ).rejects.toThrow(/Invalid extension name/);
+
+      expect(
+        readWorkspaceExtensionsManifest(tempWorkspaceDir).manifest?.extensions[
+          declaredName
+        ],
+      ).toMatchObject({ enabled: true });
     });
 
     it('updates loaded and declared extensions with one generation and refresh', async () => {

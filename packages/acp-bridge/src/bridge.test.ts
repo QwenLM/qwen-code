@@ -6147,6 +6147,7 @@ describe('createAcpSessionBridge', () => {
           sessionId: 'session-1',
           direction: 'backward',
           limit: 1,
+          flushOnly: true,
         },
       },
     ]);
@@ -38658,6 +38659,8 @@ describe('createAcpSessionBridge', () => {
             headSha: 'a'.repeat(40),
             checks: 'failing',
             failingChecks: ['CI / unit'],
+            pendingChecks: ['CI / e2e'],
+            pendingChecksTotal: 2,
             reviewDecision: 'changes_requested',
           },
         },
@@ -38671,6 +38674,8 @@ describe('createAcpSessionBridge', () => {
         headSha: 'a'.repeat(40),
         checks: 'failing',
         failingChecks: ['CI / unit'],
+        pendingChecks: ['CI / e2e'],
+        pendingChecksTotal: 2,
         reviewDecision: 'changes_requested',
       });
 
@@ -38685,6 +38690,8 @@ describe('createAcpSessionBridge', () => {
             headSha: 'a'.repeat(40),
             checks: 'failing',
             failingChecks: ['CI / unit'],
+            pendingChecks: ['CI / e2e'],
+            pendingChecksTotal: 2,
             reviewDecision: 'changes_requested',
           },
         },
@@ -38703,6 +38710,8 @@ describe('createAcpSessionBridge', () => {
             isDraft: true,
             checks: 'failing',
             failingChecks: ['CI / unit'],
+            pendingChecks: ['CI / e2e'],
+            pendingChecksTotal: 2,
             reviewDecision: 'changes_requested',
             mergeStateStatus: 'blocked',
             unresolvedReviewThreads: 2,

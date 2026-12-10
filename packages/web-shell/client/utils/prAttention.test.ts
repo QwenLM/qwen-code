@@ -622,6 +622,8 @@ describe('prAttention', () => {
           mergeStateStatus: 'clean',
           checks: 'failing',
           reviewDecision: 'changes_requested',
+          pendingChecks: ['CI / e2e'],
+          pendingChecksTotal: 3,
           unresolvedReviewThreads: 4,
           unresolvedReviewThreadsTruncated: true,
         },
@@ -633,6 +635,8 @@ describe('prAttention', () => {
         hasPendingCi: false,
         failingChecksCount: 0,
         failingChecks: [],
+        pendingChecksCount: 0,
+        pendingChecks: [],
         isMergeReady: false,
         isBehind: false,
         isMergeBlocked: false,
@@ -1276,6 +1280,38 @@ describe('prAttention', () => {
         ).hasPendingCi,
       ).toBe(false);
     }
+  });
+
+  it('derives pending details independently of a failing aggregate', () => {
+    const mixed = derivePrAttention(
+      's-mixed-checks',
+      pr({
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          checks: 'failing',
+          failingChecks: ['CI / unit'],
+          pendingChecks: ['CI / e2e'],
+          pendingChecksTotal: 3,
+        },
+      }),
+    );
+    expect(mixed.hasFailingCi).toBe(true);
+    expect(mixed.hasPendingCi).toBe(false);
+    expect(mixed.pendingChecks).toEqual(['CI / e2e']);
+    expect(mixed.pendingChecksCount).toBe(3);
+
+    const legacy = derivePrAttention(
+      's-legacy-checks',
+      pr({
+        activity: {
+          observedAt: '2026-12-01T10:00:00Z',
+          checks: 'pending',
+        },
+      }),
+    );
+    expect(legacy.hasPendingCi).toBe(true);
+    expect(legacy.pendingChecksCount).toBe(0);
+    expect(legacy.pendingChecks).toEqual([]);
   });
 
   it('derives isDraft, isMergeReady, isBehind, isMergeBlocked, and unresolved review threads with per-clause guards', () => {

@@ -166,6 +166,64 @@ class HarnessEventIngestTest {
     }
 
     @Test
+    void recordsTextToolAndTerminalEventsInOneWrite() {
+        ManagedAgentStore counted = spy(store);
+        ingest = new HarnessEventIngest(counted, sessions, new HarnessEventProjector(), harness, properties);
+
+        Map<String, Object> toolCall = envelope(2, "session_update", turn.promptId(), Map.of("update", Map.of(
+                "sessionUpdate", "tool_call",
+                "toolCallId", "call-1",
+                "name", "read_file",
+                "status", "in_progress")));
+        IngestReceipt receipt = ingest(0, 4, null, text(1, "before"), toolCall, text(3, "after"), complete(4));
+
+        assertThat(receipt.terminal()).isTrue();
+        assertThat(receipt.cursor()).isEqualTo(4);
+        verify(counted, times(1)).recordHarnessEvents(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyList());
+        verify(harness).observeTerminal(TENANT, sessionId, WRITER, turn.promptId());
+        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().status()).isEqualTo("COMPLETED");
+        assertThat(deltaTexts()).containsExactly("before", "after");
+        List<String> partIds = jdbc.queryForList("SELECT content_part_id FROM ma_public_event WHERE tenant_id = ?"
+                        + " AND session_id = ? AND turn_id = ? AND event_type = 'item.output_text.delta'"
+                        + " ORDER BY sequence_id",
+                String.class, TENANT, sessionId, turn.turnId());
+        assertThat(partIds).hasSize(2);
+        assertThat(partIds.get(0)).isNotEqualTo(partIds.get(1));
+    }
+
+    @Test
+    void recordsTrailingFilteredEnvelopeInTheSameWrite() {
+        ManagedAgentStore counted = spy(store);
+        ingest = new HarnessEventIngest(counted, sessions, new HarnessEventProjector(), harness, properties);
+
+        assertThat(ingest(0, 3, null, text(1, "a"), text(2, "b"), foreign(3)).cursor()).isEqualTo(3);
+
+        verify(counted, times(1)).recordHarnessEvents(anyString(), anyString(), anyString(), anyString(),
+                anyString(), anyList());
+        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().harnessLastEventId()).isEqualTo(3);
+        assertThat(deltaTexts()).containsExactly("a", "b");
+    }
+
+    @Test
+    void cursorOnlyPushSkipsEventStreamUpdate() {
+        Map<String, Object> streamBefore = jdbc.queryForMap(
+                "SELECT last_sequence, gmt_modified FROM ma_event_stream WHERE tenant_id = ? AND session_id = ?"
+                        + " AND stream_kind = 'SESSION' AND stream_id = ''", TENANT, sessionId);
+        jdbc.update("UPDATE ma_event_stream SET gmt_modified = 1 WHERE tenant_id = ? AND session_id = ?"
+                + " AND stream_kind = 'SESSION' AND stream_id = ''", TENANT, sessionId);
+
+        assertThat(ingest(0, 1, null, foreign(1)).cursor()).isEqualTo(1);
+
+        Map<String, Object> streamAfter = jdbc.queryForMap(
+                "SELECT last_sequence, gmt_modified FROM ma_event_stream WHERE tenant_id = ? AND session_id = ?"
+                        + " AND stream_kind = 'SESSION' AND stream_id = ''", TENANT, sessionId);
+        assertThat(streamAfter.get("last_sequence")).isEqualTo(streamBefore.get("last_sequence"));
+        assertThat(((Number) streamAfter.get("gmt_modified")).longValue()).isEqualTo(1L);
+        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().harnessLastEventId()).isEqualTo(1);
+    }
+
+    @Test
     void renewsTheLeaseOnAPushThatOnlyRetracts() {
         jdbc.update("UPDATE ma_session SET harness_boot_id = ? WHERE session_id = ?", WRITER, sessionId);
         ingest(0, 2, null, text(1, "a"), text(2, "b"));
@@ -506,10 +564,53 @@ class HarnessEventIngestTest {
     @Test
     void refusesAnEndMarkerBeforeTheJournalIsDrained() {
         committed.set(5);
-        refused(() -> ingest(0, 1, ManagedSessionStoreModels.INGEST_END_PARKED, text(1, "a")),
-                ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED);
+        assertThatThrownBy(() -> ingest(0, 1, ManagedSessionStoreModels.INGEST_END_PARKED, text(1, "a")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED);
+                    assertThat(error.getDetails()).containsEntry("reason", "journal_behind")
+                            .containsEntry("committedSequence", 5L);
+                });
         assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().dispatchOwner())
                 .isEqualTo(OWNER);
+    }
+
+    @Test
+    void refusesRecoveryBlockedEndMarkerOnCancellingTurnWithTurnStateReason() {
+        committed.set(1);
+        jdbc.update("UPDATE ma_turn SET status = 'CANCELLING' WHERE turn_id = ?", turn.turnId());
+        assertThatThrownBy(() -> ingest(0, 1, ManagedSessionStoreModels.INGEST_END_RECOVERY_BLOCKED, text(1, "a")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getStatus()).isEqualTo(409);
+                    assertThat(error.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED);
+                    assertThat(error.getDetails()).containsEntry("reason", "turn_state_unsupported")
+                            .containsEntry("turnStatus", "CANCELLING");
+                });
+    }
+
+    @Test
+    void refusesAParkEndMarkerWhenTheParkPreconditionsDoNotHold() {
+        committed.set(1);
+        assertThatThrownBy(() -> ingest(0, 1, ManagedSessionStoreModels.INGEST_END_PARKED, text(1, "a")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED);
+                    assertThat(error.getDetails()).containsEntry("reason", "end_marker_not_applicable")
+                            .doesNotContainKey("turnStatus");
+                });
+        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow().dispatchOwner())
+                .isEqualTo(OWNER);
+    }
+
+    @Test
+    void refusesParkEndMarkerOnCancellingTurnWithTurnStateReason() {
+        committed.set(1);
+        jdbc.update("UPDATE ma_turn SET status = 'CANCELLING' WHERE turn_id = ?", turn.turnId());
+        assertThatThrownBy(() -> ingest(0, 1, ManagedSessionStoreModels.INGEST_END_PARKED, text(1, "a")))
+                .isInstanceOfSatisfying(ManagedAgentException.class, error -> {
+                    assertThat(error.getCode()).isEqualTo(ManagedSessionStoreModels.ERROR_INGEST_END_REFUSED);
+                    assertThat(error.getDetails()).containsEntry("reason", "turn_state_unsupported")
+                            .containsEntry("turnStatus", "CANCELLING");
+                });
     }
 
     @Test
