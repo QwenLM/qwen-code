@@ -285,8 +285,18 @@ export interface ExtensionsController {
       waitForTurnDrainMs?: number;
       onRuntimeReconciled?: (
         runtime: WorkspaceRuntime,
-        generation: number,
+        desiredGeneration: number,
+        desiredManifestRevision: string | null,
+        storeGeneration: number,
       ) => void;
+      captureDesiredState?: (
+        runtime: WorkspaceRuntime,
+        generation: number,
+      ) => {
+        desiredGeneration: number;
+        desiredManifestRevision: string | null;
+        storeGeneration: number;
+      };
       assertGenerationOpen?: () => void;
     },
   ): void;
@@ -599,8 +609,18 @@ export function createExtensionsController(
       waitForTurnDrainMs?: number;
       onRuntimeReconciled?: (
         runtime: WorkspaceRuntime,
-        generation: number,
+        desiredGeneration: number,
+        desiredManifestRevision: string | null,
+        storeGeneration: number,
       ) => void;
+      captureDesiredState?: (
+        runtime: WorkspaceRuntime,
+        generation: number,
+      ) => {
+        desiredGeneration: number;
+        desiredManifestRevision: string | null;
+        storeGeneration: number;
+      };
       assertGenerationOpen?: () => void;
     } = {},
   ): void => {
@@ -839,6 +859,19 @@ export function createExtensionsController(
             ? options.refreshRuntimes()
             : options.refreshRuntimes;
         if (refreshTargets) {
+          const generation = committedGeneration;
+          // Capture the desired manifest revision before any refresh runs: a
+          // manifest edited mid-reconciliation must not be certified as the
+          // revision the runtime actually consumed.
+          const desiredStates = refreshTargets.map((runtime) =>
+            options.captureDesiredState
+              ? options.captureDesiredState(runtime, generation)
+              : {
+                  desiredGeneration: generation,
+                  desiredManifestRevision: null,
+                  storeGeneration: generation,
+                },
+          );
           const results = await runReconciliation(
             async () =>
               await Promise.all(
@@ -877,6 +910,7 @@ export function createExtensionsController(
           for (let index = 0; index < results.length; index += 1) {
             const settled = results[index]!;
             const runtime = refreshTargets[index]!;
+            const desired = desiredStates[index]!;
             if (settled.status === 'fulfilled') {
               refreshed += settled.result.refreshed;
               failed += settled.result.failed;
@@ -887,7 +921,12 @@ export function createExtensionsController(
                   error: `${settled.result.failed} session refresh(es) failed`,
                 });
               } else if (options.sessionIds === undefined) {
-                options.onRuntimeReconciled?.(runtime, committedGeneration);
+                options.onRuntimeReconciled?.(
+                  runtime,
+                  desired.desiredGeneration,
+                  desired.desiredManifestRevision,
+                  desired.storeGeneration,
+                );
               }
             } else {
               failed += 1;
