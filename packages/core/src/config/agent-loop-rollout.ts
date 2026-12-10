@@ -157,6 +157,43 @@ export function resolveAgentLoopSwitch(options: {
   return options.surfaceDefault;
 }
 
+export function resolveUnifiedAgentLoop(
+  setting: boolean | undefined,
+  surface: AgentLoopSurface,
+): boolean {
+  if (LEGACY_LOOP_REMOVED.has(surface)) return true;
+  return resolveAgentLoopSwitch({
+    env: process.env['QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP'],
+    setting,
+    surface,
+    surfaceDefault: UNIFIED_SURFACE_DEFAULTS[surface],
+    variable: 'QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP',
+  });
+}
+
+export function resolveEventBusAgentLoop(
+  setting: boolean | undefined,
+  surface: AgentLoopSurface,
+): boolean {
+  return resolveAgentLoopSwitch({
+    env: process.env['QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP'],
+    setting,
+    surface,
+    surfaceDefault: EVENT_BUS_SURFACE_DEFAULTS[surface],
+    variable: 'QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP',
+  });
+}
+
+export function resolveStreamingToolDispatch(
+  setting: boolean | undefined,
+): boolean {
+  const rawEnv =
+    process.env['QWEN_CODE_ENABLE_STREAMING_TOOL_DISPATCH']?.trim();
+  if (rawEnv === '1') return true;
+  if (rawEnv === '0') return false;
+  return setting === true;
+}
+
 /**
  * The loop path a surface resolves to: its own legacy loop, the shared agent
  * loop, or the event-bus kernel. Derived from the same two switches the
