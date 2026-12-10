@@ -131,7 +131,7 @@ PR #19612 在本节所述评审修复落地前即已合并，因此本节由跟�
 
 **摘要输入与二进制重同步。** #19611 已把辅助程序 crate 拆成按命令划分的模块，本 PR 的 Rust 夹具位于 `src/artifacts.rs`。摘要标识的是随仓发布的机器码，故现在对每个 crate 文件取其**生产前缀**——即其尾部 `#[cfg(test)]` 模块之前的全部内容。因此纯测试改动不再移动摘要、也不再动四个二进制；只有生产改动才强制重同步。该剥离是 fail-closed 的：`#[cfg(test)]` 若不是独占列 0、出现第二处、其后不是模块声明、或其模块不是文件尾部项，都会抛错而非静默按全文取哈希。最后一条尤其关键——否则在测试模块**之后**写的生产代码会被截断丢弃，且构建与工作流校验都看不见。
 
-配方现在**只有一处实现**。`scripts/build_session_scan.mjs --print-source-sha256` 打印它，helper 校验工作流与 core 的 helper 解析用例都改为向其索取而非各自再推导；原先存在的两份重复副本已删除——否则剥离逻辑正是会在副本间漂移。元测试钉住该委托关系、纯测试改动摘要不变而生产改动摘要变，以及移除剥离逻辑会让第一条断言变红。
+配方现在**只有一处实现**。`scripts/build_session_scan.mjs --print-source-sha256` 打印它，helper 车道的 parity 脚本（`.github/scripts/verify-session-scan-helper-parity.cjs`，由 #19712 从工作流中抽出）与 core 的 helper 解析用例都改为向其索取而非各自再推导；原先存在的两份重复副本已删除——否则剥离逻辑正是会在副本间漂移。元测试钉住该委托关系、纯测试改动摘要不变而生产改动摘要变，以及移除剥离逻辑会让第一条断言变红。
 
 四个随仓辅助程序均内嵌生产摘要 `ab353f3098f8`。`x64-linux` 与 `riscv64-linux` 在本机用 `cargo` 重建；本机没有 ARM64 主机，故 ARM64 两份取自本分支自己的 `.github/workflows/verify-session-scan-helper.yml` run `48460918259` 的产物（`16360154951` / `16361936709`）。每次重同步都以逐字节比对核验：新 ARM64 blob 与 `main` 的所有差异字节都落在 ELF build-id note、Mach-O `LC_UUID` / `LC_CODE_SIGNATURE` 区域或摘要串内——本次为 `arm64-linux` 82 字节、`arm64-darwin` 142 字节，可执行代码零字节差异。该重同步只在生产 Rust 改动时才需要，落地前摘要车道会判 ARM64 两份过期。
 
