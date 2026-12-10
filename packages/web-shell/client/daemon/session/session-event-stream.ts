@@ -532,25 +532,12 @@ export function isReconnectSuperseded(
  * Owns the whole page-hide teardown wiring for a session provider: the state
  * ref, its commit-phase endpoint publish, and the release listener.
  */
-export function useSessionPageHideTeardown(opts: {
-  sessionRef: { current: DaemonSessionClient | undefined };
-  eventStreamRef: { current: SessionEventStreamHandle | undefined };
-  reconnectAbortRef: { current: AbortController | undefined };
-  pendingSessionLoadRef: { current: PageHidePendingLoad | undefined };
-  adapterOwnedSessions: WeakSet<DaemonSessionClient>;
-  endpoint: SessionEndpoint;
-}): { current: SessionPageHideState } {
+export function useSessionPageHideTeardown(
+  opts: Omit<Parameters<typeof useSessionPageHideRelease>[0], 'teardownRef'>,
+): { current: SessionPageHideState } {
   const teardownRef = useRef<SessionPageHideState>(
     createSessionPageHideState(opts.endpoint.baseUrl, opts.endpoint.token),
   );
-  useSessionPageHideRelease({
-    sessionRef: opts.sessionRef,
-    teardownRef,
-    eventStreamRef: opts.eventStreamRef,
-    reconnectAbortRef: opts.reconnectAbortRef,
-    pendingSessionLoadRef: opts.pendingSessionLoadRef,
-    adapterOwnedSessions: opts.adapterOwnedSessions,
-    endpoint: opts.endpoint,
-  });
+  useSessionPageHideRelease({ ...opts, teardownRef });
   return teardownRef;
 }
