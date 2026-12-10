@@ -34,11 +34,26 @@ export function hookIfProblem(
   if (
     typeof condition !== 'string' ||
     !condition.trim() ||
-    parseRule(condition).invalid
+    !isRule(condition)
   ) {
     return 'invalid';
   }
   return IF_EVENTS.has(eventName) ? undefined : 'event';
+}
+
+// The permission parser reads `Bash)` as a custom tool name and
+// `Bash(git *))` as a command ending in `)`. As a deny rule that only fails
+// to match; as a hook condition it would silently stop the hook, so treat
+// those typos as malformed.
+function isRule(condition: string): boolean {
+  const rule = parseRule(condition);
+  if (rule.invalid || /[\s()]/.test(rule.toolName)) return false;
+  let depth = 0;
+  for (const char of rule.specifier ?? '') {
+    if (char === '(') depth++;
+    if (char === ')' && --depth < 0) return false;
+  }
+  return true;
 }
 
 /**

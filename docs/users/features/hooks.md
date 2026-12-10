@@ -451,7 +451,10 @@ Hooks fire at specific points during a Qwen Code session. Different events suppo
 - `if` is evaluated on `PreToolUse`, `PostToolUse`, `PostToolUseFailure`, `PermissionRequest` and `PermissionDenied`. On any other event, including `PostToolBatch`, a hook with `if` never runs, and loading it prints a warning.
 - One rule per hook: there is no `&&`, `||` or list form. To run on several conditions, add one hook per condition. Copies of the same hook with different `if` values are kept apart, so each runs when its own condition matches.
 - An `if` that is not a permission rule, such as `"Bash(rm *"`, is ignored with a warning, and the hook runs as if it had no condition. An empty string also means no condition.
-- `if` is a filter, not a guarantee: a command can reach the same effect in a way the rule does not name. Use `permissions.deny` to forbid an action.
+- `if` decides only whether the hook starts. It is checked against the tool call's arguments as the hook receives them, before the tool resolves relative paths, symlinks, URLs or working directories, so a rule can miss a call whose resolved target it would cover, and a command can reach the same effect in a way the rule does not name. Use `permissions.deny` to forbid an action.
+- On `PermissionRequest`, a decision from a hook with `if` applies to the whole request, as it does for a hook without one. For a compound command the condition matches when any subcommand matches, so a hook that allows requests should check the full command it receives.
+- Hooks in skill frontmatter accept `if` the same way; a malformed `if` or one on an event without a tool is reported in the debug log.
+- Managed HTTP hooks run by `qwen serve` do not evaluate `if` yet and run for every call their matcher selects.
 
 ### Matcher Patterns
 

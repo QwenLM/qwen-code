@@ -167,14 +167,25 @@ describe('hookIfProblem', () => {
     ).toBeUndefined();
   });
 
-  it.each([[42], ['  '], ['Bash(git *']])(
-    'rejects %j as invalid',
-    (condition) => {
-      expect(hookIfProblem(condition, HookEventName.PreToolUse)).toBe(
-        'invalid',
-      );
-    },
-  );
+  it.each([
+    [42],
+    ['  '],
+    ['Bash(git *'],
+    ['Bash)'],
+    ['Bash git'],
+    ['Bash(git *))'],
+    ['Bash(git *) && Bash(rm *)'],
+  ])('rejects %j as invalid', (condition) => {
+    expect(hookIfProblem(condition, HookEventName.PreToolUse)).toBe('invalid');
+  });
+
+  it('accepts parentheses that a path or tool specifier can contain', () => {
+    for (const condition of ['Edit(src/(a).ts)', 'mcp__x__y(foo)', 'Read']) {
+      expect(
+        hookIfProblem(condition, HookEventName.PreToolUse),
+      ).toBeUndefined();
+    }
+  });
 
   it('flags a rule on an event without a tool', () => {
     expect(hookIfProblem('Bash', HookEventName.Stop)).toBe('event');
