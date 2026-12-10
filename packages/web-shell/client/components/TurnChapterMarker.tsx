@@ -185,7 +185,7 @@ export function TurnChapterMarker({
             {turnCount}
           </span>
         </div>
-        <ul className="m-0 max-h-56 list-none space-y-0.5 overflow-y-auto p-0 pt-2">
+        <ul className="-mx-2 my-0 max-h-56 list-none space-y-0.5 overflow-y-auto p-0 pt-2">
           {Array.from({ length: count }, (_, index) => {
             const ordinal = chapter.start + index;
             const entry = entries.get(ordinal);
