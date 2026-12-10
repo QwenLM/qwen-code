@@ -1825,10 +1825,11 @@ describe('autofix-pr watch routes', () => {
   });
 
   // The primary root is handed to the reader unconditionally, so its own
-  // directory vanishing mid-read must be caught too: the routine primary
-  // ENOENT (no `.qwen/tmp` ever existed) stays cacheable, but a primary whose
-  // pre-scan names disappeared contributes no signature for them.
-  it('refuses to cache a scan whose primary tmp directory vanished mid-read', async () => {
+  // directory vanishing mid-read must be caught too. The routine primary
+  // ENOENT (no `.qwen/tmp` ever existed) stays cacheable; a primary whose
+  // pre-scan names disappeared gets `missing` signatures for them, so the
+  // entry is cached but invalidates as soon as the directory is back.
+  it('invalidates on the next poll when the primary tmp directory vanished mid-read', async () => {
     const primaryTmp = dirname(paths.statePath);
     const held = join(dirname(root), `${basename(root)}-held-primary-tmp`);
     const parseSpy = vi.spyOn(autofixPrState, 'parseWorktreePaths');
@@ -1859,7 +1860,7 @@ describe('autofix-pr watch routes', () => {
   // A single state file vanishing mid-read leaves the directory listable, so
   // neither list-failure arm fires. Its pre-scan name still needs a signature,
   // or recreating it under the same name validates clean and hides the watch.
-  it('refuses to cache a scan whose selected state file vanished mid-read', async () => {
+  it('invalidates on the next poll when a selected state file vanished mid-read', async () => {
     const linked = join(dirname(root), `${basename(root)}-file-vanish`);
     git(root, 'worktree', 'add', '-q', '--detach', linked);
     const linkedTmp = join(linked, '.qwen', 'tmp');
