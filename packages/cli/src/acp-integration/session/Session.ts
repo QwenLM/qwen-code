@@ -5412,6 +5412,9 @@ export class Session implements SessionContext {
     this.config
       .getChatRecordingService()
       ?.setLastUserPromptRecordedCallback?.(undefined);
+    this.config
+      .getChatRecordingService()
+      ?.setRecencyRecordedCallback?.(undefined);
     this.config.getChatRecordingService()?.setTitleRecordedCallback(undefined);
     this.config.getSessionService().setSessionPrBoundCallback(undefined);
     this.config.getSessionService().setSessionGoalChangedCallback(undefined);
@@ -8652,6 +8655,9 @@ export class Session implements SessionContext {
                         {
                           modelOverride: fullTurnModelOverride,
                           suppressedHookContext,
+                          newTurn:
+                            turnCount === 1 &&
+                            (isFreshUserTurn || isRuntimeContinuation),
                           historyPromptId:
                             turnCount === 1 &&
                             goalTurn?.origin !== 'runtime' &&
@@ -11398,6 +11404,7 @@ export class Session implements SessionContext {
     abortSignal: AbortSignal,
     options: {
       skipCompression?: boolean;
+      newTurn?: boolean;
       historyPromptId?: string;
       modelOverride?: string;
       getModelOverride?: () => string | undefined;
@@ -11628,6 +11635,13 @@ export class Session implements SessionContext {
     let sourceStream: AsyncGenerator<StreamEvent>;
     try {
       const historyPromptId = options.historyPromptId ?? options.promptId;
+      if (options.newTurn && !abortSignal.aborted) {
+        this.config
+          .getChatRecordingService()
+          ?.recordTurnStarted?.(
+            goalPermit ? `goal-runtime:${goalPermit.turnId}` : promptId,
+          );
+      }
       sourceStream = await chat.sendMessageStream(
         model,
         request,
@@ -13638,6 +13652,7 @@ export class Session implements SessionContext {
                       promptId,
                       nextMessage.parts ?? [],
                       ac.signal,
+                      { newTurn: turnCount === 1 },
                     );
                   const responseStream = sendResult.responseStream;
                   const preserveFullMessage =
@@ -14068,6 +14083,18 @@ export class Session implements SessionContext {
         todoWorkChainId: meta.todoWorkChainId,
       });
     });
+
+    this.config
+      .getChatRecordingService()
+      ?.setRecencyRecordedCallback?.((timestamp, sessionId) => {
+        void this.client
+          .extNotification('qwen/notify/session/recency', {
+            v: 1,
+            sessionId,
+            timestamp,
+          })
+          .catch(() => undefined);
+      });
 
     this.config
       .getChatRecordingService()
@@ -15139,6 +15166,7 @@ export class Session implements SessionContext {
             return;
           }
           const toolLoopState = createDaemonToolLoopState();
+          let isFirstRound = true;
 
           while (nextMessage !== null) {
             if (ac.signal.aborted) {
@@ -15164,8 +15192,9 @@ export class Session implements SessionContext {
               // A background notification is not the live session turn: keep it
               // out of the foreground ledger for the whole notification loop,
               // including tool and stop-hook continuations (P2).
-              { isSessionTurn: false },
+              { isSessionTurn: false, newTurn: isFirstRound },
             );
+            isFirstRound = false;
             if (!sendResult.responseStream) {
               this.todoStopGuard.suspend();
               this.#preserveUnsentMessageHistory(

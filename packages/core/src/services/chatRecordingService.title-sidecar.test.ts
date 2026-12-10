@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readSessionRecency, sessionRecencyPath } from './session-recency.js';
+
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -108,6 +110,58 @@ describe('ChatRecordingService - list title sidecar', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  it('persists and reports recency once per new turn, independently of output and resume', async () => {
+    const observed: string[] = [];
+    service.setRecencyRecordedCallback((timestamp) => observed.push(timestamp));
+    service.recordUserMessage([{ text: 'hello' }]);
+    service.recordTurnStarted('turn-one');
+    await service.flush();
+    const recencyPath = sessionRecencyPath(
+      path.join(projectDir, 'chats'),
+      SESSION_ID,
+    );
+    const first = readSessionRecency(recencyPath);
+    expect(first).toBeDefined();
+    service.recordTurnStarted('turn-one');
+    await service.flush();
+    expect(readSessionRecency(recencyPath)).toBe(first);
+    await service.recordCustomTitle('new title', 'manual');
+    await service.flush();
+    expect(readSessionRecency(recencyPath)).toBe(first);
+    const resumed = newService();
+    expect(readSessionRecency(recencyPath)).toBe(first);
+    resumed.recordTurnStarted('turn-two');
+    await resumed.flush();
+    expect(Date.parse(readSessionRecency(recencyPath)!)).toBeGreaterThan(
+      Date.parse(first!),
+    );
+    expect(observed).toEqual([first, first]);
+  });
+
+  it('does not recreate active recency from a recorder invalidated by archive', async () => {
+    service.recordUserMessage([{ text: 'hello' }]);
+    service.recordTurnStarted('original');
+    await service.flush();
+    const recencyPath = sessionRecencyPath(
+      path.join(projectDir, 'chats'),
+      SESSION_ID,
+    );
+    const original = readSessionRecency(recencyPath);
+    expect(original).toBeDefined();
+    expect(
+      (await sessionService.archiveSessions([SESSION_ID])).archived,
+    ).toEqual([SESSION_ID]);
+    const observed: string[] = [];
+    service.setRecencyRecordedCallback((timestamp) => observed.push(timestamp));
+    service.recordTurnStarted('stale');
+    await service.flush();
+    expect(readSessionRecency(recencyPath)).toBeUndefined();
+    expect(
+      await sessionService.getSessionRecencyAt(SESSION_ID, 'archived'),
+    ).toBe(original);
+    expect(observed).toEqual([]);
   });
 
   it('persists the first prompt as the list label', () => {

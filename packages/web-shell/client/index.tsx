@@ -3,6 +3,7 @@ import type { WebShellUrlNavigationOptions } from './navigation';
 export type { WebShellUrlNavigationOptions, WebShellPage } from './navigation';
 import {
   DaemonWorkspaceProvider,
+  type DaemonInitialCapabilities,
   type DaemonProductSessionContext,
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import { App, type WebShellProps } from './App';
@@ -102,6 +103,13 @@ export interface WebShellWithProvidersProps extends WebShellProps {
   browserNotifications?: WebShellBrowserNotificationsOptions;
   /** Daemon API base URL. Defaults to the browser origin when omitted. */
   baseUrl?: string;
+  /**
+   * Synchronous, one-shot `/capabilities` snapshot supplied by an embedding
+   * host to skip the initial mount fetch when `baseUrl` matches. Never a
+   * Promise, so mounting never blocks waiting on host bootstrap requests, and
+   * subsequent refreshes or reconnects continue fetching live data.
+   */
+  initialCapabilities?: DaemonInitialCapabilities;
   /** Optional host integration for an explicitly selected standalone session. */
   sessionAdapter?: WebShellSessionAdapter;
   /** Bearer token passed to daemon requests. */
@@ -188,6 +196,7 @@ export function WebShellWithProviders(props: WebShellWithProvidersProps) {
     browserNotifications,
     urlNavigation,
     baseUrl,
+    initialCapabilities,
     sessionAdapter,
     token,
     sessionId,
@@ -213,6 +222,7 @@ export function WebShellWithProviders(props: WebShellWithProvidersProps) {
     <DaemonWorkspaceProvider
       baseUrl={resolvedBaseUrl}
       token={token}
+      initialCapabilities={initialCapabilities}
       sessionAdapter={standaloneAdapter}
     >
       <WorkspaceSessionProvider
