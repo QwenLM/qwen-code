@@ -1034,8 +1034,7 @@ describe('workflow wiring', () => {
     join(repoRoot, '.github/workflows/ci.yml'),
     'utf8',
   );
-  const runsOnExpression = (yml) =>
-    /^\s*runs-on:\s*'(.*)'$/m.exec(yml)?.[1];
+  const runsOnExpression = (yml) => /^\s*runs-on:\s*'(.*)'$/m.exec(yml)?.[1];
 
   it('pins the signal run-name, permissions, and whole job if expression', () => {
     const runName = /^run-name:\s*'([^']+)'$/m.exec(signalYml)?.[1];
