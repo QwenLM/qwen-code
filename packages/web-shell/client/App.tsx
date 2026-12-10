@@ -50,11 +50,11 @@ import {
   isCoarsePointerDevice,
   useIsTouchComposer,
 } from './hooks/useIsTouchComposer';
+import { isWebShellPage, type WebShellPage } from './utils/navigationUrl';
 import {
-  isWebShellPage,
-  type SettingsScope,
-  type WebShellPage,
-} from './utils/navigationUrl';
+  dispatchSettingsSubDialog,
+  useSettingsPanelNavigation,
+} from './hooks/use-settings-panel-navigation';
 import { getSourceEntries } from './components/sources/sourceEntries';
 import { openSourceEntry } from './components/panels/SourcesSection';
 import {
@@ -531,7 +531,6 @@ import {
   leaveRemoteWorkspaceAdd,
 } from './config/remote-workspace-add';
 import {
-  clearInitialConnectionsSettingsCategory,
   formatOriginHost,
   getInitialConnectionsSettingsCategory,
   listRemoteComputers,
@@ -567,6 +566,8 @@ import {
   type WebShellSidebarPrimaryNavOptions,
   type WebShellSidebarSessionActionsOptions,
 } from './components/sidebar/WebShellSidebar';
+import { resolveMobileMenuAlert } from './components/sidebar/SidebarHealthStrips';
+import { getDaemonDiskCopy } from './components/dialogs/daemon-disk-copy';
 import { ErrorBoundary } from './components/ErrorBoundary';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { isSidebarToggleShortcut } from './components/sidebar/sidebarToggleShortcut';
@@ -11493,12 +11494,14 @@ export function App({
     paused: overloadPaused,
     pollOverloaded,
     loadAdmission: pollLoadAdmission,
+    diskSpace: pollDiskSpace,
     refusalMessage: overloadRefusalMessage,
   } = useDaemonOverloadPause({
     enabled: daemonAvailable,
     refusal: overloadRefusal,
     onRefusalExpired: clearOverloadRefusal,
   });
+  const activeDiskSpace = managedMode ? undefined : pollDiskSpace;
   const overloadDetail =
     pollOverloaded && pollLoadAdmission
       ? t('sidebar.overloadDetail', {
@@ -11513,11 +11516,39 @@ export function App({
       : overloadRefusalMessage
         ? 'refusal'
         : undefined;
-  // Stable onset announcement for poll-driven overload only: omits volatile
-  // 5 s numbers (R1-8) and mutable reason transitions (R3-7a), and stays empty
-  // on refusal-only pauses where pushToast already announces via ToastHost (R3-7b).
-  const overloadLiveAnnouncement =
-    pollOverloaded && !managedMode ? t('sidebar.overloadPaused') : '';
+  // Stable onset announcement for poll-driven overload and disk space alerts:
+  // omits volatile numbers and stays empty on refusal-only pauses where
+  // pushToast already announces via ToastHost (R1-8 / R3-7).
+  const diskLiveAnnouncement =
+    activeDiskSpace?.enabled && activeDiskSpace.level !== 'ok'
+      ? activeDiskSpace.level === 'critical'
+        ? getDaemonDiskCopy(selectedLanguage).liveOnsetCritical
+        : getDaemonDiskCopy(selectedLanguage).liveOnsetWarning
+      : '';
+  const overloadLiveAnnouncement = [
+    pollOverloaded && !managedMode ? t('sidebar.overloadPaused') : '',
+    diskLiveAnnouncement,
+  ]
+    .filter(Boolean)
+    .join(' ');
+  const mobileMenuAlert = resolveMobileMenuAlert({
+    baseLabel: t('sidebar.toggleMenu'),
+    enabled: !managedMode && !mobileDrawerOpen,
+    overloadPaused,
+    diskSpace: activeDiskSpace,
+    language: selectedLanguage,
+  });
+  const mobileMenuAlertDot = mobileMenuAlert.severity ? (
+    <span
+      aria-hidden="true"
+      data-web-shell-mobile-alert-badge={mobileMenuAlert.severity}
+      className={`${styles.mobileMenuAlertDot} ${
+        mobileMenuAlert.severity === 'error'
+          ? styles.mobileMenuAlertDotError
+          : styles.mobileMenuAlertDotWarning
+      }`}
+    />
+  ) : null;
   overloadPausedRef.current = overloadPaused;
   overloadDetailRef.current = overloadDetail;
   const [showRewindDialog, setShowRewindDialog] = useState(false);
@@ -12015,29 +12046,8 @@ export function App({
   // Control QR popover). Cleared on any panel close/switch, not just
   // closePanel — several paths call setActivePanel directly (approval
   // overlay auto-close, openScheduledTasks, openSplitView, ...).
-  const [settingsInitialCategory, setSettingsInitialCategory] = useState<
-    string | undefined
-  >(
-    () =>
-      initialConnectionsSettingsCategory ??
-      (navigation?.route.page === 'settings'
-        ? navigation.route.category
-        : undefined),
-  );
-  const [settingsInitialScope, setSettingsInitialScope] = useState<
-    SettingsScope | undefined
-  >(() =>
-    navigation?.route.page === 'settings' ? navigation.route.scope : undefined,
-  );
-  useEffect(() => {
-    if (initialConnectionsSettingsCategory) {
-      clearInitialConnectionsSettingsCategory();
-    }
-  }, [initialConnectionsSettingsCategory]);
   useEffect(() => {
     if (activePanel !== 'settings') {
-      setSettingsInitialCategory(undefined);
-      setSettingsInitialScope(undefined);
       setSettingsWorkspaceCwd(undefined);
     }
     if (activePanel !== 'plugins') {
@@ -12170,6 +12180,22 @@ export function App({
     },
     [showChat],
   );
+  const {
+    settingsInitialCategory,
+    settingsInitialScope,
+    syncFromSettingsRoute,
+    handleSettingsNavigationChange,
+    handleOpenLocalControlSettings,
+    handleOpenDaemonStatus,
+  } = useSettingsPanelNavigation({
+    activePanel,
+    initialConnectionsSettingsCategory,
+    navigation,
+    navigationRef,
+    openPanel,
+    closeMobileDrawer,
+    setDaemonStatusTabRequest,
+  });
   const openScheduledTasks = useCallback(() => {
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
@@ -12557,24 +12583,12 @@ export function App({
               : 'chat',
     );
     if (nextPage === 'settings') {
-      setSettingsInitialCategory(
-        navigation.route.page === 'settings'
-          ? (navigation.route.category ??
-              (navigation.revision === 0
-                ? initialConnectionsSettingsCategory
-                : undefined))
-          : undefined,
-      );
-      setSettingsInitialScope(
-        navigation.route.page === 'settings'
-          ? navigation.route.scope
-          : undefined,
-      );
+      syncFromSettingsRoute(navigation.route, navigation.revision);
     }
     if (!allowed) navigation.reconcilePage(undefined);
   }, [
     navigation,
-    initialConnectionsSettingsCategory,
+    syncFromSettingsRoute,
     projectFeaturesAvailable,
     settingsAvailable,
     hostSidebar?.footer,
@@ -13210,28 +13224,6 @@ export function App({
     splitFoldedByShrinkRef.current = false;
     openPanel('sessions');
   }, [notifyControlledSplitClose, openPanel]);
-  const handleOpenLocalControlSettings = useCallback(() => {
-    const scope = activePanel === 'settings' ? settingsInitialScope : undefined;
-    setSettingsInitialCategory('Daemon');
-    setSettingsInitialScope(scope);
-    openPanel('settings', { category: 'Daemon', ...(scope ? { scope } : {}) });
-  }, [activePanel, openPanel, settingsInitialScope]);
-  const handleSettingsNavigationChange = useCallback(
-    (next: WebShellSettingsRouteOptions) => {
-      if ('category' in next) setSettingsInitialCategory(next.category);
-      if ('scope' in next) setSettingsInitialScope(next.scope);
-      navigationRef.current?.replaceSettingsParams(next);
-    },
-    [],
-  );
-  const handleOpenDaemonStatus = useCallback(() => {
-    closeMobileDrawer();
-    setDaemonStatusTabRequest((prev) => ({
-      tab: 'overview',
-      key: prev.key + 1,
-    }));
-    openPanel('status');
-  }, [closeMobileDrawer, openPanel]);
   const canOpenLocalControlSettings =
     settingsAvailable &&
     isItemVisible('builtin:local-control', settingsPresentation);
@@ -28071,6 +28063,15 @@ export function App({
                     }));
                     openPanel('status');
                   }}
+                  diskSpace={activeDiskSpace}
+                  onInspectDiskSpace={() => {
+                    closeMobileDrawer();
+                    setDaemonStatusTabRequest((prev) => ({
+                      tab: 'overview',
+                      key: prev.key + 1,
+                    }));
+                    openPanel('status');
+                  }}
                   onOverloadRefused={() => {
                     pushToast(
                       'warning',
@@ -28357,7 +28358,7 @@ export function App({
                           setForceMobileDrawer(false);
                           setMobileDrawerOpen((open) => !open);
                         }}
-                        aria-label={t('sidebar.toggleMenu')}
+                        aria-label={mobileMenuAlert.ariaLabel}
                         aria-expanded={mobileDrawerOpen}
                       >
                         <svg
@@ -28373,6 +28374,7 @@ export function App({
                           <line x1="3" y1="12" x2="21" y2="12" />
                           <line x1="3" y1="18" x2="21" y2="18" />
                         </svg>
+                        {mobileMenuAlertDot}
                       </button>
                     )}
                   {renderChatHeader && mainView === 'chat' ? (
@@ -28597,7 +28599,7 @@ export function App({
                       setForceMobileDrawer(false);
                       setMobileDrawerOpen((open) => !open);
                     }}
-                    aria-label={t('sidebar.toggleMenu')}
+                    aria-label={mobileMenuAlert.ariaLabel}
                     aria-expanded={mobileDrawerOpen}
                   >
                     <svg
@@ -28613,6 +28615,7 @@ export function App({
                       <line x1="3" y1="12" x2="21" y2="12" />
                       <line x1="3" y1="18" x2="21" y2="18" />
                     </svg>
+                    {mobileMenuAlertDot}
                   </button>
                 )}
               {activePanel &&
@@ -28928,35 +28931,18 @@ export function App({
                                   }
                                 : undefined
                             }
-                            onSubDialog={(key, scope) => {
-                              if (!isSettingVisible(key, settingsPresentation))
-                                return;
-                              settingsDialogKeyRef.current = key;
-                              if (
-                                key === 'advisorModel' ||
-                                key === 'imageModel'
-                              ) {
-                                if (key === 'advisorModel') {
-                                  void reloadModelConfigurations();
-                                  void reloadProviders();
-                                }
-                                setModelSettingScope(scope);
-                                setModelDialogMode(
-                                  key === 'advisorModel' ? 'advisor' : 'image',
-                                );
-                              } else if (key === 'fastModel') {
-                                setModelSettingScope(scope);
-                                setModelDialogMode('fast');
-                              } else if (key === 'visionModel') {
-                                setModelSettingScope(scope);
-                                setModelDialogMode('vision');
-                              } else if (key === 'voiceModel') {
-                                void openVoiceModelPicker(scope, 'settings');
-                              } else if (key === 'modelFallbacks') {
-                                setModelSettingScope(scope);
-                                setShowFallbacksDialog(true);
-                              }
-                            }}
+                            onSubDialog={(key, scope) =>
+                              dispatchSettingsSubDialog(key, scope, {
+                                presentation: settingsPresentation,
+                                settingsDialogKeyRef,
+                                reloadModelConfigurations,
+                                reloadProviders,
+                                setModelSettingScope,
+                                setModelDialogMode,
+                                openVoiceModelPicker,
+                                setShowFallbacksDialog,
+                              })
+                            }
                           />
                         );
                         return secondarySettingsWorkspaceCwd &&

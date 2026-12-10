@@ -1,0 +1,158 @@
+import {
+  useCallback,
+  useEffect,
+  useState,
+  type Dispatch,
+  type MutableRefObject,
+  type SetStateAction,
+} from 'react';
+import { clearInitialConnectionsSettingsCategory } from '../config/remote-connections';
+import type { WebShellSettingsRouteOptions } from '../navigation';
+import { isSettingVisible, type WebShellSettingsOptions } from '../settings';
+import type { SettingsScope, WebShellRoute } from '../utils/navigationUrl';
+
+export interface SettingsNavigationSyncController {
+  route: WebShellRoute;
+  revision: number;
+  replaceSettingsParams: (params: WebShellSettingsRouteOptions) => void;
+}
+
+export function dispatchSettingsSubDialog(
+  key: string,
+  scope: SettingsScope,
+  deps: {
+    presentation: WebShellSettingsOptions | undefined;
+    settingsDialogKeyRef: MutableRefObject<string | undefined>;
+    reloadModelConfigurations: () => Promise<unknown>;
+    reloadProviders: () => Promise<unknown>;
+    setModelSettingScope: (scope: SettingsScope) => void;
+    setModelDialogMode: (mode: 'advisor' | 'image' | 'fast' | 'vision') => void;
+    openVoiceModelPicker: (
+      scope: SettingsScope,
+      source: 'settings',
+    ) => Promise<unknown>;
+    setShowFallbacksDialog: (show: boolean) => void;
+  },
+): void {
+  if (!isSettingVisible(key, deps.presentation)) return;
+  deps.settingsDialogKeyRef.current = key;
+  if (key === 'advisorModel' || key === 'imageModel') {
+    if (key === 'advisorModel') {
+      void deps.reloadModelConfigurations();
+      void deps.reloadProviders();
+    }
+    deps.setModelSettingScope(scope);
+    deps.setModelDialogMode(key === 'advisorModel' ? 'advisor' : 'image');
+  } else if (key === 'fastModel') {
+    deps.setModelSettingScope(scope);
+    deps.setModelDialogMode('fast');
+  } else if (key === 'visionModel') {
+    deps.setModelSettingScope(scope);
+    deps.setModelDialogMode('vision');
+  } else if (key === 'voiceModel') {
+    void deps.openVoiceModelPicker(scope, 'settings');
+  } else if (key === 'modelFallbacks') {
+    deps.setModelSettingScope(scope);
+    deps.setShowFallbacksDialog(true);
+  }
+}
+
+export function useSettingsPanelNavigation({
+  activePanel,
+  initialConnectionsSettingsCategory,
+  navigation,
+  navigationRef,
+  openPanel,
+  closeMobileDrawer,
+  setDaemonStatusTabRequest,
+}: {
+  activePanel: string | null;
+  initialConnectionsSettingsCategory: string | undefined;
+  navigation: SettingsNavigationSyncController | undefined;
+  navigationRef: MutableRefObject<SettingsNavigationSyncController | undefined>;
+  openPanel: (
+    panel: 'settings' | 'status',
+    options?: WebShellSettingsRouteOptions,
+  ) => void;
+  closeMobileDrawer: () => void;
+  setDaemonStatusTabRequest: Dispatch<
+    SetStateAction<{ tab: 'overview' | 'metrics'; key: number }>
+  >;
+}) {
+  const [settingsInitialCategory, setSettingsInitialCategory] = useState<
+    string | undefined
+  >(
+    () =>
+      initialConnectionsSettingsCategory ??
+      (navigation?.route.page === 'settings'
+        ? navigation.route.category
+        : undefined),
+  );
+  const [settingsInitialScope, setSettingsInitialScope] = useState<
+    SettingsScope | undefined
+  >(() =>
+    navigation?.route.page === 'settings' ? navigation.route.scope : undefined,
+  );
+
+  useEffect(() => {
+    if (initialConnectionsSettingsCategory) {
+      clearInitialConnectionsSettingsCategory();
+    }
+  }, [initialConnectionsSettingsCategory]);
+
+  useEffect(() => {
+    if (activePanel !== 'settings') {
+      setSettingsInitialCategory(undefined);
+      setSettingsInitialScope(undefined);
+    }
+  }, [activePanel]);
+
+  const syncFromSettingsRoute = useCallback(
+    (route: WebShellRoute, revision: number) => {
+      setSettingsInitialCategory(
+        route.page === 'settings'
+          ? (route.category ??
+              (revision === 0 ? initialConnectionsSettingsCategory : undefined))
+          : undefined,
+      );
+      setSettingsInitialScope(
+        route.page === 'settings' ? route.scope : undefined,
+      );
+    },
+    [initialConnectionsSettingsCategory],
+  );
+
+  const handleSettingsNavigationChange = useCallback(
+    (next: WebShellSettingsRouteOptions) => {
+      if ('category' in next) setSettingsInitialCategory(next.category);
+      if ('scope' in next) setSettingsInitialScope(next.scope);
+      navigationRef.current?.replaceSettingsParams(next);
+    },
+    [navigationRef],
+  );
+
+  const handleOpenLocalControlSettings = useCallback(() => {
+    const scope = activePanel === 'settings' ? settingsInitialScope : undefined;
+    setSettingsInitialCategory('Daemon');
+    setSettingsInitialScope(scope);
+    openPanel('settings', { category: 'Daemon', ...(scope ? { scope } : {}) });
+  }, [activePanel, openPanel, settingsInitialScope]);
+
+  const handleOpenDaemonStatus = useCallback(() => {
+    closeMobileDrawer();
+    setDaemonStatusTabRequest((prev) => ({
+      tab: 'overview',
+      key: prev.key + 1,
+    }));
+    openPanel('status');
+  }, [closeMobileDrawer, openPanel, setDaemonStatusTabRequest]);
+
+  return {
+    settingsInitialCategory,
+    settingsInitialScope,
+    syncFromSettingsRoute,
+    handleSettingsNavigationChange,
+    handleOpenLocalControlSettings,
+    handleOpenDaemonStatus,
+  };
+}

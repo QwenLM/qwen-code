@@ -41,6 +41,13 @@ import {
 } from '../../utils/clipboard';
 import { ErrorBoundary } from '../ErrorBoundary';
 import { DaemonConnectionHelp } from '../DaemonConnectionHelp';
+import {
+  formatBytes,
+  formatCount,
+  formatDurationMs,
+  formatPercent,
+  formatUptime,
+} from './daemon-status-formatters';
 import { RemoteAccessSettingsCard } from '../RemoteAccessSettingsCard';
 import { Button } from '../ui/button';
 import { Input } from '../ui/input';
@@ -54,6 +61,8 @@ import {
   resolveOverloadReasonCopy,
   type DaemonOverloadCopy,
 } from './daemon-overload-copy';
+import { formatDiskRuntimeValue, getDaemonDiskCopy } from './daemon-disk-copy';
+import { DiskSpaceDiagnosticsCard } from './DiskSpaceDiagnosticsCard';
 import styles from './DaemonStatusDialog.module.css';
 import { TriangleAlertIcon, XIcon } from 'lucide-react';
 
@@ -89,6 +98,8 @@ const SUMMARY_REDERIVED_ISSUE_CODES: ReadonlySet<string> = new Set([
   'channel_restore_failed',
   'daemon_log_degraded',
   'daemon_memory_pressure',
+  'daemon_disk_low',
+  'daemon_disk_critical',
   'native_scanner_unavailable',
 ]);
 
@@ -110,50 +121,6 @@ const CONNECTION_STATUS_KEYS = {
   connected: 'daemon.connection.status.connected',
   error: 'daemon.connection.status.error',
 } as const;
-
-function formatUptime(ms: number): string {
-  const totalSeconds = Math.max(0, Math.floor(ms / 1000));
-  const days = Math.floor(totalSeconds / 86400);
-  const hours = Math.floor((totalSeconds % 86400) / 3600);
-  const minutes = Math.floor((totalSeconds % 3600) / 60);
-  const seconds = totalSeconds % 60;
-  if (days > 0) return `${days}d ${hours}h ${minutes}m`;
-  if (hours > 0) return `${hours}h ${minutes}m ${seconds}s`;
-  if (minutes > 0) return `${minutes}m ${seconds}s`;
-  return `${seconds}s`;
-}
-
-function formatDurationMs(ms: number): string {
-  ms = Math.max(0, ms); // clamp clock-skew negatives to a "0ms" contract
-  if (ms >= 60_000) return formatUptime(ms);
-  if (ms >= 1000) return `${(ms / 1000).toFixed(ms % 1000 === 0 ? 0 : 1)}s`;
-  return `${ms}ms`;
-}
-
-function formatBytes(bytes: number): string {
-  // Adaptive unit: sub-MB windows (idle-pipe keep-alive traffic) would read a
-  // misleading "0.0 MB", so drop to KB/B and show a nonzero value. RSS/heap are
-  // always ≥ 1 MB, so those charts stay in MB/GB unchanged.
-  const kb = bytes / 1024;
-  if (kb < 1) return `${Math.round(bytes)} B`;
-  const mb = kb / 1024;
-  if (mb < 1) return `${kb.toFixed(kb < 10 ? 1 : 0)} KB`;
-  return mb >= 1024 ? `${(mb / 1024).toFixed(2)} GB` : `${mb.toFixed(1)} MB`;
-}
-
-// Compact counts for chart peaks/current values: thousands collapse to "12.3k"
-// so token burn and request counts stay legible in the narrow legend.
-function formatCount(value: number): string {
-  const n = Math.round(value);
-  if (n >= 10_000) {
-    return `${(n / 1000).toFixed(n % 1000 === 0 ? 0 : 1)}k`;
-  }
-  return n.toLocaleString();
-}
-
-function formatPercent(value: number): string {
-  return `${value.toFixed(value >= 100 || value === 0 ? 0 : 1)}%`;
-}
 
 function channelWorkerState(
   worker: DaemonStatusReport['runtime']['channelWorker'],
@@ -1377,8 +1344,16 @@ function DaemonStatusDialogInner({
       (!summaryStrictlyFresher && Boolean(summary.error)));
   const overloadReport = fullFresherThanSummary ? fullReport : report;
   const liveLoadAdmission = overloadReport.runtime.loadAdmission;
+  const liveDiskSpace = overloadReport.runtime.diskSpace;
+  const diskCopy = getDaemonDiskCopy(language);
   const showOverloadCard =
     liveLoadAdmission?.overloaded === true || Boolean(overloadHint);
+  const showDiskSpaceCard = Boolean(
+    liveDiskSpace?.enabled &&
+      (liveDiskSpace.level === 'warning' || liveDiskSpace.level === 'critical'),
+  );
+  const isDiskIssueCode = (code: string) =>
+    code === 'daemon_disk_low' || code === 'daemon_disk_critical';
   const rollupTs = Date.parse(rollupReport.generatedAt);
   const overloadSourceAtLeastAsFreshAsRollup =
     overloadReport === rollupReport ||
@@ -1389,19 +1364,33 @@ function DaemonStatusDialogInner({
     liveLoadAdmission?.overloaded === false &&
     overloadSourceAtLeastAsFreshAsRollup &&
     rollupReport.issues.some((issue) => issue.code === 'system_overloaded');
-  // Suppress the duplicate raw English `system_overloaded` issue row whenever
-  // either recovery made it stale or the localized OverloadDiagnosticsCard
-  // already accounts for it directly above (R2-13). When the fresher summary
-  // report (`overloadReport !== rollupReport`) reports live non-overload issues
-  // (e.g. `acp_channel_down`, `pending_permissions`), take its rows in place of
-  // the rollup's re-derived ones while preserving full-only issues from
-  // `rollupReport` so recovery never produces a false OK all-clear (R4-1/R6-3).
-  const baseDisplayedIssues =
-    hadStaleOverloadIssue || showOverloadCard
-      ? rollupReport.issues.filter(
-          (issue) => issue.code !== 'system_overloaded',
-        )
-      : rollupReport.issues;
+  const hadStaleDiskIssue =
+    liveDiskSpace?.enabled === true &&
+    liveDiskSpace.level === 'ok' &&
+    overloadSourceAtLeastAsFreshAsRollup &&
+    rollupReport.issues.some((issue) => isDiskIssueCode(issue.code));
+  // Suppress the duplicate raw English `system_overloaded` and `daemon_disk_*`
+  // rows whenever either recovery made them stale or their localized diagnostic
+  // cards already account for them directly above (R2-13). When the fresher
+  // summary report (`overloadReport !== rollupReport`) reports live runtime
+  // issues (e.g. `acp_channel_down`, `pending_permissions`), take its rows in
+  // place of the rollup's re-derived ones while preserving full-only issues
+  // from `rollupReport` so recovery never produces a false OK all-clear.
+  const baseDisplayedIssues = rollupReport.issues.filter((issue) => {
+    if (
+      (hadStaleOverloadIssue || showOverloadCard) &&
+      issue.code === 'system_overloaded'
+    ) {
+      return false;
+    }
+    if (
+      (hadStaleDiskIssue || showDiskSpaceCard) &&
+      isDiskIssueCode(issue.code)
+    ) {
+      return false;
+    }
+    return true;
+  });
   const displayedIssues = (() => {
     // An empty fresher summary means every runtime issue resolved, so the
     // replacement still has to run — returning the rollup rows here would
@@ -1414,33 +1403,38 @@ function DaemonStatusDialogInner({
         (issue) => !SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code),
       ),
       ...overloadReport.issues.filter(
-        (issue) => issue.code !== 'system_overloaded',
+        (issue) =>
+          issue.code !== 'system_overloaded' &&
+          !(showDiskSpaceCard && isDiskIssueCode(issue.code)),
       ),
     ];
   })();
-  // Combine full-report status with live overload/hint transitions and any
+  const liveDiskCritical = Boolean(
+    liveDiskSpace?.enabled && liveDiskSpace.level === 'critical',
+  );
+  // Combine full-report status with live overload/hint/disk transitions and any
   // live issues reported by the fresher summary so the toolbar badge never
-  // contradicts the diagnostics card, issues list, or Load admission row
-  // (R1-2 / R2-1 / R2-6 / R4-1).
-  // A fresher summary supersedes the cached full rollup: the badge follows the
-  // rows actually displayed (live runtime rows plus retained full-only ones)
-  // and the active overload/hint, so a recovered error stops showing Error
-  // while a retained full-only error still holds it there (R9-2).
+  // contradicts the diagnostics cards, issues list, or runtime rows.
   const effectiveStatus: DaemonStatusReportLevel =
     overloadReport !== rollupReport
-      ? displayedIssues.some((issue) => issue.severity === 'error') ||
+      ? liveDiskCritical ||
+        displayedIssues.some((issue) => issue.severity === 'error') ||
         overloadReport.status === 'error'
         ? 'error'
         : showOverloadCard ||
+            showDiskSpaceCard ||
             displayedIssues.some((issue) => issue.severity === 'warning')
           ? 'warning'
           : 'ok'
-      : rollupReport.status === 'error'
+      : liveDiskCritical ||
+          displayedIssues.some((issue) => issue.severity === 'error') ||
+          (rollupReport.status === 'error' && !hadStaleDiskIssue)
         ? 'error'
-        : showOverloadCard
+        : showOverloadCard ||
+            showDiskSpaceCard ||
+            displayedIssues.some((issue) => issue.severity === 'warning')
           ? 'warning'
-          : rollupReport.status === 'warning' &&
-              hadStaleOverloadIssue &&
+          : (hadStaleOverloadIssue || hadStaleDiskIssue) &&
               displayedIssues.length === 0
             ? 'ok'
             : rollupReport.status;
@@ -1499,6 +1493,14 @@ function DaemonStatusDialogInner({
           activeTab={activeTab}
           onSelectTab={selectTabAndFocus}
           copy={overloadCopy}
+        />
+      )}
+
+      {showDiskSpaceCard && liveDiskSpace && (
+        <DiskSpaceDiagnosticsCard
+          diskSpace={liveDiskSpace}
+          language={language}
+          copy={diskCopy}
         />
       )}
 
@@ -1683,6 +1685,12 @@ function DaemonStatusDialogInner({
                           ? overloadCopy.stateSampling
                           : `${overloadCopy.stateHealthy} (${liveLoadAdmission.loadRatio.toFixed(2)} · ${Math.round(liveLoadAdmission.eventLoopLagP99Ms)} ms)`
                 }
+              />
+            )}
+            {liveDiskSpace && (
+              <Row
+                label={diskCopy.runtimeLabel}
+                value={formatDiskRuntimeValue(liveDiskSpace, language)}
               />
             )}
           </Card>
