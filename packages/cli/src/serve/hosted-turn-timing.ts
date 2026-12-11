@@ -10,9 +10,8 @@ import type { ManagedSessionJournalStore } from '@qwen-code/qwen-code-core/manag
 import { managedSessionStoreFetch } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-store-fetch.js';
 import { writeStderrLineSafe } from '../utils/stdioHelpers.js';
 import { isServeDebugMode } from './debug-mode.js';
-import { HOSTED_TURN_RECEIVED_HEADER } from './hosted-harness-contract.js';
 
-export { HOSTED_TURN_RECEIVED_HEADER };
+export { HOSTED_TURN_RECEIVED_HEADER } from './hosted-harness-contract.js';
 const LOOP_DELAY_INTERVAL_MS = 5_000;
 
 interface HostedTiming {

@@ -1698,6 +1698,13 @@ describe('Hosted Harness telemetry routes', () => {
       'POST /internal/hosted-harness/v1/instance:drain',
       undefined,
     ],
+    ['DELETE', '/workspace/settings', 'DELETE /workspace/settings', undefined],
+    [
+      'DELETE',
+      '/workspaces/secondary/settings',
+      'DELETE /workspace/settings',
+      undefined,
+    ],
   ])(
     'classifies %s %s to low-cardinality template %s',
     (method, path, expectedRoute, expectedSessionId) => {

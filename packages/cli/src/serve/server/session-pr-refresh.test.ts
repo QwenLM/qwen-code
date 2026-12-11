@@ -8687,18 +8687,21 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await vi.waitFor(() => {
         expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
       });
+      await handle!.whenIdle();
       healthy = true;
       fetchGitHubPullRequestsMock.mockClear();
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       await vi.waitFor(() => {
         expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
       });
+      await handle!.whenIdle();
       healthy = false;
       fetchGitHubPullRequestsMock.mockClear();
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       await vi.waitFor(() => {
         expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
       });
+      await handle!.whenIdle();
       const warnings = stderr.mock.calls
         .map((call) => String(call[0]))
         .filter((line) => line.includes('could not be queried'));
@@ -8737,11 +8740,13 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await vi.waitFor(() => {
         expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
       });
+      await handle!.whenIdle();
       fetchGitHubPullRequestsMock.mockClear();
       await vi.advanceTimersByTimeAsync(5 * 60_000);
       await vi.waitFor(() => {
         expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
       });
+      await handle!.whenIdle();
       const warnings = stderr.mock.calls
         .map((call) => String(call[0]))
         .filter((line) => line.includes('not configured to serve'));
@@ -8781,11 +8786,13 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
         await vi.waitFor(() => {
           expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
         });
+        await handle!.whenIdle();
       };
       await vi.advanceTimersByTimeAsync(60_000);
       await vi.waitFor(() => {
         expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
       });
+      await handle!.whenIdle();
       await setRefused('https://another.internal/x/y/pull/9');
       await tick();
       await setRefused('https://gitea.internal/x/y/pull/9');
@@ -8834,12 +8841,14 @@ describe('startSessionPrRefreshTimer', { timeout: TIMER_CEILING_MS }, () => {
       await vi.waitFor(() => {
         expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
       });
+      await handle!.whenIdle();
       for (let tick = 0; tick < 3; tick++) {
         fetchGitHubPullRequestsMock.mockClear();
         await vi.advanceTimersByTimeAsync(5 * 60_000);
         await vi.waitFor(() => {
           expect(fetchGitHubPullRequestsMock).toHaveBeenCalledTimes(2);
         });
+        await handle!.whenIdle();
       }
       const warnings = stderr.mock.calls
         .map((call) => String(call[0]))

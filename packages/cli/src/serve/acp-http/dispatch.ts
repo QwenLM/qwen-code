@@ -44,9 +44,8 @@ import type {
   SessionArchiveState,
   SubagentLevel,
 } from '@qwen-code/qwen-code-core';
-// Import the permission error classes from the same module REST's
-// `sendPermissionVoteError` uses, so `instanceof` matches the class the bridge
-// actually throws (the core re-export is a distinct identity at runtime).
+// Share REST's `sendPermissionVoteError` classes for `instanceof` matching.
+// The core re-exports are distinct runtime identities from the bridge's throws.
 import {
   CancelSentinelCollisionError,
   InvalidPermissionOptionError,
@@ -54,12 +53,7 @@ import {
   PermissionPolicyNotImplementedError,
   SessionArchivingError,
 } from '../acp-session-bridge.js';
-import type {
-  BridgeChannelQuarantinedError,
-  BridgeTimeoutError,
-  RestoreInProgressError,
-  SessionRestoreTimeoutError,
-} from '../acp-session-bridge.js';
+import type * as BridgeErrors from '../acp-session-bridge.js';
 import { FsError } from '../fs/errors.js';
 import { workflowRequestErrorStatus } from '../workflow-errors.js';
 import { WorkspaceRuntimeInitializationError } from '../workspace-runtime-coordinator.js';
@@ -111,6 +105,7 @@ import {
 import { SessionExecutionEngineError } from '@qwen-code/qwen-code-core/services/session-execution-engine.js';
 import { SessionTranscriptSnapshotUnavailableError } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
+  normalizeSessionArtifactListFilter,
   SessionArtifactAuthorizationError,
   SessionArtifactValidationError,
 } from '@qwen-code/acp-bridge/sessionArtifacts';
@@ -745,6 +740,7 @@ function pickSessionArtifactInput(
     metadata,
     retention,
     clientRetained,
+    turnId,
   } = params;
 
   return {
@@ -760,6 +756,7 @@ function pickSessionArtifactInput(
     metadata,
     retention,
     clientRetained,
+    turnId,
   } as AddSessionArtifactInput;
 }
 
@@ -1096,7 +1093,7 @@ export function toRpcError(err: unknown): {
   const name = err instanceof Error ? err.name : '';
   switch (name) {
     case 'SessionRestoreTimeoutError': {
-      const restoreError = err as SessionRestoreTimeoutError;
+      const restoreError = err as BridgeErrors.SessionRestoreTimeoutError;
       return {
         code: RPC.INTERNAL_ERROR,
         message: restoreError.message,
@@ -1113,7 +1110,7 @@ export function toRpcError(err: unknown): {
       };
     }
     case 'BridgeTimeoutError': {
-      const timeoutError = err as BridgeTimeoutError;
+      const timeoutError = err as BridgeErrors.BridgeTimeoutError;
       if (timeoutError.label !== 'newSession') {
         return {
           code: RPC.INTERNAL_ERROR,
@@ -1141,7 +1138,7 @@ export function toRpcError(err: unknown): {
       // clients land exactly here: they cannot distinguish a retryable fence
       // from a genuine internal error, and cannot honor the longer backoff
       // the protocol reference tells them to.
-      const fenceError = err as RestoreInProgressError;
+      const fenceError = err as BridgeErrors.RestoreInProgressError;
       return {
         code: RPC.INTERNAL_ERROR,
         message: fenceError.message,
@@ -1168,17 +1165,17 @@ export function toRpcError(err: unknown): {
         data: { errorKind: 'trust_grant_ineffective', httpStatus: 409 },
       };
     case 'BridgeChannelQuarantinedError': {
-      const unavailableError = err as BridgeChannelQuarantinedError;
+      const blockedError = err as BridgeErrors.BridgeChannelQuarantinedError;
       return {
         code: RPC.INTERNAL_ERROR,
-        message: unavailableError.message,
+        message: blockedError.message,
         data: {
           code: 'acp_channel_unavailable',
           errorKind: 'acp_channel_unavailable',
           httpStatus: 503,
           retryable: true,
-          reason: unavailableError.reason,
-          retryAfterSeconds: unavailableError.retryAfterSeconds,
+          reason: blockedError.reason,
+          retryAfterSeconds: blockedError.retryAfterSeconds,
         },
       };
     }
@@ -4614,9 +4611,14 @@ export class AcpDispatcher {
         case `${QWEN_METHOD_NS}session/artifacts`: {
           const sessionId = String(params['sessionId'] ?? '');
           if (!this.requireOwned(conn, sessionId, id)) return;
+          const filter = normalizeSessionArtifactListFilter({
+            turnId: params['turnId'],
+            turnIds: params['turnIds'],
+          });
           const result = await this.bridge.getSessionArtifacts(
             sessionId,
             this.sessionCtx(conn, sessionId, loopback),
+            filter,
           );
           this.replyConn(conn, id, result as unknown);
           return;
