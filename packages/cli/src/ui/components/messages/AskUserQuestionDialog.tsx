@@ -336,15 +336,17 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
       return;
     const option = currentQuestion.options[index];
     if (!option) return;
-    const current = multiSelectedOptions[currentQuestionIndex] ?? [];
-    const isChecked = current.includes(option.label);
-    const updated = isChecked
-      ? current.filter((l) => l !== option.label)
-      : [...current, option.label];
-    setMultiSelectedOptions((prev) => ({
-      ...prev,
-      [currentQuestionIndex]: updated,
-    }));
+    // Derived inside the updater: presses from one stdin chunk batch into a
+    // single render, so reading the render-time array lets the last click win.
+    setMultiSelectedOptions((prev) => {
+      const current = prev[currentQuestionIndex] ?? [];
+      return {
+        ...prev,
+        [currentQuestionIndex]: current.includes(option.label)
+          ? current.filter((l) => l !== option.label)
+          : [...current, option.label],
+      };
+    });
   };
 
   const handleSelectTab = (tabIndex: number) => {

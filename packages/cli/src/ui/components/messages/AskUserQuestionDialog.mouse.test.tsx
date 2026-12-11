@@ -195,6 +195,82 @@ describe('AskUserQuestionDialog mouse interactions', () => {
     result.unmount();
   });
 
+  it('keeps both checkbox toggles when two clicks arrive in one input batch', async () => {
+    const onConfirm = vi.fn(async () => {});
+    const details: ToolAskUserQuestionConfirmationDetails = {
+      type: 'ask_user_question',
+      title: 'Questions',
+      questions: [
+        {
+          header: 'Scope',
+          question: 'Which areas should change?',
+          multiSelect: true,
+          options: [
+            { label: 'Frontend', description: 'UI components' },
+            { label: 'Backend', description: 'API routes' },
+          ],
+        },
+      ],
+      onConfirm,
+    };
+
+    const ui = (
+      <SettingsContext.Provider
+        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
+      >
+        <VirtualViewportContext.Provider value={true}>
+          <ContextMenuProvider>
+            <KeypressProvider kittyProtocolEnabled={false}>
+              <AskUserQuestionDialog
+                confirmationDetails={details}
+                availableWidth={80}
+                onConfirm={onConfirm}
+              />
+            </KeypressProvider>
+          </ContextMenuProvider>
+        </VirtualViewportContext.Provider>
+      </SettingsContext.Provider>
+    );
+
+    const result = render(ui);
+    enableTty(result);
+    result.rerender(ui);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    const frame = lastRenderedFrame(result);
+    const frontendPos = findTextPosition(frame, 'Frontend');
+    const backendPos = findTextPosition(frame, 'Backend');
+
+    // Two presses from a single stdin chunk are batched into one render, so each
+    // toggle must derive from the updater's `prev` rather than the frame state.
+    await act(async () => {
+      result.stdin.write(`\x1b[<0;${frontendPos.col};${frontendPos.row}M`);
+      result.stdin.write(`\x1b[<0;${backendPos.col};${backendPos.row}M`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    const toggledFrame = lastRenderedFrame(result);
+    expect(toggledFrame).toContain('[✓] 1. Frontend');
+    expect(toggledFrame).toContain('[✓] 2. Backend');
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    // Toggling the same checkbox twice in one batch must net to no change;
+    // reading the frame state instead would uncheck it.
+    await act(async () => {
+      result.stdin.write(`\x1b[<0;${backendPos.col};${backendPos.row}M`);
+      result.stdin.write(`\x1b[<0;${backendPos.col};${backendPos.row}M`);
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    const netFrame = lastRenderedFrame(result);
+    expect(netFrame).toContain('[✓] 2. Backend');
+    expect(netFrame).toContain('[✓] 1. Frontend');
+
+    result.unmount();
+  });
+
   it('allows clicking Submit tab directly and clicking Cancel on the Submit tab', async () => {
     const onConfirm = vi.fn(async () => {});
     const details: ToolAskUserQuestionConfirmationDetails = {
