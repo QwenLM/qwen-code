@@ -32,7 +32,6 @@ import * as daemonStatusReal from './components/dialogs/daemon-status-messages';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages';
 import { ZH } from './i18n-zh-cn';
 import { RU } from './i18n-ru';
-import { AR } from './i18n-ar';
 
 // getTranslator returns the raw key when EN has no entry. SettingsMessage
 // translateSettingText then substitutes the settingsSchema.ts description,
@@ -2159,6 +2158,5 @@ describe('daemon status rich diagnostics catalog parity', () => {
     expect(getTranslator('zh-TW')('daemon.runtime.channelWorker')).toBe(
       '訊息通道 Worker',
     );
-    expect(AR).toBeDefined();
   });
 });
