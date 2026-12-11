@@ -102,7 +102,12 @@ function rowKeyFor(
 }
 
 function hostOf(url: string | undefined): string | undefined {
-  return url && URL.canParse(url) ? new URL(url).host : undefined;
+  if (!url) return undefined;
+  try {
+    return new URL(url).host;
+  } catch {
+    return undefined;
+  }
 }
 
 function preferenceHost(row: DaemonModelPreferenceRow | undefined) {

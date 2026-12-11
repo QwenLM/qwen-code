@@ -414,14 +414,22 @@ describe('ModelManagementSection', () => {
       container.querySelector('[class*="modelName"]')?.hasAttribute('dir'),
     ).toBe(false);
   });
-  it('groups models by endpoint host, falling back to the auth type', () => {
-    const { container } = renderSection();
-    const groups = Array.from(
-      container.querySelectorAll('[class*="groupName"]'),
-    ).map((group) => group.textContent);
-    expect(groups).toEqual(['api.openai.com', 'openai']);
-    expect(container.textContent).toContain('GPT-4o');
-    expect(container.textContent).toContain('DeepSeek V4');
+  it('groups models from an older daemon without URL.canParse', () => {
+    const modelProviders = providers();
+    modelProviders[0].models[1].baseUrl = 'not a URL';
+    const canParse = Object.getOwnPropertyDescriptor(URL, 'canParse');
+    Reflect.deleteProperty(URL, 'canParse');
+    try {
+      const { container } = renderSection({ providers: modelProviders });
+      const groups = Array.from(
+        container.querySelectorAll('[class*="groupName"]'),
+      ).map((group) => group.textContent);
+      expect(groups).toEqual(['api.openai.com', 'openai']);
+      expect(container.textContent).toContain('GPT-4o');
+      expect(container.textContent).toContain('DeepSeek V4');
+    } finally {
+      if (canParse) Object.defineProperty(URL, 'canParse', canParse);
+    }
   });
 
   it('summarizes the count and current model in the header', () => {
