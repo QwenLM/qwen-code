@@ -120,3 +120,9 @@ triage 评审向维护者升级了三点。其中两点与代码事实不符，�
 第二轮评审指出 `ChatPane` 在调用去重 helper 前预先 reverse 输入，使 helper 的「最新副本获胜」规则反而保留最旧副本。调用方现改为 `openableSessionPrs(prs).at(-1)`，helper 也明确输入须按绑定顺序（旧→新）。聚焦 pane 用例让同一规范化绑定重复、merged 副本位于末尾：旧调用会渲染 `#602` 并失败，新调用渲染 `#601` 与 merged 图标并通过。
 
 与 session-tree 合并时两项功能均保留在同一详情视图中：父/子会话行位于活跃与终态 PR 行之前；侧栏操作宽度预留同时考虑可打开 PR、goal 标记与 tree 子节点数。联合用例钉住 `parent → children → active PR → terminal PR` 的节点顺序，避免任一侧静默挤掉另一侧。
+
+本轮验证（实测提交 `3d42b3a1276`，使用 CI 同款的 Node 22；记录本段的提交只改文档）：15 个相关的 Web Shell 单测文件 556/556，覆盖改动面及其相邻套件，非全仓套件计数。三条定向变异各自在目标断言处被击杀：恢复 pane 调用方的预反转写法会让 pane 用例在 `#602` 上失败；把 PR 行移到血缘行之前会让联合顺序用例失败；去掉行宽预留里的 PR 项会让侧栏徽章行用例失败。全仓构建与 typecheck、Web Shell 包的 lint（Oxlint 与 ESLint）、该包与这两份文档的 Prettier 检查、diff-scoped 测试体积门禁（0 red、0 yellow）与行数棘轮全部通过；本 PR 未改动任何上限。
+
+Playwright 在 Chromium 上 18/18（桌面 16 条、移动 2 条），移动端 PR 决策 spec 在 Debian 12 容器的 WebKit 上 2/2。该 spec 的两条触摸目标断言重新改为测量渲染盒高，并留 0.01px 容差：WebKit 曾把 44px 的盒读成 43.99997，这是其设备像素几何里的浮点噪声，而非目标变小。本轮较早的修订改为读取声明的 CSS `min-height`，现已替换，因为声明值不随渲染盒变化——两个引擎上实测，`min-height: 44px` 的控件在半缩放祖先下盒高为 22px、以 inline 显示时为 19px，声明值仍是 `44px`。把任一控件降到 40px，两条断言都会变红（`Received: 40`）。
+
+真实环境验证（零 mock daemon）：用打包后的 CLI 起一次性 runtime 与 workspace，会话经真实会话路由创建、两条绑定经真实 metadata 路由写入；daemon 重启后，用真实浏览器驱动所服务的 Web Shell 进入 Split View。六条断言全过：会话路由创建成功；手改 sidecar 追加首条 PR 的尾部斜杠 merged 副本后，持久化读取器返回全部三条绑定；live 目录返回两条；pane 徽章读数为 `#602`；其图标与 live 的未合入状态一致；页面无报错。两个 daemon 均由退出事件确认停止。该场景刻意窄于缺陷本身：只要会话的 live 条目含有该编号，daemon 的目录合并就会折叠同号重复绑定，因此真实路径只把两条绑定交给 pane，旧调用与修正后的调用在此都选中 `#602`。它只验证修正后调用的真实链路；哪一条重复项胜出由上文的 pane 用例钉住。
