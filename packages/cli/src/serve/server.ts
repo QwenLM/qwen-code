@@ -178,7 +178,6 @@ import {
   tryReadRuntimeWorktreeRoot,
 } from './server/worktree-root.js';
 import { registerSessionCatalogRoutes } from './routes/session-catalog.js';
-import { registerSessionTitleSuggestionRoutes } from './routes/session-title-suggestion.js';
 import { registerSessionPrBackfillRoutes } from './routes/session-pr-backfill.js';
 import { registerSessionPrBindingsRoutes } from './routes/session-pr-bindings.js';
 import { registerSessionPostedCommentsRoutes } from './routes/session-posted-comments.js';
@@ -3975,14 +3974,6 @@ export function createServeApp(
         sessionId,
       );
   }
-  registerSessionTitleSuggestionRoutes(app, {
-    workspaceRegistry,
-    archiveCoordinator,
-    mutate,
-    sendBridgeError,
-    daemonLog,
-  });
-
   if (standaloneSessionService) {
     registerStandaloneSessionRoutes(app, {
       service: standaloneSessionService,

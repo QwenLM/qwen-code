@@ -310,6 +310,7 @@ import {
   sendUntrustedSessionOwnerResponse,
 } from './session-routing-errors.js';
 import { captureRuntimeGenerationAssertion as captureRuntimeGenerationAssertionShared } from './runtime-generation-assertion.js';
+import { registerSessionTitleSuggestionRoutes } from './session-title-suggestion.js';
 import {
   branchExists,
   isDirtyTree,
@@ -777,6 +778,15 @@ export function registerSessionRoutes(
     });
   const captureRuntimeGenerationAssertion = (runtime: WorkspaceRuntime) =>
     captureRuntimeGenerationAssertionShared(workspaceRegistry, runtime);
+  // Registered here (not in createServeApp) so server.ts stays within its
+  // file-size ratchet ceiling; registerSessionRoutes already holds these deps.
+  registerSessionTitleSuggestionRoutes(app, {
+    workspaceRegistry,
+    archiveCoordinator,
+    mutate,
+    sendBridgeError,
+    daemonLog,
+  });
   const LANGUAGE_CODES = deps.languageCodes;
   const workspaceArtifactCaches = new WeakMap<
     WorkspaceRuntime,
