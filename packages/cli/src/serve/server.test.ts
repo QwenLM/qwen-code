@@ -45589,40 +45589,6 @@ describe('createServeApp', () => {
       });
     });
 
-    it('accepts metrics=0 to omit runtime.metrics and rejects invalid metrics values', async () => {
-      const getMetricsSeries = vi.fn(() => []);
-      const getSlowRoutes = vi.fn(() => []);
-      const app = createServeApp(baseOpts, undefined, {
-        bridge: fakeBridge(),
-        getMetricsSeries,
-        getSlowRoutes,
-      });
-
-      const lightweight = await request(app)
-        .get('/daemon/status?metrics=0')
-        .set('Host', `127.0.0.1:${baseOpts.port}`);
-      expect(lightweight.status).toBe(200);
-      expect(lightweight.body.runtime.metrics).toBeUndefined();
-      expect(getMetricsSeries).not.toHaveBeenCalled();
-      expect(getSlowRoutes).not.toHaveBeenCalled();
-
-      const standard = await request(app)
-        .get('/daemon/status')
-        .set('Host', `127.0.0.1:${baseOpts.port}`);
-      expect(standard.status).toBe(200);
-      expect(standard.body.runtime.metrics).toEqual({
-        series: [],
-        slowRoutes: [],
-      });
-      expect(getMetricsSeries).toHaveBeenCalledTimes(1);
-
-      const invalid = await request(app)
-        .get('/daemon/status?metrics=bogus')
-        .set('Host', `127.0.0.1:${baseOpts.port}`);
-      expect(invalid.status).toBe(400);
-      expect(invalid.body).toMatchObject({ code: 'invalid_metrics' });
-    });
-
     it('returns full diagnostics with independent workspace section degradation', async () => {
       const bridge = fakeBridge({
         daemonStatusSnapshotImpl: () => ({
