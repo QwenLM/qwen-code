@@ -14,6 +14,7 @@ import {
   useRef,
   useState,
   type CSSProperties,
+  type ReactNode,
 } from 'react';
 import { Columns2, LayoutGrid } from 'lucide-react';
 import {
@@ -40,7 +41,13 @@ import type {
 } from '../unavailableModels';
 import type { RegisterContextUsageControls } from '../hooks/useContextUsageControls';
 import { useI18n } from '../i18n';
-import { ChatPane, type PaneHeaderActionsRenderer } from './ChatPane';
+import {
+  ChatPane,
+  type ChatPaneStatus,
+  type PaneHeaderActionsRenderer,
+} from './ChatPane';
+import { SplitViewMaximizedTabs } from './SplitViewMaximizedTabs';
+import { SplitViewSessionPicker } from './SplitViewSessionPicker';
 import { ErrorBoundary } from './ErrorBoundary';
 import { SplitNewSessionControl } from './SplitNewSessionControl';
 import { SplitShareControls } from './SplitShareControls';
@@ -70,7 +77,7 @@ import {
   mergeSessionsById,
   workspaceLabelForCwd,
 } from '../utils/workspace';
-import { isEditableTarget } from '../utils/dom';
+import { useSplitViewShortcuts } from '../hooks/useSplitViewShortcuts';
 import { AssistantTurnSettlementObserver } from '../assistant-turn-settlement';
 import type { WebShellAssistantTurnSettledEvent } from '../customization';
 import styles from './SplitView.module.css';
@@ -177,6 +184,10 @@ export interface SplitViewProps {
    * button. See `ChatPaneProps.renderHeaderActions`.
    */
   renderPaneHeaderActions?: PaneHeaderActionsRenderer;
+  /** Global controls rendered once in the Split View toolbar (not per pane). */
+  toolbarActions?: ReactNode;
+  /** Leave Split View and focus a specific pane's session in single-chat view. */
+  onOpenSessionInChat?: (sessionId: string, workspaceCwd?: string) => void;
   /** Include active sessions from every trusted registered workspace. */
   includeOtherWorkspaces?: boolean;
   /** Limit session discovery and pane attachment to this workspace. */
@@ -226,6 +237,8 @@ export function SplitView({
   onOpenContextUsage,
   messageTurnOutputs,
   renderPaneHeaderActions,
+  toolbarActions,
+  onOpenSessionInChat,
   includeOtherWorkspaces = true,
   workspaceCwd,
   restartSseOnPrompt,
@@ -436,11 +449,22 @@ export function SplitView({
     },
     [],
   );
+  const [paneStatusById, setPaneStatusById] = useState<
+    Record<string, ChatPaneStatus>
+  >({});
+  const handlePaneStatusChange = useCallback(
+    (sessionId: string, status: ChatPaneStatus) => {
+      setPaneStatusById((current) => {
+        if (current[sessionId] === status) return current;
+        return { ...current, [sessionId]: status };
+      });
+    },
+    [],
+  );
   // Which pane, if any, is maximized to fill the whole split. Purely visual and
   // ephemeral (not deep-linked via `?split=`, like the dialog fullscreen toggle
   // it mirrors): the other panes stay mounted and streaming, just hidden.
   const [maximizedPaneId, setMaximizedPaneId] = useState<string | null>(null);
-  const addWrapRef = useRef<HTMLDivElement | null>(null);
   // A per-tab/per-mount nonce: two browser tabs opening the same split must not
   // register the same daemon client id, or suppressOwnUserEcho would treat one
   // tab's prompt as the other's own echo and drop it from the transcript.
@@ -553,25 +577,6 @@ export function SplitView({
   // One in-flight probe per id: a catalog commit landing mid-probe joins the
   // running request instead of firing a duplicate.
   const probeInFlightRef = useRef(new Map<string, Promise<void>>());
-
-  // Dismiss the "add session" picker on Escape or a click outside it.
-  useEffect(() => {
-    if (!pickerOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (!addWrapRef.current?.contains(event.target as Node)) {
-        setPickerOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setPickerOpen(false);
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [pickerOpen]);
 
   // Refresh the list the moment the picker opens so it includes sessions
   // created since the split was first entered.
@@ -1089,7 +1094,21 @@ export function SplitView({
     setMaximizedPaneId((current) => (current === sessionId ? null : sessionId));
   }, []);
 
-  const goToPendingPane = () => {
+  const selectMaximizedPane = useCallback((sessionId: string) => {
+    setActivePaneId(sessionId);
+    setMaximizedPaneId(sessionId);
+    // Deliberately no pane focus hand-off: the tab strip is a tablist, so focus
+    // must stay on the tab the user is on for arrow traversal to continue.
+  }, []);
+
+  const restoreMaximize = useCallback(() => {
+    // The tab strip unmounts with the focused tab inside it, so hand focus back
+    // to the pane that was maximized instead of letting it fall to <body>.
+    if (maximizedPaneId) setPaneFocusId(maximizedPaneId);
+    setMaximizedPaneId(null);
+  }, [maximizedPaneId]);
+
+  const goToPendingPane = useCallback(() => {
     const activeIndex = paneIds.indexOf(activeId ?? '');
     const nextId =
       pendingIds.find((id) => paneIds.indexOf(id) > activeIndex) ??
@@ -1098,7 +1117,23 @@ export function SplitView({
     setActivePaneId(nextId);
     if (maximizedPaneId) setMaximizedPaneId(nextId);
     setPaneFocusId(nextId);
-  };
+  }, [activeId, maximizedPaneId, paneIds, pendingIds]);
+
+  const cyclePane = useCallback(
+    (direction: 1 | -1) => {
+      if (paneIds.length < 2) return;
+      const currentIndex = paneIds.indexOf(activeId ?? '');
+      const baseIndex = currentIndex >= 0 ? currentIndex : 0;
+      const nextIndex =
+        (baseIndex + direction + paneIds.length) % paneIds.length;
+      const nextId = paneIds[nextIndex];
+      if (!nextId) return;
+      setActivePaneId(nextId);
+      if (maximizedPaneId) setMaximizedPaneId(nextId);
+      setPaneFocusId(nextId);
+    },
+    [activeId, maximizedPaneId, paneIds],
+  );
 
   useLayoutEffect(() => {
     if (!paneFocusId) return;
@@ -1127,28 +1162,81 @@ export function SplitView({
     }
   }, [paneIds, maximizedPaneId]);
 
-  // Escape restores the tiled layout, but only when the key is otherwise unused:
-  // defer to the open session picker (its own Escape closes it first), and never
-  // steal Escape from the composer — it cancels the in-flight turn / closes its
-  // menus — or from an open dialog. `isEditableTarget` covers `.cm-editor` and
-  // dialog keyboard scopes, so a maximized pane's composer keeps its Escape.
-  // The workspace menu needs no deferral here: it is a Radix dismissable layer
-  // that already consumes Escape before this bubble-phase listener runs.
+  // Prune status entries for closed panes so re-adding a session starts fresh.
   useEffect(() => {
-    if (!maximizedPaneId) return;
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (pickerOpen || isEditableTarget(event.target)) return;
-      setMaximizedPaneId(null);
-    };
-    document.addEventListener('keydown', onKeyDown);
-    return () => document.removeEventListener('keydown', onKeyDown);
-  }, [maximizedPaneId, pickerOpen]);
+    const live = new Set(paneIds);
+    setPaneStatusById((current) => {
+      const keys = Object.keys(current);
+      if (keys.every((id) => live.has(id))) return current;
+      const next: Record<string, ChatPaneStatus> = {};
+      for (const id of keys) {
+        if (live.has(id)) next[id] = current[id];
+      }
+      return next;
+    });
+  }, [paneIds]);
+
+  useSplitViewShortcuts({
+    pickerOpen,
+    paneCount: paneIds.length,
+    pendingCount: pendingIds.length,
+    maximizedPaneId,
+    onRestoreMaximize: restoreMaximize,
+    onGoToPendingPane: goToPendingPane,
+    onCyclePane: cyclePane,
+  });
 
   const available = useMemo(
     () => allSessions.filter((session) => !paneIds.includes(session.sessionId)),
     [allSessions, paneIds],
   );
+  const pickerTitleFor = useCallback(
+    (session: DaemonSessionSummary) =>
+      titleById.get(session.sessionId) ?? session.sessionId.slice(0, 8),
+    [titleById],
+  );
+  const pickerWorkspaceLabelFor = useCallback(
+    (cwd?: string) =>
+      cwd
+        ? workspaceLabelForCwd(cwd, connection.capabilities?.workspaces)
+        : undefined,
+    [connection.capabilities?.workspaces],
+  );
+  const maximizedTabItems = useMemo(() => {
+    if (!maximizedPaneId || paneIds.length < 2) return [];
+    return paneIds.map((id) => {
+      const summary = sessionById.get(id);
+      const reported = paneStatusById[id];
+      const status: ChatPaneStatus =
+        reported !== undefined
+          ? reported
+          : pendingPaneIds.has(id)
+            ? 'approval'
+            : summary?.hasActivePrompt
+              ? 'running'
+              : 'idle';
+      const paneCwd = workspaceCwdById.get(id);
+      return {
+        id,
+        title: titleById.get(id) ?? id.slice(0, 8),
+        status,
+        workspaceLabel:
+          multiWorkspace && paneCwd
+            ? workspaceLabelForCwd(paneCwd, connection.capabilities?.workspaces)
+            : undefined,
+      };
+    });
+  }, [
+    connection.capabilities?.workspaces,
+    maximizedPaneId,
+    multiWorkspace,
+    paneIds,
+    paneStatusById,
+    pendingPaneIds,
+    sessionById,
+    titleById,
+    workspaceCwdById,
+  ]);
   // The cached catalog may lag behind sessions created elsewhere, so the button
   // must stay clickable whenever another pane fits. The picker reloads on open
   // and reports an empty list itself.
@@ -1208,6 +1296,7 @@ export function SplitView({
             onClick={goToPendingPane}
             ref={setPendingButtonRef}
             title={t('splitView.nextPending')}
+            aria-keyshortcuts="Alt+Shift+P"
             aria-label={`${t('splitView.pendingCount', {
               count: pendingIds.length,
             })} — ${t('splitView.nextPending')}`}
@@ -1215,7 +1304,20 @@ export function SplitView({
             {t('splitView.pendingCount', { count: pendingIds.length })}
           </button>
         )}
-        <div className={styles.toolbarActions}>
+        <SplitViewSessionPicker
+          open={pickerOpen}
+          onOpenChange={setPickerOpen}
+          disabled={!canAdd}
+          sessions={available}
+          showWorkspaceTag={multiWorkspace}
+          workspaceLabelFor={pickerWorkspaceLabelFor}
+          titleFor={pickerTitleFor}
+          onSelectSession={addPane}
+        />
+        <div
+          className={styles.toolbarActions}
+          data-testid="split-toolbar-actions"
+        >
           {showLayoutToggle && (
             <div
               className={styles.layoutToggle}
@@ -1261,59 +1363,18 @@ export function SplitView({
             creating={creatingPane}
             onCreateSession={createNewPaneSession}
           />
-          <div className={styles.addWrap} ref={addWrapRef}>
-            <button
-              type="button"
-              className={styles.addButton}
-              disabled={!canAdd}
-              aria-haspopup="listbox"
-              aria-expanded={pickerOpen}
-              onClick={() => setPickerOpen((open) => !open)}
-            >
-              + {t('splitView.addPane')}
-            </button>
-            {pickerOpen && (
-              <ul className={styles.picker} role="listbox">
-                {available.length === 0 && (
-                  <li className={styles.pickerEmpty} role="presentation">
-                    {t('splitView.noOtherSessions')}
-                  </li>
-                )}
-                {available.map((session) => (
-                  <li
-                    key={session.sessionId}
-                    role="option"
-                    aria-selected="false"
-                  >
-                    <button
-                      type="button"
-                      className={styles.pickerItem}
-                      onClick={() => addPane(session.sessionId)}
-                    >
-                      <span className={styles.pickerItemLabel}>
-                        {titleById.get(session.sessionId) ??
-                          session.sessionId.slice(0, 8)}
-                      </span>
-                      {multiWorkspace && (
-                        <span
-                          className={styles.pickerItemWorkspace}
-                          title={session.workspaceCwd}
-                        >
-                          {workspaceLabelForCwd(
-                            session.workspaceCwd,
-                            connection.capabilities?.workspaces,
-                          )}
-                        </span>
-                      )}
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </div>
           <SplitShareControls paneIds={paneIds} onError={onError} />
+          {toolbarActions}
         </div>
       </header>
+
+      {maximizedPaneId && maximizedTabItems.length > 1 && (
+        <SplitViewMaximizedTabs
+          items={maximizedTabItems}
+          activeId={maximizedPaneId}
+          onSelect={selectMaximizedPane}
+        />
+      )}
 
       <div
         className={styles.panes}
@@ -1430,8 +1491,9 @@ export function SplitView({
                       }
                       // Distinct from the main view's client (and from any other
                       // tab's panes) for the same session, so the attachments don't
-                      // collide on one client identity. Reuse create-time id for
-                      // sessions spawned directly from this SplitView.
+                      // collide on one client identity.
+                      // Reuse create-time id for sessions spawned
+                      // directly from this SplitView.
                       clientId={
                         createdPaneClientIdsRef.current.get(sessionId) ??
                         `split-pane:${instanceId}:${sessionId}`
@@ -1452,6 +1514,7 @@ export function SplitView({
                         />
                       ) : null}
                       <ChatPane
+                        sessionId={sessionId}
                         showResponseTokensPerSecond={
                           showResponseTokensPerSecond
                         }
@@ -1460,6 +1523,17 @@ export function SplitView({
                         showSessionDetails={showSessionDetails}
                         isActive={activeId === sessionId}
                         onApprovalChange={handleApprovalChange}
+                        onStatusChange={handlePaneStatusChange}
+                        onOpenInChat={
+                          onOpenSessionInChat
+                            ? () =>
+                                onOpenSessionInChat(
+                                  sessionId,
+                                  paneWorkspaceCwd ??
+                                    sessionById.get(sessionId)?.workspaceCwd,
+                                )
+                            : undefined
+                        }
                         workspaceCwd={paneWorkspaceCwd}
                         reportCatalogTurnCompletion={
                           sessionId !== currentSessionId ||

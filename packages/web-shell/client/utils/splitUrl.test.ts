@@ -11,9 +11,11 @@ import {
   buildSplitUrl,
   clearSplitSessions,
   loadSplitLayoutMode,
+  loadSplitReturnTarget,
   loadSplitSessions,
   parseSplitSessionIds,
   saveSplitLayoutMode,
+  saveSplitReturnTarget,
   saveSplitSessions,
 } from './splitUrl';
 
@@ -159,6 +161,29 @@ describe('split session persistence (sessionStorage)', () => {
     expect(loadSplitSessions()).toEqual(['p1']);
     setDaemonParam('http://dev-box:4170');
     expect(loadSplitSessions()).toEqual([]);
+  });
+
+  it('round-trips and clears the split return target scoped to the active daemon', () => {
+    expect(loadSplitReturnTarget()).toBeUndefined();
+    saveSplitReturnTarget('chat');
+    expect(loadSplitReturnTarget()).toBe('chat');
+
+    setDaemonParam('http://dev-box:4170');
+    expect(loadSplitReturnTarget()).toBeUndefined();
+
+    setDaemonParam(null);
+    expect(loadSplitReturnTarget()).toBe('chat');
+
+    sessionStorage.setItem('qwen-webshell-split-return-target', 'invalid');
+    expect(loadSplitReturnTarget()).toBeUndefined();
+
+    saveSplitReturnTarget('sessions');
+    expect(loadSplitReturnTarget()).toBe('sessions');
+    clearSplitSessions();
+    expect(loadSplitReturnTarget()).toBeUndefined();
+    expect(
+      sessionStorage.getItem('qwen-webshell-split-return-target'),
+    ).toBeNull();
   });
 });
 

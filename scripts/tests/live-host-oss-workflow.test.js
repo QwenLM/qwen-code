@@ -142,4 +142,16 @@ describe('Live Host OSS mirror workflow', () => {
     );
     expect(install).toContain('"$HOME/.local/bin/ossutil" >/dev/null');
   });
+
+  it('verifies Live Host signing against the configured APPLE_TEAM_ID', () => {
+    const verify = getWorkflowStep(
+      getWorkflowJob(releaseWorkflow, 'build'),
+      'Verify signing and notarization',
+    );
+    expect(verify).toContain('if [ -z "${APPLE_TEAM_ID:-}" ]; then');
+    expect(verify).toContain(
+      'grep -qxF "TeamIdentifier=${APPLE_TEAM_ID}" <<<"$signature"',
+    );
+    expect(verify).not.toContain('NF4574S59H');
+  });
 });
