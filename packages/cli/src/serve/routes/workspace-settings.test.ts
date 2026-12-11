@@ -2330,7 +2330,7 @@ describe('tighten-only workspace writes', () => {
     );
   });
 
-  it('allows clearing a workspace tightening back to the default when user scope has not tightened it', async () => {
+  it('clears a workspace tightening by deleting the key, not persisting the default', async () => {
     const { app, persistSetting } = makeApp();
     seedScopes({ workspace: { tools: { workflowNameOnly: true } } });
 
@@ -2341,11 +2341,49 @@ describe('tighten-only workspace writes', () => {
     });
 
     expect(res.status).toBe(200);
+    // Persisting `false` would leave a key the merge keeps stripping and the
+    // panel keeps badging; the override must be removed instead.
     expect(persistSetting).toHaveBeenCalledWith(
       '/workspace',
       SettingScope.Workspace,
       'tools.workflowNameOnly',
-      false,
+      undefined,
+      expect.anything(),
+    );
+  });
+
+  it('refuses an equal-value write when no workspace override exists to clear', async () => {
+    const { app, persistSetting } = makeApp();
+    seedScopes({ user: { tools: { workflowNameOnly: true } } });
+
+    const res = await request(app).post('/workspace/settings').send({
+      scope: 'workspace',
+      key: 'tools.workflowNameOnly',
+      value: true,
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: 'workspace_tighten_only_setting' });
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('clears the override on the qualified route too', async () => {
+    const { app, persistSetting } = makeQualifiedApp();
+    seedScopes({ workspace: { tools: { workflowNameOnly: true } } });
+
+    const res = await request(app).post('/workspaces/primary/settings').send({
+      scope: 'workspace',
+      key: 'tools.workflowNameOnly',
+      value: false,
+    });
+
+    expect(res.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.Workspace,
+      'tools.workflowNameOnly',
+      undefined,
+      expect.anything(),
     );
   });
 

@@ -9,6 +9,7 @@
 import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { DaemonUnavailableError } from '../../availability.js';
 
 // Stable actions object (the real provider memoizes it) so the resource's
 // `load`/`reload` identities stay put across renders — a fresh object each
@@ -49,13 +50,16 @@ vi.mock('../../session/DaemonSessionProvider.js', () => ({
 
 const { useDaemonProviders } = await import('./useDaemonProviders.js');
 
+// The daemon always echoes `workspaceCwd`, including on the session read
+// (`GET /workspace/providers`), so every fixture payload carries it.
+const SESSION_CWD = '/work/session';
 function status(
-  workspaceCwd: string | undefined,
+  workspaceCwd: string,
   modelId: string,
 ): Record<string, unknown> {
   return {
     v: 1,
-    ...(workspaceCwd === undefined ? {} : { workspaceCwd }),
+    workspaceCwd,
     initialized: true,
     providers: [{ authType: 'openai', models: [{ modelId }] }],
     current: undefined,
@@ -88,6 +92,7 @@ describe('useDaemonProviders', () => {
   it('auto-loads and normalizes the provider/current output', async () => {
     const current = { authType: 'openai', modelId: 'gpt-4o' };
     session.status = {
+      workspaceCwd: SESSION_CWD,
       providers: [{ authType: 'openai', models: [{ modelId: 'gpt-4o' }] }],
       current,
     };
@@ -111,7 +116,11 @@ describe('useDaemonProviders', () => {
   });
 
   it('defaults providers to an empty array before data arrives', async () => {
-    session.status = { providers: [], current: undefined };
+    session.status = {
+      workspaceCwd: SESSION_CWD,
+      providers: [],
+      current: undefined,
+    };
     let result: ReturnType<typeof useDaemonProviders> | undefined;
 
     function TestComponent() {
@@ -129,7 +138,7 @@ describe('useDaemonProviders', () => {
   });
 
   it('reloads exactly once when settingsVersion advances', async () => {
-    session.status = status(undefined, 'gpt-4o');
+    session.status = status(SESSION_CWD, 'gpt-4o');
 
     function TestComponent() {
       useDaemonProviders({ autoLoad: true });
@@ -150,7 +159,11 @@ describe('useDaemonProviders', () => {
   });
 
   it('loads once per opening, ignores hidden events, and refreshes visible data', async () => {
-    session.status = { providers: [], current: undefined };
+    session.status = {
+      workspaceCwd: SESSION_CWD,
+      providers: [],
+      current: undefined,
+    };
     let result: ReturnType<typeof useDaemonProviders> | undefined;
     function TestComponent({ open }: { open: boolean }) {
       result = useDaemonProviders({ autoLoad: open, enabled: open });
@@ -177,7 +190,7 @@ describe('useDaemonProviders', () => {
     await render(true);
     expect(loadProviders).toHaveBeenCalledTimes(2);
 
-    session.status = status(undefined, 'new-model');
+    session.status = status(SESSION_CWD, 'new-model');
     signals.current.settingsVersion += 1;
     await render(true);
     expect(loadProviders).toHaveBeenCalledTimes(3);
@@ -185,7 +198,11 @@ describe('useDaemonProviders', () => {
       (session.status as { providers: unknown[] }).providers,
     );
 
-    session.status = { providers: [], current: undefined };
+    session.status = {
+      workspaceCwd: SESSION_CWD,
+      providers: [],
+      current: undefined,
+    };
     await act(async () => {
       await result?.reload();
     });
@@ -194,7 +211,11 @@ describe('useDaemonProviders', () => {
   });
 
   it('preserves manual loading and catches up once when reenabled', async () => {
-    session.status = { providers: [], current: undefined };
+    session.status = {
+      workspaceCwd: SESSION_CWD,
+      providers: [],
+      current: undefined,
+    };
     let result: ReturnType<typeof useDaemonProviders> | undefined;
     function TestComponent({ enabled }: { enabled: boolean }) {
       result = useDaemonProviders({ autoLoad: false, enabled });
@@ -300,7 +321,7 @@ describe('useDaemonProviders', () => {
 
   it('blanks the scoped payload when the option is dropped back to the session', async () => {
     workspaceLoads.set('/a', async () => status('/a', 'a-only'));
-    session.status = status(undefined, 'session-only');
+    session.status = status(SESSION_CWD, 'session-only');
 
     const observed: Array<{ cwd: string | undefined; ids: string[] }> = [];
     function TestComponent({ cwd }: { cwd: string | undefined }) {
@@ -374,5 +395,85 @@ describe('useDaemonProviders', () => {
       await Promise.resolve();
     });
     expect(observed.at(-1)?.error).toBeUndefined();
+  });
+});
+
+describe('useDaemonProviders session read with the real payload shape', () => {
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    (
+      globalThis as typeof globalThis & { IS_REACT_ACT_ENVIRONMENT?: boolean }
+    ).IS_REACT_ACT_ENVIRONMENT = true;
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    loadProviders.mockClear();
+    signals.current = { settingsVersion: 1 };
+    workspaceLoads.clear();
+    session.status = undefined;
+    session.error = undefined;
+  });
+
+  afterEach(() => {
+    act(() => root.unmount());
+    container.remove();
+  });
+
+  it('exposes the session catalog even though the payload echoes workspaceCwd', async () => {
+    // The daemon sets `workspaceCwd` on every response, so a guard that compares
+    // it against the hook's optional cwd blanks the session read entirely.
+    session.status = status(SESSION_CWD, 'session-only');
+    let result: ReturnType<typeof useDaemonProviders> | undefined;
+    function TestComponent() {
+      result = useDaemonProviders({ autoLoad: true });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<TestComponent />);
+    });
+
+    expect(loadProviders).toHaveBeenCalledWith(undefined);
+    expect(
+      result?.providers.flatMap((p) => p.models.map((m) => m.modelId)),
+    ).toEqual(['session-only']);
+    expect(result?.data).toBeDefined();
+    expect(result?.status).toBeDefined();
+  });
+
+  it('does not re-attribute a retained error when the new read is swallowed', async () => {
+    workspaceLoads.set('/a', async () => {
+      throw new Error('a failed');
+    });
+    workspaceLoads.set('/b', async () => {
+      throw new DaemonUnavailableError();
+    });
+    const observed: Array<{ cwd: string; error: unknown }> = [];
+    function TestComponent({ cwd }: { cwd: string }) {
+      const state = useDaemonProviders({
+        workspaceCwd: cwd,
+        autoLoad: true,
+        enabled: true,
+      });
+      observed.push({ cwd, error: state.error });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<TestComponent cwd="/a" />);
+    });
+    expect(String(observed.at(-1)?.error)).toContain('a failed');
+
+    await act(async () => {
+      root.render(<TestComponent cwd="/b" />);
+    });
+
+    // The resource keeps /a's error on a swallowed rejection; the stamp must not
+    // advance, or /a's failure would render as /b's.
+    for (const o of observed.filter((x) => x.cwd === '/b')) {
+      expect(o.error).toBeUndefined();
+    }
   });
 });

@@ -131,8 +131,16 @@ describe('App Settings workspace routing', () => {
           : vi.fn().mockResolvedValue({ models: [] }),
     }));
 
+    // User-scope advisor reads the session catalog, so seed it there.
     mockWorkspace.client.modelConfigurations = vi.fn().mockResolvedValue({
-      models: [],
+      models: [
+        {
+          key: 'cfg-1',
+          modelId: 'advisor-pro',
+          authType: 'openai',
+          advisorModel: 'openai:advisor-pro',
+        },
+      ],
     });
     testState.providers = [
       {
@@ -783,8 +791,8 @@ describe('App Settings workspace routing', () => {
     expect(fallbackIds).toContain('secondary-only');
     expect(fallbackIds).not.toContain('primary-only');
 
-    // Advisor Model picker loads secondary modelConfigurations so secondary-only
-    // configurationKey resolves instead of being dropped.
+    // advisorModel is user-only, so its picker opens at user scope and must read
+    // the session catalog — a workspace-only model could never resolve globally.
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>(
@@ -794,7 +802,7 @@ describe('App Settings workspace routing', () => {
       await Promise.resolve();
     });
     await flush();
-    expect(secondaryModelConfigs).toHaveBeenCalled();
+    expect(secondaryModelConfigs).not.toHaveBeenCalled();
     const advisorPicker = container.querySelector<HTMLButtonElement>(
       '[data-testid="model-select"]',
     );
@@ -803,7 +811,7 @@ describe('App Settings workspace routing', () => {
         id: string;
       }>
     ).map((model) => model.id);
-    expect(advisorIds).toContain('openai:secondary-only');
-    expect(advisorIds).not.toContain('openai:primary-only');
+    expect(advisorIds).toContain('openai:primary-only');
+    expect(advisorIds).not.toContain('openai:secondary-only');
   });
 });

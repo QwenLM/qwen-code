@@ -10,11 +10,13 @@ import {
   testState,
   rootWorkspaceVoice,
   qualifiedWorkspaceVoice,
+  settingsSetValue,
+  qualifiedSetWorkspaceSetting,
   renderApp,
   flush,
   clickSubmit,
 } from './test/app-fixture';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { act, type ReactElement } from 'react';
 import type { DaemonSettingDescriptor } from '@qwen-code/sdk/daemon';
 
@@ -173,9 +175,10 @@ describe('Settings model pickers honour the persist scope', () => {
     const el = container.querySelector<HTMLButtonElement>(
       '[data-testid="model-select"]',
     );
-    expect(el?.getAttribute('data-current-model-id') ?? '').not.toBe(
-      'openai:secondary-image',
-    );
+    // Assert the picker rendered first: `?? ''` would otherwise let a missing
+    // element satisfy a `not.toBe(...)` assertion.
+    expect(el).not.toBeNull();
+    expect(el?.getAttribute('data-current-model-id')).toBe('');
   });
 
   it('routes a User-tab voice pick through the shared legacy target, not the selected workspace', async () => {
@@ -193,6 +196,17 @@ describe('Settings model pickers honour the persist scope', () => {
 
     expect(rootWorkspaceVoice).toHaveBeenCalled();
     expect(qualifiedWorkspaceVoice).not.toHaveBeenCalled();
+
+    // Drive a real selection: without it the persist scope is never exercised.
+    settingsSetValue.mockClear();
+    qualifiedSetWorkspaceSetting.mockClear();
+    await click(container, 'model-select');
+    expect(settingsSetValue).toHaveBeenCalledWith(
+      'user',
+      'voiceModel',
+      expect.any(String),
+    );
+    expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
   });
 
   it('pins a stored vision model the scoped catalog no longer offers instead of highlighting row 0', async () => {
@@ -219,6 +233,173 @@ describe('Settings model pickers honour the persist scope', () => {
     expect(stored?.disabled).toBe(true);
     expect(el?.getAttribute('data-current-model-id')).toBe(
       'old-vision(openai)',
+    );
+  });
+
+  it('keeps the session catalog for a User-tab advisor pick', async () => {
+    twoWorkspaces();
+    mockWorkspace.client.modelConfigurations = vi.fn().mockResolvedValue({
+      models: [
+        {
+          key: 'cfg-primary',
+          modelId: 'primary-only',
+          authType: 'openai',
+          advisorModel: 'openai:primary-only',
+        },
+      ],
+    });
+    const baseByCwd =
+      mockWorkspace.client.workspaceByCwd.getMockImplementation();
+    mockWorkspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
+      ...(baseByCwd ? baseByCwd(cwd) : {}),
+      modelConfigurations: vi.fn().mockResolvedValue({
+        models: [
+          {
+            key: 'cfg-secondary',
+            modelId: 'secondary-only',
+            authType: 'openai',
+            advisorModel: 'openai:secondary-only',
+          },
+        ],
+      }),
+    }));
+    testState.providers = [
+      {
+        kind: 'model_provider',
+        authType: 'openai',
+        current: true,
+        models: [
+          {
+            modelId: 'primary-only(openai)',
+            baseModelId: 'primary-only',
+            name: 'Primary Only',
+            configurationKey: 'cfg-primary',
+          },
+        ],
+      } as unknown as (typeof testState.providers)[number],
+    ];
+    const { container } = renderApp();
+    await openSettingsOnSecondary(container);
+
+    await click(container, 'open-advisorModel-user');
+
+    const ids = offeredIds(container);
+    expect(ids).toContain('openai:primary-only');
+    expect(ids).not.toContain('openai:secondary-only');
+  });
+
+  it('does not offer a secondary-only image model at user scope', async () => {
+    twoWorkspaces();
+    const secondaryImage = vi.fn().mockResolvedValue({
+      models: [
+        {
+          modelId: 'qwen-image-2',
+          imageModel: 'openai:qwen-image-2',
+          authType: 'openai',
+          name: 'Secondary Image',
+        },
+      ],
+    });
+    const baseByCwd =
+      mockWorkspace.client.workspaceByCwd.getMockImplementation();
+    mockWorkspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
+      ...(baseByCwd ? baseByCwd(cwd) : {}),
+      imageModelConfigurations:
+        cwd === '/work/secondary'
+          ? secondaryImage
+          : vi.fn().mockResolvedValue({ models: [] }),
+    }));
+    const { container } = renderApp();
+    await openSettingsOnSecondary(container);
+
+    secondaryImage.mockClear();
+    await click(container, 'open-imageModel-user');
+
+    expect(offeredIds(container)).not.toContain('openai:qwen-image-2');
+    expect(secondaryImage).not.toHaveBeenCalled();
+  });
+
+  it('resolves the User-tab fast current value against the offered session catalog', async () => {
+    twoWorkspaces();
+    // The User tab reads the user-scope value; seed it in the bare stored form
+    // so resolution has to map it onto a row the dialog offers.
+    testState.settings = [
+      setting('fastModel', { effective: 'primary-only', user: 'primary-only' }),
+    ];
+    const { container } = renderApp();
+    await openSettingsOnSecondary(container);
+
+    await click(container, 'open-fast-model-user');
+
+    const el = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    const offered = offeredIds(container);
+    // The resolved current value must be a row the dialog actually offers, or
+    // nothing is highlighted and Enter is inert.
+    expect(offered).toContain(el?.getAttribute('data-current-model-id'));
+  });
+
+  it("does not show the other role's stored value as a phantom row", async () => {
+    twoWorkspaces();
+    testState.settingsByWorkspace['/work/secondary'] = [
+      setting('visionModel', {
+        effective: 'openai:ghost-vision',
+        workspace: 'openai:ghost-vision',
+      }),
+    ];
+    const { container } = renderApp();
+    await openSettingsOnSecondary(container);
+
+    await click(container, 'open-fast-model');
+
+    // The pinned row's id is the raw stored value, not the ACP form.
+    expect(
+      offeredIds(container).some((id) => id.includes('ghost-vision')),
+    ).toBe(false);
+  });
+
+  it('keeps pinned placeholder rows out of the Model Fallbacks candidates', async () => {
+    twoWorkspaces();
+    testState.settingsByWorkspace['/work/secondary'] = [
+      setting('fastModel', {
+        effective: 'openai:stale\u0000https://host/v1',
+        workspace: 'openai:stale\u0000https://host/v1',
+      }),
+    ];
+    const { container } = renderApp();
+    await openSettingsOnSecondary(container);
+
+    await click(container, 'open-modelFallbacks-workspace');
+
+    const el = container.querySelector<HTMLButtonElement>(
+      '[data-testid="fallbacks-confirm"]',
+    );
+    const baseIds = (
+      JSON.parse(el?.getAttribute('data-models') ?? '[]') as Array<{
+        baseId: string;
+      }>
+    ).map((m) => m.baseId);
+    expect(baseIds).toContain('secondary-only');
+    expect(baseIds.some((id) => id.includes('stale'))).toBe(false);
+    expect(baseIds.some((id) => id.includes('\u0000'))).toBe(false);
+  });
+
+  it('does not show the fast model as a phantom row in the Vision picker', async () => {
+    twoWorkspaces();
+    testState.settingsByWorkspace['/work/secondary'] = [
+      setting('fastModel', {
+        effective: 'openai:ghost-fast',
+        workspace: 'openai:ghost-fast',
+      }),
+    ];
+    const { container } = renderApp();
+    await openSettingsOnSecondary(container);
+
+    await click(container, 'open-visionModel-workspace');
+
+    expect(offeredIds(container).some((id) => id.includes('ghost-fast'))).toBe(
+      false,
     );
   });
 });

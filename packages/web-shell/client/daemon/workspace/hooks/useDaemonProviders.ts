@@ -4,11 +4,12 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useCallback, useRef } from 'react';
+import { useCallback } from 'react';
 import type { DaemonWorkspaceProviderStatus } from '@qwen-code/sdk/daemon';
 import { useDaemonWorkspaceEventSignals } from '../../session/DaemonSessionProvider.js';
 import { useDaemonWorkspaceActions } from '../DaemonWorkspaceProvider.js';
 import type { DaemonResourceOptions } from '../types.js';
+import { useCwdAttributedLoader } from './useCwdAttributedLoader.js';
 import { useDaemonResource } from './useDaemonResource.js';
 import { useWorkspaceEventReload } from './useWorkspaceEventReload.js';
 
@@ -33,22 +34,14 @@ const NO_PROVIDERS: DaemonWorkspaceProviderStatus[] = [];
 export function useDaemonProviders(options: DaemonProvidersOptions = {}) {
   const workspaceActions = useDaemonWorkspaceActions();
   const { workspaceCwd, ...resourceOptions } = options;
-  // The resource keeps the previous error until the next load settles, and a
-  // failed load leaves no payload to attribute it by. Stamp the cwd of the
-  // latest failing attempt so a retarget cannot show the old workspace's error.
-  const attemptRef = useRef(0);
-  const errorCwdRef = useRef<string | undefined>(undefined);
-  const load = useCallback(async () => {
-    const seq = ++attemptRef.current;
-    try {
-      const result = await workspaceActions.loadProviders(workspaceCwd);
-      if (seq === attemptRef.current) errorCwdRef.current = undefined;
-      return result;
-    } catch (error) {
-      if (seq === attemptRef.current) errorCwdRef.current = workspaceCwd;
-      throw error;
-    }
-  }, [workspaceActions, workspaceCwd]);
+  const loadProviders = useCallback(
+    (cwd?: string) => workspaceActions.loadProviders(cwd),
+    [workspaceActions],
+  );
+  const { load, isCurrentData, isCurrentError } = useCwdAttributedLoader(
+    loadProviders,
+    workspaceCwd,
+  );
   const result = useDaemonResource(load, resourceOptions);
   const signals = useDaemonWorkspaceEventSignals();
   useWorkspaceEventReload(
@@ -58,16 +51,10 @@ export function useDaemonProviders(options: DaemonProvidersOptions = {}) {
       (resourceOptions.autoLoad === true || result.data !== undefined),
     resourceOptions.autoLoad === true,
   );
-  // Guard unconditionally: retargeting from `/a` back to no cwd must also blank
-  // the previous workspace's payload, not expose it as the session catalog.
-  const data =
-    result.data && result.data.workspaceCwd === workspaceCwd
-      ? result.data
-      : undefined;
-  const error =
-    result.error && errorCwdRef.current === workspaceCwd
-      ? result.error
-      : undefined;
+  // The daemon always echoes `workspaceCwd`, including on the session read, so
+  // attribution comes from the settling request, not from the payload's field.
+  const data = isCurrentData() ? result.data : undefined;
+  const error = isCurrentError() ? result.error : undefined;
   return {
     ...result,
     data,

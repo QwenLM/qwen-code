@@ -16640,15 +16640,18 @@ export function App({
     enabled: providersEnabled,
   });
   // Model management adds/deletes in the session workspace, so it keeps the
-  // session catalog above; only the pickers follow the Settings selection.
-  const settingsCatalogEnabled =
-    providersEnabled && modelSettingWorkspaceCwd !== undefined;
+  // session catalog above. Only a workspace-scope pick may follow the Settings
+  // selection: a user-scope write is global, so its catalog must stay the
+  // session's or it would offer a model the session can never resolve.
+  const scopedCatalogActive =
+    modelSettingWorkspaceCwd !== undefined && modelSettingScope === 'workspace';
+  const settingsCatalogEnabled = providersEnabled && scopedCatalogActive;
   const settingsCatalogProviders = useProviders({
     autoLoad: settingsCatalogEnabled,
     enabled: settingsCatalogEnabled,
     workspaceCwd: modelSettingWorkspaceCwd,
   });
-  const pickerProvidersState = modelSettingWorkspaceCwd
+  const pickerProvidersState = scopedCatalogActive
     ? settingsCatalogProviders
     : providersState;
   const modelConfigurations = useModelConfigurations(projectFeaturesAvailable);
@@ -16656,15 +16659,15 @@ export function App({
   const settingsModelConfigurations = useModelConfigurations(
     projectFeaturesAvailable &&
       modelDialogMode === 'advisor' &&
-      modelSettingWorkspaceCwd !== undefined,
+      scopedCatalogActive,
     modelSettingWorkspaceCwd,
   );
-  const pickerModelConfigurations = modelSettingWorkspaceCwd
+  const pickerModelConfigurations = scopedCatalogActive
     ? settingsModelConfigurations
     : modelConfigurations;
   const imageModelConfigurations = useImageModelConfigurations(
     projectFeaturesAvailable && modelDialogMode === 'image',
-    modelSettingWorkspaceCwd ?? activeWorkspaceCwd,
+    scopedCatalogActive ? modelSettingWorkspaceCwd : activeWorkspaceCwd,
   );
   // useProviders returns a fresh object each render, but its `reload` identity is
   // stable — pull it out so callbacks can depend on the function alone without
@@ -16990,54 +16993,61 @@ export function App({
       workspaceSettings,
     ],
   );
-  // Fast, Vision, and Fallbacks otherwise fall back to the session's ACP model
-  // list. The persist-scope gate lives at each consumption site below, so this
-  // memo only builds the selected workspace's catalog.
-  const settingsWorkspacePickerModels = useMemo<ModelDialogModel[]>(() => {
-    if (!modelSettingWorkspaceCwd) {
-      return [];
-    }
-    const catalog: ModelDialogModel[] = pickerProvidersState.providers.flatMap(
-      (provider) =>
-        provider.models
-          .filter(
-            (model) =>
-              !model.isRuntime && isVisibleComposerModel({ id: model.modelId }),
-          )
-          .map((model) => ({
-            id: model.modelId,
-            baseModelId: model.baseModelId,
-            label: model.name,
-            authType: provider.authType,
-            baseUrl: model.baseUrl,
-            envKey: model.envKey,
-            contextWindow: model.contextLimit,
-            modalities: model.modalities,
-          })),
+  // The scoped catalog for the Settings-selected workspace. Fast and Vision get
+  // their own arrays: a shared one would show each role the other's stored value
+  // as a locked phantom row that arrow keys can land on.
+  const scopedWorkspaceCatalog = useMemo<ModelDialogModel[]>(() => {
+    if (!scopedCatalogActive) return [];
+    return pickerProvidersState.providers.flatMap((provider) =>
+      provider.models
+        .filter(
+          (model) =>
+            !model.isRuntime && isVisibleComposerModel({ id: model.modelId }),
+        )
+        .map((model) => ({
+          id: model.modelId,
+          baseModelId: model.baseModelId,
+          label: model.name,
+          authType: provider.authType,
+          baseUrl: model.baseUrl,
+          envKey: model.envKey,
+          contextWindow: model.contextLimit,
+          modalities: model.modalities,
+        })),
     );
-    const appendMissing = (current: string | undefined) => {
+  }, [scopedCatalogActive, pickerProvidersState.providers]);
+  const withStoredValue = useCallback(
+    (current: string | undefined): ModelDialogModel[] => {
+      if (!scopedCatalogActive) return [];
       if (
-        typeof current === 'string' &&
-        current &&
-        !catalog.some((model) => model.id === current)
+        typeof current !== 'string' ||
+        !current ||
+        scopedWorkspaceCatalog.some((model) => model.id === current)
       ) {
-        catalog.push({
+        return scopedWorkspaceCatalog;
+      }
+      // Pin a stored value the catalog no longer offers so the dialog can show
+      // it as the current selection instead of auto-highlighting row 0.
+      return [
+        ...scopedWorkspaceCatalog,
+        {
           id: current,
           baseModelId: extractBareModelId(current),
           label: current.split('\0')[0],
           disabled: true,
-        });
-      }
-    };
-    appendMissing(currentVisionModel);
-    appendMissing(currentFastModel);
-    return catalog;
-  }, [
-    currentFastModel,
-    currentVisionModel,
-    modelSettingWorkspaceCwd,
-    pickerProvidersState.providers,
-  ]);
+        },
+      ];
+    },
+    [scopedCatalogActive, scopedWorkspaceCatalog],
+  );
+  const fastPickerModels = useMemo(
+    () => withStoredValue(currentFastModel),
+    [withStoredValue, currentFastModel],
+  );
+  const visionPickerModels = useMemo(
+    () => withStoredValue(currentVisionModel),
+    [withStoredValue, currentVisionModel],
+  );
   const roleModelsReady =
     !pickerModelConfigurations.loading &&
     !pickerModelConfigurations.error &&
@@ -17179,12 +17189,14 @@ export function App({
     // dedupe here — multiple endpoints can expose the same base model id.
     const seen = new Set<string>();
     const options: Array<{ baseId: string; label: string }> = [];
-    const source =
-      modelSettingWorkspaceCwd && modelSettingScope === 'workspace'
-        ? settingsWorkspacePickerModels
-        : (connection.models ?? [])
-            .filter(isVisibleComposerModel)
-            .filter((m) => !m.isRuntime);
+    // Pinned rows are placeholders for a value the catalog no longer offers;
+    // they are not selectable candidates and their id may carry an aux
+    // selector's `\0<baseUrl>` suffix, which modelFallbacks must never store.
+    const source = scopedCatalogActive
+      ? scopedWorkspaceCatalog
+      : (connection.models ?? [])
+          .filter(isVisibleComposerModel)
+          .filter((m) => !m.isRuntime);
     for (const m of source) {
       const baseId = m.baseModelId ?? extractBareModelId(m.id);
       if (seen.has(baseId)) continue;
@@ -17195,12 +17207,7 @@ export function App({
       });
     }
     return options;
-  }, [
-    connection.models,
-    modelSettingScope,
-    modelSettingWorkspaceCwd,
-    settingsWorkspacePickerModels,
-  ]);
+  }, [connection.models, scopedCatalogActive, scopedWorkspaceCatalog]);
 
   // Settings-resolved values are reported to the host through refs, keyed on
   // the setting value itself — an inline host handler must not re-fire the
@@ -25597,11 +25604,8 @@ export function App({
   > = {
     voice: voiceModels,
     advisor: advisorModels,
-    ...(modelSettingWorkspaceCwd && modelSettingScope === 'workspace'
-      ? {
-          fast: settingsWorkspacePickerModels,
-          vision: settingsWorkspacePickerModels,
-        }
+    ...(scopedCatalogActive
+      ? { fast: fastPickerModels, vision: visionPickerModels }
       : {}),
     image: [
       { id: '', label: t('model.disabled') },
@@ -27168,8 +27172,7 @@ export function App({
                   modelDialogMode === 'advisor'
                     ? pickerProvidersState.loading ||
                       pickerModelConfigurations.loading
-                    : modelSettingWorkspaceCwd !== undefined &&
-                      modelSettingScope === 'workspace' &&
+                    : scopedCatalogActive &&
                       (modelDialogMode === 'fast' ||
                         modelDialogMode === 'vision') &&
                       pickerProvidersState.loading
@@ -27178,8 +27181,7 @@ export function App({
                   modelDialogMode === 'advisor'
                     ? (pickerProvidersState.error ??
                       pickerModelConfigurations.error)
-                    : modelSettingWorkspaceCwd !== undefined &&
-                        modelSettingScope === 'workspace' &&
+                    : scopedCatalogActive &&
                         (modelDialogMode === 'fast' ||
                           modelDialogMode === 'vision')
                       ? pickerProvidersState.error

@@ -355,7 +355,9 @@ describe('ModelDialog vision highlight', () => {
     );
     // A stored value the catalog no longer offers must not silently select the
     // first row: one Enter would overwrite a value the user never chose.
-    expect(container!.querySelector('[aria-selected="true"]')).toBeNull();
+    // `aria-selected` marks the *current model*; the keyboard highlight is
+    // `aria-activedescendant`, which is what this change controls.
+    expect(container!.querySelector('[aria-activedescendant]')).toBeNull();
     act(() => {
       container!.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
@@ -376,9 +378,9 @@ describe('ModelDialog vision highlight', () => {
         ]}
       />,
     );
-    const current = container!.querySelector<HTMLElement>(
-      '[aria-selected="true"]',
+    const list = container!.querySelector<HTMLElement>(
+      '[aria-activedescendant]',
     );
-    expect(current?.dataset.modelId).toBe('kept-vision(openai)');
+    expect(list?.getAttribute('aria-activedescendant')).toBe('model-opt-1');
   });
 });

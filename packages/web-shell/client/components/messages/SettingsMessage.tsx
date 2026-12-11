@@ -1117,7 +1117,10 @@ export function SettingsMessage({
   }, [error, showInitialLoading, status?.warnings, t]);
 
   useEffect(() => {
-    if (!globalAlert && dismissedAlertKey !== null) {
+    // Reset when the slot is taken by a different alert too: otherwise a
+    // persistent warning between a dismissal and the same error returning
+    // would keep the old key and suppress that error permanently.
+    if (dismissedAlertKey !== null && dismissedAlertKey !== globalAlert?.key) {
       setDismissedAlertKey(null);
     }
   }, [dismissedAlertKey, globalAlert]);

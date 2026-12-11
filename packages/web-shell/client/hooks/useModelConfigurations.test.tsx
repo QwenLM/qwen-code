@@ -63,3 +63,18 @@ it('keeps late responses from another workspace out of the picker', async () => 
   await act(async () => resolveFirst({ models: [{ modelId: 'first' }] }));
   expect(result.models.map((model) => model.modelId)).toEqual(['second']);
 });
+
+it('surfaces a failure for the new workspace after a successful load elsewhere', async () => {
+  // The resource keeps the previous payload across a failed load, so inferring
+  // the error's workspace from `data.cwd` would mask this failure entirely:
+  // the picker would show zero rows with no error and no retry.
+  load.mockResolvedValueOnce({ models: [{ modelId: 'a-image' }] });
+  await render(true, '/work/a');
+  expect(result.models.map((m) => m.modelId)).toEqual(['a-image']);
+
+  load.mockRejectedValueOnce(new Error('GET /workspaces/b/image-models 404'));
+  await render(true, '/work/b');
+
+  expect(result.models).toEqual([]);
+  expect(String(result.error)).toContain('404');
+});

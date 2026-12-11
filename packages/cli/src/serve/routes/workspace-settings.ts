@@ -215,43 +215,55 @@ function rejectWorkspaceRestrictedWrite(
 }
 
 /**
- * Refuse a workspace-scope tighten-only write that would loosen an operator
- * value or collide with System scope.
+ * Decides a workspace-scope tighten-only write.
  *
- * `verdict.reason === 'same'` is intentionally allowed: if a user tightened a
- * setting at workspace scope (e.g. `tools.workflowNameOnly: true` while User
- * is unset), toggling it back to `false` matches the default (`reason: 'same'`)
- * and must succeed so the workspace override can be cleared instead of locking
- * the control on forever. Only `looser` and `system-sets` produce a dead write
- * that conflicts with the effective value.
+ * `looser` and `system-sets` are refused: the merge strips them, so accepting
+ * one persists a committable dead key while GET serves `workspace: false`
+ * beside `effective: true`.
  *
- * Returns true when the request was answered and the caller must stop.
+ * `same` means the incoming value cannot tighten anything. If the workspace
+ * already stores an override, the write is a *clear*: the key must be deleted,
+ * because persisting the default would leave a dead key the merge keeps
+ * stripping and the panel keeps badging. With no stored override it is a no-op
+ * and is refused for the same dead-key reason.
  */
-function rejectWorkspaceLooseningWrite(
+function decideWorkspaceTightenOnlyWrite(
   res: Response,
   scope: string,
   key: string,
   value: unknown,
   workspaceCwd: string,
-): boolean {
-  if (scope !== 'workspace') return false;
-  if (!WORKSPACE_TIGHTEN_ONLY_KEYS.has(key)) return false;
+): 'allow' | 'clear' | 'reject' {
+  if (scope !== 'workspace') return 'allow';
+  if (!WORKSPACE_TIGHTEN_ONLY_KEYS.has(key)) return 'allow';
   const loaded = loadSettings(workspaceCwd, { skipLoadEnvironment: true });
   const verdict = workspaceTightenOnlyVerdict(key, value, {
     system: loaded.system.settings,
     systemDefaults: loaded.systemDefaults.settings,
     user: loaded.user.settings,
   });
-  if (!verdict || verdict.kept || verdict.reason === 'same') return false;
+  if (!verdict || verdict.kept) return 'allow';
+  if (verdict.reason === 'same') {
+    const section = key.slice(0, key.lastIndexOf('.'));
+    const leaf = key.slice(key.lastIndexOf('.') + 1);
+    const stored = (loaded.workspace.settings as Record<string, unknown>)[
+      section
+    ] as Record<string, unknown> | undefined;
+    if (stored && Object.prototype.hasOwnProperty.call(stored, leaf)) {
+      return 'clear';
+    }
+  }
   const reason =
     verdict.reason === 'system-sets'
       ? 'System scope settings also set it'
-      : `it would loosen the ${verdict.against} value`;
+      : verdict.reason === 'looser'
+        ? `it would loosen the ${verdict.against} value`
+        : 'it would not make the setting stricter and no workspace override exists to clear';
   res.status(400).json({
     error: `Setting "${key}" is tighten-only at workspace scope: ${reason}. A workspace may only make this setting stricter.`,
     code: 'workspace_tighten_only_setting',
   });
-  return true;
+  return 'reject';
 }
 
 /** Keys the daemon may serve to Web Shell clients; exported for tests. */
@@ -826,8 +838,14 @@ export function registerWorkspaceSettingsRoutes(
         return;
       }
 
-      if (rejectWorkspaceLooseningWrite(res, scope, key, value, boundWorkspace))
-        return;
+      const tightenOnlyWrite = decideWorkspaceTightenOnlyWrite(
+        res,
+        scope,
+        key,
+        value,
+        boundWorkspace,
+      );
+      if (tightenOnlyWrite === 'reject') return;
 
       const clientId = parseAndValidateClientId(req, res);
       if (clientId === null) return;
@@ -845,6 +863,19 @@ export function registerWorkspaceSettingsRoutes(
         async (): Promise<SettingsWriteOutcome> => {
           try {
             const persist = async () => {
+              if (tightenOnlyWrite === 'clear') {
+                // Delete the override: persisting the default would leave a key
+                // the merge keeps stripping and the panel keeps badging.
+                publicValue = undefined;
+                await persistSetting(
+                  boundWorkspace,
+                  settingScope,
+                  key,
+                  undefined,
+                  assertGenerationOpen,
+                );
+                return;
+              }
               const prepared = prepareSettingWrite(
                 boundWorkspace,
                 settingScope,
@@ -1140,16 +1171,14 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         });
         return;
       }
-      if (
-        rejectWorkspaceLooseningWrite(
-          res,
-          scope,
-          key,
-          value,
-          runtime.workspaceCwd,
-        )
-      )
-        return;
+      const tightenOnlyWrite = decideWorkspaceTightenOnlyWrite(
+        res,
+        scope,
+        key,
+        value,
+        runtime.workspaceCwd,
+      );
+      if (tightenOnlyWrite === 'reject') return;
       const clientId = parseAndValidateWorkspaceClientId(
         req,
         res,
@@ -1172,6 +1201,17 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         async (): Promise<SettingsWriteOutcome> => {
           try {
             const persist = async () => {
+              if (tightenOnlyWrite === 'clear') {
+                publicValue = undefined;
+                await deps.persistSetting(
+                  runtime.workspaceCwd,
+                  settingScope,
+                  key,
+                  undefined,
+                  assertGenerationOpen,
+                );
+                return;
+              }
               const prepared = prepareSettingWrite(
                 runtime.workspaceCwd,
                 settingScope,

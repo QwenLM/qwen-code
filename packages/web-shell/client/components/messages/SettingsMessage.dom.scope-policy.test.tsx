@@ -807,4 +807,63 @@ describe('SettingsMessage P0 scope policy, bounds, rollback, concurrency, and er
       'This change requires a restart to take effect.',
     );
   });
+
+  it('shows the same load error again after a different alert occupied the slot', async () => {
+    // A persistent warning between a dismissal and the same error returning
+    // must not keep the dismissed key, or the panel silently shows stale
+    // settings with no signal that the daemon is unreachable.
+    const err = new Error('Daemon unreachable');
+    const warning = { recovered: false } as never;
+    const stateWith = (
+      error: Error | undefined,
+      warnings: unknown[] | undefined,
+    ): SettingsMessageSettingsState => ({
+      status: { v: 1, settings: [], warnings } as never,
+      settings: [],
+      loading: false,
+      error,
+      reload: vi.fn(async () => undefined),
+      setValue: vi.fn(),
+    });
+
+    const container = renderPanel(stateWith(err, [warning]));
+    const dismiss = () => {
+      const btn = container.querySelector<HTMLButtonElement>(
+        '[data-slot="alert"] button[aria-label="close"]',
+      );
+      expect(btn).not.toBeNull();
+      act(() => btn!.click());
+    };
+    dismiss();
+    expect(container.querySelector('[data-slot="alert"]')).toBeNull();
+
+    // Rerender: error cleared, warning still present -> a different alert.
+    const rerender = (next: SettingsMessageSettingsState) => {
+      const root = mounted.find((m) => m.container === container)?.root;
+      act(() =>
+        root!.render(
+          <I18nProvider language="en">
+            <SettingsMessage
+              settingsState={next}
+              embedded
+              onLanguageChange={noop}
+              onOutputLanguageChange={noop}
+              onThemeChange={noop}
+              onSubDialog={noop}
+              chatWidthMode="1000"
+              onChatWidthModeChange={noop}
+            />
+          </I18nProvider>,
+        ),
+      );
+    };
+    rerender(stateWith(undefined, [warning]));
+    expect(container.querySelector('[data-slot="alert"]')).not.toBeNull();
+
+    // Same error returns: it must render again.
+    rerender(stateWith(err, [warning]));
+    const alert = container.querySelector('[data-slot="alert"]');
+    expect(alert).not.toBeNull();
+    expect(alert?.textContent).toContain('Daemon unreachable');
+  });
 });
