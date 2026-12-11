@@ -1743,6 +1743,12 @@ export const ZH_TW: Record<string, MessageValue> = {
   'daemon.charts.tokensIn': '輸入',
   'daemon.charts.tokensOut': '輸出',
   'daemon.charts.peak': '峰值',
+  'daemon.charts.syncBarLabel': '聯動時間線',
+  'daemon.charts.syncLive': '即時',
+  'daemon.charts.syncComparing': '對比時刻',
+  'daemon.charts.syncPinned': '已鎖定',
+  'daemon.charts.syncHint': '懸停或輕點任意圖表以對齊全部時間線',
+  'daemon.charts.syncClear': '清除',
   'daemon.charts.concurrency.help':
     '每次取樣的實時負載:正在執行的 prompt、排隊中(已接受未派發)、活躍會話數。排隊數超過執行數即出現背壓。',
   'daemon.charts.requests.help':
