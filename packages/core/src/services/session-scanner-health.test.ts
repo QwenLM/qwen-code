@@ -7,16 +7,34 @@
 import fs from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, describe, expect, it, vi } from 'vitest';
 import {
   inspectSessionScannerHealth,
   recordSessionScannerOutcome,
   resetSessionScannerCacheForTesting,
-  resolveSessionScanner,
   sessionScannerPath,
 } from './session-scanner.js';
 
-const hasLocalScanner = resolveSessionScanner() !== undefined;
+const nativeHealthRoot = vi.hoisted(
+  () =>
+    `${process.env['RUNNER_TEMP'] || process.env['TMPDIR'] || '/tmp'}/qwen-scanner-health-${process.pid}-${Math.random().toString(16).slice(2)}`,
+);
+
+vi.mock('../utils/bundlePaths.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/bundlePaths.js')>();
+  return {
+    ...actual,
+    resolveBundleDir: (url: string) =>
+      /\/services\/session-scanner\.[jt]s$/.test(url)
+        ? `${nativeHealthRoot}/node_modules/@qwen-code/qwen-code`
+        : actual.resolveBundleDir(url),
+  };
+});
+
+afterAll(() => {
+  fs.rmSync(nativeHealthRoot, { recursive: true, force: true });
+});
 
 describe('session-scanner health diagnostics', () => {
   afterEach(() => {
@@ -73,7 +91,13 @@ describe('session-scanner health diagnostics', () => {
       expect(noPrebuilt.unavailableReason).toBeUndefined();
     }
 
-    if (hasLocalScanner) {
+    const availablePath = sessionScannerPath();
+    if (availablePath && inspectSessionScannerHealth().sessionScanShipped) {
+      expect(availablePath.startsWith(`${nativeHealthRoot}${path.sep}`)).toBe(
+        true,
+      );
+      fs.mkdirSync(path.dirname(availablePath), { recursive: true });
+      fs.writeFileSync(availablePath, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
       const available = inspectSessionScannerHealth();
       expect(available.available).toBe(true);
       expect(available.disabled).toBe(false);
@@ -114,6 +138,7 @@ describe('session-scanner health diagnostics', () => {
   it('reports retirement on an unshipped target without an override', () => {
     const binary = sessionScannerPath('darwin', 'x64');
     expect(binary).toBeDefined();
+    expect(binary!.startsWith(`${nativeHealthRoot}${path.sep}`)).toBe(true);
     const directory = path.dirname(binary!);
     const directoryExisted = fs.existsSync(directory);
     const binaryExisted = fs.existsSync(binary!);

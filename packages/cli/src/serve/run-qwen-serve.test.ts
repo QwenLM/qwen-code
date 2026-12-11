@@ -6841,10 +6841,11 @@ exec ${JSON.stringify(realGit)} "$@"
           'shutdown',
         );
         // Snapshotting, both ownership checks, and detached-ref anchoring
-        // involve real Git work that can cross a three-second deadline under load.
+        // involve real Git work that can cross a three-second deadline under load;
+        // keep the wait below the package's 15-second non-ECS test ceiling.
         await vi.waitFor(
           () => expect(fs.existsSync(removalEntered)).toBe(true),
-          { timeout: 15_000 },
+          { timeout: 10_000 },
         );
 
         deletion = fetch(
