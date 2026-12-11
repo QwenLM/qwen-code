@@ -38,6 +38,8 @@ export interface PrAttentionState {
   hasPendingCi: boolean;
   failingChecksCount: number;
   failingChecks: string[];
+  pendingChecksCount: number;
+  pendingChecks: string[];
   isMergeReady: boolean;
   isBehind: boolean;
   isMergeBlocked: boolean;
@@ -540,6 +542,8 @@ export function derivePrAttention(
       hasPendingCi: false,
       failingChecksCount: 0,
       failingChecks: [],
+      pendingChecksCount: 0,
+      pendingChecks: [],
       isMergeReady: false,
       isBehind: false,
       isMergeBlocked: false,
@@ -600,6 +604,11 @@ export function derivePrAttention(
     activity.failingChecksTotal ?? 0,
     failingChecks.length,
   );
+  const pendingChecks = activity.pendingChecks ?? [];
+  const pendingChecksCount = Math.max(
+    activity.pendingChecksTotal ?? 0,
+    pendingChecks.length,
+  );
   const commentsStale = !isCommentActivityFresh(activity);
   // Require a fresh comment/thread observation before assuming zero unresolved
   // inline review threads (never-observed or failed-read snapshots stay
@@ -646,6 +655,8 @@ export function derivePrAttention(
     hasPendingCi,
     failingChecksCount,
     failingChecks,
+    pendingChecksCount,
+    pendingChecks,
     isMergeReady,
     isBehind,
     isMergeBlocked,
