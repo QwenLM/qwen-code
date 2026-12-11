@@ -13,6 +13,22 @@ import { SplitViewDivider } from './SplitViewDivider';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
+function makePointerEvent(
+  type: string,
+  init: { button?: number; clientX?: number; pointerId?: number },
+): Event {
+  const event = new MouseEvent(type, {
+    bubbles: true,
+    cancelable: true,
+    button: init.button ?? 0,
+    clientX: init.clientX ?? 0,
+  });
+  if (init.pointerId !== undefined) {
+    Object.defineProperty(event, 'pointerId', { value: init.pointerId });
+  }
+  return event;
+}
+
 describe('SplitViewDivider', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -30,11 +46,12 @@ describe('SplitViewDivider', () => {
     document.documentElement.dir = 'ltr';
   });
 
-  it('exposes vertical separator ARIA semantics and handles pointer drag + double-click reset', () => {
+  it('exposes vertical separator ARIA semantics, filters by pointerId, and handles drag + double-click reset', () => {
     const onResizeStart = vi.fn();
     const onResize = vi.fn();
     const onResizeEnd = vi.fn();
     const onNudge = vi.fn();
+    const onJumpExtreme = vi.fn();
     const onReset = vi.fn();
 
     act(() => {
@@ -48,6 +65,7 @@ describe('SplitViewDivider', () => {
             onResize={onResize}
             onResizeEnd={onResizeEnd}
             onNudge={onNudge}
+            onJumpExtreme={onJumpExtreme}
             onReset={onReset}
           />
         </I18nProvider>,
@@ -60,42 +78,64 @@ describe('SplitViewDivider', () => {
     expect(divider.getAttribute('role')).toBe('separator');
     expect(divider.getAttribute('aria-orientation')).toBe('vertical');
     expect(divider.getAttribute('aria-valuenow')).toBe('62');
+    expect(divider.getAttribute('aria-keyshortcuts')).toBe(
+      'ArrowLeft ArrowRight Home End Enter',
+    );
+    const hintId = divider.getAttribute('aria-describedby')!;
+    expect(hintId).toBeTruthy();
+    expect(document.getElementById(hintId)?.textContent).toContain('Home');
     expect(divider.tabIndex).toBe(0);
 
     // Secondary mouse button must be ignored.
     act(() => {
       divider.dispatchEvent(
-        new MouseEvent('pointerdown', {
-          bubbles: true,
+        makePointerEvent('pointerdown', {
           button: 2,
           clientX: 100,
+          pointerId: 1,
         }),
       );
     });
     expect(onResizeStart).not.toHaveBeenCalled();
 
-    // Primary button drag reports cumulative delta and cleans up on pointerup.
+    // Primary button drag with pointerId 1 starts dragging.
     act(() => {
       divider.dispatchEvent(
-        new MouseEvent('pointerdown', {
-          bubbles: true,
+        makePointerEvent('pointerdown', {
           button: 0,
           clientX: 100,
+          pointerId: 1,
         }),
       );
     });
     expect(onResizeStart).toHaveBeenCalledOnce();
     expect(divider.hasAttribute('data-dragging')).toBe(true);
 
+    // Unrelated pointerId 2 moves and lifts must be ignored.
     act(() => {
       window.dispatchEvent(
-        new MouseEvent('pointermove', { bubbles: true, clientX: 145 }),
+        makePointerEvent('pointermove', { clientX: 500, pointerId: 2 }),
+      );
+      window.dispatchEvent(
+        makePointerEvent('pointerup', { clientX: 500, pointerId: 2 }),
       );
     });
-    expect(onResize).toHaveBeenLastCalledWith(45);
+    expect(onResize).not.toHaveBeenCalled();
+    expect(onResizeEnd).not.toHaveBeenCalled();
+    expect(divider.hasAttribute('data-dragging')).toBe(true);
+
+    // Active pointerId 1 moves and finishes cleanly.
+    act(() => {
+      window.dispatchEvent(
+        makePointerEvent('pointermove', { clientX: 145, pointerId: 1 }),
+      );
+    });
+    expect(onResize).toHaveBeenLastCalledWith(45, undefined);
 
     act(() => {
-      window.dispatchEvent(new MouseEvent('pointerup', { bubbles: true }));
+      window.dispatchEvent(
+        makePointerEvent('pointerup', { clientX: 145, pointerId: 1 }),
+      );
     });
     expect(onResizeEnd).toHaveBeenCalledOnce();
     expect(divider.hasAttribute('data-dragging')).toBe(false);
@@ -104,7 +144,7 @@ describe('SplitViewDivider', () => {
     onResize.mockClear();
     act(() => {
       window.dispatchEvent(
-        new MouseEvent('pointermove', { bubbles: true, clientX: 200 }),
+        makePointerEvent('pointermove', { clientX: 200, pointerId: 1 }),
       );
     });
     expect(onResize).not.toHaveBeenCalled();
@@ -115,8 +155,9 @@ describe('SplitViewDivider', () => {
     expect(onReset).toHaveBeenCalledOnce();
   });
 
-  it('supports keyboard nudging and Home/Enter reset, mirroring in RTL', () => {
+  it('supports arrow nudging, Home/End pair extremes, Enter reset, and RTL mirroring', () => {
     const onNudge = vi.fn();
+    const onJumpExtreme = vi.fn();
     const onReset = vi.fn();
 
     act(() => {
@@ -130,6 +171,7 @@ describe('SplitViewDivider', () => {
             onResize={vi.fn()}
             onResizeEnd={vi.fn()}
             onNudge={onNudge}
+            onJumpExtreme={onJumpExtreme}
             onReset={onReset}
           />
         </I18nProvider>,
@@ -151,12 +193,17 @@ describe('SplitViewDivider', () => {
         new KeyboardEvent('keydown', { bubbles: true, key: 'Home' }),
       );
       divider.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'End' }),
+      );
+      divider.dispatchEvent(
         new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }),
       );
     });
     expect(onNudge).toHaveBeenNthCalledWith(1, -1);
     expect(onNudge).toHaveBeenNthCalledWith(2, 1);
-    expect(onReset).toHaveBeenCalledTimes(2);
+    expect(onJumpExtreme).toHaveBeenNthCalledWith(1, 'min');
+    expect(onJumpExtreme).toHaveBeenNthCalledWith(2, 'max');
+    expect(onReset).toHaveBeenCalledOnce();
 
     // RTL flips arrow nudge directions.
     document.documentElement.dir = 'rtl';
@@ -172,5 +219,48 @@ describe('SplitViewDivider', () => {
     });
     expect(onNudge).toHaveBeenNthCalledWith(1, 1);
     expect(onNudge).toHaveBeenNthCalledWith(2, -1);
+  });
+
+  it('refuses to enter dragging state when onResizeStart returns null (another divider is active)', () => {
+    const onResize = vi.fn();
+    const onResizeEnd = vi.fn();
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SplitViewDivider
+            leftLabel="Alpha"
+            rightLabel="Beta"
+            leftPercent={50}
+            onResizeStart={() => null}
+            onResize={onResize}
+            onResizeEnd={onResizeEnd}
+            onNudge={vi.fn()}
+            onJumpExtreme={vi.fn()}
+            onReset={vi.fn()}
+          />
+        </I18nProvider>,
+      );
+    });
+    const divider = container.querySelector<HTMLDivElement>(
+      '[data-testid="split-view-divider"]',
+    )!;
+    act(() => {
+      divider.dispatchEvent(
+        makePointerEvent('pointerdown', {
+          button: 0,
+          clientX: 100,
+          pointerId: 3,
+        }),
+      );
+      window.dispatchEvent(
+        makePointerEvent('pointermove', { clientX: 200, pointerId: 3 }),
+      );
+      window.dispatchEvent(
+        makePointerEvent('pointerup', { clientX: 200, pointerId: 3 }),
+      );
+    });
+    expect(divider.hasAttribute('data-dragging')).toBe(false);
+    expect(onResize).not.toHaveBeenCalled();
+    expect(onResizeEnd).not.toHaveBeenCalled();
   });
 });

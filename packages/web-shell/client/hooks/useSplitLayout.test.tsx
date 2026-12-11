@@ -15,10 +15,10 @@ import {
   reorderPaneIds,
   resetPaneWeights,
   resizeAdjacentPanes,
+  resizePairToExtreme,
   resolveEffectiveLayoutMode,
   resolveGridColumns,
   SPLIT_MIN_PANE_WIDTH_PX,
-  SPLIT_MIN_WEIGHT_FLOOR,
   useSplitLayout,
   type UseSplitLayoutResult,
 } from './useSplitLayout';
@@ -61,7 +61,7 @@ describe('useSplitLayout pure helpers', () => {
     expect(sanitized).toEqual({ a: 1, b: 1, c: 1 });
   });
 
-  it('resizes only adjacent panes and enforces min pane width without NaN or deadlock', () => {
+  it('resizes only adjacent panes, enforces min pane width, and preserves ratios when viewport is too narrow', () => {
     const base = { a: 1, b: 1, c: 1 };
     const resized = resizeAdjacentPanes({
       paneIds: ['a', 'b', 'c'],
@@ -87,20 +87,25 @@ describe('useSplitLayout pure helpers', () => {
     expect(clampedRight.b).toBeCloseTo(minWeight, 6);
     expect(clampedRight.a).toBeCloseTo(2 - minWeight, 6);
 
-    // Narrow viewport where container < panes * minPaneWidth still never NaNs
-    // or inverts the clamp bounds.
-    const narrow = resizeAdjacentPanes({
-      paneIds: ['a', 'b', 'c'],
-      weights: base,
-      leftIndex: 1,
+    // Narrow viewport where container cannot fit 2 min-width panes preserves the
+    // user's tuned ratio instead of snapping to 50/50 or producing NaN.
+    const tuned = { a: 1.5, b: 0.5 };
+    const narrowSmallDrag = resizeAdjacentPanes({
+      paneIds: ['a', 'b'],
+      weights: tuned,
+      leftIndex: 0,
+      deltaPx: 1,
+      containerWidth: 600,
+    });
+    expect(narrowSmallDrag).toEqual(tuned);
+    const narrowHugeDrag = resizeAdjacentPanes({
+      paneIds: ['a', 'b'],
+      weights: tuned,
+      leftIndex: 0,
       deltaPx: -9999,
       containerWidth: 400,
     });
-    expect(Number.isFinite(narrow.b)).toBe(true);
-    expect(Number.isFinite(narrow.c)).toBe(true);
-    expect(narrow.b).toBeGreaterThanOrEqual(SPLIT_MIN_WEIGHT_FLOOR);
-    expect(narrow.c).toBeGreaterThanOrEqual(SPLIT_MIN_WEIGHT_FLOOR);
-    expect(narrow.b + narrow.c).toBeCloseTo(2, 6);
+    expect(narrowHugeDrag).toEqual(tuned);
 
     // Guard against invalid arguments.
     expect(
@@ -121,6 +126,43 @@ describe('useSplitLayout pure helpers', () => {
         containerWidth: 1000,
       }),
     ).toEqual({ a: 1.2, b: 0.8 });
+  });
+
+  it('jumps only the targeted pair to its min/max legal width via resizePairToExtreme', () => {
+    const weights = { a: 1, b: 1, c: 1 };
+    const minResult = resizePairToExtreme({
+      paneIds: ['a', 'b', 'c'],
+      weights,
+      leftIndex: 0,
+      extreme: 'min',
+      containerWidth: 1220,
+    });
+    const minWeight = (SPLIT_MIN_PANE_WIDTH_PX / 1200) * 3;
+    expect(minResult.a).toBeCloseTo(minWeight, 6);
+    expect(minResult.b).toBeCloseTo(2 - minWeight, 6);
+    expect(minResult.c).toBeCloseTo(1, 6);
+
+    const maxResult = resizePairToExtreme({
+      paneIds: ['a', 'b', 'c'],
+      weights,
+      leftIndex: 0,
+      extreme: 'max',
+      containerWidth: 1220,
+    });
+    expect(maxResult.a).toBeCloseTo(2 - minWeight, 6);
+    expect(maxResult.b).toBeCloseTo(minWeight, 6);
+    expect(maxResult.c).toBeCloseTo(1, 6);
+
+    // Preserves tuned ratio on narrow viewports where minBound >= pairSum / 2.
+    expect(
+      resizePairToExtreme({
+        paneIds: ['a', 'b'],
+        weights: { a: 1.5, b: 0.5 },
+        leftIndex: 0,
+        extreme: 'min',
+        containerWidth: 600,
+      }),
+    ).toEqual({ a: 1.5, b: 0.5 });
   });
 
   it('reorders panes safely and keeps reference on no-op or out-of-bounds', () => {
@@ -183,28 +225,59 @@ describe('useSplitLayout hook', () => {
     expect(second.latest().layoutMode).toBe('grid');
   });
 
-  it('tracks drag resize from start snapshot without bounce-back drift and resets cleanly', () => {
-    const hook = mountHook(['s1', 's2']);
+  it('tracks drag resize from start snapshot, isolates concurrent dividers via resize tokens, and supports extreme jump + reset', () => {
+    const hook = mountHook(['s1', 's2', 's3']);
+    let token: number | null = null;
     act(() => {
-      hook.latest().beginResize();
-      hook.latest().resizeFromStart(0, 200, 1010);
+      token = hook.latest().beginResize();
+      expect(token).toBeTypeOf('number');
+      // Second divider cannot acquire the lock while the first drag is active.
+      expect(hook.latest().beginResize()).toBeNull();
+      hook.latest().resizeFromStart(0, 120, 1220, token!);
+      // Stale or mismatched token is ignored.
+      hook.latest().resizeFromStart(1, 200, 1220, token! + 99);
     });
     const widened = hook.latest().weights;
     expect(widened.s1).toBeGreaterThan(1);
     expect(widened.s2).toBeLessThan(1);
+    expect(widened.s3).toBeCloseTo(1, 6);
 
     // Dragging back to delta 0 restores exact start weights (no drift).
     act(() => {
-      hook.latest().resizeFromStart(0, 0, 1010);
-      hook.latest().endResize();
+      hook.latest().resizeFromStart(0, 0, 1220, token!);
+      hook.latest().endResize(token! + 99); // ignored: wrong token
+      expect(hook.latest().beginResize()).toBeNull(); // still locked
+      hook.latest().endResize(token!);
     });
     expect(hook.latest().weights.s1).toBeCloseTo(1, 6);
     expect(hook.latest().weights.s2).toBeCloseTo(1, 6);
 
-    act(() => hook.latest().nudgeDivider(0, 1, 1010));
+    // Lock is cleanly released even if paneIds shrank mid-drag (index shift).
+    let token2: number | null = null;
+    act(() => {
+      token2 = hook.latest().beginResize();
+      expect(token2).toBeTypeOf('number');
+    });
+    hook.rerender(['s2', 's3']);
+    act(() => {
+      hook.latest().endResize(token2!);
+    });
+    let token3: number | null = null;
+    act(() => {
+      token3 = hook.latest().beginResize();
+      expect(token3).toBeTypeOf('number');
+      hook.latest().endResize(token3!);
+    });
+
+    hook.rerender(['s1', 's2', 's3']);
+    act(() => hook.latest().nudgeDivider(0, 1, 1220));
     expect(hook.latest().weights.s1).toBeGreaterThan(1);
 
+    act(() => hook.latest().jumpDividerExtreme(0, 'min', 1220));
+    expect(hook.latest().weights.s1).toBeLessThan(1);
+    expect(hook.latest().weights.s3).toBeCloseTo(1, 6);
+
     act(() => hook.latest().resetWeights());
-    expect(hook.latest().weights).toEqual({ s1: 1, s2: 1 });
+    expect(hook.latest().weights).toEqual({ s1: 1, s2: 1, s3: 1 });
   });
 });

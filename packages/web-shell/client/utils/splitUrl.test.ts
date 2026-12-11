@@ -173,6 +173,22 @@ describe('buildShareableSplitUrl', () => {
     );
   });
 
+  it('strips percent-encoded and hash-query tokens while preserving non-token bare hash anchors', () => {
+    expect(
+      buildShareableSplitUrl(
+        ['s1', 's2'],
+        'https://host:7777/session/s1?%74oken=enc-secret#?token=hash-query-secret',
+      ),
+    ).toBe('https://host:7777/?split=s1%2Cs2');
+
+    expect(
+      buildShareableSplitUrl(
+        ['s1', 's2'],
+        'https://host:7777/session/s1#section-1',
+      ),
+    ).toBe('https://host:7777/?split=s1%2Cs2#section-1');
+  });
+
   it('clears the fragment completely when token was the only fragment param', () => {
     const url = buildShareableSplitUrl(
       ['a', 'b'],

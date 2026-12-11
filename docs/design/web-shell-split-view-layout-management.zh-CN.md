@@ -22,7 +22,7 @@
 ### 本切片范围（切片 2）
 
 1. **Columns / Grid 网格布局切换**与按标签页 `sessionStorage` 记忆（默认保持 `columns` 向后兼容；`grid` 下 3–4 窗格自动 2×2、5–6 窗格自动 3×2；最大化单窗格时仍占满整个视口）。
-2. **Columns 模式可拖拽垂直分割线**（未最大化时）：具备 `role="separator"`、键盘微调、RTL 方向适配、双击/`Home` 恢复均分，遵守窗格最小宽度下限且不产生 NaN 或溢出死锁。
+2. **Columns 模式可拖拽垂直分割线**（未最大化时）：具备 `role="separator"`、键盘微调（`ArrowLeft`/`ArrowRight`、`Home`/`End` 跳至该对最窄/最宽、`Enter`/双击恢复均分）、RTL 方向适配、多指 `pointerId` 隔离，遵守窗格最小宽度下限且不产生 NaN、比例塌缩或死锁。
 3. **窗格顺序重排**：同时支持独立的标题栏拖拽抓手（不干扰标题 hover tooltip、文本选择与头部按钮）以及键盘友好的前移/后移控制；受控与非受控模式统一通过 `onPanesChange` 同步并持久化，且依托稳定 `key` 不重新挂载 `DaemonSessionProvider`。
 4. **分屏内直接「新建会话窗格」**：单工作区一键创建并追加；多工作区允许选定受信任工作区创建并追加；新建窗格的 `DaemonSessionProvider` 复用创建时的 `clientId` 避免冗余附着泄漏或冷重启，并在卸载/满额竞态下通过 `detachSession` 立即回滚。
 5. **侧栏分屏视觉标记与快捷联动**：分屏打开时对已在分屏中的侧栏会话行展示紧凑窗格序号角标（`1`..`6`，点击直接聚焦右侧对应窗格，不破坏点击行进入单聊的既有语义），对未在分屏中且未满额的会话行提供一键加入分屏的快捷操作。
@@ -44,12 +44,13 @@
 | 模块                                                                                     | 职责                                                                                                                                                                                                                            |
 | ---------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | `packages/web-shell/client/utils/splitUrl.ts`                                            | 扩展 `SplitLayoutMode`（`'columns' \| 'grid'`）、无 token 分享链接构造器 `buildShareableSplitUrl()` 与 `sessionStorage` 持久化读写 `loadSplitLayoutMode()` / `saveSplitLayoutMode()`（key `qwen-webshell-split-layout-mode`）。 |
-| `packages/web-shell/client/hooks/useSplitLayout.ts`                                      | 纯布局/权重/重排计算（`resolveEffectiveLayoutMode`、`resolveGridColumns`、`reconcilePaneWeights`、`resizeAdjacentPanes`、`resetPaneWeights`、`reorderPaneIds`）与 `useSplitLayout` hook。                                       |
-| `packages/web-shell/client/components/SplitViewDivider.tsx` + `.module.css`              | 无障碍垂直调宽分割线（`role="separator"`、指针捕获 + window 兜底、键盘 `ArrowLeft`/`ArrowRight`/`Home`/`Enter`、RTL 适配、双击恢复均分）。                                                                                      |
-| `packages/web-shell/client/components/SplitNewSessionControl.tsx` + `.module.css`        | 工具栏「新建会话」控件：≤1 个受信任工作区直接点击创建，≥2 个受信任工作区展开下拉菜单选择，含忙碌态与过载保护。                                                                                                                  |
+| `packages/web-shell/client/hooks/useSplitLayout.ts`                                      | 纯布局/权重/重排计算（`resolveEffectiveLayoutMode`、`resolveGridColumns`、`reconcilePaneWeights`、`resizeAdjacentPanes`、`resizePairToExtreme`、`resetPaneWeights`、`reorderPaneIds`）与 `useSplitLayout` hook。                |
+| `packages/web-shell/client/components/SplitViewDivider.tsx` + `.module.css`              | 无障碍垂直调宽分割线（`role="separator"`、`pointerId` 隔离拖拽 + window 兜底、键盘 `ArrowLeft`/`ArrowRight`/`Home`/`End`/`Enter`、`aria-keyshortcuts`/`aria-describedby`、RTL 适配、双击恢复均分）。                            |
+| `packages/web-shell/client/components/SplitNewSessionControl.tsx` + `.module.css`        | 工具栏「新建会话」控件：≤1 个受信任工作区直接点击创建，≥2 个受信任工作区采用共享 Radix `DropdownMenu`（完整方向键/Home/End/Escape 与焦点归还），含忙碌态与过载保护。                                                            |
 | `packages/web-shell/client/components/SplitShareControls.tsx` + `.module.css`            | 复制分屏分享链接（无 token，含 2 秒视觉与 `aria-live` 反馈）及在新标签页打开当前分屏。                                                                                                                                          |
-| `packages/web-shell/client/components/SplitPaneOrderControls.tsx` + `.module.css`        | 放在 `ChatPane` 头部的紧凑拖拽抓手（支持键盘方向键重排）与前移/后移按钮。                                                                                                                                                       |
-| `packages/web-shell/client/components/sidebar/SidebarSplitIndicator.tsx` + `.module.css` | 侧栏会话行内的紧凑 `1..6` 窗格序号角标（点击聚焦对应窗格）及一键添加到分屏按钮。                                                                                                                                                |
+| `packages/web-shell/client/components/SplitPaneOrderControls.tsx` + `.module.css`        | 放在 `ChatPane` 头部的紧凑拖拽抓手（含 `aria-keyshortcuts` 与 `aria-describedby` 键盘方向键重排）与前移/后移按钮。                                                                                                              |
+| `packages/web-shell/client/components/sidebar/SidebarSplitIndicator.tsx` + `.module.css` | 侧栏会话行内的紧凑 `1..6` 窗格序号角标（粗指针下扩至 ≥24×24）、一键添加到分屏按钮（受 `!busy` 门控）及桌面/触摸共享分屏菜单辅助（含触摸操作表「聚焦窗格 N」）。                                                                 |
+| `packages/web-shell/client/components/split-view-messages.ts` + `.transcript-stub.ts`    | 交互专属的 5 语言 Split View 文案模块，在 `vite.lib.config.ts` 的 transcript 构建中替换为空 stub，保证导出 HTML 渲染器不超过字节上限。                                                                                          |
 
 ### 3.1 网格布局语义
 
@@ -68,14 +69,15 @@
   - 移除已关闭窗格的权重，新加入窗格赋默认权重 `1`，将异常非有限或 `<= 0` 的值清洗为 `1`，并按平均值 `1`（总和等于 `paneIds.length`）平滑归一化，保持已有窗格之间的相对比例不变。
 - `resizeAdjacentPanes`：
   - 仅在 `paneIds[leftIndex]` 与 `paneIds[leftIndex + 1]` 之间重新分配权重，保持二者权重之和不变（非相邻窗格宽度不发生跳动）。
-  - 计算 `effectiveWidth = max(1, containerWidth - dividerCount * DIVIDER_WIDTH_PX)` 与最小合法权重 `minWeight = min(pairSum / 2, (MIN_PANE_WIDTH_PX / effectiveWidth) * totalWeight)`，同时保底正数下限 `MIN_WEIGHT_FLOOR = 0.2`。
+  - 计算 `effectiveWidth = max(1, containerWidth - dividerCount * DIVIDER_WIDTH_PX)` 与 `minBound = max(MIN_WEIGHT_FLOOR, (MIN_PANE_WIDTH_PX / effectiveWidth) * totalWeight)`；当 `!(minBound < pairSum / 2)`（视口窄到无法同时满足双边最小宽）时直接保留现有权重，避免微拖将用户已调比例瞬间拉回 50/50。
   - 将 `nextLeft` 钳制在 `[minBound, pairSum - minBound]` 内，杜绝 0、负数、NaN 或极窄容器下的拖拽死锁。
-- 双击分割线或在聚焦分割线上按 `Home` / `Enter` 调用 `resetWeights()` 恢复全部均分。
+- 聚焦分割线上按 `Home` / `End` 通过 `resizePairToExtreme` 将该对主（左）窗格推至合法最窄/最宽；双击或按 `Enter` 调用 `resetWeights()` 恢复全部均分。
 
 ### 3.3 不重新挂载的窗格重排
 
 - `ChatPane` 新增可选重排属性（`paneOrderIndex`、`paneOrderCount`、`onMovePane`、`onPaneDragStart`、`onPaneDragEnd`），仅在 `paneIds.length > 1 && !isMaximized` 时生效。
 - 拖拽抓手是标题栏起始处的独立控件，不包裹标题文本（`SessionDetailsTooltip`）、工作区徽章或其他动作按钮，避免手势冲突。
+- 拖拽载荷使用私有 MIME（`application/x-qwen-split-pane`）而非 `text/plain`，且 `onDrop` 对任意窗格拖放（含释放回源窗格）无条件调用 `event.preventDefault()`，防止 CodeMirror 等内部编辑器把原始 session id 插入草稿。
 - 拖放落点绑定在 `SplitView` 的 `paneSlot` 容器上：`onDragOver` 标记 `data-pane-drop-target` 视觉提示，`onDrop` 触发 `reorderPane(fromIndex, toIndex)`。
 - 因为每个 `paneSlot` 维持稳定的 React `key`（`sessionId`，多工作区下为 `${sessionId}:${paneWorkspaceCwd}`），调整 `paneIds` 顺序仅重排 DOM 节点，绝不卸载重挂 `DaemonSessionProvider`，完整保留实时 SSE 流、滚动位置与未发送草稿。
 
@@ -100,8 +102,8 @@
 
 - `App.tsx` 向 `WebShellSidebar` 传入 `onFocusSplitPane`，并向 `SplitView` 传入单调递增的 `{ sessionId, nonce }` `focusPaneRequest`。
 - `WebShellSidebar` 在分屏态（`splitSessionIds !== undefined`）且未处于批量多选模式（`!selectionMode`）时，于工作区会话行内渲染 `<SidebarSplitIndicator>`：
-  - 已在分屏中的会话（索引 `idx`）：显示紧凑序号角标（`idx + 1`，带 `data-web-shell-split-pane-index`）。点击角标阻止冒泡并调用 `onFocusSplitPane(session.sessionId)`，滚动并聚焦右侧对应窗格（若当前最大化了其他窗格则切到目标窗格）；点击会话行其他区域保持进入单聊的既有行为。
-  - 未在分屏中且分屏未满额（`< MAX_SPLIT_PANES`）的会话：展示 hover/focus 显现的一键「添加到分屏」图标按钮，点击阻止冒泡并直接调用 `onAddSessionToSplitView(session.sessionId)`。
+  - 已在分屏中的会话（索引 `idx`）：显示紧凑序号角标（`idx + 1`，在 `@media (pointer: coarse)` 下扩至 ≥24×24，带 `data-web-shell-split-pane-index`）。点击角标阻止冒泡并调用 `onFocusSplitPane(session.sessionId)`，滚动并聚焦右侧对应窗格（若当前最大化了其他窗格则切到目标窗格）；在触摸端使用 `SessionActionSheet` 时同步提供「聚焦窗格 N」操作项，避免误触退出分屏；点击会话行其他区域保持进入单聊的既有行为。
+  - 未在分屏中、分屏未满额（`< MAX_SPLIT_PANES`）且该行非 `busy` 状态的会话：展示 hover/focus 显现的一键「添加到分屏」图标按钮，点击阻止冒泡并直接调用 `onAddSessionToSplitView(session.sessionId)`。
   - 溢出菜单中既有的「添加到分屏」项及其禁用状态与提示保持不变。
 
 ### 3.6 分屏链接分享安全边界
@@ -111,14 +113,14 @@
 
 ## 4. 无障碍、i18n 与 CSS 规范
 
-- 新增文案在 Web Shell 全部 5 种内置语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）中同步补齐，并通过 `i18n.test.ts` 验证。
+- 新增文案集中在 `split-view-messages.ts`，覆盖 Web Shell 全部 5 种内置语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），并在导出文档 transcript 构建中替换为空 stub 以守住字节预算，由 `i18n.test.ts` 验证。
 - 所有样式使用 CSS Modules 与既有 Web Shell 语义变量（`--foreground`、`--background`、`--border`、`--muted`、`--muted-foreground`、`--primary`、`--status-done-fg`）及 `data-web-shell-*` 属性。
-- 布局切换、列宽分割线（`ArrowLeft`/`ArrowRight`/`Home`/`Enter`）、窗格重排（抓手方向键与移动按钮）、新建会话工作区菜单、分享控件及侧栏分屏联动均支持完整键盘操作。
+- 布局切换、列宽分割线（`ArrowLeft`/`ArrowRight`/`Home`/`End`/`Enter`）、窗格重排（抓手方向键与移动按钮）、共享 Radix `DropdownMenu` 工作区选择器、分享控件及侧栏分屏联动均支持完整键盘操作。
 
 ## 5. 验收标准
 
 1. Columns / Grid 切换可将 3–4 窗格排为 2×2、5–6 窗格排为 3×2，各窗格转录区独立滚动且不挤压输入框，布局偏好按标签页写入 `sessionStorage`，单窗格最大化仍占满视口。
-2. 垂直分割线支持指针拖拽与键盘微调，遵守最小宽度下限无 NaN/溢出死锁，增删窗格时平滑归一化权重，双击或按 `Home`/`Enter` 恢复均分。
+2. 垂直分割线支持 `pointerId` 隔离拖拽与键盘微调（`ArrowLeft`/`ArrowRight`、`Home`/`End` 跳至该对最窄/最宽），遵守最小宽度下限无 NaN 或极窄视口比例塌缩，增删窗格时平滑归一化权重，双击或按 `Enter` 恢复均分。
 3. 拖拽标题栏抓手或点击前移/后移按钮可在受控与非受控模式下重排窗格、同步 `onPanesChange` 与 `sessionStorage`，且不重新挂载 `DaemonSessionProvider`（保留实时流与输入草稿）。
 4. 分屏内「新建会话」在单/多受信任工作区下正确创建并追加窗格，不泄漏 `clientId` 附着引用，失败时弹出 toast 不破坏现有窗格。
 5. 分屏打开时侧栏行显示 `1..6` 窗格角标（点击聚焦对应窗格）与一键加入分屏按钮，不破坏普通点击进入单聊语义及既有侧栏测试。

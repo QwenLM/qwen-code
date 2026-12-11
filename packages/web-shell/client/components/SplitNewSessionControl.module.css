@@ -30,21 +30,11 @@
 }
 
 .menu {
-  position: absolute;
-  top: calc(100% + 6px);
-  inset-inline-end: 0;
   min-width: 220px;
   max-width: 320px;
   max-height: 280px;
   overflow-y: auto;
-  margin: 0;
   padding: 4px;
-  list-style: none;
-  border-radius: 8px;
-  border: 1px solid var(--border);
-  background: var(--background);
-  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.28);
-  z-index: 30;
 }
 
 .menuItem {
@@ -54,19 +44,8 @@
   gap: 10px;
   width: 100%;
   padding: 7px 10px;
-  border: none;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--foreground);
   font-size: 13px;
-  text-align: start;
   cursor: pointer;
-}
-
-.menuItem:hover,
-.menuItem:focus-visible {
-  background: color-mix(in srgb, var(--foreground) 8%, transparent);
-  outline: none;
 }
 
 .menuItemName {

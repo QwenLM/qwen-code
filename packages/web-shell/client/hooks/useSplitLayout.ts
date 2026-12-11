@@ -120,12 +120,12 @@ export function resizeAdjacentPanes({
   );
   const deltaWeight = (deltaPx / effectiveWidth) * totalWeight;
   const minWeightByPx = (minPaneWidth / effectiveWidth) * totalWeight;
-  // Cap the minimum bound at half the pair sum so narrow viewports never
-  // invert the clamp interval or lock the divider.
-  const minBound = Math.min(
-    pairSum / 2,
-    Math.max(SPLIT_MIN_WEIGHT_FLOOR, minWeightByPx),
-  );
+  const minBound = Math.max(SPLIT_MIN_WEIGHT_FLOOR, minWeightByPx);
+  // When the viewport cannot fit two minimum-width panes within this pair's
+  // weight budget, preserve the user's tuned ratio instead of snapping to 50/50.
+  if (!(minBound < pairSum / 2)) {
+    return reconciled;
+  }
   const maxLeft = pairSum - minBound;
   const nextLeft = Math.min(
     maxLeft,
@@ -140,6 +140,62 @@ export function resizeAdjacentPanes({
     ...reconciled,
     [leftId]: nextLeft,
     [rightId]: nextRight,
+  };
+}
+
+export interface ResizePairExtremeParams {
+  paneIds: readonly string[];
+  weights: Readonly<Record<string, number>>;
+  leftIndex: number;
+  extreme: 'min' | 'max';
+  containerWidth: number;
+  minPaneWidth?: number;
+  dividerWidth?: number;
+}
+
+/**
+ * Jump the left (primary) pane of an adjacent pair to its minimum or maximum
+ * legal width without altering any other pane's weight (WAI-ARIA Home / End).
+ */
+export function resizePairToExtreme({
+  paneIds,
+  weights,
+  leftIndex,
+  extreme,
+  containerWidth,
+  minPaneWidth = SPLIT_MIN_PANE_WIDTH_PX,
+  dividerWidth = SPLIT_DIVIDER_WIDTH_PX,
+}: ResizePairExtremeParams): Record<string, number> {
+  const reconciled = reconcilePaneWeights(paneIds, weights);
+  if (
+    !Number.isInteger(leftIndex) ||
+    leftIndex < 0 ||
+    leftIndex + 1 >= paneIds.length ||
+    !Number.isFinite(containerWidth) ||
+    containerWidth <= 0
+  ) {
+    return reconciled;
+  }
+
+  const leftId = paneIds[leftIndex]!;
+  const rightId = paneIds[leftIndex + 1]!;
+  const pairSum = reconciled[leftId]! + reconciled[rightId]!;
+  const totalWeight = paneIds.length;
+  const dividerCount = Math.max(0, paneIds.length - 1);
+  const effectiveWidth = Math.max(
+    1,
+    containerWidth - dividerCount * dividerWidth,
+  );
+  const minWeightByPx = (minPaneWidth / effectiveWidth) * totalWeight;
+  const minBound = Math.max(SPLIT_MIN_WEIGHT_FLOOR, minWeightByPx);
+  if (!(minBound < pairSum / 2)) {
+    return reconciled;
+  }
+  const nextLeft = extreme === 'min' ? minBound : pairSum - minBound;
+  return {
+    ...reconciled,
+    [leftId]: nextLeft,
+    [rightId]: pairSum - nextLeft,
   };
 }
 
@@ -169,16 +225,27 @@ export interface UseSplitLayoutResult {
   layoutMode: SplitLayoutMode;
   setLayoutMode: (mode: SplitLayoutMode) => void;
   weights: Readonly<Record<string, number>>;
-  beginResize: () => void;
+  /**
+   * Acquire the single-flight resize lock and capture the drag-start weight
+   * snapshot. Returns a unique token on success, or `null` if another divider
+   * is already being dragged.
+   */
+  beginResize: () => number | null;
   resizeFromStart: (
     leftIndex: number,
     totalDeltaPx: number,
     containerWidth: number,
+    resizeToken?: number,
   ) => void;
-  endResize: () => void;
+  endResize: (resizeToken?: number) => void;
   nudgeDivider: (
     leftIndex: number,
     direction: -1 | 1,
+    containerWidth: number,
+  ) => void;
+  jumpDividerExtreme: (
+    leftIndex: number,
+    extreme: 'min' | 'max',
     containerWidth: number,
   ) => void;
   resetWeights: () => void;
@@ -202,18 +269,37 @@ export function useSplitLayout(
   const weightsRef = useRef(weights);
   weightsRef.current = weights;
   const dragBaseWeightsRef = useRef<Record<string, number> | null>(null);
+  const activeResizeTokenRef = useRef<number | null>(null);
+  const nextResizeTokenRef = useRef(0);
 
   const setLayoutMode = useCallback((mode: SplitLayoutMode) => {
     setLayoutModeState(mode);
     saveSplitLayoutMode(mode);
   }, []);
 
-  const beginResize = useCallback(() => {
+  const beginResize = useCallback((): number | null => {
+    if (activeResizeTokenRef.current !== null) {
+      return null;
+    }
+    const token = ++nextResizeTokenRef.current;
+    activeResizeTokenRef.current = token;
     dragBaseWeightsRef.current = weightsRef.current;
+    return token;
   }, []);
 
   const resizeFromStart = useCallback(
-    (leftIndex: number, totalDeltaPx: number, containerWidth: number) => {
+    (
+      leftIndex: number,
+      totalDeltaPx: number,
+      containerWidth: number,
+      resizeToken?: number,
+    ) => {
+      if (
+        resizeToken !== undefined &&
+        activeResizeTokenRef.current !== resizeToken
+      ) {
+        return;
+      }
       const base = dragBaseWeightsRef.current ?? weightsRef.current;
       const next = resizeAdjacentPanes({
         paneIds: paneIdsRef.current,
@@ -227,7 +313,14 @@ export function useSplitLayout(
     [],
   );
 
-  const endResize = useCallback(() => {
+  const endResize = useCallback((resizeToken?: number) => {
+    if (
+      resizeToken !== undefined &&
+      activeResizeTokenRef.current !== resizeToken
+    ) {
+      return;
+    }
+    activeResizeTokenRef.current = null;
     dragBaseWeightsRef.current = null;
   }, []);
 
@@ -252,7 +345,27 @@ export function useSplitLayout(
     [],
   );
 
+  const jumpDividerExtreme = useCallback(
+    (leftIndex: number, extreme: 'min' | 'max', containerWidth: number) => {
+      const effectiveWidth =
+        Number.isFinite(containerWidth) && containerWidth > 0
+          ? containerWidth
+          : paneIdsRef.current.length * SPLIT_MIN_PANE_WIDTH_PX;
+      setRawWeights((current) =>
+        resizePairToExtreme({
+          paneIds: paneIdsRef.current,
+          weights: current,
+          leftIndex,
+          extreme,
+          containerWidth: effectiveWidth,
+        }),
+      );
+    },
+    [],
+  );
+
   const resetWeights = useCallback(() => {
+    activeResizeTokenRef.current = null;
     dragBaseWeightsRef.current = null;
     setRawWeights(resetPaneWeights(paneIdsRef.current));
   }, []);
@@ -265,6 +378,7 @@ export function useSplitLayout(
     resizeFromStart,
     endResize,
     nudgeDivider,
+    jumpDividerExtreme,
     resetWeights,
   };
 }

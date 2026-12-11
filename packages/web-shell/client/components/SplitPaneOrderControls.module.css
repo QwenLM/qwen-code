@@ -66,6 +66,6 @@
   cursor: default;
 }
 
-:dir(rtl) .moveButton svg {
+:global([dir='rtl']) .moveButton svg {
   transform: scaleX(-1);
 }

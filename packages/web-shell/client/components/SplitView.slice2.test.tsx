@@ -369,7 +369,8 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
       expect(Number(slot.style.flexGrow)).toBeCloseTo(1, 5);
     }
 
-    // Keyboard ArrowRight widens left pane; Home resets.
+    // Keyboard ArrowRight widens left pane; Home/End jump pair to min/max
+    // without disturbing pane 3; Enter resets all panes to equal widths.
     act(() => {
       dividers[0]!.dispatchEvent(
         new KeyboardEvent('keydown', { bubbles: true, key: 'ArrowRight' }),
@@ -382,10 +383,28 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
         new KeyboardEvent('keydown', { bubbles: true, key: 'Home' }),
       );
     });
-    expect(Number(paneSlots()[0]!.style.flexGrow)).toBeCloseTo(1, 5);
+    expect(Number(paneSlots()[0]!.style.flexGrow)).toBeLessThan(1);
+    expect(Number(paneSlots()[2]!.style.flexGrow)).toBeCloseTo(1, 5);
+
+    act(() => {
+      dividers[0]!.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'End' }),
+      );
+    });
+    expect(Number(paneSlots()[0]!.style.flexGrow)).toBeGreaterThan(1);
+    expect(Number(paneSlots()[2]!.style.flexGrow)).toBeCloseTo(1, 5);
+
+    act(() => {
+      dividers[0]!.dispatchEvent(
+        new KeyboardEvent('keydown', { bubbles: true, key: 'Enter' }),
+      );
+    });
+    for (const slot of paneSlots()) {
+      expect(Number(slot.style.flexGrow)).toBeCloseTo(1, 5);
+    }
   });
 
-  it('reorders panes via move buttons and drag-and-drop without remounting DaemonSessionProvider', () => {
+  it('reorders panes via move buttons and drag-and-drop with private MIME isolation without remounting DaemonSessionProvider', () => {
     const onPanesChange = vi.fn();
 
     function ControlledHarness() {
@@ -418,19 +437,56 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     expect(paneOrder()).toEqual(['s2', 's1', 's3']);
     expect(onPanesChange).toHaveBeenLastCalledWith(['s2', 's1', 's3']);
 
-    // Drag third pane ('s3') onto first slot ('s2').
+    // Drag third pane ('s3') onto first slot ('s2'): must use private MIME type,
+    // never text/plain (so descendant editors never insert the session id).
+    const payload = new Map<string, string>();
+    const dataTransfer = {
+      effectAllowed: '',
+      dropEffect: '',
+      get types() {
+        return Array.from(payload.keys());
+      },
+      setData: (type: string, data: string) => {
+        payload.set(type, data);
+      },
+      getData: (type: string) => payload.get(type) ?? '',
+    };
+    const makeDragEvent = (type: string) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, 'dataTransfer', { value: dataTransfer });
+      return event;
+    };
+
     const dragHandle = paneSlots()[2]!.querySelector<HTMLButtonElement>(
       '[data-testid="pane-drag-handle"]',
     )!;
     const firstSlot = paneSlots()[0]!;
     act(() => {
-      dragHandle.dispatchEvent(new Event('dragstart', { bubbles: true }));
-      firstSlot.dispatchEvent(new Event('dragover', { bubbles: true }));
-      firstSlot.dispatchEvent(new Event('drop', { bubbles: true }));
-      dragHandle.dispatchEvent(new Event('dragend', { bubbles: true }));
+      dragHandle.dispatchEvent(makeDragEvent('dragstart'));
+      firstSlot.dispatchEvent(makeDragEvent('dragover'));
+      firstSlot.dispatchEvent(makeDragEvent('drop'));
+      dragHandle.dispatchEvent(makeDragEvent('dragend'));
     });
+    expect(dataTransfer.getData('text/plain')).toBe('');
+    expect(dataTransfer.getData('application/x-qwen-split-pane')).toBe('s3');
     expect(paneOrder()).toEqual(['s3', 's2', 's1']);
     expect(onPanesChange).toHaveBeenLastCalledWith(['s3', 's2', 's1']);
+
+    // Dropping a pane back onto itself still calls preventDefault so editors never receive the drop.
+    payload.clear();
+    const selfHandle = paneSlots()[0]!.querySelector<HTMLButtonElement>(
+      '[data-testid="pane-drag-handle"]',
+    )!;
+    const selfSlot = paneSlots()[0]!;
+    const selfDrop = makeDragEvent('drop');
+    act(() => {
+      selfHandle.dispatchEvent(makeDragEvent('dragstart'));
+      selfSlot.dispatchEvent(makeDragEvent('dragover'));
+      selfSlot.dispatchEvent(selfDrop);
+      selfHandle.dispatchEvent(makeDragEvent('dragend'));
+    });
+    expect(selfDrop.defaultPrevented).toBe(true);
+    expect(paneOrder()).toEqual(['s3', 's2', 's1']);
 
     // Keyboard arrow reorder on drag handle (s3 at index 0 -> ArrowRight -> index 1).
     const s3Handle = paneSlots()[0]!.querySelector<HTMLButtonElement>(
@@ -449,7 +505,7 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     expect(providerMountCounts.get('s3')).toBe(1);
   });
 
-  it('creates a new session pane, reuses its create-time clientId, and exempts it from immediate catalog pruning', async () => {
+  it('creates a new session pane, focuses and scrolls it into view in controlled mode, reuses its create-time clientId, and exempts it from immediate catalog pruning', async () => {
     const onPanesChange = vi.fn();
     workspaceClient.createOrAttachSession.mockImplementation(
       async (_req: unknown, clientId: string) => ({
@@ -476,6 +532,14 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     }
 
     act(() => root.render(<ControlledHarness />));
+    // Maximize s1 first to verify creating a new pane in controlled mode clears maximize and scrolls/focuses the new pane.
+    act(() => {
+      paneSlots()[0]!
+        .querySelector<HTMLButtonElement>('[data-testid="pane-maximize"]')!
+        .click();
+    });
+    expect(paneSlots()[1]!.hasAttribute('data-pane-hidden')).toBe(true);
+    scrollIntoViewMock.mockClear();
 
     const newBtn = container.querySelector<HTMLButtonElement>(
       '[data-testid="split-new-session"]',
@@ -496,6 +560,9 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     expect(createClientId).toMatch(/^split-pane:.*:new:1$/);
     expect(onPanesChange).toHaveBeenLastCalledWith(['s1', 's2', 's-new-1']);
     expect(paneOrder()).toEqual(['s1', 's2', 's-new-1']);
+    expect(paneSlots()[2]!.hasAttribute('data-pane-hidden')).toBe(false);
+    expect(scrollIntoViewMock).toHaveBeenCalled();
+    expect(document.activeElement).toBe(paneSlots()[2]);
 
     // The newly mounted provider reuses the create-time clientId (zero duplicate attachment).
     const providerEl = container.querySelector(
@@ -506,7 +573,7 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     expect(workspaceClient.detachSession).not.toHaveBeenCalled();
   });
 
-  it('offers only trusted non-live workspaces in multi-workspace new-session menu and spawns in chosen cwd', async () => {
+  it('offers only trusted non-live workspaces in multi-workspace new-session menu, defers Escape while maximized, and spawns in chosen cwd', async () => {
     connectionState = {
       sessionId: 's1',
       workspaceCwd: '/repo/primary',
@@ -535,14 +602,59 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     const onPanesChange = vi.fn();
     renderSplit({ sessionIds: ['s1', 's2'], onPanesChange });
 
+    // Maximize s1, open the workspace dropdown, press Escape -> menu closes while s1 stays maximized.
     act(() => {
-      container
-        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+      paneSlots()[0]!
+        .querySelector<HTMLButtonElement>('[data-testid="pane-maximize"]')!
         .click();
     });
+    expect(paneSlots()[1]!.hasAttribute('data-pane-hidden')).toBe(true);
+
+    const trigger = container.querySelector<HTMLButtonElement>(
+      '[data-testid="split-new-session"]',
+    )!;
+    act(() => {
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'Enter',
+        }),
+      );
+    });
+    const openMenu = document.querySelector<HTMLElement>(
+      '[data-testid="split-new-session-menu"]',
+    )!;
+    expect(openMenu).not.toBeNull();
+    act(() => {
+      openMenu.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'Escape',
+        }),
+      );
+    });
+    expect(
+      document.querySelector('[data-testid="split-new-session-menu"]'),
+    ).toBeNull();
+    expect(paneSlots()[1]!.hasAttribute('data-pane-hidden')).toBe(true);
+
+    // Reopen menu and pick the secondary trusted workspace.
+    act(() => {
+      trigger.focus();
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'Enter',
+        }),
+      );
+    });
     const menuItems = Array.from(
-      container.querySelectorAll<HTMLButtonElement>(
-        '[data-testid="split-new-session-menu"] button',
+      document.querySelectorAll<HTMLElement>(
+        '[data-testid="split-new-session-menu"] [role="menuitem"]',
       ),
     );
     expect(menuItems.map((b) => b.title)).toEqual([
@@ -564,7 +676,7 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
     expect(reloadOtherMock).toHaveBeenCalled();
   });
 
-  it('detaches newly created session if SplitView unmounts mid-flight and reports errors without breaking panes', async () => {
+  it('detaches newly created session on unmount, capacity race, or duplicate id, and reports errors without breaking panes', async () => {
     let resolveCreate!: (value: unknown) => void;
     workspaceClient.createOrAttachSession.mockReturnValueOnce(
       new Promise((resolve) => {
@@ -579,7 +691,7 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
         .click();
     });
 
-    // Unmount before create resolves -> must detach instead of leaking attachment.
+    // 1. Unmount before create resolves -> must detach instead of leaking attachment.
     act(() => root.unmount());
     await act(async () => {
       resolveCreate({
@@ -594,8 +706,68 @@ describe('SplitView slice 2 (layout, resize, reorder, new session, focus, share)
       'orphan-client',
     );
 
-    // Remount and test error reporting + overloadPaused disablement.
+    // 2. Capacity race: starts with 5 panes, parent fills to 6 before create resolves -> detach.
     root = createRoot(container);
+    workspaceClient.detachSession.mockClear();
+    let resolveCapacity!: (value: unknown) => void;
+    workspaceClient.createOrAttachSession.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveCapacity = resolve;
+      }),
+    );
+    const onPanesChangeCapacity = vi.fn();
+    renderSplit({
+      sessionIds: ['s1', 's2', 's3', 's4', 's5'],
+      onPanesChange: onPanesChangeCapacity,
+    });
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+    });
+    renderSplit({
+      sessionIds: ['s1', 's2', 's3', 's4', 's5', 's6'],
+      onPanesChange: onPanesChangeCapacity,
+    });
+    await act(async () => {
+      resolveCapacity({
+        sessionId: 's-over-cap',
+        clientId: 'over-cap-client',
+        workspaceCwd: '/repo/primary',
+      });
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledWith(
+      's-over-cap',
+      'over-cap-client',
+    );
+    expect(onPanesChangeCapacity).not.toHaveBeenCalled();
+
+    // 3. Duplicate id race: server returns an id already open in the split -> detach.
+    workspaceClient.detachSession.mockClear();
+    workspaceClient.createOrAttachSession.mockResolvedValueOnce({
+      sessionId: 's2',
+      clientId: 'dup-client',
+      workspaceCwd: '/repo/primary',
+    });
+    const onPanesChangeDup = vi.fn();
+    renderSplit({
+      sessionIds: ['s1', 's2'],
+      onPanesChange: onPanesChangeDup,
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-new-session"]')!
+        .click();
+      await Promise.resolve();
+    });
+    expect(workspaceClient.detachSession).toHaveBeenCalledWith(
+      's2',
+      'dup-client',
+    );
+    expect(onPanesChangeDup).not.toHaveBeenCalled();
+
+    // 4. Error reporting + overloadPaused + untrusted workspace gating.
     const createErr = new Error('daemon overloaded');
     workspaceClient.createOrAttachSession.mockRejectedValueOnce(createErr);
     const onError = vi.fn();

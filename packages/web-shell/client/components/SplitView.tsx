@@ -76,6 +76,7 @@ import type { WebShellAssistantTurnSettledEvent } from '../customization';
 import styles from './SplitView.module.css';
 
 const MAX_PANES = MAX_SPLIT_PANES;
+const SPLIT_PANE_DRAG_MIME = 'application/x-qwen-split-pane';
 
 // A deterministic 409 that is not the not-found answer: the daemon knows the
 // id but refuses to serve it as a standalone session (a session-id case
@@ -459,8 +460,10 @@ export function SplitView({
     resizeFromStart,
     endResize,
     nudgeDivider,
+    jumpDividerExtreme,
     resetWeights,
   } = useSplitLayout(paneIds);
+  const [newSessionMenuOpen, setNewSessionMenuOpen] = useState(false);
   const [creatingPane, setCreatingPane] = useState(false);
   const creatingPaneRef = useRef(false);
   const createSeqRef = useRef(0);
@@ -487,6 +490,11 @@ export function SplitView({
         createdPaneWorkspacesRef.current.delete(id);
         pendingCreatedPaneIdsRef.current.delete(id);
       }
+    }
+    if (draggingPaneIdRef.current && !active.has(draggingPaneIdRef.current)) {
+      draggingPaneIdRef.current = null;
+      setDraggingPaneId(null);
+      setDropTargetPaneId(null);
     }
     prevCleanupPaneIdsRef.current = active;
   }, [paneIds]);
@@ -808,13 +816,13 @@ export function SplitView({
             pendingCreatedPaneIdsRef.current.add(created.sessionId);
             const next = [...currentPaneIds, created.sessionId];
             setPickerOpen(false);
+            setMaximizedPaneId(null);
+            setActivePaneId(created.sessionId);
+            setPaneFocusId(created.sessionId);
             if (sessionIdsControlled) {
               onPanesChange?.(next);
             } else {
               setStatePaneIds(next);
-              setMaximizedPaneId(null);
-              setActivePaneId(created.sessionId);
-              setPaneFocusId(created.sessionId);
             }
             void reload().catch(() => undefined);
             if (resolvedCwd && resolvedCwd !== workspace.workspaceCwd) {
@@ -854,7 +862,9 @@ export function SplitView({
       setDropTargetPaneId(null);
       if (event.dataTransfer) {
         event.dataTransfer.effectAllowed = 'move';
-        event.dataTransfer.setData('text/plain', sessionId);
+        // Use a private MIME type instead of text/plain so dropping a pane over
+        // an editor (e.g. CodeMirror) never inserts the raw session id as text.
+        event.dataTransfer.setData(SPLIT_PANE_DRAG_MIME, sessionId);
       }
     },
     [],
@@ -863,12 +873,17 @@ export function SplitView({
   const handlePaneDragOver = useCallback(
     (sessionId: string, event: React.DragEvent<HTMLDivElement>) => {
       const sourceId = draggingPaneIdRef.current;
-      if (!sourceId) return;
+      const isPaneDrag =
+        Boolean(sourceId) ||
+        Array.from(event.dataTransfer?.types ?? []).includes(
+          SPLIT_PANE_DRAG_MIME,
+        );
+      if (!isPaneDrag) return;
       event.preventDefault();
       if (event.dataTransfer) {
         event.dataTransfer.dropEffect = 'move';
       }
-      if (sourceId !== sessionId) {
+      if (sourceId && sourceId !== sessionId) {
         setDropTargetPaneId(sessionId);
       }
     },
@@ -891,13 +906,16 @@ export function SplitView({
     (targetSessionId: string, event: React.DragEvent<HTMLDivElement>) => {
       const sourceId =
         draggingPaneIdRef.current ??
-        event.dataTransfer?.getData('text/plain') ??
+        event.dataTransfer?.getData(SPLIT_PANE_DRAG_MIME) ??
         null;
       draggingPaneIdRef.current = null;
       setDraggingPaneId(null);
       setDropTargetPaneId(null);
-      if (!sourceId || sourceId === targetSessionId) return;
+      if (!sourceId) return;
+      // Always consume pane drops — including drops back onto the source pane —
+      // so the browser never hands the drag payload to a descendant editor.
       event.preventDefault();
+      if (sourceId === targetSessionId) return;
       const current = paneIdsRef.current;
       const fromIndex = current.indexOf(sourceId);
       const toIndex = current.indexOf(targetSessionId);
@@ -1088,12 +1106,13 @@ export function SplitView({
     const pane = Array.from(panesRef.current?.children ?? []).find(
       (element) => element.getAttribute('data-pane-session-id') === paneFocusId,
     );
-    pane?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
+    if (!pane) return;
+    pane.scrollIntoView({ block: 'nearest', inline: 'nearest' });
     // Approval panels submit on Escape, Enter, and digits. Navigation must
     // stop outside those keyboard scopes until the user deliberately enters.
     if (pane instanceof HTMLElement) pane.focus({ preventScroll: true });
     setPaneFocusId(null);
-  }, [paneFocusId]);
+  }, [paneFocusId, paneIds]);
 
   // Maximize only makes sense against another pane, so drop it whenever it no
   // longer can hold: the maximized pane left the set (closed here, or removed by
@@ -1110,20 +1129,23 @@ export function SplitView({
   }, [paneIds, maximizedPaneId]);
 
   // Escape restores the tiled layout, but only when the key is otherwise unused:
-  // defer to an open picker (its own Escape closes it first), and never steal
-  // Escape from the composer — it cancels the in-flight turn / closes its menus —
-  // or from an open dialog. `isEditableTarget` covers `.cm-editor` and dialog
-  // keyboard scopes, so a maximized pane's composer keeps its Escape.
+  // defer to an open picker or workspace menu (their own Escape closes them
+  // first), and never steal Escape from the composer — it cancels the in-flight
+  // turn / closes its menus — or from an open dialog. `isEditableTarget` covers
+  // `.cm-editor` and dialog keyboard scopes, so a maximized pane's composer
+  // keeps its Escape.
   useEffect(() => {
     if (!maximizedPaneId) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (pickerOpen || isEditableTarget(event.target)) return;
+      if (pickerOpen || newSessionMenuOpen || isEditableTarget(event.target)) {
+        return;
+      }
       setMaximizedPaneId(null);
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [maximizedPaneId, pickerOpen]);
+  }, [maximizedPaneId, pickerOpen, newSessionMenuOpen]);
 
   const available = useMemo(
     () => allSessions.filter((session) => !paneIds.includes(session.sessionId)),
@@ -1236,6 +1258,7 @@ export function SplitView({
             }
             creating={creatingPane}
             onCreateSession={createNewPaneSession}
+            onMenuOpenChange={setNewSessionMenuOpen}
           />
           <div className={styles.addWrap} ref={addWrapRef}>
             <button
@@ -1356,11 +1379,17 @@ export function SplitView({
                   onPointerDownCapture={(event) => {
                     if (event.currentTarget.contains(event.target as Node)) {
                       setActivePaneId(sessionId);
+                      setPaneFocusId((pending) =>
+                        pending && pending !== sessionId ? null : pending,
+                      );
                     }
                   }}
                   onFocusCapture={(event) => {
                     if (event.currentTarget.contains(event.target as Node)) {
                       setActivePaneId(sessionId);
+                      setPaneFocusId((pending) =>
+                        pending && pending !== sessionId ? null : pending,
+                      );
                     }
                   }}
                 >
@@ -1493,11 +1522,12 @@ export function SplitView({
                     rightLabel={nextTitle}
                     leftPercent={leftPercent}
                     onResizeStart={beginResize}
-                    onResize={(totalDeltaPx) =>
+                    onResize={(totalDeltaPx, resizeToken) =>
                       resizeFromStart(
                         index,
                         totalDeltaPx,
                         panesRef.current?.clientWidth ?? 0,
+                        resizeToken,
                       )
                     }
                     onResizeEnd={endResize}
@@ -1505,6 +1535,13 @@ export function SplitView({
                       nudgeDivider(
                         index,
                         direction,
+                        panesRef.current?.clientWidth ?? 0,
+                      )
+                    }
+                    onJumpExtreme={(extreme) =>
+                      jumpDividerExtreme(
+                        index,
+                        extreme,
                         panesRef.current?.clientWidth ?? 0,
                       )
                     }

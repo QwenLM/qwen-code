@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { SPLIT_VIEW_MESSAGES_ZH } from './components/split-view-messages.js';
 import { MANAGED_EXTENSION_MESSAGES_ZH } from './components/managed/managed-extension-messages.js';
 import { MANAGED_LIFECYCLE_MESSAGES_ZH } from './components/managed/managed-lifecycle-messages.js';
 import { ACTIVITY_MESSAGES_ZH } from './components/sidebar/activity-messages.js';
@@ -2796,7 +2797,7 @@ export const ZH: Messages = {
   'sidebar.splitAtCapacity': (v) =>
     `分屏视图已显示 ${v?.max ?? 6} 个会话 — 请先关闭一个面板再添加`,
   'sidebar.splitAlreadyOpen': '该会话已在分屏视图中打开',
-  'sidebar.splitPaneBadge': (v) => `分屏窗格 ${v?.index ?? 1} — 聚焦此窗格`,
+  ...SPLIT_VIEW_MESSAGES_ZH,
   'sidebar.splitCurrentDisabled': '分屏视图关闭时，无法添加当前会话',
   'sidebar.settings': '设置',
   'update.button': '更新',
@@ -4784,22 +4785,6 @@ export const ZH: Messages = {
   'splitView.noOtherSessions': '没有其他会话',
   'splitView.empty': '分屏中还没有会话，添加一个开始。',
   'splitView.composerPlaceholder': '给这个会话发消息…',
-  'splitView.layoutGroup': '分屏布局',
-  'splitView.layoutColumns': '列布局',
-  'splitView.layoutGrid': '网格布局',
-  'splitView.resizePanes': (v) =>
-    `调整 ${v?.left ?? ''} 与 ${v?.right ?? ''} 宽度（双击恢复均分）`,
-  'splitView.dragPaneToReorder': (v) => `拖拽以重排 ${v?.title ?? ''}`,
-  'splitView.movePaneEarlier': '前移窗格',
-  'splitView.movePaneLater': '后移窗格',
-  'splitView.newSession': '新建会话',
-  'splitView.newSessionCreating': '创建中…',
-  'splitView.newSessionSelectWorkspace': '选择工作区新建会话',
-  'splitView.newSessionFailed': '创建会话失败',
-  'splitView.copyLink': '复制分屏链接',
-  'splitView.linkCopied': '已复制分屏链接',
-  'splitView.copyLinkFailed': '复制分屏链接失败',
-  'splitView.openInNewTab': '在新标签页打开分屏',
   'channels.title': '频道',
   'channels.description': '让 Qwen Code 在团队日常使用的平台中收发消息。',
   'channels.summary': (v) =>

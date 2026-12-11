@@ -3530,6 +3530,56 @@ describe('ChatPane', () => {
     expect(container!.querySelector('[aria-label="Maximize pane"]')).toBeNull();
   });
 
+  it('gates pane reorder controls on multi-pane non-maximized headers', () => {
+    const onMovePane = vi.fn();
+    render({
+      paneOrderIndex: 0,
+      paneOrderCount: 2,
+      onMovePane,
+      isMaximized: false,
+    });
+    expect(
+      container!.querySelector('[data-testid="pane-drag-handle"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-testid="pane-move-earlier"]'),
+    ).not.toBeNull();
+    const moveLater = container!.querySelector<HTMLButtonElement>(
+      '[data-testid="pane-move-later"]',
+    )!;
+    expect(moveLater).not.toBeNull();
+    act(() => moveLater.click());
+    expect(onMovePane).toHaveBeenCalledExactlyOnceWith(1);
+
+    // Single pane hides reorder controls.
+    rerender({
+      paneOrderIndex: 0,
+      paneOrderCount: 1,
+      onMovePane,
+      isMaximized: false,
+    });
+    expect(
+      container!.querySelector('[data-testid="pane-drag-handle"]'),
+    ).toBeNull();
+    expect(
+      container!.querySelector('[data-testid="pane-move-later"]'),
+    ).toBeNull();
+
+    // Maximized multi-pane hides reorder controls.
+    rerender({
+      paneOrderIndex: 0,
+      paneOrderCount: 2,
+      onMovePane,
+      isMaximized: true,
+    });
+    expect(
+      container!.querySelector('[data-testid="pane-drag-handle"]'),
+    ).toBeNull();
+    expect(
+      container!.querySelector('[data-testid="pane-move-later"]'),
+    ).toBeNull();
+  });
+
   it('renders host header actions scoped to the pane session', () => {
     const renderHeaderActions = vi.fn(
       (info: { sessionId: string; workspaceCwd?: string }) => (

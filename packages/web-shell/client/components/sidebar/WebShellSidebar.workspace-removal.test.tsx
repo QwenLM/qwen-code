@@ -1081,6 +1081,63 @@ describe('WebShellSidebar session split action', () => {
     expect(onLoadSession).toHaveBeenCalledWith('candidate', '/tmp/project');
   });
 
+  it('hides the in-row quick-add split button while a session row is busy archiving', async () => {
+    let resolveArchive!: (v: unknown) => void;
+    active.archiveSession.mockReturnValueOnce(
+      new Promise((resolve) => {
+        resolveArchive = resolve;
+      }),
+    );
+    active.sessions.push(
+      {
+        sessionId: 'current',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Current session',
+      },
+      {
+        sessionId: 'departing',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Departing session',
+      },
+    );
+    const onAddSessionToSplitView = vi.fn();
+    renderSidebar({
+      canOpenSplitView: true,
+      splitSessionIds: ['current'],
+      onAddSessionToSplitView,
+    });
+    await ensureWorkspaceExpanded('project');
+
+    expect(
+      container!.querySelector('[data-testid="sidebar-split-quick-add"]'),
+    ).not.toBeNull();
+
+    // Start archiving 'departing' so the row enters busy state.
+    const departingRow = Array.from(
+      container!.querySelectorAll('[data-web-shell-session-title]'),
+    )
+      .find((el) => el.textContent?.includes('Departing session'))!
+      .closest('li, [role="listitem"], div')!;
+    const moreBtn = departingRow.querySelector<HTMLButtonElement>(
+      'button[aria-label="More actions"]',
+    )!;
+    await act(async () => click(moreBtn));
+    const archiveItem = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find((el) => el.textContent?.includes('Archive'))!;
+    await act(async () => click(archiveItem));
+
+    // While archive is in flight, quick-add is suppressed for the busy row.
+    expect(
+      container!.querySelector('[data-testid="sidebar-split-quick-add"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      resolveArchive(undefined);
+      await Promise.resolve();
+    });
+  });
+
   it('allows sessions from a trusted secondary workspace', async () => {
     useWorkspaceSessionCatalog(async (cwd, options) =>
       cwd === '/tmp/other' && options?.archiveState === 'active'

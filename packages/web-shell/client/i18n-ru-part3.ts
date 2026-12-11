@@ -958,7 +958,6 @@ export const RU_PART3: Record<
   'sidebar.splitAtCapacity': (v) =>
     `В раздельном виде уже ${v?.max ?? 6} ${ruPlural(v?.max, 'сессия', 'сессии', 'сессий')} — закройте панель, чтобы добавить ещё`,
   'sidebar.splitAlreadyOpen': 'Эта сессия уже открыта в раздельном виде',
-  'sidebar.splitPaneBadge': (v) => `Панель ${v?.index ?? 1} — перейти к панели`,
   'sidebar.splitCurrentDisabled':
     'Текущую сессию нельзя добавить, пока раздельный вид закрыт',
   'sidebar.settings': 'Настройки',

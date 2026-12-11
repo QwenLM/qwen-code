@@ -7,6 +7,7 @@
 import { Columns2 } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { MAX_SPLIT_PANES } from '../../utils/splitUrl';
+import type { SessionActionSheetItem } from './SessionActionSheet';
 import styles from './SidebarSplitIndicator.module.css';
 
 export interface SidebarSplitMenuState {
@@ -39,6 +40,62 @@ export function getSidebarSplitMenuState(
     disabled: atCapacity || alreadyOpen || currentDisabled,
     disabledTitle,
   };
+}
+
+export interface SidebarSplitActionSheetParams {
+  sessionId: string;
+  isCurrent: boolean;
+  busy: boolean;
+  showSplit?: boolean;
+  splitSessionIds: readonly string[] | undefined;
+  onFocusSplitPane?: (sessionId: string) => void;
+  onAddSessionToSplitView?: (sessionId: string) => void;
+  t: (key: string, vars?: Record<string, string | number>) => string;
+}
+
+/**
+ * Build touch ActionSheet items for Split View coordination:
+ * - Sessions already in Split View expose a touch-friendly "Focus pane N" item
+ *   so coarse-pointer users do not rely solely on tapping the compact badge.
+ * - Preserves the existing "Add to Split View" item (including disabled state).
+ */
+export function buildSidebarSplitActionSheetItems({
+  sessionId,
+  isCurrent,
+  busy,
+  showSplit,
+  splitSessionIds,
+  onFocusSplitPane,
+  onAddSessionToSplitView,
+  t,
+}: SidebarSplitActionSheetParams): SessionActionSheetItem[] {
+  const items: SessionActionSheetItem[] = [];
+  const paneIndex = splitSessionIds ? splitSessionIds.indexOf(sessionId) : -1;
+  if (paneIndex >= 0 && onFocusSplitPane) {
+    items.push({
+      key: 'split-focus',
+      id: 'split',
+      label: t('sidebar.focusSplitPane', { index: paneIndex + 1 }),
+      disabled: busy,
+      onSelect: () => onFocusSplitPane(sessionId),
+    });
+  }
+  if (showSplit) {
+    const splitMenu = getSidebarSplitMenuState(
+      sessionId,
+      isCurrent,
+      splitSessionIds,
+      t,
+    );
+    items.push({
+      id: 'split',
+      label: t('sidebar.addToSplitView'),
+      disabled: busy || splitMenu.disabled,
+      disabledTitle: splitMenu.disabledTitle,
+      onSelect: () => onAddSessionToSplitView?.(sessionId),
+    });
+  }
+  return items;
 }
 
 export interface SidebarSplitIndicatorProps {

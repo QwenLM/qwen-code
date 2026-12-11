@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { useI18n } from '../i18n';
 import styles from './SplitViewDivider.module.css';
 
@@ -13,10 +13,12 @@ export interface SplitViewDividerProps {
   rightLabel: string;
   /** Left pane's share of the adjacent pair, 0–100 integer for aria-valuenow. */
   leftPercent: number;
-  onResizeStart: () => void;
-  onResize: (totalDeltaPx: number) => void;
-  onResizeEnd: () => void;
+  /** Return a resize token (or void) to start dragging; return `null` to refuse concurrent drags. */
+  onResizeStart: () => number | null | void;
+  onResize: (totalDeltaPx: number, resizeToken?: number) => void;
+  onResizeEnd: (resizeToken?: number) => void;
   onNudge: (direction: -1 | 1) => void;
+  onJumpExtreme: (extreme: 'min' | 'max') => void;
   onReset: () => void;
 }
 
@@ -38,9 +40,11 @@ export function SplitViewDivider({
   onResize,
   onResizeEnd,
   onNudge,
+  onJumpExtreme,
   onReset,
 }: SplitViewDividerProps) {
   const { t } = useI18n();
+  const hintId = useId();
   const [dragging, setDragging] = useState(false);
   const dividerRef = useRef<HTMLDivElement | null>(null);
   const cleanupRef = useRef<(() => void) | null>(null);
@@ -65,44 +69,72 @@ export function SplitViewDivider({
     event.preventDefault();
     cleanupRef.current?.();
 
+    const startResult = onResizeStart();
+    if (startResult === null) return;
+    const resizeToken =
+      typeof startResult === 'number' ? startResult : undefined;
+
     const element = dividerRef.current;
-    const pointerId = event.pointerId;
+    const activePointerId = event.pointerId;
     const startX = event.clientX;
     const sign = isRtlElement(element) ? -1 : 1;
 
     setDragging(true);
-    onResizeStart();
 
     try {
-      element?.setPointerCapture?.(pointerId);
+      element?.setPointerCapture?.(activePointerId);
     } catch {
       // jsdom or synthetic pointer events without an active pointer
     }
 
     const onMove = (moveEvent: PointerEvent) => {
-      callbacksRef.current.onResize((moveEvent.clientX - startX) * sign);
+      if (
+        activePointerId !== undefined &&
+        moveEvent.pointerId !== undefined &&
+        moveEvent.pointerId !== activePointerId
+      ) {
+        return;
+      }
+      callbacksRef.current.onResize(
+        (moveEvent.clientX - startX) * sign,
+        resizeToken,
+      );
     };
 
-    const finish = () => {
+    const detach = () => {
       window.removeEventListener('pointermove', onMove);
-      window.removeEventListener('pointerup', finish);
-      window.removeEventListener('pointercancel', finish);
+      window.removeEventListener('pointerup', onUp);
+      window.removeEventListener('pointercancel', onUp);
       try {
-        if (element?.hasPointerCapture?.(pointerId)) {
-          element.releasePointerCapture(pointerId);
+        if (
+          activePointerId !== undefined &&
+          element?.hasPointerCapture?.(activePointerId)
+        ) {
+          element.releasePointerCapture(activePointerId);
         }
       } catch {
         // ignore
       }
       cleanupRef.current = null;
       setDragging(false);
-      callbacksRef.current.onResizeEnd();
+      callbacksRef.current.onResizeEnd(resizeToken);
     };
 
-    cleanupRef.current = finish;
+    const onUp = (upEvent: PointerEvent) => {
+      if (
+        activePointerId !== undefined &&
+        upEvent.pointerId !== undefined &&
+        upEvent.pointerId !== activePointerId
+      ) {
+        return;
+      }
+      detach();
+    };
+
+    cleanupRef.current = detach;
     window.addEventListener('pointermove', onMove);
-    window.addEventListener('pointerup', finish);
-    window.addEventListener('pointercancel', finish);
+    window.addEventListener('pointerup', onUp);
+    window.addEventListener('pointercancel', onUp);
   };
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
@@ -112,29 +144,42 @@ export function SplitViewDivider({
       const direction: -1 | 1 =
         event.key === 'ArrowLeft' ? (rtl ? 1 : -1) : rtl ? -1 : 1;
       onNudge(direction);
-    } else if (event.key === 'Home' || event.key === 'Enter') {
+    } else if (event.key === 'Home') {
+      event.preventDefault();
+      onJumpExtreme('min');
+    } else if (event.key === 'End') {
+      event.preventDefault();
+      onJumpExtreme('max');
+    } else if (event.key === 'Enter') {
       event.preventDefault();
       onReset();
     }
   };
 
   return (
-    <div
-      ref={dividerRef}
-      role="separator"
-      aria-orientation="vertical"
-      aria-label={label}
-      aria-valuemin={0}
-      aria-valuemax={100}
-      aria-valuenow={Math.max(0, Math.min(100, Math.round(leftPercent)))}
-      title={label}
-      tabIndex={0}
-      className={styles.divider}
-      data-testid="split-view-divider"
-      data-dragging={dragging ? '' : undefined}
-      onPointerDown={handlePointerDown}
-      onDoubleClick={onReset}
-      onKeyDown={handleKeyDown}
-    />
+    <>
+      <span id={hintId} className="sr-only">
+        {t('splitView.resizeHint')}
+      </span>
+      <div
+        ref={dividerRef}
+        role="separator"
+        aria-orientation="vertical"
+        aria-label={label}
+        aria-describedby={hintId}
+        aria-keyshortcuts="ArrowLeft ArrowRight Home End Enter"
+        aria-valuemin={0}
+        aria-valuemax={100}
+        aria-valuenow={Math.max(0, Math.min(100, Math.round(leftPercent)))}
+        title={label}
+        tabIndex={0}
+        className={styles.divider}
+        data-testid="split-view-divider"
+        data-dragging={dragging ? '' : undefined}
+        onPointerDown={handlePointerDown}
+        onDoubleClick={onReset}
+        onKeyDown={handleKeyDown}
+      />
+    </>
   );
 }

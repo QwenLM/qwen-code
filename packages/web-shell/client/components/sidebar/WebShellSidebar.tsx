@@ -50,6 +50,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 import type { ManagedArchivedSessionsStatus } from '../managed/ManagedArchivedSessions';
 import {
+  buildSidebarSplitActionSheetItems,
   getSidebarSplitMenuState,
   SidebarSplitIndicator,
 } from './SidebarSplitIndicator';
@@ -7603,7 +7604,7 @@ export function WebShellSidebar({
                 <SidebarSplitIndicator
                   sessionId={session.sessionId}
                   splitSessionIds={splitSessionIds}
-                  canAddToSplit={showSplit && !useActionSheet}
+                  canAddToSplit={showSplit && !useActionSheet && !busy}
                   onFocusSplitPane={onFocusSplitPane}
                   onAddToSplit={onAddSessionToSplitView}
                 />
@@ -9666,12 +9667,6 @@ export function WebShellSidebar({
         Boolean(onAddSessionToSplitView) &&
         sessionActionItems.has('split') &&
         canUseWorkspaceQualifiedActions(resolveSessionWorkspaceScope(session));
-      const splitMenu = getSidebarSplitMenuState(
-        session.sessionId,
-        isCurrent,
-        splitSessionIds,
-        t,
-      );
 
       if (showPin) {
         items.push({
@@ -9779,15 +9774,18 @@ export function WebShellSidebar({
           },
         });
       }
-      if (showSplit) {
-        items.push({
-          id: 'split',
-          label: t('sidebar.addToSplitView'),
-          disabled: busy || splitMenu.disabled,
-          disabledTitle: splitMenu.disabledTitle,
-          onSelect: () => onAddSessionToSplitView?.(session.sessionId),
-        });
-      }
+      items.push(
+        ...buildSidebarSplitActionSheetItems({
+          sessionId: session.sessionId,
+          isCurrent,
+          busy,
+          showSplit,
+          splitSessionIds: standalone ? undefined : splitSessionIds,
+          onFocusSplitPane,
+          onAddSessionToSplitView,
+          t,
+        }),
+      );
       if (showDelete) {
         items.push({
           id: 'delete',

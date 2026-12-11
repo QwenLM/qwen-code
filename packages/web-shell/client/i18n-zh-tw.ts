@@ -16,6 +16,8 @@ type MessageValue =
   | string
   | ((vars?: Record<string, string | number>) => string);
 
+import { SPLIT_VIEW_MESSAGES_ZH_TW } from './components/split-view-messages.js';
+
 export const ZH_TW: Record<string, MessageValue> = {
   "You've used up your weekly credits.{{reset}} You can wait or run /upgrade to get more credits.":
     (v) =>
@@ -2716,7 +2718,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.splitAtCapacity': (v) =>
     `分屏檢視已顯示 ${v?.max ?? 6} 個會話 — 請先關閉一個面板再新增`,
   'sidebar.splitAlreadyOpen': '該會話已在分屏檢視中開啟',
-  'sidebar.splitPaneBadge': (v) => `分屏窗格 ${v?.index ?? 1} — 聚焦此窗格`,
+  ...SPLIT_VIEW_MESSAGES_ZH_TW,
   'sidebar.splitCurrentDisabled': '分屏檢視關閉時，無法新增當前會話',
   'sidebar.settings': '設定',
   'update.button': '更新',
@@ -4884,22 +4886,6 @@ export const ZH_TW: Record<string, MessageValue> = {
   'splitView.noOtherSessions': '沒有其他會話',
   'splitView.empty': '分屏中還沒有會話，新增一個開始。',
   'splitView.composerPlaceholder': '給這個會話發訊息…',
-  'splitView.layoutGroup': '分屏佈局',
-  'splitView.layoutColumns': '列佈局',
-  'splitView.layoutGrid': '網格佈局',
-  'splitView.resizePanes': (v) =>
-    `調整 ${v?.left ?? ''} 與 ${v?.right ?? ''} 寬度（雙擊恢復均分）`,
-  'splitView.dragPaneToReorder': (v) => `拖曳以重排 ${v?.title ?? ''}`,
-  'splitView.movePaneEarlier': '前移窗格',
-  'splitView.movePaneLater': '後移窗格',
-  'splitView.newSession': '新建會話',
-  'splitView.newSessionCreating': '建立中…',
-  'splitView.newSessionSelectWorkspace': '選擇工作區新建會話',
-  'splitView.newSessionFailed': '建立會話失敗',
-  'splitView.copyLink': '複製分屏連結',
-  'splitView.linkCopied': '已複製分屏連結',
-  'splitView.copyLinkFailed': '複製分屏連結失敗',
-  'splitView.openInNewTab': '在新分頁開啟分屏',
   'channels.title': '頻道',
   'channels.description': '讓 Qwen Code 在團隊日常使用的平臺中收發訊息。',
   'channels.summary': (v) =>

@@ -5,12 +5,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { getTranslator, I18nProvider } from '../../i18n';
 import { MAX_SPLIT_PANES } from '../../utils/splitUrl';
 import {
+  buildSidebarSplitActionSheetItems,
   getSidebarSplitMenuState,
   SidebarSplitIndicator,
 } from './SidebarSplitIndicator';
@@ -143,5 +147,42 @@ describe('SidebarSplitIndicator', () => {
       disabled: false,
       disabledTitle: undefined,
     });
+  });
+
+  it('builds a touch ActionSheet Focus pane item for sessions open in Split View and enlarges coarse-pointer hit area', () => {
+    const t = getTranslator('en');
+    const onFocusSplitPane = vi.fn();
+    const onAddSessionToSplitView = vi.fn();
+    const items = buildSidebarSplitActionSheetItems({
+      sessionId: 's2',
+      isCurrent: false,
+      busy: false,
+      showSplit: true,
+      splitSessionIds: ['s1', 's2'],
+      onFocusSplitPane,
+      onAddSessionToSplitView,
+      t,
+    });
+    expect(items).toHaveLength(2);
+    expect(items[0]).toMatchObject({
+      key: 'split-focus',
+      label: 'Focus pane 2',
+      disabled: false,
+    });
+    items[0]!.onSelect();
+    expect(onFocusSplitPane).toHaveBeenCalledExactlyOnceWith('s2');
+    expect(items[1]).toMatchObject({
+      label: 'Add to Split View',
+      disabled: true,
+    });
+
+    const dir = dirname(fileURLToPath(import.meta.url));
+    const css = readFileSync(
+      resolve(dir, 'SidebarSplitIndicator.module.css'),
+      'utf8',
+    );
+    expect(css).toMatch(
+      /@media\s*\(pointer:\s*coarse\)\s*\{[^}]*\.badge\s*\{[^}]*min-width:\s*24px;[^}]*min-height:\s*24px;/s,
+    );
   });
 });

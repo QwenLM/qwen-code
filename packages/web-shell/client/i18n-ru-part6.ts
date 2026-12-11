@@ -1,3 +1,4 @@
+import { SPLIT_VIEW_MESSAGES_RU } from './components/split-view-messages.js';
 import { ruPlural } from './utils/plural.js';
 
 export const RU_PART6: Record<
@@ -369,23 +370,7 @@ export const RU_PART6: Record<
   'splitView.noOtherSessions': 'Других сессий нет',
   'splitView.empty': 'В разделении нет сессий. Добавьте одну, чтобы начать.',
   'splitView.composerPlaceholder': 'Сообщение этой сессии…',
-  'splitView.layoutGroup': 'Раскладка разделения',
-  'splitView.layoutColumns': 'Колонки',
-  'splitView.layoutGrid': 'Сетка',
-  'splitView.resizePanes': (v) =>
-    `Изменить ширину ${v?.left ?? ''} и ${v?.right ?? ''} (двойной клик для сброса)`,
-  'splitView.dragPaneToReorder': (v) =>
-    `Перетащите для перемещения ${v?.title ?? ''}`,
-  'splitView.movePaneEarlier': 'Переместить панель назад',
-  'splitView.movePaneLater': 'Переместить панель вперёд',
-  'splitView.newSession': 'Новая сессия',
-  'splitView.newSessionCreating': 'Создание…',
-  'splitView.newSessionSelectWorkspace': 'Новая сессия в рабочей области',
-  'splitView.newSessionFailed': 'Не удалось создать сессию',
-  'splitView.copyLink': 'Копировать ссылку на разделение',
-  'splitView.linkCopied': 'Ссылка на разделение скопирована',
-  'splitView.copyLinkFailed': 'Не удалось скопировать ссылку на разделение',
-  'splitView.openInNewTab': 'Открыть разделение в новой вкладке',
+  ...SPLIT_VIEW_MESSAGES_RU,
   'channels.title': 'Каналы',
   'channels.description':
     'Подключите Qwen Code к местам, где уже работает ваша команда.',

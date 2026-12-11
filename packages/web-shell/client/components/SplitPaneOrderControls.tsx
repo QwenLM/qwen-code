@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { useId } from 'react';
 import { ChevronLeft, ChevronRight, GripVertical } from 'lucide-react';
 import { useI18n } from '../i18n';
 import styles from './SplitPaneOrderControls.module.css';
@@ -26,6 +27,7 @@ export function SplitPaneDragHandle({
   onDragEnd,
 }: SplitPaneDragHandleProps) {
   const { t } = useI18n();
+  const hintId = useId();
   const label = t('splitView.dragPaneToReorder', { title });
 
   const handleKeyDown = (event: React.KeyboardEvent<HTMLButtonElement>) => {
@@ -43,20 +45,27 @@ export function SplitPaneDragHandle({
   };
 
   return (
-    <button
-      type="button"
-      draggable
-      className={styles.dragHandle}
-      data-testid="pane-drag-handle"
-      aria-label={label}
-      title={label}
-      onClick={(event) => event.stopPropagation()}
-      onKeyDown={handleKeyDown}
-      onDragStart={onDragStart}
-      onDragEnd={onDragEnd}
-    >
-      <GripVertical size={14} strokeWidth={1.75} aria-hidden="true" />
-    </button>
+    <>
+      <span id={hintId} className="sr-only">
+        {t('splitView.reorderHint')}
+      </span>
+      <button
+        type="button"
+        draggable
+        className={styles.dragHandle}
+        data-testid="pane-drag-handle"
+        aria-label={label}
+        aria-describedby={hintId}
+        aria-keyshortcuts="ArrowLeft ArrowRight"
+        title={label}
+        onClick={(event) => event.stopPropagation()}
+        onKeyDown={handleKeyDown}
+        onDragStart={onDragStart}
+        onDragEnd={onDragEnd}
+      >
+        <GripVertical size={14} strokeWidth={1.75} aria-hidden="true" />
+      </button>
+    </>
   );
 }
 

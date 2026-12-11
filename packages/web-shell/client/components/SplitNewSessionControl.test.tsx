@@ -27,6 +27,19 @@ function ws(
   };
 }
 
+function openRadixMenu(trigger: HTMLButtonElement) {
+  act(() => {
+    trigger.focus();
+    trigger.dispatchEvent(
+      new KeyboardEvent('keydown', {
+        bubbles: true,
+        cancelable: true,
+        key: 'Enter',
+      }),
+    );
+  });
+}
+
 describe('SplitNewSessionControl', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -66,8 +79,9 @@ describe('SplitNewSessionControl', () => {
     expect(onCreateSession).toHaveBeenCalledExactlyOnceWith('/repo/app');
   });
 
-  it('opens a disambiguated workspace menu when multiple trusted workspaces exist', () => {
+  it('opens a keyboard-navigable Radix DropdownMenu with disambiguated trusted workspaces and returns focus on Escape', async () => {
     const onCreateSession = vi.fn();
+    const onMenuOpenChange = vi.fn();
     act(() => {
       root.render(
         <I18nProvider language="en">
@@ -79,6 +93,7 @@ describe('SplitNewSessionControl', () => {
             disabled={false}
             creating={false}
             onCreateSession={onCreateSession}
+            onMenuOpenChange={onMenuOpenChange}
           />
         </I18nProvider>,
       );
@@ -89,39 +104,62 @@ describe('SplitNewSessionControl', () => {
     )!;
     expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
 
-    act(() => trigger.click());
-    const menu = container.querySelector(
+    openRadixMenu(trigger);
+    expect(onMenuOpenChange).toHaveBeenLastCalledWith(true);
+
+    const menu = document.querySelector<HTMLElement>(
       '[data-testid="split-new-session-menu"]',
     )!;
+    expect(menu).not.toBeNull();
     const items = Array.from(
-      menu.querySelectorAll<HTMLButtonElement>('button'),
+      menu.querySelectorAll<HTMLElement>('[role="menuitem"]'),
     );
     expect(items).toHaveLength(2);
     expect(items[0]!.textContent).toContain('app (team-a)');
     expect(items[1]!.textContent).toContain('app (team-b)');
 
-    act(() => items[1]!.click());
+    // ArrowDown moves keyboard focus between menu items.
+    await act(async () => {
+      items[0]!.focus();
+      items[0]!.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'ArrowDown',
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(document.activeElement).toBe(items[1]);
+
+    // Escape closes the menu, notifies parent, and returns focus to trigger.
+    await act(async () => {
+      menu.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'Escape',
+        }),
+      );
+      await new Promise((resolve) => setTimeout(resolve, 0));
+    });
+    expect(
+      document.querySelector('[data-testid="split-new-session-menu"]'),
+    ).toBeNull();
+    expect(onMenuOpenChange).toHaveBeenLastCalledWith(false);
+    expect(document.activeElement).toBe(trigger);
+
+    // Reopen and select the second workspace.
+    openRadixMenu(trigger);
+    const secondItem = document.querySelectorAll<HTMLElement>(
+      '[data-testid="split-new-session-menu"] [role="menuitem"]',
+    )[1]!;
+    act(() => {
+      secondItem.click();
+    });
     expect(onCreateSession).toHaveBeenCalledExactlyOnceWith('/work/team-b/app');
     expect(
-      container.querySelector('[data-testid="split-new-session-menu"]'),
-    ).toBeNull();
-
-    // Escape closes an open menu and prevents default so outer Escape listeners stay idle.
-    act(() => trigger.click());
-    expect(
-      container.querySelector('[data-testid="split-new-session-menu"]'),
-    ).not.toBeNull();
-    const esc = new KeyboardEvent('keydown', {
-      bubbles: true,
-      cancelable: true,
-      key: 'Escape',
-    });
-    act(() => {
-      document.dispatchEvent(esc);
-    });
-    expect(esc.defaultPrevented).toBe(true);
-    expect(
-      container.querySelector('[data-testid="split-new-session-menu"]'),
+      document.querySelector('[data-testid="split-new-session-menu"]'),
     ).toBeNull();
   });
 

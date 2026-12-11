@@ -27,6 +27,8 @@ import * as ruRemainderStub from './i18n-ru-remainder.transcript-stub';
 import * as archivedSessionsStub from './components/sidebar/archived-sessions-messages.transcript-stub';
 import * as prAttentionStub from './components/sidebar/pr-attention-messages.transcript-stub';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages';
+import * as splitViewStub from './components/split-view-messages.transcript-stub';
+import { SPLIT_VIEW_MESSAGES_EN } from './components/split-view-messages';
 
 // getTranslator returns the raw key when EN has no entry. SettingsMessage
 // translateSettingText then substitutes the settingsSchema.ts description,
@@ -2022,7 +2024,9 @@ describe('split view slice 2 catalog parity', () => {
     { key: 'splitView.layoutColumns' },
     { key: 'splitView.layoutGrid' },
     { key: 'splitView.resizePanes', vars: { left: 'One', right: 'Two' } },
+    { key: 'splitView.resizeHint' },
     { key: 'splitView.dragPaneToReorder', vars: { title: 'One' } },
+    { key: 'splitView.reorderHint' },
     { key: 'splitView.movePaneEarlier' },
     { key: 'splitView.movePaneLater' },
     { key: 'splitView.newSession' },
@@ -2034,9 +2038,20 @@ describe('split view slice 2 catalog parity', () => {
     { key: 'splitView.copyLinkFailed' },
     { key: 'splitView.openInNewTab' },
     { key: 'sidebar.splitPaneBadge', vars: { index: 2 } },
+    { key: 'sidebar.focusSplitPane', vars: { index: 2 } },
   ];
 
   it('localizes all split layout, reorder, new session, share, and sidebar badge keys across every shipped language', () => {
+    expect(Object.keys(SPLIT_VIEW_MESSAGES_EN).sort()).toEqual(
+      SPLIT_SLICE2_KEYS.map((entry) => entry.key).sort(),
+    );
+    expect(splitViewStub).toMatchObject({
+      SPLIT_VIEW_MESSAGES_EN: {},
+      SPLIT_VIEW_MESSAGES_ZH: {},
+      SPLIT_VIEW_MESSAGES_ZH_TW: {},
+      SPLIT_VIEW_MESSAGES_RU: {},
+      SPLIT_VIEW_MESSAGES_AR: {},
+    });
     for (const { key, vars } of SPLIT_SLICE2_KEYS) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);

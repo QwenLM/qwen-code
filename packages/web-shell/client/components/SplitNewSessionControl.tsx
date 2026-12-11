@@ -12,6 +12,12 @@ import {
   disambiguateWorkspaceLabels,
   workspaceLabel,
 } from '../utils/workspace';
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from './ui/dropdown-menu';
 import styles from './SplitNewSessionControl.module.css';
 
 export interface SplitNewSessionControlProps {
@@ -20,6 +26,8 @@ export interface SplitNewSessionControlProps {
   disabled: boolean;
   creating: boolean;
   onCreateSession: (workspaceCwd?: string) => void;
+  /** Optional open-state notification so SplitView defers Escape while open. */
+  onMenuOpenChange?: (open: boolean) => void;
 }
 
 export function SplitNewSessionControl({
@@ -27,37 +35,32 @@ export function SplitNewSessionControl({
   disabled,
   creating,
   onCreateSession,
+  onMenuOpenChange,
 }: SplitNewSessionControlProps) {
   const { t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
-  const wrapRef = useRef<HTMLDivElement | null>(null);
   const multiWorkspace = workspaces.length > 1;
+  const onMenuOpenChangeRef = useRef(onMenuOpenChange);
+  onMenuOpenChangeRef.current = onMenuOpenChange;
+
+  const updateOpen = (next: boolean) => {
+    setMenuOpen(next);
+    onMenuOpenChangeRef.current?.(next);
+  };
 
   useEffect(() => {
-    if (disabled && menuOpen) setMenuOpen(false);
-  }, [disabled, menuOpen]);
+    if ((disabled || !multiWorkspace) && menuOpen) {
+      setMenuOpen(false);
+      onMenuOpenChangeRef.current?.(false);
+    }
+  }, [disabled, menuOpen, multiWorkspace]);
 
-  useEffect(() => {
-    if (!menuOpen) return;
-    const onPointerDown = (event: MouseEvent) => {
-      if (!wrapRef.current?.contains(event.target as Node)) {
-        setMenuOpen(false);
-      }
-    };
-    const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') {
-        event.preventDefault();
-        event.stopPropagation();
-        setMenuOpen(false);
-      }
-    };
-    document.addEventListener('mousedown', onPointerDown);
-    document.addEventListener('keydown', onKeyDown);
-    return () => {
-      document.removeEventListener('mousedown', onPointerDown);
-      document.removeEventListener('keydown', onKeyDown);
-    };
-  }, [menuOpen]);
+  useEffect(
+    () => () => {
+      onMenuOpenChangeRef.current?.(false);
+    },
+    [],
+  );
 
   const label = creating
     ? t('splitView.newSessionCreating')
@@ -83,27 +86,27 @@ export function SplitNewSessionControl({
   }
 
   return (
-    <div className={styles.wrap} ref={wrapRef}>
-      <button
-        type="button"
-        className={styles.button}
-        data-testid="split-new-session"
-        disabled={disabled}
-        aria-busy={creating || undefined}
-        aria-haspopup="menu"
-        aria-expanded={menuOpen}
-        aria-label={t('splitView.newSessionSelectWorkspace')}
-        title={t('splitView.newSessionSelectWorkspace')}
-        onClick={() => setMenuOpen((open) => !open)}
-      >
-        <SquarePlus size={14} strokeWidth={1.75} aria-hidden="true" />
-        <span>{label}</span>
-        <ChevronDown size={13} strokeWidth={1.75} aria-hidden="true" />
-      </button>
-      {menuOpen && (
-        <ul
+    <div className={styles.wrap}>
+      <DropdownMenu open={menuOpen && !disabled} onOpenChange={updateOpen}>
+        <DropdownMenuTrigger asChild>
+          <button
+            type="button"
+            className={styles.button}
+            data-testid="split-new-session"
+            disabled={disabled}
+            aria-busy={creating || undefined}
+            aria-label={t('splitView.newSessionSelectWorkspace')}
+            title={t('splitView.newSessionSelectWorkspace')}
+          >
+            <SquarePlus size={14} strokeWidth={1.75} aria-hidden="true" />
+            <span>{label}</span>
+            <ChevronDown size={13} strokeWidth={1.75} aria-hidden="true" />
+          </button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent
+          align="end"
+          sideOffset={6}
           className={styles.menu}
-          role="menu"
           aria-label={t('splitView.newSessionSelectWorkspace')}
           data-testid="split-new-session-menu"
         >
@@ -114,28 +117,25 @@ export function SplitNewSessionControl({
               label: workspaceLabel(ws),
             })),
           ).map(({ ws, label: itemLabel }) => (
-            <li key={ws.cwd} role="none">
-              <button
-                type="button"
-                role="menuitem"
-                className={styles.menuItem}
-                title={ws.cwd}
-                onClick={() => {
-                  setMenuOpen(false);
-                  onCreateSession(ws.cwd);
-                }}
-              >
-                <span className={styles.menuItemName}>{itemLabel}</span>
-                {ws.primary && (
-                  <span className={styles.menuItemTag}>
-                    {t('channels.workspace.primary')}
-                  </span>
-                )}
-              </button>
-            </li>
+            <DropdownMenuItem
+              key={ws.cwd}
+              className={styles.menuItem}
+              title={ws.cwd}
+              onSelect={() => {
+                updateOpen(false);
+                onCreateSession(ws.cwd);
+              }}
+            >
+              <span className={styles.menuItemName}>{itemLabel}</span>
+              {ws.primary && (
+                <span className={styles.menuItemTag}>
+                  {t('channels.workspace.primary')}
+                </span>
+              )}
+            </DropdownMenuItem>
           ))}
-        </ul>
-      )}
+        </DropdownMenuContent>
+      </DropdownMenu>
     </div>
   );
 }
