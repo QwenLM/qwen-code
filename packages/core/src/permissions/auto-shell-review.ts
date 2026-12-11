@@ -777,34 +777,48 @@ function unwrapTokens(
   budget = MAX_WRAPPER_UNWRAP_STEPS,
 ): boolean {
   let tokens: string[] | null = [...rawTokens];
+  const resolution = { complete: true };
   let step = 0;
   for (; step < budget; step++) {
     if (!tokens) return false;
     while (tokens.length > 0 && /^[A-Za-z_][A-Za-z0-9_]*=/.test(tokens[0]!)) {
       tokens.shift();
     }
-    if (tokens.length === 0) return true;
+    if (tokens.length === 0) return resolution.complete;
     if (/[$`*?[\]{}]/.test(tokens[0]!)) return false;
 
     const base = normalizeExecutableName(tokens[0]!);
     if (base === 'env') {
-      tokens = unwrapEnv(tokens.slice(1));
+      tokens = unwrapEnv(tokens.slice(1), resolution);
       continue;
     }
     if (base === 'sudo') {
-      tokens = skipFlagsAndEnv(tokens.slice(1), SUDO_VALUE_FLAGS, true);
+      tokens = skipFlagsAndEnv(
+        tokens.slice(1),
+        SUDO_VALUE_FLAGS,
+        resolution,
+        true,
+      );
       continue;
     }
     if (base === 'doas') {
-      tokens = skipFlagsAndEnv(tokens.slice(1), new Set(['-u', '-C']), false);
+      tokens = skipFlagsAndEnv(
+        tokens.slice(1),
+        new Set(['-u', '-C']),
+        resolution,
+      );
       continue;
     }
     if (base === 'xargs') {
-      tokens = skipFlagsAndEnv(tokens.slice(1), XARGS_VALUE_FLAGS, false);
+      tokens = skipFlagsAndEnv(tokens.slice(1), XARGS_VALUE_FLAGS, resolution);
       continue;
     }
     if (base === 'timeout') {
-      const rest = skipFlagsAndEnv(tokens.slice(1), TIMEOUT_VALUE_FLAGS, false);
+      const rest = skipFlagsAndEnv(
+        tokens.slice(1),
+        TIMEOUT_VALUE_FLAGS,
+        resolution,
+      );
       // First positional after timeout options is the duration.
       tokens = rest?.slice(rest[1] === '--' ? 2 : 1) ?? null;
       continue;
@@ -813,7 +827,7 @@ function unwrapTokens(
       tokens = skipFlagsAndEnv(
         tokens.slice(1),
         new Set(['-n', '--adjustment']),
-        false,
+        resolution,
       );
       continue;
     }
@@ -821,26 +835,26 @@ function unwrapTokens(
       tokens = skipFlagsAndEnv(
         tokens.slice(1),
         new Set(['-i', '-o', '-e', '--input', '--output', '--error']),
-        false,
+        resolution,
       );
       continue;
     }
     if (base === 'nohup' || base === 'time' || base === 'builtin') {
-      tokens = skipFlagsAndEnv(tokens.slice(1), new Set(), false);
+      tokens = skipFlagsAndEnv(tokens.slice(1), new Set(), resolution);
       continue;
     }
     if (base === 'command') {
       const rest = tokens.slice(1);
-      if (rest[0] === '-v' || rest[0] === '-V') return true;
-      tokens = skipFlagsAndEnv(rest, new Set(), false);
+      if (rest[0] === '-v' || rest[0] === '-V') return resolution.complete;
+      tokens = skipFlagsAndEnv(rest, new Set(), resolution);
       continue;
     }
     if (base === 'exec') {
-      tokens = skipFlagsAndEnv(tokens.slice(1), new Set(['-a']), false);
+      tokens = skipFlagsAndEnv(tokens.slice(1), new Set(['-a']), resolution);
       continue;
     }
     if (base === 'busybox' || base === 'toybox') {
-      tokens = skipFlagsAndEnv(tokens.slice(1), new Set(), false);
+      tokens = skipFlagsAndEnv(tokens.slice(1), new Set(), resolution);
       continue;
     }
     break;
@@ -868,20 +882,21 @@ function unwrapTokens(
 
   if (base === 'find') {
     out.push({ name: tokens[0]!, args });
-    let resolved = true;
     for (const innerTokens of extractFindExecCommands(args)) {
       if (!unwrapTokens(innerTokens, out, nestedScripts, budget - step - 1)) {
-        resolved = false;
+        resolution.complete = false;
       }
     }
-    return resolved;
+  } else {
+    out.push({ name: tokens[0]!, args });
   }
-
-  out.push({ name: tokens[0]!, args });
-  return true;
+  return resolution.complete;
 }
 
-function unwrapEnv(args: readonly string[]): string[] | null {
+function unwrapEnv(
+  args: readonly string[],
+  resolution: { complete: boolean },
+): string[] | null {
   let i = 0;
   while (i < args.length) {
     const token = args[i]!;
@@ -914,7 +929,11 @@ function unwrapEnv(args: readonly string[]): string[] | null {
       i++;
       continue;
     }
-    if (token.startsWith('-')) return null;
+    if (token.startsWith('-')) {
+      resolution.complete = false;
+      i++;
+      continue;
+    }
     if (/^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
       i++;
       continue;
@@ -927,7 +946,8 @@ function unwrapEnv(args: readonly string[]): string[] | null {
 function skipFlagsAndEnv(
   args: readonly string[],
   valueFlags: ReadonlySet<string>,
-  skipEnvAssignments: boolean,
+  resolution: { complete: boolean },
+  skipEnvAssignments = false,
 ): string[] | null {
   let i = 0;
   while (i < args.length) {
@@ -951,7 +971,11 @@ function skipFlagsAndEnv(
         i++;
         continue;
       }
-      return null;
+      // Keep scanning for deterministic guards, while requiring review for
+      // the unresolved wrapper syntax.
+      resolution.complete = false;
+      i++;
+      continue;
     }
     if (skipEnvAssignments && /^[A-Za-z_][A-Za-z0-9_]*=/.test(token)) {
       i++;

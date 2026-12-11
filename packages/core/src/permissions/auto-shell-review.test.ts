@@ -328,6 +328,16 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
     });
   });
 
+  it('retains executable heads when a wrapper has an unmodeled option', async () => {
+    const shell = await collectShellCommandHeads(
+      'sudo -E git -C fixture status',
+    );
+    expect(shell.parseFailed).toBe(true);
+    expect(shell.heads.map(normalizeHead)).toEqual([
+      { name: 'git', args: ['status'] },
+    ]);
+  });
+
   it('finds subcommands after recognized runtime selectors', () => {
     expect(
       normalizeHead({ name: 'terraform', args: ['-chdir=fixture', 'plan'] }),
