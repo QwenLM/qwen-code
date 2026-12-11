@@ -883,6 +883,11 @@ describe('daemon-status-export', () => {
       'Authorization: Bearer\nprocessing request',
       'Authorization: Bearer\n  processing request',
       'Authorization: Basic\r\n  Content-Type: application/json',
+      // The prose guard covers the UNLISTED-scheme fold too: an indented
+      // continuation that is prose or a header is a wrapped log line, not a
+      // credential, even though the scheme is not on the whitelist.
+      'Authorization: CustomScheme\n  processing request',
+      'Authorization: CustomScheme\r\n  Content-Type: application/json',
     ]) {
       expect(redactDiagnosticText(benign)).toBe(benign);
     }
@@ -981,6 +986,28 @@ describe('daemon-status-export', () => {
       expect(text).toContain('State: overloaded');
       expect(text).toContain('loadRatio=2.80');
       expect(text).not.toContain('loadRatio=0.10');
+
+      // Same timestamps, but the summary poll failed: the dialog's card falls
+      // back to the last coherent full report, so the clipboard must too —
+      // otherwise a pasted report shows a healthier load than the operator sees.
+      const errored = formatDaemonDiagnosticsSummary({
+        report: {
+          ...base,
+          generatedAt,
+          runtime: { ...base.runtime, loadAdmission: liveLoad },
+        },
+        fullReport: {
+          ...base,
+          detail: 'full',
+          generatedAt: '2026-12-10T10:00:00.000Z',
+          runtime: { ...base.runtime, loadAdmission: staleLoad },
+        },
+        effectiveStatus: 'warning',
+        issues: [],
+        summaryErrored: true,
+      });
+      expect(errored).toContain('loadRatio=0.10');
+      expect(errored).not.toContain('loadRatio=2.80');
     }
     // A strictly newer valid full timestamp still wins the same comparator.
     const newerFull = formatDaemonDiagnosticsSummary({

@@ -22,6 +22,12 @@ export interface DaemonDiagnosticsExportInput {
   issues: readonly DaemonStatusReportIssue[];
   /** Optional overload detail/refusal message. */
   overloadHint?: string;
+  /**
+   * Whether the summary poll failed. Mirrors the dialog's overload arbitration:
+   * on a tied or unparseable summary timestamp an errored poll falls back to the
+   * full report, so the clipboard cannot show a healthier reading than the card.
+   */
+  summaryErrored?: boolean;
 }
 
 const REDACTED = '[REDACTED]';
@@ -281,19 +287,20 @@ function formatNullableLimit(value: number | null | undefined): string {
 }
 
 // Shared comparator with the dialog's overload-source block so the clipboard
-// cannot disagree with the on-screen cards on NaN/tie timestamps. The export
-// has no separate summary-error input (it receives the resolved rollup), so
-// errored=false: a NaN/tie summary stays the live source rather than silently
-// flipping to the full report.
+// cannot disagree with the on-screen cards on NaN/tie timestamps. The caller
+// passes the raw summary report plus its poll-error flag — the same two inputs
+// the dialog arbitrates with — because a failed summary poll must fall back to
+// the last coherent full report instead of pasting the retained summary.
 function pickFresherReport(
   report: DaemonStatusReport,
-  fullReport?: DaemonStatusReport,
+  fullReport: DaemonStatusReport | undefined,
+  summaryErrored: boolean,
 ): DaemonStatusReport {
   if (!fullReport) return report;
   return isFullReportFresher(
     Date.parse(report.generatedAt),
     Date.parse(fullReport.generatedAt),
-    false,
+    summaryErrored,
   )
     ? fullReport
     : report;
@@ -309,12 +316,13 @@ export function formatDaemonDiagnosticsSummary({
   effectiveStatus,
   issues,
   overloadHint,
+  summaryErrored = false,
 }: DaemonDiagnosticsExportInput): string {
   const { daemon, runtime, security, limits } = report;
   // Live fields must come from whichever report is newer, not from the full
   // report just because it exists — a degraded log writer shows up in the 5 s
   // summary long before the cached full report is refetched.
-  const fresherReport = pickFresherReport(report, fullReport);
+  const fresherReport = pickFresherReport(report, fullReport, summaryErrored);
   const fresherDaemon = fresherReport.daemon;
   const lines: string[] = [
     'Qwen Code Daemon Diagnostics',

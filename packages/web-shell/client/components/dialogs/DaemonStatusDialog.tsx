@@ -1318,11 +1318,12 @@ function DaemonStatusDialogInner({
       ),
     );
     return [
+      // `system_overloaded` is not summary-rederived, so it needs its own drop;
+      // the disk codes are already in SUMMARY_REDERIVED_ISSUE_CODES.
       ...rollupReport.issues.filter(
         (issue) =>
           !SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code) &&
           issue.code !== 'system_overloaded' &&
-          !isDiskIssueCode(issue.code) &&
           !summaryIssueKeys.has(`${issue.code}\0${issue.section ?? ''}`),
       ),
       ...resolvedOverloadReport.issues,
@@ -1412,6 +1413,7 @@ function DaemonStatusDialogInner({
                 effectiveStatus,
                 issues: exportIssues,
                 overloadHint,
+                summaryErrored: Boolean(summary.error),
               });
               void writeClipboardText(text).then(
                 flashDiagnosticsCopied,

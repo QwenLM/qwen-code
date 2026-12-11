@@ -353,6 +353,18 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
               severity: 'warning',
               message: 'Filesystem root is almost full',
             },
+            // Summary-rederived rows: the fresher summary owns these counters,
+            // so the cached full copies must never survive into the clipboard.
+            {
+              code: 'daemon_log_degraded',
+              severity: 'warning',
+              message: 'stale full log row',
+            },
+            {
+              code: 'channel_worker_exited',
+              severity: 'error',
+              message: 'stale full worker row',
+            },
           ],
         },
         loading: false,
@@ -458,7 +470,77 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
       )[0];
       expect(recoveredExport).not.toContain('system_overloaded');
       expect(recoveredExport).not.toContain('daemon_disk_critical');
+      // The summary-rederived filter is load-bearing on its own: these codes
+      // are neither `system_overloaded` nor disk codes, so only that clause
+      // keeps the cached full counters out of a recovered daemon's report.
+      expect(recoveredExport).not.toContain('daemon_log_degraded');
+      expect(recoveredExport).not.toContain('channel_worker_exited');
+      expect(recoveredExport).not.toContain('stale full log row');
+      expect(recoveredExport).not.toContain('stale full worker row');
       expect(recoveredExport).toContain('State: ok');
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it('exports the same report the overload card arbitrates when the summary poll errored on an unparseable timestamp', async () => {
+    // Cross-surface pin: the dialog forwards its summary poll-error flag to the
+    // exporter. Without it the clipboard keeps the retained summary's load
+    // reading while the card shows the last coherent full report.
+    const writeText = vi.fn(async () => undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    const load = (overloaded: boolean, loadRatio: number) => ({
+      enabled: true,
+      overloaded,
+      reason: overloaded ? ('cpu_load' as const) : null,
+      loadRatio,
+      eventLoopLagP99Ms: overloaded ? 320 : 8,
+      sampledAtMs: 2_000,
+    });
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: 'not-a-date',
+        status: 'warning',
+        issues: [],
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: load(true, 2.8),
+        },
+      },
+      loading: false,
+      error: new Error('summary poll failed'),
+    };
+    fullState = {
+      report: {
+        ...fullReport,
+        generatedAt: '2026-12-10T08:00:00.000Z',
+        status: 'ok',
+        issues: [],
+        runtime: { ...fullReport.runtime, loadAdmission: load(false, 0.1) },
+      },
+      loading: false,
+      error: undefined,
+    };
+
+    try {
+      mount();
+      await act(async () => {
+        container!
+          .querySelector<HTMLButtonElement>('[data-daemon-copy-diagnostics]')!
+          .click();
+        await Promise.resolve();
+      });
+      const text = (writeText.mock.calls[0] as unknown as [string])[0];
+      expect(text).toContain('loadRatio=0.10');
+      expect(text).not.toContain('loadRatio=2.80');
     } finally {
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
