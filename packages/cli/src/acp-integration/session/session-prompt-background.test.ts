@@ -23,6 +23,7 @@ import {
   mockToolRegistry,
   mockWorkflowRunRegistry,
   setTestSession,
+  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi } from 'vitest';
 
@@ -423,6 +424,7 @@ describe('Session', () => {
       );
 
       it('preserves a same-turn result when cancelled while displaying its consumption', async () => {
+        pinLegacyLoop();
         mockChat.sendMessageStream = vi.fn().mockImplementation(async () => {
           notification()('worker complete', 'RESULT_DURING_CANCEL', {
             agentId: 'same-worker',
@@ -450,6 +452,7 @@ describe('Session', () => {
       });
 
       it('preserves steering cancelled after the automatic final-boundary drain', async () => {
+        pinLegacyLoop();
         mockChat.sendMessageStream = vi
           .fn()
           .mockImplementation(async () => completedText('answer'));
@@ -519,6 +522,7 @@ describe('Session', () => {
       it.each(['delivered', 'cancelled', 'display failed'])(
         'preserves the same-turn overflow summary when %s',
         async (mode) => {
+          pinLegacyLoop();
           mockChat.sendMessageStream = vi
             .fn()
             .mockImplementationOnce(async () => {
@@ -591,6 +595,7 @@ describe('Session', () => {
       );
 
       it('consumes a same-turn result before final completion without automatic rerun', async () => {
+        pinLegacyLoop();
         const notify = notification();
         mockChat.sendMessageStream = vi
           .fn()
@@ -624,6 +629,7 @@ describe('Session', () => {
       });
 
       it('consumes same-turn monitor and workflow results before final completion', async () => {
+        pinLegacyLoop();
         const notifyMonitor = monitorNotification();
         const notifyWorkflow = workflowNotification();
         mockChat.sendMessageStream = vi
@@ -665,6 +671,7 @@ describe('Session', () => {
       });
 
       it('consumes same-turn monitor and workflow results under a bridge invocation context', async () => {
+        pinLegacyLoop();
         const notifyMonitor = monitorNotification();
         const notifyWorkflow = workflowNotification();
         mockChat.sendMessageStream = vi
@@ -855,6 +862,7 @@ describe('Session', () => {
       );
 
       it('consumes a same-turn shell result without an automatic rerun', async () => {
+        pinLegacyLoop();
         const notifyShell = mockBackgroundShellRegistry.setNotificationCallback
           .mock.calls[0][0] as (
           display: string,
@@ -1042,6 +1050,7 @@ describe('Session', () => {
       });
 
       it('consumes steering at a tool-free final boundary before emitting the terminal', async () => {
+        pinLegacyLoop();
         mockChat.sendMessageStream = vi
           .fn()
           .mockResolvedValueOnce(createEmptyStream())
@@ -1144,6 +1153,7 @@ describe('Session', () => {
     });
 
     it('drains background task notifications through ACP after the prompt is idle', async () => {
+      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(createEmptyStream())
@@ -1293,6 +1303,7 @@ describe('Session', () => {
     });
 
     it('emits one terminal marker after all background notification response segments', async () => {
+      pinLegacyLoop();
       mockToolRegistry.getTool.mockReturnValue({
         name: 'read_file',
         kind: core.Kind.Read,
@@ -2865,6 +2876,7 @@ describe('Session', () => {
     });
 
     it('cancels an in-flight background notification prompt', async () => {
+      pinLegacyLoop();
       const notificationCompression = {
         signal: undefined as AbortSignal | undefined,
       };
@@ -2935,6 +2947,7 @@ describe('Session', () => {
     });
 
     it('aborts an in-flight background notification before accepting a user prompt', async () => {
+      pinLegacyLoop();
       const noopCompression = {
         originalTokenCount: 0,
         newTokenCount: 0,
@@ -2992,6 +3005,7 @@ describe('Session', () => {
     });
 
     it('persists an accepted daemon completion before a user prompt can abort its turn', async () => {
+      pinLegacyLoop();
       const noopCompression = {
         originalTokenCount: 0,
         newTokenCount: 0,
@@ -3046,7 +3060,7 @@ describe('Session', () => {
     it.each([false, true])(
       'records a daemon completion kept in history after cancellation (shared=%s)',
       async (shared) => {
-        mockConfig.isUnifiedAgentLoopEnabled = vi.fn().mockReturnValue(shared);
+        if (!shared) pinLegacyLoop();
         let markDisplayStarted!: () => void;
         const displayStarted = new Promise<void>((resolve) => {
           markDisplayStarted = resolve;
@@ -3402,6 +3416,7 @@ describe('Session', () => {
         askRule,
         noAllow = false,
       }) => {
+        pinLegacyLoop();
         const workspace = selector ?? 'repo-b-id';
         const workspaceGeneration = sameWorkspace
           ? 'generation-a'
@@ -3705,6 +3720,7 @@ describe('Session', () => {
         changeBeforeExecution,
         addAskAfterClassification,
       }) => {
+        pinLegacyLoop();
         const toolName = core.ToolNames.CREATE_SUB_SESSION;
         const args = {
           prompt: 'summarize',
@@ -4441,6 +4457,7 @@ describe('Session', () => {
       ['missing from history', false],
       ['already in history', true],
     ])('relays a send receipt %s', async (_scenario, receiptInHistory) => {
+      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValue(createEmptyStream());
@@ -4712,6 +4729,7 @@ describe('Session', () => {
     });
 
     it('drains background shell notifications through ACP after the prompt is idle', async () => {
+      pinLegacyLoop();
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(createEmptyStream())
