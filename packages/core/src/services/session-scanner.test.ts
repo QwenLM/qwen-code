@@ -3870,7 +3870,7 @@ describe.skipIf(!hasLocalScanner)(
           },
         ],
         prompt: 'deployment-checklist',
-        fallbacks: 1,
+        fallbacks: 0,
       },
     ])(
       'returns "$prompt" for the first prompt in both catalog modes',

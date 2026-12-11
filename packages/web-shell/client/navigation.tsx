@@ -20,13 +20,19 @@ import { useOptionalWorkspaceRuntime } from './utils/workspace-context';
 import {
   buildNavigationUrl,
   normalizeNavigationBasePath,
+  parseSettingsScope,
   readNavigationUrl,
   type SessionUrlTarget,
+  type SettingsScope,
   type WebShellPage,
   type WebShellRoute,
 } from './utils/navigationUrl';
 
-export type { WebShellPage } from './utils/navigationUrl';
+export type { SettingsScope, WebShellPage } from './utils/navigationUrl';
+export interface WebShellSettingsRouteOptions {
+  category?: string;
+  scope?: SettingsScope;
+}
 export interface WebShellUrlNavigationOptions {
   /** URL pathname containing the shell, e.g. /agentic-code. Defaults to root. */
   basePath?: string;
@@ -47,7 +53,11 @@ interface NavigationController {
   route: WebShellRoute;
   revision: number;
   historyRevision?: number;
-  openPage: (page: WebShellPage) => void;
+  openPage: (
+    page: WebShellPage,
+    options?: WebShellSettingsRouteOptions,
+  ) => void;
+  replaceSettingsParams: (params: WebShellSettingsRouteOptions) => void;
   returnToChat: () => void;
   reconcilePage: (page: WebShellPage | undefined) => void;
   beginSessionNavigation: (
@@ -427,11 +437,61 @@ export function WebShellNavigationBoundary({
             route: state.route,
             revision: state.revision,
             historyRevision: state.historyRevision,
-            openPage: (page) => {
+            openPage: (page, options) => {
               restoringHistory.current = false;
               userSessionNavigation.current = false;
+              if (page === 'settings') {
+                if (current.current.route.page === 'settings' && !options) {
+                  return;
+                }
+                const category = options?.category?.trim() || undefined;
+                const scope = parseSettingsScope(options?.scope);
+                const next: WebShellRoute = {
+                  page: 'settings',
+                  ...(category ? { category } : {}),
+                  ...(scope ? { scope } : {}),
+                };
+                if (current.current.route.page === 'settings') {
+                  if (
+                    current.current.route.category === next.category &&
+                    current.current.route.scope === next.scope
+                  ) {
+                    return;
+                  }
+                  commit(next, current.current.target, 'replace');
+                  return;
+                }
+                commit(next, current.current.target, 'push');
+                return;
+              }
               if (current.current.route.page === page) return;
               commit({ page }, current.current.target, 'push');
+            },
+            replaceSettingsParams: (params) => {
+              if (current.current.route.page !== 'settings') return;
+              const category =
+                'category' in params
+                  ? params.category?.trim() || undefined
+                  : current.current.route.category;
+              const scope =
+                'scope' in params
+                  ? parseSettingsScope(params.scope)
+                  : current.current.route.scope;
+              if (
+                current.current.route.category === category &&
+                current.current.route.scope === scope
+              ) {
+                return;
+              }
+              commit(
+                {
+                  page: 'settings',
+                  ...(category ? { category } : {}),
+                  ...(scope ? { scope } : {}),
+                },
+                current.current.target,
+                'replace',
+              );
             },
             returnToChat: () => {
               restoringHistory.current = false;

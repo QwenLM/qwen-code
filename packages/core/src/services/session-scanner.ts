@@ -26,7 +26,10 @@ import {
   clearSessionScanGateForBinary,
   resetSessionScanGateForTesting,
 } from './session-scan-gate.js';
-import type { SessionTitleSidecarSource } from './session-title-sidecar.js';
+import {
+  firstPromptLabelText,
+  type SessionTitleSidecarSource,
+} from './session-title-sidecar.js';
 import type { ChatRecord, TitleSource } from './chatRecordingService.js';
 
 const debugLogger = createDebugLogger('SESSION_SCANNER');
@@ -283,6 +286,8 @@ export type RustCatalogEntry =
       startTime: string;
       gitBranch?: string;
       promptText?: string;
+      promptInputAnnotations?: unknown[];
+      recencyAt?: string;
       parentSessionId?: string;
       sourceType?: string;
       sourceId?: string;
@@ -290,6 +295,18 @@ export type RustCatalogEntry =
       titleSource?: TitleSource;
       titleSidecar?: RustCatalogTitleSidecar;
     };
+
+export function catalogPromptText(
+  entry: Extract<RustCatalogEntry, { status: 'ok' }>,
+): string {
+  if (!entry.promptInputAnnotations) return entry.promptText ?? '';
+  return firstPromptLabelText({
+    systemPayload: {
+      displayText: entry.promptText ?? '',
+      inputAnnotations: entry.promptInputAnnotations,
+    },
+  } as ChatRecord);
+}
 
 export interface RustCatalogScanResult {
   truncated: boolean;
@@ -829,6 +846,12 @@ function parseCatalogEntry(raw: unknown): RustCatalogEntry | undefined {
       : {}),
     ...(typeof obj['promptText'] === 'string'
       ? { promptText: obj['promptText'] }
+      : {}),
+    ...(Array.isArray(obj['promptInputAnnotations'])
+      ? { promptInputAnnotations: obj['promptInputAnnotations'] as unknown[] }
+      : {}),
+    ...(typeof obj['recencyAt'] === 'string'
+      ? { recencyAt: obj['recencyAt'] }
       : {}),
     ...(typeof obj['parentSessionId'] === 'string'
       ? { parentSessionId: obj['parentSessionId'] }
