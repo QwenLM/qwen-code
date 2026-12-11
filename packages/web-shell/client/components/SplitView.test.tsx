@@ -2535,31 +2535,30 @@ describe('SplitView', () => {
     });
   });
 
-  // Pausing an unsettled outer stream strands it and latches the sidebar's
-  // session-transition gate; crash/resume coverage lives in the wire suite.
+  // Pausing an unsettled outer stream strands it and latches the sidebar gate.
   it.each([
-    ['connecting', { status: 'connecting' }],
-    ['loading transcript', { loadingTranscript: true }],
-    ['catching up', { catchingUp: true }],
-    ['settled', {}],
-  ])('outer SSE suspension gate: %s', async (_label, patch) => {
-    connectionState = {
-      ...connectionState,
-      sessionId: 's1',
-      status: 'connected',
-      loadingTranscript: false,
-      catchingUp: false,
-      ...patch,
-    };
+    ['connecting', { status: 'connecting' }, false],
+    ['loading', { loadingTranscript: true }, false],
+    ['catching up', { catchingUp: true }, false],
+    ['settled', {}, true],
+  ])('outer SSE suspension gate: %s', async (_l, patch, expected) => {
+    Object.assign(
+      connectionState,
+      {
+        sessionId: 's1',
+        status: 'connected',
+        loadingTranscript: false,
+        catchingUp: false,
+      },
+      patch,
+    );
     sessionsState = [{ sessionId: 's1', displayName: 'Outer' }];
     let suspended = false;
     render({
       sessionIds: ['s1'],
-      outerSuspensionProbe: (next: boolean) => {
-        suspended = next;
-      },
+      outerSuspensionProbe: (n: boolean) => (suspended = n),
     });
     await flushAsync();
-    expect(suspended).toBe(Object.keys(patch).length === 0);
+    expect(suspended).toBe(expected);
   });
 });
