@@ -167,4 +167,66 @@ describe('useWorkspaceSessionLiveState priority ordering', () => {
     expect(groupCalls.get('/work/c-sixth')).toBe(1);
     expect(groupCalls.get('/work/z-first')).toBe(1);
   });
+
+  it('still delivers groups after live-state is disabled and re-enabled', async () => {
+    // Disabling clears the remembered group set, so a re-enable must not be
+    // mistaken for "nothing newly covered" and skip the group fetch.
+    const cwds = ['/work/one', '/work/two'];
+    const grownCwds = [...cwds, '/work/three'];
+    const groupCalls = new Map<string, number>();
+    const client = {
+      getSessionsLiveState: vi.fn(async ({ workspaces }) => ({
+        workspaces: workspaces.map((cwd: string) => batchSnapshot(cwd, 1)),
+      })),
+      getWorkspaceSessionLiveState: vi.fn(async () => ({
+        v: 1,
+        catalogVersion: { generation: 'gen-1', revision: 1 },
+        sessions: [],
+      })),
+      workspaceByCwd: (cwd: string) => ({
+        listWorkspaceSessionsPage: vi.fn(async () => ({ sessions: [] })),
+        listSessionGroups: vi.fn(async () => {
+          groupCalls.set(cwd, (groupCalls.get(cwd) ?? 0) + 1);
+          return { groups: [], colorOptions: [] };
+        }),
+      }),
+    } as unknown as DaemonClient;
+
+    let enabled = true;
+    let groupCwds = cwds;
+    function ToggleProbe() {
+      useWorkspaceSessionLiveState(client, {
+        enabled,
+        batchEnabled: true,
+        workspaceCwds: grownCwds,
+        groupWorkspaceCwds: groupCwds,
+      });
+      return null;
+    }
+
+    const settle = async () => {
+      await act(async () => {
+        root.render(<ToggleProbe />);
+        for (let i = 0; i < 10; i += 1) await Promise.resolve();
+      });
+    };
+
+    await settle();
+    expect([...groupCalls.keys()].sort()).toEqual([...cwds].sort());
+
+    // The group set grows while live-state is off, so nothing is fetched yet.
+    enabled = false;
+    groupCwds = grownCwds;
+    await settle();
+    expect(groupCalls.get('/work/three')).toBeUndefined();
+
+    enabled = true;
+    await settle();
+    // The restart polls every target once. Remembering the pre-outage group
+    // set would additionally request a refresh for the newly covered member
+    // and fetch it twice.
+    expect(groupCalls.get('/work/three')).toBe(1);
+    expect(groupCalls.get('/work/one')).toBe(2);
+    expect(groupCalls.get('/work/two')).toBe(2);
+  });
 });

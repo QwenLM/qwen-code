@@ -212,10 +212,7 @@ export function useWorkspaceSessionLiveState(
     // Group-membership growth (e.g. expanding a collapsed workspace or
     // toggling the session source back to Tasks) must fetch groups for newly
     // covered workspaces without re-refreshing already-loaded workspaces.
-    if (!enabled) {
-      previousGroupTargetsRef.current = null;
-      return;
-    }
+    if (!enabled) return;
     const previous = previousGroupTargetsRef.current;
     previousGroupTargetsRef.current = groupTargets;
     if (!previous) return;
