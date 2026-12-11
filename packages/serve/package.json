@@ -21,6 +21,7 @@
   "dependencies": {
     "@qwen-code/acp-bridge": "file:../acp-bridge",
     "@qwen-code/qwen-code-core": "file:../core",
+    "ansi-regex": "^6.2.2",
     "proper-lockfile": "^4.1.2",
     "remark-parse": "^11.0.0",
     "undici": "^7.30.2",
