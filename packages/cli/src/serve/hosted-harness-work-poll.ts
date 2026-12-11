@@ -16,6 +16,7 @@ import {
 } from './hosted-harness-contract.js';
 import type { HostedHarnessHealthReporter } from './hosted-harness-health.js';
 import type { HostedHarnessLocalDispatch } from './hosted-harness-local-dispatch.js';
+import type { HostedSuspensionPollReport } from './hosted-harness-session/session-state.js';
 import { isServeDebugMode } from './debug-mode.js';
 import { isLoopbackBind } from './loopback-binds.js';
 
@@ -193,6 +194,13 @@ export function startHostedHarnessWorkPoll(options: {
   readonly stopWriterRenewal: (sessionId: string) => void;
   /** Optional non-TCP health reporter updated on poll progress and heartbeats. */
   readonly health?: HostedHarnessHealthReporter;
+  /** Optional unacknowledged suspension delta and reopen samples reported on accepted polls. */
+  readonly peekSuspensionReport?: () =>
+    | {
+        readonly report: HostedSuspensionPollReport;
+        readonly ack: () => void;
+      }
+    | undefined;
   readonly stallMs?: number;
   readonly pauseMs?: number;
   readonly retryCapMs?: number;
@@ -484,6 +492,7 @@ export function startHostedHarnessWorkPoll(options: {
     waitMillis: number,
     document: Record<string, unknown>,
   ): Promise<PollOutcome> => {
+    const pendingSuspension = options.peekSuspensionReport?.();
     try {
       const response = await fetch(pollUrl, {
         method: 'POST',
@@ -508,6 +517,9 @@ export function startHostedHarnessWorkPoll(options: {
               sessionId,
               placementEpoch,
             })),
+          ...(pendingSuspension === undefined
+            ? {}
+            : { suspension: pendingSuspension.report }),
         }),
         signal: AbortSignal.any([
           stopping.signal,
@@ -532,6 +544,7 @@ export function startHostedHarnessWorkPoll(options: {
         !requests.every(isRequest)
       )
         return { failed: 'invalid reply' };
+      pendingSuspension?.ack();
       return { claims: body.claims, requests };
     } catch (cause) {
       return { failed: reason(cause) };

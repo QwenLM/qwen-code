@@ -4129,6 +4129,7 @@ export class HostedWorkspaceToolTurn {
     saved: RestoredHostedApprovalContinuation,
     nextApprovalOrdinal: number,
     signal: AbortSignal,
+    onToolStart?: () => void,
   ): Promise<Part[]> {
     const plan = saved.plan;
     if (plan.publicChildModel) this.childModelRoute = plan.publicChildModel;
@@ -4321,6 +4322,7 @@ export class HostedWorkspaceToolTurn {
         });
       }
       this.logicalRound = plan.round;
+      onToolStart?.();
       return await this.executeNative(
         plan.calls.map((item) => item.call),
         saved.parts,

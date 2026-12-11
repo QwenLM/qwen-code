@@ -2851,6 +2851,8 @@ export function createServeApp(
         instanceId,
         hostedHarness.bootId,
         ordinary.instanceState,
+        undefined,
+        ordinary.suspensionStats,
       );
       const dispatch = createHostedHarnessLocalDispatch(app, {
         token: opts.token!,
@@ -2867,6 +2869,7 @@ export function createServeApp(
         owns: ordinary.owns,
         stopWriterRenewal: ordinary.stopWriterRenewal,
         health,
+        peekSuspensionReport: ordinary.peekSuspensionReport,
       });
       stopHostedWorkPoll = stop;
       let hostedHarnessDrain: Promise<void> | undefined;

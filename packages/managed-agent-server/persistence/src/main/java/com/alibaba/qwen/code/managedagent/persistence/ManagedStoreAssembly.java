@@ -23,6 +23,7 @@ import java.util.Locale;
  * An ordinary immutable object — Spring wiring stays on the facade.
  */
 final class ManagedStoreAssembly {
+    private final AgentStoreRows storeRows;
     private final AgentEventJournal eventJournal;
     private final AgentSessionQueries sessionQueries;
     private final AgentMessageProjection messageProjection;
@@ -68,7 +69,7 @@ final class ManagedStoreAssembly {
         Duration deltaMaterializeDelay = properties.getEvents().getDeltaMaterializeDelay();
         long deltaMaterializeDelayMs = deltaMaterializeDelay == null
                 ? 0L : Math.max(0L, deltaMaterializeDelay.toMillis());
-        AgentStoreRows storeRows = new AgentStoreRows(harnessRules, jdbc, objectMapper, tracer);
+        this.storeRows = new AgentStoreRows(harnessRules, jdbc, objectMapper, tracer);
         this.eventJournal = new AgentEventJournal(storeRows, jdbc, clock, eventPublisher, deltaMaterializeDelayMs);
         this.sessionQueries = new AgentSessionQueries(storeRows, worktreeFiles, jdbc, modelCatalog);
         this.messageProjection = new AgentMessageProjection(eventJournal, storeRows, jdbc, objectMapper, clock);
@@ -82,6 +83,10 @@ final class ManagedStoreAssembly {
         this.turnHandOff = new AgentTurnHandOff(turnExecution, storeRows, jdbc, clock);
         this.actionParking = new AgentActionParking(storeRows, jdbc, clock);
         this.executionOperations = new AgentExecutionOperations(eventJournal, lifecycleOperations, sessionPolicies, sessionQueries, storeRows, worktreeFiles, jdbc, clock, workspaces, workspaceFilesEnabled, journalPacks);
+    }
+
+    AgentStoreRows storeRows() {
+        return storeRows;
     }
 
     AgentEventJournal eventJournal() {
