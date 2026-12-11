@@ -98,6 +98,7 @@ import {
 } from './workspace-inputs.js';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { SharedSessionReaper } from '@qwen-code/acp-bridge/sharedSessionReaper';
+import type { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import {
   formatMemoryBudgetStderr,
   resolveDaemonMemoryBudget,
@@ -141,7 +142,10 @@ import {
 } from './server/self-origin.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 import { resolveRemoteServeToken } from './serve-token.js';
-import { createDaemonUpdateRestarter } from './daemon-update-restart.js';
+import {
+  closeDaemonForUpdateRestart,
+  createDaemonUpdateRestarter,
+} from './daemon-update-restart.js';
 import {
   printRemoteQuickstart,
   tokenQrNoEffectReason,
@@ -4413,7 +4417,17 @@ async function runQwenServeImpl(
         managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
         managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
         getPort: () => actualPort,
-        close: () => serveAppLifecycle.close(),
+        close: () =>
+          closeDaemonForUpdateRestart({
+            lifecycle: serveAppLifecycle,
+            hasBlockingShutdownState: () =>
+              channelWorkerManager?.state().enabled === true,
+            getCleanupTargets: () => [
+              managedProcessRegistry,
+              ...getRuntimeBridgesForCleanup(),
+            ],
+            logWarning: writeStderrLine,
+          }),
       })
     : undefined;
   const liveDiscoveryStableBaseDir = path.resolve(
@@ -4443,12 +4457,7 @@ async function runQwenServeImpl(
     | (typeof import('./workspace-runtime-coordinator.js'))['getWorkspaceRuntimeCoordinatorIfSupported']
     | undefined;
   let bridgeRef: AcpSessionBridge | undefined = deps.bridge;
-  let managedProcessRegistry:
-    | {
-        shutdown(): Promise<void>;
-        killAllSync(): void;
-      }
-    | undefined;
+  let managedProcessRegistry: ProcessRegistry | undefined;
   // Held for daemon status: `observe` mode's whole product is the would-be
   // refusal count, which is useless unless it can be read back out.
   let managedChildHeapPolicy: ChildHeapPolicy | undefined;
