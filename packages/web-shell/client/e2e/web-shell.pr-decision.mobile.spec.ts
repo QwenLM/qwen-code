@@ -8,6 +8,9 @@ import {
 const workspaceCwd = '/tmp/pr-decision-e2e/project';
 const sessionId = 'pr-decision-session';
 const prUrl = 'https://github.com/QwenLM/qwen-code/pull/17417';
+// WebKit reports a 44px box as 43.99997 because its device-pixel geometry
+// carries float rounding noise; that is not a smaller touch target.
+const subpixelNoise = 0.01;
 
 test('makes a self-contained mobile PR decision and refreshes through daemon @smoke', async ({
   page,
@@ -204,12 +207,8 @@ test('makes a self-contained mobile PR decision and refreshes through daemon @sm
 
   const refresh = sheet.getByRole('button', { name: 'Refresh PR #17417' });
   const refreshBox = await refresh.boundingBox();
-  const refreshMinHeight = await refresh.evaluate(
-    (element) => getComputedStyle(element).minHeight,
-  );
   expect(refreshBox).not.toBeNull();
-  // Read the CSS touch-target minimum rather than WebKit's subpixel-rounded box.
-  expect(Number.parseFloat(refreshMinHeight)).toBeGreaterThanOrEqual(44);
+  expect(refreshBox!.height).toBeGreaterThanOrEqual(44 - subpixelNoise);
 
   await testInfo.attach(`pr-decision-${testInfo.project.name}-mixed`, {
     body: await sheet.screenshot(),
@@ -374,11 +373,8 @@ test('promotes remaining open PR when latest PRs are merged and collapses termin
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
 
   const toggleBox = await toggle.boundingBox();
-  const toggleMinHeight = await toggle.evaluate(
-    (element) => getComputedStyle(element).minHeight,
-  );
   expect(toggleBox).not.toBeNull();
-  expect(Number.parseFloat(toggleMinHeight)).toBeGreaterThanOrEqual(44);
+  expect(toggleBox!.height).toBeGreaterThanOrEqual(44 - subpixelNoise);
 
   const collapsedGeometry = await sheet.evaluate((element) => ({
     viewportWidth: window.innerWidth,
