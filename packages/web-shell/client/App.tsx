@@ -27236,6 +27236,7 @@ export function App({
     compactShell,
     sidebarEnabled: sidebarOptions.enabled,
     sidebarCollapsed: sidebarCollapsedEffective,
+    sidebarRailLayout: sidebarRailEnabled,
     sidebarPage,
   });
   const activeHeaderPrSession = isHeaderPrEligible({

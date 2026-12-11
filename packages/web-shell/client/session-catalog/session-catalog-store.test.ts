@@ -558,8 +558,8 @@ describe('SessionCatalogStore', () => {
     expect(pageListener).toHaveBeenCalledTimes(2);
     expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(99);
 
-    // Advance time, load a newer legacy page, and mark only that legacy page
-    // stale: peek must still prefer the older-timestamp non-stale page (#99).
+    // Advance time and load a newer legacy page: its commit sequence is newer,
+    // so it wins while both pages are healthy.
     await vi.advanceTimersByTimeAsync(1_000);
     const newerStaleTarget: SessionCatalogQuery = {
       ...query('/work'),
@@ -588,27 +588,29 @@ describe('SessionCatalogStore', () => {
     expect(pageListener).toHaveBeenCalledTimes(3);
     // Before marking stale, the strictly newer fresh page (#88) wins.
     expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(88);
-    // Failing a refresh on newerStaleTarget marks ONLY that later-inserted,
-    // newer-timestamp entry stale while freshTarget stays fresh with an older
-    // updatedAt; peekSessionSummary must still prefer freshTarget (#99).
+    // Failing a refresh on newerStaleTarget retains its last-known-good page
+    // and only adds `error`/`stale`. The retained page still carries the newer
+    // commit sequence, so it must keep winning over the older healthy page:
+    // ranking health first would regress the header to the older PR (#99).
     legacy.mockRejectedValueOnce(new Error('HTTP 503'));
     await expect(store.refresh(newerStaleTarget)).rejects.toThrow('HTTP 503');
     expect(store.getSnapshot(newerStaleTarget).stale).toBe(true);
+    expect(store.getSnapshot(newerStaleTarget).error).toBeDefined();
     expect(store.getSnapshot(freshTarget).stale).toBe(false);
     expect(
       (store.getSnapshot(newerStaleTarget).updatedAt ?? 0) >
         (store.getSnapshot(freshTarget).updatedAt ?? 0),
     ).toBe(true);
-    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(99);
+    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(88);
 
-    // An in-flight background invalidation marks entries stale without an error
-    // and must not demote the most recently committed page (#99) back to an older
-    // page (#88) during the request window.
+    // An in-flight background invalidation marks entries stale while retaining
+    // the error above; the newer commit sequence must still win during the
+    // request window instead of demoting to the older page (#99).
     const pendingRefresh = deferred<DaemonSessionListPage>();
     legacy.mockReturnValueOnce(pendingRefresh.promise);
     store.invalidateWorkspace('/work', { background: true });
     expect(store.getSnapshot(freshTarget).stale).toBe(true);
-    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(99);
+    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(88);
     pendingRefresh.resolve(page('s1'));
     await flushMicrotasks();
 
@@ -664,6 +666,11 @@ describe('SessionCatalogStore', () => {
     unsubQuery();
 
     const callsAfterUnsub = pageListener.mock.calls.length;
+    // Force a real publication after the workspace listener unsubscribed:
+    // invalidate so the re-subscribe must issue a request, then commit a page.
+    // A no-op unsubscribe would leave pageListener subscribed and this commit
+    // would notify it, turning the unchanged-count assertion red.
+    store.invalidateWorkspace('/work', { background: true });
     const second = deferred<DaemonSessionListPage>();
     legacy.mockReturnValueOnce(second.promise);
     const unsubQuery2 = store.subscribe(target, vi.fn(), { autoLoad: true });
@@ -671,6 +678,56 @@ describe('SessionCatalogStore', () => {
     await flushMicrotasks();
     expect(pageListener).toHaveBeenCalledTimes(callsAfterUnsub);
     unsubQuery2();
+  });
+
+  it('ranks pages by commit sequence when timestamps tie and both pages are healthy', async () => {
+    // Same-millisecond commits make `updatedAt` tie, so only the commit
+    // sequence can decide. The FIRST-inserted entry is re-committed last, so
+    // dropping the sequence comparison would let Map iteration order pick the
+    // later-inserted entry instead.
+    const firstTarget = query('/work');
+    const secondTarget: SessionCatalogQuery = {
+      ...query('/work'),
+      options: { ...query('/work').options, pageSize: 50 },
+    };
+    const pageWith = (n: number) => ({
+      ...page('s1'),
+      sessions: [
+        {
+          sessionId: 's1',
+          workspaceCwd: '/work',
+          prs: [
+            {
+              number: n,
+              url: `https://github.com/example/repo/pull/${n}`,
+              state: 'open' as const,
+            },
+          ],
+        },
+      ],
+    });
+    legacy.mockResolvedValueOnce(pageWith(77));
+    const unsubFirst = store.subscribe(firstTarget, vi.fn(), {
+      autoLoad: true,
+    });
+    await flushMicrotasks();
+    legacy.mockResolvedValueOnce(pageWith(88));
+    const unsubSecond = store.subscribe(secondTarget, vi.fn(), {
+      autoLoad: true,
+    });
+    await flushMicrotasks();
+    expect(store.getSnapshot(firstTarget).error).toBeUndefined();
+    expect(store.getSnapshot(secondTarget).error).toBeUndefined();
+    expect(store.getSnapshot(firstTarget).updatedAt).toBe(
+      store.getSnapshot(secondTarget).updatedAt,
+    );
+    // Re-commit the first-inserted entry within the same millisecond.
+    legacy.mockResolvedValueOnce(pageWith(77));
+    await store.refresh(firstTarget);
+    await flushMicrotasks();
+    expect(store.peekSessionSummary('s1', '/work')?.prs?.[0]?.number).toBe(77);
+    unsubFirst();
+    unsubSecond();
   });
 
   it('keeps the freshest page winning after a metadata patch touches every loaded page', async () => {

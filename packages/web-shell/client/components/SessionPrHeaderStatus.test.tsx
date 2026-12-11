@@ -651,7 +651,9 @@ describe('SessionPrHeaderStatus', () => {
         },
       }),
     ]);
-    const { container, rerender } = renderStatus({ session: initialSession });
+    const { container, portalRoot, rerender } = renderStatus({
+      session: initialSession,
+    });
     const updatedSession = makeSession([
       makePr(42, {
         activity: {
@@ -673,8 +675,80 @@ describe('SessionPrHeaderStatus', () => {
 
     act(() => trigger.click());
 
+    // The details must actually open, otherwise the post-click assertions
+    // below would hold vacuously with a broken open path.
+    expect(
+      portalRoot.querySelector('[data-web-shell-session-details-content]'),
+    ).not.toBeNull();
     expect(trigger.querySelector('[data-pr-signal="comment"]')).not.toBeNull();
     expect(trigger.querySelector('[data-pr-signal="remote"]')).not.toBeNull();
+  });
+
+  it('keeps a new comment on a non-latest binding flagged after the details open', () => {
+    const laterIso = new Date(Date.now() + 60_000).toISOString();
+    const initialSession = makeSession([
+      makePr(100, {
+        activity: {
+          observedAt: nowIso,
+          commentsObservedAt: nowIso,
+          headSha: 'a'.repeat(40),
+          latestComment: {
+            id: 'comment-1',
+            createdAt: nowIso,
+            author: 'octocat',
+          },
+        },
+      }),
+      makePr(200),
+    ]);
+    const { container, portalRoot, rerender } = renderStatus({
+      session: initialSession,
+      compact: true,
+    });
+    // The header baselines every openable binding, not just the latest.
+    const updatedSession = makeSession([
+      makePr(100, {
+        activity: {
+          observedAt: laterIso,
+          commentsObservedAt: laterIso,
+          headSha: 'a'.repeat(40),
+          latestComment: {
+            id: 'comment-2',
+            createdAt: laterIso,
+            author: 'octocat',
+          },
+        },
+      }),
+      makePr(200),
+    ]);
+    rerender({ session: updatedSession, compact: true });
+    act(() => summary(container).click());
+    const group = portalRoot.querySelector(
+      '[data-web-shell-session-pr-group="100"]',
+    );
+    expect(group).not.toBeNull();
+    expect(group!.querySelector('[data-pr-signal="comment"]')).not.toBeNull();
+  });
+
+  it('hands focus to a live header control when unmounted with the sheet open', () => {
+    const header = document.createElement('div');
+    header.setAttribute('data-testid', 'chat-context-header');
+    const headerButton = document.createElement('button');
+    headerButton.type = 'button';
+    header.append(headerButton);
+    document.body.append(header);
+    const { container } = renderStatus({ compact: true });
+    act(() => summary(container).click());
+    expect(
+      document.querySelector('[data-web-shell-session-action-sheet]'),
+    ).not.toBeNull();
+    // Unmounting with the drawer open destroys it without a close transition;
+    // focus must not fall to <body>.
+    const root = mountedRoots.at(-1)!;
+    act(() => root.unmount());
+    expect(document.activeElement).toBe(headerButton);
+    expect(headerButton.isConnected).toBe(true);
+    header.remove();
   });
 });
 
@@ -683,6 +757,7 @@ describe('header PR visibility predicates', () => {
     compactShell: false,
     sidebarEnabled: true,
     sidebarCollapsed: false,
+    sidebarRailLayout: true,
     sidebarPage: 'home',
   };
   const eligibleBase = {
@@ -691,7 +766,7 @@ describe('header PR visibility predicates', () => {
     sessionPrHeaderItemVisible: true,
   };
 
-  it('treats the session list as visible only on an expanded desktop Home sidebar', () => {
+  it('treats the session list as on screen for Home and Channels in the rail layout', () => {
     expect(isSessionSidebarVisible(sidebarBase)).toBe(true);
     // Each clause alone must flip the answer.
     expect(
@@ -703,12 +778,27 @@ describe('header PR visibility predicates', () => {
     expect(
       isSessionSidebarVisible({ ...sidebarBase, sidebarCollapsed: true }),
     ).toBe(false);
-    // Live / Channels / panel pages hide the session list, so the header must
-    // carry the PR entry instead.
-    for (const sidebarPage of ['live', 'channels', 'tasks', 'workflow']) {
+    // The Channels section still lists sessions with their PR badges, so it
+    // counts as visible; Live lists no project sessions and full pages hide
+    // the Home column in the rail layout.
+    expect(
+      isSessionSidebarVisible({ ...sidebarBase, sidebarPage: 'channels' }),
+    ).toBe(true);
+    for (const sidebarPage of ['live', 'tasks', 'workflow']) {
       expect(isSessionSidebarVisible({ ...sidebarBase, sidebarPage })).toBe(
         false,
       );
+    }
+    // In the single-column layout the Home column is always on screen while
+    // expanded, whatever page the main area shows.
+    for (const sidebarPage of ['home', 'channels', 'live', 'settings']) {
+      expect(
+        isSessionSidebarVisible({
+          ...sidebarBase,
+          sidebarRailLayout: false,
+          sidebarPage,
+        }),
+      ).toBe(true);
     }
   });
 

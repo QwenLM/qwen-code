@@ -5,9 +5,10 @@ import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { DaemonProductSessionContext } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { WebShellProps } from './App';
-import type {
-  WebShellChatHeaderItem,
-  WebShellRightPanelItem,
+import {
+  ALL_CHAT_HEADER_ITEMS,
+  type WebShellChatHeaderItem,
+  type WebShellRightPanelItem,
 } from './customization';
 import { createJavaManagedAgentProvider } from './components/managed/java-managed-agent-provider';
 import { useBrowserNotificationSettings } from './browser-turn-notifications';
@@ -139,17 +140,11 @@ describe('StandaloneApp', () => {
   it('offers every chat-header item, including sessionPr, in the standalone shell', () => {
     act(() => root.render(<StandaloneApp daemonToken="token" />));
     const items = testState.props?.webShellProps.header?.items ?? [];
-    const EXPECTED: Record<WebShellChatHeaderItem, true> = {
-      title: true,
-      sessionPr: true,
-      environment: true,
-      rightPanel: true,
-      scheduledTasks: true,
-      artifacts: true,
-      tokenUsage: true,
-      contextUsage: true,
-    };
-    for (const item of Object.keys(EXPECTED) as WebShellChatHeaderItem[]) {
+    // The exhaustive record lives in production code so `tsc` checks it;
+    // this loop only pins that the shipped shell actually passes every key.
+    for (const item of Object.keys(
+      ALL_CHAT_HEADER_ITEMS,
+    ) as WebShellChatHeaderItem[]) {
       expect(items).toContain(item);
     }
   });

@@ -329,8 +329,10 @@ export class SessionCatalogStore {
 
   /**
    * Reads a session summary the catalog already holds, scheduling nothing.
-   * Prefers error-free pages ranked by last server/metadata commit sequence so
-   * an in-flight refresh marking entries stale never demotes a fresher page.
+   * Ranks pages by last server/metadata commit sequence first: a retained page
+   * is last-known-good even when its latest refresh failed, so neither an
+   * in-flight `stale` mark nor a retained `error` may demote a fresher commit.
+   * Health and `updatedAt` only break ties within the same commit sequence.
    */
   peekSessionSummary(
     sessionId: string,
@@ -354,11 +356,11 @@ export class SessionCatalogStore {
       const candidateUpdatedAt = entry.snapshot.updatedAt ?? 0;
       const better =
         !summary ||
-        (candidateHealthy && !bestHealthy) ||
-        (candidateHealthy === bestHealthy &&
-          (candidateCommitSeq > bestCommitSeq ||
-            (candidateCommitSeq === bestCommitSeq &&
-              candidateUpdatedAt >= updatedAt)));
+        candidateCommitSeq > bestCommitSeq ||
+        (candidateCommitSeq === bestCommitSeq &&
+          (candidateHealthy !== bestHealthy
+            ? candidateHealthy
+            : candidateUpdatedAt >= updatedAt));
       if (better) {
         summary = candidate;
         bestHealthy = candidateHealthy;

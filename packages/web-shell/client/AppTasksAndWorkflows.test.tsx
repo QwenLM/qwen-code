@@ -44,6 +44,7 @@ import {
 import type { ChatHeaderRenderInfo } from './customization';
 
 import { App } from './App';
+import { getSessionCatalogStore } from './session-catalog/session-catalog-store';
 import { DAEMON_COMPOSER_INTEGRATIONS } from './components/composer/daemon-composer-integrations';
 import { DaemonTranscriptViewport } from './components/DaemonTranscriptViewport';
 import { DAEMON_STATUS_CARD_RENDERERS } from './components/messages/daemon-status-cards';
@@ -1575,6 +1576,63 @@ describe('App session callbacks', () => {
     expect(testState.latestChatEditorProps?.visibleToolbarActions).toContain(
       'gitBranch',
     );
+  });
+
+  it('does not issue a status refresh from the header pill while the transcript is catching up', async () => {
+    const boundPr = {
+      number: 314,
+      url: 'https://github.com/example/repo/pull/314',
+      state: 'open' as const,
+    };
+    // Seed the catalog so the pill renders from cache even while the restore
+    // effect is gated by catchingUp.
+    const store = getSessionCatalogStore(mockWorkspace.client);
+    mockWorkspace.client.listWorkspaceSessionsPage = vi.fn().mockResolvedValue({
+      sessions: [
+        {
+          sessionId: 'session-1',
+          workspaceCwd: '/tmp/project',
+          prs: [boundPr],
+        },
+      ],
+    });
+    const unsub = store.subscribe(
+      {
+        routeKind: 'legacy',
+        workspaceCwd: '/tmp/project',
+        options: { pageSize: 200 },
+      },
+      vi.fn(),
+      { autoLoad: true },
+    );
+    mockConnection.catchingUp = true;
+    mockWorkspace.client.sessionStatus.mockResolvedValue({
+      sessionId: 'session-1',
+      workspaceCwd: '/tmp/project',
+      displayName: 'Session One',
+      prs: [boundPr],
+    });
+    const { container, unmount } = renderApp({
+      sidebar: false,
+      header: { items: ['title', 'sessionPr'] },
+    });
+    await flush();
+    const pill = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-pr-summary]',
+    );
+    expect(pill).not.toBeNull();
+    mockWorkspace.client.sessionStatus.mockClear();
+    await act(async () => {
+      pill!.click();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    // Tapping during replay must not supersede the in-flight restore request.
+    expect(mockWorkspace.client.sessionStatus).not.toHaveBeenCalled();
+    unsub();
+    store.dispose();
+    unmount();
+    mockConnection.catchingUp = false;
   });
 
   it('honours header.items sessionPr gating for built-in and custom chat headers', async () => {

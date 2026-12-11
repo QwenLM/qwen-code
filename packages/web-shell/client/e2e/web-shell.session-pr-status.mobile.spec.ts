@@ -160,6 +160,11 @@ test('renders a single-row compact PR action button on touch with zero extra hea
     const action = document
       .querySelector('[data-web-shell-environment-toggle]')!
       .getBoundingClientRect();
+    // The mobile-access QR entry must survive alongside the PR trigger in the
+    // compact leading-action fragment (R3-4).
+    const qr = document
+      .querySelector('button[aria-label="Mobile access"]')!
+      .getBoundingClientRect();
     const centerY = (rect: DOMRect) => rect.top + rect.height / 2;
     return {
       headerHeight: header.height,
@@ -169,6 +174,8 @@ test('renders a single-row compact PR action button on touch with zero extra hea
       workspaceCenterY: centerY(workspace),
       prActionCenterY: centerY(prAction),
       actionCenterY: centerY(action),
+      qrCenterY: centerY(qr),
+      qrWidth: qr.width,
       scrollWidth: document.documentElement.scrollWidth,
       clientWidth: document.documentElement.clientWidth,
     };
@@ -176,6 +183,7 @@ test('renders a single-row compact PR action button on touch with zero extra hea
   expect(lineMetrics.headerHeight).toBeLessThanOrEqual(56);
   expect(lineMetrics.prWidth).toBeLessThanOrEqual(34);
   expect(lineMetrics.prHeight).toBeLessThanOrEqual(34);
+  expect(lineMetrics.qrWidth).toBeGreaterThan(0);
   expect(
     Math.abs(lineMetrics.hamburgerCenterY - lineMetrics.workspaceCenterY),
   ).toBeLessThan(2);
@@ -183,7 +191,10 @@ test('renders a single-row compact PR action button on touch with zero extra hea
     Math.abs(lineMetrics.workspaceCenterY - lineMetrics.prActionCenterY),
   ).toBeLessThan(2);
   expect(
-    Math.abs(lineMetrics.prActionCenterY - lineMetrics.actionCenterY),
+    Math.abs(lineMetrics.prActionCenterY - lineMetrics.qrCenterY),
+  ).toBeLessThan(2);
+  expect(
+    Math.abs(lineMetrics.qrCenterY - lineMetrics.actionCenterY),
   ).toBeLessThan(2);
   expect(lineMetrics.scrollWidth).toBe(lineMetrics.clientWidth);
 

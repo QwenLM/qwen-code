@@ -552,6 +552,7 @@ describe('useSessionPrHeaderSync', () => {
       makeSummary('s1', {
         displayName: undefined,
         worktree: { slug: 'wt1', path: '/repo/wt1', branch: 'feat/pr' },
+        branch: { name: 'feat/pr', baseBranch: 'main' },
         prs: [
           {
             number: 100,
@@ -587,6 +588,9 @@ describe('useSessionPrHeaderSync', () => {
     let triggerRefresh: (() => void) | undefined;
     const requestRef = { current: 0 };
     const keyRef: { current: string | undefined } = { current: 'key-s1' };
+    const setWorktree = vi.fn();
+    const setBranch = vi.fn();
+    const setDisplayName = vi.fn();
 
     function Harness() {
       renderCount += 1;
@@ -605,9 +609,9 @@ describe('useSessionPrHeaderSync', () => {
         sessionStatusRequestRef: requestRef,
         worktreeSessionKeyRef: keyRef,
         setCurrentSessionSummary: setSummary,
-        setSessionWorktree: vi.fn(),
-        setSessionBranch: vi.fn(),
-        setSessionStatusDisplayName: vi.fn(),
+        setSessionWorktree: setWorktree,
+        setSessionBranch: setBranch,
+        setSessionStatusDisplayName: setDisplayName,
       });
       triggerRefresh = sync.refresh;
       latestWorktreeResolved = sync.worktreeResolvedSessionId;
@@ -636,6 +640,22 @@ describe('useSessionPrHeaderSync', () => {
     expect(sessionStatus).toHaveBeenCalledTimes(1);
     expect(listPage).toHaveBeenCalledTimes(1);
     expect(latestWorktreeResolved).toBe('s1');
+    // The refresh must actually write the header worktree/branch payload App
+    // reads (`path` and `branch || slug`), not just merge the summary.
+    expect(setWorktree).toHaveBeenCalledWith({
+      slug: 'wt1',
+      path: '/repo/wt1',
+      branch: 'feat/pr',
+    });
+    expect(setBranch).toHaveBeenCalledWith({
+      name: 'feat/pr',
+      baseBranch: 'main',
+    });
+    // The refresh also seeds the display name; with no name in the payload it
+    // must preserve the previous title rather than blanking it.
+    const nameCall = setDisplayName.mock.calls.at(-1);
+    expect(nameCall).toBeDefined();
+    expect(nameCall![0]('Keep existing title')).toBe('Keep existing title');
     expect(latestSummary?.prs?.[0]?.activity?.checks).toBe('failing');
     expect(latestSummary?.displayName).toBe('Session s1');
 
@@ -1065,6 +1085,14 @@ describe('restoreSessionStatusSummary', () => {
     expect(args.setSessionWorktree).toHaveBeenCalledWith(worktree);
     expect(args.setSessionBranch).toHaveBeenCalledWith(statusSummary.branch);
     expect(args.setWorktreeResolvedSessionId).toHaveBeenCalledWith('s1');
+    // Display-name seeding: the status snapshot name first, then the catalog
+    // row's title overriding it. Deleting either write must turn this red.
+    const nameSetter = args.setSessionStatusDisplayName as ReturnType<
+      typeof vi.fn
+    >;
+    expect(nameSetter.mock.calls.length).toBe(2);
+    expect(nameSetter.mock.calls[0][0](undefined)).toBe('Session s1');
+    expect(nameSetter.mock.calls[1][0](undefined)).toBe('Catalog title');
     // The catalog row wins over the status snapshot for the PR list.
     const merged = applied(args.setCurrentSessionSummary, statusSummary);
     expect(merged?.prs?.map((pr) => pr.number)).toEqual([11]);
@@ -1118,6 +1146,12 @@ describe('restoreSessionStatusSummary', () => {
     expect(client.getStandaloneSession).toHaveBeenCalledWith('s1');
     expect(client.sessionStatus).not.toHaveBeenCalled();
     expect(args.setSessionWorktree).toHaveBeenCalledWith(undefined);
+    // Standalone success seeds the display name from the authoritative payload.
+    const standaloneNameSetter = args.setSessionStatusDisplayName as ReturnType<
+      typeof vi.fn
+    >;
+    expect(standaloneNameSetter.mock.calls.length).toBe(1);
+    expect(standaloneNameSetter.mock.calls[0][0](undefined)).toBe('Session s1');
     // `standalone` replaces prs authoritatively, so an empty list unbinds.
     const prev = makeSummary('s1', {
       prs: [
@@ -1298,7 +1332,11 @@ describe('useSessionPrHeaderSync refresh gating', () => {
 
     let triggerRefresh: (() => void) | undefined;
     const requestRef = { current: 7 };
-    const keyRef: { current: string | undefined } = { current: 'key-s1' };
+    // Seed a value the hook would never write, so "did not advance the ref"
+    // cannot pass vacuously.
+    const keyRef: { current: string | undefined } = {
+      current: 'key-previous',
+    };
 
     function Harness({ canRefresh }: { canRefresh: boolean }) {
       const sync = useSessionPrHeaderSync({
@@ -1334,7 +1372,7 @@ describe('useSessionPrHeaderSync refresh gating', () => {
     });
     expect(sessionStatus).not.toHaveBeenCalled();
     expect(requestRef.current).toBe(7);
-    expect(keyRef.current).toBe('key-s1');
+    expect(keyRef.current).toBe('key-previous');
 
     // Once the connection settles the same trigger issues exactly one request.
     act(() => root.render(<Harness canRefresh />));
@@ -1345,5 +1383,59 @@ describe('useSessionPrHeaderSync refresh gating', () => {
     });
     expect(sessionStatus).toHaveBeenCalledTimes(1);
     expect(requestRef.current).toBe(8);
+  });
+
+  it('never borrows worktree metadata on the refresh path for a live session', async () => {
+    const sessionStatus = vi.fn().mockResolvedValue(
+      makeSummary('s1', {
+        worktree: { slug: 'wt', path: '/repo/wt', branch: 'feat/pr' },
+        branch: { name: 'feat/pr', baseBranch: 'main' },
+      }),
+    );
+    const client = {
+      listWorkspaceSessionsPage: vi.fn(),
+      sessionStatus,
+      getStandaloneSession: vi.fn(),
+      workspaceByCwd: vi.fn(),
+    } as unknown as DaemonClient;
+    const setWorktree = vi.fn();
+    const setBranch = vi.fn();
+
+    let triggerRefresh: (() => void) | undefined;
+    function Harness() {
+      const sync = useSessionPrHeaderSync({
+        client,
+        sessionId: 's1',
+        workspaceCwd: '/repo/demo',
+        sessionContextKind: 'live',
+        logicalSessionKey: 'key-s1',
+        canRefresh: true,
+        sessionOwnerGuard: { capture: () => ({ isCurrent: () => true }) },
+        sessionStatusRequestRef: { current: 0 },
+        worktreeSessionKeyRef: { current: undefined },
+        setCurrentSessionSummary: vi.fn(),
+        setSessionWorktree: setWorktree,
+        setSessionBranch: setBranch,
+        setSessionStatusDisplayName: vi.fn(),
+      });
+      triggerRefresh = sync.refresh;
+      return null;
+    }
+
+    const container = document.createElement('div');
+    document.body.append(container);
+    const root = createRoot(container);
+    roots.push(root);
+    act(() => root.render(<Harness />));
+    await act(async () => {
+      triggerRefresh?.();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(sessionStatus).toHaveBeenCalledTimes(1);
+    // A live session does not own the worktree in /status; borrowing it would
+    // re-root useWorkspaceFileChanges onto a foreign worktree.
+    expect(setWorktree).toHaveBeenCalledWith(undefined);
+    expect(setBranch).toHaveBeenCalledWith(undefined);
   });
 });

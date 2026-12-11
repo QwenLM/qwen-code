@@ -40,7 +40,7 @@
 
 ### 显示门控与头部布局
 
-当且仅当用户处于活跃对话视图（`mainView === 'chat' && !isChatEmptyState`）、宿主在 `header.items` 中启用了 `'sessionPr'`（`DEFAULT_CHAT_HEADER_ITEMS` 与内置独立入口默认开启）、当前会话有至少一个可打开 PR 绑定，且左侧会话列表**不可见**（`compactShell || !sidebarOptions.enabled || sidebarCollapsedEffective || sidebarPage !== 'home'`）时，`App.tsx` 才在内置顶栏渲染 `SessionPrHeaderStatus`。cockpit 视图、分屏视图、无可打开 PR 的会话、在 `header.items` 中省略 `'sessionPr'` 的宿主，以及桌面左侧 Home 会话栏已展开的会话，不在内置会话头部增加任何控件。自定义 `renderChatHeader` 宿主在 `'sessionPr'` 启用时可通过 `ChatHeaderRenderInfo` 获取可选的 `sessionPrs` 与 `onRefreshSessionPrs`。
+当且仅当用户处于活跃对话视图（`mainView === 'chat' && !isChatEmptyState`）、宿主在 `header.items` 中启用了 `'sessionPr'`（`DEFAULT_CHAT_HEADER_ITEMS` 与内置独立入口默认开启，独立入口的清单由经 `tsc` 穷尽校验的 `ALL_CHAT_HEADER_ITEMS` 记录生成）、当前会话有至少一个可打开 PR 绑定，且会话列表**不在屏上**时，`App.tsx` 才在内置顶栏渲染 `SessionPrHeaderStatus`。该判断由 `isSessionSidebarVisible` 统一负责：rail 布局下 Home 与 Channels 分区都保留带 PR 徽章的会话行（Channels 亦算在屏，与 `WebShellSidebar` 的 `statusSurfaceHidden` 注释一致），Live 不列项目会话、整页面板在 rail 下隐藏 Home 列；single 布局下只要展开 Home 列恒在屏。cockpit 视图、分屏视图、无可打开 PR 的会话、在 `header.items` 中省略 `'sessionPr'` 的宿主，以及会话列表已在屏的桌面会话，不在内置会话头部增加任何控件。自定义 `renderChatHeader` 宿主在 `'sessionPr'` 启用时可通过 `ChatHeaderRenderInfo` 获取可选的 `sessionPrs` 与 `onRefreshSessionPrs`。
 
 - **桌面端侧栏折叠 / 无侧栏 / 切离 Home 时（`!compactShell`）**：`ChatContextHeader` 在现有单行标题旁通过 `secondaryContent` 渲染 PR 摘要胶囊（`#N`、可选 `+M`、生命周期/draft 图标、与移动端圆点共享优先级的主结论文字，以及 `PrAttentionSignals`）。
 - **移动端 / 窄屏（`compactShell`）**：`App.tsx` 通过 `ChatContextHeader` 既有的 `renderLeadingAction` 槽位，在右侧动作区放入一枚 `30 × 30 px` 的紧凑 PR 图标按钮。`.chatHeaderRow` 与 `App.module.css` 保持完全不变，在 `390 px` 与 `320 px` 下严格维持原本的 `52 px` 单行顶栏高度（`0 px` 垂直空间损耗）与 3 层 DOM 祖先结构。在 `<= 420 px` 下，`ChatContextHeader` 收紧外层左右内边距（`4px 8px`）与动作按钮间距（`2px`），保留全部按钮 `30 × 30 px` 触摸热区的同时，保证 `320 px` 极窄屏下会话标题仍可读（`>= 30 px`）。
@@ -59,11 +59,11 @@
 - **桌面端（`!compactShell`，侧栏折叠/不可见时）**使用 `SessionDetailsTooltip`（`openOnClick`、`side="bottom"`），以 Popover 变体渲染 `SessionDetailsContent`。
 - **移动端（`compactShell`）**使用 `SessionActionSheet`（`showDetails`、空动作列表、通过 callback ref 指向当前已连接按钮的 `returnFocusEl`）。它以 `variant="sheet"` 渲染 `SessionDetailsContent`，天然继承移动端决策增强，打开时保持 `scrollTop === 0`，并保留 `85dvh`、safe-area padding、`touch-action: pan-y`、下滑关闭与明确关闭按钮。
 
-跨越 `compactShell` 断点或重新展开桌面侧栏时会关闭旧弹层，绝不同时出现 Popover 和 Sheet，也不会在往返缩放后复活已关闭弹层。
+跨越 `compactShell` 断点或重新展开桌面侧栏时会关闭旧弹层，绝不同时出现 Popover 和 Sheet，也不会在往返缩放后复活已关闭弹层。抽屉挂载在 compact 分支之外、由 `open={compact && detailsOpen}` 驱动，因此跨断点走真实的 open→false 关闭过渡（vaul 随后把焦点还给仍连接的触发按钮），而不是在提交中途销毁一个打开中的抽屉；带着打开的抽屉卸载（切换会话、绑定消失）时由卸载清理把焦点交给仍连接的顶栏控件，因为 vaul 的关闭路径在卸载时不会执行。
 
 ### 目录同步与轻量刷新
 
-`SessionCatalogStore` 提供同步缓存读取（`peekSessionSummary`，优先无报错页并按最近服务端/元数据提交序号排序，避免刷新在途把条目标为 `stale` 时降级更新的页）与工作区页提交订阅（`subscribeWorkspacePages`，排除每 2 秒的 `applyLiveState`），不额外调度网络请求。`useSessionPrHeaderSync` 统一协调三件事：
+`SessionCatalogStore` 提供同步缓存读取（`peekSessionSummary`，**提交序号优先**排序：保留页即使最近一次刷新失败或被在途刷新标为 `stale` 仍是 last-known-good，健康态与 `updatedAt` 只在同序号内兜底决胜）与工作区页提交订阅（`subscribeWorkspacePages`，排除每 2 秒的 `applyLiveState`），不额外调度网络请求。`useSessionPrHeaderSync` 统一协调三件事：
 
 1. **首帧同步预读（workspace 会话）**：切换逻辑会话时，在与标题预读相同的 layout pass 里从目录缓存预填 `currentSessionSummary`，让移动端按钮和刚折叠的桌面侧栏零延迟呈现 PR 状态。
 2. **后台目录实时同步（workspace 会话）**：订阅工作区目录页提交，用户停留在会话内时，后台 PR watch 刷新结果会自动反映到顶部入口。目录合并在 `next.prs` 缺省（sidecar 不可读/绑定未知）时保留 `prev.prs`，在显式 `prs: []` 时权威解绑清空，同时保留 `worktree`、`branch` 和 `displayName` 回退值。standalone 会话没有工作区目录，直接通过 `getStandaloneSession(sid)` 拉取与刷新。
