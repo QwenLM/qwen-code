@@ -1420,6 +1420,65 @@ button.livePendingSession:hover {
   padding-inline-start: 24px;
 }
 
+.sessionDetailsTerminalPrSection {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.sessionDetailsTerminalPrToggle {
+  min-width: 0;
+  max-width: 100%;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 2px 4px;
+  margin-inline-start: -4px;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 1.4;
+  text-align: start;
+  cursor: pointer;
+}
+
+.sessionDetailsTerminalPrToggle:hover,
+.sessionDetailsTerminalPrToggle:focus-visible {
+  background: var(--accent);
+  color: var(--foreground);
+}
+
+.sessionDetailsTerminalPrToggle svg {
+  width: 14px;
+  height: 14px;
+  flex: 0 0 14px;
+}
+
+.sessionDetailsTerminalPrToggle span {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.sessionDetailsTerminalPrToggleSheet {
+  width: 100%;
+  min-height: 44px;
+  margin-inline-start: 0;
+  padding: 6px 8px;
+}
+
+.sessionDetailsTerminalPrList {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding-inline-start: 10px;
+  border-inline-start: 1px solid
+    color-mix(in srgb, var(--border, currentColor) 60%, transparent);
+}
+
 .sessionDetailsIdRow {
   min-width: 0;
   display: flex;

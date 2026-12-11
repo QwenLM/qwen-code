@@ -525,6 +525,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_git_worktrees',
       'workspace_git_check_ignore',
       'workspace_input_history',
+      'workspace_input_history_metadata',
       'workspace_mcp_restart',
       'session_recap',
       'session_title_suggestion',
