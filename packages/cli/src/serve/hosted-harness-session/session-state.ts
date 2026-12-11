@@ -68,6 +68,7 @@ import type {
   HostedShellTurnOptions,
   HostedWorkspaceToolProfile,
 } from '../hosted-workspace-tool-turn.js';
+import type { HostedPromptDeltaBuffer } from '../hosted-ephemeral-deltas.js';
 import type { HostedEventIngest } from './event-ingest.js';
 
 export interface HostedSession {
@@ -115,6 +116,8 @@ export interface HostedSession {
   streams: Set<() => void>;
   /** Event-ingest pushers by prompt; each also stops through `streams`. */
   eventIngests?: Map<string, HostedEventIngest>;
+  /** Bounded in-memory coalesced text deltas by prompt for ephemeral ingest. */
+  ephemeralDeltas?: Map<string, HostedPromptDeltaBuffer>;
   /**
    * `settling` is set once the Turn's result exists, and resolves when the
    * run releases the Session.

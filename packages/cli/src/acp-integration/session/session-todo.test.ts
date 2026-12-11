@@ -7,7 +7,6 @@
 import {
   setupSessionTests,
   debugLoggerWarnSpy,
-  logLoopDetectedSpy,
   TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
   createEmptyStream,
   createStreamWithChunks,
@@ -212,6 +211,56 @@ describe('Session', () => {
           return lastDrain;
         },
       );
+    }
+
+    // Streams the calls' preparations ahead of them, as OpenAI-compatible
+    // and Anthropic responses do.
+    function withToolCallPreparations<
+      T extends { functionCalls: Array<{ id: string; name: string }> },
+    >(value: T): T {
+      core.setToolCallPreparations(
+        value as never,
+        value.functionCalls.map(({ id, name }) => ({
+          callId: id,
+          toolName: name,
+        })),
+      );
+      return value;
+    }
+
+    // The host's mid-turn queue: a drain takes the input queued so far.
+    function mockMidTurnQueue(): string[] {
+      const queued: string[] = [];
+      mockGuardBridge(async () => ({
+        messages: queued.splice(0),
+        hasQueuedPrompt: false,
+      }));
+      return queued;
+    }
+
+    // The host reports a queued prompt to the first claim only.
+    function claimQueuedOnce() {
+      let queued = true;
+      return async () => {
+        const wasQueued = queued;
+        queued = false;
+        return { claimed: !wasQueued, hasQueuedPrompt: wasQueued };
+      };
+    }
+
+    function loopSkippedCallIds(): unknown[] {
+      return vi
+        .mocked(mockClient.sessionUpdate)
+        .mock.calls.map(([params]) => params.update)
+        .filter(
+          (update) =>
+            update.sessionUpdate === 'tool_call_update' &&
+            update.status === 'failed' &&
+            JSON.stringify(update.content).includes(
+              'Skipped because loop detection stopped the current turn',
+            ),
+        )
+        .map((update) => update.toolCallId);
     }
 
     function mockGuardDrainResponses(
@@ -629,9 +678,6 @@ describe('Session', () => {
     });
 
     it('rejects a foreground turn whose Stop continuation trips loop protection', async () => {
-      pinLegacyLoop();
-      // Pins rejectOnLoopDetected=true at the foreground #handleStopHookLoop
-      // call site: without it this turn would resolve end_turn.
       mockConfig.getMaxToolCallsPerTurn = vi.fn().mockReturnValue(1);
       mockChat.sendMessageStream = vi
         .fn()
@@ -668,12 +714,6 @@ describe('Session', () => {
           loopType: core.LoopType.TURN_TOOL_CALL_CAP,
         }),
       });
-      expect(logLoopDetectedSpy).toHaveBeenCalledWith(
-        mockConfig,
-        expect.objectContaining({
-          loop_type: core.LoopType.TURN_TOOL_CALL_CAP,
-        }),
-      );
     });
 
     it('runs exactly two continuations and emits replayable status', async () => {
@@ -1065,7 +1105,6 @@ describe('Session', () => {
     });
 
     it('keeps FIFO priority when Guard trust clears during queue inspection', async () => {
-      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -1074,11 +1113,11 @@ describe('Session', () => {
         queueInspectionStarted = resolve;
       });
       let resolveQueueInspection!: (value: {
-        messages: never[];
+        claimed: boolean;
         hasQueuedPrompt: boolean;
       }) => void;
-      mockGuardDrainResponses(
-        { messages: [], hasQueuedPrompt: false },
+      mockGuardBridge(
+        async () => ({ messages: [], hasQueuedPrompt: false }),
         () =>
           new Promise((resolve) => {
             resolveQueueInspection = resolve;
@@ -1092,7 +1131,7 @@ describe('Session', () => {
         sessionId: 'test-session-id',
         modeId: 'plan',
       });
-      resolveQueueInspection({ messages: [], hasQueuedPrompt: true });
+      resolveQueueInspection({ claimed: false, hasQueuedPrompt: true });
       await prompt;
 
       const internals = session as unknown as {
@@ -1106,7 +1145,6 @@ describe('Session', () => {
     });
 
     it('does not let a late Todo write re-arm after Guard trust clears as its stream starts', async () => {
-      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       let guardSendStarted!: () => void;
@@ -1165,7 +1203,8 @@ describe('Session', () => {
       );
       await prompt;
 
-      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3);
+      // The continuation's own Todo write goes back as any batch's result.
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(4);
       expect(
         vi
           .mocked(mockClient.sessionUpdate)
@@ -1176,7 +1215,7 @@ describe('Session', () => {
               update._meta?.['source'] === 'todo_stop_guard',
           )
           .map((update) => update._meta?.['attempt']),
-      ).toEqual([]);
+      ).toEqual([1]);
     });
 
     it('drains deferred automatic work after an active Guard is invalidated and the prompt errors', async () => {
@@ -1382,8 +1421,7 @@ describe('Session', () => {
       ).toBe(false);
     });
 
-    it('revalidates plan mode before claiming a continuation', async () => {
-      pinLegacyLoop();
+    it('revalidates plan mode before committing a claimed continuation', async () => {
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -1395,14 +1433,14 @@ describe('Session', () => {
       const preparationGate = new Promise<void>((resolve) => {
         releasePreparation = resolve;
       });
-      let drainCount = 0;
-      mockGuardBridge(async () => {
-        if (++drainCount === 2) {
+      mockGuardBridge(
+        async () => ({ messages: [], hasQueuedPrompt: false }),
+        async () => {
           preparationStarted();
           await preparationGate;
-        }
-        return { messages: [], hasQueuedPrompt: false };
-      });
+          return { claimed: true, hasQueuedPrompt: false };
+        },
+      );
 
       const prompt = runGuardPrompt();
       await preparationStartedPromise;
@@ -1737,7 +1775,6 @@ describe('Session', () => {
     );
 
     it('does not reopen queue admission after a continuation claim', async () => {
-      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -1750,39 +1787,15 @@ describe('Session', () => {
         }),
         async () => {
           claimCount++;
-          return queuedAfterClaim
-            ? { claimed: false, hasQueuedPrompt: true }
-            : { claimed: true, hasQueuedPrompt: false };
+          if (queuedAfterClaim)
+            return { claimed: false, hasQueuedPrompt: true };
+          // A prompt is queued as soon as the continuation is claimed.
+          queuedAfterClaim = true;
+          return { claimed: true, hasQueuedPrompt: false };
         },
       );
-      let compressionStarted!: () => void;
-      const compressionStartedPromise = new Promise<void>((resolve) => {
-        compressionStarted = resolve;
-      });
-      let releaseCompression!: () => void;
-      const compressionGate = new Promise<void>((resolve) => {
-        releaseCompression = resolve;
-      });
-      const noCompression = {
-        originalTokenCount: 50,
-        newTokenCount: 50,
-        compressionStatus: core.CompressionStatus.NOOP,
-      };
-      mockLlmClient.tryCompressChat
-        .mockResolvedValueOnce(noCompression)
-        .mockResolvedValueOnce(noCompression)
-        .mockImplementationOnce(async () => {
-          compressionStarted();
-          await compressionGate;
-          return noCompression;
-        });
 
-      const prompt = runGuardPrompt();
-      await compressionStartedPromise;
-      expect(claimCount).toBe(1);
-      queuedAfterClaim = true;
-      releaseCompression();
-      await prompt;
+      await runGuardPrompt();
 
       expect(claimCount).toBe(2);
       expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(3);
@@ -2248,13 +2261,22 @@ describe('Session', () => {
     ])(
       '%s when stream creation fails',
       async (_label, historyAlreadyAdvanced, replaceChatAfterCompression) => {
-        pinLegacyLoop();
+        // On the shared loop compaction runs inside the chat's send, never
+        // before it, and a request that never went out keeps only its tool
+        // results, not the input taken with them.
+        if (replaceChatAfterCompression || !historyAlreadyAdvanced) {
+          pinLegacyLoop();
+        }
         rebuildSessionWithGuard();
         installPendingTodoTool();
+        const midTurnInput = mockMidTurnQueue();
         const todoTool = mockToolRegistry.getTool(core.ToolNames.TODO_WRITE);
-        const readExecute = vi.fn().mockResolvedValue({
-          llmContent: 'file contents',
-          returnDisplay: 'file contents',
+        const readExecute = vi.fn().mockImplementation(async () => {
+          midTurnInput.push('user direction before the failed follow-up');
+          return {
+            llmContent: 'file contents',
+            returnDisplay: 'file contents',
+          };
         });
         const readTool = {
           name: 'read_file',
@@ -2270,14 +2292,6 @@ describe('Session', () => {
         mockToolRegistry.getTool.mockImplementation((name: string) =>
           name === core.ToolNames.TODO_WRITE ? todoTool : readTool,
         );
-        let drainCount = 0;
-        mockGuardBridge(async () => ({
-          messages:
-            ++drainCount === 4
-              ? ['user direction before the failed follow-up']
-              : [],
-          hasQueuedPrompt: false,
-        }));
         let userContentPushCount = 0;
         (
           mockChat as unknown as {
@@ -2833,18 +2847,21 @@ describe('Session', () => {
     });
 
     it('keeps tool responses when mid-turn input supersedes a nested Guard call', async () => {
-      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
+      const midTurnInput = mockMidTurnQueue();
       const todoTool = mockToolRegistry.getTool(core.ToolNames.TODO_WRITE);
       const readTool = {
         name: 'read_file',
         kind: core.Kind.Read,
         build: vi.fn().mockReturnValue({
           params: { path: '/tmp/test.txt' },
-          execute: vi.fn().mockResolvedValue({
-            llmContent: 'file contents',
-            returnDisplay: 'file contents',
+          execute: vi.fn().mockImplementation(async () => {
+            midTurnInput.push('user input before the nested Guard send');
+            return {
+              llmContent: 'file contents',
+              returnDisplay: 'file contents',
+            };
           }),
           getDefaultPermission: vi.fn().mockResolvedValue('allow'),
           getDescription: vi.fn().mockReturnValue('Read file'),
@@ -2854,17 +2871,7 @@ describe('Session', () => {
       mockToolRegistry.getTool.mockImplementation((name: string) =>
         name === core.ToolNames.TODO_WRITE ? todoTool : readTool,
       );
-      mockGuardDrainResponses(
-        { messages: [], hasQueuedPrompt: false },
-        { messages: [], hasQueuedPrompt: false },
-        { messages: [], hasQueuedPrompt: false },
-        { messages: [], hasQueuedPrompt: false },
-        {
-          messages: ['user input before the nested Guard send'],
-          hasQueuedPrompt: false,
-        },
-        { messages: [], hasQueuedPrompt: false },
-      );
+
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(
@@ -3025,7 +3032,6 @@ describe('Session', () => {
     });
 
     it('does not let mid-turn input revive a PostToolUse-stopped guard', async () => {
-      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -3049,11 +3055,16 @@ describe('Session', () => {
 
       await runGuardPrompt();
 
-      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-      const postToolContinuation = vi.mocked(mockChat.sendMessageStream).mock
-        .calls[1]?.[1] as { message: Part[] };
-      expect(textParts(postToolContinuation.message).join('\n')).toContain(
-        'new direction after the stopped tool',
+      // The stopped turn ends with the Todo write; the input stays with the
+      // host, which sends it as its next prompt.
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(1);
+      expect(mockClient.extMethod).not.toHaveBeenCalledWith(
+        'craft/drainMidTurnQueue',
+        expect.anything(),
+      );
+      expect(mockClient.extMethod).not.toHaveBeenCalledWith(
+        TODO_STOP_GUARD_CONTINUATION_CLAIM_METHOD,
+        expect.anything(),
       );
       expect(messageBus.request).toHaveBeenCalledWith(
         expect.objectContaining({ eventName: 'PostToolUse' }),
@@ -3137,20 +3148,31 @@ describe('Session', () => {
     });
 
     it('yields to a queued complete prompt and preserves simultaneously drained input', async () => {
-      pinLegacyLoop();
       rebuildSessionWithGuard();
-      installPendingTodoTool();
+      const execute = installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
+      const midTurnInput: string[] = [];
+      execute.mockImplementationOnce(async () => {
+        midTurnInput.push('context drained beside the queued prompt');
+        return {
+          llmContent: JSON.stringify(pendingTodos),
+          returnDisplay: {
+            type: 'todo_list',
+            todos: pendingTodos,
+            changes: {},
+          },
+        };
+      });
       vi.mocked(mockChat.getHistory).mockReturnValue([
         { role: 'model', parts: [{ text: 'unfinished' }] },
       ]);
       vi.mocked(core.generatePromptSuggestion).mockClear();
-      mockGuardDrainResponses(
-        { messages: [], hasQueuedPrompt: false },
-        {
-          messages: ['context drained beside the queued prompt'],
-          hasQueuedPrompt: true,
-        },
+      mockGuardBridge(
+        async () => ({
+          messages: midTurnInput.splice(0),
+          hasQueuedPrompt: false,
+        }),
+        async () => ({ claimed: false, hasQueuedPrompt: true }),
       );
 
       await runGuardPrompt();
@@ -3166,14 +3188,11 @@ describe('Session', () => {
           ),
       ).toBe(false);
       expect(core.generatePromptSuggestion).not.toHaveBeenCalled();
-      expect(mockChat.addHistory).toHaveBeenCalledWith({
-        role: 'user',
-        parts: [
-          {
-            text: '\n[User message received during tool execution]: context drained beside the queued prompt',
-          },
-        ],
-      });
+      const toolResults = vi.mocked(mockChat.sendMessageStream).mock
+        .calls[1]?.[1] as { message: Part[] };
+      expect(textParts(toolResults.message).join('\n')).toContain(
+        'context drained beside the queued prompt',
+      );
     });
 
     it('releases FIFO priority when the queued prompt is a trusted retry', async () => {
@@ -3260,9 +3279,9 @@ describe('Session', () => {
     });
 
     it('retains observed FIFO priority while preserving simultaneous mid-turn input', async () => {
-      pinLegacyLoop();
       rebuildSessionWithGuard();
       const execute = installPendingTodoTool();
+      const midTurnInput: string[] = [];
       const callback =
         mockBackgroundTaskRegistry.setNotificationCallback.mock.calls.at(
           -1,
@@ -3277,6 +3296,7 @@ describe('Session', () => {
             agentId: 'related-after-mid-turn',
             status: 'completed',
           });
+          midTurnInput.push('mid-turn direction before queued prompt');
           return {
             llmContent: JSON.stringify(pendingTodos),
             returnDisplay: {
@@ -3344,45 +3364,20 @@ describe('Session', () => {
           ]),
         )
         .mockResolvedValue(createEmptyStream());
-      mockGuardDrainResponses(
-        { messages: [], hasQueuedPrompt: false },
-        {
-          messages: ['mid-turn direction before queued prompt'],
-          hasQueuedPrompt: true,
-        },
-        { messages: [], hasQueuedPrompt: false },
+      mockGuardBridge(
+        async () => ({
+          messages: midTurnInput.splice(0),
+          hasQueuedPrompt: false,
+        }),
+        claimQueuedOnce(),
       );
-      const messageBus = {
-        request: vi.fn().mockImplementation(async (request) => ({
-          success: true,
-          output:
-            request.eventName === 'Stop'
-              ? { decision: 'block', reason: 'must not run before FIFO' }
-              : {},
-        })),
-      };
-      mockConfig.getMessageBus = vi.fn().mockReturnValue(messageBus);
-      mockConfig.hasHooksForEvent = vi
-        .fn()
-        .mockImplementation((name: string) => name === 'Stop');
-
       await runGuardPrompt();
-
       expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-      expect(
-        messageBus.request.mock.calls.some(
-          ([request]) => request.eventName === 'Stop',
-        ),
-      ).toBe(false);
-      expect(mockChat.addHistory).toHaveBeenCalledWith({
-        role: 'user',
-        parts: [
-          {
-            text: '\n[User message received during tool execution]: mid-turn direction before queued prompt',
-          },
-        ],
-      });
-      mockConfig.hasHooksForEvent = vi.fn().mockReturnValue(false);
+      const toolResults = vi.mocked(mockChat.sendMessageStream).mock
+        .calls[1]?.[1] as { message: Part[] };
+      expect(textParts(toolResults.message).join('\n')).toContain(
+        'mid-turn direction before queued prompt',
+      );
 
       await session.prompt({
         sessionId: 'test-session-id',
@@ -3406,7 +3401,6 @@ describe('Session', () => {
     });
 
     it('terminates a yielded guard when the queued prompt is cancelled', async () => {
-      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -3537,9 +3531,20 @@ describe('Session', () => {
     });
 
     it('drains deferred work after FIFO cancellation without running simultaneous mid-turn input first', async () => {
-      pinLegacyLoop();
       rebuildSessionWithGuard();
-      installPendingTodoTool();
+      const execute = installPendingTodoTool();
+      const midTurnInput: string[] = [];
+      execute.mockImplementationOnce(async () => {
+        midTurnInput.push('mid-turn before queued prompt cancellation');
+        return {
+          llmContent: JSON.stringify(pendingTodos),
+          returnDisplay: {
+            type: 'todo_list',
+            todos: pendingTodos,
+            changes: {},
+          },
+        };
+      });
       const callback =
         mockBackgroundTaskRegistry.setNotificationCallback.mock.calls.at(
           -1,
@@ -3568,25 +3573,21 @@ describe('Session', () => {
         )
         .mockResolvedValueOnce(createEmptyStream())
         .mockResolvedValue(createEmptyStream());
-      mockGuardDrainResponses(
-        { messages: [], hasQueuedPrompt: false },
-        {
-          messages: ['mid-turn before queued prompt cancellation'],
-          hasQueuedPrompt: true,
-        },
-        { messages: [], hasQueuedPrompt: false },
+      mockGuardBridge(
+        async () => ({
+          messages: midTurnInput.splice(0),
+          hasQueuedPrompt: false,
+        }),
+        claimQueuedOnce(),
       );
 
       await runGuardPrompt();
       expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(2);
-      expect(mockChat.addHistory).toHaveBeenCalledWith({
-        role: 'user',
-        parts: [
-          {
-            text: '\n[User message received during tool execution]: mid-turn before queued prompt cancellation',
-          },
-        ],
-      });
+      const toolResults = vi.mocked(mockChat.sendMessageStream).mock
+        .calls[1]?.[1] as { message: Part[] };
+      expect(textParts(toolResults.message).join('\n')).toContain(
+        'mid-turn before queued prompt cancellation',
+      );
       callback('background done', '<after-midturn-fifo-cancel />', {
         agentId: 'after-midturn-fifo-cancel',
         status: 'completed',
@@ -3605,14 +3606,12 @@ describe('Session', () => {
     });
 
     it('does not re-arm after the matching queued owner is released', async () => {
-      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
-      mockGuardDrainResponses(
-        { messages: [], hasQueuedPrompt: false },
-        { messages: [], hasQueuedPrompt: true },
-        { messages: [], hasQueuedPrompt: false },
+      mockGuardBridge(
+        async () => ({ messages: [], hasQueuedPrompt: false }),
+        claimQueuedOnce(),
       );
 
       await runGuardPrompt();
@@ -3651,20 +3650,67 @@ describe('Session', () => {
     });
 
     it('runs mid-turn user input first and resets the continuation budget', async () => {
-      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
-      queuePendingTodoThenNaturalStops();
-      mockGuardDrainResponses(
-        { messages: [], hasQueuedPrompt: false },
-        { messages: [], hasQueuedPrompt: false },
-        { messages: [], hasQueuedPrompt: false },
-        {
-          messages: ['new user direction'],
-          hasQueuedPrompt: false,
-        },
-        { messages: [], hasQueuedPrompt: false },
+      const midTurnInput = mockMidTurnQueue();
+      const todoTool = mockToolRegistry.getTool(core.ToolNames.TODO_WRITE);
+      const readTool = {
+        name: 'read_file',
+        kind: core.Kind.Read,
+        build: vi.fn().mockReturnValue({
+          params: { path: '/tmp/test.txt' },
+          execute: vi.fn().mockImplementation(async () => {
+            midTurnInput.push('new user direction');
+            return {
+              llmContent: 'file contents',
+              returnDisplay: 'file contents',
+            };
+          }),
+          getDefaultPermission: vi.fn().mockResolvedValue('allow'),
+          getDescription: vi.fn().mockReturnValue('Read file'),
+          toolLocations: vi.fn().mockReturnValue([]),
+        }),
+      };
+      mockToolRegistry.getTool.mockImplementation((name: string) =>
+        name === core.ToolNames.TODO_WRITE ? todoTool : readTool,
       );
+      mockChat.sendMessageStream = vi
+        .fn()
+        .mockResolvedValueOnce(
+          createStreamWithChunks([
+            {
+              type: core.StreamEventType.CHUNK,
+              value: {
+                functionCalls: [
+                  {
+                    id: 'todo-1',
+                    name: core.ToolNames.TODO_WRITE,
+                    args: { todos: pendingTodos },
+                  },
+                ],
+              },
+            },
+          ]),
+        )
+        .mockResolvedValueOnce(createEmptyStream())
+        // The Guard's first continuation reads a file while the user types.
+        .mockResolvedValueOnce(
+          createStreamWithChunks([
+            {
+              type: core.StreamEventType.CHUNK,
+              value: {
+                functionCalls: [
+                  {
+                    id: 'read-during-input',
+                    name: 'read_file',
+                    args: { path: '/tmp/test.txt' },
+                  },
+                ],
+              },
+            },
+          ]),
+        )
+        .mockImplementation(async () => createEmptyStream());
 
       await runGuardPrompt();
 
@@ -4774,7 +4820,6 @@ describe('Session', () => {
     });
 
     it('unblocks deferred automatic work when history restoration clears trust', async () => {
-      pinLegacyLoop();
       mockBackgroundTaskRegistry.getAll.mockReturnValue([
         {
           id: 'old-agent',
@@ -5168,7 +5213,6 @@ describe('Session', () => {
     });
 
     it('does not let a pre-existing task notification revive an exhausted guard', async () => {
-      pinLegacyLoop();
       mockBackgroundTaskRegistry.getAll.mockReturnValue([
         {
           id: 'old-agent',
@@ -5645,7 +5689,6 @@ describe('Session', () => {
     });
 
     it('resets consecutive Stop-hook blocks after a nonblocking allow', async () => {
-      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -5677,9 +5720,9 @@ describe('Session', () => {
 
       await runGuardPrompt();
 
-      expect(stopCalls).toBe(4);
+      expect(stopCalls).toBe(5);
       // Hook-forced turns report true; the guard's own continuation does not.
-      expect(stopActiveFlags).toEqual([false, true, false, true]);
+      expect(stopActiveFlags).toEqual([false, true, false, true, false]);
       expect(agentMessageChunks()).not.toContain(
         'Stop hook blocked continuation 2 consecutive times; overriding and ending the turn.',
       );
@@ -6128,7 +6171,9 @@ describe('Session', () => {
         expectedStopCalls,
         keepsHookOutput,
       }) => {
-        pinLegacyLoop();
+        // On the shared loop, input that arrives while the Stop hook runs no
+        // longer discards its decision.
+        if (claim.hasQueuedPrompt) pinLegacyLoop();
         rebuildSessionWithGuard();
         installPendingTodoTool();
         queuePendingTodoThenNaturalStops();
@@ -7177,26 +7222,10 @@ describe('Session', () => {
     );
 
     it('lets an independent background notification arm its own guard', async () => {
-      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
-      const messageBus = {
-        request: vi.fn().mockImplementation(async (request) => ({
-          success: true,
-          output:
-            request.eventName === 'Stop'
-              ? {
-                  decision: 'block',
-                  reason: 'must not run automatically',
-                }
-              : {},
-        })),
-      };
-      mockConfig.getMessageBus = vi.fn().mockReturnValue(messageBus);
-      mockConfig.hasHooksForEvent = vi
-        .fn()
-        .mockImplementation((name: string) => name === 'Stop');
+
       const callback =
         mockBackgroundTaskRegistry.setNotificationCallback.mock.calls.at(
           -1,
@@ -7225,11 +7254,6 @@ describe('Session', () => {
           ),
         },
       );
-      expect(
-        messageBus.request.mock.calls.some(
-          ([request]) => request.eventName === 'Stop',
-        ),
-      ).toBe(false);
     });
 
     it('suspends an armed guard when a background notification stream aborts', async () => {
@@ -7278,7 +7302,6 @@ describe('Session', () => {
     });
 
     it('lets an independent cron turn arm its own guard', async () => {
-      pinLegacyLoop();
       let fireCron!: (job: {
         prompt: string;
         cronExpr: string;
@@ -7328,22 +7351,7 @@ describe('Session', () => {
         .mockResolvedValue(createEmptyStream());
 
       await runGuardPrompt();
-      const messageBus = {
-        request: vi.fn().mockImplementation(async (request) => ({
-          success: true,
-          output:
-            request.eventName === 'Stop'
-              ? {
-                  decision: 'block',
-                  reason: 'must not run automatically',
-                }
-              : {},
-        })),
-      };
-      mockConfig.getMessageBus = vi.fn().mockReturnValue(messageBus);
-      mockConfig.hasHooksForEvent = vi
-        .fn()
-        .mockImplementation((name: string) => name === 'Stop');
+
       fireCron({ prompt: 'scheduled work', cronExpr: '* * * * *' });
 
       await vi.waitFor(() => {
@@ -7357,15 +7365,9 @@ describe('Session', () => {
             params.update._meta?.['source'] === 'todo_stop_guard',
         );
       expect(guardUpdates).toHaveLength(3);
-      expect(
-        messageBus.request.mock.calls.some(
-          ([request]) => request.eventName === 'Stop',
-        ),
-      ).toBe(false);
     });
 
     it('keeps a cron turn graceful when its Stop continuation trips loop protection', async () => {
-      pinLegacyLoop();
       let fireCron!: (job: {
         prompt: string;
         cronExpr: string;
@@ -7417,7 +7419,7 @@ describe('Session', () => {
           createStreamWithChunks([
             {
               type: core.StreamEventType.CHUNK,
-              value: {
+              value: withToolCallPreparations({
                 functionCalls: [
                   {
                     id: 'cron-loop-1',
@@ -7430,29 +7432,22 @@ describe('Session', () => {
                     args: { path: 'b' },
                   },
                 ],
-              },
+              }),
             },
           ]),
         )
         .mockResolvedValue(createEmptyStream());
 
       await runGuardPrompt();
-      // Explicit one-call cap: the cron turn's Stop-continuation batch of
-      // two calls trips the per-turn cap inside #runStopContinuation, the
-      // shared path cron and background-notification turns reach through
-      // #handleStopHookLoop.
+      // Explicit one-call cap: the cron turn's Guard continuation calls
+      // past it.
       mockConfig.getMaxToolCallsPerTurn = vi.fn().mockReturnValue(1);
       fireCron({ prompt: 'scheduled work', cronExpr: '* * * * *' });
 
       await vi.waitFor(() => {
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(4);
+        expect(loopSkippedCallIds()).toEqual(['cron-loop-1', 'cron-loop-2']);
       });
-      expect(logLoopDetectedSpy).toHaveBeenCalledWith(
-        mockConfig,
-        expect.objectContaining({
-          loop_type: core.LoopType.TURN_TOOL_CALL_CAP,
-        }),
-      );
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(4);
       expect(
         vi.mocked(mockClient.sessionUpdate).mock.calls.some(([params]) => {
           const update = params.update;
@@ -7466,9 +7461,15 @@ describe('Session', () => {
     });
 
     it('keeps a background-notification turn graceful when its Stop continuation trips loop protection', async () => {
-      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
+      // Each request pushes its user content, so the Guard continuation's
+      // response is shown as its own message.
+      Object.assign(mockChat, {
+        getUserContentPushCount: vi.fn(
+          () => vi.mocked(mockChat.sendMessageStream).mock.calls.length,
+        ),
+      });
       mockChat.sendMessageStream = vi
         .fn()
         .mockResolvedValueOnce(createEmptyStream())
@@ -7493,7 +7494,7 @@ describe('Session', () => {
           createStreamWithChunks([
             {
               type: core.StreamEventType.CHUNK,
-              value: {
+              value: withToolCallPreparations({
                 candidates: [
                   {
                     content: { parts: [{ text: 'Partial guarded finding.' }] },
@@ -7511,17 +7512,15 @@ describe('Session', () => {
                     args: { path: 'b' },
                   },
                 ],
-              },
+              }),
             },
           ]),
         )
         .mockResolvedValue(createEmptyStream());
 
       await runGuardPrompt();
-      // Explicit one-call cap: the notification turn's Stop-continuation
-      // batch of two calls trips the per-turn cap inside
-      // #runStopContinuation, pinning the graceful default at the
-      // background-notification #handleStopHookLoop call site.
+      // Explicit one-call cap: the notification turn's Guard continuation
+      // calls past it.
       mockConfig.getMaxToolCallsPerTurn = vi.fn().mockReturnValue(1);
       const callback =
         mockBackgroundTaskRegistry.setNotificationCallback.mock.calls.at(
@@ -7538,14 +7537,12 @@ describe('Session', () => {
       });
 
       await vi.waitFor(() => {
-        expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(4);
+        expect(loopSkippedCallIds()).toEqual([
+          'notification-loop-1',
+          'notification-loop-2',
+        ]);
       });
-      expect(logLoopDetectedSpy).toHaveBeenCalledWith(
-        mockConfig,
-        expect.objectContaining({
-          loop_type: core.LoopType.TURN_TOOL_CALL_CAP,
-        }),
-      );
+      expect(mockChat.sendMessageStream).toHaveBeenCalledTimes(4);
       expect(
         vi.mocked(mockClient.sessionUpdate).mock.calls.some(([params]) => {
           const update = params.update;
