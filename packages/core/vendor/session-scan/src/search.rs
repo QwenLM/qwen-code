@@ -28,10 +28,10 @@ use crate::platform::{
 // ---------- Subcommand: search-sessions ----------
 
 const SEARCH_READ_BUF_SIZE: usize = 256 * 1024;
-const MAX_SEARCH_LINE_BYTES: usize = 64 * 1024 * 1024;
+pub(crate) const MAX_SEARCH_LINE_BYTES: usize = 64 * 1024 * 1024;
 const PREFILTER_MAX_NEEDLE_BYTES: usize = 64;
 #[cfg(unix)]
-const SEARCH_PARALLEL_FILE_MIN_BYTES: u64 = 8 * 1024 * 1024;
+pub(crate) const SEARCH_PARALLEL_FILE_MIN_BYTES: u64 = 8 * 1024 * 1024;
 #[cfg(unix)]
 const SEARCH_PROBE_BYTES: u64 = 2 * 1024 * 1024;
 #[cfg(unix)]
@@ -84,7 +84,7 @@ fn fold_js_string_into(text: &str, out: &mut String, pending_space: &mut bool) {
     }
 }
 
-fn normalize_search_query(raw: &str) -> String {
+pub(crate) fn normalize_search_query(raw: &str) -> String {
     let mut out = String::with_capacity(raw.len());
     let mut pending_space = false;
     fold_js_string_into(raw, &mut out, &mut pending_space);
@@ -733,7 +733,7 @@ fn tail_may_override_or_glue(tail: &[u8], use_avx2: bool) -> bool {
     tail_may_override_or_glue_swar(tail)
 }
 
-enum QueryPrefilter {
+pub(crate) enum QueryPrefilter {
     None {
         use_avx2: bool,
     },
@@ -748,7 +748,7 @@ enum QueryPrefilter {
 }
 
 impl QueryPrefilter {
-    fn from_folded_query(folded_query: &str) -> Self {
+    pub(crate) fn from_folded_query(folded_query: &str) -> Self {
         #[cfg(target_arch = "x86_64")]
         let use_avx2 = std::is_x86_feature_detected!("avx2");
         #[cfg(not(target_arch = "x86_64"))]
@@ -942,7 +942,7 @@ fn verify_disqualified_tail(b: &[u8], start: usize) -> bool {
 /// Mirrors `recoverObjectsFromLine` in `jsonl-utils.ts`: returns `false` only
 /// when no balanced top-level `{...}` object exists in `b`, guaranteeing that
 /// `jsonl.parseLineTolerant` yields `[]`.
-fn line_has_complete_top_level_object(b: &[u8]) -> bool {
+pub(crate) fn line_has_complete_top_level_object(b: &[u8]) -> bool {
     let mut depth: isize = 0;
     let mut in_string = false;
     let mut escape = false;
@@ -998,7 +998,7 @@ fn line_has_complete_top_level_object(b: &[u8]) -> bool {
 /// or records with `subtype`), which account for ~96% of real transcript bytes.
 /// Returns `true` only when the line cannot yield any searchable `user`/`assistant`
 /// record under `jsonl.parseLineTolerant`.
-fn try_fast_skip_non_searchable(trimmed: &[u8], use_avx2: bool) -> bool {
+pub(crate) fn try_fast_skip_non_searchable(trimmed: &[u8], use_avx2: bool) -> bool {
     if trimmed.len() < 2 || trimmed[0] != b'{' || trimmed[trimmed.len() - 1] != b'}' {
         return false;
     }
@@ -1074,9 +1074,9 @@ fn try_fast_skip_non_searchable(trimmed: &[u8], use_avx2: bool) -> bool {
 }
 
 #[derive(Default)]
-struct SearchRecord {
-    session_id: Option<String>,
-    cwd: Option<String>,
+pub(crate) struct SearchRecord {
+    pub(crate) session_id: Option<String>,
+    pub(crate) cwd: Option<String>,
     rec_type: Option<String>,
     has_subtype: bool,
     system_payload_is_object: bool,
@@ -1086,7 +1086,7 @@ struct SearchRecord {
     text_parts: Vec<(usize, SearchTextValue)>,
 }
 
-enum ParseSearchErr {
+pub(crate) enum ParseSearchErr {
     DepthLimit,
     Malformed,
 }
@@ -1243,7 +1243,7 @@ fn parse_search_message_parts(
     }
 }
 
-fn parse_search_record(line: &[u8]) -> Result<SearchRecord, ParseSearchErr> {
+pub(crate) fn parse_search_record(line: &[u8]) -> Result<SearchRecord, ParseSearchErr> {
     let mut p = JsonParser::new(line);
     let res = (|| -> Result<SearchRecord, ()> {
         p.skip_ws();
@@ -1382,22 +1382,27 @@ fn fold_search_text_value_and_check(
     }
 }
 
-fn search_record_matches(
+/// The text a record contributes to content search, selected exactly once so
+/// the matching fold and the projection fold can never drift apart.
+pub(crate) enum SearchTextSelection<'a> {
+    Display(&'a SearchTextValue),
+    Parts {
+        parts: &'a [(usize, SearchTextValue)],
+        strip_last: bool,
+    },
+}
+
+pub(crate) fn select_search_text(
     rec: &SearchRecord,
-    folded_query: &str,
-    folded_buf: &mut String,
-) -> Result<bool, ()> {
+) -> Result<Option<SearchTextSelection<'_>>, ()> {
     if rec.has_subtype {
-        return Ok(false);
+        return Ok(None);
     }
     let rec_type = match rec.rec_type.as_deref() {
         Some("user") => "user",
         Some("assistant") => "assistant",
-        _ => return Ok(false),
+        _ => return Ok(None),
     };
-
-    folded_buf.clear();
-    let mut pending_space = false;
 
     if rec_type == "user" {
         let has_final_hook_context = if rec.total_parts > 1 {
@@ -1417,46 +1422,118 @@ fn search_record_matches(
             && (rec.system_payload_has_hook_context_str || has_final_hook_context);
         if is_user_prompt_payload {
             if let Some(ref display_text) = rec.system_payload_display_text {
-                if fold_search_text_value_and_check(
-                    display_text,
-                    folded_query,
-                    folded_buf,
-                    &mut pending_space,
-                ) {
-                    return Ok(true);
-                }
-                return Ok(!folded_buf.is_empty() && folded_buf.contains(folded_query));
+                return Ok(Some(SearchTextSelection::Display(display_text)));
             }
         }
         let strip_last = !rec.system_payload_is_object && has_final_hook_context;
-        let parts_slice = if strip_last {
-            &rec.text_parts[..rec.text_parts.len() - 1]
-        } else {
-            &rec.text_parts[..]
-        };
-        for (idx, (_, t)) in parts_slice.iter().enumerate() {
-            if idx > 0 && !folded_buf.is_empty() {
-                pending_space = true;
-            }
-            if fold_search_text_value_and_check(t, folded_query, folded_buf, &mut pending_space) {
-                return Ok(true);
-            }
-        }
+        Ok(Some(SearchTextSelection::Parts {
+            parts: &rec.text_parts,
+            strip_last,
+        }))
     } else {
-        for (idx, (_, t)) in rec.text_parts.iter().enumerate() {
-            if idx > 0 && !folded_buf.is_empty() {
-                pending_space = true;
-            }
-            if fold_search_text_value_and_check(t, folded_query, folded_buf, &mut pending_space) {
+        Ok(Some(SearchTextSelection::Parts {
+            parts: &rec.text_parts,
+            strip_last: false,
+        }))
+    }
+}
+
+fn search_record_matches(
+    rec: &SearchRecord,
+    folded_query: &str,
+    folded_buf: &mut String,
+) -> Result<bool, ()> {
+    let Some(selection) = select_search_text(rec)? else {
+        return Ok(false);
+    };
+
+    folded_buf.clear();
+    let mut pending_space = false;
+
+    match selection {
+        SearchTextSelection::Display(display_text) => {
+            if fold_search_text_value_and_check(
+                display_text,
+                folded_query,
+                folded_buf,
+                &mut pending_space,
+            ) {
                 return Ok(true);
+            }
+            Ok(!folded_buf.is_empty() && folded_buf.contains(folded_query))
+        }
+        SearchTextSelection::Parts { parts, strip_last } => {
+            let parts_slice = if strip_last {
+                &parts[..parts.len() - 1]
+            } else {
+                parts
+            };
+            for (idx, (_, t)) in parts_slice.iter().enumerate() {
+                if idx > 0 && !folded_buf.is_empty() {
+                    pending_space = true;
+                }
+                if fold_search_text_value_and_check(t, folded_query, folded_buf, &mut pending_space)
+                {
+                    return Ok(true);
+                }
+            }
+            Ok(!folded_buf.is_empty() && folded_buf.contains(folded_query))
+        }
+    }
+}
+
+/// Folds the complete searchable text of a record into `out`, reporting whether
+/// any text survived. Same selection and same fold as `search_record_matches`,
+/// minus the per-segment early exits, so the projection is a superset filter:
+/// it can over-report (TypeScript confirms against the raw line) but never
+/// under-report. Lone-surrogate segment boundaries become a space, which cannot
+/// hide a match because the native path only runs for surrogate-free queries.
+pub(crate) fn fold_search_record_text(rec: &SearchRecord, out: &mut String) -> Result<bool, ()> {
+    let Some(selection) = select_search_text(rec)? else {
+        return Ok(false);
+    };
+    out.clear();
+    let mut pending_space = false;
+    match selection {
+        SearchTextSelection::Display(value) => {
+            fold_search_text_value_complete(value, out, &mut pending_space);
+        }
+        SearchTextSelection::Parts { parts, strip_last } => {
+            let parts_slice = if strip_last {
+                &parts[..parts.len() - 1]
+            } else {
+                parts
+            };
+            for (idx, (_, t)) in parts_slice.iter().enumerate() {
+                if idx > 0 && !out.is_empty() {
+                    pending_space = true;
+                }
+                fold_search_text_value_complete(t, out, &mut pending_space);
             }
         }
     }
-
-    Ok(!folded_buf.is_empty() && folded_buf.contains(folded_query))
+    Ok(!out.is_empty())
 }
 
-enum FileSearchResult {
+fn fold_search_text_value_complete(
+    val: &SearchTextValue,
+    out: &mut String,
+    pending_space: &mut bool,
+) {
+    match val {
+        SearchTextValue::Clean(s) => fold_js_string_into(s, out, pending_space),
+        SearchTextValue::Segments(segs) => {
+            for (idx, seg) in segs.iter().enumerate() {
+                if idx > 0 && !out.is_empty() {
+                    *pending_space = true;
+                }
+                fold_js_string_into(seg, out, pending_space);
+            }
+        }
+    }
+}
+
+pub(crate) enum FileSearchResult {
     NoMatch,
     Fallback {
         name: String,
@@ -1483,7 +1560,7 @@ enum RangeScanOutcome {
     },
 }
 
-struct SearchWorkerScratch {
+pub(crate) struct SearchWorkerScratch {
     read_buf: Vec<u8>,
     line_buf: Vec<u8>,
     overlap_tail: Vec<u8>,
@@ -1491,7 +1568,7 @@ struct SearchWorkerScratch {
 }
 
 impl SearchWorkerScratch {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self {
             read_buf: vec![0u8; SEARCH_READ_BUF_SIZE],
             line_buf: Vec::with_capacity(64 * 1024),
@@ -1942,7 +2019,7 @@ fn scan_search_range(
     RangeScanOutcome::NoMatch
 }
 
-fn scan_one_search_file(
+pub(crate) fn scan_one_search_file(
     chats_dir: &Path,
     name: String,
     folded_query: &str,
@@ -2095,10 +2172,290 @@ struct SharedLargeTail {
 }
 
 #[cfg(unix)]
-struct TailChunkTask {
+pub(crate) struct TailChunkTask {
     file_idx: usize,
     chunk_idx: usize,
     tail: Arc<SharedLargeTail>,
+}
+
+#[cfg(unix)]
+pub(crate) enum LargeProbeOutcome {
+    Immediate(FileSearchResult),
+    Tail(Vec<TailChunkTask>),
+}
+
+/// Probes the first `SEARCH_PROBE_BYTES` of a large transcript and either
+/// returns its final result immediately or hands back the `TailChunkTask`s to
+/// fan out across the worker pool. Shared by `search-sessions` and the uncached
+/// raw-scan arm of `search-sessions-text`.
+#[cfg(unix)]
+pub(crate) fn probe_large_search_file(
+    dir: &Path,
+    file_idx: usize,
+    name: String,
+    query: &str,
+    prefilter: &QueryPrefilter,
+    stop: &AtomicBool,
+    scratch: &mut SearchWorkerScratch,
+) -> LargeProbeOutcome {
+    if stop.load(Ordering::Relaxed) {
+        return LargeProbeOutcome::Immediate(FileSearchResult::NoMatch);
+    }
+    let file_path = dir.join(&name);
+    match open_regular_nofollow(&file_path) {
+        SafeOpen::Skip => LargeProbeOutcome::Immediate(FileSearchResult::NoMatch),
+        SafeOpen::Fallback => LargeProbeOutcome::Immediate(FileSearchResult::Fallback { name }),
+        SafeOpen::Opened(mut file, meta) => {
+            let file_size = meta.len();
+            if file_size == 0 {
+                return LargeProbeOutcome::Immediate(FileSearchResult::NoMatch);
+            }
+            if file_size < SEARCH_PARALLEL_FILE_MIN_BYTES {
+                let (dev, ino) = file_dev_ino(&meta);
+                let mut first_sid = None;
+                let mut first_cwd = None;
+                let mut first_found = false;
+                let mut reader = RangeReader::Seq(&mut file);
+                let out = scan_search_range(
+                    &mut reader,
+                    0,
+                    u64::MAX,
+                    u64::MAX,
+                    query,
+                    prefilter,
+                    stop,
+                    None,
+                    &mut first_found,
+                    &mut first_sid,
+                    &mut first_cwd,
+                    scratch,
+                );
+                return LargeProbeOutcome::Immediate(outcome_to_file_result(
+                    out,
+                    name,
+                    first_sid.unwrap_or_default(),
+                    first_cwd.unwrap_or_default(),
+                    file_size,
+                    dev,
+                    ino,
+                ));
+            }
+            let (dev, ino) = file_dev_ino(&meta);
+            let probe_end = SEARCH_PROBE_BYTES.min(file_size);
+            let mut reader = RangeReader::Pread(&file);
+            let mut first_found = false;
+            let mut first_sid = None;
+            let mut first_cwd = None;
+            let probe_out = scan_search_range(
+                &mut reader,
+                0,
+                probe_end,
+                file_size,
+                query,
+                prefilter,
+                stop,
+                None,
+                &mut first_found,
+                &mut first_sid,
+                &mut first_cwd,
+                scratch,
+            );
+            match probe_out {
+                RangeScanOutcome::Match { .. } | RangeScanOutcome::Fallback => {
+                    LargeProbeOutcome::Immediate(outcome_to_file_result(
+                        probe_out,
+                        name,
+                        first_sid.unwrap_or_default(),
+                        first_cwd.unwrap_or_default(),
+                        file_size,
+                        dev,
+                        ino,
+                    ))
+                }
+                RangeScanOutcome::NoMatch => {
+                    let rem = file_size - probe_end;
+                    if rem == 0 || stop.load(Ordering::Relaxed) {
+                        return LargeProbeOutcome::Immediate(FileSearchResult::NoMatch);
+                    }
+                    if first_found {
+                        let num_chunks = ((rem + SEARCH_CHUNK_BYTES - 1) / SEARCH_CHUNK_BYTES)
+                            .max(1) as usize;
+                        let chunk_size =
+                            ((rem + num_chunks as u64 - 1) / num_chunks as u64).max(1);
+                        let tail = Arc::new(SharedLargeTail {
+                            name,
+                            file,
+                            file_size,
+                            dev,
+                            ino,
+                            session_id: first_sid.unwrap_or_default(),
+                            cwd: first_cwd.unwrap_or_default(),
+                            probe_end,
+                            chunk_size,
+                            earliest_hit_chunk: AtomicUsize::new(usize::MAX),
+                            progress_mu: Mutex::new(TailProgress {
+                                results: vec![None; num_chunks],
+                                emitted: false,
+                            }),
+                        });
+                        let tasks = (0..num_chunks)
+                            .map(|chunk_idx| TailChunkTask {
+                                file_idx,
+                                chunk_idx,
+                                tail: Arc::clone(&tail),
+                            })
+                            .collect();
+                        LargeProbeOutcome::Tail(tasks)
+                    } else {
+                        // First 2 MiB contained only blank lines: finish sequentially so the
+                        // first real record header is parsed before chunking.
+                        let mut seq_reader = RangeReader::Pread(&file);
+                        let seq_out = match align_chunk_start_unix(
+                            &file,
+                            probe_end,
+                            file_size,
+                            file_size,
+                            &mut scratch.read_buf,
+                        ) {
+                            Err(_) => RangeScanOutcome::Fallback,
+                            Ok(None) => RangeScanOutcome::NoMatch,
+                            Ok(Some(aligned_start)) => scan_search_range(
+                                &mut seq_reader,
+                                aligned_start,
+                                file_size,
+                                file_size,
+                                query,
+                                prefilter,
+                                stop,
+                                None,
+                                &mut first_found,
+                                &mut first_sid,
+                                &mut first_cwd,
+                                scratch,
+                            ),
+                        };
+                        LargeProbeOutcome::Immediate(outcome_to_file_result(
+                            seq_out,
+                            name,
+                            first_sid.unwrap_or_default(),
+                            first_cwd.unwrap_or_default(),
+                            file_size,
+                            dev,
+                            ino,
+                        ))
+                    }
+                }
+            }
+        }
+    }
+}
+
+/// Runs one `TailChunkTask` and returns `(file_idx, FileSearchResult)` when this
+/// chunk resolves the file. Drops the `Arc<SharedLargeTail>` before returning so
+/// the file descriptor closes immediately once the last chunk finishes.
+#[cfg(unix)]
+pub(crate) fn run_tail_chunk_task(
+    tc: TailChunkTask,
+    query: &str,
+    prefilter: &QueryPrefilter,
+    stop: &AtomicBool,
+    scratch: &mut SearchWorkerScratch,
+) -> Option<(usize, FileSearchResult)> {
+    let TailChunkTask {
+        file_idx,
+        chunk_idx,
+        tail,
+    } = tc;
+    let outcome = if tail.earliest_hit_chunk.load(Ordering::Relaxed) < chunk_idx {
+        RangeScanOutcome::NoMatch
+    } else {
+        let nom_start = tail.probe_end + (chunk_idx as u64) * tail.chunk_size;
+        let nom_end = (tail.probe_end + ((chunk_idx as u64 + 1) * tail.chunk_size))
+            .min(tail.file_size);
+        let out = if nom_start >= tail.file_size {
+            RangeScanOutcome::NoMatch
+        } else {
+            match align_chunk_start_unix(
+                &tail.file,
+                nom_start,
+                nom_end,
+                tail.file_size,
+                &mut scratch.read_buf,
+            ) {
+                Err(_) => RangeScanOutcome::Fallback,
+                Ok(None) => RangeScanOutcome::NoMatch,
+                Ok(Some(aligned_start)) => {
+                    let mut reader = RangeReader::Pread(&tail.file);
+                    let mut first_found = true;
+                    let mut sid = None;
+                    let mut cwd = None;
+                    scan_search_range(
+                        &mut reader,
+                        aligned_start,
+                        nom_end,
+                        tail.file_size,
+                        query,
+                        prefilter,
+                        stop,
+                        Some((&tail.earliest_hit_chunk, chunk_idx)),
+                        &mut first_found,
+                        &mut sid,
+                        &mut cwd,
+                        scratch,
+                    )
+                }
+            }
+        };
+        if !matches!(out, RangeScanOutcome::NoMatch) {
+            tail.earliest_hit_chunk
+                .fetch_min(chunk_idx, Ordering::Relaxed);
+        }
+        out
+    };
+
+    let to_emit = {
+        let mut pg = tail.progress_mu.lock().unwrap();
+        pg.results[chunk_idx] = Some(outcome);
+        if pg.emitted {
+            None
+        } else {
+            let mut resolved: Option<RangeScanOutcome> = None;
+            let mut all_done = true;
+            for slot in &pg.results {
+                match slot {
+                    None => {
+                        all_done = false;
+                        break;
+                    }
+                    Some(RangeScanOutcome::NoMatch) => {}
+                    Some(hit_or_fb) => {
+                        resolved = Some(*hit_or_fb);
+                        break;
+                    }
+                }
+            }
+            if let Some(r_out) = resolved {
+                pg.emitted = true;
+                Some(outcome_to_file_result(
+                    r_out,
+                    tail.name.clone(),
+                    tail.session_id.clone(),
+                    tail.cwd.clone(),
+                    tail.file_size,
+                    tail.dev,
+                    tail.ino,
+                ))
+            } else if all_done {
+                pg.emitted = true;
+                Some(FileSearchResult::NoMatch)
+            } else {
+                None
+            }
+        }
+    };
+
+    drop(tail);
+    to_emit.map(|res| (file_idx, res))
 }
 
 #[cfg(unix)]
@@ -2166,13 +2523,13 @@ fn write_search_result_line(out: &mut impl Write, result: &FileSearchResult) -> 
 /// files whose result is known (including `NoMatch`), which is not the same as
 /// `next_emit`: a large file probed first holds the ordered drain back while
 /// every other file has already finished.
-struct SearchOutState {
-    out: BufWriter<io::Stdout>,
-    next_emit: usize,
-    pending: BTreeMap<usize, FileSearchResult>,
-    scanned: usize,
-    total: usize,
-    last_progress: Instant,
+pub(crate) struct SearchOutState {
+    pub(crate) out: BufWriter<io::Stdout>,
+    pub(crate) next_emit: usize,
+    pub(crate) pending: BTreeMap<usize, FileSearchResult>,
+    pub(crate) scanned: usize,
+    pub(crate) total: usize,
+    pub(crate) last_progress: Instant,
 }
 
 impl SearchOutState {
@@ -2234,7 +2591,7 @@ fn tick_search_progress(
         .tick_progress(stop, write_error);
 }
 
-fn emit_search_file_result(
+pub(crate) fn emit_search_file_result(
     out_state: &Mutex<SearchOutState>,
     stop: &AtomicBool,
     write_error: &Mutex<Option<io::Error>>,
@@ -2270,42 +2627,19 @@ fn emit_search_file_result(
     guard.tick_progress(stop, write_error);
 }
 
-pub(crate) fn cmd_search_sessions(
-    dir: &str,
-    threads: usize,
+/// Enumerates regular session JSONL files under `chats_dir` in mtime-desc,
+/// name-asc order, capped at `max_files.max(1)`. Returns `Ok(None)` when
+/// `chats_dir` does not exist. Shared by `search-sessions`,
+/// `search-sessions-text`, and `build-search-text` so selection never drifts.
+pub(crate) fn enumerate_search_candidates(
+    chats_dir: &Path,
     max_files: usize,
-    query_stdin: bool,
-) -> io::Result<()> {
-    if !query_stdin {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "search-sessions requires --query-stdin",
-        ));
-    }
-
-    let mut raw_query = String::new();
-    io::stdin().read_to_string(&mut raw_query)?;
-    let folded_query = normalize_search_query(&raw_query);
-
-    let chats_dir = PathBuf::from(dir);
-    let read_dir = match fs::read_dir(&chats_dir) {
+) -> io::Result<Option<Vec<(String, f64, u64)>>> {
+    let read_dir = match fs::read_dir(chats_dir) {
         Ok(rd) => rd,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => {
-            let stdout = io::stdout();
-            let mut out = BufWriter::new(stdout.lock());
-            out.write_all(b"{\"version\":1,\"type\":\"header\"}\n{\"type\":\"done\"}\n")?;
-            return out.flush();
-        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
     };
-
-    if folded_query.is_empty() {
-        let stdout = io::stdout();
-        let mut out = BufWriter::new(stdout.lock());
-        out.write_all(b"{\"version\":1,\"type\":\"header\"}\n{\"type\":\"done\"}\n")?;
-        return out.flush();
-    }
-
     let mut candidates: Vec<(String, f64, u64)> = Vec::new();
     for entry in read_dir {
         let Ok(entry) = entry else { continue };
@@ -2326,11 +2660,44 @@ pub(crate) fn cmd_search_sessions(
         };
         candidates.push((name, system_time_to_ms(modified), lmeta.len()));
     }
-
     candidates.sort_by(|a, b| b.1.total_cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
     let limit = max_files.max(1);
     if candidates.len() > limit {
         candidates.truncate(limit);
+    }
+    Ok(Some(candidates))
+}
+
+pub(crate) fn cmd_search_sessions(
+    dir: &str,
+    threads: usize,
+    max_files: usize,
+    query_stdin: bool,
+) -> io::Result<()> {
+    if !query_stdin {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "search-sessions requires --query-stdin",
+        ));
+    }
+
+    let mut raw_query = String::new();
+    io::stdin().read_to_string(&mut raw_query)?;
+    let folded_query = normalize_search_query(&raw_query);
+
+    let chats_dir = PathBuf::from(dir);
+    let Some(candidates) = enumerate_search_candidates(&chats_dir, max_files)? else {
+        let stdout = io::stdout();
+        let mut out = BufWriter::new(stdout.lock());
+        out.write_all(b"{\"version\":1,\"type\":\"header\"}\n{\"type\":\"done\"}\n")?;
+        return out.flush();
+    };
+
+    if folded_query.is_empty() {
+        let stdout = io::stdout();
+        let mut out = BufWriter::new(stdout.lock());
+        out.write_all(b"{\"version\":1,\"type\":\"header\"}\n{\"type\":\"done\"}\n")?;
+        return out.flush();
     }
 
     let total = candidates.len();
@@ -2453,209 +2820,37 @@ pub(crate) fn cmd_search_sessions(
                             }
                             DequeuedTask::LargeProbe(file_idx) => {
                                 let name = candidates_ref[file_idx].0.clone();
-                                let mut immediate_res: Option<FileSearchResult> = None;
-                                let mut tail_to_spawn: Option<(Arc<SharedLargeTail>, usize)> = None;
-
-                                if !stop_ref.load(Ordering::Relaxed) {
-                                    let file_path = dir_ref.join(&name);
-                                    match open_regular_nofollow(&file_path) {
-                                        SafeOpen::Skip => {
-                                            immediate_res = Some(FileSearchResult::NoMatch);
+                                let outcome = probe_large_search_file(
+                                    dir_ref,
+                                    file_idx,
+                                    name,
+                                    query_ref,
+                                    prefilter_ref,
+                                    stop_ref,
+                                    &mut scratch,
+                                );
+                                let immediate_res = match outcome {
+                                    LargeProbeOutcome::Immediate(res) => {
+                                        let mut q = queue_mu_ref.lock().unwrap();
+                                        q.active_probes -= 1;
+                                        if q.active_probes == 0
+                                            && q.next_file >= total
+                                            && q.continuations.is_empty()
+                                        {
+                                            queue_cv_ref.notify_all();
                                         }
-                                        SafeOpen::Fallback => {
-                                            immediate_res =
-                                                Some(FileSearchResult::Fallback { name });
-                                        }
-                                        SafeOpen::Opened(mut file, meta) => {
-                                            let file_size = meta.len();
-                                            if file_size == 0 {
-                                                immediate_res = Some(FileSearchResult::NoMatch);
-                                            } else if file_size < SEARCH_PARALLEL_FILE_MIN_BYTES {
-                                                let (dev, ino) = file_dev_ino(&meta);
-                                                let mut first_sid = None;
-                                                let mut first_cwd = None;
-                                                let mut first_found = false;
-                                                let mut reader = RangeReader::Seq(&mut file);
-                                                let out = scan_search_range(
-                                                    &mut reader,
-                                                    0,
-                                                    u64::MAX,
-                                                    u64::MAX,
-                                                    query_ref,
-                                                    prefilter_ref,
-                                                    stop_ref,
-                                                    None,
-                                                    &mut first_found,
-                                                    &mut first_sid,
-                                                    &mut first_cwd,
-                                                    &mut scratch,
-                                                );
-                                                immediate_res = Some(outcome_to_file_result(
-                                                    out,
-                                                    name,
-                                                    first_sid.unwrap_or_default(),
-                                                    first_cwd.unwrap_or_default(),
-                                                    file_size,
-                                                    dev,
-                                                    ino,
-                                                ));
-                                            } else {
-                                                let (dev, ino) = file_dev_ino(&meta);
-                                                let probe_end = SEARCH_PROBE_BYTES.min(file_size);
-                                                let mut reader = RangeReader::Pread(&file);
-                                                let mut first_found = false;
-                                                let mut first_sid = None;
-                                                let mut first_cwd = None;
-                                                let probe_out = scan_search_range(
-                                                    &mut reader,
-                                                    0,
-                                                    probe_end,
-                                                    file_size,
-                                                    query_ref,
-                                                    prefilter_ref,
-                                                    stop_ref,
-                                                    None,
-                                                    &mut first_found,
-                                                    &mut first_sid,
-                                                    &mut first_cwd,
-                                                    &mut scratch,
-                                                );
-                                                match probe_out {
-                                                    RangeScanOutcome::Match { .. }
-                                                    | RangeScanOutcome::Fallback => {
-                                                        immediate_res =
-                                                            Some(outcome_to_file_result(
-                                                                probe_out,
-                                                                name,
-                                                                first_sid.unwrap_or_default(),
-                                                                first_cwd.unwrap_or_default(),
-                                                                file_size,
-                                                                dev,
-                                                                ino,
-                                                            ));
-                                                    }
-                                                    RangeScanOutcome::NoMatch => {
-                                                        let rem = file_size - probe_end;
-                                                        if rem == 0
-                                                            || stop_ref.load(Ordering::Relaxed)
-                                                        {
-                                                            immediate_res =
-                                                                Some(FileSearchResult::NoMatch);
-                                                        } else if first_found {
-                                                            let num_chunks = ((rem
-                                                                + SEARCH_CHUNK_BYTES
-                                                                - 1)
-                                                                / SEARCH_CHUNK_BYTES)
-                                                                .max(1)
-                                                                as usize;
-                                                            let chunk_size = ((rem
-                                                                + num_chunks as u64
-                                                                - 1)
-                                                                / num_chunks as u64)
-                                                                .max(1);
-                                                            let tail = Arc::new(SharedLargeTail {
-                                                                name,
-                                                                file,
-                                                                file_size,
-                                                                dev,
-                                                                ino,
-                                                                session_id: first_sid
-                                                                    .unwrap_or_default(),
-                                                                cwd: first_cwd.unwrap_or_default(),
-                                                                probe_end,
-                                                                chunk_size,
-                                                                earliest_hit_chunk:
-                                                                    AtomicUsize::new(usize::MAX),
-                                                                progress_mu: Mutex::new(
-                                                                    TailProgress {
-                                                                        results: vec![
-                                                                            None;
-                                                                            num_chunks
-                                                                        ],
-                                                                        emitted: false,
-                                                                    },
-                                                                ),
-                                                            });
-                                                            tail_to_spawn =
-                                                                Some((tail, num_chunks));
-                                                        } else {
-                                                            // First 2 MiB contained only blank
-                                                            // lines: finish sequentially so the
-                                                            // first real record header is parsed
-                                                            // before chunking.
-                                                            let mut seq_reader =
-                                                                RangeReader::Pread(&file);
-                                                            let seq_out =
-                                                                match align_chunk_start_unix(
-                                                                    &file,
-                                                                    probe_end,
-                                                                    file_size,
-                                                                    file_size,
-                                                                    &mut scratch.read_buf,
-                                                                ) {
-                                                                    Err(_) => {
-                                                                        RangeScanOutcome::Fallback
-                                                                    }
-                                                                    Ok(None) => {
-                                                                        RangeScanOutcome::NoMatch
-                                                                    }
-                                                                    Ok(Some(aligned_start)) => {
-                                                                        scan_search_range(
-                                                                            &mut seq_reader,
-                                                                            aligned_start,
-                                                                            file_size,
-                                                                            file_size,
-                                                                            query_ref,
-                                                                            prefilter_ref,
-                                                                            stop_ref,
-                                                                            None,
-                                                                            &mut first_found,
-                                                                            &mut first_sid,
-                                                                            &mut first_cwd,
-                                                                            &mut scratch,
-                                                                        )
-                                                                    }
-                                                                };
-                                                            immediate_res =
-                                                                Some(outcome_to_file_result(
-                                                                    seq_out,
-                                                                    name,
-                                                                    first_sid.unwrap_or_default(),
-                                                                    first_cwd.unwrap_or_default(),
-                                                                    file_size,
-                                                                    dev,
-                                                                    ino,
-                                                                ));
-                                                        }
-                                                    }
-                                                }
-                                            }
-                                        }
+                                        Some(res)
                                     }
-                                }
-
-                                // Always decrement active_probes and wake waiters if continuations
-                                // were added or no more work remains.
-                                {
-                                    let mut q = queue_mu_ref.lock().unwrap();
-                                    q.active_probes -= 1;
-                                    if let Some((tail, num_chunks)) = tail_to_spawn {
-                                        for chunk_idx in 0..num_chunks {
-                                            q.continuations.push(TailChunkTask {
-                                                file_idx,
-                                                chunk_idx,
-                                                tail: Arc::clone(&tail),
-                                            });
+                                    LargeProbeOutcome::Tail(tasks) => {
+                                        let mut q = queue_mu_ref.lock().unwrap();
+                                        q.active_probes -= 1;
+                                        for tc in tasks {
+                                            q.continuations.push(tc);
                                         }
                                         queue_cv_ref.notify_all();
-                                    } else if q.active_probes == 0
-                                        && q.next_file >= total
-                                        && q.continuations.is_empty()
-                                    {
-                                        queue_cv_ref.notify_all();
+                                        None
                                     }
-                                }
-
+                                };
                                 if let Some(res) = immediate_res {
                                     emit_search_file_result(
                                         out_ref, stop_ref, err_ref, file_idx, res,
@@ -2663,107 +2858,13 @@ pub(crate) fn cmd_search_sessions(
                                 }
                             }
                             DequeuedTask::TailChunk(tc) => {
-                                let TailChunkTask {
-                                    file_idx,
-                                    chunk_idx,
-                                    tail,
-                                } = tc;
-                                let outcome = if tail.earliest_hit_chunk.load(Ordering::Relaxed)
-                                    < chunk_idx
-                                {
-                                    RangeScanOutcome::NoMatch
-                                } else {
-                                    let nom_start =
-                                        tail.probe_end + (chunk_idx as u64) * tail.chunk_size;
-                                    let nom_end = (tail.probe_end
-                                        + ((chunk_idx as u64 + 1) * tail.chunk_size))
-                                        .min(tail.file_size);
-                                    let out = if nom_start >= tail.file_size {
-                                        RangeScanOutcome::NoMatch
-                                    } else {
-                                        match align_chunk_start_unix(
-                                            &tail.file,
-                                            nom_start,
-                                            nom_end,
-                                            tail.file_size,
-                                            &mut scratch.read_buf,
-                                        ) {
-                                            Err(_) => RangeScanOutcome::Fallback,
-                                            Ok(None) => RangeScanOutcome::NoMatch,
-                                            Ok(Some(aligned_start)) => {
-                                                let mut reader = RangeReader::Pread(&tail.file);
-                                                let mut first_found = true;
-                                                let mut sid = None;
-                                                let mut cwd = None;
-                                                scan_search_range(
-                                                    &mut reader,
-                                                    aligned_start,
-                                                    nom_end,
-                                                    tail.file_size,
-                                                    query_ref,
-                                                    prefilter_ref,
-                                                    stop_ref,
-                                                    Some((&tail.earliest_hit_chunk, chunk_idx)),
-                                                    &mut first_found,
-                                                    &mut sid,
-                                                    &mut cwd,
-                                                    &mut scratch,
-                                                )
-                                            }
-                                        }
-                                    };
-                                    if !matches!(out, RangeScanOutcome::NoMatch) {
-                                        tail.earliest_hit_chunk
-                                            .fetch_min(chunk_idx, Ordering::Relaxed);
-                                    }
-                                    out
-                                };
-
-                                let to_emit = {
-                                    let mut pg = tail.progress_mu.lock().unwrap();
-                                    pg.results[chunk_idx] = Some(outcome);
-                                    if pg.emitted {
-                                        None
-                                    } else {
-                                        let mut resolved: Option<RangeScanOutcome> = None;
-                                        let mut all_done = true;
-                                        for slot in &pg.results {
-                                            match slot {
-                                                None => {
-                                                    all_done = false;
-                                                    break;
-                                                }
-                                                Some(RangeScanOutcome::NoMatch) => {}
-                                                Some(hit_or_fb) => {
-                                                    resolved = Some(*hit_or_fb);
-                                                    break;
-                                                }
-                                            }
-                                        }
-                                        if let Some(r_out) = resolved {
-                                            pg.emitted = true;
-                                            Some(outcome_to_file_result(
-                                                r_out,
-                                                tail.name.clone(),
-                                                tail.session_id.clone(),
-                                                tail.cwd.clone(),
-                                                tail.file_size,
-                                                tail.dev,
-                                                tail.ino,
-                                            ))
-                                        } else if all_done {
-                                            pg.emitted = true;
-                                            Some(FileSearchResult::NoMatch)
-                                        } else {
-                                            None
-                                        }
-                                    }
-                                };
-
-                                // Drop Arc<SharedLargeTail> before emitting so the File fd
-                                // closes immediately once the last chunk finishes.
-                                drop(tail);
-                                if let Some(res) = to_emit {
+                                if let Some((file_idx, res)) = run_tail_chunk_task(
+                                    tc,
+                                    query_ref,
+                                    prefilter_ref,
+                                    stop_ref,
+                                    &mut scratch,
+                                ) {
                                     emit_search_file_result(
                                         out_ref, stop_ref, err_ref, file_idx, res,
                                     );
@@ -3222,5 +3323,96 @@ mod tests {
                 "partition mismatch at chunk_size={chunk_size}"
             );
         }
+    }
+
+    /// The projection fold must be a superset of the matching fold: anything
+    /// `search_record_matches` reports has to survive in the cached text, or a
+    /// warm search would silently lose hits the raw scan finds.
+    #[test]
+    fn projection_fold_never_loses_a_match_the_raw_fold_reports() {
+        let sid = "11111111-1111-4111-8111-111111111111";
+        let user = |payload: &str| {
+            format!(
+                "{{\"sessionId\":\"{sid}\",\"cwd\":\"/p\",\"type\":\"user\",{payload}}}"
+            )
+        };
+        let assistant = |payload: &str| {
+            format!(
+                "{{\"sessionId\":\"{sid}\",\"cwd\":\"/p\",\"type\":\"assistant\",{payload}}}"
+            )
+        };
+        let parts = |texts: &[&str]| {
+            let inner: Vec<String> = texts
+                .iter()
+                .map(|t| format!("{{\"text\":\"{t}\"}}"))
+                .collect();
+            format!("\"message\":{{\"role\":\"user\",\"parts\":[{}]}}", inner.join(","))
+        };
+        let hook = "<qwen:user-prompt-submit-context>\\nhook body\\n</qwen:user-prompt-submit-context>";
+        let corpus = vec![
+            user(&parts(&["hello world"])),
+            user(&parts(&["  a  b  ", "c\\td"])),
+            user(&parts(&["中文搜索", "ΣΤΟς"])),
+            user(&parts(&["first", hook])),
+            user(&format!(
+                "{} ,\"systemPayload\":{{\"hookContext\":\"x\",\"displayText\":\"shown \\u4e2d\\u6587\"}}",
+                parts(&["hidden"])
+            )),
+            user(&format!(
+                "{} ,\"systemPayload\":{{\"displayText\":\"\"}}",
+                parts(&["fallback text"])
+            )),
+            user(&parts(&["quote \\\" inside", "back\\\\slash"])),
+            user(&parts(&["lone \\ud800 surrogate", "tail \\udfff end"])),
+            user(&parts(&["İstanbul", "Kelvin \\u212a"])),
+            assistant(&parts(&["assistant reply", "second part"])),
+            assistant(&parts(&["", "only second"])),
+            format!("{{\"sessionId\":\"{sid}\",\"cwd\":\"/p\",\"type\":\"user\",\"subtype\":\"x\",{}}}", parts(&["sub"])),
+            format!("{{\"sessionId\":\"{sid}\",\"cwd\":\"/p\",\"type\":\"tool_result\",{}}}", parts(&["tool"])),
+        ];
+        let queries = [
+            "hello", "world", "a b", "b c", "c d", "中文搜索", "στος", "σ", "first",
+            "hook body", "shown 中文", "hidden", "fallback text", "quote \" inside",
+            "back\\slash", "surrogate", "tail", "istanbul", "kelvin k", "assistant reply",
+            "reply second", "second part", "only second", "sub", "tool", "zzz-absent",
+        ];
+        let mut checked = 0usize;
+        let mut matched = 0usize;
+        let mut hitting_queries = std::collections::BTreeSet::new();
+        for line in &corpus {
+            let rec = parse_search_record(line.as_bytes())
+                .ok()
+                .expect("fixture parses");
+            for raw_query in queries {
+                let folded_query = normalize_search_query(raw_query);
+                if folded_query.is_empty() {
+                    continue;
+                }
+                let mut buf = String::new();
+                let raw_hit =
+                    search_record_matches(&rec, &folded_query, &mut buf).expect("fold ok");
+                let mut projected = String::new();
+                let has_text =
+                    fold_search_record_text(&rec, &mut projected).expect("projection fold ok");
+                checked += 1;
+                if raw_hit {
+                    matched += 1;
+                    hitting_queries.insert(raw_query);
+                    assert!(
+                        has_text && projected.contains(&folded_query),
+                        "projection lost a match: query={raw_query:?} line={line} projected={projected:?}"
+                    );
+                }
+            }
+        }
+        // Guard against a vacuous pass: the corpus must actually produce hits,
+        // span diverse query shapes, and exercise the inter-part separator.
+        assert!(checked >= 300, "checked={checked}");
+        assert!(matched >= 17, "matched={matched}");
+        assert!(hitting_queries.len() >= 14, "queries={hitting_queries:?}");
+        assert!(
+            hitting_queries.contains("b c") && hitting_queries.contains("reply second"),
+            "cross-part queries must hit: {hitting_queries:?}"
+        );
     }
 }

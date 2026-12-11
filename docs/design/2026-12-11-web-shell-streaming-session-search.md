@@ -87,6 +87,17 @@ older binary simply sees no progress and behaves as before.
   types moved into `session-search-scanner.ts` and are
   re-exported from `sessionService.ts`, which keeps that file under its
   size-ratchet ceiling.
+- Merging the projection-cache work (#19908) added a third native arm. All three
+  arms — projection cache, legacy-helper fallback, and plain raw scan — forward
+  the same `threads` / `onProgress` / `onHit`, so a warm cache does not silently
+  lose progress visibility or bounded disk parallelism; a suite in
+  `session-search-text-cache.test.ts` pins that, and the Rust text-search path
+  shares `SearchOutState` so it emits the same throttled heartbeat. `truncated`
+  stays keyed on the raw-scan budget rather than the candidate cap: cache hits
+  consume no raw slot, so a fully warm cache can make the flag over-report, while
+  a cold cache that exhausts its raw slots must never hide the cap. The helper
+  reports no coverage count, so the conservative bound is the only one that
+  cannot under-report.
 
 ### Daemon: one streaming route, per-workspace authorization
 

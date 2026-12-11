@@ -26,6 +26,12 @@ import {
   type SessionContentSearchOptions,
   type SessionContentSearchResult,
 } from './session-search-scanner.js';
+export type {
+  SessionContentSearchHit,
+  SessionContentSearchOptions,
+  SessionContentSearchProgress,
+  SessionContentSearchResult,
+} from './session-search-scanner.js';
 import {
   ARTIFACT_LIBRARY_MAX_RETAINED_ESTIMATE_BYTES,
   getArtifactLibraryRetainedRecordsHookForTest,
@@ -585,13 +591,6 @@ const PROMPT_LEDGER_SUFFIX = '.ledger.jsonl';
 const PROMPT_LEDGER_FILE_PATTERN = /^[0-9a-fA-F-]{32,36}\.ledger\.jsonl$/;
 /** Maximum number of lines to scan when looking for the first prompt text. */
 const MAX_PROMPT_SCAN_LINES = 10;
-
-export type {
-  SessionContentSearchHit,
-  SessionContentSearchOptions,
-  SessionContentSearchProgress,
-  SessionContentSearchResult,
-} from './session-search-scanner.js';
 
 /**
  * Maximum bytes to read from head/tail of a session file.
@@ -2925,6 +2924,7 @@ export class SessionService {
       searchOptions: options,
       belongsToProject: (sessionId, cwd, signal) =>
         this.sessionBelongsToCurrentProject(sessionId, cwd, signal),
+      runtimeBaseDir: this.storage.getRuntimeBaseDir(),
     });
   }
 

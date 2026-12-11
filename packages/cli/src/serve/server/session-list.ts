@@ -3156,6 +3156,8 @@ export async function searchWorkspaceSessionsForResponse(
       ...(readOptions.signal ? { signal: readOptions.signal } : {}),
       ...(options.threads !== undefined ? { threads: options.threads } : {}),
       ...(options.onProgress ? { onProgress: options.onProgress } : {}),
+      allowSidecarWrite:
+        readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false,
     });
     const hits = search.hits;
     const bySessionId = new Map<string, BridgeSessionSummary>();

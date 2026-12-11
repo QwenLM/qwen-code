@@ -70,6 +70,13 @@
   匹配软链数超过 `maxFiles` 时会多报，而 JS 侧此时不报。搜索类型移入
   `session-search-scanner.ts` 并由 `sessionService.ts` 再导出，使后者保持在其
   行数棘轮上限之下。
+- 合入投影缓存工作（#19908）后新增了第三条 native 臂。三条臂——投影缓存、旧
+  helper 回退、纯原始扫描——都转发同一组 `threads` / `onProgress` / `onHit`，
+  因此暖缓存不会静默丢掉进度可见性与有界磁盘并行；`session-search-text-cache.test.ts`
+  里有一条用例钉住这点，Rust 的文本搜索路径也共用 `SearchOutState`，从而发出同样
+  的节流心跳。`truncated` 仍键于**原始扫描预算**而非候选上限：缓存命中不消耗原始
+  槽位，所以完全暖的缓存可能让该标志多报，而冷缓存耗尽原始槽位时绝不能隐瞒上限。
+  helper 不报告覆盖计数，因此保守上界是唯一不会漏报的口径。
 
 ### Daemon：一条流式路由，逐工作区鉴权
 
