@@ -27,13 +27,20 @@ import type { TeamFile } from './types.js';
 
 /**
  * Writes a minimal JSON-RPC stdio MCP server that advertises one tool and
- * exits cleanly when stdin closes.
+ * exits cleanly when stdin closes. `reply` is the `tools/call` result text, or
+ * the JSON-RPC error to reject that call with.
  */
 async function writeStubMcpServer(
   filePath: string,
   toolName: string,
-  replyText: string,
+  reply: string | { code: number; message: string },
 ): Promise<void> {
+  const callReply =
+    typeof reply === 'string'
+      ? `result: {
+        content: [{ type: 'text', text: ${JSON.stringify(reply)} }],
+      },`
+      : `error: ${JSON.stringify(reply)},`;
   const script = `
 const readline = require('node:readline');
 const rl = readline.createInterface({ input: process.stdin });
@@ -71,9 +78,7 @@ rl.on('line', (line) => {
     send({
       jsonrpc: '2.0',
       id: req.id,
-      result: {
-        content: [{ type: 'text', text: ${JSON.stringify(replyText)} }],
-      },
+      ${callReply}
     });
   } else {
     send({
@@ -463,5 +468,47 @@ describe('TeamManager per-agent mcpServers (#18795)', () => {
     const roTools = capturedLlmToolNames[0]!;
     expect(roTools.filter((n) => n.startsWith('mcp__'))).toEqual([]);
     await expect(fs.access(markerFile)).rejects.toThrow();
+  }, 30_000);
+
+  it('gives the model the server error, not a reconnect, when a per-agent server rejects the call', async () => {
+    // A per-agent client never publishes into the process-global, name-keyed
+    // status map, whose "never seen" DISCONNECTED default made an ordinary
+    // `-32602` look like a dead transport: the server was reconnected and the
+    // model lost the real error.
+    const rejectingServerScript = path.join(tmpDir, 'rejecting-mcp.cjs');
+    await writeStubMcpServer(rejectingServerScript, 'probe_ping', {
+      code: -32602,
+      message: 'Invalid params',
+    });
+
+    await writeAgentDefinition(
+      'worker-rejecting',
+      [
+        'name: worker-rejecting',
+        'description: worker whose per-agent server rejects calls',
+        'mcpServers:',
+        '  probe:',
+        `    command: ${JSON.stringify(process.execPath)}`,
+        `    args: [${JSON.stringify(rejectingServerScript)}]`,
+        '    trust: true',
+        'tools:',
+        '  - mcp__probe__probe_ping',
+      ].join('\n'),
+    );
+
+    invokeToolOnFirstCall = 'mcp__probe__probe_ping';
+    await teamManager.spawnTeammate({
+      name: 'rejecting',
+      agentType: 'worker-rejecting',
+      prompt: 'Call probe_ping.',
+      cwd: projectDir,
+    });
+    await waitForCapturedCalls(2);
+
+    expect(capturedToolResponses).toHaveLength(1);
+    expect(capturedToolResponses[0]).toContain('Invalid params');
+    expect(capturedToolResponses[0]).not.toContain(
+      'may have completed before the connection failed',
+    );
   }, 30_000);
 });

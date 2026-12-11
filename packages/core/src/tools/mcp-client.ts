@@ -921,16 +921,6 @@ export class McpClient {
   }
 
   /**
-   * The status this client's tools must read instead of the process-global
-   * map, or `undefined` when that map is authoritative. An agent-scoped
-   * client never publishes there, so the map's "never seen" DISCONNECTED
-   * default would turn every ordinary tool error into a reconnect.
-   */
-  get toolFacingStatus(): MCPServerStatus | undefined {
-    return this.publishesMcpStatus ? undefined : this.status;
-  }
-
-  /**
    * The OS pid of the spawned MCP child process, if this is a stdio
    * transport and the child is currently alive. Returns `undefined`
    * for remote transports (sse / http / websocket) and for stdio

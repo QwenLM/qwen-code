@@ -274,8 +274,6 @@ export interface McpDirectClient {
     params: { uri: string },
     options?: { timeout?: number; signal?: AbortSignal },
   ): Promise<McpReadResourceResult>;
-  /** See `McpClient.toolFacingStatus`. */
-  readonly toolFacingStatus?: MCPServerStatus;
 }
 
 /** The result shape returned by MCP SDK Client.callTool(). */
@@ -592,9 +590,13 @@ class DiscoveredMCPToolInvocation extends BaseToolInvocation<
       return false;
     }
 
-    const status =
-      this.mcpClient?.toolFacingStatus ?? getMCPServerStatus(this.serverName);
-    if (status === MCPServerStatus.DISCONNECTED) {
+    // An agent-scoped registry's clients never publish into the process-global
+    // map, whose "never seen" DISCONNECTED default would otherwise turn every
+    // ordinary tool error on a teammate-only server into a reconnect.
+    if (
+      this.cliConfig?.getToolRegistry().mcpStatusIsolated !== true &&
+      getMCPServerStatus(this.serverName) === MCPServerStatus.DISCONNECTED
+    ) {
       return true;
     }
 
