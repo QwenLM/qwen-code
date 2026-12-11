@@ -171,6 +171,7 @@ export function makeState(
   settings: DaemonSettingDescriptor[],
   setValue: SettingsMessageSettingsState['setValue'],
   setup?: UseLiveVoiceSetupResult,
+  unsetValue?: SettingsMessageSettingsState['unsetValue'],
 ): SettingsMessageSettingsState {
   const status: DaemonWorkspaceSettingsStatus = { v: 1, settings };
   return {
@@ -180,6 +181,7 @@ export function makeState(
     error: undefined,
     reload: vi.fn(async () => status),
     setValue,
+    ...(unsetValue ? { unsetValue } : {}),
     ...(setup ? { liveSetup: setup } : {}),
   };
 }
@@ -240,13 +242,14 @@ export function renderPanel(
     workspaceDirectoriesSection: ReactNode;
     desktopConversationsSection: ReactNode;
     workspaceSettingsWritable: boolean;
+    embedded: boolean;
   }> = {},
 ): HTMLElement {
   return render(
     <I18nProvider language="en">
       <SettingsMessage
         settingsState={state}
-        embedded
+        embedded={overrides.embedded ?? true}
         initialCategory={overrides.initialCategory}
         initialScope={overrides.initialScope}
         onNavigationChange={overrides.onNavigationChange}
