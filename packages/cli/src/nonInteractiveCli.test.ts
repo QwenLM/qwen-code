@@ -78,6 +78,10 @@ import * as path from 'node:path';
 import type { LoadedSettings } from './config/settings.js';
 import { StreamJsonOutputAdapter } from './nonInteractive/io/StreamJsonOutputAdapter.js';
 import { ModSession } from './services/mod-session.js';
+import {
+  STREAMING_DISPATCH_GATE_ROWS,
+  probeStreamingDispatchGate,
+} from './nonInteractiveCli.streaming-dispatch.fixture.js';
 import type { ControlService } from './nonInteractive/control/ControlService.js';
 import {
   CommandKind,
@@ -8669,131 +8673,29 @@ describe('runNonInteractive', () => {
       },
     );
 
-    it.each([
-      {
-        label:
-          'enables streaming dispatch when budget is unlimited (-1) and no Mod tool hooks are active',
-        maxToolCalls: -1,
-        hasModToolHooks: false,
-        expectStreamingEvent: true,
-      },
-      {
-        label: 'disables streaming dispatch when finite budget is 0',
-        maxToolCalls: 0,
-        hasModToolHooks: false,
-        expectStreamingEvent: false,
-      },
-      {
-        label: 'disables streaming dispatch when finite budget is positive (2)',
-        maxToolCalls: 2,
-        hasModToolHooks: false,
-        expectStreamingEvent: false,
-      },
-      {
-        label: 'disables streaming dispatch when Mod tool hooks are active',
-        maxToolCalls: -1,
-        hasModToolHooks: true,
-        expectStreamingEvent: false,
-      },
-    ])(
+    it.each(STREAMING_DISPATCH_GATE_ROWS)(
       '$label',
       async ({ maxToolCalls, hasModToolHooks, expectStreamingEvent }) => {
         setupMetricsMock();
-        vi.mocked(mockConfig.getMaxToolCalls).mockReturnValue(maxToolCalls);
-        Object.assign(mockConfig, {
-          isEventBusAgentLoopEnabled: vi.fn(() => true),
-          isStreamingToolDispatchEnabled: vi.fn(() => true),
-          getSessionExecutionEngine: vi.fn(() => undefined),
-        });
-        // Production awaits `initialize` before it reads the gate and calls
-        // `flushLogs` / `flushOutput` on the way out, so a partial mock would
-        // abort the run before the gate and make this row vacuously pass.
-        const modSession = hasModToolHooks
-          ? ({
-              hasToolHooks: true,
-              initialize: vi.fn().mockResolvedValue(undefined),
-              flushLogs: vi.fn(),
-              flushOutput: vi.fn().mockResolvedValue(undefined),
-              discardSubmittedPrompts: vi.fn(),
-              notePersonPrompt: vi.fn(),
-              submitPrompt: vi.fn(() => ({ text: '', context: undefined })),
-              hasSubmittedPrompts: vi.fn(() => false),
-              takeSubmittedPrompt: vi.fn(() => undefined),
-              syncSession: vi.fn().mockResolvedValue(undefined),
-              toolCall: vi.fn(),
-              startTurn: vi.fn(() => ({
-                onText: vi.fn(),
-                onToolStart: vi.fn(),
-                onToolEnd: vi.fn(),
-                finish: vi.fn(),
-              })),
-            } as unknown as ModSession)
-          : undefined;
-        const publishSpy = vi.spyOn(LoopEventBus.prototype, 'publish');
-        mockLlmClient.sendMessageStream
-          .mockReturnValueOnce(
-            createStreamFromEvents([
-              {
-                type: LlmEventType.ToolCallRequest,
-                value: {
-                  callId: 'budget-gate-call',
-                  name: 'read_file',
-                  args: { file_path: '/tmp/a.txt' },
-                  isClientInitiated: false,
-                  prompt_id: 'prompt-streaming-budget',
-                  streamingReady: true,
-                },
-              },
-            ]),
-          )
-          .mockReturnValueOnce(answerStream());
-
-        // The Mod executor runs tools through `executeToolCall`, which this
-        // suite mocks; without a result the row would die in tool settlement
-        // instead of exercising the gate.
-        mockCoreExecuteToolCall.mockResolvedValue({
-          callId: 'budget-gate-call',
-          responseParts: [{ text: 'gate tool execution' }],
-          resultDisplay: 'gate',
-          error: undefined,
-          errorType: undefined,
-          executionStatus: 'success',
-        });
-
-        let runError: unknown;
-        try {
-          await runNonInteractive(
-            mockConfig,
-            mockSettings,
-            'Check budget gate',
-            'prompt-streaming-budget',
-            modSession ? { modSession } : undefined,
-          );
-        } catch (error) {
-          runError = error;
-        }
-        // A zero budget legitimately aborts the run once the first call is
-        // observed. Any other rejection means the fixture never reached the
-        // gate, so it must fail the row rather than pass it vacuously.
-        if (runError !== undefined) {
-          expect(maxToolCalls).toBe(0);
-          expect(String(runError)).toContain('process.exit(55)');
-        }
-
-        // The run must reach the model, or a setup abort would make the
-        // zero-event assertion below pass without exercising the gate.
-        expect(mockLlmClient.sendMessageStream).toHaveBeenCalled();
-        if (modSession) {
-          expect(modSession.initialize).toHaveBeenCalled();
-        }
-        const publishedToolCallEvents = publishSpy.mock.calls.filter(
-          ([ev]) => ev.type === 'llm.tool_call',
+        const probe = await probeStreamingDispatchGate(
+          { maxToolCalls, hasModToolHooks },
+          {
+            config: mockConfig,
+            settings: mockSettings,
+            llmClient: mockLlmClient,
+            executeToolCallMock: mockCoreExecuteToolCall,
+            createStreamFromEvents,
+            answerStream,
+          },
         );
-        if (expectStreamingEvent) {
-          expect(publishedToolCallEvents).toHaveLength(1);
-        } else {
-          expect(publishedToolCallEvents).toHaveLength(0);
+        // Only a zero budget may abort; anything else never reached the gate.
+        if (probe.runError !== undefined) {
+          expect(maxToolCalls).toBe(0);
+          expect(String(probe.runError)).toContain('process.exit(55)');
         }
+        expect(probe.reachedModel).toBe(true);
+        if (hasModToolHooks) expect(probe.modInitializeCalled).toBe(true);
+        expect(probe.publishedToolCallCount).toBe(expectStreamingEvent ? 1 : 0);
       },
     );
   });
