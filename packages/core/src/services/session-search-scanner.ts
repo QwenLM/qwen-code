@@ -897,6 +897,10 @@ async function runSearchSessionsAttempt(
       }
       if (event.type === 'done') {
         sawDone = true;
+        // The helper has completed the scan: an exit arriving after this point
+        // must not be reported as a partial result because the total budget
+        // happened to expire in between.
+        clearTotalTimer();
         break;
       }
       if (event.type === 'header') {

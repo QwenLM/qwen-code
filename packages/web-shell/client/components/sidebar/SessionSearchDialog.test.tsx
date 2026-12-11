@@ -395,7 +395,6 @@ it('keeps the progress row visible after hits arrive and offers Stop', async () 
       totalFiles: 200,
       timedOutWorkspaces: [],
       truncatedWorkspaces: [],
-      erroredWorkspaces: [],
     },
   };
   vi.mocked(useSessionSearch).mockImplementation(() => search);
@@ -423,7 +422,6 @@ it('shows a partial-result notice with retry when a workspace timed out, and hid
       totalWorkspaces: 2,
       timedOutWorkspaces: ['/b'],
       truncatedWorkspaces: [],
-      erroredWorkspaces: [],
     },
   };
   vi.mocked(useSessionSearch).mockImplementation(() => search);
@@ -444,7 +442,6 @@ it('shows the 200-file cap notice only when at least one workspace was truncated
     totalWorkspaces: 2,
     timedOutWorkspaces: [],
     truncatedWorkspaces: ['/a'],
-    erroredWorkspaces: [],
   };
   search = { ...search, progress };
   vi.mocked(useSessionSearch).mockImplementation(() => search);

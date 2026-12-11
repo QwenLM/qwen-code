@@ -31,7 +31,6 @@ export interface SessionSearchProgress {
   timedOutWorkspaces: string[];
   /** Workspaces with more session files than the per-workspace scan cap. */
   truncatedWorkspaces: string[];
-  erroredWorkspaces: string[];
 }
 
 export interface SessionSearchOptions {
@@ -155,6 +154,9 @@ export function useSessionSearch({
   }, [catalogKey, attempt]);
 
   useEffect(() => {
+    // A stop belongs only to the key it interrupted. Returning to that key is
+    // a fresh run, so clear the marker or completed results stay "stopped".
+    setStoppedKey(undefined);
     const controller = new AbortController();
     stopRef.current = () => controller.abort();
     const allCwds = (JSON.parse(workspaceKey) as string[]).filter(
@@ -180,7 +182,6 @@ export function useSessionSearch({
       totalWorkspaces: cwds.length,
       timedOutWorkspaces: [],
       truncatedWorkspaces: [],
-      erroredWorkspaces: [],
     };
     const publish = (loading: boolean) => {
       if (!controller.signal.aborted) {
@@ -195,7 +196,6 @@ export function useSessionSearch({
                 ...progress,
                 timedOutWorkspaces: [...progress.timedOutWorkspaces],
                 truncatedWorkspaces: [...progress.truncatedWorkspaces],
-                erroredWorkspaces: [...progress.erroredWorkspaces],
               }
             : undefined,
         });
@@ -432,7 +432,6 @@ export function useSessionSearch({
               if (event.truncated)
                 pushUnique(progress.truncatedWorkspaces, event.workspaceCwd);
               if (event.error) {
-                pushUnique(progress.erroredWorkspaces, event.workspaceCwd);
                 failed = true;
               }
               break;
@@ -464,7 +463,6 @@ export function useSessionSearch({
           progress.totalFiles = undefined;
           progress.timedOutWorkspaces = [];
           progress.truncatedWorkspaces = [];
-          progress.erroredWorkspaces = [];
           await runLegacy(!standaloneTask);
           return;
         }
@@ -557,7 +555,6 @@ export function useSessionSearch({
     loading: current?.loading ?? Boolean(client),
     failed: current?.failed ?? false,
     progress: current?.progress,
-    streaming: streamingSupported,
     stopped,
     retry: () => {
       setStoppedKey(undefined);

@@ -643,37 +643,43 @@ describe('useSessionSearch', () => {
       ]);
     });
 
-    it('degrades to the legacy path when the streaming route is missing', async () => {
-      searchSessionsStream.mockImplementation(() => {
-        throw new DaemonHttpError(404, 'not found', 'route_not_found');
-      });
-      listWorkspaceSessionsPage.mockResolvedValue({
-        sessions: [session('legacy-row')],
-      });
-      await render({ query: 'needle', streamingSupported: true });
-      await advance();
-      expect(listWorkspaceSessionsPage).toHaveBeenCalled();
-      expect(result.entries.map((entry) => entry.session.sessionId)).toEqual([
-        'legacy-row',
-        'legacy-row',
-      ]);
-      expect(result.failed).toBe(false);
-    });
+    it.each([404, 501])(
+      'degrades to the legacy path when the streaming route is missing (%s)',
+      async (status) => {
+        searchSessionsStream.mockImplementation(() => {
+          throw new DaemonHttpError(status, 'not found', 'route_not_found');
+        });
+        listWorkspaceSessionsPage.mockResolvedValue({
+          sessions: [session('legacy-row')],
+        });
+        await render({ query: 'needle', streamingSupported: true });
+        await advance();
+        expect(listWorkspaceSessionsPage).toHaveBeenCalled();
+        expect(result.entries.map((entry) => entry.session.sessionId)).toEqual([
+          'legacy-row',
+          'legacy-row',
+        ]);
+        expect(result.failed).toBe(false);
+      },
+    );
 
-    it('reports the 200-file cap per workspace from the legacy content-search fallback', async () => {
-      searchSessionsStream.mockImplementation(() => {
-        throw new DaemonHttpError(404, 'not found', 'route_not_found');
-      });
-      searchWorkspaceSessions.mockImplementation(async (cwd: string) => ({
-        results: [{ session: session(`cap-${cwd}`, cwd), snippet: 'needle' }],
-        ...(cwd === '/b' ? { truncated: true } : {}),
-      }));
-      await render({ query: 'needle', streamingSupported: true });
-      await advance();
-      expect(searchWorkspaceSessions).toHaveBeenCalled();
-      expect(result.progress?.truncatedWorkspaces).toEqual(['/b']);
-      expect(result.failed).toBe(false);
-    });
+    it.each([404, 501])(
+      'reports the 200-file cap per workspace from the legacy content-search fallback (%s)',
+      async (status) => {
+        searchSessionsStream.mockImplementation(() => {
+          throw new DaemonHttpError(status, 'not found', 'route_not_found');
+        });
+        searchWorkspaceSessions.mockImplementation(async (cwd: string) => ({
+          results: [{ session: session(`cap-${cwd}`, cwd), snippet: 'needle' }],
+          ...(cwd === '/b' ? { truncated: true } : {}),
+        }));
+        await render({ query: 'needle', streamingSupported: true });
+        await advance();
+        expect(searchWorkspaceSessions).toHaveBeenCalled();
+        expect(result.progress?.truncatedWorkspaces).toEqual(['/b']);
+        expect(result.failed).toBe(false);
+      },
+    );
 
     it('degrades to the legacy path when the daemon refuses the workspace batch size with 400', async () => {
       const many = Array.from({ length: 65 }, (_, i) => ({ cwd: `/w/${i}` }));

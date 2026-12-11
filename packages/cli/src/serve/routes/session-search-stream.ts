@@ -152,6 +152,7 @@ function classifyEntry(
 async function resolveTargets(
   registry: WorkspaceRegistry,
   requested: readonly string[] | undefined,
+  isClosed?: () => boolean,
 ): Promise<TargetResolution[]> {
   if (requested === undefined) {
     return registry
@@ -163,6 +164,8 @@ async function resolveTargets(
   const seenErrorSelectors = new Set<string>();
   const resolutions: TargetResolution[] = [];
   for (const selector of requested) {
+    // Shed or disconnected clients must not keep paying selector realpaths.
+    if (isClosed?.()) break;
     const entry = await resolveWorkspaceEntryBySelectorAsync(
       registry,
       selector,
@@ -269,15 +272,8 @@ export function registerSessionSearchStreamRoutes(
     const parsed = parseBody(req.body, res);
     if (!parsed) return;
     const needle = parsed.q.toLowerCase();
-    const resolutions = await resolveTargets(
-      workspaceRegistry,
-      parsed.workspaces,
-    );
-    if (req.aborted || res.destroyed) return;
-    const targets: SearchTarget[] = resolutions.flatMap((resolution) =>
-      resolution.kind === 'ok' ? [resolution.target] : [],
-    );
-
+    // Admission precedes selector resolution: a shed or immediately closed
+    // client must not pay up to MAX_REQUESTED_WORKSPACES realpath syscalls.
     if (
       !checkSseAdmission({
         surface: 'sessionSearch',
@@ -290,6 +286,15 @@ export function registerSessionSearchStreamRoutes(
       return;
     }
     countSseStream('sessionSearch', req, res);
+    const resolutions = await resolveTargets(
+      workspaceRegistry,
+      parsed.workspaces,
+      () => req.aborted || res.destroyed,
+    );
+    if (req.aborted || res.destroyed) return;
+    const targets: SearchTarget[] = resolutions.flatMap((resolution) =>
+      resolution.kind === 'ok' ? [resolution.target] : [],
+    );
 
     const controller = new AbortController();
     const stream = new ArtifactLibraryStream(res);

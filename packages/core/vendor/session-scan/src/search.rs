@@ -2577,7 +2577,7 @@ impl SearchOutState {
 // Only the unix tail-chunk path needs a heartbeat between file completions;
 // the sequential not(unix) path ticks inside emit_search_file_result.
 #[cfg(unix)]
-fn tick_search_progress(
+pub(crate) fn tick_search_progress(
     out_state: &Mutex<SearchOutState>,
     stop: &AtomicBool,
     write_error: &Mutex<Option<io::Error>>,

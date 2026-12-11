@@ -35,7 +35,8 @@ use crate::search::{
 };
 #[cfg(unix)]
 use crate::search::{
-    probe_large_search_file, run_tail_chunk_task, LargeProbeOutcome, TailChunkTask,
+    probe_large_search_file, run_tail_chunk_task, tick_search_progress, LargeProbeOutcome,
+    TailChunkTask,
     SEARCH_PARALLEL_FILE_MIN_BYTES,
 };
 use crate::sha256::Sha256;
@@ -1032,6 +1033,7 @@ fn run_search_sessions_text(
     threads: usize,
     cache: &TextCacheOptions,
     emit: &(dyn Fn(usize, FileSearchResult) + Sync),
+    tick: &(dyn Fn() + Sync),
     stop: &AtomicBool,
 ) {
     let total = candidates.len();
@@ -1139,6 +1141,7 @@ fn run_search_sessions_text(
             let queue_mu_ref = &queue_mu;
             let queue_cv_ref = &queue_cv;
             let stop_ref = stop;
+            let tick_ref = tick;
             s.spawn(move || {
                 let mut scratch = SearchWorkerScratch::new();
                 loop {
@@ -1259,6 +1262,11 @@ fn run_search_sessions_text(
                                 &mut scratch,
                             ) {
                                 emit(file_idx, res);
+                            } else {
+                                // Mirror search.rs: a multi-GB transcript
+                                // consuming tail chunks while every other
+                                // candidate completed still has to heartbeat.
+                                tick_ref();
                             }
                         }
                     }
@@ -1331,6 +1339,7 @@ pub(crate) fn cmd_search_sessions_text(
         threads,
         &cache,
         &|idx, res| emit_search_file_result(&out_state, &stop, &write_error, idx, res),
+        &|| tick_search_progress(&out_state, &stop, &write_error),
         &stop,
     );
 
@@ -2179,6 +2188,7 @@ mod tests {
                     hits.lock().unwrap().push(session_id);
                 }
             },
+            &|| {},
             &stop,
         );
         assert_eq!(*hits.lock().unwrap(), vec![id]);
@@ -2239,6 +2249,7 @@ mod tests {
                     hits.lock().unwrap().push(session_id);
                 }
             },
+            &|| {},
             &stop,
         );
         assert_eq!(*hits.lock().unwrap(), vec![id]);
@@ -2295,6 +2306,7 @@ mod tests {
                         matched.lock().unwrap().push((idx, session_id));
                     }
                 },
+                &|| {},
                 &stop,
             );
             assert_eq!(
@@ -2322,6 +2334,7 @@ mod tests {
                     past_cutoff.lock().unwrap().push((idx, session_id));
                 }
             },
+            &|| {},
             &stop,
         );
         assert!(
@@ -2356,6 +2369,7 @@ mod tests {
                     matched.lock().unwrap().push((idx, session_id));
                 }
             },
+            &|| {},
             &stop,
         );
         assert_eq!(
