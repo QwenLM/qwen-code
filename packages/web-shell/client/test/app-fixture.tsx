@@ -1055,6 +1055,9 @@ const {
         | ((task: DaemonSessionTaskWithWorkflowStatus) => void)
         | null,
       latestTaskChipsOnReturnToInput: null as ((text?: string) => void) | null,
+      latestTaskChipsListContainerRef: null as {
+        current: HTMLElement | null;
+      } | null,
       openTurnCalls: undefined as
         | ((
             turnId: string,
@@ -2760,6 +2763,7 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       isTaskOpen?: (task: DaemonSessionTaskWithWorkflowStatus) => boolean;
       onExplainTask?: (task: DaemonSessionTaskWithWorkflowStatus) => void;
       onReturnToInput?: (text?: string) => void;
+      listContainerRef?: { current: HTMLElement | null };
     }) {
       testState.latestTaskChipsTasks = props.tasks;
       testState.latestTaskChipsIncludeAgents = props.includeAgents;
@@ -2767,6 +2771,8 @@ vi.doMock('../components/ComposerTaskChips', async () => {
       testState.latestTaskChipsIsTaskOpen = props.isTaskOpen ?? null;
       testState.latestTaskChipsOnExplainTask = props.onExplainTask ?? null;
       testState.latestTaskChipsOnReturnToInput = props.onReturnToInput ?? null;
+      testState.latestTaskChipsListContainerRef =
+        props.listContainerRef ?? null;
       return React.createElement('div', {
         'data-testid': 'composer-task-chips',
       });
@@ -4263,6 +4269,7 @@ beforeEach(() => {
   testState.latestTaskChipsIsTaskOpen = null;
   testState.latestTaskChipsOnExplainTask = null;
   testState.latestTaskChipsOnReturnToInput = null;
+  testState.latestTaskChipsListContainerRef = null;
   testState.latestMessageListProps = null;
   testState.backgroundDetails = undefined;
   testState.openTurnCalls = undefined;

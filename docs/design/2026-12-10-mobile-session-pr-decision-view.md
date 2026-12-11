@@ -2,7 +2,7 @@
 
 [English](2026-12-10-mobile-session-pr-decision-view.md) | [简体中文](2026-12-10-mobile-session-pr-decision-view.zh-CN.md)
 
-**Status:** Proposed
+**Status:** Implemented (#19820)
 **Date:** 2026-12-10
 
 ## Problem and current state
