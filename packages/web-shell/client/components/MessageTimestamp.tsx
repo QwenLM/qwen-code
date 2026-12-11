@@ -5,7 +5,12 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import { EllipsisVerticalIcon, Trash2Icon, WrenchIcon } from 'lucide-react';
+import {
+  EllipsisVerticalIcon,
+  RotateCcwIcon,
+  Trash2Icon,
+  WrenchIcon,
+} from 'lucide-react';
 import {
   warnClipboardWriteFailure,
   writeClipboardText,
@@ -41,6 +46,9 @@ interface MessageTimestampProps {
   /** When set, render an action that opens this turn's tool-call list. */
   onOpenTurnCalls?: () => void;
   turnCallsTitle?: string;
+  /** When set, show a rewind-to-before-this-message button beside copy. */
+  onRewind?: () => void;
+  rewindTitle?: string;
 }
 
 /**
@@ -62,6 +70,8 @@ export function MessageTimestamp({
   deleteTitle = 'Delete messages',
   onOpenTurnCalls,
   turnCallsTitle = 'View tool calls',
+  onRewind,
+  rewindTitle = 'Rewind to here',
 }: MessageTimestampProps) {
   const { t } = useI18n();
   const documentMode = useTranscriptRenderMode() === 'document';
@@ -100,7 +110,8 @@ export function MessageTimestamp({
     !toolGroupSpacing &&
     !onEdit &&
     !onDelete &&
-    !onOpenTurnCalls
+    !onOpenTurnCalls &&
+    !onRewind
   ) {
     return <>{children}</>;
   }
@@ -113,6 +124,17 @@ export function MessageTimestamp({
       onClick={handleCopy}
     >
       {copied ? <CheckIcon /> : <CopyIcon />}
+    </button>
+  ) : null;
+  const rewindButton = onRewind ? (
+    <button
+      type="button"
+      className={styles.copyButton}
+      title={rewindTitle}
+      aria-label={rewindTitle}
+      onClick={onRewind}
+    >
+      <RotateCcwIcon strokeWidth={1.6} aria-hidden="true" />
     </button>
   ) : null;
   const moreActions =
@@ -217,6 +239,7 @@ export function MessageTimestamp({
     return (
       <div className={rowClassName}>
         {children}
+        {rewindButton}
         {copyButton}
         {moreActions}
       </div>
@@ -233,6 +256,7 @@ export function MessageTimestamp({
           <span className={styles.chatTip} aria-hidden="true">
             {formatTimestamp(timestamp)}
           </span>
+          {rewindButton}
           {copyButton}
           {moreActions}
         </span>

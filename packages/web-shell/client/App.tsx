@@ -188,6 +188,7 @@ import { DaemonTranscriptViewport } from './components/DaemonTranscriptViewport'
 import { reorderChildrenUnderParents } from './components/messages/agentForest';
 import { SubagentDetailsProvider } from './subagentDetailsContext';
 import { TurnCallsProvider } from './turnCallsContext';
+import { rewindPromptIdForMessage } from './rewindTarget';
 import {
   useModelConfigurations,
   useImageModelConfigurations,
@@ -11536,6 +11537,9 @@ export function App({
   overloadPausedRef.current = overloadPaused;
   overloadDetailRef.current = overloadDetail;
   const [showRewindDialog, setShowRewindDialog] = useState(false);
+  const [rewindTargetPromptId, setRewindTargetPromptId] = useState<
+    string | undefined
+  >(undefined);
   const [showThemeDialog, setShowThemeDialog] = useState(false);
   const [showToolsDialog, setShowToolsDialog] = useState(false);
   // The workspace the Git dialog reads. Set by whichever entry point opened
@@ -22108,6 +22112,29 @@ export function App({
     [sessionActions],
   );
 
+  const openRewindAtUserMessage = useCallback(
+    (messageId: string) => {
+      if (!requireActiveSessionForLocalCommand()) return;
+      const promptId = rewindPromptIdForMessage(
+        store.getSnapshot().blocks,
+        messageId,
+      );
+      if (!promptId) {
+        pushToast('error', t('rewind.targetUnavailable'));
+        return;
+      }
+      setRewindTargetPromptId(promptId);
+      setShowRewindDialog(true);
+    },
+    [pushToast, requireActiveSessionForLocalCommand, store, t],
+  );
+
+  const canRewindToUserMessage = useCallback(
+    (messageId: string) =>
+      rewindPromptIdForMessage(blocks, messageId) !== undefined,
+    [blocks],
+  );
+
   const rewindConversationOnly = useCallback(
     (promptId: string) =>
       sessionActions
@@ -23088,6 +23115,7 @@ export function App({
           }
           if (cmd === 'rewind') {
             if (!requireActiveSessionForLocalCommand()) return false;
+            setRewindTargetPromptId(undefined);
             setShowRewindDialog(true);
             return true;
           }
@@ -27580,6 +27608,7 @@ export function App({
             >
               <RewindDialog
                 blocks={blocks}
+                initialDaemonPromptId={rewindTargetPromptId}
                 loadSnapshots={loadRewindSnapshots}
                 rewind={rewindConversationOnly}
                 onError={handleRewindError}
@@ -29947,6 +29976,8 @@ export function App({
                                     ? submitUserMessageEdit
                                     : undefined
                                 }
+                                onRewindToUserMessage={openRewindAtUserMessage}
+                                canRewindToUserMessage={canRewindToUserMessage}
                                 onBranchSession={handleBranchCurrentSession}
                                 bottomOverlayInset={bottomPanelInset}
                                 welcomeHeader={

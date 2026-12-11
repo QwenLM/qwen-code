@@ -42,6 +42,7 @@ async function mount(
   rewind: (id: string) => Promise<void>,
   entries = snapshots,
   transcriptBlocks = blocks,
+  initialDaemonPromptId?: string,
 ) {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -51,6 +52,7 @@ async function mount(
       <I18nProvider language="en">
         <RewindDialog
           blocks={transcriptBlocks}
+          initialDaemonPromptId={initialDaemonPromptId}
           loadSnapshots={() => Promise.resolve({ snapshots: entries })}
           rewind={rewind}
           onError={vi.fn()}
@@ -201,6 +203,42 @@ describe('RewindDialog keyboard', () => {
       rewindButton().click();
     });
     expect(rewind).toHaveBeenCalledWith(entry.promptId);
+  });
+
+  it('preselects the turn of the given prompt identity but still waits for the button', async () => {
+    const rewind = vi.fn().mockResolvedValue(undefined);
+    await mount(rewind, snapshots, blocks, 'daemon-B');
+
+    expect(
+      container!
+        .querySelector('[role="listbox"]')!
+        .getAttribute('aria-activedescendant'),
+    ).toBe('rewind-snapshot-list-opt-1');
+    expect(rewindButton().disabled).toBe(false);
+    expect(rewind).not.toHaveBeenCalled();
+
+    await act(async () => {
+      rewindButton().click();
+    });
+    expect(rewind).toHaveBeenCalledWith('p1');
+  });
+
+  it('selects nothing and says so when the given identity has no snapshot', async () => {
+    const rewind = vi.fn().mockResolvedValue(undefined);
+    await mount(rewind, snapshots, blocks, 'daemon-unknown');
+
+    expect(container!.textContent).toContain('has no rewind point');
+    expect(rewindButton().disabled).toBe(true);
+    expect(rewind).not.toHaveBeenCalled();
+  });
+
+  it('clears the no-rewind-point message once a turn is picked', async () => {
+    await mount(vi.fn(), snapshots, blocks, 'daemon-unknown');
+    expect(container!.textContent).toContain('has no rewind point');
+
+    press('Enter');
+    expect(rewindButton().disabled).toBe(false);
+    expect(container!.textContent).not.toContain('has no rewind point');
   });
 
   it('disables keyboard navigation while a rewind is in flight', async () => {

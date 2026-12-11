@@ -3296,6 +3296,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'rewind.rewinding': '回退中...',
   'rewind.subtitle': '僅回退會話，不涉及檔案。',
   'rewind.title': '回退會話',
+  'rewind.toHere': '回退到這則訊息之前',
+  'rewind.targetUnavailable': '這則訊息沒有可回退的節點。',
   'rewind.turn': (v) => `第 ${v?.turn ?? 0} 個 prompt`,
   'local.rename': '重新命名當前會話',
   'rename.empty':

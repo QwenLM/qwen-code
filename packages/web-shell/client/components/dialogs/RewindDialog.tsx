@@ -14,6 +14,8 @@ const optionId = (index: number) => `${LIST_ID}-opt-${index}`;
 
 interface RewindDialogProps {
   blocks: readonly DaemonTranscriptBlock[];
+  /** Preselect the turn whose user message carries this daemon prompt id. */
+  initialDaemonPromptId?: string;
   loadSnapshots: () => Promise<{ snapshots: DaemonRewindSnapshotInfo[] }>;
   rewind: (promptId: string) => Promise<void>;
   onError: (error: unknown) => void;
@@ -28,6 +30,7 @@ function formatSnapshotTime(timestamp: string): string {
 
 export function RewindDialog({
   blocks,
+  initialDaemonPromptId,
   loadSnapshots,
   rewind,
   onError,
@@ -107,6 +110,24 @@ export function RewindDialog({
     }
   }, [items.length, cursorIdx]);
 
+  const initialTargetApplied = useRef(false);
+  useEffect(() => {
+    if (loading || !initialDaemonPromptId || initialTargetApplied.current)
+      return;
+    initialTargetApplied.current = true;
+    const index = items.findIndex(
+      (item) =>
+        item.available &&
+        item.snapshot.daemonPromptId === initialDaemonPromptId,
+    );
+    if (index < 0) {
+      setMessage(t('rewind.targetUnavailable'));
+      return;
+    }
+    setCursorIdx(index);
+    setSelectedPromptId(items[index]!.snapshot.promptId);
+  }, [loading, initialDaemonPromptId, items, t]);
+
   const listRef = useRef<HTMLDivElement>(null);
   const isRewinding = rewindingPromptId !== null;
 
@@ -137,6 +158,7 @@ export function RewindDialog({
     if (item?.available) {
       setCursorIdx(index);
       setSelectedPromptId(item.snapshot.promptId);
+      setMessage(null);
     }
   };
   const { keyboardMode } = useListboxKeyboard({

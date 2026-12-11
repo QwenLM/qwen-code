@@ -83,6 +83,8 @@ interface MessageItemProps {
   onEditUserMessage?: () => boolean | void;
   onDeleteMessage?: () => void;
   deleteMessageDisabled?: boolean;
+  /** Open the rewind dialog targeting the turn this user message starts. */
+  onRewindToMessage?: (messageId: string) => void;
   /**
    * Send the text the user confirmed in the inline editor. Resolves `false`
    * when the resend was refused or failed; the editor stays open then.
@@ -133,6 +135,7 @@ export const MessageItem = memo(function MessageItem({
   onEditUserMessage,
   onDeleteMessage,
   deleteMessageDisabled,
+  onRewindToMessage,
   onSubmitUserMessageEdit,
   onBranchSession,
   branchRecordId,
@@ -468,6 +471,12 @@ export const MessageItem = memo(function MessageItem({
       onDelete={onDeleteMessage}
       deleteDisabled={deleteMessageDisabled}
       deleteTitle={t('messageDelete.entry')}
+      onRewind={
+        onRewindToMessage && message.role === 'user'
+          ? () => onRewindToMessage(message.id)
+          : undefined
+      }
+      rewindTitle={t('rewind.toHere')}
       onOpenTurnCalls={
         openTurnCalls && turnCallsTurnId
           ? () => openTurnCalls(turnCallsTurnId)
@@ -529,6 +538,7 @@ function areMessageItemPropsEqual(
   if (prev.onEditUserMessage !== next.onEditUserMessage) return false;
   if (prev.onDeleteMessage !== next.onDeleteMessage) return false;
   if (prev.deleteMessageDisabled !== next.deleteMessageDisabled) return false;
+  if (prev.onRewindToMessage !== next.onRewindToMessage) return false;
   if (prev.onSubmitUserMessageEdit !== next.onSubmitUserMessageEdit)
     return false;
   if (prev.onInsightReportOpen !== next.onInsightReportOpen) return false;

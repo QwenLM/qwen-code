@@ -154,6 +154,10 @@ export interface MessageListProps {
     targetTurnIndex: number,
     content: string,
   ) => boolean | void;
+  /** Open the rewind dialog preselected on the turn this user message starts. */
+  onRewindToUserMessage?: (messageId: string) => void;
+  /** Whether this user message resolves to a turn the rewind dialog can target. */
+  canRewindToUserMessage?: (messageId: string) => boolean;
   /** Send the text confirmed in the in-place editor. `false` keeps it open. */
   onSubmitUserMessageEdit?: (
     targetTurnIndex: number,
@@ -3759,6 +3763,8 @@ export const MessageList = memo(
       onAttachmentPreview,
       onInsightReportOpen,
       onEditUserMessage,
+      onRewindToUserMessage,
+      canRewindToUserMessage,
       onSubmitUserMessageEdit,
       loadingTranscript,
       catchingUp,
@@ -6879,6 +6885,14 @@ export const MessageList = memo(
                   : undefined
               }
               deleteMessageDisabled={deletion?.active}
+              onRewindToMessage={
+                displayItem.message.role === 'user' &&
+                !displayItem.message.agentMessage?.sentTo &&
+                !isResponding &&
+                canRewindToUserMessage?.(displayItem.message.id)
+                  ? onRewindToUserMessage
+                  : undefined
+              }
               pendingApproval={pendingApproval}
               onShowContextDetail={onShowContextDetail}
               onOpenMemoryFile={onOpenMemoryFile}
@@ -7009,6 +7023,8 @@ export const MessageList = memo(
         onAttachmentPreview,
         onInsightReportOpen,
         onEditUserMessage,
+        onRewindToUserMessage,
+        canRewindToUserMessage,
         deletion,
         onSubmitUserMessageEdit,
         editableUserTurn,
