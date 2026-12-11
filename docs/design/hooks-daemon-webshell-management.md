@@ -110,9 +110,9 @@ settings entry positionally (see below).
 - command, shell form: a Windows-style path on POSIX (or a POSIX path on
   Windows) → `broken / platform_path_mismatch`; a referenced script path that
   does not exist → `broken / missing_script`. The script probe skips boolean
-  interpreter flags (`python3 -u x.py`) and stops at inline-code, long, or
-  value-taking flags (`bash -c '…'`, `node --inspect x.js`), so those shapes
-  report healthy instead of broken;
+  interpreter flags (`python3 -u x.py`) and stops at inline-code, stdin,
+  long, or value-taking flags (`bash -c '…'`, `sh -s x`, `bash -O extglob x`,
+  `node --inspect x.js`), so those shapes report healthy instead of broken;
 - command timeout at or above the legacy millisecond threshold (core's
   `isLegacyMillisecondHookTimeout`, imported by subpath) →
   `warning / legacy_ms_timeout`;
@@ -394,15 +394,19 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   and stops at inline-code, stdin, long, or value-taking flags, reporting those
   shapes healthy. Three new contract tests; restoring the first-token capture
   kills three of them, and re-adding the stdin flag to the boolean set kills
-  the stdin case.
+  the stdin case. Round 4 removed `-O`/`-E` from the boolean set as well
+  (bash `-O` takes a shopt name, ruby `-E` an encoding); three more shapes
+  are pinned, and re-adding either letter kills them.
 - **Settings-only disable controls.** Ephemeral session hooks kept a disable
   Switch and were included in the bulk-disable keys even though the persistent
   `hooks.disabled` list cannot address them (the hooks-core registry exempts
   agent-scope entries). The Switch is now hidden for session sources, the bulk
   action excludes them, and the banner button hides when no settings-backed
   broken hook remains; the button carries a localized note that session hooks
-  stay untouched. Two component tests plus an E2E assertion pin this; removing
-  either gate kills two tests.
+  stay untouched, rendered as visible text (and a hover title) so touch users
+  see it. Two component tests plus an E2E assertion pin this; removing the
+  switch gate kills the read-only test and removing the bulk exclusion kills
+  the two bulk tests.
 - **Documentation corrections.** The hot-reload section still described the
   pre-fan-out single-runtime limitation; it now describes the cross-runtime
   fan-out. The probe flag semantics, the session read-only scope, and the
@@ -430,6 +434,29 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   persisted-key overlay and re-injection witnesses therefore use a user-source
   hook, and workspace-scope isolation is additionally covered by route tests.
   macOS and Windows remain untested locally.
+
+## Revision (review round 4)
+
+- **Exec-form secrets no longer cross the serve wire.** Main's redaction
+  contract keeps raw exec-form `args` out of the hook listing (the display
+  text prefers `argsForDisplay`); the round-1 wire addition of `args` leaked
+  resolved secret values and reds the merged `acpAgent` listing test (the
+  Linux unit shard and its ubuntu aggregation gate). The wire now carries
+  only `commandText`, and the child computes `hookKey` from its registry
+  config so exec-form keys stay identical to the core contract; the serve
+  enrichment prefers the child-supplied key and falls back to the wire
+  config for older children. The dead `args` field is removed from the
+  bridge and SDK command-hook types.
+- **Value-taking short flags `-O`/`-E` removed from the boolean set**
+  (finding 1): `bash -O extglob x.sh` and `ruby -E utf-8 x.rb` report
+  healthy; three new contract shapes, mutant re-adds kill them.
+- **The bulk scope note is visible text**, not only a hover title
+  (finding 3), in all four locales; component and E2E assertions pin it.
+- **The session read-only E2E layer actually landed** (finding 2): the
+  round-3 harness/spec edits had been reverted by a paired-measurement
+  checkout before commit; they are re-applied, run, and committed here.
+  Gate-kill counts corrected: switch gate kills 1 test, bulk gate kills 2.
+- **Verification at ROUND4_HEAD.** (counts backfilled after the runs)
 
 ## Follow-up
 

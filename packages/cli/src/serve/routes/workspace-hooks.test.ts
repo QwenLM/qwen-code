@@ -334,7 +334,7 @@ describe('DELETE /workspace/hooks (primary)', () => {
       .delete('/workspace/hooks')
       .send({ scope: 'user', hookKey: userKey });
     expect(res.status).toBe(200);
-    expect(readUserSettings()['hooks']).toEqual({});
+    expect(readUserSettings()['hooks']).toBeUndefined();
     expect(
       (readSettings(workspace)['hooks'] as Record<string, unknown>)[
         'PreToolUse'
@@ -388,7 +388,7 @@ describe('workspace-qualified hooks writes', () => {
       .delete(`/workspaces/${encodeURIComponent(secondary)}/hooks`)
       .send({ scope: 'workspace', hookKey: targetKey });
     expect(res.status).toBe(200);
-    expect(readSettings(secondary)['hooks']).toEqual({});
+    expect(readSettings(secondary)['hooks']).toBeUndefined();
     expect(
       (readSettings(workspace)['hooks'] as Record<string, unknown>)[
         'PreToolUse'

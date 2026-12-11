@@ -12,6 +12,17 @@ test('hooks management dialog @smoke', async ({ page }, testInfo) => {
   const dialog = page.locator('[role="dialog"]');
   await expect(dialog).toContainText('Script not found');
   await expect(dialog).toContainText('Disabled (not yet enforced)');
+  // Ephemeral session hooks carry health but no disable switch: the
+  // persistent hooks.disabled list cannot address them.
+  const sessionCard = dialog.locator('div.gap-1.rounded-md', {
+    hasText: 'scripts/session-gone.sh',
+  });
+  await expect(sessionCard).toContainText('Script not found');
+  await expect(sessionCard.locator('[role="switch"]')).toHaveCount(0);
+  await expect(dialog.locator('[role="switch"]')).toHaveCount(5);
+  await expect(dialog).toContainText(
+    'Session hooks are not settings entries; the bulk action leaves them untouched.',
+  );
   await page.screenshot({
     path: testInfo.outputPath('hooks-management-desktop.png'),
   });

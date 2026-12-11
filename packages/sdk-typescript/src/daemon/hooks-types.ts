@@ -64,7 +64,6 @@ export interface DaemonHookEventMeta {
 export interface DaemonCommandHookConfig {
   type: 'command';
   command: string;
-  args?: string[];
   /** Display text for an exec-form hook, with settings placeholders intact. */
   commandText?: string;
   name?: string;

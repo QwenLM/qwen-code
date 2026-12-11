@@ -323,7 +323,8 @@ describe('buildHookDeleteWrites', () => {
     const userOnDisk = JSON.parse(
       fs.readFileSync(path.join(home, 'settings.json'), 'utf8'),
     );
-    expect(userOnDisk['hooks']).toEqual({});
+    // Main's unset-prune removes the emptied hooks container entirely.
+    expect(userOnDisk['hooks']).toBeUndefined();
   });
 
   it('refuses to splice a raw position that no longer holds a keyable hook', () => {

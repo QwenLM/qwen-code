@@ -28,7 +28,7 @@ const command = { type: 'command', command: 'echo hi', name: 'hi' };
 const brokenCommand = {
   type: 'command',
   command: '/nonexistent/hook-bin',
-  args: [],
+  commandText: '/nonexistent/hook-bin',
 };
 const key = computeHookKey('PreToolUse', 'Bash', command);
 const brokenKey = computeHookKey('PreToolUse', 'Bash', brokenCommand);
@@ -94,6 +94,31 @@ describe('enrichWorkspaceHooksStatus', () => {
     expect(enriched.brokenCount).toBe(1);
     expect(enriched.allHooksDisabled).toBe(false);
     expect(enriched.disabledHookKeys).toEqual([]);
+  });
+
+  it('prefers the child-supplied hookKey over a wire-only computation', () => {
+    // The wire redacts exec-form args, so a wire-only key would miss them;
+    // the child computes the key from its registry config instead.
+    const childKey = computeHookKey('PreToolUse', 'Bash', {
+      type: 'command',
+      command: '/bin/echo',
+      args: ['resolved-secret'],
+    });
+    const status = baseStatus();
+    status.hooks[0] = {
+      ...status.hooks[0],
+      hookKey: childKey,
+      config: {
+        type: 'command',
+        command: '/bin/echo',
+        commandText: '/bin/echo ${TOKEN}',
+      },
+    };
+    const enriched = enrichWorkspaceHooksStatus(status, load());
+    expect(enriched.hooks[0].hookKey).toBe(childKey);
+    expect(enriched.hooks[0].hookKey).not.toBe(
+      computeHookKey('PreToolUse', 'Bash', status.hooks[0].config),
+    );
   });
 
   it('overlays persisted disable state onto enabled entries', () => {

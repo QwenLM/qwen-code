@@ -12,63 +12,18 @@
  * functions can delegate to the core exports without a wire change.
  */
 
-import { createHash } from 'node:crypto';
 import { accessSync, constants as fsConstants, statSync } from 'node:fs';
 import * as path from 'node:path';
 import { isLegacyMillisecondHookTimeout } from '@qwen-code/qwen-code-core/hooks/hook-timeout.js';
 import type { ServeHookHealthStatus } from '@qwen-code/acp-bridge/status';
+import {
+  computeHookKey,
+  type HookContractConfig,
+} from '../runtime/hooks-key.js';
 
-/** The config fields the key and health contract reads. */
-export interface HookContractConfig {
-  type: string;
-  command?: unknown;
-  args?: unknown;
-  url?: unknown;
-  prompt?: unknown;
-  id?: unknown;
-  name?: unknown;
-  timeout?: unknown;
-}
-
-/**
- * Stable management key:
- * `v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>`.
- * The canonical JSON is fixed by the shared contract; field order matters.
- */
-export function computeHookKey(
-  eventName: string,
-  matcher: string | undefined,
-  config: HookContractConfig,
-): string {
-  let canonical: string;
-  switch (config.type) {
-    case 'command':
-      canonical = Array.isArray(config.args)
-        ? JSON.stringify({
-            type: 'command',
-            command: config.command,
-            args: config.args,
-          })
-        : JSON.stringify({ type: 'command', command: config.command });
-      break;
-    case 'http':
-      canonical = JSON.stringify({ type: 'http', url: config.url });
-      break;
-    case 'prompt':
-      canonical = JSON.stringify({ type: 'prompt', prompt: config.prompt });
-      break;
-    case 'function':
-      canonical = JSON.stringify({
-        type: 'function',
-        id: config.id ?? config.name ?? 'unknown',
-      });
-      break;
-    default:
-      canonical = JSON.stringify({ type: config.type });
-  }
-  const digest = createHash('sha256').update(canonical).digest('hex');
-  return `v1:${eventName}:${matcher || '*'}:${digest.slice(0, 16)}`;
-}
+// The key contract is lifecycle-free and shared with the ACP child listing,
+// so it lives in runtime/; re-exported here for the serve surface.
+export { computeHookKey, type HookContractConfig };
 
 function isFile(candidate: string): boolean {
   try {
@@ -116,11 +71,12 @@ const INTERPRETER_PREFIX_RE =
   /^\s*(?:bash|sh|zsh|dash|node|python3?|ruby|perl|pwsh|powershell)\s+/;
 // Short flags that take no value across the interpreters above. Any other
 // flag (inline code like -c/-e, stdin like -s, long flags, value-taking
-// flags) stops the probe: guessing which token after it is a script would
-// flag healthy hooks such as `bash -c '…'` as broken. `-e` is deliberately
-// absent: errexit for shells but inline code for node/perl/ruby; `-s` reads
-// stdin for shells, so a following token is not a script path.
-const BOOLEAN_FLAG_RE = /^-[uxnvBEO]+$/;
+// flags like bash -O / ruby -E / python -W) stops the probe: guessing which
+// token after it is a script would flag healthy hooks such as `bash -c '…'`
+// as broken. `-e` is deliberately absent: errexit for shells but inline code
+// for node/perl/ruby; `-s` reads stdin for shells; `-O`/`-E` take a shopt
+// name / encoding, so a following token is not a script path.
+const BOOLEAN_FLAG_RE = /^-[uxnvB]+$/;
 const COMMAND_TOKEN_RE = /"[^"]*"|'[^']+'|[^\s;|&]+/g;
 
 /** Script paths a shell-form command references, best-effort and read-only. */
@@ -180,7 +136,9 @@ export function checkHookHealth(
     };
   }
 
-  if (Array.isArray(config.args)) {
+  // The serve wire redacts exec-form args, so commandText (emitted only for
+  // exec form) marks it there; settings-side callers still pass args.
+  if (Array.isArray(config.args) || config.commandText !== undefined) {
     if (!command || !executableExists(command, workspaceCwd)) {
       return {
         status: 'broken',

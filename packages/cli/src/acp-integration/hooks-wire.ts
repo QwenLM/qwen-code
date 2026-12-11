@@ -21,7 +21,8 @@ export function serializeHookConfig(config: HookConfig): ServeHookConfig {
       return {
         type: 'command',
         command: config.command,
-        ...(config.args !== undefined ? { args: config.args } : {}),
+        // Raw exec-form args can carry resolved secrets; the wire carries
+        // only the redacted display text (argsForDisplay preferred).
         ...(config.args !== undefined
           ? { commandText: formatCommandHook(config) }
           : {}),

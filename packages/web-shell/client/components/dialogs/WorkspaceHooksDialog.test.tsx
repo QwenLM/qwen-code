@@ -317,6 +317,10 @@ describe('WorkspaceHooksDialog management', () => {
     expect(findButton('Disable all broken hooks').title).toContain(
       'Session hooks are not settings entries',
     );
+    // The scope note is visible text, not only a hover title (touch users).
+    expect(container.textContent).toContain(
+      'Session hooks are not settings entries; the bulk action leaves them untouched.',
+    );
     await act(async () => {
       findButton('Disable all broken hooks').click();
     });

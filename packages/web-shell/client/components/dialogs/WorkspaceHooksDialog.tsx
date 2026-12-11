@@ -364,6 +364,11 @@ export function WorkspaceHooksDialog({
               </Button>
             ) : null}
           </AlertDescription>
+          {brokenSettingsHooks.length > 0 ? (
+            <AlertDescription className="text-xs">
+              {t('workspaceHooks.bulkScopeNote')}
+            </AlertDescription>
+          ) : null}
         </Alert>
       ) : null}
 

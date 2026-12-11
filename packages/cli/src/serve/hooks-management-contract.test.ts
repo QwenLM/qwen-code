@@ -207,6 +207,9 @@ describe('checkHookHealth (read-only static)', () => {
       "python3 -c 'pass'",
       `sh -s ${path.join(dir, 'gone.sh')}`,
       `bash -s ${path.join(dir, 'gone.sh')}`,
+      `bash -O extglob ${path.join(dir, 'gone.sh')}`,
+      `ruby -E utf-8 ${path.join(dir, 'gone.rb')}`,
+      "bash -O extglob -c 'echo hi'",
     ]) {
       expect(checkHookHealth({ type: 'command', command }, dir)).toEqual({
         status: 'ok',

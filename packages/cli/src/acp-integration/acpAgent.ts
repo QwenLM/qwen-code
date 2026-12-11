@@ -312,6 +312,7 @@ import {
 } from './workspace-settings.js';
 import { reloadHooks } from './hooks-reload.js';
 import { serializeHookConfig } from './hooks-wire.js';
+import { computeHookKey } from '../runtime/hooks-key.js';
 import {
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
@@ -10442,6 +10443,7 @@ class QwenAgent implements Agent {
             kind: 'hook',
             eventName: row.eventName,
             config: serializeHookConfig(row.config),
+            hookKey: computeHookKey(row.eventName, row.matcher, row.config),
             source: row.source as ServeHookSource,
             ...(row.matcher ? { matcher: row.matcher } : {}),
             ...(row.sequential !== undefined
@@ -10548,6 +10550,7 @@ class QwenAgent implements Agent {
           kind: 'hook',
           eventName: entry.eventName,
           config: serializeHookConfig(entry.config),
+          hookKey: computeHookKey(entry.eventName, entry.matcher, entry.config),
           source: 'session',
           ...(entry.matcher ? { matcher: entry.matcher } : {}),
           ...(entry.sequential !== undefined

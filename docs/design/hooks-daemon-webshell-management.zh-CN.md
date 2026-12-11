@@ -97,8 +97,8 @@ settings 条目（见下）。
 - command shell 形态：POSIX 上出现 Windows 风格路径（或 Windows 上出现 POSIX
   路径）→ `broken / platform_path_mismatch`；引用的脚本路径不存在 →
   `broken / missing_script`。脚本探针跳过布尔解释器旗标（`python3 -u x.py`），
-  遇到内联代码、长旗标或带值旗标（`bash -c '…'`、`node --inspect x.js`）即停止
-  探测，这些形态报健康而非失效；
+  遇到内联代码、stdin、长旗标或带值旗标（`bash -c '…'`、`sh -s x`、
+  `bash -O extglob x`、`node --inspect x.js`）即停止探测，这些形态报健康而非失效；
 - command 超时达到遗留毫秒阈值（按子路径导入 core 的
   `isLegacyMillisecondHookTimeout`）→ `warning / legacy_ms_timeout`；
 - 其他类型：`ok`（无静态检查）。
@@ -337,13 +337,15 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
   `missing_script`。现在探针跳过布尔短旗标（`python3 -u x.py`），遇到内联
   代码、stdin、长旗标或带值旗标即停止探测，这些形态报健康。新增 3 条契约
   用例；恢复首 token 捕获的变异体杀 3 条，把 stdin 旗标加回布尔集杀 stdin
-  用例。
+  用例。第 4 轮又把 `-O`/`-E` 移出布尔集（bash `-O` 带 shopt 名、ruby `-E` 带
+  编码）；新增 3 个形态钉住，加回任一字目即杀。
 - **仅 settings 来源的禁用控件。** 临时 session hook 此前仍有禁用 Switch 且被
   计入批量禁用键，但持久 `hooks.disabled` 列表不作用于它们（hooks-core
   registry 豁免 agent 作用域条目）。现在 session 源隐藏 Switch、批量动作排除
   它们、没有可处置的 settings 来源失效 hook 时横幅按钮隐藏；按钮带本地化
-  说明：session hook 不被批量动作处置。2 条组件用例加 1 条 E2E 断言钉住；
-  移除任一门禁杀 2 条。
+  说明：session hook 不被批量动作处置；该说明为可见文本（兼悬浮 title），
+  触屏用户可见。2 条组件用例加 1 条 E2E 断言钉住；移除开关门杀只读用例，
+  移除批量排除门杀 2 条批量用例。
 - **文档纠正。** 热重载段仍描述扇出前的单 runtime 限制，现改为跨 runtime
   扇出；探针旗标语义、session 只读范围、daemon 环境 PATH advisory 均已入文档。
 - **307dae4fa08 上的验证。** 全量 build 与 typecheck exit 0；cli 六文件电池
@@ -363,6 +365,24 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
   （3/3，4.9s）。隔离 rig 中工作区目录保持 trust 门禁，project hooks 报
   `pendingApproval`；故持久键覆盖与重注入见证使用 user 源 hook，workspace
   作用域隔离另由路由用例覆盖。macOS 与 Windows 本地未测。
+
+## 修订（评审第 4 轮）
+
+- **exec 形态 secret 不再过 serve wire。** main 的脱敏契约不把原始 exec
+  `args` 放进 hook 列表（显示文本优先 `argsForDisplay`）；第 1 轮给 wire 加
+  `args` 泄漏了解析后的 secret 值，并使合并后的 `acpAgent` 列表用例红
+  （Linux unit 分片及其 ubuntu 聚合门）。wire 现在只带 `commandText`；
+  子进程用 registry config 计算 `hookKey`，exec 形态键与 core 契约天然一致；
+  serve 增强优先用子进程带来的键，旧子进程回退 wire config。bridge 与 SDK
+  command-hook 类型上的死 `args` 字段移除。
+- **带值短旗标 `-O`/`-E` 移出布尔集**（发现 1）：`bash -O extglob x.sh`、
+  `ruby -E utf-8 x.rb` 报健康；新增 3 个契约形态，加回变异即杀。
+- **批量范围说明为可见文本**（发现 3），不再仅悬浮 title，四语齐全；组件与
+  E2E 断言钉住。
+- **session 只读的 E2E 层真正落地**（发现 2）：第 3 轮 harness/spec 改动在
+  提交前被配对测量的 checkout 还原丢失；本轮重新应用、跑通并提交。门禁杀
+  数纠正：开关门杀 1 条、批量门杀 2 条。
+- **ROUND4_HEAD 上的验证。**（计数待跑完后回填）
 
 ## 后续
 

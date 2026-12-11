@@ -14,7 +14,9 @@ export const HOOKS_MGMT_CWD = '/tmp/qwen-hooks-mgmt-e2e';
 
 // Mirrors the daemon's enriched GET /workspaces/:cwd/hooks response: one
 // healthy project hook, one statically broken project hook, one user http
-// hook, and one key-disabled project hook with a legacy-timeout warning.
+// hook, one key-disabled project hook with a legacy-timeout warning, and one
+// broken ephemeral session hook (no disable switch: the persistent list
+// cannot address session entries).
 export const hooksManagementStatus = {
   v: 1,
   workspaceCwd: HOOKS_MGMT_CWD,
@@ -22,7 +24,7 @@ export const hooksManagementStatus = {
   disabled: false,
   allHooksDisabled: false,
   disabledHookKeys: ['v1:Stop:*:off1'],
-  brokenCount: 1,
+  brokenCount: 2,
   hooks: [
     {
       kind: 'hook',
@@ -86,6 +88,24 @@ export const hooksManagementStatus = {
         command: 'echo done',
         timeout: 30000,
         name: 'legacy-timeout',
+      },
+    },
+    {
+      kind: 'hook',
+      eventName: 'PreToolUse',
+      matcher: 'Bash',
+      source: 'session',
+      enabled: true,
+      hookKey: 'v1:PreToolUse:Bash:session1',
+      health: {
+        status: 'broken',
+        code: 'missing_script',
+        message: 'script not found: scripts/session-gone.sh',
+      },
+      config: {
+        type: 'command',
+        command: 'bash scripts/session-gone.sh',
+        name: 'session-ephemeral',
       },
     },
   ],

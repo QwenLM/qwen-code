@@ -92,11 +92,11 @@ export function enrichWorkspaceHooksStatus(
   const disabledSet = new Set(disabledKeys);
   let brokenCount = 0;
   const hooks: ServeHookEntry[] = status.hooks.map((entry) => {
-    const hookKey = computeHookKey(
-      entry.eventName,
-      entry.matcher,
-      entry.config,
-    );
+    // Prefer the key the child computed from its registry config: the wire
+    // redacts exec-form args, so a wire-only key would miss them.
+    const hookKey =
+      entry.hookKey ??
+      computeHookKey(entry.eventName, entry.matcher, entry.config);
     const health = checkHookHealth(entry.config, status.workspaceCwd);
     if (health.status === 'broken') brokenCount += 1;
     const disabledByKey = entry.enabled && disabledSet.has(hookKey);
