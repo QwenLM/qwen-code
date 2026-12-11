@@ -69,6 +69,7 @@ import { groupSessionsByChannelType } from './channelSessionGroups';
 import { useWorkspaceOverview } from './useWorkspaceOverview';
 import { WorkspaceDetailsTooltip } from './WorkspaceDetailsTooltip';
 import { WorkspaceSessionsSkeleton } from './WorkspaceSessionsSkeleton';
+import { shouldShowWorkspaceSessionsSkeleton } from './sidebar-workspace-priority';
 import {
   DEFAULT_WORKSPACE_OVERVIEW_ITEMS,
   summarizeSessions,
@@ -1457,12 +1458,14 @@ export function WorkspaceSection({
               // A source switch or initial live-state catalog sync leaves
               // sessionsPage undefined until the first page settles; render an
               // accessible skeleton instead of a blank void or empty notice.
-              pendingSession ? null : sessionsPage === undefined &&
-                !loadError &&
-                (sessionsLoading ||
-                  (sessionLiveStateEnabled &&
-                    available &&
-                    sessionCatalogRequestsEnabled)) ? (
+              pendingSession ? null : shouldShowWorkspaceSessionsSkeleton({
+                  hasPage: sessionsPage !== undefined,
+                  error: Boolean(loadError),
+                  loading: sessionsLoading,
+                  liveStateEnabled: sessionLiveStateEnabled,
+                  liveStateAvailable: available,
+                  catalogRequestsEnabled: sessionCatalogRequestsEnabled,
+                }) ? (
                 <WorkspaceSessionsSkeleton />
               ) : hideHeader ? (
                 <Empty className="gap-2 py-8">

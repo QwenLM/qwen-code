@@ -169,8 +169,9 @@ describe('useWorkspaceSessionLiveState priority ordering', () => {
   });
 
   it('still delivers groups after live-state is disabled and re-enabled', async () => {
-    // Disabling clears the remembered group set, so a re-enable must not be
-    // mistaken for "nothing newly covered" and skip the group fetch.
+    // The remembered group set is intentionally kept across the outage; the
+    // restart's own poll supplies each target once, so a growth-refresh that
+    // coalesces with it must not fetch the same workspace twice.
     const cwds = ['/work/one', '/work/two'];
     const grownCwds = [...cwds, '/work/three'];
     const groupCalls = new Map<string, number>();

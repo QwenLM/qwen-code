@@ -105,6 +105,22 @@ export function writeWorkspaceFilter(
   }
 }
 
+export function restoreSessionDisplayDefaults({
+  onGroupChange,
+  onWorkspaceChange,
+  onChange,
+  recencyEnabled,
+}: {
+  onGroupChange: (value: SessionGroupBy) => void;
+  onWorkspaceChange: (value: WorkspaceFilter) => void;
+  onChange: (value: SessionSort) => void;
+  recencyEnabled: boolean;
+}): void {
+  onGroupChange('workspace');
+  onWorkspaceChange('all');
+  onChange(recencyEnabled ? 'recencyAt' : 'updatedAt');
+}
+
 export function SessionSortMenu({
   value,
   onChange,
@@ -316,11 +332,14 @@ export function SessionSortMenu({
         </DropdownMenuSub>
         <DropdownMenuSeparator />
         <DropdownMenuItem
-          onSelect={() => {
-            onGroupChange('workspace');
-            onWorkspaceChange('all');
-            onChange(recencyEnabled ? 'recencyAt' : 'updatedAt');
-          }}
+          onSelect={() =>
+            restoreSessionDisplayDefaults({
+              onGroupChange,
+              onWorkspaceChange,
+              onChange,
+              recencyEnabled,
+            })
+          }
         >
           {t('sidebar.restoreDefaults')}
         </DropdownMenuItem>

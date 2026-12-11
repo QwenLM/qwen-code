@@ -22,6 +22,8 @@ import {
   hasLoadedSidebarActivityAttention,
   orderLiveStateWorkspaceCwds,
   selectSecondaryPinnedWorkspaceCwds,
+  shouldLoadPrimaryPinnedFallback,
+  shouldShowWorkspaceSessionsSkeleton,
 } from './sidebar-workspace-priority';
 import { writeWorkspaceExpanded } from './workspaceExpansion';
 
@@ -265,6 +267,111 @@ describe('sidebar-workspace-priority', () => {
         new Set(['/work/a', '/conversations', '/work/c']),
       ),
     ).toEqual([]);
+  });
+
+  it('keeps the primary pinned page reachable for truncated, errored, and legacy arms, and skips it otherwise', () => {
+    const base = {
+      loadPinnedSessions: true,
+      includePrimaryWorkspaceSessions: true,
+      nextCursor: undefined,
+      truncated: undefined,
+      error: undefined,
+    };
+    // Untruncated live-state primary: the active page already carries pins.
+    expect(
+      shouldLoadPrimaryPinnedFallback({ ...base, liveStateEnabled: true }),
+    ).toBe(false);
+    // Truncated / errored / legacy arms must not hide beyond-page-1 pins.
+    for (const override of [
+      { liveStateEnabled: true, nextCursor: 'more' },
+      { liveStateEnabled: true, truncated: true },
+      { liveStateEnabled: true, error: true },
+      { liveStateEnabled: false },
+    ]) {
+      expect(shouldLoadPrimaryPinnedFallback({ ...base, ...override })).toBe(
+        true,
+      );
+    }
+    expect(
+      shouldLoadPrimaryPinnedFallback({
+        ...base,
+        liveStateEnabled: true,
+        includePrimaryWorkspaceSessions: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldLoadPrimaryPinnedFallback({
+        ...base,
+        liveStateEnabled: true,
+        loadPinnedSessions: false,
+      }),
+    ).toBe(false);
+  });
+
+  it('shows the loading skeleton only while loading or awaiting a reachable live-state sync', () => {
+    const base = {
+      hasPage: false,
+      error: false,
+      loading: false,
+      liveStateEnabled: false,
+      liveStateAvailable: false,
+      catalogRequestsEnabled: false,
+    };
+    expect(shouldShowWorkspaceSessionsSkeleton(base)).toBe(false);
+    expect(
+      shouldShowWorkspaceSessionsSkeleton({ ...base, loading: true }),
+    ).toBe(true);
+    expect(
+      shouldShowWorkspaceSessionsSkeleton({
+        ...base,
+        liveStateEnabled: true,
+        liveStateAvailable: true,
+        catalogRequestsEnabled: true,
+      }),
+    ).toBe(true);
+    // Negative arms: an error notice, an unavailable daemon, or a settled
+    // page must never be masked by a permanent skeleton.
+    // Paired with loading so only the error guard can prevent the skeleton;
+    // an error-only arm would be false under either implementation.
+    expect(
+      shouldShowWorkspaceSessionsSkeleton({
+        ...base,
+        error: true,
+        loading: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowWorkspaceSessionsSkeleton({
+        ...base,
+        error: true,
+        liveStateEnabled: true,
+        liveStateAvailable: true,
+        catalogRequestsEnabled: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowWorkspaceSessionsSkeleton({
+        ...base,
+        liveStateEnabled: true,
+        liveStateAvailable: false,
+        catalogRequestsEnabled: true,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowWorkspaceSessionsSkeleton({
+        ...base,
+        liveStateEnabled: true,
+        liveStateAvailable: true,
+        catalogRequestsEnabled: false,
+      }),
+    ).toBe(false);
+    expect(
+      shouldShowWorkspaceSessionsSkeleton({
+        ...base,
+        hasPage: true,
+        loading: true,
+      }),
+    ).toBe(false);
   });
 
   it('detects activity attention from already-loaded primary and secondary sessions without extra queries', () => {

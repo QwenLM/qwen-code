@@ -18,6 +18,7 @@ import { useI18n } from '../../i18n';
 import { workspaceLabel } from '../../utils/workspace';
 import { Button } from '../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
+import { restoreSessionDisplayDefaults } from './SessionSortMenu';
 import type {
   SessionGroupBy,
   SessionSort,
@@ -289,9 +290,12 @@ export function SessionSortSheet({
                     role="menuitem"
                     className={OPTION_ROW_CLASS}
                     onClick={() => {
-                      onGroupChange('workspace');
-                      onWorkspaceChange('all');
-                      onChange(recencyEnabled ? 'recencyAt' : 'updatedAt');
+                      restoreSessionDisplayDefaults({
+                        onGroupChange,
+                        onWorkspaceChange,
+                        onChange,
+                        recencyEnabled,
+                      });
                       handleOpenChange(false);
                     }}
                   >

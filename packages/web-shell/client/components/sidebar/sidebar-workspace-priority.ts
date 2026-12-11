@@ -158,6 +158,53 @@ export function selectSecondaryPinnedWorkspaceCwds(
   return cwds;
 }
 
+export function shouldLoadPrimaryPinnedFallback({
+  loadPinnedSessions,
+  includePrimaryWorkspaceSessions,
+  liveStateEnabled,
+  nextCursor,
+  truncated,
+  error,
+}: {
+  loadPinnedSessions: boolean;
+  includePrimaryWorkspaceSessions: boolean;
+  liveStateEnabled: boolean;
+  nextCursor: string | undefined;
+  truncated: boolean | undefined;
+  error: boolean | undefined;
+}): boolean {
+  if (!loadPinnedSessions || !includePrimaryWorkspaceSessions) return false;
+  if (!liveStateEnabled) return true;
+  // Same contract as the secondary selector: a failed active page cannot
+  // carry the workspace pins, so the pinned page must still be reachable.
+  if (error) return true;
+  return Boolean(nextCursor) || truncated === true;
+}
+
+export function shouldShowWorkspaceSessionsSkeleton({
+  hasPage,
+  error,
+  loading,
+  liveStateEnabled,
+  liveStateAvailable,
+  catalogRequestsEnabled,
+}: {
+  hasPage: boolean;
+  error: boolean;
+  loading: boolean;
+  liveStateEnabled: boolean;
+  liveStateAvailable: boolean;
+  catalogRequestsEnabled: boolean;
+}): boolean {
+  // An error or an empty-state notice must never be masked by a permanent
+  // skeleton; awaiting a live-state sync only counts while it is reachable.
+  if (hasPage || error) return false;
+  return (
+    loading ||
+    (liveStateEnabled && liveStateAvailable && catalogRequestsEnabled)
+  );
+}
+
 export interface LoadedActivityAttentionInput {
   sessions: readonly DaemonSessionSummary[];
   secondaryActiveSessions: readonly DaemonSessionSummary[];

@@ -9,7 +9,6 @@ import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import {
   ArrowDownIcon,
   ArrowUpIcon,
-  BlocksIcon,
   CopyIcon,
   EllipsisVerticalIcon,
   FolderClosedIcon,
@@ -17,13 +16,9 @@ import {
   GitBranchIcon,
   GitForkIcon,
   PencilIcon,
-  PlugIcon,
   PlusIcon,
-  RadioTowerIcon,
   RefreshCwIcon,
-  SettingsIcon,
   ShieldCheckIcon,
-  SparklesIcon,
   SquarePenIcon,
   TerminalIcon,
   Trash2Icon,
@@ -37,9 +32,9 @@ import type {
   WorkspaceMenuActions,
   WorkspaceMenuSummary,
 } from './WorkspaceMenu';
+import { visibleManagementEntries } from './workspace-menu-management';
 import {
   formatOverviewValue,
-  type WorkspaceMenuManagementTarget,
   type WorkspaceOverviewSnapshot,
 } from './workspaceOverviewModel';
 
@@ -51,17 +46,6 @@ const ITEM_BUTTON_CLASS =
 
 const DESTRUCTIVE_BUTTON_CLASS =
   'flex min-h-11 w-full items-center gap-3 rounded-lg px-3 py-2 text-start text-sm text-destructive transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&_svg]:size-4 [&_svg]:shrink-0';
-
-const MANAGEMENT_ENTRIES: ReadonlyArray<{
-  target: WorkspaceMenuManagementTarget;
-  Icon: typeof PlugIcon;
-}> = [
-  { target: 'mcp', Icon: PlugIcon },
-  { target: 'skills', Icon: SparklesIcon },
-  { target: 'extensions', Icon: BlocksIcon },
-  { target: 'channels', Icon: RadioTowerIcon },
-  { target: 'settings', Icon: SettingsIcon },
-];
 
 export interface WorkspaceMenuSheetProps {
   workspace: DaemonWorkspaceCapability;
@@ -285,14 +269,10 @@ export function WorkspaceMenuSheet({
   if (primary.length > 0) sections.push(primary);
 
   const openManagement = actions.openManagement;
-  const allowedTargets = actions.managementTargets
-    ? new Set(actions.managementTargets)
-    : undefined;
-  const managementEntries = openManagement
-    ? allowedTargets
-      ? MANAGEMENT_ENTRIES.filter((entry) => allowedTargets.has(entry.target))
-      : MANAGEMENT_ENTRIES
-    : [];
+  const managementEntries = visibleManagementEntries({
+    openManagement,
+    managementTargets: actions.managementTargets,
+  });
   if (openManagement && managementEntries.length > 0) {
     sections.push([
       <div

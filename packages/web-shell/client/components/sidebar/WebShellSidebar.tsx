@@ -149,7 +149,11 @@ import { useFanoutOrigins } from '../../config/host-fanout';
 import { WorkspaceRemovalDialog } from '../workspaces/WorkspaceRemovalDialog';
 import { WorkspaceSection, isAbsolutePath } from './WorkspaceSection';
 import { WorkspaceSessionsSkeleton } from './WorkspaceSessionsSkeleton';
-import { hasLoadedSidebarActivityAttention } from './sidebar-workspace-priority';
+import {
+  hasLoadedSidebarActivityAttention,
+  shouldLoadPrimaryPinnedFallback,
+  shouldShowWorkspaceSessionsSkeleton,
+} from './sidebar-workspace-priority';
 import {
   ACTIVE_SESSION_POLL_INTERVAL_MS,
   IDLE_SESSION_POLL_INTERVAL_MS,
@@ -2222,12 +2226,14 @@ export function WebShellSidebar({
   }, [sessionsPage, sessionSource]);
   const loadPinnedSessions =
     organizationEnabled && selectedSessionSource !== 'channel';
-  const loadPrimaryPinnedFallback =
-    loadPinnedSessions &&
-    includePrimaryWorkspaceSessions &&
-    (!primaryWorkspaceSessionLiveStateEnabled ||
-      Boolean(sessionsNextCursor) ||
-      sessionsTruncated === true);
+  const loadPrimaryPinnedFallback = shouldLoadPrimaryPinnedFallback({
+    loadPinnedSessions,
+    includePrimaryWorkspaceSessions,
+    liveStateEnabled: primaryWorkspaceSessionLiveStateEnabled,
+    nextCursor: sessionsNextCursor,
+    truncated: sessionsTruncated,
+    error: Boolean(error),
+  });
   const { sessions: primaryPinnedSessions, data: primaryPinnedSessionsPage } =
     useWebShellSessions({
       autoLoad: sessionCatalogRequestsEnabled && loadPrimaryPinnedFallback,
@@ -8132,12 +8138,14 @@ export function WebShellSidebar({
     // refreshes set loading/error while retaining the settled page, so a
     // filter-empty or empty-but-settled view must not flash or swap to retry.
     if (
-      sessionsPage === undefined &&
-      !error &&
-      (loading ||
-        (primaryWorkspaceSessionLiveStateEnabled &&
-          daemonAvailable &&
-          sessionCatalogRequestsEnabled))
+      shouldShowWorkspaceSessionsSkeleton({
+        hasPage: sessionsPage !== undefined,
+        error: Boolean(error),
+        loading,
+        liveStateEnabled: primaryWorkspaceSessionLiveStateEnabled,
+        liveStateAvailable: daemonAvailable,
+        catalogRequestsEnabled: sessionCatalogRequestsEnabled,
+      })
     ) {
       return {
         body: <WorkspaceSessionsSkeleton />,

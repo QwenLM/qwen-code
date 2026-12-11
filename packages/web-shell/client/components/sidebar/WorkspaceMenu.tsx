@@ -15,7 +15,6 @@ import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import {
   ArrowDownIcon,
   ArrowUpIcon,
-  BlocksIcon,
   CopyIcon,
   EllipsisVerticalIcon,
   FolderClosedIcon,
@@ -24,12 +23,8 @@ import {
   GitForkIcon,
   PencilIcon,
   PlusIcon,
-  PlugIcon,
-  RadioTowerIcon,
   RefreshCwIcon,
-  SettingsIcon,
   ShieldCheckIcon,
-  SparklesIcon,
   SquarePenIcon,
   TerminalIcon,
   Trash2Icon,
@@ -50,6 +45,7 @@ import {
   type WorkspaceOverviewSnapshot,
 } from './workspaceOverviewModel';
 import { WorkspaceMenuSheet } from './WorkspaceMenuSheet';
+import { visibleManagementEntries } from './workspace-menu-management';
 
 /**
  * Every action is optional: the sidebar passes only what the workspace's
@@ -101,24 +97,6 @@ export interface WorkspaceMenuProps {
   onOpenChange?: (open: boolean) => void;
   onPointerDownOutside?: ContentProps['onPointerDownOutside'];
   onCloseAutoFocus?: ContentProps['onCloseAutoFocus'];
-}
-
-const MANAGEMENT_ENTRIES: ReadonlyArray<{
-  target: WorkspaceMenuManagementTarget;
-  Icon: typeof PlugIcon;
-}> = [
-  { target: 'mcp', Icon: PlugIcon },
-  { target: 'skills', Icon: SparklesIcon },
-  { target: 'extensions', Icon: BlocksIcon },
-  { target: 'channels', Icon: RadioTowerIcon },
-  { target: 'settings', Icon: SettingsIcon },
-];
-
-function visibleManagementEntries(actions: WorkspaceMenuActions) {
-  if (!actions.openManagement) return [];
-  if (!actions.managementTargets) return MANAGEMENT_ENTRIES;
-  const allowed = new Set(actions.managementTargets);
-  return MANAGEMENT_ENTRIES.filter((entry) => allowed.has(entry.target));
 }
 
 export function hasWorkspaceMenuActions(

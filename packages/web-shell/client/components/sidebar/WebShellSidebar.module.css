@@ -1,4 +1,7 @@
 .sidebar {
+  --sidebar-touch-target: 40px;
+  --sidebar-touch-target-lg: 44px;
+
   position: relative;
   width: min(
     var(--web-shell-sidebar-width, 300px),
@@ -3435,8 +3438,8 @@ button.livePendingSession:hover {
   .sessionDetailsRow
   button:not(.sessionDetailsCopyButtonSheet),
 .sessionDetailsSheet .sessionDetailsRowActions button {
-  min-width: 44px;
-  min-height: 44px;
+  min-width: var(--sidebar-touch-target-lg);
+  min-height: var(--sidebar-touch-target-lg);
   padding: 6px 12px;
   border-radius: 8px;
   font-size: 13px;
@@ -3445,13 +3448,13 @@ button.livePendingSession:hover {
 
 .sidebar.mobileOpen .projectsHeader {
   height: auto;
-  min-height: 40px;
+  min-height: var(--sidebar-touch-target);
   flex-wrap: wrap;
   row-gap: 4px;
 }
 
 .sidebar.mobileOpen .projectsHeaderToggle {
-  min-height: 40px;
+  min-height: var(--sidebar-touch-target);
   flex: 1 0 auto;
   white-space: nowrap;
 }
@@ -3464,27 +3467,27 @@ button.livePendingSession:hover {
 
 .sidebar.mobileOpen .projectsHeaderAction,
 .sidebar.mobileOpen .projectsHeaderActions .workspaceHeaderAction {
-  width: 40px;
-  height: 40px;
-  min-width: 40px;
-  min-height: 40px;
-  flex: 0 0 40px;
+  width: var(--sidebar-touch-target);
+  height: var(--sidebar-touch-target);
+  min-width: var(--sidebar-touch-target);
+  min-height: var(--sidebar-touch-target);
+  flex: 0 0 var(--sidebar-touch-target);
   border-radius: 8px;
 }
 
 .sidebar.mobileOpen
   .workspaceHeaderActions[data-workspace-actions]
   .workspaceHeaderAction {
-  width: 40px;
-  height: 40px;
-  min-width: 40px;
-  min-height: 40px;
+  width: var(--sidebar-touch-target);
+  height: var(--sidebar-touch-target);
+  min-width: var(--sidebar-touch-target);
+  min-height: var(--sidebar-touch-target);
 }
 
 .sidebar.mobileOpen .showAllSessions {
   align-self: stretch;
   width: 100%;
-  min-height: 40px;
+  min-height: var(--sidebar-touch-target);
   margin: 2px 0;
   padding: 8px 12px;
   border-radius: 8px;
@@ -3513,13 +3516,13 @@ button.livePendingSession:hover {
 @media (pointer: coarse) {
   .projectsHeader {
     height: auto;
-    min-height: 40px;
+    min-height: var(--sidebar-touch-target);
     flex-wrap: wrap;
     row-gap: 4px;
   }
 
   .projectsHeaderToggle {
-    min-height: 40px;
+    min-height: var(--sidebar-touch-target);
     flex: 1 0 auto;
     white-space: nowrap;
   }
@@ -3532,25 +3535,25 @@ button.livePendingSession:hover {
 
   .projectsHeaderAction,
   .projectsHeaderActions .workspaceHeaderAction {
-    width: 40px;
-    height: 40px;
-    min-width: 40px;
-    min-height: 40px;
-    flex: 0 0 40px;
+    width: var(--sidebar-touch-target);
+    height: var(--sidebar-touch-target);
+    min-width: var(--sidebar-touch-target);
+    min-height: var(--sidebar-touch-target);
+    flex: 0 0 var(--sidebar-touch-target);
     border-radius: 8px;
   }
 
   .workspaceHeaderActions[data-workspace-actions] .workspaceHeaderAction {
-    width: 40px;
-    height: 40px;
-    min-width: 40px;
-    min-height: 40px;
+    width: var(--sidebar-touch-target);
+    height: var(--sidebar-touch-target);
+    min-width: var(--sidebar-touch-target);
+    min-height: var(--sidebar-touch-target);
   }
 
   .showAllSessions {
     align-self: stretch;
     width: 100%;
-    min-height: 40px;
+    min-height: var(--sidebar-touch-target);
     margin: 2px 0;
     padding: 8px 12px;
     border-radius: 8px;
