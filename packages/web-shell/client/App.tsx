@@ -431,6 +431,7 @@ import {
 } from './components/artifacts/turnOutputSelectors';
 import {
   artifactDisplayName,
+  createProviderArtifactDownloader,
   resolvePendingArtifactJumpOpen,
   runArtifactLibrarySessionJump,
   type PendingArtifactJumpOpenRequest,
@@ -1676,6 +1677,8 @@ export interface WebShellProps {
    */
   messageTurnOutputs?: readonly TurnOutputKind[];
   filterArtifact?: ArtifactFilter;
+  /** Optional transport-agnostic artifact provider replacing daemon `actions.loadArtifacts()`. */
+  artifactsProvider?: WebShellCustomization['artifactsProvider'];
   /** Imperative handle for externally opening WebShell surfaces. */
   shellRef?: React.Ref<WebShellApi>;
   /**
@@ -3992,6 +3995,7 @@ export function App({
   onContextUsageOpen,
   messageTurnOutputs,
   filterArtifact,
+  artifactsProvider,
   shellRef,
   composerToolbarActions,
   hostOwnsAddMenu = false,
@@ -4394,6 +4398,7 @@ export function App({
       modelPicker,
       allowedApprovalModes,
       artifact,
+      artifactsProvider,
       filterArtifact,
       hostOwnsArtifactPreview,
       askUserFreeTextLabel,
@@ -4438,6 +4443,7 @@ export function App({
       modelPicker,
       allowedApprovalModes,
       artifact,
+      artifactsProvider,
       filterArtifact,
       hostOwnsArtifactPreview,
       askUserFreeTextLabel,
@@ -5732,7 +5738,15 @@ export function App({
     refresh: refreshArtifacts,
     hydrated: artifactsHydrated,
     artifactCountHint,
-  } = useSessionArtifacts();
+  } = useSessionArtifacts({ artifactsProvider });
+  const handleProviderArtifactDownload = useMemo(
+    () =>
+      createProviderArtifactDownloader(
+        artifactsProvider?.readArtifactContent,
+        connection.sessionId,
+      ),
+    [artifactsProvider, connection.sessionId],
+  );
   const sourcesState = useSessionSources();
   const refreshSources = sourcesState.refresh;
   const [sourceRegistrationRetries, setSourceRegistrationRetries] = useState<
@@ -29753,6 +29767,7 @@ export function App({
                       onWorkspacesChange={handleManagedWorkspacesChange}
                       navigationActive={managedMode}
                       navigationSearch={managedNavigationSearch}
+                      onRightPanelOpen={onRightPanelOpen}
                       onOpenSession={(id, workspaceId) => {
                         if (
                           id !== managedSessionId ||
@@ -30047,6 +30062,7 @@ export function App({
                                 onInsightReportOpen={onInsightReportOpen}
                                 onReviewChanges={openReviewPanel}
                                 onOpenArtifact={openArtifactPanel}
+                                onDownloadArtifact={handleProviderArtifactDownload}
                                 onOpenScheduledTask={openScheduledTaskPanel}
                                 onError={reportError}
                                 generateContent={

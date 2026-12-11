@@ -57,6 +57,7 @@ import {
   McpAppVisibilityContext,
 } from '../mcpAppHostContext';
 import { getSubagentDetailsUnavailableReason } from './messages/toolFormatting';
+import { createProviderArtifactDownloader } from './artifacts/artifactUtils';
 import { useWebShellCustomization } from '../customization';
 import {
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
@@ -396,6 +397,7 @@ export function ChatPane({
     askUserFreeTextLabel,
     onRefreshModels,
     allowedApprovalModes,
+    artifactsProvider,
   } = useWebShellCustomization();
   const connection = useConnection();
   const modelRefresh = useModelRefresh(onRefreshModels);
@@ -493,6 +495,14 @@ export function ChatPane({
     connectionGoalComplete,
   ]);
   const { artifacts, hydrated, refresh } = useSessionArtifacts();
+  const handleProviderArtifactDownload = useMemo(
+    () =>
+      createProviderArtifactDownloader(
+        artifactsProvider?.readArtifactContent,
+        connection.sessionId,
+      ),
+    [artifactsProvider, connection.sessionId],
+  );
   const openSubagentDetails = useCallback(
     (tool: ACPToolCall, parentSessionId = connection.sessionId) => {
       if (
@@ -2419,6 +2429,7 @@ export function ChatPane({
                         ? scheduledTasksByTurn
                         : undefined,
                       onTurnOutputOpen: handleRightPanelOpen,
+                      onDownloadArtifact: handleProviderArtifactDownload,
                       onImagePreview: handleImagePreview,
                       onAttachmentPreview: handleAttachmentPreview,
                       onError: reportError,

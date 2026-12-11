@@ -3,6 +3,11 @@ import type {
   DaemonWorkspaceFileBytes,
 } from '@qwen-code/sdk/daemon';
 import type { DaemonWorkspaceActions } from '@qwen-code/web-shell/daemon-react-sdk';
+import {
+  isArtifactContentReadBlocked,
+  type WebShellArtifactsProvider,
+  type WebShellSessionArtifact,
+} from './session-artifact-contract.js';
 import { escapeAttribute } from '../preview/web-preview.js';
 import {
   AUDIO_EXTENSIONS,
@@ -356,6 +361,21 @@ export async function downloadWorkspaceFile(
   } finally {
     setTimeout(() => URL.revokeObjectURL(url), 1000);
   }
+}
+
+export function downloadBlobFile(blob: Blob, filename: string): void {
+  if (typeof document === 'undefined' || typeof URL === 'undefined') return;
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement('a');
+  link.href = url;
+  link.download = filename;
+  link.rel = 'noopener noreferrer';
+  // Prevent embedding hosts from replacing the native download with navigation.
+  link.addEventListener('click', (event) => event.stopPropagation());
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
 }
 
 export function getArtifactLocation(artifact: DaemonSessionArtifact): string {
@@ -848,4 +868,37 @@ export async function runArtifactLibrarySessionJump(
     }
     reportError(error, 'Failed to open session');
   }
+}
+
+export function fileExtensionLabel(value: string): string {
+  const name = normalizePath(value).split('/').filter(Boolean).at(-1) ?? value;
+  const extension = name.includes('.')
+    ? name.split('.').pop()?.toLowerCase()
+    : '';
+  if (!extension) return 'FILE';
+  const labels: Record<string, string> = {
+    css: 'CSS',
+    html: 'HTML',
+    js: 'JS',
+    json: 'JSON',
+    jsx: 'JSX',
+    md: 'MD',
+    ts: 'TS',
+    tsx: 'TSX',
+  };
+  return labels[extension] ?? extension.slice(0, 3).toUpperCase();
+}
+
+export function createProviderArtifactDownloader(
+  readContent: WebShellArtifactsProvider['readArtifactContent'],
+  fallbackSessionId?: string,
+): ((artifact: WebShellSessionArtifact) => Promise<void>) | undefined {
+  if (!readContent) return undefined;
+  return async (artifact: WebShellSessionArtifact) => {
+    if (isArtifactContentReadBlocked(artifact)) return;
+    const blob = await readContent(artifact, {
+      sessionId: artifact.sessionId ?? fallbackSessionId,
+    });
+    downloadBlobFile(blob, artifactDisplayName(artifact));
+  };
 }

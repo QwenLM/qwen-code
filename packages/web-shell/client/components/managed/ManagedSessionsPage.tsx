@@ -92,6 +92,10 @@ import {
 import { isManagedSessionRunning } from './managed-agent-provider';
 import { ManagedToolResultPanel } from './ManagedToolResultPanel';
 import { ManagedArtifactLibraryPage } from './ManagedArtifactLibraryPage';
+import { ManagedDeliverablePanel } from './ManagedDeliverablePanel';
+import { useManagedDeliverables } from './use-managed-deliverables';
+import { getArtifactsByTurn } from '../artifacts/turnOutputSelectors';
+import type { TurnOutputOpenRequest } from '../artifacts/TurnOutputs';
 import { ManagedSurfaceDecisionsDialog } from './ManagedSurfaceDecisionsDialog';
 import { ManagedTaskPanel, taskCancelMessage } from './ManagedTaskPanel';
 import { useManagedTasks } from './use-managed-tasks';
@@ -232,6 +236,7 @@ export function ManagedSessionsPage({
   creationSkills,
   navigationActive = interactive,
   navigationSearch = '',
+  onRightPanelOpen,
 }: {
   sessionId?: string;
   workspaceCreationOpen?: boolean;
@@ -264,6 +269,7 @@ export function ManagedSessionsPage({
   creationSkills?: ManagedCreationSkillsSource;
   navigationActive?: boolean;
   navigationSearch?: string;
+  onRightPanelOpen?: (request: TurnOutputOpenRequest) => boolean | void;
 }) {
   const { t } = useI18n();
   if (managedAgentProvider) {
@@ -295,6 +301,7 @@ export function ManagedSessionsPage({
         creationSkills={creationSkills}
         navigationActive={navigationActive}
         navigationSearch={navigationSearch}
+        onRightPanelOpen={onRightPanelOpen}
       />
     );
   }
@@ -404,6 +411,7 @@ function ManagedSessionsContent({
   creationSkills,
   navigationActive,
   navigationSearch,
+  onRightPanelOpen,
 }: {
   sessionId?: string;
   workspaceCreationOpen?: boolean;
@@ -435,6 +443,7 @@ function ManagedSessionsContent({
   creationSkills?: ManagedCreationSkillsSource;
   navigationActive: boolean;
   navigationSearch: string;
+  onRightPanelOpen?: (request: TurnOutputOpenRequest) => boolean | void;
 }) {
   const { t, language } = useI18n();
   // 宿主定制（欢迎头等）经 WebShellCustomizationProvider 已传入；此前 Managed 页未消费，
@@ -448,6 +457,7 @@ function ManagedSessionsContent({
     showManagedSessionHeader = true,
     alignManagedChatWithHost = false,
     composerPlaceholders,
+    artifactsProvider,
   } = useWebShellCustomization();
   const diagnosticsText = useManagedDiagnosticsText();
   const recoveryText = useManagedRecoveryText();
@@ -458,6 +468,43 @@ function ManagedSessionsContent({
   );
   const detail = useManagedSession(provider, clientId, sessionId);
   const summary = detail.summary;
+  const deliverablesState = useManagedDeliverables({
+    sessionId,
+    clientId,
+    deliverables: provider.deliverables,
+    artifactsProvider,
+    version: detail.deliverablesVersion,
+  });
+  const [deliverablePanelState, setDeliverablePanelState] = useState<
+    { sessionId: string; selectedArtifactId?: string } | undefined
+  >(undefined);
+  const deliverablePanelOpen =
+    Boolean(sessionId) && deliverablePanelState?.sessionId === sessionId;
+  const toggleDeliverablePanel = useCallback(
+    (targetSessionId: string | undefined) => {
+      if (!targetSessionId) return;
+      if (!deliverablePanelOpen) setTaskPanelSession(undefined);
+      setDeliverablePanelState(
+        deliverablePanelOpen ? undefined : { sessionId: targetSessionId },
+      );
+    },
+    [deliverablePanelOpen],
+  );
+  const handleTurnOutputOpen = useCallback(
+    (request: TurnOutputOpenRequest) => {
+      if (onRightPanelOpen && onRightPanelOpen(request) !== false) {
+        return;
+      }
+      if (request.kind === 'artifact' && sessionId) {
+        setTaskPanelSession(undefined);
+        setDeliverablePanelState({
+          sessionId,
+          selectedArtifactId: request.artifactId,
+        });
+      }
+    },
+    [onRightPanelOpen, sessionId],
+  );
   const worktreeReady =
     !summary?.worktree || summary.worktree.state === 'ready';
   const active = summary && isManagedSessionRunning(summary.phase);
@@ -606,6 +653,7 @@ function ManagedSessionsContent({
     // instance; without re-running here the observer never attaches.
   }, [sessionId, hostSessionOnly]);
   useEffect(() => setTaskPanelSession(undefined), [provider, sessionId]);
+  useEffect(() => setDeliverablePanelState(undefined), [provider, sessionId]);
   useEffect(() => {
     setTerminalSession(undefined);
   }, [provider, sessionId]);
@@ -1023,6 +1071,10 @@ function ManagedSessionsContent({
     busy,
     t,
   ]);
+  const deliverablesByTurn = useMemo(
+    () => getArtifactsByTurn(messages, deliverablesState.artifacts),
+    [messages, deliverablesState.artifacts],
+  );
   const latestSuccessfulTodos = useMemo(
     () => getLatestSuccessfulTodos(messages),
     [messages],
@@ -2551,7 +2603,7 @@ function ManagedSessionsContent({
       <div
         className={`grid min-h-0 flex-1 gap-4 ${home ? 'grid-cols-1' : 'grid-cols-1 md:grid-cols-[minmax(180px,240px)_minmax(0,1fr)]'}`}
         style={
-          taskPanelOpen && wideTasks
+          (taskPanelOpen && wideTasks) || deliverablePanelOpen
             ? {
                 gridTemplateColumns: home
                   ? 'minmax(0,1fr) 360px'
@@ -2626,9 +2678,12 @@ function ManagedSessionsContent({
                     (summary.capabilities.tasks ||
                       taskCancel.pendingTaskIds.length),
                 )}
-                onToggleEnvironment={() =>
-                  setTaskPanelSession(taskPanelOpen ? undefined : sessionId)
-                }
+                onToggleEnvironment={() => {
+                  if (!taskPanelOpen) {
+                    setDeliverablePanelState(undefined);
+                  }
+                  setTaskPanelSession(taskPanelOpen ? undefined : sessionId);
+                }}
                 rightPanelOpen={Boolean(outputTarget)}
                 rightPanelAvailable={Boolean(
                   summary.capabilities.artifacts && provider.toolResults,
@@ -2637,6 +2692,13 @@ function ManagedSessionsContent({
                   setOutputTarget(
                     outputTarget ? undefined : { sessionId: summary.sessionId },
                   )
+                }
+                artifactCount={deliverablesState.artifacts.length}
+                artifactsTabActive={deliverablePanelOpen}
+                onOpenArtifacts={
+                  deliverablesState.artifacts.length > 0 || deliverablePanelOpen
+                    ? () => toggleDeliverablePanel(summary.sessionId)
+                    : undefined
                 }
               />
             </div>
@@ -2670,9 +2732,14 @@ function ManagedSessionsContent({
                     variant="outline"
                     size="sm"
                     aria-expanded={taskPanelOpen}
-                    onClick={() =>
-                      setTaskPanelSession(taskPanelOpen ? undefined : sessionId)
-                    }
+                    onClick={() => {
+                      if (!taskPanelOpen) {
+                        setDeliverablePanelState(undefined);
+                      }
+                      setTaskPanelSession(
+                        taskPanelOpen ? undefined : sessionId,
+                      );
+                    }}
                   >
                     {t(
                       summary.capabilities.tasks === true
@@ -2709,6 +2776,19 @@ function ManagedSessionsContent({
                   }
                 >
                   {t('managed.result.outputs')}
+                </Button>
+              )}
+              {(deliverablesState.artifacts.length > 0 ||
+                deliverablePanelOpen) && (
+                <Button
+                  variant="outline"
+                  size="sm"
+                  aria-expanded={deliverablePanelOpen}
+                  data-testid="managed-deliverables-trigger"
+                  onClick={() => toggleDeliverablePanel(sessionId)}
+                >
+                  {t('environment.artifacts')} (
+                  {deliverablesState.artifacts.length})
                 </Button>
               )}
             </div>
@@ -2842,6 +2922,19 @@ function ManagedSessionsContent({
                   onToolResultOpen:
                     summary?.capabilities.artifacts && provider.toolResults
                       ? openResult
+                      : undefined,
+                  turnArtifacts:
+                    deliverablesByTurn.size > 0
+                      ? deliverablesByTurn
+                      : undefined,
+                  sourceSessionId: sessionId,
+                  onTurnOutputOpen:
+                    deliverablesByTurn.size > 0
+                      ? handleTurnOutputOpen
+                      : undefined,
+                  onDownloadArtifact:
+                    deliverablesByTurn.size > 0
+                      ? deliverablesState.downloadArtifact
                       : undefined,
                   activeTurnStartedAt: active ? summary?.admittedAt : undefined,
                   hideSessionTimeline: true,
@@ -3669,6 +3762,24 @@ function ManagedSessionsContent({
               />
             )}
         </section>
+        {deliverablePanelOpen && sessionId && (
+          <ManagedDeliverablePanel
+            artifacts={deliverablesState.artifacts}
+            selectedArtifactId={deliverablePanelState?.selectedArtifactId}
+            loading={deliverablesState.loading}
+            error={deliverablesState.error}
+            truncated={deliverablesState.truncated}
+            onSelectArtifact={(artifactId) =>
+              setDeliverablePanelState({
+                sessionId,
+                selectedArtifactId: artifactId,
+              })
+            }
+            onDownload={deliverablesState.downloadArtifact}
+            onReadContent={deliverablesState.readArtifactContent}
+            onClose={() => setDeliverablePanelState(undefined)}
+          />
+        )}
         {interactive && taskPanelOpen && sessionId && provider.tasks && (
           <ManagedTaskPanel
             key={`${provider.storageKey}:${sessionId}`}

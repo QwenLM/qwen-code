@@ -1,5 +1,10 @@
 import type { WebShellApprovalMode } from './utils/planMode';
 import type { ArtifactFilter } from './components/artifacts/TurnOutputs';
+import type {
+  WebShellArtifactClickHandler,
+  WebShellArtifactMetaResolver,
+  WebShellArtifactsProvider,
+} from './components/artifacts/session-artifact-contract';
 import {
   createContext,
   useContext,
@@ -480,6 +485,17 @@ export type ArtifactActionsRenderer = (
 export interface WebShellArtifactCustomization {
   renderImage?: ArtifactImageRenderer;
   renderActions?: ArtifactActionsRenderer;
+  /**
+   * Pure-data metadata overrides for artifact cards. Safe to pass across React
+   * major-version boundaries in embedded or module-federated hosts.
+   */
+  resolveMeta?: WebShellArtifactMetaResolver;
+  /**
+   * Pure-data click handler for artifact cards. Return `true` when the host
+   * handles navigation/preview; return `false` or `undefined` to fall back to
+   * WebShell's built-in open/preview flow.
+   */
+  onClick?: WebShellArtifactClickHandler;
 }
 
 export type WebShellBuiltinComposerTagKind =
@@ -795,6 +811,8 @@ export interface WebShellCustomization {
   allowedApprovalModes?: readonly WebShellApprovalMode[];
   filterArtifact?: ArtifactFilter;
   artifact?: WebShellArtifactCustomization;
+  /** Optional transport-agnostic artifact provider replacing daemon `actions.loadArtifacts()`. */
+  artifactsProvider?: WebShellArtifactsProvider;
   /** Host-specific label for the Ask User Question free-text choice. */
   askUserFreeTextLabel?: string;
   renderToolHeaderExtra?: ToolHeaderExtraRenderer;

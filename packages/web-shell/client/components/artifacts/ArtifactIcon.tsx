@@ -50,6 +50,7 @@ export const ARTIFACT_ICON_URLS: Readonly<Record<ArtifactIconKind, string>> = {
 
 const KIND_ICONS: Readonly<Record<string, ArtifactIconKind>> = {
   csv: 'csv',
+  file: 'file',
   html: 'html',
   image: 'image',
   link: 'link',
@@ -57,6 +58,7 @@ const KIND_ICONS: Readonly<Record<string, ArtifactIconKind>> = {
   md: 'md',
   pdf: 'pdf',
   spreadsheet: 'spreadsheet',
+  table: 'spreadsheet',
   video: 'video',
   word: 'word',
 };
@@ -134,9 +136,11 @@ export function getArtifactIconKind(
 
 export function ArtifactIcon({
   artifact,
+  iconKey,
   className,
 }: {
   artifact?: DaemonSessionArtifact;
+  iconKey?: string;
   className?: string;
 }): ReactNode {
   const { artifact: customization } = useWebShellCustomization();
@@ -145,6 +149,32 @@ export function ArtifactIcon({
     : undefined;
   if (customIcon !== null && customIcon !== undefined && customIcon !== false) {
     return customIcon;
+  }
+
+  const normalizedIconKey = iconKey?.trim().toLowerCase();
+  if (normalizedIconKey) {
+    const LegacyOverride = LEGACY_KIND_ICONS[normalizedIconKey];
+    if (LegacyOverride) {
+      return (
+        <LegacyOverride
+          className={className}
+          size={18}
+          strokeWidth={1.7}
+          aria-hidden="true"
+        />
+      );
+    }
+    const overrideKind = KIND_ICONS[normalizedIconKey];
+    if (overrideKind) {
+      return (
+        <img
+          src={ARTIFACT_ICON_URLS[overrideKind]}
+          alt=""
+          className={className}
+          aria-hidden="true"
+        />
+      );
+    }
   }
 
   const kind = getArtifactIconKind(artifact);

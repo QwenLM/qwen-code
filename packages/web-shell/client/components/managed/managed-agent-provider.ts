@@ -22,6 +22,7 @@ import type {
   ManagedToolResultReader,
   ManagedWorkspaceArtifactReader,
 } from './managed-tool-result-types';
+import type { ManagedDeliverablesProvider } from './managed-deliverables-types';
 export type ManagedAgentSessionPhase =
   | 'created'
   | 'admitted'
@@ -316,6 +317,7 @@ export type ManagedAgentSessionEventType =
   | 'cancelling'
   | 'cancelled'
   | 'action_updated'
+  | 'artifact_changed'
   | 'context_changed'
   | 'stream_gap';
 
@@ -670,6 +672,8 @@ export interface ManagedAgentProvider {
     ): Promise<void>;
   };
   readonly toolResults?: ManagedToolResultReader;
+  /** Session-scoped deliverable artifacts (distinct from raw stdout/stderr toolResults). */
+  readonly deliverables?: ManagedDeliverablesProvider;
   /** Present when the provider can list a Workspace's artifacts across Sessions. */
   readonly workspaceArtifacts?: ManagedWorkspaceArtifactReader;
   readonly terminal?: ManagedAgentTerminalProvider;

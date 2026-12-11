@@ -153,6 +153,7 @@ export function useManagedSession(
     loading: false,
   });
   const [loadingOlder, setLoadingOlder] = useState(false);
+  const [deliverablesVersion, setDeliverablesVersion] = useState(0);
   const itemPagesRef = useRef(false);
   const itemCoverageRef = useRef(new Map<string, number>());
   const lifetime = useRef<AbortController | undefined>(undefined);
@@ -729,6 +730,9 @@ export function useManagedSession(
                 ),
               }));
             }
+            if (event.type === 'artifact_changed') {
+              setDeliverablesVersion((current) => current + 1);
+            }
             if (
               event.type === 'context_changed' ||
               (provider.recovery &&
@@ -747,6 +751,7 @@ export function useManagedSession(
           if (gap) {
             try {
               const head = await snapshot(true);
+              setDeliverablesVersion((current) => current + 1);
               snapshotFailures = 0;
               if (head > lastEventId) {
                 lastEventId = head;
@@ -984,6 +989,7 @@ export function useManagedSession(
   const newest = entries.sort((a, b) => b.seq - a.seq)[0];
   return {
     ...visible,
+    deliverablesVersion,
     stoppedReason: standing?.message,
     stoppedLeg: standing?.leg,
     error: newest?.final ? undefined : newest?.message,
