@@ -12,6 +12,7 @@ import {
   type ContextUsageControls,
 } from './useContextUsageControls';
 import {
+  resolveWebShellBackendCapabilities,
   WebShellCustomizationProvider,
   type WebShellBackendCapabilities,
 } from '../customization';
@@ -589,5 +590,31 @@ describe('useContextUsageControls', () => {
       await h.controls.compress();
     });
     expect(h.controls.result).toEqual({ kind: 'noop' });
+  });
+});
+
+describe('resolveWebShellBackendCapabilities', () => {
+  it('keeps every daemon capability on and context-usage sync off by default', () => {
+    expect(resolveWebShellBackendCapabilities(undefined)).toEqual({
+      contextUsage: true,
+      plan: true,
+      approval: true,
+      contextUsageSync: false,
+    });
+  });
+
+  it('drops compressContext when contextUsage is disabled', () => {
+    const compressContext = vi.fn();
+    expect(
+      resolveWebShellBackendCapabilities({
+        contextUsage: false,
+        compressContext,
+      }),
+    ).toEqual({
+      contextUsage: false,
+      plan: true,
+      approval: true,
+      contextUsageSync: false,
+    });
   });
 });

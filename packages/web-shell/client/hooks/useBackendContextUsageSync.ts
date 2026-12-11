@@ -6,6 +6,7 @@ import type {
 } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
 import type { ComposerToolbarAction } from '../components/ChatEditor';
+import { resolveWebShellBackendCapabilities } from '../customization';
 import type {
   ResolvedWebShellBackendCapabilities,
   WebShellBackendCapabilities,
@@ -97,8 +98,9 @@ export function runBackendCompressSlashCommand(
 
 /**
  * Backfills the context window once on initial connect and after each settled
- * turn for custom backends that expose `getContextUsage` without eager
- * workspace provider metadata.
+ * turn. Opt-in through `backendCapabilities.contextUsageSync`: backends that
+ * push `usage_update` or report the window through workspace metadata already
+ * have it, and the daemon must not gain a request per turn.
  */
 export function useBackendContextUsageSync({
   enabled,
@@ -208,8 +210,10 @@ export function useAppContextUsageRegistry({
     writeBlocked,
     backendCapabilities,
   });
+  const { contextUsageSync } =
+    resolveWebShellBackendCapabilities(backendCapabilities);
   useBackendContextUsageSync({
-    enabled: supportsContextUsage,
+    enabled: contextUsageSync,
     connection,
     busy,
     sessionActions,

@@ -796,7 +796,18 @@ export interface WebShellBackendCapabilities {
   plan?: boolean;
   /** Whether the session backend supports approval mode changes and `/approval-mode`. Defaults to `true`. */
   approval?: boolean;
-  /** Optional backend-specific context compression handler replacing `/compress` prompt dispatch. */
+  /**
+   * Whether Web Shell should itself query context usage on connect and after
+   * each settled turn. Only backends that expose `getContextUsage` without
+   * pushing `usage_update` or eager workspace context-window metadata need it.
+   * Defaults to `false`, so the daemon path issues no extra request.
+   */
+  contextUsageSync?: boolean;
+  /**
+   * Optional backend-specific context compression handler replacing `/compress`
+   * prompt dispatch. Compression lives on the context-usage surface, so it is
+   * dropped when `contextUsage` is `false`.
+   */
   compressContext?: (
     sessionId: string,
     signal?: AbortSignal,
@@ -807,17 +818,20 @@ export interface ResolvedWebShellBackendCapabilities {
   contextUsage: boolean;
   plan: boolean;
   approval: boolean;
+  contextUsageSync: boolean;
   compressContext?: WebShellBackendCapabilities['compressContext'];
 }
 
 export function resolveWebShellBackendCapabilities(
   capabilities?: WebShellBackendCapabilities,
 ): ResolvedWebShellBackendCapabilities {
+  const contextUsage = capabilities?.contextUsage ?? true;
   return {
-    contextUsage: capabilities?.contextUsage ?? true,
+    contextUsage,
     plan: capabilities?.plan ?? true,
     approval: capabilities?.approval ?? true,
-    ...(capabilities?.compressContext
+    contextUsageSync: capabilities?.contextUsageSync ?? false,
+    ...(contextUsage && capabilities?.compressContext
       ? { compressContext: capabilities.compressContext }
       : {}),
   };

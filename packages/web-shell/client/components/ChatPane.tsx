@@ -108,7 +108,10 @@ import {
   getTaskActivityKey,
   hasActiveTaskActivity,
 } from '../utils/taskActivity';
-import { invokeSlashCommandHandler } from '../utils/slash-command-action';
+import {
+  invokeSlashCommandHandler,
+  SLASH_COMMAND_PATTERN,
+} from '../utils/slash-command-action';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import { buildGoalControlRequest } from '../utils/goalControlRequest';
 import {
@@ -117,8 +120,13 @@ import {
 } from '../utils/pr-command';
 import {
   useContextUsageControls,
+  type ContextUsageControls,
   type RegisterContextUsageControls,
 } from '../hooks/useContextUsageControls';
+import {
+  isBackendSlashCommandBlocked,
+  runBackendCompressSlashCommand,
+} from '../hooks/useBackendContextUsageSync';
 import { isGoalGateBlocked } from '../utils/goalGate';
 import type { WebShellSlashCommandHandler } from '../App';
 import { getModelDisplayName } from '../utils/modelDisplay';
@@ -406,11 +414,21 @@ export function ChatPane({
     allowedApprovalModes,
     backendCapabilities,
   } = useWebShellCustomization();
+  const backendCaps = useMemo(
+    () => resolveWebShellBackendCapabilities(backendCapabilities),
+    [backendCapabilities],
+  );
   const {
     contextUsage: supportsContextUsage,
     plan: supportsPlan,
     approval: supportsApproval,
-  } = resolveWebShellBackendCapabilities(backendCapabilities);
+    compressContext: backendCompressContext,
+  } = backendCaps;
+  // The submit callback is built before the pane's own controls exist, so it
+  // reads them through a ref — the same shape App uses for the primary composer.
+  const contextUsageControlsRef = useRef<ContextUsageControls | undefined>(
+    undefined,
+  );
   const connection = useConnection();
   const modelRefresh = useModelRefresh(onRefreshModels);
   const actions = useActions();
@@ -1196,13 +1214,22 @@ export function ChatPane({
         return true;
       }
       const planCommand = trimmed.match(/^\/plan(?:\s+(.*))?$/is);
+      const slashCommand = trimmed
+        .match(SLASH_COMMAND_PATTERN)?.[1]
+        ?.toLowerCase();
       if (
-        (planCommand && !supportsPlan) ||
-        (/^\/context(?:\s|$)/i.test(trimmed) && !supportsContextUsage)
+        slashCommand &&
+        isBackendSlashCommandBlocked(slashCommand, backendCaps)
       ) {
         reportError(
           new Error(t('session.backendActionUnavailable')),
           t('messageDelete.commandFailed'),
+        );
+        return true;
+      }
+      if (slashCommand === 'compress' && backendCompressContext) {
+        runBackendCompressSlashCommand(contextUsageControlsRef.current, (key) =>
+          reportError(new Error(t(key)), t('messageDelete.commandFailed')),
         );
         return true;
       }
@@ -1560,8 +1587,8 @@ export function ChatPane({
     },
     [
       actions,
-      supportsPlan,
-      supportsContextUsage,
+      backendCaps,
+      backendCompressContext,
       executionMode,
       planMode,
       setComposerMode,
@@ -1991,9 +2018,7 @@ export function ChatPane({
       t,
     )
       .filter(
-        (command) =>
-          (supportsPlan || command.name !== 'plan') &&
-          (supportsContextUsage || command.name !== 'context'),
+        (command) => !isBackendSlashCommandBlocked(command.name, backendCaps),
       )
       .filter(
         (command) =>
@@ -2017,8 +2042,7 @@ export function ChatPane({
       });
   }, [
     connection.commands,
-    supportsPlan,
-    supportsContextUsage,
+    backendCaps,
     modelManagementPolicy.allowAdd,
     subscriptionAvailable,
     t,
@@ -2189,6 +2213,7 @@ export function ChatPane({
       approvalActive ||
       modeControlsBusy,
   });
+  contextUsageControlsRef.current = contextUsageControls;
   useEffect(() => {
     if (contextUsageControls)
       return registerContextUsageControls?.(contextUsageControls);
