@@ -11,10 +11,6 @@ import { LoadedSettings } from '../config/settings.js';
 import { ContextMenuProvider } from './context-menu/ContextMenuContext.js';
 import { KeypressProvider } from './contexts/KeypressContext.js';
 import { SettingsContext } from './contexts/SettingsContext.js';
-import {
-  UIActionsContext,
-  type UIActions,
-} from './contexts/UIActionsContext.js';
 import { VirtualViewportContext } from './contexts/VirtualViewportContext.js';
 import { FEEDBACK_OPTIONS, FeedbackDialog } from './FeedbackDialog.js';
 
@@ -131,40 +127,6 @@ describe('FeedbackDialog mouse interactions', () => {
       result.unmount();
     },
   );
-
-  it('falls back to UIActionsContext.submitFeedback when onSelect prop is omitted', async () => {
-    const submitFeedback = vi.fn();
-    const ui = (
-      <SettingsContext.Provider
-        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
-      >
-        <VirtualViewportContext.Provider value={true}>
-          <UIActionsContext.Provider
-            value={{ submitFeedback } as unknown as UIActions}
-          >
-            <ContextMenuProvider>
-              <KeypressProvider kittyProtocolEnabled={false}>
-                <FeedbackDialog />
-              </KeypressProvider>
-            </ContextMenuProvider>
-          </UIActionsContext.Provider>
-        </VirtualViewportContext.Provider>
-      </SettingsContext.Provider>
-    );
-
-    const result = render(ui);
-    const sendMouse = enableTty(result);
-    result.rerender(ui);
-    await act(async () => {
-      await new Promise((resolve) => setTimeout(resolve, 20));
-    });
-
-    const pos = findOptionColumn(lastRenderedFrame(result), '2: Bad');
-    await sendMouse(pos.col, pos.row, 'click');
-
-    expect(submitFeedback).toHaveBeenCalledWith(FEEDBACK_OPTIONS.BAD);
-    result.unmount();
-  });
 
   it('ignores clicks outside option chips and when mouse tracking is disabled', async () => {
     const onSelect = vi.fn();

@@ -4,7 +4,6 @@ import { useContext, useRef, useState } from 'react';
 import { t } from '../i18n/index.js';
 import { ICON } from './constants.js';
 import { SettingsContext } from './contexts/SettingsContext.js';
-import { UIActionsContext } from './contexts/UIActionsContext.js';
 import { useVirtualViewport } from './contexts/VirtualViewportContext.js';
 import { useMouseTrackingEnabled } from './hooks/use-mouse-tracking-enabled.js';
 import { RowMouseController } from './components/shared/RowMouseController.js';
@@ -31,12 +30,10 @@ export interface FeedbackDialogProps {
 
 export const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ onSelect }) => {
   const settings = useContext(SettingsContext);
-  const uiActions = useContext(UIActionsContext);
   const mouseTrackingEnabled = useMouseTrackingEnabled();
   const mouseEnabled =
     useVirtualViewport(settings?.merged.ui?.useTerminalBuffer) &&
     mouseTrackingEnabled;
-  const handleSelect = onSelect ?? uiActions?.submitFeedback;
 
   const [hoveredIndex, setHoveredIndex] = useState<number | null>(null);
   const submittedRef = useRef(false);
@@ -53,7 +50,7 @@ export const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ onSelect }) => {
 
   return (
     <Box flexDirection="column" marginY={1}>
-      {mouseEnabled && handleSelect && (
+      {mouseEnabled && onSelect && (
         <RowMouseController
           containerRef={optionsContainerRef}
           itemRefs={optionRefs}
@@ -65,7 +62,7 @@ export const FeedbackDialog: React.FC<FeedbackDialogProps> = ({ onSelect }) => {
             const option = options[index];
             if (option) {
               submittedRef.current = true;
-              handleSelect(option.rating);
+              onSelect(option.rating);
             }
           }}
         />
