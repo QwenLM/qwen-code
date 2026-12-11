@@ -81,7 +81,7 @@
    - 没有已 dispatch 的分支源容量保护持有，也没有挂起的延迟恢复 ask-user 问题；
    - `entry.pendingPermissionIds.size === 0` 且 `entry.pendingInteractions.size === 0`；
    - `entry.midTurnMessageQueue.length === 0`；
-   - `!entry.attachments.hasRetirementHold()` 且 `!retiringSessions.has(entry.sessionId)`。
+   - `!entry.attachments.hasInFlightWork()` 且 `!retiringSessions.has(entry.sessionId)`。
 4. **最小空闲宽限窗（`effectiveMinIdleMs`）：**
    - `lastActiveAt = max(createdMs, entry.sessionLastSeenAt ?? createdMs, entry.lastSubscriberLeftAt ?? 0, entry.lastTurnEndedAtMs ?? 0, entry.lastClientAttachedAt ?? 0)`，其中 `createdMs = Date.parse(entry.createdAt)`（若 `createdAt` 无法解析则 fail-closed 绝不驱逐）。
    - `now - lastActiveAt >= effectiveMinIdleMs`，其中 `DEFAULT_IDLE_EVICTION_MIN_IDLE_MS = 60_000` ms（Web Shell 30 秒心跳间隔的 2 倍）；当 `0 < sessionIdleTimeoutMs < 60_000` 时取 `sessionIdleTimeoutMs`。
@@ -103,7 +103,7 @@
 - **未满额零 `await` 同步快路径：** 当 `queueDepth === 0 && usedSlots < maxSessions` 时，`tryReserveSlotSync()` 同步预留槽位，零 `await` 开销，完整保留正常流量的同 tick 合并语义。
 - **触顶串行化驱逐 + 槽位预留：** `usedSlots` 计入 `capacityEviction.reservedSlots`。一旦存在排队或进行中的驱逐（`queueDepth > 0`），新到达请求进入串行队列，避免在关闭中途 `byId.delete` 刚执行完时插队突破上限。
 - **并发合并免重复驱逐：** `restoreSession` 与 `spawnOrAttach` 将驱逐互斥锁保持到同步注册 `inFlightRestores` / `inFlightSpawns` 之后的 `finally` 才释放；排队等待者唤醒后先复查 `shouldBypass()`（命中已有 `byId`、`inFlightRestores`、`inFlightSpawns` 或 `inFlightSessionIdReservations`），因此同 `sessionId` 并发恢复或 `single` 作用域并发新建会自动合并，不会多驱逐第二条空闲会话。
-- **分支/侧任务预留交接：** `branchSession` / `createSideTaskSession` 排除源 `sessionId`，在异步 `extMethod` 前释放互斥锁同时保持槽位预留（`pendingReservations`），随后把预留句柄直接交接给 `restoreSession`（或在异常/`persistOnly` 时释放），避免并发请求抢占已腾出的槽位。已 dispatch 的分支在其 Promise 落定前（含失败清理路径）持有容量驱逐专用的 `branchSourceCapacityHoldCount`，既防止源会话被容量 LRU 误逐，又不扩大既有条件关闭对排队分支的阻塞语义。
+- **先准入后驱逐与分支/侧任务预留交接：** `restoreSession`、`spawnOrAttach` 以及会恢复会话的 `branchSession` 均先申请 `freshSessionAdmission` 预留再触发破坏性容量驱逐（在 bypass 或异常时对称释放），避免过载、排空或总量超限拒绝时先销毁一条活跃空闲会话。会恢复会话的 `branchSession` / `createSideTaskSession` 排除源 `sessionId`，在异步 `extMethod` 前释放互斥锁同时保持槽位预留（`pendingReservations`），随后把预留句柄直接交接给 `restoreSession`（或在异常时释放），避免并发请求抢占已腾出的槽位；`persistOnly` 分支仅在派发前做非破坏性容量探测，不跨 fork RPC 持有被计数槽位。已 dispatch 的分支在其 Promise 落定前（含失败清理路径）持有容量驱逐专用的 `branchSourceCapacityHoldCount`，既防止源会话被容量 LRU 误逐，又不扩大既有条件关闭对排队分支的阻塞语义。
 
 ## 5. 约束、风险与缓解措施
 

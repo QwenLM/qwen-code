@@ -4,6 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { afterEach, describe, it, expect, vi } from 'vitest';
 import { PROTOCOL_VERSION, RequestError } from '@agentclientprotocol/sdk';
 import type {
@@ -16,6 +19,8 @@ import {
   SessionLimitExceededError,
   TotalSessionLimitExceededError,
 } from './bridgeErrors.js';
+import { SessionArtifactStore } from './sessionArtifacts.js';
+import { SessionAttachmentStore } from './sessionAttachments.js';
 import { SERVE_CONTROL_EXT_METHODS } from './status.js';
 import type { ChannelFactory } from './channel.js';
 import {
@@ -708,14 +713,16 @@ describe('maxSessions LRU idle session eviction', () => {
         DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
       );
 
-      // Eviction frees s1, then total-session admission rejects -> must NOT leak reservation.
+      // Total-session admission rejects BEFORE destructive eviction -> s1 survives
+      // and no reservation is leaked.
       rejectTotal = true;
       await expect(
         bridge.spawnOrAttach({ workspaceCwd: WS_A }),
       ).rejects.toBeInstanceOf(TotalSessionLimitExceededError);
-      expect(bridge.sessionCount).toBe(0);
+      expect(bridge.sessionCount).toBe(1);
+      expect(() => bridge.getSessionSummary(s1.sessionId)).not.toThrow();
 
-      // Subsequent spawn succeeds cleanly without deadlocking or hitting stale reservation.
+      // Subsequent spawn succeeds cleanly by evicting the surviving idle s1.
       rejectTotal = false;
       const s2 = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       expect(s2.sessionId).not.toBe(s1.sessionId);
@@ -1087,6 +1094,95 @@ describe('maxSessions LRU idle session eviction', () => {
     later?.();
   });
 
+  it('rejects without evicting any candidate when a single eviction cannot bring usedSlots below maxSessions', async () => {
+    const evictCandidate = vi.fn(async () => true);
+    const controller: CapacityEvictionController =
+      createCapacityEvictionController({
+        maxSessions: 2,
+        getUsedSlots: () => 3,
+        getCandidates: () => [
+          { sessionId: 'old', createdAt: '2026-01-01T00:00:00.000Z' },
+        ],
+        isEligible: () => true,
+        evictCandidate,
+        minIdleMs: 0,
+      });
+
+    await expect(
+      controller.acquireSlotWithEviction({ holdMutexUntilRelease: true }),
+    ).rejects.toBeInstanceOf(SessionLimitExceededError);
+    expect(evictCandidate).not.toHaveBeenCalled();
+  });
+
+  it('does not double-count a restoring session already registered in byId during its restore tail', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+
+    const runScenario = async (maxSessions: 2 | 3) => {
+      const restoreEntered = deferred<void>();
+      const restoreFinish = deferred<void>();
+      const restoreSpy = vi
+        .spyOn(SessionArtifactStore.prototype, 'restore')
+        .mockImplementationOnce(async () => {
+          restoreEntered.resolve();
+          await restoreFinish.promise;
+          return [];
+        });
+      const handle = makeChannel({
+        sessionIdPrefix: `tail-${maxSessions}`,
+        initializeImpl: () => ({
+          protocolVersion: PROTOCOL_VERSION,
+          agentCapabilities: { loadSession: true },
+        }),
+        loadSessionImpl: async () => ({}),
+      });
+      const bridge = makeBridge({
+        channelFactory: async () => handle.channel,
+        maxSessions,
+        sessionScope: 'thread',
+        sessionReapIntervalMs: 0,
+      });
+      try {
+        const idleB = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        await vi.advanceTimersByTimeAsync(
+          DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+        );
+
+        const restoringA = bridge.loadSession({
+          workspaceCwd: WS_A,
+          sessionId: `hist-A-${maxSessions}`,
+        });
+        await restoreEntered.promise;
+
+        const admittedC = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+        restoreFinish.resolve();
+        await restoringA;
+
+        if (maxSessions === 3) {
+          // Only 2 real sessions (A + B) existed under cap 3, so B must stay alive.
+          expect(bridge.sessionCount).toBe(3);
+          expect(() => bridge.getSessionSummary(idleB.sessionId)).not.toThrow();
+        } else {
+          // Exactly 2 real sessions (A + B) existed under cap 2, so C evicts B and succeeds.
+          expect(bridge.sessionCount).toBe(2);
+          expect(() => bridge.getSessionSummary(idleB.sessionId)).toThrow();
+        }
+        expect(() =>
+          bridge.getSessionSummary(`hist-A-${maxSessions}`),
+        ).not.toThrow();
+        expect(() =>
+          bridge.getSessionSummary(admittedC.sessionId),
+        ).not.toThrow();
+      } finally {
+        restoreSpy.mockRestore();
+        await bridge.shutdown();
+      }
+    };
+
+    await runScenario(3);
+    await runScenario(2);
+  });
+
   it('never evicts a session whose child reports running background tasks even with zero client holds', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
@@ -1166,7 +1262,7 @@ describe('maxSessions LRU idle session eviction', () => {
       },
     });
     try {
-      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const s1 = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       await vi.advanceTimersByTimeAsync(
         DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
       );
@@ -1174,11 +1270,13 @@ describe('maxSessions LRU idle session eviction', () => {
       await expect(
         bridge.loadSession({ workspaceCwd: WS_A, sessionId: 'restore-fails' }),
       ).rejects.toBeInstanceOf(TotalSessionLimitExceededError);
-      expect(bridge.sessionCount).toBe(0);
+      expect(bridge.sessionCount).toBe(1);
+      expect(() => bridge.getSessionSummary(s1.sessionId)).not.toThrow();
 
       rejectAdmission = false;
       const next = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
       expect(next.sessionId).not.toBe('restore-fails');
+      expect(next.sessionId).not.toBe(s1.sessionId);
       expect(bridge.sessionCount).toBe(1);
     } finally {
       await bridge.shutdown();
@@ -1504,6 +1602,113 @@ describe('maxSessions LRU idle session eviction', () => {
     }
   });
 
+  it('does not hold a counted capacity slot across a persistOnly branch fork', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const branchStarted = deferred<void>();
+    const branchFinish = deferred<void>();
+    const handle = makeChannel({
+      sessionIdPrefix: 'persist-only',
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionBranch) {
+          branchStarted.resolve();
+          await branchFinish.promise;
+          return { newSessionId: 'persisted-fork' };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 2,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const source = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const branchPromise = bridge.branchSession(source.sessionId, {
+        persistOnly: true,
+      });
+      await branchStarted.promise;
+
+      const concurrent = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      expect(concurrent.sessionId).not.toBe(source.sessionId);
+      expect(bridge.sessionCount).toBe(2);
+
+      branchFinish.resolve();
+      const branch = await branchPromise;
+      expect(branch.sessionId).toBe('persisted-fork');
+      expect(bridge.sessionCount).toBe(2);
+    } finally {
+      await bridge.shutdown();
+    }
+  });
+
+  it('allows a session with settled persisted attachments to be reaped at idle TTL while preserving retirement holds', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const attachmentsRoot = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-idle-attachments-'),
+    );
+    const handle = makeChannel({
+      sessionIdPrefix: 'settled-att',
+      initializeImpl: () => activeWorkInitializeResponse(),
+      extMethodImpl: (method) =>
+        method === SERVE_CONTROL_EXT_METHODS.sessionClose
+          ? { closed: true, holds: [] }
+          : {},
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionAttachmentsRoot: attachmentsRoot,
+      maxSessions: 2,
+      sessionIdleTimeoutMs: 60_000,
+      sessionReapIntervalMs: 10_000,
+      sessionScope: 'thread',
+    });
+    try {
+      const directStore = new SessionAttachmentStore(
+        attachmentsRoot,
+        'direct-settled-session',
+      );
+      await directStore.putAttachment(
+        new Uint8Array([1, 2, 3]),
+        'text/plain',
+        'note.txt',
+      );
+      expect(directStore.hasRetirementHold()).toBe(true);
+      expect(directStore.hasInFlightWork()).toBe(false);
+      expect(
+        hasLocalIdleEvictionBlocker(
+          {
+            sessionId: 'direct-settled-session',
+            promptActive: false,
+            pendingPermissionIds: new Set(),
+            pendingInteractions: new Set(),
+            midTurnMessageQueue: [],
+            attachments: directStore,
+          },
+          new Map(),
+        ),
+      ).toBe(false);
+      await directStore.close();
+
+      const session = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.storeSessionAttachment(
+        session.sessionId,
+        new Uint8Array([4, 5, 6]),
+        'text/plain',
+        { clientId: session.clientId },
+        'screenshot.txt',
+      );
+      await vi.advanceTimersByTimeAsync(75_000);
+      expect(bridge.sessionCount).toBe(0);
+    } finally {
+      await bridge.shutdown();
+      fs.rmSync(attachmentsRoot, { recursive: true, force: true });
+    }
+  });
+
   it('re-checks fresh-session admission after an in-flight branch mutation', async () => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
@@ -1732,7 +1937,7 @@ describe('idle eviction local eligibility clauses', () => {
       pendingPermissionIds: new Set(),
       pendingInteractions: new Set(),
       midTurnMessageQueue: [],
-      attachments: { hasRetirementHold: () => false },
+      attachments: { hasInFlightWork: () => false },
       ...overrides,
     };
   }
@@ -1742,6 +1947,7 @@ describe('idle eviction local eligibility clauses', () => {
   });
 
   it.each([
+    ['a running prompt', { promptActive: true }],
     ['a goal turn', { goalTurnActive: true }],
     ['a dispatched branch source', { branchSourceCapacityHoldCount: 1 }],
     [
@@ -1749,9 +1955,16 @@ describe('idle eviction local eligibility clauses', () => {
       { deferredRestoreAskUserQuestionPrompts: new Map([['client', 'ask']]) },
     ],
     ['background tasks', { hasRunningBackgroundTasks: true }],
+    [
+      'pending permission requests',
+      { pendingPermissionIds: new Set(['perm']) },
+    ],
     ['pending interactions', { pendingInteractions: new Set(['question']) }],
     ['queued mid-turn input', { midTurnMessageQueue: ['queued'] }],
-    ['a retirement hold', { attachments: { hasRetirementHold: () => true } }],
+    [
+      'in-flight attachment work',
+      { attachments: { hasInFlightWork: () => true } },
+    ],
   ])('blocks with %s', (_name, override) => {
     expect(hasLocalIdleEvictionBlocker(entry(override), new Map())).toBe(true);
   });

@@ -133,8 +133,10 @@ import {
 } from './status.js';
 import { SessionStatsCache } from './session-stats-cache.js';
 import {
+  countActiveSessionSlots,
   createCapacityEvictionController,
   createIdleSessionReaper,
+  createLazyAdmissionReservation,
   hasInFlightPromptActivity,
   hasLocalIdleEvictionBlocker,
   parseMaxSessions,
@@ -168,6 +170,7 @@ import {
   BridgeChannelQuarantinedError,
   McpAuthenticationInProgressError,
   SessionResetPendingError,
+  SessionLimitExceededError,
   WorkspaceDrainingError,
   WorkspaceRuntimeStopError,
   StandaloneSessionSpawnError,
@@ -2754,6 +2757,15 @@ export function createSessionControlPlane(
       );
     }
   };
+  const createLazyFreshSessionAdmission = (
+    context: BridgeFreshSessionAdmissionContext,
+    skip = false,
+  ) =>
+    createLazyAdmissionReservation(
+      () => reserveFreshSession(context),
+      releaseFreshSessionReservation,
+      skip,
+    );
   // In-memory session-catalog clock for the workspace live-state protocol.
   // The generation changes only with this bridge instance; the revision
   // advances on daemon-observed catalog membership and static-metadata
@@ -3262,10 +3274,13 @@ export function createSessionControlPlane(
   }
 
   const activeSessionSlots = (): number =>
-    byId.size +
-    inFlightSpawns.size +
-    inFlightRestores.size +
-    abandonedNewSessionSettlements.size;
+    countActiveSessionSlots({
+      byId,
+      inFlightSpawns,
+      registeredInFlightSpawns,
+      inFlightRestores,
+      abandonedNewSessionSettlements,
+    });
 
   /**
    * Whether this Session is off-limits to new work.
@@ -4731,6 +4746,7 @@ export function createSessionControlPlane(
   // simultaneous calls don't collide while still being awaitable from
   // `shutdown()`.
   const inFlightSpawns = new Map<string, Promise<BridgeSession>>();
+  const registeredInFlightSpawns = new Set<string>();
   let unboundSessionSpawns = 0;
   const abandonedNewSessionSettlements = new Set<Promise<void>>();
   // Reserves ids before caller-supplied spawns and exact-id late cleanup
@@ -9178,43 +9194,47 @@ export function createSessionControlPlane(
       };
     }
 
-    let releaseCapacity: () => void;
     assertFreshSessionAdmissionOpen();
-    if (options.capacityReservation) {
-      releaseCapacity = options.capacityReservation;
-    } else {
-      const syncRelease = capacityEviction.tryReserveSlotSync();
-      if (syncRelease) {
-        releaseCapacity = syncRelease;
-      } else {
-        const acquired = await capacityEviction.acquireSlotWithEviction({
-          beforeCheck: assertFreshSessionAdmissionOpen,
-          shouldBypass: () =>
-            byId.has(req.sessionId) ||
-            inFlightRestores.has(req.sessionId) ||
-            inFlightSessionIdReservations.has(req.sessionId),
-          holdMutexUntilRelease: true,
-        });
-        if (acquired.bypassed)
-          return restoreSessionWithReplay(action, req, options);
-        releaseCapacity = acquired.release;
-      }
-    }
-
+    const admission = createLazyFreshSessionAdmission(
+      {
+        operation: action,
+        workspaceCwd: workspaceKey,
+        sessionId: req.sessionId,
+      },
+      options.skipFreshSessionAdmission === true,
+    );
+    const releaseAdmissionOnce = admission.releaseOnce;
+    let releaseCapacity: (() => void) | undefined;
     let restoreEvents: EventBus;
-    let admission: ReturnType<typeof reserveFreshSession> | undefined;
     try {
+      if (options.capacityReservation) {
+        releaseCapacity = options.capacityReservation;
+      } else {
+        const syncRelease = capacityEviction.tryReserveSlotSync();
+        if (syncRelease) {
+          releaseCapacity = syncRelease;
+        } else {
+          const acquired = await capacityEviction.acquireSlotWithEviction({
+            beforeCheck: assertFreshSessionAdmissionOpen,
+            beforeEvict: admission.ensure,
+            shouldBypass: () =>
+              byId.has(req.sessionId) ||
+              inFlightRestores.has(req.sessionId) ||
+              inFlightSessionIdReservations.has(req.sessionId),
+            holdMutexUntilRelease: true,
+          });
+          if (acquired.bypassed) {
+            releaseAdmissionOnce();
+            return restoreSessionWithReplay(action, req, options);
+          }
+          releaseCapacity = acquired.release;
+        }
+      }
       restoreEvents = createSessionEventBus(req.sessionId);
-      admission =
-        options.skipFreshSessionAdmission === true
-          ? undefined
-          : reserveFreshSession({
-              operation: action,
-              workspaceCwd: workspaceKey,
-              sessionId: req.sessionId,
-            });
+      admission.ensure();
     } catch (error) {
-      releaseCapacity();
+      releaseCapacity?.();
+      releaseAdmissionOnce();
       throw error;
     }
     let registeredEntry: SessionEntry | undefined;
@@ -9223,12 +9243,6 @@ export function createSessionControlPlane(
     // doc comment). Mutated synchronously by the coalesce branch above
     // and read once by the IIFE when seeding `entry.attachCount`.
     const coalesceState = { count: 0 };
-    let admissionReleased = false;
-    const releaseAdmissionOnce = () => {
-      if (admissionReleased) return;
-      admissionReleased = true;
-      releaseFreshSessionReservation(admission);
-    };
     let resolveSettlement!: () => void;
     const settlementPromise = new Promise<void>((resolve) => {
       resolveSettlement = resolve;
@@ -11611,30 +11625,46 @@ export function createSessionControlPlane(
         }
       }
       assertFreshSessionAdmissionOpen();
-      let releaseCapacity = capacityEviction.tryReserveSlotSync();
-      if (!releaseCapacity) {
-        const acquired = await capacityEviction.acquireSlotWithEviction({
-          beforeCheck: assertFreshSessionAdmissionOpen,
-          shouldBypass: () =>
-            (effectiveScope === 'single' &&
-              (defaultEntry !== undefined ||
-                inFlightSpawns.has(workspaceKey))) ||
-            (req.sessionId !== undefined &&
-              ((executionEngines !== undefined && byId.has(req.sessionId)) ||
-                inFlightRestores.has(req.sessionId) ||
-                inFlightSessionIdReservations.has(req.sessionId))),
-          holdMutexUntilRelease: true,
-        });
-        if (acquired.bypassed) {
-          if (trustedStandaloneSpawn) {
-            trustedStandaloneSpawnRequests.set(
-              originalReq,
-              trustedStandaloneSpawn,
-            );
+      const admission = createLazyFreshSessionAdmission({
+        operation: 'spawn',
+        workspaceCwd: workspaceKey,
+        ...(req.sessionId !== undefined ? { sessionId: req.sessionId } : {}),
+      });
+      const releaseAdmissionOnce = admission.releaseOnce;
+      let releaseCapacity: (() => void) | undefined;
+      try {
+        releaseCapacity = capacityEviction.tryReserveSlotSync() ?? undefined;
+        if (!releaseCapacity) {
+          const acquired = await capacityEviction.acquireSlotWithEviction({
+            beforeCheck: assertFreshSessionAdmissionOpen,
+            beforeEvict: admission.ensure,
+            shouldBypass: () =>
+              (effectiveScope === 'single' &&
+                (defaultEntry !== undefined ||
+                  inFlightSpawns.has(workspaceKey))) ||
+              (req.sessionId !== undefined &&
+                ((executionEngines !== undefined && byId.has(req.sessionId)) ||
+                  inFlightRestores.has(req.sessionId) ||
+                  inFlightSessionIdReservations.has(req.sessionId))),
+            holdMutexUntilRelease: true,
+          });
+          if (acquired.bypassed) {
+            releaseAdmissionOnce();
+            if (trustedStandaloneSpawn) {
+              trustedStandaloneSpawnRequests.set(
+                originalReq,
+                trustedStandaloneSpawn,
+              );
+            }
+            return bridgeApi.spawnOrAttach(originalReq);
           }
-          return bridgeApi.spawnOrAttach(originalReq);
+          releaseCapacity = acquired.release;
         }
-        releaseCapacity = acquired.release;
+        admission.ensure();
+      } catch (error) {
+        releaseCapacity?.();
+        releaseAdmissionOnce();
+        throw error;
       }
 
       const requestedSessionRegistrationOwner =
@@ -11671,31 +11701,20 @@ export function createSessionControlPlane(
           resolveRequestedSessionSpawnSettlement = undefined;
         }
       };
-      let admission: BridgeFreshSessionReservation | undefined;
-      try {
-        admission = reserveFreshSession({
-          operation: 'spawn',
-          workspaceCwd: workspaceKey,
-          ...(req.sessionId !== undefined ? { sessionId: req.sessionId } : {}),
-        });
-      } catch (error) {
-        releaseRequestedSessionRegistration();
-        releaseCapacity();
-        throw error;
-      }
-      let admissionReleased = false;
-      const releaseAdmissionOnce = () => {
-        if (admissionReleased) return;
-        admissionReleased = true;
-        releaseFreshSessionReservation(admission);
-      };
+      const tracker =
+        effectiveScope === 'single'
+          ? workspaceKey
+          : `${workspaceKey}#${randomUUID()}`;
       let abandonedSettlement: Promise<void> | undefined;
       const promise = doSpawn(
         req.modelServiceId,
         effectiveScope,
         req.approvalMode,
         req.clientId,
-        releaseAdmissionOnce,
+        () => {
+          registeredInFlightSpawns.add(tracker);
+          releaseAdmissionOnce();
+        },
         req.parentSessionId,
         source.sourceType,
         source.sourceId,
@@ -11745,10 +11764,6 @@ export function createSessionControlPlane(
       // claimed graceful shutdown. Use a unique key per spawn so
       // simultaneous thread-scope spawns don't collide on the
       // workspace key.
-      const tracker =
-        effectiveScope === 'single'
-          ? workspaceKey
-          : `${workspaceKey}#${randomUUID()}`;
       inFlightSpawns.set(tracker, promise);
       releaseCapacity();
       try {
@@ -11773,6 +11788,7 @@ export function createSessionControlPlane(
         // or rejected — leaving a rejected promise behind would
         // poison every future coalescing-path call for this
         // workspace (single-scope) or grow unbounded (thread-scope).
+        registeredInFlightSpawns.delete(tracker);
         inFlightSpawns.delete(tracker);
       }
     },
@@ -13180,37 +13196,48 @@ export function createSessionControlPlane(
             return ci;
           };
           let sourceCi = assertBranchReady();
-          // Queued branches must not defer a conditional close on their source.
-          // A dispatched fork nevertheless protects its source from capacity LRU.
+          const admission = createLazyFreshSessionAdmission(
+            {
+              operation: 'branch',
+              workspaceCwd: boundWorkspace,
+              sourceSessionId: sessionId,
+            },
+            !restoreBranch,
+          );
+          const releaseAdmissionOnce = admission.releaseOnce;
           let releaseBranchCapacity: (() => void) | undefined;
-          if (restoreBranch || req.persistOnly) {
-            releaseBranchCapacity =
-              capacityEviction.tryReserveSlotSync() ?? undefined;
-            if (!releaseBranchCapacity) {
-              const acquired = await capacityEviction.acquireSlotWithEviction({
-                excludeSessionId: sessionId,
-                beforeCheck: () => {
-                  sourceCi = assertBranchReady();
-                },
-                holdMutexUntilRelease: false,
-              });
-              releaseBranchCapacity = acquired.release;
-            }
-          }
-          let admission: ReturnType<typeof reserveFreshSession> | undefined;
-          let admissionReleased = false;
-          const releaseAdmissionOnce = () => {
-            if (admissionReleased || !admission) return;
-            admissionReleased = true;
-            releaseFreshSessionReservation(admission);
-          };
           try {
             if (restoreBranch) {
-              admission = reserveFreshSession({
-                operation: 'branch',
-                workspaceCwd: boundWorkspace,
-                sourceSessionId: sessionId,
-              });
+              releaseBranchCapacity =
+                capacityEviction.tryReserveSlotSync() ?? undefined;
+              if (!releaseBranchCapacity) {
+                const acquired = await capacityEviction.acquireSlotWithEviction(
+                  {
+                    excludeSessionId: sessionId,
+                    beforeCheck: () => {
+                      sourceCi = assertBranchReady();
+                    },
+                    beforeEvict: admission.ensure,
+                    holdMutexUntilRelease: false,
+                  },
+                );
+                releaseBranchCapacity = acquired.release;
+              }
+              admission.ensure();
+            } else if (req.persistOnly) {
+              const probeSlots = () =>
+                activeSessionSlots() + capacityEviction.reservedSlots;
+              if (probeSlots() >= maxSessions) {
+                await promptSettledClose.reclaimForCapacity(
+                  sessionId,
+                  () => probeSlots() < maxSessions,
+                  (e) => !hasLocalIdleEvictionBlocker(e, retiringSessions),
+                );
+                sourceCi = assertBranchReady();
+                if (probeSlots() >= maxSessions) {
+                  throw new SessionLimitExceededError(maxSessions);
+                }
+              }
             }
             harness.reserveRuntimeOperation(sourceCi.harness.executionEngine);
           } catch (error) {

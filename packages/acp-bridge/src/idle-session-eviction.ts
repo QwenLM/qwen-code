@@ -58,7 +58,7 @@ export interface IdleEvictionLocalState {
   readonly pendingPermissionIds: { readonly size: number };
   readonly pendingInteractions: { readonly size: number };
   readonly midTurnMessageQueue: { readonly length: number };
-  readonly attachments: { hasRetirementHold(): boolean };
+  readonly attachments: { hasInFlightWork(): boolean };
 }
 
 /**
@@ -104,7 +104,7 @@ export function hasLocalIdleEvictionBlocker(
     entry.pendingPermissionIds.size > 0 ||
     entry.pendingInteractions.size > 0 ||
     entry.midTurnMessageQueue.length > 0 ||
-    entry.attachments.hasRetirementHold() ||
+    entry.attachments.hasInFlightWork() ||
     retiringSessions.has(entry.sessionId)
   );
 }
@@ -304,6 +304,7 @@ export interface CapacityEvictionDeps<T extends IdleEvictionCandidateSnapshot> {
 export interface AcquireCapacityOptions {
   readonly excludeSessionId?: string;
   readonly beforeCheck?: () => void;
+  readonly beforeEvict?: () => void;
   readonly shouldBypass?: () => boolean;
   readonly holdMutexUntilRelease: boolean;
 }
@@ -319,6 +320,51 @@ export interface CapacityEvictionController {
   acquireSlotWithEviction(
     opts: AcquireCapacityOptions,
   ): Promise<AcquiredCapacitySlot>;
+}
+
+export function countActiveSessionSlots(counts: {
+  readonly byId: ReadonlyMap<string, unknown>;
+  readonly inFlightSpawns: ReadonlyMap<string, unknown>;
+  readonly registeredInFlightSpawns: ReadonlySet<string>;
+  readonly inFlightRestores: ReadonlyMap<string, unknown>;
+  readonly abandonedNewSessionSettlements: ReadonlySet<unknown>;
+}): number {
+  let unregisteredRestores = 0;
+  for (const id of counts.inFlightRestores.keys()) {
+    if (!counts.byId.has(id)) unregisteredRestores++;
+  }
+  let unregisteredSpawns = 0;
+  for (const tracker of counts.inFlightSpawns.keys()) {
+    if (!counts.registeredInFlightSpawns.has(tracker)) unregisteredSpawns++;
+  }
+  return (
+    counts.byId.size +
+    unregisteredSpawns +
+    unregisteredRestores +
+    counts.abandonedNewSessionSettlements.size
+  );
+}
+
+export function createLazyAdmissionReservation<T>(
+  reserve: () => T | undefined,
+  release: (reservation: T | undefined) => void,
+  skip = false,
+): { ensure: () => void; releaseOnce: () => void } {
+  let reservation: T | undefined;
+  let acquired = skip;
+  let released = false;
+  return {
+    ensure: () => {
+      if (acquired) return;
+      reservation = reserve();
+      acquired = true;
+    },
+    releaseOnce: () => {
+      if (released) return;
+      released = true;
+      release(reservation);
+    },
+  };
 }
 
 export function createCapacityEvictionController<
@@ -383,6 +429,9 @@ export function createCapacityEvictionController<
 
       const attemptedIds = new Set<string>();
       while (deps.getUsedSlots() >= deps.maxSessions) {
+        if (deps.getUsedSlots() - 1 >= deps.maxSessions) {
+          throw new SessionLimitExceededError(deps.maxSessions);
+        }
         const candidate = selectOldestIdleEvictionCandidate(
           deps.getCandidates(),
           {
@@ -396,6 +445,7 @@ export function createCapacityEvictionController<
         if (!candidate) {
           throw new SessionLimitExceededError(deps.maxSessions);
         }
+        opts.beforeEvict?.();
         attemptedIds.add(candidate.sessionId);
         const closed = await deps.evictCandidate(candidate);
 
