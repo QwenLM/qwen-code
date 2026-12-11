@@ -12,6 +12,8 @@
 // The transcript build stubs this module. Exported HTML therefore falls back
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
+import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+
 type MessageValue =
   | string
   | ((vars?: Record<string, string | number>) => string);
@@ -1661,7 +1663,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'daemon.runtime.channelDown': '離線',
   'daemon.runtime.startingUp': '執行時啟動中...',
   'daemon.runtime.startFailed': '執行時啟動失敗',
-  'daemon.runtime.channelWorker': '通道 Worker',
+  'daemon.runtime.channelWorker': '訊息通道 Worker',
   'daemon.runtime.channelWorkerRestarts': 'Worker 重啟次數',
   'daemon.runtime.memory': '記憶體 (RSS / 堆)',
   'daemon.transport.title': '傳輸',
@@ -1907,9 +1909,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'editor.connectionDisconnected': '連線已中斷，請在恢復後重試。',
   'editor.sessionLoading': '會話正在載入，請稍後再傳送。',
   'editor.processing': '處理中。新訊息會進入佇列。',
-  'editor.searchHint': 'ctrl+r 下一條 · tab 採納 · enter 傳送 · esc 取消',
+  'editor.searchHint': '↑/↓ 選擇 · tab 填入 · enter 傳送 · esc 取消',
   'editor.searchLabel': '歷史搜尋：',
   'editor.searchPlaceholder': '輸入以搜尋…',
+  'editor.historySection.pinned': '置頂',
+  'editor.historySection.frequent': '常用',
+  'editor.historySection.recent': '最近',
+  'editor.historyPin': '置頂',
+  'editor.historyUnpin': '取消置頂',
+  'editor.historySend': '立即傳送',
+  'editor.historyDelete': '從歷史中移除',
   'editor.newSessionSuggestionTitle': '這條訊息看起來像新話題',
   'editor.newSessionSuggestionStart': '在新會話傳送',
   'editor.btwSuggestionTitle': '這條訊息看起來像順帶一問',
@@ -6923,4 +6932,5 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.identifiers': '識別符號',
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
+  ...DAEMON_STATUS_MESSAGES_ZH_TW,
 };

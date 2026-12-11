@@ -1,13 +1,9 @@
 // @vitest-environment jsdom
-import { readFileSync } from 'node:fs';
-import { resolve } from 'node:path';
-import postcss from 'postcss';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import type { DaemonMetricsSeriesBucket } from '@qwen-code/web-shell/daemon-react-sdk';
 import { I18nProvider } from '../../i18n';
-import { WebShellPortalRootContext } from '../../portalRoot';
 import { getDaemonToken, persistDaemonToken } from '../../config/daemon';
 
 import { DaemonAvailabilityContext } from '../../daemon/availability-context.js';
@@ -214,9 +210,12 @@ const usagePrefetch = vi.fn(async () => undefined);
 const workspaceActionsState = {
   loadUsageDashboard: usagePrefetch,
 };
-const workspaceState = {
+const workspaceState: {
+  baseUrl: string;
+  status: 'idle' | 'connecting' | 'connected' | 'error';
+} = {
   baseUrl: 'http://localhost:4170',
-  status: 'connected' as const,
+  status: 'connected',
 };
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
@@ -256,6 +255,23 @@ const { StandaloneContext } = await import('../../config/standalone');
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
 
+function dialogElement(
+  language: 'en' | 'zh-CN' = 'en',
+  onChangeTarget?: (daemonOrigin: string, token?: string) => void,
+  standalone = true,
+  availability?: ReturnType<typeof offlineDaemon>['availability'],
+) {
+  return (
+    <DaemonAvailabilityContext.Provider value={availability}>
+      <StandaloneContext.Provider value={standalone}>
+        <I18nProvider language={language}>
+          <DaemonStatusDialog onChangeTarget={onChangeTarget} />
+        </I18nProvider>
+      </StandaloneContext.Provider>
+    </DaemonAvailabilityContext.Provider>
+  );
+}
+
 function mount(
   language: 'en' | 'zh-CN' = 'en',
   onChangeTarget?: (daemonOrigin: string, token?: string) => void,
@@ -267,13 +283,23 @@ function mount(
   root = createRoot(container);
   act(() => {
     root!.render(
-      <DaemonAvailabilityContext.Provider value={availability}>
-        <StandaloneContext.Provider value={standalone}>
-          <I18nProvider language={language}>
-            <DaemonStatusDialog onChangeTarget={onChangeTarget} />
-          </I18nProvider>
-        </StandaloneContext.Provider>
-      </DaemonAvailabilityContext.Provider>,
+      dialogElement(language, onChangeTarget, standalone, availability),
+    );
+  });
+}
+
+// Re-render into the SAME root, so a hook-state change (a poll flip) exercises
+// React's reconciliation instead of a fresh mount. A remount would hide exactly
+// the focus/node-identity regressions these tests exist to catch.
+function rerender(
+  language: 'en' | 'zh-CN' = 'en',
+  onChangeTarget?: (daemonOrigin: string, token?: string) => void,
+  standalone = true,
+  availability?: ReturnType<typeof offlineDaemon>['availability'],
+) {
+  act(() => {
+    root!.render(
+      dialogElement(language, onChangeTarget, standalone, availability),
     );
   });
 }
@@ -315,6 +341,32 @@ function openDiagnostics(): void {
   if (!btn) throw new Error('Diagnostics tab not found');
   act(() => {
     btn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  });
+}
+
+// In healthy connected state, the connection switcher starts collapsed; reveal
+// it explicitly before interacting with the form or saved connections.
+function openConnectionForm(): void {
+  const toggle = container!.querySelector<HTMLButtonElement>(
+    '[data-daemon-connection-toggle]',
+  );
+  if (!toggle) throw new Error('Connection toggle button not found');
+  if (toggle.getAttribute('aria-expanded') === 'true') return;
+  act(() => {
+    toggle.click();
+  });
+}
+
+// Security, Limits, and Capabilities live inside a collapsible section at the
+// bottom of Overview; expand it before asserting on their full card bodies.
+function openConfigSection(): void {
+  const toggle = container!.querySelector<HTMLButtonElement>(
+    '[data-daemon-config-toggle]',
+  );
+  if (!toggle) throw new Error('Configuration toggle button not found');
+  if (toggle.getAttribute('aria-expanded') === 'true') return;
+  act(() => {
+    toggle.click();
   });
 }
 
@@ -497,6 +549,7 @@ describe('DaemonStatusDialog', () => {
     );
     const onChangeTarget = vi.fn();
     mount('en', onChangeTarget);
+    openConnectionForm();
 
     const connection = container!.querySelector<HTMLButtonElement>(
       'button[title="https://remote.example:4170"]',
@@ -528,6 +581,8 @@ describe('DaemonStatusDialog', () => {
     mount('en', onChangeTarget);
     expect(container!.textContent).toContain('http://localhost:4170');
     expect(container!.textContent).toContain('Connected');
+    expect(container!.querySelector('#daemon-connection-address')).toBeNull();
+    openConnectionForm();
     const address = container!.querySelector<HTMLInputElement>(
       '#daemon-connection-address',
     )!;
@@ -573,6 +628,7 @@ describe('DaemonStatusDialog', () => {
   it('reports a refused target switch', () => {
     const onChangeTarget = vi.fn(() => false);
     mount('en', onChangeTarget);
+    openConnectionForm();
     const address = container!.querySelector<HTMLInputElement>(
       '#daemon-connection-address',
     )!;
@@ -632,6 +688,7 @@ describe('DaemonStatusDialog', () => {
   it('keeps an invalid daemon address on the form', () => {
     const onChangeTarget = vi.fn();
     mount('en', onChangeTarget);
+    openConnectionForm();
     const address = container!.querySelector<HTMLInputElement>(
       '#daemon-connection-address',
     )!;
@@ -667,6 +724,9 @@ describe('DaemonStatusDialog', () => {
   });
 
   function typeToken(value: string): HTMLInputElement {
+    if (!container!.querySelector('#daemon-connection-token')) {
+      openConnectionForm();
+    }
     const token = container!.querySelector<HTMLInputElement>(
       '#daemon-connection-token',
     )!;
@@ -984,7 +1044,11 @@ describe('DaemonStatusDialog', () => {
     expect(text).toContain('4242');
     expect(text).toContain('/work/demo');
     expect(text).toContain('1h 2m 3s');
-    expect(text).toContain('daemon_status');
+    // Static configuration starts collapsed behind a summary header.
+    expect(text).toContain('2 features');
+    expect(text).not.toContain('daemon_status');
+    openConfigSection();
+    expect(container!.textContent ?? '').toContain('daemon_status');
     // rate-limit rejects are summed across tiers (37 + 4)
     expect(text).toContain('41');
     // The badge + issues reflect the full rollup (error + preflight), not the
@@ -1019,6 +1083,42 @@ describe('DaemonStatusDialog', () => {
     expect(text).toContain('不可用');
     expect(text).not.toContain('unavailable');
   });
+
+  // R1-1: the level->badge map is shared by the Overview rollup and the
+  // Diagnostics section/cell badges. Pin it by CLASS in both consumers, so
+  // re-pointing a level in the single map cannot pass on translated text alone.
+  it.each([
+    ['ok', 'levelOk'],
+    ['warning', 'levelWarning'],
+    ['error', 'levelError'],
+    ['unavailable', 'levelUnavailable'],
+  ] as const)(
+    'paints the %s workspace section badge via the shared map',
+    (status, cls) => {
+      fullState = {
+        report: {
+          ...fullReport,
+          full: {
+            ...fullReport.full,
+            workspace: {
+              preflight: { status, durationMs: 5 },
+            },
+          },
+        },
+        loading: false,
+        error: undefined,
+      };
+      mount();
+      openDiagnostics();
+      const row = Array.from(container!.querySelectorAll('div')).find(
+        (d) =>
+          d.textContent?.startsWith(
+            `${status === 'ok' ? 'OK' : status === 'warning' ? 'Warning' : status === 'error' ? 'Error' : 'Unavailable'}preflight`,
+          ) === true,
+      )!;
+      expect(row.innerHTML).toContain(cls);
+    },
+  );
 
   it('fetches both summary and full detail; diagnostics live under the Diagnostics tab', () => {
     mount();
@@ -1138,7 +1238,7 @@ describe('DaemonStatusDialog', () => {
     expect(text).toContain('7');
   });
 
-  it('gives every metrics chart a toggleable help affordance with self-explaining copy', () => {
+  it('gives every metrics chart a hover help affordance with self-explaining copy', () => {
     summaryState = {
       report: summaryWithSeries(2),
       loading: false,
@@ -1153,7 +1253,7 @@ describe('DaemonStatusDialog', () => {
     // explanation to assistive tech (filter to the long help sentences so the
     // toolbar/tab buttons don't count).
     const helpButtons = Array.from(
-      container!.querySelectorAll<HTMLButtonElement>('button[aria-label]'),
+      container!.querySelectorAll('button[aria-label]'),
     ).filter((b) => (b.getAttribute('aria-label') ?? '').length > 20);
     expect(helpButtons.length).toBeGreaterThanOrEqual(12);
     // The ⓘ must be a SIBLING of the heading, not a child: a nested button's
@@ -1162,40 +1262,18 @@ describe('DaemonStatusDialog', () => {
     for (const h of container!.querySelectorAll('h3')) {
       expect(h.querySelector('button')).toBeNull();
     }
-    // The two highest-value disambiguations are carried on the triggers'
-    // aria-labels AND open into portaled popovers when toggled.
-    const apiHealthBtn = container!.querySelector<HTMLButtonElement>(
-      'button[aria-label*="Provider-side LLM failures"]',
-    );
-    const requestsBtn = container!.querySelector<HTMLButtonElement>(
-      'button[aria-label*="NOT model calls"]',
-    );
-    expect(apiHealthBtn).not.toBeNull();
-    expect(requestsBtn).not.toBeNull();
-    expect(apiHealthBtn!.getAttribute('aria-expanded')).toBe('false');
-
-    act(() => {
-      apiHealthBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    expect(apiHealthBtn!.getAttribute('aria-expanded')).toBe('true');
+    // The two highest-value disambiguations ride on the triggers' aria-labels;
+    // the bubble is portaled and only mounts when opened.
+    const labels = helpButtons
+      .map((b) => b.getAttribute('aria-label') ?? '')
+      .join(' ');
+    expect(labels).toContain('Each failed attempt = 1 error');
+    expect(labels).toContain('NOT model calls');
     expect(
-      document.querySelector('[data-info-hint-popover]')?.textContent,
-    ).toContain('Each failed attempt = 1 error');
-
-    // Toggling the same button closes its popover; opening Requests shows its copy.
-    act(() => {
-      apiHealthBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    expect(apiHealthBtn!.getAttribute('aria-expanded')).toBe('false');
-    expect(document.querySelector('[data-info-hint-popover]')).toBeNull();
-
-    act(() => {
-      requestsBtn!.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    expect(requestsBtn!.getAttribute('aria-expanded')).toBe('true');
-    expect(
-      document.querySelector('[data-info-hint-popover]')?.textContent,
-    ).toContain('NOT model calls');
+      container!.querySelector(
+        'button[aria-label*="Provider-side LLM failures"]',
+      ),
+    ).not.toBeNull();
   });
 
   it('tolerates a metrics bucket from a daemon predating the API-health fields', () => {
@@ -1559,8 +1637,10 @@ describe('DaemonStatusDialog', () => {
     expect(text).toContain('1d 1h 1m'); // formatUptime day branch
     expect(text).toContain('2.00 GB'); // formatBytes GB branch
     expect(text).toContain('512.0 MB'); // formatBytes MB branch
-    expect(text).toContain('1.5s'); // formatDurationMs fractional-second branch
-    expect(text).toContain('500ms'); // formatDurationMs sub-second branch
+    openConfigSection();
+    const expandedText = container!.textContent ?? '';
+    expect(expandedText).toContain('1.5s'); // formatDurationMs fractional-second branch
+    expect(expandedText).toContain('500ms'); // formatDurationMs sub-second branch
   });
 
   it('surfaces runtime startup state and channel-worker diagnostics', () => {
@@ -1628,9 +1708,11 @@ describe('DaemonStatusDialog', () => {
     let text = container!.textContent ?? '';
     // Overview placeholders: acp disabled, rate-limit disabled, empty caps.
     expect(text).toContain('ACP transport disabled'); // acp.enabled === false
-    // rate-limit disabled and empty capabilities both render "disabled"/"none".
+    // rate-limit disabled renders "disabled"; empty capabilities live inside
+    // the collapsible configuration section.
     expect(text).toContain('disabled');
-    expect(text).toContain('none');
+    openConfigSection();
+    expect(container!.textContent ?? '').toContain('none');
     // The empty-sessions placeholder lives under the Diagnostics tab.
     openDiagnostics();
     text = container!.textContent ?? '';
@@ -1650,6 +1732,20 @@ describe('DaemonStatusDialog', () => {
     expect(text).toContain('4242'); // stale cards still render
     expect(text).toContain('Failed to load daemon status'); // toolbar banner
     expect(text).toContain('Connection stateError');
+    // Connection repair auto-expands and leads the Overview grid on poll error.
+    expect(
+      container!.querySelector('#daemon-connection-address'),
+    ).not.toBeNull();
+    // Promotion is visual (CSS `order`), not a second DOM slot: moving the card
+    // between slots remounted every unkeyed sibling and dropped focus/typing.
+    const cards = Array.from(
+      container!.querySelectorAll('#daemon-tabpanel-overview > div > section'),
+    );
+    const connectionCard = cards.find(
+      (c) => c.querySelector('h3')?.textContent === 'Connections',
+    )!;
+    expect(connectionCard.className).toContain('connectionCardFirst');
+    expect(cards[cards.length - 1]).toBe(connectionCard);
   });
 
   it('shows the pure loading state before any report arrives', () => {
@@ -3974,522 +4070,685 @@ describe('DaemonStatusDialog', () => {
     ).toContain('正常');
   });
 
-  it('synchronizes crosshair across all 12 metrics charts on mouse hover with a single tooltip on the source chart', () => {
-    const baseTs = Date.UTC(2026, 11, 10, 10, 0, 0);
-    const buckets: DaemonMetricsSeriesBucket[] = [0, 1, 2, 3].map((i) => ({
-      ...makeBucket(baseTs + i * 60_000),
-      activePrompts: i === 1 ? 9 : 1,
-      eventLoopLagP99Ms: i === 1 ? 345 : 11,
-      tokensIn: i === 1 ? 8888 : 100,
-    }));
+  it('renders Memory & pressure card with pressure levels, child coverage, child heap peaks, and budget policy', () => {
     summaryState = {
       report: {
         ...summaryReport,
-        runtime: { ...summaryReport.runtime, metrics: { series: buckets } },
+        limits: {
+          ...summaryReport.limits,
+          memory: {
+            enforced: true,
+            configuredBudgetMb: 8192,
+            effectiveBudgetMb: 4096,
+            budgetSource: 'derived',
+            availableMemoryMb: 16384,
+            availableMemorySource: 'constrained',
+            insufficientMemory: true,
+            modeled: {
+              rootReserveMb: 512,
+              childPoolMb: 3584,
+              minChildHeapMb: 512,
+              maxChildHeapMb: 2048,
+              legacyChildCeilingMb: 4096,
+            },
+            childHeap: {
+              mode: 'admit',
+              maxConcurrentChildren: 4,
+              perChildCeilingMb: 1024,
+              refusals: 2,
+            },
+          },
+        },
+        runtime: {
+          ...summaryReport.runtime,
+          memory: {
+            registeredWorkspaces: 2,
+            activeAcpChildren: 3,
+            childRssCoverage: 'active_children',
+            children: {
+              rssBytes: 128 * 1024 * 1024,
+              sampled: 2,
+              oldestReadingAgeMs: 4000,
+              heap: {
+                peakOldGenerationBytes: 96 * 1024 * 1024,
+                peakLiveSetBytes: 64 * 1024 * 1024,
+                peakTotalHeapBytes: 120 * 1024 * 1024,
+                majorGcCount: 5,
+                majorGcMs: 140,
+                unclassifiedSpaceNames: ['new_lo_space'],
+                reported: 2,
+              },
+            },
+            modeled: {
+              recommendedShareAtRegisteredMb: 1792,
+              recommendedShareAtActiveMb: 1194,
+            },
+            pressure: {
+              mode: 'observe',
+              level: 'hard',
+              source: 'rss',
+              ratio: 0.795,
+              rssBytes: 300 * 1024 * 1024,
+              rssRatio: 0.795,
+              availableBytes: 380 * 1024 * 1024,
+              heapUsedBytes: 50 * 1024 * 1024,
+              heapRatio: 0.1,
+              heapLimitBytes: 500 * 1024 * 1024,
+            },
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    const text = container!.textContent ?? '';
+    expect(text).toContain('Memory & pressure');
+    expect(text).toContain('Hard');
+    const hardBadge = Array.from(container!.querySelectorAll('span')).find(
+      (s) => s.textContent === 'Hard',
+    );
+    expect(hardBadge?.className).toContain('levelWarning');
+    // One decimal matches backend rounding contract (0.795 -> 79.5%, never 80%).
+    expect(text).toContain('79.5%');
+    expect(text).toContain('RSS · observe');
+    expect(text).toContain('200.0 MB / 50.0 MB');
+    expect(text).toContain('128.0 MB');
+    expect(text).toContain('2/3 sampled');
+    expect(text).toContain('96.0 MB / 64.0 MB');
+    // Two INDEPENDENT maxima, named as such — never fused into "5 (140ms)".
+    expect(text).toContain('Child major GC (max count / max time)5 / 140ms');
+    expect(text).not.toContain('5 (140ms)');
+    expect(text).toContain('Unclassified heap spaces: new_lo_space');
+    expect(text).toContain('Insufficient memory to model child heap partition');
+    expect(text).toContain('4 GB / 16 GB (derived · cgroup limit)');
+    expect(text).toContain('admit');
+    expect(text).toContain('1 GB');
+    expect(text).toContain('Max concurrent children4');
+    expect(text).toContain('Child spawn refusals2');
+    // `refusals > 0` is the only warning cue for refused spawns.
+    const refusalRow = Array.from(container!.querySelectorAll('div')).find(
+      (d) => d.textContent === 'Child spawn refusals2',
+    )!;
+    expect(refusalRow.querySelector('span:last-child')!.className).toContain(
+      'warningValue',
+    );
+    // Legacy Runtime-card memory row is replaced by the dedicated Memory card.
+    expect(text).not.toContain('Memory (RSS / heap)');
+  });
+
+  it('distinguishes unsampled active ACP children, unknown pressure, zero-GC live set, and unmodeled off policy', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        limits: {
+          ...summaryReport.limits,
+          memory: {
+            enforced: false,
+            configuredBudgetMb: 4096,
+            effectiveBudgetMb: 4096,
+            budgetSource: 'flag',
+            availableMemoryMb: 8192,
+            availableMemorySource: 'host',
+            insufficientMemory: false,
+            modeled: {
+              rootReserveMb: 512,
+              childPoolMb: 3584,
+              minChildHeapMb: 512,
+              maxChildHeapMb: 2048,
+              legacyChildCeilingMb: 4096,
+            },
+            childHeap: {
+              mode: 'off',
+              maxConcurrentChildren: null,
+              perChildCeilingMb: null,
+              refusals: 0,
+            },
+          },
+        },
+        runtime: {
+          ...summaryReport.runtime,
+          memory: {
+            registeredWorkspaces: 1,
+            activeAcpChildren: 3,
+            childRssCoverage: 'active_children',
+            children: {
+              rssBytes: 0,
+              sampled: 0,
+              oldestReadingAgeMs: null,
+              heap: {
+                peakOldGenerationBytes: 32 * 1024 * 1024,
+                peakLiveSetBytes: 0,
+                peakTotalHeapBytes: 48 * 1024 * 1024,
+                majorGcCount: 0,
+                majorGcMs: 0,
+                unclassifiedSpaceNames: [],
+                reported: 1,
+              },
+            },
+            modeled: {
+              recommendedShareAtRegisteredMb: 2048,
+              recommendedShareAtActiveMb: 1194,
+            },
+            pressure: {
+              mode: 'off',
+              level: 'normal',
+              source: 'unknown',
+              ratio: 0,
+              rssBytes: 200 * 1024 * 1024,
+              rssRatio: 0,
+              availableBytes: 0,
+              heapUsedBytes: 50 * 1024 * 1024,
+              heapRatio: 0,
+              heapLimitBytes: 0,
+            },
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    const text = container!.textContent ?? '';
+    // Active children with sampled === 0 must never display misleading "0 B".
+    expect(text).toContain('Not sampled (0/3 active)');
+    expect(text).not.toContain('0 B');
+    // Unknown pressure basis omits synthetic "0.0%" and uses neutral styling.
+    expect(text).toContain('basis unknown · off');
+    expect(text).not.toContain('0.0%');
+    const unknownBadge = Array.from(container!.querySelectorAll('span')).find(
+      (s) => s.textContent === 'Normal',
+    );
+    expect(unknownBadge?.className).toContain('levelUnavailable');
+    // Zero major GC must not display peakLiveSetBytes as measured "0 B".
+    expect(text).toContain('32.0 MB / no major GC yet');
+    // Null policy slots under mode=off read "not modeled", not "unlimited".
+    expect(text).toContain('Max concurrent childrennot modeled');
+    expect(text).toContain('Per-child heap ceilingnot modeled');
+    expect(text).not.toContain('Insufficient memory');
+  });
+
+  it('shows non-zero stream occupancy surfaces and per-listener caps, and collapses when idle', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        limits: {
+          ...summaryReport.limits,
+          maxSseConnections: 204,
+          maxSseConnectionsPerListener: {
+            primary: 204,
+            'local-control': 51,
+            'remote-access': null,
+          },
+        },
+        runtime: {
+          ...summaryReport.runtime,
+          transport: {
+            ...summaryReport.runtime.transport,
+            streamOccupancy: {
+              total: 6,
+              bySurface: {
+                restEvents: 3,
+                agentEvents: 0,
+                generation: 0,
+                artifactLibrary: 0,
+                hostedEvents: 0,
+                acpSse: 2,
+                acpWs: 1,
+              },
+              byListener: {
+                primary: 3,
+                'local-control': 2,
+                'remote-access': 1,
+              },
+            },
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    const toggle = container!.querySelector<HTMLButtonElement>(
+      '[data-daemon-stream-breakdown-toggle]',
+    )!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    const text = container!.textContent ?? '';
+    expect(text).toContain('restEvents: 3');
+    expect(text).toContain('acpSse: 2');
+    expect(text).toContain('acpWs: 1');
+    expect(text).not.toContain('agentEvents: 0');
+    expect(text).toContain('primary: 3 / 204');
+    expect(text).toContain('local-control: 2 / 51');
+    expect(text).toContain('remote-access: 1 / unlimited');
+
+    act(() => toggle.click());
+    expect(toggle.getAttribute('aria-expanded')).toBe('false');
+    expect(container!.textContent ?? '').not.toContain('restEvents: 3');
+
+    // Idle streams with per-listener caps start collapsed and expand on demand.
+    act(() => root!.unmount());
+    summaryState = {
+      report: {
+        ...summaryReport,
+        limits: {
+          ...summaryReport.limits,
+          maxSseConnections: 204,
+          maxSseConnectionsPerListener: {
+            primary: 204,
+            'local-control': 51,
+            'remote-access': 51,
+          },
+        },
+        runtime: {
+          ...summaryReport.runtime,
+          transport: {
+            ...summaryReport.runtime.transport,
+            streamOccupancy: {
+              total: 0,
+              bySurface: {
+                restEvents: 0,
+                agentEvents: 0,
+                generation: 0,
+                artifactLibrary: 0,
+                hostedEvents: 0,
+                acpSse: 0,
+                acpWs: 0,
+              },
+              byListener: {
+                primary: 0,
+                'local-control': 0,
+                'remote-access': 0,
+              },
+            },
+          },
+        },
       },
       loading: false,
       error: undefined,
     };
     mount();
-    const metricsTab = container!.querySelector('#daemon-tab-metrics')!;
-    act(() => {
-      metricsTab.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-
-    const svgs = Array.from(
-      container!.querySelectorAll<SVGSVGElement>('svg[role="img"]'),
-    );
-    expect(svgs.length).toBe(12);
-    for (const svg of svgs) {
-      svg.getBoundingClientRect = () =>
-        ({
-          left: 0,
-          top: 120,
-          right: 300,
-          bottom: 260,
-          width: 300,
-          height: 140,
-          x: 0,
-          y: 120,
-          toJSON: () => ({}),
-        }) as DOMRect;
-    }
-
-    const mkPtr = (
-      type: string,
-      opts: {
-        pointerType?: string;
-        pointerId?: number;
-        clientX?: number;
-        clientY?: number;
-      } = {},
-    ) => {
-      const ev = new MouseEvent(type, {
-        bubbles: true,
-        cancelable: true,
-        clientX: opts.clientX ?? 0,
-        clientY: opts.clientY ?? 0,
-      });
-      Object.defineProperty(ev, 'pointerType', {
-        value: opts.pointerType ?? 'mouse',
-      });
-      Object.defineProperty(ev, 'pointerId', { value: opts.pointerId ?? 1 });
-      return ev;
-    };
-
-    // Rest state: sync bar shows Live, zero cursors/tooltips, legend shows
-    // latest bucket values (11ms / 100) rather than bucket 1's spike values.
-    const syncBar = container!.querySelector('[data-metrics-sync-bar]')!;
-    expect(syncBar.getAttribute('data-sync-mode')).toBe('live');
-    expect(container!.querySelectorAll('[data-chart-cursor]')).toHaveLength(0);
-    expect(container!.querySelectorAll('[role="tooltip"]')).toHaveLength(0);
-    const latestValues = Array.from(
-      container!.querySelectorAll('[data-chart-value-mode="latest"]'),
-    ).map((n) => n.textContent);
-    expect(latestValues).toContain('11ms');
-    expect(latestValues).not.toContain('345ms');
-    expect(latestValues).not.toContain('8,888');
-
-    // Hover bucket 1 (clientX = 100 on width 300 with 4 buckets -> round(1/3 * 3) = 1)
-    // on the first chart (Concurrency).
-    act(() => {
-      svgs[0]!.dispatchEvent(
-        mkPtr('pointermove', { pointerType: 'mouse', clientX: 100 }),
-      );
-    });
-    expect(syncBar.getAttribute('data-sync-mode')).toBe('comparing');
-    expect(syncBar.textContent).toContain('Comparing');
-    // All 12 charts show a synced vertical crosshair and active legend values.
-    expect(container!.querySelectorAll('[data-chart-cursor]')).toHaveLength(12);
-    expect(
-      container!.querySelectorAll('[data-chart-active-index="1"]'),
-    ).toHaveLength(12);
-    const activeValues = Array.from(
-      container!.querySelectorAll('[data-chart-value-mode="active"]'),
-    ).map((n) => n.textContent);
-    expect(activeValues).toContain('345ms');
-    expect(activeValues).toContain('8,888');
-    // Only the directly interacted chart pops up a floating tooltip.
-    expect(container!.querySelectorAll('[role="tooltip"]')).toHaveLength(1);
-    expect(
-      svgs[0]!.parentElement?.querySelector('[role="tooltip"]'),
-    ).not.toBeNull();
-    expect(
-      svgs[1]!.parentElement?.querySelector('[role="tooltip"]'),
-    ).toBeNull();
-
-    // Real A→B sweep: the browser dispatches pointerout(A) carrying B as
-    // relatedTarget, then pointermove(B). The crosshair must never blank in
-    // between (R1-6), so assert the bar right after the leave, in its own act.
-    const outToChart2 = mkPtr('pointerout', { pointerType: 'mouse' });
-    Object.defineProperty(outToChart2, 'relatedTarget', { value: svgs[1]! });
-    act(() => {
-      svgs[0]!.dispatchEvent(outToChart2);
-    });
-    expect(syncBar.getAttribute('data-sync-mode')).toBe('comparing');
-    expect(container!.querySelectorAll('[data-chart-cursor]')).toHaveLength(12);
-    act(() => {
-      svgs[1]!.dispatchEvent(
-        mkPtr('pointermove', { pointerType: 'mouse', clientX: 200 }),
-      );
-    });
-    expect(
-      container!.querySelectorAll('[data-chart-active-index="2"]'),
-    ).toHaveLength(12);
-    expect(container!.querySelectorAll('[role="tooltip"]')).toHaveLength(1);
-    expect(
-      svgs[1]!.parentElement?.querySelector('[role="tooltip"]'),
-    ).not.toBeNull();
-
-    // Leaving the whole grid (relatedTarget outside it) returns to Live.
-    const outOfGrid = mkPtr('pointerout', { pointerType: 'mouse' });
-    Object.defineProperty(outOfGrid, 'relatedTarget', {
-      value: document.body,
-    });
-    act(() => {
-      svgs[1]!.dispatchEvent(outOfGrid);
-    });
-    expect(syncBar.getAttribute('data-sync-mode')).toBe('live');
-    expect(container!.querySelectorAll('[data-chart-cursor]')).toHaveLength(0);
-    expect(container!.querySelectorAll('[role="tooltip"]')).toHaveLength(0);
-  });
-
-  it('pins all 12 charts on touch tap, tracks the locked timestamp across rolling polls, and clears via re-tap, button, outside tap, or Escape', () => {
-    const baseTs = Date.UTC(2026, 11, 10, 10, 0, 0);
-    const makeSeries = (startIndex: number): DaemonMetricsSeriesBucket[] =>
-      [0, 1, 2, 3].map((offset) => {
-        const k = startIndex + offset;
-        return {
-          ...makeBucket(baseTs + k * 60_000),
-          eventLoopLagP99Ms: k === 1 ? 456 : 10 + k,
-        };
-      });
-    summaryState = {
-      report: {
-        ...summaryReport,
-        runtime: {
-          ...summaryReport.runtime,
-          metrics: { series: makeSeries(0) },
-        },
-      },
-      loading: false,
-      error: undefined,
-    };
-    const rerenderDialog = () => {
-      act(() => {
-        root!.render(
-          <I18nProvider language="en">
-            <DaemonStatusDialog initialTab="metrics" tabRequestKey={1} />
-          </I18nProvider>,
-        );
-      });
-    };
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
-    rerenderDialog();
-
-    const svgs = Array.from(
-      container.querySelectorAll<SVGSVGElement>('svg[role="img"]'),
-    );
-    expect(svgs.length).toBe(12);
-    for (const svg of svgs) {
-      svg.getBoundingClientRect = () =>
-        ({
-          left: 0,
-          top: 120,
-          right: 300,
-          bottom: 260,
-          width: 300,
-          height: 140,
-          x: 0,
-          y: 120,
-          toJSON: () => ({}),
-        }) as DOMRect;
-    }
-
-    const mkTouch = (
-      type: string,
-      pointerId: number,
-      clientX: number,
-      clientY = 160,
-    ) => {
-      const ev = new MouseEvent(type, {
-        bubbles: true,
-        cancelable: true,
-        clientX,
-        clientY,
-      });
-      Object.defineProperty(ev, 'pointerType', { value: 'touch' });
-      Object.defineProperty(ev, 'pointerId', { value: pointerId });
-      return ev;
-    };
-
-    const tapSvg = (svg: SVGSVGElement, clientX: number, id: number) => {
-      act(() => {
-        svg.dispatchEvent(mkTouch('pointerdown', id, clientX));
-        svg.dispatchEvent(mkTouch('pointerup', id, clientX));
-        svg.dispatchEvent(mkTouch('pointerout', id, clientX));
-      });
-    };
-
-    // Tap bucket 1 (t = baseTs + 60s, lag = 456ms) on chart 0.
-    tapSvg(svgs[0]!, 100, 10);
-    const syncBar = container.querySelector('[data-metrics-sync-bar]')!;
-    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
-    expect(syncBar.textContent).toContain('Pinned');
-    expect(
-      container.querySelectorAll('[data-chart-pinned="true"]'),
-    ).toHaveLength(12);
-    expect(container.querySelectorAll('[role="tooltip"]')).toHaveLength(1);
-    expect(
-      Array.from(
-        container.querySelectorAll('[data-chart-value-mode="active"]'),
-      ).map((n) => n.textContent),
-    ).toContain('456ms');
-
-    // WebKit fires a synthetic `mouse` pointermove at the stale tap position
-    // when a lower chart scrolls underneath; it must NOT downgrade the pin to
-    // hover or hide the Clear button.
-    act(() => {
-      const synthMouse = new MouseEvent('pointermove', {
-        bubbles: true,
-        cancelable: true,
-        clientX: 100,
-        clientY: 159,
-      });
-      Object.defineProperty(synthMouse, 'pointerType', { value: 'mouse' });
-      Object.defineProperty(synthMouse, 'pointerId', { value: 1 });
-      svgs[1]!.dispatchEvent(synthMouse);
-    });
-    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
-    expect(container.querySelector('[data-metrics-sync-clear]')).not.toBeNull();
-    expect(
-      svgs[0]!.parentElement?.querySelector('[role="tooltip"]'),
-    ).not.toBeNull();
-
-    // Rolling poll drops bucket 0 and appends bucket 4: the pinned timestamp
-    // shifts from index 1 to index 0 without drifting to the wrong bucket.
-    summaryState = {
-      report: {
-        ...summaryReport,
-        runtime: {
-          ...summaryReport.runtime,
-          metrics: { series: makeSeries(1) },
-        },
-      },
-      loading: false,
-      error: undefined,
-    };
-    rerenderDialog();
-    expect(
-      container.querySelectorAll('[data-chart-active-index="0"]'),
-    ).toHaveLength(12);
-    expect(
-      Array.from(
-        container.querySelectorAll('[data-chart-value-mode="active"]'),
-      ).map((n) => n.textContent),
-    ).toContain('456ms');
-
-    // Tapping a different chart at the same bucket moves the tooltip there
-    // instead of unpinning.
-    tapSvg(svgs[2]!, 0, 11);
-    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
-    expect(container.querySelectorAll('[role="tooltip"]')).toHaveLength(1);
-    expect(
-      svgs[2]!.parentElement?.querySelector('[role="tooltip"]'),
-    ).not.toBeNull();
-
-    // Re-tapping the same bucket on the active source chart unlocks it.
-    tapSvg(svgs[2]!, 0, 12);
-    expect(syncBar.getAttribute('data-sync-mode')).toBe('live');
-    expect(container.querySelectorAll('[data-chart-cursor]')).toHaveLength(0);
-
-    // Pin again, verify Clear button unlocks it.
-    tapSvg(svgs[0]!, 0, 13);
-    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
-    const clearBtn = container.querySelector<HTMLButtonElement>(
-      '[data-metrics-sync-clear]',
+    const idleToggle = container!.querySelector<HTMLButtonElement>(
+      '[data-daemon-stream-breakdown-toggle]',
     )!;
-    act(() => {
-      clearBtn.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    expect(syncBar.getAttribute('data-sync-mode')).toBe('live');
-
-    // Pin again, verify vertical touch scrolling outside a chart preserves the
-    // pin while an outside tap unlocks it.
-    tapSvg(svgs[0]!, 0, 14);
-    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
-    const heading = container.querySelector('h3')!;
-    act(() => {
-      heading.dispatchEvent(mkTouch('pointerdown', 15, 40, 40));
-      heading.dispatchEvent(mkTouch('pointermove', 15, 40, 90));
-      heading.dispatchEvent(mkTouch('pointerup', 15, 40, 90));
-    });
-    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
-
-    act(() => {
-      heading.dispatchEvent(mkTouch('pointerdown', 16, 40, 40));
-      heading.dispatchEvent(mkTouch('pointerup', 16, 40, 41));
-    });
-    expect(syncBar.getAttribute('data-sync-mode')).toBe('live');
-
-    // Pin again, then unlock with Escape.
-    tapSvg(svgs[0]!, 0, 17);
-    expect(syncBar.getAttribute('data-sync-mode')).toBe('pinned');
-    act(() => {
-      document.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-      );
-    });
-    expect(syncBar.getAttribute('data-sync-mode')).toBe('live');
+    expect(idleToggle.getAttribute('aria-expanded')).toBe('false');
+    expect(container!.textContent ?? '').not.toContain('primary: 0 / 204');
+    act(() => idleToggle.click());
+    expect(idleToggle.getAttribute('aria-expanded')).toBe('true');
+    expect(container!.textContent ?? '').toContain('primary: 0 / 204');
   });
 
-  it('never re-arms an evicted pin when the same timestamp reappears in a later poll', () => {
-    const baseTs = Date.UTC(2026, 11, 10, 10, 0, 0);
-    const makeSeries = (startIndex: number): DaemonMetricsSeriesBucket[] =>
-      [0, 1, 2, 3].map((offset) => {
-        const k = startIndex + offset;
-        return {
-          ...makeBucket(baseTs + k * 60_000),
-          eventLoopLagP99Ms: k === 1 ? 456 : 10 + k,
-        };
-      });
-    const renderWith = (startIndex: number) => {
+  it.each([
+    [
+      'available',
+      {
+        available: true,
+        disabled: false,
+        sessionScanShipped: true,
+        expectedPackage: '@qwen-code/native-linux-x64',
+      },
+      'native active',
+      '@qwen-code/native-linux-x64',
+    ],
+    [
+      'disabled',
+      { available: false, disabled: true, sessionScanShipped: true },
+      'disabled',
+      undefined,
+    ],
+    [
+      'retired',
+      {
+        available: false,
+        disabled: false,
+        sessionScanShipped: true,
+        retired: true as const,
+        retiredReason: 'SIGSEGV during scan',
+        expectedPackage: '@qwen-code/native-linux-x64',
+      },
+      'JS fallback (retired)',
+      'SIGSEGV during scan',
+    ],
+    [
+      'fallback',
+      {
+        available: false,
+        disabled: false,
+        sessionScanShipped: true,
+        expectedPackage: '@qwen-code/native-darwin-arm64',
+      },
+      'JS fallback',
+      '@qwen-code/native-darwin-arm64',
+    ],
+    [
+      'not shipped for platform',
+      { available: false, disabled: false, sessionScanShipped: false },
+      'JS scanner (not shipped for platform)',
+      undefined,
+    ],
+  ])(
+    'renders nativeScanner %s state on Overview',
+    (_label, nativeScanner, expectedStatus, expectedDetail) => {
       summaryState = {
         report: {
           ...summaryReport,
           runtime: {
             ...summaryReport.runtime,
-            metrics: { series: makeSeries(startIndex) },
+            nativeScanner,
           },
         },
         loading: false,
         error: undefined,
       };
-      act(() => {
-        root!.render(
-          <I18nProvider language="en">
-            <DaemonStatusDialog initialTab="metrics" tabRequestKey={1} />
-          </I18nProvider>,
-        );
-      });
-    };
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
-    renderWith(0);
-
-    const svgs = Array.from(
-      container.querySelectorAll<SVGSVGElement>('svg[role="img"]'),
-    );
-    expect(svgs.length).toBe(12);
-    for (const svg of svgs) {
-      svg.getBoundingClientRect = () =>
-        ({
-          left: 0,
-          top: 120,
-          right: 300,
-          bottom: 260,
-          width: 300,
-          height: 140,
-          x: 0,
-          y: 120,
-          toJSON: () => ({}),
-        }) as DOMRect;
-    }
-    const tap = (svg: SVGSVGElement, clientX: number, id: number) => {
-      for (const type of ['pointerdown', 'pointerup', 'pointerout']) {
-        const ev = new MouseEvent(type, {
-          bubbles: true,
-          cancelable: true,
-          clientX,
-          clientY: 160,
-        });
-        Object.defineProperty(ev, 'pointerType', { value: 'touch' });
-        Object.defineProperty(ev, 'pointerId', { value: id });
-        Object.defineProperty(ev, 'isPrimary', { value: true });
-        act(() => {
-          svg.dispatchEvent(ev);
-        });
+      fullState = { report: undefined, loading: true, error: undefined };
+      mount();
+      const text = container!.textContent ?? '';
+      expect(text).toContain('Native scanner');
+      expect(text).toContain(expectedStatus);
+      if (expectedDetail) {
+        expect(text).toContain(expectedDetail);
       }
-    };
-    const syncBar = () =>
-      container!
-        .querySelector('[data-metrics-sync-bar]')!
-        .getAttribute('data-sync-mode');
+    },
+  );
 
-    // Pin bucket 1 (t = baseTs + 60s).
-    tap(svgs[0]!, 100, 21);
-    expect(syncBar()).toBe('pinned');
-
-    // A later poll evicts that bucket entirely: the pin must fall back to Live.
-    renderWith(4);
-    expect(syncBar()).toBe('live');
-    expect(container.querySelectorAll('[data-chart-cursor]')).toHaveLength(0);
-
-    // The daemon then reports the original window again (restart/replay). The
-    // dismissed pin must NOT silently re-arm just because its timestamp is back.
-    renderWith(0);
-    expect(syncBar()).toBe('live');
-    expect(container.querySelectorAll('[data-chart-cursor]')).toHaveLength(0);
-    expect(container.querySelector('[data-metrics-sync-clear]')).toBeNull();
-  });
-
-  it('portals InfoHint into WebShellPortalRootContext and closes on Escape, re-click, or outside click', async () => {
+  it('renders multi-workspace list and per-workspace channel workers with distinct ACP vs messaging terminology', () => {
     summaryState = {
-      report: summaryWithSeries(2),
+      report: {
+        ...summaryReport,
+        workspaces: [
+          {
+            id: 'ws-main',
+            cwd: '/srv/projects/primary-repo',
+            displayName: 'primary-repo',
+            primary: true,
+            trusted: true,
+          },
+          {
+            id: 'ws-sec',
+            cwd: '/srv/projects/untrusted-sandbox',
+            primary: false,
+            trusted: false,
+          },
+        ],
+        runtime: {
+          ...summaryReport.runtime,
+          channel: { live: true },
+          channelWorker: {
+            enabled: true,
+            state: 'running',
+            channels: ['dingtalk'],
+          },
+          channelWorkers: [
+            {
+              workspaceId: 'ws-main',
+              workspaceCwd: '/srv/projects/primary-repo',
+              primary: true,
+              enabled: true,
+              state: 'running',
+              channels: ['dingtalk'],
+              requestedChannels: ['dingtalk', 'feishu'],
+            },
+            {
+              workspaceId: 'ws-sec',
+              workspaceCwd: '/srv/projects/untrusted-sandbox',
+              primary: false,
+              enabled: true,
+              state: 'exited',
+              channels: [],
+              exitCode: 2,
+              restartCount: 4,
+              error: 'webhook secret missing',
+            },
+          ],
+        },
+      },
       loading: false,
       error: undefined,
     };
-    const portalRoot = document.createElement('div');
-    document.body.appendChild(portalRoot);
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount('zh-CN');
+    const text = container!.textContent ?? '';
+    expect(text).toContain('ACP 通道在线');
+    expect(text).toContain('工作区 (2)');
+    expect(text).toContain('primary-repo');
+    expect(text).toContain('主工作区');
+    expect(text).toContain('已信任');
+    expect(text).toContain('untrusted-sandbox');
+    expect(text).toContain('未信任');
+    expect(text).toContain('消息通道 Workers (2)');
+    expect(text).toContain('1/2 (dingtalk)');
+    expect(text).toContain('exited (exit 2)');
+    expect(text).toContain('Worker 重启次数: 4');
+    expect(text).toContain('webhook secret missing');
+    expect(
+      container!.querySelector('[title="/srv/projects/untrusted-sandbox"]'),
+    ).not.toBeNull();
+  });
+
+  it('renders degraded logging details, startup timings, and enhanced session fields under Diagnostics', () => {
+    const generatedAt = '2026-07-03T08:00:00.000Z';
+    const twoMinutesBefore = Date.parse(generatedAt) - 120_000;
+    fullState = {
+      report: {
+        ...fullReport,
+        generatedAt,
+        daemon: {
+          ...fullReport.daemon,
+          logHealth: 'degraded',
+          logMode: 'fallback',
+          logPath: '/var/log/qwen/run-abc123/daemon.log',
+          logDroppedRecords: 12,
+          logDroppedBytes: 4096,
+          logIssues: ['queue_overflow', 'write_failed'],
+          startup: {
+            processToListenMs: 850,
+            runQwenServeToListenMs: 420,
+            preheat: {
+              status: 'failed',
+              durationMs: 310,
+              error: 'acp spawn ENOENT',
+            },
+          },
+        },
+        full: {
+          ...fullReport.full,
+          sessions: [
+            {
+              sessionId: 'sess-rich',
+              displayName: 'Rich Session',
+              workspaceCwd: '/srv/team/app-frontend',
+              clientCount: 2,
+              pendingPromptCount: 1,
+              pendingPermissionCount: 0,
+              hasActivePrompt: true,
+              currentModelId: 'qwen3-coder-plus',
+              currentApprovalMode: 'auto-edit',
+              eventRingBytes: 12_288,
+              eventRingEvictedEvents: 7,
+              maxJournalBytes: 2 * 1024 * 1024,
+              lastSeenAt: twoMinutesBefore,
+            },
+            {
+              sessionId: 'sess-legacy',
+              displayName: 'Legacy Session',
+              workspaceCwd: '',
+              clientCount: 0,
+              pendingPromptCount: 0,
+              pendingPermissionCount: 0,
+              hasActivePrompt: false,
+            },
+          ],
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    openDiagnostics();
+    const text = container!.textContent ?? '';
+    expect(text).toContain('Logging & startup');
+    expect(text).toContain('Degraded');
+    expect(text).toContain('fallback');
+    expect(text).toContain('/var/log/qwen/run-abc123/daemon.log');
+    expect(
+      container!.querySelector('[title="/var/log/qwen/run-abc123/daemon.log"]'),
+    ).not.toBeNull();
+    expect(text).toContain('12 / 4.0 KB');
+    expect(text).toContain('queue_overflow');
+    expect(text).toContain('write_failed');
+    expect(text).toContain('850ms');
+    expect(text).toContain('420ms');
+    // Scope to the preheat badge: the sibling `write_failed` log-issue chip
+    // would satisfy a whole-dialog `toContain('failed')` on its own.
+    const preheatBadge = Array.from(container!.querySelectorAll('span')).find(
+      (s) => s.textContent === 'failed',
+    )!;
+    expect(preheatBadge.className).toContain('levelError');
+    expect(text).toContain('(310ms)');
+    expect(text).toContain('acp spawn ENOENT');
+    expect(text).toContain('Rich Session');
+    expect(text).toContain('/srv/team/app-frontend');
+    expect(
+      container!.querySelector('[title="/srv/team/app-frontend"]'),
+    ).not.toBeNull();
+    expect(text).toContain('Model: qwen3-coder-plus');
+    expect(text).toContain('Approval: auto-edit');
+    expect(text).toContain('Event ring: 12 KB');
+    expect(text).toContain('7 evicted');
+    expect(text).toContain('Journal cap: 2.0 MB');
+    expect(text).toContain('Last seen: 2m ago');
+    expect(text).toContain('Legacy Session');
+  });
+
+  it('omits Logging & startup card when older daemon reports neither', () => {
+    mount();
+    openDiagnostics();
+    const text = container!.textContent ?? '';
+    expect(text).not.toContain('Logging & startup');
+    expect(text).not.toContain('Daemon logging');
+    expect(text).not.toContain('Startup');
+  });
+
+  it('collapses Connection form and Configuration section when healthy, and retires in-flight probes on hide', async () => {
+    const onChangeTarget = vi.fn();
+    // Signal-respecting: the abort REJECTS the fetch, so `.then` never runs and
+    // a late-response assertion here would be unreachable. The ownership guard
+    // gets its own deferred-stub test below.
+    const { fetchMock, wasAborted } = mountPendingProbe(true);
     try {
-      act(() => {
-        root!.render(
-          <WebShellPortalRootContext.Provider value={portalRoot}>
-            <I18nProvider language="en">
-              <DaemonStatusDialog initialTab="metrics" tabRequestKey={1} />
-            </I18nProvider>
-          </WebShellPortalRootContext.Provider>,
-        );
-      });
-
-      const trigger = container.querySelector<HTMLButtonElement>(
-        '[data-info-hint-trigger]',
+      mount('en', onChangeTarget);
+      const connToggle = container!.querySelector<HTMLButtonElement>(
+        '[data-daemon-connection-toggle]',
       )!;
-      expect(trigger).not.toBeNull();
-      expect(trigger.getAttribute('aria-expanded')).toBe('false');
-      expect(portalRoot.querySelector('[data-info-hint-popover]')).toBeNull();
+      expect(connToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(container!.querySelector('#daemon-connection-address')).toBeNull();
+      const healthyCardTitles = Array.from(
+        container!.querySelectorAll('#daemon-tabpanel-overview h3'),
+      ).map((h) => h.textContent);
+      expect(healthyCardTitles[0]).toBe('Runtime');
+      expect(healthyCardTitles[healthyCardTitles.length - 1]).toBe(
+        'Connections',
+      );
 
-      // Click opens the popover inside the dedicated portal root.
-      act(() => {
-        trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      });
-      expect(trigger.getAttribute('aria-expanded')).toBe('true');
-      expect(
-        portalRoot.querySelector('[data-info-hint-popover]'),
-      ).not.toBeNull();
+      const cfgToggle = container!.querySelector<HTMLButtonElement>(
+        '[data-daemon-config-toggle]',
+      )!;
+      expect(cfgToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(container!.textContent ?? '').toContain('Token configured');
+      expect(container!.textContent ?? '').toContain('2 features');
+      expect(container!.textContent ?? '').not.toContain('Max sessions');
+      act(() => cfgToggle.click());
+      expect(cfgToggle.getAttribute('aria-expanded')).toBe('true');
+      expect(container!.textContent ?? '').toContain('Max sessions');
+      expect(container!.textContent ?? '').toContain('daemon_status');
+      act(() => cfgToggle.click());
+      expect(cfgToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(container!.textContent ?? '').not.toContain('Max sessions');
 
-      // Escape closes the popover and resets aria-expanded.
-      act(() => {
-        document.dispatchEvent(
-          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
-        );
-      });
-      expect(trigger.getAttribute('aria-expanded')).toBe('false');
-      expect(portalRoot.querySelector('[data-info-hint-popover]')).toBeNull();
-
-      // Re-open, then click trigger again to toggle off cleanly.
-      act(() => {
-        trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      });
-      expect(trigger.getAttribute('aria-expanded')).toBe('true');
-      act(() => {
-        trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      });
-      expect(trigger.getAttribute('aria-expanded')).toBe('false');
-      expect(portalRoot.querySelector('[data-info-hint-popover]')).toBeNull();
-
-      // Re-open, let Radix DismissableLayer attach its deferred document
-      // listener, then verify outside touch tap (pointerdown + click) closes it.
-      act(() => {
-        trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-      });
-      expect(trigger.getAttribute('aria-expanded')).toBe('true');
-      await act(async () => {
-        await new Promise((resolveTimer) => setTimeout(resolveTimer, 0));
-      });
-      act(() => {
-        const outsideDown = new MouseEvent('pointerdown', {
-          bubbles: true,
-          cancelable: true,
-        });
-        Object.defineProperty(outsideDown, 'pointerType', { value: 'touch' });
-        document.body.dispatchEvent(outsideDown);
-        document.body.dispatchEvent(
-          new MouseEvent('click', { bubbles: true, cancelable: true }),
-        );
-      });
-      expect(trigger.getAttribute('aria-expanded')).toBe('false');
-      expect(portalRoot.querySelector('[data-info-hint-popover]')).toBeNull();
+      // Expand Connection form, start a same-target probe, then hide it: the
+      // probe must abort and any late response must not switch targets.
+      const token = typeToken('good-token');
+      await submitConnect(token);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      expect(wasAborted()).toBe(false);
+      act(() => connToggle.click());
+      expect(wasAborted()).toBe(true);
+      expect(connToggle.getAttribute('aria-expanded')).toBe('false');
+      expect(container!.querySelector('#daemon-connection-address')).toBeNull();
+      expect(onChangeTarget).not.toHaveBeenCalled();
     } finally {
-      portalRoot.remove();
+      vi.unstubAllGlobals();
     }
   });
 
-  it('keeps focus inside the panel when the Clear button unmounts with the pin', async () => {
-    const baseTs = Date.UTC(2026, 11, 10, 10, 0, 0);
+  it('handles bootstrap limits.memory without runtime.memory, zero active children, primary_only coverage, and critical pressure badge', () => {
+    // 1. Bootstrap shape: limits.memory populated while runtime.memory is absent.
+    summaryState = {
+      report: {
+        ...summaryReport,
+        limits: {
+          ...summaryReport.limits,
+          memory: {
+            enforced: false,
+            configuredBudgetMb: 2048,
+            effectiveBudgetMb: 2048,
+            budgetSource: 'derived',
+            availableMemoryMb: 4096,
+            availableMemorySource: 'host',
+            insufficientMemory: false,
+            modeled: {
+              rootReserveMb: 512,
+              childPoolMb: 1536,
+              minChildHeapMb: 512,
+              maxChildHeapMb: 1536,
+              legacyChildCeilingMb: 2048,
+            },
+            childHeap: null,
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    expect(container!.textContent ?? '').toContain('Memory & pressure');
+    expect(container!.textContent ?? '').toContain(
+      '2 GB / 4 GB (derived · host)',
+    );
+    expect(container!.textContent ?? '').not.toContain('ACP children RSS');
+
+    // 2. Zero active ACP children + critical heap pressure badge.
+    act(() => root!.unmount());
     summaryState = {
       report: {
         ...summaryReport,
         runtime: {
           ...summaryReport.runtime,
-          metrics: {
-            series: [0, 1, 2, 3].map((i) => makeBucket(baseTs + i * 60_000)),
+          memory: {
+            registeredWorkspaces: 1,
+            activeAcpChildren: 0,
+            childRssCoverage: 'active_children',
+            children: { rssBytes: 0, sampled: 0, oldestReadingAgeMs: null },
+            modeled: {
+              recommendedShareAtRegisteredMb: 2048,
+              recommendedShareAtActiveMb: null,
+            },
+            pressure: {
+              mode: 'observe',
+              level: 'critical',
+              source: 'heap',
+              ratio: 0.85,
+              rssBytes: 200 * 1024 * 1024,
+              rssRatio: 0.2,
+              availableBytes: 1024 * 1024 * 1024,
+              heapUsedBytes: 425 * 1024 * 1024,
+              heapRatio: 0.85,
+              heapLimitBytes: 500 * 1024 * 1024,
+            },
           },
         },
       },
@@ -4497,218 +4756,818 @@ describe('DaemonStatusDialog', () => {
       error: undefined,
     };
     mount();
-    act(() => {
-      container!
-        .querySelector('#daemon-tab-metrics')!
-        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    const svg = container!.querySelector<SVGSVGElement>('svg[role="img"]')!;
-    svg.getBoundingClientRect = () =>
-      ({
-        left: 0,
-        top: 120,
-        right: 300,
-        bottom: 260,
-        width: 300,
-        height: 140,
-        x: 0,
-        y: 120,
-        toJSON: () => ({}),
-      }) as DOMRect;
-    for (const type of ['pointerdown', 'pointerup']) {
-      const ev = new MouseEvent(type, {
-        bubbles: true,
-        cancelable: true,
-        clientX: 100,
-        clientY: 160,
-      });
-      Object.defineProperty(ev, 'pointerType', { value: 'touch' });
-      Object.defineProperty(ev, 'pointerId', { value: 51 });
-      Object.defineProperty(ev, 'isPrimary', { value: true });
-      act(() => {
-        svg.dispatchEvent(ev);
-      });
-    }
-    const clear = container!.querySelector<HTMLButtonElement>(
-      '[data-metrics-sync-clear]',
-    )!;
-    expect(clear).not.toBeNull();
-    clear.focus();
-    expect(document.activeElement).toBe(clear);
-    act(() => {
-      clear.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    // Focus is handed over on the next task, after the browser's own
-    // focused-node-removed cleanup has run.
-    await act(async () => {
-      await new Promise((resolveTimer) => setTimeout(resolveTimer, 0));
-    });
-    expect(
-      container!
-        .querySelector('[data-metrics-sync-bar]')!
-        .contains(document.activeElement),
-    ).toBe(true);
-    expect(document.activeElement).not.toBe(document.body);
+    const text2 = container!.textContent ?? '';
+    expect(text2).toContain('Critical');
+    expect(text2).toContain('85.0% · V8 heap · observe');
+    expect(text2).toContain('None (0 active)');
+    expect(text2).not.toContain('0 B');
+    const criticalBadge = Array.from(container!.querySelectorAll('span')).find(
+      (s) => s.textContent === 'Critical',
+    );
+    expect(criticalBadge?.className).toContain('levelError');
+
+    // 3. Older primary_only daemon: active children with no children sub-object.
+    act(() => root!.unmount());
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: {
+          ...summaryReport.runtime,
+          memory: {
+            registeredWorkspaces: 1,
+            activeAcpChildren: 2,
+            childRssCoverage: 'primary_only',
+            modeled: {
+              recommendedShareAtRegisteredMb: 2048,
+              recommendedShareAtActiveMb: 1024,
+            },
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    expect(container!.textContent ?? '').toContain('Not sampled (0/2 active)');
+    expect(container!.textContent ?? '').not.toContain('0 B');
   });
 
-  it('scrolls the selected tab into view without stealing focus', () => {
-    const calls: Element[] = [];
-    const original = Element.prototype.scrollIntoView;
-    Element.prototype.scrollIntoView = function scrollIntoViewStub() {
-      calls.push(this);
+  it('adapts Diagnostics card title for logs-only vs startup-only payloads and reflects auth/feature summaries in config header', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        security: {
+          ...summaryReport.security,
+          requireAuth: true,
+        },
+        capabilities: {
+          protocolVersions: { serve: 1 },
+          features: ['daemon_status'],
+        },
+      },
+      loading: false,
+      error: undefined,
     };
+    fullState = {
+      report: {
+        ...fullReport,
+        daemon: {
+          ...fullReport.daemon,
+          logHealth: 'ok',
+          logMode: 'stable',
+          logPath: '/var/log/qwen/daemon.log',
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    expect(container!.textContent ?? '').toContain('Auth required');
+    expect(container!.textContent ?? '').toContain('1 feature');
+    expect(container!.textContent ?? '').not.toContain('1 features');
+    openDiagnostics();
+    expect(container!.textContent ?? '').toContain('Daemon logging');
+    expect(container!.textContent ?? '').not.toContain('Logging & startup');
+
+    act(() => root!.unmount());
+    summaryState = {
+      report: {
+        ...summaryReport,
+        security: {
+          ...summaryReport.security,
+          tokenConfigured: false,
+          requireAuth: false,
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: {
+        ...fullReport,
+        daemon: {
+          ...fullReport.daemon,
+          startup: {
+            processToListenMs: 640,
+            preheat: { status: 'succeeded', durationMs: 210 },
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    expect(container!.textContent ?? '').toContain('Auth optional');
+    openDiagnostics();
+    expect(container!.textContent ?? '').toContain('Startup');
+    expect(container!.textContent ?? '').toContain('640ms');
+    expect(container!.textContent ?? '').toContain('succeeded');
+    expect(container!.textContent ?? '').toContain('(210ms)');
+  });
+
+  // R1-2: both conjuncts of the toggle gate must be pinned by ABSENCE, not by
+  // the address input being null (the healthy collapsed default satisfies that
+  // too, so deleting `standalone &&` used to stay green).
+  it('renders no connection toggle outside the standalone shell', () => {
+    mount('en', undefined, false);
+    expect(container!.textContent).toContain('http://localhost:4170');
+    expect(
+      container!.querySelector('[data-daemon-connection-toggle]'),
+    ).toBeNull();
+    expect(container!.querySelector('#daemon-connection-address')).toBeNull();
+  });
+
+  it('does not hoist the connection card above remote-access settings on error', () => {
+    // `.dialog` is a flex column too, so an unscoped `order: -1` would reorder
+    // the Connections settings page rather than just the Overview grid.
+    workspaceState.status = 'error';
+    try {
+      mountConnections();
+      const card = Array.from(container!.querySelectorAll('section')).find(
+        (s) => s.querySelector('h3')?.textContent === 'Connections',
+      )!;
+      expect(card.className).not.toContain('connectionCardFirst');
+    } finally {
+      workspaceState.status = 'connected';
+    }
+  });
+
+  it('renders no connection toggle on the Connections settings page', () => {
+    mountConnections();
+    // The form is always visible there, so a toggle would be a permanent
+    // "Hide" button that hides nothing.
+    expect(
+      container!.querySelector('[data-daemon-connection-toggle]'),
+    ).toBeNull();
+    expect(
+      container!.querySelector('#daemon-connection-address'),
+    ).not.toBeNull();
+  });
+
+  // R1-3: a positive `toContain` cannot notice a DUPLICATED row. Count the
+  // single-workspace label, and pin the companion arm where the legacy rows
+  // must still render.
+  it('renders the primary channel worker exactly once when per-workspace workers are reported', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: {
+          ...summaryReport.runtime,
+          channelWorker: {
+            enabled: true,
+            state: 'running',
+            channels: ['dingtalk'],
+          },
+          channelWorkers: [
+            {
+              workspaceId: 'ws-a',
+              workspaceCwd: '/srv/a',
+              primary: true,
+              enabled: true,
+              state: 'running',
+              channels: ['dingtalk'],
+            },
+          ],
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    const runtimeCard = Array.from(
+      container!.querySelectorAll('#daemon-tabpanel-overview section'),
+    ).find((s) => s.querySelector('h3')?.textContent === 'Runtime')!;
+    expect(runtimeCard.textContent).not.toContain('Channel worker');
+    expect(runtimeCard.textContent).not.toContain('Connected channels');
+    expect(container!.textContent).toContain('Channel workers (1)');
+  });
+
+  it('keeps the legacy single-workspace worker rows when channelWorkers is empty', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: {
+          ...summaryReport.runtime,
+          channelWorker: {
+            enabled: true,
+            state: 'running',
+            channels: ['dingtalk', 'feishu'],
+            restartCount: 2,
+          },
+          channelWorkers: [],
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    const text = container!.textContent ?? '';
+    expect(text).toContain('Channel workerrunning');
+    // The single-workspace connected-channels row is the ONLY place a
+    // single-workspace daemon's channels appear.
+    expect(text).toContain('Connected channelsdingtalk, feishu');
+    expect(text).toContain('Worker restarts2');
+    expect(text).not.toContain('Channel workers (');
+  });
+
+  // R1-4 (Critical): a poll flip must not remount the form. Latched expansion +
+  // one DOM slot keep the token input node, focus and typed value intact in
+  // BOTH directions, and Hide remains the only way to close it.
+  it('keeps a force-opened connection form mounted across poll-error recovery', () => {
+    summaryState = {
+      report: summaryReport,
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    // Starts COLLAPSED: the operator never expanded it, so only the latch can
+    // keep it open once the failure clears.
+    expect(container!.querySelector('#daemon-connection-token')).toBeNull();
+    summaryState = {
+      report: summaryReport,
+      loading: false,
+      error: new Error('poll failed'),
+    };
+    rerender();
+    const forced = container!.querySelector<HTMLInputElement>(
+      '#daemon-connection-token',
+    )!;
+    expect(forced).not.toBeNull();
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(forced, 'secret-');
+      forced.dispatchEvent(new Event('input', { bubbles: true }));
+      forced.focus();
+    });
+    summaryState = {
+      report: summaryReport,
+      loading: false,
+      error: undefined,
+    };
+    rerender();
+    // Without the latch the recovery edge unmounts the form mid-entry.
+    expect(
+      container!.querySelector<HTMLInputElement>('#daemon-connection-token'),
+    ).toBe(forced);
+    expect(document.activeElement).toBe(forced);
+    expect(
+      container!.querySelector<HTMLInputElement>('#daemon-connection-token')!
+        .value,
+    ).toBe('secret-');
+  });
+
+  it('keeps the connection token input mounted and focused across poll-error flips in both directions', () => {
+    summaryState = {
+      report: summaryReport,
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    openConnectionForm();
+    const token = container!.querySelector<HTMLInputElement>(
+      '#daemon-connection-token',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(token, 'secret-');
+      token.dispatchEvent(new Event('input', { bubbles: true }));
+      token.focus();
+    });
+    expect(document.activeElement).toBe(token);
+    const runtimeCardBefore = Array.from(
+      container!.querySelectorAll('#daemon-tabpanel-overview section'),
+    ).find((s) => s.querySelector('h3')?.textContent === 'Runtime')!;
+
+    // healthy -> failed
+    summaryState = {
+      report: summaryReport,
+      loading: false,
+      error: new Error('poll failed'),
+    };
+    rerender();
+    const tokenAfterFail = container!.querySelector<HTMLInputElement>(
+      '#daemon-connection-token',
+    )!;
+    expect(tokenAfterFail).toBe(token);
+    expect(document.activeElement).toBe(token);
+    const runtimeCardAfter = Array.from(
+      container!.querySelectorAll('#daemon-tabpanel-overview section'),
+    ).find((s) => s.querySelector('h3')?.textContent === 'Runtime')!;
+    expect(runtimeCardAfter).toBe(runtimeCardBefore);
+    // Keystrokes after the flip still reach the controlled input.
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(tokenAfterFail, 'secret-tail');
+      tokenAfterFail.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(
+      container!.querySelector<HTMLInputElement>('#daemon-connection-token')!
+        .value,
+    ).toBe('secret-tail');
+
+    // failed -> healthy: the latch keeps the form open instead of unmounting it
+    // mid-entry.
+    summaryState = {
+      report: summaryReport,
+      loading: false,
+      error: undefined,
+    };
+    rerender();
+    expect(
+      container!.querySelector<HTMLInputElement>('#daemon-connection-token'),
+    ).toBe(token);
+    expect(document.activeElement).toBe(token);
+    expect(
+      container!.querySelector<HTMLInputElement>('#daemon-connection-token')!
+        .value,
+    ).toBe('secret-tail');
+    const toggle = container!.querySelector<HTMLButtonElement>(
+      '[data-daemon-connection-toggle]',
+    )!;
+    expect(toggle.getAttribute('aria-expanded')).toBe('true');
+    expect(toggle.textContent).toContain('Hide');
+  });
+
+  it('lets Hide retire an armed probe that survived a poll-error recovery', async () => {
+    const onChangeTarget = vi.fn();
+    const { fetchMock, wasAborted } = mountPendingProbe(true);
     try {
       summaryState = {
         report: summaryReport,
         loading: false,
         error: undefined,
       };
-      container = document.createElement('div');
-      document.body.appendChild(container);
-      root = createRoot(container);
+      mount('en', onChangeTarget);
+      const token = typeToken('good-token');
+      await submitConnect(token);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      summaryState = {
+        report: summaryReport,
+        loading: false,
+        error: new Error('poll failed'),
+      };
+      rerender('en', onChangeTarget);
+      summaryState = {
+        report: summaryReport,
+        loading: false,
+        error: undefined,
+      };
+      rerender('en', onChangeTarget);
+      // Still mounted, so the operator can still abandon the probe.
+      expect(
+        container!.querySelector('#daemon-connection-token'),
+      ).not.toBeNull();
+      expect(wasAborted()).toBe(false);
       act(() => {
-        root!.render(
-          <I18nProvider language="en">
-            <DaemonStatusDialog initialTab="diagnostics" tabRequestKey={1} />
-          </I18nProvider>,
-        );
+        container!
+          .querySelector<HTMLButtonElement>('[data-daemon-connection-toggle]')!
+          .click();
       });
-      const selected = container.querySelector('#daemon-tab-diagnostics')!;
-      expect(calls).toContain(selected);
-      expect(document.activeElement).not.toBe(selected);
+      expect(wasAborted()).toBe(true);
+      expect(onChangeTarget).not.toHaveBeenCalled();
     } finally {
-      Element.prototype.scrollIntoView = original;
+      vi.unstubAllGlobals();
     }
   });
 
-  it('marks the help popover hover-only so it cannot block the chart, and keeps click-open interactive', () => {
+  // R2-5: the ownership guard needs a stub that IGNORES the signal, so the late
+  // response actually reaches `.then` after Hide retired the probe.
+  it('ignores a late probe response that lands after Hide', async () => {
+    const onChangeTarget = vi.fn();
+    const { fetchMock, resolveProbe } = mountPendingProbe(false);
+    try {
+      mount('en', onChangeTarget);
+      const token = typeToken('good-token');
+      await submitConnect(token);
+      expect(fetchMock).toHaveBeenCalledTimes(1);
+      act(() => {
+        container!
+          .querySelector<HTMLButtonElement>('[data-daemon-connection-toggle]')!
+          .click();
+      });
+      await act(async () => {
+        resolveProbe({ ok: true, status: 200 });
+      });
+      expect(onChangeTarget).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  // R2-5: hiding must also clear a shown validation error.
+  it('clears the connection error when the switcher is hidden', () => {
+    mount();
+    openConnectionForm();
+    const address = container!.querySelector<HTMLInputElement>(
+      '#daemon-connection-address',
+    )!;
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(address, 'file:///tmp/daemon');
+      address.dispatchEvent(new Event('input', { bubbles: true }));
+      address
+        .closest('form')!
+        .dispatchEvent(
+          new Event('submit', { bubbles: true, cancelable: true }),
+        );
+    });
+    expect(container!.querySelector('[role="alert"]')).not.toBeNull();
+    act(() => {
+      container!
+        .querySelector<HTMLButtonElement>('[data-daemon-connection-toggle]')!
+        .click();
+    });
+    expect(container!.querySelector('[role="alert"]')).toBeNull();
+  });
+
+  // R1-5: a degraded summary whose detail=full fetch failed must still show the
+  // log health/mode it already has, instead of only "Failed to load diagnostics".
+  it('renders log health from the summary when the full detail fetch failed', () => {
     summaryState = {
-      report: summaryWithSeries(2),
+      report: {
+        ...summaryReport,
+        daemon: {
+          ...summaryReport.daemon,
+          logHealth: 'degraded',
+          logMode: 'fallback',
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = {
+      report: undefined,
+      loading: false,
+      error: new Error('full fetch timed out'),
+    };
+    mount();
+    openDiagnostics();
+    const text = container!.textContent ?? '';
+    expect(text).toContain('Daemon logging');
+    expect(text).toContain('Degraded');
+    expect(text).toContain('fallback');
+    expect(text).toContain('full fetch timed out');
+    // detail=full-only rows stay behind their undefined guards.
+    expect(text).not.toContain('Log path');
+    expect(text).not.toContain('Log issues');
+    expect(text).not.toContain('Dropped (records / bytes)');
+  });
+
+  // R2-5: a HEALTHY log must not read "Degraded".
+  it('shows the ok badge for a healthy log', () => {
+    fullState = {
+      report: {
+        ...fullReport,
+        daemon: { ...fullReport.daemon, logHealth: 'ok', logMode: 'stable' },
+      },
       loading: false,
       error: undefined,
     };
     mount();
-    act(() => {
-      container!
-        .querySelector('#daemon-tab-metrics')!
-        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    const trigger = container!.querySelector<HTMLButtonElement>(
-      '[data-info-hint-trigger]',
+    openDiagnostics();
+    const text = container!.textContent ?? '';
+    expect(text).not.toContain('Degraded');
+    const healthRow = Array.from(container!.querySelectorAll('div')).find(
+      (d) => d.textContent === 'Log healthOK',
     )!;
-    // React synthesizes onPointerEnter from a bubbling pointerover.
-    const enter = new MouseEvent('pointerover', { bubbles: true });
-    Object.defineProperty(enter, 'pointerType', { value: 'mouse' });
-    act(() => {
-      trigger.dispatchEvent(enter);
-    });
-    const hoverPop = document.querySelector('[data-info-hint-popover]')!;
-    expect(hoverPop).not.toBeNull();
-    expect(hoverPop.hasAttribute('data-info-hint-hover-only')).toBe(true);
-
-    // Clicking promotes it to a pinned-open popover, which stays interactive.
-    act(() => {
-      trigger.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    const clickPop = document.querySelector('[data-info-hint-popover]')!;
-    expect(clickPop.hasAttribute('data-info-hint-hover-only')).toBe(false);
+    expect(
+      healthRow.querySelector('span.badge, span[class*="badge"]'),
+    ).not.toBe(null);
+    expect(healthRow.innerHTML).toContain('levelOk');
   });
 
-  it('keeps a touch pin when the pointer leaves the chart grid', () => {
-    const baseTs = Date.UTC(2026, 11, 10, 10, 0, 0);
+  // R1-6: the soft arm and the known-source normal arm each need their own
+  // badge-class assertion; narrowing the warning arm to `hard` must go red.
+  it.each([
+    ['soft', 'rss', 'levelWarning', 'Soft'],
+    ['normal', 'rss', 'levelOk', 'Normal'],
+    ['hard', 'heap', 'levelWarning', 'Hard'],
+    ['critical', 'rss', 'levelError', 'Critical'],
+  ] as const)(
+    'paints the %s pressure badge with %s',
+    (level, source, expectedClass, expectedLabel) => {
+      summaryState = {
+        report: {
+          ...summaryReport,
+          runtime: {
+            ...summaryReport.runtime,
+            memory: {
+              registeredWorkspaces: 1,
+              activeAcpChildren: 0,
+              childRssCoverage: 'active_children',
+              modeled: {
+                recommendedShareAtRegisteredMb: 1024,
+                recommendedShareAtActiveMb: null,
+              },
+              pressure: {
+                mode: 'observe',
+                level,
+                source,
+                ratio: 0.55,
+                rssBytes: 100,
+                rssRatio: 0.55,
+                availableBytes: 200,
+                heapUsedBytes: 50,
+                heapRatio: 0.2,
+                heapLimitBytes: 250,
+              },
+            },
+          },
+        },
+        loading: false,
+        error: undefined,
+      };
+      fullState = { report: undefined, loading: true, error: undefined };
+      mount();
+      const badge = Array.from(container!.querySelectorAll('span')).find(
+        (s) => s.textContent === expectedLabel,
+      )!;
+      expect(badge.className).toContain(expectedClass);
+    },
+  );
+
+  // R1-7: a partially reported heap must disclose its coverage; a complete one
+  // must not add noise.
+  it('discloses heap report coverage only when reported differs from sampled', () => {
+    const withHeap = (reported: number, sampled: number) => ({
+      ...summaryReport,
+      runtime: {
+        ...summaryReport.runtime,
+        memory: {
+          registeredWorkspaces: 1,
+          activeAcpChildren: sampled,
+          childRssCoverage: 'active_children' as const,
+          children: {
+            rssBytes: 64 * 1024 * 1024,
+            sampled,
+            oldestReadingAgeMs: 1000,
+            heap: {
+              peakOldGenerationBytes: 32 * 1024 * 1024,
+              peakLiveSetBytes: 16 * 1024 * 1024,
+              peakTotalHeapBytes: 48 * 1024 * 1024,
+              majorGcCount: 2,
+              majorGcMs: 30,
+              unclassifiedSpaceNames: [],
+              reported,
+            },
+          },
+          modeled: {
+            recommendedShareAtRegisteredMb: 1024,
+            recommendedShareAtActiveMb: 512,
+          },
+        },
+      },
+    });
+    summaryState = {
+      report: withHeap(1, 3),
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    expect(container!.textContent).toContain('(1/3 reported)');
+
+    act(() => root!.unmount());
+    summaryState = {
+      report: withHeap(3, 3),
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    expect(container!.textContent).not.toContain('reported)');
+  });
+
+  // R2-1: a collapsed disclosure must not advertise an IDREF to an unmounted
+  // panel (axe aria-valid-attr-value).
+  it('only sets aria-controls while the disclosure is expanded', () => {
     summaryState = {
       report: {
         ...summaryReport,
+        limits: {
+          ...summaryReport.limits,
+          maxSseConnectionsPerListener: { primary: 204 },
+        },
         runtime: {
           ...summaryReport.runtime,
-          metrics: {
-            series: [0, 1, 2, 3].map((i) => makeBucket(baseTs + i * 60_000)),
+          transport: {
+            ...summaryReport.runtime.transport,
+            streamOccupancy: {
+              total: 0,
+              bySurface: {},
+              byListener: { primary: 0 },
+            },
           },
         },
       },
       loading: false,
       error: undefined,
     };
+    fullState = { report: undefined, loading: true, error: undefined };
     mount();
-    act(() => {
-      container!
-        .querySelector('#daemon-tab-metrics')!
-        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
-    });
-    const svg = container!.querySelector<SVGSVGElement>('svg[role="img"]')!;
-    svg.getBoundingClientRect = () =>
-      ({
-        left: 0,
-        top: 120,
-        right: 300,
-        bottom: 260,
-        width: 300,
-        height: 140,
-        x: 0,
-        y: 120,
-        toJSON: () => ({}),
-      }) as DOMRect;
-    for (const type of ['pointerdown', 'pointerup']) {
-      const ev = new MouseEvent(type, {
-        bubbles: true,
-        cancelable: true,
-        clientX: 100,
-        clientY: 160,
-      });
-      Object.defineProperty(ev, 'pointerType', { value: 'touch' });
-      Object.defineProperty(ev, 'pointerId', { value: 61 });
-      Object.defineProperty(ev, 'isPrimary', { value: true });
-      act(() => {
-        svg.dispatchEvent(ev);
-      });
+    for (const [selector, id] of [
+      ['[data-daemon-config-toggle]', 'daemon-config-panel'],
+      ['[data-daemon-stream-breakdown-toggle]', 'daemon-stream-breakdown'],
+      ['[data-daemon-connection-toggle]', 'daemon-connection-controls'],
+    ] as const) {
+      const toggle = container!.querySelector<HTMLButtonElement>(selector)!;
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(toggle.getAttribute('aria-controls')).toBeNull();
+      act(() => toggle.click());
+      expect(toggle.getAttribute('aria-controls')).toBe(id);
+      expect(container!.querySelector(`#${id}`)).not.toBeNull();
+      act(() => toggle.click());
+      expect(toggle.getAttribute('aria-controls')).toBeNull();
     }
-    const bar = container!.querySelector('[data-metrics-sync-bar]')!;
-    expect(bar.getAttribute('data-sync-mode')).toBe('pinned');
-    const out = new MouseEvent('pointerout', { bubbles: true });
-    Object.defineProperty(out, 'pointerType', { value: 'mouse' });
-    Object.defineProperty(out, 'relatedTarget', { value: document.body });
-    act(() => {
-      svg.dispatchEvent(out);
-    });
-    expect(bar.getAttribute('data-sync-mode')).toBe('pinned');
-    expect(container!.querySelectorAll('[data-chart-cursor]')).toHaveLength(12);
   });
 
-  it('pins narrow-viewport horizontal scrolling, flush tab hairline, and sync-bar overflow guards in DaemonStatusDialog.module.css', () => {
-    const css = readFileSync(
-      resolve(__dirname, './DaemonStatusDialog.module.css'),
-      'utf8',
-    );
-    const rootCss = postcss.parse(css);
-    const declsFor = (selector: string): Record<string, string> => {
-      const out: Record<string, string> = {};
-      rootCss.walkRules((rule) => {
-        if (!rule.selectors.some((s) => s.trim() === selector)) return;
-        rule.walkDecls((d) => {
-          out[d.prop] = d.value.trim();
-        });
-      });
-      return out;
+  // R2-2: the budget sources and child-heap mode must be localized like the
+  // pressure basis/mode two rows above, not printed as raw English enums.
+  it('localizes budget sources and the child heap mode under zh-CN', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        limits: {
+          ...summaryReport.limits,
+          memory: {
+            enforced: true,
+            configuredBudgetMb: 8192,
+            effectiveBudgetMb: 4096,
+            budgetSource: 'derived',
+            availableMemoryMb: 16384,
+            availableMemorySource: 'constrained',
+            insufficientMemory: false,
+            modeled: {
+              rootReserveMb: 512,
+              childPoolMb: 3584,
+              minChildHeapMb: 512,
+              maxChildHeapMb: 2048,
+              legacyChildCeilingMb: 4096,
+            },
+            childHeap: {
+              mode: 'admit',
+              maxConcurrentChildren: 4,
+              perChildCeilingMb: 1024,
+              refusals: 0,
+            },
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
     };
-    const tabs = declsFor('.tabs');
-    const tab = declsFor('.tab');
-    const syncBar = declsFor('.metricsSyncBar');
-    const syncHint = declsFor('.metricsSyncHint');
-    expect(tabs['overflow-x']).toBe('auto');
-    expect(tabs['scrollbar-width']).toBe('none');
-    expect(tabs['flex']).toBe('0 0 auto');
-    expect(tabs['box-shadow']).toContain('inset 0 -1px 0');
-    expect(tab['white-space']).toBe('nowrap');
-    expect(tab['flex-shrink']).toBe('0');
-    expect(syncBar['max-width']).toBe('100%');
-    expect(syncBar['overflow']).toBe('hidden');
-    expect(syncBar['z-index']).toBe('5');
-    expect(syncHint['flex']).toBe('0 100 auto');
-    // The strip's overflow clips an outer outline, so focus must paint inside.
-    expect(declsFor('.tab:focus-visible')['outline-offset']).toBe('-2px');
-    // A hover-only help preview must not intercept chart pointer events.
-    expect(
-      declsFor('.infoHintPopover[data-info-hint-hover-only]')['pointer-events'],
-    ).toBe('none');
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount('zh-CN');
+    const text = container!.textContent ?? '';
+    expect(text).toContain('推导 · cgroup 限额');
+    expect(text).toContain('子进程堆策略准入');
+    expect(text).not.toContain('derived');
+    expect(text).not.toContain('constrained');
+    expect(text).not.toContain('admit');
+  });
+
+  // R2-5: the legacy memory row must not render alongside the dedicated card.
+  it('omits the legacy memory row whenever limits.memory is present', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        limits: {
+          ...summaryReport.limits,
+          memory: {
+            enforced: false,
+            configuredBudgetMb: 2048,
+            effectiveBudgetMb: 2048,
+            budgetSource: 'flag',
+            availableMemoryMb: 4096,
+            availableMemorySource: 'host',
+            insufficientMemory: false,
+            modeled: {
+              rootReserveMb: 512,
+              childPoolMb: 1536,
+              minChildHeapMb: 512,
+              maxChildHeapMb: 1536,
+              legacyChildCeilingMb: 2048,
+            },
+            childHeap: null,
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    expect(container!.textContent).toContain('Memory & pressure');
+    expect(container!.textContent).not.toContain('Memory (RSS / heap)');
+  });
+
+  // R2-5: a retired scanner is a WARNING, not the neutral colour that
+  // "not shipped for this platform" uses.
+  it.each([
+    ['retired', 'levelWarning'],
+    ['notShipped', 'levelUnavailable'],
+    ['fallback', 'levelWarning'],
+    ['available', 'levelOk'],
+  ] as const)('paints the %s native scanner badge correctly', (kind, cls) => {
+    const nativeScanner =
+      kind === 'retired'
+        ? {
+            available: false,
+            disabled: false,
+            sessionScanShipped: true,
+            retired: true as const,
+            retiredReason: 'SIGSEGV',
+          }
+        : kind === 'notShipped'
+          ? { available: false, disabled: false, sessionScanShipped: false }
+          : kind === 'fallback'
+            ? { available: false, disabled: false, sessionScanShipped: true }
+            : { available: true, disabled: false, sessionScanShipped: true };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: { ...summaryReport.runtime, nativeScanner },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    const row = Array.from(container!.querySelectorAll('div')).find(
+      (d) => d.textContent?.startsWith('Native scanner') === true,
+    )!;
+    expect(row.innerHTML).toContain(cls);
+  });
+
+  // R2-5: evicted events are the only warning cue for a lossy event ring.
+  it('paints the evicted-events badge as a warning', () => {
+    fullState = {
+      report: {
+        ...fullReport,
+        full: {
+          ...fullReport.full,
+          sessions: [
+            {
+              sessionId: 's-evict',
+              displayName: 'Evicting',
+              workspaceCwd: '/srv/a',
+              clientCount: 1,
+              pendingPromptCount: 0,
+              pendingPermissionCount: 0,
+              hasActivePrompt: false,
+              eventRingBytes: 2048,
+              eventRingEvictedEvents: 3,
+            },
+          ],
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    openDiagnostics();
+    const badge = Array.from(container!.querySelectorAll('span')).find(
+      (s) => s.textContent === '3 evicted',
+    )!;
+    expect(badge.className).toContain('levelWarning');
+  });
+
+  // R2-5: the cap-only listener arm (caps configured, no occupancy breakdown).
+  it('lists per-listener caps when the daemon reports no occupancy breakdown', () => {
+    summaryState = {
+      report: {
+        ...summaryReport,
+        limits: {
+          ...summaryReport.limits,
+          maxSseConnections: 204,
+          maxSseConnectionsPerListener: {
+            primary: 204,
+            'local-control': null,
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    fullState = { report: undefined, loading: true, error: undefined };
+    mount();
+    const toggle = container!.querySelector<HTMLButtonElement>(
+      '[data-daemon-stream-breakdown-toggle]',
+    )!;
+    act(() => toggle.click());
+    const text = container!.textContent ?? '';
+    expect(text).toContain('primary: 204');
+    expect(text).toContain('local-control: unlimited');
   });
 });
