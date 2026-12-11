@@ -7,9 +7,10 @@
 import {
   initializeSessionRecency,
   readSessionRecency,
+  readSessionRecencyAsync,
   sessionRecencyPath,
+  type SessionRecencyReadOptions,
 } from './session-recency.js';
-
 import {
   createBorrowedHandleReadStream,
   openRegularTranscriptFileWithStat,
@@ -55,7 +56,6 @@ import {
   SessionTranscriptDurabilityError,
   type SessionMoveRefusal,
 } from './session-errors.js';
-
 export {
   SessionArtifactLibraryError,
   SessionIdCaseConflictError,
@@ -64,7 +64,6 @@ export {
   SessionTranscriptDurabilityError,
   type SessionMoveRefusal,
 };
-
 import { Storage } from '../config/storage.js';
 import { removeWorktreeSnapshotsForSessionSync } from './worktree-snapshot-prune.js';
 import {
@@ -3737,34 +3736,39 @@ export class SessionService {
   async getSessionRecencyAt(
     sessionId: string,
     archiveState: SessionArchiveState = 'active',
-    options: { signal?: AbortSignal; allowSidecarWrite?: boolean } = {},
+    options: SessionRecencyReadOptions = {},
   ): Promise<string | undefined> {
     options.signal?.throwIfAborted();
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
-    const existing = this.readSessionRecencyAt(sessionId, archiveState);
+    const existing = await readSessionRecencyAsync(
+      sessionRecencyPath(this.getChatsDirForState(archiveState), sessionId),
+      options,
+    );
     if (existing !== undefined) return existing;
     const item = await this.getSessionListItem(sessionId, archiveState);
     options.signal?.throwIfAborted();
     if (!item) return undefined;
-    const prompt = await this.getLastUserPromptAt(
-      sessionId,
-      archiveState,
-      options,
-    );
+    const prompt = await this.getLastUserPromptAt(sessionId, archiveState, {
+      ...(options.signal ? { signal: options.signal } : {}),
+      ...(options.allowSidecarWrite === undefined
+        ? {}
+        : { allowSidecarWrite: options.allowSidecarWrite }),
+    });
     options.signal?.throwIfAborted();
-    const created = Date.parse(item.startTime);
-    const lastPrompt = Date.parse(prompt ?? '');
     const time = Math.max(
-      Number.isFinite(created) ? created : 0,
-      Number.isFinite(lastPrompt) ? lastPrompt : 0,
+      Date.parse(item.startTime) || 0,
+      Date.parse(prompt ?? '') || 0,
     );
     if (time <= 0) return undefined;
     const fallback = new Date(time).toISOString();
     if (options.allowSidecarWrite === false) return fallback;
-    return (
-      this.initializeSessionRecencyAt(sessionId, fallback, archiveState) ??
-      fallback
+    const init = this.initializeSessionRecencyAt(
+      sessionId,
+      fallback,
+      archiveState,
     );
+    if (init !== undefined) options.onSidecarWrite?.();
+    return init ?? fallback;
   }
 
   getPromptTimeScanLimits(): PromptTimeScanLimits {

@@ -5,10 +5,11 @@
  */
 
 import * as fs from 'node:fs';
+import type { FileHandle } from 'node:fs/promises';
 import * as path from 'node:path';
 import { randomUUID } from 'node:crypto';
 import { atomicWriteFileSync } from '../utils/atomicFileWrite.js';
-import { openSyncNoFollow } from '../utils/no-follow-open.js';
+import { openNoFollow, openSyncNoFollow } from '../utils/no-follow-open.js';
 
 export const SESSION_RECENCY_SUFFIX = '.recency.json';
 const MAX_RECENCY_BYTES = 4096;
@@ -17,6 +18,13 @@ interface SessionRecency {
   version: 1;
   recencyAt: string;
   turnId?: string;
+}
+
+export interface SessionRecencyReadOptions {
+  signal?: AbortSignal;
+  allowSidecarWrite?: boolean;
+  /** Called only when fallback initialization returns a readable sidecar. */
+  onSidecarWrite?: () => void;
 }
 
 export function sessionRecencyPath(
@@ -32,13 +40,9 @@ function isRecencyTimestamp(value: unknown): value is string {
   return Number.isFinite(time) && new Date(time).toISOString() === value;
 }
 
-function readRecency(filePath: string): SessionRecency | undefined {
-  let fd: number | undefined;
+function parseRecency(raw: string): SessionRecency | undefined {
   try {
-    fd = openSyncNoFollow(filePath, { nonBlocking: true });
-    const stat = fs.fstatSync(fd);
-    if (!stat.isFile() || stat.size > MAX_RECENCY_BYTES) return undefined;
-    const value: unknown = JSON.parse(fs.readFileSync(fd, 'utf8'));
+    const value: unknown = JSON.parse(raw);
     if (typeof value !== 'object' || value === null) return undefined;
     const record = value as Record<string, unknown>;
     if (
@@ -56,6 +60,18 @@ function readRecency(filePath: string): SessionRecency | undefined {
     };
   } catch {
     return undefined;
+  }
+}
+
+function readRecency(filePath: string): SessionRecency | undefined {
+  let fd: number | undefined;
+  try {
+    fd = openSyncNoFollow(filePath, { nonBlocking: true });
+    const stat = fs.fstatSync(fd);
+    if (!stat.isFile() || stat.size > MAX_RECENCY_BYTES) return undefined;
+    return parseRecency(fs.readFileSync(fd, 'utf8'));
+  } catch {
+    return undefined;
   } finally {
     if (fd !== undefined) fs.closeSync(fd);
   }
@@ -63,6 +79,30 @@ function readRecency(filePath: string): SessionRecency | undefined {
 
 export function readSessionRecency(filePath: string): string | undefined {
   return readRecency(filePath)?.recencyAt;
+}
+
+export async function readSessionRecencyAsync(
+  filePath: string,
+  { signal }: { signal?: AbortSignal } = {},
+): Promise<string | undefined> {
+  let handle: FileHandle | undefined;
+  try {
+    signal?.throwIfAborted();
+    handle = await openNoFollow(filePath, { nonBlocking: true });
+    const stat = await handle.stat();
+    signal?.throwIfAborted();
+    if (!stat.isFile() || stat.size > MAX_RECENCY_BYTES) return undefined;
+    const recency = parseRecency(await handle.readFile('utf8'));
+    signal?.throwIfAborted();
+    return recency?.recencyAt;
+  } catch {
+    if (signal?.aborted) signal.throwIfAborted();
+    return undefined;
+  } finally {
+    await handle?.close().catch(() => {
+      // A close failure cannot make already validated data unsafe to return.
+    });
+  }
 }
 
 /** A legacy read must never overwrite a concurrent writer's new-turn stamp. */

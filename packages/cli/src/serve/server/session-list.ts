@@ -65,6 +65,7 @@ import {
   type PersistedSessionListScope,
   type PersistedSessionListSnapshot,
   type PersistedSessionPromptTimeEntry,
+  type PersistedSessionRecencyEntry,
   type PersistedSessionStorageMeta,
   type SessionListLoad,
 } from './persisted-session-list-cache.js';
@@ -1617,20 +1618,26 @@ async function refreshPersistedCatalogFiles(
   const nextPromptTimes = new Map<string, PersistedSessionPromptTimeEntry>(
     current.promptTimesBySessionId,
   );
+  const nextRecency = new Map<string, PersistedSessionRecencyEntry>(
+    current.recencyBySessionId,
+  );
   for (const [fileId, update] of updates) {
     const prevKey = existingKeyByFileName.get(`${fileId}.jsonl`);
     if (prevKey !== undefined) {
       nextSummaryById.delete(prevKey);
       nextStorageMetaById.delete(prevKey);
       nextPromptTimes.delete(prevKey);
+      nextRecency.delete(prevKey);
       sessionService.invalidateLastUserPromptAt(prevKey);
     }
     nextPromptTimes.delete(fileId);
+    nextRecency.delete(fileId);
     sessionService.invalidateLastUserPromptAt(fileId);
     if (update !== null) {
       nextSummaryById.set(update.summary.sessionId, update.summary);
       nextStorageMetaById.set(update.summary.sessionId, update.meta);
       nextPromptTimes.delete(update.summary.sessionId);
+      nextRecency.delete(update.summary.sessionId);
       sessionService.invalidateLastUserPromptAt(update.summary.sessionId);
     }
   }
@@ -1649,6 +1656,7 @@ async function refreshPersistedCatalogFiles(
     storageMetaById: nextStorageMetaById,
     summaryById: nextSummaryById,
     promptTimesBySessionId: nextPromptTimes,
+    recencyBySessionId: nextRecency,
   };
   return retryFilenames.size > 0
     ? { snapshot: nextSnapshot, retryFilenames }
@@ -1725,6 +1733,7 @@ async function loadAllPersistedSummaries(
     storageMetaById,
     summaryById: bySessionId,
     promptTimesBySessionId: new Map<string, PersistedSessionPromptTimeEntry>(),
+    recencyBySessionId: new Map<string, PersistedSessionRecencyEntry>(),
     ...(retryFilenames.size > 0 ? { retryFilenames } : {}),
   };
 }
@@ -1999,6 +2008,7 @@ function applyOrganization(
 interface InternalListWorkspaceSessionsResult {
   result: ListWorkspaceSessionsResult;
   promptTimesBySessionId?: Map<string, PersistedSessionPromptTimeEntry>;
+  recencyBySessionId?: Map<string, PersistedSessionRecencyEntry>;
   liveSessionIds?: ReadonlySet<string>;
 }
 
@@ -2182,6 +2192,8 @@ async function listOrganizedWorkspaceSessionsForResponse(
       sessionService,
       archiveState,
       readOptions,
+      persisted.recencyBySessionId,
+      liveSessionIds,
     );
     for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
   }
@@ -2275,6 +2287,7 @@ async function listOrganizedWorkspaceSessionsForResponse(
       ...(persisted.truncated ? { truncated: true } : {}),
     },
     promptTimesBySessionId: persisted.promptTimesBySessionId,
+    recencyBySessionId: persisted.recencyBySessionId,
     liveSessionIds,
   };
 }
@@ -2433,6 +2446,8 @@ async function listWorkspaceSessionsByMetadataForResponse(
       sessionService,
       archiveState,
       readOptions,
+      persisted.recencyBySessionId,
+      liveSessionIds,
     );
     for (const [id, time] of persistedRecency) persistedTimeById.set(id, time);
   }
@@ -2505,6 +2520,7 @@ async function listWorkspaceSessionsByMetadataForResponse(
       ...(persisted.truncated ? { truncated: true } : {}),
     },
     promptTimesBySessionId: persisted.promptTimesBySessionId,
+    recencyBySessionId: persisted.recencyBySessionId,
     liveSessionIds,
   };
 }
@@ -2579,7 +2595,8 @@ export async function listWorkspaceSessionsForResponse(
         runtimeBaseDir,
       }),
   );
-  const { result, promptTimesBySessionId, liveSessionIds } = listed;
+  const { result, promptTimesBySessionId, recencyBySessionId, liveSessionIds } =
+    listed;
   readOptions.signal?.throwIfAborted();
   if (options?.sortBy !== 'lastUserPromptAt') {
     await enrichPromptTimes(
@@ -2608,6 +2625,8 @@ export async function listWorkspaceSessionsForResponse(
       }),
       archiveState,
       readOptions,
+      recencyBySessionId,
+      liveSessionIds,
     );
   }
   if (
@@ -2639,15 +2658,38 @@ async function enrichRecencyTimes(
     ListWorkspaceSessionsReadOptions,
     'signal' | 'mergeLive' | 'allowSidecarWrite'
   >,
+  recencyCache?: Map<string, PersistedSessionRecencyEntry>,
+  liveSessionIds?: ReadonlySet<string>,
 ): Promise<Map<string, number>> {
+  readOptions.signal?.throwIfAborted();
   const persistedTimes = new Map<string, number>();
   const allowSidecarWrite =
     readOptions.allowSidecarWrite ?? readOptions.mergeLive !== false;
+  const applyPersisted = (
+    session: BridgeSessionSummary,
+    persisted: string | undefined,
+  ) => {
+    persisted ??= session.createdAt;
+    persistedTimes.set(session.sessionId, Date.parse(persisted) || 0);
+    session.recencyAt = laterActivityTimestamp(session.recencyAt, persisted);
+  };
+  const toResolve: BridgeSessionSummary[] = [];
+  for (const session of sessions) {
+    if (recencyCache !== undefined && !liveSessionIds?.has(session.sessionId)) {
+      const cached = recencyCache.get(session.sessionId);
+      if (cached !== undefined && (!allowSidecarWrite || cached.persisted)) {
+        applyPersisted(session, cached.value);
+        continue;
+      }
+    }
+    toResolve.push(session);
+  }
   await runWithConcurrency(
-    sessions,
+    toResolve,
     RECENCY_ENRICH_CONCURRENCY,
     async (session) => {
       let persisted: string | undefined;
+      let sidecarWriteObserved = false;
       try {
         persisted = await service.getSessionRecencyAt(
           session.sessionId,
@@ -2655,14 +2697,34 @@ async function enrichRecencyTimes(
           {
             allowSidecarWrite,
             ...(readOptions.signal ? { signal: readOptions.signal } : {}),
+            ...(recencyCache !== undefined &&
+            !liveSessionIds?.has(session.sessionId) &&
+            allowSidecarWrite
+              ? {
+                  onSidecarWrite: () => {
+                    sidecarWriteObserved = true;
+                  },
+                }
+              : {}),
           },
         );
+        readOptions.signal?.throwIfAborted();
+        if (
+          recencyCache !== undefined &&
+          !liveSessionIds?.has(session.sessionId)
+        ) {
+          recencyCache.set(session.sessionId, {
+            value: persisted,
+            persisted: allowSidecarWrite,
+            ...(sidecarWriteObserved
+              ? { ignoreSidecarEchoUntil: Date.now() + 500 }
+              : {}),
+          });
+        }
       } catch {
         readOptions.signal?.throwIfAborted();
       }
-      persisted ??= session.createdAt;
-      persistedTimes.set(session.sessionId, Date.parse(persisted) || 0);
-      session.recencyAt = laterActivityTimestamp(session.recencyAt, persisted);
+      applyPersisted(session, persisted);
     },
     { signal: readOptions.signal },
   );
@@ -2911,6 +2973,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
       return {
         result: { sessions: pageRows, nextCursor },
         promptTimesBySessionId: cachedCatalog.promptTimesBySessionId,
+        recencyBySessionId: cachedCatalog.recencyBySessionId,
       };
     }
 
@@ -2955,6 +3018,7 @@ async function listWorkspaceSessionsForResponseInRuntime(
     return {
       result: { sessions: mergedPage, nextCursor },
       promptTimesBySessionId: cachedCatalog.promptTimesBySessionId,
+      recencyBySessionId: cachedCatalog.recencyBySessionId,
       liveSessionIds,
     };
   }

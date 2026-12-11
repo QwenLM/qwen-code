@@ -74,7 +74,6 @@ const COARSE_FS_CLOCK_TICK_MS = 50;
 const MAX_INCREMENTAL_DIRTY_FILES = 64;
 
 const ROW_SIDECAR_SUFFIXES = [
-  SESSION_RECENCY_SUFFIX,
   '.pr.json',
   '.artifacts.json',
   '.goal.json',
@@ -90,13 +89,17 @@ const PROMPT_TIME_SIDECAR_SUFFIX = '.prompt-time.json';
 function classifyCatalogSidecarFilename(filename: string | null):
   | {
       sessionId: string;
-      kind: 'prompt_time' | 'row_sidecar' | 'worktree_sidecar';
+      kind: 'prompt_time' | 'recency' | 'row_sidecar' | 'worktree_sidecar';
     }
   | undefined {
   if (!filename) return undefined;
   if (filename.endsWith(PROMPT_TIME_SIDECAR_SUFFIX)) {
     const sessionId = filename.slice(0, -PROMPT_TIME_SIDECAR_SUFFIX.length);
     return sessionId ? { sessionId, kind: 'prompt_time' } : undefined;
+  }
+  if (filename.endsWith(SESSION_RECENCY_SUFFIX)) {
+    const sessionId = filename.slice(0, -SESSION_RECENCY_SUFFIX.length);
+    return sessionId ? { sessionId, kind: 'recency' } : undefined;
   }
   for (const suffix of WORKTREE_SIDECAR_SUFFIXES) {
     if (filename.endsWith(suffix)) {
@@ -128,6 +131,31 @@ function findPromptTimeEntryCaseInsensitive(
     if (k.toLowerCase() === lower) return { key: k, entry: v };
   }
   return undefined;
+}
+
+function findRecencyEntryCaseInsensitive(
+  map: Map<string, PersistedSessionRecencyEntry> | undefined,
+  sessionId: string,
+): { key: string; entry: PersistedSessionRecencyEntry } | undefined {
+  if (!map) return undefined;
+  const exact = map.get(sessionId);
+  if (exact !== undefined) return { key: sessionId, entry: exact };
+  const lower = sessionId.toLowerCase();
+  for (const [key, entry] of map) {
+    if (key.toLowerCase() === lower) return { key, entry };
+  }
+  return undefined;
+}
+
+function deleteRecencyEntry(
+  snapshot: PersistedSessionListSnapshot,
+  sessionId: string,
+): void {
+  const found = findRecencyEntryCaseInsensitive(
+    snapshot.recencyBySessionId,
+    sessionId,
+  );
+  if (found) snapshot.recencyBySessionId?.delete(found.key);
 }
 
 function extractCatalogFilenameSessionId(filename: string): string | undefined {
@@ -201,6 +229,13 @@ export interface PersistedSessionPromptTimeEntry {
   ignoreSidecarEchoUntil?: number;
 }
 
+export interface PersistedSessionRecencyEntry {
+  value: string | undefined;
+  persisted: boolean;
+  /** See PersistedSessionPromptTimeEntry.ignoreSidecarEchoUntil. */
+  ignoreSidecarEchoUntil?: number;
+}
+
 export interface PersistedSessionListSnapshot {
   sessions: ReadonlyArray<Readonly<BridgeSessionSummary>>;
   truncated: boolean;
@@ -213,6 +248,8 @@ export interface PersistedSessionListSnapshot {
   summaryById?: ReadonlyMap<string, Readonly<BridgeSessionSummary>>;
   /** Optional lazily populated prompt-time cache invalidated per session. */
   promptTimesBySessionId?: Map<string, PersistedSessionPromptTimeEntry>;
+  /** Optional lazily populated recency cache invalidated per session. */
+  recencyBySessionId?: Map<string, PersistedSessionRecencyEntry>;
   /**
    * Optional transcript filenames skipped during a cold scan because a
    * transient I/O error prevented reading a required sidecar; merged into the
@@ -1669,6 +1706,7 @@ export class PersistedSessionListCache {
         if (foundPromptTime !== undefined) {
           value.snapshot.promptTimesBySessionId?.delete(foundPromptTime.key);
         }
+        deleteRecencyEntry(value.snapshot, sessionId);
       }
       if (slot.dirtyFiles.size > MAX_INCREMENTAL_DIRTY_FILES) {
         this.invalidateSlot(key, slot, true);
@@ -2412,15 +2450,23 @@ export class PersistedSessionListCache {
                     );
                   }
                 }
-              } else if (
-                sidecar.kind === 'worktree_sidecar' ||
-                filename?.endsWith(SESSION_RECENCY_SUFFIX)
-              ) {
-                // Bump sidecarVersion to invalidate fast 304 without deleting
-                // persistedSidecarLoads, because worktree revalidation needs
-                // the previously cached projection to preserve torn/corrupt
-                // removed bindings until genuine ENOENT removal.
-                // Recency is read separately and must not evict that projection.
+              } else if (sidecar.kind === 'recency') {
+                const found = findRecencyEntryCaseInsensitive(
+                  slot.value?.snapshot.recencyBySessionId,
+                  sidecar.sessionId,
+                );
+                const isSelfWriteEcho =
+                  found?.entry.ignoreSidecarEchoUntil !== undefined &&
+                  Date.now() < found.entry.ignoreSidecarEchoUntil;
+                if (!isSelfWriteEcho) {
+                  slot.sidecarVersion = this.nextVersion();
+                  if (slot.value) {
+                    deleteRecencyEntry(slot.value.snapshot, sidecar.sessionId);
+                  }
+                }
+              } else if (sidecar.kind === 'worktree_sidecar') {
+                // Preserve the previous projection for torn/corrupt removal
+                // revalidation while invalidating fast 304 responses.
                 slot.sidecarVersion = this.nextVersion();
               } else {
                 slot.sidecarVersion = this.nextVersion();
@@ -2457,6 +2503,7 @@ export class PersistedSessionListCache {
               if (found) {
                 slot.value.snapshot.promptTimesBySessionId?.delete(found.key);
               }
+              deleteRecencyEntry(slot.value.snapshot, changedId);
               this.onSidecarDirty?.(slot.value.snapshot, changedId);
             }
             if (slot.inFlight?.supportsIncrementalRefresh) {

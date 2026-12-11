@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -11,6 +12,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   initializeSessionRecency,
   readSessionRecency,
+  readSessionRecencyAsync,
   recordSessionRecency,
   sessionRecencyPath,
 } from './session-recency.js';
@@ -108,20 +110,23 @@ describe('session recency', () => {
     expect(fs.existsSync(file)).toBe(false);
   });
 
-  it('never follows a sidecar symlink when reading or writing', () => {
+  it('never follows a sidecar symlink when reading or writing', async () => {
     const outside = path.join(root, 'outside');
     fs.writeFileSync(outside, 'untouched');
     fs.symlinkSync(outside, file);
     expect(readSessionRecency(file)).toBeUndefined();
+    await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
     expect(initializeSessionRecency(file, CREATED)).toBeUndefined();
     expect(recordSessionRecency(file, 'one', Date.parse(PROMPT))).toBe(PROMPT);
+    await expect(readSessionRecencyAsync(file)).resolves.toBe(PROMPT);
     expect(fs.readFileSync(outside, 'utf8')).toBe('untouched');
     expect(fs.lstatSync(file).isSymbolicLink()).toBe(false);
   });
 
-  it('rejects malformed and oversized sidecars', () => {
+  it('rejects malformed, oversized, and non-regular sidecars in both readers', async () => {
     fs.writeFileSync(file, JSON.stringify({ version: 1, recencyAt: 'no' }));
     expect(readSessionRecency(file)).toBeUndefined();
+    await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
     fs.writeFileSync(
       file,
       JSON.stringify({
@@ -131,6 +136,88 @@ describe('session recency', () => {
       }),
     );
     expect(readSessionRecency(file)).toBeUndefined();
+    await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
+    fs.rmSync(file);
+    fs.mkdirSync(file);
+    await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
+  });
+
+  it('rejects a prefilled FIFO without reading its valid recency payload', async () => {
+    if (process.platform === 'win32') return;
+    fs.rmSync(file, { force: true });
+    execFileSync('mkfifo', [file]);
+    const pipe = fs.openSync(file, fs.constants.O_RDWR);
+    try {
+      fs.writeSync(
+        pipe,
+        JSON.stringify({ version: 1, recencyAt: PROMPT, turnId: 'piped' }),
+      );
+      await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
+    } finally {
+      fs.closeSync(pipe);
+    }
+  });
+
+  it('rejects valid payload from a non-regular descriptor before reading it', async () => {
+    const raw = JSON.stringify({ version: 1, recencyAt: PROMPT });
+    fs.writeFileSync(file, raw);
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let readCalled = false;
+    const open = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof fs.promises.open>) => {
+          const handle = await realOpen(...args);
+          const stat = await handle.stat();
+          vi.spyOn(handle, 'stat').mockResolvedValue({
+            ...stat,
+            isFile: () => false,
+          });
+          vi.spyOn(handle, 'readFile').mockImplementation(async () => {
+            readCalled = true;
+            return raw;
+          });
+          return handle;
+        },
+      );
+    try {
+      await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
+      expect(readCalled).toBe(false);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('keeps abort observable and closes an async handle opened before cancellation', async () => {
+    fs.writeFileSync(file, JSON.stringify({ version: 1, recencyAt: PROMPT }));
+    const controller = new AbortController();
+    const reason = new Error('stop recency read');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let close: ReturnType<typeof vi.spyOn> | undefined;
+    const open = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof fs.promises.open>) => {
+          const handle = await realOpen(...args);
+          close = vi.spyOn(handle, 'close');
+          controller.abort(reason);
+          return handle;
+        },
+      );
+    try {
+      await expect(
+        readSessionRecencyAsync(file, { signal: controller.signal }),
+      ).rejects.toBe(reason);
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      open.mockRestore();
+    }
+
+    const alreadyAborted = new AbortController();
+    alreadyAborted.abort(reason);
+    await expect(
+      readSessionRecencyAsync(file, { signal: alreadyAborted.signal }),
+    ).rejects.toBe(reason);
   });
 
   function setupTranscript() {
@@ -179,6 +266,21 @@ describe('session recency', () => {
       record,
     };
   }
+
+  it('uses async reads and reports only fallback sidecar initialization', async () => {
+    const { service } = setupTranscript();
+    const onSidecarWrite = vi.fn();
+    await expect(
+      service.getSessionRecencyAt(SESSION_ID, 'active', { onSidecarWrite }),
+    ).resolves.toBe(PROMPT);
+    expect(onSidecarWrite).toHaveBeenCalledOnce();
+    const syncRead = vi.spyOn(service, 'readSessionRecencyAt');
+    await expect(
+      service.getSessionRecencyAt(SESSION_ID, 'active', { onSidecarWrite }),
+    ).resolves.toBe(PROMPT);
+    expect(syncRead).not.toHaveBeenCalled();
+    expect(onSidecarWrite).toHaveBeenCalledOnce();
+  });
 
   it('checkpoints canonical old prompt time and ignores later internal writes across restarts', async () => {
     const { service, transcript, record } = setupTranscript();
