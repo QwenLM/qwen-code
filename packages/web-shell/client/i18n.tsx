@@ -22,6 +22,7 @@ import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/w
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
+import { WORKSPACE_HOOKS_MESSAGES_EN } from './components/dialogs/workspace-hooks-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -1225,8 +1226,6 @@ const EN: Messages = {
   'hooks.loadFailed': 'Could not load hook records.',
   'hooks.retry': 'Retry',
   'hooks.loadMore': 'Load 50 more',
-  'hooks.manage': 'Manage hooks',
-  'hooks.disableThis': 'Disable this hook',
   'hooks.type': 'Hook type',
   'hooks.started': 'Started',
   'hooks.ended': 'Ended',
@@ -2876,43 +2875,6 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     `${v?.count ?? 0} hook${v?.count === 1 ? '' : 's'}, ${v?.broken ?? 0} broken. Open Hooks management to disable or fix them.`,
   'sidebar.overview.openFacet': (v) =>
     `Manage ${v?.facet ?? ''} for ${v?.workspace ?? ''}: ${v?.detail ?? ''}`,
-  'workspaceHooks.title': 'Hooks',
-  'workspaceHooks.loading': 'Loading hooks…',
-  'workspaceHooks.empty': 'No hooks configured for this workspace.',
-  'workspaceHooks.enabled': 'Enabled',
-  'workspaceHooks.disabled': 'Disabled',
-  'workspaceHooks.allDisabled': 'Disable all hooks',
-  'workspaceHooks.masterScope': (v) => `Scope: ${v?.scope ?? ''}`,
-  'workspaceHooks.brokenBanner': (v) =>
-    `${v?.count ?? 0} hook${v?.count === 1 ? '' : 's'} statically broken (missing executable or script, cross-platform path, or legacy millisecond timeout).`,
-  'workspaceHooks.disableAllBroken': 'Disable all broken hooks',
-  'workspaceHooks.actionFailed': 'The hooks change could not be saved.',
-  'workspaceHooks.filter.all': 'All',
-  'workspaceHooks.filter.broken': 'Broken',
-  'workspaceHooks.filter.disabled': 'Disabled',
-  'workspaceHooks.filter.user': 'User',
-  'workspaceHooks.filter.project': 'Project',
-  'workspaceHooks.healthOk': 'OK',
-  'workspaceHooks.healthWarning': 'Warning',
-  'workspaceHooks.healthBroken': 'Broken',
-  'workspaceHooks.health.missing_executable': 'Executable not found',
-  'workspaceHooks.health.missing_script': 'Script not found',
-  'workspaceHooks.health.platform_path_mismatch':
-    'Path targets another platform',
-  'workspaceHooks.health.legacy_ms_timeout':
-    'Timeout looks like legacy milliseconds',
-  'workspaceHooks.disabledByKey': 'Disabled by key',
-  'workspaceHooks.enable': 'Enable hook',
-  'workspaceHooks.disable': 'Disable hook',
-  'workspaceHooks.reinjectNote':
-    'Disabling writes hooks.disabled; the hook stays disabled even if an external tool re-adds its entry.',
-  'workspaceHooks.delete': 'Delete',
-  'workspaceHooks.deleteTitle': 'Delete this hook?',
-  'workspaceHooks.deleteDescription': (v) =>
-    `This removes the hook entry from ${v?.file ?? 'settings.json'}. To stop it running but keep the entry, use the disable switch instead.`,
-  'workspaceHooks.deleteCancel': 'Cancel',
-  'workspaceHooks.deleteConfirm': 'Delete from settings',
-  'workspaceHooks.emptyFiltered': 'No hooks match this filter.',
   'sidebar.forceRemoveWorkspace': 'Force remove',
   'sidebar.removeWorkspaceTitle': 'Remove workspace',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -5766,6 +5728,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
   ...DAEMON_STATUS_MESSAGES_EN,
+  ...WORKSPACE_HOOKS_MESSAGES_EN,
 };
 
 /**

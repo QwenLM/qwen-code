@@ -1,4 +1,5 @@
 import { ruPlural } from './utils/plural.js';
+import { WORKSPACE_HOOKS_MESSAGES_RU } from './components/dialogs/workspace-hooks-messages.js';
 
 export const RU_PART3: Record<
   string,
@@ -931,45 +932,6 @@ export const RU_PART3: Record<
     `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')}, ${v?.broken ?? 0} сломано. Откройте управление Hooks, чтобы отключить или исправить.`,
   'sidebar.overview.openFacet': (v) =>
     `Управление «${v?.facet ?? ''}» для ${v?.workspace ?? ''}: ${v?.detail ?? ''}`,
-  'hooks.manage': 'Управление хуками',
-  'hooks.disableThis': 'Отключить этот хук',
-  'workspaceHooks.title': 'Hooks',
-  'workspaceHooks.loading': 'Загрузка хуков…',
-  'workspaceHooks.empty': 'Для этой рабочей области хуки не настроены.',
-  'workspaceHooks.enabled': 'Включено',
-  'workspaceHooks.disabled': 'Отключено',
-  'workspaceHooks.allDisabled': 'Отключить все хуки',
-  'workspaceHooks.masterScope': (v) => `Область: ${v?.scope ?? ''}`,
-  'workspaceHooks.brokenBanner': (v) =>
-    `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')} статически сломано (нет исполняемого файла или скрипта, путь другой платформы, устаревший таймаут в миллисекундах).`,
-  'workspaceHooks.disableAllBroken': 'Отключить все сломанные хуки',
-  'workspaceHooks.actionFailed': 'Не удалось сохранить изменение хуков.',
-  'workspaceHooks.filter.all': 'Все',
-  'workspaceHooks.filter.broken': 'Сломанные',
-  'workspaceHooks.filter.disabled': 'Отключённые',
-  'workspaceHooks.filter.user': 'User',
-  'workspaceHooks.filter.project': 'Project',
-  'workspaceHooks.healthOk': 'ОК',
-  'workspaceHooks.healthWarning': 'Предупреждение',
-  'workspaceHooks.healthBroken': 'Сломан',
-  'workspaceHooks.health.missing_executable': 'Исполняемый файл не найден',
-  'workspaceHooks.health.missing_script': 'Скрипт не найден',
-  'workspaceHooks.health.platform_path_mismatch':
-    'Путь предназначен для другой платформы',
-  'workspaceHooks.health.legacy_ms_timeout':
-    'Таймаут похож на устаревшие миллисекунды',
-  'workspaceHooks.disabledByKey': 'Отключено по ключу',
-  'workspaceHooks.enable': 'Включить хук',
-  'workspaceHooks.disable': 'Отключить хук',
-  'workspaceHooks.reinjectNote':
-    'Отключение записывает hooks.disabled; хук остаётся отключённым, даже если внешний инструмент снова добавит его запись.',
-  'workspaceHooks.delete': 'Удалить',
-  'workspaceHooks.deleteTitle': 'Удалить этот хук?',
-  'workspaceHooks.deleteDescription': (v) =>
-    `Запись хука будет удалена из ${v?.file ?? 'settings.json'}. Чтобы остановить выполнение, но сохранить запись, используйте переключатель отключения.`,
-  'workspaceHooks.deleteCancel': 'Отмена',
-  'workspaceHooks.deleteConfirm': 'Удалить из settings',
-  'workspaceHooks.emptyFiltered': 'Нет хуков, подходящих под этот фильтр.',
   'sidebar.forceRemoveWorkspace': 'Принудительно удалить',
   'sidebar.removeWorkspaceTitle': 'Удалить рабочую область',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -1044,4 +1006,5 @@ export const RU_PART3: Record<
   'sidebar.exportFailed': 'Не удалось экспортировать сессию',
   'sidebar.delete': 'Удалить',
   'sidebar.archive': 'Архивировать',
+  ...WORKSPACE_HOOKS_MESSAGES_RU,
 };

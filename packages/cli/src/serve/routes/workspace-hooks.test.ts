@@ -96,6 +96,7 @@ function makeRuntime(
 function makeApp(
   overrides: {
     primaryReloadFails?: boolean;
+    secondaryReloadFails?: boolean;
     primaryGuardClosed?: boolean;
     secondaryGuardClosed?: boolean;
     secondaryTrusted?: boolean;
@@ -106,7 +107,9 @@ function makeApp(
   const primaryBridge = makeBridge({
     reloadFails: overrides.primaryReloadFails,
   });
-  const secondaryBridge = makeBridge();
+  const secondaryBridge = makeBridge({
+    reloadFails: overrides.secondaryReloadFails,
+  });
   const primaryGuard = createWorkspaceGenerationGuard();
   if (overrides.primaryGuardClosed) primaryGuard.close();
   const secondaryGuard = createWorkspaceGenerationGuard();
@@ -159,6 +162,7 @@ function makeApp(
     mutate,
     persistSettings,
     primaryBridge,
+    primaryGuard,
     secondaryBridge,
     secondaryGuard,
   };
@@ -451,5 +455,110 @@ describe('generation-closed error mapping', () => {
     expect(new WorkspaceGenerationClosedError().code).toBe(
       'workspace_generation_closed',
     );
+  });
+});
+
+describe('user-scope fan-out across runtimes', () => {
+  it('reloads and notifies every non-primary runtime after a user-scope PATCH', async () => {
+    const { app, primaryBridge, secondaryBridge } = makeApp();
+    const res = await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope: 'user', disableAllHooks: true });
+    expect(res.status).toBe(200);
+    expect(primaryBridge.invokeWorkspaceCommand).toHaveBeenCalledTimes(1);
+    expect(secondaryBridge.invokeWorkspaceCommand).toHaveBeenCalledWith(
+      SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
+      { cwd: secondary },
+    );
+    expect(secondaryBridge.publishWorkspaceEvent).toHaveBeenCalledWith(
+      expect.objectContaining({
+        type: 'settings_changed',
+        data: { key: 'hooks', scope: 'user' },
+      }),
+    );
+  });
+
+  it('fans a user-scope DELETE out to the sibling runtime as well', async () => {
+    const userHook = { type: 'command', command: 'echo u' };
+    const { app, secondaryBridge } = makeApp();
+    const res = await request(app)
+      .delete('/workspace/hooks')
+      .send({
+        scope: 'user',
+        hookKey: computeHookKey('PreToolUse', undefined, userHook),
+      });
+    expect(res.status).toBe(200);
+    expect(secondaryBridge.invokeWorkspaceCommand).toHaveBeenCalledWith(
+      SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
+      { cwd: secondary },
+    );
+    expect(secondaryBridge.publishWorkspaceEvent).toHaveBeenCalled();
+  });
+
+  it('keeps a workspace-scope write on the target runtime', async () => {
+    const { app, secondaryBridge } = makeApp();
+    const res = await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope: 'workspace', disable: ['k1'] });
+    expect(res.status).toBe(200);
+    expect(secondaryBridge.invokeWorkspaceCommand).not.toHaveBeenCalled();
+    expect(secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+  });
+
+  it('a dead sibling does not fail the write or stop the broadcast', async () => {
+    const { app, secondaryBridge } = makeApp({ secondaryReloadFails: true });
+    const res = await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope: 'user', disableAllHooks: true });
+    expect(res.status).toBe(200);
+    expect(res.body.reloaded).toBe(true);
+    expect(readUserSettings()['disableAllHooks']).toBe(true);
+    expect(secondaryBridge.publishWorkspaceEvent).toHaveBeenCalled();
+  });
+});
+
+describe('generation closed after the write landed', () => {
+  it('primary surface answers 503 and skips the reload', async () => {
+    const { app, persistSettings, primaryGuard, primaryBridge } = makeApp();
+    const original = persistSettings.getMockImplementation()!;
+    persistSettings.mockImplementation(
+      async (
+        ws: string,
+        writes: WorkspaceSettingsWrites,
+        assertOpen?: () => void,
+      ) => {
+        await original(ws, writes, assertOpen);
+        primaryGuard.close();
+      },
+    );
+    const res = await request(app)
+      .patch('/workspace/hooks/state')
+      .send({ scope: 'workspace', disable: ['k1'] });
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('workspace_runtime_unavailable');
+    expect(primaryBridge.invokeWorkspaceCommand).not.toHaveBeenCalled();
+    expect(primaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
+  });
+
+  it('qualified surface answers 503 and skips the reload', async () => {
+    const { app, persistSettings, secondaryGuard, secondaryBridge } = makeApp();
+    const original = persistSettings.getMockImplementation()!;
+    persistSettings.mockImplementation(
+      async (
+        ws: string,
+        writes: WorkspaceSettingsWrites,
+        assertOpen?: () => void,
+      ) => {
+        await original(ws, writes, assertOpen);
+        secondaryGuard.close();
+      },
+    );
+    const res = await request(app)
+      .patch(`/workspaces/${encodeURIComponent(secondary)}/hooks/state`)
+      .send({ scope: 'workspace', disable: ['k9'] });
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('workspace_runtime_unavailable');
+    expect(secondaryBridge.invokeWorkspaceCommand).not.toHaveBeenCalled();
+    expect(secondaryBridge.publishWorkspaceEvent).not.toHaveBeenCalled();
   });
 });

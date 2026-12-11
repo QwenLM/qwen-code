@@ -143,7 +143,6 @@ import {
   type DeviceAuthorizationData,
   type DiscoveredMCPPrompt,
   type DiscoveredMCPResource,
-  type HookConfig,
   type McpBudgetEvent,
   type McpBudgetMode,
   type McpClientManager,
@@ -308,6 +307,7 @@ import {
   workspaceCwd as liveWorkspaceCwd,
 } from './workspace-settings.js';
 import { reloadHooks } from './hooks-reload.js';
+import { serializeHookConfig } from './hooks-wire.js';
 import {
   normalizeSessionIdForLookup,
   parseCallerSuppliedSessionId,
@@ -527,7 +527,6 @@ import {
   type ServeWorkspaceToolsStatus,
   type ServeSessionContextUsageStatus,
   type ServeSessionStatsStatus,
-  type ServeHookConfig,
   type ServeHookEntry,
   type ServeHookSource,
   type ServeSessionHooksStatus,
@@ -631,7 +630,6 @@ import type { HistoryItemContextUsage } from '../ui/types.js';
 import { fireSessionDeleteHook } from '../hooks/session-delete-hook.js';
 import * as initialCwd from './initial-cwd.js';
 import {
-  formatCommandHook,
   isCommandHookArgs,
   isNonBlankHookCommand,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
@@ -10427,82 +10425,6 @@ class QwenAgent implements Agent {
     };
   }
 
-  private serializeHookConfig(config: HookConfig): ServeHookConfig {
-    switch (config.type) {
-      case 'command':
-        return {
-          type: 'command',
-          command: config.command,
-          ...(config.args !== undefined ? { args: config.args } : {}),
-          ...(config.args !== undefined
-            ? { commandText: formatCommandHook(config) }
-            : {}),
-          ...(config.name !== undefined ? { name: config.name } : {}),
-          ...(config.description !== undefined
-            ? { description: config.description }
-            : {}),
-          ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-          ...(config.env ? { env: config.env } : {}),
-          ...(config.async !== undefined ? { async: config.async } : {}),
-          ...(config.shell ? { shell: config.shell } : {}),
-          ...(config.statusMessage !== undefined
-            ? { statusMessage: config.statusMessage }
-            : {}),
-        };
-      case 'http':
-        return {
-          type: 'http',
-          url: config.url,
-          ...(config.name !== undefined ? { name: config.name } : {}),
-          ...(config.description !== undefined
-            ? { description: config.description }
-            : {}),
-          ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-          ...(config.headers ? { headers: config.headers } : {}),
-          ...(config.allowedEnvVars
-            ? { allowedEnvVars: config.allowedEnvVars }
-            : {}),
-          ...(config.if !== undefined ? { if: config.if } : {}),
-          ...(config.statusMessage !== undefined
-            ? { statusMessage: config.statusMessage }
-            : {}),
-          ...(config.once !== undefined ? { once: config.once } : {}),
-        };
-      case 'function':
-        return {
-          type: 'function',
-          ...(config.id !== undefined ? { id: config.id } : {}),
-          ...(config.name !== undefined ? { name: config.name } : {}),
-          ...(config.description !== undefined
-            ? { description: config.description }
-            : {}),
-          ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-          ...(config.errorMessage !== undefined
-            ? { errorMessage: config.errorMessage }
-            : {}),
-          ...(config.statusMessage !== undefined
-            ? { statusMessage: config.statusMessage }
-            : {}),
-        };
-      case 'prompt':
-        return {
-          type: 'prompt',
-          prompt: config.prompt,
-          ...(config.name !== undefined ? { name: config.name } : {}),
-          ...(config.description !== undefined
-            ? { description: config.description }
-            : {}),
-          ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
-          ...(config.model ? { model: config.model } : {}),
-          ...(config.statusMessage !== undefined
-            ? { statusMessage: config.statusMessage }
-            : {}),
-        };
-      default:
-        return { type: (config as { type: string }).type };
-    }
-  }
-
   private buildWorkspaceHooksStatus(config: Config): ServeWorkspaceHooksStatus {
     try {
       const workspaceCwd = liveWorkspaceCwd(config);
@@ -10519,7 +10441,7 @@ class QwenAgent implements Agent {
           (row): ServeHookEntry => ({
             kind: 'hook',
             eventName: row.eventName,
-            config: this.serializeHookConfig(row.config),
+            config: serializeHookConfig(row.config),
             source: row.source as ServeHookSource,
             ...(row.matcher ? { matcher: row.matcher } : {}),
             ...(row.sequential !== undefined
@@ -10625,7 +10547,7 @@ class QwenAgent implements Agent {
         (entry): ServeHookEntry => ({
           kind: 'hook',
           eventName: entry.eventName,
-          config: this.serializeHookConfig(entry.config),
+          config: serializeHookConfig(entry.config),
           source: 'session',
           ...(entry.matcher ? { matcher: entry.matcher } : {}),
           ...(entry.sequential !== undefined

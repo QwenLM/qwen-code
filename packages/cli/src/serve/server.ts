@@ -280,6 +280,7 @@ import {
 } from './routes/workspace-settings.js';
 import { registerWorkspaceDirectoriesRoutes } from './routes/workspace-directories.js';
 import { registerWorkspaceHooksRoutes } from './routes/workspace-hooks.js';
+import { createSettingsBroadcaster } from './settings-broadcast.js';
 import { registerUserLanguageRoutes } from './routes/user-language.js';
 import {
   getActiveSseCount,
@@ -3597,43 +3598,12 @@ export function createServeApp(
     }
   ).workspaceRuntimeRemoval = deps.workspaceRuntimeRemoval;
 
-  const broadcastSettingsChanged = (
-    key: string,
-    value: unknown,
-    scope: string,
-    clientId: string | undefined,
-  ) => {
-    invalidateServeFeaturesCache();
-    const event = {
-      type: 'settings_changed',
-      data: { key, value, scope },
-    } as const;
-    const publish = (
-      bridge: AcpSessionBridge,
-      workspace: string,
-      originatorClientId?: string,
-    ) => {
-      try {
-        bridge.publishWorkspaceEvent({
-          ...event,
-          ...(originatorClientId ? { originatorClientId } : {}),
-        });
-      } catch (err) {
-        writeStderrLine(
-          `qwen serve: settings_changed broadcast to workspace ${workspace} failed: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-    };
-
-    publish(primaryBridge, primaryBoundWorkspace, clientId);
-    if (scope !== 'user') return;
-    for (const runtime of workspaceRegistry.listAll()) {
-      if (runtime.primary) continue;
-      publish(runtime.bridge, runtime.workspaceCwd);
-    }
-  };
+  const broadcastSettingsChanged = createSettingsBroadcaster({
+    primaryBridge,
+    primaryBoundWorkspace,
+    workspaceRegistry,
+    invalidateServeFeaturesCache,
+  });
 
   if (deps.persistSetting) {
     const persistSetting = deps.persistSetting;

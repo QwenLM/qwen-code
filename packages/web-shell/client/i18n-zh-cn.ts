@@ -27,6 +27,7 @@ import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_ZH } from './components/artifacts/w
 import { ARCHIVED_SESSIONS_MESSAGES_ZH } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_ZH } from './components/sidebar/pr-attention-messages.js';
 import { DAEMON_STATUS_MESSAGES_ZH } from './components/dialogs/daemon-status-messages.js';
+import { WORKSPACE_HOOKS_MESSAGES_ZH } from './components/dialogs/workspace-hooks-messages.js';
 import { MANAGED_MCP_MESSAGES_ZH } from './components/managed/managed-mcp-messages.js';
 import type { Messages, MessageValue } from './i18n.js';
 import { WEB_SHELL_LANGUAGES } from './i18n-language.js';
@@ -1258,8 +1259,6 @@ export const ZH: Messages = {
   'hooks.loadFailed': '无法加载钩子记录。',
   'hooks.retry': '重试',
   'hooks.loadMore': '再加载 50 条',
-  'hooks.manage': '管理 Hooks',
-  'hooks.disableThis': '禁用此 Hook',
   'hooks.type': '钩子类型',
   'hooks.started': '开始时间',
   'hooks.ended': '结束时间',
@@ -2775,41 +2774,6 @@ export const ZH: Messages = {
     `${v?.count ?? 0} 个 hook，${v?.broken ?? 0} 个失效。打开 Hooks 管理以禁用或修复。`,
   'sidebar.overview.openFacet': (v) =>
     `管理 ${v?.workspace ?? ''} 的${v?.facet ?? ''}：${v?.detail ?? ''}`,
-  'workspaceHooks.title': 'Hooks',
-  'workspaceHooks.loading': '正在加载 hooks…',
-  'workspaceHooks.empty': '此工作区尚未配置任何 hook。',
-  'workspaceHooks.enabled': '已启用',
-  'workspaceHooks.disabled': '已禁用',
-  'workspaceHooks.allDisabled': '禁用全部 Hooks',
-  'workspaceHooks.masterScope': (v) => `作用域：${v?.scope ?? ''}`,
-  'workspaceHooks.brokenBanner': (v) =>
-    `${v?.count ?? 0} 个 hook 静态失效（可执行文件或脚本缺失、跨平台路径、遗留毫秒超时）。`,
-  'workspaceHooks.disableAllBroken': '一键禁用全部失效 Hooks',
-  'workspaceHooks.actionFailed': 'Hooks 更改保存失败。',
-  'workspaceHooks.filter.all': '全部',
-  'workspaceHooks.filter.broken': '异常',
-  'workspaceHooks.filter.disabled': '已禁用',
-  'workspaceHooks.filter.user': 'User',
-  'workspaceHooks.filter.project': 'Project',
-  'workspaceHooks.healthOk': '正常',
-  'workspaceHooks.healthWarning': '警告',
-  'workspaceHooks.healthBroken': '失效',
-  'workspaceHooks.health.missing_executable': '可执行文件不存在',
-  'workspaceHooks.health.missing_script': '脚本不存在',
-  'workspaceHooks.health.platform_path_mismatch': '路径指向其他平台',
-  'workspaceHooks.health.legacy_ms_timeout': '超时疑似遗留毫秒值',
-  'workspaceHooks.disabledByKey': '已按键禁用',
-  'workspaceHooks.enable': '启用 hook',
-  'workspaceHooks.disable': '禁用 hook',
-  'workspaceHooks.reinjectNote':
-    '禁用会写入 hooks.disabled；即使外部工具重新添加该条目，hook 仍保持禁用。',
-  'workspaceHooks.delete': '删除',
-  'workspaceHooks.deleteTitle': '删除此 hook？',
-  'workspaceHooks.deleteDescription': (v) =>
-    `此操作将从 ${v?.file ?? 'settings.json'} 中移除该 hook 条目。若只想停止运行但保留条目，请改用禁用开关。`,
-  'workspaceHooks.deleteCancel': '取消',
-  'workspaceHooks.deleteConfirm': '从 settings 删除',
-  'workspaceHooks.emptyFiltered': '没有符合此筛选条件的 hook。',
   'sidebar.forceRemoveWorkspace': '强制移除',
   'sidebar.removeWorkspaceTitle': '移除工作区',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -5442,4 +5406,5 @@ export const ZH: Messages = {
   ...ARCHIVED_SESSIONS_MESSAGES_ZH,
   ...PR_ATTENTION_MESSAGES_ZH,
   ...DAEMON_STATUS_MESSAGES_ZH,
+  ...WORKSPACE_HOOKS_MESSAGES_ZH,
 };

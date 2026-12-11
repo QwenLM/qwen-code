@@ -325,4 +325,36 @@ describe('buildHookDeleteWrites', () => {
     );
     expect(userOnDisk['hooks']).toEqual({});
   });
+
+  it('refuses to splice a raw position that no longer holds a keyable hook', () => {
+    fixture();
+    const fresh = load();
+    const raw = fresh.forScope(SettingScope.Workspace).originalSettings
+      .hooks as Record<string, unknown>;
+    (raw['PreToolUse'] as Array<Record<string, unknown>>)[0]['hooks'] = [
+      { name: 'placeholder-without-type' },
+    ];
+    expect(() =>
+      buildHookDeleteWrites(fresh, SettingScope.Workspace, targetKey),
+    ).toThrow(WorkspaceHookNotFoundError);
+    expect(
+      (readWorkspaceSettings()['hooks'] as Record<string, unknown>)[
+        'PreToolUse'
+      ],
+    ).toEqual([
+      { matcher: 'Bash', hooks: [target, sibling] },
+      { matcher: 'Write', hooks: [{ type: 'command', command: 'echo w' }] },
+    ]);
+  });
+
+  it('refuses to splice past the end of a drifted raw hooks array', () => {
+    fixture();
+    const fresh = load();
+    const raw = fresh.forScope(SettingScope.Workspace).originalSettings
+      .hooks as Record<string, unknown>;
+    (raw['PreToolUse'] as Array<Record<string, unknown>>)[0]['hooks'] = [];
+    expect(() =>
+      buildHookDeleteWrites(fresh, SettingScope.Workspace, targetKey),
+    ).toThrow(WorkspaceHookNotFoundError);
+  });
 });

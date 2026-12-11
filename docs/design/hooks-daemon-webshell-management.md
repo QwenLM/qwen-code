@@ -228,9 +228,9 @@ runtimes converge on their next reload/restart (documented limitation).
 - filter chips: all / broken / disabled / user / project;
 - per-hook card: health badge (`ok` / `warning` / `broken` with the reason
   copy), an enable/disable Switch writing `hooks.disabled` (with a note that
-  the disable survives external re-injection), and a delete button for
-  `user` / `project` entries with an AlertDialog confirmation that
-  distinguishes "disable" from "remove from settings.json";
+  the list is recorded now and enforced once the hooks-core PR lands), and a
+  delete button for `user` / `project` entries with an AlertDialog
+  confirmation that distinguishes "disable" from "remove from settings.json";
 - user-scope writes go through the primary route, workspace-scope writes
   through the qualified route for the dialog's workspace; system, extension,
   and session hooks stay read-only (they are not settings entries);
@@ -261,11 +261,14 @@ carries the hooks keys; other locales keep the existing EN fallback.
 - File-size ratchets: new logic lives in new modules; the at-ceiling SDK
   client file and types barrel shrink via extraction; `App.tsx`, `acpAgent.ts`,
   `workspace-status.ts`, and `workspace-service/index.ts` grow by at most a
-  few delegation lines (acpAgent +4, within its pin). The document-export
-  renderer budget is re-tracked to a paired local measurement (+4,680 bytes
-  of transcript-reachable first-party growth: the management i18n keys the
-  export entry inlines and the statistics manage entry), preserving the
-  lane's warning/ceiling margins; the esbuild input mix is unchanged.
+  few delegation lines. After the main merge tightened the `acpAgent.ts` and
+  `server.ts` ceilings, the hook wire serializer and the settings broadcaster
+  move to `acp-integration/hooks-wire.ts` and `serve/settings-broadcast.ts`
+  (byte-identical moves) so both files stay under their pins. The
+  document-export renderer budget is unchanged from main: moving the
+  management copy into an interactive-only pack removed the growth that
+  previously forced a re-track (paired measurement against the current
+  merge-base: base 2,193,907 bytes, head 2,193,788 bytes).
 
 ## Risks
 
@@ -300,8 +303,10 @@ carries the hooks keys; other locales keep the existing EN fallback.
 2. PATCH/DELETE on the primary surface write user or workspace scope; the
    qualified surface refuses user scope with 400 and never touches the global
    file.
-3. A disabled key stays disabled after the original entry is re-added to the
-   event array by an external writer.
+3. The persisted disable list survives re-injection of the original entry into
+   the event array (the list lives beside the event arrays). Execution-level
+   enforcement lands with PR 1; until then the UI copy states that the list is
+   recorded but not enforced.
 4. Deleting one hook leaves its siblings, other settings, and raw secrets
    intact; an empty definition is cleaned up.
 5. A write returns `reloaded` truthfully and emits `settings_changed`; a cold
@@ -309,6 +314,65 @@ carries the hooks keys; other locales keep the existing EN fallback.
 6. The dialog renders the management controls with full i18n; the statistics
    dialog links into it; the overview warns on broken hooks.
 7. All gates above pass on this branch alone.
+
+## Revision (review round 2)
+
+Changes made in response to the triage review and the sandboxed verification at
+`53b13ce7`:
+
+- **Cross-runtime fan-out.** A `user`-scope write changes the global file every
+  runtime reads, so both write handlers reload and notify every non-primary
+  runtime through one shared post-write helper (`reloadAndPublish`), mirroring
+  the sibling settings route's `updateSiblingSessionWorkflows`. Each sibling
+  re-derives its own effective maps; a draining or dead sibling is logged and
+  does not fail the write. Workspace-scope writes keep the single-runtime
+  audience.
+- **Generation re-check after persist.** `persistOrRespond` asserts the
+  generation before and after the write, so a generation that closes mid-write
+  answers 503 instead of 200 and skips the reload and broadcast.
+- **Daemon-free managed-host bundle.** The managed-host build now stubs
+  `WorkspaceHooksDialog`: the Java managed-agent host has no daemon workspace,
+  so the manage entry can never open there. This reuses the stub mechanism the
+  transcript build already applies to interactive-only surfaces, and keeps the
+  dialog's daemon-SDK import graph out of the managed-host bundle (zero daemon
+  runtime markers). Injecting the dialog through the session provider instead
+  would pull it into every graph that reaches the provider, including the
+  integration typecheck program, whose `nodenext` resolution rejects the
+  extensionless imports of the shared `ui/*` primitives.
+- **Interactive-only catalog pack.** The `workspaceHooks.*` keys and the two
+  manage-entry `hooks.*` keys move to
+  `client/components/dialogs/workspace-hooks-messages.ts` with a transcript
+  stub, following the daemon-status pack. This keeps the management copy
+  (including its `settings.json` literal) out of the document export renderer.
+- **Ratchet headroom after the main merge.** Main tightened the `acpAgent.ts`
+  and `server.ts` ceilings, so the hook wire serializer moves to
+  `acp-integration/hooks-wire.ts` and the settings broadcaster to
+  `serve/settings-broadcast.ts`; both moves are byte-identical. The
+  document-export renderer budget re-track is reverted: with the management
+  copy in an interactive-only pack, the paired measurement against the current
+  merge-base is base 2,193,907 / head 2,193,788 bytes, so main's own pin passes
+  without a warning.
+- **Honest disable copy.** Until PR 1's registry consumption lands, the badge
+  reads "Disabled (not yet enforced)" and the switch note says the list is
+  recorded but not enforced, in EN, zh-CN, zh-TW, and ru.
+- **Delete positional guard.** The raw entry at the located position must be a
+  keyable hook before splicing. Key equality is deliberately not used: a
+  `${VAR}` command hashes differently before resolution, so re-keying would
+  reject legitimate env-form deletes.
+- **Coverage.** A provider-level assertion that the statistics source carries
+  the session's `workspaceCwd`; route tests for the fan-out, the post-persist
+  generation close on both surfaces, and a dead sibling; write builder tests
+  for a drifted raw position; catalog parity and copy-contract tests; a
+  build-artifact assertion that the management copy stays interactive.
+
+Findings 2/3/4 of the review (untrusted folder, safe mode, merged-map
+resurrection) were not reproduced by the sandboxed verification and do not
+apply to this path: `reloadHooks` re-reads through the live ACP child's own
+`LoadedSettings`, which `loadSettings` creates with
+`skipWorkspaceSettings: !workspaceTrusted`, and it always supplies separated
+scopes; core's execution accessor withholds project hooks in safe mode.
+Finding 5 (the settings schema entry) is owned by PR 1, which adds
+`DISABLED_HOOKS_SETTING` to `hooks.properties`.
 
 ## Follow-up
 

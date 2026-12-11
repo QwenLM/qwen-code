@@ -117,15 +117,50 @@ async function reloadLiveHooks(
 }
 
 function publishHooksChanged(
-  target: HooksWriteTarget,
+  bridge: AcpSessionBridge,
   scope: string,
   clientId: string | undefined,
 ): void {
-  target.bridge.publishWorkspaceEvent({
-    type: 'settings_changed',
-    data: { key: 'hooks', scope },
-    ...(clientId ? { originatorClientId: clientId } : {}),
-  });
+  try {
+    bridge.publishWorkspaceEvent({
+      type: 'settings_changed',
+      data: { key: 'hooks', scope },
+      ...(clientId ? { originatorClientId: clientId } : {}),
+    });
+  } catch (err) {
+    writeStderrLine(
+      `qwen serve: hooks settings_changed broadcast failed: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+  }
+}
+
+/**
+ * Post-write reload and event, shared by both handlers and both surfaces.
+ * A workspace-scope write only changes that workspace's file, so the target
+ * bridge is the whole audience. A user-scope write changes the global file
+ * every runtime reads, so every non-primary runtime reloads its own sessions
+ * and observes the event — each re-derives its OWN effective hook maps,
+ * because a workspace file can shadow the user write differently per
+ * workspace. A draining or dead sibling must not fail the write.
+ */
+async function reloadAndPublish(
+  target: HooksWriteTarget,
+  scope: SettingScope,
+  clientId: string | undefined,
+  registry: WorkspaceRegistry,
+): Promise<boolean> {
+  const scopeLabel = scope === SettingScope.User ? 'user' : 'workspace';
+  const reloaded = await reloadLiveHooks(target.bridge, target.workspace);
+  publishHooksChanged(target.bridge, scopeLabel, clientId);
+  if (scope !== SettingScope.User) return reloaded;
+  for (const runtime of registry.listAll()) {
+    if (runtime.primary) continue;
+    await reloadLiveHooks(runtime.bridge, runtime.workspaceCwd);
+    publishHooksChanged(runtime.bridge, scopeLabel, undefined);
+  }
+  return reloaded;
 }
 
 async function persistOrRespond(
@@ -136,6 +171,9 @@ async function persistOrRespond(
   try {
     target.assertGenerationOpen();
     await persist();
+    // The generation can close while the write is in flight; the sibling
+    // settings route re-asserts after persisting for the same reason.
+    target.assertGenerationOpen();
     return true;
   } catch (err) {
     if (sendGenerationClosedError(res, err)) return false;
@@ -214,11 +252,11 @@ export function registerWorkspaceHooksRoutes(
       ),
     );
     if (!ok) return;
-    const reloaded = await reloadLiveHooks(target.bridge, target.workspace);
-    publishHooksChanged(
+    const reloaded = await reloadAndPublish(
       target,
-      scope === SettingScope.User ? 'user' : 'workspace',
+      scope,
       clientId,
+      workspaceRegistry,
     );
     res.status(200).json({
       scope: scope === SettingScope.User ? 'user' : 'workspace',
@@ -265,11 +303,11 @@ export function registerWorkspaceHooksRoutes(
       ),
     );
     if (!ok) return;
-    const reloaded = await reloadLiveHooks(target.bridge, target.workspace);
-    publishHooksChanged(
+    const reloaded = await reloadAndPublish(
       target,
-      scope === SettingScope.User ? 'user' : 'workspace',
+      scope,
       clientId,
+      workspaceRegistry,
     );
     res.status(200).json({
       scope: scope === SettingScope.User ? 'user' : 'workspace',

@@ -133,18 +133,7 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // are that merge's own catalog keys, absorbed by the existing margin, so the
 // constant below is deliberately left at this change's own measurement.
 // Retain the derived 713 / 1,713 byte warning and ceiling margins below.
-//
-// The hooks management surface (#19964) grows the transcript entry again:
-// the EN and ZH-CN catalogs gain the management/filter/health/delete keys
-// (the document entry inlines both tables), and the turn-level hook
-// statistics row gains a transcript-reachable manage entry whose dialog
-// graph compiles into the same entry. A paired local build (same machine,
-// Node 26) measures 2,192,800 bytes at the pre-PR base 0d631a69cf1 and
-// 2,197,480 at the PR head (+4,680, all first-party); the esbuild metafile
-// input sets are identical across the pair (no new third-party or
-// first-party inputs at this lane) and FORBIDDEN_DOCUMENT_INPUTS passes.
-// Re-track against the head measurement, retaining the 713 / 1,713 margins.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_197_480;
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_193_140;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

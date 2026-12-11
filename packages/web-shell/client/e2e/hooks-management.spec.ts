@@ -11,7 +11,7 @@ test('hooks management dialog @smoke', async ({ page }, testInfo) => {
   await openHooksManagementHarness(page, String(testInfo.project.use.baseURL));
   const dialog = page.locator('[role="dialog"]');
   await expect(dialog).toContainText('Script not found');
-  await expect(dialog).toContainText('Disabled by key');
+  await expect(dialog).toContainText('Disabled (not yet enforced)');
   await page.screenshot({
     path: testInfo.outputPath('hooks-management-desktop.png'),
   });

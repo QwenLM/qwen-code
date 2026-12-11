@@ -50,8 +50,9 @@ function readDisabledList(
 /**
  * `disableAllHooks` writes the top-level key; `disable`/`enable` add/remove
  * hookKeys in `hooks.disabled` (dedup, order-preserving). The list lives
- * beside the event arrays, so an external writer re-injecting the original
- * entry into `hooks.<Event>` does not resurrect a disabled hook.
+ * beside the event arrays, so re-injecting the original entry into
+ * `hooks.<Event>` cannot resurrect a disabled hook once the registry consumes
+ * the list (hooks-core PR); until then the list is recorded, not enforced.
  */
 export function buildHooksStateWrites(
   settings: LoadedSettings,
@@ -184,6 +185,19 @@ export function buildHookDeleteWrites(
   const hooks = Array.isArray(def['hooks'])
     ? [...(def['hooks'] as unknown[])]
     : [];
+  // Env resolution maps entries 1:1, so the located position names the same
+  // hook in the raw block. Still refuse to splice a position that no longer
+  // holds a keyable hook. Comparing re-computed keys is not an option: a
+  // `${VAR}` command hashes differently before resolution by design, so key
+  // equality would reject the legitimate env-form delete.
+  const rawHook = hooks[hookIndex];
+  if (
+    !rawHook ||
+    typeof rawHook !== 'object' ||
+    !isKeyableHook(rawHook as Record<string, unknown>)
+  ) {
+    throw new WorkspaceHookNotFoundError(hookKey);
+  }
   hooks.splice(hookIndex, 1);
   if (hooks.length === 0) {
     definitions.splice(definitionIndex, 1);

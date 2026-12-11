@@ -408,6 +408,10 @@ const TRANSCRIPT_STUBS = new Map(
       './client/components/dialogs/daemon-status-messages.ts',
       './client/components/dialogs/daemon-status-messages.transcript-stub.ts',
     ],
+    [
+      './client/components/dialogs/workspace-hooks-messages.ts',
+      './client/components/dialogs/workspace-hooks-messages.transcript-stub.ts',
+    ],
     ['./client/i18n-catalogs.ts', './client/i18n-catalogs.eager.ts'],
     ['./client/i18n-zh-tw.ts', './client/i18n-zh-tw.transcript-stub.ts'],
     ['./client/i18n-ru-part1.ts', './client/i18n-ru-part1.transcript-stub.ts'],
@@ -426,27 +430,45 @@ const TRANSCRIPT_STUBS = new Map(
   ]),
 );
 
-function stubTranscriptModules(): Plugin {
+function stubModules(stubs: Map<string, string>, name: string): Plugin {
   return {
-    name: 'web-shell-stub-transcript-modules',
+    name,
     enforce: 'pre',
     async resolveId(source, importer, options) {
       const resolved = await this.resolve(source, importer, {
         ...options,
         skipSelf: true,
       });
-      return resolved
-        ? (TRANSCRIPT_STUBS.get(normalizePath(resolved.id)) ?? null)
-        : null;
+      return resolved ? (stubs.get(normalizePath(resolved.id)) ?? null) : null;
     },
   };
 }
+
+// The managed-host entry has no daemon workspace, so the hooks manage dialog
+// can never open there. Stub it so its daemon-SDK import graph stays out of
+// the managed-host bundle, which the workflow greps for daemon markers.
+const MANAGED_HOST_STUBS = new Map(
+  [
+    [
+      './client/components/dialogs/WorkspaceHooksDialog.tsx',
+      './client/components/dialogs/WorkspaceHooksDialog.managed-host-stub.tsx',
+    ],
+  ].map(([source, stub]) => [
+    normalizePath(resolve(__dirname, source)),
+    normalizePath(resolve(__dirname, stub)),
+  ]),
+);
 
 export default defineConfig(({ mode }) => ({
   plugins: [
     pierreResources(),
     exceljsBrowser(),
-    ...(mode === 'transcript' ? [stubTranscriptModules()] : []),
+    ...(mode === 'transcript'
+      ? [stubModules(TRANSCRIPT_STUBS, 'web-shell-stub-transcript-modules')]
+      : []),
+    ...(mode === 'managed-host'
+      ? [stubModules(MANAGED_HOST_STUBS, 'web-shell-stub-managed-host-modules')]
+      : []),
     react(),
     tailwindcss(),
     injectCssModules(),

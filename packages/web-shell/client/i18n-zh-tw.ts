@@ -13,6 +13,7 @@
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
 import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+import { WORKSPACE_HOOKS_MESSAGES_ZH_TW } from './components/dialogs/workspace-hooks-messages.js';
 
 type MessageValue =
   | string
@@ -2695,43 +2696,6 @@ export const ZH_TW: Record<string, MessageValue> = {
     `${v?.count ?? 0} 個 hook，${v?.broken ?? 0} 個失效。開啟 Hooks 管理以停用或修復。`,
   'sidebar.overview.openFacet': (v) =>
     `管理 ${v?.workspace ?? ''} 的${v?.facet ?? ''}：${v?.detail ?? ''}`,
-  'hooks.manage': '管理 Hooks',
-  'hooks.disableThis': '停用此 Hook',
-  'workspaceHooks.title': 'Hooks',
-  'workspaceHooks.loading': '正在載入 hooks…',
-  'workspaceHooks.empty': '此工作區尚未配置任何 hook。',
-  'workspaceHooks.enabled': '已啟用',
-  'workspaceHooks.disabled': '已禁用',
-  'workspaceHooks.allDisabled': '停用全部 Hooks',
-  'workspaceHooks.masterScope': (v) => `作用域：${v?.scope ?? ''}`,
-  'workspaceHooks.brokenBanner': (v) =>
-    `${v?.count ?? 0} 個 hook 靜態失效（可執行檔或腳本缺失、跨平台路徑、遺留毫秒超時）。`,
-  'workspaceHooks.disableAllBroken': '一鍵停用全部失效 Hooks',
-  'workspaceHooks.actionFailed': 'Hooks 變更儲存失敗。',
-  'workspaceHooks.filter.all': '全部',
-  'workspaceHooks.filter.broken': '異常',
-  'workspaceHooks.filter.disabled': '已停用',
-  'workspaceHooks.filter.user': 'User',
-  'workspaceHooks.filter.project': 'Project',
-  'workspaceHooks.healthOk': '正常',
-  'workspaceHooks.healthWarning': '警告',
-  'workspaceHooks.healthBroken': '失效',
-  'workspaceHooks.health.missing_executable': '可執行檔不存在',
-  'workspaceHooks.health.missing_script': '腳本不存在',
-  'workspaceHooks.health.platform_path_mismatch': '路徑指向其他平台',
-  'workspaceHooks.health.legacy_ms_timeout': '超時疑似遺留毫秒值',
-  'workspaceHooks.disabledByKey': '已按鍵停用',
-  'workspaceHooks.enable': '啟用 hook',
-  'workspaceHooks.disable': '停用 hook',
-  'workspaceHooks.reinjectNote':
-    '停用會寫入 hooks.disabled；即使外部工具重新加入該條目，hook 仍保持停用。',
-  'workspaceHooks.delete': '刪除',
-  'workspaceHooks.deleteTitle': '刪除此 hook？',
-  'workspaceHooks.deleteDescription': (v) =>
-    `此操作將從 ${v?.file ?? 'settings.json'} 中移除該 hook 條目。若只想停止執行但保留條目，請改用停用開關。`,
-  'workspaceHooks.deleteCancel': '取消',
-  'workspaceHooks.deleteConfirm': '從 settings 刪除',
-  'workspaceHooks.emptyFiltered': '沒有符合此篩選條件的 hook。',
   'sidebar.forceRemoveWorkspace': '強制移除',
   'sidebar.removeWorkspaceTitle': '移除工作區',
   'sidebar.removeWorkspaceConfirm': (v) =>
@@ -6975,4 +6939,5 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
   ...DAEMON_STATUS_MESSAGES_ZH_TW,
+  ...WORKSPACE_HOOKS_MESSAGES_ZH_TW,
 };

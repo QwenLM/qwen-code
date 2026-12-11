@@ -1,0 +1,92 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * Hook config -> serve wire shape. Extracted from acpAgent.ts so the agent
+ * file stays under its size ratchet; the mapping itself is unchanged.
+ */
+
+import type { ServeHookConfig } from '@qwen-code/acp-bridge/status';
+import {
+  formatCommandHook,
+  type HookConfig,
+} from '@qwen-code/qwen-code-core/hooks/types.js';
+
+export function serializeHookConfig(config: HookConfig): ServeHookConfig {
+  switch (config.type) {
+    case 'command':
+      return {
+        type: 'command',
+        command: config.command,
+        ...(config.args !== undefined ? { args: config.args } : {}),
+        ...(config.args !== undefined
+          ? { commandText: formatCommandHook(config) }
+          : {}),
+        ...(config.name !== undefined ? { name: config.name } : {}),
+        ...(config.description !== undefined
+          ? { description: config.description }
+          : {}),
+        ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
+        ...(config.env ? { env: config.env } : {}),
+        ...(config.async !== undefined ? { async: config.async } : {}),
+        ...(config.shell ? { shell: config.shell } : {}),
+        ...(config.statusMessage !== undefined
+          ? { statusMessage: config.statusMessage }
+          : {}),
+      };
+    case 'http':
+      return {
+        type: 'http',
+        url: config.url,
+        ...(config.name !== undefined ? { name: config.name } : {}),
+        ...(config.description !== undefined
+          ? { description: config.description }
+          : {}),
+        ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
+        ...(config.headers ? { headers: config.headers } : {}),
+        ...(config.allowedEnvVars
+          ? { allowedEnvVars: config.allowedEnvVars }
+          : {}),
+        ...(config.if !== undefined ? { if: config.if } : {}),
+        ...(config.statusMessage !== undefined
+          ? { statusMessage: config.statusMessage }
+          : {}),
+        ...(config.once !== undefined ? { once: config.once } : {}),
+      };
+    case 'function':
+      return {
+        type: 'function',
+        ...(config.id !== undefined ? { id: config.id } : {}),
+        ...(config.name !== undefined ? { name: config.name } : {}),
+        ...(config.description !== undefined
+          ? { description: config.description }
+          : {}),
+        ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
+        ...(config.errorMessage !== undefined
+          ? { errorMessage: config.errorMessage }
+          : {}),
+        ...(config.statusMessage !== undefined
+          ? { statusMessage: config.statusMessage }
+          : {}),
+      };
+    case 'prompt':
+      return {
+        type: 'prompt',
+        prompt: config.prompt,
+        ...(config.name !== undefined ? { name: config.name } : {}),
+        ...(config.description !== undefined
+          ? { description: config.description }
+          : {}),
+        ...(config.timeout !== undefined ? { timeout: config.timeout } : {}),
+        ...(config.model ? { model: config.model } : {}),
+        ...(config.statusMessage !== undefined
+          ? { statusMessage: config.statusMessage }
+          : {}),
+      };
+    default:
+      return { type: (config as { type: string }).type };
+  }
+}

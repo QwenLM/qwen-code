@@ -202,7 +202,8 @@ runtime；兄弟 runtime 在下次重载/重启时收敛（已记录的限制）
   显示警告横幅与「一键禁用全部失效 Hooks」按钮（一次批量 `disable` 调用）；
 - 筛选芯片：全部 / 异常 / 已禁用 / User / Project；
 - 单 hook 卡片：健康徽章（`ok` / `warning` / `broken` 与原因文案）、写
-  `hooks.disabled` 的启用/禁用 Switch（附注对外部重注入免疫）、对
+  `hooks.disabled` 的启用/禁用 Switch（附注说明该列表当前只被记录，待
+  hooks-core PR 落地后才强制执行）、对
   `user` / `project` 条目的删除按钮，AlertDialog 二次确认区分「禁用」与
   「从 settings.json 删除」；
 - user 作用域写入走 primary 路由，workspace 作用域写入走该弹窗工作区的
@@ -229,10 +230,13 @@ runtime；兄弟 runtime 在下次重载/重启时收敛（已记录的限制）
   匹配。
 - 文件体积棘轮：新逻辑放新模块；到顶的 SDK 客户端文件与类型 barrel 靠抽取
   缩量；`App.tsx`、`acpAgent.ts`、`workspace-status.ts`、
-  `workspace-service/index.ts` 至多增加几行委托（acpAgent +4，在其 pin 内）。
-  文档导出渲染器预算按配对本地测量重track（+4,680 字节转录可达第一方增长：
-  导出入口内联的管理 i18n 键与统计管理入口），保留该车道的警告/上限 margin；
-  esbuild 输入 mix 不变。
+  `workspace-service/index.ts` 至多增加几行委托。合并 main 收紧了
+  `acpAgent.ts` 与 `server.ts` 的上限后，hook wire 序列化器与 settings
+  广播助手分别移入 `acp-integration/hooks-wire.ts` 与
+  `serve/settings-broadcast.ts`（逐字节等价搬运），使两文件回到 pin 之内。
+  文档导出渲染器预算与 main 一致：管理文案移入交互-only 文案包后，此前
+  迫使重track 的增长已消失（对当前 merge-base 的配对测量：base
+  2,193,907 字节，head 2,193,788 字节）。
 
 ## 风险
 
@@ -263,12 +267,60 @@ runtime；兄弟 runtime 在下次重载/重启时收敛（已记录的限制）
    `allHooksDisabled(Scope)`、`brokenCount`。
 2. primary 面的 PATCH/DELETE 写 user 或 workspace 作用域；qualified 面以 400
    拒绝 user 作用域，绝不触碰全局文件。
-3. 外部写入器把原条目加回事件数组后，被禁用的键依然禁用。
+3. 外部写入器把原条目加回事件数组后，持久化的禁用列表依然保留（列表与事件
+   数组并列存放）。执行层强制禁用随 PR 1 落地；在此之前 UI 文案明确说明该
+   列表只被记录、尚未强制执行。
 4. 删除单条 hook 后同组兄弟、其他配置与原始 secrets 完好；空定义被清理。
 5. 写入如实返回 `reloaded` 并发出 `settings_changed`；冷 daemon 返回
    `reloaded: false` 且仍持久化。
 6. 弹窗渲染全部管理控件且 i18n 完整；统计弹窗可跳转；总览对失效 hooks 告警。
 7. 上述门禁在本分支独立通过。
+
+## 修订（评审第 2 轮）
+
+针对 triage 评审与 `53b13ce7` 上的沙箱验证所做的改动：
+
+- **跨 runtime 扇出。** user 作用域写入改动的是所有 runtime 都读的全局文件，
+  因此两个写处理器都经同一个写入后助手（`reloadAndPublish`）重载并通知每个
+  非 primary runtime，与兄弟 settings 路由的 `updateSiblingSessionWorkflows`
+  一致。每个兄弟自行重新推导生效映射；正在排空或已死的兄弟只记日志，不让
+  写入失败。workspace 作用域写入仍只有单 runtime 受众。
+- **写盘后复查 generation。** `persistOrRespond` 在写入前后各断言一次
+  generation，写入途中关闭的 generation 返回 503 而非 200，并跳过重载与广播。
+- **managed-host 产物不含 daemon 代码。** managed-host 构建现在对
+  `WorkspaceHooksDialog` 打 stub：Java 托管 agent 宿主没有 daemon workspace，
+  管理入口在那里根本打不开。这复用转录构建对交互-only 界面已有的 stub 机制，
+  使弹窗的 daemon-SDK 导入图不进入 managed-host 产物（零 daemon 运行时标记）。
+  若改由会话 provider 注入弹窗，则凡是能到达 provider 的图都会把它拉进来，
+  包括 integration typecheck 程序——其 `nodenext` 解析会拒绝共享 `ui/*`
+  原语的无扩展名导入。
+- **交互-only 文案包。** `workspaceHooks.*` 与两个管理入口 `hooks.*` 键移入
+  `client/components/dialogs/workspace-hooks-messages.ts` 并配转录 stub，
+  沿用 daemon-status 文案包的范式。管理文案（含其中的 `settings.json`
+  字面量）因此不再进入文档导出渲染器。
+- **合并 main 后的棘轮余量。** main 收紧了 `acpAgent.ts` 与 `server.ts` 的
+  上限，因此 hook wire 序列化器移入 `acp-integration/hooks-wire.ts`、
+  settings 广播助手移入 `serve/settings-broadcast.ts`；两处均为逐字节等价
+  搬运。文档导出渲染器预算的重track 撤回：管理文案进入交互-only 文案包后，
+  对当前 merge-base 的配对测量为 base 2,193,907 / head 2,193,788 字节，
+  main 自己的 pin 即可通过且不触发警告。
+- **如实的禁用文案。** 在 PR 1 的 registry 消费落地前，徽章为
+  「已禁用（尚未生效）」，开关注释说明该列表只被记录、尚未强制执行；
+  EN、zh-CN、zh-TW、ru 四语一致。
+- **删除位置守卫。** splice 前要求原始块该位置仍是可键入的 hook。刻意不用
+  键相等判定：`${VAR}` 命令在解析前后的哈希本就不同，重算键会误拒合法的
+  env 形态删除。
+- **覆盖。** provider 级断言统计 source 携带会话的 `workspaceCwd`；
+  路由测试覆盖扇出、两个面的写盘后 generation 关闭、死兄弟；写构造器测试
+  覆盖原始块位置漂移；文案 parity 与文案契约测试；build-artifact 断言管理
+  文案只留在交互入口。
+
+评审第 2/3/4 条（未信任目录、safe mode、合并映射复活）未被沙箱验证复现，
+也不适用于本路径：`reloadHooks` 经活 ACP 子进程自己的 `LoadedSettings`
+重读，而 `loadSettings` 以 `skipWorkspaceSettings: !workspaceTrusted` 构造
+它，且始终传入分作用域；core 的执行访问器在 safe mode 下本就不交出项目
+hooks。第 5 条（settings schema 条目）归 PR 1，它把
+`DISABLED_HOOKS_SETTING` 加入 `hooks.properties`。
 
 ## 后续
 

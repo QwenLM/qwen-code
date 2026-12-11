@@ -30,6 +30,9 @@ import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-mess
 import * as daemonStatusStub from './components/dialogs/daemon-status-messages.transcript-stub';
 import * as daemonStatusReal from './components/dialogs/daemon-status-messages';
 import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages';
+import * as workspaceHooksStub from './components/dialogs/workspace-hooks-messages.transcript-stub';
+import * as workspaceHooksReal from './components/dialogs/workspace-hooks-messages';
+import { WORKSPACE_HOOKS_MESSAGES_EN } from './components/dialogs/workspace-hooks-messages';
 import { ZH } from './i18n-zh-cn';
 import { RU } from './i18n-ru';
 
@@ -2221,6 +2224,72 @@ describe('splitView slice 1 catalog parity', () => {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
         }
       }
+    }
+  });
+});
+
+describe('hooks management catalog parity', () => {
+  // Compare the packs' OWN key sets: getTranslator's English fallback would
+  // let EN satisfy an assertion meant to prove a locale defines the key.
+  it('defines every hooks-management key in each locale pack directly', () => {
+    const enKeys = Object.keys(WORKSPACE_HOOKS_MESSAGES_EN).sort();
+    expect(enKeys.length).toBeGreaterThan(30);
+    for (const [name, pack] of [
+      ['ZH', workspaceHooksReal.WORKSPACE_HOOKS_MESSAGES_ZH],
+      ['ZH_TW', workspaceHooksReal.WORKSPACE_HOOKS_MESSAGES_ZH_TW],
+      ['RU', workspaceHooksReal.WORKSPACE_HOOKS_MESSAGES_RU],
+    ] as const) {
+      expect(`${name}:${Object.keys(pack).sort().join(',')}`).toBe(
+        `${name}:${enKeys.join(',')}`,
+      );
+    }
+  });
+
+  it('keeps one empty transcript stub per real catalog export', () => {
+    expect(Object.keys(workspaceHooksStub).sort()).toEqual(
+      Object.keys(workspaceHooksReal).sort(),
+    );
+    for (const value of Object.values(workspaceHooksStub)) {
+      expect(value).toEqual({});
+    }
+  });
+
+  it('resolves every key through the shipped catalogs and keeps zh-TW traditional', () => {
+    const vars = { count: 3, broken: 2, scope: 'User', file: 'settings.json' };
+    for (const key of Object.keys(WORKSPACE_HOOKS_MESSAGES_EN)) {
+      const en = getTranslator('en')(key, vars);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru'] as const) {
+        const translated = getTranslator(language)(key, vars);
+        expect(translated).not.toBe(key);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+
+  // The persisted disable list is not consumed by the running registry until
+  // the hooks-core PR lands, so the copy must disclose that instead of
+  // promising enforcement.
+  it('discloses that the disable list is not enforced yet', () => {
+    const pending = {
+      en: 'does not enforce it yet',
+      'zh-CN': '尚不强制执行',
+      'zh-TW': '尚不強制執行',
+      ru: 'пока не применяет',
+    } as const;
+    const badge = {
+      en: 'not yet enforced',
+      'zh-CN': '尚未生效',
+      'zh-TW': '尚未生效',
+      ru: 'пока не применяется',
+    } as const;
+    for (const language of ['en', 'zh-CN', 'zh-TW', 'ru'] as const) {
+      const t = getTranslator(language);
+      expect(t('workspaceHooks.reinjectNote')).toContain('hooks.disabled');
+      expect(t('workspaceHooks.reinjectNote')).toContain(pending[language]);
+      expect(t('workspaceHooks.disabledByKey')).toContain(badge[language]);
     }
   });
 });

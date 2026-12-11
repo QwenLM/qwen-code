@@ -352,7 +352,7 @@ describe('WorkspaceHooksDialog management', () => {
         },
       ]),
     );
-    expect(container.textContent).toContain('Disabled by key');
+    expect(container.textContent).toContain('Disabled (not yet enforced)');
     await act(async () => {
       findSwitch('Enable hook').click();
     });
