@@ -1189,48 +1189,37 @@ async function* runLivePromptEvents(
       // before then closes the shared round.
       let roundRead = false;
       try {
-        // On the shared agent loop (`experimental.unifiedAgentLoop`), the
-        // round and its batch run in one `runAgentLoop` call.
-        const onSharedLoop =
-          config.isUnifiedAgentLoopEnabled?.('opentui') === true;
+        // The round and its batch run in one `runAgentLoop` call on the
+        // shared agent loop.
         logAgentLoopEntry(config, 'opentui');
         // Seeded before the turn's first round is sent, so the calls it
         // makes are not taken for replays.
-        if (onSharedLoop && !duplicates)
-          duplicates = {
-            handled: new Map(client.getHistoryToolCallFingerprints()),
-            responded: new Set<string>(),
-          };
-        const roundDuplicates = duplicates;
+        const roundDuplicates = (duplicates ??= {
+          handled: new Map(client.getHistoryToolCallFingerprints()),
+          responded: new Set<string>(),
+        });
         const useEventBus =
           config.isEventBusAgentLoopEnabled?.('opentui') === true;
-        sharedRound =
-          onSharedLoop && roundDuplicates
-            ? sharedModelRound(
-                client,
-                { parts: nextPrompt, promptId, options: sendOptions },
-                abort,
-                {
-                  config,
-                  duplicates: roundDuplicates,
-                  useEventBus,
-                  streamingToolDispatch:
-                    !getInteractiveModSession(config)?.hasToolHooks,
-                  beforeBatch: () => {
-                    if (sendOptions.type === SendMessageType.Retry)
-                      admitRetriedResults(client, roundDuplicates, nextPrompt);
-                  },
-                },
-              )
-            : undefined;
-        if (sharedRound)
-          liveLogger.debug(
-            `model round on the shared agent loop (prompt ${promptId})`,
-          );
-        const stream =
-          sharedRound?.events ??
-          client.sendMessageStream(nextPrompt, abort, promptId, sendOptions);
-        for await (const ev of stream) {
+        sharedRound = sharedModelRound(
+          client,
+          { parts: nextPrompt, promptId, options: sendOptions },
+          abort,
+          {
+            config,
+            duplicates: roundDuplicates,
+            useEventBus,
+            streamingToolDispatch:
+              !getInteractiveModSession(config)?.hasToolHooks,
+            beforeBatch: () => {
+              if (sendOptions.type === SendMessageType.Retry)
+                admitRetriedResults(client, roundDuplicates, nextPrompt);
+            },
+          },
+        );
+        liveLogger.debug(
+          `model round on the shared agent loop (prompt ${promptId})`,
+        );
+        for await (const ev of sharedRound.events) {
           options?.onStreamEvent?.(ev);
           if (!current() || abort.aborted) return;
           dualOutput?.processEvent(ev);
@@ -1245,20 +1234,12 @@ async function* runLivePromptEvents(
               /* ignore */
             }
           }
-          if (!sharedRound) {
-            if (ev.type === 'retry' || ev.type === 'model_fallback') {
-              pending.length = 0;
-            }
-            if ((ev as { type?: string }).type === 'tool_call_request') {
-              pending.push((ev as { value: ToolCallRequestInfo }).value);
-            }
-          }
           for (const neutral of map(ev)) {
             if (neutral.type === 'error') streamFailed = true;
             yield neutral;
           }
         }
-        round = sharedRound?.result();
+        round = sharedRound.result();
         roundRead = true;
       } catch (error) {
         for (const event of acceptedSteerEvents.splice(0)) yield event;
@@ -1683,9 +1664,10 @@ async function* runLivePromptEvents(
       }
       live.close();
     };
-    // On the shared agent loop (`experimental.unifiedAgentLoop`), the round's
-    // calls run as one batch of the loop on this scheduler: the batch answers
-    // a replay in place, and finalizes, counts and records the results.
+    // A model round's calls run as one batch of the shared agent loop on this
+    // scheduler: the batch answers a replay in place, and finalizes, counts
+    // and records the results. A client-initiated tool runs on the scheduler
+    // alone.
     let scheduled: Promise<unknown>;
     let batch: Promise<ToolBatchResult> | undefined;
     const scheduleTools = (calls: ToolCallRequestInfo[], signal: AbortSignal) =>
@@ -2003,30 +1985,7 @@ async function* runLivePromptEvents(
               ? 'error'
               : 'ok',
       };
-      if (resp) {
-        const final = finalResponses[index];
-        responseParts.push(...final.responseParts);
-        if (
-          !shared &&
-          !initialTool &&
-          current() &&
-          config.getSessionId() === sessionId
-        )
-          config.getChatRecordingService()?.recordToolResult(
-            final.responseParts,
-            {
-              callId: call.request.callId,
-              status: call.status,
-              resultDisplay: resp.resultDisplay,
-              error: resp.error,
-              errorType: resp.errorType,
-              executionStatus: resp.executionStatus,
-              persistedOutputFiles: final.persistedOutputFiles,
-              artifacts: final.artifacts,
-            },
-            goalToolResultProvenance(call.request, final.responseParts),
-          );
-      }
+      if (resp) responseParts.push(...finalResponses[index].responseParts);
     }
     // The batch's results: in request order and finalized, with the answers
     // to the calls it did not run, which close their cards here.
@@ -2112,14 +2071,14 @@ async function* runLivePromptEvents(
       }
       return;
     }
-    if (shared && !isCurrentSession()) {
+    if (!isCurrentSession()) {
       endBatchInteraction('cancelled');
       return;
     }
     // Replay answers keep a declined batch going. Esc stops the whole batch
     // and pairs its retained results without sending another request.
     const cancelled =
-      (shared !== undefined && abort.aborted) ||
+      abort.aborted ||
       (answeredOnly.length === 0 &&
         completed.every((call) => call.status === 'cancelled'));
     if (!cancelled && !turnModel.inline && !turnModel.current?.endsWith('\0')) {
@@ -2147,21 +2106,18 @@ async function* runLivePromptEvents(
       hookStopReason !== undefined
     ) {
       // A Goal turn that a tool or a tool hook ended finishes its Goal turn.
-      const permit =
-        shared &&
-        completed.find(
-          (call) =>
-            call.response.terminateTurn ||
-            (hookStopReason !== undefined &&
-              call.response.hookStopReason !== undefined),
-        )?.request.goalContext;
+      const permit = completed.find(
+        (call) =>
+          call.response.terminateTurn ||
+          (hookStopReason !== undefined &&
+            call.response.hookStopReason !== undefined),
+      )?.request.goalContext;
       let events: ServerLlmStreamEvent[] = [];
       try {
         if (responseParts.length > 0) {
           await client.addHistory({ role: 'user', parts: responseParts });
         }
-        if (cancelled && (!shared || isCurrentSession()))
-          options?.onToolsCancelled?.();
+        if (cancelled && isCurrentSession()) options?.onToolsCancelled?.();
         if (permit) {
           events = await finishToolGoalTurn(
             config,

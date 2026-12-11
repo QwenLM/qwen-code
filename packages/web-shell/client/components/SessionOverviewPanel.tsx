@@ -4,12 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useDaemonAvailability } from '../daemon/availability-context.js';
+import {
+  useDaemonAvailability,
+  useDaemonAvailabilityController,
+} from '../daemon/availability-context.js';
+import { isDaemonUnavailableError } from '../daemon/availability.js';
 import {
   useCallback,
   useContext,
   useEffect,
   useId,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -65,7 +70,10 @@ import { workspaceLabel, workspaceLabelForCwd } from '../utils/workspace';
 import { useOtherWorkspaceSessions } from '../hooks/useOtherWorkspaceSessions';
 import { useScopedSessions } from '../hooks/useScopedSessions';
 import { useWorkspaceSessionLiveState } from '../session-catalog/workspace-session-live-state';
-import { useSessionCatalogController } from '../session-catalog/session-catalog-hooks';
+import {
+  useSessionCatalogController,
+  useWorkspaceLiveStateCoverage,
+} from '../session-catalog/session-catalog-hooks';
 import { hasLiveWork } from '../session-catalog/session-live-work';
 import { getDaemonToken } from '../config/daemon';
 import {
@@ -114,10 +122,11 @@ import styles from './SessionOverviewPanel.module.css';
 
 // The daemon's live-state channel (2s, coordinated through the shared session
 // catalog) is the primary refresh path when advertised; the full-list catalog
-// poll is only the fallback for daemons without the feature. Full status fans
-// out expensive diagnostics, so poll it less often, pause while hidden, and
-// never overlap requests.
+// poll is only the fallback for workspaces without live-state coverage. Full
+// status fans out expensive diagnostics, so request it only when an uncovered
+// non-live workspace remains, pause while hidden, and never overlap requests.
 const LIST_POLL_MS = 3000;
+const STANDALONE_IDLE_POLL_MS = 15000;
 const STATUS_POLL_MS = 10000;
 const PAGE_SIZE = 50;
 // The standalone route accepts up to 100 entries per page; 50 matches the
@@ -333,6 +342,7 @@ function SessionOverviewPanelInner({
   workspaceCwd,
   manageLiveState,
   onLiveStateWorkspaceCwdsChange,
+  hostLiveStateWorkspaceCwds,
 }: {
   onOpenSession: (
     sessionId: string,
@@ -348,6 +358,7 @@ function SessionOverviewPanelInner({
   workspaceCwd?: string;
   manageLiveState: boolean;
   onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
+  hostLiveStateWorkspaceCwds?: readonly string[];
 }) {
   const { t } = useI18n();
   const generatedUiOwner = useContext(McpAppGeneratedUiOwnerContext);
@@ -412,11 +423,12 @@ function SessionOverviewPanelInner({
   const currentWorkspaceCwd =
     connection.workspaceCwd || workspaceCwd || primaryCwd;
 
-  // Live-state is the sidebar's refresh path: it patches the
-  // catalog store's sessions with hasActivePrompt / isWaitingForPermission /
+  // Live-state is the shared refresh path: it patches the catalog store's
+  // sessions with hasActivePrompt / isWaitingForPermission /
   // isWaitingForUserQuestion and coordinates full-catalog reconciles only when
-  // something actually changed. Adopt it only when trusted live-state routes
-  // cover every visible workspace; otherwise fall back to catalog polling.
+  // something actually changed. Evaluate eligibility and coverage per
+  // workspace so a `kind: 'live'` runtime or untrusted workspace never forces
+  // trusted ordinary workspaces back to 3s full-list and 10s full-status polls.
   const visibleWorkspaces = useMemo(() => {
     if (!workspaceCatalogAdvertised) return undefined;
     return workspaceCwd
@@ -427,73 +439,103 @@ function SessionOverviewPanelInner({
           (entry) => entry.primary || entry.trusted,
         );
   }, [registeredWorkspaces, workspaceCatalogAdvertised, workspaceCwd]);
-  const liveStateWorkspaceCwds = useMemo(() => {
+  const pollableLiveStateWorkspaceCwds = useMemo(() => {
     if (!visibleWorkspaces) {
       const legacyCwd = workspaceCwd || primaryCwd;
       return legacyCwd ? [legacyCwd] : [];
     }
-    return visibleWorkspaces.length > 0 &&
-      visibleWorkspaces.every((entry) => entry.trusted && entry.kind !== 'live')
-      ? visibleWorkspaces.map((entry) => entry.cwd)
-      : [];
-  }, [visibleWorkspaces, primaryCwd, workspaceCwd]);
-  // The app-level sidebarless poller covers workspaces per entry, so report
-  // the pollable subset of the displayed set even when the panel's own
-  // all-or-nothing adoption above falls back to catalog polling (#16355).
-  const reportableLiveStateWorkspaceCwds = useMemo(() => {
-    if (!visibleWorkspaces) return liveStateWorkspaceCwds;
     return visibleWorkspaces
       .filter(
         (entry) =>
           entry.trusted && entry.kind !== 'live' && isAbsolutePath(entry.cwd),
       )
       .map((entry) => entry.cwd);
-  }, [visibleWorkspaces, liveStateWorkspaceCwds]);
-  useEffect(() => {
-    onLiveStateWorkspaceCwdsChange?.(reportableLiveStateWorkspaceCwds);
-  }, [onLiveStateWorkspaceCwdsChange, reportableLiveStateWorkspaceCwds]);
-  useEffect(
+  }, [visibleWorkspaces, primaryCwd, workspaceCwd]);
+  const pollableLiveStateWorkspaceCwdSet = useMemo(
+    () => new Set(pollableLiveStateWorkspaceCwds),
+    [pollableLiveStateWorkspaceCwds],
+  );
+  // Report in layout phase so a host that computes its own coverage can refine
+  // it. The host must declare coverage on the panel's first commit: a report
+  // alone only schedules the host's re-render, and `useDaemonResource` arms its
+  // fetch from a passive effect that a later re-render cannot cancel.
+  useLayoutEffect(() => {
+    onLiveStateWorkspaceCwdsChange?.(pollableLiveStateWorkspaceCwds);
+  }, [onLiveStateWorkspaceCwdsChange, pollableLiveStateWorkspaceCwds]);
+  useLayoutEffect(
     () => () => onLiveStateWorkspaceCwdsChange?.([]),
     [onLiveStateWorkspaceCwdsChange],
   );
-  const liveStateEnabled =
-    (connection.capabilities?.features?.includes(SESSION_LIVE_STATE_FEATURE) ??
-      false) &&
-    liveStateWorkspaceCwds.length > 0;
+  const liveStateSupported =
+    connection.capabilities?.features?.includes(SESSION_LIVE_STATE_FEATURE) ??
+    false;
   const liveStateBatchEnabled = Boolean(
     connection.capabilities?.features?.includes(
       SESSION_LIVE_STATE_BATCH_FEATURE,
     ) && typeof workspace.client.getSessionsLiveState === 'function',
   );
-  // Live state only replaces catalog/status polling when this panel runs the
-  // channel itself. When another view owns it, keep the fallback because that
-  // view may cover a narrower workspace set.
-  const liveStateActive = manageLiveState && liveStateEnabled;
+  const ownLiveStateActive =
+    manageLiveState &&
+    liveStateSupported &&
+    pollableLiveStateWorkspaceCwds.length > 0;
   useWorkspaceSessionLiveState(workspace.client, {
-    enabled: liveStateActive,
+    enabled: ownLiveStateActive,
     batchEnabled: liveStateBatchEnabled,
     pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
-    workspaceCwds: liveStateWorkspaceCwds,
+    workspaceCwds: pollableLiveStateWorkspaceCwds,
     groupWorkspaceCwds: [],
   });
+  const liveStateCoverage = useWorkspaceLiveStateCoverage(workspace.client);
+  const hostLiveStateWorkspaceCwdSet = useMemo(
+    () => new Set(hostLiveStateWorkspaceCwds ?? []),
+    [hostLiveStateWorkspaceCwds],
+  );
+  const isWorkspaceCoveredByLiveState = useCallback(
+    (cwd: string | undefined): boolean => {
+      if (!cwd) return false;
+      if (ownLiveStateActive && pollableLiveStateWorkspaceCwdSet.has(cwd)) {
+        return true;
+      }
+      if (hostLiveStateWorkspaceCwdSet.has(cwd)) {
+        return true;
+      }
+      return liveStateCoverage.isEnabled(cwd);
+    },
+    [
+      hostLiveStateWorkspaceCwdSet,
+      liveStateCoverage,
+      ownLiveStateActive,
+      pollableLiveStateWorkspaceCwdSet,
+    ],
+  );
+  const scopedWorkspaceCwd = workspaceCwd || primaryCwd;
+  const scopedCoveredByLiveState =
+    isWorkspaceCoveredByLiveState(scopedWorkspaceCwd);
 
   const { sessions, loading, error, reload } = useScopedSessions(workspaceCwd, {
     autoLoad: true,
-    pollIntervalMs: liveStateActive ? undefined : LIST_POLL_MS,
+    pollIntervalMs: scopedCoveredByLiveState ? undefined : LIST_POLL_MS,
     pageSize: SESSION_LIST_PAGE_SIZE,
     archiveState: 'active',
     ...(organizationEnabled
       ? { view: 'organized' as const, group: 'all' }
       : {}),
   });
+  const shouldPollOtherWorkspace = useCallback(
+    (cwd: string) => !isWorkspaceCoveredByLiveState(cwd),
+    [isWorkspaceCoveredByLiveState],
+  );
   // Fold in the live sessions of the daemon's other workspaces (empty on a
   // single-workspace daemon), so the overview is mission control for every
   // workspace, not just the primary one.
   const { sessions: otherSessions, reload: reloadOther } =
     useOtherWorkspaceSessions(
       includeOtherWorkspaces && !workspaceCwd,
-      liveStateActive ? undefined : LIST_POLL_MS,
+      LIST_POLL_MS,
+      shouldPollOtherWorkspace,
     );
+  const available = useDaemonAvailability() === 'available';
+  const availability = useDaemonAvailabilityController();
   // Standalone (no-workspace) sessions never appear in any workspace catalog,
   // so without this the overview would miss every conversation the user has
   // outside a workspace. Gated on the capability: daemons without the route
@@ -511,19 +553,25 @@ function SessionOverviewPanelInner({
   // A re-run or unmount supersedes an in-flight walk: its pages must not
   // land after the effect they belonged to is gone.
   const standalonePollGenerationRef = useRef(0);
-  const standaloneWalkInFlightRef = useRef(false);
+  const standaloneWalkGenerationRef = useRef<number | null>(null);
   // One full paginated walk, shared by the poll interval and post-mutation
   // refreshes. A partial walk would hide the tail of the list for a whole
-  // poll interval, and an in-flight walk is never overlapped, so a stale page
-  // set cannot overwrite a newer one.
+  // poll interval, and an in-flight walk is never overlapped within the same
+  // generation, so a stale page set cannot overwrite a newer one.
   const reloadStandalone = useCallback(async () => {
     if (!standaloneSessionsSupported) {
       setStandaloneSessions((prev) => (prev.length === 0 ? prev : []));
       return;
     }
-    if (standaloneWalkInFlightRef.current) return;
-    standaloneWalkInFlightRef.current = true;
+    if (
+      !available ||
+      (availability && availability.getSnapshot() !== 'available')
+    ) {
+      return;
+    }
     const generation = standalonePollGenerationRef.current;
+    if (standaloneWalkGenerationRef.current === generation) return;
+    standaloneWalkGenerationRef.current = generation;
     const collected: DaemonStandaloneSessionSummary[] = [];
     let cursor: string | undefined;
     try {
@@ -541,36 +589,73 @@ function SessionOverviewPanelInner({
         setStandaloneSessions(collected);
       }
     } catch (error) {
-      if (standalonePollGenerationRef.current === generation) {
+      if (
+        standalonePollGenerationRef.current === generation &&
+        !isDaemonUnavailableError(error) &&
+        (!availability || availability.getSnapshot() === 'available')
+      ) {
         console.warn(
           '[web-shell] overview standalone sessions list failed:',
           error,
         );
       }
     } finally {
-      standaloneWalkInFlightRef.current = false;
+      if (standaloneWalkGenerationRef.current === generation) {
+        standaloneWalkGenerationRef.current = null;
+      }
     }
-  }, [standaloneSessionsSupported, workspace.client]);
+  }, [availability, available, standaloneSessionsSupported, workspace.client]);
   useEffect(() => {
     if (!standaloneSessionsSupported) {
+      standalonePollGenerationRef.current += 1;
       setStandaloneSessions([]);
       return;
     }
+    if (!available) return;
     standalonePollGenerationRef.current += 1;
     void reloadStandalone();
-    // Same cadence as the workspace catalog poll above; unlike that poll,
-    // the live-state channel does not cover standalone sessions, so this is
-    // their only refresh path — it pauses only while the tab is hidden,
-    // like the status poll below.
+    return () => {
+      standalonePollGenerationRef.current += 1;
+    };
+  }, [available, reloadStandalone, standaloneSessionsSupported]);
+  const hasActiveStandaloneSessions = useMemo(
+    () =>
+      standaloneSessions.some(
+        (entry) =>
+          entry.isWaitingForPermission === true ||
+          entry.isWaitingForUserQuestion === true ||
+          hasLiveWork(entry),
+      ),
+    [standaloneSessions],
+  );
+  const standalonePollMs = hasActiveStandaloneSessions
+    ? LIST_POLL_MS
+    : STANDALONE_IDLE_POLL_MS;
+  useEffect(() => {
+    if (!standaloneSessionsSupported || !available) return;
+    // Live-state does not cover standalone sessions, so this poll is their
+    // refresh path: fast while a standalone session is active or waiting for
+    // input, slower while idle, paused while hidden, and woken immediately on
+    // visibility return.
     const timer = window.setInterval(() => {
       if (document.hidden) return;
       void reloadStandalone();
-    }, LIST_POLL_MS);
+    }, standalonePollMs);
+    const onVisibilityChange = () => {
+      if (document.hidden) return;
+      void reloadStandalone();
+    };
+    document.addEventListener('visibilitychange', onVisibilityChange);
     return () => {
       window.clearInterval(timer);
-      standalonePollGenerationRef.current += 1;
+      document.removeEventListener('visibilitychange', onVisibilityChange);
     };
-  }, [standaloneSessionsSupported, reloadStandalone]);
+  }, [
+    available,
+    reloadStandalone,
+    standalonePollMs,
+    standaloneSessionsSupported,
+  ]);
   const mergedSessions = useMemo(() => {
     // Deduplicate on the row identity (workspaceCwd + sessionId): a session
     // can surface in more than one of the lists, and duplicate row ids would
@@ -600,17 +685,30 @@ function SessionOverviewPanelInner({
     !workspaceCwd &&
     includeOtherWorkspaces &&
     (registeredWorkspaces?.length ?? 0) > 1;
+  // `daemon/status?detail=full` excludes internal live-conversation runtimes
+  // (`item.internal !== true`), so only uncovered non-live workspaces benefit
+  // from full-status polling.
+  const needsFullStatusReport = useMemo(() => {
+    if (!visibleWorkspaces) return !scopedCoveredByLiveState;
+    return visibleWorkspaces.some(
+      (entry) =>
+        entry.kind !== 'live' && !isWorkspaceCoveredByLiveState(entry.cwd),
+    );
+  }, [
+    isWorkspaceCoveredByLiveState,
+    scopedCoveredByLiveState,
+    visibleWorkspaces,
+  ]);
   const status = useStatusReport({
-    autoLoad: !liveStateActive,
+    autoLoad: needsFullStatusReport,
     detail: 'full',
   });
   const statusReload = status.reload;
   const statusReport = status.report;
 
-  const available = useDaemonAvailability() === 'available';
   const statusInFlight = useRef(false);
   useEffect(() => {
-    if (!available || liveStateActive) return;
+    if (!available || !needsFullStatusReport) return;
     const timer = window.setInterval(() => {
       if (document.hidden || statusInFlight.current) return;
       statusInFlight.current = true;
@@ -619,14 +717,29 @@ function SessionOverviewPanelInner({
       });
     }, STATUS_POLL_MS);
     return () => window.clearInterval(timer);
-  }, [available, liveStateActive, statusReload]);
+  }, [available, needsFullStatusReport, statusReload]);
+
+  const fallbackStatusSessions = useMemo(() => {
+    if (!needsFullStatusReport) return [];
+    const reportSessions = statusReport?.full?.sessions ?? [];
+    if (reportSessions.length === 0) return reportSessions;
+    return reportSessions.filter(
+      (entry) =>
+        !isWorkspaceCoveredByLiveState(entry.workspaceCwd || primaryCwd),
+    );
+  }, [
+    isWorkspaceCoveredByLiveState,
+    needsFullStatusReport,
+    primaryCwd,
+    statusReport,
+  ]);
 
   const cards = useMemo(
     () =>
       deriveSessionCards(
         mergedSessions,
         currentSessionId,
-        liveStateActive ? [] : (statusReport?.full?.sessions ?? []),
+        fallbackStatusSessions,
         currentWorkspaceCwd,
         currentContextKind,
       ),
@@ -635,8 +748,7 @@ function SessionOverviewPanelInner({
       currentSessionId,
       currentWorkspaceCwd,
       currentContextKind,
-      liveStateActive,
-      statusReport,
+      fallbackStatusSessions,
     ],
   );
   const [popupBlocked, setPopupBlocked] = useState(false);
@@ -955,11 +1067,17 @@ function SessionOverviewPanelInner({
       return Promise.all([
         settle(reload()),
         settle(reloadOther()),
-        liveStateActive ? Promise.resolve() : settle(statusReload()),
+        needsFullStatusReport ? settle(statusReload()) : Promise.resolve(),
         settle(reloadStandalone()),
       ]);
     },
-    [liveStateActive, reload, reloadOther, reloadStandalone, statusReload],
+    [
+      needsFullStatusReport,
+      reload,
+      reloadOther,
+      reloadStandalone,
+      statusReload,
+    ],
   );
   const refresh = useCallback(() => {
     if (refreshing) return;
@@ -2558,6 +2676,7 @@ export function SessionOverviewPanel({
   workspaceCwd,
   manageLiveState = true,
   onLiveStateWorkspaceCwdsChange,
+  hostLiveStateWorkspaceCwds,
 }: {
   onOpenSession: (
     sessionId: string,
@@ -2573,6 +2692,7 @@ export function SessionOverviewPanel({
   workspaceCwd?: string;
   manageLiveState?: boolean;
   onLiveStateWorkspaceCwdsChange?: (cwds: readonly string[]) => void;
+  hostLiveStateWorkspaceCwds?: readonly string[];
 }) {
   const { t } = useI18n();
   return (
@@ -2594,6 +2714,7 @@ export function SessionOverviewPanel({
         workspaceCwd={workspaceCwd}
         manageLiveState={manageLiveState}
         onLiveStateWorkspaceCwdsChange={onLiveStateWorkspaceCwdsChange}
+        hostLiveStateWorkspaceCwds={hostLiveStateWorkspaceCwds}
       />
     </ErrorBoundary>
   );
