@@ -847,38 +847,30 @@ function deferred<T>() {
 
 describe('ChatPane', () => {
   it('rejects /approval-mode in a pane when the backend disables approval', () => {
-    // The main composer gates every capability through one predicate; a pane
-    // that only knew about /plan and /context silently let /approval-mode
-    // through to a backend that advertised it could not handle it.
+    // Panes must gate through the same predicate the primary composer uses.
     const onError = vi.fn();
     render({ onError }, { backendCapabilities: { approval: false } });
     let returned: boolean | undefined;
-
     act(() => {
       returned = latestOnSubmit!('/approval-mode yolo');
     });
-
     expect(returned).toBe(true);
+    expect(sendPrompt).not.toHaveBeenCalled();
     expect(onError).toHaveBeenCalledWith(
       expect.objectContaining({
         message: 'This action is not supported by the current session backend.',
       }),
       expect.any(String),
     );
-    expect(sendPrompt).not.toHaveBeenCalled();
   });
 
   it('delegates /compress to the host handler in a pane instead of prompting', async () => {
-    const compressContext = vi
-      .fn()
-      .mockResolvedValue({ outcome: 'compressed' });
-    render({}, { backendCapabilities: { compressContext } });
-
+    const onCompress = vi.fn().mockResolvedValue({ outcome: 'compressed' });
+    render({}, { backendCapabilities: { compressContext: onCompress } });
     await act(async () => {
       expect(latestOnSubmit!('/compress')).toBe(true);
     });
-
-    expect(compressContext).toHaveBeenCalledWith('sess-1');
+    expect(onCompress).toHaveBeenCalledWith('sess-1');
     expect(sendPrompt).not.toHaveBeenCalled();
   });
 
