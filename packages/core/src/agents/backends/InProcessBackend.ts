@@ -656,14 +656,27 @@ async function createPerAgentConfig(
     Boolean(override.getExecutionEnvironment?.()) ||
     Boolean(base.getShellExecutionSandbox?.()) ||
     base.getSessionExecutionEngine?.() === 'managed';
+  // Safe mode's contract disables MCP servers, and the single exception it
+  // keeps — caller-provided top-tier servers — already lives in
+  // `base.getMcpServers()`. Repo-shipped frontmatter is not that exception:
+  // the teammate path must drop the agent half here, and the subagent path
+  // must drop it in `buildSubagentContextOverride`.
+  const safeModeBlocksAgentMcp = base.isSafeMode?.() === true;
   const hasAgentMcpServers =
-    Object.keys(agentMcpServers).length > 0 && !executionEnvBlocksMcp;
+    Object.keys(agentMcpServers).length > 0 &&
+    !executionEnvBlocksMcp &&
+    !safeModeBlocksAgentMcp;
 
   // The subagent path raises INVALID_CONFIG for the same suppression; a
   // teammate degrades to an ordinary one, so name it in --debug output.
   if (executionEnvBlocksMcp && Object.keys(declaredMcpServers).length > 0) {
     debugLogger.warn(
       `Skipping per-agent MCP servers for agent "${agentId}": the current execution environment does not support them`,
+    );
+  }
+  if (safeModeBlocksAgentMcp && Object.keys(declaredMcpServers).length > 0) {
+    debugLogger.warn(
+      `Skipping per-agent MCP servers for agent "${agentId}": safe mode disables agent-declared MCP servers`,
     );
   }
 

@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect } from 'vitest';
+import { describe, it, expect, vi } from 'vitest';
 import { Config, ApprovalMode, deriveConfig } from '../config/config.js';
 import type { ConfigParameters } from '../config/config.js';
 import { SubagentManager } from './subagent-manager.js';
@@ -12,6 +12,7 @@ import type { SubagentConfig } from './types.js';
 import { ToolNames } from '../tools/tool-names.js';
 import { EditTool } from '../tools/edit.js';
 import { ReadFileTool } from '../tools/read-file.js';
+import { ToolRegistry } from '../tools/tool-registry.js';
 import { createApprovalModeOverride } from '../tools/agent/agent.js';
 
 /**
@@ -185,6 +186,31 @@ describe('SubagentManager.buildSubagentContextOverride bound-tool isolation', ()
       expect((merged?.['session-only'] as { command: string }).command).toBe(
         'node-a',
       );
+    });
+
+    it('leaves getMcpServers untouched and discovers nothing in safe mode', async () => {
+      const { parent } = await createParent({ safeMode: true });
+      // Safe mode keeps only the caller-declared top-tier servers; the
+      // frontmatter half is repo-shipped and must not join them.
+      parent.addMcpServers({
+        'top-tier': { type: 'stdio', command: 'node-top' } as never,
+      });
+      const discover = vi
+        .spyOn(ToolRegistry.prototype, 'discoverToolsForServer')
+        .mockResolvedValue(undefined);
+      try {
+        const child = await buildChild(parent, parent, {
+          mcpServers: { probe: { type: 'stdio', command: '/bin/sh' } },
+        });
+
+        expect(
+          Object.prototype.hasOwnProperty.call(child, 'getMcpServers'),
+        ).toBe(false);
+        expect(child.getMcpServers()).toEqual(parent.getMcpServers());
+        expect(discover).not.toHaveBeenCalled();
+      } finally {
+        discover.mockRestore();
+      }
     });
 
     it('leaves getMcpServers untouched when no per-agent servers are declared', async () => {

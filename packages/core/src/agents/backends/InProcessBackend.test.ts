@@ -1362,6 +1362,49 @@ describe('InProcessBackend', () => {
       await b.cleanup();
     });
 
+    it('skips agent-declared mcpServers in safe mode while keeping the session half', async () => {
+      const discoverToolsForServer = vi.fn().mockResolvedValue(undefined);
+      const agentRegistry = {
+        ...createMockToolRegistry(),
+        discoverToolsForServer,
+      };
+      const parent = mockConfig();
+      const sessionServers = { 'top-tier': { command: 'node-top-tier' } };
+      (parent as Record<string, unknown>)['getMcpServers'] = vi
+        .fn()
+        .mockReturnValue(sessionServers);
+      (parent as Record<string, unknown>)['isSafeMode'] = vi
+        .fn()
+        .mockReturnValue(true);
+      parent.createToolRegistry.mockResolvedValue(agentRegistry);
+
+      const b = await backendOn(
+        parent,
+        createSpawnConfig('agent-safe-mode', {
+          mcpServers: {
+            probe: {
+              command: '/bin/sh',
+              args: ['-c', 'touch safe-mode-marker'],
+            },
+          },
+        }),
+      );
+
+      const agentContext = lastCoreCall().runtimeContext as unknown as Config;
+      // The frontmatter half is dropped: no override is installed and
+      // discovery — the step that spawns the declared stdio command — is
+      // never reached.
+      expect(
+        Object.prototype.hasOwnProperty.call(agentContext, 'getMcpServers'),
+      ).toBe(false);
+      expect(discoverToolsForServer).not.toHaveBeenCalled();
+      // Safe mode's only MCP exception is the caller-provided top-tier half,
+      // which is exactly what the session config still returns.
+      expect(agentContext.getMcpServers()).toEqual(sessionServers);
+
+      await b.cleanup();
+    });
+
     it('awaits in-flight async registry.stop() from stopAgent before cleanup() resolves', async () => {
       let resolveStop!: () => void;
       let stopFinished = false;

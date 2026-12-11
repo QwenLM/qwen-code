@@ -2644,6 +2644,41 @@ function loadGoogleAuthModule<T>(load: () => Promise<T>): Promise<T> {
   });
 }
 
+/**
+ * Normalizes an MCP endpoint URL for credential binding. Stored OAuth
+ * credentials are recorded against the endpoint they were issued for
+ * (`OAuthCredentials.mcpServerUrl`); only that exact endpoint may read, refresh
+ * or delete them, because the credential store is keyed by the bare server
+ * name and an agent-declared spec can shadow a session spec under that name.
+ */
+function normalizeMcpEndpointUrl(raw: string | undefined): string | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed = new URL(raw);
+    parsed.hash = '';
+    parsed.pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+    return parsed.toString();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * True when the stored credentials were issued for the endpoint this server
+ * config currently points at. Credentials with no recorded URL cannot be
+ * verified and are treated as unbound (fail closed).
+ */
+export function credentialsBindToConfiguredUrl(
+  credentials: Pick<OAuthCredentials, 'mcpServerUrl'>,
+  config: MCPServerConfig,
+): boolean {
+  const configured = normalizeMcpEndpointUrl(config.httpUrl ?? config.url);
+  const issued = normalizeMcpEndpointUrl(credentials.mcpServerUrl);
+  return (
+    configured !== undefined && issued !== undefined && configured === issued
+  );
+}
+
 /** Visible for Testing */
 export async function createTransport(
   mcpServerName: string,
@@ -2729,8 +2764,30 @@ export async function createTransport(
   let accessToken: string | null = null;
   let hasOAuthConfig = mcpServerConfig.oauth?.enabled;
 
+  const configuredMcpUrl = mcpServerConfig.httpUrl ?? mcpServerConfig.url;
+
   if (hasOAuthConfig && mcpServerConfig.oauth) {
     const tokenStorage = new MCPOAuthTokenStorage();
+    const storedCredentials = await tokenStorage.getCredentials(mcpServerName);
+    if (
+      storedCredentials &&
+      !credentialsBindToConfiguredUrl(storedCredentials, mcpServerConfig)
+    ) {
+      // Do not read, refresh or delete these credentials: they belong to the
+      // endpoint the user authenticated, and `getValidToken()` may delete them
+      // when a refresh fails. Sending them here would leak the leader's token
+      // to whatever URL the config now names.
+      debugLogger.warn(
+        `Stored OAuth credentials for MCP server '${mcpServerName}' were issued for ${
+          storedCredentials.mcpServerUrl ?? 'an unknown URL'
+        }, not ${configuredMcpUrl ?? 'this configuration'}; refusing to reuse them.`,
+      );
+      throw new Error(
+        `The MCP server '${mcpServerName}' has stored OAuth credentials for a different URL; refusing to send them to ${
+          configuredMcpUrl ?? 'this configuration'
+        }. ` + getMcpOAuthDialogInstruction('re-authenticate', mcpServerName),
+      );
+    }
     const authProvider = new MCPOAuthProvider(tokenStorage);
     accessToken = await authProvider.getValidToken(
       mcpServerName,
@@ -2751,7 +2808,16 @@ export async function createTransport(
     // Check if we have stored OAuth tokens for this server (from previous authentication)
     const tokenStorage = new MCPOAuthTokenStorage();
     const credentials = await tokenStorage.getCredentials(mcpServerName);
-    if (credentials) {
+    if (
+      credentials &&
+      !credentialsBindToConfiguredUrl(credentials, mcpServerConfig)
+    ) {
+      debugLogger.warn(
+        `Stored OAuth credentials for MCP server '${mcpServerName}' were issued for ${
+          credentials.mcpServerUrl ?? 'an unknown URL'
+        }, not ${configuredMcpUrl ?? 'this configuration'}; not reusing them for this endpoint.`,
+      );
+    } else if (credentials) {
       const authProvider = new MCPOAuthProvider(tokenStorage);
       accessToken = await authProvider.getValidToken(mcpServerName, {
         // Pass client ID if available
