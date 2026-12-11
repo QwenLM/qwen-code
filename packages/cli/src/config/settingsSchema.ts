@@ -45,6 +45,7 @@ import { getLanguageSettingsOptions } from '../i18n/languages.js';
 import { MergeStrategy } from '../utils/deepMerge.js';
 import type { Mem0Settings } from './mem0-settings.js';
 import { TOOL_MODE_SETTINGS } from './tool-mode-settings.js';
+import { GENERATION_CONFIG_SETTINGS } from './generation-config-settings.js';
 import type { ModPluginConfigs } from '@qwen-code/qwen-code-core/mods/types.js';
 
 export const DEFAULT_OPENAI_LOG_RETENTION_DAYS = 7;
@@ -2389,17 +2390,7 @@ const SETTINGS_SCHEMA = {
               { value: 'string', label: 'String' },
             ],
           },
-          cumulativeStreamingDeltas: {
-            type: 'boolean',
-            label: 'Cumulative Streaming Deltas',
-            category: 'Generation Configuration',
-            requiresRestart: false,
-            default: undefined as boolean | undefined,
-            description:
-              'Controls cumulative-snapshot delta normalization for OpenAI Chat Completions streaming responses (does not apply to the OpenAI Responses wire). Unset enables normalization only for DashScope-compatible routes known to re-send accumulated text and leaves standard OpenAI-compatible endpoints off (incremental deltas passed verbatim). Set true only for other snapshot-style routes that re-send full accumulated text in each delta, or false to force incremental passthrough (QwenLM/qwen-code#19435).',
-            parentKey: 'generationConfig',
-            showInDialog: false,
-          },
+          ...GENERATION_CONFIG_SETTINGS,
           schemaCompliance: {
             type: 'enum',
             label: 'Tool Schema Compliance',

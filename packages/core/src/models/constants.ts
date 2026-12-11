@@ -58,6 +58,39 @@ export const MODEL_GENERATION_CONFIG_FIELDS = [
 ] as const satisfies ReadonlyArray<keyof ContentGeneratorConfig>;
 
 /**
+ * Fields pinned into the prepared-provider fingerprint by
+ * `llmPreparedProviderPin` (packages/core/src/core/llm-chat.ts). Kept here
+ * with the other generation-config field lists so llm-chat.ts stays under
+ * its TS file-size ratchet ceiling.
+ */
+export const LLM_PREPARED_PROVIDER_PIN_FIELDS = [
+  'model',
+  'baseUrl',
+  'customHeaders',
+  'proxy',
+  'vertexai',
+  'authType',
+  'samplingParams',
+  'reasoning',
+  'reasoningSnapshot',
+  'reasoningRouteBaseUrl',
+  'thinkingMandatory',
+  'extra_body',
+  'modalities',
+  'imageDetail',
+  'schemaCompliance',
+  'contextWindowSize',
+  'splitToolMedia',
+  'toolResultContentFormat',
+  'cumulativeStreamingDeltas',
+  'enableCacheControl',
+  'enableRequestMetadata',
+  'forceGlobalCacheScope',
+  'cacheRetention',
+  'cacheRetentionByBlock',
+] satisfies Array<keyof ContentGeneratorConfig>;
+
+/**
  * Credential-related fields that are part of ContentGeneratorConfig
  * but not ModelGenerationConfig.
  */
