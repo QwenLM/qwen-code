@@ -2923,9 +2923,6 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         const filtered =
           this.repoFilter.mode === 'allowlist' ? !listed : listed;
         if (filtered) {
-          process.stderr.write(
-            `[Channel:${this.name}] skipping notification (repository=${sanitizeLogText(chatId, 140)} excluded by repoFilter ${this.repoFilter.mode}, subject=${sanitizeLogText(String(notification.subject.url ?? ''), 200)})\n`,
-          );
           this.logDebugPayload('Github', {
             event: 'repoFilter.skip',
             chatId,
@@ -2951,9 +2948,6 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
         }
       }
       if (this.reasonFilter && !this.reasonFilter.has(reason)) {
-        process.stderr.write(
-          `[Channel:${this.name}] skipping notification (reason=${sanitizeLogText(reason, 64)} not in reasonFilter, subject=${sanitizeLogText(String(notification.subject.url ?? ''), 200)})\n`,
-        );
         this.logDebugPayload('Github', {
           event: 'reasonFilter.skip',
           chatId,
@@ -3193,6 +3187,13 @@ export class GithubChannel extends PollingChannelBase<GithubCursor> {
     }
     if (transientHeld) this.transientHoldPolls += 1;
     if (sharedHeld) this.sharedHoldPolls += 1;
+    const repoFilterSkipped = repoFilterJournaled + repoFilterCollapsed;
+    const reasonFilterSkipped = reasonFilterJournaled + reasonFilterCollapsed;
+    if (repoFilterSkipped + reasonFilterSkipped > 0) {
+      process.stderr.write(
+        `[Channel:${this.name}] skipped ${repoFilterSkipped + reasonFilterSkipped} notification(s) by filters (repoFilter=${repoFilterSkipped}, reasonFilter=${reasonFilterSkipped})\n`,
+      );
+    }
     if (reasonFilterCollapsed > 0) {
       // One counted row instead of a row per notification: the threads differ,
       // so this carries no single repository/thread, and the page renders the
