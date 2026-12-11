@@ -838,6 +838,90 @@ describe('recent sessions', () => {
     expect(listSessionsCatalog).toHaveBeenCalledTimes(3);
   });
 
+  it('does not wake on mount when the sidebar already carries a live-state token', async () => {
+    vi.useFakeTimers();
+    const scope = {
+      workspaces: [
+        { id: 'p', cwd: '/project', primary: true, trusted: true },
+        { id: 'o', cwd: '/other', primary: false, trusted: true },
+      ],
+      includeStandalone: false,
+    };
+    listSessionsCatalog.mockResolvedValue({
+      v: 1,
+      workspaces: [
+        {
+          workspace: '/project',
+          cwd: '/project',
+          sessions: [session('p1', '2026-10-20T10:00:00Z')],
+        },
+        { workspace: '/other', cwd: '/other', sessions: [] },
+      ],
+    });
+
+    // The list is conditionally rendered, so it remounts while the sidebar
+    // still holds a non-zero token. Seeding the ref from the prop is what stops
+    // that remount from looking like a fresh wake and scheduling a second read.
+    await render(undefined, false, undefined, undefined, scope, {
+      batchCatalogEnabled: true,
+      liveStateChangeToken: 5,
+    });
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+    await act(async () => vi.advanceTimersByTimeAsync(1_000));
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops live-state wakes while hidden and reloads once on return to visible', async () => {
+    vi.useFakeTimers();
+    const scope = {
+      workspaces: [
+        { id: 'p', cwd: '/project', primary: true, trusted: true },
+        { id: 'o', cwd: '/other', primary: false, trusted: true },
+      ],
+      includeStandalone: false,
+    };
+    listSessionsCatalog.mockResolvedValue({
+      v: 1,
+      workspaces: [
+        {
+          workspace: '/project',
+          cwd: '/project',
+          sessions: [session('p1', '2026-10-20T10:00:00Z')],
+        },
+        { workspace: '/other', cwd: '/other', sessions: [] },
+      ],
+    });
+
+    await render(undefined, false, undefined, undefined, scope, {
+      batchCatalogEnabled: true,
+      liveStateChangeToken: 0,
+    });
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+    setDocumentHidden(true);
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+
+    // An in-flight live-state response can still land after the tab hides, so
+    // the token keeps advancing. None of those wakes may issue a read.
+    for (const token of [1, 2, 3]) {
+      await render(undefined, false, undefined, undefined, scope, {
+        batchCatalogEnabled: true,
+        liveStateChangeToken: token,
+      });
+    }
+    await act(async () => vi.advanceTimersByTimeAsync(30_000));
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+
+    setDocumentHidden(false);
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+  });
+
   it('commits an in-flight reload that outlives live-state wakes and coalesces them into one follow-up', async () => {
     vi.useFakeTimers();
     const scope = {
