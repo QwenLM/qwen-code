@@ -216,3 +216,18 @@ WebKit（`qwen-pr19862-webkit:f6db90d`，`iPhone 13` 模拟）实测对比：
 | 多选模式复选圆圈与标题间距（`390px`）       | `-6px`（重叠）                 | `+10px`                     |
 | 侧栏 PR 徽章元素 / 点击直接打开 ActionSheet | `<a>` / `false`                | `<button>` / `true`         |
 | ActionSheet PR 卡片高度 / 列表重复主信号数  | `359px` / `1` 条重复           | `314px` / `0` 条重复        |
+
+## 第 3 轮 —— 分支字形平价修正（2026-12-11）
+
+对最初抽离做无方向平价复核时发现：两行布局分支（`SessionRowMeta`）在触屏下
+**完全丢弃了 `.sessionGitIcon`**，而 base 对无其他元信息的行无论指针类型都会显示它。
+这超出了文档「窄抽屉隐藏尾部 git 装饰」的初衷。现把回退表达式与桌面分支共享
+（`loadingSpinner ?? branchIconNode`），使仅有分支的普通会话在触屏抽屉中同样保留字形；
+运行/待处理/继续执行行仍按桌面同一条件让位于各自承载指示器。修正流程为先复现
+（430px 触屏普通行无字形）、再修复、再仅撤销该回退做变异验证
+（`mobile-branch-glyph-revert: KILLED`，源码逐字节还原）。同轮还补齐徽章打开
+ActionSheet 的焦点断言：由 PR 徽章打开的 sheet 在 Escape 关闭后焦点回到该徽章，
+与 `More actions` 触发器契约一致。
+
+本 head 验证：16 个套件共 639 条单测通过（含新增普通分支字形用例）、
+Chromium 可读性 spec 3/3、单文件改动后 `git status` 干净。

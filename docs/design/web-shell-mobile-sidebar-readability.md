@@ -264,3 +264,23 @@ emulation):
 | Multiselect checkbox-to-title gap (`390px`)            | `-6px` (overlap)               | `+10px`                   |
 | Sidebar PR badge element / tap opens ActionSheet       | `<a>` / `false`                | `<button>` / `true`       |
 | ActionSheet PR card height / duplicate primary signals | `359px` / `1` duplicate        | `314px` / `0` duplicates  |
+
+## Round 3 — Branch Glyph Parity Correction (2026-12-11)
+
+An undirected parity pass over the original extraction found that the two-line
+row branch (`SessionRowMeta`) dropped `.sessionGitIcon` entirely on touch
+layouts, while the base rendered it on otherwise-quiet rows regardless of
+pointer type. That was wider than the documented "narrow drawers hide trailing
+git decoration" intent. The fallback is now shared with the desktop branch
+(`loadingSpinner ?? branchIconNode`), so a plain session with only a branch
+keeps its glyph on touch drawers too; running/attention/continuation rows still
+yield to their own carriers, exactly as on desktop. A reproduction was captured
+first (missing glyph on a plain `430px` touch row), then fixed, then re-killed
+by reverting only that fallback (`mobile-branch-glyph-revert: KILLED`, source
+restored byte-for-byte). The same round also pins badge-opened sheet focus: an
+E2E assertion now checks that a sheet opened from a PR badge returns focus to
+that badge on Escape, mirroring the More-trigger contract.
+
+Verification at this head: 639 unit tests across 16 files
+(including the new plain-branch glyph case), readability spec 3/3 on Chromium,
+and `git status` clean after the single-file change.

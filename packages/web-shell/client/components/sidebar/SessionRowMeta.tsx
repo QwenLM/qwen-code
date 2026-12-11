@@ -124,6 +124,13 @@ export function SessionRowMeta({
     '--session-actions-width': `${actionsWidthPx}px`,
   } as CSSProperties;
 
+  // Shared by both layouts: the branch glyph stays on otherwise-quiet rows,
+  // touch or desktop, and only yields to the running spinner.
+  const branchIconNode =
+    !running && !attention && !needsContinuation && gitIcon ? (
+      <span className={styles.sessionGitIcon}>{gitIcon}</span>
+    ) : null;
+
   if (!useActionSheet) {
     return (
       <>
@@ -139,10 +146,7 @@ export function SessionRowMeta({
           {scheduledTaskMarker}
           {attentionNode}
           {continuationNode}
-          {loadingSpinner ??
-            (!running && !attention && !needsContinuation && gitIcon ? (
-              <span className={styles.sessionGitIcon}>{gitIcon}</span>
-            ) : null)}
+          {loadingSpinner ?? branchIconNode}
           {actionsContent}
         </div>
       </>
@@ -167,7 +171,7 @@ export function SessionRowMeta({
         )}
         style={metaStyle}
       >
-        {loadingSpinner}
+        {loadingSpinner ?? branchIconNode}
         {actionsContent}
       </div>
       {showSecondary && (

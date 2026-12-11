@@ -327,6 +327,12 @@ async function verifyViewportReadability(
           'a[href="https://github.com/QwenLM/qwen-code/pull/19802"]',
         ),
       ).toBeVisible();
+
+      // A badge-opened sheet must hand focus back to the badge on close, the
+      // same way a More-triggered sheet returns to its own trigger.
+      await sheet.press('Escape');
+      await expect(sheet).toHaveCount(0);
+      await expect(prBadge).toBeFocused();
     }
   } finally {
     await context.close();

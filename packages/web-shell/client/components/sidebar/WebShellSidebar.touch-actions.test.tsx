@@ -1075,6 +1075,29 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     expect(startInNewSession).not.toHaveBeenCalled();
   });
 
+  it('keeps the branch glyph on plain touch rows that have no other metadata', async () => {
+    setTouchMedia(true);
+    active.sessions = [
+      makeSession('plain-branch', {
+        displayName: 'Plain branch session',
+        branch: { name: 'feat/plain-branch' },
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar({
+      mobileOpen: true,
+      layout: 'rail',
+      containerWidth: 430,
+    });
+    await flushSidebar();
+
+    const row = Array.from(
+      container.querySelectorAll<HTMLElement>('[class*="sessionRow"]'),
+    ).find((r) => r.textContent?.includes('Plain branch session'))!;
+    expect(row).toBeDefined();
+    expect(row.querySelector('[class*="sessionGitIcon"]')).not.toBeNull();
+  });
+
   it('keeps a single indicator when an unread row still runs background work', async () => {
     setTouchMedia(true);
     const session = {
