@@ -1,0 +1,495 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Code
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { spawnSync } from 'node:child_process';
+import { describe, expect, it } from 'vitest';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { loadAllow, runCli } from '../session-scan-split-audit.mjs';
+
+const repoRoot = path.resolve(
+  path.dirname(fileURLToPath(import.meta.url)),
+  '../..',
+);
+
+describe('session-scan split audit CLI', () => {
+  // --json and the printed report exist only in main(), so they are exercised
+  // through the real entry point. The monolith is a real crate file at HEAD,
+  // which keeps the fixture independent of the split's own history.
+  const MONOLITH_PATH = 'packages/core/vendor/session-scan/src/json.rs';
+  const cliCrate = (lines) => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'split-audit-cli-'));
+    fs.mkdirSync(path.join(dir, 'src'));
+    fs.writeFileSync(path.join(dir, 'src', 'json.rs'), lines.join('\n'));
+    return dir;
+  };
+  const spawnCli = (dir, extra = []) =>
+    spawnSync(
+      process.execPath,
+      [
+        path.join(repoRoot, 'scripts/session-scan-split-audit.mjs'),
+        '--monolith',
+        'HEAD',
+        '--monolith-path',
+        MONOLITH_PATH,
+        '--crate-dir',
+        dir,
+        ...extra,
+      ],
+      { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+    );
+  const headJson = () =>
+    spawnSync('git', ['show', `HEAD:${MONOLITH_PATH}`], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    }).stdout.split('\n');
+
+  it('emits line-free records and an exit status from the CLI in --json mode', () => {
+    const lines = headJson();
+    const dirs = [];
+    try {
+      const clean = cliCrate(lines);
+      dirs.push(clean);
+      // Pin the loader against the file on disk: comparing it with itself
+      // would stay green if the default root broke and both sides returned [].
+      const shipped = JSON.parse(
+        fs.readFileSync(
+          path.join(repoRoot, 'scripts/session-scan-split-audit.allow.json'),
+          'utf8',
+        ),
+      );
+      expect(shipped.length).toBeGreaterThan(0);
+      expect(loadAllow()).toEqual(shipped);
+
+      const ok = spawnCli(clean, ['--json']);
+      expect(ok.status).toBe(0);
+      expect(JSON.parse(ok.stdout)).toEqual({
+        findings: [],
+        used: [],
+        unused: shipped,
+      });
+
+      const i = lines.findIndex((l) => l.trim().startsWith('///'));
+      expect(i).toBeGreaterThan(-1);
+      const drifted = cliCrate(lines.filter((_, k) => k !== i));
+      dirs.push(drifted);
+      const bad = spawnCli(drifted, ['--json']);
+      expect(bad.status).toBe(1);
+      const report = JSON.parse(bad.stdout);
+      // One lost doc line: the multiset deficit and the item's stack drift.
+      expect(report.findings).toHaveLength(2);
+      const payload = {
+        'line-multiset': ['missing'],
+        'attribute-stack': ['stack'],
+        'fn-body': ['body'],
+        'import-name': [],
+        order: [],
+      };
+      for (const r of report.findings)
+        expect(Object.keys(r).sort()).toEqual(
+          ['file', 'key', 'kind', ...payload[r.kind]].sort(),
+        );
+      expect(report.findings).toContainEqual({
+        kind: 'line-multiset',
+        key: lines[i].trim(),
+        file: null,
+        missing: 1,
+      });
+      // `file` is the only module discriminator the two-checkout comparison
+      // has, so it must survive as the bare basename, not become null.
+      expect(
+        report.findings.some(
+          (r) => r.kind === 'attribute-stack' && r.file === 'json.rs',
+        ),
+      ).toBe(true);
+    } finally {
+      for (const d of dirs) fs.rmSync(d, { recursive: true, force: true });
+    }
+  });
+
+  it('reports which exemptions applied and warns about the ones that did not', () => {
+    // Exercise runCli against a real one-commit git repo with its own allow
+    // file so --monolith loads exemptions, applies exactly one, and warns on
+    // the rest without depending on outer-repo git history depth.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'split-audit-repo-'));
+    const gitEnv = {
+      ...process.env,
+      GIT_CONFIG_SYSTEM: '/dev/null',
+      GIT_CONFIG_GLOBAL: '/dev/null',
+    };
+    const git = (args) => {
+      const r = spawnSync('git', args, {
+        cwd: root,
+        env: gitEnv,
+        encoding: 'utf8',
+      });
+      if (r.status !== 0) throw new Error(`git ${args.join(' ')}: ${r.stderr}`);
+    };
+    try {
+      const applied = {
+        kind: 'line',
+        key: '// Stale section note.',
+        reason: 'deliberate rewrite',
+      };
+      const unused = {
+        kind: 'line',
+        key: '// Never matched.',
+        reason: 'unused control',
+      };
+      fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
+      fs.mkdirSync(path.join(root, 'crate/src'), { recursive: true });
+      fs.writeFileSync(
+        path.join(root, 'scripts/session-scan-split-audit.allow.json'),
+        JSON.stringify([applied, unused]),
+      );
+      fs.writeFileSync(
+        path.join(root, 'mono.rs'),
+        ['// Stale section note.', 'fn ok() -> usize {', '    1', '}'].join(
+          '\n',
+        ),
+      );
+      fs.writeFileSync(
+        path.join(root, 'crate/src/json.rs'),
+        ['pub(crate) fn ok() -> usize {', '    1', '}'].join('\n'),
+      );
+      git(['init', '-q']);
+      git(['add', 'mono.rs']);
+      git([
+        '-c',
+        'user.name=test',
+        '-c',
+        'user.email=test@example.com',
+        '-c',
+        'commit.gpgsign=false',
+        'commit',
+        '-q',
+        '-m',
+        'monolith',
+      ]);
+
+      const args = [
+        '--monolith',
+        'HEAD',
+        '--monolith-path',
+        'mono.rs',
+        '--crate-dir',
+        path.join(root, 'crate'),
+      ];
+      const jsonOut = [];
+      const jsonErr = [];
+      const jsonCode = runCli([...args, '--json'], {
+        root,
+        stdout: (s) => jsonOut.push(s),
+        stderr: (s) => jsonErr.push(s),
+      });
+      expect(jsonCode).toBe(0);
+      expect(JSON.parse(jsonOut.join('\n'))).toEqual({
+        findings: [],
+        used: [applied],
+        unused: [unused],
+      });
+
+      const humanOut = [];
+      const humanErr = [];
+      const humanCode = runCli(args, {
+        root,
+        stdout: (s) => humanOut.push(s),
+        stderr: (s) => humanErr.push(s),
+      });
+      expect(humanCode).toBe(0);
+      expect(humanOut.join('\n')).toContain('1 reasoned exemption(s) applied');
+      expect(humanErr.join('\n')).toContain('unused allow entry');
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('does not apply monolith exemptions during a --monolith-dir reverse run', () => {
+    // The shipped allow file excuses post-split rewrites against the pre-split
+    // monolith (including fn parse_key). A reverse crate-to-crate run must NOT
+    // load it, otherwise an upstream attribute added to fn parse_key that a
+    // merge drops would be silently waived.
+    const lines = headJson();
+    const keyIdx = lines.findIndex((l) =>
+      l.includes('pub(crate) fn parse_key(&mut self)'),
+    );
+    expect(keyIdx).toBeGreaterThan(-1);
+    const baseline = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-rev-base-'),
+    );
+    const crate = cliCrate([
+      ...lines,
+      '#[inline]',
+      'fn unrelated_branch_helper() {}',
+    ]);
+    const cleanCrate = cliCrate(lines);
+    const script = path.join(repoRoot, 'scripts/session-scan-split-audit.mjs');
+    const opts = {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      maxBuffer: 64 * 1024 * 1024,
+    };
+    try {
+      const upstreamWithInline = [
+        ...lines.slice(0, keyIdx),
+        '    #[inline]',
+        ...lines.slice(keyIdx),
+      ];
+      fs.writeFileSync(
+        path.join(baseline, 'json.rs'),
+        upstreamWithInline.join('\n'),
+      );
+      const bad = spawnSync(
+        process.execPath,
+        [script, '--monolith-dir', baseline, '--crate-dir', crate, '--json'],
+        opts,
+      );
+      expect(bad.status).toBe(1);
+      const report = JSON.parse(bad.stdout);
+      expect(report.used).toEqual([]);
+      expect(report.unused).toEqual([]);
+      expect(
+        report.findings.some(
+          (r) =>
+            r.kind === 'attribute-stack' &&
+            r.key === 'fn parse_key' &&
+            r.file === 'json.rs',
+        ),
+      ).toBe(true);
+
+      // Identical crate-to-crate reverse run is clean with zero unused noise.
+      fs.writeFileSync(path.join(baseline, 'json.rs'), lines.join('\n'));
+      const ok = spawnSync(
+        process.execPath,
+        [script, '--monolith-dir', baseline, '--crate-dir', cleanCrate],
+        opts,
+      );
+      expect(ok.status).toBe(0);
+      expect(ok.stderr).not.toContain('unused allow entry');
+    } finally {
+      fs.rmSync(baseline, { recursive: true, force: true });
+      fs.rmSync(crate, { recursive: true, force: true });
+      fs.rmSync(cleanCrate, { recursive: true, force: true });
+    }
+  });
+
+  it('fails closed when --monolith-dir or --crate-dir/src has no .rs files', () => {
+    const script = path.join(repoRoot, 'scripts/session-scan-split-audit.mjs');
+    const opts = { cwd: repoRoot, encoding: 'utf8' };
+    const emptyBase = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-empty-base-'),
+    );
+    const emptyCrate = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-empty-crate-'),
+    );
+    fs.mkdirSync(path.join(emptyCrate, 'src'));
+    const fCrate = cliCrate(headJson());
+    try {
+      // Empty baseline against a foundation-only crate would exit 0 without
+      // a fail-closed check because `order` skips foundation modules.
+      const r1 = spawnSync(
+        process.execPath,
+        [script, '--monolith-dir', emptyBase, '--crate-dir', fCrate, '--json'],
+        opts,
+      );
+      expect(r1.status).not.toBe(0);
+      expect(r1.stderr).toContain('no .rs files found');
+
+      // A directory with no .rs at any depth fails closed with the src hint.
+      const r2 = spawnSync(
+        process.execPath,
+        [script, '--monolith-dir', emptyCrate, '--crate-dir', emptyCrate],
+        opts,
+      );
+      expect(r2.status).not.toBe(0);
+      expect(r2.stderr).toContain("pass the crate's src/ directory");
+
+      const r3 = spawnSync(
+        process.execPath,
+        [
+          script,
+          '--monolith',
+          'HEAD',
+          '--monolith-path',
+          MONOLITH_PATH,
+          '--crate-dir',
+          emptyCrate,
+        ],
+        opts,
+      );
+      expect(r3.status).not.toBe(0);
+      expect(r3.stderr).toContain('no .rs files found');
+    } finally {
+      fs.rmSync(emptyBase, { recursive: true, force: true });
+      fs.rmSync(emptyCrate, { recursive: true, force: true });
+      fs.rmSync(fCrate, { recursive: true, force: true });
+    }
+  });
+
+  it('reads .rs files recursively, so a nested baseline item cannot disappear', () => {
+    // R5-1: a baseline src/sub/extra.rs declaring an item the crate lacks must
+    // be compared, not silently skipped. Top-level keys stay bare filenames so
+    // the shipped allow file keeps matching `"file": "json.rs"`.
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'split-audit-nested-'));
+    const base = path.join(root, 'baseline');
+    const crate = path.join(root, 'crate');
+    fs.mkdirSync(path.join(base, 'sub'), { recursive: true });
+    fs.mkdirSync(path.join(crate, 'src'), { recursive: true });
+    const shared = ['fn baseline_only() -> usize {', '    1', '}'];
+    const extra = [
+      '/// Upstream only.',
+      'fn upstream_only() -> usize {',
+      '    2',
+      '}',
+    ];
+    fs.writeFileSync(path.join(base, 'a.rs'), shared.join('\n'));
+    fs.writeFileSync(path.join(base, 'sub', 'extra.rs'), extra.join('\n'));
+    fs.writeFileSync(path.join(crate, 'src', 'a.rs'), shared.join('\n'));
+    try {
+      const res = spawnSync(
+        process.execPath,
+        [
+          path.join(repoRoot, 'scripts/session-scan-split-audit.mjs'),
+          '--monolith-dir',
+          base,
+          '--crate-dir',
+          crate,
+          '--json',
+        ],
+        { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
+      );
+      expect(res.status).toBe(1);
+      const report = JSON.parse(res.stdout);
+      expect(report.findings.length).toBeGreaterThan(0);
+      expect(report.findings.some((r) => r.key === 'upstream_only')).toBe(true);
+      expect(
+        report.findings.some(
+          (r) => r.kind === 'attribute-stack' && r.key === 'fn upstream_only',
+        ),
+      ).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a tautological --monolith-dir pointing at the crate under test', () => {
+    const script = path.join(repoRoot, 'scripts/session-scan-split-audit.mjs');
+    const opts = { cwd: repoRoot, encoding: 'utf8' };
+    const lines = headJson();
+    const crate = cliCrate(lines);
+    const otherCopy = cliCrate(lines);
+    const symParent = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'split-audit-sym-'),
+    );
+    const sym = path.join(symParent, 'src-link');
+    fs.symlinkSync(path.join(crate, 'src'), sym);
+    try {
+      const direct = spawnSync(
+        process.execPath,
+        [
+          script,
+          '--monolith-dir',
+          path.join(crate, 'src'),
+          '--crate-dir',
+          crate,
+          '--json',
+        ],
+        opts,
+      );
+      expect(direct.status).not.toBe(0);
+      expect(direct.stderr).toContain('resolves to the crate under test');
+
+      const viaSymlink = spawnSync(
+        process.execPath,
+        [script, '--monolith-dir', sym, '--crate-dir', crate, '--json'],
+        opts,
+      );
+      expect(viaSymlink.status).not.toBe(0);
+      expect(viaSymlink.stderr).toContain('resolves to the crate under test');
+
+      // An independent directory with byte-identical contents is a genuine
+      // clean reverse run and must still exit 0.
+      const genuine = spawnSync(
+        process.execPath,
+        [
+          script,
+          '--monolith-dir',
+          path.join(otherCopy, 'src'),
+          '--crate-dir',
+          crate,
+          '--json',
+        ],
+        opts,
+      );
+      expect(genuine.status).toBe(0);
+      expect(JSON.parse(genuine.stdout)).toEqual({
+        findings: [],
+        used: [],
+        unused: [],
+      });
+    } finally {
+      fs.rmSync(crate, { recursive: true, force: true });
+      fs.rmSync(otherCopy, { recursive: true, force: true });
+      fs.rmSync(symParent, { recursive: true, force: true });
+    }
+  });
+
+  it('requires exactly one baseline and rejects missing or flag-shaped values', () => {
+    const script = path.join(repoRoot, 'scripts/session-scan-split-audit.mjs');
+    const opts = { cwd: repoRoot, encoding: 'utf8' };
+    const none = spawnSync(process.execPath, [script], opts);
+    expect(none.status).not.toBe(0);
+    expect(none.stderr).toContain('--monolith <git-rev> or --monolith-dir');
+    const both = spawnSync(
+      process.execPath,
+      [script, '--monolith', 'HEAD', '--monolith-dir', os.tmpdir()],
+      opts,
+    );
+    expect(both.status).not.toBe(0);
+    expect(both.stderr).toContain('mutually exclusive');
+    for (const [argv, flag] of [
+      [['--monolith', '--json'], '--monolith'],
+      [['--monolith', '-p'], '--monolith'],
+      [['--monolith-dir'], '--monolith-dir'],
+      [['--monolith-dir', '--json'], '--monolith-dir'],
+      [['--crate-dir', '--json'], '--crate-dir'],
+      [['--monolith-path', '--json'], '--monolith-path'],
+    ]) {
+      const res = spawnSync(process.execPath, [script, ...argv], opts);
+      expect(res.status).not.toBe(0);
+      expect(res.stderr).toContain(`${flag} requires a value`);
+    }
+  });
+
+  it('prints every finding, not a truncated prefix', () => {
+    const lines = headJson();
+    expect(lines.length).toBeGreaterThan(400);
+    const dir = cliCrate(lines.filter((_, k) => k < 100 || k >= 300));
+    try {
+      const res = spawnCli(dir);
+      expect(res.status).toBe(1);
+      const err = res.stderr.split('\n');
+      const total = Number(
+        err[0].match(/^session-scan split audit: (\d+) difference\(s\)$/)?.[1],
+      );
+      expect(total).toBeGreaterThan(40);
+      const printed = err.filter(
+        (l) => l.startsWith('  ') && !l.includes('unused allow entry'),
+      );
+      expect(printed).toHaveLength(total);
+      // The same fixture through --json: a cap before serialization would
+      // otherwise be invisible, since the text path is a separate branch.
+      const json = spawnCli(dir, ['--json']);
+      expect(json.status).toBe(1);
+      expect(JSON.parse(json.stdout).findings).toHaveLength(total);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});
