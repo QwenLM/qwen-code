@@ -34,7 +34,7 @@
 - **优雅停止（`stop(): Promise<void>`）：**
   - 幂等可重入；将 `stopped = true`、清除已武装的定时器、触发内部 `AbortController.abort()`，并给首轮延迟探测与正在运行的 pass 最多 250ms（与同类调度器一致）的停止宽限来落定。若协作式文件 I/O 超过该宽限仍在执行，则记录警告并继续关停，不声称底层 I/O 已被取消；竞速失败的定时器会被清理或 `.unref()`，不会产生未处理拒绝。
   - `cleanupOldFileHistoryBackups`、`cleanupOldDebugLogs`、`cleanupEmptyProjectDirs`、`cleanupOldSubagentTranscripts` 与 `cleanupOldOpenAILogs` 在批次间检查 `AbortSignal`；被中止的任务向 `runThrottledOnce` 返回 `false`，避免在未完成清扫时提前写入 24 小时节流标记，包括停止宽限先耗尽的情况。
-  - 每个 `CleanupResult` 都带 `completed`。根目录因非 `ENOENT` 原因（`EACCES`、`EMFILE`、`ENOTDIR`）不可读时返回 `completed: false`，而不是「空成功」；daemon pass 与交互式 scheduler 中的 file-history、debug 日志、subagent 三类任务据此返回 `false`，使持续性权限错误在下一轮重试，而不是让该类清扫被饿死一整天。根目录不存在（`ENOENT`）视为已完成的空操作。
+  - 每个 `CleanupResult` 都带 `completed`。根目录因非 `ENOENT` 原因（`EACCES`、`EMFILE`、`ENOTDIR`）不可读时返回 `completed: false`，而不是「空成功」；daemon pass 与交互式 scheduler 中的 file-history、debug 日志、subagent 三类任务据此返回 `false`，使持续性权限错误在下一轮重试，而不是让该类清扫被饿死一整天。根目录不存在（`ENOENT`）视为已完成的空操作。非交互 OpenAI 日志 worker 对 `incomplete` 结果按失败重试间隔重新排程；该 job 在进程生命周期内始终注册，若没有这个定时器，一次 incomplete 就会让 OpenAI 日志清理永久退休。
 - **生命周期挂载：**
   - `packages/cli/src/serve/run-qwen-serve.ts` 在 `loadServeRuntimeModules()` 中通过动态 `import()` 加载 `daemon-housekeeping.ts`（守住 `fast-path.test.ts` 验证的 serve fast-path 静态导入边界）。
   - 在 `opts.profile !== 'hosted-harness'` 时调用 `attachServeDaemonHousekeeping` 启动控制器、向 `serveAppLifecycle.addAppDrain(() => controller.stop())` 注册优雅停止钩子，并把 `stopDaemonHousekeeping` 挂到 `app.locals`，确保创建 app 后启动失败走 `disposeRuntimeAppResources` 时也能立即停机零泄漏。
@@ -97,7 +97,7 @@
   - 仅关闭内存活跃会话，**保留磁盘 `.jsonl` 转录**，后续可随时通过 `loadSession` / `resumeSession` 恢复。
   - 若首条候选因存在子进程后台任务拒绝关闭或关闭失败，将其加入 `attemptedIds` 并顺延尝试下一条最旧合格候选。
   - 一旦有 1 条会话关闭且占用槽位降到 `maxSessions` 以下即立即停止（每次准入至多关闭 1 条）；若无合格候选可释放槽位，仍按原契约抛出 `SessionLimitExceededError(maxSessions)`（HTTP 503）。
-- **detached-retention 回收位于准入之后、LRU 之前：** 末位客户端 detach 后被 `sessionPromptSettledCloseGraceMs` 保留的会话对 LRU 选择器不可见（宽限持有使其不合格），但在触顶时可被回收。因此 `acquireSlotWithEviction` 在 `reclaimDetachedForCapacity` **之前**先调用 `beforeEvict`（调用方的惰性新会话准入），使过载、排空或总量超限拒绝时所有 detached-retained 会话保持存活。回收按 settle 时间最旧优先，跳过被排除的源会话与任何带本地空闲驱逐阻断项的会话，并在 `usedSlots < maxSessions` 时立即停止。
+- **detached-retention 回收先于 LRU，准入挂在首次关闭上：** 末位客户端 detach 后被 `sessionPromptSettledCloseGraceMs` 保留的会话对 LRU 选择器不可见（宽限持有使其不合格），但在触顶时可被回收。`acquireSlotWithEviction` 把调用方的惰性新会话准入（`beforeEvict`）作为 `beforeFirstClose` 传入 `reclaimDetachedForCapacity`，由 `reclaimDetachedRetainedSessions` 在第一次破坏性 `closeEntry` 之前立即调用。因此过载、排空或总量超限拒绝时所有 detached-retained 会话保持存活；而本轮无可关闭会话时根本不会申请准入，从而守住 execution-engines 的准入计数契约。回收按 settle 时间最旧优先，跳过被排除的源会话与任何带本地空闲驱逐阻断项的会话，并在 `usedSlots < maxSessions` 时立即停止。
 
 ### 4.3 并发控制与准入计数一致性
 

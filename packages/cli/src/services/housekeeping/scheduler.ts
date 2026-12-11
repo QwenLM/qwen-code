@@ -253,6 +253,11 @@ async function drainNonInteractiveQueue(): Promise<void> {
           scheduleNonInteractiveJob(job, NON_INTERACTIVE_LOCK_RETRY_MS);
           break;
         case 'incomplete':
+          // The job stays in nonInteractiveJobs, so the start-side guard never
+          // recreates it: without a retry timer an incomplete sweep (abort,
+          // unreadable or vanished confinement root) would stop OpenAI log
+          // cleanup for the rest of this process's lifetime.
+          scheduleNonInteractiveJob(job, NON_INTERACTIVE_FAILURE_RETRY_MS);
           break;
         default:
           break;
