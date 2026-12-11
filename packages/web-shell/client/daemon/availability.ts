@@ -215,15 +215,18 @@ export class DaemonAvailability implements ServiceAvailabilityController {
         const request = input instanceof Request ? input : undefined;
         const method = init?.method ?? request?.method ?? 'GET';
         const [path] = (request?.url ?? String(input)).split(/[?#]/, 1);
-        const inputHistoryRead =
-          method.toUpperCase() === 'GET' &&
+        const normalizedMethod = method.toUpperCase();
+        const inputHistoryBestEffort =
+          (normalizedMethod === 'GET' ||
+            normalizedMethod === 'PATCH' ||
+            normalizedMethod === 'DELETE') &&
           /\/(?:workspace|workspaces\/[^/]+)\/input-history\/?$/.test(path);
-        // A best-effort history read needs a health check before pausing session actions.
+        // Best-effort history sync/pin/delete needs a health check before pausing session actions.
         this.reportFailure(
           error,
           init?.signal ?? undefined,
           generation,
-          inputHistoryRead ? 'consumer' : 'fetch',
+          inputHistoryBestEffort ? 'consumer' : 'fetch',
         );
         throw error;
       }

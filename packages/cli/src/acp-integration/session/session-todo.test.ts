@@ -1446,6 +1446,8 @@ describe('Session', () => {
         },
       ],
     ])('fails closed when watched drain %s', async (_label, response) => {
+      // The shared loop's Guard asks the host's claim, not a watched drain.
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       queuePendingTodoThenNaturalStops();
@@ -5401,6 +5403,9 @@ describe('Session', () => {
     });
 
     it('preserves an external Stop hook tool result when nested Guard validation defers', async () => {
+      // The shared loop runs no watched drains, so the sixth drain that brings
+      // in the background work never comes.
+      pinLegacyLoop();
       rebuildSessionWithGuard();
       installPendingTodoTool();
       const todoTool = mockToolRegistry.getTool(core.ToolNames.TODO_WRITE);
