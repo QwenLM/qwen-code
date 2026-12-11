@@ -2826,6 +2826,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrBehindBase': '分支落後於目標分支',
   'sidebar.sessionPrMergeBlocked': '受合併規則阻擋',
   'sidebar.sessionPrApproved': '已核准',
+  'sidebar.sessionPrApprovedCount': (v) => `已核准（${v?.count ?? 0}）`,
+  'sidebar.sessionPrApprovedMore': (v) => `另有 ${v?.count ?? 0} 人`,
   'sidebar.sessionPrChangesRequested': '需要修改',
   'sidebar.sessionPrReviewRequired': '待審核',
   'sidebar.sessionPrNewComment': '有新留言',
