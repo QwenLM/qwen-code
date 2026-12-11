@@ -186,3 +186,132 @@ Extract disposable ignored path classification into `packages/core/src/services/
 3. **Regression and repository gates:**
    - All existing retention, scheduler, restore, orphan-cleanup, custom-root, workspace-service, and session-archive test suites remain green without weakening any existing safety test.
    - `npm run build && npm run typecheck`, ESLint, Prettier, and `node scripts/ts-file-size-ratchet.mjs` (0 violations on all touched/added files) pass cleanly.
+
+## 6. Post-merge Regression Hardening
+
+The follow-up to merged `#19834` closes the additional pruning, recovery, and
+anchor-lifecycle boundaries without changing the retention configuration or the
+snapshot formats:
+
+1. **Pruning accounting:** `freedBytes` reports actual successful unlinks, while
+   the capacity calculation also charges files that already disappeared with
+   `ENOENT`. A partially failed group can retain an anchor; only a group whose
+   files are all gone may be considered for unanchoring. A 500-byte cap over two
+   400-byte groups with an injected disappearance must preserve the later
+   referenced-active pair, rather than treating it as excess.
+2. **Legacy verification:** A surviving original checkout may match an older v3
+   archive whose recorded empty ancestors are now suppressed disposable
+   directories. The exception is restricted to those observed suppressed
+   directories; other empty-directory drift, extra files, non-regular entries,
+   and protected case variants still fail closed. A fresh detached restore
+   remains a positive control.
+3. **Deletion and anchors:** After the session record removal and cleanup,
+   retain a detached anchor only while a core-parsed regular active/archive
+   snapshot file still exists or the scan cannot establish that all artifacts
+   are gone. The delete operation removes available snapshot files even when
+   ownership is rejected; that rejection alone must not pin an otherwise
+   orphaned ref forever. A real rescue pair or an unreadable snapshot directory
+   still preserves its anchor. On the cleanup-plan path, only the explicit
+   runtime supplies the workspace context whose existing preclassification
+   already bounds `originalCwd` and permits unanchoring. If runtime is omitted,
+   this branch does not infer repository identity from sidecar coordinates and
+   does not un-anchor; it does not add a second repository-identity rule. An
+   owned clean deletion with a supplied runtime can still release its anchor.
+   The absent/corrupt-sidecar fast paths retain their prior behavior and are
+   not broadly declared fixed here.
+4. **Scheduler and indexing contracts:** Keep registration bursts coalesced,
+   discover a workspace registered mid-discovery in a fresh pass without first
+   sweeping it against stale scopes, and clear the scope-log signature while all
+   registrations are disabled so re-enabling emits one new observation. The
+   sidecar index must still be used when the archive directory does not exist.
+5. **Measured follow-up evidence:** The independent 500-byte race probe changed
+   from deleting the referenced-active pair before the fix to preserving it and
+   reporting 200 actual freed bytes, while the no-injection control remained at
+   400 bytes. Legacy surviving-original and fresh-restore verification both pass
+   after the fix. Real bare-repository probes independently cover unknown/null
+   repository identity, and a same-repository missing-marker case isolates
+   ownership rejection with mutation witnesses. A real two-workspace daemon also
+   demonstrates aggressive-GC
+   recovery (`load` 409 followed by restore 200), byte-identical dirty content,
+   a 74-byte clean archive containing only `./`, zero snapshot files after
+   explicit deletion, conservative preservation after failed ownership checks,
+   clean owned unanchoring, and one shared scope-log line. Direct platform
+   validation is Linux-only; no Windows/macOS behavior change is claimed.
+6. **Review-driven anchor reclamation corrections:** The further review
+   distinguishes consumerless refs from anchors needed by actual rescue files.
+   A real archived record, orphan base and cleanup-generated pair verify that
+   ownership rejection followed by deletion of both snapshot files releases
+   the anchor. A second real-capture case throws after anchoring and confirms
+   that the surviving artifact still preserves its ref. A separate
+   directory-read fault confirms that unknown snapshot state cannot justify
+   unanchoring. The optional runtime-less repository-probe branch was later
+   removed; missing runtime now conservatively withholds a cleanup-plan
+   unanchor. Explicit runtime cwd still has its actual-unanchor assertion with
+   post-cleanup probe checks, using its original preclassification containment.
+   At the first hardening head (`94a2c415`), the two focused suites passed
+   178/178, including the eight anchor lifecycle cases; all seven scheduler
+   cases also passed.
+   Its GC and byte-level restore assertions remain intact, while final explicit
+   deletion now requires the second rescue pair and ref to disappear together.
+   The old keep-on-ownership-failure branch fails both real-file scenarios.
+   All six targeted reversions of this correction are also killed. The file-read fault is explicitly test injection, not
+   a claim of mock-free daemon verification. Previously disclosed legacy
+   fallback paths and non-Linux platforms are not broadly declared fixed.
+7. **Review-round consolidation of snapshot attribution and caller scope:** The
+   surviving-artifact scan now uses core `isWorktreeSnapshotFileForSessionSync`,
+   so CLI and pruning share the same basename parsing and regular-file checks.
+   A misleading `<sessionId>.notes.worktree-snapshot.json` regular file and a
+   directory named like a snapshot archive remain on disk but cannot pin a
+   consumerless ref. Core's focused fixture checks exact session matches,
+   malformed stems, missing files, directories, and non-ENOENT error propagation.
+   A real archived capture creates its pair under `chats/archive`; the injected
+   post-capture failure then preserves both that pair and the real orphan ref,
+   rather than only an unanchor spy. The genuine ownership-rejection check now
+   observes that the ownership verdict is actually false, not just the mocked
+   coordinates. The optional repository-probe code is gone instead of becoming
+   a competing identity rule. Omitted runtime cannot authorize a cleanup-plan
+   unanchor; the shipped explicit-runtime callers retain their existing
+   preclassification containment checks. Previously disclosed fast paths for
+   absent or corrupt sidecars remain a distinct legacy concern, not a false
+   guarantee covered by this revision. Targeted CLI suites pass **188/188**
+   (170 session-archive tests, 11 anchor-lifecycle tests and seven scheduler
+   tests), while the two full core snapshot suites pass **105/105**. The real production daemon restores byte-identical work after aggressive GC, releases the archived orphan anchor after its pair is deleted, and releases the owned clean ref while both misleading artifacts remain on disk. Dropping
+   the archived scan, restoring prefix/suffix matching, and dropping the
+   explicit-runtime requirement each produce the intended real assertion
+   failures. Full build, bundle and root typecheck including integration pass.
+8. **Legacy archive retention, diagnostics and bounded deletion cost:** The
+   pruning grammar still recognizes only its numeric generation stems, but the
+   recovery selector also accepts valid nonnumeric stems such as `older`.
+   Before deleting the session anchor, inspect both active and archived
+   directories asynchronously. Keep the ref for a recognized regular snapshot
+   member, an actual regular archive that cannot be dismissed as meaningless
+   metadata, or unknown snapshot state. A lone misleading notes JSON file and
+   snapshot-shaped directories or symlinks do not by themselves pin the ref;
+   this is not a claim that prefix matching alone proves recoverability.
+   Unknown directory state now records the session, bounded sanitized
+   directory and error through the existing preserve channel with an explicit
+   snapshot-anchor subject. Their independently bounded fields stop either
+   one from erasing the other inside the generic reason limit. On a formed
+   cleanup plan, omitted runtime also logs
+   the runtime-unavailable reason for keeping that ref there. Existing
+   checkout-preservation logs stay unchanged; no unbounded path logging or
+   broadened global log limit is required. A real pre-existing legacy pair is selectable before deletion and
+   remains selectable and byte-restorable after aggressive Git GC; deleting
+   this new preservation check causes the previous real-ref failure instead
+   of testing only a mock invocation.
+
+   The new post-cleanup scan prefilters entries by the exact session prefix and
+   performs directory and archive I/O asynchronously. Its clean-delete
+   regression observes no additional synchronous `readdirSync` after cleanup.
+   The existing core sidecar deletion still performs its own synchronous
+   directory reads; they are not silently claimed away, nor is a stale
+   pre-capture cache used as proof that cleanup generated no new archive.
+   Ordinary archive membership and symlink rejection have independent real
+   filesystem witnesses. The focused CLI suites pass **189/189** and the core
+   snapshot suites pass **106/106**, including a direct real-ref failure
+   before the legacy preservation check. The preservation test creates the
+   pair with the real capture API before deletion and verifies tracked edits,
+   a tracked deletion, and binary untracked content after aggressive GC.
+   The directory-read fault is explicitly injected at the asynchronous fs
+   layer, not described as an operating-system permission failure. Platform
+   execution is Linux only; the filesystem symlink test skips Windows.
