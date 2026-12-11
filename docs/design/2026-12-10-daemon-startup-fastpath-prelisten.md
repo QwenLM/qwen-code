@@ -198,7 +198,7 @@ serve` launches that matched the fast path never enabled Node's compile
   `run-qwen-serve.ts` (ceiling 12,343) and `server.ts` (ceiling 5,001) are
   pinned, and ceilings only ever go down. At the first reviewed head they
   measured 12,343 (at the pin, zero headroom) and 4,992 lines; after round 2
-  they measure 12,335 and 4,992.
+  and the merge of `origin/main` they measure 12,321 and 4,988.
 - **Fast-path bundle closure check (`scripts/check-serve-fast-path-bundle.js`):**
   `deferred-channel-webhook-auth.ts` statically imports only lightweight modules
   (`node:crypto`, `@qwen-code/channel-base`, `stdioHelpers.js`) and loads
@@ -318,13 +318,19 @@ document, and six close coverage gaps that let a regression pass green.
 `run-qwen-serve.ts` sat exactly at its 12,343 pin, so the webhook fix had no
 room. The three host probes and their per-run cache moved into
 `serve/host-capabilities.ts` (`createHostCapabilitiesProbe()`), which keeps the
-same static closure — both probe modules were already in it. The file is now
-12,335 lines, 8 below the pin; `server.ts` stays at 4,992.
+same static closure — both probe modules were already in it. That bought 8
+lines back; after merging `origin/main` the file measures 12,321 lines (22 below
+the pin) and `server.ts` 4,988.
 
 **Coverage**
 
 - The pre-listen import guard runs for both a single workspace and repeated
-  `--workspace`, so the multi-workspace pre-listen branches are pinned too.
+  `--workspace`, and a third case pins a branch only repeated `--workspace` can
+  reach: the registration-count guard must reject before `listen()` without
+  loading the runtime graph. The guard deliberately issues no HTTP request other
+  than `/health` — answering `/capabilities` starts lazy settings/core imports
+  whose in-flight promises land in the _next_ case's mock registry and would be
+  misattributed to it.
 - The compile-cache test covers the `default` route, an explicit
   `NODE_COMPILE_CACHE`, and a non-`ENABLED` status, and skips visibly on Node
   22.0.x where `module.enableCompileCache` does not exist yet.

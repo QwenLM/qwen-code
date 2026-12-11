@@ -3979,4 +3979,69 @@ describe('serve fast path environment bootstrap', () => {
       }
     },
   );
+
+  // A branch only repeated --workspace can reach: the registration-capacity
+  // guard rejects before listen, and must do so without the runtime graph.
+  it('rejects two workspaces over the registration limit before listen without loading the runtime graph', async () => {
+    const qwenHome = useTempQwenHome();
+    tempWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-prelisten-cap-')),
+    );
+    const secondaryWorkspace = realpathSync(
+      mkdtempSync(join(os.tmpdir(), 'qws-fast-path-prelisten-cap-second-')),
+    );
+    const previousExitCode = process.exitCode;
+    const loadedForbidden: string[] = [];
+    const forbiddenModules = [
+      '@qwen-code/qwen-code-core',
+      '../config/settings.js',
+      './server.js',
+      '../commands/channel/runtime.js',
+    ] as const;
+
+    vi.resetModules();
+    for (const specifier of forbiddenModules) {
+      vi.doMock(specifier, () => {
+        loadedForbidden.push(specifier);
+        throw new Error(
+          `Forbidden pre-listen module imported before listen(): ${specifier}`,
+        );
+      });
+    }
+
+    try {
+      const { runQwenServe: freshRunQwenServe } = await import(
+        './run-qwen-serve.js'
+      );
+      await expect(
+        freshRunQwenServe(
+          {
+            port: 0,
+            hostname: '127.0.0.1',
+            mode: 'http-bridge',
+            workspace: [tempWorkspace, secondaryWorkspace],
+            maxRegisteredWorkspaces: 1,
+            maxSessions: 1,
+            serveWebShell: false,
+          },
+          {
+            bootSettings: {},
+            daemonLogBaseDir: join(qwenHome, 'debug'),
+            installSignalHandlers: false,
+            resolveOnListen: true,
+            deferRuntimeUntilFirstHealth: true,
+            runtimeStartupTimeoutMs: 0,
+          },
+        ),
+      ).rejects.toThrow(/At most 1 --workspace values may be registered/);
+      expect(loadedForbidden).toEqual([]);
+    } finally {
+      for (const specifier of forbiddenModules) {
+        vi.doUnmock(specifier);
+      }
+      vi.resetModules();
+      process.exitCode = previousExitCode;
+      rmSync(secondaryWorkspace, { recursive: true, force: true });
+    }
+  });
 });

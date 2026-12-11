@@ -669,10 +669,13 @@ export async function runCliEntry(
     // compiling every loaded chunk on each start without it. Publishing the
     // directory also lets the ACP/tool children they spawn reuse the cache.
     const { default: nodeModule } = await import('node:module');
-    const { enableCompileCacheForEntry } = await import(
+    const { publishEntryCompileCache } = await import(
       './config/compile-cache.js'
     );
-    enableCompileCacheForEntry(nodeModule);
+    publishEntryCompileCache(
+      nodeModule.enableCompileCache?.(),
+      nodeModule.constants?.compileCacheStatus?.ENABLED,
+    );
   }
 
   if (route === 'serve') {

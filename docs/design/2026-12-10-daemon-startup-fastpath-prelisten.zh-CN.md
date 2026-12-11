@@ -73,7 +73,7 @@
 
 ## 约束与风险
 
-- **TS 文件行数棘轮（`scripts/ts-file-size-ratchet.json`）：** `run-qwen-serve.ts`（上限 12,343）与 `server.ts`（上限 5,001）均受棘轮约束，且上限只降不升。首个受审 head 实测为 12,343（等于上限、零余量）与 4,992 行；第 2 轮改动后为 12,335 与 4,992 行，全仓 0 违例。
+- **TS 文件行数棘轮（`scripts/ts-file-size-ratchet.json`）：** `run-qwen-serve.ts`（上限 12,343）与 `server.ts`（上限 5,001）均受棘轮约束，且上限只降不升。首个受审 head 实测为 12,343（等于上限、零余量）与 4,992 行；第 2 轮改动并合入 `origin/main` 后为 12,321 与 4,988 行，全仓 0 违例。
 - **快速路径 bundle 闭包守卫（`scripts/check-serve-fast-path-bundle.js`）：** `deferred-channel-webhook-auth.ts` 仅静态依赖轻量模块（`node:crypto`、`@qwen-code/channel-base`、`stdioHelpers.js`）并动态导入 `commands/channel/runtime.ts`，已在 `DEV=true npm run bundle` 下通过闭包检查。
 - **Core subpath 迁移对单测 mock 的耦合：** 将 `channel/runtime.ts` 与 `channel/pidfile.ts` 迁出 core 根 barrel 后，同步更新了 `runtime.test.ts` 与 `pidfile.test.ts` 的 subpath mock；全部 37 个 channel 测试文件（803 条用例）均已运行通过。
 
@@ -142,11 +142,11 @@
 
 **棘轮余量**
 
-`run-qwen-serve.ts` 恰好停在 12,343 上限，webhook 修复无处可加。三项宿主探测及其单次运行缓存已移入 `serve/host-capabilities.ts`（`createHostCapabilitiesProbe()`），静态闭包不变——两个探测模块本来就在闭包内。该文件现为 12,335 行，低于上限 8 行；`server.ts` 维持 4,992 行。
+`run-qwen-serve.ts` 恰好停在 12,343 上限，webhook 修复无处可加。三项宿主探测及其单次运行缓存已移入 `serve/host-capabilities.ts`（`createHostCapabilitiesProbe()`），静态闭包不变——两个探测模块本来就在闭包内。这一步腾出 8 行；合入 `origin/main` 后该文件实测 12,321 行（低于上限 22 行），`server.ts` 为 4,988 行。
 
 **覆盖补齐**
 
-- 预监听导入守卫同时跑单工作区与重复 `--workspace` 两臂，多工作区预监听分支也被钉住。
+- 预监听导入守卫同时跑单工作区与重复 `--workspace` 两臂，并新增第三例钉住只有重复 `--workspace` 才能到达的分支：注册数量守卫必须在 `listen()` 之前拒绝且不加载运行时模块图。该守卫刻意只发 `/health` 一个请求——响应 `/capabilities` 会启动 settings/core 的懒加载，其在飞的 promise 会落到**下一条**用例的 mock 注册表上并被误归因。
 - 编译缓存用例覆盖 `default` 路由、显式 `NODE_COMPILE_CACHE`、以及非 `ENABLED` 状态；在尚无 `module.enableCompileCache` 的 Node 22.0.x 上显式跳过而非静默全绿。
 - webhook 鉴权补齐「响应已提交」（`headersSent`、`writableEnded`）两臂，以及 loader 失败清理后重试与单飞共享。
 - `loadChannelsFromExtensions()` 用真实的扩展声明插件、不可解析入口、非激活/无 channel 扩展、以及扩展管理器失败四种情形驱动。
