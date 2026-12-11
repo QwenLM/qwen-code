@@ -145,8 +145,13 @@ describe('waitForBranchWorktreeRecovery consumer barriers', () => {
     await vi.waitFor(() => expect(waitSpy2).toHaveBeenCalledTimes(1));
     expect(openFixture.getSessionSummary).not.toHaveBeenCalled();
     gate2.resolve();
-    await req2;
+    const openRes = await req2;
     expect(openFixture.getSessionSummary).toHaveBeenCalledWith(sessionId);
+    // Past the barrier the route reaches session lookup and reports that
+    // session's own outcome (404 here), never a barrier/generation abort.
+    expect(openRes.status).toBe(404);
+    expect(openRes.body?.code).not.toBe('workspace_runtime_unavailable');
+    expect(openRes.body?.code).not.toBe('workspace_generation_closed');
   });
 
   it('holds POST /session/:id/worktree-reset behind waitForBranchWorktreeRecovery and aborts if generation closes while waiting', async () => {
@@ -174,6 +179,22 @@ describe('waitForBranchWorktreeRecovery consumer barriers', () => {
     const res = await reqPromise;
     expect(res.status).toBe(503);
     expect(res.body?.code).toBe('workspace_runtime_unavailable');
+
+    // Open generation: the reset proceeds past the barrier into session
+    // resolution and reports that session's own outcome, not a barrier abort.
+    const gate2 = createDeferred<void>();
+    const waitSpy2 = vi.fn(() => gate2.promise);
+    const open = makeRouteFixture(waitSpy2);
+    const req2 = request(open.app)
+      .post(`/session/${sessionId}/worktree-reset`)
+      .send({})
+      .then((r) => r);
+    await vi.waitFor(() => expect(waitSpy2).toHaveBeenCalledTimes(1));
+    gate2.resolve();
+    const openRes = await req2;
+    expect(openRes.status).not.toBe(503);
+    expect(openRes.body?.code).not.toBe('workspace_runtime_unavailable');
+    expect(openRes.body?.code).not.toBe('workspace_generation_closed');
   });
 
   it('holds restoreWorktreeFromSessionSnapshot behind waitForBranchWorktreeRecovery and re-checks assertRuntimeGenerationOpen', async () => {
@@ -204,6 +225,25 @@ describe('waitForBranchWorktreeRecovery consumer barriers', () => {
       WorkspaceGenerationClosedError,
     );
     expect(assertOpen).toHaveBeenCalledTimes(1);
+
+    // Open generation: restore runs to completion past the barrier and returns
+    // its own result rather than a generation abort.
+    const gate2 = createDeferred<void>();
+    const waitSpy2 = vi.fn(() => gate2.promise);
+    const open = makeRouteFixture(waitSpy2);
+    const openAssert = vi.fn();
+    const p2 = restoreWorktreeFromSessionSnapshot({
+      runtime: open.runtime,
+      sessionId: randomUUID(),
+      archiveCoordinator: new SessionArchiveCoordinator(),
+      assertRuntimeGenerationOpen: openAssert,
+    });
+    await vi.waitFor(() => expect(waitSpy2).toHaveBeenCalledTimes(1));
+    expect(openAssert).not.toHaveBeenCalled();
+    gate2.resolve();
+    const outcome = await p2;
+    expect(openAssert).toHaveBeenCalledTimes(1);
+    expect(outcome).toBeDefined();
   });
 
   it('holds sweepWorktreeRetentionOnce behind waitForBranchWorktreeRecovery before checking canContinue', async () => {

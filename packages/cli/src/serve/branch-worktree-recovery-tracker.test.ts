@@ -181,6 +181,58 @@ describe('createBranchWorktreeRecoveryTracker', () => {
     await tracker.drainAll();
     expect(newRun).toHaveBeenCalledTimes(1);
   });
+  it('drains only the named generation when two generations share one cwd', async () => {
+    const tracker = createBranchWorktreeRecoveryTracker();
+    const guardA = createWorkspaceGenerationGuard();
+    const guardB = createWorkspaceGenerationGuard();
+    const gateA = createDeferred<void>();
+    const cwd = '/ws/shared-cwd';
+    let bRan = false;
+
+    tracker.schedule({
+      workspaceCwd: cwd,
+      generationGuard: guardA,
+      run: async () => {
+        await gateA.promise;
+      },
+    });
+    tracker.schedule({
+      workspaceCwd: cwd,
+      generationGuard: guardB,
+      run: async () => {
+        bRan = true;
+      },
+    });
+    tracker.startPending();
+
+    // Draining generation A must not cancel or wait on generation B.
+    guardA.close();
+    gateA.resolve();
+    await tracker.drainWorkspace(cwd, guardA);
+    expect(bRan).toBe(true);
+
+    // B is still tracked and settles on its own drain.
+    await tracker.drainWorkspace(cwd, guardB);
+  });
+
+  it('cancels a pending entry of the named generation without touching the sibling', async () => {
+    const tracker = createBranchWorktreeRecoveryTracker();
+    const guardA = createWorkspaceGenerationGuard();
+    const guardB = createWorkspaceGenerationGuard();
+    const cwd = '/ws/pending-shared';
+    const runA = vi.fn(async () => {});
+    const runB = vi.fn(async () => {});
+
+    tracker.schedule({ workspaceCwd: cwd, generationGuard: guardA, run: runA });
+    tracker.schedule({ workspaceCwd: cwd, generationGuard: guardB, run: runB });
+
+    await tracker.drainWorkspace(cwd, guardA);
+    tracker.startPending();
+    await tracker.drainAll();
+
+    expect(runA).not.toHaveBeenCalled();
+    expect(runB).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('runBranchWorktreeRecoveryPass', () => {
@@ -269,5 +321,46 @@ describe('runBranchWorktreeRecoveryPass', () => {
       }),
     ).rejects.toThrow(WorkspaceGenerationClosedError);
     expect(recoverSpy).not.toHaveBeenCalled();
+  });
+
+  it('binds isWorktreeOccupied to the bridge passed on each call', async () => {
+    const predicates: Array<(p: string) => boolean> = [];
+    vi.spyOn(
+      branchPreparation,
+      'recoverBranchWorktreePreparations',
+    ).mockImplementation(async (args) => {
+      predicates.push(args.isWorktreeOccupied!);
+    });
+    const mkBridge = (cwd: string) => ({
+      listWorkspaceSessions: vi.fn(() => [{ sessionId: 's' }]),
+      getSessionExecutionSnapshot: vi.fn(() => ({ effectiveCwd: cwd })),
+    });
+    const bridgeOne = mkBridge('/tmp/wt-one');
+    const bridgeTwo = mkBridge('/tmp/wt-two');
+    const runtime = {
+      workspaceId: 'ws-primary',
+      workspaceCwd: '/tmp/repo-main',
+      sessionRuntimeBaseDir: '/tmp/runtime',
+      primary: true,
+      trusted: true,
+      env: {},
+    };
+    for (const bridge of [bridgeOne, bridgeTwo]) {
+      await runBranchWorktreeRecoveryPass({
+        runtime: runtime as never,
+        bridge: bridge as never,
+        assertOpen: () => {},
+        createSessionService: vi.fn(async () => ({}) as never),
+        warn: vi.fn(),
+      });
+    }
+    expect(predicates).toHaveLength(2);
+    // Each predicate must consult its own call's bridge, not a captured one.
+    expect(predicates[0]!('/tmp/wt-one')).toBe(true);
+    expect(predicates[0]!('/tmp/wt-two')).toBe(false);
+    expect(predicates[1]!('/tmp/wt-two')).toBe(true);
+    expect(predicates[1]!('/tmp/wt-one')).toBe(false);
+    expect(bridgeOne.getSessionExecutionSnapshot).toHaveBeenCalled();
+    expect(bridgeTwo.getSessionExecutionSnapshot).toHaveBeenCalled();
   });
 });

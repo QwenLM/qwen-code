@@ -8106,6 +8106,10 @@ describe('runQwenServe deployment profiles', () => {
           });
         }
         if (hosted) {
+          // Recovery is deferred past markRuntimeReady and reaches the spy only
+          // after two dynamic imports plus createSessionService, so the negative
+          // arm needs the same settle window the positive arm gets.
+          await new Promise((resolve) => setTimeout(resolve, 150));
           expect(chats).not.toHaveBeenCalled();
         } else {
           await vi.waitFor(() => expect(chats).toHaveBeenCalled());

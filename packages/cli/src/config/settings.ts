@@ -1739,8 +1739,14 @@ function readSettingsLayers(
     reusedGlobalSnapshot ?? readAndResolveGlobalLayers(snapshotOf);
   const operatorSandbox =
     globalLayers.operatorSandboxSettings.tools?.executionSandbox;
-  const { qwenHomeRedirectWarning, realHomeDir, initialTrustCheckSettings } =
-    globalLayers;
+  const { qwenHomeRedirectWarning, realHomeDir } = globalLayers;
+  // A reused snapshot only saves re-reading the global settings FILES. The home
+  // `.env` fallback must stay live: the resolver consults customEnv before
+  // `process.env`, so a captured copy would let a stale value win over a newer
+  // environment value for the rest of the boot pass.
+  const homeEnvFallback = reusedGlobalSnapshot
+    ? getHomeEnvFallbackVars((message) => debugLogger.warn(message))
+    : (globalLayers.homeEnvFallback as Record<string, string>);
   const settingsErrors: SettingsError[] = [...globalLayers.errors];
   const migratedInMemoryScopes = new Set<SettingScope>();
 
@@ -1780,7 +1786,13 @@ function readSettingsLayers(
   const cloneScope = (scope: GlobalSettingsScopeSnapshot) =>
     reusedGlobalSnapshot
       ? {
-          settings: structuredClone(scope.settings),
+          // Re-resolve from the unresolved originals so placeholders see the
+          // live fallback rather than the values frozen at capture time.
+          settings: resolveEnvVarsInObjectWithHooks(
+            structuredClone(scope.originalSettings),
+            homeEnvFallback,
+            { processEnvFallback: true },
+          ),
           originalSettings: structuredClone(scope.originalSettings),
         }
       : {
@@ -1806,10 +1818,22 @@ function readSettingsLayers(
   const userRawJson = globalLayers.user.rawJson;
   const userMigrationWarnings = globalLayers.user.migrationWarnings;
   const userSettingsPath = globalLayers.user.path;
-  const homeEnvFallback = globalLayers.homeEnvFallback as Record<
-    string,
-    string
-  >;
+  if (reusedGlobalSnapshot) {
+    // The capture-time theme normalization lives on the resolved copy, so
+    // re-apply it after re-resolving from the originals.
+    if (userSettings.ui?.theme === 'VS') {
+      userSettings.ui.theme = DEFAULT_LIGHT_THEME_NAME;
+    } else if (userSettings.ui?.theme === 'VS2015') {
+      userSettings.ui.theme = DEFAULT_DARK_THEME_NAME;
+    }
+  }
+  const initialTrustCheckSettings = reusedGlobalSnapshot
+    ? mergeTrustCheckSettings(
+        systemDefaultSettings,
+        userSettings,
+        systemSettings,
+      )
+    : globalLayers.initialTrustCheckSettings;
 
   const workspaceOriginalSettings = structuredClone(workspaceResult.settings);
   const resolveOptions = { processEnvFallback: !snapshot };

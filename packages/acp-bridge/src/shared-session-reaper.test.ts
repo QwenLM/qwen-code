@@ -285,4 +285,48 @@ describe('createSharedSessionReaper', () => {
       sharedSessionReaper.dispose();
     }
   });
+
+  it('unrefs every armed interval so an idle daemon can still exit', () => {
+    // Fake timers make unref a silent no-op, so stub the factory and observe the
+    // call instead of reading ref-ness off the handle.
+    const unref = vi.fn();
+    const handle = { unref } as unknown as NodeJS.Timeout;
+    const si = vi
+      .spyOn(globalThis, 'setInterval')
+      .mockReturnValue(handle as unknown as ReturnType<typeof setInterval>);
+    const ci = vi
+      .spyOn(globalThis, 'clearInterval')
+      .mockImplementation(() => {});
+    try {
+      const reaper = createSharedSessionReaper({ writeLine: () => {} });
+      const participant: SessionReaperParticipant = {
+        intervalMs: 1_000,
+        idleTimeoutMs: 5_000,
+        hasSessions: () => true,
+        reap: vi.fn(),
+      };
+      reaper.register(participant);
+      reaper.notifyActive(participant);
+      expect(si).toHaveBeenCalledTimes(1);
+      expect(unref).toHaveBeenCalledTimes(1);
+      reaper.dispose();
+
+      unref.mockClear();
+      si.mockClear();
+      const controller = createBridgeSessionReaperController({
+        intervalMs: 1_000,
+        idleTimeoutMs: 5_000,
+        hasSessions: () => true,
+        reap: vi.fn(),
+        writeLine: () => {},
+      });
+      controller.sync();
+      expect(si).toHaveBeenCalledTimes(1);
+      expect(unref).toHaveBeenCalledTimes(1);
+      controller.stop();
+    } finally {
+      si.mockRestore();
+      ci.mockRestore();
+    }
+  });
 });

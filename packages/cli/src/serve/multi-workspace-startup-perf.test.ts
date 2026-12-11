@@ -26,6 +26,26 @@ vi.mock('node:fs', async (importOriginal) => {
   };
 });
 
+const reaperCtor = vi.hoisted(() => ({ calls: 0, instances: [] as unknown[] }));
+
+vi.mock('@qwen-code/acp-bridge/sharedSessionReaper', async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import('@qwen-code/acp-bridge/sharedSessionReaper')
+    >();
+  return {
+    ...actual,
+    createSharedSessionReaper: (...args: unknown[]) => {
+      reaperCtor.calls += 1;
+      const instance = (
+        actual.createSharedSessionReaper as (...a: unknown[]) => unknown
+      )(...args);
+      reaperCtor.instances.push(instance);
+      return instance;
+    },
+  };
+});
+
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -171,6 +191,8 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
 
     // Arm B: 6 workspaces
     stderrLines.length = 0;
+    reaperCtor.calls = 0;
+    reaperCtor.instances.length = 0;
     skillsFactorySpy.mockClear();
     providersFactorySpy.mockClear();
     readFilePaths.length = 0;
@@ -198,6 +220,15 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     expect(readsFor6Ws - readsFor1Ws).toBeLessThanOrEqual(2);
     // Idle multi-workspace startup starts 0 session reapers and writes 0 reaper logs.
     expect(joinedStderr).not.toContain('session reaper started');
+    // Pin CONSTRUCTION, not the log: the startup line only fires on an
+    // idle->active transition, so a reaper-per-workspace regression would keep
+    // the stderr assertion green. Exactly one shared reaper for the daemon, and
+    // it holds no active bridge while every workspace is idle.
+    expect(reaperCtor.calls).toBe(1);
+    expect(reaperCtor.instances).toHaveLength(1);
+    expect(
+      (reaperCtor.instances[0] as { activeCount: number }).activeCount,
+    ).toBe(0);
     // Secondary workspaces lazily construct skills/providers status providers:
     // only primary (and server.ts's shared config status helpers) construct eagerly,
     // NOT 5 additional times for the 5 secondary workspaces.
@@ -336,5 +367,131 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
     } finally {
       await hCustom.close();
     }
+  });
+
+  it('keeps global settings reads O(1) with serve.channels configured', async () => {
+    const userSettingsPath = path.join(qwenHome, 'settings.json');
+    fs.writeFileSync(
+      userSettingsPath,
+      JSON.stringify({
+        $version: 3,
+        security: { folderTrust: { enabled: true } },
+        serve: { maxSessions: 8, channels: ['telegram'] },
+      }),
+    );
+    // A channel may only be defined in ONE workspace; the grouping loop still
+    // walks every registered runtime, which is what the read-count claim covers.
+    const mkWs = (name: string, ownsChannel: boolean) => {
+      const ws = path.join(tmpRoot, name);
+      fs.mkdirSync(path.join(ws, '.qwen'), { recursive: true });
+      fs.writeFileSync(
+        path.join(ws, '.qwen', 'settings.json'),
+        JSON.stringify({
+          $version: 3,
+          context: { fileName: `${name}.md` },
+          ...(ownsChannel
+            ? {
+                channels: { telegram: { type: 'telegram' } },
+                serve: { channels: ['telegram'] },
+              }
+            : {}),
+        }),
+      );
+      return ws;
+    };
+    const one = mkWs('chan-ws-0', true);
+    const many = [
+      one,
+      mkWs('chan-ws-1', false),
+      mkWs('chan-ws-2', false),
+      mkWs('chan-ws-3', false),
+    ];
+    const trusted: Record<string, string> = {};
+    for (const ws of many) trusted[ws] = 'TRUST_FOLDER';
+    fs.writeFileSync(
+      path.join(qwenHome, 'trustedFolders.json'),
+      JSON.stringify(trusted),
+    );
+    // Stub the channel worker supervisor so the channel grouping loops run
+    // without spawning a real worker (which would block the test).
+    const workerSnapshot = {
+      enabled: true,
+      state: 'running',
+      pid: 4321,
+      channels: ['telegram'],
+    };
+    const worker = {
+      start: vi.fn(async () => {}),
+      stop: vi.fn().mockResolvedValue(undefined),
+      restart: vi.fn().mockResolvedValue(workerSnapshot),
+      killAllSync: vi.fn(),
+      snapshot: vi.fn(() => workerSnapshot),
+      enqueueWebhookTask: vi.fn().mockResolvedValue(undefined),
+      deliverChannelMessage: vi.fn().mockResolvedValue(undefined),
+    };
+    const channelDeps = {
+      preheatBridge: false,
+      channelWorkerSupervisorFactory: vi.fn(
+        (opts: { onReady?: (s: unknown) => void }) => {
+          worker.start.mockImplementation(async () => {
+            opts.onReady?.(worker.snapshot());
+          });
+          return worker;
+        },
+      ) as never,
+      channelServicePidfile: {
+        readServiceInfo: vi.fn(() => null),
+        writeServeServiceInfo: vi.fn(),
+        reserveServeServiceInfo: vi.fn(),
+        removeServiceInfo: vi.fn(),
+        removeServeServiceInfo: vi.fn(() => true),
+      } as never,
+    };
+
+    const countReads = () =>
+      readFilePaths.filter((p) => p === userSettingsPath).length;
+
+    readFilePaths.length = 0;
+    const h1 = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: [one],
+        serveWebShell: false,
+        channelSelection: { mode: 'names', names: ['telegram'] },
+      },
+      {
+        ...channelDeps,
+        daemonLogBaseDir: path.join(tmpRoot, 'chan-logs-1'),
+      },
+    );
+    await h1.runtimeReady;
+    const readsOne = countReads();
+    await h1.close();
+
+    readFilePaths.length = 0;
+    const h4 = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: many,
+        serveWebShell: false,
+        channelSelection: { mode: 'names', names: ['telegram'] },
+      },
+      {
+        ...channelDeps,
+        daemonLogBaseDir: path.join(tmpRoot, 'chan-logs-4'),
+      },
+    );
+    await h4.runtimeReady;
+    const readsMany = countReads();
+    await h4.close();
+
+    // With channels present both the pre-listen grouping and the runtime
+    // channel-grouping loop must reuse one snapshot instead of re-reading per
+    // workspace.
+    expect(readsMany - readsOne).toBeLessThanOrEqual(2);
   });
 });

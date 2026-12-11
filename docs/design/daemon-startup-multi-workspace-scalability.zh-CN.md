@@ -98,7 +98,7 @@
   - `startPending()` 在 `markRuntimeReady()` 之后将全部待执行恢复任务提交到后台异步运行。
   - 若在 `startPending()` 执行前已有请求抵达并调用 `waitForSettled()`，追踪器会在 generation 未关闭时立即惰性启动该工作区的恢复任务并等待其结清，避免死锁与竞态。
   - generation 关闭（`WorkspaceGenerationClosedError`）会取消尚未启动的任务，并通过 `assertGenerationOpen` 静默中止进行中的扫描。
-  - `drainWorkspace(cwd)` 与 `drainAll()` 保证工作区移除、trust 协调切换及 Daemon `close()` 等待进行中的恢复任务收敛。
+  - `drainWorkspace(workspaceCwd, generationGuard)` 与 `drainAll()` 保证工作区移除、trust 协调切换及 Daemon `close()` 等待进行中的恢复任务收敛；`generationGuard` 为必填，用于把取消与结清限定在该 generation，使同一工作区上的替换 generation 已排定的恢复不被误取消。
 - **消费者接入：**
   - 在 `WorkspaceRuntime` 上增加可选 `waitForBranchWorktreeRecovery?: () => Promise<void>`。
   - `buildRuntime()` 改为调度恢复任务而不阻塞 `runtimeReady`，并在 `markRuntimeReady()` 之后立即调用 `branchWorktreeRecoveryTracker.startPending()`。

@@ -232,9 +232,11 @@ construction + lazy heavy subcomponents + shared on-demand reaper** instead:
     settlement — preventing both deadlocks and races.
   - Generation close (`WorkspaceGenerationClosedError`) cancels unstarted tasks
     and aborts in-flight sweeps silently via `assertGenerationOpen`.
-  - `drainWorkspace(cwd)` and `drainAll()` ensure workspace removal, trust
-    reconciliation, and daemon `close()` wait cleanly for any in-flight
-    recovery to settle.
+  - `drainWorkspace(workspaceCwd, generationGuard)` and `drainAll()` ensure
+    workspace removal, trust reconciliation, and daemon `close()` wait cleanly
+    for any in-flight recovery to settle. `generationGuard` is required: it
+    scopes cancellation and settlement to that generation, so a replacement
+    generation's scheduled recovery on the same workspace is left untouched.
 - **Consumer integration:**
   - Add optional `waitForBranchWorktreeRecovery?: () => Promise<void>` to
     `WorkspaceRuntime`.
