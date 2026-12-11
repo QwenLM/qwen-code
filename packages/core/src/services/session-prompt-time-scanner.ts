@@ -240,6 +240,10 @@ export function getWarmPromptPrefixCacheStatsForTesting(): {
   };
 }
 
+export function hasWarmPromptPrefixStateForTesting(filePath: string): boolean {
+  return warmPromptPrefixCache.has(filePath);
+}
+
 function lookupWarmPromptPrefixState(
   filePath: string,
   fileIdentity: { dev: number; ino: number },

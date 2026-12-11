@@ -313,10 +313,9 @@ final class JournalWriterLifecycle {
         var placement = fencing.requirePlacement(root, tenantId, request.workspaceId(), sessionId, writerToken, request.writerId());
         JournalStoreRows.HeadRow head = fencing.requireHeadUnderRoot(root, tenantId, sessionId);
         storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
-        if (authority == null) {
-            fencing.requireNoLifecycleClaim(tenantId, sessionId);
-        }
-        Timestamp now = storeRows.databaseNow();
+        Timestamp now = authority == null
+                ? fencing.requireNoLifecycleClaimAndNow(tenantId, sessionId)
+                : storeRows.databaseNow();
         boolean cleanup = authority != null && JdbcWorkspaceLifecycleStore.resourceClaim(jdbc, tenantId, sessionId, authority);
         // A resident cleanup writer may outlive its lease while the coordinator
         // is down; its token and generation must still own the locked head.

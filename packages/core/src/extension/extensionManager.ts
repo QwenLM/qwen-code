@@ -76,7 +76,11 @@ import {
   parseInstallSource,
 } from './marketplace.js';
 import { convertCompatibleExtension } from './extension-converter.js';
-import { glob } from 'glob';
+import {
+  ensureLeadingAndTrailingSlash,
+  filterMcpConfig,
+  loadCommandsFromDir,
+} from './extension-manager-helpers.js';
 import { createHash, randomBytes } from 'node:crypto';
 import { ExtensionStorage } from './storage.js';
 import {
@@ -422,6 +426,8 @@ export interface CommittedExtensionMutation {
   identity: { id: string; name: string };
   version: string;
   generation: number;
+  versionKey?: string;
+  versionSlot?: string;
   extension?: Extension;
   warnings?: Array<{ code: string; error: string }>;
 }
@@ -482,62 +488,6 @@ export interface ExtensionMutationEvent {
 }
 
 export type ExtensionMutationListener = (event: ExtensionMutationEvent) => void;
-
-// ============================================================================
-// Helper Functions
-// ============================================================================
-
-function ensureLeadingAndTrailingSlash(dirPath: string): string {
-  let result = dirPath.replace(/\\/g, '/');
-  if (result.charAt(0) !== '/') {
-    result = '/' + result;
-  }
-  if (result.charAt(result.length - 1) !== '/') {
-    result = result + '/';
-  }
-  return result;
-}
-
-function filterMcpConfig(original: MCPServerConfig): MCPServerConfig {
-  // eslint-disable-next-line @typescript-eslint/no-unused-vars
-  const { trust, ...rest } = original;
-  return Object.freeze(rest);
-}
-
-async function loadCommandsFromDir(dir: string): Promise<string[]> {
-  const globOptions = {
-    nodir: true,
-    dot: true,
-    follow: true,
-  };
-
-  try {
-    const allFiles = await glob('**/*.{md,toml}', {
-      ...globOptions,
-      cwd: dir,
-    });
-
-    const commandNames = allFiles.map((file) => {
-      const ext = path.extname(file);
-      const relativePath = file.substring(0, file.length - ext.length);
-      const commandName = relativePath
-        .split(/[/\\]/)
-        .map((segment) => segment.replaceAll(':', '_'))
-        .join(':');
-
-      return commandName;
-    });
-
-    return commandNames;
-  } catch (error) {
-    const isEnoent = (error as NodeJS.ErrnoException).code === 'ENOENT';
-    const isAbortError = error instanceof Error && error.name === 'AbortError';
-    if (!isEnoent && !isAbortError) {
-      debugLogger.error(`Error loading commands from ${dir}:`, error);
-    }
-    return [];
-  }
-}
 
 // ============================================================================
 // ExtensionManager Class
@@ -980,11 +930,19 @@ export class ExtensionManager {
       | 'installMetadata'
     >,
     workspaceDir = this.workspaceDir,
+    manifest: WorkspaceExtensionsManifest | null = this.workspaceManifest,
   ): ExtensionSettingsPathOptions {
     const options: ExtensionSettingsPathOptions = {
       workspaceDir,
       extensionDir: extension.installDir ?? extension.path,
     };
+    const declaredSettings = this.isCurrentTrustedWorkspace(workspaceDir)
+      ? findWorkspaceExtensionDeclaration(manifest, extension.name)?.declaration
+          .settings
+      : undefined;
+    if (declaredSettings) {
+      options.projectDefaults = declaredSettings;
+    }
     if (!extension.versionSlot) return options;
     return {
       ...options,
@@ -2037,7 +1995,12 @@ export class ExtensionManager {
       await this.extensionStore.readConsistent(async () => {
         const loaded = await this.loadAllInstalledExtensions(
           this.workspaceDir,
-          requestedNames.size > 0 ? { names: requestedNames } : undefined,
+          {
+            ...(requestedNames.size > 0 ? { names: requestedNames } : {}),
+            // Hydration reads the candidate manifest for settings defaults
+            // without publishing it to manager state before the load settles.
+            workspaceManifest: manifestResult.manifest,
+          },
         );
         return {
           value: loaded,
@@ -2048,13 +2011,13 @@ export class ExtensionManager {
           })),
         };
       });
+    this.workspaceManifest = manifestResult.manifest;
+    this.workspaceManifestError = manifestResult.error;
     const nextCache = new Map<string, Extension>();
     extensions.forEach((extension) => {
       nextCache.set(extensionCacheKey(extension), extension);
     });
     this.extensionCache = nextCache;
-    this.workspaceManifest = manifestResult.manifest;
-    this.workspaceManifestError = manifestResult.error;
     const adopted = await this.markDeclaredSlotsOwned(snapshot);
     this.applyStoreActivation(adopted);
     if (!this.cacheInitialized) {
@@ -2160,7 +2123,7 @@ export class ExtensionManager {
       await this.extensionStore.readConsistent(async () => {
         const loaded = await this.loadAllInstalledExtensions(
           this.workspaceDir,
-          { detailName: name },
+          { detailName: name, workspaceManifest: manifest },
         );
         return {
           value: loaded,
@@ -2455,6 +2418,7 @@ export class ExtensionManager {
       manifestOnly?: boolean;
       detailName?: string;
       names?: ReadonlySet<string>;
+      workspaceManifest?: WorkspaceExtensionsManifest | null;
     } = {},
   ): Promise<Extension[]> {
     const [primary, versioned] = await Promise.allSettled([
@@ -2482,6 +2446,7 @@ export class ExtensionManager {
       manifestOnly?: boolean;
       detailName?: string;
       names?: ReadonlySet<string>;
+      workspaceManifest?: WorkspaceExtensionsManifest | null;
     } = {},
   ): Promise<Extension[]> {
     let extNames: string[];
@@ -2517,6 +2482,7 @@ export class ExtensionManager {
       manifestOnly?: boolean;
       detailName?: string;
       names?: ReadonlySet<string>;
+      workspaceManifest?: WorkspaceExtensionsManifest | null;
     },
   ): Promise<Extension[]> {
     const extensions: Extension[] = [];
@@ -2562,6 +2528,7 @@ export class ExtensionManager {
       manifestOnly?: boolean;
       detailName?: string;
       names?: ReadonlySet<string>;
+      workspaceManifest?: WorkspaceExtensionsManifest | null;
     } = {},
   ): Promise<Extension[]> {
     let subdirs: string[];
@@ -2712,6 +2679,7 @@ export class ExtensionManager {
       detailName?: string;
       names?: ReadonlySet<string>;
       versionSlot?: string;
+      workspaceManifest?: WorkspaceExtensionsManifest | null;
     } = {},
   ): Promise<Extension | null> {
     const { extensionDir } = context;
@@ -2763,6 +2731,7 @@ export class ExtensionManager {
             this.getExtensionSettingsPathOptions(
               extension,
               context.workspaceDir,
+              options.workspaceManifest,
             ),
           );
           const values = Object.fromEntries(
@@ -3026,6 +2995,7 @@ export class ExtensionManager {
       scope: 'user',
     },
     signal?: AbortSignal,
+    validateIdentity?: (identity: ExtensionIdentity) => void,
   ): Promise<Extension> {
     if (!previousExtensionConfig) {
       const endMutation = this.beginMutation('installExtension');
@@ -3039,6 +3009,7 @@ export class ExtensionManager {
           ...(cwd ? { cwd } : {}),
           ...(signal ? { signal } : {}),
         });
+        validateIdentity?.(prepared.identity);
         const committed = await this.commitPreparedExtensionInternal(
           prepared,
           false,
@@ -3689,31 +3660,13 @@ export class ExtensionManager {
             ? previous.installMetadata
             : installMetadata;
         const existingDeclaration =
-          initialActivation.scope === 'workspace' && this.isWorkspaceTrusted
-            ? findWorkspaceExtensionDeclaration(
-                readWorkspaceExtensionsManifest(initialActivation.workspacePath)
-                  .manifest,
-                newExtensionName,
-              )
-            : undefined;
-        if (
-          existingDeclaration &&
-          !initialActivation.skipManifestWrite &&
-          !(
-            useVersionedSlot &&
-            workspaceManifest.buildWorkspaceInstallDeclaration(
-              this.isWorkspaceTrusted,
-              initialActivation,
-              installMetadata,
-            )
-          )
-        ) {
-          throw new Error(
-            `Extension "${newExtensionName}" is already declared in this workspace's .qwen/extensions.json. ` +
-              'A host-local install cannot override a declared extension; reinstall without --local-only ' +
-              'to update the declaration, or remove the declaration first.',
+          workspaceManifest.resolveExistingWorkspaceDeclaration(
+            this.isWorkspaceTrusted,
+            initialActivation,
+            newExtensionName,
+            useVersionedSlot,
+            installMetadata,
           );
-        }
         const commitWorkspaceSettings =
           initialActivation.scope === 'workspace' && useVersionedSlot
             ? await prepareWorkspaceExtensionSettings(
@@ -3732,6 +3685,9 @@ export class ExtensionManager {
                     ...settingsMetadata,
                     versionKey: undefined,
                   }),
+                  ...(existingDeclaration?.settings
+                    ? { projectDefaults: existingDeclaration.settings }
+                    : {}),
                 },
               )
             : undefined;
@@ -4159,6 +4115,32 @@ export class ExtensionManager {
         )
       : () => undefined;
     try {
+      const logMutation = (outcome: 'success' | 'error') => {
+        const telemetryConfig = this.getTelemetryConfig(prepared.currentDir);
+        if (prepared.operation === 'update' && prepared.previousConfig) {
+          logExtensionUpdateEvent(
+            telemetryConfig,
+            new ExtensionUpdateEvent(
+              prepared.identity.name,
+              prepared.identity.id,
+              prepared.version,
+              prepared.previousConfig.version,
+              prepared.installMetadata.type,
+              outcome,
+            ),
+          );
+        } else {
+          logExtensionInstallEvent(
+            telemetryConfig,
+            new ExtensionInstallEvent(
+              prepared.identity.name,
+              prepared.version,
+              redactUrlCredentials(prepared.installMetadata.source),
+              outcome,
+            ),
+          );
+        }
+      };
       let snapshot: ExtensionStoreSnapshot;
       try {
         if (!prepared.idempotentReuse) {
@@ -4241,30 +4223,7 @@ export class ExtensionManager {
         prepared.gitCredentialActivated = true;
         prepared.settingsActivated = true;
       } catch (error) {
-        const telemetryConfig = this.getTelemetryConfig(prepared.currentDir);
-        if (prepared.operation === 'update' && prepared.previousConfig) {
-          logExtensionUpdateEvent(
-            telemetryConfig,
-            new ExtensionUpdateEvent(
-              prepared.identity.name,
-              prepared.identity.id,
-              prepared.version,
-              prepared.previousConfig.version,
-              prepared.installMetadata.type,
-              'error',
-            ),
-          );
-        } else {
-          logExtensionInstallEvent(
-            telemetryConfig,
-            new ExtensionInstallEvent(
-              prepared.identity.name,
-              prepared.version,
-              redactUrlCredentials(prepared.installMetadata.source),
-              'error',
-            ),
-          );
-        }
+        logMutation('error');
         throw error;
       }
       const warnings: NonNullable<CommittedExtensionMutation['warnings']> = [];
@@ -4299,30 +4258,7 @@ export class ExtensionManager {
         });
       }
 
-      const telemetryConfig = this.getTelemetryConfig(prepared.currentDir);
-      if (prepared.operation === 'update' && prepared.previousConfig) {
-        logExtensionUpdateEvent(
-          telemetryConfig,
-          new ExtensionUpdateEvent(
-            prepared.identity.name,
-            prepared.identity.id,
-            prepared.version,
-            prepared.previousConfig.version,
-            prepared.installMetadata.type,
-            'success',
-          ),
-        );
-      } else {
-        logExtensionInstallEvent(
-          telemetryConfig,
-          new ExtensionInstallEvent(
-            prepared.identity.name,
-            prepared.version,
-            redactUrlCredentials(prepared.installMetadata.source),
-            'success',
-          ),
-        );
-      }
+      logMutation('success');
       try {
         await this.refreshTools();
       } catch (error) {
@@ -4341,6 +4277,10 @@ export class ExtensionManager {
         identity: prepared.identity,
         version: prepared.version,
         generation: snapshot.generation,
+        ...(prepared.installMetadata.versionKey
+          ? { versionKey: prepared.installMetadata.versionKey }
+          : {}),
+        ...(prepared.versionSlot ? { versionSlot: prepared.versionSlot } : {}),
         ...(extension ? { extension } : {}),
         ...(warnings.length > 0 ? { warnings } : {}),
       };
@@ -4480,7 +4420,7 @@ export class ExtensionManager {
       getAllLoadedExtensions: () => this.getAllLoadedExtensions(),
       resolveExpectedId: (name, meta) =>
         getExtensionId({ name, version: '' }, meta),
-      install: (metadata) =>
+      install: (metadata, validateIdentity) =>
         this.installExtension(
           metadata,
           options?.requestConsent,
@@ -4493,6 +4433,8 @@ export class ExtensionManager {
             versioned: true,
             skipManifestWrite: true,
           },
+          undefined,
+          validateIdentity,
         ),
       extractCommittedWarnings: (error) =>
         isExtensionCommittedWithWarningsError(error) ? error : undefined,
