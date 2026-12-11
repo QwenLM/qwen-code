@@ -19,7 +19,7 @@ import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
 // The daemon loads the hosted-harness mount lazily, so its module graph is no
 // longer transformed during collection. Preload it here to keep that transform
 // out of the per-test budget.
-import './hosted-harness-mount.js';
+import * as hostedMountModule from './hosted-harness-mount.js';
 
 const DIGEST = `sha256:${'a'.repeat(64)}`;
 const TOKEN = 'listenerless-harness-token';
@@ -122,6 +122,10 @@ describe('Listener-less Hosted Harness pull mode', () => {
     vi.stubEnv('QWEN_HOSTED_HARNESS_HEALTH_FILE', healthFile);
     vi.stubEnv('QWEN_HOSTED_HARNESS_DRAIN_TIMEOUT_MS', '2000');
 
+    const mountedSpy = vi.spyOn(
+      hostedMountModule,
+      'mountHostedHarnessSubsystem',
+    );
     const handle = await runQwenServe(
       {
         hostname: '127.0.0.1',
@@ -137,6 +141,8 @@ describe('Listener-less Hosted Harness pull mode', () => {
       { installSignalHandlers: false },
     );
     handles.add(handle);
+    expect(mountedSpy).toHaveBeenCalledTimes(1);
+    mountedSpy.mockRestore();
 
     expect(handle.server.listening).toBe(false);
     expect(handle.server.address()).toBeNull();

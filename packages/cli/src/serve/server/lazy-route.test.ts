@@ -56,6 +56,10 @@ vi.mock('../routes/workspace-extensions.js', () => ({
 
 vi.mock('../remote-access.js', () => ({
   RemoteAccessService: class {
+    options: unknown;
+    constructor(options: unknown) {
+      this.options = options;
+    }
     dispose = mockState.remoteServiceDispose;
   },
 }));
@@ -358,6 +362,22 @@ describe('lazy-route lifecycle and safety primitives', () => {
       expect(acquireVoiceLease).not.toHaveBeenCalled();
     });
 
+    it('forwards workspace cwd and handler options into the real voice handler factory', async () => {
+      const acquireVoiceLease = vi.fn();
+      const onConnection = createLazyVoiceWsConnectionHandler(
+        '/wire-workspace',
+        { acquireVoiceLease } as never,
+      );
+      onConnection(new FakeSocket() as never, {} as never);
+      await vi.waitFor(() =>
+        expect(mockState.voiceCreateHandler).toHaveBeenCalledTimes(1),
+      );
+      expect(mockState.voiceCreateHandler).toHaveBeenCalledWith(
+        '/wire-workspace',
+        { acquireVoiceLease },
+      );
+    });
+
     it('closes an open socket with 1011 if loading fails and allows a subsequent connection to retry', async () => {
       mockState.voiceImportError = new Error('load failed');
       const onConnection = createLazyVoiceWsConnectionHandler(
@@ -448,6 +468,15 @@ describe('lazy-route lifecycle and safety primitives', () => {
       });
       await unused.dispose?.();
       expect(mockState.skillsProviderCreate).not.toHaveBeenCalled();
+
+      mockState.skillsProviderCreate.mockReturnValue(inner);
+      const configured = createLazyWorkspaceSkillsStatusProvider({
+        workspaceTrusted: true,
+      });
+      await configured('/ws');
+      expect(mockState.skillsProviderCreate).toHaveBeenCalledWith({
+        workspaceTrusted: true,
+      });
 
       // 2. Failed creation resets cache and allows retry; repeat dispose is idempotent.
       mockState.skillsImportError = new Error('boom');
@@ -546,6 +575,23 @@ describe('lazy-route lifecycle and safety primitives', () => {
   });
 
   describe('mountHostedHarnessRoutes', () => {
+    it('passes /capabilities and /health through without triggering lazy loading', async () => {
+      const app = express();
+      app.get('/capabilities', (_req, res) => res.json({ ok: true }));
+      app.get('/health', (_req, res) => res.json({ ok: true }));
+      mountHostedHarnessRoutes(app, {
+        hostedHarness: { instanceId: 'h1', bootId: 'b1' } as never,
+        opts: { hostname: '127.0.0.1', port: 0, token: 'tok' } as never,
+        getPort: () => 0,
+        primaryBoundWorkspace: '/ws',
+        configuredWorkUrl: undefined,
+        sseAdmissionCaps: {} as never,
+      });
+      expect((await request(app).get('/capabilities')).status).toBe(200);
+      expect((await request(app).get('/health')).status).toBe(200);
+      expect(mockState.hostedMountSubsystem).not.toHaveBeenCalled();
+    });
+
     it('throws synchronously on an invalid configuredWorkUrl and mounts strictly once when eager pull-mode races HTTP traffic', async () => {
       const badApp = express();
       expect(() =>
@@ -600,6 +646,9 @@ describe('lazy-route lifecycle and safety primitives', () => {
     });
 
     it('swallows a rejected mount during drain/stop rather than failing shutdown', async () => {
+      const stderrSpy = vi
+        .spyOn(process.stderr, 'write')
+        .mockImplementation(() => true);
       mockState.hostedMountSubsystem.mockImplementationOnce(() => {
         throw new Error('hosted mount exploded');
       });
@@ -617,6 +666,22 @@ describe('lazy-route lifecycle and safety primitives', () => {
         mounted.stopHostedPackagePreparation?.(),
       ).resolves.toBeUndefined();
       await expect(mounted.stopHostedWorkPoll?.()).resolves.toBeUndefined();
+      expect(
+        stderrSpy.mock.calls.map(([chunk]) => String(chunk)).join(''),
+      ).toContain('hosted mount exploded');
+
+      mockState.hostedMountSubsystem.mockImplementationOnce(
+        ({ routeTarget }: { routeTarget: express.Application }) => {
+          routeTarget.get('/internal/hosted-harness/v1/instance', (_req, res) =>
+            res.json({ ok: true }),
+          );
+          return {};
+        },
+      );
+      expect(
+        (await request(app).get('/internal/hosted-harness/v1/instance')).status,
+      ).toBe(200);
+      stderrSpy.mockRestore();
     });
 
     it('invokes app.locals.stopHostedMountHandbacks during non-pull lazy drain without double-calling in pull mode (R3-1)', async () => {
@@ -758,13 +823,16 @@ describe('lazy-route lifecycle and safety primitives', () => {
       // and T=30s still fires reconcileNow on schedule.
       const stopReconciler = vi.fn();
       const reconcileNow = vi.fn();
+      const initialReconcileFlags: boolean[] = [];
       mockState.extensionsRegister.mockImplementation(
         (
           router: express.Application,
           deps: {
             onReconcilerStop?: (s: () => void, r: () => void) => void;
+            runInitialReconcile?: boolean;
           },
         ) => {
+          initialReconcileFlags.push(Boolean(deps.runInitialReconcile));
           router.get('/extensions', (_req, res) => res.json({ ok: true }));
           deps.onReconcilerStop?.(stopReconciler, reconcileNow);
           return async () => {};
@@ -775,6 +843,7 @@ describe('lazy-route lifecycle and safety primitives', () => {
       const res = await request(app2).get('/extensions');
       expect(res.status).toBe(200);
       expect(mockState.extensionsRegister).toHaveBeenCalledTimes(1);
+      expect(initialReconcileFlags).toEqual([false]);
       expect(reconcileNow).not.toHaveBeenCalled();
 
       await vi.advanceTimersByTimeAsync(30_000);
@@ -933,6 +1002,38 @@ describe('lazy-route lifecycle and safety primitives', () => {
           new Promise((r) => setTimeout(() => r('hung'), 200)),
         ]),
       ).resolves.toBe('settled');
+      expect(mockState.remoteServiceDispose).toHaveBeenCalledTimes(1);
+    });
+
+    it('forwards the complete service options and registers routes with that service', async () => {
+      const options = {
+        credentials: { store: 'test-store' },
+        getPort: () => 4170,
+        tlsPaths: { cert: '/tmp/cert.pem', key: '/tmp/key.pem' },
+        attachWebSocket: vi.fn(),
+        detachWebSocket: vi.fn(),
+      };
+      mockState.remoteRegisterRoutes.mockImplementation(
+        (router: express.Application, deps: { service: object }) => {
+          expect(deps.service).toBe(app.locals['remoteAccessService']);
+          router.get('/remote-access', (_req, res) =>
+            res.json({ active: false }),
+          );
+        },
+      );
+
+      const app = express();
+      const handle = mountLazyRemoteAccessRoutes(
+        app,
+        options as never,
+        { primaryHostname: '127.0.0.1', trustedLoopbackMode: false } as never,
+      );
+      await request(app).get('/remote-access');
+      const service = app.locals['remoteAccessService'] as {
+        options: { app: express.Application } & typeof options;
+      };
+      expect(service.options).toMatchObject({ ...options, app });
+      await handle.stop();
       expect(mockState.remoteServiceDispose).toHaveBeenCalledTimes(1);
     });
   });

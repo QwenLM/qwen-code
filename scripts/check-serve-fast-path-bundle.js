@@ -61,6 +61,13 @@ const SDK_IMPL_ROOT = {
 
 const FORBIDDEN_SOURCE_INPUTS = [
   {
+    label: 'SDK daemon root barrel',
+    suffixes: [
+      'packages/sdk-typescript/src/daemon/index.ts',
+      'packages/sdk-typescript/dist/daemon/index.js',
+    ],
+  },
+  {
     label: 'Gemini runtime',
     suffixes: ['packages/cli/src/llm.tsx', 'packages/cli/dist/src/llm.js'],
   },

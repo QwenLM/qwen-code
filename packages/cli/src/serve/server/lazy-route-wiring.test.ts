@@ -190,6 +190,48 @@ describe('createServeApp lazy-route wiring regressions', () => {
     await vi.waitFor(() => expect(mountSpy).toHaveBeenCalledTimes(1));
   });
 
+  it('logs memory-import startup recovery failures and retries registration on later requests', async () => {
+    const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-mi-retry-'));
+    cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    const loadSpy = vi
+      .spyOn(memoryImportModule, 'mountMemoryImportRoutes')
+      .mockImplementationOnce(() => {
+        throw new Error('memory-import-load-failed');
+      })
+      .mockImplementationOnce((router) => {
+        router.get(
+          '/workspaces/:workspace/memory/import/batches',
+          (_req, res) => res.json({ batches: [], retried: true }),
+        );
+      });
+    const app = createServeApp(baseOpts, undefined, {
+      boundWorkspace: tmpDir,
+      bridge: makeBridge(),
+      primaryWorkspaceTrusted: true,
+    } as never);
+    cleanups.push(() => getServeAppLifecycle(app).close());
+
+    await vi.waitFor(() => {
+      const stderr = stderrSpy.mock.calls
+        .map(([chunk]) => String(chunk))
+        .join('');
+      expect(stderr).toContain('memory-import recovery failed');
+      expect(stderr).toContain('memory-import-load-failed');
+    });
+
+    const workspaceId = hashDaemonWorkspace(tmpDir);
+    const res = await request(app)
+      .get(`/workspaces/${workspaceId}/memory/import/batches`)
+      .set('Host', '127.0.0.1:4170')
+      .set('Authorization', `Bearer ${TOKEN}`);
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ batches: [], retried: true });
+    expect(loadSpy).toHaveBeenCalledTimes(2);
+  });
+
   it('does not run initial extension generation reconciliation if onReconcilerStop already stopped it', async () => {
     const tmpDir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-ext-stop-'));
     cleanups.push(() => fs.rm(tmpDir, { recursive: true, force: true }));

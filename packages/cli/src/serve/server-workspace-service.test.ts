@@ -161,15 +161,7 @@ describe('createServeApp workspace service wiring', () => {
       if (order === 'after') lifecycle.setAppDrain(drain);
       await getServeAppLifecycle(app).close();
       expect(drain).toHaveBeenCalledOnce();
-      for (const [
-        index,
-        [options],
-      ] of mockCreateSkillsProvider.mock.calls.entries()) {
-        if (options.autoDiscover)
-          expect(
-            mockCreateSkillsProvider.mock.results[index]!.value.dispose,
-          ).toHaveBeenCalledOnce();
-      }
+      expect(mockCreateSkillsProvider).not.toHaveBeenCalled();
     },
   );
 

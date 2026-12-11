@@ -282,7 +282,13 @@ export function mountHostedHarnessRoutes(
     return mountedPromise;
   };
   if (eagerPullMode) {
-    void ensureMounted().catch(() => {});
+    void ensureMounted().catch((err: unknown) => {
+      writeStderrLine(
+        `qwen serve: hosted harness eager mount failed; pull start will retry on a harness request: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    });
   }
   const stopHostedPackagePreparation = async (): Promise<void> => {
     if (!mountedPromise) return;

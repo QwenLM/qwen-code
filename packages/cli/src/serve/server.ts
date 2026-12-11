@@ -11,7 +11,7 @@ import * as path from 'node:path';
 import type { IncomingMessage } from 'node:http';
 import type { Duplex } from 'node:stream';
 import { TLSSocket } from 'node:tls';
-import { A2A_AGENT_CARD_PATH } from '@qwen-code/qwen-code-core/agents/workspace-agents/a2a-contract.js';
+import { A2A_AGENT_CARD_PATH } from '@qwen-code/qwen-code-core/agents/workspace-agents/a2a-path.js';
 import {
   createLazyVoiceWsConnectionHandler,
   createLazyWorkspaceSkillsStatusProvider,
@@ -309,6 +309,7 @@ import {
 import {
   createSingleWorkspaceRegistry,
   createWorkspaceSessionOwnerIndex,
+  getActiveWorkspaceRuntime,
   WorkspaceGenerationClosedError,
   type WorkspaceRegistry,
   type WorkspaceRuntime,
@@ -1282,23 +1283,14 @@ export function createServeApp(
         deps.manageScheduledTaskSessions === true &&
         deps.currentSessionSchedulingAvailable === true,
       workspaceGenerationAvailable: () => {
-        const entry = workspaceRegistry.primaryEntry;
-        const runtime =
-          entry.state === 'active' &&
-          entry.current &&
-          !entry.current.guard.closed
-            ? entry.current.runtime
-            : undefined;
+        const runtime = getActiveWorkspaceRuntime(
+          workspaceRegistry.primaryEntry,
+        );
         return runtime?.bridge.generateWorkspaceContent !== undefined;
       },
       workspaceGenerationOptionsAvailable: () =>
         workspaceRegistry.listEntries().some((entry) => {
-          const runtime =
-            entry.state === 'active' &&
-            entry.current &&
-            !entry.current.guard.closed
-              ? entry.current.runtime
-              : undefined;
+          const runtime = getActiveWorkspaceRuntime(entry);
           return (
             runtime?.trusted === true &&
             runtime.bridge.generateWorkspaceContent !== undefined
@@ -3277,7 +3269,11 @@ export function createServeApp(
       }),
   })
     .ensureLoaded()
-    .catch(() => {});
+    .catch((err: unknown) => {
+      writeStderrLine(
+        `qwen serve: memory-import recovery failed: ${String(err)}`,
+      );
+    });
   mountWorkspaceMemoryRoutes(app, {
     bridge: primaryBridge,
     boundWorkspace: primaryBoundWorkspace,
@@ -4322,7 +4318,7 @@ export function createServeApp(
             .listManaged()
             .filter((runtime) => runtime.trusted)
             .map((runtime) => runtime.sessionRuntimeBaseDir),
-          Storage.getGlobalQwenDir(),
+          Storage.getGlobalQwenDir(), // CLI-global, not workspace-owned.
         ],
       }),
   });

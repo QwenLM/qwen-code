@@ -234,4 +234,43 @@ describe('runQwenServe session-pr-refresh appReady gate and generation re-check 
     expect(prRefreshMocks.startSessionPrRefreshTimer).not.toHaveBeenCalled();
     expect(prRefreshMocks.installSessionPrRefreshLocals).not.toHaveBeenCalled();
   });
+
+  it('does not read app through the metrics sampler before createServeApp initializes it', async () => {
+    const stderrSpy = vi
+      .spyOn(process.stderr, 'write')
+      .mockImplementation(() => true);
+    const intervals = vi
+      .spyOn(globalThis, 'setInterval')
+      .mockReturnValue({ unref: vi.fn() } as unknown as NodeJS.Timeout);
+    vi.spyOn(serverModule, 'createServeApp').mockImplementation(() => {
+      throw new Error('createServeApp failed');
+    });
+
+    await expect(
+      runQwenServe(
+        {
+          port: 0,
+          hostname: '127.0.0.1',
+          mode: 'http-bridge',
+          workspace: workspaceDir,
+          serveWebShell: false,
+        },
+        {
+          bridge: makeFakeBridge(),
+          preheatBridge: false,
+          trustedWorkspace: true,
+          daemonLogBaseDir: debugDir,
+        },
+      ),
+    ).rejects.toThrow('createServeApp failed');
+
+    const tick = intervals.mock.calls.find(
+      ([, delay]) => delay === 5_000,
+    )?.[0] as (() => void) | undefined;
+    expect(tick).toBeTypeOf('function');
+    tick!();
+
+    const stderrOutput = stderrSpy.mock.calls.map(([c]) => String(c)).join('');
+    expect(stderrOutput).not.toContain('before initialization');
+  });
 });

@@ -91,8 +91,10 @@ Six distinct mechanisms feed unrelated code into those closures.
 
 Rewrite the root-barrel value imports in the serve closure to the module that
 defines each symbol, resolved through the TypeScript checker rather than by
-name matching. Type-only imports of the barrel are left in place, since they
-are erased and are explicitly exempt from the repository's import rule.
+name matching. Type-only imports of the barrel stay where the repository explicitly exempts
+them; that lint exemption is not a claim of erasure. In bundled output,
+`import { type X } from './m.js'` can instead survive as a side-effect import,
+so the two load-bearing cases below use top-level `import type`.
 
 Drop the corresponding entries from `eslint.legacy-core-barrel-imports.mjs` as
 each file moves off the root, per `AGENTS.md`.
@@ -296,7 +298,7 @@ bundle`: static closure bytes and chunk counts from the esbuild metafile;
 - Route behavior, middleware order, capability advertisement, PR-refresh boot,
   and shutdown semantics are unchanged, evidenced by unit suites and real
   bundled `dist/cli.js serve` verification.
-- Both touched ratchet files stay under their ceilings.
+- All ratchet-measured files changed by this change stay under their ceilings.
 
 ## Measured results
 

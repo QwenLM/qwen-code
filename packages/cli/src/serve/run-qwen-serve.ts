@@ -6510,29 +6510,31 @@ async function runQwenServeImpl(
       },
     ];
     if (trustedWorkspace && opts.profile !== 'hosted-harness') {
-      const recoveryWorktreeRoot = await loadRuntimeWorktreeRootSetting(
-        workspaceRuntimes[0],
-      );
-      const { recoverBranchWorktreePreparations } = await import(
-        './branch-worktree-preparation.js'
-      );
-      await recoverBranchWorktreePreparations({
-        workspaceCwd: boundWorkspace,
-        sessionService: await createBranchRecoverySessionService(
+      try {
+        const recoveryWorktreeRoot = await loadRuntimeWorktreeRootSetting(
           workspaceRuntimes[0],
-          recoveryWorktreeRoot,
-        ),
-        worktreeRoot: recoveryWorktreeRoot,
-        assertGenerationOpen: () => primaryGenerationGuard.assertOpen(),
-        isWorktreeOccupied: (worktreePath) =>
-          bridgeHasLiveSessionWithin(bridge, boundWorkspace, worktreePath),
-        warn: (message, fields) => daemonLog.warn(message, fields),
-      }).catch((error: unknown) => {
+        );
+        const { recoverBranchWorktreePreparations } = await import(
+          './branch-worktree-preparation.js'
+        );
+        await recoverBranchWorktreePreparations({
+          workspaceCwd: boundWorkspace,
+          sessionService: await createBranchRecoverySessionService(
+            workspaceRuntimes[0],
+            recoveryWorktreeRoot,
+          ),
+          worktreeRoot: recoveryWorktreeRoot,
+          assertGenerationOpen: () => primaryGenerationGuard.assertOpen(),
+          isWorktreeOccupied: (worktreePath) =>
+            bridgeHasLiveSessionWithin(bridge, boundWorkspace, worktreePath),
+          warn: (message, fields) => daemonLog.warn(message, fields),
+        });
+      } catch (error) {
         daemonLog.warn('branch worktree recovery sweep failed', {
           workspace: boundWorkspace,
           error: error instanceof Error ? error.message : String(error),
         });
-      });
+      }
     }
 
     const createRuntimeEnvMetadata = (
@@ -8034,28 +8036,30 @@ async function runQwenServeImpl(
         wsRuntime.trusted &&
         opts.profile !== 'hosted-harness'
       ) {
-        const recoveryWorktreeRoot =
-          await loadRuntimeWorktreeRootSetting(wsRuntime);
-        const { recoverBranchWorktreePreparations } = await import(
-          './branch-worktree-preparation.js'
-        );
-        await recoverBranchWorktreePreparations({
-          workspaceCwd: cwd,
-          sessionService: await createBranchRecoverySessionService(
-            wsRuntime,
-            recoveryWorktreeRoot,
-          ),
-          worktreeRoot: recoveryWorktreeRoot,
-          assertGenerationOpen: () => generationGuard.assertOpen(),
-          isWorktreeOccupied: (worktreePath) =>
-            bridgeHasLiveSessionWithin(wsBridge, cwd, worktreePath),
-          warn: (message, fields) => daemonLog.warn(message, fields),
-        }).catch((error: unknown) => {
+        try {
+          const recoveryWorktreeRoot =
+            await loadRuntimeWorktreeRootSetting(wsRuntime);
+          const { recoverBranchWorktreePreparations } = await import(
+            './branch-worktree-preparation.js'
+          );
+          await recoverBranchWorktreePreparations({
+            workspaceCwd: cwd,
+            sessionService: await createBranchRecoverySessionService(
+              wsRuntime,
+              recoveryWorktreeRoot,
+            ),
+            worktreeRoot: recoveryWorktreeRoot,
+            assertGenerationOpen: () => generationGuard.assertOpen(),
+            isWorktreeOccupied: (worktreePath) =>
+              bridgeHasLiveSessionWithin(wsBridge, cwd, worktreePath),
+            warn: (message, fields) => daemonLog.warn(message, fields),
+          });
+        } catch (error) {
           daemonLog.warn('branch worktree recovery sweep failed', {
             workspace: cwd,
             error: error instanceof Error ? error.message : String(error),
           });
-        });
+        }
       }
       return wsRuntime;
     };

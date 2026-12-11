@@ -45,7 +45,7 @@
 
 ### 精确 subpath 导入
 
-把 serve 闭包内的根 barrel 值导入改写到定义各符号的模块，符号归属由 TypeScript checker 解析，而不是靠名字匹配。barrel 的 type-only 导入保留原样：它们会被擦除，且仓库的导入规则明确豁免它们。
+把 serve 闭包内的根 barrel 值导入改写到定义各符号的模块，符号归属由 TypeScript checker 解析，而不是靠名字匹配。barrel 的 type-only 导入仍按仓库规则豁免；该豁免并不等于它们会被擦除。打包时 `import { type X } from './m.js'` 可保留为副作用导入，所以下面两处承重导入改为顶层 `import type`。
 
 按 `AGENTS.md` 的要求，每个文件脱离根 barrel 的同时，从 `eslint.legacy-core-barrel-imports.mjs` 删除对应条目。
 
@@ -122,7 +122,7 @@ hosted-harness 挂载器位于 `hosted-harness-mount.ts`。`runQwenServe` 只在
 - 两个闭包都不再包含 `openai`、`@google/genai`、`@modelcontextprotocol/client`、工具注册表、LSP、`chokidar`、`katex`、`ChannelBase` 或 `DaemonClient`。
 - 三个闭包在字节数与文件数上都显著下降。
 - 路由行为、中间件顺序、能力广告、PR 刷新启动与关闭语义保持不变，由单测套件与真实打包 `dist/cli.js serve` 验证提供证据。
-- 两个被改动的棘轮文件均保持在上限以内。
+- 所有受本改动影响的棘轮度量文件均保持在各自上限以内。
 
 ## 实测结果
 
