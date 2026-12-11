@@ -53,6 +53,7 @@ import type {
 } from './artifacts/TurnOutputs';
 import {
   SESSION_LIST_PAGE_SIZE,
+  isSplitViewSessionSource,
   SESSION_ORGANIZATION_FEATURE,
   WEB_SHELL_HISTORY_PAGE_SIZE,
   WEB_SHELL_MAX_TRANSCRIPT_BLOCKS,
@@ -270,6 +271,7 @@ export function SplitView({
     autoLoad: true,
     pageSize: SESSION_LIST_PAGE_SIZE,
     archiveState: 'active',
+    sourceType: null,
     ...(organizationEnabled
       ? { view: 'organized' as const, group: 'all' }
       : {}),
@@ -289,7 +291,12 @@ export function SplitView({
     // must not be pruned on catalog absence.
     notReadyCwds: otherNotReadyCwds,
     reload: reloadOther,
-  } = useOtherWorkspaceSessions(includeOtherWorkspaces && !workspaceCwd);
+  } = useOtherWorkspaceSessions(
+    includeOtherWorkspaces && !workspaceCwd,
+    undefined,
+    undefined,
+    null,
+  );
   const allSessions = useMemo(
     () => mergeSessionsById(sessions, otherSessions),
     [sessions, otherSessions],
@@ -876,7 +883,13 @@ export function SplitView({
   });
 
   const available = useMemo(
-    () => allSessions.filter((session) => !paneIds.includes(session.sessionId)),
+    () =>
+      allSessions.filter(
+        (session) =>
+          !paneIds.includes(session.sessionId) &&
+          (isSplitViewSessionSource(session.sourceType) ||
+            session.sourceType === 'qwen-live'),
+      ),
     [allSessions, paneIds],
   );
   const pickerTitleFor = useCallback(

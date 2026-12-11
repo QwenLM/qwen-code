@@ -36,6 +36,9 @@ export function isWebShellSessionSource(sourceType: string | undefined) {
     SUB_SESSION_SOURCE_TYPES.has(sourceType)
   );
 }
+export function isSplitViewSessionSource(sourceType: string | undefined) {
+  return sourceType === 'scheduled_task' || isWebShellSessionSource(sourceType);
+}
 export const WEB_SHELL_SIDE_TASK_SOURCE_TYPE = 'side_task';
 export const WEB_SHELL_HISTORY_PAGE_SIZE = 200;
 export const WEB_SHELL_TRANSCRIPT_RELOAD_BLOCKS = 500;
