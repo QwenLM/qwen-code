@@ -189,10 +189,10 @@ runtime；兄弟 runtime 在下次重载/重启时收敛（已记录的限制）
 - `@qwen-code/sdk/daemon`：对应 `Daemon*` 类型、两个写接口的请求/结果类型，
   以及 `DaemonClient`（primary）与 `WorkspaceDaemonClient`（qualified）上的
   类型化客户端方法。
-- 棘轮卫生：SDK 客户端文件已处体积上限，本 PR 把其尾部 abort/turn/prompt
-  自由函数抽到兄弟模块并重新导出，把 pin 降到新尺寸；daemon 类型文件在既有
-  上限内新增可选字段，新的请求/结果类型独立成模块并从包面重新导出。搬移
-  代码无行为变化。
+- 棘轮卫生：SDK 客户端文件与 daemon 类型 barrel 已处体积上限，本 PR 把两块
+  内聚内容抽到兄弟模块（客户端尾部的 abort/turn/prompt 自由函数；hooks 诊断
+  类型组）并重新导出，把 pin 降到新尺寸；新的请求/结果类型独立成模块并从包面
+  重新导出。搬移代码无行为变化。
 
 ### Web Shell
 
@@ -227,9 +227,9 @@ runtime；兄弟 runtime 在下次重载/重启时收敛（已记录的限制）
 - qualified 路由绝不写 user 作用域，绝不回退 primary runtime。
 - 写入保留无关配置与原始 secrets；删除在原始块上按位置进行，以解析态键
   匹配。
-- 文件体积棘轮：新逻辑放新模块；到顶的 SDK 客户端文件靠抽取缩量；`App.tsx`、
-  `acpAgent.ts`、`workspace-status.ts`、`workspace-service/index.ts` 至多增加
-  几行委托（acpAgent +4，在其 pin 内）。
+- 文件体积棘轮：新逻辑放新模块；到顶的 SDK 客户端文件与类型 barrel 靠抽取
+  缩量；`App.tsx`、`acpAgent.ts`、`workspace-status.ts`、
+  `workspace-service/index.ts` 至多增加几行委托（acpAgent +4，在其 pin 内）。
 
 ## 风险
 

@@ -211,12 +211,12 @@ runtimes converge on their next reload/restart (documented limitation).
 - `@qwen-code/sdk/daemon`: the matching `Daemon*` types, request/result types
   for the two writes, and typed client methods on both `DaemonClient`
   (primary) and `WorkspaceDaemonClient` (qualified).
-- Ratchet hygiene: the SDK client file sits at its size ceiling, so this PR
-  extracts its trailing abort/turn/prompt free functions into a sibling
-  module and re-exports them, lowering the pin to the new size. The daemon
-  types file gains the new optional fields within its existing ceiling, and
-  the new request/result types live in their own module re-exported from the
-  package surface. No behavior changes in the moved code.
+- Ratchet hygiene: the SDK client file and the daemon types barrel sit at
+  their size ceilings, so this PR extracts two cohesive blocks into sibling
+  modules (the client's trailing abort/turn/prompt free functions; the hooks
+  diagnostic type group) and re-exports them, lowering the pins to the new
+  sizes. The new request/result types live in their own module re-exported
+  from the package surface. No behavior changes in the moved code.
 
 ### Web Shell
 
@@ -259,7 +259,7 @@ carries the hooks keys; other locales keep the existing EN fallback.
 - Writes preserve unrelated settings and raw secrets; deletion is positional
   on the raw block, matched by resolved-form key.
 - File-size ratchets: new logic lives in new modules; the at-ceiling SDK
-  client file shrinks via extraction; `App.tsx`, `acpAgent.ts`,
+  client file and types barrel shrink via extraction; `App.tsx`, `acpAgent.ts`,
   `workspace-status.ts`, and `workspace-service/index.ts` grow by at most a
   few delegation lines (acpAgent +4, within its pin).
 
