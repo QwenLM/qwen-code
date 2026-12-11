@@ -108,6 +108,13 @@ import {
   DEFAULT_TRUNCATE_TOOL_OUTPUT_THRESHOLD,
   type Config,
 } from '../config/config.js';
+import {
+  chunkTexts,
+  eventsOfType,
+  hasChunkText,
+  hasRetry,
+  someChunk,
+} from './llm-chat-stream-events.test-support.js';
 import { setSimulate429 } from '../utils/testUtils.js';
 import { uiTelemetryService } from '../telemetry/uiTelemetry.js';
 import {
@@ -526,44 +533,6 @@ describe('LlmChat', async () => {
   const expectStreamCalls = (times: number) =>
     expect(mockContentGenerator.generateContentStream).toHaveBeenCalledTimes(
       times,
-    );
-
-  /** The events of `type` among `events`. */
-  const eventsOfType = (events: StreamEvent[], type: StreamEventType) =>
-    events.filter((event) => event.type === type);
-
-  /** Whether some CHUNK event's first-candidate parts satisfy `match`. */
-  const someChunk = (
-    events: StreamEvent[],
-    match: (parts: Part[]) => boolean | undefined,
-  ) =>
-    events.some(
-      (event) =>
-        event.type === StreamEventType.CHUNK &&
-        match(event.value.candidates?.[0]?.content?.parts ?? []),
-    );
-
-  /** The text of every part of every CHUNK event, in order. */
-  const chunkTexts = (events: StreamEvent[]) =>
-    events
-      .filter((event) => event.type === StreamEventType.CHUNK)
-      .flatMap(
-        (event) =>
-          event.value.candidates?.[0]?.content?.parts?.map(
-            (part) => part.text,
-          ) ?? [],
-      );
-
-  /** Whether any event is a RETRY. */
-  const hasRetry = (events: StreamEvent[]) =>
-    events.some((event) => event.type === StreamEventType.RETRY);
-
-  /** Whether a CHUNK event's first part carries `text`. */
-  const hasChunkText = (events: StreamEvent[], text: string) =>
-    events.some(
-      (event) =>
-        event.type === StreamEventType.CHUNK &&
-        event.value.candidates?.[0]?.content?.parts?.[0]?.text === text,
     );
 
   /** Collect `stream`, advancing fake timers 5 s before each event. */

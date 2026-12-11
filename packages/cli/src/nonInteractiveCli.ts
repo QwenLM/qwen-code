@@ -87,12 +87,7 @@ import {
   getActiveInteractionSpan,
   buildGoalContinuationParts,
 } from '@qwen-code/qwen-code-core';
-import {
-  FinishReason,
-  type Content,
-  type Part,
-  type PartListUnion,
-} from '@google/genai';
+import type { Content, Part, PartListUnion } from '@google/genai';
 import type { CLIUserMessage, PermissionMode } from './nonInteractive/types.js';
 import {
   extractTextFromBlocks,
@@ -2684,7 +2679,7 @@ export async function runNonInteractive(
             tracksForegroundTruncation
           ) {
             truncationError =
-              result.turn?.finishReason === FinishReason.MAX_TOKENS
+              result.turn?.finishReason === 'MAX_TOKENS'
                 ? 'Response truncated due to token limits.'
                 : undefined;
             truncatedForegroundText =

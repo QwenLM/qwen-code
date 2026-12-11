@@ -221,6 +221,10 @@ import {
 } from './stream-transport-retry.js';
 import { StreamInactivityTimeoutError } from './stream-guards.js';
 import {
+  createRecoveryChunkBuffer,
+  truncatedRecoveryChunk,
+} from './recovery-chunks.js';
+import {
   collectToolCallIdsFromHistory,
   getFunctionCallFingerprint,
   normalizeModelToolCallIds,
@@ -5997,10 +6001,7 @@ export class LlmChat {
               },
             };
 
-            // A failed continuation rolls back its tool calls. Defer tool
-            // chunks and the rest of that attempt so callers only see them
-            // after the recovery stream completes.
-            const deferredChunks: GenerateContentResponse[] = [];
+            const deferredChunks = createRecoveryChunkBuffer();
             try {
               for await (const event of streamWithInvalidStreamRetries(
                 () => {
@@ -6019,28 +6020,20 @@ export class LlmChat {
                 { type: StreamEventType.RETRY, isContinuation: true },
               )) {
                 if (event.type === StreamEventType.RETRY) {
-                  deferredChunks.length = 0;
+                  deferredChunks.clear();
                   yield event;
                   continue;
                 }
                 const fr = event.value.candidates?.[0]?.finishReason;
                 if (fr) recoveryFinishReason = fr;
-                if (
-                  deferredChunks.length > 0 ||
-                  event.value.functionCalls?.length ||
-                  getToolCallPreparations(event.value).length > 0
-                ) {
-                  deferredChunks.push(event.value);
-                } else {
-                  yield event;
-                }
+                if (!deferredChunks.defer(event.value)) yield event;
               }
               // Iteration fully succeeded: both the user recovery turn and
               // the model continuation turn are now in history and can be
               // coalesced back into the preceding model entry after the loop.
               successfulRecoveries++;
               activeRecoveryUser = undefined;
-              for (const value of deferredChunks) {
+              for (const value of deferredChunks.values) {
                 yield { type: StreamEventType.CHUNK, value };
               }
             } catch (recoveryError) {
@@ -6051,19 +6044,9 @@ export class LlmChat {
               debugLogger.warn(
                 `Recovery attempt ${recoveryCount} failed: ${recoveryError}`,
               );
-              // End the stream with the truncation that triggered recovery.
-              // Rolling back the failed attempt leaves that partial answer
-              // as the user-visible response.
               yield {
                 type: StreamEventType.CHUNK,
-                value: {
-                  candidates: [
-                    {
-                      content: { role: 'model', parts: [] },
-                      finishReason: FinishReason.MAX_TOKENS,
-                    },
-                  ],
-                } as unknown as GenerateContentResponse,
+                value: truncatedRecoveryChunk(),
               };
               break;
             }

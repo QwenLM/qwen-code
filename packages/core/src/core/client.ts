@@ -22,15 +22,15 @@ import {
 } from '../hooks/hook-execution-context.js';
 
 // External dependencies
-import {
-  FinishReason,
-  type Content,
-  type GenerateContentConfig,
-  type GenerateContentResponse,
-  type Part,
-  type PartListUnion,
-  type Tool,
+import type {
+  Content,
+  GenerateContentConfig,
+  GenerateContentResponse,
+  Part,
+  PartListUnion,
+  Tool,
 } from '@google/genai';
+import { createInteractionCompletion } from './interaction-completion.js';
 import { buildAdvisorReminder } from './advisor-policy.js';
 import { isDeferredToolBridgeAvailable } from '../tools/tool-search.js';
 import { createUserContent } from './genai-compat.js';
@@ -4094,64 +4094,25 @@ export class LlmClient {
       recordInteractionActivity(prompt_id, interactionOwner);
     }
     const agentOutput = new AgentOutputMessageCapture(this.config);
-    const endCurrentInteraction = (
-      status: 'ok' | 'error' | 'cancelled',
-      errorMessage?: string,
-      errorType?: string,
-    ) => {
-      if (hostInteractionSpan) {
-        this.interactionStartTypes.delete(prompt_id);
-        return;
-      }
-      if (
-        interactionOwner &&
-        getActiveInteractionSpan(prompt_id) !== interactionOwner
-      ) {
-        return;
-      }
-      const interactionStartType = this.interactionStartTypes.get(prompt_id);
-      this.interactionStartTypes.delete(prompt_id);
-      const ownsStructuredOutputContract =
-        interactionStartType === SendMessageType.UserQuery ||
-        interactionStartType === SendMessageType.Retry;
-      if (!interactionOwner) return;
-      if (
-        status === 'ok' &&
-        ownsStructuredOutputContract &&
-        this.config.getJsonSchema?.()
-      ) {
-        endInteractionSpan('error', {
-          promptId: prompt_id,
-          errorMessage: 'model did not produce structured output',
-          errorType: 'structured_output_missing',
-        });
-        return;
-      }
-      if (status === 'ok') {
-        agentOutput.writeToSpan(interactionOwner);
-      }
-      endInteractionSpan(status, {
+    const { endCurrentInteraction, completeTurnInteraction, isDeferred } =
+      createInteractionCompletion({
         promptId: prompt_id,
-        ...(errorMessage ? { errorMessage } : {}),
-        ...(errorType ? { errorType } : {}),
+        hostOwnsInteraction: Boolean(hostInteractionSpan),
+        getInteractionOwner: () => interactionOwner,
+        agentOutput,
+        endInteractionSpan,
+        getActiveInteractionSpan,
+        deferTruncated: options?.deferTruncatedInteractionEnd,
+        clearStart: () => this.interactionStartTypes.delete(prompt_id),
+        hasStructuredOutputSchema: () => Boolean(this.config.getJsonSchema?.()),
+        hasStructuredOutputContract: () => {
+          const start = this.interactionStartTypes.get(prompt_id);
+          return (
+            start === SendMessageType.UserQuery ||
+            start === SendMessageType.Retry
+          );
+        },
       });
-    };
-    let interactionEndDeferred = false;
-    const completeTurnInteraction = (
-      completedTurn: Turn,
-      status: 'ok' | 'cancelled' = 'ok',
-    ) => {
-      if (
-        status === 'ok' &&
-        options?.deferTruncatedInteractionEnd &&
-        completedTurn.finishReason === FinishReason.MAX_TOKENS
-      ) {
-        interactionEndDeferred = true;
-        this.interactionStartTypes.delete(prompt_id);
-        return;
-      }
-      endCurrentInteraction(status);
-    };
     if (
       messageType === SendMessageType.UserQuery ||
       messageType === SendMessageType.Cron ||
@@ -6655,7 +6616,7 @@ export class LlmClient {
           signal?.aborted ? 'abort' : 'no_safe_delivery_point',
         );
       }
-      if (!normalCompletion && (!interactionEndDeferred || signal.aborted)) {
+      if (!normalCompletion && (!isDeferred() || signal.aborted)) {
         endCurrentInteraction(
           signal?.aborted ? 'cancelled' : 'error',
           signal?.aborted ? undefined : 'unexpected exit',
