@@ -296,6 +296,31 @@ describe('desktop updater manifest platforms', () => {
     );
   });
 
+  // The rpm signature tolerance must not leak onto the arm64 legs, which the
+  // OSS re-mirror names in the same --allow-missing-platform set: an arm64
+  // installer without its .sig is a broken release, not an older one.
+  it('refuses a re-mirror whose arm64 artifact uploaded without its signature', () => {
+    const { code, stderr } = runManifest(
+      signed(FULL_RELEASE).filter((file) => file !== `${APP_IMAGE_ARM}.sig`),
+      [
+        '--allow-missing-platform',
+        'linux-aarch64',
+        '--allow-missing-platform',
+        'linux-aarch64-deb',
+        '--allow-missing-platform',
+        'linux-x86_64-rpm-fedora44',
+        '--allow-missing-platform',
+        'linux-x86_64-rpm-rhel10',
+      ],
+    );
+
+    assert.notEqual(code, 0);
+    assert.match(
+      stderr,
+      new RegExp(`Missing updater signature for ${APP_IMAGE_ARM}`),
+    );
+  });
+
   it('emits no warning when a tolerated unsigned rpm leg fails alongside a non-tolerated leg', () => {
     const files = signed(FULL_RELEASE).filter(
       (file) => file !== `${RPM_FEDORA44}.sig` && file !== `${DEB}.sig`,

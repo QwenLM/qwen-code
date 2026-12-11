@@ -15,6 +15,15 @@ const allowMissingPlatforms = new Set(
     .map((platform) => platform.trim())
     .filter(Boolean),
 );
+// Missing-signature tolerance is narrower than missing-artifact tolerance:
+// only the rpm roots were ever published with an installer but no updater
+// signature, because the release collection step dropped their .sig files
+// until #19585. Other tolerated platforms are absent from older releases
+// altogether, so a present-but-unsigned artifact there stays fatal.
+const signatureOptionalPlatforms = new Set([
+  'linux-x86_64-rpm-fedora44',
+  'linux-x86_64-rpm-rhel10',
+]);
 // Tolerated platforms are collected here and reported only once the feed has
 // actually been written, so a run that throws on some other leg publishes no
 // annotation claiming an incomplete feed went out.
@@ -85,7 +94,10 @@ for (const [platform, artifact] of platformArtifacts) {
   if (!artifact) continue;
   const signatureFile = `${artifact}.sig`;
   if (!assets.includes(signatureFile)) {
-    if (allowMissingPlatforms.has(platform)) {
+    if (
+      signatureOptionalPlatforms.has(platform) &&
+      allowMissingPlatforms.has(platform)
+    ) {
       droppedPlatforms.push({ platform, kind: 'signature' });
       continue;
     }
