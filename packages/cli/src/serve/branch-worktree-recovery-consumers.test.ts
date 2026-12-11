@@ -241,9 +241,11 @@ describe('waitForBranchWorktreeRecovery consumer barriers', () => {
     await vi.waitFor(() => expect(waitSpy2).toHaveBeenCalledTimes(1));
     expect(openAssert).not.toHaveBeenCalled();
     gate2.resolve();
-    const outcome = await p2;
+    // Past the barrier restore reaches snapshot lookup and reports its OWN
+    // domain outcome (no archived candidate for this fresh session id), never a
+    // barrier/generation abort.
+    await expect(p2).rejects.toThrow('No owned snapshot restoration candidate');
     expect(openAssert).toHaveBeenCalledTimes(1);
-    expect(outcome).toBeDefined();
   });
 
   it('holds sweepWorktreeRetentionOnce behind waitForBranchWorktreeRecovery before checking canContinue', async () => {

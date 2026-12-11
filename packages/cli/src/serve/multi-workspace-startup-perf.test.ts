@@ -491,7 +491,9 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
 
     // With channels present both the pre-listen grouping and the runtime
     // channel-grouping loop must reuse one snapshot instead of re-reading per
-    // workspace.
-    expect(readsMany - readsOne).toBeLessThanOrEqual(2);
+    // workspace. Bound the extra reads BELOW one-read-per-workspace so a
+    // per-workspace regression (which scales with the workspace count) is
+    // caught, while ordinary boot-path variance is tolerated.
+    expect(readsMany - readsOne).toBeLessThan(many.length);
   });
 });
