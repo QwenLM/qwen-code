@@ -1354,9 +1354,8 @@ export async function runChannelDaemonWorker(
             } catch {
               // best-effort
             }
-            if (connectSignal.aborted) {
-              return;
-            }
+            // The report lane re-checks the abort before it counts or sends, so
+            // an attempt that fails after the abort is never reported.
             await enqueueStartupFailureReport(name, message, code);
           }
         }),

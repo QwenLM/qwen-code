@@ -1199,9 +1199,13 @@ other instance names or rewrite settings. Worker arguments use
 An invalid startup field or a validation or lease error before workers start
 skips the automatic restore, with a log identifying `serve.channels`, while
 unrelated settings remain in effect. A failed worker startup allows the daemon
-to continue after cleanup succeeds. Global runtime startup timeouts and
-unconfirmed worker stops follow the existing startup-failure path; the lease
-remains held while worker termination is unconfirmed. Channel management
+to continue after cleanup succeeds. A settings-driven restore settles in the
+background, so runtime readiness is published before adapters connect and the
+global runtime startup timeout does not bound it; each worker keeps its own
+startup timeout. Unconfirmed worker stops follow the existing startup-failure
+path, and the lease remains held while worker termination is unconfirmed. An
+explicit `--channel` boot keeps the synchronous path and the global runtime
+startup timeout. Channel management
 reports persisted startup settings and actual runtime state.
 
 Some `serve.channels` names the daemon did not bring up are reported rather
@@ -1367,8 +1371,9 @@ a later GET does not retain the failed attempt. A partially connected worker
 instead returns success and exposes its failures in the worker snapshot. An
 explicit `--channel` boot with no connected adapter fails startup. A settings-
 derived startup failure is logged and allows the daemon to continue after
-cleanup succeeds, subject to the global runtime startup timeout. Failure to
-confirm cleanup retains the normal startup-failure behavior and service lease.
+cleanup succeeds; it settles in the background and is not subject to the global
+runtime startup timeout. Failure to confirm cleanup retains the normal
+startup-failure behavior and service lease.
 
 `qwen channel status` without `--daemon-url` continues to read pidfile metadata;
 with `--daemon-url` it reads `GET /workspace/channel`. During a restart

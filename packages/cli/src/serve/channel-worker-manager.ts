@@ -497,7 +497,10 @@ export function createChannelWorkerManager(
               cleanupError = releaseError;
             }
           }
-          if (!cleanupError) group = undefined;
+          // stop() succeeded, so this candidate is definitively stopped and
+          // reconcile() would hard-reject it forever. Drop it even when the
+          // lease release threw; cleanupError only shapes the reported details.
+          group = undefined;
         }
         setTransition('idle');
         if (

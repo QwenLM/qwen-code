@@ -15,6 +15,7 @@ import {
   handleBackgroundChannelStartupFailure,
 } from './channel-startup.js';
 import type { ChannelWorkerManager } from './channel-worker-manager.js';
+import type { WorkspaceRegistry } from './workspace-registry.js';
 
 describe('channel-startup helpers', () => {
   it('builds starting snapshots for single and multi-workspace pending selections', () => {
@@ -228,5 +229,123 @@ describe('channel-startup helpers', () => {
     await starter.waitForSettlement();
     expect(starter.activeSelection()).toBeUndefined();
     expect(onReady).toHaveBeenCalledTimes(1);
+    // Attaching twice must not start a second boot restore.
+    starter.attachPending(manager);
+    expect(manager.startInitial).toHaveBeenCalledTimes(1);
+  });
+
+  it('attaches startInitial once when the manager was already constructed before launch', async () => {
+    const manager = {
+      startInitial: vi.fn().mockResolvedValue(undefined),
+    } as unknown as ChannelWorkerManager;
+    const onReady = vi.fn();
+    const starter = createBackgroundChannelStarter({
+      ensureManager: async () => manager,
+      isDraining: () => false,
+      bootChannelClaimants: new Map(),
+      boundWorkspace: '/work/a',
+      recordRestoreFailures: vi.fn(),
+      clearChannelSelection: vi.fn(),
+      reportFailure: vi.fn(),
+      releaseUnownedLease: vi.fn(),
+      onReady,
+    });
+
+    // No attachPending seam ran, so the success arm inside launch() must attach.
+    starter.launch({ mode: 'names', names: ['telegram'] });
+    await starter.waitForSettlement();
+
+    expect(manager.startInitial).toHaveBeenCalledTimes(1);
+    expect(manager.startInitial).toHaveBeenCalledWith(
+      { mode: 'names', names: ['telegram'] },
+      { releaseLeaseOnFailure: true },
+    );
+    expect(onReady).toHaveBeenCalledTimes(1);
+    expect(starter.activeSelection()).toBeUndefined();
+  });
+
+  it('projects the primary workspace pending snapshot and resolves registry identity', () => {
+    const primary = '/work/primary';
+    const secondary = '/work/secondary';
+    const groups = [
+      {
+        workspaceCwd: primary,
+        selection: { mode: 'names' as const, names: ['telegram'] },
+      },
+      {
+        workspaceCwd: secondary,
+        selection: { mode: 'names' as const, names: ['feishu'] },
+      },
+    ];
+
+    expect(
+      buildPendingChannelWorkerSnapshot(
+        { mode: 'names', names: ['telegram', 'feishu'] },
+        groups,
+        primary,
+      ),
+    ).toEqual({
+      enabled: true,
+      state: 'starting',
+      channels: ['telegram'],
+      requestedChannels: ['telegram'],
+    });
+
+    const registry = {
+      getByWorkspaceCwd: (cwd: string) =>
+        cwd === secondary
+          ? { workspaceId: 'ws-secondary', primary: false }
+          : { workspaceId: 'ws-primary', primary: true },
+    } as unknown as WorkspaceRegistry;
+    expect(
+      buildPendingChannelWorkerSnapshots(
+        { mode: 'names', names: ['telegram', 'feishu'] },
+        groups,
+        primary,
+        registry,
+      ),
+    ).toEqual([
+      {
+        enabled: true,
+        state: 'starting',
+        channels: ['telegram'],
+        requestedChannels: ['telegram'],
+        workspaceId: 'ws-primary',
+        workspaceCwd: primary,
+        primary: true,
+      },
+      {
+        enabled: true,
+        state: 'starting',
+        channels: ['feishu'],
+        requestedChannels: ['feishu'],
+        workspaceId: 'ws-secondary',
+        workspaceCwd: secondary,
+        primary: false,
+      },
+    ]);
+  });
+
+  it('records no per-channel restore failure for an all-mode boot restore', () => {
+    const recordRestoreFailures = vi.fn();
+    const clearChannelSelection = vi.fn();
+    const reportFailure = vi.fn();
+    handleBackgroundChannelStartupFailure({
+      selection: { mode: 'all' },
+      error: new Error('worker failed'),
+      isDraining: false,
+      managerCreated: true,
+      bootChannelClaimants: new Map([['telegram', ['/work/a']]]),
+      boundWorkspace: '/work/a',
+      recordRestoreFailures,
+      clearChannelSelection,
+      reportFailure,
+      releaseUnownedLease: vi.fn(),
+    });
+
+    // `all` carries no names to attribute, so the failure stays log-only.
+    expect(recordRestoreFailures).not.toHaveBeenCalled();
+    expect(clearChannelSelection).toHaveBeenCalledTimes(1);
+    expect(reportFailure).toHaveBeenCalledTimes(1);
   });
 });
