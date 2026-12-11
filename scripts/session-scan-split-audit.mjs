@@ -150,7 +150,10 @@ function scanCodeLine(line) {
       parens--;
     } else if (ch === '<') {
       angleBrackets++;
-    } else if (ch === '>') {
+    } else if (ch === '>' && line[i - 1] !== '-') {
+      // The `>` of `->` closes nothing: counting it nets a wrapped
+      // `fn() -> HashMap<` tuple field to depth 0, so its continuation lines
+      // would be recorded as positional fields.
       angleBrackets--;
     } else if (ch === '[') {
       squareBrackets++;
@@ -242,7 +245,7 @@ function items(lines) {
           } else if (
             container.delim === 'paren' &&
             container.payloadDepth === 0 &&
-            !/^[>)],]/.test(l) &&
+            !/^[>)\],]/.test(l) &&
             (l.endsWith(',') || /[<([]\s*$/.test(l)) &&
             TUPLE_FIELD_RE.test(lines[i])
           ) {

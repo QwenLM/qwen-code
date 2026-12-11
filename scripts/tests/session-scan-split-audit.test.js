@@ -1067,6 +1067,120 @@ describe('session-scan split audit', () => {
     expect(s2.records.filter((r) => r.kind === 'attribute-stack')).toEqual([]);
   });
 
+  it('does not count the arrow of `->` as an angle-bracket closer', () => {
+    // F1: `fn() -> HashMap<` nets +1 (the `<`) -1 (the `>` of `->`), so the
+    // field stayed at payloadDepth 0 and its continuation lines were recorded
+    // as positional fields. A correct wrap-to-flat port must report nothing,
+    // and the two real fields must keep their own indices.
+    const wrapped = [
+      'pub(crate) struct P(',
+      '    /// First.',
+      '    fn() -> HashMap<',
+      '        String,',
+      '        u8,',
+      '    >,',
+      '    /// Second.',
+      '    bool,',
+      ');',
+    ];
+    const flat = [
+      'pub(crate) struct P(',
+      '    /// First.',
+      '    fn() -> HashMap<String, u8>,',
+      '    /// Second.',
+      '    bool,',
+      ');',
+    ];
+    const s1 = {};
+    audit({
+      monolithLines: wrapped,
+      moduleMap: new Map([['json.rs', flat]]),
+      stats: s1,
+    });
+    expect(s1.records.filter((r) => r.kind === 'attribute-stack')).toEqual([]);
+
+    const swapped = [
+      'pub(crate) struct P(',
+      '    /// Second.',
+      '    fn() -> HashMap<',
+      '        String,',
+      '        u8,',
+      '    >,',
+      '    /// First.',
+      '    bool,',
+      ');',
+    ];
+    const s2 = {};
+    audit({
+      monolithLines: wrapped,
+      moduleMap: new Map([['json.rs', swapped]]),
+      stats: s2,
+    });
+    expect(
+      s2.records
+        .filter((r) => r.kind === 'attribute-stack')
+        .map((r) => r.key)
+        .sort(),
+    ).toEqual(['field P::0', 'field P::1']);
+  });
+
+  it('never starts a positional field on a line beginning with a closing token', () => {
+    // F2: the closing-token guard is what skips a `>`/`]`/`,` line that sits at
+    // payloadDepth 0. Here the generic closes on its own line and the comma
+    // follows on the next one, so the comma line is at depth 0; without the
+    // guard it is recorded as a field and shifts the real `bool` field.
+    const wrapped = [
+      'pub(crate) struct P(',
+      '    /// First.',
+      '    Vec<',
+      '        u8,',
+      '    >',
+      '    ,',
+      '    /// Second.',
+      '    bool,',
+      ');',
+    ];
+    const flat = [
+      'pub(crate) struct P(',
+      '    /// First.',
+      '    Vec<u8>,',
+      '    /// Second.',
+      '    bool,',
+      ');',
+    ];
+    const s1 = {};
+    audit({
+      monolithLines: wrapped,
+      moduleMap: new Map([['json.rs', flat]]),
+      stats: s1,
+    });
+    expect(s1.records.filter((r) => r.kind === 'attribute-stack')).toEqual([]);
+
+    const swapped = [
+      'pub(crate) struct P(',
+      '    /// Second.',
+      '    Vec<',
+      '        u8,',
+      '    >',
+      '    ,',
+      '    /// First.',
+      '    bool,',
+      ');',
+    ];
+    const s2 = {};
+    audit({
+      monolithLines: wrapped,
+      moduleMap: new Map([['json.rs', swapped]]),
+      stats: s2,
+    });
+    expect(
+      s2.records
+        .filter((r) => r.kind === 'attribute-stack')
+        .map((r) => r.key)
+        .sort(),
+    ).toEqual(['field P::0', 'field P::1']);
+  });
+
   it('keeps generic bounds containing parens in both declaration branches', () => {
     // F3 / M9+M10: `Fn()` inside a generic bound is not the body opener. Both
     // a same-line `{` and a next-line `{` must classify as a named (brace)
