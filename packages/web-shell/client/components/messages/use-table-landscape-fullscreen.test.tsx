@@ -9,6 +9,12 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  clampTableBodyHitTestPoint,
+  getAutoScrollDelta,
+  getFrozenShadowInlineOffset,
+  getLogicalBlockStart,
+  getLogicalInlinePos,
+  getLogicalRectInlineSize,
   MOBILE_LANDSCAPE_MAX_PORTRAIT_WIDTH,
   shouldRotateTableFullscreen,
   useTableLandscapeFullscreen,
@@ -282,5 +288,224 @@ describe('useTableLandscapeFullscreen', () => {
     });
     hook.rerender(false);
     expect(unlock).toHaveBeenCalledTimes(1);
+  });
+
+  it('unlocks a late-resolving lock when fullscreen re-enters in physical landscape (no rotation needed)', async () => {
+    let resolveFirst!: () => void;
+    const lock = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveFirst = resolve;
+        }),
+    );
+    const unlock = vi.fn();
+    Object.defineProperty(screen, 'orientation', {
+      configurable: true,
+      value: { lock, unlock },
+    });
+    setViewport(390, 844, true);
+
+    const hook = mountHook(true);
+    expect(lock).toHaveBeenCalledTimes(1);
+
+    // Exit fullscreen, rotate physically to landscape, and re-enter fullscreen
+    // before the initial lock promise settles.
+    hook.rerender(false);
+    setViewport(844, 390, true);
+    hook.rerender(true);
+    expect(lock).toHaveBeenCalledTimes(1);
+    expect(hook.isLandscapeRotated).toBe(false);
+
+    // Resolving the stale lock must unlock instead of leaving an orphaned lock.
+    await act(async () => {
+      resolveFirst();
+      await Promise.resolve();
+    });
+    expect(unlock).toHaveBeenCalledTimes(1);
+  });
+
+  it('unlocks a late-resolving lock if a newer re-entered lock rejects first', async () => {
+    let resolveFirst!: () => void;
+    let rejectSecond!: (err: unknown) => void;
+    let call = 0;
+    const lock = vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          call += 1;
+          if (call === 1) resolveFirst = resolve;
+          else rejectSecond = reject;
+        }),
+    );
+    const unlock = vi.fn();
+    Object.defineProperty(screen, 'orientation', {
+      configurable: true,
+      value: { lock, unlock },
+    });
+    setViewport(390, 844, true);
+
+    const hook = mountHook(true);
+    hook.rerender(false);
+    hook.rerender(true);
+    expect(lock).toHaveBeenCalledTimes(2);
+
+    await act(async () => {
+      rejectSecond(new DOMException('Rejected', 'NotSupportedError'));
+      await Promise.resolve();
+    });
+    await act(async () => {
+      resolveFirst();
+      await Promise.resolve();
+    });
+    expect(unlock).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads current viewport synchronously via layout effect when entering fullscreen after rotating while closed', () => {
+    setViewport(390, 844, true);
+    const hook = mountHook(false);
+    expect(hook.isLandscapeRotated).toBe(false);
+
+    // Rotate device to physical landscape without dispatching resize while closed.
+    setViewport(844, 390, true);
+    hook.rerender(true);
+    expect(hook.isLandscapeRotated).toBe(false);
+  });
+});
+
+describe('rotated landscape coordinate helpers', () => {
+  const makeRect = (
+    left: number,
+    top: number,
+    width: number,
+    height: number,
+  ) => ({
+    left,
+    top,
+    width,
+    height,
+    right: left + width,
+    bottom: top + height,
+  });
+
+  it('maps inline position, inline size, block start, and frozen shadow offset in normal and rotated frames', () => {
+    expect(getLogicalInlinePos({ clientX: 120, clientY: 340 }, false)).toBe(
+      120,
+    );
+    expect(getLogicalInlinePos({ clientX: 120, clientY: 340 }, true)).toBe(340);
+
+    const rect = makeRect(10, 20, 40, 200);
+    expect(getLogicalRectInlineSize(rect, false)).toBe(40);
+    expect(getLogicalRectInlineSize(rect, true)).toBe(200);
+
+    // Visual scroll down decreases physical right under clockwise 90deg rotation.
+    const rowBefore = makeRect(200, 40, 48, 700);
+    const rowAfter = makeRect(170, 40, 48, 700);
+    expect(
+      getLogicalBlockStart(rowAfter, true) -
+        getLogicalBlockStart(rowBefore, true),
+    ).toBe(30);
+    expect(
+      getLogicalBlockStart(rowAfter, false) -
+        getLogicalBlockStart(rowBefore, false),
+    ).toBe(0);
+
+    const shellRect = makeRect(0, 0, 352, 844);
+    const frozenHeader = makeRect(312, 40, 40, 120);
+    expect(
+      getFrozenShadowInlineOffset(shellRect, frozenHeader, 0, false, true),
+    ).toBe(160);
+    expect(
+      getFrozenShadowInlineOffset(shellRect, frozenHeader, 0, true, true),
+    ).toBe(26);
+    expect(
+      getFrozenShadowInlineOffset(
+        makeRect(10, 0, 800, 400),
+        makeRect(50, 0, 120, 40),
+        2,
+        false,
+        false,
+      ),
+    ).toBe(158);
+  });
+
+  it('computes identical auto-scroll directions in standard and rotated coordinates', () => {
+    const step = (distance: number) => Math.max(1, 36 - distance);
+    const rotatedRect = makeRect(0, 0, 352, 844);
+
+    // Dragging near physical bottom (y=830) scrolls visually right (+dx)
+    expect(
+      getAutoScrollDelta(rotatedRect, { x: 180, y: 830 }, 36, step, true),
+    ).toEqual({ dx: 22, dy: 0 });
+    // Dragging near physical top (y=10) scrolls visually left (-dx)
+    expect(
+      getAutoScrollDelta(rotatedRect, { x: 180, y: 10 }, 36, step, true),
+    ).toEqual({ dx: -26, dy: 0 });
+    // Dragging near physical left (x=10) scrolls visually down (+dy)
+    expect(
+      getAutoScrollDelta(rotatedRect, { x: 10, y: 400 }, 36, step, true),
+    ).toEqual({ dx: 0, dy: 26 });
+    // Dragging near physical right (x=342, distance=10) scrolls visually up (-dy)
+    expect(
+      getAutoScrollDelta(rotatedRect, { x: 342, y: 400 }, 36, step, true),
+    ).toEqual({ dx: 0, dy: -26 });
+  });
+
+  it('clamps rotated drag hit-test coordinates inside the visible data body (excluding rotated thead and action gutter)', () => {
+    // 390x844 phone in rotated landscape:
+    // Toolbar occupies x=352..390; scroller occupies x=0..352, y=0..844
+    // (untransformed clientWidth=844, clientHeight=352).
+    // Sticky thead occupies x=312..352 (width=40, height=844).
+    // Action gutter occupies y=0..40; data columns span y=40..844.
+    const scrollerRect = makeRect(0, 0, 352, 844);
+    const headerRect = makeRect(312, 0, 40, 844);
+    const firstCellRect = makeRect(264, 40, 48, 120);
+    const lastCellRect = makeRect(264, 644, 48, 200);
+
+    // Dragged past visual bottom (physical left x=-10) and visual right (y=900)
+    const bottomRight = clampTableBodyHitTestPoint({
+      scrollerRect,
+      scrollerClientWidth: 844,
+      scrollerClientHeight: 352,
+      headerRect,
+      firstCellRect,
+      lastCellRect,
+      clientX: -10,
+      clientY: 900,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      rotated: true,
+    });
+    expect(bottomRight).toEqual({ x: 1, y: 843 });
+
+    // Dragged into rotated thead (x=340) and action gutter (y=12)
+    const topLeft = clampTableBodyHitTestPoint({
+      scrollerRect,
+      scrollerClientWidth: 844,
+      scrollerClientHeight: 352,
+      headerRect,
+      firstCellRect,
+      lastCellRect,
+      clientX: 340,
+      clientY: 12,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      rotated: true,
+    });
+    expect(topLeft).toEqual({ x: 311, y: 41 });
+
+    // RTL rotated: firstCell is at bottom (y=724..844), lastCell is at top (y=40..240)
+    const rtlClamped = clampTableBodyHitTestPoint({
+      scrollerRect,
+      scrollerClientWidth: 844,
+      scrollerClientHeight: 352,
+      headerRect,
+      firstCellRect: makeRect(264, 724, 48, 120),
+      lastCellRect: makeRect(264, 40, 48, 200),
+      clientX: 150,
+      clientY: 5,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      rotated: true,
+    });
+    expect(rtlClamped).toEqual({ x: 150, y: 41 });
   });
 });

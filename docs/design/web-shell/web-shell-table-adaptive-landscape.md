@@ -49,13 +49,14 @@ Because `EnhancedMarkdownTable` only mounts when `!isStreaming`, its header and 
 - **Per-column base width (`baseWidth`):**
   - Header floor: estimated header text width + density-specific header chrome (inline padding + filter and sort controls).
   - Body target: P90 of non-empty cell widths + density-specific cell inline padding (using P90 prevents one extreme outlier cell from collapsing sibling columns; for small tables such as 2–5 rows, P90 captures the widest cell).
-  - Sublinear scaling above `200px` (`200 + round(sqrt((bodyTarget - 200) * factor))`) clamped to density bounds (`[72px, 240px]` for `compact`, `[84px, 340px]` for `standard`, `[92px, 380px]` for `comfortable`), so short columns fit cleanly on one line while long description columns receive substantially more width without monopolizing the table.
+  - Sublinear scaling above the density threshold (`threshold + round(sqrt((bodyTarget - threshold) * factor))`) clamped to density bounds (`[72px, 240px]` for `compact`, `[84px, 272px]` for `standard`, `[92px, 360px]` for `comfortable`), so short columns fit cleanly on one line while long description columns receive substantially more width without monopolizing the table.
 - **Leftover container width distribution (`100cqw`):**
   - Compute each flexible column's leftover growth weight from `sqrt(max(0, rawBodyTarget - baseWidth))` (unfulfilled content demand). If every flexible column already fits on one line, fall back to proportional `baseWidth` weights so the table fills `100cqw` without leaving an empty trailing gap.
+  - Inside the phone rotated-landscape fullscreen stage (`compressToFit: true`), wide columns may compress gracefully down to their untruncated `headerFloor` so 4-column summary tables fit side-by-side inside shorter phone landscape viewports (such as 664px iPhone 13 Safari) with zero header truncation, while still expanding when wider room is available.
   - Normalize shares across currently flexible (unresized) visible columns so the sum of shares never exceeds `1` (avoiding 1px rounding scrollbars).
   - Emit pure CSS widths on `<col>`:
-    - When `share === 0`: `${baseWidth}px` (keeps narrow columns crisp even on wide viewports when sibling columns still need space).
-    - When `share > 0`: `max(${baseWidth}px, calc(${baseWidth}px + (100cqw - ${ACTION_COLUMN_WIDTH}px - ${fixedWidth}px - ${sumFlexibleBaseWidths}px) * ${share}))`.
+    - When `share === 0`: `${floorWidth}px` (keeps narrow columns crisp even on wide viewports when sibling columns still need space).
+    - When `share > 0`: `max(${floorWidth}px, calc(${floorWidth}px + (100cqw - ${ACTION_COLUMN_WIDTH}px - ${fixedWidth}px - ${sumFlexibleFloors}px) * ${share}))`.
 - **Manual resize and reset integration:**
   - Resizing a column still stores an explicit pixel width in `columnWidths[col]`, overriding its adaptive width.
   - Double-clicking a column resize handle toggles between that column's `autoFitWidth` (from `computeAdaptiveColumnMetrics`) and its adaptive width.
@@ -71,7 +72,7 @@ Because `EnhancedMarkdownTable` only mounts when `!isStreaming`, its header and 
   3. `viewportWidth > 0 && viewportHeight > 0 && viewportWidth < viewportHeight` (portrait orientation).
   4. `viewportWidth <= 640` (phone portrait width; excludes portrait tablets such as iPad where `768px+` is already wide).
 - **Hybrid native + CSS landscape strategy:**
-  - On entering fullscreen from a portrait phone, opportunistically attempt `screen.orientation?.lock?.('landscape')` (silently catching unsupported / rejected promises, as on iOS Safari and iOS PWA) and call `screen.orientation?.unlock?.()` on exit or unmount only if the lock succeeded (guarding against late resolutions clobbering a re-entered fullscreen lock).
+  - On entering fullscreen from a portrait phone, opportunistically attempt `screen.orientation?.lock?.('landscape')` (silently catching unsupported / rejected promises, as on iOS Safari and iOS PWA) and track a monotonic generation token so a late-resolving lock unlocks cleanly whenever fullscreen exited or re-entered without needing rotation, while never clobbering a newer active lock. Sync live viewport metrics via `useLayoutEffect` on open to avoid a stale single-frame flash if the device rotated while closed.
   - While the viewport remains portrait (always the case on iPhone Safari / PWA or when Portrait Orientation Lock is enabled), apply `.fullscreenDialogLandscape[data-slot='dialog-content']`:
     - `top: 50%; left: 50%; width: 100dvh; height: 100dvw; max-width: none; max-height: none; translate: none; transform: translate(-50%, -50%) rotate(90deg); transform-origin: center center; transition: none;` (clearing Tailwind v4's `translate`, overriding `Markdown.module.css`'s `max-width: 100%`, and disabling the base dialog's `duration-100` transition so physical rotation never double-spins or freezes in WebKit).
     - Map physical safe-area insets to the rotated visual edges (clockwise 90° matches rotating the phone counter-clockwise so the Dynamic Island / notch is on visual left and the Home bar is on visual right): `padding-left: env(safe-area-inset-top, 0px)`, `padding-right: env(safe-area-inset-bottom, 0px)`, `padding-top: env(safe-area-inset-right, 0px)`, `padding-bottom: env(safe-area-inset-left, 0px)`.
@@ -79,14 +80,14 @@ Because `EnhancedMarkdownTable` only mounts when `!isStreaming`, its header and 
   - Listen to `resize`, `orientationchange`, and `visualViewport.resize`. If the user physically rotates the phone into landscape (`viewportWidth > viewportHeight`), `shouldRotateTableFullscreen` becomes `false`, CSS rotation disengages automatically (preventing double-rotation), and `.fullscreenDialog[data-slot='dialog-content']` renders with `transition: none`, standard horizontal `env(safe-area-inset-*)` padding, and full `calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px))` height (fixing the base dialog's `16px` `max-h` gap).
 - **Rotated nested portals and coordinate alignment:**
   - Render an internal `.landscapePortalRoot` (preserving `dir={isRtl ? 'rtl' : 'ltr'}`) inside `.fullscreenDialogLandscape` and provide it via `WebShellPortalRootContext.Provider` whenever `isLandscapeRotated` is active. Because the rotated dialog establishes a containing block for `position: fixed`, the cell detail dialog centers naturally in landscape orientation, and Radix popper menus (`Density`, `Copy`, `Custom columns`, `Column filter`) anchor inside the rotated stage below the toolbar instead of rendering sideways or offset by Floating UI's unrotated viewport math.
-  - Adjust rotated-axis geometry reads in `EnhancedMarkdownTable` (`frozenColumnShadowLeft`, row-detail scroll anchoring, edge auto-scroll during drag selection, and column resize dimensions) when `isLandscapeRotated` is `true`.
+  - Centralize all rotated-axis geometry reads (`getLogicalInlinePos`, `getLogicalRectInlineSize`, `getLogicalBlockStart`, `getFrozenShadowInlineOffset`, `getAutoScrollDelta`, and `clampTableBodyHitTestPoint`) in `use-table-landscape-fullscreen.ts` so frozen-column shadow, row-detail anchoring, column resize, edge auto-scroll, and drag hit-testing (`findCellAtPoint`) share one clockwise-90° coordinate contract.
 
 ### 4. Touch Scroll vs. Touch Range Selection Disambiguation
 
 - On `touchstart` on a data cell, record the starting touch point and start a `300ms` long-press timer instead of immediately claiming `draggingRef.current = true`.
 - If the finger moves more than `8px` before `300ms`, cancel the timer and do not call `event.preventDefault()`, allowing native browser scrolling in both inline chat and landscape fullscreen.
 - If `touchend` occurs before `300ms` within `8px`, select that single cell (preserving single-cell selection and double-tap cell details).
-- If the finger holds within `8px` for `300ms`, enter drag range selection (`startSelectionAtCell`) and extend the selection across cells on subsequent `touchmove` events.
+- If the finger holds within `8px` for `300ms`, attach the non-passive `window` `touchmove` scroll-prevention listener synchronously inside the hold callback and enter drag range selection (`startSelectionAtCell`), extending the selection across cells on subsequent `touchmove` events.
 
 ## Design Decisions and Rationale
 

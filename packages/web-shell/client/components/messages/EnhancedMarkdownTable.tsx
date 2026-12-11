@@ -92,7 +92,15 @@ import {
   MAX_RESIZED_COLUMN_WIDTH,
   MIN_RESIZED_COLUMN_WIDTH,
 } from './table-column-widths';
-import { useTableLandscapeFullscreen } from './use-table-landscape-fullscreen';
+import {
+  clampTableBodyHitTestPoint,
+  getAutoScrollDelta,
+  getFrozenShadowInlineOffset,
+  getLogicalBlockStart,
+  getLogicalInlinePos,
+  getLogicalRectInlineSize,
+  useTableLandscapeFullscreen,
+} from './use-table-landscape-fullscreen';
 
 type TableElement = ReactElement<{
   children?: ReactNode;
@@ -2425,9 +2433,6 @@ export function EnhancedTable({
     (clientX: number, clientY: number) => {
       const scroller = containerRef.current;
       if (!scroller) return null;
-      const rect = scroller.getBoundingClientRect();
-      const headerHeight =
-        scroller.querySelector('thead')?.getBoundingClientRect().height ?? 0;
       const firstCell = scroller.querySelector<HTMLTableCellElement>(
         `tbody ${TABLE_DATA_CELL_SELECTOR}`,
       );
@@ -2436,35 +2441,25 @@ export function EnhancedTable({
         firstCell.parentElement!.querySelectorAll<HTMLTableCellElement>(
           '[data-column-index]',
         );
-      // RTL lays the columns out right-to-left, so the DOM-first cell is the
-      // rightmost one and the DOM-last cell the leftmost: take the edges by
-      // position, or the bounds invert and every hit test is skipped.
-      const firstCellRect = firstCell.getBoundingClientRect();
-      const lastCellRect = cells[cells.length - 1]!.getBoundingClientRect();
-      const left = Math.max(
-        0,
-        rect.left + 1,
-        Math.min(firstCellRect.left, lastCellRect.left) + 1,
-      );
-      const right = Math.min(
-        window.innerWidth - 1,
-        rect.right - 1,
-        rect.left + (scroller.clientWidth || rect.width) - 1,
-        Math.max(firstCellRect.right, lastCellRect.right) - 1,
-      );
-      const bottom = Math.min(
-        window.innerHeight - 1,
-        rect.bottom - 1,
-        rect.top + (scroller.clientHeight || rect.height) - 1,
-      );
-      const top = Math.max(0, rect.top + headerHeight + 1);
-      if (left > right || top > bottom) return null;
-      const x = Math.min(Math.max(clientX, left), right);
-      const y = Math.min(Math.max(clientY, top), bottom);
+      const clamped = clampTableBodyHitTestPoint({
+        scrollerRect: scroller.getBoundingClientRect(),
+        scrollerClientWidth: scroller.clientWidth,
+        scrollerClientHeight: scroller.clientHeight,
+        headerRect:
+          scroller.querySelector('thead')?.getBoundingClientRect() ?? null,
+        firstCellRect: firstCell.getBoundingClientRect(),
+        lastCellRect: cells[cells.length - 1]!.getBoundingClientRect(),
+        clientX,
+        clientY,
+        viewportWidth: window.innerWidth,
+        viewportHeight: window.innerHeight,
+        rotated: isLandscapeRotatedRef.current,
+      });
+      if (!clamped) return null;
       const root = shell?.getRootNode();
       const hitTestRoot = root instanceof ShadowRoot ? root : document;
       const cell = hitTestRoot
-        .elementFromPoint?.(x, y)
+        .elementFromPoint?.(clamped.x, clamped.y)
         ?.closest<HTMLTableCellElement>(TABLE_DATA_CELL_SELECTOR);
       if (!cell || !scroller.contains(cell)) return null;
       return {
@@ -2481,32 +2476,13 @@ export function EnhancedTable({
     const scroller = containerRef.current;
     const pointer = pointerRef.current;
     if (scroller && pointer) {
-      const rect = scroller.getBoundingClientRect();
-      let dx = 0;
-      let dy = 0;
-      if (isLandscapeRotatedRef.current) {
-        if (pointer.y < rect.top + AUTO_SCROLL_EDGE) {
-          dx = -autoScrollStep(pointer.y - rect.top);
-        } else if (pointer.y > rect.bottom - AUTO_SCROLL_EDGE) {
-          dx = autoScrollStep(rect.bottom - pointer.y);
-        }
-        if (pointer.x < rect.left + AUTO_SCROLL_EDGE) {
-          dy = autoScrollStep(pointer.x - rect.left);
-        } else if (pointer.x > rect.right - AUTO_SCROLL_EDGE) {
-          dy = -autoScrollStep(rect.right - pointer.x);
-        }
-      } else {
-        if (pointer.y < rect.top + AUTO_SCROLL_EDGE) {
-          dy = -autoScrollStep(pointer.y - rect.top);
-        } else if (pointer.y > rect.bottom - AUTO_SCROLL_EDGE) {
-          dy = autoScrollStep(rect.bottom - pointer.y);
-        }
-        if (pointer.x < rect.left + AUTO_SCROLL_EDGE) {
-          dx = -autoScrollStep(pointer.x - rect.left);
-        } else if (pointer.x > rect.right - AUTO_SCROLL_EDGE) {
-          dx = autoScrollStep(rect.right - pointer.x);
-        }
-      }
+      const { dx, dy } = getAutoScrollDelta(
+        scroller.getBoundingClientRect(),
+        pointer,
+        AUTO_SCROLL_EDGE,
+        autoScrollStep,
+        isLandscapeRotatedRef.current,
+      );
       if (dx !== 0 || dy !== 0) {
         const previousTop = scroller.scrollTop;
         const previousLeft = scroller.scrollLeft;
@@ -2555,13 +2531,51 @@ export function EnhancedTable({
     );
   }, []);
 
+  const touchDragCleanupRef = useRef<(() => void) | null>(null);
+  const detachTouchDragMoveListener = useCallback(() => {
+    const cleanup = touchDragCleanupRef.current;
+    if (!cleanup) return;
+    touchDragCleanupRef.current = null;
+    cleanup();
+  }, []);
+
   const stopDragging = useCallback(() => {
     cancelPendingTouchSelection();
+    detachTouchDragMoveListener();
     flushPendingSelection();
     stopAutoScroll();
     draggingRef.current = false;
     setIsDragging(false);
-  }, [cancelPendingTouchSelection, flushPendingSelection, stopAutoScroll]);
+  }, [
+    cancelPendingTouchSelection,
+    detachTouchDragMoveListener,
+    flushPendingSelection,
+    stopAutoScroll,
+  ]);
+
+  const attachTouchDragMoveListener = useCallback(() => {
+    if (touchDragCleanupRef.current) return;
+    const onTouchMove = (event: TouchEvent) => {
+      const touch = event.touches[0];
+      if (!touch) return;
+      if (draggingRef.current && event.cancelable) {
+        event.preventDefault();
+      }
+      pointerRef.current = { x: touch.clientX, y: touch.clientY };
+      startAutoScroll();
+    };
+    const onTouchEndOrCancel = () => {
+      stopDragging();
+    };
+    window.addEventListener('touchmove', onTouchMove, { passive: false });
+    window.addEventListener('touchend', onTouchEndOrCancel);
+    window.addEventListener('touchcancel', onTouchEndOrCancel);
+    touchDragCleanupRef.current = () => {
+      window.removeEventListener('touchmove', onTouchMove);
+      window.removeEventListener('touchend', onTouchEndOrCancel);
+      window.removeEventListener('touchcancel', onTouchEndOrCancel);
+    };
+  }, [startAutoScroll, stopDragging]);
 
   useEffect(() => {
     const stopDraggingWhenHidden = () => {
@@ -2574,12 +2588,13 @@ export function EnhancedTable({
       window.removeEventListener('mouseup', stopDragging);
       window.removeEventListener('blur', stopDragging);
       document.removeEventListener('visibilitychange', stopDraggingWhenHidden);
+      detachTouchDragMoveListener();
       stopAutoScroll();
       if (selectionFrameRef.current) {
         cancelAnimationFrame(selectionFrameRef.current);
       }
     };
-  }, [stopAutoScroll, stopDragging]);
+  }, [detachTouchDragMoveListener, stopAutoScroll, stopDragging]);
 
   useEffect(() => {
     if (!isDragging) return;
@@ -2587,21 +2602,9 @@ export function EnhancedTable({
       pointerRef.current = { x: event.clientX, y: event.clientY };
       startAutoScroll();
     };
-    const trackTouch = (event: TouchEvent) => {
-      const touch = event.touches[0];
-      if (touch) {
-        if (draggingRef.current && event.cancelable) {
-          event.preventDefault();
-        }
-        pointerRef.current = { x: touch.clientX, y: touch.clientY };
-        startAutoScroll();
-      }
-    };
     window.addEventListener('mousemove', trackMouse);
-    window.addEventListener('touchmove', trackTouch, { passive: false });
     return () => {
       window.removeEventListener('mousemove', trackMouse);
-      window.removeEventListener('touchmove', trackTouch);
     };
   }, [isDragging, startAutoScroll]);
 
@@ -2628,12 +2631,14 @@ export function EnhancedTable({
     resetCopiedSelection();
     resetCopiedCellDialog();
     cancelPendingTouchSelection();
+    detachTouchDragMoveListener();
     stopAutoScroll();
     draggingRef.current = false;
     draggingColumnRef.current = null;
     setIsDragging(false);
   }, [
     cancelPendingTouchSelection,
+    detachTouchDragMoveListener,
     resetCopiedSelection,
     resetCopiedCellDialog,
     resetCopiedVisible,
@@ -2842,8 +2847,14 @@ export function EnhancedTable({
         visibleColumnIndexes: orderedVisibleColumnIndexes,
         manualWidths: columnWidths,
         actionColumnWidth: ACTION_COLUMN_WIDTH,
+        compressToFit: isLandscapeRotated,
       }),
-    [adaptiveColumnMetrics, columnWidths, orderedVisibleColumnIndexes],
+    [
+      adaptiveColumnMetrics,
+      columnWidths,
+      isLandscapeRotated,
+      orderedVisibleColumnIndexes,
+    ],
   );
   const flexibleColumnCount = orderedVisibleColumnIndexes.filter(
     (index) => columnWidths[index] === undefined,
@@ -2882,9 +2893,7 @@ export function EnhancedTable({
       );
     };
     const resizeColumn = (event: MouseEvent) => {
-      const axisPos = isLandscapeRotatedRef.current
-        ? event.clientY
-        : event.clientX;
+      const axisPos = getLogicalInlinePos(event, isLandscapeRotatedRef.current);
       const deltaX = isRtl
         ? resizingColumn.startX - axisPos
         : axisPos - resizingColumn.startX;
@@ -2937,10 +2946,11 @@ export function EnhancedTable({
     const anchor = detailToggleAnchorRef.current;
     detailToggleAnchorRef.current = null;
     if (!anchor?.element.isConnected) return;
-    const rect = anchor.element.getBoundingClientRect();
-    const offset = isLandscapeRotatedRef.current
-      ? anchor.top - rect.right
-      : rect.top - anchor.top;
+    const offset =
+      getLogicalBlockStart(
+        anchor.element.getBoundingClientRect(),
+        isLandscapeRotatedRef.current,
+      ) - anchor.top;
     if (offset === 0) return;
     if (anchor.scrollContainer) {
       anchor.scrollContainer.scrollTop += offset;
@@ -3115,13 +3125,15 @@ export function EnhancedTable({
 
   const toggleRowDetail = (rowKey: string, rowElement: HTMLElement | null) => {
     if (detailRowKey !== rowKey && rowElement) {
-      const rect = rowElement.getBoundingClientRect();
       detailToggleAnchorRef.current = {
         element: rowElement,
         scrollContainer: findVerticalScrollContainer(
           shell?.parentElement ?? null,
         ),
-        top: isLandscapeRotatedRef.current ? rect.right : rect.top,
+        top: getLogicalBlockStart(
+          rowElement.getBoundingClientRect(),
+          isLandscapeRotatedRef.current,
+        ),
       };
     }
     setSelection(null);
@@ -3206,18 +3218,13 @@ export function EnhancedTable({
     const frozenHeader = frozenHeaderCellRef.current;
     if (!shell || !frozenHeader) return;
     const updateShadowPosition = () => {
-      const shellRect = shell.getBoundingClientRect();
-      const headerRect = frozenHeader.getBoundingClientRect();
       setFrozenColumnShadowLeft(
-        Math.max(
-          0,
-          isLandscapeRotated
-            ? (isRtl ? headerRect.top - 14 : headerRect.bottom) -
-                shellRect.top -
-                shell.clientLeft
-            : (isRtl ? headerRect.left - 14 : headerRect.right) -
-                shellRect.left -
-                shell.clientLeft,
+        getFrozenShadowInlineOffset(
+          shell.getBoundingClientRect(),
+          frozenHeader.getBoundingClientRect(),
+          shell.clientLeft,
+          isRtl,
+          isLandscapeRotated,
         ),
       );
     };
@@ -3250,15 +3257,13 @@ export function EnhancedTable({
     const headerCell = event.currentTarget.closest('th');
     const headerRect = headerCell?.getBoundingClientRect();
     const renderedWidth = headerRect
-      ? isLandscapeRotatedRef.current
-        ? headerRect.height
-        : headerRect.width
+      ? getLogicalRectInlineSize(headerRect, isLandscapeRotatedRef.current)
       : undefined;
     const defaultWidth =
       adaptiveColumnMetrics[columnIndex]?.baseWidth ?? DEFAULT_COLUMN_WIDTH;
     setResizingColumn({
       columnIndex,
-      startX: isLandscapeRotatedRef.current ? event.clientY : event.clientX,
+      startX: getLogicalInlinePos(event, isLandscapeRotatedRef.current),
       startWidth:
         columnWidths[columnIndex] ??
         (renderedWidth ? Math.round(renderedWidth) : defaultWidth),
@@ -3311,9 +3316,7 @@ export function EnhancedTable({
     const headerCell = event.currentTarget.closest('th');
     const headerRect = headerCell?.getBoundingClientRect();
     const renderedWidth = headerRect
-      ? isLandscapeRotatedRef.current
-        ? headerRect.height
-        : headerRect.width
+      ? getLogicalRectInlineSize(headerRect, isLandscapeRotatedRef.current)
       : undefined;
     const defaultWidth =
       adaptiveColumnMetrics[columnIndex]?.baseWidth ?? DEFAULT_COLUMN_WIDTH;
@@ -3464,6 +3467,7 @@ export function EnhancedTable({
     const timer = setTimeout(() => {
       pendingTouchSelectionRef.current = null;
       if (!mountedRef.current) return;
+      attachTouchDragMoveListener();
       startSelectionAtCell(rowIndex, columnIndex, {
         x: startX,
         y: startY,

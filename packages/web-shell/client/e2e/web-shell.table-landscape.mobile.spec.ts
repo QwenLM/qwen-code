@@ -129,12 +129,19 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
       const style = getComputedStyle(element);
       const rect = element.getBoundingClientRect();
       const scroller = element.querySelector<HTMLElement>('[tabindex="0"]');
+      const table = element.querySelector<HTMLElement>('table');
       const headers = Array.from(
         element.querySelectorAll<HTMLElement>('thead th:not(:first-child)'),
-      ).map((header) => ({
-        offsetWidth: header.offsetWidth,
-        visualWidth: Math.round(header.getBoundingClientRect().height),
-      }));
+      ).map((header) => {
+        const label = header.querySelector<HTMLElement>(
+          '[data-overflow-tooltip="header"]',
+        );
+        return {
+          offsetWidth: header.offsetWidth,
+          visualWidth: Math.round(header.getBoundingClientRect().height),
+          truncated: label ? label.scrollWidth > label.clientWidth + 1 : false,
+        };
+      });
       return {
         transform: style.transform,
         rect: {
@@ -144,12 +151,14 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
           height: Math.round(rect.height),
         },
         scrollerClientWidth: scroller?.clientWidth ?? 0,
+        tableOffsetWidth: table?.offsetWidth ?? 0,
         headers,
       };
     });
 
     // Rotated 90deg clockwise covers the full portrait viewport while giving the
-    // table scroller the long dimension as its inline width.
+    // table scroller the long dimension as its inline width and fitting all 4
+    // columns side-by-side without clipping or header truncation.
     expect(rotatedGeometry.transform).toMatch(/matrix\(0,\s*1,\s*-1,\s*0/);
     expect(rotatedGeometry.rect.x).toBeCloseTo(0, -1);
     expect(rotatedGeometry.rect.y).toBeCloseTo(0, -1);
@@ -158,10 +167,17 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
     expect(rotatedGeometry.scrollerClientWidth).toBeGreaterThanOrEqual(
       viewport.height - 8,
     );
+    expect(rotatedGeometry.tableOffsetWidth).toBeLessThanOrEqual(
+      rotatedGeometry.scrollerClientWidth + 1,
+    );
     expect(rotatedGeometry.headers).toHaveLength(4);
     expect(rotatedGeometry.headers[0]!.visualWidth).toBeLessThan(135);
+    expect(rotatedGeometry.headers[0]!.truncated).toBe(false);
+    expect(rotatedGeometry.headers[1]!.truncated).toBe(false);
+    expect(rotatedGeometry.headers[2]!.truncated).toBe(false);
+    expect(rotatedGeometry.headers[3]!.truncated).toBe(false);
     expect(rotatedGeometry.headers[3]!.visualWidth).toBeGreaterThan(
-      rotatedGeometry.headers[0]!.visualWidth * 2,
+      rotatedGeometry.headers[0]!.visualWidth * 1.5,
     );
     await page.screenshot({
       path: testInfo.outputPath('table-fullscreen-landscape.png'),

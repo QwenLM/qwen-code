@@ -83,6 +83,11 @@
   pointer-events: auto;
 }
 
+/* Floating UI computes popper offsets from viewport getBoundingClientRect()
+   values that are rotated 90deg relative to this transformed stage, flinging
+   menus off-axis. Anchor Radix's internal popper wrapper below the rotated
+   toolbar instead (note: coupled to Radix's data-radix-popper-content-wrapper
+   attribute; see docs/design/web-shell/web-shell-table-adaptive-landscape.md). */
 .landscapePortalRoot :global([data-radix-popper-content-wrapper]) {
   position: fixed !important;
   top: calc(
@@ -140,7 +145,6 @@
   --table-detail-gap: 4px;
   --table-line-height: 1.4;
   --table-column-min-width: 72px;
-  --table-column-max-width: 240px;
 }
 
 .densityStandard {

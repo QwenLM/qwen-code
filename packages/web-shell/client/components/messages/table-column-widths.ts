@@ -12,6 +12,7 @@ export interface AdaptiveTableColumnInput {
 }
 
 export interface AdaptiveColumnMetric {
+  headerFloor: number;
   baseWidth: number;
   unfulfilledDemand: number;
   autoFitWidth: number;
@@ -45,15 +46,15 @@ const DENSITY_PROFILES: Record<AdaptiveTableDensity, DensityWidthProfile> = {
   },
   standard: {
     minWidth: 84,
-    maxBaseWidth: 340,
+    maxBaseWidth: 272,
     headerChromePx: 88,
     cellPaddingPx: 24,
-    sublinearThresholdPx: 200,
-    sublinearFactor: 12,
+    sublinearThresholdPx: 160,
+    sublinearFactor: 8,
   },
   comfortable: {
     minWidth: 92,
-    maxBaseWidth: 380,
+    maxBaseWidth: 360,
     headerChromePx: 96,
     cellPaddingPx: 32,
     sublinearThresholdPx: 220,
@@ -129,8 +130,8 @@ function nearestRankPercentile(
 }
 
 /**
- * Computes content-driven base widths, unfulfilled demand (for leftover space
- * distribution), and double-click auto-fit widths for every column in a table.
+ * Computes content-driven header floors, base widths, unfulfilled demand (for
+ * leftover space distribution), and double-click auto-fit widths per column.
  */
 export function computeAdaptiveColumnMetrics(
   columns: readonly AdaptiveTableColumnInput[],
@@ -163,8 +164,13 @@ export function computeAdaptiveColumnMetrics(
           );
 
     const boundedHeader = Math.min(headerTarget, profile.maxBaseWidth);
+    const headerFloor = clampWidth(
+      Math.max(profile.minWidth, boundedHeader),
+      profile.minWidth,
+      profile.maxBaseWidth,
+    );
     const baseWidth = clampWidth(
-      Math.max(profile.minWidth, boundedHeader, scaledBodyWidth),
+      Math.max(headerFloor, scaledBodyWidth),
       profile.minWidth,
       profile.maxBaseWidth,
     );
@@ -178,6 +184,7 @@ export function computeAdaptiveColumnMetrics(
     );
 
     return {
+      headerFloor,
       baseWidth,
       unfulfilledDemand,
       autoFitWidth,
@@ -192,22 +199,27 @@ function formatShare(share: number): string {
 /**
  * Builds pure CSS `width` values for each flexible (unresized) visible column.
  *
- * When the scroller is narrower than the sum of flexible base widths, every
- * column stays at its own adaptive `baseWidth`. When extra horizontal room is
- * available, leftover width is distributed by unfulfilled content demand (or
- * proportionally to `baseWidth` when all columns already fit on one line),
- * guaranteeing the normalized shares never exceed 1.
+ * When `compressToFit` is false (default), each column keeps at least its
+ * adaptive `baseWidth` and distributes surplus container width by unfulfilled
+ * content demand (or proportionally to `baseWidth` when all columns fit on one
+ * line). When `compressToFit` is true (used in the phone rotated-landscape
+ * fullscreen stage), wide columns compress gracefully down to their untruncated
+ * `headerFloor` so multi-column tables fit side-by-side inside shorter phone
+ * landscape viewports (such as 664px iPhone Safari) while still expanding when
+ * wider room is available. Normalized shares never exceed 1.
  */
 export function buildAdaptiveFlexibleWidths({
   metrics,
   visibleColumnIndexes,
   manualWidths,
   actionColumnWidth,
+  compressToFit = false,
 }: {
   metrics: readonly AdaptiveColumnMetric[];
   visibleColumnIndexes: readonly number[];
   manualWidths: Readonly<Record<number, number>>;
   actionColumnWidth: number;
+  compressToFit?: boolean;
 }): Record<number, string> {
   const flexibleIndexes: number[] = [];
   let fixedWidth = 0;
@@ -223,16 +235,24 @@ export function buildAdaptiveFlexibleWidths({
 
   if (flexibleIndexes.length === 0) return {};
 
-  let sumFlexibleBaseWidths = 0;
+  let sumFlexibleFloors = 0;
   const demandWeights: number[] = [];
   let totalDemandWeight = 0;
 
   for (const columnIndex of flexibleIndexes) {
     const metric = metrics[columnIndex];
     const baseWidth = metric?.baseWidth ?? DENSITY_PROFILES.standard.minWidth;
+    const headerFloor = metric?.headerFloor ?? baseWidth;
+    const floorWidth = compressToFit ? headerFloor : baseWidth;
     const demand = metric?.unfulfilledDemand ?? 0;
-    sumFlexibleBaseWidths += baseWidth;
-    const weight = demand > 0 ? Math.sqrt(demand) : 0;
+    sumFlexibleFloors += floorWidth;
+
+    const weight = compressToFit
+      ? Math.max(0, baseWidth - headerFloor) +
+        (demand > 0 ? Math.sqrt(demand) * 3 : 0)
+      : demand > 0
+        ? Math.sqrt(demand)
+        : 0;
     demandWeights.push(weight);
     totalDemandWeight += weight;
   }
@@ -269,17 +289,20 @@ export function buildAdaptiveFlexibleWidths({
   const result: Record<number, string> = {};
   for (let i = 0; i < flexibleIndexes.length; i++) {
     const columnIndex = flexibleIndexes[i]!;
-    const baseWidth =
-      metrics[columnIndex]?.baseWidth ?? DENSITY_PROFILES.standard.minWidth;
+    const metric = metrics[columnIndex];
+    const baseWidth = metric?.baseWidth ?? DENSITY_PROFILES.standard.minWidth;
+    const floorWidth = compressToFit
+      ? (metric?.headerFloor ?? baseWidth)
+      : baseWidth;
     const share = shares[i]!;
     if (share <= 0) {
-      result[columnIndex] = `${baseWidth}px`;
+      result[columnIndex] = `${floorWidth}px`;
     } else if (share >= 1 && flexibleIndexes.length === 1) {
       result[columnIndex] =
-        `max(${baseWidth}px, calc(100cqw - ${actionColumnWidth}px - ${fixedWidth}px))`;
+        `max(${floorWidth}px, calc(100cqw - ${actionColumnWidth}px - ${fixedWidth}px))`;
     } else {
       result[columnIndex] =
-        `max(${baseWidth}px, calc(${baseWidth}px + (100cqw - ${actionColumnWidth}px - ${fixedWidth}px - ${sumFlexibleBaseWidths}px) * ${formatShare(share)}))`;
+        `max(${floorWidth}px, calc(${floorWidth}px + (100cqw - ${actionColumnWidth}px - ${fixedWidth}px - ${sumFlexibleFloors}px) * ${formatShare(share)}))`;
     }
   }
 

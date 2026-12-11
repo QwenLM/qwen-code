@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import {
   isCoarsePointerDevice,
   TOUCH_COMPOSER_QUERY,
@@ -14,6 +14,9 @@ import {
 // well below this threshold, while portrait tablets (iPad 768px+) keep their
 // already-wide portrait fullscreen layout without forced rotation.
 export const MOBILE_LANDSCAPE_MAX_PORTRAIT_WIDTH = 640;
+
+const useIsomorphicLayoutEffect =
+  typeof window !== 'undefined' ? useLayoutEffect : useEffect;
 
 export interface LandscapeFullscreenInput {
   isFullscreen: boolean;
@@ -36,6 +39,198 @@ export function shouldRotateTableFullscreen({
     viewportWidth < viewportHeight &&
     viewportWidth <= MOBILE_LANDSCAPE_MAX_PORTRAIT_WIDTH
   );
+}
+
+export interface RectLike {
+  left: number;
+  right: number;
+  top: number;
+  bottom: number;
+  width: number;
+  height: number;
+}
+
+/**
+ * Maps a viewport pointer event to the table's logical inline axis.
+ * Under clockwise 90deg rotation, visual left->right runs along physical +Y.
+ */
+export function getLogicalInlinePos(
+  point: { clientX: number; clientY: number },
+  rotated: boolean,
+): number {
+  return rotated ? point.clientY : point.clientX;
+}
+
+/**
+ * Returns a bounding rect's extent along the table's logical inline axis.
+ */
+export function getLogicalRectInlineSize(
+  rect: Pick<RectLike, 'width' | 'height'>,
+  rotated: boolean,
+): number {
+  return rotated ? rect.height : rect.width;
+}
+
+/**
+ * Returns a bounding rect's logical block-start coordinate (increasing down the
+ * table). Under clockwise 90deg rotation, visual top->bottom runs along -X.
+ */
+export function getLogicalBlockStart(
+  rect: Pick<RectLike, 'top' | 'right'>,
+  rotated: boolean,
+): number {
+  return rotated ? -rect.right : rect.top;
+}
+
+/**
+ * Computes the frozen-column shadow's inline-start offset inside the table
+ * shell from viewport bounding rects.
+ */
+export function getFrozenShadowInlineOffset(
+  shellRect: Pick<RectLike, 'left' | 'top'>,
+  headerRect: Pick<RectLike, 'left' | 'right' | 'top' | 'bottom'>,
+  clientLeft: number,
+  isRtl: boolean,
+  rotated: boolean,
+): number {
+  if (rotated) {
+    return Math.max(
+      0,
+      (isRtl ? headerRect.top - 14 : headerRect.bottom) -
+        shellRect.top -
+        clientLeft,
+    );
+  }
+  return Math.max(
+    0,
+    (isRtl ? headerRect.left - 14 : headerRect.right) -
+      shellRect.left -
+      clientLeft,
+  );
+}
+
+/**
+ * Computes logical scroll deltas `(dx, dy)` for edge auto-scroll during drag
+ * selection in both standard and clockwise-90deg rotated coordinates.
+ */
+export function getAutoScrollDelta(
+  rect: Pick<RectLike, 'left' | 'right' | 'top' | 'bottom'>,
+  pointer: { x: number; y: number },
+  edge: number,
+  step: (distance: number) => number,
+  rotated: boolean,
+): { dx: number; dy: number } {
+  const pointerInline = rotated ? pointer.y : pointer.x;
+  const inlineStart = rotated ? rect.top : rect.left;
+  const inlineEnd = rotated ? rect.bottom : rect.right;
+  const pointerBlock = rotated ? -pointer.x : pointer.y;
+  const blockStart = rotated ? -rect.right : rect.top;
+  const blockEnd = rotated ? -rect.left : rect.bottom;
+
+  let dx = 0;
+  let dy = 0;
+  if (pointerInline < inlineStart + edge) {
+    dx = -step(pointerInline - inlineStart);
+  } else if (pointerInline > inlineEnd - edge) {
+    dx = step(inlineEnd - pointerInline);
+  }
+  if (pointerBlock < blockStart + edge) {
+    dy = -step(pointerBlock - blockStart);
+  } else if (pointerBlock > blockEnd - edge) {
+    dy = step(blockEnd - pointerBlock);
+  }
+  return { dx, dy };
+}
+
+/**
+ * Clamps a viewport hit-test point into the visible data-cell area of the
+ * scroller (excluding the sticky header and the left action gutter) in both
+ * standard and clockwise-90deg rotated coordinates.
+ */
+export function clampTableBodyHitTestPoint({
+  scrollerRect,
+  scrollerClientWidth,
+  scrollerClientHeight,
+  headerRect,
+  firstCellRect,
+  lastCellRect,
+  clientX,
+  clientY,
+  viewportWidth,
+  viewportHeight,
+  rotated,
+}: {
+  scrollerRect: RectLike;
+  scrollerClientWidth: number;
+  scrollerClientHeight: number;
+  headerRect: RectLike | null;
+  firstCellRect: RectLike;
+  lastCellRect: RectLike;
+  clientX: number;
+  clientY: number;
+  viewportWidth: number;
+  viewportHeight: number;
+  rotated: boolean;
+}): { x: number; y: number } | null {
+  if (rotated) {
+    // Under clockwise 90deg rotation:
+    // - Sticky thead sits at visual top = physical right (extent = headerRect.width).
+    // - Untransformed scroller.clientHeight runs along physical X from rect.right to rect.left.
+    // - Untransformed scroller.clientWidth runs along physical Y from rect.top to rect.bottom.
+    const headerExtent = headerRect?.width ?? 0;
+    const blockExtent = scrollerClientHeight || scrollerRect.width;
+    const inlineExtent = scrollerClientWidth || scrollerRect.height;
+
+    const left = Math.max(
+      0,
+      scrollerRect.left + 1,
+      scrollerRect.right - blockExtent + 1,
+    );
+    const right = Math.min(
+      viewportWidth - 1,
+      scrollerRect.right - headerExtent - 1,
+    );
+    const top = Math.max(
+      0,
+      scrollerRect.top + 1,
+      Math.min(firstCellRect.top, lastCellRect.top) + 1,
+    );
+    const bottom = Math.min(
+      viewportHeight - 1,
+      scrollerRect.bottom - 1,
+      scrollerRect.top + inlineExtent - 1,
+      Math.max(firstCellRect.bottom, lastCellRect.bottom) - 1,
+    );
+    if (left > right || top > bottom) return null;
+    return {
+      x: Math.min(Math.max(clientX, left), right),
+      y: Math.min(Math.max(clientY, top), bottom),
+    };
+  }
+
+  const headerHeight = headerRect?.height ?? 0;
+  const left = Math.max(
+    0,
+    scrollerRect.left + 1,
+    Math.min(firstCellRect.left, lastCellRect.left) + 1,
+  );
+  const right = Math.min(
+    viewportWidth - 1,
+    scrollerRect.right - 1,
+    scrollerRect.left + (scrollerClientWidth || scrollerRect.width) - 1,
+    Math.max(firstCellRect.right, lastCellRect.right) - 1,
+  );
+  const bottom = Math.min(
+    viewportHeight - 1,
+    scrollerRect.bottom - 1,
+    scrollerRect.top + (scrollerClientHeight || scrollerRect.height) - 1,
+  );
+  const top = Math.max(0, scrollerRect.top + headerHeight + 1);
+  if (left > right || top > bottom) return null;
+  return {
+    x: Math.min(Math.max(clientX, left), right),
+    y: Math.min(Math.max(clientY, top), bottom),
+  };
 }
 
 interface ViewportMetrics {
@@ -82,9 +277,12 @@ export function useTableLandscapeFullscreen(isFullscreen: boolean): {
 } {
   const [metrics, setMetrics] = useState<ViewportMetrics>(readViewportMetrics);
   const orientationLockedRef = useRef(false);
-  const activeFullscreenRef = useRef(false);
+  const lockGenerationRef = useRef(0);
+  // 0 means no active fullscreen session currently wants an orientation lock;
+  // a positive number is the generation token of the latest lock request.
+  const wantedLockGenRef = useRef(0);
 
-  useEffect(() => {
+  useIsomorphicLayoutEffect(() => {
     if (!isFullscreen || typeof window === 'undefined') return;
 
     const updateMetrics = () => {
@@ -119,8 +317,11 @@ export function useTableLandscapeFullscreen(isFullscreen: boolean): {
   }, [isFullscreen]);
 
   useEffect(() => {
-    activeFullscreenRef.current = isFullscreen;
-    if (!isFullscreen) return;
+    const generation = ++lockGenerationRef.current;
+    if (!isFullscreen) {
+      wantedLockGenRef.current = 0;
+      return;
+    }
     const current = readViewportMetrics();
     if (
       !shouldRotateTableFullscreen({
@@ -128,18 +329,22 @@ export function useTableLandscapeFullscreen(isFullscreen: boolean): {
         ...current,
       })
     ) {
+      wantedLockGenRef.current = 0;
       return;
     }
 
     const orientation = getLockableOrientation();
-    if (typeof orientation?.lock !== 'function') return;
+    if (typeof orientation?.lock !== 'function') {
+      wantedLockGenRef.current = 0;
+      return;
+    }
 
-    let active = true;
+    wantedLockGenRef.current = generation;
     try {
       void Promise.resolve(orientation.lock('landscape'))
         .then(() => {
-          if (!active) {
-            if (!activeFullscreenRef.current) {
+          if (wantedLockGenRef.current !== generation) {
+            if (wantedLockGenRef.current === 0) {
               try {
                 orientation.unlock?.();
               } catch {
@@ -151,6 +356,9 @@ export function useTableLandscapeFullscreen(isFullscreen: boolean): {
           orientationLockedRef.current = true;
         })
         .catch(() => {
+          if (wantedLockGenRef.current === generation) {
+            wantedLockGenRef.current = 0;
+          }
           // iOS Safari, iOS PWA, and non-element-fullscreen browsers reject lock.
           // The CSS landscape stage handles landscape presentation seamlessly.
         });
@@ -159,8 +367,9 @@ export function useTableLandscapeFullscreen(isFullscreen: boolean): {
     }
 
     return () => {
-      active = false;
-      activeFullscreenRef.current = false;
+      if (wantedLockGenRef.current === generation) {
+        wantedLockGenRef.current = 0;
+      }
       if (orientationLockedRef.current) {
         orientationLockedRef.current = false;
         try {

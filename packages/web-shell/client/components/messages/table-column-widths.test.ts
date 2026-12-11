@@ -87,7 +87,7 @@ describe('computeAdaptiveColumnMetrics', () => {
       ],
       'standard',
     );
-    expect(twoRows[0]!.baseWidth).toBeGreaterThan(200);
+    expect(twoRows[0]!.baseWidth).toBeGreaterThan(190);
 
     const tenRowsWithOneOutlier = computeAdaptiveColumnMetrics(
       [
@@ -124,8 +124,8 @@ describe('computeAdaptiveColumnMetrics', () => {
     expect(compact[0]!.baseWidth).toBeLessThan(standard[0]!.baseWidth);
     expect(standard[0]!.baseWidth).toBeLessThan(comfortable[0]!.baseWidth);
     expect(compact[1]!.baseWidth).toBe(240);
-    expect(standard[1]!.baseWidth).toBe(340);
-    expect(comfortable[1]!.baseWidth).toBe(380);
+    expect(standard[1]!.baseWidth).toBe(272);
+    expect(comfortable[1]!.baseWidth).toBe(360);
     expect(compact[0]!.autoFitWidth).toBeGreaterThanOrEqual(
       MIN_RESIZED_COLUMN_WIDTH,
     );
@@ -133,6 +133,45 @@ describe('computeAdaptiveColumnMetrics', () => {
 });
 
 describe('buildAdaptiveFlexibleWidths', () => {
+  it('compresses wide columns down to untruncated headerFloor in compressToFit mode so 4-column tables fit inside 664px iPhone landscape', () => {
+    const metrics = computeAdaptiveColumnMetrics(
+      [
+        { headerText: '切片', cellTexts: ['PR 1', 'PR 2'] },
+        { headerText: '子会话', cellTexts: ['b9b2d107', '82a4c02b'] },
+        {
+          headerText: '目标分支',
+          cellTexts: ['perf/web-shell-sidebar-multi-workspace-mobile-ux'],
+        },
+        {
+          headerText: '核心范围',
+          cellTexts: ['长说明'.repeat(50)],
+        },
+      ],
+      'standard',
+    );
+
+    const compressed = buildAdaptiveFlexibleWidths({
+      metrics,
+      visibleColumnIndexes: [0, 1, 2, 3],
+      manualWidths: {},
+      actionColumnWidth: 40,
+      compressToFit: true,
+    });
+
+    // Short columns keep exact untruncated headerFloor
+    expect(compressed[0]).toBe(`${metrics[0]!.headerFloor}px`);
+    expect(compressed[1]).toBe(`${metrics[1]!.headerFloor}px`);
+    // Sum of all 4 floors + 40px action col fits inside 664px iPhone 13 landscape
+    const sumFloors = metrics.reduce((sum, m) => sum + m.headerFloor, 0);
+    expect(40 + sumFloors).toBeLessThan(664);
+
+    const share2 = extractShare(compressed[2]!);
+    const share3 = extractShare(compressed[3]!);
+    expect(share3).toBeGreaterThan(share2);
+    expect(share2 + share3).toBeLessThanOrEqual(1);
+    expect(share2 + share3).toBeCloseTo(1, 4);
+  });
+
   it('keeps zero-demand short columns fixed and gives leftover width to overflowing columns without exceeding share sum 1', () => {
     const metrics = computeAdaptiveColumnMetrics(
       [

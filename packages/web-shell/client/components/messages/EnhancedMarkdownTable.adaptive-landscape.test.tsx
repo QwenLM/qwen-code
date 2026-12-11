@@ -287,6 +287,250 @@ describe('mobile portrait fullscreen landscape stage', () => {
     expect(dialog!.className).toContain('fullscreenDialog');
     expect(dialog!.className).not.toContain('fullscreenDialogLandscape');
   });
+
+  it('extends drag selection during edge auto-scroll and resizes along clientY inside the rotated landscape stage', () => {
+    vi.useFakeTimers();
+    const rafCallbacks: FrameRequestCallback[] = [];
+    vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+      rafCallbacks.push(cb);
+      return rafCallbacks.length;
+    });
+    vi.spyOn(window, 'cancelAnimationFrame').mockImplementation(() => {});
+
+    setViewport(390, 844, true);
+    const { container, portalRoot } = renderInShell(
+      <Markdown
+        content={SUMMARY_TABLE_MARKDOWN}
+        tableMode="advanced"
+        isStreaming={false}
+      />,
+    );
+
+    clickButton(container, 'Fullscreen');
+    const dialog = portalRoot.querySelector<HTMLElement>(
+      '[role="dialog"][data-table-fullscreen-landscape="true"]',
+    )!;
+    const scroller = dialog.querySelector<HTMLElement>('[tabindex="0"]')!;
+    const thead = dialog.querySelector<HTMLElement>('thead')!;
+    const firstCell = dialog.querySelector<HTMLTableCellElement>(
+      'td[data-row-index="0"][data-column-index="0"]',
+    )!;
+    const lastCell = dialog.querySelector<HTMLTableCellElement>(
+      'td[data-row-index="1"][data-column-index="3"]',
+    )!;
+
+    const rect = (left: number, top: number, width: number, height: number) =>
+      ({
+        left,
+        top,
+        width,
+        height,
+        right: left + width,
+        bottom: top + height,
+        x: left,
+        y: top,
+        toJSON: () => ({}),
+      }) as DOMRect;
+
+    vi.spyOn(scroller, 'getBoundingClientRect').mockReturnValue(
+      rect(0, 0, 352, 844),
+    );
+    Object.defineProperty(scroller, 'clientWidth', {
+      configurable: true,
+      value: 844,
+    });
+    Object.defineProperty(scroller, 'clientHeight', {
+      configurable: true,
+      value: 352,
+    });
+    vi.spyOn(thead, 'getBoundingClientRect').mockReturnValue(
+      rect(312, 0, 40, 844),
+    );
+    const row0Cells = dialog.querySelectorAll<HTMLTableCellElement>(
+      'tbody tr:first-child td[data-column-index]',
+    );
+    vi.spyOn(row0Cells[0]!, 'getBoundingClientRect').mockReturnValue(
+      rect(264, 40, 48, 120),
+    );
+    vi.spyOn(
+      row0Cells[row0Cells.length - 1]!,
+      'getBoundingClientRect',
+    ).mockReturnValue(rect(264, 600, 48, 244));
+
+    const elementFromPoint = vi.fn(() => lastCell);
+    Object.defineProperty(document, 'elementFromPoint', {
+      configurable: true,
+      value: elementFromPoint,
+    });
+
+    // Long-press cell (0,0), drag near rotated bottom-right edge (x=5, y=835)
+    act(() => {
+      firstCell.dispatchEvent(
+        touchEvent('touchstart', [{ clientX: 280, clientY: 80 }]),
+      );
+      vi.advanceTimersByTime(300);
+    });
+    act(() => {
+      window.dispatchEvent(
+        touchEvent('touchmove', [{ clientX: 5, clientY: 835 }]),
+      );
+      // Frame 1 runs auto-scroll -> findCellAtPoint -> schedules selection rAF.
+      const autoScrollFrame = rafCallbacks.shift();
+      autoScrollFrame?.(16);
+      // Frame 2 flushes the scheduled extendSelection update.
+      const selectionFrame = rafCallbacks.shift();
+      selectionFrame?.(32);
+    });
+
+    expect(scroller.scrollLeft).toBeGreaterThan(0);
+    expect(scroller.scrollTop).toBeGreaterThan(0);
+    expect(elementFromPoint).toHaveBeenCalledWith(5, 835);
+    expect(lastCell.className).toContain('selectedCell');
+
+    act(() => {
+      firstCell.dispatchEvent(touchEvent('touchend', []));
+    });
+
+    // Mouse column resize in rotated landscape uses clientY delta and rect.height
+    const sliceHeader = dialog.querySelector<HTMLElement>(
+      'thead th:nth-child(2)',
+    )!;
+    vi.spyOn(sliceHeader, 'getBoundingClientRect').mockReturnValue(
+      rect(312, 40, 40, 120),
+    );
+    const resizeHandle = dialog.querySelector<HTMLButtonElement>(
+      'button[aria-label="Resize 切片"]',
+    )!;
+    act(() => {
+      resizeHandle.dispatchEvent(
+        new MouseEvent('mousedown', { bubbles: true, button: 0, clientY: 160 }),
+      );
+    });
+    act(() => {
+      window.dispatchEvent(
+        new MouseEvent('mousemove', { bubbles: true, clientY: 210 }),
+      );
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+    });
+    const cols = Array.from(dialog.querySelectorAll('col'));
+    expect(cols[1]?.style.width).toBe('170px');
+  });
+
+  it('suppresses stationary-pointer overflow tooltips after clicking Fullscreen until the pointer moves, but never for keyboard activation', () => {
+    vi.useFakeTimers();
+    setViewport(1280, 800, false);
+    const { container, portalRoot } = renderInShell(
+      <Markdown
+        content={SUMMARY_TABLE_MARKDOWN}
+        tableMode="advanced"
+        isStreaming={false}
+      />,
+    );
+
+    const openFullscreen = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Fullscreen"]',
+    )!;
+    act(() => {
+      openFullscreen.dispatchEvent(
+        new MouseEvent('click', {
+          bubbles: true,
+          detail: 1,
+          clientX: 200,
+          clientY: 180,
+        }),
+      );
+    });
+
+    const dialog = portalRoot.querySelector<HTMLElement>('[role="dialog"]')!;
+    const overflowCell = dialog.querySelector<HTMLElement>(
+      'td[data-column-index="3"] [data-overflow-tooltip="cell"]',
+    )!;
+    Object.defineProperty(overflowCell, 'scrollHeight', {
+      configurable: true,
+      value: 60,
+    });
+    Object.defineProperty(overflowCell, 'clientHeight', {
+      configurable: true,
+      value: 20,
+    });
+
+    // Synthetic mouseover at the exact click coordinate is suppressed
+    act(() => {
+      overflowCell.dispatchEvent(
+        new MouseEvent('mouseover', {
+          bubbles: true,
+          clientX: 200,
+          clientY: 180,
+        }),
+      );
+      vi.advanceTimersByTime(400);
+    });
+    expect(portalRoot.querySelector('[role="tooltip"]')).toBeNull();
+
+    // Moving the pointer clears suppression so hovering opens the tooltip
+    act(() => {
+      window.dispatchEvent(
+        new MouseEvent('pointermove', {
+          bubbles: true,
+          clientX: 230,
+          clientY: 180,
+        }),
+      );
+      overflowCell.dispatchEvent(
+        new MouseEvent('mouseover', {
+          bubbles: true,
+          clientX: 230,
+          clientY: 180,
+        }),
+      );
+      vi.advanceTimersByTime(400);
+    });
+    expect(portalRoot.querySelector('[role="tooltip"]')).not.toBeNull();
+
+    // Keyboard activation (detail=0) does not suppress hover at (0, 0)
+    const exitButton = dialog.querySelector<HTMLButtonElement>(
+      'button[aria-label="Exit fullscreen"]',
+    )!;
+    act(() => {
+      exitButton.click();
+    });
+    const reopenFullscreen = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Fullscreen"]',
+    )!;
+    act(() => {
+      reopenFullscreen.dispatchEvent(
+        new MouseEvent('click', {
+          bubbles: true,
+          detail: 0,
+          clientX: 0,
+          clientY: 0,
+        }),
+      );
+    });
+    const dialog2 = portalRoot.querySelector<HTMLElement>('[role="dialog"]')!;
+    const overflowCell2 = dialog2.querySelector<HTMLElement>(
+      'td[data-column-index="3"] [data-overflow-tooltip="cell"]',
+    )!;
+    Object.defineProperty(overflowCell2, 'scrollHeight', {
+      configurable: true,
+      value: 60,
+    });
+    Object.defineProperty(overflowCell2, 'clientHeight', {
+      configurable: true,
+      value: 20,
+    });
+    act(() => {
+      overflowCell2.dispatchEvent(
+        new MouseEvent('mouseover', {
+          bubbles: true,
+          clientX: 0,
+          clientY: 0,
+        }),
+      );
+      vi.advanceTimersByTime(400);
+    });
+    expect(portalRoot.querySelector('[role="tooltip"]')).not.toBeNull();
+  });
 });
 
 describe('touch scroll vs tap vs long-press range selection', () => {
@@ -370,22 +614,87 @@ describe('touch scroll vs tap vs long-press range selection', () => {
       1,
     );
 
-    // Long press (300ms) enters drag range selection
+    // Long press (300ms) enters drag range selection and attaches the
+    // non-passive touchmove listener synchronously in the same act tick.
     const dragMove = touchEvent('touchmove', [{ clientX: 50, clientY: 50 }]);
     act(() => {
       first.dispatchEvent(
         touchEvent('touchstart', [{ clientX: 10, clientY: 10 }]),
       );
       vi.advanceTimersByTime(300);
-    });
-    act(() => {
       first.dispatchEvent(dragMove);
-      first.dispatchEvent(touchEvent('touchend', []));
+      // Dispatch touchend on window (simulating a cell unmounting mid-drag)
+      // to verify the window fallback cleans up the non-passive touchmove.
+      window.dispatchEvent(touchEvent('touchend', []));
     });
     expect(dragMove.defaultPrevented).toBe(true);
     expect(container.querySelectorAll('[class*="selectedCell"]')).toHaveLength(
       4,
     );
+
+    // Subsequent touchmove after window touchend must not be prevented.
+    const afterEndMove = touchEvent('touchmove', [
+      { clientX: 60, clientY: 60 },
+    ]);
+    act(() => {
+      window.dispatchEvent(afterEndMove);
+    });
+    expect(afterEndMove.defaultPrevented).toBe(false);
+  });
+
+  it('cancels a pending touch-hold timer on touchcancel, window blur, and hidden visibilitychange', () => {
+    vi.useFakeTimers();
+    const { container } = renderSimpleTable();
+    const first = container.querySelector<HTMLTableCellElement>(
+      'td[data-row-index="0"][data-column-index="0"]',
+    )!;
+
+    // 1. touchcancel cancels pending hold
+    act(() => {
+      first.dispatchEvent(
+        touchEvent('touchstart', [{ clientX: 10, clientY: 10 }]),
+      );
+      vi.advanceTimersByTime(100);
+      first.dispatchEvent(touchEvent('touchcancel', []));
+      vi.advanceTimersByTime(400);
+    });
+    expect(container.querySelectorAll('[class*="selectedCell"]')).toHaveLength(
+      0,
+    );
+
+    // 2. window blur cancels pending hold
+    act(() => {
+      first.dispatchEvent(
+        touchEvent('touchstart', [{ clientX: 10, clientY: 10 }]),
+      );
+      vi.advanceTimersByTime(100);
+      window.dispatchEvent(new Event('blur'));
+      vi.advanceTimersByTime(400);
+    });
+    expect(container.querySelectorAll('[class*="selectedCell"]')).toHaveLength(
+      0,
+    );
+
+    // 3. visibilitychange (hidden) cancels pending hold
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      value: true,
+    });
+    act(() => {
+      first.dispatchEvent(
+        touchEvent('touchstart', [{ clientX: 10, clientY: 10 }]),
+      );
+      vi.advanceTimersByTime(100);
+      document.dispatchEvent(new Event('visibilitychange'));
+      vi.advanceTimersByTime(400);
+    });
+    expect(container.querySelectorAll('[class*="selectedCell"]')).toHaveLength(
+      0,
+    );
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      value: false,
+    });
   });
 });
 
@@ -460,5 +769,12 @@ describe('CSS contracts for streaming table and landscape fullscreen', () => {
       'env(safe-area-inset-right, 0px)',
     );
     expect(normalFullscreenDecls['max-height']).toContain('100dvh');
+
+    // No dead --table-column-max-width custom property left in EnhancedMarkdownTable.module.css
+    const deadMaxWidthProps: string[] = [];
+    enhancedCss.walkDecls('--table-column-max-width', (decl) => {
+      deadMaxWidthProps.push(decl.value);
+    });
+    expect(deadMaxWidthProps).toEqual([]);
   });
 });

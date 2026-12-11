@@ -49,13 +49,14 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
 - **单列基础宽（`baseWidth`）：**
   - 表头下界：表头文本估算宽 + 当前密度的表头控件开销（左右内边距 + 筛选/排序图标）；
   - 正文目标宽：该列非空单元格宽度的 **P90 分位** + 当前密度的单元格左右内边距（P90 可避免单条极端长值把其余列压扁；对于 2–5 行的小表，P90 等价于最宽单元格）；
-  - 超过 `200px` 采用亚线性增长（`200 + round(sqrt((bodyTarget - 200) * factor))`）并夹在密度上下界内（`compact`: `[72px, 240px]`，`standard`: `[84px, 340px]`，`comfortable`: `[92px, 380px]`），保证短列单行紧凑展示、长列获得明显更宽空间且不挤爆整表。
+  - 超过各密度阈值采用亚线性增长（`threshold + round(sqrt((bodyTarget - threshold) * factor))`）并夹在密度上下界内（`compact`: `[72px, 240px]`，`standard`: `[84px, 272px]`，`comfortable`: `[92px, 360px]`），保证短列单行紧凑展示、长列获得明显更宽空间且不挤爆整表。
 - **基于 `100cqw` 的剩余空间分配：**
   - 各弹性列的额外增长权重取自未满足的内容需求 `sqrt(max(0, rawBodyTarget - baseWidth))`；若所有弹性列单行均已容纳，则退化为按 `baseWidth` 比例分配，保证铺满 `100cqw` 无空白尾隙。
+  - 在手机旋转横屏全屏舞台内（`compressToFit: true`），允许宽列平滑回收到各自不截断表头的 `headerFloor`，从而在较短的手机横屏视口（如 664px 的 iPhone 13 Safari）内实现 4 列汇总表同框零裁切且表头不省略，同时在更宽的屏幕上继续自动扩展。
   - 在当前可见且未手动调宽的弹性列集合内归一化份额 `share`，并确保份额总和严格 `<= 1`（杜绝浮点进位产生 `1px` 虚假滚动条）。
   - 为 `<col>` 输出纯 CSS 宽度表达式：
-    - `share === 0` 时：`${baseWidth}px`（宽屏下当兄弟长列仍需空间时，短列保持紧凑不浪费空白）；
-    - `share > 0` 时：`max(${baseWidth}px, calc(${baseWidth}px + (100cqw - ${ACTION_COLUMN_WIDTH}px - ${fixedWidth}px - ${sumFlexibleBaseWidths}px) * ${share}))`。
+    - `share === 0` 时：`${floorWidth}px`（宽屏下当兄弟长列仍需空间时，短列保持紧凑不浪费空白）；
+    - `share > 0` 时：`max(${floorWidth}px, calc(${floorWidth}px + (100cqw - ${ACTION_COLUMN_WIDTH}px - ${fixedWidth}px - ${sumFlexibleFloors}px) * ${share}))`。
 - **手动调宽与重置衔接：**
   - 手动拖拽/键盘调宽仍写入 `columnWidths[col]` 覆盖该列自适应宽度；
   - 双击列分隔线手柄可在该列自适应宽与 `computeAdaptiveColumnMetrics` 算出的 `autoFitWidth` 之间切换；
@@ -71,7 +72,7 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
   3. `viewportWidth > 0 && viewportHeight > 0 && viewportWidth < viewportHeight`（竖屏方向）；
   4. `viewportWidth <= 640`（手机竖屏宽度范围，排除竖屏宽度 `768px+` 的 iPad 平板）。
 - **原生方向锁 + CSS 旋转横屏双轨方案：**
-  - 从竖屏手机进入全屏时，优先尝试调用 `screen.orientation?.lock?.('landscape')`（对 iOS Safari / PWA 等不支持或拒绝的场景静默捕获），仅在锁定成功时于退出全屏或卸载时调用 `screen.orientation?.unlock?.()`（并防晚到的旧锁 resolve 误解新进入的全屏锁）；
+  - 从竖屏手机进入全屏时，优先尝试调用 `screen.orientation?.lock?.('landscape')`（对 iOS Safari / PWA 等不支持或拒绝的场景静默捕获），并通过单调代次令牌跟踪方向锁归属：一旦全屏退出或在物理横屏下重入（不再需要锁定），晚到的旧锁会立即解锁避免孤儿锁，且不会误解新的有效锁；进入全屏时通过 `useLayoutEffect` 同步刷新实时视口尺寸，消除关闭期间转屏后的首帧闪烁；
   - 当视口仍保持竖屏（iPhone Safari / 主屏 PWA 或开启系统竖屏锁定均走此路径）时，对全屏容器应用 `.fullscreenDialogLandscape[data-slot='dialog-content']`：
     - `top: 50%; left: 50%; width: 100dvh; height: 100dvw; max-width: none; max-height: none; translate: none; transform: translate(-50%, -50%) rotate(90deg); transform-origin: center center; transition: none;`（清掉 Tailwind v4 的独立 `translate`、覆盖 `Markdown.module.css` 的 `max-width: 100%`，并禁用基础对话框 `duration-100` 过渡以防物理转屏叠加动画或在 WebKit 下冻结）；
     - 按顺时针 90° 旋转（对应将 iPhone 逆时针横握的自然姿态：灵动岛/刘海位于视觉左侧、Home 条位于视觉右侧）映射安全区：`padding-left: env(safe-area-inset-top, 0px)`、`padding-right: env(safe-area-inset-bottom, 0px)`、`padding-top: env(safe-area-inset-right, 0px)`、`padding-bottom: env(safe-area-inset-left, 0px)`；
@@ -79,14 +80,14 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
   - 持续监听 `resize`、`orientationchange` 与 `visualViewport.resize`：一旦用户物理横置手机使 `viewportWidth > viewportHeight`，`shouldRotateTableFullscreen` 自动变为 `false` 并解除 CSS 旋转（避免“双重旋转”），无缝切到 `.fullscreenDialog[data-slot='dialog-content']`（带 `transition: none`、水平 `env(safe-area-inset-*)` 与完整的 `calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px))` 高度，同步修掉基础 `DialogContent` 的 `16px` `max-h` 缺口）。
 - **旋转态子浮层收口与坐标系修正：**
   - 在 `.fullscreenDialogLandscape` 内部提供带 `dir={isRtl ? 'rtl' : 'ltr'}` 的 `.landscapePortalRoot`，当 `isLandscapeRotated` 为 `true` 时通过 `WebShellPortalRootContext.Provider` 注入。由于带 `transform` 的旋转容器天然构成 `position: fixed` 的包含块，单元格详情弹窗自动在横屏舞台中居中且方向正确；工具栏与列筛选的 Radix 浮层（密度、复制、自定义列、筛选）则在舞台内锚定在工具栏正下方，避免 Floating UI 在旋转祖先下的坐标轴错位；
-  - 在 `isLandscapeRotated` 激活时，同步修正 `EnhancedMarkdownTable` 内依赖视口轴向的几何计算（首列冻结阴影 `frozenColumnShadowLeft`、行详情展开锚定、拖拽边缘自动滚动与列宽读取）。
+  - 在 `use-table-landscape-fullscreen.ts` 中统一封装所有顺时针 90° 旋转坐标读取函数（`getLogicalInlinePos`、`getLogicalRectInlineSize`、`getLogicalBlockStart`、`getFrozenShadowInlineOffset`、`getAutoScrollDelta`、`clampTableBodyHitTestPoint`），供冻结阴影、行详情锚定、列宽拖拽、边缘自动滚动及框选命中检测（`findCellAtPoint`）共用同一契约。
 
 ### 4. 触屏滚动与长按选区分流
 
 - 数据单元格 `touchstart` 不再立即设置 `draggingRef.current = true`，而是记录触点坐标并启动 `300ms` 长按计时器。
 - 若 `300ms` 内手指位移超过 `8px`，立即取消计时器且不调用 `event.preventDefault()`，把滑动完整交给浏览器原生滚动（内联消息流与横屏全屏均顺滑滚动）。
 - 若 `300ms` 内抬手且位移 `<= 8px`，选中该单个单元格（保留单击选格复制与双击看详情）。
-- 若在 `8px` 范围内按住满 `300ms`，进入框选拖拽态（`startSelectionAtCell`），后续 `touchmove` 沿单元格扩选。
+- 若在 `8px` 范围内按住满 `300ms`，在长按回调内同步挂接原生非 passive `window` `touchmove` 监听以阻止页面滚动，同时进入框选拖拽态（`startSelectionAtCell`），后续 `touchmove` 沿单元格扩选。
 
 ## 设计决策与依据
 

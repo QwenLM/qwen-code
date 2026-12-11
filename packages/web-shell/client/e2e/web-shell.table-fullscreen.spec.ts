@@ -234,7 +234,7 @@ test.describe('enhanced table fullscreen', () => {
     await fullscreen.scrollIntoViewIfNeeded();
     const chatTop = await chat.evaluate((element) => element.scrollTop);
     await scroller.evaluate((element) => {
-      element.scrollLeft = 240;
+      element.scrollLeft = 180;
       element.scrollTop = 300;
     });
     const before = await scroller.evaluate((element) => ({
