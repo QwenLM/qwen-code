@@ -2179,6 +2179,15 @@ pub(crate) enum LargeProbeOutcome {
     Tail(Vec<TailChunkTask>),
 }
 
+/// Listing-time fan-out predicate, shared by pool sizing and slot claiming so
+/// the two can never disagree about which files fan out. Deliberately separate
+/// from `probe_large_search_file`'s post-open size re-check, which keeps a
+/// single-threaded fallback for a file that shrank between listing and open.
+#[cfg(unix)]
+pub(crate) fn fans_out(threads: usize, size: u64) -> bool {
+    threads > 1 && size >= SEARCH_PARALLEL_FILE_MIN_BYTES
+}
+
 /// Large-file fan-out bookkeeping shared by both search worker loops. Each loop
 /// keeps its own task ordering and drain predicate, but the probe slot count and
 /// the continuation heap live here so a fix to this protocol cannot land in only
@@ -2198,7 +2207,7 @@ impl ProbeQueue {
 
     /// Claims a probe slot when the file is large enough to fan out.
     pub(crate) fn claim_probe(&mut self, threads: usize, size: u64) -> bool {
-        if threads > 1 && size >= SEARCH_PARALLEL_FILE_MIN_BYTES {
+        if fans_out(threads, size) {
             self.active_probes += 1;
             true
         } else {
@@ -2723,10 +2732,7 @@ pub(crate) fn cmd_search_sessions(
             TailChunk(TailChunkTask),
         }
 
-        let has_large_file = threads > 1
-            && candidates
-                .iter()
-                .any(|(_, _, sz)| *sz >= SEARCH_PARALLEL_FILE_MIN_BYTES);
+        let has_large_file = candidates.iter().any(|(_, _, sz)| fans_out(threads, *sz));
         let worker_count = if has_large_file {
             threads.max(1)
         } else {
@@ -2944,6 +2950,18 @@ mod tests {
         assert!(q.has_active_probes());
         assert!(q.finish_probe());
         assert!(!q.has_active_probes());
+
+        // Slot claiming must consult the same listing-time predicate that sizes
+        // the worker pool, or the two can disagree about which files fan out.
+        for (threads, size) in [
+            (1, SEARCH_PARALLEL_FILE_MIN_BYTES),
+            (2, SEARCH_PARALLEL_FILE_MIN_BYTES - 1),
+            (2, SEARCH_PARALLEL_FILE_MIN_BYTES),
+            (4, SEARCH_PARALLEL_FILE_MIN_BYTES * 3),
+        ] {
+            let mut pq = ProbeQueue::default();
+            assert_eq!(pq.claim_probe(threads, size), fans_out(threads, size));
+        }
     }
 
     #[test]

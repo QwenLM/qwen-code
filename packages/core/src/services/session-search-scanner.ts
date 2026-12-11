@@ -1137,7 +1137,9 @@ function maybeBuildSessionSearchTextCache(
   }
   child.once('error', release);
   child.once('close', release);
-  // Detached: a background build must never hold the process open.
+  // Fire-and-forget: unref'ing the child (and the deadline timer above) is what
+  // keeps a background build from holding the process open. The child is not
+  // spawn-detached — it stays in this process group.
   // Exit code is deliberately ignored; never gate or retire the binary on it.
   unrefSessionScannerChild(child);
   deadline.signal.addEventListener(

@@ -32,8 +32,8 @@ use crate::search::{
 };
 #[cfg(unix)]
 use crate::search::{
-    probe_large_search_file, run_tail_chunk_task, LargeProbeOutcome, ProbeQueue, TailChunkTask,
-    SEARCH_PARALLEL_FILE_MIN_BYTES,
+    fans_out, probe_large_search_file, run_tail_chunk_task, LargeProbeOutcome, ProbeQueue,
+    TailChunkTask,
 };
 use crate::sha256::Sha256;
 
@@ -1040,10 +1040,7 @@ fn run_search_sessions_text(
     let max_raw_files = cache.max_raw_files.max(1);
 
     #[cfg(unix)]
-    let has_large_file = threads > 1
-        && candidates
-            .iter()
-            .any(|(_, _, sz)| *sz >= SEARCH_PARALLEL_FILE_MIN_BYTES);
+    let has_large_file = candidates.iter().any(|(_, _, sz)| fans_out(threads, *sz));
     #[cfg(not(unix))]
     let has_large_file = false;
 

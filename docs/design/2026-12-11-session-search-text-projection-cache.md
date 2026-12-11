@@ -115,8 +115,9 @@ For each candidate, in the same mtime-desc / name-asc order as `search-sessions`
    one `SearchWorkerScratch` per worker, and fanning out uncached transcripts at
    or above 8 MiB via the shared `probe_large_search_file` /
    `run_tail_chunk_task` pool on Unix, whose probe-slot and continuation
-   bookkeeping lives in one shared `ProbeQueue` used by both search loops);
-   misses beyond `max_raw_files` emit
+   bookkeeping lives in one shared `ProbeQueue` used by both search loops, and
+   whose listing-time fan-out predicate `fans_out` is shared by pool sizing and
+   slot claiming); misses beyond `max_raw_files` emit
    `NoMatch`, matching today's truncation behavior. Cache hits consume zero raw
    slots.
 
@@ -284,10 +285,12 @@ and ignores exit codes so it never gates or retires the helper binary.
   search-path regression.
 - **Background disk work.** The builder reads up to 1 GiB per invocation, at most
   once per minute per cache directory. The 5-minute deadline is enforced by the
-  spawning parent, not by the builder: the child is detached and unref'd so it
-  never holds the process open, which also means a one-shot CLI can exit before
-  the timer fires and leave a byte-bounded — not wall-clock-bounded — build
-  running. Such an orphan stays safe: its `.tmp` may be reclaimed by another
+  spawning parent, not by the builder. Both the child and the deadline timer are
+  unref'd — two separate unrefs, each load-bearing — so neither holds the process
+  open, which also means a one-shot CLI can exit before the timer fires and leave
+  a byte-bounded, not wall-clock-bounded, build running. The child is not
+  `detached`: it shares the parent's process group, so an interrupt still reaches
+  it. An orphan left behind stays safe: its `.tmp` may be reclaimed by another
   process's prune, and its rename then simply fails.
 - **Disk growth.** Bounded by the per-sidecar cap, the entry count cap, the total
   byte cap and orphan pruning. At the measured 0.51% text ratio the whole store
@@ -310,8 +313,9 @@ and ignores exit codes so it never gates or retires the helper binary.
   > `build-search-text` skips with 0 bytes; build budget skipping current entries
   > and resuming across runs; single-file `oversize` reporting; deterministic
   > mtime-desc raw-slot assignment under parallel workers; the shared
-  > `ProbeQueue` claim boundary (size threshold and thread count) and its idle
-  > predicate.
+  > `ProbeQueue` claim boundary (size threshold and thread count), its idle
+  > predicate, and that slot claiming consults the same listing-time `fans_out`
+  > predicate that sizes the worker pool.
 - A Rust parity test asserts that for a diverse corpus (CJK, Greek final sigma,
   `İ`, Kelvin sign, escaped quotes, lone surrogates, `displayText`, hook context,
   subtype, multi-part, and cross-part queries) every match the raw fold reports
