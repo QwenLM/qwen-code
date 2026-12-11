@@ -848,7 +848,11 @@ export async function executeHostedTurn(
             message: { role: type === 'assistant' ? 'model' : 'user', parts },
             ...identity,
           });
-        const deltas = new HostedTextDeltaStream(session.managed, promptId);
+        const deltas = new HostedTextDeltaStream(
+          session.managed,
+          promptId,
+          () => session.eventIngests?.get(promptId)?.wake(),
+        );
         const commit = async (
           type: 'assistant' | 'tool_result',
           parts: Part[],
@@ -1210,6 +1214,7 @@ export async function executeHostedTurn(
         });
         onTurnResult?.(turnResult);
         await session.managed.sink.write(turnResult);
+        session.eventIngests?.get(promptId)?.wake();
         try {
           session.cleanupHolds?.delete(promptId);
           retainHostedCleanupHolds(session, await toolTurn?.cleanup());
@@ -1947,6 +1952,7 @@ export function registerHostedPromptRoute({
                   storeFailure ?? outcome.stopReason,
                 ),
             );
+            session.eventIngests?.get(promptId)?.wake();
           } catch (settleCause) {
             // The settlement write couldn't commit (#13800): keep the named
             // failure for the status surface instead of a bare boolean. The
