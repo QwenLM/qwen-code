@@ -192,6 +192,10 @@ import {
   type InboundPolicy,
   SessionSourceService,
   SessionSourceError,
+  prepareTurnSkillSnapshot,
+  hasTurnResourceWork,
+  UnsupportedTurnExtensionComponentError,
+  runWithTurnSkillSnapshot,
 } from '@qwen-code/qwen-code-core';
 import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/services/session-api-history.js';
 import {
@@ -382,12 +386,6 @@ import { applyRestoredSessionApprovalMode } from './session-approval-mode-persis
 import { HistoryReplayer } from './session/history-replayer.js';
 import { renderPreparedGoalUpdate } from './session/recovered-goal-update.js';
 import { TurnSkillLeases } from './session/turn-skill-leases.js';
-import {
-  prepareTurnSkillSnapshot,
-  hasTurnResourceWork,
-  UnsupportedTurnExtensionComponentError,
-  runWithTurnSkillSnapshot,
-} from '@qwen-code/qwen-code-core';
 import { ActiveWorkReporter } from './active-work-reporter.js';
 import {
   shouldProbeChildHeap,
@@ -17018,9 +17016,10 @@ class QwenAgent implements Agent {
             }
 
             if (changed.has('tools')) {
-              config.setDisabledTools(
-                new Set(normalizeDisabledToolList(newMerged.tools?.disabled)),
+              const disabled = normalizeDisabledToolList(
+                newMerged.tools?.disabled,
               );
+              config.setDisabledTools(new Set(disabled));
             }
 
             config.setWorkflowKeywordTriggerEnabled(
