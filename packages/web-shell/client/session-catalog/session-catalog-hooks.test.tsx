@@ -813,6 +813,49 @@ describe('useSessionActivePromptState (#9487)', () => {
     }
   });
 
+  it('leaves untouched queries on their own poll schedule when one poll bit flips', async () => {
+    vi.useFakeTimers();
+    try {
+      legacy.mockResolvedValue({ sessions: [] });
+      const client = mocks.workspace.client as DaemonClient;
+      const queries: SessionCatalogQuery[] = [
+        { routeKind: 'legacy', workspaceCwd: '/a', options: {} },
+        { routeKind: 'legacy', workspaceCwd: '/b', options: {} },
+      ];
+      function Probe({ pollB }: { pollB: boolean }) {
+        useSessionCatalogQueries(client, queries, {
+          autoLoad: true,
+          pollIntervalMs: 3000,
+          pollQueries: (query) => query.workspaceCwd !== '/b' || pollB,
+        });
+        return null;
+      }
+      await act(async () => {
+        root.render(<Probe pollB={true} />);
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      // Both workspaces are polling on a 3s schedule started at t=0.
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(2000);
+      });
+      legacy.mockClear();
+
+      // Flipping only /b's bit must not restart /a's schedule: /a still polls
+      // at its original t=3000, not at flip-time + 3000.
+      await act(async () => {
+        root.render(<Probe pollB={false} />);
+        await Promise.resolve();
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(1100);
+      });
+      expect(legacy.mock.calls.map((call) => call[0])).toEqual(['/a']);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('updates useWorkspaceLiveStateCoverage reactively across retain and release', async () => {
     const client = mocks.workspace.client as DaemonClient;
     const store = getSessionCatalogStore(client);

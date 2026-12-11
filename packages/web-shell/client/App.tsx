@@ -4754,6 +4754,13 @@ export function App({
     },
     [],
   );
+  // Declared here: live-state coordination below needs the panel on first commit.
+  const [initialConnectionsSettingsCategory] = useState(() =>
+    standalone ? getInitialConnectionsSettingsCategory() : undefined,
+  );
+  const [activePanel, setActivePanel] = useState<
+    BuiltinActivePanel | CustomSidebarPageKey | null
+  >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
   const liveStateCoverage = useWorkspaceLiveStateCoverage(workspace.client);
   const appRetainedLiveStateRef = useRef<{
     client: typeof workspace.client;
@@ -4770,6 +4777,8 @@ export function App({
         connectionSessionId: connection.sessionId,
         connectionSessionContextKind: connection.sessionContext?.kind,
         connectionWorkspaceCwd: connection.workspaceCwd,
+        overviewOpen: activePanel === 'sessions',
+        lockedWorkspaceCwd,
         getLiveStateUserCount: liveStateCoverage.getUserCount,
         selfRetainedCwds:
           appRetainedLiveStateRef.current.client === workspace.client
@@ -4784,6 +4793,8 @@ export function App({
       connection.sessionId,
       connection.sessionContext?.kind,
       connection.workspaceCwd,
+      activePanel,
+      lockedWorkspaceCwd,
       trustedLiveWorkspaces,
       workspaces,
       workspace.client,
@@ -11972,9 +11983,6 @@ export function App({
   ]);
   const [mcpDialogMessage, setMcpDialogMessage] =
     useState<SerializedMcpStatusMessage | null>(null);
-  const [initialConnectionsSettingsCategory] = useState(() =>
-    standalone ? getInitialConnectionsSettingsCategory() : undefined,
-  );
   // Settings and Daemon Status are shown as an in-place panel that replaces the
   // chat view (message list + composer), not as a modal overlay. Only one may be
   // active at a time; null means the normal chat view is shown.
@@ -11991,9 +11999,6 @@ export function App({
     | 'channel-events'
     | 'live'
     | 'workspaces';
-  const [activePanel, setActivePanel] = useState<
-    BuiltinActivePanel | CustomSidebarPageKey | null
-  >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
   const [daemonStatusTabRequest, setDaemonStatusTabRequest] = useState<{
     tab: 'overview' | 'metrics';
     key: number;

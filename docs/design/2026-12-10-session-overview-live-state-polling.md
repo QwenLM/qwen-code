@@ -93,7 +93,7 @@ In `packages/web-shell/client/components/SessionOverviewPanel.tsx`:
 
 - **Mocked live-state hooks in unit tests:** `SessionOverviewPanel.test.tsx` mocks `useWorkspaceSessionLiveState` (so `ownLiveStateActive` does not call `catalogStore.retainWorkspaceLiveState` in unit tests). Checking `ownLiveStateActive && pollableSet.has(cwd)` alongside `catalogStore` ensures both unit-mocked and real runtime paths behave identically.
 - **No silent freeze when `manageLiveState={false}` without an active host poller:** If an embedder passes `manageLiveState={false}` without running any live-state poller (neither `WebShellSidebar` nor `hostLiveStateWorkspaceCwds`), `isWorkspaceCoveredByLiveState` returns `false` and the panel safely falls back to catalog and full-status polling.
-- **File-size ratchets:** `App.tsx` is at 31,406 lines against its 31,414-line ceiling (8 lines of headroom); future work on `App.tsx` should extract helpers into dedicated modules. `WebShellSidebar.tsx` is intentionally untouched to preserve its ratchet ceiling, so filtered-sidebar gap-filling is handled at the `App.tsx` coordinator layer rather than by changing sidebar retention.
+- **File-size ratchets:** `App.tsx` is at 31,411 lines against its 31,414-line ceiling (3 lines of headroom); future work on `App.tsx` should extract helpers into dedicated modules. `WebShellSidebar.tsx` is intentionally untouched to preserve its ratchet ceiling, so filtered-sidebar gap-filling is handled at the `App.tsx` coordinator layer rather than by changing sidebar retention.
 
 ## Validation Plan & Acceptance Criteria
 
@@ -115,7 +115,7 @@ In `packages/web-shell/client/components/SessionOverviewPanel.tsx`:
   - `POST /sessions/live-state`: **4 → 4** (single consolidated 5s batch channel, zero duplicate channels)
   - `SessionOverviewPanel` `size=1000` catalog polls: **0 → 0** in the all-workspaces sidebar case (previously suppressed late in `requestBackground` while still arming idle 3s timers; uncovered filtered-sidebar and mixed `kind: 'live'` / untrusted cases are covered by unit tests)
   - Browser `pageerror`: **0 → 0**
-- **Static & build gates:** Full monorepo `npm run build` and `npm run typecheck`, `oxlint`, `eslint --max-warnings=0`, `prettier --check`, and `scripts/ts-file-size-ratchet.mjs` (0 violations on all touched files; `App.tsx` at 31,404 / 31,414 lines; 2 unrelated violations on `origin/main` in `sessionService.ts` and `run-qwen-serve.ts` are untouched).
+- **Static & build gates:** Full monorepo `npm run build` and `npm run typecheck`, `oxlint`, `eslint --max-warnings=0`, `prettier --check`, and `scripts/ts-file-size-ratchet.mjs` (0 violations on all touched files; `App.tsx` at 31,404 / 31,414 lines at this round's head; the 2 unrelated `origin/main` violations in `sessionService.ts` and `run-qwen-serve.ts` observed at this stage were fixed upstream by #19880).
 - **Playwright smoke E2E (Chromium):** `compact overview distinguishes states and filters checkbox selection @smoke` and `details button supports keyboard and Escape restores focus without navigating @smoke` passed in isolated runs (full 14-test serial spec hit host load ~137 Vite cold-start timeouts and was not completed in full locally).
 
 ### Review Follow-Up Verification (Merged `origin/main` `7bdee4b1cb`)
@@ -128,3 +128,22 @@ In `packages/web-shell/client/components/SessionOverviewPanel.tsx`:
   - Sidebar switched back to All workspaces (10s steady): `detail=full` = **0**, live-state = **2** (clean handback to single consolidated batch channel).
   - Manual Refresh and tab visibility return: `detail=full` = **0** in both, immediate standalone refresh observed in both.
 - **Static & build gates:** Full monorepo `npm run build` and `npm run typecheck`, `oxlint`, `eslint --max-warnings=0`, `prettier --check`, and `scripts/ts-file-size-ratchet.mjs` (4,105 production files, 0 violations; `App.tsx` at 31,406 / 31,414 lines) all passed.
+
+### Round 3: Mount-Time Coverage Declaration (Merged `origin/main` `ba2942d2881`)
+
+Review round 2 (R2-1, confirmed by a maintainer) showed the layout-phase report alone cannot prevent the mount-time request: `useDaemonResource` arms its fetch from a passive effect (`useDaemonResource.ts:99-102`), and React flushes the first commit's passive effects before the re-render that the report schedules. With the sidebar covering only a subset, one `GET /daemon/status?detail=full` still fired per overview open and its result was then discarded as covered.
+
+- **Rejected alternative (measured):** holding the first auto-load for one commit (`handoffSettled`) does not fix it. A host that answers later than one commit still sees `autoLoad: true` on the second commit; the regression test written for exactly that sequence stayed red. Deferring until the host answers would instead freeze genuinely uncovered hosts, so the deferral was reverted.
+- **Adopted fix:** `App.tsx` declares the overview's coverage itself. `resolveAppLiveStateWorkspaceCwds` takes `overviewOpen` (`activePanel === 'sessions'`) and `lockedWorkspaceCwd`, and derives the panel's pollable scope with the panel's own predicates (host lock, `primary || trusted`, `trusted`, `kind !== 'live'`, absolute path), unioned with the reported set. The host prop therefore covers the gap on the panel's **first commit**, so no request is armed. `activePanel` and `initialConnectionsSettingsCategory` are declared above the coordination block for this reason; behaviour with `overviewOpen: false` is unchanged.
+- **Per-index poll reconciliation (P3):** `useSessionCatalogQueries` keeps `subscribe` independent of `pollMask` and reconciles only the indices whose poll bit flipped, so untouched workspaces keep their own poll schedule and refresh state instead of being torn down and re-fetched.
+- **Doc parity (P3):** the stale line count in both language versions is now scoped to the round that measured it.
+
+Verification at this round's head:
+
+- **Unit tests (Node 22):** 9 files, **660/660** passed, adding: gap coverage declared on the panel's first commit; the genuinely uncovered workspace still arms exactly one load; the open-overview scope derivation (host lock, trust/kind/absolute filters, legacy cwd, closed overview); live/untrusted/relative exclusion in sidebarless mode; and untouched queries keeping their own poll schedule across a single bit flip.
+- **Mutation verification:** **8/8** single-point mutants KILLED with byte-identical SHA-256 restores — App wiring, `overviewOpen` honoured, host lock, trust/kind/absolute filters, host coverage set, "unknown ≠ covered", full fan-out re-subscribe, and disabled reconciliation.
+- **Real browser single-variable A/B** (same isolated multi-workspace `qwen serve` binary and fixture, recording started **before** the overview click; only the two R2-1 files differ):
+  - Pre-fix build: `detail=full` at mount = **1** (defect reproduced).
+  - This head: `detail=full` at mount and across the 12s window = **0**.
+- **Real browser scenarios at this head (0 `pageerror`, 0 `console.error`):** all workspaces 20s steady (`detail=full` 0, steady `size=1000` polls 0, idle standalone 1, live-state 4, total 16); filtered sidebar + overview open (`detail=full` 0, mount `size=1000` loads 4 then **0** steady polls, `ws-a` live-state 4 from the sidebar, `ws-b` live-state 4 from the gap-filler); handback to all workspaces (`detail=full` 0, steady polls 0, consolidated channel); manual Refresh and visibility return (`detail=full` 0, standalone refreshed in both).
+- **Static & build gates:** full monorepo `npm run build` and `npm run typecheck`, `oxlint`, `eslint --max-warnings=0`, `prettier --check`, `scripts/ts-file-size-ratchet.mjs` (4,105 files, 0 violations; `App.tsx` 31,411 / 31,414) all passed.

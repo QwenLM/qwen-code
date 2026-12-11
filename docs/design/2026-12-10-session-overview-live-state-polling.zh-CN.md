@@ -93,7 +93,7 @@
 
 - **单测中 mock 了 live-state hook：** `SessionOverviewPanel.test.tsx` mock 了 `useWorkspaceSessionLiveState`（不会真实调用 `catalogStore.retainWorkspaceLiveState`），因此 `isWorkspaceCoveredByLiveState` 同时检查 `ownLiveStateActive && pollableSet.has(cwd)` 与 `catalogStore`，确保单测与真实运行时行为一致。
 - **`manageLiveState={false}` 且宿主未跑 live-state 时绝不静默冻结：** 若外部嵌入方传入 `manageLiveState={false}` 但既无侧栏也无 `hostLiveStateWorkspaceCwds`，`isWorkspaceCoveredByLiveState` 返回 `false`，总览页安全回退到目录与全量状态轮询。
-- **文件行数棘轮：** `App.tsx` 当前为 31,406 行，距 31,414 行上限余量 8 行；后续对 `App.tsx` 的迭代应优先抽离独立模块。`WebShellSidebar.tsx` 为保护其行数棘轮上限有意保持零改动，因此侧栏筛选时的补洞协同由 `App.tsx` 协调层承接，而不改变侧栏自身的 retain 范围。
+- **文件行数棘轮：** `App.tsx` 当前为 31,411 行，距 31,414 行上限余量 3 行；后续对 `App.tsx` 的迭代应优先抽离独立模块。`WebShellSidebar.tsx` 为保护其行数棘轮上限有意保持零改动，因此侧栏筛选时的补洞协同由 `App.tsx` 协调层承接，而不改变侧栏自身的 retain 范围。
 
 ## 验证计划与验收标准
 
@@ -115,7 +115,7 @@
   - `POST /sessions/live-state`：**4 → 4 次**（保持单通道 5 秒批量轮询，零重复通道）
   - `SessionOverviewPanel` 的 `size=1000` 全量目录轮询：全工作区侧栏场景下 **0 → 0 次**（改动前在 `requestBackground` 尾部跳过但仍挂 3 秒空转定时器，改动后连空转定时器一并消除；侧栏单工作区筛选补洞与混合 `kind: 'live'` / 未信任工作区按工作区粒度隔离由单测验证）
   - 浏览器 `pageerror`：**0 → 0**
-- **构建与静态门禁：** 全仓 `npm run build`、`npm run typecheck`、`oxlint`、`eslint --max-warnings=0`、`prettier --check` 及 `scripts/ts-file-size-ratchet.mjs`（本分支触碰的所有文件 0 违规，`App.tsx` 31,404 / 31,414 行；`origin/main` 在 `sessionService.ts` 与 `run-qwen-serve.ts` 上的 2 处既有超限未触碰）。
+- **构建与静态门禁：** 全仓 `npm run build`、`npm run typecheck`、`oxlint`、`eslint --max-warnings=0`、`prettier --check` 及 `scripts/ts-file-size-ratchet.mjs`（本分支触碰的所有文件 0 违规，`App.tsx` 在本轮 head 为 31,404 / 31,414 行；本阶段观察到的 `origin/main` 在 `sessionService.ts` 与 `run-qwen-serve.ts` 上的 2 处既有超限已由上游 #19880 修复）。
 - **Playwright smoke E2E（Chromium）：** `compact overview distinguishes states and filters checkbox selection @smoke` 与 `details button supports keyboard and Escape restores focus without navigating @smoke` 在隔离重跑下均通过（全套 14 条串行跑批受当时宿主机 ~137 并发负载下 Vite 冷编译超时影响，未在本地跑满 14/14）。
 
 ### 评审跟进验证（已合并 `origin/main` `7bdee4b1cb`）
@@ -128,3 +128,22 @@
   - 侧栏切回全部工作区（10 秒稳态）：`detail=full` = **0**、live-state = **2**（平滑交回单一批量通道）。
   - 手动点刷新与标签页重回可见：两者均 **0 次** `detail=full` 且立即刷新 standalone。
 - **构建与静态门禁：** 全仓 `npm run build`、`npm run typecheck`、`oxlint`、`eslint --max-warnings=0`、`prettier --check` 与 `scripts/ts-file-size-ratchet.mjs`（4,105 个生产文件 0 违规，`App.tsx` 31,406 / 31,414 行）全部通过。
+
+### 第 3 轮：挂载期即声明覆盖（已合并 `origin/main` `ba2942d2881`）
+
+第 2 轮评审（R2-1，已由维护者逐层核实）指出：仅靠布局阶段上报无法阻止挂载期请求——`useDaemonResource` 在被动 effect 中挂载请求（`useDaemonResource.ts:99-102`），而 React 会先执行首次提交的被动 effect，再执行上报所安排的重渲染。当侧栏只覆盖子集时，每次打开总览仍会发出一次 `GET /daemon/status?detail=full`，其结果随后因已被覆盖而被丢弃。
+
+- **已实测否决的替代方案：** 把首次自动加载推迟一个 commit（`handoffSettled`）并不能修复——宿主答复晚于一个 commit 时，第二次提交仍会看到 `autoLoad: true`；为该时序编写的回归用例保持红。若改为一直等到宿主答复，则会让真正未覆盖的宿主永久冻结，因此该推迟方案已撤回。
+- **采用的修复：** 由 `App.tsx` 自行声明总览覆盖。`resolveAppLiveStateWorkspaceCwds` 接收 `overviewOpen`（`activePanel === 'sessions'`）与 `lockedWorkspaceCwd`，用与面板一致的判据（宿主锁定、`primary || trusted`、`trusted`、`kind !== 'live'`、绝对路径）派生可轮询范围，并与上报集合求并。因此宿主 prop 在面板**首次提交**即覆盖缺口，不会挂载任何请求。为此把 `activePanel` 与 `initialConnectionsSettingsCategory` 声明上移到协调块之前；`overviewOpen: false` 时行为与改前完全一致。
+- **按索引差量重订（P3）：** `useSessionCatalogQueries` 让 `subscribe` 不再依赖 `pollMask`，仅对 poll 位真正翻转的下标重订，未变工作区保留自己的轮询节奏与刷新状态，不再被整体拆除并重新拉取。
+- **文档对齐（P3）：** 双语中过期的行数计数已按其实测轮次标注。
+
+本轮 head 的验证：
+
+- **单元测试（Node 22）：** 9 个文件 **660/660** 通过，新增：首次提交即声明缺口覆盖；真正未覆盖工作区仍恰好挂载一次加载；打开总览的范围派生（宿主锁定、trust/kind/绝对路径过滤、旧式 cwd、总览关闭）；无侧栏模式下排除 live/未信任/相对路径；单个 poll 位翻转时未变查询保持自身节奏。
+- **变异验证：** **8/8** 单点变异体全部 KILLED，且逐文件 SHA-256 逐字节还原——App 接线、`overviewOpen` 生效、宿主锁定、trust/kind/绝对路径过滤、宿主覆盖集合、「未知 ≠ 已覆盖」、整体扇出重订、关闭差量重订。
+- **真实浏览器单变量 A/B**（同一隔离多工作区 `qwen serve` 二进制与夹具，记录从点击总览**之前**开始，仅 R2-1 两个文件不同）：
+  - 改前产物：挂载期 `detail=full` = **1**（缺陷复现）。
+  - 本轮 head：挂载期与 12 秒窗口内 `detail=full` 均为 **0**。
+- **本轮 head 的真实浏览器场景（0 `pageerror`、0 `console.error`）：** 全工作区 20 秒稳态（`detail=full` 0、稳态 `size=1000` 轮询 0、空闲 standalone 1、live-state 4、总计 16）；侧栏筛选 + 打开总览（`detail=full` 0、挂载期 `size=1000` 初始加载 4 次而后稳态轮询 **0**、`ws-a` live-state 4 次来自侧栏、`ws-b` live-state 4 次来自补洞）；切回全部工作区（`detail=full` 0、稳态轮询 0、单一批量通道）；手动刷新与重回可见（`detail=full` 均 0，standalone 均立即刷新）。
+- **构建与静态门禁：** 全仓 `npm run build` 与 `npm run typecheck`、`oxlint`、`eslint --max-warnings=0`、`prettier --check`、`scripts/ts-file-size-ratchet.mjs`（4,105 文件 0 违规，`App.tsx` 31,411 / 31,414）全部通过。

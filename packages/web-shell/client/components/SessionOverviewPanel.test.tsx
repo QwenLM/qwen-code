@@ -111,12 +111,25 @@ let workspaceActions: {
 
 const sessionsReload = vi.fn(async () => sessionsState.sessions);
 const statusReload = vi.fn(async () => statusState.report);
+// useDaemonResource arms its fetch from a passive effect keyed on autoLoad, so
+// any commit that renders autoLoad=true issues the request and a later
+// re-render cannot cancel it. Record that arming boundary, not just the last
+// options object.
+const statusAutoLoadFetch = vi.fn();
+let statusAutoLoadArmed = false;
 
 vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
   useConnection: () => connectionState,
   useActions: () => workspaceActions,
   useStatusReport: (options: { autoLoad?: boolean; detail?: string } = {}) => {
     statusReportOptions = options;
+    const autoLoad = options.autoLoad === true;
+    if (autoLoad && !statusAutoLoadArmed) {
+      statusAutoLoadArmed = true;
+      statusAutoLoadFetch();
+    } else if (!autoLoad) {
+      statusAutoLoadArmed = false;
+    }
     return { ...statusState, reload: statusReload };
   },
   useWorkspace: () => ({
@@ -344,6 +357,8 @@ beforeEach(() => {
   };
   sessionsReload.mockClear();
   statusReload.mockClear();
+  statusAutoLoadFetch.mockClear();
+  statusAutoLoadArmed = false;
   onOpenSession = vi.fn();
   onCurrentSessionRemoved = vi.fn(async () => {});
   openSpy = vi.fn().mockReturnValue({ focus: vi.fn() });
@@ -4390,6 +4405,60 @@ describe('SessionOverviewPanel polling', () => {
     });
     expect(scopedSessionsOptions.pollIntervalMs).toBe(3000);
     expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+  });
+
+  it('never arms a full-status load when the host declares gap coverage on the first commit', async () => {
+    // Sidebar retains only /w; the overview also shows the gap workspace /wsB.
+    // App computes the overview's pollable set itself, so the host prop already
+    // covers /wsB on the panel's first commit — a report-only hand-off would
+    // land after the passive effect armed the fetch.
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w0', cwd: '/w', primary: true, trusted: true },
+        { id: 'w1', cwd: '/wsB', primary: false, trusted: true },
+      ],
+    };
+    sessionsState.sessions = [session('s')];
+    otherWorkspaceSessions['/wsB'] = [session('b1', { workspaceCwd: '/wsB' })];
+    const store = getSessionCatalogStore(
+      workspaceClient as unknown as DaemonClient,
+    );
+    const releasePrimary = store.retainWorkspaceLiveState('/w');
+    const onLiveStateWorkspaceCwdsChange = vi.fn();
+    try {
+      render({
+        manageLiveState: false,
+        onLiveStateWorkspaceCwdsChange,
+        hostLiveStateWorkspaceCwds: ['/wsB'],
+      });
+      await flushAsync();
+      expect(onLiveStateWorkspaceCwdsChange).toHaveBeenCalledWith([
+        '/w',
+        '/wsB',
+      ]);
+      expect(statusAutoLoadFetch).not.toHaveBeenCalled();
+      expect(statusReportOptions).toEqual({ autoLoad: false, detail: 'full' });
+    } finally {
+      releasePrimary();
+      store.dispose();
+    }
+  });
+
+  it('arms the full-status load on the first commit for a genuinely uncovered workspace', async () => {
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [{ id: 'w0', cwd: '/w', primary: true, trusted: false }],
+    };
+    sessionsState.sessions = [session('s')];
+    const onLiveStateWorkspaceCwdsChange = vi.fn();
+    render({ manageLiveState: false, onLiveStateWorkspaceCwdsChange });
+    await flushAsync();
+    // Coverage that no host declares must not be treated as covered.
+    expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+    expect(statusAutoLoadFetch).toHaveBeenCalledTimes(1);
   });
 
   it('isolates hostLiveStateWorkspaceCwds per workspace without store retainers', async () => {

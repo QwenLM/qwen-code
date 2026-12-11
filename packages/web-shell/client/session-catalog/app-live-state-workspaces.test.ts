@@ -124,4 +124,96 @@ describe('resolveAppLiveStateWorkspaceCwds', () => {
     });
     expect(result).toEqual([]);
   });
+
+  it('derives the open overview scope before any report, honouring the host lock and trust filters', () => {
+    const workspaces = [
+      ws('/w1', { primary: true }),
+      ws('/w2'),
+      ws('/untrusted', { trusted: false }),
+      ws('/live', { kind: 'live' }),
+      ws('relative'),
+    ];
+    const base = {
+      sidebarEnabled: true,
+      workspaces,
+      trustedLiveWorkspaces: [],
+      splitPaneWorkspaces: [],
+      overviewLiveStateWorkspaceCwds: [],
+      overviewOpen: true,
+      getLiveStateUserCount: (cwd: string) => (cwd === '/w1' ? 1 : 0),
+      isAbsolutePath: isAbs,
+    };
+    // Only /w1 is already covered by the sidebar; /w2 is the gap.
+    expect(resolveAppLiveStateWorkspaceCwds(base)).toEqual(['/w2']);
+    // A host-locked shell shows only its own workspace.
+    expect(
+      resolveAppLiveStateWorkspaceCwds({
+        ...base,
+        lockedWorkspaceCwd: '/w2',
+      }),
+    ).toEqual(['/w2']);
+    expect(
+      resolveAppLiveStateWorkspaceCwds({
+        ...base,
+        lockedWorkspaceCwd: '/w1',
+      }),
+    ).toEqual([]);
+    // Closed overview must not widen coverage.
+    expect(
+      resolveAppLiveStateWorkspaceCwds({ ...base, overviewOpen: false }),
+    ).toEqual([]);
+  });
+
+  it('keeps live, untrusted and relative workspaces out of the derived overview scope in sidebarless mode', () => {
+    // The sidebarless branch filters only trust + absolute path, so the derived
+    // overview scope must exclude `kind: 'live'` itself.
+    const result = resolveAppLiveStateWorkspaceCwds({
+      sidebarEnabled: false,
+      workspaces: [
+        ws('/w1', { primary: true }),
+        ws('/live', { kind: 'live' }),
+        ws('/untrusted', { trusted: false }),
+        ws('relative'),
+      ],
+      trustedLiveWorkspaces: [],
+      splitPaneWorkspaces: [],
+      overviewLiveStateWorkspaceCwds: [],
+      overviewOpen: true,
+      getLiveStateUserCount: () => 0,
+      isAbsolutePath: isAbs,
+    });
+    expect(result).toEqual(['/w1']);
+  });
+
+  it('derives the legacy single-workspace overview scope only for an absolute unlocked cwd', () => {
+    const base = {
+      sidebarEnabled: true,
+      workspaces: [],
+      trustedLiveWorkspaces: [],
+      splitPaneWorkspaces: [],
+      overviewLiveStateWorkspaceCwds: [],
+      overviewOpen: true,
+      getLiveStateUserCount: () => 0,
+      isAbsolutePath: isAbs,
+    };
+    expect(
+      resolveAppLiveStateWorkspaceCwds({
+        ...base,
+        connectionWorkspaceCwd: '/legacy',
+      }),
+    ).toEqual(['/legacy']);
+    expect(
+      resolveAppLiveStateWorkspaceCwds({
+        ...base,
+        connectionWorkspaceCwd: 'relative',
+      }),
+    ).toEqual([]);
+    expect(
+      resolveAppLiveStateWorkspaceCwds({
+        ...base,
+        connectionWorkspaceCwd: '/legacy',
+        lockedWorkspaceCwd: '/elsewhere',
+      }),
+    ).toEqual([]);
+  });
 });

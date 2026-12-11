@@ -455,9 +455,10 @@ function SessionOverviewPanelInner({
     () => new Set(pollableLiveStateWorkspaceCwds),
     [pollableLiveStateWorkspaceCwds],
   );
-  // Report synchronously in layout phase so the host's gap-filling poller can
-  // pass back `hostLiveStateWorkspaceCwds` before child effects arm fallback
-  // catalog or full-status requests on the first frame.
+  // Report in layout phase so a host that computes its own coverage can refine
+  // it. The host must declare coverage on the panel's first commit: a report
+  // alone only schedules the host's re-render, and `useDaemonResource` arms its
+  // fetch from a passive effect that a later re-render cannot cancel.
   useLayoutEffect(() => {
     onLiveStateWorkspaceCwdsChange?.(pollableLiveStateWorkspaceCwds);
   }, [onLiveStateWorkspaceCwdsChange, pollableLiveStateWorkspaceCwds]);

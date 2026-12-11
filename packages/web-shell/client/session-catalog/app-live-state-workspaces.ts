@@ -15,6 +15,13 @@ export interface ResolveAppLiveStateWorkspaceCwdsInput {
   connectionSessionId?: string;
   connectionSessionContextKind?: string;
   connectionWorkspaceCwd?: string;
+  /**
+   * The Session Overview is displayed. Its pollable set is then known here
+   * without waiting for the panel's report, so coverage is declared on the
+   * panel's first commit and no discarded `detail=full` request gets armed.
+   */
+  overviewOpen?: boolean;
+  lockedWorkspaceCwd?: string;
   getLiveStateUserCount: (cwd: string) => number;
   selfRetainedCwds?: ReadonlySet<string>;
   isAbsolutePath: (cwd: string) => boolean;
@@ -37,13 +44,40 @@ export function resolveAppLiveStateWorkspaceCwds({
   connectionSessionId,
   connectionSessionContextKind,
   connectionWorkspaceCwd,
+  overviewOpen = false,
+  lockedWorkspaceCwd,
   getLiveStateUserCount,
   selfRetainedCwds,
   isAbsolutePath,
 }: ResolveAppLiveStateWorkspaceCwdsInput): string[] {
+  const overviewTargets = new Set(overviewLiveStateWorkspaceCwds);
+  if (overviewOpen) {
+    // Mirror the panel's own scope: a host-locked shell shows only that
+    // workspace, otherwise every primary or trusted workspace.
+    for (const entry of workspaces) {
+      const inScope = lockedWorkspaceCwd
+        ? entry.cwd === lockedWorkspaceCwd
+        : entry.primary || entry.trusted;
+      if (
+        inScope &&
+        entry.trusted &&
+        entry.kind !== 'live' &&
+        isAbsolutePath(entry.cwd)
+      ) {
+        overviewTargets.add(entry.cwd);
+      }
+    }
+    if (
+      workspaces.length === 0 &&
+      connectionWorkspaceCwd &&
+      isAbsolutePath(connectionWorkspaceCwd) &&
+      (!lockedWorkspaceCwd || lockedWorkspaceCwd === connectionWorkspaceCwd)
+    ) {
+      overviewTargets.add(connectionWorkspaceCwd);
+    }
+  }
   if (sidebarEnabled) {
-    if (overviewLiveStateWorkspaceCwds.length === 0) return [];
-    const overviewTargets = new Set(overviewLiveStateWorkspaceCwds);
+    if (overviewTargets.size === 0) return [];
     const candidates =
       workspaces.length > 0
         ? workspaces
@@ -66,10 +100,7 @@ export function resolveAppLiveStateWorkspaceCwds({
     );
   }
 
-  const targets = new Set<string>([
-    ...splitPaneWorkspaces,
-    ...overviewLiveStateWorkspaceCwds,
-  ]);
+  const targets = new Set<string>([...splitPaneWorkspaces, ...overviewTargets]);
   if (connectionSessionId) {
     if (connectionSessionContextKind === 'live') {
       for (const entry of trustedLiveWorkspaces) targets.add(entry.cwd);
