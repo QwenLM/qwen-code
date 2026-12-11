@@ -12,6 +12,8 @@
 // The transcript build stubs this module. Exported HTML therefore falls back
 // to English for zh-TW instead of carrying a second full Chinese catalog.
 
+import { DAEMON_STATUS_MESSAGES_ZH_TW } from './components/dialogs/daemon-status-messages.js';
+
 type MessageValue =
   | string
   | ((vars?: Record<string, string | number>) => string);
@@ -1663,7 +1665,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'daemon.runtime.channelDown': '離線',
   'daemon.runtime.startingUp': '執行時啟動中...',
   'daemon.runtime.startFailed': '執行時啟動失敗',
-  'daemon.runtime.channelWorker': '通道 Worker',
+  'daemon.runtime.channelWorker': '訊息通道 Worker',
   'daemon.runtime.channelWorkerRestarts': 'Worker 重啟次數',
   'daemon.runtime.memory': '記憶體 (RSS / 堆)',
   'daemon.transport.title': '傳輸',
@@ -6927,4 +6929,5 @@ export const ZH_TW: Record<string, MessageValue> = {
   'trajectory.detail.identifiers': '識別符號',
   'trajectory.detail.lifecycle': '生命週期',
   'trajectory.detail.copySection': (v) => `複製${v?.section ?? ''}`,
+  ...DAEMON_STATUS_MESSAGES_ZH_TW,
 };

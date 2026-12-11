@@ -10454,6 +10454,7 @@ export function App({
     [footerHostTasks, renderFooter],
   );
   const composerTaskChipsRef = useRef<ComposerTaskChipsHandle>(null);
+  const composerTaskListSlotRef = useRef<HTMLDivElement>(null);
   const messageListRef = useRef<MessageListHandle | null>(null);
   const [runFocusRequest, setRunFocusRequest] = useState<{
     sessionId: string;
@@ -30495,113 +30496,125 @@ export function App({
                             gamesEnabled={waitingGamesEnabled}
                           />
                         )}
-                        {streamingState !== 'idle' ||
-                        sessionHasActivePrompt ? (
-                          suppressFailedPromptRetryStreaming ? null : (
-                            <StreamingStatus
-                              showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
-                              startedAt={
-                                failedPromptRetry?.startedAt ??
-                                activeTurnStartedAt
-                              }
-                              hasActivePrompt={sessionHasActivePrompt}
-                              onCancel={() => {
-                                handleCancel();
-                                // The status line unmounts when the turn
-                                // settles; hand focus back to the editor so
-                                // keyboard users do not drop to <body>. Skip
-                                // coarse pointers: focusing would pop the soft
-                                // keyboard the user just dismissed by tapping.
-                                if (!isCoarsePointerDevice()) {
-                                  editorRef.current?.focus();
+                        <div
+                          ref={composerTaskListSlotRef}
+                          className={styles.composerTaskListSlot}
+                        />
+                        <div
+                          className={styles.composerStatusRow}
+                          data-web-shell-composer-status-row=""
+                        >
+                          {streamingState !== 'idle' ||
+                          sessionHasActivePrompt ? (
+                            suppressFailedPromptRetryStreaming ? null : (
+                              <StreamingStatus
+                                showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
+                                startedAt={
+                                  failedPromptRetry?.startedAt ??
+                                  activeTurnStartedAt
                                 }
-                              }}
-                              cancelArmed={cancelArmed}
-                              backgroundLabel={
-                                connection.backgroundTurn?.label ??
-                                connection.backgroundTurn?.kind
-                              }
-                              trailing={
-                                <WaitingMinigameButton
-                                  open={waitingMinigameOpen}
-                                  onToggle={() =>
-                                    setWaitingMinigameOpen((value) => !value)
+                                hasActivePrompt={sessionHasActivePrompt}
+                                onCancel={() => {
+                                  handleCancel();
+                                  // The status line unmounts when the turn
+                                  // settles; hand focus back to the editor so
+                                  // keyboard users do not drop to <body>. Skip
+                                  // coarse pointers: focusing would pop the soft
+                                  // keyboard the user just dismissed by tapping.
+                                  if (!isCoarsePointerDevice()) {
+                                    editorRef.current?.focus();
                                   }
-                                />
+                                }}
+                                cancelArmed={cancelArmed}
+                                backgroundLabel={
+                                  connection.backgroundTurn?.label ??
+                                  connection.backgroundTurn?.kind
+                                }
+                                trailing={
+                                  <WaitingMinigameButton
+                                    open={waitingMinigameOpen}
+                                    onToggle={() =>
+                                      setWaitingMinigameOpen((value) => !value)
+                                    }
+                                  />
+                                }
+                              />
+                            )
+                          ) : newSessionSuggestion ? (
+                            <div
+                              className={styles.composerActionTip}
+                              role="status"
+                              data-testid={
+                                newSessionSuggestion.suggestion === 'btw'
+                                  ? 'btw-suggestion'
+                                  : 'new-session-suggestion'
                               }
-                            />
-                          )
-                        ) : newSessionSuggestion ? (
-                          <div
-                            className={styles.composerActionTip}
-                            role="status"
-                            data-testid={
-                              newSessionSuggestion.suggestion === 'btw'
-                                ? 'btw-suggestion'
-                                : 'new-session-suggestion'
-                            }
-                          >
-                            <span
-                              className={styles.composerActionTipIcon}
-                              aria-hidden="true"
                             >
-                              ✦
-                            </span>
-                            <span className={styles.composerActionTipText}>
-                              {newSessionSuggestion.suggestion === 'btw'
-                                ? t('editor.btwSuggestionTitle')
-                                : t('editor.newSessionSuggestionTitle')}
-                            </span>
-                            <div className={styles.composerActionTipActions}>
-                              <button
-                                type="button"
-                                className={`${styles.composerActionTipButton} ${styles.composerActionTipButtonPrimary}`}
-                                data-testid={
-                                  newSessionSuggestion.suggestion === 'btw'
-                                    ? 'btw-suggestion-send'
-                                    : 'new-session-suggestion-start'
-                                }
-                                onMouseDown={(event) => event.preventDefault()}
-                                onClick={
-                                  newSessionSuggestion.suggestion === 'btw'
-                                    ? handleAcceptBtwSuggestion
-                                    : handleAcceptNewSessionSuggestion
-                                }
+                              <span
+                                className={styles.composerActionTipIcon}
+                                aria-hidden="true"
                               >
+                                ✦
+                              </span>
+                              <span className={styles.composerActionTipText}>
                                 {newSessionSuggestion.suggestion === 'btw'
-                                  ? t('editor.btwSuggestionSend')
-                                  : t('editor.newSessionSuggestionStart')}
-                              </button>
+                                  ? t('editor.btwSuggestionTitle')
+                                  : t('editor.newSessionSuggestionTitle')}
+                              </span>
+                              <div className={styles.composerActionTipActions}>
+                                <button
+                                  type="button"
+                                  className={`${styles.composerActionTipButton} ${styles.composerActionTipButtonPrimary}`}
+                                  data-testid={
+                                    newSessionSuggestion.suggestion === 'btw'
+                                      ? 'btw-suggestion-send'
+                                      : 'new-session-suggestion-start'
+                                  }
+                                  onMouseDown={(event) =>
+                                    event.preventDefault()
+                                  }
+                                  onClick={
+                                    newSessionSuggestion.suggestion === 'btw'
+                                      ? handleAcceptBtwSuggestion
+                                      : handleAcceptNewSessionSuggestion
+                                  }
+                                >
+                                  {newSessionSuggestion.suggestion === 'btw'
+                                    ? t('editor.btwSuggestionSend')
+                                    : t('editor.newSessionSuggestionStart')}
+                                </button>
+                              </div>
                             </div>
-                          </div>
-                        ) : escapeHintVisible && streamingState === 'idle' ? (
-                          <div className={styles.escClearStatus} role="status">
-                            {t('editor.escClearHint')}
-                          </div>
-                        ) : null}
-                        {!CustomFooter && (
-                          <ComposerTaskChips
-                            ref={composerTaskChipsRef}
-                            tasks={composerChipTasks}
-                            // Headerless embeds have no environment panel to
-                            // list background agents, and keep them out of
-                            // their task surfaces.
-                            includeAgents={environmentTasksReplacementEnabled}
-                            onSelectTask={openComposerTask}
-                            isTaskOpen={isComposerTaskOpen}
-                            onExplainTask={explainComposerTask}
-                            onReturnToInput={handleReturnToEditor}
-                            activeScheduledCount={
-                              sessionScheduledTasks.activeSessionCount
-                            }
-                            onOpenScheduledTasks={
-                              environmentPanelReachable &&
-                              environmentPanelItems.includes('scheduledTasks')
-                                ? openEnvironmentScheduledTasks
-                                : undefined
-                            }
-                          />
-                        )}
+                          ) : escapeHintVisible && streamingState === 'idle' ? (
+                            <div className={styles.escClearStatus} role="status">
+                              {t('editor.escClearHint')}
+                            </div>
+                          ) : null}
+                          {!CustomFooter && (
+                            <ComposerTaskChips
+                              ref={composerTaskChipsRef}
+                              tasks={composerChipTasks}
+                              // Headerless embeds have no environment panel to
+                              // list background agents, and keep them out of
+                              // their task surfaces.
+                              includeAgents={environmentTasksReplacementEnabled}
+                              onSelectTask={openComposerTask}
+                              isTaskOpen={isComposerTaskOpen}
+                              onExplainTask={explainComposerTask}
+                              onReturnToInput={handleReturnToEditor}
+                              activeScheduledCount={
+                                sessionScheduledTasks.activeSessionCount
+                              }
+                              onOpenScheduledTasks={
+                                environmentPanelReachable &&
+                                environmentPanelItems.includes('scheduledTasks')
+                                  ? openEnvironmentScheduledTasks
+                                  : undefined
+                              }
+                              listContainerRef={composerTaskListSlotRef}
+                            />
+                          )}
+                        </div>
                         {(queuedPrompts.length > 0 ||
                           liveGoalSnapshot?.goal) && (
                           <ComposerStatusStack
