@@ -2538,7 +2538,7 @@ describe('DELETE /workspaces/:workspace', () => {
     ).toBeUndefined();
   });
 
-  it('does not reactivate a runtime when cleanup fails after persistence commits', async () => {
+  it('retries committed cleanup without reactivating the runtime or removing persistence twice', async () => {
     const runtime = makeRuntime(REAL_DIR);
     Object.assign(runtime.bridge, { sessionCount: 1 });
     const runtimeRemoval = createRemovalController();
@@ -2562,12 +2562,13 @@ describe('DELETE /workspaces/:workspace', () => {
         throw new Error('mount cleanup failed');
       }),
     };
+    const removeByIds = vi.fn().mockResolvedValue(1);
     const { app, deps } = createApp({
       workspaceRegistry: createMockRegistry([runtime]),
       runtimeRemoval,
       getAcpHandle: () => acpHandle as never,
       workspaceRegistrationStore: {
-        removeByIds: vi.fn().mockResolvedValue(1),
+        removeByIds,
       } as unknown as WorkspaceRegistrationStore,
     });
 
@@ -2575,17 +2576,37 @@ describe('DELETE /workspaces/:workspace', () => {
       .delete(`/workspaces/${encodeURIComponent(runtime.workspaceId)}`)
       .send({ force: true });
 
-    expect(res.status).toBe(200);
-    expect(res.body.forced).toBe(true);
+    expect(res.status).toBe(500);
+    expect(res.body.code).toBe('workspace_runtime_removal_failed');
     expect(runtimeRemoval.disposeRuntime).toHaveBeenCalledWith(
       runtime,
       'workspace_removed',
     );
     expect(runtimeRemoval.cancelDrain).not.toHaveBeenCalled();
-    expect(runtimeRemoval.completeDrain).toHaveBeenCalledWith(runtime);
+    expect(runtimeRemoval.completeDrain).not.toHaveBeenCalled();
     expect(acpHandle.cancelWorkspaceDrain).not.toHaveBeenCalled();
-    expect(runtime.bridge.killAllSync).toHaveBeenCalledOnce();
+    expect(acpHandle.disposeWorkspace).toHaveBeenCalledWith(
+      runtime.workspaceId,
+    );
     expect(deps.workspaceRegistry.cancelDrain).not.toHaveBeenCalled();
+    expect(
+      deps.workspaceRegistry.getManagedByWorkspaceId(runtime.workspaceId),
+    ).toBe(runtime);
+
+    const retry = await request(app).delete(
+      `/workspaces/${encodeURIComponent(runtime.workspaceId)}`,
+    );
+
+    expect(retry.status).toBe(200);
+    expect(retry.body).toMatchObject({
+      removed: true,
+      forced: true,
+      persistedRegistrationRemoved: true,
+    });
+    expect(removeByIds).toHaveBeenCalledOnce();
+    expect(deps.workspaceRegistry.beginDrain).toHaveBeenCalledOnce();
+    expect(runtimeRemoval.disposeRuntime).toHaveBeenCalledTimes(2);
+    expect(runtimeRemoval.completeDrain).toHaveBeenCalledOnce();
     expect(
       deps.workspaceRegistry.getManagedByWorkspaceId(runtime.workspaceId),
     ).toBeUndefined();
