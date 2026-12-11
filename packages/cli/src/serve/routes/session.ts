@@ -145,9 +145,14 @@ import {
   parseTranscriptDirectionQuery,
   parseTranscriptSnapshotQuery,
   parseTranscriptStartQuery,
+  parseChapterTimeZoneQuery,
   parseTranscriptRecordBoundaryQuery,
   parseTranscriptTurnAnchorQuery,
 } from './session-transcript-query.js';
+import {
+  parseChapterTitleRange,
+  readClosedChapterTitleInput,
+} from './session-chapter-title.js';
 import {
   parseOptionalApprovalMode,
   parseReplayMode,
@@ -8404,6 +8409,9 @@ export function registerSessionRoutes(
     if (snapshot === null) return;
     const start = parseTranscriptStartQuery(req.query['start'], res);
     if (start === null) return;
+    const chapterTimeZone = parseChapterTimeZoneQuery(
+      req.query['chapterTimeZone'],
+    );
     if (start !== undefined && snapshot === undefined) {
       res.status(400).json({
         error: '`start` requires `snapshot`',
@@ -8477,6 +8485,7 @@ export function registerSessionRoutes(
                   ...(snapshot !== undefined ? { snapshot } : {}),
                   ...(start !== undefined ? { start } : {}),
                   ...(limit !== undefined ? { limit } : {}),
+                  chapterTimeZone,
                   signal,
                 });
                 assertRuntimeGenerationOpen?.();
@@ -8535,6 +8544,9 @@ export function registerSessionRoutes(
     if (snapshot === null) return;
     const start = parseTranscriptStartQuery(req.query['start'], res);
     if (start === null) return;
+    const chapterTimeZone = parseChapterTimeZoneQuery(
+      req.query['chapterTimeZone'],
+    );
     if (start !== undefined && snapshot === undefined) {
       res.status(400).json({
         error: '`start` requires `snapshot`',
@@ -8594,6 +8606,7 @@ export function registerSessionRoutes(
                   ...(snapshot !== undefined ? { snapshot } : {}),
                   ...(start !== undefined ? { start } : {}),
                   ...(limit !== undefined ? { limit } : {}),
+                  chapterTimeZone,
                   signal,
                 });
                 assertRuntimeGenerationOpen?.();
@@ -10659,6 +10672,54 @@ export function registerSessionRoutes(
         });
       },
       { promptAdmission: true },
+    ),
+  );
+
+  app.post(
+    '/session/:id/turn-chapter-title',
+    mutate(),
+    withOwnerReadSession(
+      'POST /session/:id/turn-chapter-title',
+      async (req, res, sessionId, runtime) => {
+        const range = parseChapterTitleRange(safeBody(req), res);
+        if (!range) return;
+        const clientId = parseClientIdHeader(req, res);
+        if (clientId === null) return;
+        const generateTitle = runtime.bridge.generateSessionChapterTitle;
+        if (!runtime.trusted || !generateTitle) {
+          res.json({ title: null });
+          return;
+        }
+        const assertOpen = captureRuntimeGenerationAssertion(runtime);
+        assertOpen?.();
+        runtime.bridge.getSessionSummary(sessionId);
+        const title = await withRequestAbortSignal(req, res, async (signal) => {
+          const chapter = await runWithWorkspaceRuntimeStorage(runtime, () =>
+            archiveCoordinator.runSharedMany([sessionId], async () => {
+              assertOpen?.();
+              return readClosedChapterTitleInput(
+                new SessionTranscriptReader(runtime.workspaceCwd),
+                sessionId,
+                range,
+                signal,
+              );
+            }),
+          );
+          if (!chapter) return null;
+          signal.throwIfAborted();
+          assertOpen?.();
+          const generated = await generateTitle.call(
+            runtime.bridge,
+            sessionId,
+            chapter,
+            clientId ? { clientId } : undefined,
+          );
+          assertOpen?.();
+          return generated;
+        });
+        if (title !== undefined && !res.destroyed)
+          res.set('Cache-Control', 'no-store').json({ title });
+      },
     ),
   );
 

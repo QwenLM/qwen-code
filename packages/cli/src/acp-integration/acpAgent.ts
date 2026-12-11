@@ -12,6 +12,7 @@ import {
 } from '@qwen-code/qwen-code-core/qwen/subscription-models.js';
 import { isSubscriptionSessionExpired } from '@qwen-code/qwen-code-core/qwen/subscription-errors.js';
 import { filterModelEntriesForDisplay } from '../utils/model-display-order.js';
+import { handleChapterTitle } from './chapter-title.js';
 import {
   proposeMemoryImport,
   type MemoryImportModelInput,
@@ -14527,6 +14528,8 @@ class QwenAgent implements Agent {
 
         return { language: resolvedLanguage, sessions, failed };
       }
+      case SERVE_CONTROL_EXT_METHODS.sessionChapterTitle:
+        return handleChapterTitle(params, this.sessionOrThrow.bind(this));
       case SERVE_CONTROL_EXT_METHODS.sessionRecap: {
         // Generate a one-sentence "where did I leave off" summary.
         // Best-effort: returns `null` on short history or model failure.
@@ -14540,7 +14543,6 @@ class QwenAgent implements Agent {
         debugLogger.debug(`recap ext-method received for session=${sessionId}`);
         const session = this.sessionOrThrow(sessionId);
         session.assertHistoryContextAvailable();
-        const config = session.getConfig();
         // v1: no cross-process abort plumbing. The bridge does not listen
         // for HTTP client disconnect and no AbortSignal is threaded through
         // the ext-method, so the LLM call in this child always runs to
@@ -14550,10 +14552,8 @@ class QwenAgent implements Agent {
         // (single-attempt side-query, `maxOutputTokens: 300`). A future
         // request-id-based cancel ext-method can plumb a real signal
         // end-to-end if the bandwidth cost ever becomes an issue.
-        const recap = await generateSessionRecap(
-          config,
-          new AbortController().signal,
-        );
+        const { signal } = new AbortController();
+        const recap = await generateSessionRecap(session.getConfig(), signal);
         debugLogger.debug(
           `recap ext-method completed for session=${sessionId} result=${recap ? `len=${recap.length}` : 'null'}`,
         );

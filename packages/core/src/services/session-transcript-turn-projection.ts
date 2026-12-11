@@ -86,6 +86,7 @@ import {
   getSessionTurnRecordHint,
   type SessionTurnRecordHint,
 } from './session-turn-state.js';
+import { buildTurnChapters } from './session-turn-chapters.js';
 
 const debugLogger = createDebugLogger('SESSION_TRANSCRIPT');
 
@@ -318,6 +319,7 @@ function estimateCompactProjectionBytes(
     bytes +=
       256 +
       estimateStringBytes(turn.turnId) +
+      estimateStringBytes(turn.timestamp) +
       estimateStringBytes(turn.promptId) +
       estimateStringBytes(turn.historyPromptId) +
       estimateStringBytes(turn.finalAssistantRecordId) +
@@ -769,6 +771,7 @@ export function serializePersistedTurnHookProjection(
     t.finalAssistantSegments
       ? encodeFlatSegments(t.finalAssistantSegments)
       : null,
+    ...(t.timestamp === undefined ? [] : [t.timestamp]),
   ]);
 
   const hk: unknown[] = [];
@@ -929,7 +932,8 @@ function parsePersistedTurnHookProjectionBody(
   if (!Array.isArray(rawNav)) return undefined;
   const navigationTurns: CompactProjectionTurn[] = [];
   for (const row of rawNav) {
-    if (!Array.isArray(row) || row.length !== 8) return undefined;
+    if (!Array.isArray(row) || (row.length !== 8 && row.length !== 9))
+      return undefined;
     const [
       turnId,
       replayPosition,
@@ -939,6 +943,7 @@ function parsePersistedTurnHookProjectionBody(
       historyPromptId,
       rawTurnSegs,
       rawAsstSegs,
+      timestamp,
     ] = row;
     if (
       !isNonEmptyString(turnId) ||
@@ -951,7 +956,8 @@ function parsePersistedTurnHookProjectionBody(
       (promptId !== null && typeof promptId !== 'string') ||
       (finalAssistantRecordId !== null &&
         !isNonEmptyString(finalAssistantRecordId)) ||
-      (historyPromptId !== null && typeof historyPromptId !== 'string')
+      (historyPromptId !== null && typeof historyPromptId !== 'string') ||
+      (timestamp !== undefined && typeof timestamp !== 'string')
     ) {
       return undefined;
     }
@@ -968,6 +974,7 @@ function parsePersistedTurnHookProjectionBody(
       turnId,
       replayPosition,
       kind: NAV_KINDS[kindCode]!,
+      ...(timestamp !== undefined ? { timestamp } : {}),
       ...(promptId !== null ? { promptId } : {}),
       ...(finalAssistantRecordId !== null ? { finalAssistantRecordId } : {}),
       ...(historyPromptId !== null ? { historyPromptId } : {}),
@@ -1356,6 +1363,122 @@ export function projectNavigationDetail(
   return detail.length > 0 ? detail : undefined;
 }
 
+// Old index tuples lack a navigation timestamp. Resolve each reused turn once.
+const recoveredNavigationTimestamps = new WeakMap<
+  PersistedTranscriptNavigationTurnHint,
+  string
+>();
+
+export function createTurnIndexPreview(
+  navigationTurns: readonly PersistedTranscriptNavigationTurnHint[],
+  start: number,
+  limit: number,
+  chapterTimeZone?: string,
+  signal?: AbortSignal,
+) {
+  const selectedTurns = navigationTurns.slice(start, start + limit);
+  const selectedKinds = new Map(
+    selectedTurns.map((turn) => [turn.turnId, turn.kind]),
+  );
+  const selectedAssistantUuids = new Set<string>();
+  const recordIds = new Set<string>();
+  for (const turn of selectedTurns) {
+    recordIds.add(turn.turnId);
+    if (turn.finalAssistantRecordId) {
+      recordIds.add(turn.finalAssistantRecordId);
+      selectedAssistantUuids.add(turn.finalAssistantRecordId);
+    }
+  }
+  const missingChapterTimes = new Map<
+    string,
+    PersistedTranscriptNavigationTurnHint
+  >();
+  if (chapterTimeZone) {
+    for (const turn of navigationTurns) {
+      if (
+        turn.timestamp === undefined &&
+        !recoveredNavigationTimestamps.has(turn)
+      ) {
+        missingChapterTimes.set(turn.turnId, turn);
+        recordIds.add(turn.turnId);
+      }
+    }
+  }
+  const labels = new Map<string, { label: string; timestamp?: string }>();
+  const details = new Map<string, string>();
+
+  return {
+    selectedTurns,
+    recordIds,
+    labels,
+    details,
+    collect(record: ChatRecord): void {
+      signal?.throwIfAborted();
+      const chapterTurn = missingChapterTimes.get(record.uuid);
+      if (chapterTurn)
+        recoveredNavigationTimestamps.set(chapterTurn, record.timestamp ?? '');
+      const kind = selectedKinds.get(record.uuid);
+      if (kind) {
+        labels.set(record.uuid, {
+          label: projectNavigationLabel(record, kind),
+          ...(record.timestamp ? { timestamp: record.timestamp } : {}),
+        });
+      }
+      if (selectedAssistantUuids.has(record.uuid)) {
+        const detail = projectNavigationDetail(record);
+        if (detail) details.set(record.uuid, detail);
+      }
+    },
+    projectionSegments(projection: CompactTurnHookProjection) {
+      const seen = new Set<string>();
+      const items: Array<{
+        uuid: string;
+        segments: readonly PersistedRecordSegment[];
+      }> = [];
+      const turnsToRead = missingChapterTimes.size
+        ? projection.navigationTurns
+        : projection.navigationTurns.slice(start, start + limit);
+      for (const turn of turnsToRead) {
+        if (
+          (selectedKinds.has(turn.turnId) ||
+            missingChapterTimes.has(turn.turnId)) &&
+          !seen.has(turn.turnId) &&
+          turn.turnSegments.length > 0
+        ) {
+          seen.add(turn.turnId);
+          items.push({ uuid: turn.turnId, segments: turn.turnSegments });
+        }
+        if (
+          turn.finalAssistantRecordId &&
+          selectedAssistantUuids.has(turn.finalAssistantRecordId) &&
+          turn.finalAssistantSegments &&
+          !seen.has(turn.finalAssistantRecordId)
+        ) {
+          seen.add(turn.finalAssistantRecordId);
+          items.push({
+            uuid: turn.finalAssistantRecordId,
+            segments: turn.finalAssistantSegments,
+          });
+        }
+      }
+      return items;
+    },
+    chapters() {
+      if (!chapterTimeZone) return {};
+      return {
+        chapters: buildTurnChapters(
+          navigationTurns.map((turn) => ({
+            turnId: turn.turnId,
+            timestamp:
+              turn.timestamp ?? recoveredNavigationTimestamps.get(turn),
+          })),
+          chapterTimeZone,
+        ),
+      };
+    },
+  };
+}
+
 export function managedNavigationTurns(
   records: readonly ChatRecord[],
 ): PersistedTranscriptNavigationTurnHint[] {
@@ -1369,6 +1492,7 @@ export function managedNavigationTurns(
         turnId: record.uuid,
         replayPosition: position,
         kind: navigationKind,
+        timestamp: record.timestamp ?? '',
         ...(typeof record.daemonPromptId === 'string' && record.daemonPromptId
           ? { promptId: record.daemonPromptId }
           : {}),
@@ -1698,6 +1822,7 @@ async function tryExtendCompactTurnHookProjection(params: {
         turnId: record.uuid,
         replayPosition: position,
         kind: classified.navigationKind,
+        timestamp: record.timestamp ?? '',
         ...(classified.daemonPromptId
           ? { promptId: classified.daemonPromptId }
           : {}),

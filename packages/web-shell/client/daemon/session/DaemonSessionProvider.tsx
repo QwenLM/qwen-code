@@ -222,6 +222,7 @@ import {
   type DaemonTurnNavigationStore,
   type DaemonHistoryNavigationStore,
 } from './turn-navigation-store.js';
+import { createTurnNavigationClient } from './turn-navigation-client.js';
 
 export type {
   DaemonCommandInfo,
@@ -1895,19 +1896,11 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
       if (sessionRef.current !== connectedSession) return;
       turnNavigationStore.configure({
         ...navigationSession,
-        client: {
-          owner: connectedSession,
-          getTurnIndexPage: (options) =>
-            connectedSession.getTurnIndexPage(options),
-          getTranscriptPage: (options) =>
-            connectedSession.getTranscriptPage({
-              ...options,
-              ...(subagentTranscriptModeRef.current === 'summary'
-                ? { compactedReplayMode: 'summary' as const }
-                : {}),
-            }),
-          materializeTranscriptEvents: materializeNavigationTranscriptEvents,
-        },
+        client: createTurnNavigationClient(
+          connectedSession,
+          () => subagentTranscriptModeRef.current === 'summary',
+          materializeNavigationTranscriptEvents,
+        ),
       });
     };
     if (typeof requestAnimationFrame !== 'function') {

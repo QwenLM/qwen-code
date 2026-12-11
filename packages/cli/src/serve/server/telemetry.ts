@@ -170,6 +170,12 @@ export const legacySessionTelemetryRoutes = [
     route: 'GET /session/:id/turn-index',
   },
   {
+    method: 'POST',
+    path: '/session/:id/turn-chapter-title',
+    attribution: 'handler_resolved',
+    route: 'POST /session/:id/turn-chapter-title',
+  },
+  {
     method: 'GET',
     path: '/session/:id/turns/:promptId/hooks',
     attribution: 'handler_resolved',

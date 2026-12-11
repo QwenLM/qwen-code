@@ -1038,6 +1038,11 @@ const EN: Messages = {
   'timeline.noActivity': 'No activity',
   'timeline.sessionTimeline': 'Session timeline',
   'timeline.turnPrefix': (v) => `Turn ${v?.index ?? 0}`,
+  'timeline.chapter': 'Conversation chapter',
+  'timeline.chapterTurns': (v) => {
+    const count = v?.count ?? 0;
+    return `${count} ${count === 1 ? 'turn' : 'turns'}`;
+  },
   'timeline.currentTurn': 'Current turn',
   'timeline.kind.thought': 'thinking',
   'timeline.kind.commentary': 'assistant update',

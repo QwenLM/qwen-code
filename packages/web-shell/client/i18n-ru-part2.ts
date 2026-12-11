@@ -93,6 +93,9 @@ export const RU_PART2: Record<
   'timeline.noActivity': 'Нет активности',
   'timeline.sessionTimeline': 'Лента сессии',
   'timeline.turnPrefix': (v) => `Ход ${v?.index ?? 0}`,
+  'timeline.chapter': 'Глава беседы',
+  'timeline.chapterTurns': (v) =>
+    `${v?.count ?? 0} ${ruPlural(v?.count, 'ход', 'хода', 'ходов')}`,
   'timeline.currentTurn': 'Текущий ход',
   'timeline.kind.thought': 'размышление',
   'timeline.kind.commentary': 'обновление ассистента',

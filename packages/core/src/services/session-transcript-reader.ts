@@ -210,14 +210,13 @@ import {
   buildCompactTurnHookProjectionFromIndex,
   buildHookTurnAggregate,
   clearTurnProjectionCache,
+  createTurnIndexPreview,
   getCachedProjectionHookTurn,
   getCachedTurnProjection,
   getTurnProjectionCacheStatsForTest,
   isAssistantPreviewCandidate,
   managedNavigationTurns,
   navigationKindForRecord,
-  projectNavigationDetail,
-  projectNavigationLabel,
   putCachedTurnProjection,
   resolveCompactTurnProjectionSnapshot,
   setCachedProjectionHookTurn,
@@ -227,6 +226,7 @@ import {
   type CompactTurnHookProjection,
   type TurnProjectionModeEvent,
 } from './session-transcript-turn-projection.js';
+import type { SessionTurnChapter } from './session-turn-chapters.js';
 
 export { navigationKindForRecord };
 
@@ -375,6 +375,7 @@ export interface SessionTranscriptReadTurnIndexOptions {
   start?: number;
   limit?: number;
   signal?: AbortSignal;
+  chapterTimeZone?: string;
 }
 
 export interface SessionTranscriptTurnIndexPage {
@@ -384,6 +385,7 @@ export interface SessionTranscriptTurnIndexPage {
   totalTurns: number;
   start: number;
   turns: SessionTranscriptNavigationTurn[];
+  chapters?: SessionTurnChapter[];
   startTime?: string;
   lastUpdated?: string;
 }
@@ -1946,6 +1948,7 @@ function estimateUuidIndexEntryBytes(
     estimateStringBytes(uuid) +
     estimateStringBytes(entry.parentUuid) +
     estimateStringBytes(entry.lastUserPromptAt) +
+    estimateStringBytes(entry.navigationTimestamp) +
     estimateStringBytes(entry.type) +
     estimateStringBytes(entry.subtype) +
     estimateStringBytes(entry.navigationKind) +
@@ -2012,6 +2015,7 @@ function estimateIndexCacheBytes(index: TranscriptIndex): number {
       INDEX_CONTAINER_SLOT_BYTES +
       estimateStringBytes(turn.turnId) +
       estimateStringBytes(turn.kind) +
+      estimateStringBytes(turn.timestamp) +
       estimateStringBytes(turn.promptId) +
       estimateStringBytes(turn.finalAssistantRecordId);
   }
@@ -2749,7 +2753,9 @@ function newIndexEntry(
     uiTelemetryCandidate: isRestoreUiTelemetryCandidate(record),
     goalRecoveryCandidate: isGoalRecoveryCandidate(record),
     turnHint: getSessionTurnRecordHint(record, sessionId),
-    ...(navigationKind ? { navigationKind } : {}),
+    ...(navigationKind
+      ? { navigationKind, navigationTimestamp: record.timestamp ?? '' }
+      : {}),
     ...(typeof record.daemonPromptId === 'string'
       ? { daemonPromptId: record.daemonPromptId }
       : {}),
@@ -3075,6 +3081,13 @@ async function buildIndex(params: {
             INDEX_CONTAINER_SLOT_BYTES + INDEX_SEGMENT_BYTES;
           target.sessionIdMatchesFile &&= record.sessionId === sessionId;
           target.navigationKind ??= navigationKindForRecord(fragmentRecord);
+          if (
+            target.navigationTimestamp !== undefined &&
+            typeof record.timestamp === 'string' &&
+            record.timestamp > target.navigationTimestamp
+          ) {
+            target.navigationTimestamp = record.timestamp;
+          }
           target.assistantPreviewCandidate ||=
             isAssistantPreviewCandidate(fragmentRecord);
           target.uiTelemetryCandidate ||= isRestoreUiTelemetryCandidate({
@@ -3340,6 +3353,9 @@ async function buildIndex(params: {
           turnId: uuid,
           replayPosition: position,
           kind: entry.navigationKind,
+          ...(entry.navigationTimestamp !== undefined
+            ? { timestamp: entry.navigationTimestamp }
+            : {}),
           ...(entry.daemonPromptId ? { promptId: entry.daemonPromptId } : {}),
         };
         const ordinal = navigationTurns.length;
@@ -5686,87 +5702,42 @@ export class SessionTranscriptReader {
     if (start > totalTurns) {
       throw new InvalidSessionTranscriptCursorError();
     }
-    const selectedTurns = navigationTurns.slice(start, start + limit);
-    const selectedUuids = selectedTurns.flatMap((turn) => [
-      turn.turnId,
-      ...(turn.finalAssistantRecordId ? [turn.finalAssistantRecordId] : []),
-    ]);
-    const selectedKinds = new Map(
-      selectedTurns.map((turn) => [turn.turnId, turn.kind]),
+    const preview = createTurnIndexPreview(
+      navigationTurns,
+      start,
+      limit,
+      options.start === undefined ? options.chapterTimeZone : undefined,
+      options.signal,
     );
-    const selectedAssistantUuids = new Set(
-      selectedTurns.flatMap((turn) =>
-        turn.finalAssistantRecordId ? [turn.finalAssistantRecordId] : [],
-      ),
-    );
-    const labels = new Map<string, { label: string; timestamp?: string }>();
-    const details = new Map<string, string>();
-    const collectPreview = (record: ChatRecord): void => {
-      const kind = selectedKinds.get(record.uuid);
-      if (kind) {
-        labels.set(record.uuid, {
-          label: projectNavigationLabel(record, kind),
-          ...(record.timestamp ? { timestamp: record.timestamp } : {}),
-        });
-      }
-      if (selectedAssistantUuids.has(record.uuid)) {
-        const detail = projectNavigationDetail(record);
-        if (detail) details.set(record.uuid, detail);
-      }
-    };
     options.signal?.throwIfAborted();
     if (projection) {
-      const seen = new Set<string>();
-      const items: Array<{ uuid: string; segments: readonly RecordSegment[] }> =
-        [];
-      for (const turn of projection.navigationTurns.slice(
-        start,
-        start + limit,
-      )) {
-        if (!seen.has(turn.turnId) && turn.turnSegments.length > 0) {
-          seen.add(turn.turnId);
-          items.push({ uuid: turn.turnId, segments: turn.turnSegments });
-        }
-        if (
-          turn.finalAssistantRecordId &&
-          turn.finalAssistantSegments &&
-          !seen.has(turn.finalAssistantRecordId)
-        ) {
-          seen.add(turn.finalAssistantRecordId);
-          items.push({
-            uuid: turn.finalAssistantRecordId,
-            segments: turn.finalAssistantSegments,
-          });
-        }
-      }
       await forEachAggregatedRecordFromSegments(
         projection.filePath,
-        items,
-        collectPreview,
+        preview.projectionSegments(projection),
+        preview.collect,
         options.signal,
       );
     } else if (projected) {
-      const wanted = new Set(selectedUuids);
       for (const record of projected) {
-        if (wanted.has(record.uuid)) collectPreview(record);
+        if (preview.recordIds.has(record.uuid)) preview.collect(record);
       }
     } else if (index) {
       await forEachAggregatedRecord(
         index,
-        [...new Set(selectedUuids)],
-        collectPreview,
+        [...preview.recordIds],
+        preview.collect,
       );
     }
     options.signal?.throwIfAborted();
-    const turns = selectedTurns.map((turn, offset) => {
-      const preview = labels.get(turn.turnId);
+    const turns = preview.selectedTurns.map((turn, offset) => {
+      const label = preview.labels.get(turn.turnId);
       const historyPromptId = projection
         ? projection.navigationTurns[start + offset]?.historyPromptId
         : projected
           ? undefined
           : index?.byUuid.get(turn.turnId)?.turnHint.turnPromptId;
       const detail = turn.finalAssistantRecordId
-        ? details.get(turn.finalAssistantRecordId)
+        ? preview.details.get(turn.finalAssistantRecordId)
         : undefined;
       return {
         ordinal: start + offset,
@@ -5774,9 +5745,9 @@ export class SessionTranscriptReader {
         kind: turn.kind,
         ...(turn.promptId ? { promptId: turn.promptId } : {}),
         ...(historyPromptId ? { historyPromptId } : {}),
-        ...(preview?.timestamp ? { timestamp: preview.timestamp } : {}),
-        label: preview
-          ? preview.label
+        ...(label?.timestamp ? { timestamp: label.timestamp } : {}),
+        label: label
+          ? label.label
           : turn.kind === 'scheduled'
             ? 'Scheduled prompt'
             : turn.kind === 'realtime'
@@ -5793,6 +5764,7 @@ export class SessionTranscriptReader {
       totalTurns,
       start,
       turns,
+      ...preview.chapters(),
       startTime,
       lastUpdated,
     };
