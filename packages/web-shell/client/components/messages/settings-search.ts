@@ -18,6 +18,7 @@ export type LocalSettingKey =
   | 'chatWidth'
   | 'arrowKeyHistory'
   | 'browserNotifications';
+export type SectionCardKey = 'live' | 'local-control';
 
 type TranslateFn = (
   key: string,
@@ -33,6 +34,30 @@ const NON_RESETTABLE_SETTING_KEYS: ReadonlySet<string> = new Set([
 
 export function isResettableSettingKey(key: string): boolean {
   return !NON_RESETTABLE_SETTING_KEYS.has(key);
+}
+
+export function isSettingWritableInScope(
+  setting: DaemonSettingDescriptor,
+  scope: SettingsScope,
+): boolean {
+  if (setting.writableScopes !== undefined) {
+    return setting.writableScopes.includes(scope);
+  }
+  return isResettableSettingKey(setting.key);
+}
+
+export function isSettingHonoredInScope(
+  setting: DaemonSettingDescriptor,
+  scope: SettingsScope,
+): boolean {
+  if (
+    scope === 'workspace' &&
+    setting.writableScopes !== undefined &&
+    !setting.writableScopes.includes('workspace')
+  ) {
+    return false;
+  }
+  return true;
 }
 
 export function isHttpUnsupportedStatus(error: unknown): boolean {
@@ -160,6 +185,32 @@ export function matchesLocalSettingQuery(
     'ui.browserNotifications',
     t('browserNotifications.label'),
     t('browserNotifications.description'),
+  ];
+  return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+}
+
+export function matchesSectionCardQuery(
+  cardKey: SectionCardKey,
+  normalizedQuery: string,
+  t: TranslateFn,
+): boolean {
+  if (!normalizedQuery) return true;
+  if (cardKey === 'live') {
+    const terms = [
+      'experimental.liveVoice',
+      'live',
+      t('settings.liveSetup.title'),
+      t('settings.liveSetup.description'),
+      t('settings.liveSetup.browserDescription'),
+      t('settings.scope.daemon'),
+    ];
+    return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
+  }
+  const terms = [
+    'localControl',
+    t('settings.localControl.title'),
+    t('settings.localControl.description'),
+    t('settings.scope.daemon'),
   ];
   return terms.some((term) => term.toLowerCase().includes(normalizedQuery));
 }

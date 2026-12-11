@@ -835,6 +835,15 @@ describe('setNestedProperty prototype-pollution guards', () => {
       });
       expect(prunedObj).toEqual({ ui: { theme: 'dark' } });
     });
+
+    it('preserves an explicitly empty parent object when the target leaf did not exist', () => {
+      const obj: Record<string, unknown> = { ui: {}, nested: { inner: {} } };
+      deleteNestedPropertySafe(obj, 'ui.theme', { pruneEmptyParents: true });
+      deleteNestedPropertySafe(obj, 'nested.inner.flag', {
+        pruneEmptyParents: true,
+      });
+      expect(obj).toEqual({ ui: {}, nested: { inner: {} } });
+    });
   });
 });
 

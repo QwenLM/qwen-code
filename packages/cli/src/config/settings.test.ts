@@ -5853,6 +5853,81 @@ describe('Settings Loading and Merging', () => {
       expect(fs.writeFileSync).not.toHaveBeenCalled();
     });
 
+    it('preserves an explicit empty parent object on a no-op nested unset', () => {
+      const content = JSON.stringify({
+        [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+        ui: {},
+      });
+      (mockFsExistsSync as Mock).mockImplementation(
+        (p: fs.PathLike) => p === USER_SETTINGS_PATH,
+      );
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) =>
+          p === USER_SETTINGS_PATH ? content : '{}',
+      );
+
+      const settings = loadSettings(MOCK_WORKSPACE_DIR);
+      (fs.writeFileSync as Mock).mockClear();
+
+      settings.setValue(SettingScope.User, 'ui.theme', undefined);
+      expect(settings.user.settings.ui).toEqual({});
+      expect(settings.user.originalSettings.ui).toEqual({});
+      expect(fs.writeFileSync).not.toHaveBeenCalled();
+    });
+
+    it('prunes undefined markers and empty parents from originalSettings after setValues', () => {
+      const content = JSON.stringify({
+        [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+        serve: { maxSessions: 10 },
+        ui: { theme: 'dark' },
+      });
+      (mockFsExistsSync as Mock).mockImplementation(
+        (p: fs.PathLike) => p === USER_SETTINGS_PATH,
+      );
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) =>
+          p === USER_SETTINGS_PATH ? content : '{}',
+      );
+
+      const settings = loadSettings(MOCK_WORKSPACE_DIR);
+      settings.setValues([
+        {
+          scope: SettingScope.User,
+          key: 'serve.maxSessions',
+          value: undefined,
+        },
+      ]);
+
+      const writeCall = (fs.writeFileSync as Mock).mock.calls.at(-1);
+      expect(JSON.parse(String(writeCall?.[1]))).toEqual({
+        [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+        ui: { theme: 'dark' },
+      });
+      expect(settings.user.settings.serve).toBeUndefined();
+      expect(settings.user.originalSettings.serve).toBeUndefined();
+    });
+
+    it('preserves an explicit empty parent object in originalSettings on a no-op setValues unset', () => {
+      const content = JSON.stringify({
+        [SETTINGS_VERSION_KEY]: SETTINGS_VERSION,
+        ui: {},
+      });
+      (mockFsExistsSync as Mock).mockImplementation(
+        (p: fs.PathLike) => p === USER_SETTINGS_PATH,
+      );
+      (fs.readFileSync as Mock).mockImplementation(
+        (p: fs.PathOrFileDescriptor) =>
+          p === USER_SETTINGS_PATH ? content : '{}',
+      );
+
+      const settings = loadSettings(MOCK_WORKSPACE_DIR);
+      settings.setValues([
+        { scope: SettingScope.User, key: 'ui.theme', value: undefined },
+      ]);
+      expect(settings.user.settings.ui).toEqual({});
+      expect(settings.user.originalSettings.ui).toEqual({});
+    });
+
     it('collapses stacked runtime snapshot prefixes before persisting model.name', () => {
       (mockFsExistsSync as Mock).mockReturnValue(true);
       (fs.readFileSync as Mock).mockImplementation(() => '{}');

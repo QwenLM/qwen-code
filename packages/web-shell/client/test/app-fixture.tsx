@@ -1229,6 +1229,10 @@ const {
           key: string,
           value: unknown,
         ) => Promise<unknown>;
+        unsetValue?: (
+          scope: 'workspace' | 'user',
+          key: string,
+        ) => Promise<unknown>;
       } | null,
       latestSettingsWorkspaceControl: null as ReactNode,
       latestSettingsWorkspaceDirectoriesSection: null as ReactNode,

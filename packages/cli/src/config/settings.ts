@@ -42,6 +42,7 @@ import { applyVerifyPrCoordinateEnv } from './verify-pr-coordinates.js';
 import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/envVarResolver';
 import {
   deleteNestedPropertySafe,
+  getNestedProperty,
   setNestedPropertySafe,
   WORKSPACE_NON_OVERRIDING_SETTINGS,
   WORKSPACE_RESTRICTED_ROOT_SETTINGS,
@@ -938,6 +939,7 @@ export class LoadedSettings {
     assertCanCommit?: () => void,
   ): void {
     const scopes = new Set<SettingScope>();
+    const prunedWrites = new Set<string>();
     for (const write of writes) {
       const value =
         write.key === 'model.name' && typeof write.value === 'string'
@@ -948,11 +950,24 @@ export class LoadedSettings {
         deleteNestedPropertySafe(settingsFile.settings, write.key, {
           pruneEmptyParents: true,
         });
+        if (
+          getNestedProperty(
+            settingsFile.originalSettings as Record<string, unknown>,
+            write.key,
+          ) !== undefined
+        ) {
+          // The batched disk update needs the explicit undefined to remove the key.
+          setNestedPropertySafe(
+            settingsFile.originalSettings,
+            write.key,
+            undefined,
+          );
+          prunedWrites.add(`${write.scope}\0${write.key}`);
+        }
       } else {
         setNestedPropertySafe(settingsFile.settings, write.key, value);
+        setNestedPropertySafe(settingsFile.originalSettings, write.key, value);
       }
-      // The batched disk update needs the explicit undefined to remove the key.
-      setNestedPropertySafe(settingsFile.originalSettings, write.key, value);
       scopes.add(write.scope);
     }
     this._merged = this.computeMergedSettings();
@@ -977,7 +992,11 @@ export class LoadedSettings {
       }
       const committedFile = this.forScope(scope);
       for (const write of writes) {
-        if (write.scope === scope && write.value === undefined) {
+        if (
+          write.scope === scope &&
+          write.value === undefined &&
+          prunedWrites.has(`${scope}\0${write.key}`)
+        ) {
           deleteNestedPropertySafe(committedFile.originalSettings, write.key, {
             pruneEmptyParents: true,
           });

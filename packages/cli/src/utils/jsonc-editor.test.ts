@@ -702,5 +702,29 @@ describe('migration write-back via updateSettingsFilePreservingFormat', () => {
       ui: { theme: 'dark' },
       mcpServers: {},
     });
+
+    // A no-op delete of an absent child under an explicit empty object leaves
+    // the explicit empty object untouched and avoids rewriting the file.
+    fs.writeFileSync(
+      testFilePath,
+      '{\n  "ui": {},\n  "general": {\n    "checkpointing": {}\n  }\n}',
+      'utf-8',
+    );
+    const statBefore = fs.statSync(testFilePath);
+    expect(
+      updateSettingsFilePreservingFormat(testFilePath, {
+        ui: { theme: undefined },
+      }),
+    ).toBe(true);
+    expect(
+      updateSettingsFilePreservingFormat(testFilePath, {
+        general: { checkpointing: { enabled: undefined } },
+      }),
+    ).toBe(true);
+    expect(JSON.parse(fs.readFileSync(testFilePath, 'utf-8'))).toEqual({
+      ui: {},
+      general: { checkpointing: {} },
+    });
+    expect(fs.statSync(testFilePath).mtimeMs).toBe(statBefore.mtimeMs);
   });
 });

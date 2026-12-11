@@ -30,11 +30,11 @@ As the Web Shell Settings panel has grown across ten+ categories and four distin
 
 ### Clean Nested-Key Deletion & Empty-Parent Pruning
 
-- `deleteNestedPropertySafe` accepts an optional `{ pruneEmptyParents?: boolean }` flag (default `false` to preserve v2-to-v3 migration expectations). `LoadedSettings.setValue` and `LoadedSettings.setValues` pass `{ pruneEmptyParents: true }` when `value === undefined` so in-memory `settings` and `originalSettings` do not retain empty parent containers.
+- `deleteNestedPropertySafe` accepts an optional `{ pruneEmptyParents?: boolean }` flag (default `false` to preserve v2-to-v3 migration expectations). `LoadedSettings.setValue` and `LoadedSettings.setValues` pass `{ pruneEmptyParents: true }` when `value === undefined` so in-memory `settings` and `originalSettings` do not retain empty parent containers. Pruning runs only when the leaf property actually existed (`Object.prototype.hasOwnProperty.call`), so a no-op unset of an absent child never removes an explicitly empty parent object.
 - `updateJsoncContent` / `applyUpdates` in `packages/cli/src/utils/jsonc-editor.ts` detects pure-deletion nested update objects (all leaves `undefined`):
   - If the target file does not exist on disk and the update is a pure deletion, `updateSettingsFilePreservingFormat` returns `true` without creating an empty file.
   - If an ancestor object does not exist in the file during a pure deletion, no empty parent object is created.
-  - After deleting a leaf key from an existing parent object during a pure deletion, empty ancestors are pruned recursively while preserving sibling keys and preserving intentional explicit empty-object writes (such as `mcpServers: {}`).
+  - After deleting a leaf key from an existing non-empty parent object (`existingHadKeys`) during a pure deletion, empty ancestors are pruned recursively while preserving sibling keys and preserving intentional explicit empty-object writes (such as `"ui": {}` or `mcpServers: {}`). When a pure deletion produces no content change, `updateSettingsFilePreservingFormat` returns without rewriting the file or backup.
 
 ### Route Ownership & Guards
 
@@ -53,33 +53,35 @@ Both `POST` (set) and `DELETE` (unset) share one primary mutation pipeline and o
   - `experimental.generatedUi` unsets run `reloadLiveGeneratedUi` with the same local-runtime set as `POST` and return the authoritative `requiresRestart` and `restartCheckCoversAllWorkspaces`.
   - `imageModel` unsets trigger `syncImageModel` (primary) or `reloadModelProviders` (qualified) and set `requiresRestart: true` when sync fails.
   - Emits `settings_changed` with `value: undefined` and invalidates the serve features cache.
+- **Writable scope metadata & telemetry**: `buildSettingsResponse` publishes `writableScopes?: ReadonlyArray<'workspace' | 'user'>` derived from `READ_ONLY_SETTINGS`, `LIVE_MANAGED_SETTINGS`, `SECURITY_SENSITIVE_SETTINGS`, and `WORKSPACE_RESTRICTED_KEYS` (`[]` for non-writable keys, `['user']` for workspace-restricted keys, `['workspace', 'user']` otherwise). `computeDaemonTelemetryRoute` maps both `DELETE /workspace/settings` and `DELETE /workspaces/:workspace/settings` to the low-cardinality `DELETE /workspace/settings` route template alongside `GET` and `POST`.
 - **Response shape**: `200 { key, scope, unset: true, requiresRestart, restartCheckCoversAllWorkspaces? }`.
 
 ### SDK & Client Hook Integration
 
-- `DaemonSettingUpdateResult` makes `value` optional and adds `unset?: boolean`.
+- `DaemonSettingDescriptor` adds optional `writableScopes?: ReadonlyArray<'workspace' | 'user'>`; `DaemonSettingUpdateResult` makes `value` optional and adds `unset?: boolean`.
 - `DaemonClient.unsetWorkspaceSetting(scope, key, opts)` calls `DELETE /workspace/settings?scope=...&key=...`; `WorkspaceDaemonClient.unsetWorkspaceSetting('workspace', key, opts)` calls `DELETE /workspaces/:workspace/settings?scope=...&key=...`.
 - `useDaemonSettings` exposes `unsetValue`, routing workspace-scope resets through `workspaceByCwd` when `workspaceCwd` is set and routing user-scope (or primary) resets through `actions.unsetWorkspaceSetting`.
-- `App.tsx` wires `unsetValue` into `targetedWorkspaceSettingsState`, routing secondary-session `visionModel` / `visionBridgeTimeoutMs` / `imageModel` workspace resets to the resolved workspace client, matching `setValue`.
+- `App.tsx` wires `unsetValue` into `targetedWorkspaceSettingsState` via `unsetTargetedModelSetting` / `unsetVoiceModelSetting`, routing secondary-session `voiceModel` / `visionModel` / `visionBridgeTimeoutMs` / `imageModel` workspace resets to the resolved workspace client (and bumping the voice revision for `voiceModel`), matching the write path.
 
 ## Frontend Design
 
 ### Cross-Category Search & "Modified Only" Filter
 
 - A compact filter toolbar appears inside the scope header whenever a scope-bearing settings category is active (hidden on scope-free categories `Archived` and `Connections` and during initial loading, avoiding collisions with `Archived`'s own search input).
-- **Search matching** (`settings-search.ts`): Case-insensitive substring matching across all visible categories against localized and raw label, localized and raw description, raw schema key, enum option values/labels (localized and raw), language/theme labels, and visible browser-local settings (`ui.chatWidth`, `ui.arrowKeyHistory`, `ui.browserNotifications`).
+- **Search matching** (`settings-search.ts`): Case-insensitive substring matching across all visible categories against localized and raw label, localized and raw description, raw schema key, enum option values/labels (localized and raw), language/theme labels, visible browser-local settings (`ui.chatWidth`, `ui.arrowKeyHistory`, `ui.browserNotifications`), and visible section cards (`Local Control`, `Qwen Live`).
 - **Keyboard & clearing**: Includes a one-click clear button; pressing `Escape` while the search query is non-empty clears the query and stops both React and native propagation so the Settings panel does not close.
-- **Modified-only filter**: Toggle button (`aria-pressed`) showing the count of visible settings in the active scope where `scopeHasValue(setting, scope)` is true. Switching between `Workspace` and `User` preserves the active filter and updates the count and matching rows immediately.
+- **Modified-only filter**: Toggle button (`aria-pressed`) showing the count of visible settings honored in the active scope where `scopeHasValue(setting, scope)` is true (including falsy overrides `false` and `0`, and excluding workspace-restricted entries on the Workspace tab when `writableScopes` omits `'workspace'`). Switching between `Workspace` and `User` preserves the active filter and updates the count and matching rows immediately.
 - **Visibility invariants**: Both search and the modified-only counter/list read strictly from the already-filtered `categories` (honoring `HIDDEN_SETTING_KEYS`, `LIVE_SETTING_KEYS`, and host `presentation` `includeItems` / `excludeItems`) plus `isSettingVisibleInScope`, ensuring excluded or out-of-scope items can never leak into search results.
-- **Results & navigation**: Active filters render a match count summary, a "Clear filters" action, and matched rows grouped by category; zero matches display an empty state with "Clear filters". Clicking any category in the navigation rail clears active filters and switches directly to that category.
+- **Results & navigation**: Active filters render a live-region (`role="status"`) match count summary, a "Clear filters" action, and matched rows grouped by category; zero matches display an empty state with "Clear filters". Clicking any category in the navigation rail clears active filters and switches directly to that category.
 
 ### Per-Row Override Reset & Value Provenance
 
 - `SettingsMessageSettingsState.unsetValue` is optional for backwards compatibility with older hosts.
-- A compact `Reset` button (`data-reset-setting="<key>"`, accessible `aria-label`) renders only when `unsetValue` is provided, `!unsetUnsupported`, `scopeHasValue(setting, scope)` is true, and the key is resettable (excluding `general.outputLanguage`, `tools.approvalMode`, and live-managed settings).
+- A compact `Reset` button (`data-reset-setting="<key>"`, accessible `aria-label`) renders only when `unsetValue` is provided, `!unsetUnsupported`, the setting has a honored override in the active scope, and `isSettingWritableInScope(setting, scope)` is true (using daemon-published `writableScopes` when present, falling back to the client denylist for older daemons).
+- In-flight set/reset operations are tracked per key in a `Set` (`busyKeys`) plus a synchronous ref guard (`inFlightKeysRef`) so concurrent operations on different rows do not clobber each other's spinner or duplicate-click guard.
 - Clicking `Reset` calls `unsetValue(scope, key)`, reloads settings, and updates pending restart tracking (including clearing Generated UI restart state when `requiresRestart` returns `false`).
 - **Older daemon degradation**: If `unsetValue` rejects with HTTP `404` or `405`, the panel marks unset as unsupported for the session, displays a non-fatal notice, and hides reset buttons instead of crashing. Other errors surface in the alert banner while keeping retry available.
-- **Provenance metadata**: Keeps the primary status badge first in DOM order (preserving `aria-describedby` semantics for unset booleans):
+- **Provenance metadata & title isolation**: `SettingsRow` wraps `{title}` in its own `<span>` inside `<FieldTitle>` so badges sit on the title line without polluting the label's exact text node, and keeps the primary status badge first in DOM order (preserving `aria-describedby` semantics for unset booleans):
   - Overridden in current scope: `Workspace` / `User` badge + `Default: <value>` reference in the description when a default exists.
   - Inherited or overridden across scopes (except user-only `general.displayLanguage`): `Inherited from User` on the Workspace tab when only User sets a value, and `Overridden in Workspace` on the User tab when only Workspace sets a value.
   - Unset boolean: `Not set` badge linked via `aria-describedby`.

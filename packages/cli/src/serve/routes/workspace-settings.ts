@@ -143,6 +143,7 @@ interface SettingDescriptor {
   default: SettingsValue;
   unsetToggleValue?: boolean;
   options?: readonly SettingEnumOption[];
+  writableScopes?: ReadonlyArray<'workspace' | 'user'>;
   values: {
     effective: unknown;
     user?: unknown;
@@ -285,6 +286,15 @@ function buildSettingsResponse(
         ? OUTPUT_LANGUAGE_OPTIONS
         : undefined;
 
+    const writableScopes: ReadonlyArray<'workspace' | 'user'> =
+      READ_ONLY_SETTINGS.has(key) ||
+      LIVE_MANAGED_SETTINGS.has(key) ||
+      SECURITY_SENSITIVE_SETTINGS.has(key)
+        ? []
+        : WORKSPACE_RESTRICTED_KEYS.has(key)
+          ? ['user']
+          : ['workspace', 'user'];
+
     settings.push({
       key,
       type: def.type,
@@ -297,6 +307,7 @@ function buildSettingsResponse(
         ? { unsetToggleValue: def.unsetToggleValue }
         : {}),
       ...(options?.length ? { options } : {}),
+      writableScopes,
       values,
     });
   }

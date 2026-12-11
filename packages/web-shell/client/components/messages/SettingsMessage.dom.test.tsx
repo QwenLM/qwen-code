@@ -2280,13 +2280,24 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       unset: true,
       requiresRestart: true,
     }));
+    const readOnlyOutputLang: DaemonSettingDescriptor = {
+      ...outputLanguageSetting('English'),
+      values: { effective: 'English', user: 'English' },
+    };
     const state = makeState(
-      [...multiCategorySettings(), outputLanguageSetting('English')],
+      [...multiCategorySettings(), readOnlyOutputLang],
       vi.fn(),
       undefined,
       unsetValue,
     );
     const container = renderPanel(state);
+
+    // Row title lives in its own element so exact-text locators stay clean even
+    // when badges render beside it.
+    const cleanupTitle = Array.from(
+      container.querySelectorAll<HTMLSpanElement>('section span'),
+    ).find((span) => span.textContent === 'Session Cleanup Period');
+    expect(cleanupTitle).not.toBeUndefined();
 
     // Workspace tab: cleanupPeriodDays is overridden -> shows Reset + Default hint;
     // tools.modeChoice uses default -> shows Default badge and NO Reset button.
@@ -2354,32 +2365,39 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
   });
 
   it('degrades gracefully when an older daemon returns 404 or 405 on unset, and surfaces non-404 errors', async () => {
-    const unsupportedError = Object.assign(new Error('Not Found'), {
-      status: 404,
-    });
-    const unsetUnsupported = vi.fn(async () => {
-      throw unsupportedError;
-    });
-    const container = renderPanel(
-      makeState(multiCategorySettings(), vi.fn(), undefined, unsetUnsupported),
-    );
+    for (const status of [404, 405]) {
+      const unsupportedError = Object.assign(new Error(`HTTP ${status}`), {
+        status,
+      });
+      const unsetUnsupported = vi.fn(async () => {
+        throw unsupportedError;
+      });
+      const container = renderPanel(
+        makeState(
+          multiCategorySettings(),
+          vi.fn(),
+          undefined,
+          unsetUnsupported,
+        ),
+      );
 
-    const resetBtn = container.querySelector<HTMLButtonElement>(
-      '[data-reset-setting="general.cleanupPeriodDays"]',
-    );
-    await act(async () => {
-      resetBtn!.click();
-      await Promise.resolve();
-    });
-
-    expect(container.textContent).toContain(
-      'Resetting overrides requires a newer daemon.',
-    );
-    expect(
-      container.querySelector(
+      const resetBtn = container.querySelector<HTMLButtonElement>(
         '[data-reset-setting="general.cleanupPeriodDays"]',
-      ),
-    ).toBeNull();
+      );
+      await act(async () => {
+        resetBtn!.click();
+        await Promise.resolve();
+      });
+
+      expect(container.textContent).toContain(
+        'Resetting overrides requires a newer daemon.',
+      );
+      expect(
+        container.querySelector(
+          '[data-reset-setting="general.cleanupPeriodDays"]',
+        ),
+      ).toBeNull();
+    }
 
     // Ordinary failure displays error message and keeps reset available to retry.
     const unsetFailed = vi.fn(async () => {
@@ -2424,19 +2442,22 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
       'Saved globally for all workspaces (~/.qwen/settings.json).',
     );
 
-    // UI category shows browser-local badge on Chat width.
+    // UI category shows browser-local badge on Chat width inside the content pane.
     const uiNav = Array.from(
       container.querySelectorAll<HTMLButtonElement>('nav button'),
     ).find((b) => b.textContent?.includes('UI'));
     act(() => uiNav?.click());
-    expect(container.textContent).toContain('This browser');
+    expect(container.querySelector('section')?.textContent).toContain(
+      'This browser',
+    );
 
-    // Experimental category shows Daemon badge on Live Voice card.
+    // Experimental category shows Daemon badge on Live Voice card inside the content pane
+    // (scoped to <section> so the sidebar's Daemon category button cannot satisfy it).
     const expNav = Array.from(
       container.querySelectorAll<HTMLButtonElement>('nav button'),
     ).find((b) => b.textContent?.includes('Experimental'));
     act(() => expNav?.click());
-    expect(container.textContent).toContain('Daemon');
+    expect(container.querySelector('section')?.textContent).toContain('Daemon');
   });
 
   it('lists every pending restart setting by name in the top banner and keeps it visible across categories', async () => {
@@ -2503,5 +2524,256 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     expect(container.textContent).toContain(
       'Pending: Alpha Restart Flag, Beta Restart Flag',
     );
+  });
+
+  it('counts, filters, and offers Reset for falsy (false and 0) scope overrides', () => {
+    const unsetValue = vi.fn(async () => ({
+      key: 'general.cleanupPeriodDays',
+      scope: 'workspace' as const,
+      unset: true,
+      requiresRestart: false,
+    }));
+    const falsySettings: DaemonSettingDescriptor[] = [
+      {
+        key: 'general.showSessionRecap',
+        type: 'boolean',
+        label: 'Show Session Recap',
+        category: 'General',
+        requiresRestart: false,
+        default: true,
+        values: { effective: false, workspace: false },
+      },
+      {
+        key: 'general.cleanupPeriodDays',
+        type: 'number',
+        label: 'Session Cleanup Period',
+        category: 'General',
+        requiresRestart: false,
+        default: 30,
+        values: { effective: 0, workspace: 0 },
+      },
+      {
+        key: 'tools.modeChoice',
+        type: 'enum',
+        label: 'Execution Policy',
+        category: 'Tools',
+        requiresRestart: false,
+        default: 'balanced',
+        values: { effective: 'balanced' },
+      },
+    ];
+    const container = renderPanel(
+      makeState(falsySettings, vi.fn(), undefined, unsetValue),
+    );
+
+    const filterButton = container.querySelector<HTMLButtonElement>(
+      '[data-filter-modified-only]',
+    );
+    expect(filterButton?.textContent).toContain('2');
+
+    act(() => filterButton?.click());
+    const section = container.querySelector('section');
+    expect(section?.textContent).toContain('Show Session Recap');
+    expect(section?.textContent).toContain('Session Cleanup Period');
+    expect(section?.textContent).not.toContain('Execution Policy');
+    expect(
+      section?.querySelector('[data-reset-setting="general.showSessionRecap"]'),
+    ).not.toBeNull();
+    expect(
+      section?.querySelector(
+        '[data-reset-setting="general.cleanupPeriodDays"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('gates Reset and Modified-only count by descriptor writableScopes', async () => {
+    const unsetValue = vi.fn(
+      async (scope: 'workspace' | 'user', key: string) => ({
+        key,
+        scope,
+        unset: true,
+        requiresRestart: false,
+      }),
+    );
+    const restricted: DaemonSettingDescriptor[] = [
+      {
+        key: 'serve.maxSessions',
+        type: 'number',
+        label: 'Max Live Sessions',
+        category: 'Daemon',
+        requiresRestart: false,
+        default: 8,
+        writableScopes: ['user'],
+        values: { effective: 12, workspace: 6, user: 12 },
+      },
+    ];
+    const container = renderPanel(
+      makeState(restricted, vi.fn(), undefined, unsetValue),
+    );
+
+    // Workspace tab: serve.maxSessions is user-only, so a stale workspace entry
+    // must not count in Modified-only, must not claim a Workspace override, and
+    // must not expose a broken Reset button.
+    const filterButton = container.querySelector<HTMLButtonElement>(
+      '[data-filter-modified-only]',
+    );
+    expect(filterButton?.textContent).toContain('0');
+    expect(
+      container.querySelector('[data-reset-setting="serve.maxSessions"]'),
+    ).toBeNull();
+    expect(container.querySelector('section')?.textContent).toContain(
+      'Inherited from User',
+    );
+    expect(container.querySelector('section')?.textContent).not.toContain(
+      '(Also modified in User)',
+    );
+
+    // User tab: serve.maxSessions is writable at user scope -> counted and resettable,
+    // and must not falsely report the stripped workspace entry as "(Also modified in Workspace)".
+    clickUserTab(container);
+    expect(filterButton?.textContent).toContain('1');
+    expect(container.querySelector('section')?.textContent).not.toContain(
+      '(Also modified in Workspace)',
+    );
+    const userReset = container.querySelector<HTMLButtonElement>(
+      '[data-reset-setting="serve.maxSessions"]',
+    );
+    expect(userReset).not.toBeNull();
+    await act(async () => {
+      userReset!.click();
+      await Promise.resolve();
+    });
+    expect(unsetValue).toHaveBeenCalledWith('user', 'serve.maxSessions');
+  });
+
+  it('matches Local Control and Live Voice cards in cross-category search and announces result counts in a live status region', () => {
+    const container = renderPanel(
+      makeState(multiCategorySettings(), vi.fn(), liveSetup(true)),
+    );
+
+    setSearchValue(container, 'local control');
+    const section = container.querySelector('section');
+    const statusRegion = section?.querySelector('[role="status"]');
+    expect(statusRegion).not.toBeNull();
+    expect(statusRegion?.textContent).toBe('1 matching setting');
+    expect(section?.textContent).toContain('Local Control');
+    expect(section?.textContent).not.toContain('No settings match');
+
+    setSearchValue(container, 'Qwen Live');
+    expect(section?.querySelector('[role="status"]')?.textContent).toBe(
+      '1 matching setting',
+    );
+    expect(section?.textContent).toContain('Qwen Live');
+  });
+
+  it('tracks concurrent in-flight resets independently via per-key busyKeys', async () => {
+    let resolveFirst!: (value: {
+      key: string;
+      scope: 'workspace';
+      unset: boolean;
+      requiresRestart: boolean;
+    }) => void;
+    let resolveSecond!: (value: {
+      key: string;
+      scope: 'workspace';
+      unset: boolean;
+      requiresRestart: boolean;
+    }) => void;
+    const unsetValue = vi
+      .fn()
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveFirst = resolve;
+          }),
+      )
+      .mockImplementationOnce(
+        () =>
+          new Promise((resolve) => {
+            resolveSecond = resolve;
+          }),
+      );
+    const twoOverridden: DaemonSettingDescriptor[] = [
+      {
+        key: 'general.alpha',
+        type: 'number',
+        label: 'Alpha Limit',
+        category: 'General',
+        requiresRestart: false,
+        default: 10,
+        values: { effective: 20, workspace: 20 },
+      },
+      {
+        key: 'general.beta',
+        type: 'number',
+        label: 'Beta Limit',
+        category: 'General',
+        requiresRestart: false,
+        default: 5,
+        values: { effective: 15, workspace: 15 },
+      },
+    ];
+    const container = renderPanel(
+      makeState(twoOverridden, vi.fn(), undefined, unsetValue),
+    );
+
+    const alphaReset = container.querySelector<HTMLButtonElement>(
+      '[data-reset-setting="general.alpha"]',
+    );
+    const betaReset = container.querySelector<HTMLButtonElement>(
+      '[data-reset-setting="general.beta"]',
+    );
+    expect(alphaReset).not.toBeNull();
+    expect(betaReset).not.toBeNull();
+
+    // Start both resets concurrently: both rows must stay busy simultaneously.
+    act(() => alphaReset!.click());
+    expect(
+      container.querySelector('[data-reset-setting="general.alpha"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-reset-setting="general.beta"]'),
+    ).not.toBeNull();
+
+    act(() => betaReset!.click());
+    expect(
+      container.querySelector('[data-reset-setting="general.alpha"]'),
+    ).toBeNull();
+    expect(
+      container.querySelector('[data-reset-setting="general.beta"]'),
+    ).toBeNull();
+    expect(unsetValue).toHaveBeenCalledTimes(2);
+
+    // Settling alpha must leave beta busy (not clear beta's spinner).
+    await act(async () => {
+      resolveFirst({
+        key: 'general.alpha',
+        scope: 'workspace',
+        unset: true,
+        requiresRestart: false,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-reset-setting="general.alpha"]'),
+    ).not.toBeNull();
+    expect(
+      container.querySelector('[data-reset-setting="general.beta"]'),
+    ).toBeNull();
+
+    await act(async () => {
+      resolveSecond({
+        key: 'general.beta',
+        scope: 'workspace',
+        unset: true,
+        requiresRestart: false,
+      });
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-reset-setting="general.beta"]'),
+    ).not.toBeNull();
   });
 });

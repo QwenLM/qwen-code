@@ -92,6 +92,9 @@ export function updateSettingsFilePreservingFormat(
     return false;
   }
 
+  if (updatedContent === originalContent && isPureDeletionObject(updates)) {
+    return true;
+  }
   writeWithBackupSync(filePath, updatedContent);
   return true;
 }
@@ -222,14 +225,20 @@ export function applyUpdates(
           nextPath,
         );
       } else {
+        const existingObj = result[key] as Record<string, unknown>;
+        const existingHadKeys = Object.keys(existingObj).length > 0;
         const updatedChild = applyUpdates(
-          result[key] as Record<string, unknown>,
+          existingObj,
           value as Record<string, unknown>,
           sync,
           replacePath,
           nextPath,
         );
-        if (pureDeletion && Object.keys(updatedChild).length === 0) {
+        if (
+          pureDeletion &&
+          existingHadKeys &&
+          Object.keys(updatedChild).length === 0
+        ) {
           delete result[key];
         } else {
           result[key] = updatedChild;

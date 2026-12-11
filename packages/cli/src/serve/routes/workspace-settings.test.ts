@@ -210,16 +210,21 @@ function makeApp(
   const broadcastSettingsChanged = vi.fn();
   const updateSiblingSessionWorkflows = vi.fn().mockResolvedValue(undefined);
 
+  const strictMutateHits: string[] = [];
   const mutate =
     overrides.mutate ??
     vi.fn(
-      () =>
+      (opts?: { strict?: boolean }) =>
         (
-          _req: express.Request,
+          req: express.Request,
           _res: express.Response,
           next: express.NextFunction,
-        ) =>
-          next(),
+        ) => {
+          if (opts?.strict) {
+            strictMutateHits.push(`${req.method} ${req.path}`);
+          }
+          next();
+        },
     );
 
   registerWorkspaceSettingsRoutes(app, {
@@ -242,6 +247,7 @@ function makeApp(
   return {
     app,
     mutate,
+    strictMutateHits,
     persistSetting,
     syncImageModel,
     updateSessionWorkflow,
@@ -318,8 +324,14 @@ function makeQualifiedApp(
       ),
   };
 
+  const strictMutateHits: string[] = [];
   registerWorkspaceQualifiedSettingsRoutes(app, {
-    mutate: () => (_req, _res, next) => next(),
+    mutate: (opts) => (req, _res, next) => {
+      if (opts?.strict) {
+        strictMutateHits.push(`${req.method} ${req.path}`);
+      }
+      next();
+    },
     safeBody: (req) =>
       req.body && typeof req.body === 'object' ? req.body : {},
     persistSetting,
@@ -332,6 +344,7 @@ function makeQualifiedApp(
 
   return {
     app,
+    strictMutateHits,
     reloadModelProviders,
     persistSetting,
     persistSettings,
@@ -2197,16 +2210,40 @@ describe('unset boolean settings', () => {
 });
 
 describe('DELETE /workspace/settings', () => {
-  it('unsets a user-scope setting via query params and broadcasts settings_changed', async () => {
-    const { app, mutate, persistSetting, broadcastSettingsChanged } = makeApp({
-      clientId: 'client-1',
-    });
-    expect(mutate).toHaveBeenCalledWith({ strict: true });
+  it('publishes writableScopes on GET /workspace/settings matching write guards', async () => {
+    const { app } = makeApp();
+    const res = await request(app).get('/workspace/settings');
+    expect(res.status).toBe(200);
+    const byKey = new Map<string, { writableScopes?: string[] }>(
+      (
+        res.body.settings as Array<{ key: string; writableScopes?: string[] }>
+      ).map((s) => [s.key, s]),
+    );
+    expect(byKey.get('ui.theme')?.writableScopes).toEqual([
+      'workspace',
+      'user',
+    ]);
+    expect(byKey.get('serve.maxSessions')?.writableScopes).toEqual(['user']);
+    expect(byKey.get('tools.workflowsEnabled')?.writableScopes).toEqual([
+      'user',
+    ]);
+    expect(byKey.get('general.outputLanguage')?.writableScopes).toEqual([]);
+    expect(byKey.get('experimental.liveVoice.enabled')?.writableScopes).toEqual(
+      [],
+    );
+  });
+
+  it('unsets a user-scope setting via query params, passes through strict mutate gate, and broadcasts settings_changed', async () => {
+    const { app, strictMutateHits, persistSetting, broadcastSettingsChanged } =
+      makeApp({
+        clientId: 'client-1',
+      });
 
     const res = await request(app).delete(
       '/workspace/settings?scope=user&key=ui.theme',
     );
     expect(res.status).toBe(200);
+    expect(strictMutateHits).toEqual(['DELETE /workspace/settings']);
     expect(res.body).toEqual({
       key: 'ui.theme',
       scope: 'user',
@@ -2343,7 +2380,7 @@ describe('DELETE /workspace/settings', () => {
     expect(persistSetting).not.toHaveBeenCalled();
   });
 
-  it('syncs experimental.sessionWorkflow on unset and fans out siblings on user scope', async () => {
+  it('syncs experimental.sessionWorkflow with the post-unset effective value and fans out siblings on user scope', async () => {
     const {
       app,
       persistSetting,
@@ -2351,8 +2388,18 @@ describe('DELETE /workspace/settings', () => {
       updateSiblingSessionWorkflows,
       broadcastSettingsChanged,
     } = makeApp({
-      userSettings: { experimental: { sessionWorkflow: false } },
+      userSettings: { experimental: { sessionWorkflow: true } },
       workspaceSettings: {},
+    });
+    // Flip loadSettings inside persistSetting so reading before persist would
+    // observe stale `true` while reading after persist observes the absent key
+    // (default `false`).
+    persistSetting.mockImplementationOnce(async () => {
+      vi.mocked(loadSettings).mockReturnValue({
+        merged: {},
+        user: { settings: {} },
+        workspace: { settings: {} },
+      } as unknown as ReturnType<typeof loadSettings>);
     });
 
     const res = await request(app).delete(
@@ -2373,6 +2420,56 @@ describe('DELETE /workspace/settings', () => {
       'user',
       undefined,
     );
+  });
+
+  it('serializes DELETE mcpServers with concurrent same-scope POST writes', async () => {
+    const { app, persistSetting } = makeApp({
+      workspaceSettings: { mcpServers: { existing: { command: 'node' } } },
+    });
+    let releaseFirst!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      persistSetting.mockImplementationOnce(async () => {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseFirst = done;
+        });
+      });
+    });
+    const order: string[] = [];
+    persistSetting.mockImplementationOnce(async () => {
+      order.push('post');
+    });
+
+    const deleteReq = request(app)
+      .delete('/workspace/settings?scope=workspace&key=mcpServers')
+      .then((r) => r);
+    await firstEntered;
+
+    const postReq = request(app)
+      .post('/workspace/settings')
+      .send({
+        scope: 'workspace',
+        key: 'mcpServers',
+        value: { added: { command: 'python' } },
+        mcpServerMutation: { operation: 'set', name: 'added' },
+      })
+      .then((r) => r);
+    // Let the POST request reach the lock queue while DELETE holds it.
+    await new Promise((r) => setTimeout(r, 25));
+    expect(persistSetting).toHaveBeenCalledTimes(1);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.Workspace,
+      'mcpServers',
+      undefined,
+    );
+
+    order.push('release-delete');
+    releaseFirst();
+    const [delRes, postRes] = await Promise.all([deleteReq, postReq]);
+    expect(delRes.status).toBe(200);
+    expect(postRes.status).toBe(200);
+    expect(order).toEqual(['release-delete', 'post']);
   });
 
   it('reloads live Generated UI on unset and reflects restart status', async () => {
@@ -2466,9 +2563,10 @@ describe('DELETE /workspace/settings', () => {
 });
 
 describe('DELETE /workspaces/:workspace/settings', () => {
-  it('unsets a workspace-scope setting on a secondary workspace and broadcasts', async () => {
+  it('unsets a workspace-scope setting on a secondary workspace, runs strict mutate gate, and broadcasts', async () => {
     const {
       app,
+      strictMutateHits,
       persistSetting,
       invalidateServeFeaturesCache,
       publishWorkspaceEvent,
@@ -2478,6 +2576,7 @@ describe('DELETE /workspaces/:workspace/settings', () => {
       '/workspaces/secondary/settings?scope=workspace&key=ui.theme',
     );
     expect(res.status).toBe(200);
+    expect(strictMutateHits).toEqual(['DELETE /workspaces/secondary/settings']);
     expect(res.body).toEqual({
       key: 'ui.theme',
       scope: 'workspace',
@@ -2555,11 +2654,24 @@ describe('DELETE /workspaces/:workspace/settings', () => {
       }
       return Promise.resolve(undefined);
     });
-    const { app, reloadModelProviders, publishWorkspaceEvent } =
+    const { app, persistSetting, reloadModelProviders, publishWorkspaceEvent } =
       makeQualifiedApp({
         sibling: 'local',
         invokeWorkspaceCommand,
       });
+
+    vi.mocked(loadSettings).mockReturnValue({
+      merged: { experimental: { sessionWorkflow: true } },
+      user: { settings: {} },
+      workspace: { settings: { experimental: { sessionWorkflow: true } } },
+    } as unknown as ReturnType<typeof loadSettings>);
+    persistSetting.mockImplementationOnce(async () => {
+      vi.mocked(loadSettings).mockReturnValue({
+        merged: {},
+        user: { settings: {} },
+        workspace: { settings: {} },
+      } as unknown as ReturnType<typeof loadSettings>);
+    });
 
     const swRes = await request(app).delete(
       '/workspaces/secondary/settings?scope=workspace&key=experimental.sessionWorkflow',
@@ -2597,5 +2709,55 @@ describe('DELETE /workspaces/:workspace/settings', () => {
       type: 'settings_changed',
       data: { key: 'imageModel', value: undefined, scope: 'workspace' },
     });
+  });
+
+  it('serializes qualified DELETE mcpServers with concurrent same-scope POST writes', async () => {
+    const wsSettings = { mcpServers: { existing: { command: 'node' } } };
+    vi.mocked(loadSettings).mockReturnValue({
+      merged: wsSettings,
+      user: { settings: {} },
+      workspace: { settings: wsSettings },
+      forScope: (scope: SettingScope) => ({
+        settings: scope === SettingScope.Workspace ? wsSettings : {},
+      }),
+    } as unknown as ReturnType<typeof loadSettings>);
+    const { app, persistSetting } = makeQualifiedApp();
+    let releaseFirst!: () => void;
+    const firstEntered = new Promise<void>((resolve) => {
+      persistSetting.mockImplementationOnce(async () => {
+        resolve();
+        await new Promise<void>((done) => {
+          releaseFirst = done;
+        });
+      });
+    });
+    const order: string[] = [];
+    persistSetting.mockImplementationOnce(async () => {
+      order.push('post');
+    });
+
+    const deleteReq = request(app)
+      .delete('/workspaces/secondary/settings?scope=workspace&key=mcpServers')
+      .then((r) => r);
+    await firstEntered;
+
+    const postReq = request(app)
+      .post('/workspaces/secondary/settings')
+      .send({
+        scope: 'workspace',
+        key: 'mcpServers',
+        value: { added: { command: 'python' } },
+        mcpServerMutation: { operation: 'set', name: 'added' },
+      })
+      .then((r) => r);
+    await new Promise((r) => setTimeout(r, 25));
+    expect(persistSetting).toHaveBeenCalledTimes(1);
+
+    order.push('release-delete');
+    releaseFirst();
+    const [delRes, postRes] = await Promise.all([deleteReq, postReq]);
+    expect(delRes.status).toBe(200);
+    expect(postRes.status).toBe(200);
+    expect(order).toEqual(['release-delete', 'post']);
   });
 });

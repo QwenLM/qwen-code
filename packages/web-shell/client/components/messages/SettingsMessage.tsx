@@ -99,9 +99,11 @@ import {
   collectPendingRestartLabels,
   formatDefaultSettingValue,
   isHttpUnsupportedStatus,
-  isResettableSettingKey,
+  isSettingHonoredInScope,
   isSettingVisibleInScope,
+  isSettingWritableInScope,
   matchesLocalSettingQuery,
+  matchesSectionCardQuery,
   matchesSettingQuery,
 } from './settings-search';
 
@@ -300,12 +302,13 @@ function scopeHintKey(
   scope: Scope,
 ): 'settings.modifiedIn' | 'settings.alsoModifiedIn' | undefined {
   if (setting.key === 'general.displayLanguage') return undefined;
+  const otherScope: Scope = scope === 'workspace' ? 'user' : 'workspace';
   const otherHasValue =
-    scope === 'workspace'
-      ? setting.values.user !== undefined
-      : setting.values.workspace !== undefined;
+    isSettingHonoredInScope(setting, otherScope) &&
+    scopeHasValue(setting, otherScope);
   if (!otherHasValue) return undefined;
-  return scopeHasValue(setting, scope)
+  return isSettingHonoredInScope(setting, scope) &&
+    scopeHasValue(setting, scope)
     ? 'settings.alsoModifiedIn'
     : 'settings.modifiedIn';
 }
@@ -412,7 +415,7 @@ function SettingsRow({
     >
       <FieldContent className="min-w-0">
         <FieldTitle>
-          {title}
+          <span>{title}</span>
           {metadata}
         </FieldTitle>
         {description && (
@@ -807,7 +810,10 @@ export function SettingsMessage({
   const [searchQuery, setSearchQuery] = useState('');
   const [modifiedOnly, setModifiedOnly] = useState(false);
   const [unsetUnsupported, setUnsetUnsupported] = useState(false);
-  const [busyKey, setBusyKey] = useState<string | null>(null);
+  const [busyKeys, setBusyKeys] = useState<ReadonlySet<string>>(
+    () => new Set(),
+  );
+  const inFlightKeysRef = useRef<Set<string>>(new Set());
   const [message, setMessage] = useState<string | null>(null);
   const [restartPendingKeys, setRestartPendingKeys] = useState(
     () => new Set<string>(),
@@ -1032,10 +1038,31 @@ export function SettingsMessage({
     [scope],
   );
 
+  const startKeyWork = useCallback((key: string): boolean => {
+    if (inFlightKeysRef.current.has(key)) return false;
+    inFlightKeysRef.current.add(key);
+    setBusyKeys((current) => {
+      const next = new Set(current);
+      next.add(key);
+      return next;
+    });
+    return true;
+  }, []);
+
+  const finishKeyWork = useCallback((key: string) => {
+    inFlightKeysRef.current.delete(key);
+    setBusyKeys((current) => {
+      if (!current.has(key)) return current;
+      const next = new Set(current);
+      next.delete(key);
+      return next;
+    });
+  }, []);
+
   const handleSetValue = useCallback(
     (key: string, value: unknown, onSaved?: () => void) => {
+      if (!startKeyWork(key)) return;
       if (!restartPending) setMessage(null);
-      setBusyKey(key);
       setValue(scope, key, value)
         .then(async (result) => {
           onSaved?.();
@@ -1049,16 +1076,24 @@ export function SettingsMessage({
         .catch((err: unknown) => {
           setMessage(err instanceof Error ? err.message : String(err));
         })
-        .finally(() => setBusyKey(null));
+        .finally(() => finishKeyWork(key));
     },
-    [reload, restartPending, scope, setValue, updateRestartPending],
+    [
+      finishKeyWork,
+      reload,
+      restartPending,
+      scope,
+      setValue,
+      startKeyWork,
+      updateRestartPending,
+    ],
   );
 
   const handleUnsetValue = useCallback(
     (key: string) => {
-      if (!unsetValue || unsetUnsupported || busyKey === key) return;
+      if (!unsetValue || unsetUnsupported) return;
+      if (!startKeyWork(key)) return;
       if (!restartPending) setMessage(null);
-      setBusyKey(key);
       unsetValue(scope, key)
         .then(async (result) => {
           let refreshed: DaemonWorkspaceSettingsStatus | undefined;
@@ -1084,14 +1119,15 @@ export function SettingsMessage({
           }
           setMessage(err instanceof Error ? err.message : String(err));
         })
-        .finally(() => setBusyKey(null));
+        .finally(() => finishKeyWork(key));
     },
     [
-      busyKey,
+      finishKeyWork,
       onThemeChange,
       reload,
       restartPending,
       scope,
+      startKeyWork,
       t,
       unsetUnsupported,
       unsetValue,
@@ -1110,6 +1146,7 @@ export function SettingsMessage({
             scope,
             workspaceSettingsWritable,
           ) &&
+          isSettingHonoredInScope(item.setting, scope) &&
           scopeHasValue(item.setting, scope)
         ) {
           count += 1;
@@ -1124,14 +1161,10 @@ export function SettingsMessage({
     const matched: Array<{
       id: string;
       label: string;
-      items: Array<
-        { type: 'setting'; setting: DaemonSettingDescriptor } | LocalSettingItem
-      >;
+      items: SettingsPageItem[];
     }> = [];
     for (const category of categories) {
-      const items: Array<
-        { type: 'setting'; setting: DaemonSettingDescriptor } | LocalSettingItem
-      > = [];
+      const items: SettingsPageItem[] = [];
       for (const item of category.items) {
         if (item.type === 'setting') {
           if (
@@ -1143,7 +1176,11 @@ export function SettingsMessage({
           ) {
             continue;
           }
-          if (modifiedOnly && !scopeHasValue(item.setting, scope)) {
+          if (
+            modifiedOnly &&
+            (!isSettingHonoredInScope(item.setting, scope) ||
+              !scopeHasValue(item.setting, scope))
+          ) {
             continue;
           }
           if (
@@ -1167,6 +1204,14 @@ export function SettingsMessage({
           matchesLocalSettingQuery(item.localKey, normalizedQuery, t)
         ) {
           items.push(item);
+        } else if (
+          ((item.type === 'live' && liveSetup) ||
+            item.type === 'local-control') &&
+          !modifiedOnly &&
+          normalizedQuery &&
+          matchesSectionCardQuery(item.type, normalizedQuery, t)
+        ) {
+          items.push(item);
         }
       }
       if (items.length > 0) {
@@ -1177,6 +1222,7 @@ export function SettingsMessage({
   }, [
     categories,
     isFiltering,
+    liveSetup,
     modifiedOnly,
     normalizedQuery,
     scope,
@@ -1264,7 +1310,7 @@ export function SettingsMessage({
     unsetBadgeId: string | undefined,
   ) => {
     const value = resolveValue(setting, scope);
-    const isBusy = busyKey === setting.key;
+    const isBusy = busyKeys.has(setting.key);
     // User-scope settings are editable (this PR enables user-scope writes); the
     // daemon rejects disallowed keys regardless of scope.
     const disabled = isBusy;
@@ -1578,10 +1624,12 @@ export function SettingsMessage({
     const label = formatSettingLabel(setting, t);
     const description = formatSettingDescription(setting, t);
     const hintKey = scopeHintKey(setting, scope);
-    const hasScopeValue = scopeHasValue(setting, scope);
+    const hasScopeValue =
+      isSettingHonoredInScope(setting, scope) && scopeHasValue(setting, scope);
     const otherScope: Scope = scope === 'workspace' ? 'user' : 'workspace';
     const otherScopeHasValue =
       setting.key !== 'general.displayLanguage' &&
+      isSettingHonoredInScope(setting, otherScope) &&
       scopeHasValue(setting, otherScope);
     const defaultValueText = formatDefaultSettingValue(
       setting,
@@ -1613,8 +1661,8 @@ export function SettingsMessage({
       Boolean(unsetValue) &&
       !unsetUnsupported &&
       hasScopeValue &&
-      isResettableSettingKey(setting.key);
-    const isBusy = busyKey === setting.key;
+      isSettingWritableInScope(setting, scope);
+    const isBusy = busyKeys.has(setting.key);
 
     // Keep the primary scope/unset badge first so aria-describedby lookups
     // targeting the unset badge remain deterministic.
@@ -1891,7 +1939,7 @@ export function SettingsMessage({
             {activeGroup && isFiltering && showFilterToolbar && (
               <div className="mx-auto w-full max-w-5xl space-y-4">
                 <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
-                  <span>
+                  <span role="status" aria-live="polite" aria-atomic="true">
                     {t('settings.search.resultsCount', {
                       count: filteredTotalCount,
                     })}

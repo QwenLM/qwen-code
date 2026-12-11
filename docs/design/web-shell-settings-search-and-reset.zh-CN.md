@@ -30,11 +30,11 @@
 
 ### 嵌套键删除与空父对象清理
 
-- `deleteNestedPropertySafe` 增加可选参数 `{ pruneEmptyParents?: boolean }`（默认 `false` 以保持 v2-to-v3 迁移测试兼容）。`LoadedSettings.setValue` 与 `LoadedSettings.setValues` 在 `value === undefined` 时传入 `{ pruneEmptyParents: true }`，确保内存中的 `settings` 与 `originalSettings` 不再遗留空父对象。
+- `deleteNestedPropertySafe` 增加可选参数 `{ pruneEmptyParents?: boolean }`（默认 `false` 以保持 v2-to-v3 迁移测试兼容）。`LoadedSettings.setValue` 与 `LoadedSettings.setValues` 在 `value === undefined` 时传入 `{ pruneEmptyParents: true }`，确保内存中的 `settings` 与 `originalSettings` 不再遗留空父对象。修剪仅在目标叶子键确实存在（`Object.prototype.hasOwnProperty.call`）时执行，因此对不存在子键的空操作不会删掉显式空父对象。
 - `packages/cli/src/utils/jsonc-editor.ts` 中的 `updateJsoncContent` / `applyUpdates` 识别纯删除嵌套更新对象（所有叶子值均为 `undefined`）：
   - 当目标配置文件在磁盘上不存在且更新为纯删除时，`updateSettingsFilePreservingFormat` 直接返回 `true`，不创建空文件。
   - 当纯删除指向文件中本不存在的父对象时，不生成空父对象。
-  - 删除已有父对象下的叶子键后，若祖先对象变空则逐级向上清理，同时保留同级兄弟键以及显式写入的空对象（例如 `mcpServers: {}`）。
+  - 仅在纯删除确实从原本非空的已有父对象（`existingHadKeys`）中删空叶子后，才逐级向上清理变空的祖先对象，同时保留同级兄弟键以及显式写入的空对象（例如 `"ui": {}` 或 `mcpServers: {}`）；当纯删除未引起内容变化时直接返回，不重写文件与备份。
 
 ### 路由归属与守卫一致性
 
@@ -53,33 +53,35 @@
   - `experimental.generatedUi` 调用 `reloadLiveGeneratedUi`（与 `POST` 覆盖同一组本地运行时），返回权威的 `requiresRestart` 与 `restartCheckCoversAllWorkspaces`。
   - `imageModel` 触发 `syncImageModel`（主工作区）或 `reloadModelProviders`（多工作区），同步失败时置 `requiresRestart: true`。
   - 统一发送 `value: undefined` 的 `settings_changed` 事件并失效 serve features 缓存。
+- **可写作用域元数据与遥测路由**：`buildSettingsResponse` 根据 `READ_ONLY_SETTINGS`、`LIVE_MANAGED_SETTINGS`、`SECURITY_SENSITIVE_SETTINGS` 与 `WORKSPACE_RESTRICTED_KEYS` 下发 `writableScopes?: ReadonlyArray<'workspace' | 'user'>`（不可写键为 `[]`、工作区受限键为 `['user']`、其余为 `['workspace', 'user']`）。`computeDaemonTelemetryRoute` 将 `DELETE /workspace/settings` 与 `DELETE /workspaces/:workspace/settings` 同步归一化为低基数模板 `DELETE /workspace/settings`，与 `GET`/`POST` 保持一致。
 - **响应格式**：`200 { key, scope, unset: true, requiresRestart, restartCheckCoversAllWorkspaces? }`。
 
 ### SDK 与前端 Hook 接线
 
-- `DaemonSettingUpdateResult` 将 `value` 设为可选并新增 `unset?: boolean`。
+- `DaemonSettingDescriptor` 新增可选 `writableScopes?: ReadonlyArray<'workspace' | 'user'>`；`DaemonSettingUpdateResult` 将 `value` 设为可选并新增 `unset?: boolean`。
 - `DaemonClient.unsetWorkspaceSetting(scope, key, opts)` 调用 `DELETE /workspace/settings?scope=...&key=...`；`WorkspaceDaemonClient.unsetWorkspaceSetting('workspace', key, opts)` 调用 `DELETE /workspaces/:workspace/settings?scope=...&key=...`。
 - `useDaemonSettings` 暴露 `unsetValue`：当传入 `workspaceCwd` 且 `scope === 'workspace'` 时路由至 `workspaceByCwd(...).unsetWorkspaceSetting`，其余情况路由至 `actions.unsetWorkspaceSetting`。
-- `App.tsx` 将 `unsetValue` 接入 `targetedWorkspaceSettingsState`，对次工作区会话中的 `visionModel`、`visionBridgeTimeoutMs` 与 `imageModel` 工作区清除请求路由到对应工作区客户端，与 `setValue` 完全对称。
+- `App.tsx` 通过 `unsetTargetedModelSetting` / `unsetVoiceModelSetting` 将 `unsetValue` 接入 `targetedWorkspaceSettingsState`，对次工作区会话中的 `voiceModel`、`visionModel`、`visionBridgeTimeoutMs` 与 `imageModel` 工作区清除请求路由到对应工作区客户端（并在清除 `voiceModel` 时递增语音修订号），与写入路径完全对称。
 
 ## 前端设计
 
 ### 跨分类实时搜索与「仅看已修改」筛选
 
 - 在作用域栏下方展示轻量筛选工具栏（仅在常规设置分类且非初始加载态时显示；`归档会话` 与 `连接` 等无作用域分类隐藏该工具栏，避免与 `归档会话` 自带搜索框冲突）。
-- **搜索匹配**（`settings-search.ts`）：不区分大小写，跨所有可见分类匹配本地化与原始 label、本地化与原始 description、原始 schema key、枚举选项的值与本地化/原始文本、语言/主题选项文本，以及可见的浏览器本地项（`ui.chatWidth`、`ui.arrowKeyHistory`、`ui.browserNotifications`）。
+- **搜索匹配**（`settings-search.ts`）：不区分大小写，跨所有可见分类匹配本地化与原始 label、本地化与原始 description、原始 schema key、枚举选项的值与本地化/原始文本、语言/主题选项文本、可见的浏览器本地项（`ui.chatWidth`、`ui.arrowKeyHistory`、`ui.browserNotifications`），以及可见的分区卡片（`本地控制`、`Qwen Live`）。
 - **清空与快捷键**：提供一键清空按钮；在搜索框内且有查询词时按 `Escape` 清空搜索，同时阻止 React 与原生事件冒泡，避免误关设置面板。
-- **仅看已修改筛选**：可切换芯片按钮（`aria-pressed`），实时显示当前作用域下存在显式覆盖的可见设置数量（`scopeHasValue(setting, scope)`）。切换 `工作区` / `用户` Tab 时保留筛选态并立即切换计数与命中列表。
+- **仅看已修改筛选**：可切换芯片按钮（`aria-pressed`），实时显示当前作用域下生效且存在显式覆盖的可见设置数量（含 `false`、`0` 等假值覆盖；当 `writableScopes` 不包含 `'workspace'` 时，工作区标签页不计入也不展示被忽略的工作区受限项）。切换 `工作区` / `用户` Tab 时保留筛选态并立即切换计数与命中列表。
 - **可见性不变量**：搜索与已修改计数/列表严格基于已过滤的 `categories`（已执行 `HIDDEN_SETTING_KEYS`、`LIVE_SETTING_KEYS` 与宿主 `presentation` 的 `includeItems` / `excludeItems`）和 `isSettingVisibleInScope` 过滤，绝不绕过规则暴露被排除或不在当前作用域可见的项。
-- **结果展示与导航**：有搜索词或开启筛选时，顶部显示命中总数与「清除筛选」按钮，命中项按分类分组并保留分类标题与组内计数；零命中时展示空态与「清除筛选」按钮。点击左侧导航任意分类时自动清空筛选并直接切换至该分类。
+- **结果展示与导航**：有搜索词或开启筛选时，顶部以 `role="status"` live region 播报命中总数并提供「清除筛选」按钮，命中项按分类分组并保留分类标题与组内计数；零命中时展示空态与「清除筛选」按钮。点击左侧导航任意分类时自动清空筛选并直接切换至该分类。
 
 ### 行内重置覆盖与值来源元信息
 
 - `SettingsMessageSettingsState.unsetValue` 为可选字段，向后兼容旧宿主。
-- 仅当 `unsetValue` 已提供、未触发不支持降级、`scopeHasValue(setting, scope)` 为 `true` 且该键可重置（排除 `general.outputLanguage`、`tools.approvalMode` 与 Live 托管项）时，在控件旁渲染紧凑的「重置」按钮（`data-reset-setting="<key>"` 与无障碍 `aria-label`）。
+- 仅当 `unsetValue` 已提供、未触发不支持降级、该设置项在当前作用域存在生效覆盖且 `isSettingWritableInScope(setting, scope)` 为 `true`（优先依据 daemon 下发的 `writableScopes`，老 daemon 无该字段时回退客户端排除表）时，在控件旁渲染紧凑的「重置」按钮（`data-reset-setting="<key>"` 与无障碍 `aria-label`）。
+- 进行中的写入与重置请求以按 key 粒度的 `Set`（`busyKeys`）配合同步 ref（`inFlightKeysRef`）独立跟踪，避免多行并发操作互相覆盖忙态或放行重复点击。
 - 点击后调用 `unsetValue(scope, key)`，刷新配置列表并按返回的 `requiresRestart` 更新待重启项集合（支持 `experimental.generatedUi` 在无需重启时自动清除待重启状态）。
 - **老版本守护进程降级**：若 `unsetValue` 返回 HTTP `404` 或 `405`，面板标记本次会话不支持重置，展示非致命提示文案并隐藏重置按钮，不崩溃；其他错误展示在顶部告警条并保留重试入口。
-- **来源元信息**：保持主状态徽章位于行元信息 DOM 首位（确保未设置布尔开关的 `aria-describedby` 语义不变）：
+- **来源元信息与标题隔离**：`SettingsRow` 在 `<FieldTitle>` 中用独立 `<span>{title}</span>` 包裹标题文本，确保徽章保留在标题行且不拼接进标签的精确文本节点，同时保持主状态徽章位于行元信息 DOM 首位（保障未设置布尔开关的 `aria-describedby` 语义不变）：
   - 当前作用域已覆盖：展示 `工作区` / `用户` 徽章，并在描述区附带 `默认：<值>` 参考（若有默认值）。
   - 仅在另一作用域有值（排除仅用户级生效的 `general.displayLanguage`）：在工作区页展示 `继承自用户` 徽章，在用户页展示 `由工作区覆盖` 徽章。
   - 未设置的布尔开关：保留带 `id` 的 `未设置` 徽章。

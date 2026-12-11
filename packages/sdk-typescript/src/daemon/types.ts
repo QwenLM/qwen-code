@@ -4879,6 +4879,7 @@ export interface DaemonSettingDescriptor {
    */
   unsetToggleValue?: boolean;
   options?: ReadonlyArray<{ value: string | number; label: string }>;
+  writableScopes?: ReadonlyArray<'workspace' | 'user'>;
   values: {
     effective: unknown;
     user?: unknown;

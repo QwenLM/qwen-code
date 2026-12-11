@@ -547,6 +547,9 @@ export function deleteNestedPropertySafe(
     current = next as Record<string, unknown>;
   }
 
+  if (!Object.prototype.hasOwnProperty.call(current, lastKey)) {
+    return;
+  }
   delete current[lastKey];
 
   if (options?.pruneEmptyParents) {
