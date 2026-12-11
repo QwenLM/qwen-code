@@ -1423,6 +1423,10 @@ describe('extension tests', () => {
       expect(
         policy?.workspaceOverrides[fs.realpathSync.native(tempWorkspaceDir)],
       ).toBeUndefined();
+      // The terminal commit result carries the resolved slot identity the
+      // protocol contract documents, not just the policy generation.
+      expect(committed.versionKey).toBe(prepared.installMetadata.versionKey);
+      expect(committed.versionSlot).toBe(prepared.versionSlot);
       await manager.disposePreparedExtension(prepared);
     });
 
