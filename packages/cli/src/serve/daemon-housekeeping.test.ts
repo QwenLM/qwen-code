@@ -46,6 +46,7 @@ import {
   attachServeDaemonHousekeeping,
   runDaemonHousekeepingPass,
   startDaemonHousekeeping,
+  type DaemonHousekeepingOptions,
   type DaemonHousekeepingWorkspace,
 } from './daemon-housekeeping.js';
 
@@ -766,7 +767,7 @@ describe('daemon-housekeeping', () => {
     expect(fs.existsSync(staleFh)).toBe(true);
   });
 
-  it('keeps the longer effective retention when two workspaces collide on a shared openAILoggingDir with NaN vs 7 days', async () => {
+  it('ignores workspace-scoped OpenAI retention on a shared custom logging dir, so NaN and 7 days both fall back to the default', async () => {
     const sharedOpenAIDir = path.join(tempRoot, 'shared-openai-nan');
     fs.mkdirSync(sharedOpenAIDir, { recursive: true });
     // 3 days old: would be deleted if NaN clamped to 1h, preserved under 7d.
@@ -1081,6 +1082,47 @@ describe('daemon-housekeeping', () => {
     );
   });
 
+  it('keeps the longer retention when two workspaces collide on one projectDir for subagent transcripts', async () => {
+    // Storage.getProjectDir() slugs every non-alphanumeric character to '-',
+    // so these two distinct workspaces share one projectDir and one subagents
+    // root. The shorter retention (0 -> 1h floor) must not govern the sibling.
+    const wsDash = path.join(tempRoot, 'collide-app');
+    const wsUnderscore = path.join(tempRoot, 'collide_app');
+    fs.mkdirSync(wsDash, { recursive: true });
+    fs.mkdirSync(wsUnderscore, { recursive: true });
+    const projectDir = new Storage(wsDash, fakeQwenDir).getProjectDir();
+    expect(new Storage(wsUnderscore, fakeQwenDir).getProjectDir()).toBe(
+      projectDir,
+    );
+    const twoHourSubagent = path.join(
+      getSubagentsRootDir(projectDir),
+      UUID_STALE,
+    );
+    seedDirWithAge(twoHourSubagent, 2 * MS_PER_HOUR, 'agent-x.jsonl');
+
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsDash,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+          {
+            workspaceCwd: wsUnderscore,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+        ],
+        loadSettings: (cwd) =>
+          makeSettings({ cleanupPeriodDays: cwd === wsDash ? 30 : 0 }),
+      },
+      new AbortController().signal,
+    );
+
+    expect(fs.existsSync(twoHourSubagent)).toBe(true);
+  });
+
   it('preserves malformed settings of a trusted workspace in both bootstrap and a daemon sweep', async () => {
     const settingsPath = path.join(wsA, '.qwen', 'settings.json');
     const original = '{"general":{"cleanupPeriodDays":365,"unused":true,},}\n';
@@ -1301,6 +1343,36 @@ describe('daemon-housekeeping', () => {
     expect(fs.existsSync(getDebugLogsMarkerPath(fakeQwenDir, debugDir))).toBe(
       true,
     );
+  });
+
+  it('excludes a session that registers after the pass snapshot point from the file-history sweep', async () => {
+    const oldHistory = path.join(fakeQwenDir, 'file-history', UUID_STALE);
+    seedDirWithAge(oldHistory, 100 * MS_PER_DAY, 'snapshot');
+    let registered = false;
+    const settings = makeSettings({});
+    const loadSettings: DaemonHousekeepingOptions['loadSettings'] = () => {
+      // A restore registers the session while the pass is still reading
+      // settings — after the point where a pass-start snapshot would be taken.
+      registered = true;
+      return settings;
+    };
+
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+            liveSessionIds: () => (registered ? [UUID_STALE] : []),
+          },
+        ],
+        loadSettings,
+      },
+      new AbortController().signal,
+    );
+
+    expect(fs.existsSync(oldHistory)).toBe(true);
   });
 
   it('sweeps the runtime OpenAI logging directory override instead of the unused default directory', async () => {

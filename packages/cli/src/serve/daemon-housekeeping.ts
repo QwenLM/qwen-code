@@ -211,7 +211,10 @@ export async function runDaemonHousekeepingPass(
   if (workspaces.length === 0) return;
 
   const qwenDir = Storage.getGlobalQwenDir();
-  const liveSessionIds = collectLiveSessionIds(workspaces);
+  // Re-collected immediately before each destructive sweep: a restore that
+  // registers mid-pass reuses an old sessionId whose backup/transcript dir
+  // mtime is already past retention, so a pass-start snapshot would delete it.
+  const liveSessionIds = () => collectLiveSessionIds(workspaces);
   const runtimeGroups = collectRuntimeGroups(workspaces);
 
   // Global/runtime-base tasks (file-history, shared debug logs, empty project
@@ -240,7 +243,7 @@ export async function runDaemonHousekeepingPass(
       async () => {
         const r = await cleanupOldFileHistoryBackups({
           cutoffDate: globalCutoff,
-          excludeSessionIds: liveSessionIds,
+          excludeSessionIds: liveSessionIds(),
           signal,
         });
         debugLogger.debug(
@@ -269,7 +272,7 @@ export async function runDaemonHousekeepingPass(
             async () => {
               const r = await cleanupOldDebugLogs({
                 cutoffDate: globalCutoff,
-                excludeSessionIds: liveSessionIds,
+                excludeSessionIds: liveSessionIds(),
                 isValidSessionId: isHousekeepingDebugLogSessionStem,
                 signal,
               });
@@ -393,7 +396,7 @@ export async function runDaemonHousekeepingPass(
         async () => {
           const r = await cleanupOldSubagentTranscripts({
             cutoffDate: target.cutoffDate,
-            excludeSessionIds: liveSessionIds,
+            excludeSessionIds: liveSessionIds(),
             subagentsRoot: getSubagentsRootDir(target.projectDir),
             signal,
           });
