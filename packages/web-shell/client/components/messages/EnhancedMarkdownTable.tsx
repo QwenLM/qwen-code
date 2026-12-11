@@ -3208,15 +3208,12 @@ export function EnhancedTable({
     );
   };
 
-  const columnGroupStyle = (columnIndex: number): CSSProperties => {
-    const width = columnWidths[columnIndex];
-    if (width !== undefined) return { width };
-    const adaptiveWidth = adaptiveFlexibleWidths[columnIndex];
-    if (adaptiveWidth !== undefined) return { width: adaptiveWidth };
-    return {
-      width: `${adaptiveColumnMetrics[columnIndex]?.baseWidth ?? DEFAULT_COLUMN_WIDTH}px`,
-    };
-  };
+  // Called only for orderedVisibleColumnIndexes, which is the same list handed
+  // to buildAdaptiveFlexibleWidths: every column is either manually sized or
+  // present in the adaptive map, so no third fallback is reachable.
+  const columnGroupStyle = (columnIndex: number): CSSProperties => ({
+    width: columnWidths[columnIndex] ?? adaptiveFlexibleWidths[columnIndex],
+  });
 
   useLayoutEffect(() => {
     if (!freezeFirstColumn || frozenColumnIndex === undefined) {
