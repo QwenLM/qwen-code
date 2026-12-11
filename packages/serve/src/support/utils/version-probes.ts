@@ -73,14 +73,28 @@ function getExitCode(err: unknown): number | undefined {
   return typeof code === 'number' ? code : undefined;
 }
 
+// Strip ANSI/OSC/CSI sequences, bare C0/C1 control bytes, and Unicode bidi
+// override/isolate characters so untrusted child stderr never injects terminal
+// control sequences into debug logs or downstream UI diagnostics.
+// eslint-disable-next-line no-control-regex
+const ANSI_OSC_AND_CSI_RE =
+  /\x1b(?:\][^\x07\x1b]*(?:\x07|\x1b\\)|\[[0-?]*[ -/]*[@-~]|[@-Z\\-_])/g;
+// eslint-disable-next-line no-control-regex
+const CONTROL_CHARS_RE = /[\x00-\x1f\x7f-\x9f]/g;
+const BIDI_OVERRIDE_RE = /[\u200e\u200f\u202a-\u202e\u2066-\u2069]/g;
+
 function extractFirstStderrLine(stderr: unknown): string | undefined {
   if (typeof stderr !== 'string') {
     return undefined;
   }
   for (const line of stderr.split(/\r?\n/)) {
-    const trimmed = line.trim();
-    if (trimmed.length > 0) {
-      return trimmed;
+    const cleaned = line
+      .replace(ANSI_OSC_AND_CSI_RE, '')
+      .replace(CONTROL_CHARS_RE, '')
+      .replace(BIDI_OVERRIDE_RE, '')
+      .trim();
+    if (cleaned.length > 0) {
+      return cleaned;
     }
   }
   return undefined;

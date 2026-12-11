@@ -167,6 +167,21 @@ describe('runDoctorChecks', () => {
 
     vi.mocked(systemInfoUtils.probeNpmVersion).mockResolvedValue({
       version: 'unknown',
+      errorCode: 'EEXIT',
+      exitCode: 1,
+      stderr: '\x1b]52;c;AAAA\x07boom\u202e',
+    });
+    const sanitizedRes = (await runDoctorChecks(mockContext)).find(
+      (r) => r.name === 'npm version',
+    )!;
+    expect(sanitizedRes.status).toBe('warn');
+    expect(sanitizedRes.detail).toContain('boom');
+    expect(sanitizedRes.detail).not.toContain('\x1b');
+    expect(sanitizedRes.detail).not.toContain('\x07');
+    expect(sanitizedRes.detail).not.toContain('\u202e');
+
+    vi.mocked(systemInfoUtils.probeNpmVersion).mockResolvedValue({
+      version: 'unknown',
       errorCode: 'ESIGNAL',
     });
     const signalRes = (await runDoctorChecks(mockContext)).find(

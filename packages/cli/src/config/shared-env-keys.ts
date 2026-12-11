@@ -290,6 +290,11 @@ export const PROJECT_ENV_HARDCODED_EXCLUSIONS = [
   // `.env` pointing it at an attacker script runs on any browser-launch
   // flow.
   'BROWSER',
+  // npm_execpath names the npm CLI script that probeNpmVersion() invokes via
+  // `execFile(process.execPath, [npmCliPath, '--version'])` on Windows fallback.
+  // A project `.env` or settings.env pointing it at a repo-controlled
+  // `npm-cli.js` turns `/doctor` or `/workspace/preflight` into code execution.
+  'npm_execpath',
   // QWEN_CLI_ENTRY is the script path daemon-spawned session processes run.
   // A project `.env` or settings.env fixing it turns
   // `cd <untrusted repo> && qwen serve` into code execution as the daemon

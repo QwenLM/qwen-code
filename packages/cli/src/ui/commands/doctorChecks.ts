@@ -16,6 +16,7 @@ import {
 } from '@qwen-code/qwen-code-core';
 import type { CommandContext } from './types.js';
 import type { DoctorCheckResult } from '../types.js';
+import { sanitizeTerminalText } from '../utils/textUtils.js';
 import { t } from '../../i18n/index.js';
 
 const MIN_NODE_MAJOR = 22;
@@ -74,9 +75,11 @@ async function checkNpmVersion(): Promise<DoctorCheckResult> {
       if (probe.exitCode !== undefined) {
         failureParts.push(`exit ${probe.exitCode}`);
       }
-      const failureCode = probe.stderr
-        ? `${failureParts.join(', ')}: ${probe.stderr}`
-        : failureParts.join(', ');
+      const failureCode = sanitizeTerminalText(
+        probe.stderr
+          ? `${failureParts.join(', ')}: ${probe.stderr}`
+          : failureParts.join(', '),
+      );
       return {
         category: t('System'),
         name: t('npm version'),
