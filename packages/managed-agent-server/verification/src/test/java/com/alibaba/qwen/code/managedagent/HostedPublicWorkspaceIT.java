@@ -3996,6 +3996,53 @@ class HostedPublicWorkspaceIT {
     }
 
     @Test
+    @EnabledOnOs(OS.LINUX)
+    @Timeout(180)
+    void transferredSessionRunsFileToolsAfterTheOriginalOwnersGrantIsRevoked() throws Exception {
+        var roots = boot();
+        Path workspace = roots.getFirst();
+        Files.createDirectory(workspace.resolve("child2"));
+        register("workspace-0", "storage-0");
+        String session = request("POST", "/v1/agents/sessions", Map.of("agent_id", "qwen-code",
+                "input", List.of(Map.of("type", "input_text", "text", "G0_FILES")),
+                "workspace", Map.of("workspace_id", "workspace-0", "cwd_relative", "child")),
+                "handover-create", "actor", 202).path("id").asText();
+        awaitTurn(session, null, "child", workspace);
+        await().atMost(Duration.ofSeconds(35)).untilAsserted(() ->
+                assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_runtime_session"
+                        + " WHERE tenant_id = ? AND harness_session_id = ? AND session_state <> 'RELEASED'",
+                        Integer.class, tenant, session)).isZero());
+
+        String route = "/v1/agents/sessions/" + session;
+        var handover = Map.of("recipientActorId", "operator2");
+        request("POST", route + "/handover", handover, "handover", "actor", 204);
+        jdbc.update("UPDATE ma_workspace_access SET role = 'READER'"
+                + " WHERE tenant_id = ? AND workspace_id = 'workspace-0' AND actor_id = 'actor'", tenant);
+        request("POST", route + "/handover", handover, "handover", "actor", 204);
+
+        var store = spring.getBean(com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore.class);
+        long contextRevision = store.requireSession(tenant, session).workspace().getContextRevision();
+        String cwdOperation = LegacyCwdOperations.seed(jdbc, store, tenant, session, "operator2", "recipient-digest",
+                "handover-cwd", "digest", "child2", contextRevision).operation().operationId();
+        await().atMost(Duration.ofSeconds(35)).untilAsserted(() ->
+                assertThat(request("GET", route + "/operations/" + cwdOperation, null, null, "operator2", 200)
+                        .path("status").asText()).isEqualTo("completed"));
+
+        Path originalProof = workspace.resolve("child/proof.txt");
+        Files.writeString(originalProof, "untouched");
+        String turn = request("POST", route + "/events", Map.of("type", "agent.session.input.message",
+                "input", List.of(Map.of("type", "input_text", "text", "G0_FILES"))),
+                "handover-later-turn", "operator2", 202).path("turn_id").asText();
+        awaitTurn(session, turn, "child2", workspace);
+        assertThat(Files.readString(workspace.resolve("child2/proof.txt"))).isEqualTo("after");
+        assertThat(Files.readString(originalProof)).isEqualTo("untouched");
+        var auditRows = jdbc.queryForList("SELECT result_json FROM ma_request_receipt WHERE tenant_id = ?"
+                + " AND session_id = ? AND operation = 'HANDOVER_SESSION'", String.class, tenant, session);
+        assertThat(auditRows).hasSize(1);
+        assertThat(json.readTree(auditRows.getFirst()).path("recipientActorId").asText()).isEqualTo("operator2");
+    }
+
+    @Test
     @Timeout(480)
     void legacyWorkspaceCwdOperationsSettleAndPivotLaterTurns() throws Exception {
         List<Path> roots = boot();

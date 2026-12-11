@@ -13,6 +13,8 @@ import com.alibaba.qwen.code.managedagent.api.UserShellController;
 import com.alibaba.qwen.code.managedagent.api.WorkspaceDiscoveryController;
 import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
+import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
+import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
 import com.alibaba.qwen.code.managedagent.model.ApiModels;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CommandAdmission;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.CreateSessionRequest;
@@ -66,6 +68,7 @@ import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedTaskEventStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcSshWorkspaceStore;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationArtifactReader;
+import com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage;
 import com.alibaba.qwen.code.managedagent.repository.ManagedTaskEventStore;
 import com.alibaba.qwen.code.managedagent.repository.SessionWorktreeStore;
 import com.alibaba.qwen.code.managedagent.workspace.SshWorkspaceService;
@@ -243,6 +246,7 @@ class ManagedAgentApiContractTest {
                             List.of("SessionEventRequest")),
                     entry(UpdateSessionRequest.class,
                             List.of("UpdateSessionRequest")),
+                    entry(ApiModels.HandoverSessionRequest.class, List.of("HandoverSessionRequest")),
                     entry(ApiModels.CompressSessionRequest.class, List.of("CompressSessionRequest")),
                     entry(ApiModels.WebShellContextCompressionRequest.class, List.of("WebShellContextCompressionRequest")),
                     entry(ApiModels.PublicContextCompressionOperation.class, List.of("PublicContextCompressionOperation")),
@@ -1236,6 +1240,8 @@ class ManagedAgentApiContractTest {
                         .header(IDEMPOTENCY_KEY, "contract-unarchive"), null))
                 .get("status").asText()).isEqualTo("closed");
 
+        exchangeHandover(drift);
+
         String cancelledId = json(exchange(drift, "createSession", 202,
                 post("/v1/agents/sessions").principal(actor(tenant)).header(TENANT, tenant)
                         .header(IDEMPOTENCY_KEY, "contract-create-idle"),
@@ -2205,6 +2211,25 @@ class ManagedAgentApiContractTest {
         verify(ssh).check(tenant, "actor-a", "mac", "/work/project");
         verify(ssh).create(tenant, "actor-a", "mac", "/work/project", "Project", "original");
         assertThat(drift).isEmpty();
+    }
+
+    private void exchangeHandover(Map<String, String> drift) throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        WorkspaceTestStorage.register(jdbc, tenant, "storage");
+        jdbc.update("INSERT INTO ma_workspace (tenant_id, workspace_id, workspace_generation, storage_id,"
+                + " display_name, config_ref, policy_ref, state)"
+                + " VALUES (?, 'handover', 1, 'storage', 'Handover', 'config', 'policy', 'ACTIVE')", tenant);
+        for (String actorId : List.of("actor-a", "recipient")) {
+            jdbc.update("INSERT INTO ma_workspace_access (tenant_id, workspace_id, actor_id, role)"
+                    + " VALUES (?, 'handover', ?, 'OPERATOR')", tenant, actorId);
+        }
+        String session = store.insertWorkspaceSessionCommand(SessionCreationCommand.builder()
+                .tenantId(tenant).actorId("actor-a").idempotencyKey("create-for-handover").requestDigest("digest")
+                .agentId("qwen-code").selection(new WorkspaceSelection("handover", ".")).build()).sessionId();
+        assertThat(exchange(drift, "handoverSession", 204,
+                post("/v1/agents/sessions/{id}/handover", session).header(TENANT, tenant)
+                        .principal(actor(tenant)).header(IDEMPOTENCY_KEY, "handover"),
+                "{\"recipientActorId\":\"recipient\"}")).isEmpty();
     }
 
     private void exchangeActions(Map<String, String> drift, String tenant) throws Exception {

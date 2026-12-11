@@ -2182,6 +2182,37 @@
         ]
       }
     },
+    "/v1/agents/sessions/{sessionId}/handover": {
+      "parameters": [
+        { "$ref": "#/components/parameters/SessionId" }
+      ],
+      "post": {
+        "tags": ["Public Sessions"],
+        "operationId": "handoverSession",
+        "description": "Transfers an idle shared local Workspace root Session to an existing Workspace operator. The current owner or legacy creator can transfer. A Session with neither identity is refused with owner_unattributable. An identical retry by the original actor returns the recorded result while the Session remains visible.",
+        "parameters": [
+          { "$ref": "#/components/parameters/IdempotencyKey" }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/HandoverSessionRequest"
+              }
+            }
+          }
+        },
+        "responses": {
+          "204": { "description": "Handover completed or replayed." },
+          "400": { "$ref": "#/components/responses/BadRequest" },
+          "401": { "$ref": "#/components/responses/Unauthorized" },
+          "403": { "$ref": "#/components/responses/Forbidden" },
+          "404": { "$ref": "#/components/responses/NotFound" },
+          "409": { "$ref": "#/components/responses/Conflict" }
+        }
+      }
+    },
     "/v1/agents/sessions/{sessionId}/unarchive": {
       "parameters": [
         {
@@ -11310,6 +11341,18 @@
             "type": "string",
             "minLength": 1,
             "maxLength": 64
+          }
+        }
+      },
+      "HandoverSessionRequest": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["recipientActorId"],
+        "properties": {
+          "recipientActorId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 36
           }
         }
       },

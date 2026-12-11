@@ -1317,6 +1317,23 @@ public class ManagedAgentService implements UserMessagePolicy {
                 asLastVisible(result.session())), result.replayed());
     }
 
+    public void handoverSession(String tenantId, String actorId, String idempotencyKey,
+            String sessionId, String recipientActorId) {
+        validateIdempotencyKey(idempotencyKey);
+        SessionRecord session = store.requireSession(tenantId, sessionId);
+        requireReadGrant(session, actorId);
+        if (actorId == null || actorId.isBlank()) {
+            throw new ManagedAgentException(403, "session_operation_forbidden",
+                    "Only the Session owner may hand it over.");
+        }
+        String scopedKey = digests.digest(Map.of("sessionId", sessionId,
+                "actorId", actorId, "idempotencyKey", idempotencyKey));
+        String requestDigest = digests.digest(Map.of("sessionId", sessionId,
+                "recipientActorId", recipientActorId));
+        store.handoverWorkspaceSession(tenantId, sessionId, actorId,
+                recipientActorId, scopedKey, requestDigest);
+    }
+
     // An archived Session stays closed, so unarchive needs neither the
     // Harness nor the Runtime.
     public SessionMutationResult<PublicSession> unarchiveSession(

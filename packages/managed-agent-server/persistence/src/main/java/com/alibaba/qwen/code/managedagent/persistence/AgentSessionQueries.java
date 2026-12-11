@@ -158,7 +158,7 @@ final class AgentSessionQueries {
                                 + " s.workspace_storage_id AND r.state = 'ACTIVE' LEFT JOIN"
                                 + " ma_workspace_access a ON a.tenant_id = r.tenant_id AND"
                                 + " a.workspace_id = r.workspace_id AND a.actor_id ="
-                                + " s.creator_actor_key"
+                                + " COALESCE(s.execution_actor_key, s.creator_actor_key)"
                                 + " AND a.role IN ('OPERATOR', 'OWNER') WHERE"
                                 + " s.tenant_id = ? AND s.session_id IN ("
                                     + AgentStoreRows.placeholders(pending.size())

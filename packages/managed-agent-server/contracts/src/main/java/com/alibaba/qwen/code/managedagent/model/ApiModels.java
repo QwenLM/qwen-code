@@ -85,6 +85,9 @@ public final class ApiModels {
             @JsonProperty("turn_id") String turnId) {
     }
 
+    public record HandoverSessionRequest(@NotBlank @Size(max = 36) String recipientActorId) {
+    }
+
     public record UpdateSessionRequest(
             // Single policy owner: ManagedAgentService.validRenameTitle
             // (256 + control-characters + non-blank), so the rename route

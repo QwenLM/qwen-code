@@ -80,6 +80,9 @@ public interface SessionLifecycleStore {
     public Set<String> sessionsWithExecutionRegistryFacts(String tenantId,
             Collection<String> sessionIds);
 
+    public void handoverWorkspaceSession(String tenantId, String sessionId, String actorId,
+            String recipientActorId, String scopedKey, String requestDigest);
+
     public SessionMutation unarchiveWorkspaceSession(String tenantId, String sessionId,
             String actorId, String scopedKey, String requestDigest);
 

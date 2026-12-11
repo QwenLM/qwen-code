@@ -120,6 +120,10 @@ final class AgentSessionCommands {
                     "The Session does not accept new Turns.");
         }
         JdbcSessionWorktreeStore.requireReady(worktreeFiles, jdbc, tenantId, sessionId);
+        if (session.workspace() != null) {
+            // Handover shares this Session lock with admission.
+            sessionPolicies.requireExecutionRegistryFacts(session);
+        }
         ManagedConfigStore.requireOpen(jdbc, tenantId, sessionId);
         if (sessionPolicies.hasActiveTurn(tenantId, sessionId)) {
             throw new ManagedAgentException(409, "turn_active",

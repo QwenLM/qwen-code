@@ -28,6 +28,7 @@ final class ManagedStoreAssembly {
     private final AgentSessionPolicies sessionPolicies;
     private final AgentSessionCommands sessionCommands;
     private final AgentLifecycleOperations lifecycleOperations;
+    private final WorkspaceSessionHandover sessionHandover;
     private final AgentSessionAdmissions sessionAdmissions;
     private final AgentTurnExecution turnExecution;
     private final AgentTurnHandOff turnHandOff;
@@ -71,6 +72,7 @@ final class ManagedStoreAssembly {
         this.sessionPolicies = new AgentSessionPolicies(eventJournal, sessionQueries, storeRows, worktreeFiles, harnessRules, configRecords, jdbc, objectMapper, clock, approvalMode, workspaces, agentRevision, definitionToolProfiles, definitionModels, modelCatalog, definitions, creationSkills, workspaceFilesEnabled, workspaceShellEnabled);
         this.sessionCommands = new AgentSessionCommands(eventJournal, sessionPolicies, storeRows, worktreeFiles, jdbc, clock, workspaces, workspaceFilesEnabled, workspaceShellEnabled);
         this.lifecycleOperations = new AgentLifecycleOperations(eventJournal, sessionCommands, sessionPolicies, sessionQueries, storeRows, jdbc, lifecycle, objectMapper, clock, workspaces, workspaceFilesEnabled, lifecycleHandoffMillis);
+        this.sessionHandover = new WorkspaceSessionHandover(jdbc, storeRows, sessionCommands, sessionPolicies, workspaces);
         this.sessionAdmissions = new AgentSessionAdmissions(eventJournal, sessionCommands, sessionPolicies, storeRows, configRecords, jdbc, clock, approvalMode, workspaces, agentRevision, modelCatalog, definitions, creationSkills, sessionWorktrees, extensionPackages, workspaceFilesEnabled, workspaceShellEnabled, workspaceChildAgentsEnabled, managedExtensionExecutionEnabled, workspaceMounts, createdRoots, modelConfigs,
                 properties.getRuntimeBroker().privateRootfs() != null);
         this.turnExecution = new AgentTurnExecution(eventJournal, messageProjection, sessionCommands, storeRows, jdbc, objectMapper, clock, journalPacks,
@@ -102,6 +104,10 @@ final class ManagedStoreAssembly {
 
     AgentLifecycleOperations lifecycleOperations() {
         return lifecycleOperations;
+    }
+
+    WorkspaceSessionHandover sessionHandover() {
+        return sessionHandover;
     }
 
     AgentSessionAdmissions sessionAdmissions() {

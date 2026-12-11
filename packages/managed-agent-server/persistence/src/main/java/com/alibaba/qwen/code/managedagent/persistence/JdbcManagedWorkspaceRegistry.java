@@ -185,11 +185,15 @@ public class JdbcManagedWorkspaceRegistry
         } catch (IllegalArgumentException error) {
             return false;
         }
+        return actorId.equals(effectiveSessionOwner(tenantId, sessionId));
+    }
+
+    String effectiveSessionOwner(String tenantId, String sessionId) {
         List<String> owners = jdbc.queryForList(
                 "SELECT COALESCE(owner_actor_key, creator_actor_key) FROM ma_session"
                         + " WHERE tenant_id = ? AND session_id = ?",
                 String.class, tenantId, sessionId);
-        return owners.size() == 1 && actorId.equals(owners.getFirst());
+        return owners.isEmpty() ? null : owners.getFirst();
     }
 
     /**

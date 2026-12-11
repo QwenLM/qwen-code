@@ -433,6 +433,20 @@ for isolation and recovery requirements.
 
 ## Public Session lifecycle
 
+The recorded owner can transfer an active, idle, shared local Workspace root
+Session with `POST /v1/agents/sessions/{sessionId}/handover`. Send an
+`Idempotency-Key` and a JSON `recipientActorId` for a Workspace operator in the
+same tenant. The same authenticated actor can replay the original `204` while
+the Session remains visible. Legacy Sessions use the creator when the owner is
+absent. Sessions with both identities missing return `403 owner_unattributable`.
+The private command receipt records the transfer audit event. The Session ID
+and history are preserved. New Turns
+use the recipient's live Workspace grant for execution. Release the existing
+runtime attachment and settle pending work before requesting handover. The
+first release supports the local files tool profile and excludes child lineages,
+owner-only Sessions, and Sessions with bound schedules or personal memory.
+
+
 Close, archive and delete are durable `ma_operation` execution units. Each answers
 `202` with a command operation that
 `GET /v1/agents/sessions/{id}/operations/{operationId}` reads back, also after a
