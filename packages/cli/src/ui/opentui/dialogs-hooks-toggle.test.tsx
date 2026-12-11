@@ -211,7 +211,7 @@ describe('OpenTuiHooksDialog health and toggle', () => {
     expect(screen.getByText(/broken/)).toBeTruthy();
   });
 
-  it('does not toggle before a hook row is selected', async () => {
+  it('does not toggle or advertise a toggle before a hook row is selected', async () => {
     const onToggleHook = vi.fn();
     render(
       <OpenTuiHooksDialog
@@ -221,6 +221,7 @@ describe('OpenTuiHooksDialog health and toggle', () => {
         onToggleHook={onToggleHook}
       />,
     );
+    expect(screen.queryByText(/Space or d to toggle/)).toBeNull();
     await press('d');
     await press('space');
     expect(onToggleHook).not.toHaveBeenCalled();

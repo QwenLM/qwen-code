@@ -8,10 +8,7 @@ import type { Argv, CommandModule } from 'yargs';
 import { writeStdoutLine } from '../../utils/stdioHelpers.js';
 import type { ManagedHook } from '../../config/hook-management.js';
 import {
-  escapeShellArg,
-  getShellConfiguration,
-} from '@qwen-code/qwen-code-core/utils/shell-utils.js';
-import {
+  commandArgument,
   hookToJson,
   listManagedHooks,
   sanitizeText,
@@ -28,7 +25,7 @@ function findings(hooks: readonly ManagedHook[]): ManagedHook[] {
 
 /** The command a user can paste to silence one broken hook. */
 function disableSuggestion(hook: ManagedHook): string {
-  return `qwen hooks disable ${escapeShellArg(sanitizeText(hook.key), getShellConfiguration().shell)}`;
+  return `qwen hooks disable ${commandArgument(hook.key)}`;
 }
 
 export function handleDoctor(argv: DoctorArgs): void {

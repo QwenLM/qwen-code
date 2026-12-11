@@ -15,6 +15,10 @@ import type {
   ManagedHooks,
 } from '../../config/hook-management.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import {
+  escapeShellArg,
+  getShellConfiguration,
+} from '@qwen-code/qwen-code-core/utils/shell-utils.js';
 import { escapeAnsiCtrlCodes } from '../../ui/utils/textUtils.js';
 
 export function loadHookSettings(): LoadedSettings {
@@ -40,6 +44,38 @@ export function scopeLabel(scope: SettingScope): string {
     default:
       return 'user';
   }
+}
+
+/** Bash $'...' quoting preserves identity without emitting terminal controls. */
+function bashAnsiCQuote(value: string): string {
+  let escaped = '';
+  for (const char of value) {
+    const code = char.codePointAt(0)!;
+    if (char === "'") escaped += "\\'";
+    else if (char === '\\') escaped += '\\\\';
+    else if (code === 9) escaped += '\\t';
+    else if (code === 10) escaped += '\\n';
+    else if (code === 13) escaped += '\\r';
+    else if (code < 0x20 || code === 0x7f) {
+      escaped += `\\x${code.toString(16).padStart(2, '0')}`;
+    } else escaped += char;
+  }
+  return `$'${escaped}'`;
+}
+
+/** A hook key suggested for execution, never rewritten to a different key. */
+export function commandArgument(key: string): string {
+  const shell = getShellConfiguration().shell;
+  if (
+    shell === 'bash' &&
+    [...key].some((char) => {
+      const code = char.codePointAt(0)!;
+      return code < 0x20 || code === 0x7f;
+    })
+  ) {
+    return bashAnsiCQuote(key);
+  }
+  return escapeShellArg(key, shell);
 }
 
 /**
@@ -129,7 +165,7 @@ export function requireTarget(
     writeStderrLine(`Error: "${target}" matches more than one hook:`);
     for (const candidate of resolution.candidates) {
       writeStderrLine(
-        `  ${sanitizeText(candidate.key)}  ${scopeLabel(candidate.scope)} · ${candidate.eventName} · ${sanitizeText(candidate.displayText)}`,
+        `  ${commandArgument(candidate.key)}  ${scopeLabel(candidate.scope)} · ${candidate.eventName} · ${sanitizeText(candidate.displayText)}`,
       );
     }
     process.exit(1);

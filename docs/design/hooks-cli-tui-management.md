@@ -268,9 +268,10 @@ searching user then workspace; an explicit scope restricts the search.
 pipeline never receives prose. Human output sanitizes hook-derived text before
 it reaches the terminal, following the `sessions list` precedent.
 
-Each suggested per-hook disable command shell-escapes its key with the existing
-`escapeShellArg` utility: a matcher containing whitespace, shell metacharacters or
-command substitutions remains one argument when pasted, never another command.
+Disable suggestions use `escapeShellArg` for ordinary shell syntax. When a Bash
+key contains terminal controls, an ANSI-C `$'…'` form is used instead so evaluating
+the suggestion recovers the exact key without emitting controls. Ambiguous-target
+candidate hints use the same command-argument helper.
 
 Exit codes: 0 on success, 1 on a not-found, ambiguous or refused target and on a
 write failure. `doctor` exits 0 even when it reports broken hooks; the report is

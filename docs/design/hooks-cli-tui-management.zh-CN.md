@@ -234,8 +234,9 @@ secret 绝不会被写回磁盘。
 `--json` 向 stdout 每行写一个 JSON 对象，提示走 stderr，因此管道绝不会收到散文。
 人类可读输出在到达终端前对 hook 派生文本做净化，沿用 `sessions list` 的先例。
 
-每条单 hook 禁用建议使用既有 `escapeShellArg` 对 key 做 shell 转义：matcher 含有空白、
-shell 元字符或命令替换时，粘贴后仍只是一个参数，绝不会变成另一条命令。
+禁用建议在普通 shell 语法上使用 `escapeShellArg`。Bash 的 key 若含终端控制字符，则
+改用 ANSI-C `$'…'` 形式，使命令求值后还原原始 key，同时不往终端输出控制字符。歧义
+候选提示共用同一套命令参数生成逻辑。
 
 退出码：成功为 0；目标未找到、歧义、被拒绝以及写入失败为 1。`doctor` 即使报告了
 broken hook 也退出 0；报告本身就是产物，非零状态会破坏 `doctor --json | jq`。

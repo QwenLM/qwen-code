@@ -12,6 +12,8 @@ import {
   escapeShellArg,
   getShellConfiguration,
 } from '@qwen-code/qwen-code-core/utils/shell-utils.js';
+import type { HookConfig } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { computeHookKey } from '../../config/hook-management.js';
 import {
   commandHook,
   createHookSettingsFixture,
@@ -160,6 +162,41 @@ describe('qwen hooks doctor', () => {
       expect.stringContaining(':Bash $(touch '),
     ]);
     expect(fs.existsSync(marker)).toBe(false);
+  });
+
+  it('preserves an exact key containing terminal control characters when pasted', () => {
+    const matcher = 'Bash\x1b[31m\nInjected';
+    fixture.writeUser({
+      hooks: hookBlock(
+        'PreToolUse',
+        [commandHook('/Users/dev/no-tool')],
+        matcher,
+      ),
+    });
+    const key = computeHookKey(
+      commandHook('/Users/dev/no-tool') as unknown as HookConfig,
+      'PreToolUse',
+      matcher,
+    );
+    handleDoctor({ json: true });
+    const report = JSON.parse(state.out[0]!);
+    const command = report.findings[0].disableCommand;
+    expect(command).not.toContain('\x1b');
+    expect(command).not.toContain('\n');
+    const capture = path.join(fixture.root, 'argv');
+    const bin = path.join(fixture.root, 'bin');
+    fs.mkdirSync(bin);
+    fs.writeFileSync(
+      path.join(bin, 'qwen'),
+      '#!/bin/sh\nprintf "%s\\n" "$@" > "$CAPTURE_FILE"\n',
+      { mode: 0o755 },
+    );
+    execFileSync('/bin/bash', ['-c', 'qwen ' + command], {
+      env: { ...process.env, PATH: bin, CAPTURE_FILE: capture },
+    });
+    expect(fs.readFileSync(capture, 'utf8')).toEqual(
+      ['qwen', 'hooks', 'disable', key].join('\n') + '\n',
+    );
   });
 
   it('reports a healthy configuration', () => {
