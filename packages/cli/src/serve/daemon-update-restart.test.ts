@@ -12,7 +12,10 @@ import os from 'node:os';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import { createDaemonUpdateRestarter } from './daemon-update-restart.js';
+import {
+  closeDaemonForUpdateRestart,
+  createDaemonUpdateRestarter,
+} from './daemon-update-restart.js';
 
 const execve = vi.fn<NonNullable<typeof process.execve>>();
 
@@ -228,6 +231,122 @@ describe('daemon update restart', () => {
     await expect(restart!(launcher)).rejects.toThrow('Drain failed');
     expect(execve).not.toHaveBeenCalled();
   });
+
+  it('continues to execve after a non-blocking post-listener close error and force-kills remaining children', async () => {
+    execve.mockReturnValue(undefined as never);
+    const launcher = join(directory, 'cli-entry.js');
+    await writeFile(launcher, '');
+    const firstTarget = {
+      killAllSync: vi.fn(() => {
+        throw new Error('first target failed');
+      }),
+    };
+    const secondTarget = { killAllSync: vi.fn() };
+    const warnings: string[] = [];
+    const aggregate = new AggregateError(
+      [
+        new Error(
+          'ACP child pid=914784 process-tree snapshot exceeded 4096 processes or depth 32',
+        ),
+      ],
+      'ACP child process shutdown failed',
+    );
+    const restart = createDaemonUpdateRestarter({
+      argv: ['serve'],
+      env: {},
+      getPort: () => 4170,
+      close: () =>
+        closeDaemonForUpdateRestart({
+          lifecycle: {
+            close: async () => {
+              throw aggregate;
+            },
+            isListenerClosed: () => true,
+          },
+          hasBlockingShutdownState: () => false,
+          getCleanupTargets: () => [firstTarget, undefined, secondTarget],
+          logWarning: (message) => warnings.push(message),
+        }),
+    });
+
+    await restart!(launcher);
+
+    expect(firstTarget.killAllSync).toHaveBeenCalledOnce();
+    expect(secondTarget.killAllSync).toHaveBeenCalledOnce();
+    expect(warnings).toEqual([
+      'qwen serve: continuing update restart after incomplete shutdown: ACP child process shutdown failed: ACP child pid=914784 process-tree snapshot exceeded 4096 processes or depth 32',
+    ]);
+    expect(execve).toHaveBeenCalledOnce();
+  });
+
+  it('skips recovery cleanup and warnings when close succeeds cleanly', async () => {
+    execve.mockReturnValue(undefined as never);
+    const launcher = join(directory, 'cli-entry.js');
+    await writeFile(launcher, '');
+    const isListenerClosed = vi.fn(() => false);
+    const hasBlockingShutdownState = vi.fn(() => true);
+    const getCleanupTargets = vi.fn(() => []);
+    const logWarning = vi.fn();
+    const restart = createDaemonUpdateRestarter({
+      argv: ['serve'],
+      env: {},
+      getPort: () => 4170,
+      close: () =>
+        closeDaemonForUpdateRestart({
+          lifecycle: {
+            close: async () => {},
+            isListenerClosed,
+          },
+          hasBlockingShutdownState,
+          getCleanupTargets,
+          logWarning,
+        }),
+    });
+
+    await restart!(launcher);
+
+    expect(isListenerClosed).not.toHaveBeenCalled();
+    expect(hasBlockingShutdownState).not.toHaveBeenCalled();
+    expect(getCleanupTargets).not.toHaveBeenCalled();
+    expect(logWarning).not.toHaveBeenCalled();
+    expect(execve).toHaveBeenCalledOnce();
+  });
+
+  it.each([
+    ['listener did not close', false, false],
+    ['blocking channel worker lease error', true, true],
+  ] as const)(
+    'aborts execve when close fails due to %s',
+    async (_reason, listenerClosed, blocking) => {
+      execve.mockReturnValue(undefined as never);
+      const launcher = join(directory, 'cli-entry.js');
+      await writeFile(launcher, '');
+      const target = { killAllSync: vi.fn() };
+      const logWarning = vi.fn();
+      const restart = createDaemonUpdateRestarter({
+        argv: ['serve'],
+        env: {},
+        getPort: () => 4170,
+        close: () =>
+          closeDaemonForUpdateRestart({
+            lifecycle: {
+              close: async () => {
+                throw new Error('cannot replace yet');
+              },
+              isListenerClosed: () => listenerClosed,
+            },
+            hasBlockingShutdownState: () => blocking,
+            getCleanupTargets: () => [target],
+            logWarning,
+          }),
+      });
+
+      await expect(restart!(launcher)).rejects.toThrow('cannot replace yet');
+      expect(target.killAllSync).not.toHaveBeenCalled();
+      expect(logWarning).not.toHaveBeenCalled();
+      expect(execve).not.toHaveBeenCalled();
+    },
+  );
 });
 
 it.skipIf(!process.execve || ['win32', 'os400'].includes(process.platform))(

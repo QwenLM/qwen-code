@@ -16,6 +16,53 @@ import {
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import { normalizeServeFastPathArgv } from '@qwen-code/serve/support/utils/serve-fast-path-argv.js';
 
+function formatCloseError(error: unknown): string {
+  if (error instanceof AggregateError && error.errors.length > 0) {
+    const details = error.errors.map(formatCloseError).join('; ');
+    return error.message ? `${error.message}: ${details}` : details;
+  }
+  return error instanceof Error ? error.message : String(error);
+}
+
+/**
+ * Closes the daemon prior to `execve()` for an update restart. Once the
+ * listening socket is confirmed closed and no blocking condition (such as an
+ * active channel worker holding a service lease) remains, teardown proof errors
+ * cannot be recovered by keeping the dead listener around; best-effort
+ * force-kill remaining children and proceed to `execve()` so the replacement
+ * daemon comes up.
+ */
+export async function closeDaemonForUpdateRestart(options: {
+  lifecycle: {
+    close(): Promise<void>;
+    isListenerClosed(): boolean;
+  };
+  hasBlockingShutdownState: () => boolean;
+  getCleanupTargets: () => Iterable<{ killAllSync(): void } | undefined>;
+  logWarning: (message: string) => void;
+}): Promise<void> {
+  try {
+    await options.lifecycle.close();
+  } catch (error) {
+    if (
+      !options.lifecycle.isListenerClosed() ||
+      options.hasBlockingShutdownState()
+    ) {
+      throw error;
+    }
+    for (const target of options.getCleanupTargets()) {
+      try {
+        target?.killAllSync();
+      } catch {
+        // Best-effort cleanup before execve replaces this process.
+      }
+    }
+    options.logWarning(
+      `qwen serve: continuing update restart after incomplete shutdown: ${formatCloseError(error)}`,
+    );
+  }
+}
+
 export function createDaemonUpdateRestarter(options: {
   argv: readonly string[];
   env: Readonly<NodeJS.ProcessEnv>;

@@ -195,6 +195,15 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
     return this.bootStarted;
   }
 
+  isListenerClosed(): boolean {
+    return (
+      this.sealed &&
+      (!this.server ||
+        this.listenerClosed ||
+        (!this.listenerReady && !this.server.listening))
+    );
+  }
+
   sealBoot(): void {
     this.seal();
   }

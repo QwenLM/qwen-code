@@ -128,7 +128,10 @@ import {
 } from './server/self-origin.js';
 import { resolveWebShellDir } from './web-shell-resolver.js';
 import { resolveRemoteServeToken } from './serve-token.js';
-import { createDaemonUpdateRestarter } from './daemon-update-restart.js';
+import {
+  closeDaemonForUpdateRestart,
+  createDaemonUpdateRestarter,
+} from './daemon-update-restart.js';
 import {
   printRemoteQuickstart,
   tokenQrNoEffectReason,
@@ -4978,7 +4981,17 @@ async function runQwenServeImpl(
         managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
         managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
         getPort: () => actualPort,
-        close: () => serveAppLifecycle.close(),
+        close: () =>
+          closeDaemonForUpdateRestart({
+            lifecycle: serveAppLifecycle,
+            hasBlockingShutdownState: () =>
+              channelWorkerManager?.state().enabled === true,
+            getCleanupTargets: () => [
+              managedProcessRegistry,
+              ...getRuntimeBridgesForCleanup(),
+            ],
+            logWarning: writeStderrLine,
+          }),
       })
     : undefined;
   const liveDiscoveryStableBaseDir = path.resolve(
