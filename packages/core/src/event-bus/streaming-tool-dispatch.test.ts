@@ -2055,6 +2055,11 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
       vi.stubEnv('QWEN_CODE_MAX_TOOL_CONCURRENCY', concurrency);
       const { dir, fileA } = makeWorkspace();
       const fileReadCache = new FileReadCache();
+      // Only an accepted commit reaches applyStagedOps, so counting it observes
+      // both siblings landing regardless of which commits last. The final cache
+      // entry alone cannot: when the full read lands last it looks identical to
+      // the ranged sibling having been refused.
+      const acceptedCommits = vi.spyOn(fileReadCache, 'applyStagedOps');
       let execCount = 0;
       const stagedExecs: boolean[] = [];
 
@@ -2171,6 +2176,7 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
       // Both executions ran under staging, so this really witnessed two
       // sibling stages on one inode rather than one early + one normal read.
       expect(stagedExecs).toEqual([true, true]);
+      expect(acceptedCommits).toHaveBeenCalledTimes(2);
       const live = fileReadCache.check(statSync(fileA));
       expect(live.state).toBe('fresh');
       if (live.state === 'fresh') {
