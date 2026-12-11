@@ -19,7 +19,10 @@ import {
 } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
 import { GENERATED_UI_CARD_ID_PATTERN } from '@qwen-code/qwen-code-core/services/generated-ui-state.js';
 import { writeSessionBranchSidecar } from '@qwen-code/qwen-code-core/services/session-branch-sidecar.js';
-import { encodeSessionTranscriptCursor } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import {
+  SESSION_TRANSCRIPT_DEFAULT_LIMIT,
+  encodeSessionTranscriptCursor,
+} from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import type { SessionTranscriptCursorState } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
 import {
   APPROVAL_MODES,
@@ -54,8 +57,6 @@ import {
   readSessionPrs,
   toSessionPrInfo,
   upsertSessionPr,
-  isSessionPrRole,
-  SESSION_PR_URL_MAX_LENGTH,
   type SessionPrRole,
   type SessionSourceInput,
   type ApprovalMode,
@@ -73,7 +74,10 @@ import {
   MAX_SUB_SESSION_WORKSPACE_CHARS,
 } from '@qwen-code/acp-bridge/bridgeOptions';
 import type { SubSessionLauncher } from '../create-sub-session.js';
-import type { SessionArtifactInput } from '@qwen-code/acp-bridge/sessionArtifacts';
+import {
+  normalizeSessionArtifactListFilter,
+  type SessionArtifactInput,
+} from '@qwen-code/acp-bridge/sessionArtifacts';
 import {
   SESSION_ATTACHMENT_CHUNK_BYTES,
   SessionAttachmentUploadError,
@@ -160,13 +164,20 @@ import {
   BtwStreamRequests,
   streamBtwSnapshots,
 } from '../btw-stream.js';
-import type { SendBridgeError } from '../server/error-response.js';
+import {
+  errorMessage,
+  type SendBridgeError,
+} from '../server/error-response.js';
 import { isClientDisconnected } from '../server/client-disconnect.js';
 import {
   registerAgentTranscriptRoute,
   serializeWorkspaceTranscriptResponse,
 } from './agent-transcript.js';
-import { hydrateSessionPrsForStatus } from './session-pr-bindings.js';
+import {
+  hydrateSessionPrsForStatus,
+  parseSessionPrBody,
+} from './session-pr-bindings.js';
+import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
 import {
   refuseStaleWorkspaceGeneration,
   type ParsedSessionRestoreFields,
@@ -2782,69 +2793,6 @@ export function registerSessionRoutes(
       code: 'invalid_request',
     });
     return undefined;
-  };
-
-  // Mirrors the bridge's displayName control-character rule (ESLint forbids
-  // control-char regexes).
-  const hasControlCharacter = (value: string): boolean =>
-    Array.from(value).some((character) => {
-      const code = character.charCodeAt(0);
-      return code <= 31 || code === 127;
-    });
-
-  // Tri-state: absent → undefined (skip); invalid → null (400 already sent);
-  // valid → the PR binding to apply.
-  const parseSessionPrBody = (
-    req: Request,
-    res: Response,
-  ):
-    | {
-        number: number;
-        url: string;
-        state?: 'open' | 'merged' | 'closed';
-        role?: SessionPrRole | null;
-      }
-    | null
-    | undefined => {
-    const raw: unknown = safeBody(req)['pr'];
-    if (raw === undefined) return undefined;
-    const candidate = raw as Record<string, unknown> | null;
-    const number = candidate?.['number'];
-    const url = candidate?.['url'];
-    const state = candidate?.['state'];
-    const role = candidate?.['role'];
-    if (
-      candidate === null ||
-      typeof candidate !== 'object' ||
-      typeof number !== 'number' ||
-      !Number.isInteger(number) ||
-      number <= 0 ||
-      typeof url !== 'string' ||
-      url.length > SESSION_PR_URL_MAX_LENGTH ||
-      !/^https?:\/\//i.test(url) ||
-      // The url lands in the bridge's stderr audit line — control
-      // characters would let a caller forge log lines.
-      hasControlCharacter(url) ||
-      (state !== undefined &&
-        state !== 'open' &&
-        state !== 'merged' &&
-        state !== 'closed') ||
-      // null is the explicit clear; an omitted role preserves the known one.
-      (role !== undefined && role !== null && !isSessionPrRole(role))
-    ) {
-      res.status(400).json({
-        error: `\`pr\` must be an object with a positive integer \`number\` and an http(s) \`url\` of at most ${SESSION_PR_URL_MAX_LENGTH} characters, without control characters, an optional \`state\` that is one of \`open\`, \`merged\`, or \`closed\`, and an optional \`role\` that is one of \`review\`, \`verify\`, \`fix\`, or null to clear`,
-        code: 'invalid_metadata',
-        field: 'pr',
-      });
-      return null;
-    }
-    return {
-      number,
-      url,
-      ...(state ? { state } : {}),
-      ...(role !== undefined ? { role: role as SessionPrRole | null } : {}),
-    };
   };
 
   const serializeSessionErrors = (
@@ -9636,14 +9584,27 @@ export function registerSessionRoutes(
       async (req, res, sessionId, runtime) => {
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
-        res
-          .status(200)
-          .json(
-            await runtime.bridge.getSessionArtifacts(
-              sessionId,
-              clientId !== undefined ? { clientId } : undefined,
-            ),
-          );
+        try {
+          const filter = normalizeSessionArtifactListFilter({
+            turnId: req.query['turnId'],
+            turnIds: req.query['turnIds'],
+          });
+          res
+            .status(200)
+            .json(
+              await runtime.bridge.getSessionArtifacts(
+                sessionId,
+                clientId !== undefined ? { clientId } : undefined,
+                filter,
+              ),
+            );
+        } catch (err) {
+          if (sendArtifactValidationError(res, err)) return;
+          sendBridgeError(res, err, {
+            route: 'GET /session/:id/artifacts',
+            sessionId,
+          });
+        }
       },
       { cwdBound: true },
     ),
@@ -9721,6 +9682,7 @@ export function registerSessionRoutes(
             clientRetained: body[
               'clientRetained'
             ] as SessionArtifactInput['clientRetained'],
+            turnId: body['turnId'] as SessionArtifactInput['turnId'],
           };
           const result = await runtime.bridge.addSessionArtifact(
             sessionId,
@@ -11308,6 +11270,12 @@ export function registerSessionRoutes(
     ),
   );
 
+  registerSessionPrRefreshRoute(app, {
+    mutate,
+    requireTrustedRuntimeForWorkspaceRoute,
+    sendBridgeError,
+  });
+
   app.patch(
     '/workspaces/:workspace/session/:id/metadata',
     mutate({ strict: true }),
@@ -12893,7 +12861,12 @@ export function registerSessionRoutes(
               daemonLog,
               materializeLiveConversationDirectory:
                 deps.materializeLiveConversationDirectory,
-              historyPageSize: undefined,
+              // Request a bounded recent replay page rather than unpaged
+              // full-history replay: unpaged loads reject transcripts above the
+              // 256 MiB all-replay cap even though this route returns no replay
+              // payload, while a bounded page still seeds recent history and a
+              // pagination anchor for clients attaching during continuation.
+              historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
               liveReplayMode: undefined,
               compactedReplayMode: undefined,
               clientId: undefined,
@@ -13081,7 +13054,7 @@ export function registerSessionRoutes(
             };
           }
           daemonLog?.error(
-            error instanceof Error ? error.message : String(error),
+            errorMessage(error),
             error instanceof Error ? error : undefined,
             {
               route,

@@ -161,6 +161,7 @@ import type {
   DaemonDiskSpaceLevel,
   DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
+  DaemonStatusQuarantinedChannel,
   DaemonStreamErrorData,
   DaemonStreamErrorEvent,
   DaemonStreamLifecycleEvent,
@@ -359,6 +360,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expect(Public.STANDALONE_SESSION_OPTIONS_CAPABILITY).toBe(
       'standalone_session_options_v1',
     );
+    expect(Public.SESSION_PR_REFRESH_CAPABILITY).toBe('session_pr_refresh');
     expect(typeof Public.isStandaloneSessionNotFoundError).toBe('function');
     expect(typeof Public.isStandaloneCreationOutcomeUnknown).toBe('function');
     expect(typeof Public.DaemonStandaloneProtocolError).toBe('function');
@@ -1162,6 +1164,14 @@ it('mirrors runtime.nativeScanner as an additive path-free optional member', () 
       }
     | undefined
   >();
+});
+
+it('mirrors runtime.channel quarantine fields as additive optional members', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['channel']>().toEqualTypeOf<{
+    live: boolean;
+    quarantinedCount?: number;
+    quarantined?: DaemonStatusQuarantinedChannel[];
+  }>();
 });
 
 it('exposes DaemonCapabilities.policy as an optional mediation policy namespace', () => {

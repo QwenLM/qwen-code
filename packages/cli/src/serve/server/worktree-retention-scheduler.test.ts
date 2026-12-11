@@ -24,7 +24,9 @@ import {
   getActiveRetentionSchedulerCountForTesting,
   startWorktreeRetention,
   sweepWorktreeRetentionOnce,
+  triggerWorktreeRetentionSweep,
 } from './worktree-retention.js';
+import { registerWorkspaceRetention } from './worktree-retention-scheduler.js';
 import {
   configureRetention,
   makeRetainedSession,
@@ -37,6 +39,27 @@ const captureBarrier = vi.hoisted(() => ({
   calls: 0,
   delayMs: 0,
 }));
+
+const readdirObserver = vi.hoisted(() => ({
+  targetDir: undefined as string | undefined,
+  count: 0,
+}));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    readdir: ((...args: Parameters<typeof actual.readdir>) => {
+      if (
+        readdirObserver.targetDir !== undefined &&
+        path.resolve(String(args[0])) === readdirObserver.targetDir
+      ) {
+        readdirObserver.count += 1;
+      }
+      return (actual.readdir as (...a: unknown[]) => unknown)(...args);
+    }) as typeof actual.readdir,
+  };
+});
 
 vi.mock(
   '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js',
@@ -189,12 +212,33 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
         { timeout: 15_000, interval: 25 },
       );
 
-      // Wait for at least one more idle interval tick to verify scope log dedup.
-      await new Promise((resolve) => setTimeout(resolve, 120));
+      // Wait for at least two full discovery cycles (3 workspaces * 2 = 6 calls)
+      // after initial evictions while scope configuration is unchanged:
+      // dedup must hold scopeLines at 1 (kills the always-log mutant).
+      const callsAfterEviction = repoTopSpy.mock.calls.length;
+      await vi.waitFor(
+        () => {
+          expect(repoTopSpy.mock.calls.length).toBeGreaterThanOrEqual(
+            callsAfterEviction + 6,
+          );
+        },
+        { timeout: 10_000, interval: 25 },
+      );
 
       expect(captureBarrier.calls).toBe(3);
       expect(captureBarrier.maxActive).toBe(1);
       expect(scopeLines).toHaveLength(1);
+
+      // Mutating a workspace's retention limit changes the scope signature and
+      // must emit a second `retention scopes=` log line.
+      configureRetention(w1, 2);
+      await vi.waitFor(
+        () => {
+          expect(scopeLines).toHaveLength(2);
+        },
+        { timeout: 10_000, interval: 25 },
+      );
+
       // Stopping one workspace preserves the shared timer for remaining ones.
       await c1.stop();
       expect(getActiveRetentionSchedulerCountForTesting(registry)).toBe(1);
@@ -202,7 +246,6 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
       expect(getActiveRetentionSchedulerCountForTesting(registry)).toBe(1);
       await c3.stop();
       expect(getActiveRetentionSchedulerCountForTesting(registry)).toBe(0);
-      expect(repoTopSpy).toHaveBeenCalled();
     } finally {
       await Promise.all([c1.stop(), c2.stop(), c3.stop()]);
       stderrSpy.mockRestore();
@@ -335,5 +378,223 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
         'utf8',
       ),
     ).toBe('dirty-overlay\n');
+
+    // Verify the old anchor before the second eviction, then distinguish
+    // durable restore evidence from a consumerless ref at final deletion.
+    const anchorRef = `refs/qwen-worktree-snapshots/${old.id}`;
+    expect(
+      git(target.repo, target.home, 'rev-parse', '--verify', anchorRef),
+    ).toMatch(/^[0-9a-f]{40,64}$/);
+    const secondEviction = await runWithWorkspaceRuntimeStorage(
+      target.runtime,
+      () => sweepWorktreeRetentionOnce(target.runtime, registry, coordinator),
+    );
+    expect(secondEviction.removed).toEqual([old.id]);
+    const rescueDir = path.dirname(old.sidecarPath);
+    expect(listSnapshots(rescueDir, old.id)).not.toEqual([]);
+    expect(
+      git(target.repo, target.home, 'rev-parse', '--verify', anchorRef),
+    ).toMatch(/^[0-9a-f]{40,64}$/);
+    const service = createWorkspaceRuntimeSessionService(target.runtime);
+    const deleted = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
+      deleteDaemonSessions({
+        sessionIds: [old.id],
+        service,
+        bridge: {
+          closeSession: async () => {},
+          deleteSessionAttachments: async () => {},
+        },
+        coordinator,
+        runtimeWorkspaceCwd: target.repo,
+      }),
+    );
+    expect(deleted.removed).toEqual([old.id]);
+    // The same explicit record deletion removes the newly captured rescue
+    // pair. Once no artifact needs the base, release its now-consumerless ref.
+    expect(listSnapshots(rescueDir, old.id)).toEqual([]);
+    expect(
+      git(
+        target.repo,
+        target.home,
+        'for-each-ref',
+        '--format=%(refname)',
+        anchorRef,
+      ),
+    ).toBe('');
+  });
+
+  it('discovers a workspace registered mid-discovery in a fresh follow-up scope pass', async () => {
+    const first = makeRetentionRepo(root, 'primary');
+    const second = makeRetentionRepo(root, 'second');
+    configureRetention(first, 1);
+    configureRetention(second, 1);
+    await makeRetainedSession(first, {
+      slug: 'first-oldest',
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(first, {
+      slug: 'first-newest',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+    const secondOld = await makeRetainedSession(second, {
+      slug: 'second-oldest',
+      activity: '2026-01-01T00:00:00.000Z',
+    });
+    await makeRetainedSession(second, {
+      slug: 'second-newest',
+      activity: '2026-01-02T00:00:00.000Z',
+    });
+
+    const registry = createWorkspaceRegistry([first.runtime]);
+    const actualGetRepoTop = GitWorktreeService.prototype.getRepoTopLevel;
+    let releaseDiscovery!: () => void;
+    const discoveryBarrier = new Promise<void>((resolve) => {
+      releaseDiscovery = resolve;
+    });
+    const repoTopSpy = vi
+      .spyOn(GitWorktreeService.prototype, 'getRepoTopLevel')
+      .mockImplementationOnce(async function (this: GitWorktreeService) {
+        await discoveryBarrier;
+        return actualGetRepoTop.call(this);
+      });
+    const scopeLines: string[] = [];
+    const staleScopeAttempts: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      const text = String(chunk);
+      if (text.includes('retention scopes=')) scopeLines.push(text);
+      if (text.includes('management root cannot be uniquely attested')) {
+        staleScopeAttempts.push(text);
+      }
+      return true;
+    });
+    const firstController = startWorktreeRetention(
+      first.runtime,
+      registry,
+      coordinator,
+      25,
+    );
+    let secondController: ReturnType<typeof startWorktreeRetention> | undefined;
+    try {
+      await Promise.resolve();
+      expect(repoTopSpy).toHaveBeenCalledTimes(1);
+      registry.add(second.runtime);
+      secondController = startWorktreeRetention(
+        second.runtime,
+        registry,
+        coordinator,
+        25,
+      );
+      const callsBeforeRelease = repoTopSpy.mock.calls.length;
+      releaseDiscovery();
+      await vi.waitFor(
+        () => {
+          expect(repoTopSpy.mock.calls.length).toBeGreaterThan(
+            callsBeforeRelease,
+          );
+          expect(fs.existsSync(secondOld.worktreePath)).toBe(false);
+          expect(
+            scopeLines.some((line) =>
+              line.includes(`"id":"${second.runtime.workspaceId}"`),
+            ),
+          ).toBe(true);
+        },
+        { timeout: 10_000, interval: 25 },
+      );
+      expect(staleScopeAttempts).toEqual([]);
+    } finally {
+      releaseDiscovery();
+      await Promise.all([
+        firstController.stop(),
+        secondController?.stop() ?? Promise.resolve(),
+      ]);
+    }
+  });
+
+  it('logs a fresh scopes signature when retention returns from 1 to 0 to 1', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    const registry = createWorkspaceRegistry([target.runtime]);
+    let enabled = true;
+    const scopeLines: string[] = [];
+    vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
+      const text = String(chunk);
+      if (text.includes('retention scopes=')) scopeLines.push(text);
+      return true;
+    });
+    const controller = registerWorkspaceRetention(
+      registry,
+      {
+        runtime: target.runtime,
+        coordinator,
+        intervalMs: 60_000,
+        failureBackoff: new Map(),
+        stopped: false,
+        activePromise: undefined,
+        lastSnapshotPruneAt: 0,
+        isEnabled: () => enabled,
+        runSweep: async () => ({
+          skipped: [],
+          issues: [],
+          prunedSnapshots: false,
+        }),
+      },
+      {
+        discoverScopes: async () => ({
+          scopes: [],
+          logSignature: 'same-root-signature',
+        }),
+        snapshotPruneIntervalMs: 60 * 60 * 1000,
+      },
+    );
+    try {
+      await vi.waitFor(() => {
+        expect(scopeLines).toHaveLength(1);
+      });
+      enabled = false;
+      expect(triggerWorktreeRetentionSweep(registry)).toBe(true);
+      await vi.waitFor(() => {
+        expect(controller.activeWork).toBe(false);
+      });
+      expect(scopeLines).toHaveLength(1);
+      enabled = true;
+      expect(triggerWorktreeRetentionSweep(registry)).toBe(true);
+      await vi.waitFor(() => {
+        expect(scopeLines).toHaveLength(2);
+      });
+    } finally {
+      await controller.stop();
+    }
+  });
+
+  it('uses the O(S) sidecar index in collectEligible even when chats/archive/ does not exist yet', async () => {
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 10);
+    const sessions = [];
+    for (let i = 0; i < 5; i++) {
+      sessions.push(
+        await makeRetainedSession(target, {
+          slug: `indexed-${i}`,
+          activity: `2026-01-0${i + 1}T00:00:00.000Z`,
+        }),
+      );
+    }
+    const chatsDir = path.resolve(path.dirname(sessions[0]!.sidecarPath));
+    // Confirm chats/archive/ does not exist so the test pins the ENOENT sibling dir path.
+    expect(fs.existsSync(path.join(chatsDir, 'archive'))).toBe(false);
+
+    readdirObserver.targetDir = chatsDir;
+    readdirObserver.count = 0;
+    try {
+      const registry = createWorkspaceRegistry([target.runtime]);
+      const report = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
+        sweepWorktreeRetentionOnce(target.runtime, registry, coordinator),
+      );
+      expect(report.removed).toEqual([]);
+      // Once in collectEligible directory listing + once in buildWorktreeSidecarIndex
+      // (NOT 2 + 5 = 7 from falling back to unindexed ownership scans per candidate).
+      expect(readdirObserver.count).toBe(2);
+    } finally {
+      readdirObserver.targetDir = undefined;
+      readdirObserver.count = 0;
+    }
   });
 });

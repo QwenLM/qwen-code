@@ -100,6 +100,7 @@ final class AgentStoreRows {
                         result.getBoolean("is_submission_attempted"),
                         result.getString("harness_event_epoch"),
                         nullableLong(result, "harness_last_event_id"),
+                        result.getLong("harness_last_delta_id"),
                         result.getString("dispatch_owner"),
                         nullableLong(result, "dispatch_lease_until"),
                         result.getInt("retry_count"),
@@ -313,7 +314,7 @@ final class AgentStoreRows {
     }
 
     LockedSessionTurn requireSessionTurnForUpdate(String tenantId, String sessionId, String turnId) {
-        return requireSessionTurnForUpdate(tenantId, sessionId, turnId, true);
+        return requireSessionTurnForUpdate(tenantId, sessionId, turnId, false);
     }
 
     LockedSessionTurn requireSessionTurnForUpdate(String tenantId, String sessionId,

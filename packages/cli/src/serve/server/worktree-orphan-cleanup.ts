@@ -26,6 +26,7 @@ import {
   type WorktreeSession,
 } from '@qwen-code/qwen-code-core';
 import {
+  WorktreeSnapshotBoundExceededError,
   anchorDetachedSnapshotCommit,
   selectWorktreeSnapshot,
   verifyRestoredWorktreeSnapshot,
@@ -96,11 +97,20 @@ function logInfo(message: string): void {
 export function logWorktreeCleanupPreserve(
   sessionId: string,
   reason: string,
+  subject: 'checkout' | 'snapshot anchor' = 'checkout',
+  context?: { directory: string; error: string },
 ): void {
+  // Keep these bounded fields separate so a path cannot consume
+  // reason's budget and erase the causal error.
+  const contextSuffix = context
+    ? ` directory=${safeLogValue(context.directory)} error=${safeLogValue(
+        context.error,
+      )}`
+    : '';
   logWarning(
-    `worktree cleanup preserved checkout action=delete session=${safeLogValue(
+    `worktree cleanup preserved ${subject} action=delete session=${safeLogValue(
       sessionId,
-    )} reason=${safeLogValue(reason)}`,
+    )} reason=${safeLogValue(reason)}${contextSuffix}`,
   );
 }
 
@@ -944,9 +954,13 @@ export async function executeWorktreeCleanup(
       checkoutMatchesCapture = snapshot.checkoutMatchesCapture;
       logWorktreeCleanupSnapshot(sessionId, snapshot.snapshotPath);
     } catch (error) {
+      const label =
+        error instanceof WorktreeSnapshotBoundExceededError
+          ? 'snapshot bound exceeded'
+          : 'snapshot failed';
       logWorktreeCleanupPreserve(
         sessionId,
-        `snapshot failed: ${error instanceof Error ? error.message : String(error)}`,
+        `${label}: ${error instanceof Error ? error.message : String(error)}`,
       );
       return preserved(undefined, true);
     }

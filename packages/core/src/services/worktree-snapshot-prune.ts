@@ -42,6 +42,21 @@ function parseSnapshotEntryName(
   };
 }
 
+/** Return whether a path is a prune-recognized snapshot member of a session. */
+export function isWorktreeSnapshotFileForSessionSync(
+  filePath: string,
+  sessionId: string,
+): boolean {
+  if (!sessionId) return false;
+  const parsed = parseSnapshotEntryName(path.basename(filePath));
+  if (parsed?.sessionId !== sessionId) return false;
+  // Missing files do not need anchors; any other read failure propagates so
+  // callers cannot mistake an unreadable path for empty snapshot storage.
+  return (
+    fsSync.lstatSync(filePath, { throwIfNoEntry: false })?.isFile() ?? false
+  );
+}
+
 /**
  * Synchronously removes any `.worktree-snapshot.{tar.gz,json}` files belonging
  * to `sessionId` inside `chatsDir` (best-effort; ignores missing directories
@@ -229,24 +244,33 @@ export async function pruneWorktreeSnapshots(
   const removedSessions = new Set<string>();
   const kept: SnapshotGroup[] = [];
 
-  const removeGroup = async (group: SnapshotGroup): Promise<boolean> => {
-    let anyRemoved = false;
+  const removeGroup = async (group: SnapshotGroup): Promise<number> => {
+    let groupGoneBytes = 0;
+    let groupUnlinked = 0;
+    let allRemoved = true;
     for (const file of group.files) {
       try {
         await fs.unlink(file.filePath);
         removedFiles += 1;
+        groupUnlinked += 1;
         freedBytes += file.size;
-        anyRemoved = true;
-      } catch {
-        // Ignore ENOENT / transient unlink errors.
+        groupGoneBytes += file.size;
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          groupGoneBytes += file.size;
+        } else {
+          allRemoved = false;
+        }
       }
     }
-    if (anyRemoved) {
+    if (groupUnlinked > 0) {
       removedGroups += 1;
+    }
+    if (allRemoved) {
       removedGroupSet.add(group);
       removedSessions.add(group.sessionId);
     }
-    return anyRemoved;
+    return groupGoneBytes;
   };
 
   // Phase 1: age-based pruning (respecting grace window).
@@ -288,8 +312,9 @@ export async function pruneWorktreeSnapshots(
         });
       for (const group of eligible) {
         if (totalBytes <= maxTotalBytes) break;
-        if (await removeGroup(group)) {
-          totalBytes -= group.totalBytes;
+        const goneBytes = await removeGroup(group);
+        if (goneBytes > 0) {
+          totalBytes -= goneBytes;
         }
       }
     }

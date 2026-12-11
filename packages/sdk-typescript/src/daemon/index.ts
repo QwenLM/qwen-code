@@ -986,17 +986,21 @@ export type {
   KnownDaemonSessionArtifactSource,
   KnownDaemonSessionArtifactStatus,
   KnownDaemonSessionArtifactStorage,
+  KnownDaemonSessionArtifactTurnAction,
   DaemonSessionArtifact,
   DaemonSessionArtifactChange,
   DaemonSessionArtifactChangeAction,
   DaemonSessionArtifactInput,
   DaemonSessionArtifactKind,
+  DaemonSessionArtifactListFilter,
   DaemonSessionArtifactMutationResult,
   DaemonSessionArtifactPersistenceWarning,
   DaemonSessionArtifactRemovalReason,
   DaemonSessionArtifactRestoreState,
   DaemonSessionArtifactRetention,
   DaemonSessionArtifactsEnvelope,
+  DaemonSessionArtifactTurnAction,
+  DaemonSessionArtifactTurnAttribution,
   DaemonArtifactLibraryMemberError,
   DaemonArtifactLibrarySessionEnvelope,
   DaemonArtifactLibrarySessionMetadata,
@@ -1087,6 +1091,7 @@ export type {
 export {
   SERVE_CAPABILITY_REGISTRY,
   SERVE_PROTOCOL_VERSION,
+  SESSION_PR_REFRESH_CAPABILITY,
   SUPPORTED_SERVE_PROTOCOL_VERSIONS,
 } from './capabilities.js';
 export type {
@@ -1101,3 +1106,5 @@ export type {
   DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
 } from './disk-space-types.js';
+
+export type { DaemonStatusQuarantinedChannel } from './status-report-types.js';

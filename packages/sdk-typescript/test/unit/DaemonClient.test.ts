@@ -1728,6 +1728,21 @@ describe('DaemonClient', () => {
         },
         body: null,
       });
+
+      await expect(
+        client.listSessionArtifacts('session/1', 'client-1', {
+          turnId: 'turn-1',
+          turnIds: ['turn,2', 'turn-3'],
+        }),
+      ).resolves.toEqual(envelope);
+      expect(calls[1]).toMatchObject({
+        url: 'http://daemon/session/session%2F1/artifacts?turnId=turn-1&turnIds=turn%2C2&turnIds=turn-3',
+        method: 'GET',
+        headers: {
+          'x-qwen-client-id': 'client-1',
+        },
+        body: null,
+      });
     });
 
     it('adds session artifacts with client identity and JSON body', async () => {
@@ -1746,6 +1761,7 @@ describe('DaemonClient', () => {
       const artifact = {
         title: 'Client report',
         url: 'https://example.com/report',
+        turnId: 'turn-client-1',
       };
 
       await expect(
@@ -7712,6 +7728,50 @@ describe('DaemonClient', () => {
       expect(result.prs).toEqual([
         { number: 9517, url: 'https://github.com/o/r/pull/9517' },
       ]);
+    });
+  });
+
+  describe('refreshSessionPr', () => {
+    it('POSTs the selected workspace binding and guards the returned PR', async () => {
+      const { fetch, calls } = recordingFetch(() =>
+        jsonResponse(200, {
+          pr: {
+            number: 42,
+            url: 'https://github.com/o/r/pull/42',
+            state: 'open',
+            activity: {
+              observedAt: '2026-12-10T10:00:00Z',
+              checks: 'failing',
+              failingChecks: ['CI / unit'],
+              pendingChecks: ['CI / e2e'],
+              pendingChecksTotal: 2,
+            },
+          },
+        }),
+      );
+      const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+      const result = await client
+        .workspaceByCwd('/work/secondary')
+        .refreshSessionPr('s-1', 42);
+      expect(calls[0]?.url).toBe(
+        'http://daemon/workspaces/%2Fwork%2Fsecondary/session/s-1/prs/42/refresh',
+      );
+      expect(calls[0]?.method).toBe('POST');
+      expect(calls[0]?.body ?? null).toBeNull();
+      expect(result.activity?.pendingChecks).toEqual(['CI / e2e']);
+    });
+
+    it('rejects a malformed or wrong-number response', async () => {
+      for (const pr of [
+        { number: 41, url: 'https://github.com/o/r/pull/41' },
+        { number: 42, url: 'javascript:alert(1)' },
+      ]) {
+        const { fetch } = recordingFetch(() => jsonResponse(200, { pr }));
+        const client = new DaemonClient({ baseUrl: 'http://daemon', fetch });
+        await expect(
+          client.workspaceById('ws-1').refreshSessionPr('s-1', 42),
+        ).rejects.toThrow('invalid refreshed pull request');
+      }
     });
   });
 
