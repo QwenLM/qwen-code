@@ -11,6 +11,7 @@ import net from 'node:net';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { createHash, randomUUID } from 'node:crypto';
+import { createDebugLogger } from '../utils/debugLogger.js';
 import { isNodeError } from '../utils/errors.js';
 
 export class ExtensionStoreInUseError extends Error {
@@ -30,21 +31,25 @@ const linuxLocalTypes = new Set([
 ]);
 
 // On macOS, statfs.f_type (vfc_typenum) is assigned dynamically by XNU rather
-// than being a fixed filesystem magic number, so check MNT_LOCAL and local
-// POSIX filesystem types via `/bin/df -l -T` once per mounted device id.
+// than being a fixed filesystem magic number, and Node's StatFs does not expose
+// the statfs flags. `df -l` selects exactly the filesystem types whose
+// vfc_flags carry MNT_LOCAL, and exits 1 when the path's type is not selected.
 const darwinLocalDevs = new Map<number, boolean>();
+const debugLogger = createDebugLogger('TURN_READERS');
 
 function isDarwinLocalMount(targetPath: string, dev: number): boolean {
   const cached = darwinLocalDevs.get(dev);
   if (cached !== undefined) return cached;
   try {
-    execFileSync('/bin/df', ['-l', '-T', 'apfs,hfs,tmpfs', targetPath], {
+    execFileSync('/bin/df', ['-l', targetPath], {
       stdio: 'ignore',
       timeout: 2_000,
     });
     darwinLocalDevs.set(dev, true);
     return true;
   } catch (error) {
+    // Only exit 1 ("not a local filesystem") is a definitive answer. A timeout
+    // or a spawn failure is inconclusive: leave it uncached and probe again.
     if (
       typeof error === 'object' &&
       error !== null &&
@@ -52,6 +57,10 @@ function isDarwinLocalMount(targetPath: string, dev: number): boolean {
       error.status === 1
     ) {
       darwinLocalDevs.set(dev, false);
+    } else {
+      debugLogger.warn(
+        `Local mount probe failed for ${targetPath}; extension turn leases are unavailable: ${error}`,
+      );
     }
     return false;
   }
