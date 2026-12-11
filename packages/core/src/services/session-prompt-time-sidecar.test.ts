@@ -21,9 +21,13 @@ import {
   removeSessionPromptTimeSidecar,
   sessionPromptTimeSidecarPath,
   setPromptTimeSidecarBeforeWriteHookForTest,
-  writeSessionPromptTimeSidecarAsync,
+  writeSessionPromptTimeSidecarUncheckedForTesting,
   writeSessionPromptTimeSidecarIfFreshAsync,
 } from './session-prompt-time-sidecar.js';
+import {
+  makeSidecarPayload,
+  parkSidecarWrite,
+} from './session-prompt-time-sidecar.test-helper.js';
 
 describe('session-prompt-time-sidecar', () => {
   let tmpDir: string;
@@ -41,7 +45,7 @@ describe('session-prompt-time-sidecar', () => {
     const p1 = sessionPromptTimeSidecarPath(tmpDir, 'sess-1');
     const windowsIno = Number.MAX_SAFE_INTEGER + 1024;
     expect(
-      await writeSessionPromptTimeSidecarAsync(p1, {
+      await writeSessionPromptTimeSidecarUncheckedForTesting(p1, {
         fileIdentity: { dev: 12, ino: windowsIno },
         snapshotSize: 4096,
         lastUpdated: '2026-06-01T12:00:00.000Z',
@@ -64,7 +68,7 @@ describe('session-prompt-time-sidecar', () => {
     const bloom = buildPromptUuidBloom(['u1', 'a1', 'u2'], 3);
     expect(bloom).toBeDefined();
     expect(
-      await writeSessionPromptTimeSidecarAsync(p2, {
+      await writeSessionPromptTimeSidecarUncheckedForTesting(p2, {
         fileIdentity: { dev: 1, ino: 2 },
         snapshotSize: 128,
         lastUpdated: '2026-06-01T12:00:00.000Z',
@@ -365,7 +369,7 @@ describe('session-prompt-time-sidecar', () => {
     }
 
     expect(
-      await writeSessionPromptTimeSidecarAsync(
+      await writeSessionPromptTimeSidecarUncheckedForTesting(
         sessionPromptTimeSidecarPath(tmpDir, 'bad-write'),
         {
           fileIdentity: { dev: 1, ino: 1 },
@@ -382,7 +386,7 @@ describe('session-prompt-time-sidecar', () => {
     const blockerFile = path.join(tmpDir, 'not-a-dir');
     fs.writeFileSync(blockerFile, 'x', 'utf8');
     expect(
-      await writeSessionPromptTimeSidecarAsync(
+      await writeSessionPromptTimeSidecarUncheckedForTesting(
         sessionPromptTimeSidecarPath(blockerFile, 'enotdir'),
         {
           fileIdentity: { dev: 1, ino: 1 },
@@ -405,7 +409,7 @@ describe('session-prompt-time-sidecar', () => {
     moveSessionPromptTimeSidecar(src, dst);
     expect(fs.existsSync(dst)).toBe(false);
 
-    await writeSessionPromptTimeSidecarAsync(src, {
+    await writeSessionPromptTimeSidecarUncheckedForTesting(src, {
       fileIdentity: { dev: 1, ino: 2 },
       snapshotSize: 50,
       lastUpdated: '2026-06-01T12:00:00.000Z',
@@ -443,9 +447,9 @@ describe('session-prompt-time-sidecar', () => {
       fullChunkHashes: '',
     };
 
-    expect(await writeSessionPromptTimeSidecarAsync(sidecarPath, base)).toBe(
-      true,
-    );
+    expect(
+      await writeSessionPromptTimeSidecarUncheckedForTesting(sidecarPath, base),
+    ).toBe(true);
     const existing = await readSessionPromptTimeSidecarAsync(sidecarPath);
     expect(existing).toBeDefined();
     expect(isSameOrRicherPromptTimeSidecar(existing!, base)).toBe(true);
@@ -506,62 +510,49 @@ describe('session-prompt-time-sidecar', () => {
     const transcriptPath = path.join(tmpDir, 'sess-order.jsonl');
     fs.writeFileSync(transcriptPath, 'x'.repeat(2048), 'utf8');
     const st = fs.statSync(transcriptPath);
-    const mk = (snapshotSize: number, leafUuid: string) => ({
-      fileIdentity: { dev: st.dev, ino: st.ino },
-      snapshotSize,
-      lastUpdated: '2026-12-10T00:00:00.000Z',
-      lastUserPromptAt: '2026-12-10T00:00:00.000Z',
-      leafUuid,
-      firstRecordOwner: { sessionId: 'sess-order', cwd: '/repo' },
-      prefixSha256: 'a'.repeat(64),
-    });
+    const mk = (snapshotSize: number, leafUuid: string) =>
+      makeSidecarPayload({
+        sessionId: 'sess-order',
+        dev: st.dev,
+        ino: st.ino,
+        snapshotSize,
+        leafUuid,
+        overrides: { prefixSha256: 'a'.repeat(64) },
+      });
     const older = mk(1024, 'old-leaf');
     const newer = mk(2048, 'new-leaf');
 
     // Gate the first write inside its serialized section, after its freshness
     // decision, so the second call's ordering is deterministic rather than
     // dependent on filesystem timing.
-    const reached: string[] = [];
-    let releaseFirst!: () => void;
-    const firstGate = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
-    setPromptTimeSidecarBeforeWriteHookForTest(async () => {
-      reached.push('write');
-      if (reached.length === 1) await firstGate;
-    });
+    const parked = parkSidecarWrite();
     try {
       const oldWrite = writeSessionPromptTimeSidecarIfFreshAsync(
         sidecarPath,
         transcriptPath,
         older,
       );
-      // Let the first call reach the gate before queueing the second.
-      while (reached.length === 0) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
+      await parked.waitUntilParked();
       const newWrite = writeSessionPromptTimeSidecarIfFreshAsync(
         sidecarPath,
         transcriptPath,
         newer,
       );
-      for (let i = 0; i < 20; i++) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
+      await parked.settleTurns();
       // Serialized: the newer write must not enter the write section while the
       // older one is still inside it.
-      expect(reached).toHaveLength(1);
+      expect(parked.reached).toHaveLength(1);
       expect(fs.existsSync(sidecarPath)).toBe(false);
 
-      releaseFirst();
+      parked.release();
       expect(await oldWrite).toBe('written');
       expect(await newWrite).toBe('written');
-      expect(reached).toHaveLength(2);
+      expect(parked.reached).toHaveLength(2);
       const final = await readSessionPromptTimeSidecarAsync(sidecarPath);
       expect(final?.snapshotSize).toBe(2048);
       expect(final?.leafUuid).toBe('new-leaf');
     } finally {
-      setPromptTimeSidecarBeforeWriteHookForTest(undefined);
+      parked.dispose();
     }
   });
 
@@ -570,55 +561,43 @@ describe('session-prompt-time-sidecar', () => {
     const transcriptPath = path.join(tmpDir, 'sess-reverse.jsonl');
     fs.writeFileSync(transcriptPath, 'x'.repeat(2048), 'utf8');
     const st = fs.statSync(transcriptPath);
-    const mk = (snapshotSize: number, leafUuid: string) => ({
-      fileIdentity: { dev: st.dev, ino: st.ino },
-      snapshotSize,
-      lastUpdated: '2026-12-10T00:00:00.000Z',
-      lastUserPromptAt: '2026-12-10T00:00:00.000Z',
-      leafUuid,
-      firstRecordOwner: { sessionId: 'sess-reverse', cwd: '/repo' },
-      prefixSha256: 'a'.repeat(64),
-    });
+    const mk = (snapshotSize: number, leafUuid: string) =>
+      makeSidecarPayload({
+        sessionId: 'sess-reverse',
+        dev: st.dev,
+        ino: st.ino,
+        snapshotSize,
+        leafUuid,
+        overrides: { prefixSha256: 'a'.repeat(64) },
+      });
     const newer = mk(2048, 'new-leaf');
     const older = mk(1024, 'old-leaf');
 
-    const reached: string[] = [];
-    let releaseFirst!: () => void;
-    const firstGate = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
-    setPromptTimeSidecarBeforeWriteHookForTest(async () => {
-      reached.push('write');
-      if (reached.length === 1) await firstGate;
-    });
+    const parked = parkSidecarWrite();
     try {
       const newWrite = writeSessionPromptTimeSidecarIfFreshAsync(
         sidecarPath,
         transcriptPath,
         newer,
       );
-      while (reached.length === 0) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
+      await parked.waitUntilParked();
       const oldWrite = writeSessionPromptTimeSidecarIfFreshAsync(
         sidecarPath,
         transcriptPath,
         older,
       );
-      for (let i = 0; i < 20; i++) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-      expect(reached).toHaveLength(1);
+      await parked.settleTurns();
+      expect(parked.reached).toHaveLength(1);
 
-      releaseFirst();
+      parked.release();
       expect(await newWrite).toBe('written');
       expect(await oldWrite).toBe('skipped');
-      expect(reached).toHaveLength(1);
+      expect(parked.reached).toHaveLength(1);
       const final = await readSessionPromptTimeSidecarAsync(sidecarPath);
       expect(final?.snapshotSize).toBe(2048);
       expect(final?.leafUuid).toBe('new-leaf');
     } finally {
-      setPromptTimeSidecarBeforeWriteHookForTest(undefined);
+      parked.dispose();
     }
   });
 
@@ -627,15 +606,14 @@ describe('session-prompt-time-sidecar', () => {
     const transcriptPath = path.join(tmpDir, 'sess-gone.jsonl');
     fs.writeFileSync(transcriptPath, 'x'.repeat(1024), 'utf8');
     const st = fs.statSync(transcriptPath);
-    const pending = {
-      fileIdentity: { dev: st.dev, ino: st.ino },
+    const pending = makeSidecarPayload({
+      sessionId: 'sess-gone',
+      dev: st.dev,
+      ino: st.ino,
       snapshotSize: 1024,
-      lastUpdated: '2026-12-10T00:00:00.000Z',
-      lastUserPromptAt: '2026-12-10T00:00:00.000Z',
       leafUuid: 'u1',
-      firstRecordOwner: { sessionId: 'sess-gone', cwd: '/repo' },
-      prefixSha256: 'a'.repeat(64),
-    };
+      overrides: { prefixSha256: 'a'.repeat(64) },
+    });
     fs.unlinkSync(transcriptPath);
 
     await expect(
@@ -666,68 +644,60 @@ describe('session-prompt-time-sidecar', () => {
     const transcriptPath = path.join(tmpDir, 'sess-shared.jsonl');
     fs.writeFileSync(transcriptPath, 'x'.repeat(2048), 'utf8');
     const st = fs.statSync(transcriptPath);
-    const mk = (snapshotSize: number, leafUuid: string) => ({
-      fileIdentity: { dev: st.dev, ino: st.ino },
-      snapshotSize,
-      lastUpdated: '2026-12-10T00:00:00.000Z',
-      lastUserPromptAt: '2026-12-10T00:00:00.000Z',
-      leafUuid,
-      firstRecordOwner: { sessionId: 'sess-shared', cwd: '/repo' },
-      prefixSha256: 'a'.repeat(64),
-    });
+    const mk = (snapshotSize: number, leafUuid: string) =>
+      makeSidecarPayload({
+        sessionId: 'sess-shared',
+        dev: st.dev,
+        ino: st.ino,
+        snapshotSize,
+        leafUuid,
+        overrides: { prefixSha256: 'a'.repeat(64) },
+      });
     const newer = mk(2048, 'writer-leaf');
     const older = mk(1024, 'reader-old-leaf');
 
-    const reached: string[] = [];
-    let releaseFirst!: () => void;
-    const firstGate = new Promise<void>((resolve) => {
-      releaseFirst = resolve;
-    });
-    setPromptTimeSidecarBeforeWriteHookForTest(async () => {
-      reached.push('write');
-      if (reached.length === 1) await firstGate;
-    });
+    const parked = parkSidecarWrite();
     try {
-      // Raw writer (ChatRecordingService path) starts first and parks inside
-      // the shared queue; the freshness-checked writer (reader path) arrives
-      // via a non-canonical path alias for the same file and must wait, then
-      // see the newer checkpoint on disk and skip.
-      const rawWrite = writeSessionPromptTimeSidecarAsync(
+      // Raw writer (fixture path) starts first and parks inside the shared
+      // queue; the freshness-checked writer (reader path) arrives via a
+      // non-canonical path alias for the same file and must wait, then see the
+      // newer checkpoint on disk and skip.
+      const rawWrite = writeSessionPromptTimeSidecarUncheckedForTesting(
         rawAliasSidecarPath,
         newer,
       );
-      while (reached.length === 0) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
+      await parked.waitUntilParked();
       const ifFreshWrite = writeSessionPromptTimeSidecarIfFreshAsync(
         ifFreshAliasSidecarPath,
         transcriptPath,
         older,
       );
-      for (let i = 0; i < 20; i++) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
-      expect(reached).toHaveLength(1);
+      await parked.settleTurns();
+      expect(parked.reached).toHaveLength(1);
       expect(fs.existsSync(sidecarPath)).toBe(false);
 
-      releaseFirst();
+      parked.release();
       expect(await rawWrite).toBe(true);
       expect(await ifFreshWrite).toBe('skipped');
-      expect(reached).toHaveLength(1);
+      expect(parked.reached).toHaveLength(1);
       const final = await readSessionPromptTimeSidecarAsync(sidecarPath);
       expect(final?.snapshotSize).toBe(2048);
       expect(final?.leafUuid).toBe('writer-leaf');
 
       // A failing write must not wedge subsequent writes on the same path.
+      parked.dispose();
       setPromptTimeSidecarBeforeWriteHookForTest(() => {
         throw new Error('simulated transient write error');
       });
       expect(
-        await writeSessionPromptTimeSidecarAsync(sidecarPath, mk(2048, 'err')),
+        await writeSessionPromptTimeSidecarUncheckedForTesting(
+          sidecarPath,
+          mk(2048, 'err'),
+        ),
       ).toBe(false);
       setPromptTimeSidecarBeforeWriteHookForTest(undefined);
       expect(
-        await writeSessionPromptTimeSidecarAsync(
+        await writeSessionPromptTimeSidecarUncheckedForTesting(
           sidecarPath,
           mk(2048, 'recovered-leaf'),
         ),
@@ -735,7 +705,7 @@ describe('session-prompt-time-sidecar', () => {
       const recovered = await readSessionPromptTimeSidecarAsync(sidecarPath);
       expect(recovered?.leafUuid).toBe('recovered-leaf');
     } finally {
-      setPromptTimeSidecarBeforeWriteHookForTest(undefined);
+      parked.dispose();
     }
   });
 
@@ -748,37 +718,24 @@ describe('session-prompt-time-sidecar', () => {
     fs.writeFileSync(transcriptB, 'y'.repeat(1024), 'utf8');
     const stA = fs.statSync(transcriptA);
     const stB = fs.statSync(transcriptB);
-    const mk = (sid: string, st: fs.Stats, leafUuid: string) => ({
-      fileIdentity: { dev: st.dev, ino: st.ino },
-      snapshotSize: st.size,
-      lastUpdated: '2026-12-10T00:00:00.000Z',
-      lastUserPromptAt: '2026-12-10T00:00:00.000Z',
-      leafUuid,
-      firstRecordOwner: { sessionId: sid, cwd: '/repo' },
-      prefixSha256: 'a'.repeat(64),
-    });
+    const mk = (sid: string, st: fs.Stats, leafUuid: string) =>
+      makeSidecarPayload({
+        sessionId: sid,
+        dev: st.dev,
+        ino: st.ino,
+        snapshotSize: st.size,
+        leafUuid,
+        overrides: { prefixSha256: 'a'.repeat(64) },
+      });
 
-    const reached: string[] = [];
-    let releaseA!: () => void;
-    const gateA = new Promise<void>((resolve) => {
-      releaseA = resolve;
-    });
-    setPromptTimeSidecarBeforeWriteHookForTest(async (p) => {
-      const resolved = path.resolve(p);
-      reached.push(resolved);
-      if (resolved === path.resolve(sidecarA)) {
-        await gateA;
-      }
-    });
+    const parked = parkSidecarWrite({ parkPath: sidecarA });
     try {
       const writeA = writeSessionPromptTimeSidecarIfFreshAsync(
         sidecarA,
         transcriptA,
         mk('sess-a', stA, 'leaf-a'),
       );
-      while (!reached.includes(path.resolve(sidecarA))) {
-        await new Promise((resolve) => setImmediate(resolve));
-      }
+      await parked.waitUntilParked(sidecarA);
 
       // While A is parked, both freshness-checked and raw writes on B must
       // reach the hook and complete without waiting for A.
@@ -794,12 +751,12 @@ describe('session-prompt-time-sidecar', () => {
         ),
       ]);
       expect(raceFresh).toBe('written');
-      expect(reached).toContain(path.resolve(sidecarB));
+      expect(parked.reached).toContain(path.resolve(sidecarB));
       expect(
         (await readSessionPromptTimeSidecarAsync(sidecarB))?.leafUuid,
       ).toBe('leaf-b-fresh');
 
-      const writeBRaw = writeSessionPromptTimeSidecarAsync(
+      const writeBRaw = writeSessionPromptTimeSidecarUncheckedForTesting(
         sidecarB,
         mk('sess-b', stB, 'leaf-b-raw'),
       );
@@ -814,14 +771,13 @@ describe('session-prompt-time-sidecar', () => {
         (await readSessionPromptTimeSidecarAsync(sidecarB))?.leafUuid,
       ).toBe('leaf-b-raw');
 
-      releaseA();
+      parked.release();
       expect(await writeA).toBe('written');
       expect(
         (await readSessionPromptTimeSidecarAsync(sidecarA))?.leafUuid,
       ).toBe('leaf-a');
     } finally {
-      releaseA?.();
-      setPromptTimeSidecarBeforeWriteHookForTest(undefined);
+      parked.dispose();
     }
   });
 
@@ -830,20 +786,15 @@ describe('session-prompt-time-sidecar', () => {
     const transcriptPath = path.join(tmpDir, 'sess-guards.jsonl');
     fs.writeFileSync(transcriptPath, 'x'.repeat(2048), 'utf8');
     const origStat = fs.statSync(transcriptPath);
-    const mk = (
-      dev: number,
-      ino: number,
-      snapshotSize: number,
-      leaf: string,
-    ) => ({
-      fileIdentity: { dev, ino },
-      snapshotSize,
-      lastUpdated: '2026-12-10T00:00:00.000Z',
-      lastUserPromptAt: '2026-12-10T00:00:00.000Z',
-      leafUuid: leaf,
-      firstRecordOwner: { sessionId: 'sess-guards', cwd: '/repo' },
-      prefixSha256: 'a'.repeat(64),
-    });
+    const mk = (dev: number, ino: number, snapshotSize: number, leaf: string) =>
+      makeSidecarPayload({
+        sessionId: 'sess-guards',
+        dev,
+        ino,
+        snapshotSize,
+        leafUuid: leaf,
+        overrides: { prefixSha256: 'a'.repeat(64) },
+      });
 
     // 1. Device mismatch skips without creating a sidecar.
     expect(
@@ -885,7 +836,7 @@ describe('session-prompt-time-sidecar', () => {
     //    rewriting a smaller valid snapshot (the currentStats.size >=
     //    existing.snapshotSize half of the recency predicate).
     expect(
-      await writeSessionPromptTimeSidecarAsync(
+      await writeSessionPromptTimeSidecarUncheckedForTesting(
         sidecarPath,
         mk(replacedStat.dev, replacedStat.ino, 2048, 'pre-truncate'),
       ),

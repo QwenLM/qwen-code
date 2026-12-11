@@ -583,10 +583,10 @@ export async function writeSessionPromptTimeSidecarIfFreshAsync(
   });
 }
 
-// Unconditional serialized writer for callers without a transcript path (e.g.
-// test fixtures). Production writers use writeSessionPromptTimeSidecarIfFreshAsync
-// so recency and transcript dev/ino/size are verified inside the same queue.
-export async function writeSessionPromptTimeSidecarAsync(
+// Fixture-only unconditional serialized writer. Production writers must use
+// writeSessionPromptTimeSidecarIfFreshAsync so recency and transcript
+// dev/ino/size are verified inside the same queue.
+export async function writeSessionPromptTimeSidecarUncheckedForTesting(
   filePath: string,
   data: Omit<SessionPromptTimeSidecar, 'version'>,
 ): Promise<boolean> {
