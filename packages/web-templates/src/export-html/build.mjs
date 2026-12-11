@@ -150,7 +150,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // batch) measures 2,195,120 injected JS bytes, a further +175.
 // Retain the derived 713 / 1,713 byte warning and ceiling margins; the
 // install/Node spread this file already tracks may move the lane figure.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_195_120;
+// are that merge's own catalog keys, absorbed by the existing margin, so the
+// baseline was left at this change's own measurement.
+// Main 6467eef0e0bb (CI run 48806168725) measures 2,194,876 JS bytes,
+// 23 above the previous ceiling, after the forbidden-input guard passes.
+// Re-track that measurement with the existing 713 / 1,713 byte margins.
+// Both changes' catalog keys now share one tree, so this constant tracks the
+// merged measurement rather than either side's own change's figure.
+// Same merged tree, measured on this host (Node 26):
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_089;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two

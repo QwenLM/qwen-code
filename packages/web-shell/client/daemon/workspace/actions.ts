@@ -4,10 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import {
-  sanitizeInputHistoryItem,
-  type InputHistoryItem,
-} from '@qwen-code/qwen-code-core/utils/input-history.js';
+import { sanitizeInputHistoryItem } from '@qwen-code/qwen-code-core/utils/input-history.js';
+import type { InputHistoryItem } from '../../utils/inputHistoryTypes.js';
 import {
   EXTENSION_ARCHIVE_UPLOAD_TIMEOUT_MS,
   DaemonClient,
@@ -769,6 +767,14 @@ export function createDaemonWorkspaceActions({
       return withActionTimeout(
         client.setWorkspaceSetting(scope, key, value, options),
         'Set setting timed out',
+      );
+    },
+
+    async unsetWorkspaceSetting(scope: 'workspace' | 'user', key: string) {
+      const client = requireClient(getClient, 'Reset setting failed');
+      return withActionTimeout(
+        client.unsetWorkspaceSetting(scope, key),
+        'Reset setting timed out',
       );
     },
 
