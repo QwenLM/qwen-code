@@ -1407,6 +1407,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.charts.tokensIn': 'الإدخال',
   'daemon.charts.tokensOut': 'الإخراج',
   'daemon.charts.peak': 'الذروة',
+  'daemon.charts.syncBarLabel': 'الخط الزمني المتزامن',
+  'daemon.charts.syncLive': 'مباشر',
+  'daemon.charts.syncComparing': 'مقارنة',
+  'daemon.charts.syncPinned': 'مثبّت',
+  'daemon.charts.syncHint': 'مرّر أو انقر على أي مخطط لمحاذاة الخطوط الزمنية',
+  'daemon.charts.syncClear': 'مسح',
   'daemon.charts.concurrency.help':
     'الحمل الحي عند كل عينة: الموجهات الجارية الآن، الموجهات في قائمة الانتظار (مقبولة ولم تُرسَل بعد)، والجلسات النشطة. ارتفاع الطابور فوق النشط يشير إلى ضغط خلفي.',
   'daemon.charts.requests.help':

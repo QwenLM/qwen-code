@@ -623,4 +623,108 @@ describe('migration write-back via updateSettingsFilePreservingFormat', () => {
     expect(content).not.toContain('"b"');
     expect(content).not.toContain('"c"');
   });
+
+  it('prunes empty parent objects when unsetting nested keys while keeping siblings', () => {
+    const original = `{
+  "serve": {
+    "maxSessions": 10
+  },
+  "general": {
+    "checkpointing": {
+      "enabled": true
+    }
+  },
+  "ui": {
+    "theme": "dark",
+    "hideTips": true
+  }
+}`;
+    fs.writeFileSync(testFilePath, original, 'utf-8');
+
+    expect(
+      updateSettingsFilePreservingFormat(testFilePath, {
+        serve: { maxSessions: undefined },
+      }),
+    ).toBe(true);
+    expect(JSON.parse(fs.readFileSync(testFilePath, 'utf-8'))).toEqual({
+      general: { checkpointing: { enabled: true } },
+      ui: { theme: 'dark', hideTips: true },
+    });
+
+    expect(
+      updateSettingsFilePreservingFormat(testFilePath, {
+        general: { checkpointing: { enabled: undefined } },
+      }),
+    ).toBe(true);
+    expect(JSON.parse(fs.readFileSync(testFilePath, 'utf-8'))).toEqual({
+      ui: { theme: 'dark', hideTips: true },
+    });
+
+    expect(
+      updateSettingsFilePreservingFormat(testFilePath, {
+        ui: { hideTips: undefined },
+      }),
+    ).toBe(true);
+    expect(JSON.parse(fs.readFileSync(testFilePath, 'utf-8'))).toEqual({
+      ui: { theme: 'dark' },
+    });
+  });
+
+  it('preserves explicit empty objects and skips absent or nonexistent pure-deletion updates', () => {
+    const missingFile = path.join(tempDir, 'nonexistent-settings.json');
+    expect(
+      updateSettingsFilePreservingFormat(missingFile, {
+        serve: { maxSessions: undefined },
+      }),
+    ).toBe(true);
+    expect(fs.existsSync(missingFile)).toBe(false);
+
+    fs.writeFileSync(
+      testFilePath,
+      '{\n  "ui": {\n    "theme": "dark"\n  }\n}',
+      'utf-8',
+    );
+    expect(
+      updateSettingsFilePreservingFormat(testFilePath, {
+        serve: { maxSessions: undefined },
+      }),
+    ).toBe(true);
+    expect(JSON.parse(fs.readFileSync(testFilePath, 'utf-8'))).toEqual({
+      ui: { theme: 'dark' },
+    });
+
+    expect(
+      updateSettingsFilePreservingFormat(testFilePath, {
+        mcpServers: {},
+      }),
+    ).toBe(true);
+    expect(JSON.parse(fs.readFileSync(testFilePath, 'utf-8'))).toEqual({
+      ui: { theme: 'dark' },
+      mcpServers: {},
+    });
+
+    // A no-op delete of an absent child under an explicit empty object leaves
+    // the explicit empty object untouched and avoids rewriting the file.
+    fs.writeFileSync(
+      testFilePath,
+      '{\n  "ui": {},\n  "general": {\n    "checkpointing": {}\n  }\n}',
+      'utf-8',
+    );
+    const statBefore = fs.statSync(testFilePath);
+    expect(
+      updateSettingsFilePreservingFormat(testFilePath, {
+        ui: { theme: undefined },
+      }),
+    ).toBe(true);
+    expect(
+      updateSettingsFilePreservingFormat(testFilePath, {
+        general: { checkpointing: { enabled: undefined } },
+      }),
+    ).toBe(true);
+    expect(JSON.parse(fs.readFileSync(testFilePath, 'utf-8'))).toEqual({
+      ui: {},
+      general: { checkpointing: {} },
+    });
+    expect(fs.statSync(testFilePath).mtimeMs).toBe(statBefore.mtimeMs);
+  });
 });
