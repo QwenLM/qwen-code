@@ -143,6 +143,11 @@ public class JdbcManagedSessionStore
         lifecycleAuthorization.authorizeOrdinary(tenantId, sessionId, writerToken, request);
     }
 
+    public void authorizeOrdinaryReadOnly(String tenantId, String sessionId, String writerToken,
+            ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
+        lifecycleAuthorization.authorizeOrdinaryReadOnly(tenantId, sessionId, writerToken, request);
+    }
+
     @Transactional
     public String authorizeOrdinaryStatus(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
@@ -158,7 +163,6 @@ public class JdbcManagedSessionStore
         return storeRows.creatorActor(tenantId, sessionId);
     }
 
-    @Transactional
     public Map<String, Object> approvalSelection(String tenantId, String sessionId, String writerToken,
             ManagedSessionStoreModels.AuthorizeLifecycleRequest request) {
         return lifecycleAuthorization.approvalSelection(tenantId, sessionId, writerToken, request);
