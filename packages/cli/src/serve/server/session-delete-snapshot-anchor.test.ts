@@ -36,6 +36,7 @@ const cleanupControl = vi.hoisted(() => ({
   assumeOwnership: false,
   bareCleanup: false,
   inspectAfterCleanup: undefined as (() => void) | undefined,
+  ownershipOk: undefined as boolean | undefined,
   observedOwnership: undefined as
     | { assumeOwnership: boolean; originalCwd: string }
     | undefined,
@@ -105,9 +106,11 @@ vi.mock('./worktree-orphan-cleanup.js', async (importOriginal) => {
         assumeOwnership: cleanupControl.assumeOwnership,
         originalCwd: args[0].sidecar.originalCwd,
       };
-      return cleanupControl.assumeOwnership
+      const verdict = cleanupControl.assumeOwnership
         ? { ok: true as const }
-        : actual.verifyWorktreeCleanupOwnership(...args);
+        : await actual.verifyWorktreeCleanupOwnership(...args);
+      cleanupControl.ownershipOk = verdict.ok;
+      return verdict;
     },
   };
 });
@@ -204,6 +207,7 @@ describe('deleteDaemonSessions detached snapshot anchor lifecycle', () => {
     cleanupControl.assumeOwnership = false;
     cleanupControl.bareCleanup = false;
     cleanupControl.inspectAfterCleanup = undefined;
+    cleanupControl.ownershipOk = undefined;
     cleanupControl.observedOwnership = undefined;
     vi.restoreAllMocks();
     vi.mocked(unanchorDetachedSnapshotCommit).mockReset();
@@ -268,6 +272,64 @@ describe('deleteDaemonSessions detached snapshot anchor lifecycle', () => {
     expect(snapshots).toHaveLength(1);
   });
 
+  it('preserves an archived rescue pair and its real ref when cleanup throws after capture', async () => {
+    root = fs.mkdtempSync(
+      path.join(os.tmpdir(), 'qwen-session-delete-anchor-'),
+    );
+    coordinator = new SessionArchiveCoordinator();
+    const target = makeRetentionRepo(root, 'primary');
+    configureRetention(target, 1);
+    fs.writeFileSync(path.join(target.repo, 'orphaned-base.txt'), 'orphan\n');
+    git(target.repo, target.home, 'add', '.');
+    git(target.repo, target.home, 'commit', '-qm', 'orphan', '--no-verify');
+    target.head = git(target.repo, target.home, 'rev-parse', 'HEAD');
+    const session = await makeRetainedSession(target, {
+      slug: 'archived-capture',
+      dirty: true,
+      archiveState: 'archived',
+    });
+    git(target.repo, target.home, 'reset', '--hard', 'HEAD~1');
+    cleanupControl.throwAfterCleanup = true;
+    const actual = await vi.importActual<
+      typeof import('@qwen-code/qwen-code-core/services/worktree-snapshot-service.js')
+    >('@qwen-code/qwen-code-core/services/worktree-snapshot-service.js');
+    vi.mocked(unanchorDetachedSnapshotCommit).mockImplementation(
+      actual.unanchorDetachedSnapshotCommit,
+    );
+
+    const archiveDir = path.dirname(session.sidecarPath);
+    expect(path.basename(archiveDir)).toBe('archive');
+    const result = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
+      deleteDaemonSessions({
+        sessionIds: [session.id],
+        service: createWorkspaceRuntimeSessionService(target.runtime),
+        bridge: {
+          closeSession: async () => {},
+          deleteSessionAttachments: async () => {},
+        },
+        coordinator,
+        runtimeWorkspaceCwd: target.repo,
+      }),
+    );
+
+    expect(result.removed).toEqual([session.id]);
+    const ref = `refs/qwen-worktree-snapshots/${session.id}`;
+    expect(git(target.repo, target.home, 'rev-parse', '--verify', ref)).toBe(
+      target.head,
+    );
+    expect(unanchorDetachedSnapshotCommit).not.toHaveBeenCalled();
+    expect(
+      fs
+        .readdirSync(archiveDir)
+        .filter(
+          (entry) =>
+            entry.startsWith(`${session.id}.`) &&
+            entry.includes('.worktree-snapshot.'),
+        ),
+    ).toHaveLength(2);
+    expect(cleanupControl.ownershipOk).toBe(true);
+  });
+
   it('refuses to remove an anchor from a different repository when runtime cwd is omitted', async () => {
     root = fs.mkdtempSync(
       path.join(os.tmpdir(), 'qwen-session-delete-anchor-'),
@@ -314,7 +376,7 @@ describe('deleteDaemonSessions detached snapshot anchor lifecycle', () => {
     expect(unanchorDetachedSnapshotCommit).not.toHaveBeenCalled();
   });
 
-  it('allows unanchoring a clean session without a rescue snapshot in the owning repository when runtime cwd is omitted', async () => {
+  it('withholds unanchoring for a clean session when runtime cwd is omitted', async () => {
     root = fs.mkdtempSync(
       path.join(os.tmpdir(), 'qwen-session-delete-anchor-'),
     );
@@ -341,14 +403,10 @@ describe('deleteDaemonSessions detached snapshot anchor lifecycle', () => {
     );
 
     expect(result.removed).toEqual([session.id]);
-    expect(unanchorDetachedSnapshotCommit).toHaveBeenCalledOnce();
-    expect(unanchorDetachedSnapshotCommit).toHaveBeenCalledWith(
-      target.repo,
-      session.id,
-    );
+    expect(unanchorDetachedSnapshotCommit).not.toHaveBeenCalled();
   });
 
-  it('allows unanchoring a sibling linked worktree of the same repository', async () => {
+  it('withholds unanchoring for a linked worktree when runtime cwd is omitted', async () => {
     root = fs.mkdtempSync(
       path.join(os.tmpdir(), 'qwen-session-delete-anchor-'),
     );
@@ -401,13 +459,10 @@ describe('deleteDaemonSessions detached snapshot anchor lifecycle', () => {
     );
 
     expect(result.removed).toEqual([session.id]);
-    expect(unanchorDetachedSnapshotCommit).toHaveBeenCalledWith(
-      linked,
-      session.id,
+    expect(unanchorDetachedSnapshotCommit).not.toHaveBeenCalled();
+    expect(git(linked, target.home, 'rev-parse', '--verify', ref)).toBe(
+      target.head,
     );
-    expect(() =>
-      git(linked, target.home, 'rev-parse', '--verify', ref),
-    ).toThrow();
   });
 
   it('unanchors through the explicit runtime cwd production path without another root probe', async () => {
@@ -455,7 +510,77 @@ describe('deleteDaemonSessions detached snapshot anchor lifecycle', () => {
     expect(mainWorktreeSpy).not.toHaveBeenCalled();
   });
 
-  it('retains a foreign anchor when no-runtime identity probes are unavailable', async () => {
+  it.each([
+    { kind: 'file', description: 'a non-stem metadata filename' },
+    { kind: 'directory', description: 'a snapshot-shaped directory' },
+  ])(
+    'ignores $description when releasing a consumerless ref',
+    async ({ kind }) => {
+      root = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'qwen-session-delete-anchor-'),
+      );
+      coordinator = new SessionArchiveCoordinator();
+      const target = makeRetentionRepo(root, 'primary');
+      const session = await makeRetainedSession(target, {
+        slug: `snapshot-membership-${kind}`,
+        dirty: false,
+      });
+      cleanupControl.bareCleanup = true;
+      const archiveDir = path.dirname(session.sidecarPath);
+      const artifact = path.join(
+        archiveDir,
+        kind === 'file'
+          ? `${session.id}.notes.worktree-snapshot.json`
+          : `${session.id}.1.1.worktree-snapshot.tar.gz`,
+      );
+      if (kind === 'file') {
+        fs.writeFileSync(artifact, '{}\n');
+      } else {
+        fs.mkdirSync(artifact);
+      }
+      const ref = `refs/qwen-worktree-snapshots/${session.id}`;
+      git(target.repo, target.home, 'update-ref', ref, target.head);
+      const actual = await vi.importActual<
+        typeof import('@qwen-code/qwen-code-core/services/worktree-snapshot-service.js')
+      >('@qwen-code/qwen-code-core/services/worktree-snapshot-service.js');
+      vi.mocked(unanchorDetachedSnapshotCommit).mockImplementation(
+        actual.unanchorDetachedSnapshotCommit,
+      );
+
+      const service = createWorkspaceRuntimeSessionService(target.runtime);
+      const result = await runWithWorkspaceRuntimeStorage(target.runtime, () =>
+        deleteDaemonSessions({
+          sessionIds: [session.id],
+          service,
+          bridge: {
+            closeSession: async () => {},
+            deleteSessionAttachments: async () => {},
+          },
+          coordinator,
+          runtimeWorkspaceCwd: target.repo,
+        }),
+      );
+
+      expect(result.removed).toEqual([session.id]);
+      expect(cleanupControl.ownershipOk).toBe(true);
+      expect(fs.existsSync(artifact)).toBe(true);
+      expect(unanchorDetachedSnapshotCommit).toHaveBeenCalledWith(
+        target.repo,
+        session.id,
+      );
+      expect(
+        git(
+          target.repo,
+          target.home,
+          'for-each-ref',
+          '--format=%(refname)',
+          ref,
+        ),
+      ).toBe('');
+    },
+  );
+
+  it('withholds foreign anchors in bare repositories when runtime cwd is omitted', async () => {
     root = fs.mkdtempSync(
       path.join(os.tmpdir(), 'qwen-session-delete-anchor-'),
     );
@@ -488,10 +613,10 @@ describe('deleteDaemonSessions detached snapshot anchor lifecycle', () => {
         other.git.getMainWorktreePath(),
       ]),
     ).toEqual([owning.repo, other.repo]);
-    vi.spyOn(
+    const mainWorktreeSpy = vi.spyOn(
       GitWorktreeService.prototype,
       'getMainWorktreePath',
-    ).mockResolvedValue(null);
+    );
     const ref = `refs/qwen-worktree-snapshots/${session.id}`;
     git(other.repo, owning.home, 'update-ref', ref, other.head);
     cleanupControl.assumeOwnership = true;
@@ -520,6 +645,7 @@ describe('deleteDaemonSessions detached snapshot anchor lifecycle', () => {
       assumeOwnership: true,
       originalCwd: other.repo,
     });
+    expect(mainWorktreeSpy).not.toHaveBeenCalled();
     expect(unanchorDetachedSnapshotCommit).not.toHaveBeenCalled();
     expect(git(other.repo, owning.home, 'rev-parse', '--verify', ref)).toBe(
       other.head,
@@ -638,6 +764,7 @@ describe('deleteDaemonSessions detached snapshot anchor lifecycle', () => {
           deleteSessionAttachments: async () => {},
         },
         coordinator,
+        runtimeWorkspaceCwd: target.repo,
       }),
     );
 
@@ -646,6 +773,7 @@ describe('deleteDaemonSessions detached snapshot anchor lifecycle', () => {
       assumeOwnership: false,
       originalCwd: target.repo,
     });
+    expect(cleanupControl.ownershipOk).toBe(false);
     expect(
       fs
         .readdirSync(archiveDir)

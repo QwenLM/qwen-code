@@ -405,6 +405,7 @@ describe('shared daemon worktree retention scheduler and snapshot lifecycle', ()
           deleteSessionAttachments: async () => {},
         },
         coordinator,
+        runtimeWorkspaceCwd: target.repo,
       }),
     );
     expect(deleted.removed).toEqual([old.id]);

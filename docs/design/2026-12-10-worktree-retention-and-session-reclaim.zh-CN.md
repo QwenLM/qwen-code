@@ -201,14 +201,15 @@
    目录；其他空目录漂移、额外文件、非普通文件及保护路径大小写变体仍然
    fail-closed。新创建的 detached restore 作为正对照仍须校验通过。
 3. **删除与锚点：** 会话记录删除与 worktree 清理之后，仅当 active/archive
-   目录还留有匹配的快照文件，或扫描无法证明文件已全部消失时，才保留
-   detached 锚点。即使 ownership 被拒绝，记录删除也会移除可删的快照文件；
-   该拒绝本身不能让已无消费者的 ref 永久钉住 Git 对象树。真实抢救快照或
-   无法读取的快照目录仍须保留对应锚点。未显式提供运行工作区 cwd 时，比较
-   双方的 `getMainWorktreePath()` 结果，两个主工作区根都必须解析且相同；
-   linked-worktree 根或裸仓库的 checkout-top 空值不能证明共同仓库身份。显式
-   运行 cwd 沿用现有已认证的 ownership 路径撤锚，不再探测仓库根。未知或不同
-   的仓库身份仍然 fail-closed；已拥有、干净且没有幸存快照的删除可以撤锚。
+   目录还留有 core 解析器认可的普通快照文件，或扫描无法证明文件已全部
+   消失时，才保留 detached 锚点。即使 ownership 被拒绝，记录删除也会移除
+   可删的快照文件；该拒绝本身不能让已无消费者的 ref 永久钉住 Git 对象树。
+   真实抢救快照或无法读取的快照目录仍须保留对应锚点。cleanup-plan 分支仅由
+   显式 runtime 提供工作区上下文，沿用原有 preclassification containment
+   对 `originalCwd` 的约束后撤锚。省略 runtime 时，该分支不从 sidecar 坐标演绎
+   仓库身份，也不撤锚，不引入第二套仓库身份规则。已拥有、干净且显式提供 runtime
+   的会话仍可释放锚点。缺失或损坏 sidecar 的快速 fallback 保持既有行为，不在此
+   泛化宣称已修复。
 4. **调度器与索引契约：** 同步注册突发仍须合并，发现过程中新增的工作区须在
    新鲜发现轮中清扫，不能先用不含它的旧 scopes 执行；全部注册禁用后清空 scope
    日志签名，重新启用时只新增一次观测。即使归档目录尚不存在，也必须继续使用
@@ -226,11 +227,28 @@
    文件仍依赖的锚点。真实归档会话、orphan base 和清理生成的快照对证实：
    ownership 拒绝且两份快照文件均被删除后，应释放锚点。另一条真实抓包在
    锚定之后注入异常，证明幸存文件仍使 ref 保留。独立目录读取故障注入证明：
-   快照状态未知不能作为撤锚依据。真实 linked-worktree 兄弟目录可通过共同
-   主工作区身份校验；不同仓库和无法确认的仓库身份仍拒绝撤锚。显式运行 cwd
-   也断言撤锚实际发生，并在清理之后没有额外仓库根探测。两个重点套件通过
-   **178/178**，其中锚点生命周期为 **8/8**，调度器另为 **7/7**。GC 与逐字恢复
+   快照状态未知不能作为撤锚依据。后续范围复核删除了省略 runtime 的可选仓库
+   探测分支：缺失 runtime 时不能授权 cleanup-plan 撤锚，即使 linked-worktree 坐标
+   看似同仓也保守保留。显式运行 cwd 沿用原有 preclassification containment，
+   仍断言真实撤锚及清理完成后没有额外根探测。首个加固 head（`94a2c415`）的两个
+   重点套件通过 **178/178**，其中锚点生命周期为 **8/8**，调度器另为 **7/7**。
+   GC 与逐字恢复
    断言均保留，最终显式删除还要求第二次抢救快照对与 ref 同时消失。旧的
    ownership 失败即保留分支在两条真实文件场景中都失败；六组定向回退也全部被
    杀死。目录故障明确属于测试注入，不混称为无 mock 的 daemon 验证。此前披露的
    legacy fallback 与非 Linux 平台仍不泛化宣称已经修复或验证。
+7. **评审第二轮的快照归属与调用边界统一：** 存活快照扫描改用 core 的
+   `isWorktreeSnapshotFileForSessionSync`，CLI 与修剪共享同一文件名解析和普通
+   文件判定。名为 `<sessionId>.notes.worktree-snapshot.json` 的普通文件以及形状像
+   快照归档的目录仍留在磁盘，却不能钉住无消费者 ref。core 的定向用例核实精确
+   会话匹配、错误 stem、缺失文件、目录及非 ENOENT 错误传播。真实 archived 抓包在
+   `chats/archive` 生成快照对，抓包后失败的注入同时保留该文件对与实际 orphan ref，
+   而不是只验证 unanchor spy 未被调用。真实 ownership 拒绝的用例现在断言所有权判定
+   本身确实为 false，而不只检查 mock 收到的坐标。原先省略 runtime 的仓库探测分支
+   已删除，不再形成另一套身份规则；cleanup-plan 在缺失 runtime 时不撤锚，两个真实
+   daemon 调用入口的显式 runtime 则保持原有 containment。此前披露的 sidecar 缺失或
+   损坏快速路径仍是独立的 legacy 边界，不冒充本修订已覆盖该路径。CLI 重点
+   套件通过 **188/188**（170 条 session-archive、11 条锚点生命周期及 7 条调度器），
+   两个完整 core 快照套件共通过 **105/105**。真实 production daemon 在激进 GC 后逐字恢复，在 archived 快照对删除后释放 orphan 锚点，并在误导性命名文件和目录形状仍留在磁盘时释放 owned-clean ref。删除 archived 目录扫描、恢复前缀后缀
+   匹配、去掉显式 runtime 要求，均产生预期的真实断言失败。完整构建、bundle 以及
+   含 integration 的根类型检查均通过。

@@ -6,10 +6,7 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import {
-  WORKTREE_SNAPSHOT_ARCHIVE_SUFFIX,
-  WORKTREE_SNAPSHOT_META_SUFFIX,
-} from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
+import { isWorktreeSnapshotFileForSessionSync } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
 import {
   readCronTasks,
   SessionIdCaseConflictError,
@@ -22,7 +19,7 @@ import {
   type SessionLocation,
 } from '@qwen-code/qwen-code-core';
 import { unanchorDetachedSnapshotCommit } from '@qwen-code/qwen-code-core/services/worktree-snapshot-service.js';
-import { GitWorktreeService } from '@qwen-code/qwen-code-core/services/gitWorktreeService.js';
+
 import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import {
   SessionArchivedError,
@@ -719,36 +716,24 @@ export async function deleteDaemonSessions(params: {
           try {
             return fs
               .readdirSync(directory)
-              .some(
-                (entry) =>
-                  entry.startsWith(`${sessionId}.`) &&
-                  (entry.endsWith(WORKTREE_SNAPSHOT_ARCHIVE_SUFFIX) ||
-                    entry.endsWith(WORKTREE_SNAPSHOT_META_SUFFIX)),
+              .some((entry) =>
+                isWorktreeSnapshotFileForSessionSync(
+                  path.join(directory, entry),
+                  sessionId,
+                ),
               );
           } catch (error) {
             return (error as NodeJS.ErrnoException).code !== 'ENOENT';
           }
         });
-        if (!keepAnchor) {
-          const originalCwd = cleanupPlan.sidecar.originalCwd;
-          const anchorRepo = runtimeWorkspaceCwd
-            ? originalCwd
-            : await (async () => {
-                const [workspaceRepo, originalRepo] = await Promise.all([
-                  new GitWorktreeService(
-                    await service.getProjectRoot?.(),
-                  ).getMainWorktreePath(),
-                  new GitWorktreeService(originalCwd).getMainWorktreePath(),
-                ]);
-                return workspaceRepo !== null &&
-                  originalRepo !== null &&
-                  workspaceRepo === originalRepo
-                  ? originalCwd
-                  : undefined;
-              })();
-          if (anchorRepo) {
-            await unanchorDetachedSnapshotCommit(anchorRepo, sessionId);
-          }
+        // The explicit runtime has already constrained originalCwd during
+        // preclassification. An omitted runtime cannot authorize deleting
+        // refs from the repository reported by a persisted sidecar.
+        if (!keepAnchor && runtimeWorkspaceCwd) {
+          await unanchorDetachedSnapshotCommit(
+            cleanupPlan.sidecar.originalCwd,
+            sessionId,
+          );
         }
       }
       return result;

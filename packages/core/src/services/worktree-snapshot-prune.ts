@@ -42,6 +42,21 @@ function parseSnapshotEntryName(
   };
 }
 
+/** Return whether a path is a prune-recognized snapshot member of a session. */
+export function isWorktreeSnapshotFileForSessionSync(
+  filePath: string,
+  sessionId: string,
+): boolean {
+  if (!sessionId) return false;
+  const parsed = parseSnapshotEntryName(path.basename(filePath));
+  if (parsed?.sessionId !== sessionId) return false;
+  // Missing files do not need anchors; any other read failure propagates so
+  // callers cannot mistake an unreadable path for empty snapshot storage.
+  return (
+    fsSync.lstatSync(filePath, { throwIfNoEntry: false })?.isFile() ?? false
+  );
+}
+
 /**
  * Synchronously removes any `.worktree-snapshot.{tar.gz,json}` files belonging
  * to `sessionId` inside `chatsDir` (best-effort; ignores missing directories

@@ -60,6 +60,7 @@ import {
   unanchorDetachedSnapshotCommit,
   verifyRestoredWorktreeSnapshot,
 } from './worktree-snapshot-service.js';
+import { isWorktreeSnapshotFileForSessionSync } from './worktree-snapshot-prune.js';
 
 function git(cwd: string, ...args: string[]): string {
   return execFileSync('git', args, {
@@ -107,6 +108,67 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
     });
     return members;
   }
+
+  it('attributes only parsed regular files to the requested session', async () => {
+    const sessionId = 'sess-owner';
+    const metaPath = path.join(
+      root,
+      `${sessionId}.123.9.worktree-snapshot.json`,
+    );
+    expect(isWorktreeSnapshotFileForSessionSync(metaPath, sessionId)).toBe(
+      false,
+    );
+    await fs.writeFile(metaPath, '{}\n');
+    expect(isWorktreeSnapshotFileForSessionSync(metaPath, sessionId)).toBe(
+      true,
+    );
+    expect(
+      isWorktreeSnapshotFileForSessionSync(metaPath, 'other-session'),
+    ).toBe(false);
+
+    const otherPath = path.join(
+      root,
+      'other-session.123.9.worktree-snapshot.json',
+    );
+    await fs.writeFile(otherPath, '{}\n');
+    expect(isWorktreeSnapshotFileForSessionSync(otherPath, sessionId)).toBe(
+      false,
+    );
+    const prefixSiblingPath = path.join(
+      root,
+      `${sessionId}-other.123.9.worktree-snapshot.json`,
+    );
+    await fs.writeFile(prefixSiblingPath, '{}\n');
+    expect(
+      isWorktreeSnapshotFileForSessionSync(prefixSiblingPath, sessionId),
+    ).toBe(false);
+    const notePath = path.join(
+      root,
+      `${sessionId}.notes.worktree-snapshot.json`,
+    );
+    await fs.writeFile(notePath, '{}\n');
+    expect(isWorktreeSnapshotFileForSessionSync(notePath, sessionId)).toBe(
+      false,
+    );
+
+    const directoryPath = path.join(
+      root,
+      `${sessionId}.456.9.worktree-snapshot.tar.gz`,
+    );
+    await fs.mkdir(directoryPath);
+    expect(isWorktreeSnapshotFileForSessionSync(directoryPath, sessionId)).toBe(
+      false,
+    );
+
+    const parentFile = path.join(root, 'not-a-directory');
+    await fs.writeFile(parentFile, 'x');
+    expect(() =>
+      isWorktreeSnapshotFileForSessionSync(
+        path.join(parentFile, `${sessionId}.1.1.worktree-snapshot.json`),
+        sessionId,
+      ),
+    ).toThrow(/ENOTDIR/);
+  });
 
   it('captures a clean checkout as a tiny v3 root-only archive that verifies and restores', async () => {
     const head = git(repo, 'rev-parse', 'HEAD');

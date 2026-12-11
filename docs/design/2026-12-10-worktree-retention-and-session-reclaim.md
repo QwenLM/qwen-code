@@ -206,19 +206,19 @@ snapshot formats:
    and protected case variants still fail closed. A fresh detached restore
    remains a positive control.
 3. **Deletion and anchors:** After the session record removal and cleanup,
-   retain a detached anchor only while a matching active/archive snapshot
-   artifact still exists or the scan cannot establish that all artifacts are
-   gone. The delete operation removes available snapshot files even when
+   retain a detached anchor only while a core-parsed regular active/archive
+   snapshot file still exists or the scan cannot establish that all artifacts
+   are gone. The delete operation removes available snapshot files even when
    ownership is rejected; that rejection alone must not pin an otherwise
    orphaned ref forever. A real rescue pair or an unreadable snapshot directory
-   still preserves its anchor. Without an explicit runtime workspace cwd,
-   compare both `getMainWorktreePath()` results before unanchoring. Both primary
-   repository paths must resolve and agree; linked-worktree roots or bare
-   checkout-top probes are not repository identity. An explicit runtime cwd
-   continues through its existing ownership-attested path without another
-   repository-root probe. Unknown or differing repository identity remains
-   fail-closed, while an owned clean deletion with no surviving snapshot can
-   release its anchor.
+   still preserves its anchor. On the cleanup-plan path, only the explicit
+   runtime supplies the workspace context whose existing preclassification
+   already bounds `originalCwd` and permits unanchoring. If runtime is omitted,
+   this branch does not infer repository identity from sidecar coordinates and
+   does not un-anchor; it does not add a second repository-identity rule. An
+   owned clean deletion with a supplied runtime can still release its anchor.
+   The absent/corrupt-sidecar fast paths retain their prior behavior and are
+   not broadly declared fixed here.
 4. **Scheduler and indexing contracts:** Keep registration bursts coalesced,
    discover a workspace registered mid-discovery in a fresh pass without first
    sweeping it against stale scopes, and clear the scope-log signature while all
@@ -244,14 +244,38 @@ snapshot formats:
    the anchor. A second real-capture case throws after anchoring and confirms
    that the surviving artifact still preserves its ref. A separate
    directory-read fault confirms that unknown snapshot state cannot justify
-   unanchoring. A genuine linked-worktree sibling is accepted by main-worktree
-   identity comparison; different repositories and unavailable identity probes
-   remain fail-closed. Explicit runtime cwd has its own actual-unanchor assertion
-   with post-cleanup probe checks. The two focused suites pass 178/178, including
-   the eight anchor lifecycle cases; all seven scheduler cases also pass.
+   unanchoring. The optional runtime-less repository-probe branch was later
+   removed; missing runtime now conservatively withholds a cleanup-plan
+   unanchor. Explicit runtime cwd still has its actual-unanchor assertion with
+   post-cleanup probe checks, using its original preclassification containment.
+   At the first hardening head (`94a2c415`), the two focused suites passed
+   178/178, including the eight anchor lifecycle cases; all seven scheduler
+   cases also passed.
    Its GC and byte-level restore assertions remain intact, while final explicit
    deletion now requires the second rescue pair and ref to disappear together.
    The old keep-on-ownership-failure branch fails both real-file scenarios.
    All six targeted reversions of this correction are also killed. The file-read fault is explicitly test injection, not
    a claim of mock-free daemon verification. Previously disclosed legacy
    fallback paths and non-Linux platforms are not broadly declared fixed.
+7. **Review-round consolidation of snapshot attribution and caller scope:** The
+   surviving-artifact scan now uses core `isWorktreeSnapshotFileForSessionSync`,
+   so CLI and pruning share the same basename parsing and regular-file checks.
+   A misleading `<sessionId>.notes.worktree-snapshot.json` regular file and a
+   directory named like a snapshot archive remain on disk but cannot pin a
+   consumerless ref. Core's focused fixture checks exact session matches,
+   malformed stems, missing files, directories, and non-ENOENT error propagation.
+   A real archived capture creates its pair under `chats/archive`; the injected
+   post-capture failure then preserves both that pair and the real orphan ref,
+   rather than only an unanchor spy. The genuine ownership-rejection check now
+   observes that the ownership verdict is actually false, not just the mocked
+   coordinates. The optional repository-probe code is gone instead of becoming
+   a competing identity rule. Omitted runtime cannot authorize a cleanup-plan
+   unanchor; the shipped explicit-runtime callers retain their existing
+   preclassification containment checks. Previously disclosed fast paths for
+   absent or corrupt sidecars remain a distinct legacy concern, not a false
+   guarantee covered by this revision. Targeted CLI suites pass **188/188**
+   (170 session-archive tests, 11 anchor-lifecycle tests and seven scheduler
+   tests), while the two full core snapshot suites pass **105/105**. The real production daemon restores byte-identical work after aggressive GC, releases the archived orphan anchor after its pair is deleted, and releases the owned clean ref while both misleading artifacts remain on disk. Dropping
+   the archived scan, restoring prefix/suffix matching, and dropping the
+   explicit-runtime requirement each produce the intended real assertion
+   failures. Full build, bundle and root typecheck including integration pass.
