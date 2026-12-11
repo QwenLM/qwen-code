@@ -74,7 +74,10 @@ import {
   MAX_SUB_SESSION_WORKSPACE_CHARS,
 } from '@qwen-code/acp-bridge/bridgeOptions';
 import type { SubSessionLauncher } from '../create-sub-session.js';
-import type { SessionArtifactInput } from '@qwen-code/acp-bridge/sessionArtifacts';
+import {
+  normalizeSessionArtifactListFilter,
+  type SessionArtifactInput,
+} from '@qwen-code/acp-bridge/sessionArtifacts';
 import {
   SESSION_ATTACHMENT_CHUNK_BYTES,
   SessionAttachmentUploadError,
@@ -9585,14 +9588,27 @@ export function registerSessionRoutes(
       async (req, res, sessionId, runtime) => {
         const clientId = parseClientIdHeader(req, res);
         if (clientId === null) return;
-        res
-          .status(200)
-          .json(
-            await runtime.bridge.getSessionArtifacts(
-              sessionId,
-              clientId !== undefined ? { clientId } : undefined,
-            ),
-          );
+        try {
+          const filter = normalizeSessionArtifactListFilter({
+            turnId: req.query['turnId'],
+            turnIds: req.query['turnIds'],
+          });
+          res
+            .status(200)
+            .json(
+              await runtime.bridge.getSessionArtifacts(
+                sessionId,
+                clientId !== undefined ? { clientId } : undefined,
+                filter,
+              ),
+            );
+        } catch (err) {
+          if (sendArtifactValidationError(res, err)) return;
+          sendBridgeError(res, err, {
+            route: 'GET /session/:id/artifacts',
+            sessionId,
+          });
+        }
       },
       { cwdBound: true },
     ),
@@ -9670,6 +9686,7 @@ export function registerSessionRoutes(
             clientRetained: body[
               'clientRetained'
             ] as SessionArtifactInput['clientRetained'],
+            turnId: body['turnId'] as SessionArtifactInput['turnId'],
           };
           const result = await runtime.bridge.addSessionArtifact(
             sessionId,

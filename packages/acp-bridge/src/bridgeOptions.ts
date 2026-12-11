@@ -312,11 +312,10 @@ export interface BridgeOptions {
     ): BridgeExecutionEngine | Promise<BridgeExecutionEngine>;
   };
   /**
-   * How long a quarantined channel of a paired Bridge may drain before its
-   * running turns are cancelled and it is terminated. Measured once from the
-   * start of the quarantine and never extended by activity. Defaults to five
-   * minutes. Validated on every Bridge, but only a Bridge with
-   * `executionEngines` quarantines this way.
+   * How long a quarantined channel may drain before its running turns are
+   * cancelled and it is terminated. Measured once from the start of the
+   * quarantine and never extended by activity. Defaults to five minutes.
+   * Applies to both paired and single-factory (`http-bridge`) Bridges.
    */
   quarantineDrainTimeoutMs?: number;
   /** Workspace-scoped epoch source shared across Bridge replacement. */
