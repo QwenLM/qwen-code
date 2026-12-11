@@ -118,7 +118,7 @@
 - **Connection 卡片默认收起与故障自动展开**：
   - 在非 `connectionsOnly` 且当前连接正常（`!connectionFailed`）时，Connection 卡片置于主网格后方，仅紧凑展示当前目标地址、连接状态与带 `aria-expanded` 的「切换连接」按钮；点击展开已保存连接列表与目标/令牌表单；收起时主动中止未完成的同目标探测请求并清除已显示的校验错误。
   - **展开态是「锁定」而非推导。** 强制展开条件（离线、轮询失败、输入错误）会写入 `connectionExpanded`，条件消失后仍保持展开，只有 `Hide` 能关闭。若仅由 `connectionFailed` 推导可见性，恢复边沿会在输入中途卸载表单，导致焦点与后续 token 字符丢失。
-  - **单一 DOM 槽位 + CSS 前置。** 卡片始终是网格最后一个子节点，故障时附加 `.connectionCardFirst`（`order: -1`）。若把它渲染在两个互斥槽位，轮询翻转会重挂载所有未加 key 的兄弟节点，丢失焦点、已输入内容、卡片展开态与滚动位置。
+  - **单一 DOM 槽位 + CSS 前置。** 卡片始终是网格最后一个子节点，故障时附加 `.connectionCardFirst`（`order: -1`）。该样式类限定作用于 Overview 网格：弹窗外壳同样是 flex 列容器，若不限定，`order` 会在 Connections 设置页把该卡片提到远程访问设置之上。若把它渲染在两个互斥槽位，轮询翻转会重挂载所有未加 key 的兄弟节点，丢失焦点、已输入内容、卡片展开态与滚动位置。
   - 当断连/报错（`connectionFailed`，含离线、加载失败、轮询失败）或 `connectionsOnly`（`DaemonConnectionsSettings`）模式下**默认保持展开**；Overview 处于 `connectionFailed` 状态时将 Connection 卡片前置到网格首位以便立即修复连接。
   - 非 `StandaloneContext` 嵌入式场景下依然不渲染切换按钮与表单。
 - **静态配置折叠分区**：
