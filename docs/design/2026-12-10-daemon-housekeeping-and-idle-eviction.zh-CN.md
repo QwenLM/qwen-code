@@ -106,7 +106,7 @@
 
 - **未满额零 `await` 同步快路径：** 当 `queueDepth === 0 && usedSlots < maxSessions` 时，`tryReserveSlotSync()` 同步预留槽位，零 `await` 开销，完整保留正常流量的同 tick 合并语义。
 - **触顶串行化驱逐 + 槽位预留：** `usedSlots` 计入 `capacityEviction.reservedSlots`。一旦存在排队或进行中的驱逐（`queueDepth > 0`），新到达请求进入串行队列，避免在关闭中途 `byId.delete` 刚执行完时插队突破上限。
-- **并发合并免重复驱逐：** `restoreSession` 与 `spawnOrAttach` 将驱逐互斥锁保持到同步注册 `inFlightRestores` / `inFlightSpawns` 之后的 `finally` 才释放；排队等待者唤醒后先复查 `shouldBypass()`（命中已有 `byId`、`inFlightRestores`、`inFlightSpawns` 或 `inFlightSessionIdReservations`），因此同 `sessionId` 并发恢复或 `single` 作用域并发新建会自动合并，不会多驱逐第二条空闲会话。
+- **并发合并免重复驱逐：** `restoreSession` 与 `spawnOrAttach` 将驱逐互斥锁保持到同步注册 `inFlightRestores` / `inFlightSpawns` 之后的 `finally` 才释放；排队等待者唤醒后先复查 `shouldBypass()`（命中已有 `byId`、`inFlightRestores`、`inFlightSpawns` 或 `inFlightSessionIdReservations`），因此同 `sessionId` 并发恢复或 `single` 作用域并发新建会自动合并，不会多驱逐第二条空闲会话。残余：在互斥锁被取走之前就已准入的调用方，可能在另一调用方的子进程关闭探测期间完成注册，于是驱逐后的 `shouldBypass()` 复查会在一条空闲会话已被关闭之后才返回 `bypassed`。被关者必然已空闲超过 `minIdleMs`、不在宽限窗内且子进程确认无活跃工作，其转录保留，上限也从未被突破；该窗口就是探测自身的时长，无法在不预测未来的前提下进一步收窄。
 - **先准入后驱逐与分支/侧任务预留交接：** `restoreSession`、`spawnOrAttach` 以及会恢复会话的 `branchSession` 均先申请 `freshSessionAdmission` 预留再触发破坏性容量驱逐（在 bypass 或异常时对称释放），避免过载、排空或总量超限拒绝时先销毁一条活跃空闲会话。会恢复会话的 `branchSession` / `createSideTaskSession` 排除源 `sessionId`，在异步 `extMethod` 前释放互斥锁同时保持槽位预留（`pendingReservations`），随后把预留句柄直接交接给 `restoreSession`（或在异常时释放），避免并发请求抢占已腾出的槽位；`persistOnly` 分支仅在派发前做非破坏性容量探测，不跨 fork RPC 持有被计数槽位。该探测只统计在线槽位（`activeSessionSlots()`），绝不计入其他调用方的 `reservedSlots`：关闭会话无法减少并发预留，计入预留会让回收的停止条件永远无法满足，从而先销毁全部 detached-retained 会话再拒绝。已 dispatch 的分支在其 Promise 落定前（含失败清理路径）持有容量驱逐专用的 `branchSourceCapacityHoldCount`，既防止源会话被容量 LRU 误逐，又不扩大既有条件关闭对排队分支的阻塞语义。
 
 ## 5. 约束、风险与缓解措施
