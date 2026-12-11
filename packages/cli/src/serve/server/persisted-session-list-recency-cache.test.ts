@@ -173,4 +173,25 @@ describe('persisted session recency cache invalidation', () => {
     expect(initial.recencyBySessionId.has('s-1')).toBe(true);
     expect(inFlight.epoch).toBe(1);
   });
+
+  it('evicts case twins even when the exact-cased key is present', async () => {
+    const initial = initialSnapshot();
+    initial.recencyBySessionId = new Map([
+      ['Aa-1', { value: '2026-06-01T00:00:00.000Z', persisted: true }],
+      ['aA-1', { value: '2026-06-01T00:01:00.000Z', persisted: true }],
+      ['aa-1', { value: '2026-06-01T00:02:00.000Z', persisted: true }],
+      ['other', { value: '2026-06-01T00:03:00.000Z', persisted: true }],
+    ]);
+    const inFlight = { count: 1, epoch: 0 };
+    initial.recencyInFlight = new Map([['aa-1', inFlight]]);
+    const h = setup(initial);
+    await h.lookup();
+
+    h.emit('Aa-1.recency.json');
+    expect(initial.recencyBySessionId.has('Aa-1')).toBe(false);
+    expect(initial.recencyBySessionId.has('aA-1')).toBe(false);
+    expect(initial.recencyBySessionId.has('aa-1')).toBe(false);
+    expect(initial.recencyBySessionId.has('other')).toBe(true);
+    expect(inFlight.epoch).toBe(1);
+  });
 });

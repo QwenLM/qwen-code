@@ -158,7 +158,8 @@ function deleteRecencyEntry(
   }
   const map = snapshot.recencyBySessionId;
   if (!map) return;
-  if (map.delete(sessionId)) return;
+  // Evict the exact key and every case twin unconditionally: an early return
+  // on the exact hit would leave twins serving a pre-event value until TTL.
   for (const key of [...map.keys()]) {
     if (key.toLowerCase() === lower) {
       map.delete(key);

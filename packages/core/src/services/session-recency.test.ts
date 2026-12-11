@@ -282,6 +282,82 @@ describe('session recency', () => {
     }
   });
 
+  it('rejects an abort that lands inside handle.read without issuing another read', async () => {
+    fs.writeFileSync(file, JSON.stringify({ version: 1, recencyAt: PROMPT }));
+    const controller = new AbortController();
+    const reason = new Error('stop inside read');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let readCalls = 0;
+    let close: ReturnType<typeof vi.spyOn> | undefined;
+    const open = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof fs.promises.open>) => {
+          const handle = await realOpen(...args);
+          const stat = await handle.stat();
+          vi.spyOn(handle, 'stat').mockResolvedValue({
+            ...stat,
+            isFile: () => true,
+            size: 100,
+          });
+          close = vi.spyOn(handle, 'close');
+          vi.spyOn(handle, 'read').mockImplementation(async () => {
+            readCalls += 1;
+            if (readCalls === 1) {
+              controller.abort(reason);
+              return { bytesRead: 10, buffer: Buffer.alloc(10) };
+            }
+            return { bytesRead: 90, buffer: Buffer.alloc(90) };
+          });
+          return handle;
+        },
+      );
+    try {
+      await expect(
+        readSessionRecencyAsync(file, { signal: controller.signal }),
+      ).rejects.toBe(reason);
+      expect(readCalls).toBe(1);
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('rejects an abort that lands during JSON parsing after the read completed', async () => {
+    fs.writeFileSync(file, JSON.stringify({ version: 1, recencyAt: PROMPT }));
+    const controller = new AbortController();
+    const reason = new Error('stop during parse');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    const realParse = JSON.parse.bind(JSON);
+    let close: ReturnType<typeof vi.spyOn> | undefined;
+    const open = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof fs.promises.open>) => {
+          const handle = await realOpen(...args);
+          close = vi.spyOn(handle, 'close');
+          return handle;
+        },
+      );
+    const parse = vi.spyOn(JSON, 'parse').mockImplementation(((
+      text: string,
+    ) => {
+      if (typeof text === 'string' && text.includes('"recencyAt"')) {
+        controller.abort(reason);
+      }
+      return realParse(text);
+    }) as typeof JSON.parse);
+    try {
+      await expect(
+        readSessionRecencyAsync(file, { signal: controller.signal }),
+      ).rejects.toBe(reason);
+      expect(close).toHaveBeenCalledOnce();
+    } finally {
+      parse.mockRestore();
+      open.mockRestore();
+    }
+  });
+
   it('keeps abort observable and closes an async handle opened before cancellation', async () => {
     fs.writeFileSync(file, JSON.stringify({ version: 1, recencyAt: PROMPT }));
     const controller = new AbortController();
