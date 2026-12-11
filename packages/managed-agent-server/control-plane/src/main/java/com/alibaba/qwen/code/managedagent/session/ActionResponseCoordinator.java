@@ -2,6 +2,7 @@ package com.alibaba.qwen.code.managedagent.session;
 
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionLifecycleStore;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessCapabilityFailure;
 import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessHttpFailure;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.OperationRecord;
@@ -10,21 +11,16 @@ import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.Action;
 import com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.Response;
 import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
+import jakarta.annotation.PreDestroy;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.scheduling.annotation.Scheduled;
 import org.springframework.stereotype.Component;
 
 import java.time.Clock;
-import java.util.Set;
-import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.ScheduledExecutorService;
-import java.util.concurrent.TimeUnit;
-import java.util.concurrent.atomic.AtomicBoolean;
 
 @Component
 public class ActionResponseCoordinator {
@@ -35,18 +31,18 @@ public class ActionResponseCoordinator {
     private final ExecutorService executor;
     private final Clock clock;
     private final ManagedAgentSettings.Dispatch dispatch;
-    private final String owner = UUID.randomUUID().toString();
-    private final Set<String> active = ConcurrentHashMap.newKeySet();
-    private final ScheduledExecutorService renewals =
-            Executors.newSingleThreadScheduledExecutor(task -> {
-                Thread thread = new Thread(task, "action-response-renewal");
-                thread.setDaemon(true);
-                return thread;
-            });
+    private final LeaseRenewalRunner runner =
+            new LeaseRenewalRunner("action-response-renewal");
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
 
-    @jakarta.annotation.PreDestroy
+    @Autowired(required = false)
+    public void configureTracer(ManagedTracer value) {
+        this.tracer = value == null ? ManagedTracer.NOOP : value;
+    }
+
+    @PreDestroy
     void stopRenewals() {
-        renewals.shutdownNow();
+        runner.close();
     }
 
     public ActionResponseCoordinator(
@@ -69,17 +65,7 @@ public class ActionResponseCoordinator {
             LOG.debug("Action response delivery paused: Harness is disabled operation={}", operation);
             return;
         }
-        if (!active.add(operation)) {
-            return;
-        }
-        executor.execute(
-                () -> {
-                    try {
-                        deliver(tenant, session, operation);
-                    } finally {
-                        active.remove(operation);
-                    }
-                });
+        runner.dispatchOnce(executor, operation, () -> deliver(tenant, session, operation));
     }
 
     @Scheduled(scheduler = "managedAgentScheduler", fixedDelayString = "${qwen.managed-agent.dispatch.scan-delay:1s}")
@@ -93,6 +79,7 @@ public class ActionResponseCoordinator {
     }
 
     private void deliver(String tenant, String session, String operation) {
+        String owner = runner.owner();
         OperationRecord op =
                 sessions.claimOperation(
                                 tenant, session, operation, owner, dispatch.getLeaseDuration())
@@ -100,20 +87,13 @@ public class ActionResponseCoordinator {
         if (op == null) {
             return;
         }
-        AtomicBoolean leaseLost = new AtomicBoolean();
-        long period = Math.max(1, Math.min(dispatch.getLeaseRenewInterval().toMillis(),
-                dispatch.getLeaseDuration().toMillis() / 3));
-        var renewal = renewals.scheduleWithFixedDelay(() -> {
-            try {
-                if (!sessions.renewLifecycleOperation(tenant, session, operation, owner,
-                        op.claimGeneration(), dispatch.getLeaseDuration())) {
-                    leaseLost.set(true);
-                }
-            } catch (RuntimeException error) {
-                leaseLost.set(true);
-                LOG.warn("Action response lease renewal failed operation={}", operation, error);
-            }
-        }, period, period, TimeUnit.MILLISECONDS);
+        long period = LeaseRenewalRunner.renewalPeriodMillis(
+                dispatch.getLeaseRenewInterval(), dispatch.getLeaseDuration());
+        var renewal = runner.startFixedDelay(
+                period,
+                () -> sessions.renewLifecycleOperation(tenant, session, operation, owner,
+                        op.claimGeneration(), dispatch.getLeaseDuration()),
+                error -> LOG.warn("Action response lease renewal failed operation={}", operation, error));
         // The budget terminal records "the Harness never answered", so only
         // a genuinely undelivered answer may reach it. Track the answer
         // itself rather than the exception type: a 200 from resolveAction
@@ -122,13 +102,24 @@ public class ActionResponseCoordinator {
         // of that attempt — Java's own projection read or completion write —
         // is not a delivery failure; the attempt keeps retrying until the
         // projection heals or the Action's own end state settles it.
+        try (var span = OperationTracing.startOperationExecute(tracer, op)) {
+            deliverClaimed(op, owner, renewal, span);
+        }
+    }
+
+    private void deliverClaimed(OperationRecord op, String owner,
+            LeaseRenewalRunner.RenewalHandle renewal,
+            ManagedTracer.SpanScope span) {
+        String tenant = op.tenantId();
+        String session = op.sessionId();
+        String operation = op.operationId();
         boolean harnessAnswered = false;
-        try {
+        try (renewal) {
             Response response = actions.response(tenant, session, operation);
             if (settled(op, response)) {
                 return;
             }
-            if (leaseLost.get()) {
+            if (!renewal.isLive()) {
                 return;
             }
             try {
@@ -150,6 +141,7 @@ public class ActionResponseCoordinator {
             }
             throw new DecisionNotYetProjected();
         } catch (HarnessCapabilityFailure error) {
+            span.recordError(error);
             // A Harness whose capability digest no longer matches will
             // still mismatch on every future negotiation, so returning
             // this command to the outbox would retry it forever. Complete
@@ -183,6 +175,10 @@ public class ActionResponseCoordinator {
             if (settled(op, current, currentAction)) {
                 return;
             }
+            boolean projectionLag = error instanceof DecisionNotYetProjected;
+            if (!projectionLag) {
+                span.recordError(error);
+            }
             // The answer is durable, not per-attempt: an answered attempt
             // reschedules budget-exempt, and the row's watermark keeps every
             // later attempt of the same answer waiting on the projection
@@ -201,6 +197,9 @@ public class ActionResponseCoordinator {
             // records its own. It stays java_durable: with no projection
             // there is nothing the Harness confirmed that Java could certify.
             if (answered && decisionExpired(currentAction)) {
+                if (projectionLag) {
+                    span.recordError(error);
+                }
                 LOG.error(
                         "Action response outlived its Action tenant={} session={}"
                                 + " operation={} attempts={}",
@@ -280,8 +279,6 @@ public class ActionResponseCoordinator {
                     "Action response will retry operation={} failure={}",
                     operation,
                     error.toString());
-        } finally {
-            renewal.cancel(false);
         }
     }
 
@@ -309,12 +306,12 @@ public class ActionResponseCoordinator {
         }
         boolean matched =
                 "decided".equals(action.state())
-                        && com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.decisionDigest(response.body())
+                        && ManagedActionStore.decisionDigest(response.body())
                                 .equals(action.decisionDigest());
         actions.complete(
                 op,
-                owner,
-                matched ? null : com.alibaba.qwen.code.managedagent.repository.ManagedActionStore.endedCode(action.state()),
+                runner.owner(),
+                matched ? null : ManagedActionStore.endedCode(action.state()),
                 matched ? action.decisionReceiptId() : null,
                 true,
                 clock.millis());

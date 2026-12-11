@@ -1,7 +1,7 @@
 package com.alibaba.qwen.code.managedagent.catalog;
 
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
-import com.alibaba.qwen.code.managedagent.persistence.ManagedExtensionRecordStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.session.ManagedAgentService;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
@@ -19,7 +19,7 @@ import static org.mockito.Mockito.when;
 class ManagedMcpCatalogServiceTest {
     private static final ObjectMapper JSON = new ObjectMapper();
     private final ManagedAgentService sessions = mock(ManagedAgentService.class);
-    private final ManagedExtensionRecordStore records = mock(ManagedExtensionRecordStore.class);
+    private final JdbcManagedExtensionRecordStore records = mock(JdbcManagedExtensionRecordStore.class);
     private final ManagedMcpCatalogService service = new ManagedMcpCatalogService(sessions, records);
 
     @Test
@@ -73,11 +73,13 @@ class ManagedMcpCatalogServiceTest {
                 .thenReturn(List.of(latest, failed, pending, oldest));
         when(records.readRecordResource("tenant", "session", latest.get("catalogRef")))
                 .thenReturn(JSON.readTree("""
-                        {"tools":[{"name":"current","inputSchema":{"type":"object"}}],
+                        {"description":"Browser automation server",
+                         "tools":[{"name":"current","inputSchema":{"type":"object"}}],
                          "resources":[],"prompts":[],
                          "discovery":{"tools":"complete","resources":"complete","prompts":"complete"}}
                         """));
         JsonNode result = service.get("tenant", "actor", "session");
+        assertThat(result.at("/servers/0/description").asText()).isEqualTo("Browser automation server");
         assertThat(result.at("/servers/0/tools/0/name").asText()).isEqualTo("current");
         assertThat(result.at("/servers/0/catalog_revision").intValue()).isEqualTo(3);
         assertThat(result.at("/servers/0/discovery/tools").asText()).isEqualTo("complete");

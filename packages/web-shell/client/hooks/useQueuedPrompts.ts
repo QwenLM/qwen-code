@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { randomUUID } from '../utils/random-uuid.js';
 import {
   useCallback,
   useEffect,
@@ -39,6 +40,7 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { IMAGE_ONLY_PROMPT_TEXT } from '@qwen-code/acp-bridge/bridgeTypes';
 import type { PromptFile, PromptImage } from '../adapters/promptTypes';
+import { discardSubmittedPastedImages } from './pasted-image-uploads';
 import type { EditorHandle } from './useComposerCore';
 import { removeInjectedFromQueue } from '../midTurnDedup';
 import { isCommandPrompt } from '../utils/localCommandQueue';
@@ -3167,12 +3169,7 @@ export function useQueuedPrompts({
         !isCommandPrompt(trimmed);
       const midTurnMessageId =
         shouldInsertMidTurn && canQueryMidTurn
-          ? `webui_${
-              typeof crypto !== 'undefined' &&
-              typeof crypto.randomUUID === 'function'
-                ? crypto.randomUUID()
-                : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
-            }`
+          ? `webui_${randomUUID()}`
           : undefined;
 
       if (
@@ -3275,13 +3272,10 @@ export function useQueuedPrompts({
             return Promise.allSettled([
               ...imageList.map(
                 async (image) =>
-                  await sessionActions.uploadAttachment(
-                    {
-                      data: image.data,
-                      mimeType: image.media_type,
-                    },
-                    { signal: abort.signal, sessionId: targetSessionId },
-                  ),
+                  await sessionActions.uploadAttachment(image, {
+                    signal: abort.signal,
+                    sessionId: targetSessionId,
+                  }),
               ),
               ...fileList.map(
                 async (file) =>
@@ -4101,6 +4095,7 @@ export function useQueuedPrompts({
         queuedPromptsRef.current = next;
         setQueuedPrompts(next);
         submitAbortControllersRef.current.get(id)?.abort();
+        discardSubmittedPastedImages(target.images);
         if (handedOffRemoval) void refreshPendingPrompts(target.sessionId);
         return;
       }
@@ -4113,6 +4108,7 @@ export function useQueuedPrompts({
         return;
       }
       if (!target.serverPromptId) {
+        discardSubmittedPastedImages(target.images);
         const next = queuedPromptsRef.current.filter(
           (prompt) => prompt.id !== id,
         );
@@ -4153,14 +4149,7 @@ export function useQueuedPrompts({
         return;
       }
 
-      const messageId = canQueryMidTurn
-        ? `webui_${
-            typeof crypto !== 'undefined' &&
-            typeof crypto.randomUUID === 'function'
-              ? crypto.randomUUID()
-              : `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
-          }`
-        : undefined;
+      const messageId = canQueryMidTurn ? `webui_${randomUUID()}` : undefined;
       const targetSessionId = prompt.sessionId ?? latestSessionIdRef.current;
       const promptOwnerKey = queueOwnerKey(
         latestWorkspaceCwdRef.current,
@@ -4557,6 +4546,7 @@ export function useQueuedPrompts({
       // (the rebind, the settle, or an owner or session change) owns the
       // delete.
       for (const prompt of submittingPrompts) {
+        discardSubmittedPastedImages(prompt.images);
         for (const [promptId, rowId] of returnedUnboundPromptIdsRef.current) {
           if (rowId === prompt.id) {
             clearedUnconfirmedPromptIdsRef.current.set(
@@ -4587,6 +4577,9 @@ export function useQueuedPrompts({
     const serverPrompts = clearablePrompts.filter(
       (prompt) => prompt.serverPromptId,
     );
+    for (const prompt of clearablePrompts) {
+      if (!prompt.serverPromptId) discardSubmittedPastedImages(prompt.images);
+    }
     if (serverPrompts.length === 0) {
       const retainedIds = new Set(midTurnPrompts.map((prompt) => prompt.id));
       const retained = queuedPromptsRef.current.filter(

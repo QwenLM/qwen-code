@@ -145,6 +145,68 @@ describe('Hosted question protocol', () => {
       hostedQuestions({ questions: [{ ...input.questions[0], extra: true }] }),
     ).toThrow();
   });
+
+  it('canonicalizes option recommended flags and rejects non-boolean values', () => {
+    const withRecommended = hostedQuestions({
+      questions: [
+        {
+          question: 'Which database?',
+          header: 'Database',
+          options: [
+            {
+              label: 'PostgreSQL',
+              description: 'Relational',
+              recommended: true,
+            },
+            {
+              label: 'SQLite',
+              description: 'Embedded',
+              recommended: false,
+            },
+          ],
+        },
+      ],
+    });
+    expect(withRecommended[0]?.options).toEqual([
+      {
+        id: 'q1o1',
+        label: 'PostgreSQL',
+        description: 'Relational',
+        recommended: true,
+      },
+      { id: 'q1o2', label: 'SQLite', description: 'Embedded' },
+    ]);
+    expect(() => assertHostedQuestions(withRecommended)).not.toThrow();
+    expect(() =>
+      hostedQuestions({
+        questions: [
+          {
+            question: 'Which database?',
+            header: 'Database',
+            options: [
+              {
+                label: 'PostgreSQL',
+                description: 'Relational',
+                recommended: 'true',
+              },
+              { label: 'SQLite', description: 'Embedded' },
+            ],
+          },
+        ],
+      }),
+    ).toThrow();
+    expect(() =>
+      assertHostedQuestions([
+        {
+          ...withRecommended[0]!,
+          options: [
+            { ...withRecommended[0]!.options[0]!, recommended: false },
+            withRecommended[0]!.options[1]!,
+          ],
+        },
+      ]),
+    ).toThrow();
+  });
 });
 
 const scenarios: Array<{
@@ -258,7 +320,7 @@ it.each(scenarios)(
       sessionId: sessionKey.sessionId,
       sessionKey,
       version: 'question-test',
-      activationLeaseDurationMs: 60000,
+      activationLeaseDurationMs: terminal === 'expired' ? 120_000 : 60_000,
     };
     const resources = LocalManagedSessionResourceStore.create({
       runtimeBaseDir: root,
@@ -424,7 +486,7 @@ it.each(scenarios)(
           {
             settings: {
               mode,
-              timeoutMs: terminal === 'expired' ? 1000 : 60000,
+              timeoutMs: 60_000,
             },
             waiters: ownerWaiters,
           },
@@ -526,10 +588,17 @@ it.each(scenarios)(
       );
       const action = session.authority.action(actionId)!;
       if (local) {
-        await vi.waitFor(() => expect(releaseMount).toHaveBeenCalledOnce());
+        // The mount release follows the same async authority path as the
+        // authorization wait above, so it needs that wait's budget rather
+        // than vi.waitFor's 1000ms default (#16552).
+        await vi.waitFor(() => expect(releaseMount).toHaveBeenCalledOnce(), {
+          timeout: 15000,
+        });
         expect(acquire).toHaveBeenCalledTimes(1);
         const saved = await findHostedApprovalContinuation(session, promptId);
-        expect(saved?.plan.runtime.provisionerKind).toBe('local-process');
+        expect(saved?.plan.runtime).toMatchObject({
+          provisionerKind: 'local-process',
+        });
         expect(
           session.authority
             .eventsInSequenceRange(1, session.authority.committedSequence)
@@ -578,7 +647,14 @@ it.each(scenarios)(
       ).toBe(400);
       if (terminal) {
         if (terminal === 'cancelled') controller.abort();
-        const result = await running;
+        // Expire after observing the saved continuation and mount handback.
+        // A one-second wall-clock deadline can race both under CI load.
+        const expiryClock =
+          terminal === 'expired'
+            ? vi.spyOn(Date, 'now').mockReturnValue(options.expiresAt)
+            : undefined;
+        if (expiryClock) waiters.notify(actionId);
+        const result = await running.finally(() => expiryClock?.mockRestore());
         if (terminal === 'cancelled')
           expect(result).toMatchObject({ name: 'AbortError' });
         else expect(result).not.toBeInstanceOf(Error);

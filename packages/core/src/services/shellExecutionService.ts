@@ -40,16 +40,16 @@ const DEFAULT_MAX_BUFFERED_OUTPUT_BYTES = 64 * 1024 * 1024;
 const MAX_BUFFERED_OUTPUT_BYTES_CEILING = 256 * 1024 * 1024;
 const SIGKILL_TIMEOUT_MS = 200;
 /**
- * streamStdout settle fence: after the child exits, trailing stdio keeps
- * flowing until 'close' — but 'close' also waits on *inherited* fds, so a
- * shell that exits while a grandchild holds the pipe (`sleep 10 &`,
- * `nohup … &`) would defer 'close' indefinitely and wedge the result
- * promise (background shells and the ACP channel both stream this way;
- * PR #12067 review). Settle on 'close' or this bound after exit,
- * whichever comes first. 1s covers trailing writes that land shortly
- * after exit while bounding the grandchild case.
+ * Post-exit settle fence: trailing stdio flows until 'close', but inherited
+ * pipes held by descendants can defer 'close' indefinitely (PR #12067).
+ * Settle on 'close' or the applicable bound after exit, whichever comes first:
+ * POST_EXIT_STREAM_DRAIN_MS gives streamStdout/rawCapture callers 1000ms for
+ * trailing writes; POST_EXIT_BUFFERED_DRAIN_MS limits buffered callers to
+ * 200ms so a foreground `cmd &` does not add a long delay.
  */
 const POST_EXIT_STREAM_DRAIN_MS = 1000;
+// Foreground commands need the same pipe drain without a long delay for `cmd &`.
+const POST_EXIT_BUFFERED_DRAIN_MS = 200;
 // Live PTY rendering only needs a short scrollback for interactive tailing.
 // The full transcript is preserved separately in raw output and final replay.
 const MAX_LIVE_TERMINAL_SCROLLBACK_LINES = 200;
@@ -162,7 +162,14 @@ function applyUtf8Prefix(command: string, shell: ShellType): string {
  */
 export type ShellAbortReason =
   | { kind: 'cancel' }
-  | { kind: 'background'; shellId?: string };
+  | {
+      kind: 'background';
+      shellId?: string;
+      /** Moved so that a message from the user could reach the model. */
+      forUserMessage?: boolean;
+      /** Called once the promoted process is registered and can be stopped. */
+      onRegistered?: (shellId: string) => void;
+    };
 
 /**
  * Returns true only for a real process-signal termination.
@@ -212,6 +219,8 @@ export interface ShellExecutionResult {
   rawOutput: Buffer;
   /** The combined, decoded output as a string. */
   output: string;
+  /** Separates retained process text from a runner-generated capture notice. */
+  capturePreview?: { output: string; notice: string };
   /**
    * The process exit code. Child-process signal termination reports null;
    * PTY signal termination may still carry a numeric exit code.
@@ -263,7 +272,7 @@ export interface ShellExecutionResult {
    */
   outputCaptureLimitExceeded?: boolean;
   /**
-   * `streamStdout` only: the process exited, but its stdout was still open
+   * The process exited, but its stdout was still open
    * when the post-exit drain ran out — something it started in the
    * background still holds it, and what that prints is not in the result.
    * A held stderr alone does not set it.
@@ -328,7 +337,14 @@ function getMaxBufferedOutputBytes(config: ShellExecutionConfig): number {
 
 function decodeBufferedOutput(finalBuffer: Buffer): string {
   const fallbackEncoding = getCachedEncodingForBuffer(finalBuffer);
-  return new TextDecoder(fallbackEncoding).decode(finalBuffer);
+  try {
+    return new TextDecoder(fallbackEncoding).decode(finalBuffer);
+  } catch {
+    debugLogger.warn(
+      `Encoding "${fallbackEncoding}" is not supported by TextDecoder; falling back to "utf-8".`,
+    );
+    return new TextDecoder('utf-8').decode(finalBuffer);
+  }
 }
 
 function decodePreviewTail(buffer: Buffer): string {
@@ -345,14 +361,14 @@ function decodePreviewTail(buffer: Buffer): string {
   );
 }
 
-function appendOutputCaptureLimitNotice(
+function formatCapturedOutput(
   output: string,
   didExceedLimit: boolean,
   totalBytesReceived: number,
   maxBufferedOutputBytes: number,
-): string {
+): Pick<ShellExecutionResult, 'output' | 'capturePreview'> {
   if (!didExceedLimit) {
-    return output;
+    return { output };
   }
 
   const notice =
@@ -362,7 +378,10 @@ function appendOutputCaptureLimitNotice(
     `${formatMemoryUsage(totalBytesReceived)} and discarded the rest to ` +
     `avoid constructing an oversized JavaScript string.]`;
 
-  return output ? `${output}\n\n${notice}` : notice;
+  return {
+    output: output ? `${output}\n\n${notice}` : notice,
+    capturePreview: { output, notice },
+  };
 }
 
 /**
@@ -1041,19 +1060,23 @@ export class ShellExecutionService {
         // left no exit information at all.
         let stdinError: Error | null = null;
         let exited = false;
-        // Single-fire guard for handleExit: with the streamStdout drain
+        // Single-fire guard for handleExit: with the post-exit drain
         // fence, 'exit', 'close', the drain timer and 'error' can all race
         // to settle the same execution.
         let settled = false;
-        // streamStdout drain fence state: the recorded 'exit' info and the
+        // Drain fence state: the recorded 'exit' info and the
         // bound timer. Settlement happens on 'close' or timer expiry,
-        // whichever comes first (see POST_EXIT_STREAM_DRAIN_MS).
+        // whichever comes first: POST_EXIT_STREAM_DRAIN_MS for streamStdout/
+        // rawCapture, POST_EXIT_BUFFERED_DRAIN_MS for buffered callers.
         let recordedExit: {
           code: number | null;
           signal: NodeJS.Signals | null;
         } | null = null;
         let drainTimer: NodeJS.Timeout | null = null;
-        let remainingDrainMs = POST_EXIT_STREAM_DRAIN_MS;
+        let remainingDrainMs =
+          streamStdout || rawCapture
+            ? POST_EXIT_STREAM_DRAIN_MS
+            : POST_EXIT_BUFFERED_DRAIN_MS;
         let drainStartedAt = 0;
         let stdoutHeld = false;
         let pendingCaptureWrites = 0;
@@ -1305,10 +1328,23 @@ export class ShellExecutionService {
             drainTimer = null;
           }
           if (rawCapture) {
-            await Promise.all([stdoutWrite, stderrWrite]);
+            const writes = await Promise.allSettled([stdoutWrite, stderrWrite]);
+            for (const result of writes) {
+              if (result.status === 'rejected') {
+                debugLogger.warn(
+                  'Shell raw capture write settlement failed',
+                  result.reason,
+                );
+              }
+            }
+            // Wrap each finish() so a synchronous throw cannot escape Promise.allSettled.
             const finished = await Promise.allSettled([
-              rawCapture.finish('stdout', stdoutEnded),
-              rawCapture.finish('stderr', stderrEnded),
+              Promise.resolve().then(() =>
+                rawCapture.finish('stdout', stdoutEnded),
+              ),
+              Promise.resolve().then(() =>
+                rawCapture.finish('stderr', stderrEnded),
+              ),
             ]);
             for (const result of finished) {
               if (result.status === 'rejected') {
@@ -1320,26 +1356,25 @@ export class ShellExecutionService {
             }
           }
           const { finalBuffer } = cleanup();
-          // Ensure we don't add an extra newline if stdout already ends with one.
-          const separator = stdout.endsWith('\n') ? '' : '\n';
-          const combinedOutput =
-            stdout + (stderr ? (stdout ? separator : '') + stderr : '');
 
-          const finalStrippedOutput = stripAnsi(combinedOutput).trim();
-          const stderrPreview = stderrTail?.read() ?? Buffer.alloc(0);
-          const tailPreview = retainedTail();
-          const tailText = rawCapture
-            ? stripAnsi(decodePreviewTail(tailPreview)).trim()
-            : '';
-          const stderrText = stderrPreview.length
-            ? stripAnsi(decodePreviewTail(stderrPreview)).trim()
-            : '';
-          const boundedOutput =
-            rawCapture &&
-            isStreamingRawContent &&
-            totalOutputBytes > previewHeadBytes
-              ? totalOutputBytes <= completePreviewBytes()
-                ? stripAnsi(
+          let finalStrippedOutput = '';
+          let captured: Pick<ShellExecutionResult, 'output' | 'capturePreview'>;
+          try {
+            // Ensure we don't add an extra newline if stdout already ends with one.
+            const separator = stdout.endsWith('\n') ? '' : '\n';
+            const combinedOutput =
+              stdout + (stderr ? (stdout ? separator : '') + stderr : '');
+
+            finalStrippedOutput = stripAnsi(combinedOutput).trim();
+            if (
+              rawCapture &&
+              isStreamingRawContent &&
+              totalOutputBytes > previewHeadBytes
+            ) {
+              const tailPreview = retainedTail();
+              if (totalOutputBytes <= completePreviewBytes()) {
+                captured = {
+                  output: stripAnsi(
                     decodeBufferedOutput(
                       Buffer.concat([
                         finalBuffer,
@@ -1348,28 +1383,64 @@ export class ShellExecutionService {
                         ),
                       ]),
                     ),
-                  ).trim()
-                : `${finalStrippedOutput}\n\n[Middle output omitted from this preview; complete bytes are retained in the managed capture.]\n${tailText}${stderrText ? `\n\n[Recent stderr]\n${stderrText}` : ''}`
-              : appendOutputCaptureLimitNotice(
-                  finalStrippedOutput,
-                  outputCaptureLimitExceeded,
-                  totalOutputBytes,
-                  maxBufferedOutputBytes,
-                );
-
-          if (isStreamingRawContent) {
-            // In streaming mode chunks were already emitted as they arrived;
-            // re-emitting the final blob would duplicate everything.
-            if (!streamStdout && boundedOutput) {
-              onOutputEvent({ type: 'data', chunk: boundedOutput });
+                  ).trim(),
+                };
+              } else {
+                const stderrPreview = stderrTail?.read() ?? Buffer.alloc(0);
+                const tailText = stripAnsi(
+                  decodePreviewTail(tailPreview),
+                ).trim();
+                const stderrText = stderrPreview.length
+                  ? stripAnsi(decodePreviewTail(stderrPreview)).trim()
+                  : '';
+                const middleNotice =
+                  '[Middle output omitted from this preview; complete bytes are retained in the managed capture.]';
+                captured = {
+                  output: `${finalStrippedOutput}\n\n${middleNotice}\n${tailText}${stderrText ? `\n\n[Recent stderr]\n${stderrText}` : ''}`,
+                  capturePreview: {
+                    output: finalStrippedOutput + tailText,
+                    notice: middleNotice,
+                  },
+                };
+              }
+            } else {
+              captured = formatCapturedOutput(
+                finalStrippedOutput,
+                outputCaptureLimitExceeded,
+                totalOutputBytes,
+                maxBufferedOutputBytes,
+              );
             }
-          } else {
-            onOutputEvent({ type: 'binary_detected' });
+          } catch (previewErr) {
+            debugLogger.warn(
+              'Shell exit preview formatting failed',
+              previewErr,
+            );
+            captured = formatCapturedOutput(
+              finalStrippedOutput,
+              outputCaptureLimitExceeded,
+              totalOutputBytes,
+              maxBufferedOutputBytes,
+            );
+          }
+
+          try {
+            if (isStreamingRawContent) {
+              // In streaming mode chunks were already emitted as they arrived;
+              // re-emitting the final blob would duplicate everything.
+              if (!streamStdout && captured.output) {
+                onOutputEvent({ type: 'data', chunk: captured.output });
+              }
+            } else {
+              onOutputEvent({ type: 'binary_detected' });
+            }
+          } catch (cbErr) {
+            debugLogger.warn('Shell exit output callback failed', cbErr);
           }
 
           resolve({
             rawOutput: finalBuffer,
-            output: boundedOutput,
+            ...captured,
             outputCaptureLimitExceeded,
             exitCode: code,
             signal: signal ? os.constants.signals[signal] : null,
@@ -1412,6 +1483,12 @@ export class ShellExecutionService {
         };
         const stdoutHandler = (data: Buffer) => captureData(data, 'stdout');
         const stderrHandler = (data: Buffer) => captureData(data, 'stderr');
+        const stdoutEndHandler = () => {
+          stdoutEnded = true;
+        };
+        const stderrEndHandler = () => {
+          stderrEnded = true;
+        };
         const errorHandler = (err: Error) => {
           error = err;
           void handleExit(1, null);
@@ -1423,16 +1500,8 @@ export class ShellExecutionService {
           if (child.pid) {
             this.activeChildProcesses.delete(child.pid);
           }
-          if (!streamStdout && !rawCapture) {
-            void handleExit(code, signal);
-            return;
-          }
-          // streamStdout: don't settle on 'exit' — trailing stdio written
-          // between 'exit' and 'close' would race the consumer's settle
-          // (a background task's output file closes when the result
-          // resolves). Record the exit info and bound the post-exit drain
-          // so a grandchild inheriting the pipe can defer settlement by at
-          // most POST_EXIT_STREAM_DRAIN_MS instead of indefinitely.
+          // 'exit' can precede the final data events even for buffered output.
+          // Wait for 'close', with a bound for descendants holding the pipes.
           if (recordedExit) return;
           recordedExit = { code, signal };
           exited = true;
@@ -1452,21 +1521,16 @@ export class ShellExecutionService {
 
         child.stdout?.on('data', stdoutHandler);
         child.stderr?.on('data', stderrHandler);
-        if (rawCapture || streamStdout) {
-          // streamStdout reads the stdout end too: the drain reports a
-          // stdout still held, not a held stderr.
-          child.stdout?.on('end', () => {
-            stdoutEnded = true;
-          });
-          child.stderr?.on('end', () => {
-            stderrEnded = true;
-          });
-        }
+        // The drain reports a stdout still held, not a held stderr.
+        child.stdout?.on('end', stdoutEndHandler);
+        child.stderr?.on('end', stderrEndHandler);
         child.on('error', errorHandler);
 
         const detachServiceListeners = () => {
           child.stdout?.off('data', stdoutHandler);
           child.stderr?.off('data', stderrHandler);
+          child.stdout?.off('end', stdoutEndHandler);
+          child.stderr?.off('end', stderrEndHandler);
           child.off('error', errorHandler);
           child.off('exit', exitHandler);
           child.off('close', closeHandler);
@@ -1531,7 +1595,7 @@ export class ShellExecutionService {
           const combined =
             snapStdout +
             (snapStderr ? (snapStdout ? separator : '') + snapStderr : '');
-          const boundedOutput = appendOutputCaptureLimitNotice(
+          const captured = formatCapturedOutput(
             stripAnsi(combined).trim(),
             outputCaptureLimitExceeded,
             totalOutputBytes,
@@ -1762,7 +1826,7 @@ export class ShellExecutionService {
           }
           resolve({
             rawOutput: finalBuffer,
-            output: boundedOutput,
+            ...captured,
             exitCode: null,
             signal: null,
             error: null,
@@ -1874,9 +1938,7 @@ export class ShellExecutionService {
         }
 
         child.on('exit', exitHandler);
-        if (streamStdout || rawCapture) {
-          child.once('close', closeHandler);
-        }
+        child.once('close', closeHandler);
         if (launch?.stdin !== undefined && child.stdin) {
           child.stdin.on('error', (err: Error) => {
             stdinError = err;
@@ -1890,6 +1952,16 @@ export class ShellExecutionService {
         function cleanup() {
           exited = true;
           abortSignal.removeEventListener('abort', abortHandler);
+          const emitFlushChunk = (
+            chunk: string,
+            stream: 'stdout' | 'stderr',
+          ) => {
+            try {
+              onOutputEvent({ type: 'data', chunk, stream });
+            } catch (cbErr) {
+              debugLogger.warn('Shell exit output callback failed', cbErr);
+            }
+          };
           if (stdoutDecoder) {
             const remaining = stdoutDecoder.decode();
             // In streaming binary mode the consumer was already told via
@@ -1898,12 +1970,7 @@ export class ShellExecutionService {
             // (e.g. U+FFFD) past that signal (PR #12067 review).
             if (remaining) {
               if (streamStdout) {
-                if (isStreamingRawContent)
-                  onOutputEvent({
-                    type: 'data',
-                    chunk: remaining,
-                    stream: 'stdout',
-                  });
+                if (isStreamingRawContent) emitFlushChunk(remaining, 'stdout');
               } else stdout += remaining;
             }
           }
@@ -1911,12 +1978,7 @@ export class ShellExecutionService {
             const remaining = stderrDecoder.decode();
             if (remaining) {
               if (streamStdout) {
-                if (isStreamingRawContent)
-                  onOutputEvent({
-                    type: 'data',
-                    chunk: remaining,
-                    stream: 'stderr',
-                  });
+                if (isStreamingRawContent) emitFlushChunk(remaining, 'stderr');
               } else stderr += remaining;
             }
           }
@@ -2453,10 +2515,7 @@ export class ShellExecutionService {
                 // The streaming decoder used the first-chunk heuristic which
                 // can misdetect when early output is ASCII-only but later
                 // output is in a different encoding (e.g. GBK).
-                const finalEncoding = getCachedEncodingForBuffer(finalBuffer);
-                const decodedOutput = new TextDecoder(finalEncoding).decode(
-                  finalBuffer,
-                );
+                const decodedOutput = decodeBufferedOutput(finalBuffer);
                 fullOutput = await replayTerminalOutput(
                   decodedOutput,
                   cols,
@@ -2473,16 +2532,14 @@ export class ShellExecutionService {
                 // Ignore fallback rendering errors and resolve with empty text.
               }
             }
-            fullOutput = appendOutputCaptureLimitNotice(
-              fullOutput,
-              outputCaptureLimitExceeded,
-              totalBytesReceived,
-              maxBufferedOutputBytes,
-            );
-
             resolve({
               rawOutput: finalBuffer,
-              output: fullOutput,
+              ...formatCapturedOutput(
+                fullOutput,
+                outputCaptureLimitExceeded,
+                totalBytesReceived,
+                maxBufferedOutputBytes,
+              ),
               outputCaptureLimitExceeded,
               exitCode,
               signal,
@@ -2865,10 +2922,7 @@ export class ShellExecutionService {
             // mojibake on the promoted snapshot that the normal exit
             // path doesn't produce.
             if (isStreamingRawContent) {
-              const finalEncoding = getCachedEncodingForBuffer(finalBuffer);
-              const decodedOutput = new TextDecoder(finalEncoding).decode(
-                finalBuffer,
-              );
+              const decodedOutput = decodeBufferedOutput(finalBuffer);
               snapshot = await replayTerminalOutput(
                 decodedOutput,
                 cols,
@@ -2896,16 +2950,15 @@ export class ShellExecutionService {
               // Both paths failed — leave snapshot empty.
             }
           }
-          snapshot = appendOutputCaptureLimitNotice(
-            snapshot,
-            outputCaptureLimitExceeded,
-            totalBytesReceived,
-            maxBufferedOutputBytes,
-          );
           try {
             resolve({
               rawOutput: finalBuffer,
-              output: snapshot,
+              ...formatCapturedOutput(
+                snapshot,
+                outputCaptureLimitExceeded,
+                totalBytesReceived,
+                maxBufferedOutputBytes,
+              ),
               exitCode: null,
               signal: null,
               error: null,

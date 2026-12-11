@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import {
   chmodSync,
   copyFileSync,
@@ -16,14 +16,17 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join, sep } from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
+  GLOBAL_BUILD_SCRIPTS,
+  GLOBAL_ROOT_FILES,
   changedWorkspaces,
   hashWorkspaces,
   isGlobalInput,
   isTestFile,
 } from '../ci-build-cache.mjs';
+import { getWorkspacePackageJsonPaths } from '../workspaces.js';
 
 const workspaces = [
   { name: 'core', dir: 'packages/core', deps: ['vitest'] },
@@ -49,6 +52,68 @@ const hashAfter = (path, blob) =>
 const changedBy = (path, blob = 'changed') =>
   changedWorkspaces(hashAfter(path, blob), hashWorkspaces(workspaces, files));
 
+// `build.js` shells out to these best-effort sandbox steps, which are not part
+// of the shared workspace build the global allowlist tracks.
+const sandboxOnlyScripts = new Set([
+  'scripts/sandbox_command.js',
+  'scripts/build_sandbox.js',
+]);
+
+// A build script can reach another through a literal `scripts/…` reference
+// (`node scripts/foo.js`, `path.resolve('scripts/…')`) or a relative import.
+// This extracts every relative import specifier — static, dynamic, and
+// side-effect-only — so the parity test follows the build graph transitively
+// instead of trusting one level of references.
+function relativeImportSpecifiers(source) {
+  const specifiers = [];
+  // The `import … from` / `export … from` span must stop at the statement's
+  // semicolon; otherwise an `export const` above a side-effect `import` is
+  // consumed up to the next `from` and silently drops the side-effect import.
+  const re =
+    /\bimport\s*(?:\(\s*)?['"]([^'"]+)['"]|\b(?:import|export)\s[^;]*?\bfrom\s*['"]([^'"]+)['"]/g;
+  for (const match of source.matchAll(re)) {
+    const spec = match[1] ?? match[2];
+    if (spec?.startsWith('.')) specifiers.push(spec);
+  }
+  return specifiers;
+}
+
+// Every `scripts/…` file reachable from `roots` through literal references and
+// relative imports, followed transitively. `readSource(file)` returns a
+// repo-relative file's text. Bare specifiers (npm packages / builtins) and
+// paths outside `scripts/` (workspace sources, root configs) are not followed:
+// those are hashed by the workspace or root allowlist, not this shared graph.
+function reachableBuildScripts(roots, readSource) {
+  const reachable = new Set();
+  const seen = new Set();
+  const visit = (file) => {
+    if (seen.has(file)) return;
+    seen.add(file);
+    const source = readSource(file)
+      .replace(/\/\/.*$/gm, '')
+      .replace(/\/\*[\s\S]*?\*\//g, '');
+    const refs = new Set();
+    for (const [, ref] of source.matchAll(
+      /\b(scripts\/[a-zA-Z0-9._/-]+\.[cm]?[jt]s)\b/g,
+    )) {
+      refs.add(ref);
+    }
+    for (const spec of relativeImportSpecifiers(source)) {
+      const resolved = join(dirname(file), spec).split(sep).join('/');
+      if (resolved.startsWith('scripts/')) refs.add(resolved);
+    }
+    for (const ref of refs) {
+      if (ref.startsWith('scripts/tests/') || sandboxOnlyScripts.has(ref)) {
+        continue;
+      }
+      reachable.add(ref);
+      visit(ref);
+    }
+  };
+  for (const root of roots) visit(root);
+  return reachable;
+}
+
 describe('ci-build-cache', () => {
   it('rebuilds a changed workspace and every workspace depending on it', () => {
     expect(changedBy('packages/core/src/index.ts')).toEqual(['core', 'cli']);
@@ -65,18 +130,54 @@ describe('ci-build-cache', () => {
   });
 
   it('rebuilds everything when a shared build input changes', () => {
-    expect(changedBy('package.json')).toEqual(workspaces.map((w) => w.name));
-    expect(changedBy('scripts/build_package.js')).toEqual(
-      workspaces.map((w) => w.name),
-    );
+    // Named explicitly (not derived from the allowlist) so dropping an entry
+    // leaves its pin behind and reds the suite instead of silently narrowing
+    // the classifier.
+    for (const file of [
+      '.gitignore',
+      '.npmrc',
+      '.nvmrc',
+      '.pnpmfile.mjs',
+      'esbuild.config.js',
+      'package.json',
+      'pnpm-lock.yaml',
+      'pnpm-workspace.yaml',
+      'tsconfig.json',
+      'tsconfig.build.json',
+      'scripts/build.js',
+      'scripts/build_package.js',
+      'scripts/ci-build-cache.mjs',
+      'scripts/copy_bundle_assets.js',
+      'scripts/copy_files.js',
+      'scripts/esbuild-shims.js',
+      'scripts/generate-git-commit-info.js',
+      'scripts/generate-settings-schema.ts',
+      'scripts/prepare.js',
+      'scripts/sdk-node-exporter-stub.js',
+    ]) {
+      expect(changedBy(file), file).toEqual(workspaces.map((w) => w.name));
+    }
   });
 
   it('ignores tests and paths no build reads', () => {
     expect(changedBy('packages/core/src/index.test.ts')).toEqual([]);
     expect(changedBy('packages/cli/src/__snapshots__/a.snap')).toEqual([]);
     expect(changedBy('scripts/tests/build.test.js')).toEqual([]);
+    expect(changedBy('scripts/publish-export-renderer-oss.js')).toEqual([]);
+    expect(changedBy('scripts/verify-pr-guard.mjs')).toEqual([]);
+    expect(changedBy('scripts/ci/ephemeral-runner/manager.mjs')).toEqual([]);
     expect(changedBy('docs/guide.md')).toEqual([]);
     expect(changedBy('.github/workflows/ci.yml')).toEqual([]);
+    expect(changedBy('CONTRIBUTING.md')).toEqual([]);
+    expect(changedBy('SECURITY.md')).toEqual([]);
+    expect(changedBy('README.md')).toEqual([]);
+    expect(changedBy('AGENTS.md')).toEqual([]);
+    expect(changedBy('CLAUDE.md')).toEqual([]);
+    expect(changedBy('eslint.config.js')).toEqual([]);
+    expect(changedBy('.oxlintrc.json')).toEqual([]);
+    expect(changedBy('.prettierrc.json')).toEqual([]);
+    expect(changedBy('vitest.config.ts')).toEqual([]);
+    expect(changedBy('Dockerfile')).toEqual([]);
   });
 
   it('rebuilds everything when nothing was stored', () => {
@@ -91,10 +192,103 @@ describe('ci-build-cache', () => {
     expect(isTestFile('src/__tests__/helper.ts')).toBe(true);
     expect(isTestFile('src/testing.ts')).toBe(false);
     expect(isGlobalInput('pnpm-lock.yaml')).toBe(true);
+    expect(isGlobalInput('tsconfig.json')).toBe(true);
+    expect(isGlobalInput('tsconfig.base.json')).toBe(true);
     expect(isGlobalInput('patches/ink+7.0.3.patch')).toBe(true);
     expect(isGlobalInput('scripts/copy_files.js')).toBe(true);
     expect(isGlobalInput('scripts/tests/a.test.js')).toBe(false);
+    expect(isGlobalInput('scripts/check-i18n.ts')).toBe(false);
+    expect(isGlobalInput('scripts/verify-pr-check.mjs')).toBe(false);
+    expect(isGlobalInput('AGENTS.md')).toBe(false);
+    expect(isGlobalInput('eslint.config.js')).toBe(false);
     expect(isGlobalInput('docs/a.md')).toBe(false);
+  });
+
+  it('keeps global build input allowlists in sync with the repository build graph', () => {
+    const repoRoot = join(import.meta.dirname, '..', '..');
+
+    for (const file of [...GLOBAL_ROOT_FILES, ...GLOBAL_BUILD_SCRIPTS]) {
+      expect(existsSync(join(repoRoot, file)), file).toBe(true);
+    }
+
+    const rootPkg = JSON.parse(
+      readFileSync(join(repoRoot, 'package.json'), 'utf8'),
+    );
+    for (const scriptName of [
+      'generate',
+      'generate:settings-schema',
+      'build',
+      'bundle',
+      'prepare',
+    ]) {
+      const cmd = rootPkg.scripts[scriptName] ?? '';
+      for (const [, ref] of cmd.matchAll(/\b(scripts\/[^\s'"]+)/g)) {
+        expect(isGlobalInput(ref), `package.json:${scriptName} -> ${ref}`).toBe(
+          true,
+        );
+      }
+    }
+
+    // Follow every shared build script's references and imports transitively,
+    // so a script wired into the build graph but omitted from the allowlist is
+    // caught whether it is reached directly or through another script's
+    // (possibly side-effect-only) import.
+    for (const ref of reachableBuildScripts(
+      ['esbuild.config.js', ...GLOBAL_BUILD_SCRIPTS],
+      (file) => readFileSync(join(repoRoot, file), 'utf8'),
+    )) {
+      expect(isGlobalInput(ref), ref).toBe(true);
+    }
+
+    const manifests = getWorkspacePackageJsonPaths(
+      repoRoot,
+      rootPkg.workspaces,
+    );
+    for (const manifestPath of manifests) {
+      const pkg = JSON.parse(
+        readFileSync(join(repoRoot, manifestPath), 'utf8'),
+      );
+      const buildCmd = pkg.scripts?.build ?? '';
+      const dir = manifestPath.slice(0, manifestPath.lastIndexOf('/'));
+      for (const [, rel] of buildCmd.matchAll(
+        /((?:\.\.\/)+scripts\/[^\s'"]+)/g,
+      )) {
+        const resolved = join(dir, rel).replace(/\\/g, '/');
+        if (resolved.startsWith('scripts/')) {
+          expect(
+            isGlobalInput(resolved),
+            `${manifestPath}:build -> ${resolved}`,
+          ).toBe(true);
+        }
+      }
+    }
+  });
+
+  it('follows transitive and side-effect-only shared build imports', () => {
+    const sources = {
+      'scripts/build.js': "import './copy_files.js';\n",
+      'scripts/copy_files.js': "import { helper } from './helper.js';\n",
+      'scripts/helper.js': 'export const helper = 1;\n',
+    };
+    expect(
+      [
+        ...reachableBuildScripts(['scripts/build.js'], (f) => sources[f]),
+      ].sort(),
+    ).toEqual(['scripts/copy_files.js', 'scripts/helper.js']);
+  });
+
+  it('keeps a side-effect import distinct from a preceding export statement', () => {
+    const sources = {
+      'scripts/build.js':
+        "export const x = 1;\nimport './side-effect.js';\nimport { y } from './named.js';\n",
+      'scripts/side-effect.js': 'export {};\n',
+      'scripts/named.js': 'export const y = 1;\n',
+    };
+    expect(
+      [
+        ...reachableBuildScripts(['scripts/build.js'], (f) => sources[f]),
+      ].sort(),
+    ).toEqual(['scripts/named.js', 'scripts/side-effect.js']);
   });
 });
 
@@ -104,6 +298,11 @@ describe('ci-build-cache', () => {
 // `builtPaths()` filter — the one both `pack` and the `rm -rf` purge use —
 // could take every shard down while the unit suite stayed green.
 const scriptPath = join(import.meta.dirname, '..', 'ci-build-cache.mjs');
+// The line patches/chokidar+4.0.3.patch adds to both handler copies. The
+// preflight in scripts/build.js looks for it; the fixture writes it, and
+// scripts/tests/package-scripts.test.js pins it to the patch file.
+const patchedChokidarHandler =
+  'if (closer && !initialAdd && !target && !tracked) {}\n';
 
 function makeFixture() {
   const fixtureDir = mkdtempSync(join(tmpdir(), 'ci-build-cache-fixture-'));
@@ -113,7 +312,8 @@ function makeFixture() {
   const calls = join(fixtureDir, '.calls');
   const workspacesJson = join(repo, '.workspaces.json');
 
-  for (const name of ['a', 'b']) {
+  const workspaceNames = ['a', 'a-live'];
+  for (const name of workspaceNames) {
     const workspace = join(repo, 'packages', name);
     mkdirSync(join(workspace, 'src'), { recursive: true });
     mkdirSync(join(workspace, 'dist'), { recursive: true });
@@ -135,7 +335,7 @@ function makeFixture() {
   writeFileSync(
     workspacesJson,
     JSON.stringify(
-      ['a', 'b'].map((name) => ({
+      workspaceNames.map((name) => ({
         name,
         path: join(repo, 'packages', name),
       })),
@@ -147,7 +347,19 @@ function makeFixture() {
     writeFileSync(path, `#!/bin/sh\n${body}\n`);
     chmodSync(path, 0o755);
   };
-  shim('npm', 'printf \'npm %s\\n\' "$*" >> "$CALLS"');
+  // A postinstall stands in for patch-package reapplying the vendored patches.
+  // Only the self-heal case asks it to succeed: elsewhere the patch stays
+  // unapplied so the preflight reports the failure.
+  shim(
+    'npm',
+    'printf \'npm %s\\n\' "$*" >> "$CALLS"\n' +
+      'if [ "$1 $2" = "run postinstall" ] && [ -n "$REPAIR_PATCH" ]; then\n' +
+      '  mkdir -p node_modules/chokidar/esm\n' +
+      '  for f in handler.js esm/handler.js; do\n' +
+      `    printf '%s' '${patchedChokidarHandler}' > "node_modules/chokidar/$f"\n` +
+      '  done\n' +
+      'fi',
+  );
   shim('node', 'printf \'node %s\\n\' "$*" >> "$CALLS"');
   shim(
     'corepack',
@@ -249,7 +461,7 @@ describe('ci-build-cache CLI', () => {
     }
   });
 
-  it('rebuilds and purges only the changed workspace on a cache hit', () => {
+  it('purges the changed workspace and preserves its same-prefix sibling on a cache hit', () => {
     const fixture = makeFixture();
     try {
       const cache = join(fixture.repo, '.cache');
@@ -268,14 +480,14 @@ describe('ci-build-cache CLI', () => {
       expect(calls).not.toContain('npm run build');
       // `stale` purges the changed workspace before rebuilding it and leaves
       // the untouched one alone. Widening builtPaths(dirs) to builtPaths()
-      // deletes every restored workspace's dist, and eight shards then run
+      // deletes every restored workspace's dist, and two shards then run
       // against a tree missing the outputs the cache restored.
       expect(existsSync(join(fixture.repo, 'packages/a/dist/out.js'))).toBe(
         false,
       );
-      expect(existsSync(join(fixture.repo, 'packages/b/dist/out.js'))).toBe(
-        true,
-      );
+      expect(
+        existsSync(join(fixture.repo, 'packages/a-live/dist/out.js')),
+      ).toBe(true);
     } finally {
       fixture.cleanup();
     }
@@ -296,6 +508,15 @@ describe('ci-build-cache CLI', () => {
         join(fixture.repo, 'node_modules/ink/build/frame-controller.d.ts'),
         'export {};\n',
       );
+      mkdirSync(join(fixture.repo, 'node_modules/chokidar/esm'), {
+        recursive: true,
+      });
+      for (const file of ['handler.js', 'esm/handler.js']) {
+        writeFileSync(
+          join(fixture.repo, 'node_modules/chokidar', file),
+          patchedChokidarHandler,
+        );
+      }
       writeFileSync(fixture.calls, '');
 
       // The cached branch of ci-build-cache.mjs depends on this exact
@@ -308,6 +529,54 @@ describe('ci-build-cache CLI', () => {
         { cwd: fixture.repo, env: fixture.env, encoding: 'utf8' },
       );
       expect(readFileSync(fixture.calls, 'utf8')).toBe('');
+      const preflight = (env = fixture.env) =>
+        spawnSync(
+          process.execPath,
+          [join(fixture.repo, 'scripts', 'build.js'), '--preflight'],
+          { cwd: fixture.repo, env, encoding: 'utf8' },
+        );
+      // An install that skipped lifecycle scripts leaves chokidar 4.0.3
+      // present but unpatched. Only the content check catches it, and both
+      // module copies have to decide the outcome: patch-package patches them
+      // independently.
+      for (const file of ['handler.js', 'esm/handler.js']) {
+        const handler = join(fixture.repo, 'node_modules/chokidar', file);
+        writeFileSync(handler, 'const untouched = true;\n');
+        const unpatched = preflight();
+        expect(unpatched.status).toBe(1);
+        expect(unpatched.stderr).toContain('patches/chokidar+4.0.3.patch');
+        writeFileSync(handler, patchedChokidarHandler);
+      }
+      rmSync(join(fixture.repo, 'node_modules/chokidar/esm/handler.js'));
+      const missingPatch = preflight();
+      expect(missingPatch.status).toBe(1);
+      expect(missingPatch.stderr).toContain('patches/chokidar+4.0.3.patch');
+      // Three preflights ran above (one per chokidar copy, then the removed
+      // copy) and the fixture's npm shim APPENDS, so the budget is exactly one
+      // line per preflight: nothing here reached generate, the workspace build
+      // or the schema step.
+      expect(readFileSync(fixture.calls, 'utf8')).toBe(
+        'npm run postinstall\n'.repeat(3),
+      );
+
+      // The repair this preflight exists for: postinstall restores the patch
+      // and the re-check after it must observe the repaired files. Reusing the
+      // pre-execSync evaluation instead exits 1 on a tree npm just fixed.
+      writeFileSync(
+        join(fixture.repo, 'node_modules/chokidar/esm/handler.js'),
+        patchedChokidarHandler,
+      );
+      writeFileSync(
+        join(fixture.repo, 'node_modules/chokidar/handler.js'),
+        'const untouched = true;\n',
+      );
+      // From here the shim's postinstall restores the patch, as patch-package
+      // would, so the re-check after it has to observe the repaired files.
+      writeFileSync(fixture.calls, '');
+      const healed = preflight({ ...fixture.env, REPAIR_PATCH: '1' });
+      expect(healed.status).toBe(0);
+      expect(healed.stderr).toBe('');
+      expect(readFileSync(fixture.calls, 'utf8')).toBe('npm run postinstall\n');
     } finally {
       fixture.cleanup();
     }
@@ -348,7 +617,7 @@ describe('ci-build-cache CLI', () => {
       expect(fixture.run('key', '--at', base).stdout.trim()).toBe(baseKey);
 
       writeFileSync(
-        join(fixture.repo, 'packages/b/src/index.ts'),
+        join(fixture.repo, 'packages/a-live/src/index.ts'),
         'export const b = 1;\n',
       );
       git('add', '-A');

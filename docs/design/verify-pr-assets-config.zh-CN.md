@@ -48,6 +48,16 @@ Status: implementing with this change.
 - 已 export 的变量压过配置值。
 - 空 export 不阻塞配置值。
 
+## CI 与本地共用上传器
+
+`scripts/verify-pr-assets.mjs` 将 skill 原有的 GitHub Contents API 上传流程实现为脚本，供本地发布和 `publish-verify` 共用。flag 优先于 `QWEN_VERIFY_ASSETS_REPO` 和 `QWEN_VERIFY_ASSETS_BRANCH`，本地 settings 桥接保持不变。缺少目标仓库时不再回退到被验证的源码仓库。目标必须是公开的外部仓库，图片分支必须与其默认源码分支不同。
+
+CI 从仓库变量供出同名环境变量，默认值为 `qwen-code-review-bot/qwen-code` 和 `pr-assets`。隔离的可信发布 job 使用 `CI_BOT_PAT`，该凭据必须具有目标仓库的写权限；不再安装 ossutil 或接收 OSS 凭据。不可信的验证容器仍不接收发布凭据。
+
+每次 run 和 attempt 使用独立目录。上传器从目标仓库的默认分支创建缺失的图片分支，每个文件最多尝试三次以处理 Contents API 冲突，整批上传限时四分钟。图片 URL 固定到最后一次上传的 commit SHA。保留图片分支及其历史以维持旧报告；现有主仓库清理任务不会指向这个外部仓库。部分上传失败时不生成图片区，而是披露错误并附上运行 artifact 链接。
+
+验证使用 GitHub API stub 覆盖 PNG 筛选、不可变的 run/attempt 路径、创建分支、冲突重试及可见的鉴权失败。线上验收仍需 CI 凭据：确认上传落到 bot 仓库，且图片实际显示在 PR 报告中。
+
 ## 待定问题
 
 本范围内没有。把同样的限制推广到其他 skill 坐标属另一项改动。

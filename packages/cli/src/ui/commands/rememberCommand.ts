@@ -7,7 +7,7 @@
 import {
   buildBareRememberPrompt,
   buildManagedRememberPrompt,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/memory/remember.js';
 import { t } from '../../i18n/index.js';
 import type {
   CommandContext,
@@ -48,7 +48,9 @@ export const rememberCommand: SlashCommand = {
     if (useManagedMemory) {
       return {
         type: 'submit_prompt',
-        content: buildManagedRememberPrompt(fact, config.getProjectRoot()),
+        content: buildManagedRememberPrompt(fact, config.getProjectRoot(), {
+          projectMemoryOwner: config.getProjectMemoryOwner?.(),
+        }),
       };
     }
 

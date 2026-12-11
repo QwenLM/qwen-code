@@ -5,6 +5,12 @@
  */
 
 import type {
+  HookLifecycleEvent as CoreHookLifecycleEvent,
+  HookTurnPage as CoreHookTurnPage,
+} from '@qwen-code/qwen-code-core/telemetry/hook-lifecycle-contract.js';
+import type { HookLifecycleEvent, HookTurnPage } from './ui/hook-lifecycle.js';
+
+import type {
   BridgePendingInteractionOption,
   BridgePendingPermissionInteraction,
   BridgePendingUserQuestion,
@@ -30,6 +36,11 @@ type Equal<X, Y> =
     ? true
     : false;
 
+export const hookLifecycleTypesInSync: [
+  Assert<Equal<CoreHookLifecycleEvent, HookLifecycleEvent>>,
+  Assert<Equal<CoreHookTurnPage, HookTurnPage>>,
+] = [true, true];
+
 type PendingInteractionOptionStaysInSync = Assert<
   MutuallyAssignable<
     BridgePendingInteractionOption,
@@ -43,7 +54,13 @@ type PendingPermissionInteractionStaysInSync = Assert<
   >
 >;
 type PendingUserQuestionStaysInSync = Assert<
-  MutuallyAssignable<BridgePendingUserQuestion, DaemonPendingUserQuestion>
+  Equal<BridgePendingUserQuestion, DaemonPendingUserQuestion>
+>;
+type PendingUserQuestionOptionStaysInSync = Assert<
+  Equal<
+    NonNullable<BridgePendingUserQuestion['options']>[number],
+    NonNullable<DaemonPendingUserQuestion['options']>[number]
+  >
 >;
 type PendingUserQuestionInteractionStaysInSync = Assert<
   MutuallyAssignable<
@@ -57,8 +74,9 @@ export const pendingInteractionWireTypesInSync: [
   PendingInteractionOptionStaysInSync,
   PendingPermissionInteractionStaysInSync,
   PendingUserQuestionStaysInSync,
+  PendingUserQuestionOptionStaysInSync,
   PendingUserQuestionInteractionStaysInSync,
-] = [true, true, true, true];
+] = [true, true, true, true, true];
 
 type SkillsSnapshotKeysInSync = Assert<
   Equal<

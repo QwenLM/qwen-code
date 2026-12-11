@@ -7,32 +7,48 @@ import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionSt
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.PublishToolResultRequest;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.StoredResource;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
+import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.settings.ManagedAgentSettings;
+import com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority;
+import com.alibaba.qwen.code.runtimebroker.managedschema.JdbcLockClauses.LockMode;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedIdentityRefs;
+import com.alibaba.qwen.code.runtimebroker.schema.ManagedSchemaKeys;
 import org.springframework.dao.DuplicateKeyException;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.nio.charset.StandardCharsets;
 import java.sql.Timestamp;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 final class JournalResourceWrites {
     private final JournalFencing fencing;
     private final JournalStoreRows storeRows;
     private final JdbcTemplate jdbc;
+    private final ManagedAgentSettings settings;
 
     JournalResourceWrites(JournalFencing fencing,
             JournalStoreRows storeRows,
-            JdbcTemplate jdbc) {
+            JdbcTemplate jdbc,
+            ManagedAgentSettings settings) {
         this.fencing = fencing;
         this.storeRows = storeRows;
         this.jdbc = jdbc;
+        this.settings = settings;
+    }
+
+    private boolean ossEnabled() {
+        var resources = settings == null ? null : settings.getSessionResources();
+        return resources != null && resources.isEnabled();
     }
 
     ToolResultResourceRef publishAgentInstructions(String tenantId,
             String workspaceId, String sessionId, String instructions) {
         JournalStoreRows.validateScope(tenantId, workspaceId, sessionId);
-        ManagedLegacySessionGuard.requireLegacyMutation(jdbc, tenantId, sessionId);
         byte[] bytes = instructions.getBytes(StandardCharsets.UTF_8);
         if (bytes.length > ManagedSessionStoreModels.MAX_AGENT_INSTRUCTIONS_BYTES) {
             throw JournalStoreRows.payloadTooLarge("Agent instructions exceed 64 KiB.");
@@ -42,9 +58,8 @@ final class JournalResourceWrites {
     }
 
     ToolResultResourceRef publishAgentSkills(String tenantId,
-            String workspaceId, String sessionId, List<java.util.Map<String, Object>> skills) {
+            String workspaceId, String sessionId, List<Map<String, Object>> skills) {
         JournalStoreRows.validateScope(tenantId, workspaceId, sessionId);
-        ManagedLegacySessionGuard.requireLegacyMutation(jdbc, tenantId, sessionId);
         return publishAgentResource(tenantId, workspaceId, sessionId,
                 "managed-agent-skills", "agent-skills-", AgentDefinitionExtensions.skillsBytes(skills));
     }
@@ -54,8 +69,7 @@ final class JournalResourceWrites {
         if (ManagedNativeJournalSnapshots.isSnapshotId(source.resourceId())) {
             throw JournalStoreRows.invalid("Native snapshot resources require fenced snapshot publication.");
         }
-        ManagedLegacySessionGuard.requireLegacyMutation(jdbc, tenantId, sessionId);
-        if (!Set.of("managed-extension-config-bundle", "managed-extension-contributions", "managed-extension-contributions-part").contains(source.kind())
+        if (!ManagedSessionStoreModels.INHERITED_EXTENSION_KINDS.contains(source.kind())
                 || source.schemaVersion() != 1 || source.byteLength() > ManagedSessionStoreModels.MAX_INLINE_RESOURCE_BYTES
                 || source.bytes().length != source.byteLength() || !JournalStoreRows.sha256(source.bytes()).equals(source.digest())) {
             throw JournalStoreRows.invalid("Invalid inherited extension resource");
@@ -71,53 +85,65 @@ final class JournalResourceWrites {
     ToolResultResourceRef publishAgentResource(String tenantId, String workspaceId, String sessionId,
             String kind, byte[] bytes, String resourceId) {
         String digest = JournalStoreRows.sha256(bytes);
-        String scopeKey = com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.sessionScopeKey(tenantId, sessionId);
         Timestamp now = storeRows.databaseNow();
-        JournalStoreRows.ResourceRow existing = storeRows.findResource(scopeKey, resourceId);
+        JournalStoreRows.ResourceRow existing = storeRows.findResource(tenantId, sessionId, resourceId, LockMode.NONE);
         if (existing == null) {
-            jdbc.update(
-                    "INSERT INTO ma_resource (resource_key, session_scope_key, tenant_id,"
-                        + " workspace_id, session_id, resource_id, kind, schema_version,"
-                        + " byte_length, sha256, storage_kind, inline_bytes, publish_command_id,"
-                        + " state, gmt_create, last_verified_at) VALUES (?, ?, ?, ?, ?, ?,"
-                        + " ?, 1, ?, ?, 'MYSQL_INLINE', ?, ?, 'PUBLISHED', ?, ?)",
-                    com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.resourceKey(scopeKey, resourceId),
-                    scopeKey,
-                    tenantId,
-                    workspaceId,
-                    sessionId,
-                    resourceId,
-                    kind,
-                    bytes.length,
-                    digest,
-                    bytes,
-                    resourceId,
-                    now.getTime(),
-                    now.getTime());
-        } else {
-            JournalStoreRows.requireResourceScope(existing, tenantId, workspaceId, sessionId, resourceId);
-            storeRows.verifyStoredResource(existing);
-            if (!kind.equals(existing.kind())
-                    || existing.schemaVersion() != 1
-                    || existing.byteLength() != bytes.length
-                    || !digest.equals(existing.digest())) {
-                throw JournalStoreRows.conflict("managed_session_resource_conflict",
-                        "Agent configuration resource does not match.");
+            try {
+                jdbc.update(
+                        "INSERT INTO ma_resource (tenant_id,"
+                            + " workspace_id, session_id, resource_id, kind, schema_version,"
+                            + " byte_length, sha256, storage_kind, inline_bytes, publish_command_id,"
+                            + " state, gmt_create, last_verified_at) VALUES (?, ?, ?, ?,"
+                            + " ?, 1, ?, ?, 'MYSQL_INLINE', ?, ?, 'PUBLISHED', ?, ?)",
+                        tenantId,
+                        workspaceId,
+                        sessionId,
+                        resourceId,
+                        kind,
+                        bytes.length,
+                        digest,
+                        bytes,
+                        resourceId,
+                        now.getTime(),
+                        now.getTime());
+                return new ToolResultResourceRef(resourceId, kind, 1, bytes.length, digest);
+            } catch (DuplicateKeyException duplicate) {
+                existing = storeRows.findResource(tenantId, sessionId, resourceId, LockMode.SHARE);
+                if (existing == null) {
+                    throw duplicate;
+                }
             }
+        }
+        JournalStoreRows.requireResourceScope(existing, tenantId, workspaceId, sessionId, resourceId);
+        storeRows.verifyStoredResource(existing);
+        if (!kind.equals(existing.kind())
+                || existing.schemaVersion() != 1
+                || existing.byteLength() != bytes.length
+                || !digest.equals(existing.digest())) {
+            throw JournalStoreRows.conflict("managed_session_resource_conflict",
+                    "Agent configuration resource does not match.");
         }
         return new ToolResultResourceRef(resourceId, kind, 1, bytes.length, digest);
     }
 
     ToolResultResourceRef publishToolResult(String tenantId, String sessionId,
             String writerToken, PublishToolResultRequest request,
-            com.alibaba.qwen.code.runtimebroker.RuntimeLifecycleAuthority authority) {
+            RuntimeLifecycleAuthority authority) {
+        return JournalFencing.normalizeDeadlock(
+                "Tool result publication transaction was selected as a deadlock victim.",
+                () -> doPublishToolResult(tenantId, sessionId, writerToken, request, authority));
+    }
+
+    private ToolResultResourceRef doPublishToolResult(String tenantId, String sessionId,
+            String writerToken, PublishToolResultRequest request,
+            RuntimeLifecycleAuthority authority) {
         JournalStoreRows.validateScope(tenantId, request.workspaceId(), sessionId);
         fencing.requireCredential(tenantId, request.workspaceId(), sessionId,
                 writerToken);
         fencing.checkLifecycleWriter(tenantId, sessionId, authority);
-        JournalStoreRows.validateStableId(request.writerId(), "writerId");
+        JournalStoreRows.validateStableId(request.writerId(), "writerId", 128);
         JournalStoreRows.validateCounter(request.writerGeneration(), "writerGeneration", 1);
-        JournalStoreRows.validateStableId(request.resourceId(), "resourceId");
+        JournalStoreRows.validateStableId(request.resourceId(), "resourceId", 256);
         if (ManagedNativeJournalSnapshots.isSnapshotId(request.resourceId())) {
             throw JournalStoreRows.invalid("Native snapshot resources require fenced snapshot publication.");
         }
@@ -135,46 +161,34 @@ final class JournalResourceWrites {
             throw JournalStoreRows.invalid("Tool result bytes do not match their length or digest.");
         }
         // Ordinary inline publication queues on its Session, like commit;
-        // lifecycle authority and CSI continuation retain their tenant guards.
-        Boolean rootPin = fencing.lockSessionFirst(tenantId, sessionId);
+        // lifecycle authority retains its tenant guards.
+        fencing.lockSessionFirst(tenantId, sessionId);
         fencing.requirePlacement(tenantId, request.workspaceId(), sessionId, writerToken, request.writerId(), false);
-        var continuation = fencing.lockCsiContinuation(tenantId, sessionId, rootPin);
-        var csiOriginal = continuation == null ? null : continuation.original();
-        if (csiOriginal != null) {
-            csiOriginal.requireContinuation();
-        }
-        if (authority == null && csiOriginal == null) {
+        if (authority == null) {
             fencing.requireSessionStorageOpenForRead(tenantId, request.workspaceId(), sessionId);
         } else {
             fencing.requireSessionStorageOpen(tenantId, request.workspaceId(), sessionId);
         }
-        JournalStoreRows.HeadRow head = fencing.requireHeadAfterCsiCheck(tenantId, sessionId);
+        JournalStoreRows.HeadRow head = fencing.requireHeadAfterRootLock(tenantId, sessionId);
         storeRows.requireHeadScope(head, tenantId, request.workspaceId(), sessionId);
         // Unlike the other writer paths, a v2 claim fences this lane even
         // for the claiming lifecycle authority: tool results are never
         // published against a Session claimed under lifecycle protocol v2.
         fencing.requireNoLifecycleClaim(tenantId, sessionId);
-        JournalFencing.requireCsiWriter(csiOriginal, head);
         Timestamp now = storeRows.databaseNow();
         fencing.requireWriter(head, request.writerId(), request.writerGeneration(), writerToken, now, true);
-        fencing.requireInstalledCsiWriter(csiOriginal);
-        String scopeKey = com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.sessionScopeKey(tenantId, sessionId);
-        JournalStoreRows.ResourceRow existing = storeRows.findResource(scopeKey, request.resourceId(), false);
+        JournalStoreRows.ResourceRow existing = storeRows.findResource(tenantId, sessionId, request.resourceId(), LockMode.NONE);
         if (existing != null) {
-            existing = storeRows.findResource(scopeKey, request.resourceId());
+            existing = storeRows.findResource(tenantId, sessionId, request.resourceId());
         }
-        fencing.requireCsiWriterCurrent(
-                continuation, head, request.writerId(), request.writerGeneration(), writerToken);
         if (existing == null) {
             try {
                 jdbc.update(
-                        "INSERT INTO ma_resource (resource_key, session_scope_key, tenant_id,"
+                        "INSERT INTO ma_resource (tenant_id,"
                             + " workspace_id, session_id, resource_id, kind, schema_version,"
                             + " byte_length, sha256, storage_kind, inline_bytes, publish_command_id,"
-                            + " state, gmt_create, last_verified_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?,"
+                            + " state, gmt_create, last_verified_at) VALUES (?, ?, ?, ?, ?, ?, ?,"
                             + " ?, 'MYSQL_INLINE', ?, ?, 'PUBLISHED', ?, ?)",
-                        com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.resourceKey(scopeKey, request.resourceId()),
-                        scopeKey,
                         tenantId,
                         request.workspaceId(),
                         sessionId,
@@ -188,7 +202,7 @@ final class JournalResourceWrites {
                         now.getTime(),
                         now.getTime());
             } catch (DuplicateKeyException race) {
-                existing = storeRows.findResource(scopeKey, request.resourceId());
+                existing = storeRows.findResource(tenantId, sessionId, request.resourceId(), LockMode.SHARE);
                 if (existing == null) {
                     throw JournalStoreRows.conflict("managed_session_resource_conflict",
                             "A resourceId was reused with different content metadata.");
@@ -205,42 +219,60 @@ final class JournalResourceWrites {
                         "A resourceId was reused with different content metadata.");
             }
         }
-        fencing.requireCsiCurrentTime(continuation);
         return new ToolResultResourceRef(request.resourceId(), request.kind(), request.schemaVersion(),
                 request.byteLength(), request.digest());
     }
 
-    void commitResources(String scopeKey, String tenantId,
+    // Answers each resource's row as this transaction holds it: locked when
+    // it already existed, or as inserted.
+    Map<String, JournalStoreRows.ResourceRow> commitResources(String tenantId,
             String sessionId, CommitTransactionRequest request,
             long revision, Timestamp now,
-            List<ValidatedResource> resources,
-            Runnable writeFence) {
-        Set<String> resourceIds = new HashSet<>();
+            List<ValidatedResource> resources) {
+        String ownerRef = ManagedIdentityRefs.ref(ManagedIdentityRefs.OWNER_REF_BYTES, tenantId, sessionId);
+        // Commits of different Sessions run concurrently, and a locking read
+        // of a missing key would gap-lock the shared unique index so that two
+        // Sessions inserting into one gap deadlock. Probe first, all ids in
+        // one plain read; lock only a row that exists (a record lock), and let
+        // the unique key decide a racing insert.
+        Set<String> present = presentResourceIds(tenantId, sessionId, resources);
+        Map<String, JournalStoreRows.ResourceRow> held = new HashMap<>();
         for (ValidatedResource input : resources) {
             CommitResource resource = input.resource();
-            if (!resourceIds.add(resource.resourceId())) {
+            if (held.containsKey(resource.resourceId())) {
                 throw JournalStoreRows.invalid("resources contains a duplicate resourceId.");
             }
-            // Commits of different Sessions run concurrently, and a locking
-            // read of a missing key would gap-lock the shared unique index so
-            // that two Sessions inserting into one gap deadlock. Probe first;
-            // lock only a row that exists (a record lock), and let the unique
-            // key decide a racing insert.
-            JournalStoreRows.ResourceRow existing = storeRows.findResource(scopeKey,
-                    resource.resourceId(), false);
-            if (existing != null || input.bytes() == null) {
+            JournalStoreRows.ResourceRow existing = null;
+            if (present.contains(resource.resourceId()) || input.bytes() == null) {
                 // A miss without bytes fails below and inserts nothing.
-                existing = storeRows.findResource(scopeKey, resource.resourceId());
+                existing = storeRows.findResource(tenantId, sessionId, resource.resourceId());
             }
-            writeFence.run();
             if (existing == null) {
                 if (input.bytes() == null) {
+                    // An over-cap body can only land through the OSS allocation path;
+                    // with that path disabled a missing external reference fails closed
+                    // with 501 rather than the generic missing-resource 409. A captured
+                    // publication resource already exists above and never reaches here.
+                    if (resource.byteLength()
+                            > ManagedSessionStoreModels.inlineResourceBytes(resource.kind())
+                            && !ossEnabled()) {
+                        throw new ManagedAgentException(
+                                501, ManagedSessionStoreModels.ERROR_OSS_DISABLED,
+                                "Resources larger than the inline limit require the disabled"
+                                        + " OSS storage path.");
+                    }
                     throw JournalStoreRows.conflict(
                             ManagedSessionStoreModels.ERROR_RESOURCE_MISSING,
                             "A referenced Managed Session resource is"
                                     + " missing.");
                 }
-                existing = insertResource(scopeKey, tenantId, sessionId, request, now, input);
+                var inserted = new JournalStoreRows.ResourceRow(tenantId, request.workspaceId(), sessionId,
+                        resource.resourceId(), resource.kind(), resource.schemaVersion(), resource.byteLength(),
+                        resource.digest(), "MYSQL_INLINE", input.bytes(), null, null, null, "REFERENCED", null, null);
+                existing = insertResource(inserted, request.commandId(), now);
+                if (existing == null) {
+                    held.put(resource.resourceId(), inserted);
+                }
             }
             if (existing != null) {
                 JournalStoreRows.requireResourceScope(existing, tenantId,
@@ -256,16 +288,15 @@ final class JournalResourceWrites {
                             "A resourceId was reused with different"
                                     + " content metadata.");
                 }
+                held.put(resource.resourceId(), existing);
             }
             jdbc.update(
-                    "INSERT INTO ma_resource_ref (session_scope_key, owner_kind, owner_key,"
-                        + " owner_revision, resource_key, tenant_id, workspace_id, session_id,"
-                        + " journal_revision, resource_id, gmt_create) VALUES (?, 'JOURNAL', ?, ?,"
-                        + " ?, ?, ?, ?, ?, ?, ?)",
-                    scopeKey,
-                    scopeKey,
+                    "INSERT INTO ma_resource_ref (owner_kind, owner_ref,"
+                        + " owner_revision, tenant_id, workspace_id, session_id,"
+                        + " journal_revision, resource_id, gmt_create) VALUES ('JOURNAL', ?, ?,"
+                        + " ?, ?, ?, ?, ?, ?)",
+                    ManagedSchemaKeys.identity(ownerRef),
                     revision,
-                    com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.resourceKey(scopeKey, resource.resourceId()),
                     tenantId,
                     request.workspaceId(),
                     sessionId,
@@ -273,32 +304,44 @@ final class JournalResourceWrites {
                     resource.resourceId(),
                     now.getTime());
         }
+        return held;
     }
 
-    // Inserts a new resource and answers null, or, when another writer
-    // committed the same key first, the winner's row under a lock for the
-    // caller to verify like any existing resource.
-    private JournalStoreRows.ResourceRow insertResource(String scopeKey, String tenantId,
-            String sessionId, CommitTransactionRequest request, Timestamp now,
-            ValidatedResource input) {
-        CommitResource resource = input.resource();
+    private Set<String> presentResourceIds(String tenantId, String sessionId,
+            List<ValidatedResource> resources) {
+        if (resources.isEmpty()) {
+            return Set.of();
+        }
+        List<Object> arguments = new ArrayList<>(List.of(tenantId, sessionId));
+        resources.forEach(input -> arguments.add(input.resource().resourceId()));
+        return new HashSet<>(jdbc.queryForList("SELECT resource_id FROM ma_resource WHERE tenant_id = ?"
+                + " AND session_id = ? AND resource_id IN (" + AgentStoreRows.placeholders(resources.size()) + ")",
+                String.class, arguments.toArray()));
+    }
+
+    // Inserts the row and answers null, or, when another writer committed the
+    // same key first, the winner's row under a lock for the caller to verify
+    // like any existing resource. The values come from the row the commit
+    // keeps; the fields it leaves null are columns this insert leaves NULL.
+    private JournalStoreRows.ResourceRow insertResource(JournalStoreRows.ResourceRow row,
+            String commandId, Timestamp now) {
         try {
             jdbc.update("INSERT INTO ma_resource"
-                            + " (resource_key, session_scope_key, tenant_id,"
+                            + " (tenant_id,"
                             + " workspace_id, session_id, resource_id,"
                             + " kind, schema_version, byte_length, sha256,"
                             + " storage_kind, inline_bytes,"
                             + " publish_command_id, state, gmt_create,"
-                            + " last_verified_at) VALUES (?, ?, ?, ?, ?, ?,"
-                            + " ?, ?, ?, ?, 'MYSQL_INLINE', ?, ?,"
-                            + " 'REFERENCED', ?, ?)",
-                    com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore.resourceKey(scopeKey, resource.resourceId()), scopeKey, tenantId, request.workspaceId(), sessionId,
-                    resource.resourceId(), resource.kind(),
-                    resource.schemaVersion(), resource.byteLength(),
-                    resource.digest(), input.bytes(), request.commandId(),
-                    now.getTime(), now.getTime());
+                            + " last_verified_at) VALUES (?, ?, ?, ?,"
+                            + " ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                    row.tenantId(), row.workspaceId(), row.sessionId(),
+                    row.resourceId(), row.kind(),
+                    row.schemaVersion(), row.byteLength(),
+                    row.digest(), row.storageKind(), row.bytes(), commandId,
+                    row.state(), now.getTime(), now.getTime());
         } catch (DuplicateKeyException race) {
-            JournalStoreRows.ResourceRow winner = storeRows.findResource(scopeKey, resource.resourceId());
+            JournalStoreRows.ResourceRow winner = storeRows.findResource(
+                    row.tenantId(), row.sessionId(), row.resourceId(), LockMode.SHARE);
             if (winner == null) {
                 throw JournalStoreRows.conflict("managed_session_resource_conflict",
                         "A resourceId was reused with different content metadata.");

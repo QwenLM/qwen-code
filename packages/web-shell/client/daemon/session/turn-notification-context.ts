@@ -6,14 +6,12 @@
 
 import { createContext, useContext, useEffect, useMemo, useRef } from 'react';
 import type { DaemonEvent, DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
+import { splitInsightSegments } from '@qwen-code/qwen-code-core/utils/insight-segments.js';
 import {
   MAX_NOTIFICATION_SOURCE_LENGTH,
   notificationTextLines,
 } from '../../notification-text.js';
-import {
-  assistantBlockRendersAsSystemNotice,
-  splitInsightSegments,
-} from '../../adapters/transcriptToMessages.js';
+import { assistantBlockRendersAsSystemNotice } from '../../adapters/transcriptToMessages.js';
 import { extractPendingPermission } from '../../adapters/transcriptAdapter.js';
 import { isAskUserPermission } from '../../utils/askUserPermission.js';
 import type {
@@ -67,6 +65,31 @@ export interface TurnNotificationObserver {
 export const TurnNotificationContext = createContext<
   TurnNotificationObserver | undefined
 >(undefined);
+
+/**
+ * The page navigates a notification's target on its own daemon. A session
+ * on another daemon still notifies, but its click only focuses the page,
+ * where its panel already is.
+ */
+export function withoutNotificationTarget(
+  observer: TurnNotificationObserver,
+): TurnNotificationObserver {
+  const strip = (content: TurnNotificationContent | undefined) =>
+    content && { ...content, target: undefined };
+  return {
+    retain: (scope) => observer.retain(scope),
+    admit: (scope, promptId, label) => observer.admit(scope, promptId, label),
+    remove: (scope, promptId) => observer.remove(scope, promptId),
+    observe: (scope, sessionId, event, replay, content) =>
+      observer.observe(
+        scope,
+        sessionId,
+        event,
+        replay,
+        typeof content === 'function' ? () => strip(content()) : strip(content),
+      ),
+  };
+}
 
 interface NotificationOwner {
   sessionId: string;

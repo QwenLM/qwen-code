@@ -1,0 +1,1266 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { createHash } from 'node:crypto';
+import path from 'node:path';
+import {
+  fetchGitHubPullRequestView,
+  type fetchGitHubPullRequestCommentActivity,
+  type FetchGitHubPullRequestViewResult,
+  type GitHubPullRequestView,
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
+import {
+  SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
+  SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+  type SessionPrCommentActivity,
+  type SessionPrMergeStateStatus,
+  type SessionPrReviewDecision,
+} from '@qwen-code/qwen-code-core/services/session-pr-service.js';
+import type { SessionPrBindingSummary } from '../routes/session-pr-bindings.js';
+import { scanWorkspaceBindings } from '../routes/session-pr-bindings.js';
+import type { WorkspaceRuntime } from '../workspace-registry.js';
+import type { PathMutexRegistry } from '../fs/path-mutex-registry.js';
+import {
+  claimPrWatchOwnership,
+  deletePrWatchStateFile,
+  listPrWatchStateFiles,
+  PR_WATCH_CI_FIRED_CAP,
+  PR_WATCH_PENDING_CAP,
+  isPrWatchTransitionSuppressed,
+  prWatchFileKey,
+  prWatchStateFileStem,
+  prWatchFilePath,
+  readPrWatchState,
+  writePrWatchState,
+  type PrTransitionType,
+  type PrWatchIdentity,
+  type PrWatchState,
+} from './pr-watch-store.js';
+import type { BoundPromptLanguage } from '@qwen-code/channel-base';
+import { pullRequestKey } from './session-pr-url.js';
+
+/**
+ * A fresh observation of one PR, as `fetchGitHubPullRequestView` reports it.
+ * `mergeable` absent means GitHub returned `UNKNOWN` (still computing); the
+ * stored value is then preserved and no conflict transition fires.
+ */
+export interface PrWatchObservation {
+  state: 'open' | 'merged' | 'closed';
+  title?: string;
+  headSha: string;
+  /** Undefined means no view field; null/false clears draft status. */
+  isDraft?: boolean | null;
+  checks: 'passing' | 'failing' | 'pending' | 'none';
+  mergeable?: 'mergeable' | 'conflicting';
+  mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
+  /** Undefined means no view field; null clears stale merge-gate status. */
+  mergeStateStatus?: SessionPrMergeStateStatus | null;
+  /** Undefined means no view field; null means GitHub returned no decision. */
+  reviewDecision?: SessionPrReviewDecision | null;
+  /** Undefined means the comment query did not run or failed; null means none. */
+  latestComment?: SessionPrCommentActivity | null;
+  /** Undefined means the thread query did not run or failed; 0 clears the count. */
+  unresolvedReviewThreads?: number;
+  /** True when unresolvedReviewThreads > 0 and earlier threads were outside the query window. */
+  unresolvedReviewThreadsTruncated?: boolean;
+  /** Untrusted failing rollup names, in rollup order. */
+  failingChecks?: string[];
+  /** Total distinct failing entries when greater than the capped list. */
+  failingChecksTotal?: number;
+  pendingChecks?: string[];
+  /** Total distinct pending entries when greater than the capped list. */
+  pendingChecksTotal?: number;
+}
+
+/**
+ * One PR's consecutive failed-view streak. `lastSeenAt` is the last tick that
+ * observed a failure and lets the tick prune streaks whose PR left the watch
+ * set; retention, not "absent this tick", because the rotation deliberately
+ * skips PRs and workspaces. `nextRetryAt` suppresses further views until the
+ * failure's backoff window expires (kept strictly below retention so active
+ * failing PRs re-probe before aging out).
+ */
+export interface PrWatchViewFailureStreak {
+  count: number;
+  warned: boolean;
+  lastSeenAt?: number;
+  nextRetryAt?: number;
+}
+
+const PR_WATCH_VIEW_FAILURE_RETENTION_MS = 24 * 60 * 60 * 1000;
+/** Base backoff starting on the 2nd consecutive transient view failure (15m). */
+export const PR_WATCH_TRANSIENT_BACKOFF_BASE_MS = 15 * 60 * 1000;
+/** Upper bound for exponential transient and rate-limit backoff (2h). */
+export const PR_WATCH_TRANSIENT_BACKOFF_MAX_MS = 2 * 60 * 60 * 1000;
+/** Cooldown for structurally unreachable PRs (missing PR/repo or bad URL): 6h. */
+export const PR_WATCH_TERMINAL_BACKOFF_MS = 6 * 60 * 60 * 1000;
+/** Base backoff for GitHub rate-limit responses (15m). */
+export const PR_WATCH_RATE_LIMIT_BACKOFF_MS = 15 * 60 * 1000;
+
+type PrWatchViewFailureKind = 'terminal' | 'rate_limited' | 'transient';
+
+const TERMINAL_VIEW_FAILURE_RE =
+  /could not resolve to a (?:pullrequest|repository)\b|\bno pull requests found\b/i;
+const RATE_LIMIT_FAILURE_RE =
+  /api rate limit(?:\s+already)?\s+exceeded|secondary rate limit|\bhttp 429\b|\b429 too many requests\b|abuse detection/i;
+
+function classifyViewFailure(
+  result: Exclude<FetchGitHubPullRequestViewResult, { kind: 'ok' }>,
+): PrWatchViewFailureKind {
+  if (result.kind !== 'failed') return 'transient';
+  if (result.reason === 'not_a_pr_url') return 'terminal';
+  if (result.reason === 'gh_failed') {
+    if (TERMINAL_VIEW_FAILURE_RE.test(result.message)) return 'terminal';
+    if (RATE_LIMIT_FAILURE_RE.test(result.message)) return 'rate_limited';
+  }
+  return 'transient';
+}
+
+function computeViewBackoffMs(
+  failureKind: PrWatchViewFailureKind,
+  consecutiveFailures: number,
+): number {
+  if (failureKind === 'terminal') {
+    return PR_WATCH_TERMINAL_BACKOFF_MS;
+  }
+  if (failureKind === 'rate_limited') {
+    const shift = Math.min(Math.max(0, consecutiveFailures - 1), 10);
+    return Math.min(
+      PR_WATCH_RATE_LIMIT_BACKOFF_MS * 2 ** shift,
+      PR_WATCH_TRANSIENT_BACKOFF_MAX_MS,
+    );
+  }
+  if (consecutiveFailures < 2) return 0;
+  const shift = Math.min(consecutiveFailures - 2, 10);
+  return Math.min(
+    PR_WATCH_TRANSIENT_BACKOFF_BASE_MS * 2 ** shift,
+    PR_WATCH_TRANSIENT_BACKOFF_MAX_MS,
+  );
+}
+
+function rateLimitScopeKey(
+  host: string,
+  env: Readonly<Record<string, string | undefined>> | undefined,
+): string {
+  const normalizedHost = normalizeWatchHost(host);
+  if (env === undefined) {
+    return createHash('sha256')
+      .update(`${normalizedHost}\0daemon`)
+      .digest('hex');
+  }
+  const ghToken = env['GH_TOKEN'] || '';
+  const githubToken = env['GITHUB_TOKEN'] || '';
+  const gheToken = env['GH_ENTERPRISE_TOKEN'] || '';
+  const configDir = env['GH_CONFIG_DIR'] || '';
+  const xdgConfigHome = env['XDG_CONFIG_HOME'] || '';
+  const home = env['HOME'] || '';
+  return createHash('sha256')
+    .update(
+      `${normalizedHost}\0explicit\0${ghToken}\0${githubToken}\0${gheToken}\0${configDir}\0${xdgConfigHome}\0${home}`,
+    )
+    .digest('hex');
+}
+
+export interface DetectedPrTransition {
+  type: PrTransitionType;
+  key: string;
+  summary: string;
+  detectedAt: string;
+  /** The new head, for `head_change` only (delivery's self-push judgement). */
+  headSha?: string;
+}
+
+export interface PrWatchDetection {
+  /** The next watch state to persist (observation + ciFired + pending). */
+  state: PrWatchState;
+  /** Transitions detected by this observation, oldest first. */
+  transitions: DetectedPrTransition[];
+}
+
+/**
+ * The prompt route's `idempotencyKey` cap; must match
+ * `PROMPT_IDEMPOTENCY_KEY_MAX_LENGTH` in routes/session-prompt-admission.ts.
+ * Delivery admits the key suffixed with `:<group>` (master §3/§4), so the
+ * base key reserves room for the longest suffix (`:untyped`); otherwise a
+ * base key near the cap would exceed it once suffixed and be rejected.
+ */
+const TRANSITION_KEY_MAX_LENGTH = 200;
+const MAX_ROLE_GROUP_SUFFIX_LENGTH = ':untyped'.length;
+const FAILING_CHECKS_IN_SUMMARY = 5;
+
+/**
+ * The transition summaries, per language. Rendered at detection time and
+ * persisted, so a pending summary keeps the language of its detection even
+ * when the daemon's locale changes before it is delivered. The envelope around
+ * it is composed at delivery and follows the new locale.
+ *
+ * Platform-derived values keep their bytes: the shas interpolate unchanged, and
+ * check names keep the `, ` join in both languages, as the prompt-language
+ * design pins. Only the prose around them is localized — including
+ * `state_change`, whose `PR …` wrapper is authored prose, not the token.
+ */
+const PR_WATCH_SUMMARY_COPY: Readonly<
+  Record<
+    BoundPromptLanguage,
+    {
+      headChange(prev: string, next: string): string;
+      ciFailing(names: readonly string[]): string;
+      mergeConflict(): string;
+      stateChange(state: 'merged' | 'closed'): string;
+    }
+  >
+> = {
+  en: {
+    headChange: (prev, next) => `head changed ${prev} → ${next}`,
+    ciFailing: (names) =>
+      names.length > 0 ? `CI failing: ${names.join(', ')}` : 'CI failing',
+    mergeConflict: () => 'merge conflict detected',
+    stateChange: (state) => `PR ${state}`,
+  },
+  zh: {
+    headChange: (prev, next) => `head 变更 ${prev} → ${next}`,
+    ciFailing: (names) =>
+      names.length > 0 ? `CI 失败：${names.join(', ')}` : 'CI 失败',
+    mergeConflict: () => '检测到合并冲突',
+    stateChange: (state) => (state === 'merged' ? 'PR 已合并' : 'PR 已关闭'),
+  },
+};
+
+function transitionKey(
+  identity: PrWatchIdentity,
+  type: PrTransitionType,
+  detail: string,
+  detectedAt: string,
+): string {
+  const raw = `pr-state:${identity.repo}#${identity.number}:${type}:${detail}:${detectedAt}`;
+  if (raw.length + MAX_ROLE_GROUP_SUFFIX_LENGTH <= TRANSITION_KEY_MAX_LENGTH) {
+    return raw;
+  }
+  return `pr-state:h:${createHash('sha256').update(raw).digest('hex').slice(0, 40)}`;
+}
+
+/**
+ * Compare a fresh observation with the PR's last watch state and produce the
+ * next state plus the transitions it fires (master design §3). Pure: no I/O,
+ * no clock — the caller stamps `detectedAt` with the observation's start time
+ * and persists the result under the PR's lock.
+ *
+ * A first observation — no previous file, or a slim-only file with no
+ * `headSha` — initialises silently and fires nothing, even if CI is already
+ * failing or the PR is already conflicting.
+ */
+export function detectPrTransitions(
+  identity: PrWatchIdentity,
+  previous: PrWatchState | undefined,
+  observation: PrWatchObservation,
+  detectedAt: string,
+  /**
+   * The subscribed transition types. Absent means every type (used by direct
+   * unit tests); production passes the operator's effective set (which may be
+   * empty when only UI badge observation is running and prompt delivery is off).
+   *
+   * The filter lives here rather than at the two call sites (the view path
+   * and the listing write) so the two producers cannot drift apart.
+   */
+  events?: ReadonlySet<PrTransitionType>,
+  /**
+   * The language the summaries are rendered in. Absent means English, which
+   * keeps every existing caller byte-identical.
+   */
+  language?: BoundPromptLanguage,
+): PrWatchDetection {
+  const summaryCopy = PR_WATCH_SUMMARY_COPY[language ?? 'en'];
+  const transitions: DetectedPrTransition[] = [];
+  const prevHead = previous?.headSha;
+  // Once a file has a headSha it is baselined; a slim-only file (state and
+  // observedAt only) initialises silently on its first full view.
+  const baselined = previous !== undefined && prevHead !== undefined;
+
+  // UNKNOWN never overwrites the last known mergeability.
+  const mergeable = observation.mergeable ?? previous?.mergeable;
+
+  let ciFired = previous?.ciFired ? [...previous.ciFired] : [];
+
+  if (baselined) {
+    if (prevHead !== observation.headSha) {
+      transitions.push({
+        type: 'head_change',
+        key: transitionKey(
+          identity,
+          'head_change',
+          `${prevHead}→${observation.headSha}`,
+          detectedAt,
+        ),
+        summary: summaryCopy.headChange(prevHead, observation.headSha),
+        detectedAt,
+        headSha: observation.headSha,
+      });
+    }
+
+    // Once per head: a head already in ciFired never fires again, and a head
+    // that was already failing at the previous observation is not a new edge.
+    // A new head resets the comparison (its first failing observation fires).
+    const sameHeadAlreadyFailing =
+      prevHead === observation.headSha && previous?.checks === 'failing';
+    if (
+      observation.checks === 'failing' &&
+      !ciFired.includes(observation.headSha) &&
+      !sameHeadAlreadyFailing
+    ) {
+      ciFired = [...ciFired, observation.headSha].slice(-PR_WATCH_CI_FIRED_CAP);
+      const names = (observation.failingChecks ?? []).slice(
+        0,
+        FAILING_CHECKS_IN_SUMMARY,
+      );
+      transitions.push({
+        type: 'ci_failure',
+        key: transitionKey(
+          identity,
+          'ci_failure',
+          observation.headSha,
+          detectedAt,
+        ),
+        summary: summaryCopy.ciFailing(names),
+        detectedAt,
+      });
+    }
+
+    // Edge-triggered into conflicting; a never-known mergeable counts as
+    // non-conflicting once the file has a headSha.
+    if (
+      observation.mergeable === 'conflicting' &&
+      previous?.mergeable !== 'conflicting'
+    ) {
+      transitions.push({
+        type: 'merge_conflict',
+        key: transitionKey(
+          identity,
+          'merge_conflict',
+          observation.headSha,
+          detectedAt,
+        ),
+        summary: summaryCopy.mergeConflict(),
+        detectedAt,
+      });
+    }
+
+    if (previous?.state === 'open' && observation.state !== 'open') {
+      transitions.push({
+        type: 'state_change',
+        key: transitionKey(
+          identity,
+          'state_change',
+          `${previous.state}→${observation.state}`,
+          detectedAt,
+        ),
+        summary: summaryCopy.stateChange(observation.state),
+        detectedAt,
+      });
+    }
+  }
+
+  // An unsubscribed type is neither queued nor returned. `ciFired` above is
+  // deliberately NOT filtered: an unsubscribed ci_failure still records its
+  // head, so subscribing later does not fire retroactively for a head that
+  // was already failing — the same rule that makes a first observation
+  // initialise silently.
+  const subscribed =
+    events === undefined
+      ? transitions
+      : transitions.filter((transition) => events.has(transition.type));
+
+  const pending = [
+    ...(previous?.pending ?? []),
+    ...subscribed.map(({ type, key, summary, detectedAt: at, headSha }) => ({
+      type,
+      key,
+      summary,
+      detectedAt: at,
+      ...(headSha !== undefined ? { headSha } : {}),
+    })),
+  ].slice(-PR_WATCH_PENDING_CAP);
+
+  const sanitizeCheckNames = (names: readonly string[]): string[] => {
+    const out: string[] = [];
+    for (const raw of names) {
+      if (out.length >= SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT) break;
+      const joined = Array.from(raw)
+        .filter((ch) => {
+          const code = ch.codePointAt(0) ?? 0;
+          // C0/C1 control characters, plus the bidi overrides, isolates and
+          // zero-width marks that could reorder or hide a rendered tooltip.
+          if (code <= 31 || (code >= 127 && code <= 159)) return false;
+          if (code >= 0x200b && code <= 0x200f) return false;
+          if (code >= 0x202a && code <= 0x202e) return false;
+          if (code >= 0x2066 && code <= 0x2069) return false;
+          return code !== 0xfeff;
+        })
+        .join('')
+        .trim();
+      // The bound counts UTF-16 units (that is what the sidecar validator
+      // measures), but cutting at a unit offset can split an astral character
+      // and persist a lone surrogate. Stop at the last whole code point that
+      // still fits.
+      let units = 0;
+      let end = 0;
+      for (const ch of joined) {
+        if (
+          units + ch.length >
+          SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH
+        ) {
+          break;
+        }
+        units += ch.length;
+        end += ch.length;
+      }
+      const cleaned = joined.slice(0, end);
+      if (cleaned.length > 0) out.push(cleaned);
+    }
+    return out;
+  };
+  const isFailing = observation.checks === 'failing';
+  const persistedFailingChecks = isFailing
+    ? observation.failingChecks !== undefined
+      ? sanitizeCheckNames(observation.failingChecks)
+      : previous?.failingChecks !== undefined
+        ? sanitizeCheckNames(previous.failingChecks)
+        : undefined
+    : undefined;
+  const rawFailingTotal = isFailing
+    ? (observation.failingChecksTotal ??
+      (observation.failingChecks !== undefined
+        ? observation.failingChecks.length
+        : previous?.failingChecksTotal))
+    : undefined;
+  const persistedFailingTotal =
+    rawFailingTotal !== undefined &&
+    rawFailingTotal > (persistedFailingChecks?.length ?? 0)
+      ? Math.min(rawFailingTotal, 10_000)
+      : undefined;
+
+  const hasPending =
+    observation.checks === undefined ||
+    observation.checks === 'pending' ||
+    Math.max(
+      observation.pendingChecks?.length ?? 0,
+      observation.pendingChecksTotal ?? 0,
+    ) > 0;
+  const persistedPendingChecks = hasPending
+    ? observation.pendingChecks !== undefined
+      ? sanitizeCheckNames(observation.pendingChecks)
+      : previous?.pendingChecks !== undefined
+        ? sanitizeCheckNames(previous.pendingChecks)
+        : undefined
+    : undefined;
+  const rawPendingTotal = hasPending
+    ? (observation.pendingChecksTotal ??
+      (observation.pendingChecks !== undefined
+        ? observation.pendingChecks.length
+        : previous?.pendingChecksTotal))
+    : undefined;
+  const persistedPendingTotal =
+    rawPendingTotal !== undefined &&
+    rawPendingTotal > (persistedPendingChecks?.length ?? 0)
+      ? Math.min(rawPendingTotal, 10_000)
+      : undefined;
+
+  const normalizedUnresolvedThreads =
+    observation.unresolvedReviewThreads !== undefined &&
+    Number.isFinite(observation.unresolvedReviewThreads)
+      ? Math.min(Math.floor(observation.unresolvedReviewThreads), 10_000)
+      : undefined;
+  const persistedUnresolvedThreads =
+    normalizedUnresolvedThreads !== undefined
+      ? normalizedUnresolvedThreads > 0
+        ? normalizedUnresolvedThreads
+        : undefined
+      : previous?.unresolvedReviewThreads;
+  const persistedUnresolvedThreadsTruncated =
+    persistedUnresolvedThreads !== undefined
+      ? normalizedUnresolvedThreads !== undefined
+        ? observation.unresolvedReviewThreadsTruncated === true
+          ? true
+          : undefined
+        : previous?.unresolvedReviewThreadsTruncated
+      : undefined;
+  // Comments and reviewThreads share one GraphQL query. Require a valid
+  // thread-count observation before advancing `commentsObservedAt` so a
+  // partial/schema-drifted payload that omits `reviewThreads` preserves the
+  // previous freshness timestamp instead of letting downstream UI treat an
+  // unobserved thread count as 0.
+  const hasCommentObservation = normalizedUnresolvedThreads !== undefined;
+
+  const state: PrWatchState = {
+    pr: {
+      host: identity.host,
+      repo: identity.repo,
+      number: identity.number,
+    },
+    ...(previous?.lastBoundAt !== undefined
+      ? { lastBoundAt: previous.lastBoundAt }
+      : {}),
+    observedAt: detectedAt,
+    detailObservedAt: detectedAt,
+    ...(hasCommentObservation
+      ? { commentsObservedAt: detectedAt }
+      : previous?.commentsObservedAt !== undefined
+        ? { commentsObservedAt: previous.commentsObservedAt }
+        : {}),
+    state: observation.state,
+    ...(observation.title !== undefined ? { title: observation.title } : {}),
+    headSha: observation.headSha,
+    ...(observation.isDraft === true
+      ? { isDraft: true }
+      : observation.isDraft === false || observation.isDraft === null
+        ? {}
+        : previous?.isDraft === true
+          ? { isDraft: true }
+          : {}),
+    checks: observation.checks,
+    ...(persistedFailingChecks && persistedFailingChecks.length > 0
+      ? { failingChecks: persistedFailingChecks }
+      : {}),
+    ...(persistedFailingTotal !== undefined
+      ? { failingChecksTotal: persistedFailingTotal }
+      : {}),
+    ...(persistedPendingChecks && persistedPendingChecks.length > 0
+      ? { pendingChecks: persistedPendingChecks }
+      : {}),
+    ...(persistedPendingTotal !== undefined
+      ? { pendingChecksTotal: persistedPendingTotal }
+      : {}),
+    ...(observation.reviewDecision === null
+      ? {}
+      : observation.reviewDecision !== undefined
+        ? { reviewDecision: observation.reviewDecision }
+        : previous?.reviewDecision !== undefined
+          ? { reviewDecision: previous.reviewDecision }
+          : {}),
+    ...(mergeable !== undefined ? { mergeable } : {}),
+    ...((observation.mergeableObserved ?? previous?.mergeableObserved) !==
+    undefined
+      ? {
+          mergeableObserved:
+            observation.mergeableObserved ?? previous?.mergeableObserved,
+        }
+      : {}),
+    ...(observation.mergeStateStatus === null
+      ? {}
+      : observation.mergeStateStatus !== undefined
+        ? { mergeStateStatus: observation.mergeStateStatus }
+        : previous?.mergeStateStatus !== undefined
+          ? { mergeStateStatus: previous.mergeStateStatus }
+          : {}),
+    ...(observation.latestComment === null
+      ? {}
+      : observation.latestComment !== undefined
+        ? { latestComment: { ...observation.latestComment } }
+        : previous?.latestComment !== undefined
+          ? { latestComment: { ...previous.latestComment } }
+          : {}),
+    ...(persistedUnresolvedThreads !== undefined
+      ? { unresolvedReviewThreads: persistedUnresolvedThreads }
+      : {}),
+    ...(persistedUnresolvedThreadsTruncated === true
+      ? { unresolvedReviewThreadsTruncated: true }
+      : {}),
+    ...(ciFired.length > 0 ? { ciFired } : {}),
+    ...(previous?.delivered !== undefined
+      ? { delivered: [...previous.delivered] }
+      : {}),
+    ...(pending.length > 0 ? { pending } : {}),
+  };
+
+  return { state, transitions: subscribed };
+}
+
+/** View cap per workspace sweep (master design §1). */
+export const PR_WATCH_VIEW_CAP = 30;
+
+/** Normalise a host for the allowed-host comparison: lowercase, no `www.`. */
+export function normalizeWatchHost(host: string): string {
+  return host.toLowerCase().replace(/^www\./, '');
+}
+
+/**
+ * The watch identity of a binding URL, normalised exactly as `pullRequestKey`
+ * normalises it (host lowercased with `www.` stripped and port dropped). The
+ * `host/owner/repo` key is split into the store's `host` + `owner/repo`.
+ */
+export function prWatchIdentityFromUrl(
+  url: string,
+): PrWatchIdentity | undefined {
+  const key = pullRequestKey(url);
+  if (!key) return undefined;
+  const slash = key.repo.indexOf('/');
+  if (slash <= 0) return undefined;
+  return {
+    host: key.repo.slice(0, slash),
+    repo: key.repo.slice(slash + 1),
+    number: key.number,
+  };
+}
+
+export interface PrWatchObservationDeps {
+  /** Daemon-private watch directory; also the view's working directory. */
+  watchDir: string;
+  locks: PathMutexRegistry;
+  /** Normalised allowed hosts (see {@link normalizeWatchHost}). */
+  allowedHosts: ReadonlySet<string>;
+  /**
+   * The subscribed transition types (master §6). Absent records every type
+   * (direct sweep tests); production passes the operator's effective set,
+   * including an empty set when only UI badge observation runs without prompt
+   * delivery.
+   */
+  events?: ReadonlySet<PrTransitionType>;
+  /**
+   * The operator's subscription per watch host, when the deprecated channel
+   * alias is in effect. Takes precedence over {@link events}; a host with an
+   * empty set is still observed for UI badges while recording no transitions.
+   */
+  eventsForHost?: (host: string) => ReadonlySet<PrTransitionType>;
+  /**
+   * Cross-tick consecutive-failure streaks, keyed by PR. A PR that two
+   * consecutive sweeps fail to view gets one warning naming it and the error
+   * class; the streak resets on a successful view, so a recovered PR that
+   * fails again warns again. In-memory and per timer.
+   */
+  viewFailures?: Map<string, PrWatchViewFailureStreak>;
+  /** The swept workspace's environment (its own GH_TOKEN/GH_CONFIG_DIR). */
+  env?: Readonly<Record<string, string | undefined>>;
+  /** Test seam; defaults to {@link fetchGitHubPullRequestView}. */
+  viewPullRequest?: typeof fetchGitHubPullRequestView;
+  /** Optional comment seam; absent preserves any previous comment snapshot. */
+  viewCommentActivity?: typeof fetchGitHubPullRequestCommentActivity;
+  /** The language the detected summaries are persisted in. Absent is English. */
+  language?: BoundPromptLanguage;
+  /**
+   * Asserts the swept workspace's generation is still open before each view,
+   * so a retired generation never runs `gh` with its stale env (the refresh
+   * asserts the same guard). A throw skips the view fail-closed.
+   */
+  assertGenerationOpen?: () => void;
+  now?: () => number;
+  log?: (message: string) => void;
+}
+
+export interface ObserveWorkspacePrBindingsOptions {
+  /** Rotating window start into the view set; the timer advances it. */
+  sweepStart?: number;
+  /** Absolute ms deadline; no view starts past it (one may run out). */
+  deadline?: number;
+  /** PR keys the slim listing returned this sweep (closed-not-listed view). */
+  listedKeys?: ReadonlySet<string>;
+  /** PR keys already viewed this tick, for cross-workspace dedup. */
+  viewedThisTick?: Set<string>;
+  /**
+   * Hashed `(host, credential-env)` scopes that already hit a GitHub rate
+   * limit during this tick, shared across workspaces so one rate-limited
+   * response short-circuits further views on the same host and credentials.
+   */
+  rateLimitedScopes?: Set<string>;
+  /**
+   * State-file stems whose persisted baseline predates this daemon's switch
+   * into the current watch directory. A listed stem refreshes silently and is
+   * removed here, so suppression follows each key until its own first
+   * post-switch refresh rather than expiring after one tick — a view cap,
+   * deadline or failed view can leave keys unrefreshed on the switch tick.
+   */
+  suppressTransitionFiles?: Set<string>;
+  /** Stops further views and cancels any in-flight `gh` subprocess. */
+  signal?: AbortSignal;
+  /** Called when a PR's comment + unresolved-thread query succeeded completely. */
+  onCommentsObserved?: (key: string) => void;
+}
+
+export interface ObserveWorkspacePrBindingsResult {
+  /** Views actually started (the timer advances the rotation by this). */
+  consumed: number;
+  /** Views accepted and written to a watch file. */
+  observed: number;
+  /** Views that failed or were discarded (host/number mismatch). */
+  failed: number;
+}
+
+interface ViewTarget {
+  identity: PrWatchIdentity;
+  key: string;
+  url: string;
+  /** The effective subscription for this target's host. */
+  events?: ReadonlySet<PrTransitionType>;
+}
+
+interface ObservedCommentActivity {
+  latestComment: SessionPrCommentActivity | null;
+  unresolvedReviewThreads?: number;
+  unresolvedReviewThreadsTruncated?: boolean;
+}
+
+function observationFromView(
+  view: GitHubPullRequestView,
+  commentActivity?: ObservedCommentActivity,
+): PrWatchObservation {
+  return {
+    state: view.state,
+    title: view.title,
+    headSha: view.headSha,
+    isDraft: view.isDraft ?? null,
+    checks: view.checks,
+    ...(view.mergeable !== undefined ? { mergeable: view.mergeable } : {}),
+    mergeableObserved: view.mergeable ?? 'unknown',
+    mergeStateStatus: view.mergeStateStatus ?? null,
+    reviewDecision: view.reviewDecision ?? null,
+    ...(commentActivity !== undefined
+      ? {
+          latestComment: commentActivity.latestComment,
+          ...(commentActivity.unresolvedReviewThreads !== undefined
+            ? {
+                unresolvedReviewThreads:
+                  commentActivity.unresolvedReviewThreads,
+              }
+            : {}),
+          ...(commentActivity.unresolvedReviewThreadsTruncated
+            ? { unresolvedReviewThreadsTruncated: true }
+            : {}),
+        }
+      : {}),
+    failingChecks: view.failingChecks,
+    ...(view.failingChecksTotal !== undefined
+      ? { failingChecksTotal: view.failingChecksTotal }
+      : {}),
+    pendingChecks: view.pendingChecks,
+    ...(view.pendingChecksTotal !== undefined
+      ? { pendingChecksTotal: view.pendingChecksTotal }
+      : {}),
+  };
+}
+
+/**
+ * Observe one workspace's bound PRs and detect transitions into their watch
+ * files (master design §1 + §3). No delivery: detected transitions accumulate
+ * in `pending` for the drain increment. The caller holds ownership of the
+ * watch directory; a non-owner must not call this. Each watch-file mutation
+ * runs under the PR's `PathMutexRegistry` lock (the view-set's state read is a
+ * non-authoritative pre-check outside the lock); a read error other than
+ * absent/invalid skips the PR for the tick (fail closed).
+ */
+export async function observeWorkspacePrBindings(
+  bindings: readonly SessionPrBindingSummary[],
+  deps: PrWatchObservationDeps,
+  options: ObserveWorkspacePrBindingsOptions = {},
+): Promise<ObserveWorkspacePrBindingsResult> {
+  const log = deps.log ?? (() => {});
+  const now = deps.now ?? Date.now;
+  const view = deps.viewPullRequest ?? fetchGitHubPullRequestView;
+  const rateLimitedScopes = options.rateLimitedScopes ?? new Set<string>();
+  const recordViewFailure = (
+    target: ViewTarget,
+    detail: string,
+    errorClass: string,
+    failureKind: PrWatchViewFailureKind,
+  ): void => {
+    const failedAt = now();
+    const streak = deps.viewFailures?.get(target.key) ?? {
+      count: 0,
+      warned: false,
+    };
+    streak.count += 1;
+    const backoffMs =
+      deps.viewFailures !== undefined
+        ? computeViewBackoffMs(failureKind, streak.count)
+        : 0;
+    if (backoffMs > 0) {
+      streak.nextRetryAt = failedAt + backoffMs;
+    } else {
+      delete streak.nextRetryAt;
+    }
+    if (streak.count >= 2 && !streak.warned) {
+      streak.warned = true;
+      log(
+        `PR watch: ${streak.count} consecutive view failures for ${target.identity.repo}#${target.identity.number} (${errorClass}); the PR gets no transitions until a view succeeds`,
+      );
+    }
+    streak.lastSeenAt = failedAt;
+    deps.viewFailures?.set(target.key, streak);
+    const retryNote =
+      backoffMs > 0 ? `; next retry in ${Math.round(backoffMs / 60_000)}m` : '';
+    log(`${detail}${retryNote}`);
+  };
+
+  // Build the unique view set: open bound PRs plus closed PRs the listing
+  // did not return; merged is terminal by the newest observation.
+  const targets = new Map<string, ViewTarget>();
+  for (const summary of bindings) {
+    for (const entry of summary.prs) {
+      const identity = prWatchIdentityFromUrl(entry.url);
+      if (!identity) continue;
+      const key = prWatchFileKey(identity);
+      if (targets.has(key)) continue;
+      if (!deps.allowedHosts.has(normalizeWatchHost(identity.host))) {
+        log(
+          `PR watch: skipping binding on non-allowed host ${identity.host} for ${identity.repo}#${identity.number}`,
+        );
+        continue;
+      }
+      const events =
+        deps.eventsForHost?.(normalizeWatchHost(identity.host)) ?? deps.events;
+      const existing = await readPrWatchState(deps.watchDir, identity);
+      if (existing.kind === 'error') {
+        // Fail closed before spending a view: master §2 skips a PR whose
+        // watch file cannot be read for the whole tick — no view, no write —
+        // so a corrupt path cannot burn a view slot on every sweep.
+        log(
+          `PR watch: read error for ${existing.filePath}; skipping this tick: ${String(existing.error)}`,
+        );
+        continue;
+      }
+      const effectiveState =
+        existing.kind === 'state' ? existing.state.state : entry.state;
+      if (effectiveState === 'merged') continue;
+      if (effectiveState === 'closed' && options.listedKeys?.has(key)) {
+        // The slim listing observes a closed PR it returns; only a closed PR
+        // outside the listing stays in the view rotation to catch a reopen.
+        continue;
+      }
+      targets.set(key, { identity, key, url: entry.url, events });
+    }
+  }
+
+  const all = [...targets.values()];
+  const start = all.length === 0 ? 0 : (options.sweepStart ?? 0) % all.length;
+  const rotated = [...all.slice(start), ...all.slice(0, start)];
+
+  let consumed = 0;
+  let observed = 0;
+  let failed = 0;
+  for (const target of rotated) {
+    if (options.signal?.aborted) break;
+    // The cap bounds views actually started, not the rotated window: a PR
+    // already viewed by another workspace this tick is skipped without
+    // consuming the cap (master §1), so unique PRs past it are still observed.
+    if (consumed >= PR_WATCH_VIEW_CAP) break;
+    if (options.deadline !== undefined && now() > options.deadline) break;
+    if (options.viewedThisTick?.has(target.key)) continue;
+    const existingFailure = deps.viewFailures?.get(target.key);
+    if (
+      existingFailure?.nextRetryAt !== undefined &&
+      now() < existingFailure.nextRetryAt
+    ) {
+      continue;
+    }
+    const scopeKey = rateLimitScopeKey(target.identity.host, deps.env);
+    if (rateLimitedScopes.has(scopeKey)) {
+      continue;
+    }
+    const startedAt = now();
+    const detectedAt = new Date(startedAt).toISOString();
+    let result: Awaited<ReturnType<typeof fetchGitHubPullRequestView>>;
+    let viewStarted = false;
+    try {
+      // A retired generation must not run gh with its stale env, and a view
+      // that never started must not advance the rotation (master §1): count
+      // it only once the guard passes and the view is about to start.
+      deps.assertGenerationOpen?.();
+      consumed += 1;
+      viewStarted = true;
+      result = options.signal
+        ? await view(target.url, deps.watchDir, deps.env, {
+            signal: options.signal,
+          })
+        : await view(target.url, deps.watchDir, deps.env);
+    } catch (error) {
+      if (options.signal?.aborted) break;
+      failed += 1;
+      if (!viewStarted) {
+        log(
+          `PR watch: view failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+        );
+        continue;
+      }
+      options.viewedThisTick?.add(target.key);
+      recordViewFailure(
+        target,
+        `PR watch: view failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+        error instanceof Error ? error.name : typeof error,
+        'transient',
+      );
+      continue;
+    }
+    if (options.signal?.aborted) break;
+    if (result.kind !== 'ok') {
+      options.viewedThisTick?.add(target.key);
+      failed += 1;
+      const failureKind = classifyViewFailure(result);
+      if (failureKind === 'rate_limited') {
+        rateLimitedScopes.add(scopeKey);
+      }
+      const detailSuffix =
+        result.kind === 'failed'
+          ? `${result.kind} (${result.reason}, ${failureKind})`
+          : result.kind;
+      recordViewFailure(
+        target,
+        `PR watch: view unavailable for ${target.identity.repo}#${target.identity.number}: ${detailSuffix}`,
+        result.kind === 'failed' ? result.reason : result.kind,
+        failureKind,
+      );
+      continue;
+    }
+    // Identity check by host and number only: a renamed/transferred repository
+    // (same host and number, different owner/repo) is accepted and logged.
+    const viewIdentity = prWatchIdentityFromUrl(result.view.url);
+    if (
+      !viewIdentity ||
+      normalizeWatchHost(viewIdentity.host) !==
+        normalizeWatchHost(target.identity.host) ||
+      viewIdentity.number !== target.identity.number
+    ) {
+      failed += 1;
+      log(
+        `PR watch: discarding view of ${result.view.url} for binding ${target.identity.repo}#${target.identity.number} (host or number mismatch)`,
+      );
+      continue;
+    }
+    if (viewIdentity.repo !== target.identity.repo) {
+      log(
+        `PR watch: ${target.identity.repo}#${target.identity.number} resolved to renamed repository ${viewIdentity.repo}; keeping the binding's own watch file`,
+      );
+    }
+    let commentActivity: ObservedCommentActivity | undefined;
+    if (
+      deps.viewCommentActivity &&
+      result.view.state === 'open' &&
+      !options.signal?.aborted &&
+      (options.deadline === undefined || now() <= options.deadline)
+    ) {
+      try {
+        deps.assertGenerationOpen?.();
+        const commentResult = options.signal
+          ? await deps.viewCommentActivity(
+              target.url,
+              deps.watchDir,
+              deps.env,
+              { signal: options.signal },
+            )
+          : await deps.viewCommentActivity(target.url, deps.watchDir, deps.env);
+        if (options.signal?.aborted) break;
+        if (commentResult.kind === 'ok') {
+          if (commentResult.unresolvedReviewThreads === undefined) {
+            log(
+              `PR watch: comment response omitted reviewThreads for ${target.identity.repo}#${target.identity.number}; preserving previous freshness timestamp`,
+            );
+          }
+          commentActivity = {
+            latestComment: commentResult.latestComment ?? null,
+            ...(commentResult.unresolvedReviewThreads !== undefined
+              ? {
+                  unresolvedReviewThreads:
+                    commentResult.unresolvedReviewThreads,
+                }
+              : {}),
+            ...(commentResult.unresolvedReviewThreadsTruncated
+              ? { unresolvedReviewThreadsTruncated: true }
+              : {}),
+          };
+        } else {
+          const commentRateLimited =
+            commentResult.kind === 'failed' &&
+            RATE_LIMIT_FAILURE_RE.test(commentResult.message);
+          if (commentRateLimited) {
+            rateLimitedScopes.add(scopeKey);
+          }
+          log(
+            `PR watch: comment read unavailable for ${target.identity.repo}#${target.identity.number}: ${commentResult.kind}${commentRateLimited ? ' (rate_limited)' : ''}`,
+          );
+        }
+      } catch (error) {
+        if (options.signal?.aborted) break;
+        log(
+          `PR watch: comment read failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+        );
+      }
+    }
+    if (options.signal?.aborted) break;
+    // A successful view ends the streak here, not after the state write: the
+    // warning is about the view, and a read-only or slow-view tick that cannot
+    // persist must not leave a warned streak permanently dark.
+    deps.viewFailures?.delete(target.key);
+    const filePath = prWatchFilePath(deps.watchDir, target.identity);
+    try {
+      await deps.locks.runExclusive(filePath, async () => {
+        const read = await readPrWatchState(deps.watchDir, target.identity);
+        if (read.kind === 'error') {
+          // Fail closed: leave the file and its pending entries intact.
+          failed += 1;
+          log(
+            `PR watch: read error for ${filePath}; skipping this tick: ${String(read.error)}`,
+          );
+          return;
+        }
+        if (read.kind === 'invalid') {
+          // Master §2: an invalid file initialises silently, but log it so a
+          // lost baseline is distinguishable from a PR with no transitions.
+          log(
+            `PR watch: invalid watch file ${read.filePath}; re-initialising it`,
+          );
+        }
+        const previous = read.kind === 'state' ? read.state : undefined;
+        // A slow view can never roll the baseline back.
+        if (
+          previous?.observedAt !== undefined &&
+          startedAt < Date.parse(previous.observedAt)
+        ) {
+          return;
+        }
+        const stem = prWatchStateFileStem(target.identity);
+        const suppressed = isPrWatchTransitionSuppressed(
+          options.suppressTransitionFiles,
+          stem,
+        );
+        const detection = detectPrTransitions(
+          target.identity,
+          previous,
+          observationFromView(result.view, commentActivity),
+          detectedAt,
+          suppressed ? new Set() : target.events,
+          deps.language,
+        );
+        if (
+          (previous?.pending?.length ?? 0) + detection.transitions.length >
+          PR_WATCH_PENDING_CAP
+        ) {
+          log(
+            `PR watch: pending overflow for ${target.identity.repo}#${target.identity.number}; dropping the oldest entries (cap ${PR_WATCH_PENDING_CAP})`,
+          );
+        }
+        await writePrWatchState(
+          deps.watchDir,
+          target.identity,
+          detection.state,
+        );
+        // Only a persisted refresh retires the key: a failed or skipped view
+        // leaves it suppressed for the next tick.
+        options.suppressTransitionFiles?.delete(stem);
+        options.viewedThisTick?.add(target.key);
+        observed += 1;
+        if (
+          commentActivity !== undefined &&
+          commentActivity.unresolvedReviewThreads !== undefined
+        ) {
+          options.onCommentsObserved?.(target.key);
+        }
+      });
+    } catch (error) {
+      failed += 1;
+      log(
+        `PR watch: write failed for ${target.identity.repo}#${target.identity.number}: ${String(error)}`,
+      );
+    }
+  }
+  return { consumed, observed, failed };
+}
+
+export interface PrWatchObservationTickDeps {
+  watchDir: string;
+  locks: PathMutexRegistry;
+  allowedHosts: ReadonlySet<string>;
+  /**
+   * Whether this daemon also runs prompt drain (default `true`). When `false`,
+   * observation runs in its workspace-scoped UI directory, skips transition
+   * recording/delivery, and prunes unbound watch files on complete scans.
+   */
+  drainEnabled?: boolean;
+  /** Per-host subscription; see {@link PrWatchObservationDeps.eventsForHost}. */
+  eventsForHost?: (host: string) => ReadonlySet<PrTransitionType>;
+  viewPullRequest?: typeof fetchGitHubPullRequestView;
+  viewCommentActivity?: typeof fetchGitHubPullRequestCommentActivity;
+  /** The language the detected summaries are persisted in. Absent is English. */
+  language?: BoundPromptLanguage;
+  now?: () => number;
+  log?: (message: string) => void;
+}
+
+export interface PrWatchObservationTickOptions {
+  /** Refresh interval; the tick deadline is half of it. */
+  intervalMs: number;
+  /** Per-workspace rotating GitHub view offset, kept across ticks. */
+  sweepOffsets: Map<string, number>;
+  /**
+   * Absolute tick-level deadline (master §1: tick start + half the interval).
+   * The timer computes it when the tick starts, before the state refresh, so
+   * a slow refresh cannot push the observation deadline past the interval.
+   * Defaults to now() + intervalMs/2 when omitted.
+   */
+  deadline?: number;
+  /**
+   * PR keys the slim listing returned, per workspace cwd, carried from the
+   * previous tick's refresh. The timer runs the observation before the
+   * refresh, so the listing that produces these keys always runs after the
+   * observation that consumes them; carrying them one tick is what lets a
+   * closed PR the listing covered leave the view rotation.
+   */
+  listedKeysByWorkspace?: ReadonlyMap<string, ReadonlySet<string>>;
+  /** Cross-tick failed-view streaks; see {@link PrWatchObservationDeps.viewFailures}. */
+  viewFailures?: Map<string, PrWatchViewFailureStreak>;
+  /**
+   * True when the workspace registry has non-active (draining/transitioning)
+   * entries omitted from `workspaces`. Mirrors `pr-watch-drain`'s coverage
+   * guard so observation-only pruning never deletes another workspace's files.
+   */
+  coveragePartial?: boolean;
+  /**
+   * State-file stems still holding a pre-switch baseline in the newly selected
+   * watch directory. Each stem is refreshed silently and removed on its own
+   * first post-switch write, so changes from the gap are never replayed even
+   * when a cap, deadline or failed view defers a key to a later tick.
+   */
+  suppressTransitionFiles?: Set<string>;
+  /**
+   * Invoked synchronously once ownership of `deps.watchDir` is claimed (before
+   * any async view runs), so callers know this process owns the directory
+   * while the tick is in flight without recording a `blocked` directory.
+   */
+  onClaimed?: () => void;
+  /** Stops further workspace/PR views and cancels any in-flight `gh` child. */
+  signal?: AbortSignal;
+}
+
+/**
+ * One daemon PR-watch observation tick (master design §1): claim the watch
+ * ownership, then observe each workspace's bound PRs under one tick-level
+ * deadline, advancing the per-workspace rotating window and deduplicating a
+ * PR viewed by an earlier workspace in the same tick. A daemon that does not
+ * hold the owner record observes nothing. The caller passes the workspaces in
+ * the tick's rotated order (trusted plus the untrusted primary). No delivery:
+ * detected transitions accumulate in the watch files' `pending`.
+ */
+export async function runPrWatchObservationTick(
+  workspaces: readonly WorkspaceRuntime[],
+  deps: PrWatchObservationTickDeps,
+  options: PrWatchObservationTickOptions,
+): Promise<{ claimed: boolean; observed: number }> {
+  const log = deps.log ?? (() => {});
+  const now = deps.now ?? Date.now;
+  const claim = await claimPrWatchOwnership(deps.watchDir, log);
+  if (claim.kind === 'blocked') {
+    // A non-owner views, writes, drains and deletes nothing.
+    return { claimed: false, observed: 0 };
+  }
+  options.onClaimed?.();
+  const deadline = options.deadline ?? now() + options.intervalMs / 2;
+  const viewedThisTick = new Set<string>();
+  const rateLimitedScopes = new Set<string>();
+  const activeStateFiles = new Set<string>();
+  let anyPartial = false;
+  let observed = 0;
+  for (const runtime of workspaces) {
+    if (options.signal?.aborted) break;
+    const bindings: SessionPrBindingSummary[] = [];
+    try {
+      if (await scanWorkspaceBindings(runtime, bindings)) anyPartial = true;
+    } catch (error) {
+      anyPartial = true;
+      log(
+        `PR watch: bindings scan failed for ${runtime.workspaceCwd}: ${String(error)}`,
+      );
+      continue;
+    }
+    for (const summary of bindings) {
+      for (const entry of summary.prs) {
+        const identity = prWatchIdentityFromUrl(entry.url);
+        if (identity) {
+          activeStateFiles.add(
+            path.basename(prWatchFilePath(deps.watchDir, identity)),
+          );
+        }
+      }
+    }
+    const sweepStart = options.sweepOffsets.get(runtime.workspaceCwd) ?? 0;
+    const result = await observeWorkspacePrBindings(
+      bindings,
+      {
+        watchDir: deps.watchDir,
+        locks: deps.locks,
+        allowedHosts: deps.allowedHosts,
+        eventsForHost: deps.eventsForHost,
+        viewFailures: options.viewFailures,
+        // Master §1: a workspace's own GH_TOKEN/GH_CONFIG_DIR applies to its
+        // PRs, but the untrusted primary's views run with the daemon's own
+        // environment (undefined → ghEnv falls back to process.env), so a
+        // credential planted in its checkout never authenticates a request.
+        env:
+          runtime.primary && !runtime.trusted
+            ? undefined
+            : runtime.env.effectiveEnv,
+        viewPullRequest: deps.viewPullRequest,
+        ...(deps.viewCommentActivity
+          ? { viewCommentActivity: deps.viewCommentActivity }
+          : {}),
+        ...(deps.language ? { language: deps.language } : {}),
+        assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
+        now,
+        log,
+      },
+      {
+        sweepStart,
+        deadline,
+        viewedThisTick,
+        rateLimitedScopes,
+        listedKeys: options.listedKeysByWorkspace?.get(runtime.workspaceCwd),
+        ...(options.suppressTransitionFiles
+          ? { suppressTransitionFiles: options.suppressTransitionFiles }
+          : {}),
+        ...(options.signal ? { signal: options.signal } : {}),
+      },
+    );
+    options.sweepOffsets.set(
+      runtime.workspaceCwd,
+      sweepStart + result.consumed,
+    );
+    observed += result.observed;
+  }
+  // Observation-only daemons never run `pr-watch-drain`, so prune unbound
+  // watch files here only when coverage is complete (matching drain's guard:
+  // non-empty workspace list, no draining/transitioning entries, no partial
+  // binding scan).
+  const pruneBlocked =
+    options.signal?.aborted === true ||
+    anyPartial ||
+    options.coveragePartial === true ||
+    workspaces.length === 0;
+  if (deps.drainEnabled === false && !pruneBlocked) {
+    try {
+      for (const fileName of await listPrWatchStateFiles(deps.watchDir)) {
+        if (activeStateFiles.has(fileName)) continue;
+        const filePath = path.join(deps.watchDir, fileName);
+        await deps.locks.runExclusive(filePath, async () => {
+          try {
+            await deletePrWatchStateFile(deps.watchDir, fileName);
+          } catch (error) {
+            log(
+              `PR watch: failed to prune unbound file ${fileName}: ${String(error)}`,
+            );
+          }
+        });
+      }
+    } catch (error) {
+      log(`PR watch: failed to list watch dir for pruning: ${String(error)}`);
+    }
+  }
+  // The daemon runs indefinitely, so a streak for a PR that left the watch
+  // set (merged, unbound, workspace removed) must age out; otherwise a re-bound
+  // key resumes at `warned` and never logs a new streak.
+  if (options.viewFailures !== undefined) {
+    const cutoff = now() - PR_WATCH_VIEW_FAILURE_RETENTION_MS;
+    for (const [key, streak] of options.viewFailures) {
+      if (streak.lastSeenAt !== undefined && streak.lastSeenAt < cutoff) {
+        options.viewFailures.delete(key);
+      }
+    }
+  }
+  return { claimed: true, observed };
+}

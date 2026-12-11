@@ -108,11 +108,14 @@ describe('EventTransport broker gates CI', () => {
     );
   });
 
-  it('routes like the non-Hosted MySQL lane, with the JDK 17 the broker needs', () => {
+  it('routes like the non-Hosted MySQL lane, with JDK 21 for the broker', () => {
     // The evaluated routing matrix lives in ci-runner-routing.test.mjs.
     expect(job['runs-on']).toBe(workflow.jobs['mysql-integration']['runs-on']);
     const java = step('Set up Java').with['java-version'];
-    expect(String(java).split('\n')).toEqual(['17', '21']);
+    expect(java).toBe('21');
+    expect(step('Start the RocketMQ LiteTopic cluster').run).toBe(
+      'RMQ_JAVA_HOME="$JAVA_HOME" scripts/rocketmq-lite-broker.sh start',
+    );
   });
 
   it('boots the cluster on free ports chosen for this job', () => {

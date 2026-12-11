@@ -3,11 +3,17 @@
  * Copyright 2026 Qwen Team
  * SPDX-License-Identifier: Apache-2.0
  */
+import { spawn } from 'node:child_process';
 import path from 'node:path';
 import { promises as fs } from 'node:fs';
 import os from 'node:os';
 import type { Server } from 'node:http';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import {
+  hasArtifactScanHelper,
+  resetSessionArtifactScannerForTesting,
+  setSessionArtifactScanSpawnForTesting,
+} from '@qwen-code/qwen-code-core/services/session-artifact-scanner.js';
 import express from 'express';
 import request from 'supertest';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -28,6 +34,11 @@ import { ConversationRuntimeActivityGate } from '../conversations/conversation-r
 import { registerSessionRoutes } from './session.js';
 import { WorkspaceArtifactCache } from '../server/workspace-artifact-cache.js';
 import { ArtifactLibraryStream } from '../server/artifact-library-stream.js';
+import {
+  resolveSseAdmissionCaps,
+  type SseAdmissionCaps,
+} from '../daemon-status.js';
+import { countSseStream, getSseOccupancy } from '../sse-occupancy.js';
 import type { WorkspaceSessionArtifactsEnvelope } from '../server/session-artifact-library.js';
 
 vi.mock('../../runtime/live-session-source.js', async (original) => ({
@@ -67,7 +78,12 @@ function runtime(workspaceId = 'primary', live = true): WorkspaceRuntime {
     } as unknown as AcpSessionBridge,
   } as WorkspaceRuntime;
 }
-function setup(runtimes = [runtime()], persistence = true, authorized = true) {
+function setup(
+  runtimes = [runtime()],
+  persistence = true,
+  authorized = true,
+  caps?: SseAdmissionCaps,
+) {
   const app = express();
   app.use(express.json());
   const registry = createWorkspaceRegistry(runtimes);
@@ -88,6 +104,7 @@ function setup(runtimes = [runtime()], persistence = true, authorized = true) {
     sessionShellCommandEnabled: true,
     sessionArtifactsPersistenceAvailable: persistence,
     languageCodes: ['en'],
+    sseAdmissionCaps: caps,
   });
   return { app, registry, coordinator, activity };
 }
@@ -1143,4 +1160,300 @@ describe('artifact library progressive queries', () => {
     expect(disabled.status).toBe(409);
     expect(disabled.headers['content-type']).toContain('application/json');
   });
+});
+
+describe('artifact library SSE admission (issue #17554)', () => {
+  it('refuses the SSE variant at the shared cap while JSON keeps serving', async () => {
+    const { app } = setup(
+      [runtime()],
+      true,
+      true,
+      resolveSseAdmissionCaps({ maxConnections: 10, maxSseConnections: 1 }),
+    );
+    // Fill the only admission slot with a counted stream on any surface.
+    const release = countSseStream('restEvents', {
+      socket: {},
+    } as never);
+    try {
+      const response = await request(app)
+        .post(`${collectionRoute}/query`)
+        .set('Accept', 'text/event-stream')
+        .send({ sessionIds: [id] });
+      expect(response.status).toBe(503);
+      expect(response.headers['retry-after']).toBe('5');
+      expect(response.body).toEqual({
+        error:
+          'Daemon SSE connection limit reached (1/1). ' +
+          'Retry after the Retry-After interval.',
+        code: 'sse_connection_limit_exceeded',
+        limit: 1,
+        active: 1,
+        scope: 'daemon',
+      });
+      // The JSON variant is a short request: the cap must not touch it.
+      const json = await request(app)
+        .post(`${collectionRoute}/query`)
+        .send({ sessionIds: [id] });
+      expect(json.status).toBe(200);
+      expect(json.headers['content-type']).toContain('application/json');
+    } finally {
+      release();
+    }
+  });
+
+  it('counts the open SSE stream in the shared occupancy', async () => {
+    const { app } = setup([runtime()], true, true, resolveSseAdmissionCaps({}));
+    let release!: () => void;
+    const blocked = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    vi.spyOn(WorkspaceArtifactCache.prototype, 'read').mockImplementation(
+      async () => {
+        await blocked;
+        return streamEnvelope(id);
+      },
+    );
+    const server = await listen(app);
+    const before = getSseOccupancy();
+    try {
+      const response = await fetch(serverUrl(server), {
+        method: 'POST',
+        headers: {
+          Accept: 'text/event-stream',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({ sessionIds: [id] }),
+      });
+      expect(response.status).toBe(200);
+      const reader = response.body!.getReader();
+      const first = await reader.read();
+      expect(new TextDecoder().decode(first.value)).toContain('event: start');
+      expect(getSseOccupancy().bySurface.artifactLibrary).toBe(
+        before.bySurface.artifactLibrary + 1,
+      );
+      release();
+      while (!(await reader.read()).done) {
+        // Drain the completed stream so its close hook releases the slot.
+      }
+      await vi.waitFor(
+        () => {
+          expect(getSseOccupancy().bySurface.artifactLibrary).toBe(
+            before.bySurface.artifactLibrary,
+          );
+        },
+        { timeout: 5_000 },
+      );
+    } finally {
+      release();
+      await closeServer(server);
+    }
+  });
+
+  it('keeps single-session ownership lookup errors scoped to that member during batch POST query with helper enabled', async () => {
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-batch-err-'));
+    const savedMinFiles = process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'];
+    const savedMinBytes = process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'];
+    const savedDisable = process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
+    const savedGlobal = process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+    try {
+      const firstId = id;
+      const failingId = '660e8400-e29b-41d4-a716-446655440099';
+      const owner = {
+        ...runtime(),
+        workspaceCwd: dir,
+        sessionRuntimeBaseDir: path.join(dir, 'runtime'),
+      };
+      vi.mocked(owner.bridge.getSessionSummary).mockImplementation((sid) => {
+        if (sid === failingId) {
+          throw new Error('bridge lookup exploded');
+        }
+        throw new SessionNotFoundError(sid);
+      });
+      const storage = new Storage(dir, owner.sessionRuntimeBaseDir);
+      const chats = path.join(storage.getProjectDir(), 'chats');
+      await fs.mkdir(chats, { recursive: true });
+      for (const sessionId of [firstId, failingId]) {
+        await fs.writeFile(
+          path.join(chats, `${sessionId}.jsonl`),
+          JSON.stringify({
+            uuid: `u-${sessionId}`,
+            parentUuid: null,
+            sessionId,
+            cwd: dir,
+            timestamp: '2026-10-26T00:00:00Z',
+            version: '0.29.5',
+            type: 'user',
+            message: { role: 'user', parts: [{ text: 'hello' }] },
+          }) + '\n',
+        );
+      }
+
+      const runQuery = async (disableRust: boolean) => {
+        delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+        process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'] = '2';
+        process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = '0';
+        if (disableRust) process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'] = '1';
+        else delete process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
+        const { app } = setup([owner]);
+        return await request(app)
+          .post(`${collectionRoute}/query`)
+          .send({ sessionIds: [firstId, failingId] });
+      };
+
+      const withRust = await runQuery(false);
+      const withJs = await runQuery(true);
+      expect(withRust.status).toBe(200);
+      expect(withJs.status).toBe(200);
+      expect(
+        withRust.body.sessions.map((s: { sessionId: string }) => s.sessionId),
+      ).toEqual([firstId]);
+      expect(withRust.body.errors).toEqual([
+        expect.objectContaining({
+          sessionId: failingId,
+          code: 'artifact_library_failed',
+        }),
+      ]);
+      const stripGen = (body: {
+        sessions: Array<{ generatedAt?: string }>;
+        errors: unknown[];
+      }) => ({
+        ...body,
+        sessions: body.sessions.map((s) => ({ ...s, generatedAt: '<ts>' })),
+      });
+      expect(stripGen(withRust.body)).toEqual(stripGen(withJs.body));
+    } finally {
+      if (savedMinFiles === undefined)
+        delete process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'];
+      else process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'] = savedMinFiles;
+      if (savedMinBytes === undefined)
+        delete process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'];
+      else process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = savedMinBytes;
+      if (savedDisable === undefined)
+        delete process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
+      else process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'] = savedDisable;
+      if (savedGlobal === undefined)
+        delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+      else process.env['QWEN_DISABLE_RUST_SESSION_SCAN'] = savedGlobal;
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.skipIf(!hasArtifactScanHelper())(
+    'wires route-level canPrefetchSession so sessions live-owned by another workspace never reach helper stdin',
+    async () => {
+      const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-route-live-'));
+      const savedMinFiles = process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'];
+      const savedMinBytes = process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'];
+      const savedDisable = process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
+      const savedGlobal = process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+      try {
+        const wsPrimary = path.join(dir, 'primary');
+        const wsOther = path.join(dir, 'other');
+        const rtDir = path.join(dir, 'runtime');
+        await fs.mkdir(wsPrimary);
+        await fs.mkdir(wsOther);
+
+        const ownedId1 = '770e8400-e29b-41d4-a716-446655440001';
+        const ownedId2 = '770e8400-e29b-41d4-a716-446655440002';
+        const liveOtherId = '770e8400-e29b-41d4-a716-446655440003';
+
+        const primaryRuntime = {
+          ...runtime('primary'),
+          workspaceCwd: wsPrimary,
+          sessionRuntimeBaseDir: rtDir,
+        };
+        vi.mocked(primaryRuntime.bridge.getSessionSummary).mockImplementation(
+          (sid) => {
+            throw new SessionNotFoundError(sid);
+          },
+        );
+        const otherRuntime = {
+          ...runtime('secondary'),
+          workspaceCwd: wsOther,
+          sessionRuntimeBaseDir: rtDir,
+        };
+        vi.mocked(otherRuntime.bridge.getSessionSummary).mockImplementation(
+          (sid) => {
+            if (sid === liveOtherId) {
+              return { sessionId: liveOtherId } as never;
+            }
+            throw new SessionNotFoundError(sid);
+          },
+        );
+
+        const storage = new Storage(wsPrimary, rtDir);
+        const chats = path.join(storage.getProjectDir(), 'chats');
+        await fs.mkdir(chats, { recursive: true });
+        // All three transcripts carry cwd=wsPrimary so SessionService alone
+        // would admit all three; only the route's canPrefetchSession check via
+        // workspaceRegistry.resolveLiveSessionOwner excludes liveOtherId.
+        for (const sid of [ownedId1, ownedId2, liveOtherId]) {
+          await fs.writeFile(
+            path.join(chats, `${sid}.jsonl`),
+            JSON.stringify({
+              uuid: `u-${sid}`,
+              parentUuid: null,
+              sessionId: sid,
+              cwd: wsPrimary,
+              timestamp: '2026-10-26T00:00:00Z',
+              version: '0.29.5',
+              type: 'user',
+              message: { role: 'user', parts: [{ text: sid }] },
+            }) + '\n',
+          );
+        }
+
+        delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+        delete process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
+        process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'] = '2';
+        process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = '0';
+
+        const sentSessionIds: string[] = [];
+        setSessionArtifactScanSpawnForTesting(((
+          ...args: Parameters<typeof spawn>
+        ) => {
+          const realChild = spawn(...args);
+          const stdin = realChild.stdin!;
+          const origEnd = stdin.end.bind(stdin);
+          stdin.end = ((chunk?: unknown, ...rest: unknown[]) => {
+            if (typeof chunk === 'string') {
+              for (const line of chunk.trim().split('\n')) {
+                if (!line) continue;
+                const parsed = JSON.parse(line) as {
+                  expectedSessionId: string;
+                };
+                sentSessionIds.push(parsed.expectedSessionId);
+              }
+            }
+            return (origEnd as (...a: unknown[]) => unknown)(chunk, ...rest);
+          }) as typeof stdin.end;
+          return realChild;
+        }) as typeof spawn);
+
+        const { app } = setup([primaryRuntime, otherRuntime]);
+        const res = await request(app)
+          .post(`${collectionRoute}/query`)
+          .send({ sessionIds: [ownedId1, ownedId2, liveOtherId] });
+
+        expect(res.status).toBe(200);
+        expect(sentSessionIds.sort()).toEqual([ownedId1, ownedId2].sort());
+        expect(sentSessionIds).not.toContain(liveOtherId);
+      } finally {
+        resetSessionArtifactScannerForTesting();
+        if (savedMinFiles === undefined)
+          delete process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'];
+        else process.env['QWEN_ARTIFACT_SCAN_MIN_FILES'] = savedMinFiles;
+        if (savedMinBytes === undefined)
+          delete process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'];
+        else process.env['QWEN_ARTIFACT_SCAN_MIN_BYTES'] = savedMinBytes;
+        if (savedDisable === undefined)
+          delete process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'];
+        else process.env['QWEN_DISABLE_RUST_ARTIFACT_SCAN'] = savedDisable;
+        if (savedGlobal === undefined)
+          delete process.env['QWEN_DISABLE_RUST_SESSION_SCAN'];
+        else process.env['QWEN_DISABLE_RUST_SESSION_SCAN'] = savedGlobal;
+        await fs.rm(dir, { recursive: true, force: true });
+      }
+    },
+  );
 });

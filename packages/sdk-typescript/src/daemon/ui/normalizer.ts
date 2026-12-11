@@ -12,9 +12,14 @@ import type {
   DaemonSessionArtifactChange,
 } from '../types.js';
 import { DAEMON_ERROR_KINDS, parseDaemonBackgroundTurn } from '../types.js';
-import { asKnownDaemonEvent, isSettingsChangedData } from '../events.js';
+import {
+  asKnownDaemonEvent,
+  isModLogData,
+  isSettingsChangedData,
+} from '../events.js';
 import type {
   DaemonAgentIdentity,
+  DaemonInputSourceAnnotation,
   DaemonLoopStop,
   DaemonUiEvent,
   DaemonUiPermissionOption,
@@ -352,6 +357,23 @@ export function normalizeDaemonEvent(
       return [{ ...base, type: 'status', text }];
     }
 
+    case 'mod_log': {
+      if (!isModLogData(event.data))
+        return normalizeUnrecognizedEvent(event, base);
+      const { plugin, text } = event.data;
+      return [
+        {
+          ...base,
+          type: 'status',
+          source: 'mod_log',
+          text: `[Mod ${plugin}] ${text}`,
+          data: { plugin, text },
+          // A line a Mod writes mid-reply sits below it, not inside it.
+          clearActiveText: false,
+        },
+      ];
+    }
+
     case 'replay_complete': {
       const replayedCount = numberField(event.data, 'replayedCount') ?? 0;
       // D4: prefer the canonical `lastReplayedEventId`; fall back to the
@@ -446,6 +468,18 @@ export function normalizeDaemonEvent(
 
     case 'artifact_changed':
       return normalizeArtifactChanged(event, base);
+
+    case 'sub_session_task_changed': {
+      const sessionId = getString(event.data, 'sessionId');
+      if (!sessionId) {
+        return fallbackDebug(
+          event,
+          base,
+          'malformed sub_session_task_changed payload',
+        );
+      }
+      return [{ ...base, type: 'session.sub_session_task.changed', sessionId }];
+    }
 
     // ── Auth device-flow events (RFC 8628) ─────────────────
     case 'auth_device_flow_started':
@@ -653,7 +687,19 @@ function normalizeFollowupSuggestion(
   const sessionId = getString(event.data, 'sessionId');
   const suggestion = getString(event.data, 'suggestion');
   const promptId = getString(event.data, 'promptId');
-  if (!sessionId || !suggestion || !promptId) {
+  if (!sessionId || !promptId || !isRecord(event.data)) {
+    return fallbackDebug(event, base, 'malformed followup_suggestion payload');
+  }
+  const rawList = event.data['suggestions'];
+  const daemonPromptId = getString(event.data, 'daemonPromptId');
+  const suggestions = Array.isArray(rawList)
+    ? rawList
+        .filter(
+          (item): item is string => typeof item === 'string' && item.length > 0,
+        )
+        .slice(0, 3)
+    : undefined;
+  if (!suggestion && !suggestions?.length) {
     return fallbackDebug(event, base, 'malformed followup_suggestion payload');
   }
   return [
@@ -661,8 +707,10 @@ function normalizeFollowupSuggestion(
       ...base,
       type: 'followup.suggestion',
       sessionId,
-      suggestion,
+      suggestion: suggestion ?? '',
+      ...(suggestions && suggestions.length > 0 ? { suggestions } : {}),
       promptId,
+      ...(daemonPromptId ? { daemonPromptId } : {}),
     },
   ];
 }
@@ -1025,6 +1073,19 @@ function normalizeSessionUpdate(
       const agent = extractAgentIdentity(update);
       const meta = extractUpdateMeta(update);
       if (
+        meta?.['source'] === 'stop_hook_notice' &&
+        typeof meta['stopReason'] === 'string'
+      ) {
+        return [
+          {
+            ...base,
+            type: 'status',
+            source: meta['source'],
+            text: meta['stopReason'],
+          },
+        ];
+      }
+      if (
         meta?.['source'] === 'background_task_completed' ||
         meta?.['source'] === 'background_notification_turn_started'
       ) {
@@ -1230,6 +1291,30 @@ function extractUpdateMeta(
   const meta = isRecord(update['_meta']) ? update['_meta'] : undefined;
   if (!meta) return undefined;
   const { qwenTranscript: _qwenTranscript, ...displayMeta } = meta;
+  const annotations = displayMeta['inputAnnotations'];
+  if (Array.isArray(annotations)) {
+    const references = annotations.filter((annotation: unknown) => {
+      if (!isRecord(annotation) || annotation['type'] !== 'source') return true;
+      const sessionId = getString(annotation, 'sessionId');
+      const workspaceCwd = getString(annotation, 'workspaceCwd');
+      const title = getString(annotation, 'title');
+      if (sessionId && workspaceCwd && !displayMeta['sourceAnnotation']) {
+        const source: DaemonInputSourceAnnotation = {
+          type: 'source',
+          sessionId,
+          workspaceCwd,
+          ...(title !== undefined ? { title } : {}),
+        };
+        displayMeta['sourceAnnotation'] = source;
+      }
+      return false;
+    });
+    if (references.length === 0 && annotations.length > 0) {
+      delete displayMeta['inputAnnotations'];
+    } else if (references.length !== annotations.length) {
+      displayMeta['inputAnnotations'] = references;
+    }
+  }
   return Object.keys(displayMeta).length > 0 ? displayMeta : undefined;
 }
 
@@ -1305,6 +1390,7 @@ function normalizeToolUpdate(
     extractToolLifecycle(update)?.toolName;
   const toolKind = getString(update, 'kind');
   const explicitTitle = getString(update, 'title');
+  const titleIsMachine = metadata?.['titleIsMachine'];
   const title =
     explicitTitle ??
     (getString(update, 'sessionUpdate') === 'tool_call'
@@ -1381,6 +1467,9 @@ function normalizeToolUpdate(
     ...(durationMs !== undefined && durationMs >= 0 ? { durationMs } : {}),
     ...(status ? { status } : {}),
     ...(title ? { title } : {}),
+    ...(explicitTitle && typeof titleIsMachine === 'boolean'
+      ? { titleIsMachine }
+      : {}),
     ...(toolName ? { toolName } : {}),
     ...(toolKind ? { toolKind } : {}),
     ...(content !== undefined ? { content } : {}),

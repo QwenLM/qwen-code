@@ -5,8 +5,20 @@
  */
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { Config } from '@qwen-code/qwen-code-core';
-import { SettingScope, type LoadedSettings } from '../../config/settings.js';
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { QWEN_SUBSCRIPTION_BASE_URL } from '@qwen-code/qwen-code-core/qwen/oauth-config.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import {
+  LoadedSettings,
+  type Settings,
+  type SettingsFile,
+} from '../../config/settings.js';
+import {
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  rmSync,
+  writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { activateSubscription } from './activate-subscription.js';
@@ -35,14 +47,26 @@ const settings = {
   setValues: vi.fn(),
 } as unknown as LoadedSettings;
 function config() {
-  return {
+  const runtime = {
     refreshSubscriptionModels: vi
       .fn()
       .mockResolvedValue({ models: ['qwen3.8-max'], cached: false }),
+    getAllConfiguredModels: vi.fn(() =>
+      ['qwen3.8-max', 'qwen3.8-flash', 'future-model', 'other-model'].map(
+        (id) => ({
+          id,
+          label: id,
+          authType: AuthType.QWEN_SUBSCRIPTION,
+          subscriptionChatModel: true,
+          baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+        }),
+      ),
+    ),
     syncModelSelection: vi.fn(),
     refreshAuth: vi.fn().mockResolvedValue(undefined),
     setSubscriptionPlan: vi.fn(),
   } as unknown as Config;
+  return runtime;
 }
 beforeEach(() => {
   vi.mocked(settings.setValues).mockClear();
@@ -53,24 +77,33 @@ beforeEach(() => {
   mocks.createAdapter.mockReset().mockReturnValue(mocks.adapter);
 });
 afterEach(() => vi.unstubAllEnvs());
-it('installs the subscription in the current project settings', async () => {
+it('installs the subscription and switches the current model', async () => {
   const runtime = config();
   const signal = new AbortController().signal;
   await activateSubscription(settings, runtime, signal);
   const [plan, callbacks] = mocks.apply.mock.calls[0];
-  expect(plan).toEqual({
+  expect(plan).toMatchObject({
     providerId: 'qwen-subscription',
     authType: 'qwen-subscription',
     modelSelection: {
       modelId: 'qwen3.8-max',
-      baseUrl: 'https://api.qwen.ai/compatible-mode/v1',
+      baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
     },
   });
+  expect(plan.modelProviders).toEqual([
+    {
+      authType: AuthType.QWEN_SUBSCRIPTION,
+      models: [
+        expect.objectContaining({
+          id: 'qwen3.8-max',
+          subscriptionChatModel: true,
+        }),
+      ],
+      mergeStrategy: 'replace-owned',
+      ownsModel: expect.any(Function),
+    },
+  ]);
   expect(callbacks.settings).toBe(mocks.adapter);
-  expect(mocks.createAdapter).toHaveBeenCalledWith(
-    settings,
-    SettingScope.Workspace,
-  );
   expect(settings.setValues).not.toHaveBeenCalled();
   callbacks.syncAuthState(
     plan.authType,
@@ -81,7 +114,7 @@ it('installs the subscription in the current project settings', async () => {
   expect(runtime.syncModelSelection).toHaveBeenCalledWith(
     'qwen-subscription',
     'qwen3.8-max',
-    'https://api.qwen.ai/compatible-mode/v1',
+    QWEN_SUBSCRIPTION_BASE_URL,
   );
   expect(runtime.refreshAuth).toHaveBeenCalledWith('qwen-subscription');
   expect(runtime.setSubscriptionPlan).toHaveBeenCalledWith('pro');
@@ -110,7 +143,7 @@ it.each([
   expect(mocks.apply).not.toHaveBeenCalled();
 });
 
-it('selects the first served model when Max is unavailable', async () => {
+it('selects the first served model for an unfamiliar catalog', async () => {
   const runtime = config();
   vi.mocked(runtime.refreshSubscriptionModels).mockResolvedValue({
     models: ['future-model', 'other-model'],
@@ -122,8 +155,8 @@ it('selects the first served model when Max is unavailable', async () => {
   );
 });
 
-it.each(['qwen3.8-flash', 'removed-model'])(
-  'selects Max on explicit sign-in instead of the saved model %s',
+it.each(['qwen3.8-max', 'removed-model'])(
+  'selects the first served model on explicit sign-in instead of the saved model %s',
   async (savedModel) => {
     const runtime = config();
     vi.mocked(runtime.refreshSubscriptionModels).mockResolvedValue({
@@ -139,7 +172,7 @@ it.each(['qwen3.8-flash', 'removed-model'])(
     } as unknown as LoadedSettings;
     await activateSubscription(existing, runtime, new AbortController().signal);
     expect(mocks.apply.mock.calls[0][0].modelSelection.modelId).toBe(
-      'qwen3.8-max',
+      'qwen3.8-flash',
     );
   },
 );
@@ -176,16 +209,87 @@ it('rejects an untrusted workspace without falling back to user settings', async
   expect(mocks.apply).not.toHaveBeenCalled();
 });
 
-it('saves to user settings when the CLI starts in the home directory', async () => {
-  const userOnly = {
-    ...settings,
-    workspaceSettingsActive: false,
-  } as LoadedSettings;
-  const runtime = config();
-  await activateSubscription(userOnly, runtime, new AbortController().signal);
-  expect(mocks.createAdapter).toHaveBeenCalledWith(userOnly, SettingScope.User);
-  expect(runtime.setSubscriptionPlan).toHaveBeenCalledWith('pro');
-});
+it.each<{ project: Settings; saveToProject: boolean }>([
+  { project: {}, saveToProject: false },
+  {
+    project: {
+      model: { name: 'project-api-model' },
+      security: { auth: { selectedType: AuthType.USE_OPENAI } },
+    },
+    saveToProject: false,
+  },
+  { project: { modelProviders: {} }, saveToProject: true },
+  {
+    project: {
+      security: { auth: { selectedType: AuthType.QWEN_SUBSCRIPTION } },
+    },
+    saveToProject: true,
+  },
+])(
+  'uses the API Key settings scope for project $project',
+  async ({ project, saveToProject }) => {
+    const { createLoadedSettingsAdapter } = await vi.importActual<
+      typeof import('../../config/loadedSettingsAdapter.js')
+    >('../../config/loadedSettingsAdapter.js');
+    const { applyProviderInstallPlan } = await vi.importActual<
+      typeof import('@qwen-code/qwen-code-core/providers/install.js')
+    >('@qwen-code/qwen-code-core/providers/install.js');
+    mocks.createAdapter.mockImplementation(createLoadedSettingsAdapter);
+    mocks.apply.mockImplementation(applyProviderInstallPlan);
+    const directory = mkdtempSync(path.join(tmpdir(), 'subscription-scope-'));
+    try {
+      const layer = (name: string, data: Settings = {}): SettingsFile => ({
+        path: path.join(directory, name, '.qwen', 'settings.json'),
+        settings: structuredClone(data),
+        originalSettings: structuredClone(data),
+      });
+      const user = layer('user', {
+        modelProviders: {},
+        model: { name: 'user-api-model' },
+        security: { auth: { selectedType: AuthType.USE_OPENAI } },
+        env: { OPENAI_API_KEY: 'fixture-key' },
+      });
+      const workspace = layer('project', project);
+      const other = saveToProject ? user : workspace;
+      const otherBefore = JSON.stringify(other.originalSettings);
+      for (const file of [user, workspace]) {
+        if (Object.keys(file.settings).length > 0) {
+          mkdirSync(path.dirname(file.path), { recursive: true });
+          writeFileSync(file.path, JSON.stringify(file.settings));
+        }
+      }
+      const loaded = new LoadedSettings(
+        layer('system'),
+        layer('system-defaults'),
+        user,
+        workspace,
+        true,
+        new Set(),
+      );
+      const runtime = config();
+      await activateSubscription(loaded, runtime, new AbortController().signal);
+      const target = saveToProject ? workspace : user;
+      expect(JSON.parse(readFileSync(target.path, 'utf8'))).toMatchObject({
+        security: { auth: { selectedType: 'qwen-subscription' } },
+        model: {
+          name: 'qwen3.8-max',
+          baseUrl: QWEN_SUBSCRIPTION_BASE_URL,
+        },
+      });
+      if (otherBefore !== '{}') {
+        expect(readFileSync(other.path, 'utf8')).toBe(otherBefore);
+      } else {
+        expect(() => readFileSync(other.path, 'utf8')).toThrow(/ENOENT/);
+      }
+      expect(JSON.parse(readFileSync(user.path, 'utf8'))).toMatchObject({
+        env: { OPENAI_API_KEY: 'fixture-key' },
+      });
+      expect(runtime.setSubscriptionPlan).toHaveBeenCalledWith('pro');
+    } finally {
+      rmSync(directory, { recursive: true, force: true });
+    }
+  },
+);
 
 it('keeps committed disk settings and runtime consistent when the dialog closes during refresh', async () => {
   const { applyProviderInstallPlan } = await vi.importActual<
@@ -208,7 +312,9 @@ it('keeps committed disk settings and runtime consistent when the dialog closes 
   });
   const adapter = {
     getValue: (key: string) => persisted[key],
-    getModelProviders: () => ({}),
+    getModelProviders: () => ({
+      'qwen-subscription': persisted['modelProviders.qwen-subscription'] ?? [],
+    }),
     setValue: (key: string, value: unknown) => {
       persisted[key] = value;
       write();

@@ -22,12 +22,12 @@ import {
   shouldSuppressRememberErrorDetails,
   workspaceMemoryFailureCode,
   workspaceMemoryFailureDiagnostics,
-} from '../runtime/workspace-remember-errors.js';
-import { MAX_REMEMBER_CONTENT_BYTES } from '../runtime/workspace-memory-remember-constants.js';
+} from '@qwen-code/serve/support/runtime/workspace-remember-errors.js';
+import { MAX_REMEMBER_CONTENT_BYTES } from '@qwen-code/serve/support/runtime/workspace-memory-remember-constants.js';
 import {
   formatWorkspaceMemoryDreamSummary,
   formatWorkspaceMemoryForgetSummary,
-} from '../runtime/workspace-memory-summaries.js';
+} from '@qwen-code/serve/support/runtime/workspace-memory-summaries.js';
 
 const debugLogger = createDebugLogger('WORKSPACE_REMEMBER');
 
@@ -917,15 +917,6 @@ function mountWorkspaceMemoryRememberRoutesAt(
 
     const originatorClientId = validateOriginatorClientId(deps, req, res);
     if (originatorClientId === null) return;
-    if (
-      !(await validateManagedMemoryAvailable(
-        deps,
-        res,
-        'forget',
-        assertGenerationOpen,
-      ))
-    )
-      return;
     if (!requireOpenGeneration(assertGenerationOpen, res)) return;
 
     try {

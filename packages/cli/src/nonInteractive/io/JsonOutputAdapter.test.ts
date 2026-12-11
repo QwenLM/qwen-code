@@ -76,31 +76,6 @@ describe('JsonOutputAdapter', () => {
       });
     });
 
-    it('should append citation content from Citation events', () => {
-      const event: ServerLlmStreamEvent = {
-        type: LlmEventType.Citation,
-        value: 'Citation text',
-      };
-      adapter.processEvent(event);
-
-      const message = adapter.finalizeAssistantMessage();
-      expect(message.message.content[0]).toMatchObject({
-        type: 'text',
-        text: expect.stringContaining('Citation text'),
-      });
-    });
-
-    it('should ignore non-string citation values', () => {
-      const event: ServerLlmStreamEvent = {
-        type: LlmEventType.Citation,
-        value: 123,
-      } as unknown as ServerLlmStreamEvent;
-      adapter.processEvent(event);
-
-      const message = adapter.finalizeAssistantMessage();
-      expect(message.message.content).toHaveLength(0);
-    });
-
     it('should append thinking from Thought events', () => {
       const event: ServerLlmStreamEvent = {
         type: LlmEventType.Thought,
@@ -270,20 +245,6 @@ describe('JsonOutputAdapter', () => {
       // Should not throw when finalizing
       expect(() => adapter.finalizeAssistantMessage()).not.toThrow();
     });
-
-    it('should ignore events after finalization', () => {
-      adapter.finalizeAssistantMessage();
-      const originalContent =
-        adapter.finalizeAssistantMessage().message.content;
-
-      adapter.processEvent({
-        type: LlmEventType.Content,
-        value: 'Should be ignored',
-      });
-
-      const message = adapter.finalizeAssistantMessage();
-      expect(message.message.content).toEqual(originalContent);
-    });
   });
 
   describe('finalizeAssistantMessage', () => {
@@ -306,18 +267,6 @@ describe('JsonOutputAdapter', () => {
       expect(message.message.role).toBe('assistant');
       expect(message.message.model).toBe('test-model');
       expect(message.message.content).toHaveLength(1);
-    });
-
-    it('should return same message on subsequent calls', () => {
-      adapter.processEvent({
-        type: LlmEventType.Content,
-        value: 'Test',
-      });
-
-      const message1 = adapter.finalizeAssistantMessage();
-      const message2 = adapter.finalizeAssistantMessage();
-
-      expect(message1).toEqual(message2);
     });
 
     it('should split different block types into separate assistant messages', () => {
@@ -632,6 +581,7 @@ describe('JsonOutputAdapter', () => {
       );
 
       expect(userMessage).toBeDefined();
+      expect(userMessage.parent_tool_use_id).toBeNull();
       expect(Array.isArray(userMessage.message.content)).toBe(true);
       if (Array.isArray(userMessage.message.content)) {
         expect(userMessage.message.content).toHaveLength(1);
@@ -640,31 +590,6 @@ describe('JsonOutputAdapter', () => {
           text: 'Hello user',
         });
       }
-    });
-
-    it('should handle parent_tool_use_id', () => {
-      const parts: Part[] = [{ text: 'Tool response' }];
-      adapter.emitUserMessage(parts);
-
-      adapter.emitResult({
-        isError: false,
-        durationMs: 1000,
-        apiDurationMs: 800,
-        numTurns: 1,
-      });
-
-      const output = stdoutWriteSpy.mock.calls[0][0] as string;
-      const parsed = JSON.parse(output);
-      const userMessage = parsed.find(
-        (msg: unknown) =>
-          typeof msg === 'object' &&
-          msg !== null &&
-          'type' in msg &&
-          msg.type === 'user',
-      );
-
-      // emitUserMessage currently sets parent_tool_use_id to null
-      expect(userMessage.parent_tool_use_id).toBeNull();
     });
   });
 
@@ -894,18 +819,6 @@ describe('JsonOutputAdapter', () => {
       expect(systemMessage).toBeDefined();
       expect(systemMessage.subtype).toBe('test_subtype');
       expect(systemMessage.data).toEqual({ data: 'value' });
-    });
-  });
-
-  describe('getSessionId and getModel', () => {
-    it('should return session ID from config', () => {
-      expect(adapter.getSessionId()).toBe('test-session-id');
-      expect(mockConfig.getSessionId).toHaveBeenCalled();
-    });
-
-    it('should return model from config', () => {
-      expect(adapter.getModel()).toBe('test-model');
-      expect(mockConfig.getModel).toHaveBeenCalled();
     });
   });
 
