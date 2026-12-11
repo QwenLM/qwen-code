@@ -17,6 +17,7 @@
 
 import { randomBytes } from 'node:crypto';
 import * as fsPromises from 'node:fs/promises';
+import { Mutex } from 'async-mutex';
 import { createDebugLogger } from '../../utils/debugLogger.js';
 import { getErrorMessage } from '../../utils/errors.js';
 import { escapeJsonTagCharacters } from '../../utils/formatters.js';
@@ -202,6 +203,13 @@ const LEADER_ENVELOPE_TAG_RE = new RegExp(
 
 // ─── TeamManager ────────────────────────────────────────────
 
+type LeaderMessageCallback = (
+  message: string,
+  display: string,
+  onExpired?: () => void,
+  acceptedFromInbox?: true,
+) => void;
+
 export class TeamManager {
   private readonly backend: Backend;
   private teamFile: TeamFile;
@@ -277,6 +285,7 @@ export class TeamManager {
 
   /** Leader inbox polling interval. */
   private pollingInterval: ReturnType<typeof setInterval> | null = null;
+  private readonly leaderInboxPollLock = new Mutex();
 
   /**
    * Callback to inject teammate messages into the leader. Receives the
@@ -285,9 +294,12 @@ export class TeamManager {
    * two-text split that lets the on-screen line stay short while the
    * model still gets the whole report.
    */
-  private leaderMessageCallback:
-    | ((message: string, display: string) => void)
-    | null = null;
+  private leaderMessageCallback: LeaderMessageCallback | null = null;
+  private leaderInboxCanPoll?: () => boolean;
+  private leaderInboxSlotReserved = false;
+  private leaderInboxWorkPending = false;
+  private leaderInboxActivity = 0;
+  private leaderInboxWrites = 0;
 
   /**
    * Shutdown state is isolated per teammate, so one teammate's writes or
@@ -308,7 +320,7 @@ export class TeamManager {
   private readonly agentIdentities = new Map<string, TeammateIdentity>();
 
   /** Async coordination work kicked off from synchronous event emitters. */
-  private readonly pendingAsyncWork = new Set<Promise<unknown>>();
+  private readonly pendingAsyncWork = new Map<Promise<unknown>, boolean>();
 
   /** Pending plan approval requests keyed by opaque request id. */
   private readonly pendingPlanApprovals = new Map<
@@ -759,6 +771,7 @@ export class TeamManager {
       throw err;
     }
 
+    this.ensureLeaderInboxPolling();
     this.teamEventEmitter.emit(TeamEventType.TEAMMATE_JOINED, {
       agentId,
       name,
@@ -770,8 +783,6 @@ export class TeamManager {
       model: member.model,
       timestamp: Date.now(),
     });
-
-    this.ensureLeaderInboxPolling();
   }
 
   // ─── Message routing ────────────────────────────────────
@@ -807,7 +818,9 @@ export class TeamManager {
         : undefined;
       let consumedShutdownToken = false;
 
+      this.leaderInboxWrites++;
       try {
+        this.markLeaderInboxWork();
         await writeMessage(this.teamFile.name, LEADER_NAME, {
           from: from ?? 'unknown',
           text: message,
@@ -821,6 +834,8 @@ export class TeamManager {
           this.settleShutdownResponse(sender.name, shutdownReservation, false);
         }
         throw error;
+      } finally {
+        this.leaderInboxWrites--;
       }
       if (sender && shutdownResponse && shutdownReservation) {
         consumedShutdownToken = this.settleShutdownResponse(
@@ -989,13 +1004,13 @@ export class TeamManager {
    * file compacts (`writeMessage` drops read entries past the retention
    * window) — the `read` flag is the high-water mark, so there is no
    * array index for compaction to shift a message out from under.
-   * task_list and pollLeaderInbox both drain through here, and
-   * `consumeUnread` is atomic per inbox, so they can't double-deliver.
+   * This is an explicit task_list read. It shares the atomic inbox read
+   * with polling, so the two paths can't deliver the same report.
    */
   async getLeaderMessages(): Promise<
     Array<{ from: string; text: string; timestamp: string }>
   > {
-    const consumed = await this.consumeLeaderInbox();
+    const consumed = (await this.consumeLeaderInbox()) ?? [];
     return consumed.map((m) => ({
       from: m.from,
       text: m.text,
@@ -1012,21 +1027,30 @@ export class TeamManager {
    * lock-contention cost on the hot path. Only when that snapshot
    * actually shows unread messages do we take the file lock to consume
    * and mark them read atomically (so a concurrent writer or the other
-   * reader can't clobber or double-deliver). On a corrupt / unreadable
-   * inbox the file is quarantined and an empty batch returned.
+   * reader can't clobber or double-deliver). A failed read cannot settle
+   * the inbox. Quarantine malformed JSON and retry transient I/O errors.
    */
-  private async consumeLeaderInbox(): Promise<MailboxMessage[]> {
+  private async consumeLeaderInbox(
+    canConsume?: () => boolean,
+  ): Promise<MailboxMessage[] | undefined> {
     let snapshot: MailboxMessage[];
     try {
       snapshot = await readInbox(this.teamFile.name, LEADER_NAME);
     } catch (err) {
-      return this.quarantineLeaderInbox(err);
+      if (err instanceof SyntaxError) await this.quarantineLeaderInbox(err);
+      else debug.warn('Failed to read leader inbox:', getErrorMessage(err));
+      return undefined;
     }
     if (!snapshot.some((m) => !m.read)) {
       return [];
     }
     try {
-      return await consumeUnread(this.teamFile.name, LEADER_NAME);
+      return await consumeUnread(
+        this.teamFile.name,
+        LEADER_NAME,
+        undefined,
+        canConsume,
+      );
     } catch (err) {
       // The lockless snapshot above parsed cleanly, and writers commit
       // via atomic tmp+rename — so a failure here is lock contention or
@@ -1036,17 +1060,14 @@ export class TeamManager {
       debug.warn(
         `Leader inbox consume failed (transient), will retry: ${getErrorMessage(err)}`,
       );
-      return [];
+      return undefined;
     }
   }
 
   /**
-   * Quarantine a corrupt / unreadable leader inbox to `.corrupt-{ts}`
-   * so a fresh inbox can replace it, and return an empty batch for this
-   * read. `readInbox` already maps the legitimate "no inbox yet" case
-   * (ENOENT) to [], so anything throwing past it is real corruption.
+   * Move malformed leader inbox JSON aside so a fresh inbox can replace it.
    */
-  private async quarantineLeaderInbox(err: unknown): Promise<MailboxMessage[]> {
+  private async quarantineLeaderInbox(err: SyntaxError): Promise<void> {
     const inboxPath = getInboxPath(this.teamFile.name, LEADER_NAME);
     debug.warn(
       `Quarantining corrupt leader inbox at ${inboxPath}: ${getErrorMessage(err)}`,
@@ -1058,7 +1079,6 @@ export class TeamManager {
         `Failed to quarantine ${inboxPath}: ${getErrorMessage(renameErr)}`,
       );
     }
-    return [];
   }
 
   // ─── Leader inbox polling ────────────────────────────────
@@ -1066,14 +1086,23 @@ export class TeamManager {
   /**
    * Register the callback that delivers teammate messages
    * to the leader's conversation. Called by the CLI layer.
-   * Pass `null` to detach a previously-installed callback.
+   * Pass `null` to detach a previously-installed callback. Hosts that pause
+   * delivery can leave messages unread by supplying a polling predicate.
+   * A mailbox delivery reserves its slot before acknowledging the report.
+   * A host that discards an accepted message must call its `onExpired` hook.
    */
   setLeaderMessageCallback(
-    cb: ((message: string, display: string) => void) | null,
+    cb: LeaderMessageCallback | null,
+    canPoll?: () => boolean,
   ): void {
     this.leaderMessageCallback = cb
-      ? (message, display) => runOutsideAgentContext(() => cb(message, display))
+      ? (...args) => runOutsideAgentContext(() => cb(...args))
       : null;
+    this.leaderInboxCanPoll = cb ? canPoll : undefined;
+  }
+
+  hasReservedLeaderInboxSlot(): boolean {
+    return this.leaderInboxSlotReserved;
   }
 
   requestPlanApproval(
@@ -1147,6 +1176,13 @@ export class TeamManager {
         callback(
           this.formatPlanApprovalEnvelope(requestId, normalizedRequest),
           `**${member.name}** requested plan approval`,
+          () =>
+            this.rejectPlanApprovalRequest(
+              requestId,
+              new Error(
+                'Plan approval request expired before the leader could review it.',
+              ),
+            ),
         );
       } catch (error) {
         this.rejectPlanApprovalRequest(
@@ -1181,11 +1217,38 @@ export class TeamManager {
    * Called automatically when the first teammate is spawned.
    */
   private ensureLeaderInboxPolling(): void {
-    if (this.pollingInterval) return;
-    this.pollingInterval = setInterval(
-      () => this.fireAndForget('pollLeaderInbox', this.pollLeaderInbox()),
-      500,
+    if (!this.pollingInterval) {
+      this.pollingInterval = setInterval(() => {
+        if (this.leaderInboxPollLock.isLocked()) return;
+        // The poll itself cannot keep the inbox busy.
+        this.fireAndForget('pollLeaderInbox', this.drainLeaderInbox(), false);
+      }, 500);
+    }
+    this.markLeaderInboxWork();
+  }
+
+  isLeaderInboxPolling(): boolean {
+    return this.pollingInterval !== null;
+  }
+
+  hasLeaderInboxWork(): boolean {
+    return (
+      this.isLeaderInboxPolling() &&
+      (this.leaderInboxWorkPending || this.hasActiveTeammates())
     );
+  }
+
+  private setLeaderInboxWorkPending(pending: boolean): void {
+    if (this.leaderInboxWorkPending === pending) return;
+    this.leaderInboxWorkPending = pending;
+    this.teamEventEmitter.emit(TeamEventType.LEADER_INBOX_WORK_CHANGED, {
+      pending,
+    });
+  }
+
+  private markLeaderInboxWork(): void {
+    this.leaderInboxActivity++;
+    if (this.isLeaderInboxPolling()) this.setLeaderInboxWorkPending(true);
   }
 
   /**
@@ -1195,6 +1258,7 @@ export class TeamManager {
     if (this.pollingInterval) {
       clearInterval(this.pollingInterval);
       this.pollingInterval = null;
+      this.setLeaderInboxWorkPending(false);
     }
   }
 
@@ -1206,38 +1270,93 @@ export class TeamManager {
    * to disk and immediately goes IDLE).
    */
   async drainLeaderInbox(): Promise<void> {
-    await this.pollLeaderInbox();
+    // Keep the capacity check, read and enqueue together. A concurrent poll
+    // must see the first batch occupy its slot before it marks another read.
+    await this.leaderInboxPollLock.runExclusive(() => this.pollLeaderInbox());
   }
 
   /**
    * Check for new leader inbox messages and deliver them.
    */
   private async pollLeaderInbox(): Promise<void> {
-    // Capture the callback before consuming: consumeLeaderInbox marks
-    // messages read, so consuming without a sink would silently drop
-    // them. A stale-but-non-null callback is safe to call (callbacks
-    // only append to an array).
     const callback = this.leaderMessageCallback;
-    if (!callback) {
-      return;
-    }
-    const newMessages = await this.consumeLeaderInbox();
+    const canPoll = () =>
+      this.leaderMessageCallback === callback &&
+      this.leaderInboxCanPoll?.() !== false;
+    if (!callback) return;
 
-    if (newMessages.length === 0) {
-      // No new messages — check if all teammates are done.
-      const terminated = this.allTeammatesTerminated();
-      if (terminated) {
-        this.stopLeaderInboxPolling();
-        this.teamEventEmitter.emit(TeamEventType.ALL_TEAMMATES_TERMINATED, {
-          timestamp: Date.now(),
-        });
+    const activity = this.leaderInboxActivity;
+    const isQuiet = () =>
+      this.leaderInboxWrites === 0 &&
+      ![...this.pendingAsyncWork.values()].includes(true) &&
+      !this.hasActiveTeammates();
+    const quietBeforeRead = isQuiet();
+    const isSettled = () =>
+      quietBeforeRead && activity === this.leaderInboxActivity && isQuiet();
+    if (!canPoll()) {
+      // A paused host can release a settled hold without consuming reports.
+      if (quietBeforeRead && this.leaderInboxWorkPending) {
+        const messages = await readInbox(this.teamFile.name, LEADER_NAME).catch(
+          () => undefined,
+        );
+        if (messages?.every((message) => message.read) && isSettled()) {
+          this.setLeaderInboxWorkPending(false);
+        }
       }
       return;
     }
 
+    // A teammate can write its final report and exit after an empty read.
+    const terminatedBeforeRead = this.allTeammatesTerminated();
+    let deferred = false;
+    let newMessages: MailboxMessage[] | undefined;
+    try {
+      newMessages = await this.consumeLeaderInbox(() => {
+        // Reserve after the locked read. Direct deliveries can still arrive
+        // while the read marker is being written.
+        this.leaderInboxSlotReserved = canPoll();
+        deferred = !this.leaderInboxSlotReserved;
+        return !deferred;
+      });
+    } finally {
+      this.leaderInboxSlotReserved = false;
+    }
+    if (deferred || !newMessages) return;
+
+    if (newMessages.length === 0) {
+      if (isSettled()) {
+        this.setLeaderInboxWorkPending(false);
+        if (terminatedBeforeRead && this.allTeammatesTerminated()) {
+          this.stopLeaderInboxPolling();
+          this.teamEventEmitter.emit(TeamEventType.ALL_TEAMMATES_TERMINATED, {
+            timestamp: Date.now(),
+          });
+        }
+      }
+      return;
+    }
+
+    let expired = false;
     callback(
       this.formatLeaderEnvelope(newMessages).join('\n\n'),
       this.formatLeaderDisplay(newMessages),
+      () => {
+        if (expired) return;
+        expired = true;
+        for (const from of new Set(
+          newMessages.map((message) => message.from),
+        )) {
+          this.fireAndForget(
+            'expireLeaderReport',
+            this.sendMessage(
+              from,
+              'Your report expired before the leader could read it. The leader can no longer accept this queued report. Wait for fresh instructions before resending it.',
+              LEADER_NAME,
+            ),
+          );
+        }
+      },
+      true,
     );
   }
 
@@ -1427,7 +1546,7 @@ export class TeamManager {
 
         // Resolve when a message is delivered.
         const origCb = this.leaderMessageCallback;
-        const wrappedCallback = (msg: string, display: string) => {
+        const wrappedCallback: LeaderMessageCallback = (...args) => {
           // Restore early so a second message doesn't re-enter the
           // wrapper after we've already finished. Same identity-
           // check as in finish() — don't stomp on an externally-set
@@ -1435,7 +1554,7 @@ export class TeamManager {
           if (this.leaderMessageCallback === wrappedCallback) {
             this.leaderMessageCallback = origCb;
           }
-          origCb?.(msg, display);
+          origCb?.(...args);
           finish('message');
         };
         this.leaderMessageCallback = wrappedCallback;
@@ -1707,7 +1826,11 @@ export class TeamManager {
    * attached, so these otherwise-silent coordination failures are at
    * least observable to the leader driving the team.
    */
-  private fireAndForget(label: string, work: Promise<unknown>): void {
+  private fireAndForget(
+    label: string,
+    work: Promise<unknown>,
+    holdsLeaderInbox = true,
+  ): void {
     const tracked = work.catch((err) => {
       const msg = err instanceof Error ? err.message : String(err);
       debug.warn(`${label} failed: ${msg}`);
@@ -1726,7 +1849,8 @@ export class TeamManager {
         debug.warn(`${label}: leader message callback threw: ${cbMsg}`);
       }
     });
-    this.pendingAsyncWork.add(tracked);
+    this.pendingAsyncWork.set(tracked, holdsLeaderInbox);
+    if (holdsLeaderInbox) this.markLeaderInboxWork();
     void tracked.finally(() => {
       this.pendingAsyncWork.delete(tracked);
     });
@@ -1749,7 +1873,7 @@ export class TeamManager {
     this.eventBridgeCleanups.clear();
 
     while (this.pendingAsyncWork.size > 0) {
-      await Promise.allSettled([...this.pendingAsyncWork]);
+      await Promise.allSettled(this.pendingAsyncWork.keys());
     }
 
     this.pendingMessages.clear();
@@ -1797,6 +1921,7 @@ export class TeamManager {
 
     const onStatusChange = (event: AgentStatusChangeEvent) => {
       recordActivity();
+      this.markLeaderInboxWork();
 
       if (event.newStatus === AgentStatus.RUNNING) {
         this.pendingFinalReports.delete(agentId);

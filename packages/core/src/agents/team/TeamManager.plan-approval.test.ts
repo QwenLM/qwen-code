@@ -133,6 +133,20 @@ describe('TeamManager plan approval requests', () => {
     await expectRequestRejects(h, 'missing', 'Teammate "missing" not found.');
   });
 
+  it('rejects an approval request when its queued leader message expires', async () => {
+    const h = await createHarness();
+    await spawnPlanner(h);
+    const { callback, pending } = request(h);
+    const rejected = expectRejection(
+      pending,
+      'expired plan approval',
+      'expired before the leader could review it',
+    );
+    const expire = callback.mock.calls[0]![2] as () => void;
+    expire();
+    await rejected;
+  });
+
   it('rejects approval requests for teammates without plan approval enabled', async () => {
     const h = await createHarness();
     await h.teamManager.spawnTeammate({ name: 'runner', cwd: h.tmpDir });

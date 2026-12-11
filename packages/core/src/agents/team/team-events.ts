@@ -36,6 +36,8 @@ export enum TeamEventType {
   TASK_AUTO_CLAIMED = 'task_auto_claimed',
   /** All teammates have reached terminal status. */
   ALL_TEAMMATES_TERMINATED = 'all_teammates_terminated',
+  /** The leader inbox started or settled work that can hold an ACP session. */
+  LEADER_INBOX_WORK_CHANGED = 'leader_inbox_work_changed',
   /** A teammate tool approval could not be forwarded via the
    *  in-memory bridge (headless). The payload carries enough
    *  context for a CLI-level handler to resolve the approval
@@ -121,6 +123,7 @@ export interface TeamEventMap {
   [TeamEventType.MESSAGE_SENT]: MessageSentEvent;
   [TeamEventType.TASK_AUTO_CLAIMED]: TaskAutoClaimedEvent;
   [TeamEventType.ALL_TEAMMATES_TERMINATED]: AllTeammatesTerminatedEvent;
+  [TeamEventType.LEADER_INBOX_WORK_CHANGED]: { pending: boolean };
   [TeamEventType.TEAMMATE_APPROVAL_REQUEST]: TeammateApprovalRequestEvent;
 }
 
