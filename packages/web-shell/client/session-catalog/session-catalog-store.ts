@@ -327,6 +327,43 @@ export class SessionCatalogStore {
     return displayName;
   }
 
+  /**
+   * Sync read of a cached session summary, preferring `preferredWorkspaceCwd`
+   * and falling back across cached workspaces so cross-workspace parent
+   * lookups resolve without issuing extra fetches.
+   */
+  peekSessionSummary(
+    sessionId: string,
+    preferredWorkspaceCwd?: string,
+  ): DaemonSessionSummary | undefined {
+    let preferredMatch: DaemonSessionSummary | undefined;
+    let preferredUpdatedAt = -Infinity;
+    let fallbackMatch: DaemonSessionSummary | undefined;
+    let fallbackUpdatedAt = -Infinity;
+    for (const entry of this.entries.values()) {
+      const entryCwd = entry.query.workspaceCwd;
+      const match = entry.snapshot.page?.sessions.find(
+        (session) =>
+          session.sessionId === sessionId &&
+          (!session.workspaceCwd || session.workspaceCwd === entryCwd),
+      );
+      if (!match) continue;
+      const candidateUpdatedAt = entry.snapshot.updatedAt ?? 0;
+      if (
+        preferredWorkspaceCwd &&
+        entryCwd === preferredWorkspaceCwd &&
+        candidateUpdatedAt >= preferredUpdatedAt
+      ) {
+        preferredMatch = match;
+        preferredUpdatedAt = candidateUpdatedAt;
+      } else if (candidateUpdatedAt >= fallbackUpdatedAt) {
+        fallbackMatch = match;
+        fallbackUpdatedAt = candidateUpdatedAt;
+      }
+    }
+    return preferredMatch ?? fallbackMatch;
+  }
+
   getEmptySnapshot(): SessionCatalogSnapshot {
     return EMPTY_SNAPSHOT;
   }
@@ -1886,5 +1923,18 @@ export function peekSessionCatalogDisplayName(
   return getSessionCatalogStore(client).peekSessionDisplayName(
     sessionId,
     workspaceCwd,
+  );
+}
+
+/** Sync read of a cached session summary across workspaces; see `SessionCatalogStore.peekSessionSummary`. */
+export function peekSessionCatalogSummary(
+  client: DaemonClient,
+  sessionId: string | undefined,
+  preferredWorkspaceCwd?: string,
+): DaemonSessionSummary | undefined {
+  if (!sessionId) return undefined;
+  return getSessionCatalogStore(client).peekSessionSummary(
+    sessionId,
+    preferredWorkspaceCwd,
   );
 }
