@@ -95,6 +95,7 @@ import {
   resolveWorkspaceInputs,
 } from './workspace-inputs.js';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import {
   formatMemoryBudgetStderr,
   resolveDaemonMemoryBudget,
@@ -4478,12 +4479,7 @@ async function runQwenServeImpl(
     | (typeof import('./workspace-runtime-coordinator.js'))['getWorkspaceRuntimeCoordinatorIfSupported']
     | undefined;
   let bridgeRef: AcpSessionBridge | undefined = deps.bridge;
-  let managedProcessRegistry:
-    | {
-        shutdown(): Promise<void>;
-        killAllSync(): void;
-      }
-    | undefined;
+  let managedProcessRegistry: ProcessRegistry | undefined;
   // Held for daemon status: `observe` mode's whole product is the would-be
   // refusal count, which is useless unless it can be read back out.
   let managedChildHeapPolicy: ChildHeapPolicy | undefined;
@@ -7413,21 +7409,33 @@ async function runQwenServeImpl(
     };
 
     const restartForUpdate = deps.updateRestartArgv
-      ? (
-          await import('./daemon-update-restart.js')
-        ).createDaemonUpdateRestarter({
-          argv: deps.updateRestartArgv,
-          env: {
-            ...daemonRuntimeBaseEnv,
-            QWEN_CONVERSATIONS_DIR: liveConversationWorkspace.rootPath,
-          },
-          token,
-          externalToolGuardToken: optsIn.externalToolGuard?.token,
-          managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
-          managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
-          getPort: () => actualPort,
-          close: () => serveAppLifecycle.close(),
-        })
+      ? await (async () => {
+          const { closeDaemonForUpdateRestart, createDaemonUpdateRestarter } =
+            await import('./daemon-update-restart.js');
+          return createDaemonUpdateRestarter({
+            argv: deps.updateRestartArgv!,
+            env: {
+              ...daemonRuntimeBaseEnv,
+              QWEN_CONVERSATIONS_DIR: liveConversationWorkspace.rootPath,
+            },
+            token,
+            externalToolGuardToken: optsIn.externalToolGuard?.token,
+            managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
+            managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
+            getPort: () => actualPort,
+            close: () =>
+              closeDaemonForUpdateRestart({
+                lifecycle: serveAppLifecycle,
+                hasBlockingShutdownState: () =>
+                  channelWorkerManager?.state().enabled === true,
+                getCleanupTargets: () => [
+                  managedProcessRegistry,
+                  ...getRuntimeBridgesForCleanup(),
+                ],
+                logWarning: writeStderrLine,
+              }),
+          });
+        })()
       : undefined;
 
     // Same lifecycle as the metrics sampler above: retire any prior timer
