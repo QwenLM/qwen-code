@@ -570,7 +570,11 @@ test('@smoke browses files with Pierre, previews Markdown and source, and restor
     content.getByRole('heading', { name: 'Workspace guide' }),
   ).toBeVisible();
   await tree.getByRole('treeitem', { name: 'src', exact: true }).click();
-  await tree.getByRole('treeitem', { name: 'app.ts', exact: true }).click();
+  const appRow = tree.getByRole('treeitem', { name: 'app.ts', exact: true });
+  // Scrolling recycles virtual rows; resolve the target again before clicking.
+  await appRow.scrollIntoViewIfNeeded();
+  await expect(appRow).toBeInViewport({ ratio: 1 });
+  await appRow.click();
   await expect(content.getByTestId('pierre-file-preview')).toContainText(
     'Hello, files',
   );
