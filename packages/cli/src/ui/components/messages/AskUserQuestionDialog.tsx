@@ -349,6 +349,12 @@ export const AskUserQuestionDialog: React.FC<AskUserQuestionDialogProps> = ({
 
   const handleSelectTab = (tabIndex: number) => {
     if (tabIndex < 0 || tabIndex >= totalTabs) return;
+    // An explicit tab click must win over a pending auto-advance: the timer's
+    // functional increment would otherwise override the navigation 150ms later.
+    if (advanceTimerRef.current !== null) {
+      clearTimeout(advanceTimerRef.current);
+      advanceTimerRef.current = null;
+    }
     setCurrentQuestionIndex(tabIndex);
     setSelectedIndex(0);
   };

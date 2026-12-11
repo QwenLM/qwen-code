@@ -402,6 +402,79 @@ describe('AskUserQuestionDialog mouse interactions', () => {
     result.unmount();
   });
 
+  it('stays on the clicked tab when a tab is selected during the pending auto-advance', async () => {
+    const onConfirm = vi.fn(async () => {});
+    const details: ToolAskUserQuestionConfirmationDetails = {
+      type: 'ask_user_question',
+      title: 'Questions',
+      questions: [
+        {
+          header: 'First',
+          question: 'Pick the first',
+          multiSelect: false,
+          options: [{ label: 'Alpha', description: '' }],
+        },
+        {
+          header: 'Second',
+          question: 'Pick the second',
+          multiSelect: false,
+          options: [{ label: 'Beta', description: '' }],
+        },
+        {
+          header: 'Third',
+          question: 'Pick the third',
+          multiSelect: false,
+          options: [{ label: 'Gamma', description: '' }],
+        },
+      ],
+      onConfirm,
+    };
+
+    const ui = (
+      <SettingsContext.Provider
+        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
+      >
+        <VirtualViewportContext.Provider value={true}>
+          <ContextMenuProvider>
+            <KeypressProvider kittyProtocolEnabled={false}>
+              <AskUserQuestionDialog
+                confirmationDetails={details}
+                availableWidth={80}
+                onConfirm={onConfirm}
+              />
+            </KeypressProvider>
+          </ContextMenuProvider>
+        </VirtualViewportContext.Provider>
+      </SettingsContext.Provider>
+    );
+
+    const result = render(ui);
+    const sendMouse = enableTty(result);
+    result.rerender(ui);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    // Clicking an option arms the 150ms auto-advance. The two clicks below take
+    // ~40ms, so the tab click lands inside that window.
+    const alphaPos = findTextPosition(lastRenderedFrame(result), 'Alpha');
+    await sendMouse(alphaPos.col, alphaPos.row, 'click');
+    const thirdTab = findTextPosition(lastRenderedFrame(result), 'Third');
+    await sendMouse(thirdTab.col, thirdTab.row, 'click');
+
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 250));
+    });
+
+    expect(lastRenderedFrame(result)).toContain('Pick the third');
+    expect(lastRenderedFrame(result)).not.toContain(
+      'Ready to submit your answers?',
+    );
+    expect(onConfirm).not.toHaveBeenCalled();
+
+    result.unmount();
+  });
+
   it('ignores mouse clicks when mouse tracking is disabled', async () => {
     const onConfirm = vi.fn(async () => {});
     const details: ToolAskUserQuestionConfirmationDetails = {
