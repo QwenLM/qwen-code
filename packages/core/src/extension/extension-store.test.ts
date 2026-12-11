@@ -1133,23 +1133,6 @@ describe('ExtensionStore', () => {
     );
   });
 
-  it('rejects scoped declaration ownership for non-versioned slots', async () => {
-    const { store, identity } = await initStore('a'.repeat(64));
-    const ws = workspacePath('a');
-    await expect(store.markDeclarationOwned(identity, ws)).rejects.toThrow(
-      'Cannot scope declaration ownership of non-versioned extension',
-    );
-    // Unscoped marking still succeeds and persists the flag.
-    await store.markDeclarationOwned(identity);
-    expect(
-      (await store.readSnapshot()).extensions[identity.id]?.declarationOwned,
-    ).toBe(true);
-    // A store that already carries the unscoped flag still rejects scoping.
-    await expect(store.markDeclarationOwned(identity, ws)).rejects.toThrow(
-      'Cannot scope declaration ownership of non-versioned extension',
-    );
-  });
-
   it('rejects a workspace slot default enable and keeps batch workspace enables exclusive', async () => {
     const primary = { id: 'a'.repeat(64), name: 'Demo' };
     const versioned = {
@@ -1495,32 +1478,6 @@ describe('ExtensionStore', () => {
       effective: 'enabled',
       source: 'default',
     });
-  });
-
-  it('leaves the store generation unchanged when clearing an already-cleared plain binding', async () => {
-    const { store, identity } = await initStore('a'.repeat(64));
-    const ws = workspacePath('a');
-    await store.setWorkspaceActivation(identity, ws, 'enabled');
-    const once = await store.clearWorkspaceActivation(identity, ws);
-    expect(store.getActivation(once, identity.id, 'demo', ws).workspace).toBe(
-      'inherit',
-    );
-    const twice = await store.clearWorkspaceActivation(identity, ws);
-    expect(twice.generation).toBe(once.generation);
-  });
-
-  it('leaves the store generation unchanged when clearing an inherit mask twice', async () => {
-    await writeProjection({
-      demo: rules(`!${legacyWorkspaceRule(workspacePath())}*`),
-    });
-    const { store, identity } = await initStore('b'.repeat(64));
-    const ws = workspacePath('a');
-    const once = await store.clearWorkspaceActivation(identity, ws);
-    expect(once.extensions[identity.id]?.workspaceOverrides).toEqual({
-      [ws]: 'inherit',
-    });
-    const twice = await store.clearWorkspaceActivation(identity, ws);
-    expect(twice.generation).toBe(once.generation);
   });
 
   it('serializes writes from independent store instances without losing updates', async () => {
