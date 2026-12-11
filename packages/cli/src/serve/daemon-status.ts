@@ -205,10 +205,13 @@ function formatNativeScannerUnavailableMessage(
         ? `Native session-scan helper was retired at runtime (${health.retiredReason}); falling back to JavaScript scanners.`
         : 'Native session-scan helper was retired at runtime; falling back to JavaScript scanners.';
     case 'missing_package':
-    default:
       return health.expectedPackage
         ? `Native session-scan helper (${health.expectedPackage}) is unavailable; falling back to JavaScript scanners.`
         : 'Native session-scan helper is unavailable; falling back to JavaScript scanners.';
+    default: {
+      const exhaustive: never = reason;
+      return `Native session-scan helper is unavailable (${String(exhaustive)}); falling back to JavaScript scanners.`;
+    }
   }
 }
 

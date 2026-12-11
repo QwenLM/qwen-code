@@ -255,6 +255,76 @@ describe('session-scanner helper resolution', () => {
     }
   });
 
+  it('observes a broken override on an unshipped host target', () => {
+    const hostPlatform = vi
+      .spyOn(process, 'platform', 'get')
+      .mockReturnValue('darwin');
+    const hostArch = vi.spyOn(process, 'arch', 'get').mockReturnValue('x64');
+    const override = path.join(
+      tmpdir(),
+      'qwen-missing-darwin-helper',
+      'qwen-session-scan',
+    );
+    try {
+      resetSessionScannerCacheForTesting();
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', override);
+      expect(fs.existsSync(override)).toBe(false);
+      expect(inspectSessionScannerHealth()).toMatchObject({
+        available: false,
+        disabled: false,
+        sessionScanShipped: false,
+        expectedPath: override,
+        unavailableReason: 'env_override',
+      });
+    } finally {
+      hostPlatform.mockRestore();
+      hostArch.mockRestore();
+    }
+  });
+
+  it('reports retirement on an unshipped target without an override', () => {
+    const binary = sessionScannerPath('darwin', 'x64');
+    expect(binary).toBeDefined();
+    const directory = path.dirname(binary!);
+    const directoryExisted = fs.existsSync(directory);
+    const binaryExisted = fs.existsSync(binary!);
+    try {
+      if (!binaryExisted) {
+        fs.mkdirSync(directory, { recursive: true });
+        fs.writeFileSync(binary!, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+      }
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', '');
+      expect(inspectSessionScannerHealth('darwin', 'x64')).toMatchObject({
+        available: true,
+        disabled: false,
+        sessionScanShipped: false,
+        resolvedPath: fs.realpathSync(binary!),
+      });
+      expect(
+        recordSessionScannerOutcome(binary!, 'sigkill-empty', 'scan-catalog'),
+      ).toBe(false);
+      expect(
+        recordSessionScannerOutcome(binary!, 'sigkill-empty', 'scan-catalog'),
+      ).toBe(true);
+      expect(inspectSessionScannerHealth('darwin', 'x64')).toMatchObject({
+        available: false,
+        disabled: false,
+        sessionScanShipped: false,
+        unavailableReason: 'retired',
+        retired: true,
+        retiredReason:
+          '2 consecutive empty-stdout SIGKILL exits (scan-catalog)',
+      });
+    } finally {
+      if (!binaryExisted) fs.rmSync(binary!, { force: true });
+      if (!directoryExisted)
+        fs.rmSync(directory, { recursive: true, force: true });
+      resetSessionScannerCacheForTesting();
+    }
+  });
+
   it('names every shipping target as shipped with its platform package', () => {
     vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
     vi.stubEnv('QWEN_SESSION_SCAN_BIN', '');
