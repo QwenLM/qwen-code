@@ -97,6 +97,8 @@ describe('pr-watch-store', () => {
       headSha: 'a'.repeat(40),
       checks: 'failing',
       failingChecks: ['CI / unit', 'CI / integration'],
+      pendingChecks: ['CI / e2e'],
+      pendingChecksTotal: 3,
       mergeable: 'conflicting',
       mergeableObserved: 'unknown',
       latestComment: {
@@ -110,6 +112,14 @@ describe('pr-watch-store', () => {
       parsePrWatchState(
         minimalState({ latestComment: { id: 'x', createdAt: 'invalid' } }),
       ),
+    ).toBeNull();
+    expect(
+      parsePrWatchState(
+        minimalState({ pendingChecks: ['a', 'b', 'c', 'd', 'e', 'f'] }),
+      ),
+    ).toBeNull();
+    expect(
+      parsePrWatchState(minimalState({ pendingChecksTotal: 0 })),
     ).toBeNull();
   });
 

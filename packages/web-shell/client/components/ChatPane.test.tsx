@@ -53,6 +53,7 @@ if (!globalThis.PointerEvent) {
 
 const catalogController = vi.hoisted(() => ({
   invalidateWorkspace: vi.fn(),
+  refreshWorkspace: vi.fn(),
   sessionCreated: vi.fn(),
   promptAdmitted: vi.fn(),
   promptAdmissionUncertain: vi.fn(),
@@ -179,10 +180,16 @@ const paneUpdateSessionMetadata = vi.fn(async () => ({
   sessionId: 'sess-1',
   prs: [],
 }));
+const paneRefreshSessionPr = vi.fn(async () => ({
+  number: 77,
+  url: 'https://github.com/o/r/pull/77',
+  state: 'open' as const,
+}));
 const workspaceByCwd = vi.fn(() => ({
   workspaceSettings: paneSettings,
   workspaceGitHubResolvePullRequest: paneResolvePr,
   updateSessionMetadata: paneUpdateSessionMetadata,
+  refreshSessionPr: paneRefreshSessionPr,
 }));
 // Stable module-level identity: the pane approval-mode hooks key their
 // effects on the client object, a fresh object per render would re-fire them.
@@ -739,6 +746,8 @@ beforeEach(() => {
   transcriptDispatch.mockClear();
   appendLocalUserMessage.mockClear();
   catalogController.invalidateWorkspace.mockClear();
+  catalogController.refreshWorkspace.mockClear();
+  paneRefreshSessionPr.mockClear();
   catalogController.promptAdmitted.mockClear();
   catalogController.promptAdmissionUncertain.mockClear();
   catalogController.turnCompleted.mockClear();
@@ -6039,6 +6048,119 @@ describe('ChatPane ChatSurface convergence (slice 4)', () => {
         expect(
           document.querySelector('[role="dialog"]')?.textContent,
         ).not.toContain('/internal/conversations');
+      } finally {
+        vi.useRealTimers();
+      }
+    });
+
+    it('wires PR refresh in header SessionDetailsTooltip for trusted workspaces and withholds it for standalone, untrusted, read-only, and legacy daemons', async () => {
+      vi.useFakeTimers();
+      try {
+        connectionState.capabilities = {
+          features: ['workspace_qualified_rest_core', 'session_pr_refresh'],
+          workspaceCwd: '/primary',
+          workspaces: [
+            { id: 'w-p', cwd: '/primary', primary: true, trusted: true },
+            { id: 'w-s', cwd: '/work/second', primary: false, trusted: true },
+            {
+              id: 'w-u',
+              cwd: '/work/untrusted',
+              primary: false,
+              trusted: false,
+            },
+          ],
+        };
+        const prSummary = {
+          sessionId: 'pane-pr-1',
+          createdAt: '2026-01-01T00:00:00Z',
+          prs: [
+            {
+              number: 77,
+              url: 'https://github.com/o/r/pull/77',
+              state: 'open' as const,
+            },
+          ],
+        };
+        container = document.createElement('div');
+        document.body.appendChild(container);
+        root = createRoot(container);
+
+        const renderPane = (extra: Record<string, unknown> = {}) => {
+          act(() => {
+            root!.render(
+              <WebShellCustomizationProvider value={EMPTY_CUSTOMIZATION}>
+                <I18nProvider language="en">
+                  <ChatPane
+                    title="Header PR Refresh"
+                    workspaceCwd="/work/second"
+                    sessionSummary={prSummary}
+                    {...extra}
+                  />
+                </I18nProvider>
+              </WebShellCustomizationProvider>,
+            );
+          });
+        };
+
+        const openHeaderDetails = () => {
+          const anchor = container!.querySelector<HTMLElement>(
+            '[data-slot="popover-anchor"]',
+          )!;
+          act(() => {
+            anchor.dispatchEvent(new Event('pointerover', { bubbles: true }));
+            vi.advanceTimersByTime(300);
+          });
+        };
+
+        renderPane();
+        openHeaderDetails();
+        const refreshBtn = document.querySelector<HTMLButtonElement>(
+          '[data-web-shell-session-pr-refresh]',
+        );
+        expect(refreshBtn).not.toBeNull();
+        await act(async () => {
+          refreshBtn!.click();
+          await Promise.resolve();
+        });
+        expect(workspaceByCwd).toHaveBeenCalledWith('/work/second');
+        expect(paneRefreshSessionPr).toHaveBeenCalledWith('pane-pr-1', 77);
+        expect(catalogController.refreshWorkspace).toHaveBeenCalledWith(
+          '/work/second',
+        );
+
+        // Untrusted workspace withholds refresh.
+        renderPane({ workspaceCwd: '/work/untrusted' });
+        expect(
+          document.querySelector('[data-web-shell-session-pr-refresh]'),
+        ).toBeNull();
+
+        // Read-only pane withholds refresh.
+        renderPane({ workspaceCwd: '/work/second', readOnly: true });
+        expect(
+          document.querySelector('[data-web-shell-session-pr-refresh]'),
+        ).toBeNull();
+
+        // Older daemon advertising workspace_qualified_rest_core without
+        // session_pr_refresh withholds refresh.
+        connectionState.capabilities = {
+          ...connectionState.capabilities,
+          features: ['workspace_qualified_rest_core'],
+        };
+        renderPane({ workspaceCwd: '/work/second' });
+        expect(
+          document.querySelector('[data-web-shell-session-pr-refresh]'),
+        ).toBeNull();
+
+        // Standalone pane withholds refresh even when capability is present.
+        connectionState.capabilities = {
+          ...connectionState.capabilities,
+          features: ['workspace_qualified_rest_core', 'session_pr_refresh'],
+        };
+        connectionState.sessionContext = { kind: 'standalone' };
+        renderPane({ workspaceCwd: '/work/second' });
+        expect(
+          document.querySelector('[data-web-shell-session-pr-refresh]'),
+        ).toBeNull();
       } finally {
         vi.useRealTimers();
       }
