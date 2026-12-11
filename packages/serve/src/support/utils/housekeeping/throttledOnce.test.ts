@@ -569,4 +569,43 @@ describe('resolveOpenAILogCleanupTarget', () => {
     expect(result).toEqual({ status: 'incomplete' });
     expect(fs.existsSync(markerPath)).toBe(false);
   });
+
+  it('confines an absolute customLogDir routed through an untrusted workspace symlink alias', async () => {
+    const workspace = path.join(root, 'real-untrusted');
+    const alias = path.join(root, 'alias-untrusted');
+    const outside = path.join(root, 'outside-via-alias');
+    fs.mkdirSync(path.join(workspace, 'logs'), { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    fs.symlinkSync(workspace, alias, 'dir');
+    fs.symlinkSync(outside, path.join(workspace, 'logs', 'openai'), 'dir');
+    const outsideLog = seedOldLog(outside, 'must-survive-alias-abs');
+    const absViaAlias = path.join(alias, 'logs', 'openai');
+
+    expect(
+      resolveOpenAILogCleanupTarget(
+        settings({
+          trusted: false,
+          customLogDir: absViaAlias,
+          userRetention: 7,
+        }),
+        alias,
+      ),
+    ).toBeUndefined();
+    expect(fs.readFileSync(outsideLog, 'utf8')).toBe('must-survive-alias-abs');
+
+    fs.rmSync(path.join(workspace, 'logs', 'openai'));
+    const validTarget = resolveOpenAILogCleanupTarget(
+      settings({
+        trusted: false,
+        customLogDir: absViaAlias,
+        userRetention: 7,
+      }),
+      alias,
+    );
+    expect(validTarget).toEqual({
+      logDir: path.join(workspace, 'logs', 'openai'),
+      retentionDays: 7,
+      confinedToDir: workspace,
+    });
+  });
 });

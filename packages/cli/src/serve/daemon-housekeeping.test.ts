@@ -825,7 +825,10 @@ describe('daemon-housekeeping', () => {
     );
     const oldHistory = path.join(fakeQwenDir, 'file-history', UUID_STALE);
     seedDirWithAge(oldHistory, 100 * MS_PER_DAY, 'snapshot');
+    const expiredHistory = path.join(fakeQwenDir, 'file-history', UUID_RECENT);
+    seedDirWithAge(expiredHistory, 400 * MS_PER_DAY, 'expired-snapshot');
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
     const controller = startDaemonHousekeeping({
       getWorkspaces: () => [
         {
@@ -836,9 +839,14 @@ describe('daemon-housekeeping', () => {
       ],
       loadSettings: loadRealSettings,
     });
+    await waitForRealIo(() => timerSpy.mock.calls.length >= 1);
     await vi.advanceTimersByTimeAsync(STARTUP_DELAY_CATCHUP_MS);
+    await waitForRealIo(() =>
+      fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER)),
+    );
     await controller.stop();
 
+    expect(fs.existsSync(expiredHistory)).toBe(false);
     expect(fs.existsSync(oldHistory)).toBe(true);
     expect(fs.readFileSync(hostilePath, 'utf8')).toBe(
       '{untrusted-invalid-json',
@@ -847,6 +855,7 @@ describe('daemon-housekeeping', () => {
 
   it('protects live internal runtime sessions even when the ordinary workspace list hides them', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
     const internalHistory = path.join(fakeQwenDir, 'file-history', UUID_LIVE);
     seedDirWithAge(internalHistory, 45 * MS_PER_DAY, 'snapshot');
     const workspace = (id: string, cwd: string, primary: boolean) =>
@@ -873,6 +882,7 @@ describe('daemon-housekeeping', () => {
     attachServeDaemonHousekeeping(app, lifecycle, registry, () =>
       makeSettings({}),
     );
+    await waitForRealIo(() => timerSpy.mock.calls.length >= 1);
     await vi.advanceTimersByTimeAsync(STARTUP_DELAY_CATCHUP_MS);
     await waitForRealIo(() =>
       fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER)),
@@ -1043,7 +1053,10 @@ describe('daemon-housekeeping', () => {
     );
     const oldHistory = path.join(fakeQwenDir, 'file-history', UUID_STALE);
     seedDirWithAge(oldHistory, 100 * MS_PER_DAY, 'snapshot');
+    const expiredHistory = path.join(fakeQwenDir, 'file-history', UUID_RECENT);
+    seedDirWithAge(expiredHistory, 400 * MS_PER_DAY, 'expired-snapshot');
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
     const controller = startDaemonHousekeeping({
       getWorkspaces: () => [
         {
@@ -1054,11 +1067,16 @@ describe('daemon-housekeeping', () => {
       ],
       loadSettings: loadRealSettings,
     });
+    await waitForRealIo(() => timerSpy.mock.calls.length >= 1);
     await vi.advanceTimersByTimeAsync(STARTUP_DELAY_CATCHUP_MS);
+    await waitForRealIo(() =>
+      fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER)),
+    );
     await controller.stop();
 
     expect(fs.readFileSync(settingsPath, 'utf8')).toBe(original);
     expect(fs.existsSync(`${settingsPath}.corrupted`)).toBe(false);
+    expect(fs.existsSync(expiredHistory)).toBe(false);
     expect(fs.existsSync(oldHistory)).toBe(true);
   });
 

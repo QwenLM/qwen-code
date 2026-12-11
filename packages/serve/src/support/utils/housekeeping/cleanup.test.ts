@@ -762,4 +762,83 @@ describe('cleanupOldOpenAILogs confinedToDir symlink TOCTOU guards', () => {
     expect(r).toEqual({ removed: 1, errors: 0, completed: true });
     expect(fs.existsSync(inWorkspaceLog)).toBe(false);
   });
+
+  it('refuses unlink when a file entry is swapped to a symlink after opendir', async () => {
+    const logDir = path.join(workspace, 'logs', 'openai');
+    fs.mkdirSync(logDir, { recursive: true });
+    const entryPath = path.join(logDir, staleName);
+    fs.writeFileSync(entryPath, 'regular');
+    const outsideTarget = path.join(outside, 'victim.json');
+    fs.writeFileSync(outsideTarget, 'outside-victim');
+
+    const realOpendir = fsPromises.opendir;
+    vi.spyOn(fsPromises, 'opendir').mockImplementationOnce(
+      async (dirPath, options) => {
+        const dir = await realOpendir(dirPath, options);
+        fs.unlinkSync(entryPath);
+        fs.symlinkSync(outsideTarget, entryPath);
+        return dir;
+      },
+    );
+
+    const r = await cleanupOldOpenAILogs({
+      logDir,
+      cutoffDate: cutoff,
+      confinedToDir: workspace,
+    });
+
+    expect(r.removed).toBe(0);
+    expect(fs.lstatSync(entryPath).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(outsideTarget, 'utf8')).toBe('outside-victim');
+  });
+
+  it('returns completed=false when mid-sweep confinement realpath fails with non-ENOENT', async () => {
+    const logDir = path.join(workspace, 'logs', 'openai');
+    fs.mkdirSync(logDir, { recursive: true });
+    const entryPath = path.join(logDir, staleName);
+    fs.writeFileSync(entryPath, 'regular');
+
+    const realRealpath = fsPromises.realpath;
+    let realpathCalls = 0;
+    vi.spyOn(fsPromises, 'realpath').mockImplementation(async (p, options) => {
+      realpathCalls++;
+      if (realpathCalls > 2) {
+        throw Object.assign(new Error('too many symbolic links'), {
+          code: 'ELOOP',
+        });
+      }
+      return realRealpath(p, options);
+    });
+
+    const r = await cleanupOldOpenAILogs({
+      logDir,
+      cutoffDate: cutoff,
+      confinedToDir: workspace,
+    });
+
+    expect(r).toEqual({ removed: 0, errors: 0, completed: false });
+    expect(fs.existsSync(entryPath)).toBe(true);
+  });
+
+  it('returns completed=false directly from cleanupOldOpenAILogs when aborted during an empty-dir opendir', async () => {
+    const logDir = path.join(workspace, 'logs', 'openai');
+    fs.mkdirSync(logDir, { recursive: true });
+    const controller = new AbortController();
+    const realOpendir = fsPromises.opendir;
+    vi.spyOn(fsPromises, 'opendir').mockImplementationOnce(
+      async (dirPath, options) => {
+        const dir = await realOpendir(dirPath, options);
+        controller.abort();
+        return dir;
+      },
+    );
+
+    const r = await cleanupOldOpenAILogs({
+      logDir,
+      cutoffDate: cutoff,
+      signal: controller.signal,
+    });
+
+    expect(r).toEqual({ removed: 0, errors: 0, completed: false });
+  });
 });

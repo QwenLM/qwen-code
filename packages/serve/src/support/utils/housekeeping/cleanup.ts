@@ -211,7 +211,10 @@ export async function cleanupOldOpenAILogs(
     try {
       targetDir = await realpath(opts.logDir);
     } catch (e) {
-      if (isENOENT(e)) return result;
+      if (isENOENT(e)) {
+        if (opts.signal?.aborted) result.completed = false;
+        return result;
+      }
       debugLogger.error('realpath failed', e);
       throw e;
     }
@@ -228,7 +231,10 @@ export async function cleanupOldOpenAILogs(
   try {
     dir = await opendir(targetDir);
   } catch (e) {
-    if (isENOENT(e)) return result;
+    if (isENOENT(e)) {
+      if (opts.signal?.aborted) result.completed = false;
+      return result;
+    }
     debugLogger.error('opendir failed', e);
     throw e;
   }
@@ -254,12 +260,15 @@ export async function cleanupOldOpenAILogs(
       }
       return true;
     } catch (e) {
-      if (isENOENT(e)) {
-        escaped = true;
-        result.completed = false;
-        return false;
+      escaped = true;
+      result.completed = false;
+      if (!isENOENT(e)) {
+        debugLogger.error(
+          `OpenAI log dir ${targetDir} confinement check failed mid-sweep; refusing unlink`,
+          e,
+        );
       }
-      throw e;
+      return false;
     }
   };
 
@@ -312,6 +321,9 @@ export async function cleanupOldOpenAILogs(
     }
   }
   await Promise.all(batch);
+  if (opts.signal?.aborted || escaped) {
+    result.completed = false;
+  }
   return result;
 }
 

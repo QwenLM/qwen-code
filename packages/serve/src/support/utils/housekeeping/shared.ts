@@ -53,11 +53,34 @@ function canonicalizePath(pathname: string): string {
   }
 }
 
-function pathEscapesWorkspace(pathname: string, workingDir: string): boolean {
-  const rel = relative(canonicalizePath(workingDir), pathname);
+function pathEscapesCanonicalDir(
+  pathname: string,
+  canonicalDir: string,
+): boolean {
+  const rel = relative(canonicalDir, pathname);
   return (
     rel === '' || rel === '..' || rel.startsWith(`..${sep}`) || isAbsolute(rel)
   );
+}
+
+function pathEntersCanonicalWorkspace(
+  nominalPath: string,
+  canonicalWorkingDir: string,
+): boolean {
+  if (!pathEscapesCanonicalDir(nominalPath, canonicalWorkingDir)) return true;
+  let current = nominalPath;
+  for (;;) {
+    const canonicalCurrent = canonicalizePath(current);
+    if (
+      canonicalCurrent === canonicalWorkingDir ||
+      !pathEscapesCanonicalDir(canonicalCurrent, canonicalWorkingDir)
+    ) {
+      return true;
+    }
+    const parent = dirname(current);
+    if (parent === current) return false;
+    current = parent;
+  }
 }
 
 export function isHousekeepingDebugLogSessionStem(value: string): boolean {
@@ -202,7 +225,7 @@ export function resolveOpenAILogCleanupTarget(
       canonicalWorkingDir,
     );
     const logDir = canonicalizePath(nominalLogDir);
-    const customLogDirInsideWorkspace = !pathEscapesWorkspace(
+    const customLogDirInsideWorkspace = pathEntersCanonicalWorkspace(
       nominalLogDir,
       canonicalWorkingDir,
     );
@@ -210,7 +233,7 @@ export function resolveOpenAILogCleanupTarget(
       !settings.isTrusted && (!customLogDir || customLogDirInsideWorkspace);
     if (
       requiresWorkspaceConfinement &&
-      pathEscapesWorkspace(logDir, canonicalWorkingDir)
+      pathEscapesCanonicalDir(logDir, canonicalWorkingDir)
     ) {
       debugLogger.error(
         `default OpenAI log dir escapes its untrusted workspace; skipping cleanup of ${logDir}`,

@@ -452,6 +452,10 @@ export function parseServeFastPathArgs(
       ) {
         return { kind: 'fallback' };
       }
+      if (stringTarget === 'openaiLoggingDir' && read.value === '') {
+        delete options.openaiLoggingDir;
+        continue;
+      }
       setServeOption(options, stringTarget, read.value);
       continue;
     }

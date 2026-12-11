@@ -641,6 +641,17 @@ describe('serve fast path argument parsing', () => {
       kind: 'serve',
       options: { openaiLoggingDir: '/tmp/daemon-openai-logs' },
     });
+    const cleared = parseServeFastPathArgs([
+      'serve',
+      '--openai-logging-dir',
+      '/tmp/daemon-openai-logs',
+      '--openai-logging-dir',
+      '',
+    ]);
+    expect(cleared.kind).toBe('serve');
+    if (cleared.kind === 'serve') {
+      expect(cleared.options.openaiLoggingDir).toBeUndefined();
+    }
   });
 
   it('parses valid memory project scopes and falls back for invalid values', () => {

@@ -356,7 +356,12 @@ export async function runDaemonHousekeepingPass(
       const key = resolve(openaiTarget.logDir);
       const existingOpenAI = openAILogTargets.get(key);
       const confinedToDir =
-        existingOpenAI?.confinedToDir ?? openaiTarget.confinedToDir;
+        existingOpenAI?.confinedToDir && openaiTarget.confinedToDir
+          ? existingOpenAI.confinedToDir.length >=
+            openaiTarget.confinedToDir.length
+            ? existingOpenAI.confinedToDir
+            : openaiTarget.confinedToDir
+          : (existingOpenAI?.confinedToDir ?? openaiTarget.confinedToDir);
       if (
         !existingOpenAI ||
         getCutoffDate(openaiTarget.retentionDays).getTime() <
@@ -366,7 +371,10 @@ export async function runDaemonHousekeepingPass(
           ...openaiTarget,
           ...(confinedToDir ? { confinedToDir } : {}),
         });
-      } else if (confinedToDir && !existingOpenAI.confinedToDir) {
+      } else if (
+        confinedToDir &&
+        existingOpenAI.confinedToDir !== confinedToDir
+      ) {
         existingOpenAI.confinedToDir = confinedToDir;
       }
     }

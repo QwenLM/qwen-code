@@ -55,7 +55,7 @@
 - **绝不删除用户 `.jsonl` 主会话记录：** 仅清理附属目录（`file-history`、`debug`、`subagents`、OpenAI 日志）以及经 `cleanupEmptyProjectDirs` 校验无会话记录的过期空项目目录。
 - **不与 `startNonInteractiveOpenAILogHousekeeping` 冲突或重复清扫：** Daemon OpenAI 日志清理使用与 ACP 子进程完全一致的 `runThrottledOnce` 标记及 `.lock` 文件（`getOpenAILogsMarkerPath`），24 小时内同一目录只会清扫一次且跨进程互斥。
 - **非受信任工作区隔离：** 所有 `loadSettings` 均携带 `skipLoadEnvironment: true`；全局与 runtime-base 级清理固定以 `workspaceTrusted: false` 且完全跳过工作区配置文件来读取保留期；自定义 `openAILoggingDir` 保留既有防越权缩短保留期守卫。每次读取还固定携带 `preserveInvalidWorkspaceSettings: true`，因此无论受信任还是不受信任的工作区，其损坏配置都不会被截断或静默重置。读取失败时 fail-closed，跳过对应的全局或该工作区清理，而不是回退到更短的默认保留期。
-- **规范路径、全 runtime 覆盖与 CLI 覆盖目录：** 已存在的 runtime base 与 OpenAI 日志根目录先经 realpath 规范化，再做分组、去重与 marker 键推导。非受信任工作区的默认日志目录和词法上位于工作区内的相对自定义日志目录，规范化后必须仍在该工作区实体内。内部 runtime 与 draining runtime 同样纳入活跃会话排除；Daemon 的 `--openai-logging-dir` 启动参数会传入每条 OpenAI 清理目标。
+- **规范路径、全 runtime 覆盖与 CLI 覆盖目录：** 已存在的 runtime base 与 OpenAI 日志根目录先经 realpath 规范化，再做分组、去重与 marker 键推导。非受信任工作区的默认日志目录和位于工作区内（含经由工作区符号链接别名传入）的自定义日志目录，规范化后必须仍在该工作区实体内，并在 `opendir` 与每次 `unlink` 前再次复核。内部 runtime 与 draining runtime 同样纳入活跃会话排除；Daemon 的 `--openai-logging-dir` 启动参数会传入每条 OpenAI 清理目标。
 - **活跃会话与已注册工作区保护：** 全部在线 `sessionId` 均排除在 `file-history` / `debug` / `subagents` 清扫之外（同时与 `scheduler.ts` 一致，将过期的 `PSEUDO_DEBUG_SESSION_STEMS` 纳入 debug 日志清理校验集合）；所有已注册工作区的 `projectDir` 与 `workspaceCwd` 均传入 `cleanupEmptyProjectDirs` 排除列表。
 - **日志上下文隔离：** 每轮在 `sessionIdContext.exit(...)` 中运行，避免清理日志串入任何用户会话上下文。
 
