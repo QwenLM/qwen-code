@@ -4359,4 +4359,150 @@ describe('DaemonStatusDialog', () => {
       consoleError.mockRestore();
     }
   });
+
+  it('does not duplicate an outstanding summary poll when resuming auto-refresh', async () => {
+    vi.useFakeTimers();
+    let release!: () => void;
+    const outstanding = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    mount();
+    // Hold the interval's poll open so summaryPollInFlightRef stays true.
+    summaryReload.mockImplementation(() => outstanding);
+    await act(async () => {
+      vi.advanceTimersByTime(5_000);
+      await Promise.resolve();
+    });
+    expect(summaryReload).toHaveBeenCalledTimes(1);
+
+    const pauseBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-daemon-toggle-auto-refresh]',
+    )!;
+    act(() => pauseBtn.click());
+    summaryReload.mockClear();
+
+    // Resume while the earlier poll is still outstanding: no catch-up reload.
+    await act(async () => {
+      pauseBtn.click();
+      await Promise.resolve();
+    });
+    expect(summaryReload).not.toHaveBeenCalled();
+
+    await act(async () => {
+      release();
+      await outstanding;
+    });
+    summaryReload.mockImplementation(async () => undefined);
+  });
+
+  it('does not fire the resume catch-up reload while the tab is backgrounded', async () => {
+    vi.useFakeTimers();
+    mount();
+    const pauseBtn = container!.querySelector<HTMLButtonElement>(
+      '[data-daemon-toggle-auto-refresh]',
+    )!;
+    act(() => pauseBtn.click());
+    summaryReload.mockClear();
+
+    Object.defineProperty(document, 'hidden', {
+      configurable: true,
+      get: () => true,
+    });
+    try {
+      await act(async () => {
+        pauseBtn.click();
+        await Promise.resolve();
+      });
+      expect(summaryReload).not.toHaveBeenCalled();
+    } finally {
+      Object.defineProperty(document, 'hidden', {
+        configurable: true,
+        get: () => false,
+      });
+    }
+  });
+
+  it('copies a duplicated non-rederived code+section exactly once when both reports carry it', async () => {
+    const writeText = vi.fn(async () => undefined);
+    const originalClipboard = navigator.clipboard;
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText },
+    });
+    // `workspace_status_unavailable` is NOT summary-rederived, so only the
+    // code+section dedupe clause can stop the second copy.
+    const sharedIssue = {
+      code: 'workspace_status_unavailable',
+      severity: 'warning' as const,
+      section: 'mcp',
+      message: 'mcp status is unavailable.',
+    };
+    fullState = {
+      report: {
+        ...fullReport,
+        generatedAt: '2026-12-10T08:00:00.000Z',
+        issues: [sharedIssue],
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-12-10T08:05:00.000Z',
+        issues: [sharedIssue],
+      },
+      loading: false,
+      error: undefined,
+    };
+    try {
+      mount();
+      await act(async () => {
+        container!
+          .querySelector<HTMLButtonElement>('[data-daemon-copy-diagnostics]')!
+          .click();
+        await Promise.resolve();
+      });
+      const copied = (writeText.mock.calls[0] as unknown as [string])[0];
+      expect(copied.match(/workspace_status_unavailable/g)).toHaveLength(1);
+    } finally {
+      Object.defineProperty(navigator, 'clipboard', {
+        configurable: true,
+        value: originalClipboard,
+      });
+    }
+  });
+
+  it('prefetches usage again after switching to a different daemon target in place', () => {
+    const originalBaseUrl = workspaceState.baseUrl;
+    // Keep every other input identical across the re-render so only the target
+    // change can explain a second prefetch.
+    const stableReport = summaryReport;
+    summaryState = { report: stableReport, loading: false, error: undefined };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const renderDialog = () => {
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+    };
+    try {
+      renderDialog();
+      expect(usagePrefetch).toHaveBeenCalledTimes(1);
+
+      workspaceState.baseUrl = 'http://127.0.0.1:4199';
+      summaryState = { report: stableReport, loading: false, error: undefined };
+      renderDialog();
+      expect(usagePrefetch).toHaveBeenCalledTimes(2);
+    } finally {
+      workspaceState.baseUrl = originalBaseUrl;
+    }
+  });
 });

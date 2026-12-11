@@ -537,5 +537,271 @@ describe('daemon-status-export', () => {
     );
     expect(fallbackText).not.toContain('summary=');
     expect(fallbackText).toContain('Sampled at: not yet sampled');
+    expect(fallbackText).toContain('State: ok | not yet sampled');
+    expect(fallbackText).not.toContain('loadRatio=0.00');
+  });
+
+  it('redacts a sentinel secret at every redactDiagnosticText call site of the formatter', () => {
+    const GIB = 1024 ** 3;
+    // One distinct credential per call site, so removing any single wrapper
+    // reds its own assertion instead of hiding behind a sibling site.
+    const sentinels = {
+      workspaceCwd: 'Bearer wsCwdSecret99',
+      issueMessage: 'Bearer issueMsgSecret99',
+      runtimeError: 'Bearer runtimeErrSecret99',
+      channelWorkerError: 'Bearer chanWorkerSecret99',
+      overloadHint: 'Bearer overloadHintSecret99',
+      probePath: 'Bearer probePathSecret99',
+      slowRoute: 'Bearer slowRouteSecret99',
+      displayName: 'Bearer displayNameSecret99',
+      summaryValue: 'Bearer summaryValSecret99',
+      sectionError: 'Bearer sectionErrSecret99',
+    };
+    const base = makeSummaryReport();
+    const report = makeSummaryReport({
+      daemon: { ...base.daemon, workspaceCwd: sentinels.workspaceCwd },
+      issues: [
+        {
+          code: 'pending_permissions',
+          severity: 'warning',
+          message: sentinels.issueMessage,
+        },
+      ],
+      runtime: {
+        ...base.runtime,
+        error: sentinels.runtimeError,
+        channelWorker: {
+          ...base.runtime.channelWorker!,
+          error: sentinels.channelWorkerError,
+        },
+        diskSpace: {
+          enabled: true,
+          level: 'warning',
+          sampledAtMs: Date.parse('2026-12-10T09:59:59.000Z'),
+          mounts: [
+            {
+              deviceKey: 'dev:1',
+              probePath: sentinels.probePath,
+              paths: ['/home/dev/.qwen'],
+              roles: ['qwen_home'],
+              level: 'warning',
+              reason: 'bytes',
+              freeBytes: 2 * GIB,
+              totalBytes: 100 * GIB,
+              freeRatio: 0.02,
+              freeInodes: null,
+              totalInodes: null,
+              freeInodeRatio: null,
+              warnEnterBytes: 5 * GIB,
+              warnExitBytes: 6 * GIB,
+              critEnterBytes: 1 * GIB,
+              critExitBytes: 1.5 * GIB,
+              warnEnterInodes: null,
+              warnExitInodes: null,
+              critEnterInodes: null,
+              critExitInodes: null,
+            },
+          ],
+        },
+        metrics: {
+          series: [],
+          slowRoutes: [
+            {
+              route: sentinels.slowRoute,
+              count: 3,
+              slowCount: 1,
+              maxMs: 500,
+              avgMs: 40,
+              lastSeenAtMs: Date.parse('2026-12-10T09:59:50.000Z'),
+            },
+          ],
+        },
+      },
+    });
+    const fullReport = makeSummaryReport({
+      detail: 'full',
+      full: {
+        sessions: [
+          {
+            sessionId: 'sess-1',
+            workspaceCwd: '/work/demo',
+            createdAt: '2026-12-10T09:00:00.000Z',
+            displayName: sentinels.displayName,
+            clientCount: 1,
+            subscriberCount: 1,
+            attachCount: 1,
+            pendingPromptCount: 0,
+            pendingPermissionCount: 0,
+            hasActivePrompt: false,
+            lastEventId: 1,
+          },
+        ],
+        acpConnections: [],
+        workspace: {
+          env: {
+            status: 'warning',
+            durationMs: 5,
+            summary: { note: sentinels.summaryValue },
+          },
+          preflight: {
+            status: 'error',
+            durationMs: 9,
+            error: { kind: 'error', message: sentinels.sectionError },
+          },
+        },
+        auth: {
+          supportedDeviceFlowProviders: [],
+          pendingDeviceFlowCount: 0,
+        },
+      },
+    });
+
+    const text = formatDaemonDiagnosticsSummary({
+      report,
+      fullReport,
+      effectiveStatus: 'error',
+      issues: report.issues,
+      overloadHint: sentinels.overloadHint,
+    });
+
+    for (const [site, sentinel] of Object.entries(sentinels)) {
+      expect(
+        text,
+        `call site ${site} must redact its credential`,
+      ).not.toContain(sentinel);
+    }
+    expect(text).toContain('[REDACTED]');
+  });
+
+  it('redacts provider and registry shapes that no sibling rule covers, and the JSON/quoted/any-scheme entrances', () => {
+    // Each shape is chosen so ONLY its own rule can redact it: a bare npm token
+    // (no `_authToken=` wrapper), a non-AKIA access key id, and a non-npm
+    // `_authToken` value.
+    const shapes: Array<[string, string]> = [
+      ['bare npm token', 'npm_abcdefghijklmnopqrstuvwx'],
+      ['non-AKIA access key id', 'aws_access_key_id=ASIASHORTbutNotProvider99'],
+      ['non-npm _authToken', '_authToken=plainRegistrySecret99'],
+      ['JSON authorization', '{"authorization":"ApiKey 53cr3tK3yM4terial"}'],
+      [
+        'JSON proxy-authorization',
+        '{"proxy-authorization":"ApiKey 53cr3tK3yM4terial"}',
+      ],
+      ['JSON set-cookie', '{"set-cookie":"sid=S3cr3tV4lu3Abc; HttpOnly"}'],
+      [
+        'quoted scheme credential',
+        'Authorization: ApiKey "quoted-secret-value-42"',
+      ],
+      ['apostrophe inside quotes', '{"password":"it\'s-a-secret"}'],
+      ['redis userinfo', 'redis://default:s3cretPassw0rd@cache.internal:6379'],
+      ['postgres userinfo', 'postgres://u:pgSecretPass99@db.internal:5432'],
+      // Scheme-bearing values under the non-Authorization auth headers: the
+      // generic key/value rule would redact the scheme word and leave the
+      // credential, so these pin the auth-header vocabulary itself.
+      ['x-api-key with scheme', 'x-api-key: ApiKey xApiKeySecret99'],
+      ['x-auth-token with scheme', 'x-auth-token: Bearer xAuthTokenSecret99'],
+      [
+        'dingtalk header with scheme',
+        'x-acs-dingtalk-access-token: Bearer dtSchemeSecret99',
+      ],
+    ];
+    const secrets = [
+      'npm_abcdefghijklmnopqrstuvwx',
+      'ASIASHORTbutNotProvider99',
+      'plainRegistrySecret99',
+      '53cr3tK3yM4terial',
+      'S3cr3tV4lu3Abc',
+      'quoted-secret-value-42',
+      "it's-a-secret",
+      's3cretPassw0rd',
+      'pgSecretPass99',
+      'xApiKeySecret99',
+      'xAuthTokenSecret99',
+      'dtSchemeSecret99',
+    ];
+    for (const [label, input] of shapes) {
+      const out = redactDiagnosticText(input);
+      for (const secret of secrets) {
+        expect(out, `${label} must not leak ${secret}`).not.toContain(secret);
+      }
+    }
+    // Prose that merely names a scheme is not a credential.
+    for (const benign of [
+      'Basic authentication failed',
+      'Bearer token expired, please re-authenticate',
+      'Authorization header missing from request',
+    ]) {
+      expect(redactDiagnosticText(benign)).toBe(benign);
+    }
+  });
+
+  it('takes logging mode/health from the fresher report, not from the full report merely because it exists', () => {
+    const staleFull = makeSummaryReport({
+      detail: 'full',
+      generatedAt: '2026-12-10T10:00:00.000Z',
+      daemon: {
+        ...makeSummaryReport().daemon,
+        logMode: 'stable',
+        logHealth: 'ok',
+      },
+    });
+    const fresherSummary = makeSummaryReport({
+      generatedAt: '2026-12-10T10:05:00.000Z',
+      daemon: {
+        ...makeSummaryReport().daemon,
+        logMode: 'stable',
+        logHealth: 'degraded',
+      },
+    });
+    const text = formatDaemonDiagnosticsSummary({
+      report: fresherSummary,
+      fullReport: staleFull,
+      effectiveStatus: 'warning',
+      issues: [],
+    });
+    expect(text).toContain('Logging: mode=stable, health=degraded');
+    expect(text).not.toContain('health=ok');
+  });
+
+  it('marks an unsampled disk snapshot instead of presenting it as a measured host with no mounts', () => {
+    const base = makeSummaryReport();
+    const unsampled = makeSummaryReport({
+      runtime: {
+        ...base.runtime,
+        diskSpace: {
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: 0,
+          mounts: [],
+        },
+      },
+    });
+    const text = formatDaemonDiagnosticsSummary({
+      report: unsampled,
+      effectiveStatus: 'ok',
+      issues: [],
+    });
+    expect(text).toContain('Disk space:');
+    expect(text).toContain('Level: not yet sampled');
+    expect(text).not.toContain('Level: ok | mounts=0');
+
+    // Positive control: a genuinely sampled zero-mount host still reads as ok.
+    const sampled = makeSummaryReport({
+      runtime: {
+        ...base.runtime,
+        diskSpace: {
+          enabled: true,
+          level: 'ok',
+          sampledAtMs: Date.parse('2026-12-10T09:59:59.000Z'),
+          mounts: [],
+        },
+      },
+    });
+    expect(
+      formatDaemonDiagnosticsSummary({
+        report: sampled,
+        effectiveStatus: 'ok',
+        issues: [],
+      }),
+    ).toContain('Level: ok | mounts=0');
   });
 });

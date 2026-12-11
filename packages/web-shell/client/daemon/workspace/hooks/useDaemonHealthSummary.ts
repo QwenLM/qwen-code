@@ -142,8 +142,11 @@ export function useDaemonHealthSummary(options: {
 
   const effectiveError = error ?? syncedError;
   const fresh = enabled && effectiveError === undefined && report !== undefined;
-  const loadAdmission = report?.runtime.loadAdmission;
-  const rawDiskSpace = report?.runtime.diskSpace;
+  // A daemon (or a test fixture) may answer with an envelope carrying no
+  // `runtime` block at all; guard the nested read so a partial payload degrades
+  // to "no reading" instead of throwing the App into its root ErrorBoundary.
+  const loadAdmission = report?.runtime?.loadAdmission;
+  const rawDiskSpace = report?.runtime?.diskSpace;
   const diskSpace =
     fresh && rawDiskSpace?.enabled === true ? rawDiskSpace : undefined;
 

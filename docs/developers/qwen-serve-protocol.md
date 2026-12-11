@@ -970,12 +970,24 @@ and interrupts its active sessions.
 
 Read-only operator diagnostics. Unlike `/health`, this is a normal daemon API:
 it is registered after bearer auth and rate limiting, including on loopback
-binds. Query parameter:
+binds. Query parameters:
 
 - `detail=summary` (default) reads only in-memory daemon state.
 - `detail=full` also includes live session diagnostics, ACP connection
   diagnostics, auth device-flow counts, and workspace status sections.
 - any other `detail` returns `400 { "code": "invalid_detail" }`.
+- `metrics=0` or `metrics=false` omits `runtime.metrics` entirely (both the
+  sampled `series` ring and the `slowRoutes` aggregate) and skips collecting
+  them, so a frequent background health poll does not pay for the time series.
+  Everything else in the envelope — `status`, `issues`, `runtime.loadAdmission`,
+  `runtime.diskSpace` and the cheap counters — is unchanged.
+- `metrics=1`, `metrics=true`, or omitting `metrics` keeps `runtime.metrics`.
+- any other `metrics` value returns `400 { "code": "invalid_metrics" }`.
+
+`metrics` composes with `detail`: `?detail=full&metrics=0` still returns the
+`full` section without `runtime.metrics`. Clients must treat `runtime.metrics`
+as optional. Daemons predating this parameter ignore it and return the usual
+payload, which remains structurally compatible.
 
 `summary` intentionally does not query workspace status methods, start an ACP
 child, or spawn a session. `full` queries each workspace section independently;

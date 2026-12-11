@@ -48,13 +48,16 @@ Web Shell 围绕 `GET /daemon/status` 存在三处运维与开销缺口：
 
 - 新增 `packages/web-shell/client/components/sidebar/DaemonHealthIndicator.tsx` 及 `DaemonHealthIndicator.module.css` 承载 `footerItems.has('daemonStatus')` 入口按钮，避免 `WebShellSidebar.tsx` 突破行数棘轮上限（`12124` 行）。
 - `healthStatus` 为 `undefined` 或 `'ok'` 时，按钮保持与既有实现一致的简洁外观（无角标，无 `data-daemon-health`，`title`/`aria-label` 为 `sidebar.daemonStatus`）。
+- 徽标只反映 `detail=summary` 的汇总结果。仅在 full 下产生的问题码（`preflight_error`、`mcp_budget_exhausted`、`mcp_budget_warning`、`workspace_status_unavailable`）由 `pushFullIssues` 在 `detail === 'full'` 时生成，需要查询八个 workspace 状态段；若按 5 秒频率计算就会恢复本 PR 消除的开销。因此仅有 full-only 问题的 Daemon 在打开面板并拿到 `full` 之前徽标保持简洁——这是轻量轮询的已披露限制，不代表「完全健康」。
 - `healthStatus` 为 `'warning'` 或 `'error'` 时，通过 `sidebar.daemonStatusSummary` / `sidebar.daemonStatusLevelOnly` 更新 `title` 与 `aria-label`，标记 `data-daemon-health`，并渲染装饰性 `<small aria-hidden="true">` 计数徽章（超过 9 显示 `9+`）或状态点，基于 `--warning-color` / `--error-color` 与 `--sidebar-background` 混色保证明暗主题对比度。使用 `<small>` 元素可避免被 Rail 溢出菜单的 `.moreMenu .collapseButton > span` 规则误拉伸，并全程使用逻辑 CSS 属性兼容 RTL 布局。
 
 ### 4. 弹窗工具栏暂停/恢复刷新与脱敏诊断复制
 
 - `DaemonStatusDialog` 在 `.toolbarActions` 中新增 `autoRefreshPaused` 切换按钮（带 `aria-pressed`）：暂停后停止 5 秒 `setInterval` 并在工具栏显示已暂停提示（`daemon.autoRefreshPaused`），手动点击「刷新」仍可立即拉取一次 `summary` 与 `full`；点击「恢复刷新」后重启定时器并在页面可见且无在途请求时立即补拉一次最新状态。
 - 工具栏常驻「复制诊断」按钮调用独立模块 `packages/web-shell/client/components/dialogs/daemon-status-export.ts` 中的 `formatDaemonDiagnosticsSummary`，汇总时间、版本、PID、模式、运行时长、有效状态、全部活跃 issues（包含因卡片展示而在行内折叠的实时过载/磁盘问题，同时排除已恢复的过期问题）、runtime、loadAdmission、内存、磁盘空间、传输/限流、慢路由及已加载的 `full` 概览，并通过既有 `writeClipboardText` + `useCopiedFlash` + `warnClipboardWriteFailure` 写入剪贴板。
-- `redactDiagnosticText` 会将 URL 凭据、`Authorization`/`Cookie`/`Set-Cookie`/`X-API-Key` 请求头、`Bearer`/`Basic` 令牌、查询参数与键值形式的密钥、JWT 以及常见服务商令牌前缀（`ghp_`、`github_pat_`、`sk-`、`xox*-`）统一脱敏为 `[REDACTED]`；导出过程不序列化原始 `full.workspace.<section>.data`，并对命中敏感键名的字符串型 summary 项进行过滤，同时保留非敏感布尔/数值字段（如 `tokenConfigured`）。
+- 实时读数（load admission、磁盘空间、日志 mode/health）一律取 `report`/`fullReport` 中 `generatedAt` 更新的一方，而不是因为 full 存在就优先取 full。
+- `sampledAtMs === 0` 是 load admission 与磁盘空间共用的「尚未采样」哨兵：导出打印 `not yet sampled`，不把占位零值当作已测量结果。
+- `redactDiagnosticText` 由统一密钥词表与统一取值器驱动，而非逐入口规则，因此 `key: value`、`key=value`、`"key":"value"` 三种形式对 HTTP 头名、JSON 字段与环境/赋值键都由构造覆盖；保留非机密的认证 scheme 词，脱敏任意 URL scheme 的 userinfo，覆盖查询串签名参数、JWT 与常见服务商令牌前缀（`ghp_`、`github_pat_`、`glpat-`、`npm_`、`AKIA`/`ASIA`、`sk-`、`xox*-`），并让 `Basic authentication failed` 这类普通文案逐字节不变。导出过程不序列化原始 `full.workspace.<section>.data`，并对命中敏感键名的字符串型 summary 项进行过滤，同时保留非敏感布尔/数值字段（如 `tokenConfigured`）。
 - 全部 7 个新增 i18n 键（`daemon.pauseRefresh`、`daemon.resumeRefresh`、`daemon.autoRefreshPaused`、`daemon.copyDiagnostics`、`daemon.diagnosticsCopied`、`sidebar.daemonStatusSummary`、`sidebar.daemonStatusLevelOnly`）在全部 5 套语言包（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）中完整补齐，并通过 `daemon-status-controls-messages.{ts,transcript-stub.ts}` 在 `vite.lib.config.ts` 中对 `--mode transcript` 做空桩替换，避免增加 HTML 导出包体积。
 
 ## 设计决策与权衡

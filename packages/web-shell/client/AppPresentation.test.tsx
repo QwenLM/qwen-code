@@ -5113,6 +5113,46 @@ describe('overload pause guards in App', () => {
     expect(statusButton!.getAttribute('data-daemon-health')).toBe('');
     expect(statusButton!.getAttribute('data-daemon-issue-count')).toBe('0');
   });
+
+  it('re-arms dialog-aware suspension after pause -> close -> reopen so reopening never doubles the poll', async () => {
+    const { container } = renderApp();
+    await flush();
+
+    const openStatus = () => {
+      const btn = container.querySelector<HTMLButtonElement>(
+        '[data-testid="open-daemon-status"]',
+      );
+      expect(btn).not.toBeNull();
+      act(() => btn!.click());
+    };
+
+    openStatus();
+    await flush();
+    expect(overloadPauseStub.lastSuspended).toBe(true);
+
+    // Pause inside the dialog: the outer lightweight poll takes over.
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="mock-dialog-pause-poll"]',
+        )!
+        .click();
+    });
+    await flush();
+    expect(overloadPauseStub.lastSuspended).toBe(false);
+
+    // Leave the status pane, then reopen it. The reset effect must re-arm the
+    // flag, otherwise the outer poll autoLoads beside the dialog's own fetch.
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-channels"]')!
+        .click();
+    });
+    await flush();
+    openStatus();
+    await flush();
+    expect(overloadPauseStub.lastSuspended).toBe(true);
+  });
 });
 
 describe('App workspace artifact library wiring (R2-1 & R2-4)', () => {

@@ -6,7 +6,7 @@
  */
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { act } from 'react';
+import { act, type ComponentProps } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import {
   createSidebarMocks,
@@ -150,19 +150,9 @@ const onNewSession = vi.fn(() => false);
 const onError = vi.fn();
 
 function renderSidebar(
-  props: {
-    collapsed?: boolean;
-    layout?: 'rail';
-    activePage?: string;
-    overloadPaused?: boolean;
-    overloadDetail?: string;
-    onOverloadRefused?: () => void;
-    onInspectOverload?: () => void;
-    onOpenDaemonStatus?: () => void;
-    onNewWorktreeSession?: (cwd?: string) => void;
-    onLoadStandaloneSession?: (id: string) => void;
-    onStandaloneNotice?: (message: string) => void;
-  } = {},
+  // Derive from the component so every prop a caller passes is declared; a
+  // hand-written subset silently drifts from the real surface.
+  props: Partial<ComponentProps<typeof WebShellSidebar>> = {},
   language: 'en' | 'zh-CN' = 'en',
 ) {
   const sidebar = (

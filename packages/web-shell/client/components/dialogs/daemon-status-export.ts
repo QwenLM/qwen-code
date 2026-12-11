@@ -28,6 +28,74 @@ const REDACTED = '[REDACTED]';
 const SENSITIVE_SUMMARY_KEY_RE =
   /(?:token|secret|password|passwd|credential|api[_-]?key|private[_-]?key|cookie|auth(?:orization)?)/i;
 
+// One vocabulary of credential-bearing names. An HTTP header, a JSON field and
+// an env/assignment key are the same assignment spelled with different
+// delimiters, so the rules below are generated from this list rather than
+// enumerating each entrance form separately.
+const SECRET_KEY_NAMES = [
+  'access[_-]?token',
+  'refresh[_-]?token',
+  'id[_-]?token',
+  'bearer[_-]?token',
+  'auth[_-]?token',
+  'session[_-]?token',
+  'client[_-]?token',
+  'token',
+  'api[_-]?key',
+  'api[_-]?secret',
+  'client[_-]?secret',
+  'signing[_-]?secret',
+  'private[_-]?key',
+  'secret',
+  'password',
+  'passwd',
+  'pwd',
+  'credential',
+  'session[_-]?id',
+  '_authToken',
+  'aws[_-]?(?:secret[_-]?)?access[_-]?key(?:[_-]?id)?',
+  'aws[_-]?session[_-]?token',
+].join('|');
+
+// `<prefix>_<suffix>` names (OPENAI_API_KEY, GITHUB_TOKEN, x-acs-…-access-token).
+// Segment counts stay bounded to keep matching linear on long hostile input.
+const COMPOUND_SECRET_KEY = String.raw`[A-Za-z][A-Za-z0-9]{0,40}(?:[_-][A-Za-z0-9]{1,40}){0,8}[_-](?:key|token|secret|password|passwd|signature)`;
+
+// Auth-header names carry `<scheme> <credential>`; the scheme word is not secret.
+const AUTH_HEADER_NAMES =
+  'authorization|proxy-authorization|x-api-key|x-auth-token|x-acs-dingtalk-access-token';
+
+// One value matcher: a structured scheme's first `param="value"`, a quoted span
+// (apostrophes included), or a bare token. The `param=` alternative comes first
+// so a Digest/OAuth first parameter is consumed whole instead of leaving its
+// quoted value behind.
+const SECRET_VALUE = String.raw`(?:[A-Za-z0-9._-]+=(?:"[^"]*"|'[^']*')|"[^"]*"|'[^']*'|[^\s,;'"}\]]+)`;
+
+const AUTH_ASSIGNMENT_RE = new RegExp(
+  String.raw`(["']?)(\b(?:${AUTH_HEADER_NAMES})\b)\1(\s*[:=]\s*)(?:([A-Za-z][A-Za-z0-9._+-]*)[ \t]+)?(?!\[REDACTED\])(${SECRET_VALUE})`,
+  'gi',
+);
+
+const SECRET_ASSIGNMENT_RE = new RegExp(
+  String.raw`(["']?)(\b(?:${SECRET_KEY_NAMES}|${COMPOUND_SECRET_KEY})\b)\1(\s*[:=]\s*)(?!\[REDACTED\])(${SECRET_VALUE})`,
+  'gi',
+);
+
+/** Redacts a value while keeping its surrounding quotes, so JSON stays shaped. */
+function redactValue(raw: string): string {
+  const quote = raw.startsWith('"') || raw.startsWith("'") ? raw[0] : '';
+  return `${quote}${REDACTED}${quote}`;
+}
+
+/** Keeps a non-secret auth scheme word and redacts the credential after it. */
+function redactAuthValue(raw: string): string {
+  const quote = raw.startsWith('"') || raw.startsWith("'") ? raw[0] : '';
+  const inner = quote ? raw.slice(1, -1) : raw;
+  const scheme = /^([A-Za-z][A-Za-z0-9._+-]*)[ \t]+/.exec(inner);
+  const kept = scheme ? `${scheme[1]} ` : '';
+  return `${quote}${kept}${REDACTED}${quote}`;
+}
+
 /**
  * Strips credentials, bearer/basic tokens, JWTs, query secrets, URL userinfo,
  * and common provider API keys from free-form diagnostic strings so copied
@@ -36,47 +104,57 @@ const SENSITIVE_SUMMARY_KEY_RE =
 export function redactDiagnosticText(value: string): string {
   return (
     value
-      .replace(/(https?:\/\/)(?:[^/\s@]+@)+/gi, `$1${REDACTED}@`)
+      // Userinfo is secret under any URL scheme (redis://, postgres://, …).
+      .replace(
+        /\b([a-z][a-z0-9+.-]{0,31}:\/\/)(?:[^/\s@]+@)+/gi,
+        `$1${REDACTED}@`,
+      )
       .replace(
         /https?:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]+/gi,
         `https://hooks.slack.com/services/${REDACTED}`,
       )
-      .replace(/\b(cookie|set-cookie)\s*:\s*[^\r\n]+/gi, `$1: ${REDACTED}`)
-      // Any auth scheme, not an enumerated list: `QQBot`, `Bot`, `ApiKey`,
-      // `SSWS`, `Negotiate` all carry a live credential after the scheme word.
-      // Redacting the scheme instead of the credential would emit text that
-      // reads as sanitized while still carrying the token. The credential is
-      // either a bare token or the first `param=value` of a structured scheme.
+      // Cookie values are a whole `a=1; b=2` list, so consume the rest of the
+      // line when unquoted instead of stopping at the first separator.
       .replace(
-        /\b(authorization|proxy-authorization|x-api-key|x-auth-token)\s*:\s*(?:([A-Za-z][A-Za-z0-9._+-]*)\s+)?(?:[A-Za-z0-9._-]+=(?:"[^"]*"|'[^']*'|[^\s,;'"}\]]+)|[^\s,;'"}\]]+)/gi,
-        (_match, header: string, scheme: string | undefined) =>
-          scheme
-            ? `${header}: ${scheme} ${REDACTED}`
-            : `${header}: ${REDACTED}`,
+        /(["']?)(\b(?:set-cookie|cookie)\b)\1(\s*[:=]\s*)(?!\[REDACTED\])("[^"]*"|'[^']*'|[^\r\n]+)/gi,
+        (_m, quote: string, key: string, sep: string, raw: string) =>
+          `${quote}${key}${quote}${sep}${redactValue(raw)}`,
+      )
+      .replace(
+        AUTH_ASSIGNMENT_RE,
+        (
+          _m,
+          quote: string,
+          key: string,
+          sep: string,
+          scheme: string | undefined,
+          raw: string,
+        ) =>
+          `${quote}${key}${quote}${sep}${scheme ? `${scheme} ` : ''}${redactAuthValue(raw)}`,
       )
       // Multi-parameter schemes (Digest, AWS4, OAuth) keep further credentials
-      // in trailing named params that the single-credential header rule does not reach.
+      // in trailing named params that the single-credential rule does not reach.
       .replace(
         /\b(username|response|cnonce|opaque|password|passwd|signature)\s*=\s*(?!\[REDACTED\])(?:"[^"]*"|'[^']*'|[^\s,;'"}\]]+)/gi,
         `$1=${REDACTED}`,
       )
+      // Bare prose tokens must look like credentials: an English word after
+      // "Basic"/"Bearer" ("Basic authentication failed") is not a secret.
       .replace(
-        /\b(bearer|basic)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{6,}/gi,
-        `$1 ${REDACTED}`,
+        /\b(bearer|basic)[ \t]+(?!\[REDACTED\])([A-Za-z0-9._~+/=-]{6,})/gi,
+        (match, scheme: string, token: string) =>
+          /\d/.test(token) || token.length >= 20
+            ? `${scheme} ${REDACTED}`
+            : match,
       )
       .replace(
         /([?&](?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|api[_-]?secret|client[_-]?secret|client[_-]?token|signing[_-]?secret|auth[_-]?token|session[_-]?token|session[_-]?id|token|secret|password|passwd|auth|key|sig|signature|x-amz-signature|x-goog-signature|x-amz-security-token)=)(?!\[REDACTED\])([^&\s'"#]+)/gi,
         `$1${REDACTED}`,
       )
       .replace(
-        /((?:["']?)\b(?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|api[_-]?secret|aws[_-]?(?:secret[_-]?)?access[_-]?key(?:[_-]?id)?|aws[_-]?session[_-]?token|_authToken|client[_-]?secret|client[_-]?token|signing[_-]?secret|private[_-]?key|auth[_-]?token|session[_-]?token|session[_-]?id|bearer[_-]?token|token|secret|password|passwd|credential)\b(?:["']?)\s*[:=]\s*)(?!\[REDACTED\])(?:(["'])[^"']*\2|[^\s,;'"}\]]+)/gi,
-        `$1${REDACTED}`,
-      )
-      // Compound env-var and structured names ending in _KEY/_TOKEN/_SECRET/_PASSWORD/_SIGNATURE
-      // (bounded segment counts mirror acp-bridge/logRedaction.ts to avoid backtracking).
-      .replace(
-        /((?:["']?)\b[A-Za-z][A-Za-z0-9]{0,40}(?:[_-][A-Za-z0-9]{1,40}){0,8}[_-](?:key|token|secret|password|passwd|signature)\b(?:["']?)\s*[:=]\s*)(?!\[REDACTED\])(?:(["'])[^"']*\2|[^\s,;'"}\]]+)/gi,
-        `$1${REDACTED}`,
+        SECRET_ASSIGNMENT_RE,
+        (_m, quote: string, key: string, sep: string, raw: string) =>
+          `${quote}${key}${quote}${sep}${redactValue(raw)}`,
       )
       .replace(
         /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g,
@@ -142,6 +220,11 @@ export function formatDaemonDiagnosticsSummary({
 }: DaemonDiagnosticsExportInput): string {
   const { daemon, runtime, security, limits } = report;
   const fullDaemon = fullReport?.daemon;
+  // Live fields must come from whichever report is newer, not from the full
+  // report just because it exists — a degraded log writer shows up in the 5 s
+  // summary long before the cached full report is refetched.
+  const fresherReport = pickFresherMetricsSource(report, fullReport);
+  const fresherDaemon = fresherReport.daemon;
   const lines: string[] = [
     'Qwen Code Daemon Diagnostics',
     `Generated at: ${report.generatedAt}`,
@@ -179,8 +262,8 @@ export function formatDaemonDiagnosticsSummary({
     lines.push(`Identity: ${ids}`);
   }
 
-  const logMode = fullDaemon?.logMode ?? daemon.logMode;
-  const logHealth = fullDaemon?.logHealth ?? daemon.logHealth;
+  const logMode = fresherDaemon.logMode;
+  const logHealth = fresherDaemon.logHealth;
   if (logMode || logHealth) {
     const logParts = [
       logMode ? `mode=${logMode}` : null,
@@ -265,8 +348,12 @@ export function formatDaemonDiagnosticsSummary({
       : la.overloaded
         ? 'overloaded'
         : 'ok';
+    // sampledAtMs === 0 means no tick has completed: the zeroed ratio/lag are
+    // placeholders, not a measured idle host.
     lines.push(
-      `  State: ${state} | reason=${la.reason ?? 'none'} | loadRatio=${la.loadRatio.toFixed(2)} | eventLoopLagP99Ms=${Math.round(la.eventLoopLagP99Ms)} ms`,
+      la.sampledAtMs > 0
+        ? `  State: ${state} | reason=${la.reason ?? 'none'} | loadRatio=${la.loadRatio.toFixed(2)} | eventLoopLagP99Ms=${Math.round(la.eventLoopLagP99Ms)} ms`
+        : `  State: ${state} | not yet sampled`,
     );
     // sampledAtMs === 0 is the "no tick yet" sentinel, not epoch-0: printing
     // the zeros as measured readings would read as a healthy idle daemon.
@@ -322,6 +409,10 @@ export function formatDaemonDiagnosticsSummary({
     lines.push('', 'Disk space:');
     if (!diskSpace.enabled) {
       lines.push('  disabled');
+    } else if (diskSpace.sampledAtMs === 0) {
+      // The monitor publishes `level: 'ok', mounts: []` before its first sample
+      // lands; that is not a measured host with no mounts.
+      lines.push('  Level: not yet sampled');
     } else {
       lines.push(
         `  Level: ${diskSpace.level} | mounts=${diskSpace.mounts.length}`,
