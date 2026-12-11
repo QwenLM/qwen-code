@@ -15,6 +15,7 @@ import {
   WS_A,
 } from './internal/testUtils.js';
 import { BridgeChannelClosedError, BridgeTimeoutError } from './status.js';
+import { WorkspaceDrainingError } from './bridgeErrors.js';
 
 // Runs a few operations in a frame of its own, so nothing but the returned
 // WeakRef points at the first result once it returns. The first operation is
@@ -105,7 +106,7 @@ describe('channel transport', () => {
     }
   });
 
-  it('forces a hanging teardown at the configured deadline and retains its failure', async () => {
+  it('retries a hanging teardown at the configured deadline without reopening the bridge', async () => {
     vi.useFakeTimers();
     const handle = makeChannel();
     const cleanup = handle.channel.kill;
@@ -122,7 +123,9 @@ describe('channel transport', () => {
     });
 
     try {
-      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const { sessionId } = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+      });
       const shutdown = bridge.shutdown();
       const result = shutdown.catch((error: unknown) => error);
       expect(kill).toHaveBeenCalledOnce();
@@ -137,9 +140,16 @@ describe('channel transport', () => {
         timeoutMs: 40,
       });
       expect(killSync).toHaveBeenCalledOnce();
-      expect(bridge.shutdown()).toBe(shutdown);
+      // Settled teardown can be retried, without duplicating an in-flight one.
+      const retry = bridge.shutdown();
+      expect(retry).not.toBe(shutdown);
+      expect(bridge.shutdown()).toBe(retry);
       release();
-      await expect(bridge.shutdown()).rejects.toBe(error);
+      await expect(retry).resolves.toBeUndefined();
+      expect(kill).toHaveBeenCalledTimes(2);
+      await expect(bridge.closeSession(sessionId)).rejects.toBeInstanceOf(
+        WorkspaceDrainingError,
+      );
       expect(vi.getTimerCount()).toBe(0);
     } finally {
       release();
@@ -149,7 +159,7 @@ describe('channel transport', () => {
   });
 
   it.each(['reject', 'throw'])(
-    'preserves both failures when kill and killSync fail (%s)',
+    'preserves both failures across a shutdown retry (%s)',
     async (failureMode) => {
       const handle = makeChannel();
       const cleanup = handle.channel.kill;
@@ -177,7 +187,17 @@ describe('channel transport', () => {
           message: 'ACP channel teardown failed (bridge shutdown)',
           errors: [failure, forceFailure],
         });
-        await expect(bridge.shutdown()).rejects.toBe(error);
+        const retryError = await bridge
+          .shutdown()
+          .catch((reason: unknown) => reason);
+        expect(retryError).not.toBe(error);
+        expect(retryError).toBeInstanceOf(AggregateError);
+        expect(retryError).toMatchObject({
+          message: 'ACP channel teardown failed (bridge shutdown)',
+          errors: [failure, forceFailure],
+        });
+        expect(kill).toHaveBeenCalledTimes(2);
+        expect(killSync).toHaveBeenCalledTimes(2);
       } finally {
         await cleanup();
       }

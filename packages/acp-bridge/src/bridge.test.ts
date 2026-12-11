@@ -52,6 +52,7 @@ import {
   SessionNotFoundError,
   TotalSessionLimitExceededError,
   WorkspaceMismatchError,
+  WorkspaceDrainingError,
 } from './bridgeErrors.js';
 import type { StandaloneSessionSpawnError } from './bridgeErrors.js';
 import { SessionRetirementLedger } from './session-retirement.js';
@@ -16554,7 +16555,7 @@ describe('createAcpSessionBridge', () => {
     expect(bridge.sessionCount).toBe(0);
   });
 
-  it('keeps a channel kill failure as the stable shutdown result', async () => {
+  it('retries a channel kill failure without reopening the bridge', async () => {
     const handle = makeChannel();
     const failure = new Error('raw exit was not confirmed');
     handle.channel = {
@@ -16564,7 +16565,9 @@ describe('createAcpSessionBridge', () => {
     const bridge = makeBridge({
       channelFactory: async () => handle.channel,
     });
-    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const { sessionId } = await bridge.spawnOrAttach({
+      workspaceCwd: WS_A,
+    });
 
     const first = bridge.shutdown();
     const second = bridge.shutdown();
@@ -16572,7 +16575,12 @@ describe('createAcpSessionBridge', () => {
     expect(second).toBe(first);
     await expect(first).rejects.toBe(failure);
     handle.crash({ exitCode: null, signalCode: 'SIGKILL' });
-    await expect(bridge.shutdown()).rejects.toBe(failure);
+    const retry = bridge.shutdown();
+    expect(retry).not.toBe(first);
+    await expect(retry).resolves.toBeUndefined();
+    await expect(bridge.closeSession(sessionId)).rejects.toBeInstanceOf(
+      WorkspaceDrainingError,
+    );
   });
 
   it('waits for every live channel before reporting a shutdown failure', async () => {
