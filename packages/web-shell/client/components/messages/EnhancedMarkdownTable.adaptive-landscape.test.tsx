@@ -531,6 +531,60 @@ describe('mobile portrait fullscreen landscape stage', () => {
     });
     expect(portalRoot.querySelector('[role="tooltip"]')).not.toBeNull();
   });
+
+  it('opens the tooltip for a mouseover away from the fullscreen click even with no preceding pointermove', () => {
+    vi.useFakeTimers();
+    setViewport(1280, 800, false);
+    const { container, portalRoot } = renderInShell(
+      <Markdown
+        content={SUMMARY_TABLE_MARKDOWN}
+        tableMode="advanced"
+        isStreaming={false}
+      />,
+    );
+
+    const openFullscreen = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Fullscreen"]',
+    )!;
+    act(() => {
+      openFullscreen.dispatchEvent(
+        new MouseEvent('click', {
+          bubbles: true,
+          detail: 1,
+          clientX: 200,
+          clientY: 180,
+        }),
+      );
+    });
+
+    const dialog = portalRoot.querySelector<HTMLElement>('[role="dialog"]')!;
+    const overflowCell = dialog.querySelector<HTMLElement>(
+      'td[data-column-index="3"] [data-overflow-tooltip="cell"]',
+    )!;
+    Object.defineProperty(overflowCell, 'scrollHeight', {
+      configurable: true,
+      value: 60,
+    });
+    Object.defineProperty(overflowCell, 'clientHeight', {
+      configurable: true,
+      value: 20,
+    });
+
+    // No pointermove is dispatched: the mouseover handler's own tolerance check
+    // is the only branch that can release suppression here, so a widened
+    // tolerance would keep this deliberate hover swallowed.
+    act(() => {
+      overflowCell.dispatchEvent(
+        new MouseEvent('mouseover', {
+          bubbles: true,
+          clientX: 250,
+          clientY: 180,
+        }),
+      );
+      vi.advanceTimersByTime(400);
+    });
+    expect(portalRoot.querySelector('[role="tooltip"]')).not.toBeNull();
+  });
 });
 
 describe('touch scroll vs tap vs long-press range selection', () => {

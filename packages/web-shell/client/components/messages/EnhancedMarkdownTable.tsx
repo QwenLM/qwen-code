@@ -87,6 +87,10 @@ import {
 import styles from './EnhancedMarkdownTable.module.css';
 import markdownStyles from './Markdown.module.css';
 import {
+  isWithinSuppressedPointer,
+  resolveFullscreenTriggerPointer,
+} from './table-pointer-suppression';
+import {
   buildAdaptiveFlexibleWidths,
   computeAdaptiveColumnMetrics,
   MAX_RESIZED_COLUMN_WIDTH,
@@ -1742,8 +1746,10 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
             const suppressed = suppressedPointerRef?.current;
             if (suppressed) {
               if (
-                Math.abs(event.clientX - suppressed.x) <= 1 &&
-                Math.abs(event.clientY - suppressed.y) <= 1
+                isWithinSuppressedPointer(suppressed, {
+                  x: event.clientX,
+                  y: event.clientY,
+                })
               ) {
                 return;
               }
@@ -1837,8 +1843,10 @@ const TableOverflowTooltip = /* @__PURE__ */ memo(
         if (!suppressed) return;
         const clearOnMove = (event: PointerEvent) => {
           if (
-            Math.abs(event.clientX - suppressed.x) > 1 ||
-            Math.abs(event.clientY - suppressed.y) > 1
+            !isWithinSuppressedPointer(suppressed, {
+              x: event.clientX,
+              y: event.clientY,
+            })
           ) {
             suppressedPointerRef.current = null;
             window.removeEventListener('pointermove', clearOnMove);
@@ -3740,9 +3748,7 @@ export function EnhancedTable({
                 onClick={(event) => {
                   changeFullscreen(
                     !fullscreen,
-                    event.detail > 0
-                      ? { x: event.clientX, y: event.clientY }
-                      : null,
+                    resolveFullscreenTriggerPointer(event),
                   );
                 }}
                 aria-label={fullscreenLabel}

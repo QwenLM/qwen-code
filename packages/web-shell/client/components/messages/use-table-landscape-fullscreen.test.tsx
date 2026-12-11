@@ -162,6 +162,25 @@ describe('shouldRotateTableFullscreen', () => {
       }),
     ).toBe(false);
 
+    // Landscape (and square) viewports that still pass the 640px width cap:
+    // only the portrait-orientation clause can reject them.
+    expect(
+      shouldRotateTableFullscreen({
+        isFullscreen: true,
+        isCoarsePointer: true,
+        viewportWidth: 600,
+        viewportHeight: 300,
+      }),
+    ).toBe(false);
+    expect(
+      shouldRotateTableFullscreen({
+        isFullscreen: true,
+        isCoarsePointer: true,
+        viewportWidth: 300,
+        viewportHeight: 300,
+      }),
+    ).toBe(false);
+
     expect(
       shouldRotateTableFullscreen({
         isFullscreen: false,
@@ -452,7 +471,8 @@ describe('rotated landscape coordinate helpers', () => {
   it('clamps rotated drag hit-test coordinates inside the visible data body (excluding rotated thead and action gutter)', () => {
     // 390x844 phone in rotated landscape:
     // Toolbar occupies x=352..390; scroller occupies x=0..352, y=0..844
-    // (untransformed clientWidth=844, clientHeight=352).
+    // (untransformed clientWidth=844, clientHeight=337: a 15px horizontal
+    // scrollbar makes clientHeight smaller than the 352px AABB width).
     // Sticky thead occupies x=312..352 (width=40, height=844).
     // Action gutter occupies y=0..40; data columns span y=40..844.
     const scrollerRect = makeRect(0, 0, 352, 844);
@@ -460,11 +480,32 @@ describe('rotated landscape coordinate helpers', () => {
     const firstCellRect = makeRect(264, 40, 48, 120);
     const lastCellRect = makeRect(264, 644, 48, 200);
 
-    // Dragged past visual bottom (physical left x=-10) and visual right (y=900)
+    // Dragged past visual right (y=900) and into the physical-left band that is
+    // only reachable through the clientHeight-derived block extent: with
+    // clientWidth=844 vs clientHeight=337 the correct left bound is
+    // right - clientHeight + 1 = 16, while a clientWidth-derived bound would be
+    // max(0, 1, -491) = 1 and leave x at 5 instead.
     const bottomRight = clampTableBodyHitTestPoint({
       scrollerRect,
       scrollerClientWidth: 844,
-      scrollerClientHeight: 352,
+      scrollerClientHeight: 337,
+      headerRect,
+      firstCellRect,
+      lastCellRect,
+      clientX: 5,
+      clientY: 900,
+      viewportWidth: 390,
+      viewportHeight: 844,
+      rotated: true,
+    });
+    expect(bottomRight).toEqual({ x: 16, y: 843 });
+
+    // Fully outside the viewport on the block axis clamps to the same
+    // clientHeight-derived bound, not the viewport floor.
+    const beyondViewport = clampTableBodyHitTestPoint({
+      scrollerRect,
+      scrollerClientWidth: 844,
+      scrollerClientHeight: 337,
       headerRect,
       firstCellRect,
       lastCellRect,
@@ -474,13 +515,13 @@ describe('rotated landscape coordinate helpers', () => {
       viewportHeight: 844,
       rotated: true,
     });
-    expect(bottomRight).toEqual({ x: 1, y: 843 });
+    expect(beyondViewport).toEqual({ x: 16, y: 843 });
 
     // Dragged into rotated thead (x=340) and action gutter (y=12)
     const topLeft = clampTableBodyHitTestPoint({
       scrollerRect,
       scrollerClientWidth: 844,
-      scrollerClientHeight: 352,
+      scrollerClientHeight: 337,
       headerRect,
       firstCellRect,
       lastCellRect,
@@ -496,7 +537,7 @@ describe('rotated landscape coordinate helpers', () => {
     const rtlClamped = clampTableBodyHitTestPoint({
       scrollerRect,
       scrollerClientWidth: 844,
-      scrollerClientHeight: 352,
+      scrollerClientHeight: 337,
       headerRect,
       firstCellRect: makeRect(264, 724, 48, 120),
       lastCellRect: makeRect(264, 40, 48, 200),
