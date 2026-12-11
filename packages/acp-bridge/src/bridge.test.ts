@@ -31480,6 +31480,35 @@ describe('createAcpSessionBridge', () => {
       });
       await bridge.shutdown();
     });
+
+    it('forwards daemon-side model usage to the owning ACP child', async () => {
+      const handle = makeChannel();
+      const bridge = makeBridge({ channelFactory: async () => handle.channel });
+      const session = await bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionScope: 'thread',
+      });
+      const usage = {
+        model: 'qwen3.5-omni-plus-realtime',
+        source: 'live' as const,
+        inputTokens: 485,
+        outputTokens: 184,
+        cachedTokens: 0,
+        totalTokens: 669,
+        durationMs: 2306,
+      };
+
+      await bridge.recordSessionModelUsage(session.sessionId, usage);
+
+      expect(handle.agent.extMethodCalls).toContainEqual({
+        method: SERVE_CONTROL_EXT_METHODS.sessionModelUsage,
+        params: { sessionId: session.sessionId, ...usage },
+      });
+      await expect(
+        bridge.recordSessionModelUsage('missing-session', usage),
+      ).rejects.toThrow();
+      await bridge.shutdown();
+    });
   });
 
   describe('parentSessionId', () => {
