@@ -51,6 +51,7 @@ import type {
   SubscribeOptions,
 } from './eventBus.js';
 import type { PermissionPolicy } from './permission.js';
+import type { BridgeChannelUnavailableReason } from './bridgeErrors.js';
 import type { BridgeExecutionEngine } from './bridgeOptions.js';
 import type {
   DaemonSessionArtifact,
@@ -1492,6 +1493,8 @@ export interface SessionPrActivityInfo {
   pendingChecks?: string[];
   pendingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecisionInfo;
+  approvedBy?: string[];
+  approvedByTotal?: number;
   latestComment?: SessionPrCommentActivityInfo;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;
@@ -2147,11 +2150,22 @@ export interface BridgeDaemonSessionDiagnostic {
   maxJournalBytes: number;
 }
 
+export interface BridgeChannelQuarantineSnapshot {
+  channelId: string;
+  reason: BridgeChannelUnavailableReason;
+  startedAt: number | null;
+  drainDeadlineAt: number | null;
+  exitUnverified: boolean;
+  executionEngine?: BridgeExecutionEngine;
+}
+
 export interface BridgeDaemonStatusSnapshot {
   limits: BridgeDaemonStatusLimits;
   sessionCount: number;
   pendingPermissionCount: number;
   channelLive: boolean;
+  /** Present only when at least one ACP channel is currently quarantined. */
+  quarantinedChannels?: BridgeChannelQuarantineSnapshot[];
   permissionPolicy: PermissionPolicy;
   sessions: BridgeDaemonSessionDiagnostic[];
 }
@@ -2333,6 +2347,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
 
   /** Read-only daemon diagnostics for status endpoints. */
   getDaemonStatusSnapshot(): BridgeDaemonStatusSnapshot;
+
+  /**
+   * Snapshot of ACP channels currently quarantined (refusing fresh sessions).
+   * Cheap O(channels) read for `/health?deep=1` without serializing sessions.
+   */
+  getQuarantinedChannels?(): BridgeChannelQuarantineSnapshot[];
 
   /**
    * Installs the daemon-owned capture handler used by the dedicated Live

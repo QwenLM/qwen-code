@@ -2933,6 +2933,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'sidebar.showAllSessions': 'Show all',
   'sidebar.showMoreSessions': (v) => `Show ${v?.['count'] ?? 0} more`,
   'sidebar.subSessions': (v) => plural(v?.['count'], 'sub-session'),
+  'sidebar.parentSession': 'Parent session',
+  'sidebar.parentSessionNamed': (v) => `Parent: ${v?.['name'] ?? ''}`,
+  'sidebar.subSessionStatusError': 'Error',
   'sidebar.collapseProject': 'Collapse workspace',
   'sidebar.expandProject': 'Expand workspace',
   'sidebar.search': 'Search sessions',
@@ -4627,6 +4630,8 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'status.mode': 'Approval mode',
   'chat.scrollToBottom': 'Scroll to bottom',
   'chatHeader.toggleEnvironment': 'Toggle environment information',
+  'chatHeader.backToParentSession': (v) =>
+    `Back to parent session: ${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': 'Toggle right panel',
   'chatHeader.openArtifacts': (v) => `Artifacts (${v?.count ?? 0})`,
   'chatHeader.openScheduledTasks': (v) => `Scheduled tasks (${v?.count ?? 0})`,

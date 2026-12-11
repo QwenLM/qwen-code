@@ -347,6 +347,7 @@ export {
   type DaemonDiskSpaceLevel,
   type DaemonDiskSpaceMountSnapshot,
   type DaemonDiskSpaceSnapshot,
+  type DaemonStatusQuarantinedChannel,
   type DaemonWorkspaceEnvStatus,
   type DaemonWorkspaceFile,
   type DaemonWorkspaceFileBytes,
