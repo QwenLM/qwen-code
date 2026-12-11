@@ -461,6 +461,9 @@ describe('macos-codesign-check', () => {
     expect(releaseYaml.jobs.macos_native_helpers.uses).toBe(
       './.github/workflows/macos-native-helpers-sign.yml',
     );
+    expect(releaseYaml.jobs.macos_native_helpers.if).toContain(
+      "github.repository == 'QwenLM/qwen-code'",
+    );
     expect(releaseYaml.jobs.macos_native_helpers.secrets).not.toBe('inherit');
     expect(releaseYaml.jobs.macos_native_helpers.secrets).toHaveProperty(
       'MAC_CSC_LINK',

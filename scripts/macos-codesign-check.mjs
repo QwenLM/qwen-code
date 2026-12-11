@@ -338,7 +338,10 @@ export function assertSignedMacosMachOBuffer(
 
 /**
  * Returns the relative paths (under packages/core/vendor) of every shipped
- * macOS native helper binary declared by NATIVE_PLATFORM_SPECS.
+ * macOS native helper binary declared by NATIVE_PLATFORM_SPECS. Both the
+ * signing workflow and the downstream tarball/standalone gates read the same
+ * NATIVE_PLATFORM_SPECS + NATIVE_VENDOR_TOOLS tables so the signed set and
+ * verified set stay identical when new helpers are added.
  */
 export function listMacosNativeHelperPaths(vendorDir) {
   const resolvedVendor = resolve(vendorDir);
