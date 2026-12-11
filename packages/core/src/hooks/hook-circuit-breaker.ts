@@ -60,6 +60,7 @@ export function getCircuitBreakerKey(
 export class HookCircuitBreaker {
   private readonly muted = new Map<string, HookMuteState>();
   private readonly consecutiveFailures = new Map<string, number>();
+  private readonly blockingKeys = new Set<string>();
 
   constructor(
     private readonly failureThreshold: number = DEFAULT_HOOK_FAILURE_THRESHOLD,
@@ -79,11 +80,13 @@ export class HookCircuitBreaker {
    * can never be skipped even if another hook shared its key.
    */
   isMuted(key: string, config?: HookConfig): boolean {
+    if (this.blockingKeys.has(key)) return false;
     if (config !== undefined && !this.isEligible(config)) return false;
     return this.muted.has(key);
   }
 
   getMuteState(key: string, config?: HookConfig): HookMuteState | undefined {
+    if (this.blockingKeys.has(key)) return undefined;
     if (config !== undefined && !this.isEligible(config)) return undefined;
     return this.muted.get(key);
   }
@@ -110,6 +113,14 @@ export class HookCircuitBreaker {
     result: HookExecutionResult,
   ): void {
     if (result.outcome === 'cancelled') return;
+    if (
+      result.outcome === 'blocking' &&
+      !(config.type === HookType.Command && config.async === true)
+    ) {
+      this.blockingKeys.add(key);
+      this.recordSuccess(key);
+      return;
+    }
     if (isOperationalFailure(config, result)) {
       this.recordFailure(key, config, result);
       return;
@@ -127,6 +138,7 @@ export class HookCircuitBreaker {
     if (
       !isOperationalFailure(config, result) ||
       !this.isEligible(config) ||
+      this.blockingKeys.has(key) ||
       this.muted.has(key)
     ) {
       return;
@@ -175,10 +187,12 @@ export class HookCircuitBreaker {
     if (key === undefined) {
       this.muted.clear();
       this.consecutiveFailures.clear();
+      this.blockingKeys.clear();
       return;
     }
     this.muted.delete(key);
     this.consecutiveFailures.delete(key);
+    this.blockingKeys.delete(key);
   }
 }
 

@@ -263,6 +263,49 @@ describe('inspectHookHealth', () => {
     ).toBe('missing_executable');
   });
 
+  it('limits platform diagnosis to executable and script positions', () => {
+    for (const commandText of [
+      'grep -rq /Users/ /etc/hostname',
+      'ssh ci@mac-mini ls /Users/ci/Library',
+      'echo healthy # bash /Users/alice/missing.sh',
+    ]) {
+      expect(
+        withPlatform('linux', () =>
+          inspectHookHealth(command({ command: commandText })),
+        ),
+      ).toEqual({ status: 'ok' });
+    }
+    expect(
+      withPlatform('linux', () =>
+        inspectHookHealth(command({ command: 'bash /Users/alice/hook.sh' })),
+      ),
+    ).toMatchObject({
+      status: 'broken',
+      code: 'platform_path_mismatch',
+    });
+  });
+
+  it('skips redirection targets without hiding the actual script', () => {
+    const log = join(tmpRoot(), 'redirect.log');
+    const missing = join(tmpRoot(), 'missing.sh');
+    writeFileSync(log, '');
+    expect(
+      inspectHookHealth(command({ command: `bash >&${log} ${missing}` })),
+    ).toMatchObject({
+      status: 'broken',
+      code: 'missing_script',
+      message: `Script not found: ${missing}`,
+    });
+  });
+
+  it('does not probe heredoc bodies as commands', () => {
+    expect(
+      inspectHookHealth(
+        command({ command: "cat > output <<'EOF'\n/opt/missing\nEOF" }),
+      ),
+    ).toEqual({ status: 'ok' });
+  });
+
   it('does not false-positive platform_path_mismatch on URLs or Windows drive paths', () => {
     for (const commandText of [
       'curl -s https://api.example.com/Users/me/hook',
@@ -284,20 +327,25 @@ describe('inspectHookHealth', () => {
     ).not.toBe('platform_path_mismatch');
   });
 
-  it('unwraps env / /usr/bin/env wrappers in both shell and exec form', () => {
-    const missing = join(tmpRoot(), 'env-script.sh');
-    expect(
-      inspectHookHealth(command({ command: `env FOO=1 bash ${missing}` })).code,
-    ).toBe('missing_script');
-    expect(
-      inspectHookHealth(command({ command: `/usr/bin/env python3 ${missing}` }))
-        .code,
-    ).toBe('missing_script');
-    expect(
-      inspectHookHealth(command({ command: 'env', args: ['bash', missing] }))
-        .code,
-    ).toBe('missing_script');
-  });
+  it.skipIf(process.platform === 'win32')(
+    'unwraps env / /usr/bin/env wrappers in both shell and exec form',
+    () => {
+      const missing = join(tmpRoot(), 'env-script.sh');
+      expect(
+        inspectHookHealth(command({ command: `env FOO=1 bash ${missing}` }))
+          .code,
+      ).toBe('missing_script');
+      expect(
+        inspectHookHealth(
+          command({ command: `/usr/bin/env python3 ${missing}` }),
+        ).code,
+      ).toBe('missing_script');
+      expect(
+        inspectHookHealth(command({ command: 'env', args: ['bash', missing] }))
+          .code,
+      ).toBe('missing_script');
+    },
+  );
 
   it('unwraps env -S split strings', () => {
     const missing = join(tmpRoot(), 'split-script.sh');
@@ -309,6 +357,18 @@ describe('inspectHookHealth', () => {
     expect(
       inspectHookHealth(command({ command: `env -S "bash ${missing}"` })).code,
     ).toBe('missing_script');
+  });
+
+  it('recognizes backslash script paths in the win32 tokenizer branch', () => {
+    expect(
+      withPlatform('win32', () =>
+        inspectHookHealth(command({ command: 'bash "C:\\missing\\hook.sh"' })),
+      ),
+    ).toMatchObject({
+      status: 'broken',
+      code: 'missing_script',
+      message: 'Script not found: C:\\missing\\hook.sh',
+    });
   });
 
   it('ignores health probes on runtime-expanded globs, heredocs and command substitution', () => {

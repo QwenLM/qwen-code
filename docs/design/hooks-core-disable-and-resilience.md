@@ -165,9 +165,11 @@ keeps three invariants:
   Follow-up UIs (PR 2 / PR 3) therefore edit settings (`hooks.disabled` or
   per-hook `enabled`) and reload to persist changes across reloads.
 - A failed reload rolls back entries, the disabled list, and the persistent
-  disable tracking together. Unnamed entries use the full invocation identity
-  (`getHookKey`) for their in-memory reload snapshot, so `if` variants do not
-  alias even though they deliberately share the persistent v1 key.
+  disable tracking together. Every entry uses full invocation identity for its
+  in-memory reload snapshot, so `if` variants and same-named siblings do not
+  alias even though they deliberately share the persistent v1 key. A unique
+  named entry also falls back to its name when its content is edited on disk;
+  that fallback is disabled whenever siblings share the name.
 
 For session hooks, `SessionHooksManager.getAllSessionHooks(sessionId)` stays
 unfiltered so listings and skill-hook dedup see `enabled: false` entries, while
@@ -205,9 +207,12 @@ stderr line with ANSI/control codes stripped, truncated to 200 chars>`.
   synthetic outputs; async outcomes are recorded when the background execution
   completes, not at launch.
 - Fail-closed guard: any hook with `onFailure: 'block'` is never auto-muted,
-  on any event, no matter how often it fails. Function and prompt hooks are
-  likewise ineligible. Every lookup (`isMuted` / `getMuteState`) re-checks
-  `isEligible(config)` as defense in depth.
+  on any event, no matter how often it fails. A key that has returned a
+  deliberate blocking decision (synchronous exit-2 or HTTP deny) is also
+  protected until an explicit reset/reload; the blocking outcome clears the
+  ordinary failure streak. Function and prompt hooks are likewise ineligible.
+  Every lookup (`isMuted` / `getMuteState`) re-checks `isEligible(config)` and
+  that blocking history as defense in depth.
 - Recovery: in today's CLI, the user-facing recovery path is reloading hooks
   (for example via `/hooks`), which calls `HookSystem.reload()` and resets the
   breaker plus async dedup signatures; the `autoMuted` message points directly
@@ -265,10 +270,13 @@ stderr line with ANSI/control codes stripped, truncated to 200 chars>`.
 
 ### Listing surface
 
-`buildHooksListing` computes `hookKey` for every row and a read-only `health`
-diagnosis on each probed row. The optional `includeHealth(config)` predicate
-lets management UIs opt in per expanded row instead of synchronously probing
-every path on every listing build (important on network-backed filesystems).
+`buildHooksListing` computes `hookKey` for every row and only computes a
+read-only `health` diagnosis when `includeHealth(config)` explicitly returns
+true; omitted predicates skip probing, so the read-only dialog does no
+filesystem work merely to display a list. ACP/daemon status accepts
+`includeHealth: true` to opt into and serialize the diagnosis, while ordinary
+status calls remain probe-free. This keeps synchronous existence checks off
+unexpanded and unrequested paths (important on network-backed filesystems).
 It consumes the persistent list and per-hook `enabled` on the settings-only path, reads
 unfiltered `getAllSessionHooks(sessionId)` so `enabled: false` session rows
 remain visible as `settingsDisabled`, and marks breaker-muted entries

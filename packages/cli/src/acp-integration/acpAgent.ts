@@ -10506,10 +10506,15 @@ class QwenAgent implements Agent {
     }
   }
 
-  private buildWorkspaceHooksStatus(config: Config): ServeWorkspaceHooksStatus {
+  private buildWorkspaceHooksStatus(
+    config: Config,
+    includeHealth = false,
+  ): ServeWorkspaceHooksStatus {
     try {
       const workspaceCwd = liveWorkspaceCwd(config);
-      const listing = buildHooksListing(config);
+      const listing = buildHooksListing(config, {
+        includeHealth: () => includeHealth,
+      });
       // The workspace view lists the registry only; session hooks have their
       // own per-session status method. Entries a subagent attached while it
       // runs sit in the registry too, but they are not workspace
@@ -10608,12 +10613,18 @@ class QwenAgent implements Agent {
     }
   }
 
-  private buildSessionHooksStatus(sessionId: string): ServeSessionHooksStatus {
+  private buildSessionHooksStatus(
+    sessionId: string,
+    includeHealth = false,
+  ): ServeSessionHooksStatus {
     const session = this.sessionOrThrow(sessionId);
     const config = session.getConfig();
     try {
-      return buildSessionHooksStatus(config, sessionId, (hookConfig) =>
-        this.serializeHookConfig(hookConfig),
+      return buildSessionHooksStatus(
+        config,
+        sessionId,
+        (hookConfig) => this.serializeHookConfig(hookConfig),
+        includeHealth,
       );
     } catch (error) {
       let disabled = false;
@@ -11833,10 +11844,10 @@ class QwenAgent implements Agent {
         return { snapshots: results } as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.workspaceHooks:
-        return this.buildWorkspaceHooksStatus(this.config) as unknown as Record<
-          string,
-          unknown
-        >;
+        return this.buildWorkspaceHooksStatus(
+          this.config,
+          params['includeHealth'] === true,
+        ) as unknown as Record<string, unknown>;
       case SERVE_CONTROL_EXT_METHODS.projectHooksApprove: {
         // Dedicated approval route, NOT session/request_permission: permission
         // requests are auto-answered by automation clients, a trust decision
@@ -11914,10 +11925,10 @@ class QwenAgent implements Agent {
             'Invalid or missing sessionId',
           );
         }
-        return this.buildSessionHooksStatus(sessionId) as unknown as Record<
-          string,
-          unknown
-        >;
+        return this.buildSessionHooksStatus(
+          sessionId,
+          params['includeHealth'] === true,
+        ) as unknown as Record<string, unknown>;
       }
       case SERVE_STATUS_EXT_METHODS.workspaceExtensions:
         return this.buildWorkspaceExtensionsStatus(

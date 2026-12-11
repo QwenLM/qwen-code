@@ -55,7 +55,7 @@ export interface HooksListingRow {
   hookKey: string;
   /**
    * Read-only local diagnosis; never executes the hook. Omitted when the
-   * listing's `includeHealth` predicate opts this hook out.
+   * listing's `includeHealth` predicate opts this hook in.
    */
   health?: HookHealthStatus;
   /** Set when the session circuit breaker auto-muted this hook. */
@@ -220,7 +220,7 @@ export interface HooksListingGates {
   safeMode: boolean;
   allDisabled: boolean;
   trustedFolder: boolean;
-  /** See HooksListingConfig.includeHealth; omitted means probe every row. */
+  /** See HooksListingConfig.includeHealth; omitted skips health probes. */
   includeHealth?: (config: HookConfig) => boolean;
 }
 
@@ -279,7 +279,7 @@ function toRow(
   return {
     eventName: placement.eventName,
     hookKey: computeHookKey(config, placement.eventName, placement.matcher),
-    ...((gates.includeHealth?.(config) ?? true)
+    ...(gates.includeHealth?.(config) === true
       ? { health: inspectHookHealth(config) }
       : {}),
     ...(placement.muteMessage !== undefined
@@ -473,7 +473,10 @@ function settingsRows(
  * would run now and, when it would not, why. Rows are not dropped when hooks
  * are disabled, so a caller can show what is configured but switched off.
  */
-export function buildHooksListing(config: HooksListingConfig): HooksListing {
+export function buildHooksListing(
+  config: HooksListingConfig,
+  options?: Pick<HooksListingConfig, 'includeHealth'>,
+): HooksListing {
   const listing: HooksListing = {
     rows: [],
     allDisabled: config.getDisableAllHooks(),
@@ -485,7 +488,7 @@ export function buildHooksListing(config: HooksListingConfig): HooksListing {
     safeMode: listing.safeMode,
     allDisabled: listing.allDisabled,
     trustedFolder: config.isTrustedFolder(),
-    includeHealth: config.includeHealth,
+    includeHealth: options?.includeHealth ?? config.includeHealth,
   };
   const hookSystem = config.getHookSystem();
   if (!hookSystem) {

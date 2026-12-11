@@ -213,6 +213,48 @@ describe('HookCircuitBreaker', () => {
     expect(breaker.getMuteState(postKey, blockingConfig)).toBeUndefined();
   });
 
+  it('never mutes a key after a deliberate synchronous blocking outcome', () => {
+    const breaker = new HookCircuitBreaker();
+    const config = commandConfig({ name: 'default-sync-guard' });
+    const key = getCircuitBreakerKey(config, HookEventName.PreToolUse);
+    breaker.recordOutcome(
+      key,
+      config,
+      failure(config, { outcome: 'blocking', exitCode: 2 }),
+    );
+    for (let i = 0; i < 3; i++) {
+      breaker.recordOutcome(key, config, failure(config));
+    }
+    expect(breaker.isMuted(key, config)).toBe(false);
+    expect(breaker.getMuteState(key, config)).toBeUndefined();
+    expect(breaker.getMutedStates()).toEqual([]);
+
+    breaker.reset(key);
+    for (let i = 0; i < 3; i++) {
+      breaker.recordOutcome(key, config, failure(config));
+    }
+    expect(breaker.isMuted(key, config)).toBe(true);
+  });
+
+  it('keeps an HTTP hook that denied a call eligible after later failures', () => {
+    const breaker = new HookCircuitBreaker();
+    const config: HookConfig = { type: HookType.Http, url: 'https://guard' };
+    const key = getCircuitBreakerKey(config, HookEventName.PreToolUse);
+    breaker.recordOutcome(
+      key,
+      config,
+      failure(config, { outcome: 'blocking' }),
+    );
+    for (let i = 0; i < 3; i++) {
+      breaker.recordOutcome(
+        key,
+        config,
+        failure(config, { success: true, outcome: 'non_blocking_error' }),
+      );
+    }
+    expect(breaker.isMuted(key, config)).toBe(false);
+  });
+
   it('counts exit-2 failures for async hooks while never muting sync exit-2 blocks', () => {
     const breaker = new HookCircuitBreaker();
     const syncConfig = commandConfig({ name: 'sync-guard' });

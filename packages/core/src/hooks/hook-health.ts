@@ -111,20 +111,6 @@ function inspectCommandPaths(
     : undefined;
   const text = args ? [command, ...args].join(' ') : command;
 
-  // macOS-style paths synced or injected onto another platform are the
-  // signature failure this diagnosis exists for; report them before the
-  // existence probes, which would only see the symptom (missing file).
-  if (
-    process.platform !== 'darwin' &&
-    (MACOS_USERS_PATH_RE.test(text) || MACOS_APP_CONTENTS_PATH_RE.test(text))
-  ) {
-    return {
-      status: 'broken',
-      code: 'platform_path_mismatch',
-      message: `Command references a macOS-style path on ${process.platform}: ${text}`,
-    };
-  }
-
   // Globs and heredocs require runtime expansion, and $(...) executes a
   // command to obtain the path. We cannot probe those safely and read-only,
   // so report no diagnosis instead of claiming a healthy hook is broken.
@@ -132,6 +118,8 @@ function inspectCommandPaths(
 
   if (args) {
     // Exec form: the command itself is the executable.
+    const platformProblem = platformPathProblem(command, text);
+    if (platformProblem) return platformProblem;
     if (isProbeableAbsolutePath(command) && !existsSync(command)) {
       return {
         status: 'broken',
@@ -140,6 +128,11 @@ function inspectCommandPaths(
       };
     }
     const unwrapped = unwrapEnvCommand(command, args);
+    const unwrappedPlatformProblem = platformPathProblem(
+      unwrapped.executable,
+      text,
+    );
+    if (unwrappedPlatformProblem) return unwrappedPlatformProblem;
     if (
       unwrapped.executable !== command &&
       isProbeableAbsolutePath(unwrapped.executable) &&
@@ -155,12 +148,16 @@ function inspectCommandPaths(
       unwrapped.executable,
       unwrapped.args,
     );
-    if (script && !existsSync(script)) {
-      return {
-        status: 'broken',
-        code: 'missing_script',
-        message: `Script not found: ${script}`,
-      };
+    if (script) {
+      const scriptPlatformProblem = platformPathProblem(script, text);
+      if (scriptPlatformProblem) return scriptPlatformProblem;
+      if (!existsSync(script)) {
+        return {
+          status: 'broken',
+          code: 'missing_script',
+          message: `Script not found: ${script}`,
+        };
+      }
     }
     return undefined;
   }
@@ -176,6 +173,8 @@ function inspectCommandPaths(
     }
     const head = segment[idx];
     if (!head) continue;
+    const platformProblem = platformPathProblem(head, text);
+    if (platformProblem) return platformProblem;
     if (isProbeableAbsolutePath(head) && !existsSync(head)) {
       return {
         status: 'broken',
@@ -184,6 +183,11 @@ function inspectCommandPaths(
       };
     }
     const unwrapped = unwrapEnvCommand(head, segment.slice(idx + 1));
+    const unwrappedPlatformProblem = platformPathProblem(
+      unwrapped.executable,
+      text,
+    );
+    if (unwrappedPlatformProblem) return unwrappedPlatformProblem;
     if (
       unwrapped.executable !== head &&
       isProbeableAbsolutePath(unwrapped.executable) &&
@@ -199,15 +203,37 @@ function inspectCommandPaths(
       unwrapped.executable,
       unwrapped.args,
     );
-    if (script && !existsSync(script)) {
-      return {
-        status: 'broken',
-        code: 'missing_script',
-        message: `Script not found: ${script}`,
-      };
+    if (script) {
+      const scriptPlatformProblem = platformPathProblem(script, text);
+      if (scriptPlatformProblem) return scriptPlatformProblem;
+      if (!existsSync(script)) {
+        return {
+          status: 'broken',
+          code: 'missing_script',
+          message: `Script not found: ${script}`,
+        };
+      }
     }
   }
   return undefined;
+}
+
+function platformPathProblem(
+  candidate: string,
+  text: string,
+): HookHealthStatus | undefined {
+  if (
+    process.platform === 'darwin' ||
+    (!MACOS_USERS_PATH_RE.test(candidate) &&
+      !MACOS_APP_CONTENTS_PATH_RE.test(candidate))
+  ) {
+    return undefined;
+  }
+  return {
+    status: 'broken',
+    code: 'platform_path_mismatch',
+    message: `Command references a macOS-style path on ${process.platform}: ${text}`,
+  };
 }
 
 /**
@@ -255,7 +281,9 @@ function unwrapEnvCommand(
  * at runtime, not on disk as literal text.
  */
 function isProbeableAbsolutePath(candidate: string): boolean {
-  if (!path.isAbsolute(candidate)) return false;
+  if (!path.isAbsolute(candidate) && !path.win32.isAbsolute(candidate)) {
+    return false;
+  }
   if (candidate.includes('$') || candidate.includes('`')) {
     return false;
   }
@@ -399,7 +427,7 @@ function tokenizeShell(command: string): ShellToken[] {
       if (command[i + 1] === ch || command[i + 1] === '&') {
         i++;
         // `2>&1` has its target inline; do not eat the next command word.
-        if (command[i] === '&') {
+        if (command[i] === '&' && /\d/.test(command[i + 1] ?? '')) {
           while (i + 1 < command.length && /\d/.test(command[i + 1])) i++;
           continue;
         }

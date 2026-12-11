@@ -13533,7 +13533,9 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }) as AgentLike;
 
     await expect(
-      agent.extMethod(SERVE_STATUS_EXT_METHODS.workspaceHooks, {}),
+      agent.extMethod(SERVE_STATUS_EXT_METHODS.workspaceHooks, {
+        includeHealth: true,
+      }),
     ).resolves.toEqual({
       v: 1,
       workspaceCwd: '/work/status',

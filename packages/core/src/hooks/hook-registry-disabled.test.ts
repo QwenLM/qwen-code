@@ -268,6 +268,41 @@ describe('HookRegistry persistent disable', () => {
     ]);
   });
 
+  it('keeps same-named siblings independent across reload snapshots', async () => {
+    const first: CommandHookConfig = {
+      type: HookType.Command,
+      command: 'echo',
+      args: ['first'],
+      name: 'lint',
+    };
+    const second: CommandHookConfig = {
+      type: HookType.Command,
+      command: 'echo',
+      args: ['second'],
+      name: 'lint',
+    };
+    const firstKey = computeHookKey(first, HookEventName.PreToolUse);
+    const secondKey = computeHookKey(second, HookEventName.PreToolUse);
+    const registry = makeRegistry({ userHooks: block([first, second]) });
+    await registry.initialize();
+    expect(registry.getAllHooks()).toHaveLength(2);
+
+    registry.setHookEnabled(firstKey, false);
+    await registry.reloadConfiguredHooks();
+    expect(registry.getAllHooks().map((entry) => entry.enabled)).toEqual([
+      false,
+      true,
+    ]);
+
+    registry.setHookEnabled(firstKey, true);
+    registry.setHookEnabled(secondKey, false);
+    await registry.reloadConfiguredHooks();
+    expect(registry.getAllHooks().map((entry) => entry.enabled)).toEqual([
+      true,
+      false,
+    ]);
+  });
+
   it('keeps if-variant unnamed snapshot keys independent when the first sibling is disabled in memory', async () => {
     const first: CommandHookConfig = {
       type: HookType.Command,

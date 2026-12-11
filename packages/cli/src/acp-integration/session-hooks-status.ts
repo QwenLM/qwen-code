@@ -18,6 +18,7 @@ export function buildSessionHooksStatus(
   config: Config,
   sessionId: string,
   serializeConfig: (config: HookConfig) => ServeHookEntry['config'],
+  includeHealth = false,
 ): ServeSessionHooksStatus {
   const workspaceCwd = liveWorkspaceCwd(config);
   const disabled = config.getDisableAllHooks();
@@ -35,7 +36,7 @@ export function buildSessionHooksStatus(
     .getSessionHooksManager()
     .getAllSessionHooks(config.getSessionId());
   const rowsByHookId = new Map(
-    buildHooksListing(config)
+    buildHooksListing(config, { includeHealth: () => includeHealth })
       .rows.filter((row) => row.hookId)
       .map((row) => [row.hookId!, row]),
   );

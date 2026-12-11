@@ -4,7 +4,13 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
+import * as fs from 'node:fs';
+
+vi.mock('node:fs', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs')>();
+  return { ...actual, existsSync: vi.fn(actual.existsSync) };
+});
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -32,6 +38,7 @@ function tmpRoot(): string {
   return root;
 }
 afterEach(() => {
+  vi.restoreAllMocks();
   if (root) {
     rmSync(root, { recursive: true, force: true });
     root = undefined;
@@ -89,7 +96,9 @@ function makeConfig(options: {
 }
 
 describe('buildHooksListing resilience fields', () => {
-  it('every row carries the stable hookKey and a health probe', () => {
+  it('keeps the stable hookKey without probing health by default', () => {
+    const probe = vi.mocked(fs.existsSync);
+    probe.mockClear();
     const listing = buildHooksListing(
       makeConfig({ entries: [entry({ matcher: 'Bash' })] }),
     );
@@ -98,7 +107,8 @@ describe('buildHooksListing resilience fields', () => {
     expect(row.hookKey).toBe(
       computeHookKey(hook, HookEventName.PreToolUse, 'Bash'),
     );
-    expect(row.health).toEqual({ status: 'ok' });
+    expect(row.health).toBeUndefined();
+    expect(probe).not.toHaveBeenCalled();
     expect(row.enabled).toBe(true);
   });
 
@@ -109,7 +119,10 @@ describe('buildHooksListing resilience fields', () => {
       command: `bash ${missing}`,
     };
     const listing = buildHooksListing(
-      makeConfig({ entries: [entry({ config: broken })] }),
+      makeConfig({
+        entries: [entry({ config: broken })],
+        includeHealth: () => true,
+      }),
     );
     expect(listing.rows[0].health?.status).toBe('broken');
     expect(listing.rows[0].health?.code).toBe('missing_script');

@@ -196,6 +196,22 @@ export class HookRegistry {
         .filter((entry) => !this.persistentlyDisabledEntries.has(entry))
         .map((entry) => [this.getHookStateKey(entry), entry.enabled]),
     );
+    const previousNameCounts = new Map<string, number>();
+    const enabledByName = new Map<
+      string,
+      { enabled: boolean; snapshotKey: string }
+    >();
+    for (const entry of previousEntries) {
+      const name = entry.config.name;
+      if (!name) continue;
+      previousNameCounts.set(name, (previousNameCounts.get(name) ?? 0) + 1);
+      if (!this.persistentlyDisabledEntries.has(entry)) {
+        enabledByName.set(name, {
+          enabled: entry.enabled,
+          snapshotKey: this.getHookStateKey(entry),
+        });
+      }
+    }
     const agentEntries = this.entries.filter(
       (entry) => entry.agentScope !== undefined,
     );
@@ -203,6 +219,13 @@ export class HookRegistry {
     try {
       this.entries = [...agentEntries];
       this.processHooksFromConfig();
+      const currentNameCounts = new Map<string, number>();
+      for (const entry of this.entries) {
+        const name = entry.config.name;
+        if (name) {
+          currentNameCounts.set(name, (currentNameCounts.get(name) ?? 0) + 1);
+        }
+      }
       const restoredKeys = new Set<string>();
       for (const entry of this.entries) {
         const key = this.getHookStateKey(entry);
@@ -213,10 +236,26 @@ export class HookRegistry {
           restoredKeys.add(key);
           continue;
         }
-        const enabled = enabledSnapshot.get(key);
+        let enabled = enabledSnapshot.get(key);
+        let restoredKey = key;
+        const name = entry.config.name;
+        if (
+          enabled === undefined &&
+          name &&
+          previousNameCounts.get(name) === 1 &&
+          currentNameCounts.get(name) === 1
+        ) {
+          // A unique named entry may be edited on disk; only sibling-free
+          // name fallback preserves its state without collapsing siblings.
+          const named = enabledByName.get(name);
+          if (named) {
+            enabled = named.enabled;
+            restoredKey = named.snapshotKey;
+          }
+        }
         if (enabled !== undefined) {
           entry.enabled = enabled;
-          restoredKeys.add(key);
+          restoredKeys.add(restoredKey);
         }
       }
 
@@ -384,11 +423,7 @@ export class HookRegistry {
       entry.eventName,
       entry.source,
       entry.agentScope ?? null,
-      entry.config.name
-        ? `name:${entry.config.name}`
-        : // Keep full invocation identity here so two if-variants that alias
-          // the shared v1 disable key still own separate reload snapshots.
-          `key:${getHookKey(entry.config, entry.eventName)}`,
+      `key:${getHookKey(entry.config, entry.eventName)}`,
       entry.matcher ?? null,
       entry.sequential ?? null,
     ]);

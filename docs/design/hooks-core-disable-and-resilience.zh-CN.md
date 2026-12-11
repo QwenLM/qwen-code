@@ -143,9 +143,10 @@ hook，绝不跨作用域关掉用户或系统 hook；扩展也不能提供禁�
 - 来自设置的禁用不会被当作内存切换记入快照，因此移除列表条目后下次 reload
   会重新启用该 hook。后续 UI（PR 2 / PR 3）需写设置（`hooks.disabled` 或
   单条 `enabled`）再 reload 以跨重启生效。
-- reload 抛错时，条目列表、禁用列表与持久禁用追踪三者一并回滚。无名条目的
-  内存 reload 快照使用完整调用身份（`getHookKey`），因此 `if` 变体不会混淆，
-  尽管它们按共享契约仍共用持久 v1 key。
+- reload 抛错时，条目列表、禁用列表与持久禁用追踪三者一并回滚。所有条目的
+  内存 reload 快照都使用完整调用身份（`getHookKey`），因此 `if` 变体和同名兄弟
+  不会混淆，尽管它们按共享契约仍共用持久 v1 key。唯一同名条目在磁盘内容编辑后
+  可按 name 回退继承状态；一旦存在同名兄弟就禁用该回退。
 
 对于 session hook，`SessionHooksManager.getAllSessionHooks(sessionId)` 保持
 不过滤，listing 与技能 hook 去重仍能看到 `enabled: false` 条目；执行期访问器
@@ -174,8 +175,10 @@ key 清除 session hook 的静音；`Config.startNewSession` 仅在真实会话�
   做防御性跳过并返回无 `output` 的成功结果，避免虚增 `stopHookCount` 或产出
   合成输出；异步结果在后台执行完成时记录，而非启动时。
 - Fail-closed 守卫：任何 `onFailure: 'block'` 的 hook 在任何事件上、无论失败
-  多少次都绝不自动静音。function 与 prompt hook 同样不合格。每次查询
-  （`isMuted` / `getMuteState`）都会复核 `isEligible(config)` 做纵深防御。
+  多少次都绝不自动静音。曾返回明确阻塞决定（同步 exit-2 或 HTTP deny）的 key
+  在显式 reset/reload 前也受保护，阻塞结果同时清零普通失败连击。function 与
+  prompt hook 同样不合格。每次查询（`isMuted` / `getMuteState`）都会复核
+  `isEligible(config)` 与该阻塞历史做纵深防御。
 - 恢复路径：在当前 CLI 中，面向用户的恢复方式是重载 hooks（如运行 `/hooks`），
   会触发 `HookSystem.reload()` 重置熔断器与异步去重签名；`autoMuted` 文案直接
   指向重载 hooks，不承诺 PR 2 / PR 3 才落地的交互按钮。编程接口方面，
@@ -220,9 +223,11 @@ key 清除 session hook 的静音；`Config.startNewSession` 仅在真实会话�
 
 ### Listing 表面
 
-`buildHooksListing` 为每行计算 `hookKey`，并为探测到的行生成只读 `health`
-诊断。可选的 `includeHealth(config)` 谓词允许管理 UI 仅在展开某行时才进行同步路径
-探测，而不是每次构建列表都探测所有路径（在网络文件系统上尤其重要）。在纯设置路径上消费持久
+`buildHooksListing` 为每行计算 `hookKey`，仅当 `includeHealth(config)` 显式返回
+true 时才生成只读 `health` 诊断；未提供谓词就跳过探测，因此只读对话框不会
+仅为显示列表而访问文件系统。ACP/daemon 状态请求可用 `includeHealth: true`
+显式获取并序列化诊断，普通状态调用不探测，避免在未展开、未请求的路径上执行
+同步 existsSync（在网络文件系统上尤其重要）。在纯设置路径上消费持久
 列表与单条 `enabled`，对 session 行读取不过滤的
 `getAllSessionHooks(sessionId)` 使 `enabled: false` 条目保持以
 `settingsDisabled` 可见，并把被熔断器静音的条目标记为
