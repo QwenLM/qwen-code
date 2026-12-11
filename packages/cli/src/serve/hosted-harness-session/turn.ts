@@ -118,7 +118,6 @@ import {
 import {
   type HostedApprovalTurnOptions,
   HostedToolRecoveryRequiredError,
-  type HostedWorkspaceContextSlot,
   HostedWorkspaceToolTurn,
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
@@ -510,7 +509,6 @@ export async function executeHostedTurn(
   let questionRecoveryBroker: HostedWorkspaceBroker | undefined;
   if (resumeModel) {
     await harness.adoptPreparedContinuation(promptId, true);
-    session.workspaceContext = resumeModel.workspaceContext ?? undefined;
     await new HostedTextDeltaStream(session.managed, promptId).retractOriginal(
       resumeModel.messageId,
       resumeModel,
@@ -848,7 +846,11 @@ export async function executeHostedTurn(
             message: { role: type === 'assistant' ? 'model' : 'user', parts },
             ...identity,
           });
-        const deltas = new HostedTextDeltaStream(session.managed, promptId);
+        const deltas = new HostedTextDeltaStream(
+          session.managed,
+          promptId,
+          () => session.eventIngests?.get(promptId)?.wake(),
+        );
         const commit = async (
           type: 'assistant' | 'tool_result',
           parts: Part[],
@@ -868,15 +870,7 @@ export async function executeHostedTurn(
           parentUuid = message.uuid;
           return message.uuid;
         };
-        const workspaceContext: HostedWorkspaceContextSlot = {
-          read: () => session.workspaceContext,
-          write: (context) => {
-            session.workspaceContext = context;
-          },
-          invalidate: () => {
-            session.workspaceContext = undefined;
-          },
-        };
+        const workspaceContext = { read: () => session.workspaceContext };
         // #13803: a workflow Turn owns no tool turn — its work is the
         // runner's own dispatch, and the Session's broker-backed tool
         // surface belongs to model turns.
@@ -916,7 +910,6 @@ export async function executeHostedTurn(
                   allowedToolNames: session.extensionAgentTools,
                   profile: session.toolProfile,
                   foregroundOnly: session.foregroundOnly,
-                  context: workspaceContext,
                   childRuns: session.childRuns,
                   monitors: session.monitors,
                   loops: session.loops,
@@ -986,6 +979,8 @@ export async function executeHostedTurn(
                   signal: abort.signal,
                   agentDefinition: session.agentDefinition,
                   modelConfig: session.modelConfig,
+                  userInstructions: session.userInstructions,
+                  workspaceInstructions: session.workspaceContext,
                 })
               : await runHostedHarnessTextTurn({
                   sessionId,
@@ -1072,6 +1067,7 @@ export async function executeHostedTurn(
                     session.agentDefinition,
                     session.managed.resources,
                   ),
+                  userInstructions: session.userInstructions,
                   skills: session.skills,
                   ...(session.hooks ? { hooks: session.hooks } : {}),
                   ...(toolTurn ? { toolTurn } : {}),
@@ -1210,6 +1206,7 @@ export async function executeHostedTurn(
         });
         onTurnResult?.(turnResult);
         await session.managed.sink.write(turnResult);
+        session.eventIngests?.get(promptId)?.wake();
         try {
           session.cleanupHolds?.delete(promptId);
           retainHostedCleanupHolds(session, await toolTurn?.cleanup());
@@ -1947,6 +1944,7 @@ export function registerHostedPromptRoute({
                   storeFailure ?? outcome.stopReason,
                 ),
             );
+            session.eventIngests?.get(promptId)?.wake();
           } catch (settleCause) {
             // The settlement write couldn't commit (#13800): keep the named
             // failure for the status surface instead of a bare boolean. The

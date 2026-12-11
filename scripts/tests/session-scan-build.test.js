@@ -89,15 +89,16 @@ describe('session-scan Cargo source tree digest', () => {
     expect(files).toContain('src/prune.rs');
     expect(files).toContain('src/verify_prefix.rs');
     expect(files).toContain('src/search.rs');
+    expect(files).toContain('src/search_text.rs');
     expect(files).toContain('src/usage.rs');
     expect(files).toContain('src/ledger.rs');
     expect(files).toContain('src/artifacts.rs');
     expect(files).toContain('src/pr_commands.rs');
     expect(files).toContain('src/export.rs');
     expect(files).toContain('src/prompt_time.rs');
-    // 14 modules + Cargo.toml + Cargo.lock. A subset check cannot see a module
+    // 15 modules + Cargo.toml + Cargo.lock. A subset check cannot see a module
     // folded back into main.rs, which is the structure this crate exists to keep.
-    expect(files).toHaveLength(16);
+    expect(files).toHaveLength(17);
     expect(files.some((f) => f.startsWith('target/'))).toBe(false);
     expect(files.some((f) => f.includes('x64-linux'))).toBe(false);
 
