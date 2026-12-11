@@ -42,12 +42,23 @@ import {
   type WebShellMessageNavigationResult,
 } from './hooks/useMessageNavigation';
 import { ConversationSearch } from './components/ConversationSearch';
-import { useWebShellNavigation } from './navigation';
+import {
+  useWebShellNavigation,
+  type WebShellSettingsRouteOptions,
+} from './navigation';
 import {
   isCoarsePointerDevice,
   useIsTouchComposer,
 } from './hooks/useIsTouchComposer';
 import { isWebShellPage, type WebShellPage } from './utils/navigationUrl';
+import {
+  buildSettingsModelManagementProps,
+  dispatchSettingsSubDialog,
+  reconcileNonUrlPanelNavigation,
+  resolveSettingsCrossLinkGates,
+  useSettingsPanelNavigation,
+} from './hooks/use-settings-panel-navigation';
+import { SettingsWorkspaceSelector } from './components/messages/SettingsWorkspaceSelector';
 import { getSourceEntries } from './components/sources/sourceEntries';
 import { openSourceEntry } from './components/panels/SourcesSection';
 import {
@@ -223,6 +234,7 @@ import {
   supportsVoiceModelSettings,
   type VoiceStatusRevision,
 } from './voice/voice-workspace-target';
+import { useVoiceModelSettingReset } from './voice/use-voice-model-setting-reset';
 import { useVoiceWorkspaceSettings } from './voice/use-voice-workspace-settings';
 import {
   useSessionCatalogController,
@@ -235,6 +247,7 @@ import {
   SESSION_CATALOG_TRAILING_REFRESH_MS,
   type SessionCatalogQuery,
 } from './session-catalog/session-catalog-store';
+import { useHeaderParentSession } from './components/sidebar/SessionTreeControls';
 import type { ContextUsageControls } from './hooks/useContextUsageControls';
 import {
   filterBackendToolbarActions,
@@ -305,7 +318,10 @@ import {
   isTaskInProgress,
   type EnvironmentAgentTask,
 } from './components/panels/EnvironmentPanel';
-import { ChatContextHeader } from './components/ChatContextHeader';
+import {
+  ChatContextHeader,
+  buildArtifactsHeaderEntry,
+} from './components/ChatContextHeader';
 import { WelcomeHeader } from './components/WelcomeHeader';
 import {
   useWelcomeSuggestions,
@@ -335,13 +351,6 @@ import type {
 } from './components/managed/managed-agent-provider';
 import type { WorkspaceSelectorOption } from './components/WorkspaceSelector';
 import { DropdownMenuItem } from './components/ui/dropdown-menu';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from './components/ui/select';
 import {
   managedSelectionFromRoute,
   managedSelectionFromUrl,
@@ -526,7 +535,6 @@ import {
   leaveRemoteWorkspaceAdd,
 } from './config/remote-workspace-add';
 import {
-  clearInitialConnectionsSettingsCategory,
   formatOriginHost,
   getInitialConnectionsSettingsCategory,
   listRemoteComputers,
@@ -5059,6 +5067,7 @@ export function App({
   const {
     settings: loadedWorkspaceSettings,
     setValue: setWorkspaceSetting,
+    unsetValue: unsetWorkspaceSetting,
     reload: reloadWorkspaceSettings,
   } = workspaceSettingsState;
   const workspaceSettings = useMemo(
@@ -12024,17 +12033,8 @@ export function App({
   // Control QR popover). Cleared on any panel close/switch, not just
   // closePanel — several paths call setActivePanel directly (approval
   // overlay auto-close, openScheduledTasks, openSplitView, ...).
-  const [settingsInitialCategory, setSettingsInitialCategory] = useState<
-    string | undefined
-  >(initialConnectionsSettingsCategory);
-  useEffect(() => {
-    if (initialConnectionsSettingsCategory) {
-      clearInitialConnectionsSettingsCategory();
-    }
-  }, [initialConnectionsSettingsCategory]);
   useEffect(() => {
     if (activePanel !== 'settings') {
-      setSettingsInitialCategory(undefined);
       setSettingsWorkspaceCwd(undefined);
     }
     if (activePanel !== 'plugins') {
@@ -12139,16 +12139,45 @@ export function App({
   // Status left the panel rendered behind the Scheduled Tasks overlay, looking
   // like the button did nothing.
   const openPanel = useCallback(
-    (panel: BuiltinActivePanel) => {
+    (
+      panel: BuiltinActivePanel,
+      settingsOptions?: WebShellSettingsRouteOptions,
+    ) => {
       pendingCustomPanelRef.current = null;
       splitClassificationGenerationRef.current += 1;
-      if (navigationRef.current && isWebShellPage(panel)) setMainView('chat');
+      const currentNavigation = navigationRef.current;
+      if (currentNavigation && isWebShellPage(panel)) setMainView('chat');
       else showChat();
       setActivePanel(panel);
-      if (isWebShellPage(panel)) navigationRef.current?.openPage(panel);
+      if (isWebShellPage(panel)) {
+        currentNavigation?.openPage(panel, settingsOptions);
+      } else if (currentNavigation) {
+        reconcileNonUrlPanelNavigation(
+          panel,
+          currentNavigation,
+          navigationAppliedRef.current,
+          pendingCustomPanelRef,
+        );
+      }
     },
     [showChat],
   );
+  const {
+    settingsInitialCategory,
+    settingsInitialScope,
+    syncFromSettingsRoute,
+    handleSettingsNavigationChange,
+    handleOpenLocalControlSettings,
+    handleOpenDaemonStatus,
+  } = useSettingsPanelNavigation({
+    activePanel,
+    initialConnectionsSettingsCategory,
+    navigation,
+    navigationRef,
+    openPanel,
+    closeMobileDrawer,
+    setDaemonStatusTabRequest,
+  });
   const openScheduledTasks = useCallback(() => {
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
@@ -12449,7 +12478,7 @@ export function App({
   const navigationExpectedPageRef = useRef<WebShellPage | undefined>(undefined);
   const navigationSettledRef = useRef(false);
   const pendingCustomPanelRef = useRef<{
-    panel: CustomSidebarPageKey;
+    panel: BuiltinActivePanel | CustomSidebarPageKey;
     revision: number;
   } | null>(null);
   const visibleNavigationPage: WebShellPage | undefined =
@@ -12535,10 +12564,13 @@ export function App({
               ? 'artifacts'
               : 'chat',
     );
-    if (nextPage === 'settings') setSettingsInitialCategory(undefined);
+    if (nextPage === 'settings') {
+      syncFromSettingsRoute(navigation.route, navigation.revision);
+    }
     if (!allowed) navigation.reconcilePage(undefined);
   }, [
     navigation,
+    syncFromSettingsRoute,
     projectFeaturesAvailable,
     settingsAvailable,
     hostSidebar?.footer,
@@ -13193,10 +13225,13 @@ export function App({
       openPanel('sessions');
     }
   }, [notifyControlledSplitClose, openPanel, returnToChat]);
-  const handleOpenLocalControlSettings = useCallback(() => {
-    setSettingsInitialCategory('Daemon');
-    openPanel('settings');
-  }, [openPanel]);
+  const { canOpenLocalControlSettings, canOpenDaemonStatus } =
+    resolveSettingsCrossLinkGates({
+      settingsAvailable,
+      managedMode,
+      hostFooter: hostSidebar?.footer,
+      settingsPresentation,
+    });
   // Built-in per-pane actions follow the same opt-ins as the chat header.
   // Hosts can override via `renderPaneHeaderActions` to replace or extend it.
   const defaultPaneHeaderActions = useCallback<PaneHeaderActionsRenderer>(
@@ -16905,42 +16940,29 @@ export function App({
     voiceModelSettingsSupported,
     workspaceSettings,
   ]);
-  const writeModelSetting = useCallback(
-    async (
-      scope: 'workspace' | 'user',
-      key: 'visionModel' | 'visionBridgeTimeoutMs' | 'imageModel',
-      value: unknown,
-    ) => {
-      if (
-        scope === 'user' ||
-        mainVoiceTarget?.route === 'legacy-primary' ||
-        // Standalone Settings exposes the primary's workspace model picker.
-        (sessionIsStandalone && (key === 'visionModel' || key === 'imageModel'))
-      ) {
-        return setWorkspaceSetting(scope, key, value);
-      }
-      const client =
-        mainVoiceTarget &&
-        qualifiedWorkspaceClient(workspace.client, mainVoiceTarget);
-      if (!client) throw new Error(t('session.workspaceActionUnavailable'));
-      return client.setWorkspaceSetting('workspace', key, value);
-    },
-    [
-      mainVoiceTarget,
-      sessionIsStandalone,
-      setWorkspaceSetting,
-      t,
-      workspace.client,
-    ],
-  );
+  const {
+    bumpVoiceRevision,
+    writeModelSetting,
+    setValue: setTargetedSettingValue,
+    unsetValue: unsetTargetedSettingValue,
+  } = useVoiceModelSettingReset({
+    client: workspace.client,
+    target: mainVoiceTarget,
+    features: workspace.capabilities?.features ?? [],
+    sessionIsStandalone,
+    setWorkspaceSetting,
+    unsetWorkspaceSetting,
+    setVoiceUserRevision,
+    setVoiceWorkspaceRevisions,
+    isVisionBridgeSetting,
+    unavailableMessage: t('session.workspaceActionUnavailable'),
+  });
   const targetedWorkspaceSettingsState = {
     ...workspaceSettingsState,
     settings: targetedWorkspaceSettings,
     reload: reloadTargetedWorkspaceSettings,
-    setValue: (scope: 'workspace' | 'user', key: string, value: unknown) =>
-      isVisionBridgeSetting(key) || key === 'imageModel'
-        ? writeModelSetting(scope, key, value)
-        : setWorkspaceSetting(scope, key, value),
+    setValue: setTargetedSettingValue,
+    unsetValue: unsetTargetedSettingValue,
     liveSetup: liveSidebarEnabled ? undefined : liveSetup,
   };
   const themeSetting = workspaceSettings.find(
@@ -17088,20 +17110,6 @@ export function App({
           .filter(Boolean)
       : [];
   }, [workspaceSettings, modelSettingScope]);
-  const bumpVoiceRevision = useCallback(
-    (target: typeof mainVoiceTarget, scope: 'workspace' | 'user') => {
-      if (!target) return;
-      if (scope === 'user') {
-        setVoiceUserRevision((revision) => revision + 1);
-        return;
-      }
-      setVoiceWorkspaceRevisions((revisions) => ({
-        ...revisions,
-        [target.workspaceKey]: (revisions[target.workspaceKey] ?? 0) + 1,
-      }));
-    },
-    [],
-  );
   const writeVoiceModelForTarget = useCallback(
     async (
       value: string,
@@ -26687,31 +26695,26 @@ export function App({
     },
     [persistEnvironmentPanelOpen],
   );
-  // The count and the opener are derived from one gate so an embedder never
-  // receives a count it cannot act on: the built-in header additionally
-  // requires both props, but the custom renderChatHeader contract does not.
-  // The entry toggles the right panel's artifacts list tab, independent of the
-  // environment panel.
-  const artifactsTabActive =
-    activeArtifactPanelTabId === `artifacts:${connection.sessionId}`;
-  const artifactsHeaderEntry =
-    artifactsHeaderItemVisible && mainView === 'chat' && connection.sessionId
-      ? {
-          // The live list wins once present; before it lands, the click-time
-          // hint from the session-list summary shows the count early. The
-          // hook retires the hint when authoritative data arrives.
-          artifactCount:
-            artifacts.length > 0 ? artifacts.length : (artifactCountHint ?? 0),
-          artifactsTabActive,
-          onOpenArtifacts: () => {
-            if (artifactPanelOpen) {
-              closeArtifactPanel();
-            } else {
-              openArtifactsListPanel(connection.sessionId!);
-            }
-          },
-        }
-      : {};
+  const artifactsHeaderEntry = buildArtifactsHeaderEntry({
+    visible: artifactsHeaderItemVisible && mainView === 'chat',
+    sessionId: connection.sessionId,
+    activeArtifactPanelTabId,
+    artifactCount: artifacts.length,
+    artifactCountHint,
+    artifactPanelOpen,
+    closeArtifactPanel,
+    openArtifactsListPanel,
+  });
+  const headerParentSession = useHeaderParentSession({
+    enabled: mainView === 'chat' && !isChatEmptyState && titleHeaderItemVisible,
+    connection,
+    currentSessionSummary,
+    client: workspace.client,
+    lockedWorkspaceCwd,
+    ordinaryWorkspaces,
+    onOpen: (id, cwd, n) => loadSidebarSession(id, cwd, undefined, n),
+    onError: (err) => reportError(err, 'Failed to open session'),
+  });
   const dismissEnvironmentPanel = useCallback(() => {
     preserveEnvironmentPanelOnArtifactOpenRef.current = false;
     persistEnvironmentPanelOpen(false);
@@ -27847,14 +27850,7 @@ export function App({
                         }
                       : undefined
                   }
-                  onOpenDaemonStatus={() => {
-                    closeMobileDrawer();
-                    setDaemonStatusTabRequest((prev) => ({
-                      tab: 'overview',
-                      key: prev.key + 1,
-                    }));
-                    openPanel('status');
-                  }}
+                  onOpenDaemonStatus={handleOpenDaemonStatus}
                   onOpenScheduledTasks={() => {
                     closeMobileDrawer();
                     openScheduledTasks();
@@ -28312,6 +28308,7 @@ export function App({
                           ? (sessionDisplayName ?? t('session.new'))
                           : null
                       }
+                      parentSession={headerParentSession}
                       workspaceName={headerWorkspaceName}
                       workspacePath={activeWorkspaceCwd}
                       hideWorkspaceIcon={isChatEmptyState && composerNamesWorkspace}
@@ -28663,6 +28660,13 @@ export function App({
                             presentation={settingsPresentation}
                             embedded
                             initialCategory={settingsInitialCategory}
+                            initialScope={settingsInitialScope}
+                            onNavigationChange={handleSettingsNavigationChange}
+                            onOpenDaemonStatus={
+                              canOpenDaemonStatus
+                                ? handleOpenDaemonStatus
+                                : undefined
+                            }
                             onLanguageChange={(nextLanguage, scope) =>
                               handleSettingsLanguageChange(
                                 nextLanguage,
@@ -28679,7 +28683,13 @@ export function App({
                             onChatWidthModeChange={handleChatWidthModeChange}
                             connections={
                               standalone ? (
-                                <DaemonConnectionsSettings />
+                                <DaemonConnectionsSettings
+                                  onOpenDaemonSettings={
+                                    canOpenLocalControlSettings
+                                      ? handleOpenLocalControlSettings
+                                      : undefined
+                                  }
+                                />
                               ) : undefined
                             }
                             archivedSessions={
@@ -28693,35 +28703,16 @@ export function App({
                             workspaceControl={
                               !sessionIsStandalone &&
                               ordinaryWorkspaces.length > 1 ? (
-                                <Select
+                                <SettingsWorkspaceSelector
                                   value={
                                     secondarySettingsWorkspaceCwd ??
                                     uiLanguageWorkspaceCwd
                                   }
-                                  onValueChange={(cwd) =>
-                                    setSettingsWorkspaceCwd(cwd)
-                                  }
-                                >
-                                  <SelectTrigger
-                                    className="h-8 w-48"
-                                    aria-label={t(
-                                      'sidebar.workspaceSelectLabel',
-                                    )}
-                                  >
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    {ordinaryWorkspaces.map((entry) => (
-                                      <SelectItem
-                                        key={entry.id}
-                                        value={entry.cwd}
-                                        disabled={!entry.trusted}
-                                      >
-                                        {workspaceLabel(entry)}
-                                      </SelectItem>
-                                    ))}
-                                  </SelectContent>
-                                </Select>
+                                  onValueChange={setSettingsWorkspaceCwd}
+                                  ariaLabel={t('sidebar.workspaceSelectLabel')}
+                                  workspaces={ordinaryWorkspaces}
+                                  getLabel={workspaceLabel}
+                                />
                               ) : undefined
                             }
                             workspaceDirectoriesSection={
@@ -28742,81 +28733,37 @@ export function App({
                             modelPreferencesWorkspaceCwd={
                               modelPreferencesWorkspaceCwd
                             }
-                            modelManagementSectionProps={
-                              projectFeaturesAvailable
-                                ? {
-                                    ...modelManagementPolicy,
-                                    providers: providersState.providers,
-                                    configurations: modelConfigurations.models,
-                                    onUpdateContextWindow:
-                                      handleModelContextWindowUpdate,
-                                    currentModelId:
-                                      (connection.sessionId
-                                        ? connection.currentModel
-                                        : currentModel ||
-                                          connection.currentModel) ?? undefined,
-                                    loading:
-                                      providersState.loading ||
-                                      modelConfigurations.loading,
-                                    error:
-                                      providersState.error ??
-                                      modelConfigurations.error,
-                                    busy: modelActionBusy,
-                                    onSelectModel: handleModelSelect,
-                                    onDeleteModel: handleDeleteModel,
-                                    onAddModel: () => {
-                                      if (!modelManagementRef.current.allowAdd)
-                                        return;
-                                      if (
-                                        !isItemVisible(
-                                          'builtin:model-management',
-                                          settingsPresentation,
-                                        )
-                                      )
-                                        return;
-                                      settingsDialogKeyRef.current =
-                                        'builtin:model-management';
-                                      setShowAuthDialog(true);
-                                    },
-                                  }
-                                : undefined
+                            modelManagementSectionProps={buildSettingsModelManagementProps(
+                              {
+                                enabled: projectFeaturesAvailable,
+                                policy: modelManagementPolicy,
+                                providersState,
+                                modelConfigurations,
+                                connection,
+                                onUpdateContextWindow:
+                                  handleModelContextWindowUpdate,
+                                currentModel,
+                                busy: modelActionBusy,
+                                onSelectModel: handleModelSelect,
+                                onDeleteModel: handleDeleteModel,
+                                allowAddRef: modelManagementRef,
+                                settingsPresentation,
+                                settingsDialogKeyRef,
+                                setShowAuthDialog,
+                              },
+                            )}
+                            onSubDialog={(key, scope) =>
+                              dispatchSettingsSubDialog(key, scope, {
+                                presentation: settingsPresentation,
+                                settingsDialogKeyRef,
+                                reloadModelConfigurations,
+                                reloadProviders,
+                                setModelSettingScope,
+                                setModelDialogMode,
+                                openVoiceModelPicker,
+                                setShowFallbacksDialog,
+                              })
                             }
-                            onSubDialog={(key, scope) => {
-                              if (!isSettingVisible(key, settingsPresentation))
-                                return;
-                              settingsDialogKeyRef.current = key;
-                              // Record the persist scope only for model settings —
-                              // the reset effect is gated on the dialog/fallback/auth
-                              // flags, so it never runs for the approvalMode dialog
-                              // and would leave a stale scope behind.
-                              if (
-                                key === 'advisorModel' ||
-                                key === 'imageModel'
-                              ) {
-                                if (key === 'advisorModel') {
-                                  void reloadModelConfigurations();
-                                  void reloadProviders();
-                                }
-                                setModelSettingScope(scope);
-                                setModelDialogMode(
-                                  key === 'advisorModel' ? 'advisor' : 'image',
-                                );
-                              } else if (key === 'fastModel') {
-                                setModelSettingScope(scope);
-                                setModelDialogMode('fast');
-                              } else if (key === 'visionModel') {
-                                setModelSettingScope(scope);
-                                setModelDialogMode('vision');
-                              } else if (key === 'voiceModel') {
-                                void openVoiceModelPicker(scope, 'settings');
-                              } else if (key === 'modelFallbacks') {
-                                setModelSettingScope(scope);
-                                setShowFallbacksDialog(true);
-                              } else if (key === 'tools.approvalMode') {
-                                // Not a model setting — leave modelSettingScope alone.
-                                setShowApprovalModeDialog(true);
-                              }
-                            }}
                           />
                         );
                         return secondarySettingsWorkspaceCwd &&
@@ -28843,6 +28790,11 @@ export function App({
                         overloadHintSource={
                           overloadPaused && !managedMode
                             ? overloadHintSource
+                            : undefined
+                        }
+                        onOpenDaemonSettings={
+                          canOpenLocalControlSettings
+                            ? handleOpenLocalControlSettings
                             : undefined
                         }
                       />
