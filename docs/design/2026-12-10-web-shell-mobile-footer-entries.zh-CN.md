@@ -152,8 +152,7 @@ Managed 设计同样要求用户显式选择目录，并把 Safari 缺少 File S
 - `packages/web-shell/client/components/LocalFilesPanel.tsx`
 - `packages/web-shell/client/i18n.tsx`、`i18n-zh-cn.ts`、`i18n-zh-tw.ts`、
   `i18n-ru-part3.ts`、`i18n/ar-interactive.ts`
-- 测试：`App.custom-sidebar.test.tsx`、`main.test.tsx`、
-  `scripts/tests/ts-file-size-ratchet.test.js` 与
+- 测试：`App.custom-sidebar.test.tsx`、`main.test.tsx` 与
   `scripts/ts-file-size-ratchet.json`（向下收紧的实测行数上限）
 - `WebShellSidebar.local-files-footer.test.tsx`、
   `DesktopRelayPanel.test.tsx`、`LocalFilesControl.test.tsx`、
@@ -254,7 +253,9 @@ Firefox、手机硬件或目录授权对话框。
 所选平台为空或为 macOS 时生效。此外，UA-CH 允许以 `platform: ''` 表示不提供该值。
 空字符串不再遮蔽有效的旧式 `navigator.platform`，分类器会回退读取它。因此，明确的
 Android 平台会隐藏 Local files，明确的非 Mac 平台不会保留 Desktop Relay 或发起回环探测，
-而桌面模式的 iPad 行为保持不变。
+而桌面模式的 iPad 行为保持不变。§8 的 12104 行上限属于那一轮的历史测量快照；合并
+main 后，WebShellSidebar 与其 manifest pin 均为实测的 12105 行，仍低于 main 此前的
+12124 上限，并非新增余量。
 
 新增四个分类用例，其中三个回归用例在修复前失败；桌面模式 iPad 则是验证既有行为不变的
 正对照。真实继电器控件用例与 Windows 启动命令用例也都在修复前失败。分别删除两个分类

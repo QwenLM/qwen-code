@@ -176,8 +176,7 @@ render-time reads.
 - `packages/web-shell/client/components/LocalFilesPanel.tsx`
 - `packages/web-shell/client/i18n.tsx`, `i18n-zh-cn.ts`, `i18n-zh-tw.ts`,
   `i18n-ru-part3.ts`, `i18n/ar-interactive.ts`
-- Tests: `App.custom-sidebar.test.tsx`, `main.test.tsx`,
-  `scripts/tests/ts-file-size-ratchet.test.js` and
+- Tests: `App.custom-sidebar.test.tsx`, `main.test.tsx`, and
   `scripts/ts-file-size-ratchet.json` (lowered measured ceiling),
   `WebShellSidebar.local-files-footer.test.tsx`,
   `DesktopRelayPanel.test.tsx`, `LocalFilesControl.test.tsx`,
@@ -312,6 +311,11 @@ declines to provide. That empty string no longer masks a valid legacy
 platforms therefore hide Local files, an explicitly non-Mac platform cannot
 retain Desktop Relay or start a loopback probe, and desktop-mode iPad behavior
 is preserved.
+
+The 12104 line ceiling recorded in §8 belongs to that earlier round's measured
+snapshot. After merging main, both WebShellSidebar and its manifest pin measure
+12105 lines, still below main's previous 12124 ceiling rather than a new
+allowance.
 
 Four classifier cases were added: three regression cases failed before the
 fix, while the desktop-mode iPad case is a positive control for preserved
