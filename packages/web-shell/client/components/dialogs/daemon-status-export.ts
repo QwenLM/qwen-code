@@ -431,7 +431,7 @@ export function formatDaemonDiagnosticsSummary({
 
   // Load admission
   lines.push('', 'Load admission:');
-  const metricsSource = pickFresherReport(report, fullReport);
+  const metricsSource = fresherReport;
   const la = metricsSource.runtime.loadAdmission ?? runtime.loadAdmission;
   if (la) {
     const state = !la.enabled
