@@ -425,12 +425,12 @@ function getChatsDirForContext(
   );
 }
 
-interface FastEtagCheckResult {
+export interface FastEtagCheckResult {
   etag?: string;
   orgStamp?: string;
 }
 
-async function checkFastSessionListNotModified(
+export async function checkFastSessionListNotModified(
   ifNoneMatch: string | undefined,
   ctx: SessionListEtagContext,
 ): Promise<FastEtagCheckResult> {

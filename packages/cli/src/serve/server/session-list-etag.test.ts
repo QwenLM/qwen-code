@@ -9,7 +9,6 @@ import fs from 'node:fs/promises';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import request from 'supertest';
-import express from 'express';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   SessionOrganizationService,
@@ -27,11 +26,6 @@ import type {
   BridgeSessionSummary,
 } from '../acp-session-bridge.js';
 import { createServeApp } from '../server.js';
-import {
-  createWorkspaceRegistry,
-  type WorkspaceRuntime,
-} from '../workspace-registry.js';
-import { registerSessionCatalogRoutes } from '../routes/session-catalog.js';
 import { PersistedSessionListCache } from './persisted-session-list-cache.js';
 import {
   clearPersistedSessionListCacheForTest,
@@ -425,177 +419,6 @@ describe('session list ETag & pre-scan 304 short-circuit (issue #19442)', () => 
     expect(lookupSpy).not.toHaveBeenCalled();
     expect(listSpy).not.toHaveBeenCalled();
     expect(promptSpy).not.toHaveBeenCalled();
-  });
-
-  it('short-circuits unchanged batch members and isolates their representation from single-workspace lists', async () => {
-    await writeTranscript(sessionA, 'batch member');
-    const { app } = makeApp();
-    const post = (body: object) =>
-      request(app)
-        .post('/sessions/catalog')
-        .set('Host', '127.0.0.1:43210')
-        .set('Authorization', 'Bearer etag-test-token')
-        .send(body);
-    const listSpy = vi.spyOn(SessionService.prototype, 'listSessions');
-    const groupsSpy = vi.spyOn(
-      SessionOrganizationService.prototype,
-      'listGroups',
-    );
-    const initial = await post({
-      workspaces: [{ workspace: workspaceCwd }],
-      options: { size: 20 },
-      includeGroups: true,
-    }).expect(200);
-    const member = initial.body.workspaces[0];
-    expect(member.sessions).toHaveLength(1);
-    expect(member.etag).toMatch(/^W\/"sl-/);
-
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    const settling = await post({
-      workspaces: [{ workspace: workspaceCwd, etag: member.etag }],
-      options: { size: 20 },
-      includeGroups: true,
-    }).expect(200);
-    const settledEtag = settling.body.workspaces[0].etag as string;
-    await new Promise((resolve) => setTimeout(resolve, 100));
-    listSpy.mockClear();
-    groupsSpy.mockClear();
-    const cached = await post({
-      workspaces: [{ workspace: workspaceCwd, etag: settledEtag }],
-      options: { size: 20 },
-      includeGroups: true,
-    }).expect(200);
-    expect(cached.body.workspaces).toEqual([
-      {
-        workspace: workspaceCwd,
-        workspaceId: expect.any(String),
-        cwd: workspaceCwd,
-        ok: true,
-        status: 304,
-        notModified: true,
-        etag: settledEtag,
-      },
-    ]);
-    expect(listSpy).not.toHaveBeenCalled();
-    expect(groupsSpy).not.toHaveBeenCalled();
-
-    const single = await request(app)
-      .get(`/workspaces/${encodeURIComponent(workspaceCwd)}/sessions?size=20`)
-      .set('Host', '127.0.0.1:43210')
-      .set('Authorization', 'Bearer etag-test-token')
-      .set('If-None-Match', member.etag)
-      .expect(200);
-    expect(single.body.sessions).toHaveLength(1);
-  });
-
-  it('invalidates groups-only changes and keeps changed, unchanged, and failed batch members independent', async () => {
-    await writeTranscript(sessionA, 'changed workspace');
-    const otherCwd = path.join(tmpRoot, 'other-workspace');
-    const otherRuntimeBaseDir = path.join(tmpRoot, 'other-runtime');
-    const otherSessionId = '550e8400-e29b-41d4-a716-446655440777';
-    const otherChatsDir = path.join(
-      new Storage(otherCwd, otherRuntimeBaseDir).getProjectDir(),
-      'chats',
-    );
-    await fs.mkdir(otherChatsDir, { recursive: true });
-    await fs.writeFile(
-      path.join(otherChatsDir, `${otherSessionId}.jsonl`),
-      `${JSON.stringify({
-        uuid: `${otherSessionId}-u1`,
-        parentUuid: null,
-        sessionId: otherSessionId,
-        timestamp: '2026-06-01T00:00:00.000Z',
-        type: 'user',
-        message: { role: 'user', parts: [{ text: 'unchanged workspace' }] },
-        cwd: otherCwd,
-      })}\n`,
-    );
-    const runtimes = [
-      {
-        workspaceId: 'workspace-a',
-        workspaceCwd,
-        sessionRuntimeBaseDir: runtimeBaseDir,
-        primary: true,
-        trusted: true,
-        bridge,
-      },
-      {
-        workspaceId: 'workspace-b',
-        workspaceCwd: otherCwd,
-        sessionRuntimeBaseDir: otherRuntimeBaseDir,
-        primary: false,
-        trusted: true,
-        bridge,
-      },
-    ] as unknown as WorkspaceRuntime[];
-    const app = express();
-    app.use(express.json());
-    registerSessionCatalogRoutes(app, createWorkspaceRegistry(runtimes));
-    const post = (body: object) =>
-      request(app).post('/sessions/catalog').send(body);
-    const initial = await post({
-      workspaces: [{ workspace: 'workspace-a' }, { workspace: 'workspace-b' }],
-      options: { size: 20 },
-      includeGroups: true,
-    }).expect(200);
-    const [firstA, firstB] = initial.body.workspaces;
-    await Storage.runWithResolvedRuntimeBaseDir(runtimeBaseDir, () =>
-      new SessionOrganizationService(workspaceCwd).createGroup({
-        name: 'new-group',
-        color: 'blue',
-      }),
-    );
-    await fs.appendFile(
-      path.join(chatsDir, `${sessionA}.jsonl`),
-      `${JSON.stringify({
-        uuid: `${sessionA}-title`,
-        parentUuid: `${sessionA}-u1`,
-        sessionId: sessionA,
-        timestamp: '2026-06-01T00:03:00.000Z',
-        type: 'system',
-        subtype: 'custom_title',
-        customTitle: 'changed title',
-        titleSource: 'manual',
-        cwd: workspaceCwd,
-      })}\n`,
-    );
-    await new Promise((resolve) => setTimeout(resolve, 100));
-
-    const refreshed = await post({
-      workspaces: [
-        { workspace: 'workspace-a', etag: firstA.etag },
-        { workspace: 'workspace-b', etag: firstB.etag },
-        { workspace: '/missing' },
-      ],
-      options: { size: 20 },
-      includeGroups: true,
-    }).expect(200);
-    const [changed, unchanged, failed] = refreshed.body.workspaces;
-    expect(changed.etag).not.toBe(firstA.etag);
-    expect(changed.notModified).toBeUndefined();
-    expect(changed.groups.groups).toHaveLength(1);
-    expect(changed.sessions[0].displayName).toBe('changed title');
-    expect(unchanged).toMatchObject({
-      workspace: 'workspace-b',
-      status: 304,
-      notModified: true,
-      etag: firstB.etag,
-    });
-    expect(failed.error).toMatchObject({
-      status: 404,
-      code: 'workspace_not_found',
-    });
-
-    const cached = await post({
-      workspaces: [{ workspace: 'workspace-a', etag: changed.etag }],
-      options: { size: 20 },
-      includeGroups: true,
-    }).expect(200);
-    expect(cached.body.workspaces[0]).toMatchObject({
-      status: 304,
-      notModified: true,
-      etag: changed.etag,
-    });
   });
 
   it('invalidates memoized fast 304 when an existing .ledger.jsonl sidecar is appended in place without changing chats/ mtime', async () => {

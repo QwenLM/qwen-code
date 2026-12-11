@@ -127,3 +127,16 @@ SDK 暴露可选请求校验器与新成员联合类型。Welcome Suggestions �
 首轮 CI 发现新增 SDK 序列化用例使一个已超限测试文件净增 39 行，超过 30 行净增缓冲。该用例移至 56 行的 `DaemonClient.catalog.test.ts` 兄弟文件，测试总数不变。门禁自己的 evaluator 随后报告 0 个阻断项，仅保留两个面向既有大套件的 Advisory。
 
 CI 也复现了继承的生产行数棘轮问题，因为它检查 PR head 而非最新 merge ref。合并 `origin/main` 的 `e7da6a4c0fb3ffdd9ea97057e3f1ebafe3850c3d` 带入上游缩减。合并前后，本设计涉及的生产文件 diff 为空，因此上述 A/B 仍对应同一生产改动。合并后再次通过全量 build、全仓 typecheck、200/651/50 专项测试，生产棘轮也以 9/9 通过。
+
+## 对抗审计与真实 Daemon 加固（2026-12-11，main `95cc58ece57`）
+
+多轮无方向与对抗审计共发现并修复 6 类边界问题：
+
+1. 在 `session-catalog.ts` 的会话列表与 groups 读取后均立即校验 `isCurrent()`，防止已 drain/replace 的 generation 把缺少 groups 的残缺记录写入全局快速 ETag 缓存。
+2. 对不含回显 `workspace` selector 的规范化成员计算 ETag，使同一工作区按 id 或 canonical cwd 访问时共享同一校验器与缓存槽而不互相驱逐，同时 512 KiB 线长上限仍按 `{ workspace, ...canonical, etag }` 精确计算。
+3. 未命中时复用 `checkFastSessionListNotModified` 已读取的 `orgStamp`，并在 selector `etag` 中忽略通配符 `"*"`，防止触发合成 304。
+4. 将 `LIST_SUMMARY_FIELDS` 改为由编译期穷举的 `Record<keyof BridgeSessionSummary, true>` 派生，任何未来新增公开字段都会在编译期强制表态。
+5. Web Shell 将 `notModified` 判定收紧为 `member.notModified === true`；旧版严格 schema daemon 返回 HTTP 400 时清空已学习校验器并对所有并发 chunk 无条件重试一次；413 回退删除旧缓存键；`batchCatalogEnabled=false` 的清缓存移入 `useEffect`。
+6. 将真实文件系统批量 ETag 测试拆入独立 `session-list-etag.catalog.test.ts` 并补齐纯 groups-only 失效见证（3 条关键守卫均通过变异击杀：`includeGroups` orgStamp、通配符拒绝、降级 watcher 读穿）。
+
+合并 `origin/main`（`95cc58ece57`）后，隔离打包的真实 daemon（20 工作区 × 50 会话 + 真实 PR/artifact/goal/prompt-ledger sidecar，`includeGroups: true`）通过全部 8 项端到端检查：20 工作区热 304 中位 40.66 ms（613,136 B → 5,176 B）、单工作区 304 中位 3.67 ms、id/cwd 跨 selector 共享 304、通配符 `"*"` 拒绝、真实 `POST /workspaces/:ws/session-groups` 纯 groups-only 单工作区失效、4 类 sidecar 各自单工作区精准失效（每次其余 19/19 兄弟工作区保持 304）、表示隔离以及 304/200/404 混合批隔离。

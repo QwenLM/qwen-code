@@ -127,3 +127,16 @@ Build and full-repository typecheck passed. Focused suites passed 200 CLI/OpenAP
 The first CI run found that the new SDK serialization case grew an already oversized test file by 39 lines, beyond the 30-line net-growth buffer. The case moved to a 56-line `DaemonClient.catalog.test.ts` sibling without changing test counts. The guard's own evaluator then reported zero blocking findings and two non-blocking advisories for larger existing suites.
 
 CI also reproduced the inherited production ratchet overflow because it checks the PR head rather than the latest merge ref. Merging `origin/main` at `e7da6a4c0fb3ffdd9ea97057e3f1ebafe3850c3d` brought in the upstream reduction. The production files in this design had an empty diff across that merge, so the A/B above still describes the same production delta. After the merge, build and full-repository typecheck passed again, all 200/651/50 focused tests passed again, and the production ratchet passed 9/9.
+
+## Adversarial audit and real-daemon hardening (2026-12-11, main `95cc58ece57`)
+
+Open-ended and adversarial audit rounds identified and fixed six edge cases:
+
+1. Guarded `session-catalog.ts` with immediate `isCurrent()` checks after both session-list and group reads so drained/replaced generations never record partial (group-less) fast ETag entries.
+2. Hashed the selector-independent canonical member (excluding echoed request `workspace`) so addressing the same workspace by id or canonical cwd shares one validator and one fast-cache slot without thrashing, while keeping the 512 KiB wire-size check exact over `{ workspace, ...canonical, etag }`.
+3. Reused `checkFastSessionListNotModified`'s `orgStamp` on misses and ignored wildcard `"*"` in selector `etag` so `"*"` never emits a synthetic 304.
+4. Derived `LIST_SUMMARY_FIELDS` from an exhaustive `Record<keyof BridgeSessionSummary, true>` so any future public field forces a compile-time decision.
+5. Tightened Web Shell `notModified` checks to `member.notModified === true`, cleared cached validators and retried all chunks once unconditionally on HTTP 400 from older strict-schema daemons, deleted cached keys on 413 fallback, and moved cache clearing on `batchCatalogEnabled=false` into an effect.
+6. Moved real-filesystem batch ETag tests into a dedicated `session-list-etag.catalog.test.ts` with a pure groups-only invalidation witness (verified with mutation kills for `includeGroups` orgStamp, wildcard rejection, and degraded-watcher read-through).
+
+After merging `origin/main` (`95cc58ece57`), an isolated real bundled daemon (20 workspaces × 50 sessions + real PR/artifact/goal/prompt-ledger sidecars, `includeGroups: true`) passed all 8 end-to-end checks: warm 20-workspace 304 median 40.66 ms (613,136 B → 5,176 B), single-workspace 304 median 3.67 ms, cross-selector id/cwd 304 reuse, wildcard `"*"` rejection, pure `POST /workspaces/:ws/session-groups` groups-only single-workspace invalidation, individual PR/artifact/goal/prompt-ledger single-workspace invalidations (19/19 siblings kept 304 each time), representation isolation, and mixed 304/200/404 batch isolation.

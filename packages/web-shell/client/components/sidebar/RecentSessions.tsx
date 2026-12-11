@@ -117,6 +117,20 @@ function isBatchCatalogUnsupportedError(error: unknown): boolean {
   );
 }
 
+function isBatchCatalogBadRequestError(error: unknown): boolean {
+  return (
+    error !== null &&
+    typeof error === 'object' &&
+    (error as { status?: unknown }).status === 400
+  );
+}
+
+function isBatchMemberNotModified(
+  member: BatchCatalogMember,
+): member is DaemonSessionCatalogNotModified {
+  return 'notModified' in member && member.notModified === true;
+}
+
 function isBatchMemberTooLargeError(
   error: DaemonSessionCatalogError['error'] | undefined,
 ): boolean {
@@ -199,6 +213,7 @@ async function readBatchedWorkspacePages(
     );
   };
   let batchUnsupported = false;
+  let retriedBadRequest = false;
   const conditionalRetries = new Set<string>();
   const cacheKeyFor = (state: BatchWorkspaceState): string =>
     JSON.stringify([state.cwd, state.cursor ?? '', workspaceOptions]);
@@ -216,15 +231,18 @@ async function readBatchedWorkspacePages(
       chunks.push(active.slice(i, i + RECENT_CATALOG_BATCH_MAX_WORKSPACES));
     }
 
+    let badRequestInIteration = false;
     await Promise.all(
       chunks.map(async (chunk) => {
         if (isDisposed()) return;
         let members: BatchCatalogMember[];
+        let sentConditional = false;
         try {
           const result = await client.listSessionsCatalog(
             {
               workspaces: chunk.map((state) => {
                 const cached = pageCache.get(cacheKeyFor(state));
+                if (cached) sentConditional = true;
                 return {
                   workspace: state.cwd,
                   ...(state.cursor ? { cursor: state.cursor } : {}),
@@ -249,6 +267,18 @@ async function readBatchedWorkspacePages(
           if (isBatchCatalogUnsupportedError(error)) {
             batchUnsupported = true;
             onBatchUnsupported();
+            return;
+          }
+          // An older daemon's strict selector schema rejects additive `etag`
+          // with HTTP 400; clear learned validators and retry unconditionally
+          // once instead of pinning the list to permanent 400 failures.
+          if (
+            sentConditional &&
+            !retriedBadRequest &&
+            isBatchCatalogBadRequestError(error)
+          ) {
+            badRequestInIteration = true;
+            pageCache.clear();
             return;
           }
           for (const state of chunk) {
@@ -280,7 +310,7 @@ async function readBatchedWorkspacePages(
             state.done = true;
             continue;
           }
-          if ('notModified' in member) {
+          if (isBatchMemberNotModified(member)) {
             const cached = pageCache.get(cacheKey);
             if (cached?.etag === member.etag) {
               member = cached.page;
@@ -297,6 +327,7 @@ async function readBatchedWorkspacePages(
           }
           if ('error' in member) {
             if (isBatchMemberTooLargeError(member.error)) {
+              pageCache.delete(cacheKey);
               tooLargeStates.push(state);
             } else {
               state.failed = true;
@@ -343,6 +374,9 @@ async function readBatchedWorkspacePages(
         await rereadWorkspaces(tooLargeStates);
       }),
     );
+    if (badRequestInIteration) {
+      retriedBadRequest = true;
+    }
   }
 
   if (batchUnsupported) {
@@ -422,6 +456,12 @@ export function RecentSessions({
   const workspaceKey = JSON.stringify(
     workspaces.filter((ws) => ws.trusted).map((ws) => ws.cwd),
   );
+
+  useEffect(() => {
+    if (!batchCatalogEnabled) {
+      batchPageCacheRef.current.clear();
+    }
+  }, [batchCatalogEnabled]);
 
   useEffect(() => {
     batchPageCacheRef.current.clear();

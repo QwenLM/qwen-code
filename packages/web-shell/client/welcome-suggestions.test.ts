@@ -150,6 +150,56 @@ describe('welcome suggestion refresh', () => {
     },
   );
 
+  it('ignores a notModified catalog member instead of generating from an empty page', async () => {
+    const workspace = { id: 'ws-a', cwd: '/a' };
+    const restFetch = vi.fn<typeof fetch>(async (input) => {
+      const path = new URL(input instanceof Request ? input.url : input)
+        .pathname;
+      if (path === '/capabilities') {
+        return Response.json({
+          v: 1,
+          mode: 'acp',
+          features: [
+            'workspace_generation_options',
+            'session_last_user_prompt_sort',
+          ],
+          modelServices: [],
+          workspaces: [{ ...workspace, primary: true, trusted: true }],
+        });
+      }
+      if (path === '/sessions/catalog') {
+        return Response.json({
+          workspaces: [
+            {
+              workspace: workspace.id,
+              workspaceId: workspace.id,
+              cwd: workspace.cwd,
+              ok: true,
+              status: 304,
+              notModified: true,
+              etag: 'W/"sl-1"',
+            },
+          ],
+        });
+      }
+      throw new Error(`unexpected fetch ${path}`);
+    });
+    const getContext = vi.fn(async () => 'context');
+    await expect(
+      generateWelcomeSuggestions({
+        baseUrl: 'http://daemon.test',
+        restFetch,
+        workspace,
+        getContext,
+      }),
+    ).resolves.toBeUndefined();
+    expect(
+      restFetch.mock.calls.some(([input]) =>
+        String(input).includes('/workspace/generate'),
+      ),
+    ).toBe(false);
+  });
+
   it('keeps separate daemon caches and coalesces refreshes without session storage', async () => {
     vi.stubGlobal('sessionStorage', {
       getItem: () => {

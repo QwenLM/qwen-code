@@ -45,10 +45,10 @@ import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js'
 import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
 import {
   captureSessionListEtagBefore,
+  checkFastSessionListNotModified,
   computeSessionListBodyEtag,
   matchesIfNoneMatch,
   recordSessionListResponseEtag,
-  tryFastSessionListNotModified,
   type SessionListEtagContext,
 } from '../server/session-list-etag.js';
 
@@ -367,14 +367,21 @@ export function registerSessionCatalogRoutes(
                   options: { ...options, cursor },
                   signal: controller.signal,
                 };
-                if (selection.etag) {
-                  const etag = await tryFastSessionListNotModified(
-                    selection.etag,
-                    etagContext,
-                  );
-                  if (etag) return notModified(etag);
-                }
-                const capture = await captureSessionListEtagBefore(etagContext);
+                const conditionalEtag =
+                  selection.etag && selection.etag.trim() !== '*'
+                    ? selection.etag
+                    : undefined;
+                const fastCheck = conditionalEtag
+                  ? await checkFastSessionListNotModified(
+                      conditionalEtag,
+                      etagContext,
+                    )
+                  : {};
+                if (fastCheck.etag) return notModified(fastCheck.etag);
+                const capture = await captureSessionListEtagBefore(
+                  etagContext,
+                  fastCheck.orgStamp,
+                );
                 let observedLiveSessions:
                   | readonly BridgeSessionSummary[]
                   | undefined;
@@ -402,15 +409,19 @@ export function registerSessionCatalogRoutes(
                   },
                 );
                 controller.signal.throwIfAborted();
-                const groups =
-                  includeGroups && isCurrent()
-                    ? (page.groups ??
-                      (await createSessionOrganizationService(
-                        runtime.workspaceCwd,
-                      ).listGroups()))
-                    : undefined;
-                const result: CatalogMember = {
-                  workspace,
+                if (!isCurrent()) return unavailable();
+                const groups = includeGroups
+                  ? (page.groups ??
+                    (await createSessionOrganizationService(
+                      runtime.workspaceCwd,
+                    ).listGroups()))
+                  : undefined;
+                controller.signal.throwIfAborted();
+                if (!isCurrent()) return unavailable();
+                // Hash the selector-independent canonical member so requests
+                // addressing the same workspace by id or cwd share one ETag and
+                // one fast-cache slot without thrashing each other.
+                const canonical = {
                   workspaceId: runtime.workspaceId,
                   cwd: runtime.workspaceCwd,
                   ...page,
@@ -420,12 +431,13 @@ export function registerSessionCatalogRoutes(
                     workspaceCwd: runtime.workspaceCwd,
                   })),
                 };
-                const bodyJson = JSON.stringify(result);
-                const etag = computeSessionListBodyEtag(bodyJson);
-                // The validator hashes the representation without its own
-                // field, but the wire-size cap includes that appended field.
+                const canonicalJson = JSON.stringify(canonical);
+                const etag = computeSessionListBodyEtag(canonicalJson);
                 const fullBodyBytes =
-                  Buffer.byteLength(bodyJson) +
+                  Buffer.byteLength(canonicalJson) +
+                  Buffer.byteLength(
+                    `"workspace":${JSON.stringify(workspace)},`,
+                  ) +
                   Buffer.byteLength(`,"etag":${JSON.stringify(etag)}`);
                 if (fullBodyBytes > MAX_MEMBER_BYTES) {
                   return failedBatchMember(
@@ -445,12 +457,12 @@ export function registerSessionCatalogRoutes(
                   observedCatalogVersions,
                 );
                 if (
-                  selection.etag &&
-                  matchesIfNoneMatch(selection.etag, etag)
+                  conditionalEtag &&
+                  matchesIfNoneMatch(conditionalEtag, etag)
                 ) {
                   return notModified(etag);
                 }
-                return { ...result, etag };
+                return { workspace, ...canonical, etag };
               }),
           );
         const result = await (runtime.trusted

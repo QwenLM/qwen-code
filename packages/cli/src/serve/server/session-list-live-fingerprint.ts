@@ -13,44 +13,50 @@ import type {
 } from '../acp-session-bridge.js';
 import { isBridgeSessionRetirementFenced } from './session-list.js';
 
-const LIST_SUMMARY_FIELDS: ReadonlyArray<keyof BridgeSessionSummary> = [
-  'sessionId',
-  'workspaceCwd',
-  'createdAt',
-  'updatedAt',
-  'lastUserPromptAt',
-  'recencyAt',
-  'displayName',
-  'titleSource',
-  'parentSessionId',
-  'sourceType',
-  'sourceId',
-  'clientCount',
-  'hasActivePrompt',
-  'pendingPromptCount',
-  'activeWorkState',
-  'backgroundTurn',
-  'hasRunningBackgroundTasks',
-  'isWaitingForPermission',
-  'isWaitingForUserQuestion',
-  'pendingInteractionCount',
-  'hasTurnError',
-  'needsContinuation',
-  'turnError',
-  'pendingInteractions',
-  'isArchived',
-  'isPinned',
-  'pinnedAt',
-  'groupId',
-  'color',
-  'worktree',
-  'branch',
-  'baseCommit',
-  'prs',
-  'artifactCount',
-  'artifactCountPending',
-  'goal',
-];
+// Exhaustive over BridgeSessionSummary so adding a new public list field forces
+// an explicit decision here instead of silently producing stale 304 responses.
+const LIST_SUMMARY_FIELD_SET: Record<keyof BridgeSessionSummary, true> = {
+  sessionId: true,
+  workspaceCwd: true,
+  createdAt: true,
+  updatedAt: true,
+  lastUserPromptAt: true,
+  recencyAt: true,
+  displayName: true,
+  titleSource: true,
+  parentSessionId: true,
+  sourceType: true,
+  sourceId: true,
+  clientCount: true,
+  hasActivePrompt: true,
+  pendingPromptCount: true,
+  activeWorkState: true,
+  backgroundTurn: true,
+  hasRunningBackgroundTasks: true,
+  isWaitingForPermission: true,
+  isWaitingForUserQuestion: true,
+  pendingInteractionCount: true,
+  hasTurnError: true,
+  needsContinuation: true,
+  turnError: true,
+  pendingInteractions: true,
+  isArchived: true,
+  isPinned: true,
+  pinnedAt: true,
+  groupId: true,
+  color: true,
+  worktree: true,
+  branch: true,
+  baseCommit: true,
+  prs: true,
+  artifactCount: true,
+  artifactCountPending: true,
+  goal: true,
+};
+
+const LIST_SUMMARY_FIELDS = Object.keys(LIST_SUMMARY_FIELD_SET) as Array<
+  keyof BridgeSessionSummary
+>;
 
 function projectListSummary(summary: BridgeSessionSummary): unknown {
   return Object.fromEntries(

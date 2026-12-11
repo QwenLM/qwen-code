@@ -652,6 +652,106 @@ describe('recent sessions', () => {
     ]);
   });
 
+  it('clears cached validators and retries every chunk unconditionally on HTTP 400 from an older daemon', async () => {
+    vi.useFakeTimers();
+    const manyWorkspaces: DaemonWorkspaceCapability[] = Array.from(
+      { length: 22 },
+      (_, i) => ({
+        id: `ws-${i}`,
+        cwd: `/ws-${i}`,
+        primary: i === 0,
+        trusted: true,
+      }),
+    );
+    let rejectConditional = false;
+    listSessionsCatalog.mockImplementation(
+      async (req: {
+        workspaces: Array<{ workspace: string; etag?: string }>;
+      }) => {
+        if (rejectConditional && req.workspaces.some((entry) => entry.etag)) {
+          throw Object.assign(new Error('Invalid selector'), { status: 400 });
+        }
+        return {
+          v: 1,
+          workspaces: req.workspaces.map((entry) => {
+            const index = Number(entry.workspace.slice('/ws-'.length));
+            return {
+              workspace: entry.workspace,
+              cwd: entry.workspace,
+              ...(rejectConditional ? {} : { etag: `W/"etag-${index}"` }),
+              sessions: [
+                session(
+                  `s-${index}`,
+                  `2026-11-${String(index + 1).padStart(2, '0')}T10:00:00Z`,
+                ),
+              ],
+            };
+          }),
+        };
+      },
+    );
+
+    await render(
+      undefined,
+      false,
+      undefined,
+      undefined,
+      { workspaces: manyWorkspaces, includeStandalone: false },
+      { batchCatalogEnabled: true },
+    );
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+
+    rejectConditional = true;
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+
+    // Both chunks initially sent learned validators, got 400, cleared the
+    // cache, and retried unconditionally in the next iteration.
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(6);
+    expect(
+      listSessionsCatalog.mock.calls[4]![0].workspaces.every(
+        (entry: { etag?: string }) => entry.etag === undefined,
+      ),
+    ).toBe(true);
+    expect(
+      listSessionsCatalog.mock.calls[5]![0].workspaces.every(
+        (entry: { etag?: string }) => entry.etag === undefined,
+      ),
+    ).toBe(true);
+    expect(buttons()[0]?.title).toBe('s-21 · ws-21');
+    expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
+  });
+
+  it('treats malformed notModified: false members as normal pages instead of conditional hits', async () => {
+    listSessionsCatalog.mockResolvedValueOnce({
+      v: 1,
+      workspaces: [
+        {
+          workspace: '/project',
+          workspaceId: 'p',
+          cwd: '/project',
+          notModified: false,
+          sessions: [session('p1', '2026-10-20T10:00:00Z')],
+        },
+        {
+          workspace: '/other',
+          workspaceId: 'other',
+          cwd: '/other',
+          sessions: [session('o1', '2026-10-20T11:00:00Z')],
+        },
+      ],
+    });
+
+    await render(undefined, false, undefined, undefined, undefined, {
+      batchCatalogEnabled: true,
+    });
+
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(1);
+    expect(buttons().map((button) => button.title)).toEqual([
+      'o1 · other',
+      'p1 · project',
+    ]);
+  });
+
   it('chunks POST /sessions/catalog requests to at most 20 workspaces per call and merges the tail chunk', async () => {
     const manyWorkspaces: DaemonWorkspaceCapability[] = Array.from(
       { length: 25 },

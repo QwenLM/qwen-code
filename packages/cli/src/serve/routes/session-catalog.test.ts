@@ -22,7 +22,7 @@ import {
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { MAX_MEMBER_BYTES } from '../workspace-route-runtime.js';
-import { computeSessionListBodyEtag } from '../server/session-list-etag.js';
+import * as sessionListEtagModule from '../server/session-list-etag.js';
 import {
   InvalidCursorError,
   listWorkspaceSessionsForResponse,
@@ -428,6 +428,10 @@ describe('POST /sessions/catalog', () => {
             return { groups: [], colorOptions: [] };
           });
 
+          const recordEtagSpy = vi.spyOn(
+            sessionListEtagModule,
+            'recordSessionListResponseEtag',
+          );
           const res = await request(h.app)
             .post('/sessions/catalog')
             .send({
@@ -449,6 +453,7 @@ describe('POST /sessions/catalog', () => {
           expect(mocks.groups).toHaveBeenCalledTimes(
             phase === 'groups' ? 1 : 0,
           );
+          expect(recordEtagSpy).not.toHaveBeenCalled();
         },
       );
     },
@@ -596,15 +601,19 @@ describe('POST /sessions/catalog', () => {
       hasActivePrompt: false,
     };
     const fullSize = (padding: number): number => {
-      const member = {
-        workspace: runtime.workspaceCwd,
+      const canonical = {
         workspaceId: runtime.workspaceId,
         cwd: runtime.workspaceCwd,
         sessions: [{ ...baseSession, displayName: 'x'.repeat(padding) }],
       };
-      const etag = computeSessionListBodyEtag(JSON.stringify(member));
+      const canonicalJson = JSON.stringify(canonical);
+      const etag =
+        sessionListEtagModule.computeSessionListBodyEtag(canonicalJson);
       return (
-        Buffer.byteLength(JSON.stringify(member)) +
+        Buffer.byteLength(canonicalJson) +
+        Buffer.byteLength(
+          `"workspace":${JSON.stringify(runtime.workspaceCwd)},`,
+        ) +
         Buffer.byteLength(`,"etag":${JSON.stringify(etag)}`)
       );
     };
@@ -618,6 +627,9 @@ describe('POST /sessions/catalog', () => {
       .send({ workspaces: 'all' });
     expect(exact.body.workspaces[0].etag).toEqual(expect.any(String));
     expect(exact.body.workspaces[0].error).toBeUndefined();
+    expect(Buffer.byteLength(JSON.stringify(exact.body.workspaces[0]))).toBe(
+      MAX_MEMBER_BYTES,
+    );
 
     list.mockResolvedValueOnce({
       sessions: [{ ...baseSession, displayName: 'x'.repeat(exactPadding + 1) }],
@@ -629,6 +641,26 @@ describe('POST /sessions/catalog', () => {
       status: 413,
       code: 'catalog_response_too_large',
     });
+  });
+
+  it('ignores wildcard "*" etag selectors instead of emitting synthetic 304s', async () => {
+    const h = setup(1);
+    const runtime = h.runtimes[0]!;
+    list.mockResolvedValueOnce({ sessions: [] });
+    const res = await request(h.app)
+      .post('/sessions/catalog')
+      .send({
+        workspaces: [{ workspace: runtime.workspaceId, etag: '*' }],
+      });
+    expect(res.status).toBe(200);
+    expect(res.body.workspaces[0]).toMatchObject({
+      workspace: runtime.workspaceId,
+      workspaceId: runtime.workspaceId,
+      cwd: runtime.workspaceCwd,
+      sessions: [],
+      etag: expect.any(String),
+    });
+    expect(res.body.workspaces[0].notModified).toBeUndefined();
   });
 
   it('limits simultaneous reads to four and keeps request ordering', async () => {
