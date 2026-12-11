@@ -148,4 +148,39 @@ describe('parseGhPrCommentActivity latestOpinionatedReviews approvers', () => {
     });
     expect(parseGhPrCommentActivity(omittedRaw).approvedBy).toBeUndefined();
   });
+
+  it('cleans logins with the same activity sanitizer the watch persists through', () => {
+    const raw = envelope({
+      comments: { nodes: [] },
+      reviews: { nodes: [] },
+      reviewThreads: { pageInfo: { hasPreviousPage: false }, nodes: [] },
+      latestOpinionatedReviews: {
+        nodes: [
+          {
+            state: 'APPROVED',
+            submittedAt: '2026-12-11T01:00:00Z',
+            author: { login: 'ali\u202ece' },
+          },
+          {
+            state: 'APPROVED',
+            submittedAt: '2026-12-11T01:00:00Z',
+            author: { login: 'bo\u200bb' },
+          },
+          {
+            state: 'APPROVED',
+            submittedAt: '2026-12-11T00:30:00Z',
+            author: { login: `x${'\u{1F600}'.repeat(60)}` },
+          },
+        ],
+      },
+    });
+
+    // Bidi overrides and zero-width marks are stripped, not rejected, and the
+    // 100-unit bound cuts at a code point instead of leaving a lone surrogate.
+    expect(parseGhPrCommentActivity(raw).approvedBy).toEqual([
+      'alice',
+      'bob',
+      `x${'\u{1F600}'.repeat(49)}`,
+    ]);
+  });
 });

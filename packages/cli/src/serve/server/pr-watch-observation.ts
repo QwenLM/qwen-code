@@ -8,6 +8,7 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
   fetchGitHubPullRequestView,
+  sanitizeBoundedText,
   type fetchGitHubPullRequestCommentActivity,
   type FetchGitHubPullRequestViewResult,
   type GitHubPullRequestView,
@@ -387,35 +388,6 @@ export function detectPrTransitions(
     })),
   ].slice(-PR_WATCH_PENDING_CAP);
 
-  const sanitizeBoundedText = (raw: string, maxLength: number): string => {
-    const joined = Array.from(raw)
-      .filter((ch) => {
-        const code = ch.codePointAt(0) ?? 0;
-        // C0/C1 control characters, plus the bidi overrides, isolates and
-        // zero-width marks that could reorder or hide a rendered tooltip.
-        if (code <= 31 || (code >= 127 && code <= 159)) return false;
-        if (code >= 0x200b && code <= 0x200f) return false;
-        if (code >= 0x202a && code <= 0x202e) return false;
-        if (code >= 0x2066 && code <= 0x2069) return false;
-        return code !== 0xfeff;
-      })
-      .join('')
-      .trim();
-    // The bound counts UTF-16 units (that is what the sidecar validator
-    // measures), but cutting at a unit offset can split an astral character
-    // and persist a lone surrogate. Stop at the last whole code point that
-    // still fits.
-    let units = 0;
-    let end = 0;
-    for (const ch of joined) {
-      if (units + ch.length > maxLength) {
-        break;
-      }
-      units += ch.length;
-      end += ch.length;
-    }
-    return joined.slice(0, end);
-  };
   const sanitizeCheckNames = (names: readonly string[]): string[] => {
     const out: string[] = [];
     for (const raw of names) {
@@ -496,8 +468,11 @@ export function detectPrTransitions(
     : previous?.approvedBy !== undefined
       ? sanitizeApproverLogins(previous.approvedBy)
       : undefined;
+  // An observed-empty list persists as `[]`, so a later projection can tell
+  // "nobody approved" from "never learned": only the latter may keep an older
+  // snapshot's approvers.
   const persistedApprovedBy =
-    cleanApprovedBy !== undefined && cleanApprovedBy.length > 0
+    cleanApprovedBy !== undefined
       ? cleanApprovedBy.slice(0, SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT)
       : undefined;
   const rawApprovedTotal =

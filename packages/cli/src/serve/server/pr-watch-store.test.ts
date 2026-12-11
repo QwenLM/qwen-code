@@ -863,6 +863,11 @@ describe('pr-watch-store', () => {
     });
     expect(parsePrWatchState(valid)).toEqual(valid);
 
+    // `[]` is the persisted "nobody approved": it must survive the
+    // round-trip as an empty list instead of being dropped.
+    const observedEmpty = minimalState({ approvedBy: [] });
+    expect(parsePrWatchState(observedEmpty)).toEqual(observedEmpty);
+
     expect(
       parsePrWatchState(
         minimalState({

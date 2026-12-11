@@ -268,6 +268,9 @@ export function describePrAttention(
     detailLines.push(readyLabel);
     items.push({ kind: 'ready_to_merge', tone: 'success', label: readyLabel });
   }
+  // `approvedBy` is already gated on the decision by `derivePrAttention`:
+  // names alone open this row for a partial approval (`review_required`),
+  // never next to `changes_requested`.
   if (
     attention.reviewDecision === 'approved' ||
     attention.approvedBy.length > 0

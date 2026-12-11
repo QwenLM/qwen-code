@@ -1934,6 +1934,40 @@ function hasControlChar(value: string): boolean {
   });
 }
 
+/**
+ * Render-safe bounded text for persisted PR activity: strips the characters
+ * that could reorder or hide what a UI renders, trims, and cuts at
+ * `maxLength` UTF-16 units (what the sidecar validators measure) without
+ * splitting a code point.
+ */
+export function sanitizeBoundedText(raw: string, maxLength: number): string {
+  const joined = Array.from(raw)
+    .filter((ch) => {
+      const code = ch.codePointAt(0) ?? 0;
+      // C0/C1 control characters, plus the bidi overrides, isolates and
+      // zero-width marks that could reorder or hide a rendered tooltip.
+      if (code <= 31 || (code >= 127 && code <= 159)) return false;
+      if (code >= 0x200b && code <= 0x200f) return false;
+      if (code >= 0x202a && code <= 0x202e) return false;
+      if (code >= 0x2066 && code <= 0x2069) return false;
+      return code !== 0xfeff;
+    })
+    .join('')
+    .trim();
+  // Cutting at a unit offset can split an astral character and persist a
+  // lone surrogate. Stop at the last whole code point that still fits.
+  let units = 0;
+  let end = 0;
+  for (const ch of joined) {
+    if (units + ch.length > maxLength) {
+      break;
+    }
+    units += ch.length;
+    end += ch.length;
+  }
+  return joined.slice(0, end);
+}
+
 function commentCandidate(
   value: unknown,
   createdAtField: 'createdAt' | 'submittedAt' = 'createdAt',
@@ -2100,11 +2134,10 @@ export function parseGhPrCommentActivity(
         if (typeof rawLogin !== 'string' || hasControlChar(rawLogin)) {
           continue;
         }
-        const trimmedLogin = rawLogin.trim();
-        if (trimmedLogin.length === 0) {
+        const login = sanitizeBoundedText(rawLogin, 100);
+        if (login.length === 0) {
           continue;
         }
-        const login = trimmedLogin.slice(0, 100);
         const loginKey = login.toLowerCase();
         const rawSubmittedAt = reviewRecord['submittedAt'];
         const parsedMs =

@@ -77,6 +77,11 @@ export interface PrWatchState {
   pendingChecks?: string[];
   pendingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecision;
+  /**
+   * Undefined means this snapshot never learned approvers (the comment query
+   * did not run, failed, or pre-dates the field); `[]` means a comment read
+   * observed no active approval and clears stored approvers.
+   */
   approvedBy?: string[];
   approvedByTotal?: number;
   mergeable?: 'mergeable' | 'conflicting';

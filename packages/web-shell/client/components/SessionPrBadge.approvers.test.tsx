@@ -161,6 +161,39 @@ describe('SessionPrBadge approver login display', () => {
     expect(container.querySelector('[data-pr-signal="approved"]')).toBeNull();
   });
 
+  it('renders no approved row for a changes_requested PR that still carries approver logins', () => {
+    const blockedPr = makePr({
+      observedAt: '2026-12-11T02:41:50Z',
+      commentsObservedAt: '2026-12-11T02:41:50Z',
+      reviewDecision: 'changes_requested',
+      approvedBy: ['alice'],
+      approvedByTotal: 2,
+    });
+    const attention = derivePrAttention('s-5', blockedPr);
+    const described = describePrAttention(attention, getTranslator('en'));
+
+    expect(described.items.map((item) => item.kind)).toEqual([
+      'changes_requested',
+    ]);
+    expect(described.ariaLabels).toEqual(['Changes requested']);
+    expect(
+      described.detailLines.filter((line) => /approved|@alice/i.test(line)),
+    ).toEqual([]);
+
+    const { container, root } = mountRoot();
+    act(() => {
+      root.render(
+        <I18nProvider language="en">
+          <SessionPrBadge prs={[blockedPr]} sessionId="s-5" />
+        </I18nProvider>,
+      );
+    });
+    expect(container.querySelector('[data-pr-signal="approved"]')).toBeNull();
+    expect(container.textContent).not.toContain('@alice');
+    const badgeLink = container.querySelector('a[data-web-shell-pr-badge]');
+    expect(badgeLink?.getAttribute('aria-label')).not.toContain('Approved');
+  });
+
   it('keeps legacy approved snapshots without approvedBy rendering plain Approved with no empty subline', () => {
     const legacyPr = makePr({
       observedAt: '2026-12-11T02:41:50Z',

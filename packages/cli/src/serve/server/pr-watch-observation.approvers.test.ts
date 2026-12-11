@@ -118,8 +118,26 @@ describe('pr-watch-observation approvedBy persistence', () => {
       T2,
       new Set(),
     );
-    expect(cleared.state.approvedBy).toBeUndefined();
+    // `[]` is the persisted "nobody approved": a projection must be able to
+    // tell it from "never learned", which keeps an older snapshot's approvers.
+    expect(cleared.state.approvedBy).toEqual([]);
     expect(cleared.state.approvedByTotal).toBeUndefined();
+
+    // A later unobserved read carries the known-empty list instead of
+    // dropping back to "never learned".
+    const carriedEmpty = detectPrTransitions(
+      IDENTITY,
+      cleared.state,
+      baseObservation({
+        latestComment: undefined,
+        unresolvedReviewThreads: undefined,
+        approvedBy: undefined,
+      }),
+      T2,
+      new Set(),
+    );
+    expect(carriedEmpty.state.approvedBy).toEqual([]);
+    expect(carriedEmpty.state.approvedByTotal).toBeUndefined();
   });
 
   it('forwards approvedBy from viewCommentActivity into persisted watch state', async () => {

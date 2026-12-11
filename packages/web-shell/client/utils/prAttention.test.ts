@@ -1522,4 +1522,25 @@ describe('prAttention', () => {
     expect(merged.approvedBy).toEqual([]);
     expect(merged.approvedByCount).toBe(0);
   });
+
+  it('drops approver logins that outlived their approval: changes_requested or a missing decision clears them', () => {
+    // Only a later comment read replaces the list, so it can still name a
+    // reviewer whose approval GitHub's decision no longer counts.
+    const activity = {
+      observedAt: '2026-12-11T02:41:50Z',
+      commentsObservedAt: '2026-12-11T02:41:50Z',
+      approvedBy: ['yiliang114'],
+      approvedByTotal: 2,
+    };
+    const changesRequested = derivePrAttention(
+      's-approvers',
+      pr({ activity: { ...activity, reviewDecision: 'changes_requested' } }),
+    );
+    expect(changesRequested.approvedBy).toEqual([]);
+    expect(changesRequested.approvedByCount).toBe(0);
+
+    const undecided = derivePrAttention('s-approvers', pr({ activity }));
+    expect(undecided.approvedBy).toEqual([]);
+    expect(undecided.approvedByCount).toBe(0);
+  });
 });

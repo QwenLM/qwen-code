@@ -613,11 +613,19 @@ export function derivePrAttention(
     activity.pendingChecksTotal ?? 0,
     pendingChecks.length,
   );
-  const approvedBy = activity.approvedBy ?? [];
-  const approvedByCount = Math.max(
-    activity.approvedByTotal ?? 0,
-    approvedBy.length,
-  );
+  // The approver list is only replaced by a later comment read, so it can
+  // outlive the approval it describes. GitHub's own decision — the part a
+  // newer changes-requested review or `dismiss_stale_reviews` does change —
+  // decides whether the names still hold.
+  const approvedBy =
+    activity.reviewDecision === 'approved' ||
+    activity.reviewDecision === 'review_required'
+      ? (activity.approvedBy ?? [])
+      : [];
+  const approvedByCount =
+    approvedBy.length > 0
+      ? Math.max(activity.approvedByTotal ?? 0, approvedBy.length)
+      : 0;
   const commentsStale = !isCommentActivityFresh(activity);
   // Require a fresh comment/thread observation before assuming zero unresolved
   // inline review threads (never-observed or failed-read snapshots stay

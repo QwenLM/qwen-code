@@ -516,6 +516,10 @@ interface WatchBindingProjection {
  * view failed is not re-observed on the switch tick), and publishing it would
  * regress `activity.observedAt`, the latest comment and the head — which the
  * badge then reads as an unacknowledgeable remote update.
+ *
+ * `previousActivity` is the sidecar's own snapshot: a snapshot that never
+ * learned the approvers keeps theirs. With `preserveUnobservedComments` the
+ * comment-derived fields this refresh did not observe are kept as well.
  */
 async function watchProjectionForBinding(
   url: string,
@@ -541,6 +545,23 @@ async function watchProjectionForBinding(
         }
       }
       const activity = activityFromWatchState(read.state);
+      if (activity && previousActivity) {
+        // Approvers ride the comment query. A snapshot that never learned
+        // them (a fresh watch directory, comment reads failing since, or a
+        // file written before the field existed) must not erase what the
+        // sidecar last stored; one that observed none carries `[]`.
+        if (activity.approvedBy === undefined) {
+          if (previousActivity.approvedBy !== undefined) {
+            activity.approvedBy = [...previousActivity.approvedBy];
+          }
+          if (
+            activity.approvedByTotal === undefined &&
+            previousActivity.approvedByTotal !== undefined
+          ) {
+            activity.approvedByTotal = previousActivity.approvedByTotal;
+          }
+        }
+      }
       if (activity && previousActivity && preserveUnobservedComments) {
         if (activity.commentsObservedAt === undefined) {
           activity.commentsObservedAt = previousActivity.commentsObservedAt;
@@ -555,17 +576,6 @@ async function watchProjectionForBinding(
         if (activity.unresolvedReviewThreadsTruncated === undefined) {
           activity.unresolvedReviewThreadsTruncated =
             previousActivity.unresolvedReviewThreadsTruncated;
-        }
-        if (activity.approvedBy === undefined) {
-          if (previousActivity.approvedBy !== undefined) {
-            activity.approvedBy = [...previousActivity.approvedBy];
-          }
-          if (
-            activity.approvedByTotal === undefined &&
-            previousActivity.approvedByTotal !== undefined
-          ) {
-            activity.approvedByTotal = previousActivity.approvedByTotal;
-          }
         }
       }
       return {
@@ -747,8 +757,11 @@ export async function refreshWorkspaceSessionPrStates(
        * closing-issues lookup, so its converge branch retires the entry anyway.
        */
       issuesDropped?: boolean;
-      /** The sidecar's own snapshot time, so a watch projection never regresses it. */
-      activity?: { observedAt: string };
+      /**
+       * The sidecar's own snapshot: a watch projection never regresses its
+       * time, and keeps the approvers the snapshot never learned.
+       */
+      activity?: SessionPrActivity;
     }>;
   }> = [];
   let scanned = 0;
@@ -806,9 +819,7 @@ export async function refreshWorkspaceSessionPrStates(
           // Read from the entry, not from this read's drop list: the marker is
           // persisted, so it survives a sibling entry's whole-list write.
           ...(issuesDropped ? { issuesDropped: true } : {}),
-          ...(activity?.observedAt
-            ? { activity: { observedAt: activity.observedAt } }
-            : {}),
+          ...(activity ? { activity } : {}),
         }));
       if (pending.length > 0 || issueEntries.length > 0) {
         const urls = new Map<number, string[]>();
@@ -1330,6 +1341,7 @@ export async function refreshWorkspaceSessionPrStates(
               entry.url,
               options.prWatch,
               entry.activity?.observedAt,
+              entry.activity,
             )
           : undefined;
         const resolvedState = fetched.state ?? watchProjection?.state;
@@ -1393,6 +1405,7 @@ export async function refreshWorkspaceSessionPrStates(
           entry.url,
           options.prWatch,
           entry.activity?.observedAt,
+          entry.activity,
         );
         if (
           watchProjection &&
