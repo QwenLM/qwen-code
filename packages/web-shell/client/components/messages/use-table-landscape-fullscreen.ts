@@ -363,7 +363,12 @@ export function useTableLandscapeFullscreen(isFullscreen: boolean): {
           // The CSS landscape stage handles landscape presentation seamlessly.
         });
     } catch {
-      // Ignore synchronous throws on unsupported environments.
+      // A synchronous throw leaves no pending promise for this generation, so
+      // release the token here too — otherwise an earlier still-pending lock
+      // would see a live owner and skip its unlock.
+      if (wantedLockGenRef.current === generation) {
+        wantedLockGenRef.current = 0;
+      }
     }
 
     return () => {

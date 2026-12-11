@@ -343,6 +343,39 @@ describe('useTableLandscapeFullscreen', () => {
     expect(unlock).toHaveBeenCalledTimes(1);
   });
 
+  it('releases the lock token when a re-entered lock throws synchronously', async () => {
+    let resolveFirst!: () => void;
+    let call = 0;
+    const lock = vi.fn(() => {
+      call += 1;
+      if (call === 1) {
+        return new Promise<void>((resolve) => {
+          resolveFirst = resolve;
+        });
+      }
+      throw new DOMException('Synchronous refusal', 'NotSupportedError');
+    });
+    const unlock = vi.fn();
+    Object.defineProperty(screen, 'orientation', {
+      configurable: true,
+      value: { lock, unlock },
+    });
+    setViewport(390, 844, true);
+
+    const hook = mountHook(true);
+    hook.rerender(false);
+    hook.rerender(true);
+    expect(lock).toHaveBeenCalledTimes(2);
+
+    // The synchronous throw leaves no pending promise for the second session,
+    // so the first session's late resolve must still unlock.
+    await act(async () => {
+      resolveFirst();
+      await Promise.resolve();
+    });
+    expect(unlock).toHaveBeenCalledTimes(1);
+  });
+
   it('unlocks a late-resolving lock if a newer re-entered lock rejects first', async () => {
     let resolveFirst!: () => void;
     let rejectSecond!: (err: unknown) => void;

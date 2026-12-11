@@ -37,11 +37,11 @@ export function resolveFullscreenTriggerPointer(event: {
 export function isWithinSuppressedPointer(
   suppressed: TablePointerPoint | null | undefined,
   point: TablePointerPoint,
-  tolerancePx = TABLE_POINTER_SUPPRESSION_TOLERANCE_PX,
 ): boolean {
   if (!suppressed) return false;
   return (
-    Math.abs(point.x - suppressed.x) <= tolerancePx &&
-    Math.abs(point.y - suppressed.y) <= tolerancePx
+    Math.abs(point.x - suppressed.x) <=
+      TABLE_POINTER_SUPPRESSION_TOLERANCE_PX &&
+    Math.abs(point.y - suppressed.y) <= TABLE_POINTER_SUPPRESSION_TOLERANCE_PX
   );
 }
