@@ -974,6 +974,8 @@ describe('SessionPrBadge', () => {
       isMergeBlocked: false,
       unresolvedReviewThreadsCount: 0,
       unresolvedReviewThreadsTruncated: false,
+      approvedByCount: 0,
+      approvedBy: [],
       hasNewComment: false,
       hasRemoteUpdate: false,
       commentsStale: false,
