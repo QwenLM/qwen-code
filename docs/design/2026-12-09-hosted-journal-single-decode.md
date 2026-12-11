@@ -144,7 +144,7 @@ Decoded lines are created inside `readJournal` and stay local to it until the sc
 
 - Locally, `journal.read()` on the bundled code fell by about 35% (§9).
 - In the cloud, by the shares in §1.2, removing the repeated rows saves about 0.09 s per cold open. Main-thread CPU per cold open would fall from 0.303 s to about 0.213 s, about 4.7 cold opens/s on one thread. #19821, which the profiled build did not include, removes the wrapper cost from the single remaining pass, about 0.018 s more, for about 0.195 s and 5.1/s.
-- The 4/s step needs less than 0.25 s per cold open just to keep up. The cloud retest decides.
+- The 4/s step needs less than 0.25 s per cold open just to keep up. The cloud retest measured 0.199 s (§9).
 - The earlier projection here scaled local savings to the cloud in proportion, and the retest showed that does not hold. #19729 cut local restore CPU by about a third, but main-thread CPU per cold open only fell from 0.336 to 0.310 s, because local runs did not apply `keepNames`.
 
 ## 6. Behavior changes and risks
@@ -174,7 +174,7 @@ The main risk is dropping one of the checks in §2 while moving code. §9 tests 
 
 ## 7. Alternatives considered
 
-- **Decode on a worker thread.** This moves the work instead of removing it. Sending the events back to the main thread costs a structured clone of about the same size. It also adds worker lifecycle and failure handling. Revisit only if a single decode still saturates the main thread.
+- **Decode on a worker thread.** Not pursued. This moves the work instead of removing it, and it adds worker lifecycle and failure handling. An earlier version of this section said that sending the events back costs a structured clone of about the same size as decoding. A later measurement on the §1.1 fixture showed otherwise. Serializing the decoded scan in a worker took about 1.0 ms, and deserializing it on the main thread took about 1.2 ms, against 52 ms for `journal.read()` in the same run. The decoded result, about 0.66 MB, is much smaller than the transaction pages it comes from, so most of `readJournal` would leave the main thread. After this change, the main thread ran at 0.84 vCPU P95 at 4/s and saturated only at 5/s (§9), so #19732 closed without a worker. [Evaluation](https://github.com/QwenLM/qwen-code/issues/19732#issuecomment-7608363390)
 - **Trust the Java Store and skip Harness validation.** The record SHA-256 only proves that the bytes match what the Store sent, not that they are valid. Moving the authority across a process boundary is rejected.
 - **Merge `describeTransaction` and the scan into one pass.** The per-transaction check runs as pages arrive, so a bad page fails early and the revision anchors are recorded. Merging is a larger change, and this saving does not need it.
 - **Cache validated transactions across opens by record digest.** Cold opens mostly restore different Sessions, so the cache would rarely hit, and it would cost memory and invalidation logic.
@@ -210,7 +210,7 @@ Implemented with this document.
   | `keepNames` on, as shipped | 75.2–80.0 ms | 50.2–51.0 ms |
   | `keepNames` off            | 75.2–79.3 ms | 48.8–49.3 ms |
 
-- **Cloud:** pending. The dual-host cold-open sweep from #19732, with the same layout and fixture, and with each step on Sessions not used in earlier steps.
+- **Cloud:** at `ba2942d2881`, which includes this change, the dual-host cold-open sweep from #19732 passed both 4/s and 5/s with the same layout and fixture. Main-thread CPU per cold open at 4/s fell from 0.260 s at `fd0b98e44f2` to 0.199 s, against the 0.195 s projected in §5. The oldest claim waited at most 0.21 s at 4/s and 2.23 s at 5/s. Stacks containing `readJournal` fell from 68.5% to 56.4% of weighted non-idle main-thread time. The build also contains #19901 and #19902, so not all of the drop in claim wait comes from this change. [Retest](https://github.com/QwenLM/qwen-code/issues/19732#issuecomment-7608100774)
 
 ## 10. Acceptance criteria
 
@@ -219,7 +219,7 @@ Acceptance criteria:
 - On the local fixture, `journal.read()` median CPU falls by at least 25% against the merge base. Met: about 35% on the shipped build (§9).
 - No refusal changes except §6.1, which a test pins.
 - The managed-runtime unit tests and the Hosted integration tests pass.
-- The capacity target stays in #19732: the 4 cold Turns/s step passes over 180 s, with the oldest claim waiting at most 30 s.
+- The capacity target stays in #19732: the 4 cold Turns/s step passes over 180 s, with the oldest claim waiting at most 30 s. Met at `ba2942d2881` (§9).
 
 Resolved question:
 
