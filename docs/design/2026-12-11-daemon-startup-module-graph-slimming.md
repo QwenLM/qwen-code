@@ -282,18 +282,30 @@ bundle`: static closure bytes and chunk counts from the esbuild metafile;
 
 ## Measured results
 
-Both arms built with `npm run build && npm run bundle` from the same merge base
-(`f6db90d2ba0`). Static closures come from each arm's esbuild metafile. Latency
-is the median of five interleaved rounds on one host, each sample in a fresh
-process; the end-to-end rows run the real bundled CLI under a temporary `HOME`.
+The A/B below was measured with both arms built by `npm run build && npm run
+bundle` at merge base `f6db90d2ba0`. Static closures come from each arm's esbuild
+metafile. Latency is the median of five interleaved rounds on one host, each
+sample in a fresh process; the end-to-end rows run the real bundled CLI under a
+temporary `HOME`.
 
-Static closures:
+Static closures at that measurement point:
 
 | Entry chunk      | Before                  | After                   | Change                   |
 | ---------------- | ----------------------- | ----------------------- | ------------------------ |
 | `run-qwen-serve` | 4,152.2 KB / 130 files  | 1,918.4 KB / 110 files  | −53.8% bytes, −20 files  |
 | `core-runtime`   | 10,906.9 KB / 206 files | 353.9 KB / 28 files     | −96.8% bytes, −178 files |
 | `server`         | 21,526.9 KB / 421 files | 10,977.0 KB / 380 files | −49.0% bytes, −41 files  |
+
+After merging later upstream work the before-arm was **not** rebuilt, so the
+percentages above stay pinned to `f6db90d2ba0` rather than being restated against
+a newer base. Re-measuring only the current head gives `run-qwen-serve`
+1,918.4 KB / 110 files, `core-runtime` 353.9 KB / 28 files, and `server`
+10,978.0 KB / 380 files — the same shape, with `server` up 1 KB from upstream.
+
+The two pre-listen deferrals of worktree recovery and the voice coordinator are
+effective for the closure this PR measures: both modules are absent from the
+`run-qwen-serve` static closure. They are still present in the post-listen
+`server` closure, so they do not shrink that one.
 
 `import()` latency of each entry chunk, in milliseconds. "Warm" means a
 populated `NODE_COMPILE_CACHE`; "cold" means none.

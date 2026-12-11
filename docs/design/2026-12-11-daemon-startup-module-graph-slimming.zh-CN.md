@@ -125,15 +125,19 @@ hosted-harness 挂载器位于 `hosted-harness-mount.ts`。`runQwenServe` 只在
 
 ## 实测结果
 
-两臂均在同一 merge base（`f6db90d2ba0`）上经 `npm run build && npm run bundle` 构建。静态闭包取自各臂的 esbuild metafile。耗时为同一台机器上五轮交错取样的中位数，每次取样都在新进程中进行；端到端各行在临时 `HOME` 下运行真实打包 CLI。
+下方 A/B 的两臂均在 merge base `f6db90d2ba0` 上经 `npm run build && npm run bundle` 构建。静态闭包取自各臂的 esbuild metafile。耗时为同一台机器上五轮交错取样的中位数，每次取样都在新进程中进行；端到端各行在临时 `HOME` 下运行真实打包 CLI。
 
-静态闭包：
+该测量点的静态闭包：
 
 | 入口 chunk       | 改动前                 | 改动后                 | 变化                   |
 | ---------------- | ---------------------- | ---------------------- | ---------------------- |
 | `run-qwen-serve` | 4,152.2 KB / 130 文件  | 1,918.4 KB / 110 文件  | 字节 −53.8%，−20 文件  |
 | `core-runtime`   | 10,906.9 KB / 206 文件 | 353.9 KB / 28 文件     | 字节 −96.8%，−178 文件 |
 | `server`         | 21,526.9 KB / 421 文件 | 10,977.0 KB / 380 文件 | 字节 −49.0%，−41 文件  |
+
+合并更晚的上游改动后，**没有**重建基线臂，因此上面的百分比仍钉在 `f6db90d2ba0`，而不是按更新的 base 重述。仅对当前 head 重测得到：`run-qwen-serve` 1,918.4 KB / 110 文件、`core-runtime` 353.9 KB / 28 文件、`server` 10,978.0 KB / 380 文件——形状一致，`server` 因上游增加 1 KB。
+
+worktree 恢复与语音协调器这两处预监听推迟，对本 PR 所测的闭包是有效的：两个模块都已从 `run-qwen-serve` 静态闭包中消失。它们仍存在于监听后的 `server` 闭包中，因此不会缩小后者。
 
 各入口 chunk 的 `import()` 耗时（毫秒）。「暖」指 `NODE_COMPILE_CACHE` 已填充，「冷」指未启用。
 
