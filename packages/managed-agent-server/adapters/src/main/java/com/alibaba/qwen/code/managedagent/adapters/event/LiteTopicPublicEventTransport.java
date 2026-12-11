@@ -23,6 +23,7 @@ import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
+import java.util.function.Consumer;
 
 /**
  * Publishes the public {@code managed_agent_event} stream as
@@ -161,9 +162,9 @@ public class LiteTopicPublicEventTransport implements EventTransport, Closeable 
     }
 
     private void send(ManagedEventEnvelope envelope) {
+        Consumer<Throwable> drop = failure -> dropped(envelope, failure);
         RocketMqMessages.publishAsync(producer, provider, topic, envelope.sessionId(), envelope, tracer,
-                failure -> dropped(envelope, failure),
-                failure -> dropped(envelope, failure));
+                drop, drop);
     }
 
     private static void dropped(ManagedEventEnvelope envelope,
