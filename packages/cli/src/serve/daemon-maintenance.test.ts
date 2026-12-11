@@ -155,4 +155,40 @@ describe('registerDaemonControlRoutes', () => {
     vi.advanceTimersByTime(DISK_SPACE_SAMPLE_MS * 3);
     expect(mocks.notifyDiskPressure).toHaveBeenCalledTimes(1);
   });
+
+  it('wires the housekeeping controller into the cleanup routes and /daemon/status', () => {
+    const handle = registerDaemonControlRoutes(
+      {} as Application,
+      makeOptions(),
+    );
+    expect(mocks.createDaemonHousekeepingController).toHaveBeenCalledTimes(1);
+    const controller =
+      mocks.createDaemonHousekeepingController.mock.results[0]!.value;
+    expect(mocks.registerDaemonCleanupRoutes).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({ housekeeping: controller }),
+    );
+    expect(mocks.registerDaemonStatusRoutes).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.objectContaining({
+        getHousekeepingSnapshot: expect.any(Function),
+      }),
+    );
+    expect(handle.getHousekeepingSnapshot()).toEqual({
+      enabled: true,
+      running: false,
+      intervalMs: 1,
+      lastRun: null,
+    });
+  });
+
+  it('acquires and releases the version lease even for hosted-harness', async () => {
+    const handle = registerDaemonControlRoutes(
+      {} as Application,
+      makeOptions({ hostedHarness: true }),
+    );
+    expect(mocks.acquireManagedNpmVersionLease).toHaveBeenCalledTimes(1);
+    await handle.stop();
+    expect(mocks.release).toHaveBeenCalledTimes(1);
+  });
 });

@@ -5,6 +5,7 @@
  */
 
 import { createHash } from 'node:crypto';
+import * as fs from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import { getSubagentsRootDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
@@ -248,6 +249,55 @@ export function resolveDaemonCleanupSettings(
   }
 }
 
+function isPidAlive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    // EPERM still means the process exists.
+    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
+  }
+}
+
+// The session-writer lock is the cross-process liveness primitive every qwen
+// process (serve daemon, interactive CLI, ACP agent) writes while a session it
+// owns is live. The file-history and debug-log roots are machine-global, so the
+// exclusion set must cover sessions owned by OTHER daemons and interactive
+// processes sharing $QWEN_HOME — not just this daemon's own registry. Sealed or
+// dead-owner locks protect nothing and are simply ignored; their artifacts stay
+// eligible for the normal time-based sweep.
+function collectCrossProcessActiveSessionIds(
+  runtimeBaseDirs: ReadonlySet<string>,
+): Set<string> {
+  const ids = new Set<string>();
+  for (const baseDir of runtimeBaseDirs) {
+    const lockDir = path.join(baseDir, 'tmp', 'session-writer-locks');
+    let entries: string[];
+    try {
+      entries = fs.readdirSync(lockDir);
+    } catch {
+      continue;
+    }
+    for (const entry of entries) {
+      if (!entry.endsWith('.lock')) continue;
+      try {
+        const record = JSON.parse(
+          fs.readFileSync(path.join(lockDir, entry), 'utf8'),
+        ) as { state?: string; pid?: number };
+        if (record.state !== 'active' || typeof record.pid !== 'number') {
+          continue;
+        }
+        if (isPidAlive(record.pid)) {
+          ids.add(decodeURIComponent(entry.slice(0, -'.lock'.length)));
+        }
+      } catch {
+        // An unreadable lock protects nothing by itself; keep sweeping by time.
+      }
+    }
+  }
+  return ids;
+}
+
 function collectRuntimeContext(
   primaryWorkspace: string,
   workspaceRegistry: WorkspaceRegistry,
@@ -272,6 +322,17 @@ function collectRuntimeContext(
   // workspace runtime root (plus the daemon's own) must be swept separately.
   const runtimeBaseDirs = new Set<string>([Storage.getRuntimeBaseDir()]);
   let sessionEnumerationComplete = true;
+
+  // listAll() only yields 'active' runtimes, but a draining or transitioning
+  // entry still owns live, resumable sessions. Enumerating no sessions from it
+  // would leave the exclusion set silently incomplete, so fail closed instead:
+  // the three session-scoped categories are skipped and no marker is stamped.
+  for (const entry of workspaceRegistry.listAllEntries?.() ?? []) {
+    if (entry.state === 'draining' || entry.state === 'transitioning') {
+      sessionEnumerationComplete = false;
+      break;
+    }
+  }
 
   for (const runtime of runtimes) {
     workspaceCwds.add(runtime.workspaceCwd);
@@ -308,6 +369,15 @@ function collectRuntimeContext(
     projectDirs.add(new Storage(primaryWorkspace).getProjectDir());
   } catch {
     // Ignore if primary workspace path cannot be hashed.
+  }
+
+  // Union in live sessions owned by other daemons or interactive/ACP processes
+  // sharing this home, so a foreign live session's rewind snapshots and debug
+  // log are never deleted mid-conversation by this daemon's pass.
+  for (const sessionId of collectCrossProcessActiveSessionIds(
+    runtimeBaseDirs,
+  )) {
+    activeSessionIds.add(sessionId);
   }
 
   return {

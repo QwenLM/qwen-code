@@ -5,6 +5,7 @@
  */
 
 import type { Argv, CommandModule } from 'yargs';
+import * as fs from 'node:fs';
 import {
   readDaemonDiscoveries,
   readDaemonToken,
@@ -27,7 +28,9 @@ import {
   writeStdoutLine,
 } from '../utils/stdioHelpers.js';
 
-const CLEANUP_REQUEST_TIMEOUT_MS = 120_000;
+// A full sweep (notably agent-worktrees across many workspaces) can exceed two
+// minutes; aborting the request early would report a completed pass as failed.
+const CLEANUP_REQUEST_TIMEOUT_MS = 600_000;
 const BYTES_PER_GIB = 1024 * 1024 * 1024;
 
 export type DaemonCleanupTargetHealth = 'running' | 'unreachable' | 'stale';
@@ -121,7 +124,7 @@ export function formatCleanupReportLines(
       ? `skipped (${sanitizeDaemonLogLine(row.skipReason ?? 'skipped')})`
       : '';
     lines.push(
-      `${row.category.padEnd(18)}${String(row.removed).padEnd(10)}` +
+      `${sanitizeDaemonLogLine(row.category).padEnd(18)}${String(row.removed).padEnd(10)}` +
         `${formatDiskBytes(row.reclaimedBytes).padEnd(13)}` +
         `${String(row.errors).padEnd(9)}${note}`,
     );
@@ -166,9 +169,20 @@ export async function runDaemonCleanupCommand(
     categories = [...new Set(parsed)];
   }
 
-  const { entries, invalid } = (
-    deps.readDiscoveries ?? readDaemonDiscoveries
-  )();
+  let discovered: ReturnType<
+    NonNullable<DaemonCleanupCommandDeps['readDiscoveries']>
+  >;
+  try {
+    discovered = (deps.readDiscoveries ?? readDaemonDiscoveries)();
+  } catch (error) {
+    stderr(
+      `qwen daemon cleanup: could not read the daemon discovery records: ${sanitizeDaemonLogLine(
+        error instanceof Error ? error.message : String(error),
+      )}`,
+    );
+    return 1;
+  }
+  const { entries, invalid } = discovered;
   for (const bad of invalid ?? []) {
     stderr(
       `qwen daemon cleanup: ignoring ${sanitizeDaemonLogLine(bad.path)}: ${sanitizeDaemonLogLine(bad.reason)}`,
@@ -195,20 +209,40 @@ export async function runDaemonCleanupCommand(
         );
         return 1;
       }
-      const removed = (
-        deps.removeStaleDiscovery ??
-        ((r) => removeDaemonDiscovery(r.port, { expectedPid: r.pid }))
-      )(record);
+      let removed: boolean;
+      try {
+        removed = (
+          deps.removeStaleDiscovery ??
+          ((r) => removeDaemonDiscovery(r.port, { expectedPid: r.pid }))
+        )(record);
+        if (removed) {
+          // Only reclaim the credential sidecar once the record is actually
+          // gone, matching `qwen daemon status --prune`.
+          (deps.removeToken ?? removeDaemonToken)(record.port, record.pid);
+        }
+      } catch (error) {
+        // An unwritable discovery/token directory must surface this command's
+        // own diagnostic, not a raw yargs stack dump.
+        stderr(
+          `qwen daemon cleanup: could not remove the stale discovery record for port ${record.port}: ${sanitizeDaemonLogLine(
+            error instanceof Error ? error.message : String(error),
+          )}`,
+        );
+        return 1;
+      }
       if (removed) {
-        // Only reclaim the credential sidecar once the record is actually gone,
-        // matching `qwen daemon status --prune`.
-        (deps.removeToken ?? removeDaemonToken)(record.port, record.pid);
         stderr(
           `qwen daemon cleanup: removed stale discovery record for port ${record.port} (pid ${record.pid} is gone); no live daemon to clean.`,
         );
+      } else if (!fs.existsSync(target.entry.path)) {
+        // ENOENT is not "republished": the record is already gone, so there is
+        // nothing left to remove and re-running selects nothing.
+        stderr(
+          `qwen daemon cleanup: stale discovery record for port ${record.port} is already gone; nothing to remove.`,
+        );
       } else {
         stderr(
-          `qwen daemon cleanup: stale discovery record for port ${record.port} was republished by another process; re-run to target the live daemon.`,
+          `qwen daemon cleanup: stale discovery record for port ${record.port} was republished or is unreadable; re-run to target the live daemon, or inspect file permissions.`,
         );
       }
       return 1;

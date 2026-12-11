@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import * as fs from 'node:fs';
 import { describe, expect, it, vi } from 'vitest';
 import type { DaemonDiscoveryEntry } from '../serve/daemon-discovery.js';
 import {
@@ -274,6 +275,35 @@ describe('daemon cleanup command', () => {
     const fetchImpl = vi.fn() as unknown as typeof fetch;
     const removeStaleDiscovery = vi.fn(() => false);
     const removeToken = vi.fn();
+    const entry = makeEntry(4170, 'none');
+    fs.writeFileSync(entry.path, '{}');
+
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => ({ entries: [entry] }),
+        probeHealth: async () => 'stale',
+        removeStaleDiscovery,
+        removeToken,
+        fetchImpl,
+        env: {},
+        stdout: () => {},
+        stderr: (line) => err.push(line),
+      },
+    );
+
+    expect(code).toBe(1);
+    expect(removeToken).not.toHaveBeenCalled();
+    expect(err.join('\n')).toContain('republished or is unreadable');
+    expect(err.join('\n')).not.toContain('removed stale discovery record');
+    fs.rmSync(entry.path, { force: true });
+  });
+
+  it('reports the record as already gone (not republished) when it no longer exists (R3-6)', async () => {
+    const err: string[] = [];
+    const fetchImpl = vi.fn() as unknown as typeof fetch;
+    const removeStaleDiscovery = vi.fn(() => false);
+    const removeToken = vi.fn();
 
     const code = await runDaemonCleanupCommand(
       {},
@@ -291,8 +321,63 @@ describe('daemon cleanup command', () => {
 
     expect(code).toBe(1);
     expect(removeToken).not.toHaveBeenCalled();
-    expect(err.join('\n')).toContain('republished by another process');
-    expect(err.join('\n')).not.toContain('removed stale discovery record');
+    expect(err.join('\n')).toContain('already gone');
+    expect(err.join('\n')).not.toContain('republished');
+  });
+
+  it('reports its own diagnostic when the stale removal throws (R3-5)', async () => {
+    const err: string[] = [];
+    const fetchImpl = vi.fn() as unknown as typeof fetch;
+
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => ({ entries: [makeEntry(4170, 'none')] }),
+        probeHealth: async () => 'stale',
+        removeStaleDiscovery: () => {
+          throw Object.assign(new Error('permission denied'), {
+            code: 'EACCES',
+          });
+        },
+        fetchImpl,
+        env: {},
+        stdout: () => {},
+        stderr: (line) => err.push(line),
+      },
+    );
+
+    expect(code).toBe(1);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(err.join('\n')).toContain(
+      'could not remove the stale discovery record',
+    );
+    expect(err.join('\n')).not.toContain('yargs');
+  });
+
+  it('reports its own diagnostic when discovery enumeration throws (R3-5)', async () => {
+    const err: string[] = [];
+    const fetchImpl = vi.fn() as unknown as typeof fetch;
+
+    const code = await runDaemonCleanupCommand(
+      {},
+      {
+        readDiscoveries: () => {
+          throw Object.assign(new Error('permission denied'), {
+            code: 'EACCES',
+          });
+        },
+        fetchImpl,
+        env: {},
+        stdout: () => {},
+        stderr: (line) => err.push(line),
+      },
+    );
+
+    expect(code).toBe(1);
+    expect(fetchImpl).not.toHaveBeenCalled();
+    expect(err.join('\n')).toContain(
+      'could not read the daemon discovery records',
+    );
   });
 
   it('reports a readable diagnostic when the token sidecar cannot be read (R2-8)', async () => {

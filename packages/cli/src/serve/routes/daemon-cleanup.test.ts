@@ -5,6 +5,7 @@
  */
 
 import express from 'express';
+import type { NextFunction, Request, Response } from 'express';
 import * as http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -74,10 +75,13 @@ describe('registerDaemonCleanupRoutes', () => {
       }),
     } as unknown as DaemonHousekeepingController;
 
+    const mutate = vi.fn(
+      () => (_req: Request, _res: Response, next: NextFunction) => next(),
+    );
     registerDaemonCleanupRoutes(app, {
       housekeeping,
       runtimeToken: opts.runtimeToken,
-      mutate: () => (_req, _res, next) => next(),
+      mutate,
     });
 
     const server = http.createServer(app);
@@ -92,8 +96,20 @@ describe('registerDaemonCleanupRoutes', () => {
     return {
       url: `http://127.0.0.1:${port}`,
       runCleanup,
+      mutate,
     };
   }
+
+  it('applies the strict mutation gate to the destructive POST', async () => {
+    const { url, mutate } = await startApp({});
+    const res = await fetch(`${url}/daemon/cleanup`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{}',
+    });
+    expect(res.status).toBe(200);
+    expect(mutate).toHaveBeenCalledWith({ strict: true });
+  });
 
   it('serves GET /daemon/cleanup status and executes POST /daemon/cleanup with dryRun & category filtering', async () => {
     const { url, runCleanup } = await startApp({});

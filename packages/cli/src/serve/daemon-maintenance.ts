@@ -54,9 +54,16 @@ export function registerDaemonControlRoutes(
 
   if (hostedHarness) {
     registerDaemonStatusRoutes(app, statusDeps);
+    // This profile runs no housekeeping of its own, but the process may still
+    // run an older managed release: hold the version lease so another daemon's
+    // pruner cannot delete it mid-run.
+    const versionLeasePromise = acquireManagedNpmVersionLease().catch(
+      () => null,
+    );
     return {
       getHousekeepingSnapshot: () => undefined,
-      stop: async () => {},
+      stop: () =>
+        versionLeasePromise.then((lease) => lease?.release()).then(() => {}),
     };
   }
 

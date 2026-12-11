@@ -30,11 +30,13 @@ export function isValidSessionId(value: string): boolean {
 //   - 'transcript-replay'          acpAgent.ts replay fallback
 //   - 'workspace-mcp-discovery'    acpAgent.ts sessionIdContext.run(...)
 //   - 'daemon-transcript-replay'   history-replay-page.ts new Config({sessionId})
+//   - 'mcp-reconnect'              commands/mcp/reconnect.ts new Config({sessionId})
 // Any new fixed non-UUID session context must be added here or its log leaks.
 export const PSEUDO_DEBUG_SESSION_STEMS: ReadonlySet<string> = new Set([
   'transcript-replay',
   'workspace-mcp-discovery',
   'daemon-transcript-replay',
+  'mcp-reconnect',
 ]);
 
 // The debug-log sweep predicate shared by the interactive housekeeping

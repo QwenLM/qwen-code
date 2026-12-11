@@ -289,7 +289,8 @@ export async function cleanupStaleAgentWorktreesWithStats(
 
 /**
  * Removes stale ephemeral worktrees under `<projectRoot>/.qwen/worktrees/`.
- * Returns the number of worktrees actually removed.
+ * Returns the number of worktrees removed — or, with `options.dryRun: true`,
+ * the number that would be removed (nothing is deleted).
  */
 export async function cleanupStaleAgentWorktrees(
   projectRoot: string,

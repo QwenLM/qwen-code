@@ -814,18 +814,37 @@ export async function acquireManagedNpmVersionLease(
         process.off('exit', onExit);
       }
       await fsPromises.unlink(leasePath).catch(() => {});
+      if (processLeasePath === leasePath) {
+        // A released lease must not stay memoized; the next caller may
+        // legitimately need to re-acquire protection.
+        processLeasePromise = undefined;
+        processLeasePath = undefined;
+      }
     },
   };
 }
 
 let processLeasePromise: Promise<ManagedNpmVersionLease | null> | undefined;
+let processLeasePath: string | undefined;
 
 /**
  * Ensures the current process holds at most one managed npm version lease.
  */
 export function ensureProcessManagedNpmVersionLease(): Promise<ManagedNpmVersionLease | null> {
   if (!processLeasePromise) {
-    processLeasePromise = acquireManagedNpmVersionLease().catch(() => null);
+    processLeasePromise = acquireManagedNpmVersionLease()
+      .catch(() => null)
+      .then((lease) => {
+        // Only a successful lease may stay memoized. Caching a transient
+        // failure forever would leave this process unprotected against prune
+        // for its whole lifetime with no chance to retry.
+        if (!lease) {
+          processLeasePromise = undefined;
+          return null;
+        }
+        processLeasePath = lease.leasePath;
+        return lease;
+      });
   }
   return processLeasePromise;
 }

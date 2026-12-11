@@ -5,6 +5,7 @@
  */
 
 import * as fs from 'node:fs';
+import { createHash } from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import lockfile from 'proper-lockfile';
@@ -532,5 +533,44 @@ describe('pruneManagedNpmUpdateVersions', () => {
     } finally {
       mkdirSpy.mockRestore();
     }
+  });
+
+  it('does not memoize a failed or released process lease (R3-2)', async () => {
+    vi.resetModules();
+    const { ensureProcessManagedNpmVersionLease } = await import(
+      './managed-npm-update.js'
+    );
+    const root = mkTempRoot();
+    const bootstrap = path.join(root, 'bootstrap.js');
+    fs.writeFileSync(bootstrap, '');
+    vi.stubEnv(
+      'QWEN_CODE_MANAGED_NPM_PIN',
+      JSON.stringify({ bootstrap, version: '0.29.1', updateRoot: root }),
+    );
+    const launcherId = createHash('sha256')
+      .update(fs.realpathSync(bootstrap))
+      .digest('hex')
+      .slice(0, 16);
+    const leasesDir = path.join(root, launcherId, 'leases');
+    fs.mkdirSync(leasesDir, { recursive: true });
+
+    // A transient failure must not be cached forever: the next call may succeed.
+    fs.chmodSync(leasesDir, 0o555);
+    const first = await ensureProcessManagedNpmVersionLease();
+    expect(first).toBeNull();
+
+    fs.chmodSync(leasesDir, 0o755);
+    const second = await ensureProcessManagedNpmVersionLease();
+    expect(second).not.toBeNull();
+    expect(fs.existsSync(second!.leasePath)).toBe(true);
+
+    // Releasing clears the memo, so the next acquire is a fresh lease file,
+    // not the stale released object.
+    await second!.release();
+    expect(fs.existsSync(second!.leasePath)).toBe(false);
+    const third = await ensureProcessManagedNpmVersionLease();
+    expect(third).not.toBeNull();
+    expect(fs.existsSync(third!.leasePath)).toBe(true);
+    await third!.release();
   });
 });
