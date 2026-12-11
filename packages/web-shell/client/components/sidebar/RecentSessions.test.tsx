@@ -60,7 +60,6 @@ async function render(
     workspaces: DaemonWorkspaceCapability[];
     includeStandalone: boolean;
   },
-  sessionSource?: 'default' | 'channel' | 'scheduled_task',
   extra?: {
     batchCatalogEnabled?: boolean;
     liveStateEnabled?: boolean;
@@ -68,6 +67,7 @@ async function render(
     refreshKey?: number;
     liveStateChangeToken?: number;
   },
+  sessionSource?: 'default' | 'channel' | 'scheduled_task',
 ) {
   const client = (stableClient ??= {
     listWorkspaceSessionsPage,
@@ -277,6 +277,7 @@ describe('recent sessions', () => {
       undefined,
       undefined,
       undefined,
+      undefined,
       'scheduled_task',
     );
     expect(buttons().map((button) => button.title)).toEqual([
@@ -305,6 +306,7 @@ describe('recent sessions', () => {
       undefined,
       undefined,
       undefined,
+      undefined,
       'default',
     );
     expect(
@@ -323,6 +325,7 @@ describe('recent sessions', () => {
       undefined,
       undefined,
       undefined,
+      undefined,
       'default',
     );
     listWorkspaceSessionsPage.mockClear();
@@ -330,6 +333,7 @@ describe('recent sessions', () => {
     await render(
       'standalone',
       false,
+      undefined,
       undefined,
       undefined,
       undefined,
