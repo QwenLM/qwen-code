@@ -83,6 +83,20 @@ export function getLogicalBlockStart(
 }
 
 /**
+ * Maps a viewport pointer to the rotated fullscreen stage's local CSS axes.
+ * A `position: fixed` descendant of the transformed dialog uses that dialog as
+ * its containing block, so `left`/`top` are stage-local rather than viewport
+ * coordinates: logical inline runs along physical +Y and logical block along
+ * physical -X measured from the viewport's right edge.
+ */
+export function getRotatedStagePointer(
+  point: { clientX: number; clientY: number },
+  viewportWidth: number,
+): { left: number; top: number } {
+  return { left: point.clientY, top: viewportWidth - point.clientX };
+}
+
+/**
  * Computes the frozen-column shadow's inline-start offset inside the table
  * shell from viewport bounding rects.
  */

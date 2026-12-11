@@ -344,6 +344,50 @@ describe('mobile portrait fullscreen landscape stage', () => {
     expect(detailsButton.getAttribute('aria-expanded')).toBe('true');
   });
 
+  it('positions the first-column context menu on the rotated stage axes and clamps against the swapped extents', () => {
+    const menuOrigin = (rotated: boolean, clientX: number, clientY: number) => {
+      setViewport(rotated ? 390 : 1280, rotated ? 844 : 800, rotated);
+      const { container, portalRoot } = renderInShell(
+        <Markdown
+          content={SUMMARY_TABLE_MARKDOWN}
+          tableMode="advanced"
+          isStreaming={false}
+        />,
+      );
+      clickButton(container, 'Fullscreen');
+      const dialog = portalRoot.querySelector<HTMLElement>('[role="dialog"]')!;
+      const header = dialog.querySelector<HTMLElement>(
+        'thead th:nth-child(2)',
+      )!;
+      act(() => {
+        header.dispatchEvent(
+          new MouseEvent('contextmenu', {
+            bubbles: true,
+            cancelable: true,
+            clientX,
+            clientY,
+          }),
+        );
+      });
+      const menu = dialog.querySelector<HTMLElement>(
+        '[role="menu"][class*="columnContextMenu"]',
+      );
+      if (!menu) throw new Error('context menu did not open');
+      return { left: menu.style.left, top: menu.style.top };
+    };
+
+    // Rotated: left = clientY, top = viewportWidth - clientX.
+    expect(menuOrigin(true, 300, 200)).toEqual({ left: '200px', top: '90px' });
+    // The clamp runs against the stage's swapped extents (844 inline, 390
+    // block), not the physical viewport's 390 x 844.
+    expect(menuOrigin(true, 10, 800)).toEqual({ left: '618px', top: '312px' });
+    // Unrotated fullscreen keeps raw viewport coordinates and extents.
+    expect(menuOrigin(false, 300, 200)).toEqual({
+      left: '300px',
+      top: '200px',
+    });
+  });
+
   it('does not rotate narrow desktop fine-pointer viewports on fullscreen', () => {
     setViewport(390, 844, false);
     const { container, portalRoot } = renderInShell(

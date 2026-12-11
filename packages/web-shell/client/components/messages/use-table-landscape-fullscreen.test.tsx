@@ -15,6 +15,7 @@ import {
   getLogicalBlockStart,
   getLogicalInlinePos,
   getLogicalRectInlineSize,
+  getRotatedStagePointer,
   MOBILE_LANDSCAPE_MAX_PORTRAIT_WIDTH,
   shouldRotateTableFullscreen,
   useTableLandscapeFullscreen,
@@ -522,6 +523,22 @@ describe('rotated landscape coordinate helpers', () => {
         false,
       ),
     ).toBe(158);
+  });
+
+  it('maps a viewport pointer onto the rotated stage local axes used by fixed-position descendants', () => {
+    // Clockwise 90deg: local inline runs along physical +Y, local block along
+    // physical -X from the viewport's right edge.
+    expect(getRotatedStagePointer({ clientX: 354, clientY: 99 }, 412)).toEqual({
+      left: 99,
+      top: 58,
+    });
+    expect(getRotatedStagePointer({ clientX: 0, clientY: 0 }, 390)).toEqual({
+      left: 0,
+      top: 390,
+    });
+    expect(getRotatedStagePointer({ clientX: 390, clientY: 844 }, 390)).toEqual(
+      { left: 844, top: 0 },
+    );
   });
 
   it('computes identical auto-scroll directions in standard and rotated coordinates', () => {

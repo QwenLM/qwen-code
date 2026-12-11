@@ -252,6 +252,59 @@ test.describe('mobile adaptive table and landscape fullscreen', () => {
     await expect(fullscreenButton).toBeVisible();
   });
 
+  test('anchors the first-column context menu at the pointer inside the rotated landscape stage @smoke', async ({
+    page,
+  }, testInfo) => {
+    await openTableSession(page, testInfo);
+    await page.getByRole('button', { name: 'Fullscreen', exact: true }).click();
+    const dialog = page.getByRole('dialog', {
+      name: 'Fullscreen',
+      exact: true,
+    });
+    await expect(dialog).toHaveAttribute(
+      'data-table-fullscreen-landscape',
+      'true',
+    );
+
+    const pointer = await dialog.evaluate((element) => {
+      const header = element.querySelectorAll('thead th')[1] as HTMLElement;
+      const rect = header.getBoundingClientRect();
+      const clientX = Math.round(rect.x + rect.width / 2);
+      const clientY = Math.round(rect.y + rect.height / 2);
+      header.dispatchEvent(
+        new MouseEvent('contextmenu', {
+          bubbles: true,
+          cancelable: true,
+          clientX,
+          clientY,
+        }),
+      );
+      return { clientX, clientY };
+    });
+
+    const menu = dialog.locator('[role="menu"][class*="columnContextMenu"]');
+    await expect(menu).toBeVisible();
+    const box = (await menu.boundingBox())!;
+    const viewport = page.viewportSize()!;
+
+    // The transformed dialog is the menu's containing block, so its visual top
+    // edge sits at the pointer's Y and its visual right edge at the pointer's X.
+    // Feeding raw viewport coordinates put the top edge 87px below and the right
+    // edge 41px left of the pointer on a 412x839 Pixel 7.
+    expect(box.y).toBeGreaterThanOrEqual(pointer.clientY - 2);
+    expect(box.y).toBeLessThanOrEqual(pointer.clientY + 2);
+    expect(box.x + box.width).toBeGreaterThanOrEqual(pointer.clientX - 2);
+    expect(box.x + box.width).toBeLessThanOrEqual(pointer.clientX + 2);
+    expect(box.x).toBeGreaterThanOrEqual(-1);
+    expect(box.y).toBeGreaterThanOrEqual(-1);
+    expect(box.x + box.width).toBeLessThanOrEqual(viewport.width + 1);
+    expect(box.y + box.height).toBeLessThanOrEqual(viewport.height + 1);
+
+    // The action is reachable from inside the rotated stage.
+    await menu.getByRole('menuitem').click();
+    await expect(menu).toHaveCount(0);
+  });
+
   test('locks column widths during streaming and upgrades to adaptive widths once settled @smoke', async ({
     page,
   }, testInfo) => {

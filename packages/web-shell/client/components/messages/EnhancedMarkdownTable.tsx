@@ -103,6 +103,7 @@ import {
   getLogicalBlockStart,
   getLogicalInlinePos,
   getLogicalRectInlineSize,
+  getRotatedStagePointer,
   useTableLandscapeFullscreen,
 } from './use-table-landscape-fullscreen';
 
@@ -3119,15 +3120,17 @@ export function EnhancedTable({
     setOpenFilterMenu(null);
     const menuWidth = 220;
     const menuHeight = 72;
+    const rotated = isLandscapeRotatedRef.current;
+    // The rotated dialog is the menu's containing block, so both the origin
+    // and the clamp extents live on the stage's swapped axes.
+    const origin = rotated
+      ? getRotatedStagePointer(event, window.innerWidth)
+      : { left: event.clientX, top: event.clientY };
+    const inlineExtent = rotated ? window.innerHeight : window.innerWidth;
+    const blockExtent = rotated ? window.innerWidth : window.innerHeight;
     setColumnContextMenu({
-      left: Math.max(
-        6,
-        Math.min(event.clientX, window.innerWidth - menuWidth - 6),
-      ),
-      top: Math.max(
-        6,
-        Math.min(event.clientY, window.innerHeight - menuHeight - 6),
-      ),
+      left: Math.max(6, Math.min(origin.left, inlineExtent - menuWidth - 6)),
+      top: Math.max(6, Math.min(origin.top, blockExtent - menuHeight - 6)),
     });
   };
 

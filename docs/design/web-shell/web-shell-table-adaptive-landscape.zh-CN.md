@@ -80,7 +80,8 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
   - 持续监听 `resize`、`orientationchange` 与 `visualViewport.resize`：一旦用户物理横置手机使 `viewportWidth > viewportHeight`，`shouldRotateTableFullscreen` 自动变为 `false` 并解除 CSS 旋转（避免“双重旋转”），无缝切到 `.fullscreenDialog[data-slot='dialog-content']`（带 `transition: none`、水平 `env(safe-area-inset-*)` 与完整的 `calc(100dvh - var(--web-shell-visual-viewport-inset-bottom, 0px))` 高度，同步修掉基础 `DialogContent` 的 `16px` `max-h` 缺口）。
 - **旋转态子浮层收口与坐标系修正：**
   - 在 `.fullscreenDialogLandscape` 内部提供带 `dir={isRtl ? 'rtl' : 'ltr'}` 的 `.landscapePortalRoot`，当 `isLandscapeRotated` 为 `true` 时通过 `WebShellPortalRootContext.Provider` 注入。由于带 `transform` 的旋转容器天然构成 `position: fixed` 的包含块，单元格详情弹窗自动在横屏舞台中居中且方向正确；工具栏与列筛选的 Radix 浮层（密度、复制、自定义列、筛选）则在舞台内锚定在工具栏正下方，避免 Floating UI 在旋转祖先下的坐标轴错位；
-  - 在 `use-table-landscape-fullscreen.ts` 中统一封装所有顺时针 90° 旋转坐标读取函数（`getLogicalInlinePos`、`getLogicalRectInlineSize`、`getLogicalBlockStart`、`getFrozenShadowInlineOffset`、`getAutoScrollDelta`、`clampTableBodyHitTestPoint`），供冻结阴影、行详情锚定、列宽拖拽、边缘自动滚动及框选命中检测（`findCellAtPoint`）共用同一契约。
+  - 在 `use-table-landscape-fullscreen.ts` 中统一封装所有顺时针 90° 旋转坐标读取函数（`getLogicalInlinePos`、`getLogicalRectInlineSize`、`getLogicalBlockStart`、`getFrozenShadowInlineOffset`、`getAutoScrollDelta`、`clampTableBodyHitTestPoint`、`getRotatedStagePointer`），供冻结阴影、行详情锚定、列宽拖拽、边缘自动滚动、框选命中检测（`findCellAtPoint`）及 fixed 定位菜单摆放共用同一契约。
+  - 首列上下文菜单不是 Radix 浮层，而是渲染在表格 shell 内部的手写 `position: fixed` div，因此旋转 dialog 成为它的包含块，其 `left`/`top` 属舞台局部坐标。`openColumnContextMenu` 通过 `getRotatedStagePointer` 映射指针（`left = clientY`、`top = viewportWidth - clientX`），并按舞台交换后的尺寸做夹取（inline 用 `innerHeight`、block 用 `innerWidth`）；非旋转路径仍用原始视口坐标与尺寸。缺少该映射时菜单会在两个轴上偏离指针（Pixel 7 实测：指针物理 `(354, 99)`，菜单 AABB `(269.8, 186)`–`(313, 406)`，其上边缘在指针下方 87px、右边缘在指针左侧 41px）。
 
 ### 4. 触屏滚动与长按选区分流
 
@@ -119,6 +120,11 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
    - `use-table-landscape-fullscreen.test.tsx`：进入 → 退出 → 再进入且两把锁都在 pending。过期的 `AbortError` 拒绝不得把归属令牌清零，因此较新那把锁 resolve 后仍保持横屏，退出时恰好一次 `unlock`（杀死「去掉 `.catch` 归属判断」的变异）。
    - `EnhancedMarkdownTable.adaptive-landscape.test.tsx`：旋转舞台内展开行详情按右边缘位移（`-rect.right`）补偿滚动，分别钉住捕获与还原两个调用点；宽列只在旋转舞台压到 `headerFloor`，钉住 `compressToFit` 接线；触屏 slop 按边界钉死（3px 与恰好 8px 仍选中单格，9px 取消待决轻点）。
    - `table-column-widths.test.ts`：`compressToFit` 模式下宽列的共享增长表达式在 `max()` 下界与增长基数两处都以 `headerFloor` 兜底。
+5. **旋转态上下文菜单摆放（第 6 轮评审）：** 第 2 轮评审正文把手写首列上下文菜单标为既有交互，实际失效由本 PR 新增的旋转包含块引入；修复前已在真实浏览器复现（Pixel 7：指针物理 `(354, 99)`，菜单 AABB `(269.8, 186)`–`(313, 406)`，指针不在菜单内）。修复后菜单视觉上边缘落在指针 Y、右边缘落在指针 X（`(310.8, 99)`–`(354, 319)`）。
+   - `use-table-landscape-fullscreen.test.tsx`：`getRotatedStagePointer` 映射，含视口两个对角。
+   - `EnhancedMarkdownTable.adaptive-landscape.test.tsx`：旋转态原点、按交换尺寸夹取、以及非旋转路径保持不变。
+   - `web-shell.table-landscape.mobile.spec.ts`：在旋转舞台内对首个数据列表头派发 `contextmenu`，菜单必须锚定在指针处、保持在视口内且其动作可点击。
+   - 已杀变异：舞台指针未映射、夹取尺寸未交换、`openColumnContextMenu` 中 `rotated` 未接线。
 
 ## 验收标准
 
