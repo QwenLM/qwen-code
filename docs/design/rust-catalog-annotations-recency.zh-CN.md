@@ -55,11 +55,12 @@
 ### TypeScript 原生适配层
 
 - 把原始 annotation JSON 解码为 `unknown[]`，且仅在原生 catalog-entry 类型上暴露。
+- 提供纯投影包装：annotated 条目调用 `firstPromptLabelText`，普通 prompt 原样返回，避免继续增加受行数棘轮约束的列表服务。
 - 在既有 catalog 元数据旁暴露可选 `recencyAt`。
 
 ### 会话列表投影
 
-- 对 annotated 原生条目，用原始 `displayText` 与 annotations 构造内存 record 并调用 `firstPromptLabelText`；其他条目维持当前 prompt 路径。
+- 使用原生适配层的 prompt 投影，再应用现有列表截断；无 annotations 的条目维持当前 prompt 路径。
 - 将已定义的 `recencyAt` 复制到 `SessionListItem`，未定义时省略该属性。
 - 保持标题兜底、source 过滤、分页、cursor 排序、重试和瞬时 I/O 处理不变。
 

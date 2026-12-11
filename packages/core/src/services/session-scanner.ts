@@ -26,7 +26,10 @@ import {
   clearSessionScanGateForBinary,
   resetSessionScanGateForTesting,
 } from './session-scan-gate.js';
-import type { SessionTitleSidecarSource } from './session-title-sidecar.js';
+import {
+  firstPromptLabelText,
+  type SessionTitleSidecarSource,
+} from './session-title-sidecar.js';
 import type { ChatRecord, TitleSource } from './chatRecordingService.js';
 
 const debugLogger = createDebugLogger('SESSION_SCANNER');
@@ -292,6 +295,18 @@ export type RustCatalogEntry =
       titleSource?: TitleSource;
       titleSidecar?: RustCatalogTitleSidecar;
     };
+
+export function catalogPromptText(
+  entry: Extract<RustCatalogEntry, { status: 'ok' }>,
+): string {
+  if (!entry.promptInputAnnotations) return entry.promptText ?? '';
+  return firstPromptLabelText({
+    systemPayload: {
+      displayText: entry.promptText ?? '',
+      inputAnnotations: entry.promptInputAnnotations,
+    },
+  } as ChatRecord);
+}
 
 export interface RustCatalogScanResult {
   truncated: boolean;

@@ -16,6 +16,7 @@ import {
 } from './session-transcript-prefix-hash.js';
 import {
   CATALOG_HEAD_WINDOW_BUF_SIZE,
+  catalogPromptText,
   getRustSessionScanMinFiles,
   readCatalogHeadWindow,
   scanCatalogWithRust,
@@ -315,7 +316,6 @@ export interface SessionListItem {
   gitBranch?: string;
   /** Full path to the session file */
   filePath: string;
-  /** Latest recorded turn time, when the native catalog found a valid sidecar. */
   recencyAt?: string;
   /**
    * Number of unique-UUID user/assistant messages, when known. Listing
@@ -3596,17 +3596,7 @@ export class SessionService {
         ) {
           continue;
         }
-        const promptText = entry.promptInputAnnotations
-          ? firstPromptLabelText({
-              systemPayload: {
-                displayText: entry.promptText ?? '',
-                inputAnnotations: entry.promptInputAnnotations,
-              },
-            } as ChatRecord)
-          : entry.promptText;
-        const prompt = promptText
-          ? this.truncatePromptForDisplay(promptText)
-          : '';
+        const prompt = this.truncatePromptForDisplay(catalogPromptText(entry));
         const sidecar =
           prompt && entry.customTitle ? undefined : entry.titleSidecar;
         const fallbackPrompt =

@@ -55,11 +55,12 @@ This is additive to the native protocol: older JavaScript consumers still see th
 ### Native TypeScript adapter
 
 - Decode raw annotation JSON as `unknown[]` and expose it only on the native catalog-entry type.
+- Offer a pure projection wrapper that invokes `firstPromptLabelText` for annotated entries and returns ordinary prompt text unchanged, keeping this logic out of the size-ratcheted list service.
 - Expose optional `recencyAt` alongside existing catalog metadata.
 
 ### Session list projection
 
-- For an annotated native entry, invoke `firstPromptLabelText` with an in-memory record containing the raw `displayText` and annotations. For every other entry, preserve the current prompt path.
+- Apply the native adapter's prompt projection, then use the existing list truncation. For every unannotated entry, preserve the current prompt path.
 - Copy defined `recencyAt` values into `SessionListItem`; omit the property otherwise.
 - Preserve title fallback, source filters, pagination, cursor ordering, retry behavior, and transient-I/O handling.
 
