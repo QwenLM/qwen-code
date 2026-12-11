@@ -431,6 +431,37 @@ development databases must be recreated after this V1 schema baseline change.
 See the [personal memory design](../../docs/design/2026-11-07-managed-user-memory.md)
 for isolation and recovery requirements.
 
+## Workspace and user instructions
+
+Hosted Sessions read their instructions from the Managed store, never from the
+Runtime. Each Session pins two layers when the Harness first creates it, and
+both reach the model on the first request: the owner's user instructions, then
+the Workspace instructions (the project's `QWEN.md` and `AGENTS.md`). Later
+changes affect only Sessions created afterwards. The Harness must advertise
+`managed-instructions/1`, and Session Store must be enabled.
+
+- **Workspace layer.** Read with `GET /v1/agents/workspaces/{workspaceId}/instructions`
+  (read grant). Replace it with `POST` (operator grant) and
+  `{ "expectedRevision": n, "text": "..." }`, or re-read the repository files
+  with `{ "expectedRevision": n, "importFromWorkspace": true }`. A record that
+  was never set is imported once from the Workspace root on the first Session.
+  `LOCAL` and `SSH_LOCAL` storage only: other storage starts empty.
+- **`EXTERNAL` Workspaces.** The operator passes `instructionFiles` to
+  `workspace:materialize-external` and syncs later changes through
+  `POST /internal/managed-workspaces/v1/workspaces/{workspaceId}/instructions`.
+- **User layer.** Each actor reads and writes their own text through
+  `/v1/agents/me/instructions`. It applies to every Session the actor owns,
+  Workspace Sessions included, so anyone who can read such a Session can see
+  its effect: keep preferences there, not secrets. Without a record, the
+  tenant default applies; the operator sets it through
+  `/internal/managed-workspaces/v1/default-user-instructions`.
+
+Each layer is capped at 64 KiB, and writes use `expectedRevision`. Editing a
+repository `QWEN.md` no longer changes running or new Sessions until it is
+re-imported or synced. Existing development databases must be recreated after
+this V1 schema baseline change. See the
+[design](../../docs/design/2026-12-10-hosted-managed-instructions.md).
+
 ## Public Session lifecycle
 
 Close, archive and delete are durable `ma_operation` execution units. Each answers
