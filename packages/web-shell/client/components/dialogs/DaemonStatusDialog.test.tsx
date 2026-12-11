@@ -257,6 +257,7 @@ function mount(
   onChangeTarget?: (daemonOrigin: string, token?: string) => void,
   standalone = true,
   availability?: ReturnType<typeof offlineDaemon>['availability'],
+  onOpenDaemonSettings?: () => void,
 ) {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -266,7 +267,7 @@ function mount(
       <DaemonAvailabilityContext.Provider value={availability}>
         <StandaloneContext.Provider value={standalone}>
           <I18nProvider language={language}>
-            <DaemonStatusDialog onChangeTarget={onChangeTarget} />
+            <DaemonStatusDialog {...{ onChangeTarget, onOpenDaemonSettings }} />
           </I18nProvider>
         </StandaloneContext.Provider>
       </DaemonAvailabilityContext.Provider>,
@@ -276,6 +277,7 @@ function mount(
 
 function mountConnections(
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void,
+  onOpenDaemonSettings?: () => void,
 ): void {
   container = document.createElement('div');
   document.body.appendChild(container);
@@ -284,7 +286,10 @@ function mountConnections(
     root!.render(
       <StandaloneContext.Provider value>
         <I18nProvider language="en">
-          <DaemonConnectionsSettings onAddConnection={onAddConnection} />
+          <DaemonConnectionsSettings
+            onAddConnection={onAddConnection}
+            onOpenDaemonSettings={onOpenDaemonSettings}
+          />
         </I18nProvider>
       </StandaloneContext.Provider>,
     );
@@ -3783,70 +3788,30 @@ describe('DaemonStatusDialog', () => {
     expect(container.textContent).not.toContain('GET /poll-fresh');
   });
 
-  it('shows the Local Control Settings link when onOpenDaemonSettings is provided and omits it otherwise', () => {
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
-
-    const onOpenDaemonSettings = vi.fn();
-    act(() => {
-      root!.render(
-        <StandaloneContext.Provider value>
-          <I18nProvider language="en">
-            <DaemonStatusDialog
-              initialTab="overview"
-              onOpenDaemonSettings={onOpenDaemonSettings}
-            />
-          </I18nProvider>
-        </StandaloneContext.Provider>,
-      );
-    });
-    const linkButton = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((button) =>
-      button.textContent?.includes('Open Local Control in Settings'),
-    );
-    expect(linkButton).toBeTruthy();
-    act(() => {
-      linkButton!.click();
-    });
-    expect(onOpenDaemonSettings).toHaveBeenCalledTimes(1);
-
-    act(() => {
-      root!.render(
-        <StandaloneContext.Provider value>
-          <I18nProvider language="en">
-            <DaemonConnectionsSettings
-              onOpenDaemonSettings={onOpenDaemonSettings}
-            />
-          </I18nProvider>
-        </StandaloneContext.Provider>,
-      );
-    });
-    const connectionsLinkButton = Array.from(
-      container.querySelectorAll<HTMLButtonElement>('button'),
-    ).find((button) =>
-      button.textContent?.includes('Open Local Control in Settings'),
-    );
-    expect(connectionsLinkButton).toBeTruthy();
-    act(() => {
-      connectionsLinkButton!.click();
-    });
-    expect(onOpenDaemonSettings).toHaveBeenCalledTimes(2);
-
-    act(() => {
-      root!.render(
-        <StandaloneContext.Provider value>
-          <I18nProvider language="en">
-            <DaemonStatusDialog initialTab="overview" />
-          </I18nProvider>
-        </StandaloneContext.Provider>,
-      );
-    });
-    expect(container.textContent).not.toContain(
-      'Open Local Control in Settings',
-    );
-  });
+  it.each([
+    ['status', true],
+    ['connections', true],
+    ['status', false],
+  ] as const)(
+    'wires the Local Control Settings link (%s, callback=%s)',
+    (surface, withCallback) => {
+      const onOpenDaemonSettings = vi.fn();
+      const cb = withCallback ? onOpenDaemonSettings : undefined;
+      if (surface === 'connections') mountConnections(undefined, cb);
+      else mount('en', undefined, true, undefined, cb);
+      const label = 'Open Local Control in Settings';
+      const link = Array.from(
+        container!.querySelectorAll<HTMLButtonElement>('button'),
+      ).find((el) => el.textContent?.includes(label));
+      if (!withCallback) {
+        expect(link).toBeUndefined();
+        return;
+      }
+      expect(link).toBeTruthy();
+      act(() => link!.click());
+      expect(onOpenDaemonSettings).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('renders DiskSpaceDiagnosticsCard, suppresses duplicate daemon_disk_* issues, copies diagnostics, and clears when fresher summary recovers', async () => {
     const GIB = 1024 ** 3;

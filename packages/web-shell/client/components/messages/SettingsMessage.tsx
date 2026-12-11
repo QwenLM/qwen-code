@@ -791,6 +791,29 @@ export function SettingsMessage({
     }
   }, [activeCategory, categories, initialCategory]);
 
+  // A deep link this panel cannot show must not linger in the URL. This lives
+  // outside the selection fallback above because the real app hydrates
+  // asynchronously: the fallback runs once while descriptors are still loading
+  // (too early to repair) and by the time they arrive the selected category is
+  // already valid, so that branch is never entered again.
+  useEffect(() => {
+    if (!initialCategory || showInitialLoading) return;
+    if (categories.length === 0) {
+      // Nothing can be shown at all (the host excluded every item).
+      onNavigationChange?.({ category: undefined });
+      return;
+    }
+    if (!activeCategory) return;
+    if (categories.some((category) => category.id === initialCategory)) return;
+    onNavigationChange?.({ category: activeCategory });
+  }, [
+    activeCategory,
+    categories,
+    initialCategory,
+    onNavigationChange,
+    showInitialLoading,
+  ]);
+
   const updateNavOverflow = useCallback(() => {
     const nav = navRef.current;
     if (!nav) return;

@@ -332,7 +332,8 @@ test('mobile settings deep-link, category reorg, scroll-into-view, and Daemon cr
   });
   await expect(openLocalControl).toBeVisible();
   await openLocalControl.click();
-  await expect(page).toHaveURL(/\/settings\?category=Daemon$/);
+  // The scope chosen before leaving for Daemon Status survives the round trip.
+  await expect(page).toHaveURL(/\/settings\?category=Daemon&scope=workspace$/);
   await expect(daemonBtn).toHaveAttribute('aria-current', 'page');
 });
 

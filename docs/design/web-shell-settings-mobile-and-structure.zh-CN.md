@@ -63,6 +63,8 @@ Web Shell 设置面板目前在移动端/窄屏交互、路由持久化与信息
   - 直接打开 `/settings` 且未显式切换分类/作用域时，保持裸 `/settings` URL 不变，完全兼容既有 URL 导航测试。
   - 用户手动切换分类或作用域时触发 `onNavigationChange`，以 `replaceSettingsParams` 同步 URL；若切换到不再包含当前分类的作用域（例如从仅工作区可见的 `Workspace` 切到 `User`），在同一次更新中一并发出回退后的分类，避免 URL 残留隐藏分类。
   - 直接访问深链、刷新页面或浏览器前进/后退（`popstate`）时自动恢复 `initialCategory` 与 `initialScope`；遇到未知/不可见分类或非法作用域时回退到首个可见分类与默认作用域；独立会话（`workspaceSettingsWritable={false}`）将深链 `scope=workspace` 钳制为 `User` 并同步修复 URL。
+  - 当深链分类根本无法展示时（例如未启用归档管理却访问 `?category=Archived`），回退分支会一并发出解析后的分类，使 URL 不再声称一个面板并未显示的分类。该修复等到首次水合完成后才发出，且不消费待生效的深链，因此随后续描述符批次才出现的分类（如 `Model`）仍会正常生效。
+  - 守护进程状态互链跨面板携带最近一次设置作用域，因此 `Settings -> 守护进程状态 -> 在设置中打开本地控制` 会回到用户此前选择的标签页，而不是默认标签页。
 
 ### 3. 分类重组、Daemon 入口互链与死代码清理
 
@@ -80,6 +82,7 @@ Web Shell 设置面板目前在移动端/窄屏交互、路由持久化与信息
 ## 约束与风险
 
 - **TS 行数棘轮约束**：`scripts/ts-file-size-ratchet.json` 设置 `largeFileThreshold: 5000`，并将 `packages/web-shell/client/App.tsx` 固定在 `31414` 行（`globalMaxLines: 31414`）；`SettingsMessage.tsx` 与 `DaemonStatusDialog.tsx` 未在清单中固定，均远低于 5000 行阈值。抽取 `OutputLanguageCombobox.tsx`、`hooks/use-settings-panel-navigation.ts` 与 `components/dialogs/daemon-status-formatters.ts` 后，`App.tsx` 保持在 `31414` 上限以内（当前 `31403` 行，余量 11 行），`DaemonStatusDialog.tsx` 保持在 2000 行以内。
+- **diff 范围测试文件体积门禁**：`.github/scripts/check-test-file-size.mjs` 会阻断「超过 2,500 行且本 diff 净增超过 +30 行」的测试文件。因此新增设置用例放入主题套件（`SettingsMessage.mobile-nav.dom.test.tsx`、`AppSettingsNavigation.test.tsx`）并共用 `test/settingsMessageHarness.tsx`，Daemon 互链用例改为复用套件自带 mount helper 的表驱动形式；该门禁对本 diff 评分为 0 红 / 0 黄。
 - **既有 E2E URL 预期**：`web-shell.model-configuration.spec.ts` 与 `web-shell.remote-workspace-add.spec.ts` 会在点击分类后校验刷新或返回 URL，需同步更新以匹配新的 `?category=...` 保活行为；打开裸 `/settings` 的既有测试保持零改动。
 - **iOS Safari 模拟边界**：由于宿主机缺少 `libx264`，本地 WebKit 验证在 `node:22-bookworm` 容器内以 Playwright WebKit（`iPhone 13` 配置）实跑。Linux WebKit 与真机 iOS Safari 在 `maxTouchPoints`（`0`）与 `-webkit-touch-callout`（`false`）上存在已知差异，但该差异不影响本次改动的 Portal 定位、响应式布局及触控 blur/click 竞态守卫，报告中将如实披露真机未实测边界。
 
@@ -87,10 +90,10 @@ Web Shell 设置面板目前在移动端/窄屏交互、路由持久化与信息
 
 - **单元测试**：
   - `navigation.test.tsx`：覆盖 `/settings?category=...&scope=...` 解析与构造、非法/空值回退、宿主参数保留、离开页面剥离、`replaceSettingsParams` 不污染历史栈、`openPage('settings', { category })` 与 `popstate` 恢复。
-  - `SettingsMessage.dom.test.tsx`：覆盖 `Review` 独立与 `Privacy` 并入 `General` 且保留 `presentation` 过滤契约；深链/切换/异步加载后激活分类自动 `scrollIntoView({ inline: 'center', block: 'nearest' })` 且校验调用目标元素（以及无 `scrollIntoView` 安全降级）；手动点击消费待生效深链分类；内容盒溢出提示与 `ResizeObserver` 胶囊变宽重测；Portal Popover `OutputLanguageCombobox` 渲染至 portal root、触控 `pointerdown -> pointerup -> gap focusout -> click` 与宏任务后失焦语义、拒绝回滚与键盘行为；`initialScope` 挂载、prop 变更重应用、独立会话 `workspaceSettingsWritable={false}` 钳制、切换作用域清理失效分类与 `onNavigationChange` 触发；Daemon 互链焦点转移、`fetch` 桩隔离以及保留其他 Daemon 设置时的 `builtin:local-control` 排除门控。
-  - `DaemonStatusDialog.test.tsx` 与 `daemon-status-formatters.test.ts`：覆盖 `DaemonStatusDialog` 与 `DaemonConnectionsSettings` 在传入与省略 `onOpenDaemonSettings` 时的渲染和点击行为，以及负时长钳制与 `formatPercentValue` 单位约定。
-  - `AppVoiceAndSettings.test.tsx`：覆盖 `/settings?category=Daemon&scope=user` 深链恢复、`React.StrictMode` 下异步分类冷加载保活、`popstate` 路由同步、`replaceState` 同步、`DaemonStatusDialog` 与 `Settings -> Daemon` 双向跳转，以及排除 `builtin:local-control` 或宿主 footer 隐藏 `'settings'` 时隐藏互链按钮。
-  - `i18n.test.ts`：覆盖 EN / ZH-CN / ZH-TW / RU / AR 五语新增文案完整性及 `zh-TW` 无简体字守卫。
+  - `SettingsMessage.mobile-nav.dom.test.tsx`（新增主题套件，与 `SettingsMessage.dom.test.tsx` 共用 `test/settingsMessageHarness.tsx`）：覆盖 `Review` 独立与 `Privacy` 并入 `General` 且保留 `presentation` 过滤契约；深链/切换/异步加载后激活分类自动 `scrollIntoView({ inline: 'center', block: 'nearest' })` 且校验调用目标元素（以及无 `scrollIntoView` 安全降级）；手动点击消费待生效深链分类；内容盒溢出提示、`ResizeObserver` 胶囊变宽重测、true→false 清空分支与 effect 清理（observer disconnect 及滚动监听移除）；Portal Popover `OutputLanguageCombobox` 渲染至 portal root、触控 `pointerdown -> pointerup -> gap focusout -> click` 与宏任务后失焦语义、拒绝回滚与键盘行为；`initialScope` 挂载、prop 变更重应用、独立会话钳制，以及以 `toStrictEqual` 钉住切换作用域清空分类（省略键无法冒充显式清空）；无法展示的深链的 URL 修复及其水合门控；Daemon 互链焦点转移、`fetch` 桩隔离以及保留其他 Daemon 设置时的 `builtin:local-control` 排除门控。
+  - `DaemonStatusDialog.test.tsx` 与 `daemon-status-formatters.test.ts`：以表驱动复用套件自带 mount helper，覆盖 `DaemonStatusDialog` / `DaemonConnectionsSettings` / 省略回调三态下 `onOpenDaemonSettings` 的渲染与点击，以及负时长钳制与 `formatPercentValue` 单位约定。
+  - `AppSettingsNavigation.test.tsx`（新增主题套件）：覆盖 `/settings?category=Daemon&scope=user` 深链恢复、`React.StrictMode` 下异步分类冷加载保活、`popstate` 路由同步、`replaceState` 同步、`DaemonStatusDialog` 与 `Settings -> Daemon` 双向跳转（含从用户显式选择的 User 作用域往返回保），以及排除 `builtin:local-control` 或宿主 footer 隐藏 `'settings'` / `'daemonStatus'` 时隐藏互链按钮。
+  - `i18n.test.ts`：覆盖 EN / ZH-CN / ZH-TW / RU / AR 五语新增文案完整性、`zh-TW` 无简体字守卫，以及钉住四个新增设置导航键在每个已发布目录中都存在的 parity 用例。
 - **端到端与双引擎浏览器视觉验证**：
   - `packages/web-shell/client/e2e/web-shell.settings-mobile.mobile.spec.ts`（`@smoke`）：在 `mobile-chromium` 与 `mobile-webkit` 上实跑，验证深链恢复、横向导航真实溢出（`navScrollWidth > navClientWidth`）+ 激活按钮居中滚入 + 44px 触控目标、单行作用域/工作区头部、分类重组、Portal 组合框点选、`replaceState` 刷新保活及 Daemon 跨面板往返。
   - 同步更新后的 `web-shell.model-configuration.spec.ts`（在 Vite dev/StrictMode 下刷新保留 `?category=Model`）与 `web-shell.remote-workspace-add.spec.ts`（返回 `/settings?category=Connections`），以及既有 `web-shell.url-navigation.spec.ts`。

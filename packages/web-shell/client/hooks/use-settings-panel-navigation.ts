@@ -114,6 +114,15 @@ export function useSettingsPanelNavigation({
     previousPanelRef.current = activePanel;
   }, [activePanel]);
 
+  // Survives the transition reset above so a settings → status → settings round
+  // trip can restore the scope the user last chose.
+  const lastSettingsScopeRef = useRef<SettingsScope | undefined>(undefined);
+  useEffect(() => {
+    if (settingsInitialScope) {
+      lastSettingsScopeRef.current = settingsInitialScope;
+    }
+  }, [settingsInitialScope]);
+
   const syncFromSettingsRoute = useCallback(
     (route: WebShellRoute, revision: number) => {
       setSettingsInitialCategory(
@@ -139,11 +148,15 @@ export function useSettingsPanelNavigation({
   );
 
   const handleOpenLocalControlSettings = useCallback(() => {
-    const scope = activePanel === 'settings' ? settingsInitialScope : undefined;
+    // The Daemon Status entrance runs after the settings panel unmounted and the
+    // transition reset cleared settingsInitialScope, so fall back to the last
+    // scope the user actually had; otherwise the round trip would drop a
+    // deliberate User choice back onto the default Workspace tab.
+    const scope = settingsInitialScope ?? lastSettingsScopeRef.current;
     setSettingsInitialCategory('Daemon');
     setSettingsInitialScope(scope);
     openPanel('settings', { category: 'Daemon', ...(scope ? { scope } : {}) });
-  }, [activePanel, openPanel, settingsInitialScope]);
+  }, [openPanel, settingsInitialScope]);
 
   const handleOpenDaemonStatus = useCallback(() => {
     closeMobileDrawer();
