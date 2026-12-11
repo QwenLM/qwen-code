@@ -1217,6 +1217,16 @@ describe('web-shell ru locale', () => {
     expect(t('session.new')).toBe('Новая сессия');
     expect(t('sidebar.project')).toBe('Рабочие области');
     expect(t('settings.category.General')).toBe('Общие');
+    expect(t('settings.category.Review')).toBe('Ревью');
+    expect(t('settings.localControl.openDaemonStatus')).toBe(
+      'Состояние демона',
+    );
+    expect(t('settings.localControl.openConnections')).toBe(
+      'Удалённый доступ и подключения',
+    );
+    expect(t('settings.localControl.openInSettings')).toBe(
+      'Открыть Local Control в настройках',
+    );
     expect(t('settings.label.ui.theme')).toBe('Тема');
     expect(t('hooks.status.success')).toBe('Успешно');
     expect(t('hooks.status.running')).not.toBe(en('hooks.status.running'));
@@ -1454,6 +1464,30 @@ describe('touch follow-up catalog parity', () => {
   });
 });
 
+const SETTINGS_NAV_KEYS = [
+  'settings.category.Review',
+  'settings.localControl.openDaemonStatus',
+  'settings.localControl.openConnections',
+  'settings.localControl.openInSettings',
+] as const;
+
+describe('settings navigation catalog parity', () => {
+  it('carries the Review category and Daemon cross-link labels in every shipped catalog', () => {
+    for (const key of SETTINGS_NAV_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
 const OUTPUT_LANGUAGE_GATE_KEYS = [
   'language.outputBusy',
   'language.outputGoalBlocked',
@@ -1601,8 +1635,8 @@ describe('PR attention catalog parity', () => {
         }
       }
     }
-    // Non-vacuity floor: all 14 parameterized PR attention keys were exercised.
-    expect(interpolatedKeyCount).toBe(14);
+    // Non-vacuity floor: all 16 parameterized PR attention keys were exercised.
+    expect(interpolatedKeyCount).toBe(16);
     expect(
       getTranslator('en')('sidebar.sessionPrUnresolvedThreads', { count: 1 }),
     ).toBe('1 unresolved review thread');
@@ -1994,6 +2028,32 @@ const BACKGROUND_ROUND_KEYS = [
   'background.rounds.expand',
   'background.rounds.collapse',
 ] as const;
+
+const DAEMON_CHARTS_SYNC_KEYS = [
+  'daemon.charts.syncBarLabel',
+  'daemon.charts.syncLive',
+  'daemon.charts.syncComparing',
+  'daemon.charts.syncPinned',
+  'daemon.charts.syncHint',
+  'daemon.charts.syncClear',
+] as const;
+
+describe('daemon charts sync catalog parity', () => {
+  it('carries all daemon charts sync keys in every shipped catalog without simplified-only glyphs in zh-TW', () => {
+    for (const key of DAEMON_CHARTS_SYNC_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
 
 describe('background rounds catalog parity', () => {
   it('carries all background-round collapse keys in every shipped catalog without simplified-only glyphs in zh-TW', () => {
