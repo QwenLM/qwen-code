@@ -110,3 +110,4 @@ watcher 将 `.recency.json` 与通用 row sidecar 分开分类。外部 recency 
 
 - **macOS（Darwin）无 `fs.watch` 时的新鲜度**：`PersistedSessionListCache` 在 Darwin 上默认关闭 `fs.watch`，改用目录指纹 + 30 秒 watched TTL。在 macOS 上：(1) daemon 内部回合调用 `reconcileWorkspaceSessionListCache`，无 watcher 时回退为整槽失效（立即新鲜）；(2) 外部 CLI 回合同时写 `.jsonl` 与 `.recency.json`，目录指纹检测到 `.jsonl` 变更后经 `refreshPersistedCatalogFiles` 清除该会话 recency（下次查询立即新鲜）；(3) 仅当外部进程只改 `.recency.json` 而不触碰 `.jsonl` 时，新鲜度受 30 秒快照 TTL 约束——与既有 `promptTimesBySessionId` 行为一致。
 - **跨平台耗时**：微小文件的异步 I/O 耗时会随文件系统与主机负载变化；基准只报告本机 Linux 回环环境，不承诺其他环境获得相同绝对延迟。
+- **S6 native recency 衔接（已记录的后续项，本切片不消费）**：合入上游 S6（`rust-catalog-annotations-recency`）后，native Rust 目录遍历会读取合法 `.recency.json` sidecar 并以可选附加 `SessionListItem.recencyAt` 上浮。serve 层 `toSummary` 投影不复制该字段，故本切片的有界异步 reader 仍是 serve 层唯一 recency 来源，结果不变（无正确性回归）。冷路径 native 上 sidecar 因此被 Rust 读一次、又被本切片异步 reader 读一次；消费扫描提供的 `recencyAt` 以跳过冗余异步读，正是 S6→S1 的明文衔接（「S1 可在两切片落地后开始消费 recencyAt」），为守住本切片正交边界而刻意留作后续项。
