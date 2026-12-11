@@ -33,6 +33,7 @@
 1704 harness-ci.yml
 16647 live-host-release.yml
 5950 live-host.yml
+2981 macos-native-helpers-sign.yml
 14543 managed-agent-gate.yml
 7194 managed-agent-loop.yml
 61381 main-ci-failure-issue.yml
@@ -61,7 +62,7 @@
 22345 release-sdk-python.yml
 34114 release-sdk.yml
 20642 release-vscode-companion.yml
-47200 release.yml
+53548 release.yml
 44285 repo-hygiene.yml
 1079 scorecard-monthly.yml
 9751 sdk-java-contract-open-prs.yml

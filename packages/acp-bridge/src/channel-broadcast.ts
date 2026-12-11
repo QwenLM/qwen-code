@@ -36,7 +36,7 @@ export interface ShardBroadcastContext<T extends ShardBroadcastTarget> {
     timeoutMs: number,
   ) => Promise<Record<string, unknown>>;
   readonly onWarning: (message: string) => void;
-  readonly retireUnacknowledged?: (target: T) => Promise<void>;
+  readonly retireUnacknowledged?: (target: T) => Promise<unknown>;
 }
 
 const DIRECT_FANOUT_METHODS = new Set<string>([
