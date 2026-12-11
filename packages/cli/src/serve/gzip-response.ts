@@ -155,7 +155,13 @@ export function gzipJsonResponses(
       // 304 branch that live inside it. Without mirroring both here a
       // compressed response carries no validator and can never answer a
       // conditional GET, which turns `no-cache` into a full transfer per poll.
-      if (res.getHeader('ETag') === undefined) {
+      // `no-store` forbids a client from keeping the response, so no validator
+      // can ever come back: hashing here would be a synchronous pass over a
+      // multi-megabyte body for a tag nothing may use.
+      const cacheControl = res.getHeader('Cache-Control');
+      const storable =
+        typeof cacheControl !== 'string' || !/\bno-store\b/i.test(cacheControl);
+      if (storable && res.getHeader('ETag') === undefined) {
         const etagFn = req.app.get('etag fn') as
           | ((body: Buffer, encoding?: string) => string | undefined)
           | undefined;
@@ -167,7 +173,16 @@ export function gzipJsonResponses(
           res.setHeader('ETag', tag);
         }
       }
-      if (req.fresh) {
+      // Take the 304 only for a validator this branch is willing to emit on
+      // the compressed 200. A route's own strong tag is stripped there, so
+      // answering 304 with it would label a gzip entry with an identity-only
+      // validator (RFC 9110 §8.8.3) and skip that strip entirely.
+      const validator = res.getHeader('ETag');
+      const weakValidator =
+        typeof validator === 'string' &&
+        validator.startsWith('W/"') &&
+        validator.endsWith('"');
+      if (weakValidator && req.fresh) {
         res.status(304);
         res.removeHeader('Content-Type');
         res.removeHeader('Content-Length');

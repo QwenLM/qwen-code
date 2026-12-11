@@ -398,6 +398,68 @@ describe('gzipJsonResponses middleware', () => {
     expect(replayed.headers['content-encoding']).toBe('gzip');
   });
 
+  // The compress branch strips a route's own strong tag from the 200, so it
+  // must not answer a conditional GET with that same tag: a 304 carrying it
+  // would label a gzip entry with an identity-only validator.
+  it('does not answer a gzip conditional GET with a route-set strong validator', async () => {
+    const strong = '"v1:rev5"';
+    const app = buildApp((a) => {
+      a.get('/own-strong', (_req, res) => {
+        res.set('ETag', strong).json(largeJsonPayload());
+      });
+    });
+
+    const plain = await supertest(app)
+      .get('/own-strong')
+      .set('Accept-Encoding', 'gzip');
+    expect(plain.status).toBe(200);
+    expect(plain.headers['content-encoding']).toBe('gzip');
+    expect(plain.headers['etag']).toBeUndefined();
+
+    const replayed = await supertest(app)
+      .get('/own-strong')
+      .set('Accept-Encoding', 'gzip')
+      .set('If-None-Match', strong);
+    expect(replayed.status).toBe(200);
+    expect(replayed.headers['content-encoding']).toBe('gzip');
+    expect(replayed.headers['etag']).toBeUndefined();
+  });
+
+  // `no-store` means no client may keep the response, so the validator can
+  // never come back; hashing a multi-megabyte body for it is pure event-loop
+  // cost. `no-cache` is the opposite: it must keep the tag and revalidate.
+  it('skips the ETag hash for no-store but keeps it for no-cache', async () => {
+    const build = (directive: string) => {
+      const app = express();
+      const inner = app.get('etag fn') as (b: Buffer, e?: string) => string;
+      let calls = 0;
+      app.set('etag fn', (body: Buffer, encoding?: string) => {
+        calls += 1;
+        return inner(body, encoding);
+      });
+      app.use(gzipJsonResponses());
+      app.get('/cc', (_req, res) => {
+        res.set('Cache-Control', directive).json(largeJsonPayload());
+      });
+      return { app, calls: () => calls };
+    };
+
+    const noStore = build('no-store');
+    const stored = await supertest(noStore.app)
+      .get('/cc')
+      .set('Accept-Encoding', 'gzip');
+    expect(stored.headers['content-encoding']).toBe('gzip');
+    expect(stored.headers['etag']).toBeUndefined();
+    expect(noStore.calls()).toBe(0);
+
+    const noCache = build('private, no-cache');
+    const revalidatable = await supertest(noCache.app)
+      .get('/cc')
+      .set('Accept-Encoding', 'gzip');
+    expect(revalidatable.headers['etag']).toBeTruthy();
+    expect(noCache.calls()).toBe(1);
+  });
+
   it('honours app.set("etag", false) on the compressed path', async () => {
     const app = express();
     app.set('etag', false);
