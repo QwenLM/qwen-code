@@ -17,8 +17,6 @@
     "packages/cli/src/commands/channel/pidfile.ts",
     "packages/cli/src/commands/channel/runtime.ts",
     "packages/cli/src/commands/serve.ts",
-    "packages/cli/src/config/acp-channel-fallback.ts",
-    "packages/cli/src/config/compile-cache.ts",
     "packages/cli/src/config/config.ts",
     "packages/cli/src/config/daemon-trust-policy-monitor.ts",
     "packages/cli/src/config/daemon-trust-policy.ts",
@@ -64,7 +62,6 @@
     "packages/cli/src/utils/jsonc-editor.ts",
     "packages/cli/src/utils/managed-npm-update.ts",
     "packages/cli/src/utils/modelConfigUtils.ts",
-    "packages/cli/src/utils/path-containment.ts",
     "packages/cli/src/utils/stdioHelpers.ts",
     "packages/cli/src/utils/version.ts"
   ]

@@ -63,7 +63,10 @@ import {
   McpAppVisibilityContext,
 } from '../mcpAppHostContext';
 import { getSubagentDetailsUnavailableReason } from './messages/toolFormatting';
-import { useWebShellCustomization } from '../customization';
+import {
+  resolveWebShellBackendCapabilities,
+  useWebShellCustomization,
+} from '../customization';
 import {
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
   SESSION_TRANSCRIPT_PAGINATION_FEATURE,
@@ -112,7 +115,10 @@ import {
   getTaskActivityKey,
   hasActiveTaskActivity,
 } from '../utils/taskActivity';
-import { invokeSlashCommandHandler } from '../utils/slash-command-action';
+import {
+  invokeSlashCommandHandler,
+  SLASH_COMMAND_PATTERN,
+} from '../utils/slash-command-action';
 import { parseWebShellGoalCommand } from '../utils/goalCondition';
 import { buildGoalControlRequest } from '../utils/goalControlRequest';
 import {
@@ -121,8 +127,13 @@ import {
 } from '../utils/pr-command';
 import {
   useContextUsageControls,
+  type ContextUsageControls,
   type RegisterContextUsageControls,
 } from '../hooks/useContextUsageControls';
+import {
+  isBackendSlashCommandBlocked,
+  runBackendCompressSlashCommand,
+} from '../hooks/useBackendContextUsageSync';
 import { isGoalGateBlocked } from '../utils/goalGate';
 import type { WebShellSlashCommandHandler } from '../App';
 import { getModelDisplayName } from '../utils/modelDisplay';
@@ -433,7 +444,23 @@ export function ChatPane({
     askUserFreeTextLabel,
     onRefreshModels,
     allowedApprovalModes,
+    backendCapabilities,
   } = useWebShellCustomization();
+  const backendCaps = useMemo(
+    () => resolveWebShellBackendCapabilities(backendCapabilities),
+    [backendCapabilities],
+  );
+  const {
+    contextUsage: supportsContextUsage,
+    plan: supportsPlan,
+    approval: supportsApproval,
+    compressContext: backendCompressContext,
+  } = backendCaps;
+  // The submit callback is built before the pane's own controls exist, so it
+  // reads them through a ref — the same shape App uses for the primary composer.
+  const contextUsageControlsRef = useRef<ContextUsageControls | undefined>(
+    undefined,
+  );
   const connection = useConnection();
   const modelRefresh = useModelRefresh(onRefreshModels);
   const actions = useActions();
@@ -1136,6 +1163,7 @@ export function ChatPane({
         })
       )
         return false;
+      if (!supportsApproval || (enabled && !supportsPlan)) return false;
       if (!isDaemonApprovalMode(modeId) || modeId === 'plan') {
         reportError(
           new Error(`Unsupported execution approval mode: ${modeId}`),
@@ -1180,6 +1208,8 @@ export function ChatPane({
     },
     [
       actions,
+      supportsPlan,
+      supportsApproval,
       connection.loadingTranscript,
       connection.status,
       connection.sessionId,
@@ -1231,6 +1261,25 @@ export function ChatPane({
         return true;
       }
       const planCommand = trimmed.match(/^\/plan(?:\s+(.*))?$/is);
+      const slashCommand = trimmed
+        .match(SLASH_COMMAND_PATTERN)?.[1]
+        ?.toLowerCase();
+      if (
+        slashCommand &&
+        isBackendSlashCommandBlocked(slashCommand, backendCaps)
+      ) {
+        reportError(
+          new Error(t('session.backendActionUnavailable')),
+          t('messageDelete.commandFailed'),
+        );
+        return true;
+      }
+      if (slashCommand === 'compress' && backendCompressContext) {
+        runBackendCompressSlashCommand(contextUsageControlsRef.current, (key) =>
+          reportError(new Error(t(key)), t('messageDelete.commandFailed')),
+        );
+        return true;
+      }
       const planOperation = planCommand
         ? parsePlanCommand(planCommand[1] ?? '', planMode)
         : undefined;
@@ -1585,6 +1634,8 @@ export function ChatPane({
     },
     [
       actions,
+      backendCaps,
+      backendCompressContext,
       executionMode,
       planMode,
       setComposerMode,
@@ -2014,6 +2065,9 @@ export function ChatPane({
       t,
     )
       .filter(
+        (command) => !isBackendSlashCommandBlocked(command.name, backendCaps),
+      )
+      .filter(
         (command) =>
           subscriptionAvailable ||
           !['logout', 'upgrade'].includes(command.name) ||
@@ -2035,6 +2089,7 @@ export function ChatPane({
       });
   }, [
     connection.commands,
+    backendCaps,
     modelManagementPolicy.allowAdd,
     subscriptionAvailable,
     t,
@@ -2056,10 +2111,19 @@ export function ChatPane({
       })
       .sort((a, b) => a.name.localeCompare(b.name));
   }, [commands, connection.skills]);
-  const contextUsageAvailable = !shouldBlockComposerSubmit({
-    connectionStatus: connection.status,
-    hasSession: Boolean(connection.sessionId),
-  });
+  const contextUsageAvailable =
+    supportsContextUsage &&
+    !shouldBlockComposerSubmit({
+      connectionStatus: connection.status,
+      hasSession: Boolean(connection.sessionId),
+    });
+  const observedContextUsageAvailable =
+    contextUsageAvailable ||
+    ((connection.contextWindow ?? 0) > 0 &&
+      !shouldBlockComposerSubmit({
+        connectionStatus: connection.status,
+        hasSession: Boolean(connection.sessionId),
+      }));
   const handleShowContextUsage = useCallback(() => {
     if (!contextUsageAvailable) {
       return;
@@ -2244,6 +2308,7 @@ export function ChatPane({
       approvalActive ||
       modeControlsBusy,
   });
+  contextUsageControlsRef.current = contextUsageControls;
   useEffect(() => {
     if (contextUsageControls)
       return registerContextUsageControls?.(contextUsageControls);
@@ -2256,8 +2321,23 @@ export function ChatPane({
       (embedded && showWorkspaceChip
         ? [...PANE_TOOLBAR_ACTIONS, 'workspace' as const]
         : PANE_TOOLBAR_ACTIONS
-      ).filter((action) => action !== 'plan' || planControlVisible),
-    [embedded, showWorkspaceChip, planControlVisible],
+      ).filter(
+        (action) =>
+          (action !== 'plan' || (planControlVisible && supportsPlan)) &&
+          (action !== 'contextUsage' ||
+            supportsContextUsage ||
+            (connection.contextWindow ?? 0) > 0) &&
+          (action !== 'approvalMode' || supportsApproval),
+      ),
+    [
+      embedded,
+      showWorkspaceChip,
+      planControlVisible,
+      supportsPlan,
+      supportsContextUsage,
+      supportsApproval,
+      connection.contextWindow,
+    ],
   );
   const headerActions =
     !readOnly && connection.sessionId && renderHeaderActions
@@ -2880,10 +2960,10 @@ export function ChatPane({
                       queuedMessages: queuedTexts,
                       onPopQueuedMessages: editLastQueuedPrompt,
                       onClearQueuedMessages: clearQueuedPrompts,
-                      tokenCount: contextUsageAvailable
+                      tokenCount: observedContextUsageAvailable
                         ? (connection.tokenCount ?? 0)
                         : 0,
-                      contextWindow: contextUsageAvailable
+                      contextWindow: observedContextUsageAvailable
                         ? (connection.contextWindow ?? 0)
                         : 0,
                       onShowContextUsage: contextUsageAvailable
@@ -2906,7 +2986,7 @@ export function ChatPane({
                       onCycleMode: handleCycleMode,
                       modeControlsDisabled: modeControlsBusy,
                       planMode,
-                      onTogglePlan: handleTogglePlan,
+                      onTogglePlan: supportsPlan ? handleTogglePlan : undefined,
                       sessionWorkflowEnabled,
                       currentModel: connection.currentModel ?? '',
                       modelRefresh,
