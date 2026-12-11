@@ -158,10 +158,18 @@ export function gzipJsonResponses(
       // `no-store` forbids a client from keeping the response, so no validator
       // can ever come back: hashing here would be a synchronous pass over a
       // multi-megabyte body for a tag nothing may use.
+      // `req.fresh` is false for every method but GET/HEAD, so a tag on a
+      // write response can never be revalidated. HEAD already took the
+      // passthrough above, leaving GET as the only method that reaches here
+      // with a usable validator.
       const cacheControl = res.getHeader('Cache-Control');
       const storable =
         typeof cacheControl !== 'string' || !/\bno-store\b/i.test(cacheControl);
-      if (storable && res.getHeader('ETag') === undefined) {
+      if (
+        storable &&
+        req.method === 'GET' &&
+        res.getHeader('ETag') === undefined
+      ) {
         const etagFn = req.app.get('etag fn') as
           | ((body: Buffer, encoding?: string) => string | undefined)
           | undefined;

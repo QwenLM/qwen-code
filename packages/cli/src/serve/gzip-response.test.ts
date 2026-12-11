@@ -460,6 +460,45 @@ describe('gzipJsonResponses middleware', () => {
     expect(noCache.calls()).toBe(1);
   });
 
+  // Express's req.fresh is false for every method but GET/HEAD, so a tag on a
+  // write response can never be revalidated — hashing a multi-megabyte load
+  // replay for it is pure event-loop cost. GET must keep the tag.
+  it('skips the ETag hash on write methods but keeps it for GET', async () => {
+    const build = () => {
+      const app = express();
+      const inner = app.get('etag fn') as (b: Buffer, e?: string) => string;
+      let calls = 0;
+      app.set('etag fn', (body: Buffer, encoding?: string) => {
+        calls += 1;
+        return inner(body, encoding);
+      });
+      app.use(gzipJsonResponses());
+      const handler = (_req: express.Request, res: express.Response) =>
+        res.json(largeJsonPayload());
+      app.post('/load', handler);
+      app.delete('/load', handler);
+      app.get('/load', handler);
+      return { app, calls: () => calls };
+    };
+
+    for (const method of ['post', 'delete'] as const) {
+      const write = build();
+      const res = await supertest(write.app)
+        [method]('/load')
+        .set('Accept-Encoding', 'gzip');
+      expect(res.headers['content-encoding']).toBe('gzip');
+      expect(res.headers['etag']).toBeUndefined();
+      expect(write.calls()).toBe(0);
+    }
+
+    const read = build();
+    const res = await supertest(read.app)
+      .get('/load')
+      .set('Accept-Encoding', 'gzip');
+    expect(res.headers['etag']).toBeTruthy();
+    expect(read.calls()).toBe(1);
+  });
+
   it('honours app.set("etag", false) on the compressed path', async () => {
     const app = express();
     app.set('etag', false);
