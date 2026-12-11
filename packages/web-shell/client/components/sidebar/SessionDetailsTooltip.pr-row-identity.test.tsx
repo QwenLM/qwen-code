@@ -200,25 +200,17 @@ describe('SessionDetailsContent PR row identity', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
     const root = createRoot(container);
-    const prs = [
-      {
-        number: 601,
-        url: 'https://github.com/o/r/pull/601',
-        state: 'open' as const,
-      },
-      {
-        number: 601,
-        url: 'https://github.com/other/repo/pull/601',
-        state: 'open' as const,
-      },
-    ];
-    const keyWarnings: unknown[][] = [];
-    const errorSpy = vi
-      .spyOn(console, 'error')
-      .mockImplementation((...args: unknown[]) => {
-        keyWarnings.push(args);
-      });
-    try {
+    const older = {
+      number: 601,
+      url: 'https://github.com/o/r/pull/601',
+      state: 'open' as const,
+    };
+    const newer = {
+      number: 601,
+      url: 'https://github.com/other/repo/pull/601',
+      state: 'open' as const,
+    };
+    const renderCatalog = (prs: Array<typeof older>) => {
       act(() => {
         root.render(
           <I18nProvider language="en">
@@ -235,25 +227,52 @@ describe('SessionDetailsContent PR row identity', () => {
           </I18nProvider>,
         );
       });
+    };
+    const groupShowing = (url: string) =>
+      [
+        ...container.querySelectorAll<HTMLElement>(
+          '[data-web-shell-session-pr-group]',
+        ),
+      ].find((group) => group.querySelector('a')?.getAttribute('href') === url);
+    const errors: unknown[][] = [];
+    const errorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation((...args: unknown[]) => {
+        errors.push(args);
+      });
+    try {
+      renderCatalog([older, newer]);
       const groups = [
         ...container.querySelectorAll<HTMLElement>(
           '[data-web-shell-session-pr-group]',
         ),
       ];
       // Both groups carry the number 601; only the binding URL tells the two
-      // repositories apart, so a key by number would merge them. Rows list
-      // the newest binding first.
+      // repositories apart. Rows list the newest binding first.
       expect(
         groups.map((group) => group.dataset.webShellSessionPrGroup),
       ).toEqual(['601', '601']);
       expect(
         groups.map((group) => group.querySelector('a')?.getAttribute('href')),
-      ).toEqual([prs[1]!.url, prs[0]!.url]);
+      ).toEqual([newer.url, older.url]);
+      const newerLink = groups[0]!.querySelector('a')!;
+
+      // A background catalog update merges the newer binding, which moves its
+      // row behind the still-open one. Keyed by number, each updated row would
+      // take over whichever row sat at its position: the link that showed the
+      // newer PR has to keep showing it and take the merged glyph along.
+      renderCatalog([older, { ...newer, state: 'merged' } as typeof newer]);
+      expect(newerLink.getAttribute('href')).toBe(newer.url);
       expect(
-        keyWarnings.filter((args) =>
-          String(args[0] ?? '').includes('same key'),
-        ),
-      ).toHaveLength(0);
+        groupShowing(newer.url)?.querySelector('svg.lucide-git-merge'),
+      ).not.toBeNull();
+      expect(
+        groupShowing(older.url)?.querySelector('svg.lucide-git-pull-request'),
+      ).not.toBeNull();
+      // The spy only keeps React's own output out of the log while the rows
+      // reconcile; a reconciliation that needs a warning to explain itself is
+      // a failure, so nothing may be reported.
+      expect(errors).toHaveLength(0);
     } finally {
       errorSpy.mockRestore();
       act(() => root.unmount());
