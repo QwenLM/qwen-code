@@ -287,7 +287,8 @@ const { mockCloseAcpOutput } = vi.hoisted(() => ({
   mockCloseAcpOutput: vi.fn<() => Promise<void>>().mockResolvedValue(undefined),
 }));
 
-vi.mock('./acp-output.js', () => ({
+vi.mock('./acp-output.js', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('./acp-output.js')>()),
   createAcpOutput: vi.fn(() => ({
     stream: new WritableStream<Uint8Array>(),
     close: mockCloseAcpOutput,
