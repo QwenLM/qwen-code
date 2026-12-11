@@ -115,6 +115,10 @@ Web Shell 会话消息中的汇总表格通常同时包含极窄的标识列（�
    - 既有桌面套件 `packages/web-shell/client/e2e/web-shell.table-fullscreen.spec.ts`（含 `390×844` 桌面窄侧栏用例，确认桌面细指针绝不旋转）。
    - 新增移动端套件 `packages/web-shell/client/e2e/web-shell.table-landscape.mobile.spec.ts`，在 `mobile-chromium`（Pixel 7）与 `mobile-webkit`（Debian 12 容器 iPhone 13）双引擎实跑并产图，验证 4 列真实汇总表的自适应列宽比例、竖屏点左上角全屏进入横屏展示、工具栏与弹层可用、退出全屏恢复、物理横屏解除旋转以及触屏滑动滚动。
 3. **静态与构建门禁：** `npm run build`、`npm run typecheck`、ESLint、Prettier、`node scripts/ts-file-size-ratchet.mjs` 与 `node .github/scripts/check-test-file-size.mjs`。
+4. **跟进覆盖钉子（第 5 轮评审）：** 针对 P2/P3 评审线程与验证报告遗留建议新增四条判别用例，每条均已实测杀死对应变异：
+   - `use-table-landscape-fullscreen.test.tsx`：进入 → 退出 → 再进入且两把锁都在 pending。过期的 `AbortError` 拒绝不得把归属令牌清零，因此较新那把锁 resolve 后仍保持横屏，退出时恰好一次 `unlock`（杀死「去掉 `.catch` 归属判断」的变异）。
+   - `EnhancedMarkdownTable.adaptive-landscape.test.tsx`：旋转舞台内展开行详情按右边缘位移（`-rect.right`）补偿滚动，分别钉住捕获与还原两个调用点；宽列只在旋转舞台压到 `headerFloor`，钉住 `compressToFit` 接线；触屏 slop 按边界钉死（3px 与恰好 8px 仍选中单格，9px 取消待决轻点）。
+   - `table-column-widths.test.ts`：`compressToFit` 模式下宽列的共享增长表达式在 `max()` 下界与增长基数两处都以 `headerFloor` 兜底。
 
 ## 验收标准
 

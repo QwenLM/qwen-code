@@ -115,6 +115,10 @@ Because `EnhancedMarkdownTable` only mounts when `!isStreaming`, its header and 
    - Existing desktop suite `packages/web-shell/client/e2e/web-shell.table-fullscreen.spec.ts` (including `390×844` desktop shadow DOM test verifying desktop fine-pointer does NOT rotate).
    - New mobile E2E suite `packages/web-shell/client/e2e/web-shell.table-landscape.mobile.spec.ts` run on both `mobile-chromium` (Pixel 7) and `mobile-webkit` (iPhone 13 via Debian 12 container), verifying adaptive column width ratios on the 4-column summary table, portrait tap Fullscreen → rotated landscape bounding box & toolbar/cell usability & Exit fullscreen, physical rotation clearing CSS rotation, and nested menu/detail dialog usability.
 3. **Static & build gates:** `npm run build`, `npm run typecheck`, ESLint, Prettier, `node scripts/ts-file-size-ratchet.mjs`, and `node .github/scripts/check-test-file-size.mjs`.
+4. **Follow-up coverage pins (review round 5):** four discriminating cases added for the P2/P3 review threads and the carried verification suggestions, each confirmed to kill its own mutant:
+   - `use-table-landscape-fullscreen.test.tsx`: enter → exit → re-enter with two pending locks. The stale `AbortError` rejection must not zero the owner token, so the newer lock's resolve keeps the orientation and exactly one `unlock` runs on exit (kills dropping the `.catch` owner check).
+   - `EnhancedMarkdownTable.adaptive-landscape.test.tsx`: a row-detail toggle inside the rotated stage compensates scroll by the right-edge delta (`-rect.right`), pinning the capture and restore call sites independently; wide columns floor at `headerFloor` only in the rotated stage, pinning the `compressToFit` wiring; the touch slop is pinned at its boundary (3px and exactly 8px still select a cell, 9px cancels the pending tap).
+   - `table-column-widths.test.ts`: in `compressToFit` mode a wide column's shared-growth expression floors at `headerFloor` in both the `max()` lower bound and the growth base.
 
 ## Acceptance Criteria
 
