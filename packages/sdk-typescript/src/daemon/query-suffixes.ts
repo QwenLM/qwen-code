@@ -10,8 +10,13 @@ import type {
   DaemonSessionTranscriptPageOptions,
   DaemonSessionTurnIndexPageOptions,
   DaemonStatusReportDetail,
-  DaemonStatusRequestOptions,
 } from './types.js';
+
+/** Request options accepted by `GET /daemon/status`. */
+export interface DaemonStatusRequestOptions {
+  /** Include `runtime.metrics` (`series` and `slowRoutes`). Defaults to `true`. */
+  includeMetrics?: boolean;
+}
 
 export function sessionListPageSuffix(
   options: DaemonSessionListPageOptions | undefined,

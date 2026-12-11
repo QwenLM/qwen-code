@@ -9,6 +9,7 @@ import type {
   DaemonStatusReportIssue,
   DaemonStatusReportLevel,
 } from '@qwen-code/sdk/daemon';
+import { isFullReportFresher } from './daemon-status-format';
 
 export interface DaemonDiagnosticsExportInput {
   /** Active live summary report (or full fallback when summary is missing). */
@@ -70,9 +71,10 @@ const ASSIGN_SEP = String.raw`\s*[:=]>?\s*`;
 const AUTH_HEADER_NAMES =
   'authorization|proxy-authorization|x-api-key|x-auth-token|x-acs-dingtalk-access-token';
 
-// Only recognized auth schemes may fold onto a continuation line; allowing any
-// token to fold across `\n` turned `AUTHORIZATION=abcdef\nnext` into a scheme
-// plus next-line token instead of redacting `abcdef`.
+// Recognized auth schemes may fold onto a continuation line. An unlisted
+// scheme may only fold onto an INDENTED continuation, and its value is then
+// redacted wholesale: without the indent, `AUTHORIZATION=abcdef\nrest of dump`
+// would treat the credential as a scheme word and leave it in place.
 const FOLDABLE_AUTH_SCHEMES =
   'bearer|basic|digest|negotiate|ntlm|oauth|hmac|token|aws4(?:-[a-z0-9-]+)?|apikey|bot|qqbot|ssws';
 
@@ -87,7 +89,7 @@ const QUOTED = String.raw`(?:\\"(?:[^"\\\r\n]|\\(?!").)*(?:\\"|$)|"(?:[^"\\\r\n]
 const SECRET_VALUE = String.raw`(?:[A-Za-z0-9._-]+=${QUOTED}|${QUOTED}|[^\s,;'"}\]]+)`;
 
 const AUTH_ASSIGNMENT_RE = new RegExp(
-  String.raw`(\\"|["']?)(\b(?:${AUTH_HEADER_NAMES})\b)\1(${ASSIGN_SEP})(?:([A-Za-z][A-Za-z0-9._+-]*)[ \t]+|(${FOLDABLE_AUTH_SCHEMES})([ \t]*\r?\n[ \t]*))?(?!\[REDACTED\])(${SECRET_VALUE})`,
+  String.raw`(\\"|["']?)(\b(?:${AUTH_HEADER_NAMES})\b)\1(${ASSIGN_SEP})(?:([A-Za-z][A-Za-z0-9._+-]*)[ \t]+|(${FOLDABLE_AUTH_SCHEMES})([ \t]*\r?\n[ \t]*)|([A-Za-z][A-Za-z0-9._+-]*)([ \t]*\r?\n[ \t]+))?(?!\[REDACTED\])(${SECRET_VALUE})`,
   'gi',
 );
 
@@ -183,18 +185,25 @@ export function redactDiagnosticText(value: string): string {
           inlineScheme: string | undefined,
           foldedScheme: string | undefined,
           foldedGap: string | undefined,
+          unlistedFoldScheme: string | undefined,
+          unlistedFoldGap: string | undefined,
           raw: string,
           offset: number,
           whole: string,
         ) => {
           const scheme = inlineScheme ?? foldedScheme;
+          // The prose guard applies to BOTH fold branches: a continuation that
+          // begins with prose ("…\n  processing request") is a wrapped log line,
+          // not a credential, so the whole match is left untouched.
+          const foldGap = foldedGap ?? unlistedFoldGap;
+          const foldScheme = foldedScheme ?? unlistedFoldScheme;
           const quoted =
             raw.startsWith('"') || raw.startsWith("'") || raw.startsWith('\\"');
-          if (foldedScheme && foldedGap && !quoted) {
+          if (foldScheme && foldGap && !quoted) {
             const rest = whole
               .slice(offset + match.length)
               .split(/\r?\n/, 1)[0];
-            const indented = /\n[ \t]+/.test(foldedGap);
+            const indented = /\n[ \t]+/.test(foldGap);
             if (
               /:/.test(raw) ||
               (/^\s+\S/.test(rest) && (!indented || /^[a-z]+$/.test(raw)))
@@ -237,6 +246,12 @@ export function redactDiagnosticText(value: string): string {
   );
 }
 
+// Deliberate divergence from `daemon-status-format.ts` (the dialog renderers):
+// the clipboard uses IEC byte units (MiB/GiB vs the cards' decimal MB/GB) and
+// uptime-style durations, because a pasted report must stand alone without the
+// card labels providing the unit semantics. Do not "unify" the numbers on one
+// side only — changing either is a formatting decision for both surfaces.
+
 function formatDurationMs(ms: number): string {
   if (!Number.isFinite(ms) || ms < 0) return '0s';
   const totalSec = Math.floor(ms / 1000);
@@ -265,20 +280,23 @@ function formatNullableLimit(value: number | null | undefined): string {
   return value === null ? 'unlimited' : String(value);
 }
 
-function pickFresherMetricsSource(
+// Shared comparator with the dialog's overload-source block so the clipboard
+// cannot disagree with the on-screen cards on NaN/tie timestamps. The export
+// has no separate summary-error input (it receives the resolved rollup), so
+// errored=false: a NaN/tie summary stays the live source rather than silently
+// flipping to the full report.
+function pickFresherReport(
   report: DaemonStatusReport,
   fullReport?: DaemonStatusReport,
 ): DaemonStatusReport {
   if (!fullReport) return report;
-  const summaryTs = Date.parse(report.generatedAt);
-  const fullTs = Date.parse(fullReport.generatedAt);
-  if (
-    Number.isFinite(fullTs) &&
-    (!Number.isFinite(summaryTs) || fullTs > summaryTs)
-  ) {
-    return fullReport;
-  }
-  return report;
+  return isFullReportFresher(
+    Date.parse(report.generatedAt),
+    Date.parse(fullReport.generatedAt),
+    false,
+  )
+    ? fullReport
+    : report;
 }
 
 /**
@@ -296,7 +314,7 @@ export function formatDaemonDiagnosticsSummary({
   // Live fields must come from whichever report is newer, not from the full
   // report just because it exists — a degraded log writer shows up in the 5 s
   // summary long before the cached full report is refetched.
-  const fresherReport = pickFresherMetricsSource(report, fullReport);
+  const fresherReport = pickFresherReport(report, fullReport);
   const fresherDaemon = fresherReport.daemon;
   const lines: string[] = [
     'Qwen Code Daemon Diagnostics',
@@ -413,7 +431,7 @@ export function formatDaemonDiagnosticsSummary({
 
   // Load admission
   lines.push('', 'Load admission:');
-  const metricsSource = pickFresherMetricsSource(report, fullReport);
+  const metricsSource = pickFresherReport(report, fullReport);
   const la = metricsSource.runtime.loadAdmission ?? runtime.loadAdmission;
   if (la) {
     const state = !la.enabled

@@ -69,7 +69,7 @@ Three operational gaps existed around `GET /daemon/status` in Web Shell:
 
 ## Constraints and risks
 
-- **Ratchet ceilings:** `DaemonClient.ts` (`11149` lines), `WebShellSidebar.tsx` (`12124`), `types.ts` (`6991`), `App.tsx` (`31414`), and `run-qwen-serve.ts` (`11878`) have narrow or zero headroom; query encoding, App health coordination, and UI components live in dedicated modules to keep all PR-touched files within limits.
+- **Ratchet ceilings:** `DaemonClient.ts` (`11149` lines), `WebShellSidebar.tsx` (`12124`), `types.ts` (`6991`), `App.tsx` (`31354`), and `run-qwen-serve.ts` (`11878`) have narrow or zero headroom; query encoding, App health coordination, and UI components live in dedicated modules to keep all PR-touched files within limits.
 - **Older daemons:** Daemons predating `?metrics=0` ignore the parameter and return the full `summary` payload; the lightweight client remains structurally compatible because `runtime.metrics` is optional.
 - **Best-effort pattern redaction:** Regex redaction covers common header, query, key-value, URL, JWT, and provider token shapes, and never touches client-stored tokens (`getDaemonToken` / `connectionToken`), though arbitrary unstructured secrets without recognizable markers cannot be detected heuristically.
 

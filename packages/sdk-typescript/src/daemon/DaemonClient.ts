@@ -34,6 +34,7 @@ import {
   turnIndexPageSuffix,
   type DaemonSessionTasksOptions,
 } from './query-suffixes.js';
+import type { DaemonStatusRequestOptions } from './query-suffixes.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import { DaemonSkillInstallError } from './DaemonSkillInstallError.js';
 import {
@@ -160,7 +161,6 @@ import type {
   DaemonStatusReport,
   DaemonUpdateStatus,
   DaemonStatusReportDetail,
-  DaemonStatusRequestOptions,
   DaemonSessionCancelableTaskKind,
   DaemonSessionTaskRuntimeStatus,
   DaemonSessionTasksStatus,

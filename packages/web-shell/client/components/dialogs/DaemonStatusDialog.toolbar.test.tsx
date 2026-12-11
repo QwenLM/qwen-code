@@ -348,6 +348,11 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
               severity: 'warning',
               message: 'System load high (2.5x)',
             },
+            {
+              code: 'daemon_disk_critical',
+              severity: 'warning',
+              message: 'Filesystem root is almost full',
+            },
           ],
         },
         loading: false,
@@ -402,6 +407,58 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
         '[warning] system_overloaded: System load high (2.8x)',
       );
       expect(overloadExport.match(/system_overloaded/g)).toHaveLength(1);
+
+      // Recovery: the fresher summary now reports a healthy daemon while the
+      // cached full report still carries the resolved overload + disk issues.
+      // The stale-issue strip must drop both from the clipboard, otherwise a
+      // recovered daemon would export resolved incidents as active warnings.
+      summaryState = {
+        report: {
+          ...summaryReport,
+          generatedAt: '2026-12-10T08:10:00.000Z',
+          status: 'ok',
+          issues: [],
+          runtime: {
+            ...summaryReport.runtime,
+            loadAdmission: {
+              enabled: true,
+              overloaded: false,
+              loadRatio: 0.4,
+              eventLoopLagP99Ms: 8,
+              sampledAtMs: 3_000,
+            },
+            diskSpace: {
+              enabled: true,
+              level: 'ok' as const,
+              sampledAtMs: 3_000,
+              mounts: [],
+            },
+          },
+        },
+        loading: false,
+        error: undefined,
+      };
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+      await act(async () => {
+        container!
+          .querySelector<HTMLButtonElement>('[data-daemon-copy-diagnostics]')!
+          .click();
+        await Promise.resolve();
+      });
+      const recoveredExport = (
+        writeText.mock.calls[2] as unknown as [string]
+      )[0];
+      expect(recoveredExport).not.toContain('system_overloaded');
+      expect(recoveredExport).not.toContain('daemon_disk_critical');
+      expect(recoveredExport).toContain('State: ok');
     } finally {
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,

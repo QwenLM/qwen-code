@@ -799,6 +799,13 @@ describe('daemon-status-export', () => {
         'digest response arrow',
         'Authorization: Digest realm="x", response => "respArrowSecret99"',
       ],
+      // obs-fold with an unlisted scheme still carries a credential on the
+      // indented continuation; only the indent disambiguates it from a bare
+      // token followed by a top-level prose line.
+      [
+        'folded unlisted scheme',
+        'Authorization: CustomScheme\n  foldedSecret99',
+      ],
     ];
     const secrets = [
       'npm_abcdefghijklmnopqrstuvwx',
@@ -831,6 +838,7 @@ describe('daemon-status-export', () => {
       'arrowSecret99',
       'respColonSecret99',
       'respArrowSecret99',
+      'foldedSecret99',
     ];
     for (const [label, input] of shapes) {
       const out = redactDiagnosticText(input);
@@ -843,6 +851,17 @@ describe('daemon-status-export', () => {
         'Authorization: dXNlcjpwYXNz\n503 Service Unavailable',
       ),
     ).toBe('Authorization: [REDACTED]\n503 Service Unavailable');
+    // An unlisted scheme is not trusted to be a visible mechanism word, so the
+    // whole credential (scheme + folded value) is redacted; a following
+    // top-level log line stays behind untouched.
+    expect(
+      redactDiagnosticText('Authorization: CustomScheme\n  foldedSecret99'),
+    ).toBe('Authorization: [REDACTED]');
+    expect(
+      redactDiagnosticText(
+        'Authorization: CustomScheme\n  foldedSecret99\nnext log line',
+      ),
+    ).toBe('Authorization: [REDACTED]\nnext log line');
     // Ordinary prose and diagnostic facts must stay byte-identical.
     for (const benign of [
       'Basic authentication failed',
@@ -920,6 +939,67 @@ describe('daemon-status-export', () => {
     expect(text).not.toContain('health=ok');
     expect(text).not.toContain('droppedRecords=1234');
     expect(text).not.toContain('init_failed');
+  });
+
+  it('keeps the summary as the live source on tied and unparseable timestamps', () => {
+    // The comparator is shared with the dialog's overload-source arbitration:
+    // a tie or a missing/invalid summary timestamp must NOT silently flip the
+    // clipboard to the cached full report only because that one parses.
+    const base = makeSummaryReport();
+    const liveLoad = {
+      enabled: true,
+      overloaded: true,
+      reason: 'cpu_load' as const,
+      loadRatio: 2.8,
+      eventLoopLagP99Ms: 320,
+      sampledAtMs: 2_000,
+    };
+    const staleLoad = {
+      enabled: true,
+      overloaded: false,
+      reason: null,
+      loadRatio: 0.1,
+      eventLoopLagP99Ms: 5,
+      sampledAtMs: 1_000,
+    };
+    for (const generatedAt of ['2026-12-10T10:00:00.000Z', 'not-a-date']) {
+      const text = formatDaemonDiagnosticsSummary({
+        report: {
+          ...base,
+          generatedAt,
+          runtime: { ...base.runtime, loadAdmission: liveLoad },
+        },
+        fullReport: {
+          ...base,
+          detail: 'full',
+          generatedAt: '2026-12-10T10:00:00.000Z',
+          runtime: { ...base.runtime, loadAdmission: staleLoad },
+        },
+        effectiveStatus: 'warning',
+        issues: [],
+      });
+      expect(text).toContain('State: overloaded');
+      expect(text).toContain('loadRatio=2.80');
+      expect(text).not.toContain('loadRatio=0.10');
+    }
+    // A strictly newer valid full timestamp still wins the same comparator.
+    const newerFull = formatDaemonDiagnosticsSummary({
+      report: {
+        ...base,
+        generatedAt: '2026-12-10T10:00:00.000Z',
+        runtime: { ...base.runtime, loadAdmission: liveLoad },
+      },
+      fullReport: {
+        ...base,
+        detail: 'full',
+        generatedAt: '2026-12-10T10:05:00.000Z',
+        runtime: { ...base.runtime, loadAdmission: staleLoad },
+      },
+      effectiveStatus: 'warning',
+      issues: [],
+    });
+    expect(newerFull).toContain('loadRatio=0.10');
+    expect(newerFull).not.toContain('loadRatio=2.80');
   });
 
   it('prefers the fresher summary over a stale fullReport for load admission, disk space, and slow routes', () => {

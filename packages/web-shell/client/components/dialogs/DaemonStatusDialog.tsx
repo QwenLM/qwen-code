@@ -56,9 +56,13 @@ import {
 import { formatDiskRuntimeValue, getDaemonDiskCopy } from './daemon-disk-copy';
 import { DiskSpaceDiagnosticsCard } from './DiskSpaceDiagnosticsCard';
 import { formatDaemonDiagnosticsSummary } from './daemon-status-export';
-import type { DaemonHealthSyncUpdate } from '../../daemon/workspace/hooks/useDaemonHealthSummary.js';
+import {
+  DAEMON_HEALTH_POLL_INTERVAL_MS,
+  type DaemonHealthSyncUpdate,
+} from '../../daemon/workspace/hooks/useDaemonHealthSummary.js';
 import {
   channelWorkerState,
+  isFullReportFresher,
   formatBytes,
   formatCount,
   formatDurationMs,
@@ -87,7 +91,9 @@ import { TriangleAlertIcon, XIcon } from 'lucide-react';
 // on open and on an explicit refresh, so parking the dialog open never rehits
 // that path. Both surface as one dashboard: the summary/full split is a daemon
 // cost boundary, not something the operator should have to think about.
-const REFRESH_INTERVAL_MS = 5000;
+// The cadence comes from the App health poller because the suspension
+// handshake guarantees exactly one of the two pollers is live at a time;
+// letting them drift would regress that contract without a test failing.
 
 // Issue codes every report re-derives, including `detail=summary` (the daemon's
 // `pushRuntimeIssues` plus its daemon-level checks). A fresher summary therefore
@@ -763,7 +769,7 @@ function DaemonStatusDialogInner({
       void summaryReload().finally(() => {
         summaryPollInFlightRef.current = false;
       });
-    }, REFRESH_INTERVAL_MS);
+    }, DAEMON_HEALTH_POLL_INTERVAL_MS);
     return () => window.clearInterval(timer);
   }, [connectionsOnly, autoRefreshPaused, summaryReload]);
 
@@ -829,13 +835,10 @@ function DaemonStatusDialogInner({
   const fullTs = fullReport ? Date.parse(fullReport.generatedAt) : NaN;
   const summaryStrictlyFresher =
     Number.isFinite(fullTs) && Number.isFinite(summaryTs) && summaryTs > fullTs;
-  const fullStrictlyFresher =
-    Number.isFinite(fullTs) && Number.isFinite(summaryTs) && fullTs > summaryTs;
   const fullFresherThanSummary =
     fullReport !== undefined &&
     (!summaryReport ||
-      fullStrictlyFresher ||
-      (!summaryStrictlyFresher && Boolean(summary.error)));
+      isFullReportFresher(summaryTs, fullTs, Boolean(summary.error)));
   const overloadReport = fullFresherThanSummary ? fullReport : report;
   const liveLoadAdmission = overloadReport?.runtime.loadAdmission;
 
@@ -1286,17 +1289,13 @@ function DaemonStatusDialogInner({
   // issues and deduplicating summary-rederived rows (plus a forward-compat
   // `code + section` guard for any future unknown summary issue code).
   const exportIssues = (() => {
-    const baseExportIssues = rollupReport.issues.filter((issue) => {
-      if (hadStaleOverloadIssue && issue.code === 'system_overloaded') {
-        return false;
-      }
-      if (hadStaleDiskIssue && isDiskIssueCode(issue.code)) {
-        return false;
-      }
-      return true;
-    });
+    // No stale strip on the rollup path: the daemon pushes
+    // `system_overloaded` / `daemon_disk_*` into the SAME snapshot that carries
+    // their live `overloaded` / disk-level readings, so a single report cannot
+    // be simultaneously recovered and still flag those issues. Only the
+    // replaced-rollup path below has genuinely stale rows to drop.
     if (resolvedOverloadReport === rollupReport) {
-      return baseExportIssues;
+      return rollupReport.issues;
     }
     const summaryIssueKeys = new Set(
       resolvedOverloadReport.issues.map(
@@ -1304,7 +1303,7 @@ function DaemonStatusDialogInner({
       ),
     );
     return [
-      ...baseExportIssues.filter(
+      ...rollupReport.issues.filter(
         (issue) =>
           !SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code) &&
           issue.code !== 'system_overloaded' &&

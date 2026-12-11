@@ -925,12 +925,6 @@ export interface DaemonUpdateStatus {
 /** Detail level accepted by `GET /daemon/status?detail=`. */
 export type DaemonStatusReportDetail = 'summary' | 'full';
 
-/** Request options accepted by `GET /daemon/status`. */
-export interface DaemonStatusRequestOptions {
-  /** Include `runtime.metrics` (`series` and `slowRoutes`). Defaults to `true`. */
-  includeMetrics?: boolean;
-}
-
 /** Overall health rollup of a daemon status report. */
 export type DaemonStatusReportLevel = 'ok' | 'warning' | 'error';
 

@@ -282,6 +282,7 @@ export {
   isDaemonContentHash,
   requireWorkspaceCwd,
 } from './types.js';
+export type { DaemonStatusRequestOptions } from './query-suffixes.js';
 export type {
   DaemonAgentChangedData,
   DaemonAgentChangedEvent,
@@ -826,7 +827,6 @@ export type {
   DaemonStatusReport,
   DaemonUpdateStatus,
   DaemonStatusReportDetail,
-  DaemonStatusRequestOptions,
   DaemonStatusReportIssue,
   DaemonStatusReportLevel,
   DaemonStatusReportSection,
