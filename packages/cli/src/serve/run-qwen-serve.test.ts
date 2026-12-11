@@ -15,7 +15,7 @@ import {
   makeRetentionRepo,
 } from '../test-utils/worktree-session-retention-fixtures.js';
 import type { CliArgs } from '../config/config.js';
-import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '../config/acp-channel-fallback.js';
+import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '@qwen-code/settings/config/acp-channel-fallback.js';
 import { createHash, X509Certificate } from 'node:crypto';
 import {
   createServer,
