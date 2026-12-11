@@ -707,9 +707,19 @@ describe('daemon-status-export', () => {
       // at the escape and left with a leaking tail.
       ['escaped inner quote', '{"token":"esc\\"QuoteSecret99"}'],
       // A credential on the line after the scheme word is still a credential,
-      // including a short quoted one that carries no digit.
+      // including short digit-free base64 obs-folded values (`dXNlcjpwYXNz` =
+      // base64('user:pass')) and tab-folded siblings.
       ['scheme then newline', 'Authorization: Bearer\nnewlineSecret99'],
       ['quoted short after newline', 'Authorization: Bearer\n"shortSecret"'],
+      [
+        'obs-folded short basic token',
+        'Authorization: Basic\r\n  dXNlcjpwYXNz',
+      ],
+      ['tab-folded short basic token', 'Authorization: Basic\n\tdXNlcjpwYXNz'],
+      [
+        'obs-folded short basic token with trailing note',
+        'Authorization: Basic\r\n  dXNlcjpwYXNz (rejected)',
+      ],
       // A compound name longer than any fixed segment count is still a secret
       // key; counting segments used to exempt it.
       ['long compound key', 'A_B_C_D_E_F_G_H_I_J_TOKEN=elevenSegSecret99'],
@@ -743,6 +753,7 @@ describe('daemon-status-export', () => {
       'QuoteSecret99',
       'newlineSecret99',
       'shortSecret',
+      'dXNlcjpwYXNz',
       'elevenSegSecret99',
       'arrowSecret99',
       'respColonSecret99',
@@ -766,11 +777,34 @@ describe('daemon-status-export', () => {
       'monkey=business',
       'the password policy requires rotation',
       '/password/reset requested',
-      // A prose word on the line after a bare scheme is not a credential.
+      // Prose lines and next-line headers after a bare scheme stay intact.
       'Authorization: Bearer\nStatus: ok',
+      'Authorization: Bearer\nprocessing request',
+      'Authorization: Bearer\n  processing request',
+      'Authorization: Basic\r\n  Content-Type: application/json',
     ]) {
       expect(redactDiagnosticText(benign)).toBe(benign);
     }
+
+    // End-to-end through formatDaemonDiagnosticsSummary: a folded Basic
+    // credential in an issue message must never survive into copied output.
+    const foldedIssueSummary = makeSummaryReport({
+      issues: [
+        {
+          code: 'channel_worker_exited',
+          severity: 'error',
+          message:
+            'Upstream failed with Authorization: Basic\r\n  dXNlcjpwYXNz',
+        },
+      ],
+    });
+    const foldedExport = formatDaemonDiagnosticsSummary({
+      report: foldedIssueSummary,
+      effectiveStatus: 'error',
+      issues: foldedIssueSummary.issues,
+    });
+    expect(foldedExport).not.toContain('dXNlcjpwYXNz');
+    expect(foldedExport).toContain('Authorization: Basic [REDACTED]');
   });
 
   it('takes logging mode/health from the fresher report, not from the full report merely because it exists', () => {

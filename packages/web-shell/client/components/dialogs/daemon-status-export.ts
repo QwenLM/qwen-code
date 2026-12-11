@@ -153,19 +153,25 @@ export function redactDiagnosticText(value: string): string {
           scheme: string | undefined,
           schemeGap: string | undefined,
           raw: string,
+          offset: number,
+          whole: string,
         ) => {
-          // A scheme separated by a line break only carries a credential when
-          // the next token is quoted or looks like one; otherwise this is prose
-          // on the next log line and must stay byte-identical.
+          // A folded continuation line carries a credential unless it clearly
+          // reads as a new log field (`Header:`) or multi-word prose sentence.
+          // A digit/length heuristic misclassified short base64 Basic tokens
+          // like `dXNlcjpwYXNz`.
           const quoted = raw.startsWith('"') || raw.startsWith("'");
-          if (
-            scheme &&
-            schemeGap?.includes('\n') &&
-            !quoted &&
-            !/\d/.test(raw) &&
-            raw.length < 20
-          ) {
-            return match;
+          if (scheme && schemeGap?.includes('\n') && !quoted) {
+            const rest = whole
+              .slice(offset + match.length)
+              .split(/\r?\n/, 1)[0];
+            const indented = /\n[ \t]+/.test(schemeGap);
+            if (
+              /:/.test(raw) ||
+              (/^\s+\S/.test(rest) && (!indented || /^[a-z]+$/.test(raw)))
+            ) {
+              return match;
+            }
           }
           return `${quote}${key}${quote}${sep}${scheme ? `${scheme} ` : ''}${redactAuthValue(raw)}`;
         },

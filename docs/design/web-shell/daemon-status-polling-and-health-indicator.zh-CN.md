@@ -65,11 +65,11 @@ Web Shell 围绕 `GET /daemon/status` 存在三处运维与开销缺口：
 - **采用查询参数 `?metrics=0` 而非新增独立路由：** 保持单一状态契约，直接复用既有鉴权与遥测排除逻辑（`GET /daemon/status`），且对忽略未知查询参数的旧版 Daemon 天然兼容。
 - **通过 `suspended` + `onSummarySync` 协调而非引入新的全局状态 Context：** 让 `DaemonStatusDialog` 在单元测试和外部嵌入场景中继续保持独立可用，同时在 `App` 内彻底消除双份 5 秒轮询。
 - **用量预热延后至首份状态报告落定后再判定（若已有 `overloadHint` 或 `initialTab === 'metrics'` 则立即跳过）：** 防止在 `liveLoadAdmission?.overloaded` 或 `report.status === 'error'` 尚未返回前的窗口期误触发重型用量扫描。
-- **拆分独立小模块（`useDaemonHealthSummary.ts`、`DaemonHealthIndicator.tsx`、`daemon-status-export.ts`）：** 让 `App.tsx`、`WebShellSidebar.tsx`、`DaemonClient.ts`、`types.ts`、`run-qwen-serve.ts` 全部保持在 TS 文件行数棘轮上限以内，且便于对格式化与脱敏逻辑做独立单测。
+- **拆分独立小模块（`useDaemonHealthSummary.ts`、`useAppDaemonHealth.ts`、`DaemonHealthIndicator.tsx`、`daemon-status-export.ts`）：** 让 `App.tsx`、`WebShellSidebar.tsx`、`DaemonClient.ts`、`types.ts`、`run-qwen-serve.ts` 全部保持在 TS 文件行数棘轮上限以内，且便于对格式化与脱敏逻辑做独立单测。
 
 ## 约束与风险
 
-- **TS 行数棘轮限制：** `DaemonClient.ts`（`11149` 行）、`WebShellSidebar.tsx`（`12124`）、`types.ts`（`6991`）与 `run-qwen-serve.ts`（`12343`）余量很小或为零，因此将查询拼接与新增 UI/逻辑独立成模块，使本 PR 触及的文件均保持在上限之内。
+- **TS 行数棘轮限制：** `DaemonClient.ts`（`11149` 行）、`WebShellSidebar.tsx`（`12124`）、`types.ts`（`6991`）、`App.tsx`（`31414`）与 `run-qwen-serve.ts`（`11878`）余量很小或为零，因此将查询拼接、App 健康协调与新增 UI/逻辑独立成模块，使本 PR 触及的文件均保持在上限之内。
 - **旧版 Daemon 兼容：** 不支持 `?metrics=0` 的旧版 Daemon 会忽略该参数并返回常规 `summary`；由于 `runtime.metrics` 在类型上为可选字段，前端轻量调用方完全兼容。
 - **正则脱敏边界：** 脱敏逻辑覆盖常见请求头、查询串、键值对、URL 凭据、JWT 与常见服务商令牌，且绝不读取前端存储的令牌（`getDaemonToken` / `connectionToken`），但对于无特征标记的任意自由文本密钥无法启发式识别。
 

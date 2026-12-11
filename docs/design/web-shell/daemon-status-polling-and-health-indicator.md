@@ -65,11 +65,11 @@ Three operational gaps existed around `GET /daemon/status` in Web Shell:
 - **Query flag (`?metrics=0`) instead of a new route:** Keeps one consolidated status contract, reuses existing auth/telemetry exclusion (`GET /daemon/status`), and degrades cleanly against older daemons that ignore unknown query parameters.
 - **Suspend-and-sync rather than global dialog context:** Passing `suspended` and `onSummarySync` keeps `DaemonStatusDialog` usable standalone (in tests and external embeds) without mandatory extra providers while guaranteeing zero duplicate 5 s requests inside `App`.
 - **Deferring usage-prefetch decision until the first report settles (unless already disqualified by `overloadHint` or `initialTab === 'metrics'`):** Prevents firing a heavy usage scan during the brief window before `liveLoadAdmission?.overloaded` or `report.status === 'error'` is known.
-- **Extracting new modules (`useDaemonHealthSummary.ts`, `DaemonHealthIndicator.tsx`, `daemon-status-export.ts`):** Keeps `App.tsx`, `WebShellSidebar.tsx`, `DaemonClient.ts`, `types.ts`, and `run-qwen-serve.ts` safely within the TypeScript production file-size ratchet and isolates formatting/redaction logic for direct unit testing.
+- **Extracting new modules (`useDaemonHealthSummary.ts`, `useAppDaemonHealth.ts`, `DaemonHealthIndicator.tsx`, `daemon-status-export.ts`):** Keeps `App.tsx`, `WebShellSidebar.tsx`, `DaemonClient.ts`, `types.ts`, and `run-qwen-serve.ts` safely within the TypeScript production file-size ratchet and isolates formatting/redaction logic for direct unit testing.
 
 ## Constraints and risks
 
-- **Ratchet ceilings:** `DaemonClient.ts` (`11149` lines), `WebShellSidebar.tsx` (`12124`), `types.ts` (`6991`), and `run-qwen-serve.ts` (`12343`) have narrow or zero headroom; query encoding and UI components live in dedicated modules to keep all PR-touched files within limits.
+- **Ratchet ceilings:** `DaemonClient.ts` (`11149` lines), `WebShellSidebar.tsx` (`12124`), `types.ts` (`6991`), `App.tsx` (`31414`), and `run-qwen-serve.ts` (`11878`) have narrow or zero headroom; query encoding, App health coordination, and UI components live in dedicated modules to keep all PR-touched files within limits.
 - **Older daemons:** Daemons predating `?metrics=0` ignore the parameter and return the full `summary` payload; the lightweight client remains structurally compatible because `runtime.metrics` is optional.
 - **Best-effort pattern redaction:** Regex redaction covers common header, query, key-value, URL, JWT, and provider token shapes, and never touches client-stored tokens (`getDaemonToken` / `connectionToken`), though arbitrary unstructured secrets without recognizable markers cannot be detected heuristically.
 
