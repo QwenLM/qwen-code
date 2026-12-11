@@ -182,6 +182,58 @@ describe('createDaemonHousekeepingController', () => {
     };
   }
 
+  it('refuses sub-day session retention when writers publish no lease (R4-2)', async () => {
+    const f = populateFixtures();
+    const twoHoursAgo = new Date(nowMs - 2 * 60 * 60 * 1000);
+    fs.utimesSync(f.activeFh, twoHoursAgo, twoHoursAgo);
+    fs.utimesSync(f.activeDebug, twoHoursAgo, twoHoursAgo);
+    fs.utimesSync(f.oldSub, twoHoursAgo, twoHoursAgo);
+    // No registered active session and no writer lock: representative of
+    // interactive/headless/default-config ACP writers.
+    const controller = createDaemonHousekeepingController({
+      primaryWorkspace: wsPrimary,
+      workspaceRegistry: makeFakeRegistry([
+        {
+          cwd: wsPrimary,
+          primary: true,
+          trusted: true,
+          activeSessionIds: [],
+          runtimeBaseDir: qwenHome,
+        },
+        {
+          cwd: wsSecondary,
+          primary: false,
+          trusted: true,
+          activeSessionIds: [],
+          runtimeBaseDir: qwenHome,
+        },
+      ]),
+      isPrimaryWorkspaceTrusted: () => true,
+      readSettings: () => defaultSettings({ cleanupPeriodDays: 0 }),
+      now: () => nowMs,
+    });
+
+    const report = await controller.runCleanup({
+      reason: 'scheduled',
+      force: false,
+    });
+    for (const category of ['file-history', 'debug-logs', 'subagents']) {
+      expect(
+        report.categories.find((entry) => entry.category === category),
+      ).toMatchObject({
+        skipped: true,
+        skipReason: 'session_retention_too_short',
+        removed: 0,
+      });
+    }
+    expect(fs.existsSync(f.activeFh)).toBe(true);
+    expect(fs.existsSync(f.activeDebug)).toBe(true);
+    expect(fs.existsSync(f.oldSub)).toBe(true);
+    expect(fs.existsSync(daemonHousekeepingMarkerPath(wsPrimary))).toBe(false);
+
+    await controller.stop();
+  });
+
   it('previews accurately on dryRun without deleting, then reclaims stale items while protecting active sessions and workspaces', async () => {
     const f = populateFixtures();
     const registry = makeFakeRegistry([

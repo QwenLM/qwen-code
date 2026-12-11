@@ -4,11 +4,17 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
 import * as fs from 'node:fs';
 import { createHash } from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import lockfile from 'proper-lockfile';
+import {
+  readPidNamespaceId,
+  readProcStartToken,
+} from '@qwen-code/qwen-code-core/utils/process-liveness.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   acquireManagedNpmVersionLease,
@@ -34,6 +40,48 @@ function writeVersion(
 
 describe('pruneManagedNpmUpdateVersions', () => {
   const tempDirs: string[] = [];
+  const children: Array<ReturnType<typeof spawn>> = [];
+
+  async function startLiveChild() {
+    const child = spawn(
+      process.execPath,
+      ['-e', 'setInterval(() => {}, 60_000)'],
+      { stdio: 'ignore' },
+    );
+    children.push(child);
+    await once(child, 'spawn');
+    return child;
+  }
+
+  async function stopChild(child: ReturnType<typeof spawn>) {
+    if (
+      child.pid !== undefined &&
+      child.exitCode === null &&
+      child.signalCode === null
+    ) {
+      const exit = once(child, 'exit');
+      child.kill();
+      await exit;
+    }
+  }
+
+  function readCurrentIdentity(pid: number) {
+    return {
+      pidNs: readPidNamespaceId(),
+      procStart: readProcStartToken(pid),
+    };
+  }
+
+  afterEach(async () => {
+    for (const child of children.splice(0)) await stopChild(child);
+    for (const dir of tempDirs.splice(0)) {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
 
   const mkTempRoot = () => {
     const dir = fs.mkdtempSync(
@@ -72,10 +120,23 @@ describe('pruneManagedNpmUpdateVersions', () => {
     const v293 = writeVersion(versionsDir, '0.29.3', oldDate, 'a'.repeat(200));
     const v292 = writeVersion(versionsDir, '0.29.2', oldDate, 'b'.repeat(300));
 
-    // Orphan staging dir from a guaranteed dead PID -> pruned
-    const deadStaging = path.join(versionsDir, '.0.29.9-99999999-abc123');
+    // A genuinely dead child provides the identity-checked stale lease that
+    // authorizes reclaiming its matching orphaned staging directory.
+    const child = await startLiveChild();
+    const childLease = await acquireManagedNpmVersionLease({
+      updateRoot: root,
+      launcherId: LAUNCHER_ID,
+      version: '0.29.9',
+      pid: child.pid,
+      registerExitHandler: false,
+    });
+    expect(childLease).not.toBeNull();
+    const deadStaging = path.join(versionsDir, `.0.29.9-${child.pid}-abc123`);
     fs.mkdirSync(deadStaging, { recursive: true });
     fs.writeFileSync(path.join(deadStaging, 'partial.bin'), 'c'.repeat(50));
+    await stopChild(child);
+    const ownerContent = fs.readFileSync(childLease!.leasePath, 'utf8');
+    fs.writeFileSync(path.join(deadStaging, '.qwen-owner.json'), ownerContent);
 
     fs.writeFileSync(
       path.join(launcherRoot, 'active.json'),
@@ -94,7 +155,7 @@ describe('pruneManagedNpmUpdateVersions', () => {
       removed: 2,
       kept: 5,
       orphanedStagingRemoved: 1,
-      reclaimedBytes: 550,
+      reclaimedBytes: 550 + Buffer.byteLength(ownerContent),
       errors: 0,
       removedVersions: ['0.29.3', '0.29.2'],
     });
@@ -199,32 +260,42 @@ describe('pruneManagedNpmUpdateVersions', () => {
     expect(fs.existsSync(path.join(externalVictim, 'keep.txt'))).toBe(true);
   });
 
-  it('protects versions referenced by live cross-process leases and sweeps dead leases', async () => {
+  it('protects live leases and reclaims leases and staging from a genuinely dead process', async () => {
     const root = mkTempRoot();
     const launcherRoot = path.join(root, LAUNCHER_ID);
     const versionsDir = path.join(launcherRoot, 'versions');
-    const leasesDir = path.join(launcherRoot, 'leases');
     fs.mkdirSync(versionsDir, { recursive: true });
-    fs.mkdirSync(leasesDir, { recursive: true });
     const oldDate = new Date(Date.now() - 10 * DAY_MS);
-    const v1 = writeVersion(versionsDir, '0.29.1', oldDate);
-    writeVersion(versionsDir, '0.29.2', oldDate);
+    const liveVersion = writeVersion(versionsDir, '0.29.1', oldDate);
+    const deadVersion = writeVersion(versionsDir, '0.29.2', oldDate);
     writeVersion(versionsDir, '0.29.3', oldDate);
     fs.writeFileSync(
       path.join(launcherRoot, 'active.json'),
       JSON.stringify({ version: '0.29.3' }),
     );
-
-    // Live lease for an older version outside newest-1 and grace window.
+    const liveLease = await acquireManagedNpmVersionLease({
+      updateRoot: root,
+      launcherId: LAUNCHER_ID,
+      version: '0.29.1',
+      registerExitHandler: false,
+    });
+    expect(liveLease).not.toBeNull();
+    const child = await startLiveChild();
+    const childLease = await acquireManagedNpmVersionLease({
+      updateRoot: root,
+      launcherId: LAUNCHER_ID,
+      version: '0.29.2',
+      pid: child.pid,
+      registerExitHandler: false,
+    });
+    expect(childLease).not.toBeNull();
+    const deadLeasePath = childLease!.leasePath;
+    const deadStaging = path.join(versionsDir, `.0.29.2-${child.pid}-abc123`);
+    fs.mkdirSync(deadStaging, { recursive: true });
+    await stopChild(child);
     fs.writeFileSync(
-      path.join(leasesDir, `${process.pid}.json`),
-      JSON.stringify({ version: '0.29.1', pid: process.pid }),
-    );
-    // Dead lease should be swept.
-    const deadLeasePath = path.join(leasesDir, '99999999.json');
-    fs.writeFileSync(
-      deadLeasePath,
-      JSON.stringify({ version: '0.29.2', pid: 99999999 }),
+      path.join(deadStaging, '.qwen-owner.json'),
+      fs.readFileSync(deadLeasePath, 'utf8'),
     );
 
     const preview = await pruneManagedNpmUpdateVersions({
@@ -234,10 +305,11 @@ describe('pruneManagedNpmUpdateVersions', () => {
       dryRun: true,
       pinned: null,
     });
-    expect(preview.removed).toBe(1);
     expect(preview.removedVersions).toEqual(['0.29.2']);
-    expect(fs.existsSync(v1)).toBe(true);
+    expect(preview.orphanedStagingRemoved).toBe(1);
     expect(fs.existsSync(deadLeasePath)).toBe(true);
+    expect(fs.existsSync(deadStaging)).toBe(true);
+    expect(fs.existsSync(deadVersion)).toBe(true);
 
     const actual = await pruneManagedNpmUpdateVersions({
       updateRoot: root,
@@ -246,10 +318,125 @@ describe('pruneManagedNpmUpdateVersions', () => {
       dryRun: false,
       pinned: null,
     });
-    expect(actual.removed).toBe(1);
-    expect(fs.existsSync(v1)).toBe(true);
+    expect(actual.removedVersions).toEqual(['0.29.2']);
+    expect(actual.orphanedStagingRemoved).toBe(1);
+    expect(fs.existsSync(liveVersion)).toBe(true);
+    expect(fs.existsSync(deadVersion)).toBe(false);
     expect(fs.existsSync(deadLeasePath)).toBe(false);
+    expect(fs.existsSync(deadStaging)).toBe(false);
+    await liveLease?.release();
   });
+
+  it.skipIf(process.platform !== 'linux')(
+    'preserves foreign or unproven leases and their staging directories (R4-1)',
+    async () => {
+      const root = mkTempRoot();
+      const launcherRoot = path.join(root, LAUNCHER_ID);
+      const versionsDir = path.join(launcherRoot, 'versions');
+      const leasesDir = path.join(launcherRoot, 'leases');
+      fs.mkdirSync(versionsDir, { recursive: true });
+      fs.mkdirSync(leasesDir, { recursive: true });
+      const oldDate = new Date(Date.now() - 10 * DAY_MS);
+      const foreignVersion = writeVersion(versionsDir, '0.29.1', oldDate);
+      const legacyVersion = writeVersion(versionsDir, '0.29.2', oldDate);
+      writeVersion(versionsDir, '0.29.3', oldDate);
+      fs.writeFileSync(
+        path.join(launcherRoot, 'active.json'),
+        JSON.stringify({ version: '0.29.3' }),
+      );
+      const identity = readCurrentIdentity(process.pid);
+      expect(identity.pidNs).not.toBeNull();
+      expect(identity.procStart).not.toBeNull();
+      const foreignLease = path.join(leasesDir, '99999999.json');
+      const legacyLease = path.join(leasesDir, '99999998.json');
+      fs.writeFileSync(
+        foreignLease,
+        JSON.stringify({
+          version: '0.29.1',
+          pid: 99999999,
+          pidNs: identity.pidNs! + 1,
+          procStart: identity.procStart,
+          startedAt: new Date().toISOString(),
+        }),
+      );
+      fs.writeFileSync(
+        legacyLease,
+        JSON.stringify({
+          version: '0.29.2',
+          pid: 99999998,
+          startedAt: new Date().toISOString(),
+        }),
+      );
+      const unknownStaging = path.join(versionsDir, '.0.29.1-99999997-abc123');
+      fs.mkdirSync(unknownStaging, { recursive: true });
+
+      const preview = await pruneManagedNpmUpdateVersions({
+        updateRoot: root,
+        keepVersions: 1,
+        minAgeMs: 0,
+        dryRun: true,
+        pinned: null,
+      });
+      expect(preview.removedVersions).toEqual([]);
+      expect(preview.orphanedStagingRemoved).toBe(0);
+      expect(fs.existsSync(unknownStaging)).toBe(true);
+
+      const actual = await pruneManagedNpmUpdateVersions({
+        updateRoot: root,
+        keepVersions: 1,
+        minAgeMs: 0,
+        pinned: null,
+      });
+      expect(actual.removedVersions).toEqual([]);
+      expect(actual.orphanedStagingRemoved).toBe(0);
+      expect(actual.kept).toBe(3);
+      expect(fs.existsSync(foreignLease)).toBe(true);
+      expect(fs.existsSync(legacyLease)).toBe(true);
+      expect(fs.existsSync(foreignVersion)).toBe(true);
+      expect(fs.existsSync(legacyVersion)).toBe(true);
+      expect(fs.existsSync(unknownStaging)).toBe(true);
+    },
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'writes a suffix lease instead of replacing an unproven bare-PID record (R4-1)',
+    async () => {
+      const root = mkTempRoot();
+      const leasesDir = path.join(root, LAUNCHER_ID, 'leases');
+      fs.mkdirSync(leasesDir, { recursive: true });
+      const identity = readCurrentIdentity(process.pid);
+      const barePath = path.join(leasesDir, `${process.pid}.json`);
+      const original = JSON.stringify({
+        version: '0.29.1',
+        pid: process.pid,
+        pidNs: identity.pidNs! + 1,
+        procStart: identity.procStart,
+        startedAt: new Date().toISOString(),
+      });
+      fs.writeFileSync(barePath, original);
+
+      const lease = await acquireManagedNpmVersionLease({
+        updateRoot: root,
+        launcherId: LAUNCHER_ID,
+        version: '0.29.2',
+        registerExitHandler: false,
+      });
+      expect(lease).not.toBeNull();
+      expect(path.basename(lease!.leasePath)).toMatch(
+        new RegExp(`${process.pid}-[0-9a-f]{8}\\.json$`),
+      );
+      expect(fs.readFileSync(barePath, 'utf8')).toBe(original);
+      const record = JSON.parse(fs.readFileSync(lease!.leasePath, 'utf8')) as {
+        pidNs?: unknown;
+        procStart?: unknown;
+      };
+      expect(record.pidNs).toBe(identity.pidNs);
+      expect(record.procStart).toBe(identity.procStart);
+
+      await lease!.release();
+      expect(fs.readFileSync(barePath, 'utf8')).toBe(original);
+    },
+  );
 
   it('fails closed on corrupt live lease files and supports acquire/release', async () => {
     const root = mkTempRoot();
@@ -505,19 +692,20 @@ describe('pruneManagedNpmUpdateVersions', () => {
       });
 
     try {
+      const sibling = await startLiveChild();
       const [a, b] = await Promise.all([
         acquireManagedNpmVersionLease({
           updateRoot: root,
           launcherId: LAUNCHER_ID,
           version: '0.29.1',
-          pid: 11111,
+          pid: process.pid,
           registerExitHandler: false,
         }),
         acquireManagedNpmVersionLease({
           updateRoot: root,
           launcherId: LAUNCHER_ID,
           version: '0.29.1',
-          pid: 22222,
+          pid: sibling.pid,
           registerExitHandler: false,
         }),
       ]);
@@ -526,8 +714,9 @@ describe('pruneManagedNpmUpdateVersions', () => {
       expect(mkdirSpy).toHaveBeenCalled();
       expect(a).not.toBeNull();
       expect(b).not.toBeNull();
-      expect(fs.existsSync(path.join(leasesDir, '11111.json'))).toBe(true);
-      expect(fs.existsSync(path.join(leasesDir, '22222.json'))).toBe(true);
+      expect(fs.existsSync(a!.leasePath)).toBe(true);
+      expect(fs.existsSync(b!.leasePath)).toBe(true);
+      expect(a!.leasePath).not.toBe(b!.leasePath);
       await a?.release();
       await b?.release();
     } finally {

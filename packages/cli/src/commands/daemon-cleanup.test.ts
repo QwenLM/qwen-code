@@ -116,6 +116,30 @@ describe('daemon cleanup command', () => {
     expect(out.join('\n')).toContain('2.0 MiB');
   });
 
+  it('refuses empty category flags without triggering a full sweep (R4-3)', async () => {
+    for (const category of [[], [' ', '']]) {
+      const fetchImpl = vi.fn(
+        async () =>
+          new Response(JSON.stringify(makePayload(false)), { status: 200 }),
+      ) as unknown as typeof fetch;
+      const err: string[] = [];
+      const code = await runDaemonCleanupCommand(
+        { category },
+        {
+          readDiscoveries: () => ({ entries: [makeEntry(4170, 'bearer')] }),
+          verifyListenerIdentity: () => true,
+          fetchImpl,
+          env: {},
+          stdout: () => {},
+          stderr: (line) => err.push(line),
+        },
+      );
+      expect(code).toBe(1);
+      expect(err.join('\n')).toContain('--category cannot be empty');
+      expect(fetchImpl).not.toHaveBeenCalled();
+    }
+  });
+
   it('refuses to send persisted token when listener identity is unverified', async () => {
     const err: string[] = [];
     const readToken = vi.fn(() => 'should-not-be-read');

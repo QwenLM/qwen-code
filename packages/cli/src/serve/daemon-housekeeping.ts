@@ -450,8 +450,8 @@ export function createDaemonHousekeepingController(
       }
 
       if (
-        !ctx.sessionEnumerationComplete &&
-        SESSION_SCOPED_CATEGORIES.has(category)
+        SESSION_SCOPED_CATEGORIES.has(category) &&
+        (!ctx.sessionEnumerationComplete || settings.cleanupPeriodDays < 1)
       ) {
         reports.push({
           category,
@@ -459,7 +459,9 @@ export function createDaemonHousekeepingController(
           reclaimedBytes: 0,
           errors: 0,
           skipped: true,
-          skipReason: 'session_enumeration_unavailable',
+          skipReason: ctx.sessionEnumerationComplete
+            ? 'session_retention_too_short'
+            : 'session_enumeration_unavailable',
         });
         continue;
       }

@@ -227,7 +227,7 @@ export async function runDaemonCleanupCommand(
   const fetchImpl = deps.fetchImpl ?? fetch;
 
   let categories: DaemonCleanupCategory[] | undefined;
-  if (argv.category && argv.category.length > 0) {
+  if (argv.category !== undefined) {
     const parsed: DaemonCleanupCategory[] = [];
     for (const raw of argv.category) {
       for (const piece of raw.split(',')) {
