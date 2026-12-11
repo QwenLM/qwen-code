@@ -103,6 +103,7 @@ describe('GitHub filter logging against a real HTTP endpoint', () => {
         if (method === 'GET' && path === '/notifications') {
           notificationsRequests += 1;
           const excludedCount = round === quietRound ? 0 : 100;
+          const reasonExcludedCount = excludedCount === 0 ? 0 : 99;
           respond([
             ...Array.from({ length: excludedCount }, (_, index) =>
               notification(
@@ -112,7 +113,7 @@ describe('GitHub filter logging against a real HTTP endpoint', () => {
                 'mention',
               ),
             ),
-            ...Array.from({ length: excludedCount }, (_, index) =>
+            ...Array.from({ length: reasonExcludedCount }, (_, index) =>
               notification(
                 `reason-${index}`,
                 'owner/repo',
@@ -208,7 +209,7 @@ describe('GitHub filter logging against a real HTTP endpoint', () => {
     expect(filterLines).toHaveLength(10);
     expect(filterLines).toEqual(
       Array(10).fill(
-        '[Channel:filter-log-rig] skipped 200 notification(s) by filters (repoFilter=100, reasonFilter=100)\n',
+        '[Channel:filter-log-rig] skipped 199 notification(s) by filters (repoFilter=100, reasonFilter=99)\n',
       ),
     );
     expect(
@@ -216,7 +217,7 @@ describe('GitHub filter logging against a real HTTP endpoint', () => {
         (kind) =>
           lines.filter((line) => line.includes(`"${kind}.skip"`)).length,
       ),
-    ).toEqual([1000, 1000]);
+    ).toEqual([1000, 990]);
     expect(channel.delivered.map((envelope) => envelope.chatId)).toEqual(
       Array(quietRound + 1).fill('owner/repo'),
     );
@@ -236,7 +237,11 @@ describe('GitHub filter logging against a real HTTP endpoint', () => {
         filteredEvents
           .filter((event) => event['detail'] !== undefined)
           .map((event) => event['detail']),
-      ).toEqual(Array.from({ length: 10 }, () => ({ filtered: 80 })));
+      ).toEqual(
+        Array.from({ length: 10 }, () => ({
+          filtered: reason === 'reason_filter' ? 79 : 80,
+        })),
+      );
     }
     expect({
       notificationsRequests,
