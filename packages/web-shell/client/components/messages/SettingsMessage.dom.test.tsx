@@ -2646,6 +2646,54 @@ describe('SettingsMessage search, modified filter, reset, scope clarity, and res
     expect(unsetValue).toHaveBeenCalledWith('user', 'serve.maxSessions');
   });
 
+  it('hides Reset at user scope for a descriptor that declares no writable scope', () => {
+    const unsetValue = vi.fn(
+      async (scope: 'workspace' | 'user', key: string) => ({
+        key,
+        scope,
+        unset: true,
+        requiresRestart: false,
+      }),
+    );
+    // general.outputLanguage is the real writableScopes: [] shape. Its key is
+    // also non-resettable by name, so only the descriptor field can pin the
+    // writableScopes branch itself.
+    const readOnly: DaemonSettingDescriptor = {
+      ...outputLanguageSetting('English'),
+      writableScopes: [],
+      values: { effective: 'English', user: 'English' },
+    };
+    const writableSibling: DaemonSettingDescriptor = {
+      key: 'general.cleanupPeriodDays',
+      type: 'number',
+      label: 'Session Cleanup Period',
+      category: 'General',
+      requiresRestart: false,
+      default: 30,
+      values: { effective: 14, user: 14 },
+    };
+    const container = renderPanel(
+      makeState([readOnly, writableSibling], vi.fn(), undefined, unsetValue),
+    );
+
+    clickUserTab(container);
+    const generalNav = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('nav button'),
+    ).find((b) => b.textContent?.includes('General'));
+    act(() => generalNav?.click());
+
+    expect(
+      container.querySelector('[data-reset-setting="general.outputLanguage"]'),
+    ).toBeNull();
+    // The sibling proves the row set rendered with Reset available, so the
+    // absence above is the scope predicate rather than an empty panel.
+    expect(
+      container.querySelector(
+        '[data-reset-setting="general.cleanupPeriodDays"]',
+      ),
+    ).not.toBeNull();
+  });
+
   it('matches Local Control and Live Voice cards in cross-category search and announces result counts in a live status region', () => {
     const container = renderPanel(
       makeState(multiCategorySettings(), vi.fn(), liveSetup(true)),
