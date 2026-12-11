@@ -170,6 +170,16 @@ describe('buildAdaptiveFlexibleWidths', () => {
     expect(share3).toBeGreaterThan(share2);
     expect(share2 + share3).toBeLessThanOrEqual(1);
     expect(share2 + share3).toBeCloseTo(1, 4);
+
+    // Wide columns floor at headerFloor in the shared-growth expression too,
+    // both in the max() lower bound and in the growth base.
+    for (const index of [2, 3]) {
+      const floor = metrics[index]!.headerFloor;
+      expect(metrics[index]!.baseWidth).toBeGreaterThan(floor);
+      expect(
+        compressed[index]!.startsWith(`max(${floor}px, calc(${floor}px + `),
+      ).toBe(true);
+    }
   });
 
   it('keeps manual widths authoritative in compressToFit mode and subtracts them from the compressed flexible budget', () => {

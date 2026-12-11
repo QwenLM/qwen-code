@@ -376,6 +376,51 @@ describe('useTableLandscapeFullscreen', () => {
     expect(unlock).toHaveBeenCalledTimes(1);
   });
 
+  it('keeps the re-entered lock when the earlier pending lock rejects with AbortError', async () => {
+    let rejectFirst!: (err: unknown) => void;
+    let resolveSecond!: () => void;
+    let call = 0;
+    const lock = vi.fn(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          call += 1;
+          if (call === 1) rejectFirst = reject;
+          else resolveSecond = resolve;
+        }),
+    );
+    const unlock = vi.fn();
+    Object.defineProperty(screen, 'orientation', {
+      configurable: true,
+      value: { lock, unlock },
+    });
+    setViewport(390, 844, true);
+
+    const hook = mountHook(true);
+    hook.rerender(false);
+    hook.rerender(true);
+    expect(lock).toHaveBeenCalledTimes(2);
+
+    // Per the Screen Orientation spec the second lock() aborts the first, so
+    // the stale rejection arrives while the re-entered session owns the token.
+    await act(async () => {
+      rejectFirst(new DOMException('Aborted', 'AbortError'));
+      await Promise.resolve();
+    });
+    expect(unlock).not.toHaveBeenCalled();
+
+    await act(async () => {
+      resolveSecond();
+      await Promise.resolve();
+    });
+    // The newer lock still owns an active fullscreen session: unlocking here
+    // would drop the orientation while the table is on screen.
+    expect(hook.isLandscapeRotated).toBe(true);
+    expect(unlock).not.toHaveBeenCalled();
+
+    hook.rerender(false);
+    expect(unlock).toHaveBeenCalledTimes(1);
+  });
+
   it('unlocks a late-resolving lock if a newer re-entered lock rejects first', async () => {
     let resolveFirst!: () => void;
     let rejectSecond!: (err: unknown) => void;

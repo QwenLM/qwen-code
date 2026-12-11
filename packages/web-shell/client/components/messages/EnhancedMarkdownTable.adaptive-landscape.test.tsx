@@ -270,6 +270,80 @@ describe('mobile portrait fullscreen landscape stage', () => {
     );
   });
 
+  it('compresses wide columns to their header floor only inside the rotated stage', () => {
+    const wideColumnFloors = (rotated: boolean) => {
+      setViewport(rotated ? 390 : 1280, rotated ? 844 : 800, rotated);
+      const { container, portalRoot } = renderInShell(
+        <Markdown
+          content={SUMMARY_TABLE_MARKDOWN}
+          tableMode="advanced"
+          isStreaming={false}
+        />,
+      );
+      clickButton(container, 'Fullscreen');
+      const dialog = portalRoot.querySelector<HTMLElement>('[role="dialog"]')!;
+      expect(dialog.dataset.tableFullscreenLandscape).toBe(
+        rotated ? 'true' : undefined,
+      );
+      const cols = Array.from(dialog.querySelectorAll('col'));
+      const floorAt = (index: number) => {
+        const match = /^max\((\d+)px/.exec(cols[index]!.style.width);
+        expect(match).not.toBeNull();
+        return Number(match![1]);
+      };
+      return { branch: floorAt(3), scope: floorAt(4) };
+    };
+
+    const rotated = wideColumnFloors(true);
+    const unrotated = wideColumnFloors(false);
+
+    // compressToFit is wired to the rotated stage only: the same table keeps
+    // its full base width in the unrotated fullscreen dialog.
+    expect(rotated.branch).toBeLessThan(unrotated.branch);
+    expect(rotated.scope).toBeLessThan(unrotated.scope);
+  });
+
+  it('compensates scroll by the rotated right-edge delta when a row detail opens in the rotated stage', () => {
+    setViewport(390, 844, true);
+    const { container, portalRoot } = renderInShell(
+      <Markdown
+        content={SUMMARY_TABLE_MARKDOWN}
+        tableMode="advanced"
+        isStreaming={false}
+      />,
+    );
+    clickButton(container, 'Fullscreen');
+    const dialog = portalRoot.querySelector<HTMLElement>(
+      '[role="dialog"][data-table-fullscreen-landscape="true"]',
+    )!;
+    // The anchor walks up from the shell, and the fullscreen dialog clips
+    // rather than scrolls, so the compensation takes the window fallback —
+    // same path as the unrotated stage.
+    const scrollBySpy = vi
+      .spyOn(window, 'scrollBy')
+      .mockImplementation(() => {});
+
+    const detailsButton = dialog.querySelector<HTMLButtonElement>(
+      'button[aria-label="View details for row 2"]',
+    )!;
+    const row = detailsButton.closest('tr')!;
+    // Under clockwise 90deg rotation the logical block start is -rect.right:
+    // the row moves 30px down the table while its physical top never changes.
+    const before = { top: 120, right: 300 } as DOMRect;
+    const after = { top: 120, right: 270 } as DOMRect;
+    vi.spyOn(row, 'getBoundingClientRect')
+      .mockReturnValueOnce(before)
+      .mockReturnValueOnce(after)
+      .mockReturnValue(after);
+
+    act(() => {
+      detailsButton.click();
+    });
+
+    expect(scrollBySpy).toHaveBeenCalledWith(0, 30);
+    expect(detailsButton.getAttribute('aria-expanded')).toBe('true');
+  });
+
   it('does not rotate narrow desktop fine-pointer viewports on fullscreen', () => {
     setViewport(390, 844, false);
     const { container, portalRoot } = renderInShell(
@@ -640,6 +714,36 @@ describe('touch scroll vs tap vs long-press range selection', () => {
     expect(container.querySelectorAll('[class*="selectedCell"]')).toHaveLength(
       0,
     );
+  });
+
+  it('cancels the pending tap selection only past the 8px scroll slop', () => {
+    vi.useFakeTimers();
+    // 3px is ordinary finger jitter, 8px is exactly the slop (still a tap),
+    // 9px is the first displacement treated as a scroll.
+    for (const { delta, selected } of [
+      { delta: 3, selected: 1 },
+      { delta: 8, selected: 1 },
+      { delta: 9, selected: 0 },
+    ]) {
+      const { container } = renderSimpleTable();
+      const cell = container.querySelector<HTMLTableCellElement>(
+        'td[data-row-index="0"][data-column-index="0"]',
+      )!;
+      act(() => {
+        cell.dispatchEvent(
+          touchEvent('touchstart', [{ clientX: 10, clientY: 10 }]),
+        );
+        vi.advanceTimersByTime(100);
+        cell.dispatchEvent(
+          touchEvent('touchmove', [{ clientX: 10, clientY: 10 + delta }]),
+        );
+        cell.dispatchEvent(touchEvent('touchend', []));
+        vi.advanceTimersByTime(400);
+      });
+      expect(
+        container.querySelectorAll('[class*="selectedCell"]'),
+      ).toHaveLength(selected);
+    }
   });
 
   it('selects a single cell on quick tap and a range on 300ms long-press drag', () => {
