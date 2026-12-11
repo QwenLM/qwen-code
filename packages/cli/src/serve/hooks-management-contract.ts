@@ -109,8 +109,11 @@ function platformPathMismatch(command: string): boolean {
 }
 
 const SCRIPT_EXTENSIONS = /\.(?:sh|bash|zsh|js|mjs|cjs|py|rb|ps1)$/i;
+// Anchored at the command start: an interpreter name mid-command (e.g.
+// `echo node x.js`) is an argument, not a script invocation, and probing it
+// would flag healthy hooks as broken.
 const INTERPRETER_SCRIPT_RE =
-  /(?:^|[\s;|&])(?:bash|sh|zsh|dash|node|python3?|ruby|perl|pwsh|powershell)\s+("[^"]+"|'[^']+'|[^\s;|&]+)/;
+  /^\s*(?:bash|sh|zsh|dash|node|python3?|ruby|perl|pwsh|powershell)\s+("[^"]+"|'[^']+'|[^\s;|&]+)/;
 
 /** Script paths a shell-form command references, best-effort and read-only. */
 function referencedScripts(command: string): string[] {

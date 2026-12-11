@@ -140,6 +140,15 @@ describe('checkHookHealth (read-only static)', () => {
     ).toEqual({ status: 'ok' });
   });
 
+  it('does not probe interpreter names appearing mid-command', () => {
+    expect(
+      checkHookHealth(
+        { type: 'command', command: 'echo node missing.js' },
+        dir,
+      ),
+    ).toEqual({ status: 'ok' });
+  });
+
   it('resolves relative script paths against the workspace cwd', () => {
     fs.writeFileSync(path.join(dir, 'rel.sh'), 'echo ok\n');
     expect(

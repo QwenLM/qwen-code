@@ -119,6 +119,10 @@ export async function openHooksManagementHarness(
   await expect(dialog).toBeVisible();
   await expect(dialog).toContainText('PreToolUse');
   if (opts.management !== false) {
-    await expect(dialog).toContainText('Disable all hooks');
+    if (opts.lang) {
+      await expect(dialog.locator('[role="switch"]').first()).toBeVisible();
+    } else {
+      await expect(dialog).toContainText('Disable all hooks');
+    }
   }
 }
