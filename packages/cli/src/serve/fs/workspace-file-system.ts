@@ -41,7 +41,7 @@ import { isUtf8CompatibleEncoding } from '@qwen-code/qwen-code-core/utils/encodi
 import { loadIgnoreRules } from '@qwen-code/qwen-code-core/utils/filesearch/ignore.js';
 import type { BridgeEvent } from '@qwen-code/acp-bridge/eventBus';
 import type { WorkspaceGenerationGuard } from '../workspace-registry.js';
-import { isContainedRelative } from '../../utils/path-containment.js';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import {
   type AuditContext,
   type AuditPublisher,
