@@ -18357,6 +18357,16 @@ export function createSessionControlPlane(
         const teardownFailures = teardownResults.flatMap((result) =>
           result.status === 'rejected' ? [result.reason] : [],
         );
+        if (
+          teardownFailures.length > 0 &&
+          teardownResults
+            .slice(channels.length)
+            .every((result) => result.status === 'fulfilled')
+        ) {
+          // Only channel teardown failed. A retry can check the still-live
+          // channels without losing any failed session cleanup from the snapshot.
+          shutdownPromise = undefined;
+        }
         if (teardownFailures.length === 1) throw teardownFailures[0];
         if (teardownFailures.length > 1) {
           throw new AggregateError(

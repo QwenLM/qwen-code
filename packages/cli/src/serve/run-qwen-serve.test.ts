@@ -10978,7 +10978,7 @@ describe('runQwenServe runtime startup failures', () => {
   });
 
   it.each([false, true])(
-    'keeps failed shutdown blocked when forceful kill throws %s',
+    'blocks replacement until shutdown is confirmed (forceful kill throws: %s)',
     async (killThrows) => {
       tmpDir = fs.realpathSync(
         fs.mkdtempSync(path.join(os.tmpdir(), 'qws-runtime-acp-cleanup-')),
@@ -11015,8 +11015,13 @@ describe('runQwenServe runtime startup failures', () => {
       }
       const createBridge = vi
         .spyOn(acpBridge, 'createAcpSessionBridge')
-        .mockReturnValue(
+        .mockReturnValueOnce(
           bootBridge as ReturnType<typeof acpBridge.createAcpSessionBridge>,
+        )
+        .mockReturnValue(
+          makeRuntimeBridge() as ReturnType<
+            typeof acpBridge.createAcpSessionBridge
+          >,
         );
       let disposeWorkspace:
         | ReturnType<typeof vi.fn<(workspaceId: string) => void>>
@@ -11061,6 +11066,13 @@ describe('runQwenServe runtime startup failures', () => {
         expect(() => handle.bridge.preheat()).toThrow(
           'Daemon bridge runtime is still starting.',
         );
+
+        await (
+          serveApp!.locals['requestTrustReconcile'] as () => Promise<void>
+        )();
+        expect(bootBridge.shutdown).toHaveBeenCalledTimes(2);
+        expect(createBridge).toHaveBeenCalledTimes(2);
+        await expect(handle.bridge.preheat()).resolves.toBeUndefined();
       } finally {
         qwenCore.ideContextStore.clear();
         await handle.close();

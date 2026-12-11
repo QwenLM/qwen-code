@@ -8808,7 +8808,7 @@ async function runQwenServeImpl(
                     'Workspace bridge shutdown could not be confirmed.',
                   );
                 }
-                throw shutdownError;
+                if (reason !== 'daemon_shutdown') throw shutdownError;
               }
             }
             bridgeStopped = true;

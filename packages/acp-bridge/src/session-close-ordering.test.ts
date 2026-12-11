@@ -50,6 +50,38 @@ async function switchModels(
 }
 
 describe('session calls racing the transport', () => {
+  it('retries unconfirmed shutdown without reopening the bridge', async () => {
+    const handle = makeChannel();
+    const exitAllowed = deferred<void>();
+    const kill = handle.channel.kill;
+    handle.channel.kill = vi
+      .fn(async () => {
+        await exitAllowed.promise;
+        await kill();
+      })
+      .mockRejectedValueOnce(new Error('exit not confirmed'));
+    handle.channel.killSync = vi.fn();
+    const bridge = makeBridge({ channelFactory: async () => handle.channel });
+    const { sessionId } = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+
+    await expect(bridge.shutdown()).rejects.toThrow('exit not confirmed');
+    expect(handle.channel.killSync).toHaveBeenCalledOnce();
+
+    const retry = bridge.shutdown();
+    try {
+      expect(bridge.shutdown()).toBe(retry);
+      expect(handle.channel.kill).toHaveBeenCalledTimes(2);
+      await expect(bridge.closeSession(sessionId)).rejects.toBeInstanceOf(
+        WorkspaceDrainingError,
+      );
+      expect(handle.killed).toBe(false);
+    } finally {
+      exitAllowed.resolve();
+      await retry;
+    }
+    expect(handle.killed).toBe(true);
+  });
+
   it.each(['shutdown', 'killAllSync'] as const)(
     'does not report a session stopped while %s is still terminating its child',
     async (operation) => {
