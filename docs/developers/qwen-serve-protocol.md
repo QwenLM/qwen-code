@@ -489,6 +489,8 @@ The workspace projection response is:
   "trusted": true,
   "desiredGeneration": 12,
   "appliedGeneration": 11,
+  "desiredManifestRevision": "0123456789abcdef",
+  "appliedManifestRevision": "0123456789abcdef",
   "extensions": [
     {
       "extensionId": "<64 lowercase hex characters>",
@@ -503,7 +505,7 @@ The workspace projection response is:
 }
 ```
 
-`workspaceActivation` is `enabled`, `disabled`, or `null` for inheritance. `activationSource` is `default`, `workspace_override`, `legacy_path_rule`, or `cli_override`. `desiredGeneration` is the durable store generation; `appliedGeneration` is the latest generation the controller recorded as applied to that workspace runtime and can temporarily lag.
+`workspaceActivation` is `enabled`, `disabled`, or `null` for inheritance. `activationSource` is `default`, `workspace_override`, `legacy_path_rule`, or `cli_override`. `desiredGeneration` is the durable store generation advanced by a per-workspace revision-bump offset that lives in the daemon process and resets on restart, so clients should compare generations for equality rather than assume monotonic growth. `appliedGeneration` is the latest generation the controller recorded as applied to that workspace runtime and can temporarily lag. `desiredManifestRevision` is a 16-hex token derived from the trusted workspace's `.qwen/extensions.json`: its SHA-256 prefix when the file is confined and readable, and a digest of an `invalid:` error otherwise. `appliedManifestRevision` is the revision the runtime last applied, `null` before its first reconciliation and lagging a manifest edit until the next refresh. Both revision fields are `null` when the manifest is absent or the workspace is untrusted; when the manifest is removed, `desiredManifestRevision` becomes `null` immediately while `appliedManifestRevision` keeps its prior value until the next successful refresh.
 
 Install requires explicit consent and an initial activation:
 
@@ -519,7 +521,7 @@ Install requires explicit consent and an initial activation:
 }
 ```
 
-For workspace-only initial activation use `{ "scope": "workspace", "workspaceId": "target-workspace-id" }`; the target must exist and be trusted. Daemon installs accept GitHub, Git, and npm sources. When `extension_local_path_install` is advertised, they also accept an absolute path that exists on the daemon host. `ref` does not apply to npm, `ref` and `autoUpdate` do not apply to local sources, and `registry` applies only to npm. `ref`, `autoUpdate`, `allowPreRelease`, and `registry` are optional.
+For workspace-only initial activation use `{ "scope": "workspace", "workspaceId": "target-workspace-id" }`; the target must exist and be trusted. To install or bind an isolated versioned slot for a single trusted workspace without disturbing other workspaces' active turns, pass `{ "scope": "workspace", "workspaceId": "target-workspace-id", "versioned": true, "declarationOwned": true }` (`declarationOwned` defaults to `true` when `versioned: true`; passing `versioned` or `declarationOwned` with `scope: "user"`, passing `declarationOwned` without `versioned: true`, or a declaration-owned install — `declarationOwned` omitted or `true` — from a credentialed Git source returns `400`; `declarationOwned: false` is the supported form for a credentialed Git source). Versioned installs target local workspaces; SSH workspace targets return `501`. The install scopes shared-artifact commit and declaration ownership leases to the target workspace, requests an immediate refresh only for that runtime, and returns the resolved identity fields (`extensionId`, `name`, `version`, and when present `versionKey` and `versionSlot`) in the terminal operation result. Other runtimes can still reconcile the shared store generation in the background. Requests without `versioned: true` keep the legacy shared-slot and all-runtime refresh behavior. Daemon installs accept GitHub, Git, and npm sources. When `extension_local_path_install` is advertised, they also accept an absolute path that exists on the daemon host. `ref` does not apply to npm, `ref` and `autoUpdate` do not apply to local sources, and `registry` applies only to npm. `ref`, `autoUpdate`, `allowPreRelease`, and `registry` are optional.
 
 When `local_extension_atomic_update_v1` is advertised, replace an installed `local` extension via `POST /extensions/:extensionId/update-local`. Get the installed ID and version from `GET /extensions` and the trusted workspace ID from `GET /capabilities`. Stage a ZIP of at most 100 MiB under the workspace, named after its lowercase SHA-256. Supply all five fields, replacing the example path and digest with the canonical absolute path on the daemon host:
 
@@ -1211,9 +1213,13 @@ other instance names or rewrite settings. Worker arguments use
 An invalid startup field or a validation or lease error before workers start
 skips the automatic restore, with a log identifying `serve.channels`, while
 unrelated settings remain in effect. A failed worker startup allows the daemon
-to continue after cleanup succeeds. Global runtime startup timeouts and
-unconfirmed worker stops follow the existing startup-failure path; the lease
-remains held while worker termination is unconfirmed. Channel management
+to continue after cleanup succeeds. A settings-driven restore settles in the
+background, so runtime readiness is published before adapters connect and the
+global runtime startup timeout does not bound it; each worker keeps its own
+startup timeout. Unconfirmed worker stops follow the existing startup-failure
+path, and the lease remains held while worker termination is unconfirmed. An
+explicit `--channel` boot keeps the synchronous path and the global runtime
+startup timeout. Channel management
 reports persisted startup settings and actual runtime state.
 
 Some `serve.channels` names the daemon did not bring up are reported rather
@@ -1379,8 +1385,9 @@ a later GET does not retain the failed attempt. A partially connected worker
 instead returns success and exposes its failures in the worker snapshot. An
 explicit `--channel` boot with no connected adapter fails startup. A settings-
 derived startup failure is logged and allows the daemon to continue after
-cleanup succeeds, subject to the global runtime startup timeout. Failure to
-confirm cleanup retains the normal startup-failure behavior and service lease.
+cleanup succeeds; it settles in the background and is not subject to the global
+runtime startup timeout. Failure to confirm cleanup retains the normal
+startup-failure behavior and service lease.
 
 `qwen channel status` without `--daemon-url` continues to read pidfile metadata;
 with `--daemon-url` it reads `GET /workspace/channel`. During a restart
@@ -3059,9 +3066,11 @@ optional and fall back to a flat list when they are absent.
 With `?includeSubSessions=true` (capability `session_sub_session_send`), the
 response also carries `subSessions`: the `sent` launches the daemon reports
 back to this session, from `POST /session/:id/sub-sessions` or from the
-model's `create_sub_session`, and the model's `first-turn` launches. A
-`first-turn` record can stay `running` after the tool's five-minute wait,
-until the target's turn ends or the observation limit expires.
+model's `create_sub_session`, and the model's `first-turn` launches and
+plain `sent` launches that report nothing back (scheduled-task runs are not
+listed). A `first-turn` record can stay `running` after the tool's
+five-minute wait, until the target's turn ends or the observation limit
+expires.
 Each is `{ kind: "session", id, sessionId,
 workspaceCwd, label, status, startTime, endTime?, runtimeMs, byPerson,
 waitingForInput }`, where `id` is the completion's task id, `sessionId` and
@@ -3070,8 +3079,8 @@ waitingForInput }`, where `id` is the completion's task id, `sessionId` and
 produces `failed` and pauses while `waitingForInput` indicates a pending
 permission request or question in the target. The daemon keeps records in
 memory and refuses another reported send while 20 are active. `first-turn`
-records count apart and never refuse a launch: past 20 running, a
-`first-turn` launch runs unlisted. Settled records are dropped, oldest first,
+and plain `sent` records count apart and never refuse a launch: past 20
+running, such a launch runs unlisted. Settled records are dropped, oldest first,
 once a caller has more than 20. A restart forgets them. When one starts, settles, or starts or stops
 waiting the daemon publishes `sub_session_task_changed` with `{ sessionId }` (the caller) on
 every session in the caller's workspace; clients filter by `sessionId` and

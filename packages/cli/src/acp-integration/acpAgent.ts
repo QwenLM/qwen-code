@@ -462,6 +462,7 @@ import {
   MAX_EXTERNAL_RECORD_TEXT_LENGTH,
   parseSessionExternalRecordParams,
 } from './session-external-record-params.js';
+import { handleSessionModelUsage } from './session-model-usage.js';
 import { ACP_ERROR_CODES } from './errorCodes.js';
 import { registerCleanup, runExitCleanup } from '../utils/cleanup.js';
 import { QWEN_CODE_SERVE_ENV } from '../config/acp-channel-fallback.js';
@@ -13500,6 +13501,10 @@ class QwenAgent implements Agent {
         );
         return { sessionId, persisted: transcript.length };
       }
+      case SERVE_CONTROL_EXT_METHODS.sessionModelUsage:
+        return handleSessionModelUsage(params, (sessionId) =>
+          this.sessionOrThrow(sessionId).getConfig(),
+        );
       case SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification: {
         const sessionId = params['sessionId'];
         const displayText = params['displayText'];
@@ -15001,6 +15006,9 @@ class QwenAgent implements Agent {
               job.cronExpr === '@wakeup'
                 ? scheduler!.cancelWakeup(taskId)
                 : scheduler!.cancelSessionCron(taskId);
+            if (deleted && job.cronExpr === '@wakeup') {
+              this.activeWorkReporter?.notifyChanged();
+            }
             debugLogger.info(
               `sessionTaskCancel completed sessionId=${sessionId} taskId=${taskId} taskKind=${taskKind} deleted=${deleted}`,
             );
