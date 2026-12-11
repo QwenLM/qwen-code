@@ -86,7 +86,8 @@
   list-style: none;
   margin: 0;
   padding: 4px;
-  min-width: 220px;
+  min-width: min(220px, calc(100cqw - 28px));
+  max-width: min(560px, calc(100vw - 16px), calc(100cqw - 28px));
   max-height: 320px;
   overflow-y: auto;
   border: 1px solid var(--border);
