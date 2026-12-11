@@ -351,6 +351,7 @@
 }
 
 .hamburgerButton {
+  position: relative;
   display: none;
   align-items: center;
   justify-content: center;
@@ -372,6 +373,25 @@
 .hamburgerButton svg {
   width: 20px;
   height: 20px;
+}
+
+.mobileMenuAlertDot {
+  position: absolute;
+  top: 7px;
+  inset-inline-end: 7px;
+  width: 8px;
+  height: 8px;
+  border-radius: 999px;
+  pointer-events: none;
+  box-shadow: 0 0 0 2px var(--background);
+}
+
+.mobileMenuAlertDotWarning {
+  background: var(--warning-color);
+}
+
+.mobileMenuAlertDotError {
+  background: var(--error-color, var(--destructive));
 }
 
 @media (max-width: 900px) {
@@ -1145,6 +1165,60 @@
 
 .composerHeader {
   margin-bottom: 8px;
+}
+
+.composerTaskListSlot {
+  margin-bottom: 6px;
+}
+
+.composerTaskListSlot:empty {
+  display: none;
+}
+
+/* `:has()` is inside the Web Shell's browser floor: the embedded library build
+   already requires native CSS `@scope` (Chrome/Edge 118+, Safari 17.4+,
+   Firefox 146+), newer than `:has()` (Chrome 105+, Safari 15.4+, Firefox 121+).
+   See docs/design/web-shell/web-shell-native-at-scope.md. */
+.composerStatusRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  column-gap: 12px;
+  row-gap: 4px;
+  min-width: 0;
+}
+
+.composerStatusRow:has(> [data-web-shell-composer-task-chips]) {
+  margin-bottom: 6px;
+}
+
+.composerStatusRow > [data-web-shell-streaming-status] {
+  min-width: 0;
+  max-width: 100%;
+}
+
+/* Both idle children keep `flex-shrink: 0` for their block-level uses, so as
+   flex items their base size is max-content and they cannot wrap without this
+   clamp. Scoped to the row because `.composerActionTip` is also a block child
+   for the runtime-stopped and standalone-directory states. */
+.composerStatusRow > .composerActionTip,
+.composerStatusRow > .escClearStatus {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.composerStatusRow:has(> [data-web-shell-composer-task-chips])
+  > [data-web-shell-streaming-status] {
+  padding-block: 2px;
+}
+
+/* Anchor chips to the inline-end edge so toggling streaming status never shifts
+   a chip horizontally under the user's pointer. */
+.composerStatusRow > [data-web-shell-composer-task-chips] {
+  width: auto;
+  max-width: 100%;
+  margin-inline-start: auto;
+  margin-bottom: 0;
 }
 
 .customFooter {

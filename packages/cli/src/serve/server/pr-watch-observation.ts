@@ -8,11 +8,14 @@ import { createHash } from 'node:crypto';
 import path from 'node:path';
 import {
   fetchGitHubPullRequestView,
+  sanitizeBoundedText,
   type fetchGitHubPullRequestCommentActivity,
   type FetchGitHubPullRequestViewResult,
   type GitHubPullRequestView,
 } from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import {
+  SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT,
+  SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
   SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT,
   SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
   type SessionPrCommentActivity,
@@ -60,6 +63,8 @@ export interface PrWatchObservation {
   mergeStateStatus?: SessionPrMergeStateStatus | null;
   /** Undefined means no view field; null means GitHub returned no decision. */
   reviewDecision?: SessionPrReviewDecision | null;
+  /** Undefined means the review query did not run or omitted approvers; [] clears stored approvers. */
+  approvedBy?: string[];
   /** Undefined means the comment query did not run or failed; null means none. */
   latestComment?: SessionPrCommentActivity | null;
   /** Undefined means the thread query did not run or failed; 0 clears the count. */
@@ -70,6 +75,9 @@ export interface PrWatchObservation {
   failingChecks?: string[];
   /** Total distinct failing entries when greater than the capped list. */
   failingChecksTotal?: number;
+  pendingChecks?: string[];
+  /** Total distinct pending entries when greater than the capped list. */
+  pendingChecksTotal?: number;
 }
 
 /**
@@ -384,37 +392,27 @@ export function detectPrTransitions(
     const out: string[] = [];
     for (const raw of names) {
       if (out.length >= SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT) break;
-      const joined = Array.from(raw)
-        .filter((ch) => {
-          const code = ch.codePointAt(0) ?? 0;
-          // C0/C1 control characters, plus the bidi overrides, isolates and
-          // zero-width marks that could reorder or hide a rendered tooltip.
-          if (code <= 31 || (code >= 127 && code <= 159)) return false;
-          if (code >= 0x200b && code <= 0x200f) return false;
-          if (code >= 0x202a && code <= 0x202e) return false;
-          if (code >= 0x2066 && code <= 0x2069) return false;
-          return code !== 0xfeff;
-        })
-        .join('')
-        .trim();
-      // The bound counts UTF-16 units (that is what the sidecar validator
-      // measures), but cutting at a unit offset can split an astral character
-      // and persist a lone surrogate. Stop at the last whole code point that
-      // still fits.
-      let units = 0;
-      let end = 0;
-      for (const ch of joined) {
-        if (
-          units + ch.length >
-          SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH
-        ) {
-          break;
-        }
-        units += ch.length;
-        end += ch.length;
-      }
-      const cleaned = joined.slice(0, end);
+      const cleaned = sanitizeBoundedText(
+        raw,
+        SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH,
+      );
       if (cleaned.length > 0) out.push(cleaned);
+    }
+    return out;
+  };
+  const sanitizeApproverLogins = (logins: readonly string[]): string[] => {
+    const out: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of logins) {
+      const cleaned = sanitizeBoundedText(
+        raw,
+        SESSION_PR_ACTIVITY_APPROVER_LOGIN_MAX_LENGTH,
+      );
+      if (cleaned.length === 0) continue;
+      const key = cleaned.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(cleaned);
     }
     return out;
   };
@@ -436,6 +434,58 @@ export function detectPrTransitions(
     rawFailingTotal !== undefined &&
     rawFailingTotal > (persistedFailingChecks?.length ?? 0)
       ? Math.min(rawFailingTotal, 10_000)
+      : undefined;
+
+  const hasPending =
+    observation.checks === undefined ||
+    observation.checks === 'pending' ||
+    Math.max(
+      observation.pendingChecks?.length ?? 0,
+      observation.pendingChecksTotal ?? 0,
+    ) > 0;
+  const persistedPendingChecks = hasPending
+    ? observation.pendingChecks !== undefined
+      ? sanitizeCheckNames(observation.pendingChecks)
+      : previous?.pendingChecks !== undefined
+        ? sanitizeCheckNames(previous.pendingChecks)
+        : undefined
+    : undefined;
+  const rawPendingTotal = hasPending
+    ? (observation.pendingChecksTotal ??
+      (observation.pendingChecks !== undefined
+        ? observation.pendingChecks.length
+        : previous?.pendingChecksTotal))
+    : undefined;
+  const persistedPendingTotal =
+    rawPendingTotal !== undefined &&
+    rawPendingTotal > (persistedPendingChecks?.length ?? 0)
+      ? Math.min(rawPendingTotal, 10_000)
+      : undefined;
+
+  const hasApprovedByObservation = observation.approvedBy !== undefined;
+  const cleanApprovedBy = hasApprovedByObservation
+    ? sanitizeApproverLogins(observation.approvedBy!)
+    : previous?.approvedBy !== undefined
+      ? sanitizeApproverLogins(previous.approvedBy)
+      : undefined;
+  // An observed-empty list persists as `[]`, so a later projection can tell
+  // "nobody approved" from "never learned": only the latter may keep an older
+  // snapshot's approvers.
+  const persistedApprovedBy =
+    cleanApprovedBy !== undefined
+      ? cleanApprovedBy.slice(0, SESSION_PR_ACTIVITY_APPROVED_BY_LIMIT)
+      : undefined;
+  const rawApprovedTotal =
+    persistedApprovedBy !== undefined
+      ? hasApprovedByObservation
+        ? cleanApprovedBy!.length
+        : (previous?.approvedByTotal ?? cleanApprovedBy!.length)
+      : undefined;
+  const persistedApprovedTotal =
+    rawApprovedTotal !== undefined &&
+    persistedApprovedBy !== undefined &&
+    rawApprovedTotal > persistedApprovedBy.length
+      ? Math.min(rawApprovedTotal, 10_000)
       : undefined;
 
   const normalizedUnresolvedThreads =
@@ -497,6 +547,12 @@ export function detectPrTransitions(
     ...(persistedFailingTotal !== undefined
       ? { failingChecksTotal: persistedFailingTotal }
       : {}),
+    ...(persistedPendingChecks && persistedPendingChecks.length > 0
+      ? { pendingChecks: persistedPendingChecks }
+      : {}),
+    ...(persistedPendingTotal !== undefined
+      ? { pendingChecksTotal: persistedPendingTotal }
+      : {}),
     ...(observation.reviewDecision === null
       ? {}
       : observation.reviewDecision !== undefined
@@ -504,6 +560,12 @@ export function detectPrTransitions(
         : previous?.reviewDecision !== undefined
           ? { reviewDecision: previous.reviewDecision }
           : {}),
+    ...(persistedApprovedBy !== undefined
+      ? { approvedBy: persistedApprovedBy }
+      : {}),
+    ...(persistedApprovedTotal !== undefined
+      ? { approvedByTotal: persistedApprovedTotal }
+      : {}),
     ...(mergeable !== undefined ? { mergeable } : {}),
     ...((observation.mergeableObserved ?? previous?.mergeableObserved) !==
     undefined
@@ -638,6 +700,8 @@ export interface ObserveWorkspacePrBindingsOptions {
   suppressTransitionFiles?: Set<string>;
   /** Stops further views and cancels any in-flight `gh` subprocess. */
   signal?: AbortSignal;
+  /** Called when a PR's comment + unresolved-thread query succeeded completely. */
+  onCommentsObserved?: (key: string) => void;
 }
 
 export interface ObserveWorkspacePrBindingsResult {
@@ -661,6 +725,7 @@ interface ObservedCommentActivity {
   latestComment: SessionPrCommentActivity | null;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: boolean;
+  approvedBy?: string[];
 }
 
 function observationFromView(
@@ -689,11 +754,18 @@ function observationFromView(
           ...(commentActivity.unresolvedReviewThreadsTruncated
             ? { unresolvedReviewThreadsTruncated: true }
             : {}),
+          ...(commentActivity.approvedBy !== undefined
+            ? { approvedBy: commentActivity.approvedBy }
+            : {}),
         }
       : {}),
     failingChecks: view.failingChecks,
     ...(view.failingChecksTotal !== undefined
       ? { failingChecksTotal: view.failingChecksTotal }
+      : {}),
+    pendingChecks: view.pendingChecks,
+    ...(view.pendingChecksTotal !== undefined
+      ? { pendingChecksTotal: view.pendingChecksTotal }
       : {}),
   };
 }
@@ -924,6 +996,9 @@ export async function observeWorkspacePrBindings(
             ...(commentResult.unresolvedReviewThreadsTruncated
               ? { unresolvedReviewThreadsTruncated: true }
               : {}),
+            ...(commentResult.approvedBy !== undefined
+              ? { approvedBy: commentResult.approvedBy }
+              : {}),
           };
         } else {
           const commentRateLimited =
@@ -1006,6 +1081,12 @@ export async function observeWorkspacePrBindings(
         options.suppressTransitionFiles?.delete(stem);
         options.viewedThisTick?.add(target.key);
         observed += 1;
+        if (
+          commentActivity !== undefined &&
+          commentActivity.unresolvedReviewThreads !== undefined
+        ) {
+          options.onCommentsObserved?.(target.key);
+        }
       });
     } catch (error) {
       failed += 1;

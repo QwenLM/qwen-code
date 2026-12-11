@@ -246,7 +246,10 @@ public class EventTransportMultiNodeGate {
                 .contains(wakes.get(0).sequence(), wakes.get(1).sequence()));
         assertThat(outcomes(since(Map.of(), "wake", session, a, b))).containsOnly("OWNED");
         freeSession(a, session);
-        Node a2 = node("a2").start(true);
+        Node a2 = node("a2");
+        // Either control plane can dispatch to the same Harness in pull mode.
+        a2.sessionStoreNode = b;
+        a2.start(true);
         long generation = writerGeneration(session);
         Map<Node, Integer> base = baseline("wake", session, b, a2);
         arm("hold-load", session);
