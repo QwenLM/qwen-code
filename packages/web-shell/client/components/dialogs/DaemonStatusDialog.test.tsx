@@ -1731,6 +1731,11 @@ describe('DaemonStatusDialog', () => {
     expect(text).toContain('4242'); // stale cards still render
     expect(text).toContain('Failed to load daemon status'); // toolbar banner
     expect(text).toContain('Connection stateError');
+    // While failed, `showConnectionControls` is forced true, so a toggle would
+    // be a permanent "Hide" that hides nothing. Pin its absence.
+    expect(
+      container!.querySelector('[data-daemon-connection-toggle]'),
+    ).toBeNull();
     // Connection repair auto-expands and leads the Overview grid on poll error.
     expect(
       container!.querySelector('#daemon-connection-address'),
@@ -5568,5 +5573,90 @@ describe('DaemonStatusDialog', () => {
     const text = container!.textContent ?? '';
     expect(text).toContain('primary: 204');
     expect(text).toContain('local-control: unlimited');
+  });
+
+  // Maintainer P2: a cached detail=full must not shadow a strictly fresher
+  // summary poll on the summary-owned log fields, while the full-only rows stay
+  // visible from the cache (#19110 A1 shadowing).
+  it('takes log health from the fresher summary and keeps full-only rows from the cache', () => {
+    const older = '2026-07-03T08:00:00.000Z';
+    const newer = '2026-07-03T08:00:05.000Z';
+    fullState = {
+      report: {
+        ...fullReport,
+        generatedAt: older,
+        daemon: {
+          ...fullReport.daemon,
+          logHealth: 'ok',
+          logMode: 'stable',
+          logPath: '/var/log/qwen/cached/daemon.log',
+          logIssues: ['queue_overflow'],
+          logDroppedRecords: 9,
+          logDroppedBytes: 2048,
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: newer,
+        daemon: {
+          ...summaryReport.daemon,
+          logHealth: 'degraded',
+          logMode: 'fallback',
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    openDiagnostics();
+    const text = container!.textContent ?? '';
+    // Fresher summary wins on the fields it owns.
+    expect(text).toContain('Degraded');
+    expect(text).toContain('fallback');
+    expect(text).not.toContain('stable');
+    // Cached full still supplies the rows the summary never carries.
+    expect(text).toContain('/var/log/qwen/cached/daemon.log');
+    expect(text).toContain('queue_overflow');
+    expect(text).toContain('9 / 2.0 KB');
+  });
+
+  it('does not keep a stale degraded badge after a fresher summary recovers', () => {
+    fullState = {
+      report: {
+        ...fullReport,
+        generatedAt: '2026-07-03T08:00:00.000Z',
+        daemon: {
+          ...fullReport.daemon,
+          logHealth: 'degraded',
+          logMode: 'fallback',
+          logPath: '/var/log/qwen/cached/daemon.log',
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...summaryReport,
+        generatedAt: '2026-07-03T08:00:05.000Z',
+        daemon: {
+          ...summaryReport.daemon,
+          logHealth: 'ok',
+          logMode: 'stable',
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    mount();
+    openDiagnostics();
+    const text = container!.textContent ?? '';
+    expect(text).not.toContain('Degraded');
+    expect(text).toContain('stable');
+    expect(text).toContain('/var/log/qwen/cached/daemon.log');
   });
 });

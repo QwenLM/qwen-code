@@ -1152,6 +1152,16 @@ function DaemonStatusDialogInner({
   );
   const isDiskIssueCode = (code: string) =>
     code === 'daemon_disk_low' || code === 'daemon_disk_critical';
+  // Summary-owned log/startup fields come from the arbitrated freshest side,
+  // but only when it actually carries them: on a timestamp tie (or a daemon
+  // whose summary predates these fields) the cached full is the only source,
+  // and blanking the card there would lose information rather than freshness.
+  const logsDaemon =
+    overloadReport.daemon.logHealth !== undefined ||
+    overloadReport.daemon.logMode !== undefined ||
+    overloadReport.daemon.startup !== undefined
+      ? overloadReport.daemon
+      : (fullReport?.daemon ?? overloadReport.daemon);
   const rollupTs = Date.parse(rollupReport.generatedAt);
   const overloadSourceAtLeastAsFreshAsRollup =
     overloadReport === rollupReport ||
@@ -1657,7 +1667,10 @@ function DaemonStatusDialogInner({
                   the operator at "Failed to load diagnostics" after the summary
                   issue told them to inspect full status. Full-only rows keep
                   their own undefined guards. */}
-              <LogsAndStartupCard daemon={(fullReport ?? report).daemon} />
+              <LogsAndStartupCard
+                daemon={logsDaemon}
+                detailDaemon={fullReport?.daemon}
+              />
               {fullReport?.full ? (
                 <DaemonStatusDiagnosticsDetail report={fullReport} />
               ) : full.loading ? (

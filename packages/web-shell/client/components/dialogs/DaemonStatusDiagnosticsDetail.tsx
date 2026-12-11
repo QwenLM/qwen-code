@@ -82,17 +82,26 @@ function WorkspaceSectionRow({
 // degraded daemon is exactly when the full fetch times out.
 export function LogsAndStartupCard({
   daemon,
+  detailDaemon,
 }: {
+  // Freshest side (the same arbitration the overload card uses): owns the
+  // summary fields `logHealth`, `logMode` and `startup`. Reading them off a
+  // cached detail=full would let a stale green badge contradict the degraded
+  // banner the operator was sent here by (#19110 A1 shadowing).
   daemon: DaemonStatusReport['daemon'];
+  // Cached detail=full: owns `logPath`, `logIssues` and the dropped counters,
+  // which the summary never carries. Kept even when the summary is fresher so
+  // a fresh poll does not blank the detail rows.
+  detailDaemon?: DaemonStatusReport['daemon'];
 }) {
   const { t } = useI18n();
   const hasLogs =
     daemon.logHealth !== undefined ||
     daemon.logMode !== undefined ||
-    daemon.logPath !== undefined ||
-    (daemon.logIssues?.length ?? 0) > 0 ||
-    daemon.logDroppedRecords !== undefined ||
-    daemon.logDroppedBytes !== undefined;
+    detailDaemon?.logPath !== undefined ||
+    (detailDaemon?.logIssues?.length ?? 0) > 0 ||
+    detailDaemon?.logDroppedRecords !== undefined ||
+    detailDaemon?.logDroppedBytes !== undefined;
   const startup = daemon.startup;
   const hasStartup = Boolean(
     startup &&
@@ -110,8 +119,8 @@ export function LogsAndStartupCard({
         ? t('daemon.full.logs.title')
         : t('daemon.full.startup.title');
 
-  const droppedRecords = daemon.logDroppedRecords ?? 0;
-  const droppedBytes = daemon.logDroppedBytes ?? 0;
+  const droppedRecords = detailDaemon?.logDroppedRecords ?? 0;
+  const droppedBytes = detailDaemon?.logDroppedBytes ?? 0;
   const hasDropped = droppedRecords > 0 || droppedBytes > 0;
 
   return (
@@ -138,16 +147,16 @@ export function LogsAndStartupCard({
           value={<bdi dir="ltr">{daemon.logMode}</bdi>}
         />
       )}
-      {daemon.logPath !== undefined && (
+      {detailDaemon?.logPath !== undefined && (
         <div className={styles.pathRow}>
           <span className={styles.rowLabel}>{t('daemon.full.logs.path')}</span>
-          <span className={styles.pathValue} title={daemon.logPath}>
-            <bdi>{daemon.logPath}</bdi>
+          <span className={styles.pathValue} title={detailDaemon.logPath}>
+            <bdi>{detailDaemon.logPath}</bdi>
           </span>
         </div>
       )}
-      {(daemon.logDroppedRecords !== undefined ||
-        daemon.logDroppedBytes !== undefined) && (
+      {(detailDaemon?.logDroppedRecords !== undefined ||
+        detailDaemon?.logDroppedBytes !== undefined) && (
         <Row
           label={t('daemon.full.logs.dropped')}
           value={`${formatCount(droppedRecords)} / ${formatBytes(droppedBytes)}`}
@@ -158,12 +167,12 @@ export function LogsAndStartupCard({
           }
         />
       )}
-      {daemon.logIssues && daemon.logIssues.length > 0 && (
+      {detailDaemon?.logIssues && detailDaemon.logIssues.length > 0 && (
         <Row
           label={t('daemon.full.logs.issues')}
           value={
             <span className={styles.chipRowEnd}>
-              {daemon.logIssues.map((issue) => (
+              {detailDaemon.logIssues.map((issue) => (
                 <span
                   key={issue}
                   className={`${styles.badge} ${styles.levelWarning}`}

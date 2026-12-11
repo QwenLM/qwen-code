@@ -1658,6 +1658,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'daemon.runtime.noActivity': '暫無活動',
   'daemon.runtime.pendingPermissions': '待審批權限',
   'daemon.runtime.permissionPolicy': '權限策略',
+  'daemon.transport.sseAdmission': 'SSE 准入（佔用 / 上限）',
   'daemon.runtime.channel': 'ACP 通道',
   'daemon.runtime.channelLive': '線上',
   'daemon.runtime.channelDown': '離線',

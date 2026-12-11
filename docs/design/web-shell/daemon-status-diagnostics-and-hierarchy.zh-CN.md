@@ -46,7 +46,7 @@
 - `packages/web-shell/client/components/dialogs/daemon-status-format.ts`：纯格式化与数据提取工具（`formatUptime`、`formatDurationMs`、`formatBytes`、`formatMegabytes`、`formatCount`、`formatPercent`、`formatPressureRatio`、`formatPathTail`、`resolveRelativeAnchorMs`、`formatRelativeAge`、`channelWorkerState`、`extractProblemCells`）。
 - `packages/web-shell/client/components/dialogs/daemon-status-ui.tsx`：三个视图共用的唯一展示外壳——`Card`、`Row`、`InfoHint`、唯一的 `levelClass` 级别→徽章映射，以及后端枚举文案的 `enumLabel`。共享它是同一报告级别不会在两个标签页呈现两种颜色的前提。
 - `packages/web-shell/client/components/dialogs/daemon-status-messages.ts`：五个 `DAEMON_STATUS_MESSAGES_*` 文案包（`EN`、`ZH`、`ZH_TW`、`RU`、`AR`），由各语言目录 spread 引入。**新增 `daemon.*` 文案应写在这里**——直接改 `i18n-*.ts` 会绕过文案包与下面的 stub。
-- `packages/web-shell/client/components/dialogs/daemon-status-messages.transcript-stub.ts`：同名空导出，通过 `packages/web-shell/vite.lib.config.ts` 中的 `TRANSCRIPT_STUBS` 映射在 transcript 构建时替换文案包，使导出的会话 HTML 不携带交互文案。两者导出集合必须保持同步；`daemon-status-transcript-stub.test.ts` 同时钉住该映射与导出集合一致性。
+- `packages/web-shell/client/components/dialogs/daemon-status-messages.transcript-stub.ts`：同名空导出，通过 `packages/web-shell/vite.lib.config.ts` 中的 `TRANSCRIPT_STUBS` 映射在 transcript 构建时替换文案包，使导出的会话 HTML 不携带交互文案。两者导出集合必须保持同步；`daemon-status-contracts.test.ts` 同时钉住该映射与导出集合一致性。
 - `packages/web-shell/client/components/dialogs/DaemonStatusOverviewSections.tsx`：Overview 新增诊断卡片与静态配置折叠分区（`MemoryPressureCard`、`StreamOccupancyBreakdown`、`NativeScannerRow`、`WorkspacesCard`、`ChannelWorkersCard`、`StaticConfigCollapsibleSection`）。
 - `packages/web-shell/client/components/dialogs/DaemonStatusDiagnosticsDetail.tsx`：拆分并增强后的 `FullDetail` 视图，覆盖「日志与启动」、增强后的「活跃会话」、「工作区诊断」与「认证」。
 - `packages/web-shell/client/components/dialogs/DaemonStatusDialog.tsx`：集成连接表单折叠/自动展开逻辑、首屏优先排序，并将诊断内容委托给上述子组件，保持顶部工具栏、过载卡片、轮询逻辑、`InfoHint` 与 `MetricsCharts` 原样不动。
@@ -101,7 +101,8 @@
 #### 日志健康与启动耗时卡片
 
 - 当 `daemon` 包含任意日志字段（`logHealth`、`logMode`、`logPath`、`logIssues`、`logDroppedRecords`、`logDroppedBytes`）或非空 `daemon.startup` 时，在 Diagnostics 页签顶部渲染对应卡片；老版本 daemon 两者皆缺省时不渲染。
-- 取值来自 `(fullReport ?? report).daemon`，并渲染在 `fullReport?.full` 门控**之外**：`logHealth`/`logMode` 属 summary 字段，而 daemon 降级恰恰是 `detail=full` 请求最容易超时的场景。仅 `detail=full` 才有的行继续保留各自的 `!== undefined` 守卫。
+- 渲染在 `fullReport?.full` 门控**之外**：`logHealth`/`logMode` 属 summary 字段，而 daemon 降级恰恰是 `detail=full` 请求最容易超时的场景。
+- **拆分取值，避免缓存 full 遮蔽更新鲜的轮询。** summary 所属字段（`logHealth`、`logMode`、`startup`）取自与过载卡片相同的 freshness 仲裁侧，但仅当该侧确实携带这些字段时才用它——时间戳相等、或 daemon 的 summary 尚不含这些字段时，缓存 full 是唯一来源，此时清空卡片丢的是信息而不是新鲜度。仅 `detail=full` 才有的行（`logPath`、`logIssues`、丢弃计数）始终取自缓存 full，因此更新鲜的 summary 轮询不会把它们清空，且各自保留 `!== undefined` 守卫。
 - 补齐 `daemon_log_degraded` 提示 `"inspect full status for details."` 的前端契约缺口：展示日志健康徽章（正常/已降级）、日志模式、前端省略路径（hover 查看全路径）、丢弃记录数与字节数（`> 0` 时警告高亮）及 `logIssues` 问题代码列表。
 - 若 `daemon.startup` 存在，一并展示 `processToListenMs`、`runQwenServeToListenMs` 以及 `preheat` 状态徽章、耗时与错误信息。
 

@@ -1335,6 +1335,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.transport.acpConnections': 'اتصالات ACP',
   'daemon.transport.acpStreams': 'تدفقات ACP (جلسة/SSE/WS)',
   'daemon.transport.pendingRequests': 'طلبات العميل المعلقة',
+  'daemon.transport.sseAdmission': 'قبول SSE (المستخدم / الحد)',
   'daemon.transport.rateLimitRejected': 'المرفوضات بسبب حد المعدل',
   'daemon.security.title': 'الأمان',
   'daemon.security.token': 'رمز Bearer',
