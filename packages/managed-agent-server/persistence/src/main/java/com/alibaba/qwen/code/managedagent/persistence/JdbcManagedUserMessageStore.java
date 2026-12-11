@@ -19,6 +19,7 @@ import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Isolation;
+import org.springframework.transaction.annotation.Propagation;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.net.URLDecoder;
@@ -208,7 +209,19 @@ public class JdbcManagedUserMessageStore
 
     @Transactional(isolation = Isolation.READ_COMMITTED)
     public List<Message> claim(String tenant, String session, String promptId, boolean initialOnly) {
-        String status = lockSession(tenant, session);
+        return claimLocked(tenant, session, lockSession(tenant, session), promptId, initialOnly);
+    }
+
+    @Transactional(propagation = Propagation.MANDATORY)
+    public List<Message> claimWithLockedSession(String tenant, String session, String lockedSessionStatus,
+            String promptId, boolean initialOnly) {
+        String status = lockedSessionStatus != null && JournalFencing.isTransactional(jdbc)
+                ? lockedSessionStatus : lockSession(tenant, session);
+        return claimLocked(tenant, session, status, promptId, initialOnly);
+    }
+
+    private List<Message> claimLocked(String tenant, String session, String status, String promptId,
+            boolean initialOnly) {
         // With no queued or claimed message the pass below claims and answers
         // nothing. Every writer of those states takes this Session row first,
         // so none can add one before this claim ends. A queue pause that

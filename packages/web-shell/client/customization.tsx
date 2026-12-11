@@ -805,6 +805,54 @@ export type LoadingPhrasesResolver = (
   language: string,
 ) => readonly string[] | undefined | null;
 
+export interface WebShellBackendCapabilities {
+  /** Whether the session backend supports context usage queries and `/context`. Defaults to `true`. */
+  contextUsage?: boolean;
+  /** Whether the session backend supports plan mode and `/plan`. Defaults to `true`. */
+  plan?: boolean;
+  /** Whether the session backend supports approval mode changes and `/approval-mode`. Defaults to `true`. */
+  approval?: boolean;
+  /**
+   * Whether Web Shell should itself query context usage on connect and after
+   * each settled turn. Only backends that expose `getContextUsage` without
+   * pushing `usage_update` or eager workspace context-window metadata need it.
+   * Defaults to `false`, so the daemon path issues no extra request.
+   */
+  contextUsageSync?: boolean;
+  /**
+   * Optional backend-specific context compression handler replacing `/compress`
+   * prompt dispatch. Compression lives on the context-usage surface, so it is
+   * dropped when `contextUsage` is `false`.
+   */
+  compressContext?: (
+    sessionId: string,
+    signal?: AbortSignal,
+  ) => Promise<{ outcome: 'compressed' | 'noop' }>;
+}
+
+export interface ResolvedWebShellBackendCapabilities {
+  contextUsage: boolean;
+  plan: boolean;
+  approval: boolean;
+  contextUsageSync: boolean;
+  compressContext?: WebShellBackendCapabilities['compressContext'];
+}
+
+export function resolveWebShellBackendCapabilities(
+  capabilities?: WebShellBackendCapabilities,
+): ResolvedWebShellBackendCapabilities {
+  const contextUsage = capabilities?.contextUsage ?? true;
+  return {
+    contextUsage,
+    plan: capabilities?.plan ?? true,
+    approval: capabilities?.approval ?? true,
+    contextUsageSync: capabilities?.contextUsageSync ?? false,
+    ...(contextUsage && capabilities?.compressContext
+      ? { compressContext: capabilities.compressContext }
+      : {}),
+  };
+}
+
 export interface WebShellCustomization {
   modelPicker?: WebShellModelPickerOptions;
   onRefreshModels?: Parameters<DaemonSessionActions['refreshModels']>[0];
@@ -813,6 +861,8 @@ export interface WebShellCustomization {
   artifact?: WebShellArtifactCustomization;
   /** Optional transport-agnostic artifact provider replacing daemon `actions.loadArtifacts()`. */
   artifactsProvider?: WebShellArtifactsProvider;
+  /** Optional backend capability gates and compression override for custom session adapters. */
+  backendCapabilities?: WebShellBackendCapabilities;
   /** Host-specific label for the Ask User Question free-text choice. */
   askUserFreeTextLabel?: string;
   renderToolHeaderExtra?: ToolHeaderExtraRenderer;

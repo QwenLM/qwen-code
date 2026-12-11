@@ -146,10 +146,11 @@ export default tseslint.config(
   },
   {
     // Import specific config
-    // Target only TS/TSX in the cli and serve packages
+    // Target only TS/TSX in the cli, serve and settings packages
     files: [
       'packages/cli/src/**/*.{ts,tsx}',
       'packages/serve/src/**/*.{ts,tsx}',
+      'packages/settings/src/**/*.{ts,tsx}',
     ],
     plugins: {
       import: importPlugin,
@@ -369,6 +370,7 @@ export default tseslint.config(
     files: [
       'packages/cli/src/**/*.{ts,tsx}',
       'packages/serve/src/**/*.{ts,tsx}',
+      'packages/settings/src/**/*.{ts,tsx}',
     ],
     ignores: [
       '**/*.{test,spec}.{ts,tsx}',
@@ -519,6 +521,7 @@ export default tseslint.config(
       'packages/core/src/**/*.ts',
       'packages/cli/src/**/*.ts',
       'packages/serve/src/**/*.ts',
+      'packages/settings/src/**/*.ts',
     ],
     ignores: legacyFilenames.flatMap((name) => [
       `**/${name}.ts`,

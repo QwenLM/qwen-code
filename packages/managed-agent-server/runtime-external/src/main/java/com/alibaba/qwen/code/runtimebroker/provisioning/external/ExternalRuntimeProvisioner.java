@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.provisioning.external;
 
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.JsonCodec;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
@@ -40,9 +41,11 @@ import java.util.TreeMap;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CompletionStage;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.locks.ReentrantLock;
+import java.util.function.Supplier;
 
 /**
  * Session-exclusive scratch workers placed by an operator-run HTTP provider.
@@ -74,6 +77,7 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     private final Duration startupTimeout;
     private final RuntimeBindingRepository bindings;
     protected final RuntimeTransport transport;
+    private volatile ManagedTracer tracer = ManagedTracer.NOOP;
     private final ExecutorService executor = Executors.newThreadPerTaskExecutor(
             Thread.ofVirtual().name("runtime-external-", 0).factory());
     private final ReentrantLock reclaimLock = new ReentrantLock();
@@ -107,6 +111,23 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         this.providerId = BrokerValues.requireId(providerId, "providerId");
         this.startupTimeout = startupTimeout;
         this.bindings = bindings;
+    }
+
+    @Override
+    public void configureTracer(ManagedTracer value) {
+        ManagedTracer resolved = value == null ? ManagedTracer.NOOP : value;
+        this.tracer = resolved;
+        if (this.transport instanceof HttpRuntimeTransport httpTransport) {
+            httpTransport.withTracer(resolved);
+        }
+    }
+
+    protected final ManagedTracer tracer() {
+        return tracer;
+    }
+
+    private <T> CompletionStage<T> supplyAsync(Supplier<T> task) {
+        return CompletableFuture.supplyAsync(tracer.wrap(task), executor);
     }
 
     @Override
@@ -154,7 +175,7 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     @Override
     public CompletionStage<RuntimeResourceHandle> ensureResource(RuntimeProvisionRequest request,
             RuntimeProvisionSeed seed, RuntimeResourceHandle knownHandle) {
-        return CompletableFuture.supplyAsync(() -> {
+        return supplyAsync(() -> {
             validate(request, seed);
             if (knownHandle != null) {
                 validateHandle(request, seed, knownHandle);
@@ -165,7 +186,7 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
                     : new RuntimeResourceHandle(kind(), handleVersion(request), resourceHandleValue(request, seed));
             savePlacement(new Placement(request, seed, handle, retained.endpoint()));
             return handle;
-        }, executor);
+        });
     }
 
     @Override
@@ -175,7 +196,7 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
 
     @Override
     public CompletionStage<RuntimeLease> provision(RuntimeProvisionRequest request, RuntimeProvisionSeed seed) {
-        return CompletableFuture.supplyAsync(() -> {
+        return supplyAsync(() -> {
             validate(request, seed);
             Placement saved;
             synchronized (placements) {
@@ -237,7 +258,7 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
                 throw error;
             }
             throw unavailable();
-        }, executor);
+        });
     }
 
     @Override
@@ -255,7 +276,7 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
     private CompletionStage<RuntimeObservation> reconcile(RuntimeProvisionRequest request,
             RuntimeProvisionSeed seed, RuntimeResourceHandle handle, RuntimeLease lastLease,
             boolean establishing) {
-        return CompletableFuture.supplyAsync(() -> {
+        return supplyAsync(() -> {
             Placement retained = null;
             try {
                 validate(request, seed);
@@ -319,7 +340,7 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
                 }
                 return error.isRetryable() ? RuntimeObservation.unknown(handle) : RuntimeObservation.conflict(handle);
             }
-        }, executor);
+        });
     }
 
     @Override
@@ -328,7 +349,8 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
         if (saved == null || !saved.request().equals(request) || !lease.getEndpoint().equals(saved.endpoint())) {
             return CompletableFuture.failedFuture(executor.isShutdown() ? unavailable() : conflict());
         }
-        return reconcile(request, saved.seed(), saved.handle(), lease, false).thenCompose(observation -> {
+        Executor inCaller = tracer.inCurrentContext();
+        return reconcile(request, saved.seed(), saved.handle(), lease, false).thenComposeAsync(observation -> {
             if (observation.getOutcome() == RuntimeObservation.Outcome.UNKNOWN
                     || observation.getOutcome() == RuntimeObservation.Outcome.STARTING) {
                 throw unavailable();
@@ -339,7 +361,7 @@ public class ExternalRuntimeProvisioner implements RuntimeProvisioner {
                 throw conflict();
             }
             return transport.attest(lease, request, saved.seed()).thenApply(ignored -> null);
-        });
+        }, inCaller);
     }
 
     @Override

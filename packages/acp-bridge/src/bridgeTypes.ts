@@ -26,6 +26,8 @@ import type {
   TurnResultErrorPayload,
   SessionExternalRecordRequest,
   SessionExternalRecordResponse,
+  SessionPromptReconciliationResult,
+  SessionPromptReconciliationTarget,
 } from '@qwen-code/qwen-code-core';
 import type {
   CancelNotification,
@@ -81,6 +83,7 @@ import type {
   ServeWorkspaceToolsStatus,
   ServeSessionContextUsageStatus,
   ServeSessionStatsStatus,
+  SessionModelUsage,
 } from './status.js';
 
 import type {
@@ -589,6 +592,8 @@ export interface BridgeRestoreSessionRequest {
   historyReplay?: 'stream' | 'response';
   /** Optional newest persisted-record page requested for response replay. */
   historyPageSize?: number;
+  /** Private cold-load request for transcript-backed prompt reconciliation. */
+  promptReconciliationTarget?: SessionPromptReconciliationTarget;
   /** Load-only live-turn replay projection; defaults to the complete journal. */
   liveReplayMode?: LiveReplayMode;
   /** Load response projection for durable replay; defaults to full. */
@@ -886,6 +891,8 @@ export type BridgeSessionState = (
 export interface BridgeRestoredSession extends BridgeSession {
   /** ACP state returned by `session/load` / `session/resume`. */
   state: BridgeSessionState;
+  /** Private non-enumerable cold-load verdict consumed by the serve ledger. */
+  promptTerminalReconciliation?: SessionPromptReconciliationResult;
   /** Artifact restore warnings surfaced during session load/resume. */
   artifactWarnings?: string[];
   /**
@@ -1482,6 +1489,8 @@ export interface SessionPrActivityInfo {
   checks?: 'none' | 'passing' | 'failing' | 'pending';
   failingChecks?: string[];
   failingChecksTotal?: number;
+  pendingChecks?: string[];
+  pendingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecisionInfo;
   latestComment?: SessionPrCommentActivityInfo;
   unresolvedReviewThreads?: number;
@@ -2818,7 +2827,11 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * Returns `idle()` when no child is running. Used by DaemonWorkspaceService
    * to forward status methods without coupling to their concrete shapes.
    */
-  queryWorkspaceStatus<T>(method: string, idle: () => T): Promise<T>;
+  queryWorkspaceStatus<T>(
+    method: string,
+    idle: () => T,
+    params?: Record<string, unknown>,
+  ): Promise<T>;
 
   /**
    * Generic workspace command invocation delegated through the live ACP
@@ -3210,6 +3223,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
       text: string;
     }>,
     model: string,
+  ): Promise<void>;
+
+  /** Add a daemon-side model call (Live, voice) to the session's usage. */
+  recordSessionModelUsage(
+    sessionId: string,
+    usage: SessionModelUsage,
   ): Promise<void>;
 
   /**
@@ -3622,6 +3641,9 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
    * session has no other live attaches/subscribers.
    */
   detachClient(sessionId: string, clientId?: string): Promise<void>;
+
+  /** Release detached grace entries, oldest first, under daemon memory pressure. */
+  releaseDetachedRetainedSessions?(): Promise<void>;
 
   /**
    * Suspend one disconnected ACP registration for designated workflow

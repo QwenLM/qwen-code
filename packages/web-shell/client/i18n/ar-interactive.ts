@@ -1326,7 +1326,7 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.runtime.channelDown': 'متوقفة',
   'daemon.runtime.startingUp': 'بيئة التشغيل قيد البدء...',
   'daemon.runtime.startFailed': 'فشل بدء بيئة التشغيل',
-  'daemon.runtime.channelWorker': 'عامل القناة',
+  'daemon.runtime.channelWorker': 'عامل قنوات الرسائل',
   'daemon.runtime.channelWorkerRestarts': 'مرات إعادة تشغيل العامل',
   'daemon.runtime.memory': 'الذاكرة (RSS / heap)',
   'daemon.transport.title': 'النقل',
@@ -1570,9 +1570,16 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
     'انقطع الاتصال. يُرجى المحاولة مرة أخرى بعد إعادة الاتصال.',
   'editor.processing':
     'جارٍ المعالجة. ستُوضع الرسائل الجديدة في قائمة الانتظار.',
-  'editor.searchHint': 'ctrl+r التالي · tab قبول · enter إرسال · esc إلغاء',
+  'editor.searchHint': '↑/↓ اختيار · tab إدراج · enter إرسال · esc إلغاء',
   'editor.searchLabel': 'بحث عكسي تفاعلي:',
   'editor.searchPlaceholder': 'اكتب للبحث...',
+  'editor.historySection.pinned': 'مثبّت',
+  'editor.historySection.frequent': 'الأكثر استخداماً',
+  'editor.historySection.recent': 'الأخيرة',
+  'editor.historyPin': 'تثبيت',
+  'editor.historyUnpin': 'إلغاء التثبيت',
+  'editor.historySend': 'إرسال الآن',
+  'editor.historyDelete': 'إزالة من السجل',
   'editor.newSessionSuggestionTitle': 'يبدو هذا موضوعًا جديدًا',
   'editor.newSessionSuggestionStart': 'إرسال في جلسة جديدة',
   'editor.btwSuggestionTitle': 'يبدو هذا سؤالًا جانبيًا',
@@ -2418,6 +2425,14 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrCiFailedCount': (v) => `فشل CI (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrCiFailedMore': (v) => `+${v?.['count'] ?? 0} المزيد`,
   'sidebar.sessionPrCiPending': 'الفحوصات معلقة',
+  'sidebar.sessionPrRefresh': 'تحديث',
+  'sidebar.sessionPrRefreshing': 'جارٍ التحديث…',
+  'sidebar.sessionPrRefreshFor': (v) => `تحديث PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshingFor': (v) =>
+    `جارٍ تحديث PR رقم ${v?.['number'] ?? ''}`,
+  'sidebar.sessionPrRefreshFailed': 'فشل التحديث. يتم عرض اللقطة السابقة.',
+  'sidebar.sessionPrCiPendingCount': (v) =>
+    `الفحوصات معلقة (${v?.['count'] ?? 0})`,
   'sidebar.sessionPrUnresolvedThreads': (v) =>
     `سلاسل مراجعة غير محلولة: ${v?.['count'] ?? 0}`,
   'sidebar.sessionPrUnresolvedThreadsOverflow': (v) =>
@@ -2441,6 +2456,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrRemoteUpdateSha': (v) =>
     `الإيداع البعيد ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrUpdatedAt': (v) => `متزامن ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrOtherHeading': 'طلبات سحب أخرى',
+  'sidebar.sessionPrCompletedCount': (v) =>
+    `طلبات السحب المدمجة أو المغلقة (${v?.['count'] ?? 0})`,
   'sidebar.sessionIssue': (v) => `المشكلة #${v?.['number'] ?? ''}`,
   'sidebar.sessionIssueStateCompleted': 'مكتملة',
   'sidebar.sessionIssueStateNotPlanned': 'غير مخطط لها',
@@ -4027,6 +4045,16 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'splitView.noOtherSessions': 'لا توجد جلسات أخرى',
   'splitView.empty': 'لا توجد جلسات في العرض المقسم. أضف جلسة للبدء.',
   'splitView.composerPlaceholder': 'أرسل رسالة لهذه الجلسة…',
+  'splitView.openInChat': 'فتح في المحادثة',
+  'splitView.paneReconnect': 'إعادة الاتصال',
+  'splitView.paneReconnecting': 'جارٍ إعادة الاتصال…',
+  'splitView.paneStatusRunning': 'قيد التشغيل',
+  'splitView.paneStatusApproval': 'بانتظار الإدخال',
+  'splitView.paneStatusError': 'خطأ في الاتصال',
+  'splitView.paneTabs': 'أجزاء العرض المقسم',
+  'splitView.pickerSearchPlaceholder': 'البحث في الجلسات…',
+  'splitView.pickerSearchLabel': 'تصفية الجلسات للإضافة',
+  'splitView.pickerNoMatches': 'لا توجد جلسات مطابقة',
   'channels.title': 'القنوات',
   'channels.description':
     'اربط Qwen Code بالأماكن التي يعمل فيها فريقك بالفعل.',

@@ -403,6 +403,8 @@ export type {
   ArtifactActionsRenderer,
   ArtifactImageRenderer,
   WebShellArtifactCustomization,
+  WebShellBackendCapabilities,
+  ResolvedWebShellBackendCapabilities,
   WebShellIconSource,
   WebShellTaskInfo,
   WebShellUserMessagePart,

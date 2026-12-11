@@ -1,6 +1,7 @@
 package com.alibaba.qwen.code.managedagent;
 
 import com.alibaba.qwen.code.managedagent.api.ManagedSessionStoreController;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.session.UserMessagePolicy;
 import com.alibaba.qwen.code.managedagent.model.ApiModels.InputBlock;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
@@ -306,6 +307,68 @@ class ManagedUserMessageMySqlIT extends ManagedUserMessageStoreTest {
             transactions.executeWithoutResult(transaction -> {
                 for (String table : List.of("ma_user_message_command", "ma_user_message", "ma_user_message_queue",
                         "ma_turn", "ma_session")) {
+                    mysqlJdbc.update("DELETE FROM " + table + " WHERE tenant_id = ?", tenant);
+                }
+            });
+        }
+    }
+
+    @Test
+    void authorizedEmptyClaimKeepsSessionRowLockedAgainstConcurrentSubmit() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String token = "a".repeat(32);
+        var transactions = new TransactionTemplate(new DataSourceTransactionManager(mysqlJdbc.getDataSource()));
+        transactions.setPropagationBehavior(TransactionDefinition.PROPAGATION_REQUIRES_NEW);
+        var sessionStore = VerificationFixtures.managedSessionStore(mysqlJdbc);
+        transactions.executeWithoutResult(transaction -> {
+            mysqlJdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified)"
+                    + " VALUES (?, 'racing-auth', 'agent', 'ACTIVE', 0, 0)", tenant);
+            mysqlJdbc.update("INSERT INTO ma_turn (tenant_id, session_id, turn_id, prompt_id, input_json, payload_digest, status,"
+                    + " gmt_create, gmt_modified) VALUES (?, 'racing-auth', 'turn', 'prompt-auth', '[]', ?, 'RUNNING', 1, 1)",
+                    tenant, "sha256:" + "0".repeat(64));
+            sessionStore.acquireWriter(tenant, "racing-auth", token,
+                    new ManagedSessionStoreModels.AcquireWriterRequest("workspace", "writer", 60_000L));
+        });
+        var policy = mock(UserMessagePolicy.class);
+        when(policy.supportsUserMessageQueue()).thenReturn(true);
+        when(policy.userMessageInput(anyList())).thenReturn(List.of(Map.of("type", "text", "text", "queued")));
+        var store = VerificationFixtures.configure(
+                new JdbcManagedUserMessageStore(mysqlJdbc, new ObjectMapper(), new RequestDigests(), policy));
+        var auth = new ManagedSessionStoreModels.AuthorizeLifecycleRequest("workspace", "writer", 1);
+        var claimed = new CountDownLatch(1);
+        var release = new CountDownLatch(1);
+        try (var executor = Executors.newFixedThreadPool(2)) {
+            Future<List<Message>> claim = executor.submit(() -> inTransactionOf(ManagedSessionStoreController.class,
+                    "claimUserMessages", () -> {
+                        String status = sessionStore.authorizeOrdinaryStatus(tenant, "racing-auth", token, auth);
+                        List<Message> result = store.claimWithLockedSession(tenant, "racing-auth", status, "prompt-auth", false);
+                        claimed.countDown();
+                        try {
+                            release.await(30, TimeUnit.SECONDS);
+                        } catch (InterruptedException interrupted) {
+                            Thread.currentThread().interrupt();
+                        }
+                        return result;
+                    }));
+            assertThat(claimed.await(30, TimeUnit.SECONDS)).isTrue();
+            Future<?> submit = executor.submit(() -> inTransactionOf(JdbcManagedUserMessageStore.class, "command",
+                    () -> store.command(tenant, "actor", "racing-auth", "submit",
+                            new Command("submit", null, null, List.of(new InputBlock("input_text", "queued"))))));
+            assertThatThrownBy(() -> submit.get(500, TimeUnit.MILLISECONDS))
+                    .as("the submit waits for the Session row locked by authorizeOrdinaryStatus")
+                    .isInstanceOf(TimeoutException.class);
+            release.countDown();
+            assertThat(claim.get(30, TimeUnit.SECONDS)).isEmpty();
+            submit.get(30, TimeUnit.SECONDS);
+            assertThat(executor.submit(() -> inTransactionOf(ManagedSessionStoreController.class, "claimUserMessages", () -> {
+                String status = sessionStore.authorizeOrdinaryStatus(tenant, "racing-auth", token, auth);
+                return store.claimWithLockedSession(tenant, "racing-auth", status, "prompt-auth", false);
+            })).get(30, TimeUnit.SECONDS)).singleElement().extracting(Message::state).isEqualTo("claimed");
+        } finally {
+            release.countDown();
+            transactions.executeWithoutResult(transaction -> {
+                for (String table : List.of("ma_user_message_command", "ma_user_message", "ma_user_message_queue",
+                        "ma_turn", "ma_session_head", "ma_session", "ma_tenant_guard")) {
                     mysqlJdbc.update("DELETE FROM " + table + " WHERE tenant_id = ?", tenant);
                 }
             });

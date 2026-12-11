@@ -273,7 +273,7 @@ public class HarnessPoolConnector implements HarnessConnector {
                     Placement placement = holder.placement();
                     span.setAttribute("managed_agent.claimed", true);
                     span.setAttribute("managed_agent.placement_epoch", placement.epoch());
-                    span.setAttribute("managed_agent.harness_instance_id", placement.instanceId());
+                    span.setAttribute("managed_agent.harness.instance_id", placement.instanceId());
                     return new Selected(placement, channel(placement), poolCall(tenant, session, placement));
                 }
             }
@@ -307,7 +307,7 @@ public class HarnessPoolConnector implements HarnessConnector {
      */
     public void usePackagePreparationLinks(ToolPublicationObjectStore objects, long unclaimedMillis) {
         linkedPreparation = new LinkedPackagePreparation(requests, objects, waits, () -> demandListener.run(),
-                unclaimedMillis);
+                unclaimedMillis, () -> tracer);
     }
 
     /** One SDK client per pull holder process; its capabilities are negotiated through the channel too. */

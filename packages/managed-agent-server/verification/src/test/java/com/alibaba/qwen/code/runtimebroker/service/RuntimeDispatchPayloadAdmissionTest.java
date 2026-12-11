@@ -16,10 +16,14 @@ import org.mockito.ArgumentCaptor;
 import java.nio.charset.StandardCharsets;
 import java.time.Clock;
 import java.time.Instant;
+import java.util.List;
 import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.mock;
@@ -88,7 +92,47 @@ class RuntimeDispatchPayloadAdmissionTest {
         RuntimeBrokerException refusal = assertThrows(RuntimeBrokerException.class,
                 () -> admission.admit(context(), record, false, payload));
         assertEquals("runtime_payload_invalid", refusal.getCode());
-        verify(executions).settlePrepared(eq(record), any(), any(Instant.class));
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> settled = ArgumentCaptor.forClass(Map.class);
+        verify(executions).settlePrepared(eq(record), settled.capture(), any(Instant.class));
+        assertEquals("not_started", settled.getValue().get("executionStatus"));
+        assertFalse(settled.getValue().containsKey("capture"));
+    }
+
+    @Test
+    void aDeferredV3PayloadOnExternalWorkspaceRefusesWithNullCapture() {
+        String payload = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"pwd\"}}";
+        var record = record(payload);
+        RuntimeBrokerException refusal = assertThrows(RuntimeBrokerException.class,
+                () -> admission.admit(externalWorkspaceContext(), record, true, payload));
+        assertEquals("runtime_payload_invalid", refusal.getCode());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> settled = ArgumentCaptor.forClass(Map.class);
+        verify(executions).settlePrepared(eq(record), settled.capture(), any(Instant.class));
+        assertEquals("not_started", settled.getValue().get("executionStatus"));
+        assertEquals(List.of(), settled.getValue().get("responseParts"));
+        assertTrue(settled.getValue().containsKey("capture"));
+        assertNull(settled.getValue().get("capture"));
+        assertEquals("workspace_tool_unsupported",
+                ((Map<?, ?>) settled.getValue().get("error")).get("type"));
+    }
+
+    @Test
+    void aProtocolV3PayloadOnExternalWorkspaceRefusesWithNullCapture() {
+        String payload = "{\"toolName\":\"run_shell_command\",\"input\":{\"command\":\"pwd\"}}";
+        var record = record(payload, Map.of("dispatchMode", "deferred", "runtimeProtocol", 3));
+        RuntimeBrokerException refusal = assertThrows(RuntimeBrokerException.class,
+                () -> admission.admit(externalWorkspaceContext(), record, false, payload));
+        assertEquals("runtime_payload_invalid", refusal.getCode());
+        @SuppressWarnings("unchecked")
+        ArgumentCaptor<Map<String, Object>> settled = ArgumentCaptor.forClass(Map.class);
+        verify(executions).settlePrepared(eq(record), settled.capture(), any(Instant.class));
+        assertEquals("not_started", settled.getValue().get("executionStatus"));
+        assertEquals(List.of(), settled.getValue().get("responseParts"));
+        assertTrue(settled.getValue().containsKey("capture"));
+        assertNull(settled.getValue().get("capture"));
+        assertEquals("workspace_tool_unsupported",
+                ((Map<?, ?>) settled.getValue().get("error")).get("type"));
     }
 
     @Test
@@ -162,8 +206,16 @@ class RuntimeDispatchPayloadAdmissionTest {
     }
 
     private SessionContext context() {
+        return context(WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST);
+    }
+
+    private SessionContext externalWorkspaceContext() {
+        return context(WorkspaceExecutionProfile.CAPABILITY_DIGEST);
+    }
+
+    private SessionContext context(String capabilityDigest) {
         var scope = new RuntimeScope("tenant", "workspace", "1", "/workspace",
-                WorkspaceExecutionProfile.EXTERNAL_SHELL_CAPABILITY_DIGEST, "session");
+                capabilityDigest, "session");
         var request = new RuntimeProvisionRequest(scope, "harness", "external-workspace", "workspace");
         var binding = mock(RuntimeBindingRecord.class);
         when(binding.getRequest()).thenReturn(request);

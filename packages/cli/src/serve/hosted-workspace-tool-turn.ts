@@ -359,7 +359,6 @@ import {
   HOSTED_TOOL_APPROVAL_POLICY,
   hostedActionAllowed,
   hostedApprovalAsks,
-  hostedLiveApprovalPoll,
   readHostedActionOptions,
   type HostedActionOptions,
   type HostedApprovalSettings,
@@ -7069,6 +7068,7 @@ export class HostedWorkspaceToolTurn {
             model,
             (index) =>
               capturing.includes(index) ? captureReason : otherReason,
+            signal.aborted,
           );
         } catch (answerCause) {
           throw new HostedToolRecoveryRequiredError(answerCause);
@@ -7107,6 +7107,7 @@ export class HostedWorkspaceToolTurn {
               paths,
               model,
               () => failureReason,
+              signal.aborted,
             );
           } catch (answerCause) {
             throw new HostedToolRecoveryRequiredError(answerCause);
@@ -7861,6 +7862,7 @@ export class HostedWorkspaceToolTurn {
     paths: readonly string[],
     model: string,
     reason: (index: number) => string,
+    cancelled: boolean,
   ): Promise<Part[]> {
     const responses: Part[] = [];
     for (const [index, request] of requests.entries()) {
@@ -7895,6 +7897,12 @@ export class HostedWorkspaceToolTurn {
         await this.commit('tool_result', parts, model);
         await this.harness.resolveAwaitRuntime(executionCallId, outcomeRef);
       }
+      this.toolSpans.finishUnstartedCall(
+        request.call.callId,
+        parts,
+        reason(index),
+        cancelled,
+      );
       responses.push(...parts);
     }
     if (paths.length) {
@@ -8797,21 +8805,6 @@ export class HostedWorkspaceToolTurn {
         return refused;
       }
     }
-    const launched = await children.admit({
-      childRunId,
-      ownerScopeId: key.sessionId,
-      rootSessionId: key.sessionId,
-      completion: request.agentBackground ? 'sent' : 'tool',
-      description,
-      prompt: launchPrompt,
-      sentPrompt: prompt,
-      definition,
-      workspaceMode,
-      workingDirectory: '.',
-      executionCallId: childRunId,
-      ...(publicLaunch ? { publicLaunch } : {}),
-    });
-    this.agentDispatched.add(request.call.callId);
     const traceOpts = {
       childRunId,
       subagentName:
@@ -8824,12 +8817,31 @@ export class HostedWorkspaceToolTurn {
       sessionId: key.sessionId,
       ...(childModel?.modelId ? { modelOverride: childModel.modelId } : {}),
     };
+    const admit = async () => {
+      const admitted = await children.admit({
+        childRunId,
+        ownerScopeId: key.sessionId,
+        rootSessionId: key.sessionId,
+        completion: request.agentBackground ? 'sent' : 'tool',
+        description,
+        prompt: launchPrompt,
+        sentPrompt: prompt,
+        definition,
+        workspaceMode,
+        workingDirectory: '.',
+        executionCallId: childRunId,
+        ...(publicLaunch ? { publicLaunch } : {}),
+      });
+      this.agentDispatched.add(request.call.callId);
+      return admitted;
+    };
     if (!request.agentBackground) {
       return await this.toolSpans.traceForegroundSubagent(
         traceOpts,
         signal,
-        () =>
-          this.harness.commitAwaitAgent(
+        async () => {
+          const launched = await admit();
+          await this.harness.commitAwaitAgent(
             [
               {
                 childRunId,
@@ -8841,7 +8853,8 @@ export class HostedWorkspaceToolTurn {
             ],
             { turnId: this.promptId, promptId: this.promptId },
             { attemptId: modelMessageId, routeRef: launched.inputRef },
-          ),
+          );
+        },
         () =>
           this.awaitChildToolResult(
             children,
@@ -8853,7 +8866,7 @@ export class HostedWorkspaceToolTurn {
         () => children.record(childRunId)?.run.state,
       );
     }
-    this.toolSpans.recordBackgroundSubagent(traceOpts);
+    await this.toolSpans.traceBackgroundSubagent(traceOpts, signal, admit);
     const taskId = managedChildTaskId(key.sessionId, childRunId);
     this.noteDiagnostic(request.call.callId, {
       taskId,
@@ -10633,7 +10646,7 @@ export class HostedWorkspaceToolTurn {
         decide: async (id, name, input) => {
           await waitForTurn(this.warmed, signal);
           if (!this.acquired) await this.acquire(false, signal);
-          return this.commandPermission(id, name, input, signal, call.callId);
+          return this.commandPermission(id, name, input, signal, call);
         },
         completed: async (id, name, input, result) => {
           const failed = result['executionStatus'] !== 'success';
@@ -10713,7 +10726,7 @@ export class HostedWorkspaceToolTurn {
     toolName: 'read_file' | 'shell',
     initial: Record<string, unknown>,
     signal: AbortSignal,
-    outerCallId: string,
+    outerCall: ToolCallRequestInfo,
   ): Promise<HostedCommandPermission> {
     const name = toolName === 'shell' ? 'run_shell_command' : toolName;
     const settings = await this.readApprovalSettings();
@@ -10838,7 +10851,7 @@ export class HostedWorkspaceToolTurn {
           const createdAt = Date.now();
           const ordinal =
             this.nativeBatch?.requests.findIndex(
-              (request) => request.call.callId === outerCallId,
+              (request) => request.call.callId === outerCall.callId,
             ) ?? -1;
           if (ordinal < 0)
             throw new HostedToolRecoveryRequiredError(
@@ -10866,7 +10879,7 @@ export class HostedWorkspaceToolTurn {
             inputRef,
             requestId: actionRequestId,
             turnId: this.promptId,
-            functionCallId: outerCallId,
+            functionCallId: outerCall.callId,
             toolName: name,
             policyRevision: HOSTED_TOOL_APPROVAL_POLICY,
             inputRevision: 1,
@@ -10905,29 +10918,25 @@ export class HostedWorkspaceToolTurn {
           globProfile: this.globProfile,
           freeze: () => this.toolSpans.parked(waiters.park(requestId)),
         });
-        try {
-          await this.approval.waiters.wait(
-            actionRequestId,
-            options.expiresAt,
-            signal,
-            () =>
-              authority.action(actionRequestId!)?.state !== 'requested' ||
-              authority.writesStopped,
-            this.approval.readSettings
-              ? hostedLiveApprovalPoll(
-                  this.session,
-                  this.approval.waiters,
-                  options,
-                  () => this.readApprovalSettings(),
-                  signal,
-                  this.globProfile,
-                  this.approval.isBlocked,
-                )
-              : undefined,
-          );
-        } finally {
-          registerHostedActionPark(this.session, undefined);
-        }
+        await this.toolSpans.runApprovalWait({
+          call: outerCall,
+          blockedToolName: name,
+          session: this.session,
+          waiters,
+          requestId: actionRequestId,
+          options,
+          signal,
+          ...(this.approval.readSettings
+            ? {
+                livePoll: {
+                  readSettings: () => this.readApprovalSettings(),
+                  globProfile: this.globProfile,
+                  isBlocked: this.approval.isBlocked,
+                },
+              }
+            : {}),
+          onFinally: () => registerHostedActionPark(this.session, undefined),
+        });
         if (authority.action(actionRequestId)?.state === 'requested')
           await endHostedAction(
             this.session,
@@ -11087,94 +11096,85 @@ export class HostedWorkspaceToolTurn {
         : () => this.toolSpans.parked(approval.waiters.park(requestId)),
     };
     registerHostedActionPark(this.session, parkRegistration);
-    return await this.toolSpans.runBlockedOnUser(call, async (setDecision) => {
-      try {
-        if (originalRuntime) {
-          try {
-            await waitForHostedQuestion({
-              session: this.session,
-              broker: this.broker,
-              brokerOptions: this.options,
-              waiters: approval.waiters,
-              requestId,
-              expiresAt: options.expiresAt,
-              signal,
-              released: () => {
-                this.acquired = false;
-              },
-              registerFreeze: (freeze) => {
-                if (!parkRegistration.refusal)
-                  parkRegistration.freeze = () =>
-                    this.toolSpans.parked(freeze());
-              },
-            });
-          } catch (cause) {
-            throw new HostedToolRecoveryRequiredError(cause);
+    await this.toolSpans.runApprovalWait({
+      call,
+      session: this.session,
+      waiters: approval.waiters,
+      requestId,
+      options,
+      signal,
+      ...(liveApproval && approval.readSettings
+        ? {
+            livePoll: {
+              readSettings: () => this.readApprovalSettings(),
+              globProfile: this.globProfile,
+              isBlocked: approval.isBlocked,
+            },
           }
-        } else
-          await approval.waiters.wait(
-            requestId,
-            options.expiresAt,
-            signal,
-            () =>
-              authority.action(requestId)?.state !== 'requested' ||
-              authority.writesStopped,
-            liveApproval && approval.readSettings
-              ? hostedLiveApprovalPoll(
-                  this.session,
-                  approval.waiters,
-                  options,
-                  () => this.readApprovalSettings(),
+        : {}),
+      ...(originalRuntime
+        ? {
+            customWait: async () => {
+              try {
+                await waitForHostedQuestion({
+                  session: this.session,
+                  broker: this.broker,
+                  brokerOptions: this.options,
+                  waiters: approval.waiters,
+                  requestId,
+                  expiresAt: options.expiresAt,
                   signal,
-                  this.globProfile,
-                  approval.isBlocked,
-                )
-              : undefined,
-          );
-      } finally {
-        registerHostedActionPark(this.session, undefined);
-      }
-      if (authority.action(requestId)?.state === 'requested')
-        await endHostedAction(
-          this.session,
-          requestId,
-          signal.aborted ? 'cancelled' : 'expired',
-        );
-      await this.harness.resolveDurableWait();
-      const action = authority.action(requestId)!;
-      if (action.state === 'decided' && options.v === 4) {
-        await readHostedQuestionDecision(this.session, action, options);
-        if (originalRuntime && !signal.aborted) {
-          try {
-            const acquired = await acquireHostedQuestionRuntime(
-              this.broker,
-              originalRuntime,
-              signal,
-            );
-            if (!acquired) {
-              setDecision('aborted');
-              return APPROVAL_REFUSALS.cancelled;
-            }
-            this.acquired = true;
-            this.context?.invalidate();
-            await this.fetchWorkspaceContext(signal);
-          } catch (cause) {
-            throw new HostedToolRecoveryRequiredError(cause);
+                  released: () => {
+                    this.acquired = false;
+                  },
+                  registerFreeze: (freeze) => {
+                    if (!parkRegistration.refusal)
+                      parkRegistration.freeze = () =>
+                        this.toolSpans.parked(freeze());
+                  },
+                });
+              } catch (cause) {
+                throw new HostedToolRecoveryRequiredError(cause);
+              }
+            },
           }
-        }
-        setDecision('proceed_once');
-        return undefined;
-      }
-      if (action.state === 'decided') {
-        const allowed = hostedActionAllowed(action, options.policyRevision);
-        setDecision(allowed ? 'proceed_once' : 'cancel');
-        return allowed ? undefined : APPROVAL_REFUSALS.denied;
-      }
-      setDecision('aborted');
-      if (action.state !== 'expired') return APPROVAL_REFUSALS.cancelled;
-      this.unanswered = true;
-      return APPROVAL_REFUSALS.expired;
+        : {}),
+      onFinally: () => registerHostedActionPark(this.session, undefined),
     });
+    if (authority.action(requestId)?.state === 'requested')
+      await endHostedAction(
+        this.session,
+        requestId,
+        signal.aborted ? 'cancelled' : 'expired',
+      );
+    await this.harness.resolveDurableWait();
+    const action = authority.action(requestId)!;
+    if (action.state === 'decided' && options.v === 4) {
+      await readHostedQuestionDecision(this.session, action, options);
+      if (originalRuntime && !signal.aborted) {
+        try {
+          const acquired = await acquireHostedQuestionRuntime(
+            this.broker,
+            originalRuntime,
+            signal,
+          );
+          if (!acquired) return APPROVAL_REFUSALS.cancelled;
+          this.acquired = true;
+          this.context?.invalidate();
+          await this.fetchWorkspaceContext(signal);
+        } catch (cause) {
+          throw new HostedToolRecoveryRequiredError(cause);
+        }
+      }
+      return undefined;
+    }
+    if (action.state === 'decided') {
+      const allowed = hostedActionAllowed(action, options.policyRevision);
+      return allowed ? undefined : APPROVAL_REFUSALS.denied;
+    }
+    if (action.state !== 'expired') return APPROVAL_REFUSALS.cancelled;
+    this.unanswered = true;
+    return APPROVAL_REFUSALS.expired;
   }
 
   /**
