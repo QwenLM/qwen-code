@@ -210,6 +210,35 @@ describe('App settings navigation and Daemon cross-links', () => {
       expect(window.location.search).toBe('?category=Daemon&scope=user');
       expect(testState.latestSettingsInitialCategory).toBe('Daemon');
       expect(testState.latestSettingsInitialScope).toBe('user');
+
+      // Leaving Settings back to chat must clear the remembered scope so a
+      // later fresh Daemon Status -> Settings jump opens with default scope.
+      const backButton = container.querySelector<HTMLButtonElement>(
+        '[data-testid="inline-panel"] button',
+      );
+      expect(backButton).toBeTruthy();
+      await act(async () => {
+        backButton!.click();
+      });
+      await flush();
+      expect(
+        container.querySelector('[data-testid="settings-message"]'),
+      ).toBeNull();
+
+      const statusTrigger = container.querySelector<HTMLButtonElement>(
+        '[data-testid="open-daemon-status"]',
+      );
+      expect(statusTrigger).toBeTruthy();
+      await act(async () => {
+        statusTrigger!.click();
+      });
+      await flush();
+      await act(async () => {
+        testState.latestDaemonStatusOnOpenDaemonSettings?.();
+      });
+      await flush();
+      expect(window.location.search).toBe('?category=Daemon');
+      expect(testState.latestSettingsInitialScope).toBeUndefined();
     } finally {
       window.history.replaceState(null, '', '/');
     }

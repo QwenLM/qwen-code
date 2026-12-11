@@ -207,23 +207,22 @@ export function useSettingsPanelNavigation({
   // would clobber the category that App's route effect just synced: under
   // StrictMode the mount effects replay with the stale `activePanel === null`
   // closure after the sync, and navigationAppliedRef then blocks a re-sync.
+  // Carry the last scope only across a direct settings -> status -> settings
+  // round trip; leaving to chat or another panel clears it so later visits do
+  // not inherit a stale scope from an earlier session in the tab.
   const previousPanelRef = useRef(activePanel);
-  useEffect(() => {
-    if (previousPanelRef.current === 'settings' && activePanel !== 'settings') {
-      setSettingsInitialCategory(undefined);
-      setSettingsInitialScope(undefined);
-    }
-    previousPanelRef.current = activePanel;
-  }, [activePanel]);
-
-  // Survives the transition reset above so a settings → status → settings round
-  // trip can restore the scope the user last chose.
   const lastSettingsScopeRef = useRef<SettingsScope | undefined>(undefined);
   useEffect(() => {
-    if (settingsInitialScope) {
-      lastSettingsScopeRef.current = settingsInitialScope;
+    if (previousPanelRef.current === 'settings' && activePanel !== 'settings') {
+      lastSettingsScopeRef.current =
+        activePanel === 'status' ? settingsInitialScope : undefined;
+      setSettingsInitialCategory(undefined);
+      setSettingsInitialScope(undefined);
+    } else if (activePanel !== 'status') {
+      lastSettingsScopeRef.current = undefined;
     }
-  }, [settingsInitialScope]);
+    previousPanelRef.current = activePanel;
+  }, [activePanel, settingsInitialScope]);
 
   const syncFromSettingsRoute = useCallback(
     (route: WebShellRoute, revision: number) => {
