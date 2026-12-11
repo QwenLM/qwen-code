@@ -304,7 +304,9 @@ export class FileReadCache {
   /**
    * Apply a {@link FileReadCacheStage}'s accepted ops. Reads applied here are
    * the batch's own work, so they must not raise the per-inode revision that
-   * sibling in-flight stages captured; genuinely external reads still do.
+   * sibling in-flight stages captured, nor the mutation generation a capacity
+   * eviction would otherwise advance. Genuinely external reads still raise
+   * that revision, and external evictions still advance the generation.
    */
   applyStagedOps(apply: () => void): void {
     const previous = this.applyingStagedCommit;
@@ -704,7 +706,11 @@ export class FileReadCache {
       if (oldestKey) {
         this.byInode.delete(oldestKey);
         this.inodeRevisions.delete(oldestKey);
-        this.mutationGeneration++;
+        // Capacity eviction triggered by a sibling's own commit is the batch's
+        // work, not external activity, so it must not invalidate that sibling.
+        if (!this.applyingStagedCommit) {
+          this.mutationGeneration++;
+        }
       }
     }
     const entry = FileReadCache.createEntry(absPath, stats);

@@ -997,5 +997,40 @@ describe('FileReadCache', () => {
       expect(stage2.isValid()).toBe(false);
       expect(stage2.commit()).toBe(false);
     });
+
+    it('lets a distinct-inode sibling commit when the first commit evicts at MAX_ENTRIES', () => {
+      const localCache = new FileReadCache();
+      for (let i = 1; i <= 4096; i++) {
+        localCache.recordRead(
+          `/proj/cap-${i}.ts`,
+          makeStats({ ino: 20_000 + i }),
+          { full: true, cacheable: true },
+        );
+      }
+      const statsA = makeStats({ ino: 30_001 });
+      const statsB = makeStats({ ino: 30_002 });
+      const stageA = new FileReadCacheStage(localCache);
+      const stageB = new FileReadCacheStage(localCache);
+      runWithStagedFileReadCache(stageA, () => {
+        localCache.recordRead('/proj/cap-a.ts', statsA, {
+          full: true,
+          cacheable: true,
+        });
+      });
+      runWithStagedFileReadCache(stageB, () => {
+        localCache.recordRead('/proj/cap-b.ts', statsB, {
+          full: true,
+          cacheable: true,
+        });
+      });
+
+      // A's commit inserts at capacity and evicts an unrelated entry. That
+      // eviction is the batch's own work, so it must not invalidate B.
+      expect(stageA.commit()).toBe(true);
+      expect(stageB.isValid()).toBe(true);
+      expect(stageB.commit()).toBe(true);
+      expect(localCache.check(statsA).state).toBe('fresh');
+      expect(localCache.check(statsB).state).toBe('fresh');
+    });
   });
 });
