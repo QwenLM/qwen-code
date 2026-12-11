@@ -710,6 +710,11 @@ describe('daemon-status-export', () => {
       // including a short quoted one that carries no digit.
       ['scheme then newline', 'Authorization: Bearer\nnewlineSecret99'],
       ['quoted short after newline', 'Authorization: Bearer\n"shortSecret"'],
+      // A compound name longer than any fixed segment count is still a secret
+      // key; counting segments used to exempt it.
+      ['long compound key', 'A_B_C_D_E_F_G_H_I_J_TOKEN=elevenSegSecret99'],
+      // `key => value` is the same assignment as `key = value`.
+      ['arrow assignment', 'token => "arrowSecret99"'],
     ];
     const secrets = [
       'npm_abcdefghijklmnopqrstuvwx',
@@ -727,6 +732,8 @@ describe('daemon-status-export', () => {
       'QuoteSecret99',
       'newlineSecret99',
       'shortSecret',
+      'elevenSegSecret99',
+      'arrowSecret99',
     ];
     for (const [label, input] of shapes) {
       const out = redactDiagnosticText(input);
@@ -742,6 +749,9 @@ describe('daemon-status-export', () => {
       'tokenizer: foo',
       'secretary=hello',
       'keyword: value',
+      'monkey=business',
+      'the password policy requires rotation',
+      '/password/reset requested',
       // A prose word on the line after a bare scheme is not a credential.
       'Authorization: Bearer\nStatus: ok',
     ]) {

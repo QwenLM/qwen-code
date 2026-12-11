@@ -58,8 +58,13 @@ const SECRET_KEY_NAMES = [
 ].join('|');
 
 // `<prefix>_<suffix>` names (OPENAI_API_KEY, GITHUB_TOKEN, x-acs-…-access-token).
-// Segment counts stay bounded to keep matching linear on long hostile input.
-const COMPOUND_SECRET_KEY = String.raw`[A-Za-z][A-Za-z0-9]{0,40}(?:[_-][A-Za-z0-9]{1,40}){0,8}[_-](?:key|token|secret|password|passwd|signature)`;
+// One bounded character class rather than a counted segment list: counting
+// segments silently exempted names longer than the cap. The length bound keeps
+// backtracking linear on hostile input.
+const COMPOUND_SECRET_KEY = String.raw`[A-Za-z][A-Za-z0-9_-]{0,120}[_-](?:key|token|secret|password|passwd|signature)`;
+
+// `key: value`, `key=value` and `key => value` are the same assignment.
+const ASSIGN_SEP = String.raw`\s*[:=]>?\s*`;
 
 // Auth-header names carry `<scheme> <credential>`; the scheme word is not secret.
 const AUTH_HEADER_NAMES =
@@ -76,19 +81,19 @@ const QUOTED = String.raw`(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')`;
 const SECRET_VALUE = String.raw`(?:[A-Za-z0-9._-]+=${QUOTED}|${QUOTED}|[^\s,;'"}\]]+)`;
 
 const AUTH_ASSIGNMENT_RE = new RegExp(
-  String.raw`(["']?)(\b(?:${AUTH_HEADER_NAMES})\b)\1(\s*[:=]\s*)(?:([A-Za-z][A-Za-z0-9._+-]*)([ \t]+|[ \t]*\r?\n[ \t]*))?(?!\[REDACTED\])(${SECRET_VALUE})`,
+  String.raw`(["']?)(\b(?:${AUTH_HEADER_NAMES})\b)\1(${ASSIGN_SEP})(?:([A-Za-z][A-Za-z0-9._+-]*)([ \t]+|[ \t]*\r?\n[ \t]*))?(?!\[REDACTED\])(${SECRET_VALUE})`,
   'gi',
 );
 
 const SECRET_ASSIGNMENT_RE = new RegExp(
-  String.raw`(["']?)(\b(?:${SECRET_KEY_NAMES}|${COMPOUND_SECRET_KEY})\b)\1(\s*[:=]\s*)(?!\[REDACTED\])(${SECRET_VALUE})`,
+  String.raw`(["']?)(\b(?:${SECRET_KEY_NAMES}|${COMPOUND_SECRET_KEY})\b)\1(${ASSIGN_SEP})(?!\[REDACTED\])(${SECRET_VALUE})`,
   'gi',
 );
 
 // Cookie values are a whole `a=1; b=2` list, so an unquoted value consumes the
 // rest of the line instead of stopping at the first separator.
 const COOKIE_ASSIGNMENT_RE = new RegExp(
-  String.raw`(["']?)(\b(?:set-cookie|cookie)\b)\1(\s*[:=]\s*)(?!\[REDACTED\])(${QUOTED}|[^\r\n]+)`,
+  String.raw`(["']?)(\b(?:set-cookie|cookie)\b)\1(${ASSIGN_SEP})(?!\[REDACTED\])(${QUOTED}|[^\r\n]+)`,
   'gi',
 );
 
