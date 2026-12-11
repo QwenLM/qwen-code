@@ -20,6 +20,7 @@ import {
 } from '@qwen-code/acp-bridge/promptLedger';
 import type { DaemonLogger } from '../daemon-logger.js';
 import {
+  RestoreInProgressError,
   SessionArchivingError,
   SessionNotFoundError,
   type AcpSessionBridge,
@@ -279,12 +280,14 @@ describe('POST /sessions/recovery/continue', () => {
         promptId: 'prompt-1',
       },
     ]);
+    // The unpaged load is the fast path: an ordinary session keeps the complete
+    // in-memory snapshot that an unpaged attach and rewind both read.
     expect(restoreMocks.restoreSessionCore).toHaveBeenCalledOnce();
     expect(restoreMocks.restoreSessionCore).toHaveBeenCalledWith(
       expect.objectContaining({
         action: 'load',
         sessionId: fixture.sessionId,
-        historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
+        historyPageSize: undefined,
       }),
     );
     expect(fixture.bridge.detachClient).toHaveBeenCalledWith(
@@ -1514,8 +1517,94 @@ describe('POST /sessions/recovery/continue', () => {
         route: 'POST /sessions/recovery/continue',
         workspaceId: fixture.runtime.workspaceId,
         sessionId: fixture.sessionId,
+        code: -32011,
+        errorKind: 'transcript_too_large',
       },
     );
+  });
+
+  it('retries with a bounded page only after the unpaged load rejects the full replay', async () => {
+    const fixture = makeFixture();
+    fixture.seed([inFlight('p1', Date.now())]);
+    restoreMocks.restoreSessionCore.mockRejectedValueOnce({
+      code: -32011,
+      message: 'Transcript replay exceeds limit',
+      data: {
+        errorKind: 'transcript_too_large',
+        dimension: 'replay',
+        sessionId: fixture.sessionId,
+      },
+    });
+
+    const response = await request(fixture.app)
+      .post('/sessions/recovery/continue')
+      .send(requestBody(fixture));
+
+    expect(response.body.results[0]).toMatchObject({
+      status: 'accepted',
+      kind: 'interrupted_prompt',
+    });
+    expect(restoreMocks.restoreSessionCore).toHaveBeenCalledTimes(2);
+    expect(restoreMocks.restoreSessionCore.mock.calls[0]![0]).toMatchObject({
+      historyPageSize: undefined,
+    });
+    expect(restoreMocks.restoreSessionCore.mock.calls[1]![0]).toMatchObject({
+      historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
+    });
+  });
+
+  it('does not retry a rejection the bounded page cannot clear', async () => {
+    for (const data of [
+      // The page itself is too big: another page cannot clear it.
+      { errorKind: 'transcript_page_too_large', dimension: 'replay' },
+      // A snapshot-dimension rejection is not the all-replay ceiling.
+      { errorKind: 'transcript_too_large', dimension: 'snapshot' },
+      { errorKind: 'session_not_found' },
+    ]) {
+      const fixture = makeFixture();
+      fixture.seed([inFlight('p1', Date.now())]);
+      restoreMocks.restoreSessionCore.mockReset();
+      restoreMocks.restoreSessionCore.mockResolvedValue({
+        kind: 'restored',
+        session: { sessionId: 'restored', clientId: 'batch-client' },
+      });
+      restoreMocks.restoreSessionCore.mockRejectedValueOnce({
+        code: -32011,
+        message: 'load rejected',
+        data: { ...data, sessionId: fixture.sessionId },
+      });
+
+      const response = await request(fixture.app)
+        .post('/sessions/recovery/continue')
+        .send(requestBody(fixture));
+
+      expect(response.body.results[0]).toMatchObject({
+        status: 'error',
+        code: 'continue_failed',
+      });
+      expect(restoreMocks.restoreSessionCore).toHaveBeenCalledOnce();
+    }
+  });
+
+  it('reports a concurrent restore as retryable instead of a terminal failure', async () => {
+    const fixture = makeFixture();
+    fixture.seed([inFlight('p1', Date.now())]);
+    restoreMocks.restoreSessionCore.mockRejectedValueOnce(
+      new RestoreInProgressError(fixture.sessionId, 'load', 'load', {
+        retryAfterSeconds: 17,
+      }),
+    );
+
+    const response = await request(fixture.app)
+      .post('/sessions/recovery/continue')
+      .send(requestBody(fixture));
+
+    expect(response.body.results[0]).toMatchObject({
+      status: 'error',
+      code: 'restore_in_progress',
+      retryAfterSeconds: 17,
+    });
+    expect(fixture.bridge.continueSession).not.toHaveBeenCalled();
   });
 
   it('reports a session that vanished after load', async () => {

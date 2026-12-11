@@ -124,6 +124,7 @@ import {
   CdWhilePromptActiveError,
   InvalidClientIdError,
   InvalidSessionMetadataError,
+  RestoreInProgressError,
   SessionArtifactValidationError,
   SessionArchivedError,
   SessionArchivingError,
@@ -724,6 +725,22 @@ function isSessionNotFoundError(error: unknown): boolean {
   if (error.name === 'SessionNotFoundError') return true;
   const code = (error as Error & { code?: unknown }).code;
   return code === 'session_not_found' || code === 'session_closing';
+}
+
+/**
+ * Only the all-replay ceiling is worth retrying with a bounded page. A paged
+ * byte-cap rejection (`transcript_page_too_large`) means the page itself is too
+ * big, so asking for another page cannot clear it, and every other failure must
+ * surface unchanged.
+ */
+function isOversizedReplayRejection(error: unknown): boolean {
+  const data = (error as { data?: unknown } | null | undefined)?.data;
+  if (typeof data !== 'object' || data === null) return false;
+  const { errorKind, dimension } = data as {
+    errorKind?: unknown;
+    dimension?: unknown;
+  };
+  return errorKind === 'transcript_too_large' && dimension === 'replay';
 }
 
 export function registerSessionRoutes(
@@ -12832,31 +12849,39 @@ export function registerSessionRoutes(
             | undefined;
           let restoredSessionId: string | undefined;
           if (!loaded) {
-            const outcome = await restoreSessionCore({
-              action: 'load',
-              runtime,
-              workspaceCwd: runtime.workspaceCwd,
-              sessionId: requested.sessionId,
-              archiveCoordinator,
-              requestedSessionIdAdmission,
-              assertRuntimeGenerationOpen:
-                captureRuntimeGenerationAssertion(runtime),
-              daemonLog,
-              materializeLiveConversationDirectory:
-                deps.materializeLiveConversationDirectory,
-              // Request a bounded recent replay page rather than unpaged
-              // full-history replay: unpaged loads reject transcripts above the
-              // 256 MiB all-replay cap even though this route returns no replay
-              // payload, while a bounded page still seeds recent history and a
-              // pagination anchor for clients attaching during continuation.
-              historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
-              liveReplayMode: undefined,
-              compactedReplayMode: undefined,
-              clientId: undefined,
-              approvalMode: undefined,
-              restoreSource: {},
-              isCancelled: () => false,
-            });
+            const restoreFor = (historyPageSize: number | undefined) =>
+              restoreSessionCore({
+                action: 'load',
+                runtime,
+                workspaceCwd: runtime.workspaceCwd,
+                sessionId: requested.sessionId,
+                archiveCoordinator,
+                requestedSessionIdAdmission,
+                assertRuntimeGenerationOpen:
+                  captureRuntimeGenerationAssertion(runtime),
+                daemonLog,
+                materializeLiveConversationDirectory:
+                  deps.materializeLiveConversationDirectory,
+                historyPageSize,
+                liveReplayMode: undefined,
+                compactedReplayMode: undefined,
+                clientId: undefined,
+                approvalMode: undefined,
+                restoreSource: {},
+                isCancelled: () => false,
+              });
+            // Unpaged first: ordinary sessions keep the complete in-memory
+            // snapshot that an unpaged attach and rewind both read, and the
+            // unpaged envelope budget is the wider one. Only a transcript whose
+            // full replay exceeds the all-replay cap retries with a bounded
+            // recent page, which still seeds recent history and a pagination
+            // anchor for clients attaching during continuation.
+            const outcome = await restoreFor(undefined).catch(
+              (error: unknown) => {
+                if (!isOversizedReplayRejection(error)) throw error;
+                return restoreFor(SESSION_TRANSCRIPT_DEFAULT_LIMIT);
+              },
+            );
             if (outcome.kind === 'cancelled') {
               return { ...base, status: 'error', code: 'cancelled' };
             }
@@ -13036,6 +13061,23 @@ export function registerSessionRoutes(
               code: 'workspace_runtime_unavailable',
             };
           }
+          // A concurrent restore of the same session is transient. Mirror the
+          // single-session mapper so the batch member reads as retryable with a
+          // hint instead of a terminal failure.
+          if (error instanceof RestoreInProgressError) {
+            return {
+              ...base,
+              status: 'error',
+              code: 'restore_in_progress',
+              retryAfterSeconds: error.retryAfterSeconds,
+            };
+          }
+          // `errorMessage` keeps only `message`, which is generic for ACP
+          // failures; the discriminator lives in `code` and `data.errorKind`.
+          const acp = error as
+            | { code?: unknown; data?: { errorKind?: unknown } }
+            | null
+            | undefined;
           daemonLog?.error(
             errorMessage(error),
             error instanceof Error ? error : undefined,
@@ -13043,6 +13085,10 @@ export function registerSessionRoutes(
               route,
               workspaceId: entry.workspaceId,
               sessionId: requested.sessionId,
+              ...(typeof acp?.code === 'number' ? { code: acp.code } : {}),
+              ...(typeof acp?.data?.errorKind === 'string'
+                ? { errorKind: acp.data.errorKind }
+                : {}),
             },
           );
           return { ...base, status: 'error', code: 'continue_failed' };

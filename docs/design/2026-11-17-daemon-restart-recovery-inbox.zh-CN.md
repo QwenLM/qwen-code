@@ -276,8 +276,14 @@ chats 目录且不设文件数上限，因此 `truncated` 仅反映 200 条可�
 `cancellation_confirmation` 或 `tool_turn`；`error` 携带 `workspace_not_found`、
 `untrusted_workspace`、`workspace_runtime_unavailable`、`session_not_found`、
 `daemon_draining`、`session_archiving`、`session_id_conflict`、
-`session_workspace_conflict`、`session_id_admission_unavailable` 或
-`continue_failed`。draining 和 archiving 是可重试的暂时冲突，不是永久续接失败。
+`session_workspace_conflict`、`session_id_admission_unavailable`、
+`restore_in_progress` 或 `continue_failed`。draining、archiving 与
+`restore_in_progress` 是可重试的暂时冲突，不是永久续接失败；`restore_in_progress`
+携带 `retryAfterSeconds`，与单会话的 `409 restore_in_progress` 一致。
+
+冷条目先按不分页加载，普通会话因此保留完整的内存态快照——不分页附着与 rewind 都读它。
+只有撞上全量回放上限的拒绝才重试一次有界最近分页，为续跑期间附着的客户端预灌最近历史
+与分页锚点。
 
 单个失败不阻断其余条目。不保留客户端连接，也不建立 SSE 订阅；轮次在普通 prompt 准入
 下运行，之后任何打开该会话的客户端都能读取其事件。

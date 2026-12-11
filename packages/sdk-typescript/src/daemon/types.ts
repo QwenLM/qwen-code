@@ -2446,6 +2446,8 @@ export interface DaemonRestartRecoveryContinueResult {
     | 'degraded_history';
   interruption?: 'none' | 'interrupted_prompt' | 'interrupted_turn';
   code?: string;
+  /** Retry hint for `restore_in_progress`, mirroring the single-session 409. */
+  retryAfterSeconds?: number;
   promptId?: string;
   lastEventId?: number;
   eventEpoch?: string;

@@ -346,8 +346,16 @@ persisted session-file shape; `metadata_unreadable` means creation metadata coul
 `workspace_not_found`, `untrusted_workspace`, `workspace_runtime_unavailable`,
 `session_not_found`, `daemon_draining`, `session_archiving`,
 `session_id_conflict`, `session_workspace_conflict`,
-`session_id_admission_unavailable`, or `continue_failed`. Draining and archiving
-are transient conflict codes rather than a permanent continuation failure.
+`session_id_admission_unavailable`, `restore_in_progress`, or `continue_failed`.
+Draining, archiving, and `restore_in_progress` are transient conflict codes rather
+than a permanent continuation failure; `restore_in_progress` carries
+`retryAfterSeconds`, mirroring the single-session `409 restore_in_progress`.
+
+A cold entry is loaded unpaged first, so an ordinary session keeps the complete
+in-memory snapshot that an unpaged attach and rewind both read. Only a rejection
+at the all-replay ceiling retries once with a bounded recent page, which seeds
+recent history plus a pagination anchor for clients attaching during the
+continued turn.
 
 One failure does not stop the remaining entries. No client remains attached
 and no SSE subscription is created; the turn runs under normal prompt
