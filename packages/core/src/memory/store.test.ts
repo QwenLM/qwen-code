@@ -705,6 +705,31 @@ describe('auto-memory storage scaffold', () => {
     expect(names.length).toBeGreaterThan(0);
   });
 
+  it('names the un-imported topics and withholds the removal advice when the bound skips some', async () => {
+    const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+    const legacy = legacyRoot(runtimeDir, projectRoot);
+    for (let i = 0; i < MAX_SCANNED_MEMORY_FILES + 1; i += 1) {
+      await seedTopic(legacy, `topic-${String(i).padStart(3, '0')}`);
+    }
+
+    const slot = createLegacyProjectMemoryNoticeSlot();
+    await readAutoMemoryIndexWithStats(projectRoot, owner, slot);
+
+    // The skipped topic exists only under `legacy`, so the notice must not
+    // invite the user to delete that directory.
+    expect(slot.current?.kind).toBe('imported');
+    expect(slot.current?.message).toContain(
+      '1 topic file(s) were beyond the import bound and were not copied.',
+    );
+    expect(slot.current?.message).not.toContain(
+      'once rollback is no longer needed',
+    );
+    expect(slot.current?.message).toContain(
+      `/memory migrate-worktree ${legacy}`,
+    );
+  });
+
   it('does not serve a legacy index whose topics are gone', async () => {
     const runtimeDir = useRuntimeDir();
     const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
@@ -886,6 +911,10 @@ describe('auto-memory storage scaffold', () => {
     expect(slot.current?.message).toContain(current);
     expect(slot.current?.message).toContain(
       `/memory migrate-worktree ${legacy}`,
+    );
+    // Nothing was skipped, so the legacy directory really is only a backup.
+    expect(slot.current?.message).toContain(
+      'once rollback is no longer needed',
     );
     const metadata = JSON.parse(
       await fs.readFile(getAutoMemoryMetadataPath(projectRoot), 'utf-8'),

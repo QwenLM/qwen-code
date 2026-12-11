@@ -333,13 +333,22 @@ function buildLegacyImportNotice(
         ? `Copied ${result.copied} project memory topic file(s) from legacy directory ${legacyRoot} into ${currentRoot} (${result.skippedExisting} existing file(s) in ${currentRoot} were kept).`
         : `Copied ${result.copied} project memory topic file(s) from legacy directory ${legacyRoot} into ${currentRoot}.`
       : `Found ${result.skippedExisting} legacy project memory topic file(s) in ${legacyRoot} that already existed in ${currentRoot} and were not overwritten.`;
+  // A bound-skipped topic was never copied, so the legacy directory is its only
+  // copy: the notice must name it and must not invite the user to delete it.
+  const bounded = result.skippedBeyondBound > 0;
+  const unimported = bounded
+    ? ` ${result.skippedBeyondBound} topic file(s) were beyond the import bound and were not copied.`
+    : '';
+  const nextStep = bounded
+    ? `Run "${migrateCmd}" to merge the remaining topics from the legacy directory, and keep ${legacyRoot} until then.`
+    : `Run "${migrateCmd}" to merge later changes from the legacy directory, or remove ${legacyRoot} once rollback is no longer needed.`;
   return {
     kind: 'imported',
     legacyRoot,
     currentRoot,
     message:
-      `${summary} The legacy directory was left untouched as a backup; rolling back to an older version will read and write ${legacyRoot} separately and diverge from ${currentRoot}. ` +
-      `Run "${migrateCmd}" to merge later changes from the legacy directory, or remove ${legacyRoot} once rollback is no longer needed.`,
+      `${summary}${unimported} The legacy directory was left untouched as a backup; rolling back to an older version will read and write ${legacyRoot} separately and diverge from ${currentRoot}. ` +
+      nextStep,
   };
 }
 
@@ -601,6 +610,8 @@ const MAX_LEGACY_IMPORT_BYTES = 16 * 1024 * 1024;
 interface LegacyCopyResult {
   copied: number;
   skippedExisting: number;
+  /** Topics the import bound left behind; the legacy directory is their only copy. */
+  skippedBeyondBound: number;
   maxSourceMtimeMs: number;
 }
 
@@ -684,7 +695,12 @@ async function copyLegacyTopics(
       `Skipped ${skipped} pre-injective memory topic(s) beyond the import bound (${MAX_SCANNED_MEMORY_FILES} files or ${MAX_LEGACY_IMPORT_BYTES} bytes).`,
     );
   }
-  return { copied, skippedExisting, maxSourceMtimeMs };
+  return {
+    copied,
+    skippedExisting,
+    skippedBeyondBound: skipped,
+    maxSourceMtimeMs,
+  };
 }
 
 /** Records the one-time import outcome inside the caller's commit. */
