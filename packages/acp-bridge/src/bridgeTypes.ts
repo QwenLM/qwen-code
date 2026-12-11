@@ -84,6 +84,7 @@ import type {
   ServeWorkspaceToolsStatus,
   ServeSessionContextUsageStatus,
   ServeSessionStatsStatus,
+  SessionModelUsage,
 } from './status.js';
 
 import type {
@@ -3240,6 +3241,12 @@ export interface AcpSessionBridge extends WorkspaceEventBridge {
       text: string;
     }>,
     model: string,
+  ): Promise<void>;
+
+  /** Add a daemon-side model call (Live, voice) to the session's usage. */
+  recordSessionModelUsage(
+    sessionId: string,
+    usage: SessionModelUsage,
   ): Promise<void>;
 
   /**
