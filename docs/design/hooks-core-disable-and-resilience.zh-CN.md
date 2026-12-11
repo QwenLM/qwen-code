@@ -108,10 +108,13 @@ interface HookHealthStatus {
 - `platform_path_mismatch`（broken）：非 darwin 平台上引用 `/Users/` 或
   `.app/Contents/`。最先检查，因为它是缺失文件症状的根因。
 - `missing_executable`（broken）：绝对路径可执行文件不存在（exec 形式的
-  `command`，或 shell 命令的首个 token）。
+  `command`，或 shell 命令段首个非环境变量赋值的词）。
 - `missing_script`（broken）：`bash/sh/zsh/node/python/python3` 引用的绝对路径
-  脚本不存在，包括带空格的引号路径、命令中段引用（`cd x && bash /abs/script.sh`）
-  以及 exec 形式的解释器参数。
+  脚本不存在，包括带空格的引号路径、解释器参数（`bash -eu /abs/script.sh`）、
+  命令中段引用（`cd x && bash /abs/script.sh`）以及 exec 形式的解释器参数。
+  会正确切分 shell 操作符（`;`、`&&`、`||`、`|`、重定向）、识别内联代码参数
+  （`-c`、`-e`/`--eval`、`-m`），并跳过含未展开 shell 变量（`$VAR`、
+  `${VAR}`）的路径，避免对健康命令误报。
 - `legacy_ms_timeout`（warning）：command 超时仍按遗留毫秒解读
   （`isLegacyMillisecondHookTimeout`，>= 1000 的值）。
 
@@ -121,45 +124,66 @@ interface HookHealthStatus {
 
 ### 注册表消费与 reload 语义
 
-`HookRegistry` 把 system、user、project 与活跃 extension 作用域对象里的
-`disabled` 字符串列表做 UNION。加载时，条目在 `enabled === false` 或持久列表
-命中它时被禁用（agent 作用域的临时条目忽略该列表，但尊重自身的 `enabled`）。
-reload 保持两条不变量：
+`HookRegistry` 通过共享的 `collectDisabledHookEntries` 把三个受信任设置作用
+域（system、user 与受信任的 project）里的 `disabled` 字符串列表做 UNION。
+扩展不是设置作用域，不能借 `hooks.disabled` 静默关掉用户、系统或项目 hook，
+而设置作用域可以禁用扩展 hook。加载时，条目在 `enabled === false` 或持久列表
+命中它时被禁用（agent 作用域的临时条目忽略该列表，但尊重自身的 `enabled`）；
+非布尔 `enabled` 会发出校验警告。reload 保持三条不变量：
 
-- 内存启用快照绝不能重新启用被持久禁用的条目（设置优先于快照）。
+- 内存启用快照绝不能重新启用被持久禁用的条目（设置优先于快照）。持久禁用归属
+  按条目对象（`WeakSet`）追踪，无名条目在 `getHookStateKey` 中以其稳定
+  `hookKey` 为键，避免同名或无名兄弟条目在 reload 时互相串扰。
 - 来自设置的禁用不会被当作内存切换记入快照，因此移除列表条目后下次 reload
-  会重新启用该 hook。
+  会重新启用该 hook。后续 UI（PR 2 / PR 3）需写设置（`hooks.disabled` 或
+  单条 `enabled`）再 reload 以跨重启生效。
+- reload 抛错时，条目列表、禁用列表与持久禁用追踪三者一并回滚。
+
+对于 session hook，`SessionHooksManager.getAllSessionHooks(sessionId)` 保持
+不过滤，使 listing（`buildHooksListing`）与技能 hook 去重
+（`registerSkillHooks`）仍能看到 `enabled: false` 条目；执行期访问器
+（`getHooksForEvent`、`hasHooksForEvent`、`getMatchingHooks`）则过滤掉禁用
+条目。
 
 ### 执行期容错
 
 - `executeCommandHookInBackground` 在结果没有错误对象时构造清晰错误：
-  `Hook failed with exit code <N>: <stderr 首个非空行，截断到 200 字符>`。
+  `Hook failed with exit code <N>: <剥除 ANSI/控制字符后的 stderr 首个非空行，截断到 200 字符>`。
 - `AsyncHookRegistry` 按 会话 + hook 名 + 消息 去重失败通知：首次出现进入模型
   上下文，相同重复只留在 debug 日志。超时警告走同一路径。`clearSession` 遗忘
-  该会话的签名。
+  该会话的签名，`HookSystem.reload()` 清空全部签名，确保用户 reload 后若仍
+  失败能收到新鲜通知。
 - `HookCircuitBreaker`（新模块）在会话内静音非阻塞 command/http hook：遇到
   确定性缺失错误（spawn `ENOENT` 或退出 127）立即静音，或连续失败 3 次后静音
-  （阈值可配）。成功清零连击但绝不解开已生效的静音。取消与阻塞结果不算失败。
-  `HookRunner.executeHook` 跳过被静音的 hook 并返回空成功结果；异步结果在后台
-  执行完成时记录，而非启动时。
+  （阈值可配）。成功清零连击但绝不解开已生效的静音。取消与同步退出码 2 阻塞
+  结果不算运维失败（异步退出码 2 不能阻塞，仍计入失败）。`HookEventHandler`
+  在进度/遥测事件与 `if` 求值前跳过已静音 hook，`HookRunner.executeHook` 也
+  做防御性跳过并返回无 `output` 的成功结果，避免虚增 `stopHookCount` 或产出
+  合成输出；异步结果在后台执行完成时记录，而非启动时。
 - Fail-closed 守卫：任何 `onFailure: 'block'` 的 hook 在任何事件上、无论失败
-  多少次都绝不自动静音。function 与 prompt hook 同样不合格。
-- `HookSystem.reload()` 重置熔断器；`setHookEnabled(name, true)` 清除匹配条目
-  的静音（手动恢复）。
+  多少次都绝不自动静音。function 与 prompt hook 同样不合格。每次查询
+  （`isMuted` / `getMuteState`）都会复核 `isEligible(config)` 做纵深防御。
+- 恢复路径：在当前 CLI 中，面向用户的恢复方式是重载 hooks（如运行 `/hooks`），
+  会触发 `HookSystem.reload()` 重置熔断器与异步去重签名；`autoMuted` 文案直接
+  指向重载 hooks，不承诺 PR 2 / PR 3 才落地的交互按钮。编程接口方面，
+  `HookSystem.setHookEnabled(nameOrKey, true)` 同时接受 `name` 与稳定
+  `hookKey`，更新内存启用态并清除匹配条目的静音与去重签名。
 
 ### disableAllHooks 实时切换
 
-- `Config.setDisableAllHooks(disabled)` 实时翻转字段。已有 hook system 时，
-  `HookEventHandler.executeHooks` 与 `hasHooks*` 快路径在每个事件上消费
-  `getDisableAllHooks()`，因此禁用立即停止执行、重新启用即恢复；FileChanged
-  监视路径按新状态刷新。
+- `Config.setDisableAllHooks(disabled)` 实时翻转字段并串行化并发调用。已有
+  hook system 时，`HookEventHandler.executeHooks` 与 `hasHooks*` 快路径在每
+  个事件上消费 `getDisableAllHooks()`，因此禁用立即停止执行、重新启用即恢复；
+  FileChanged 监视路径按新状态刷新。
 - 启动时跳过了 hook system（`disableAllHooks: true`）的情况下，启用会通过与
-  启动完全相同的接线构建它。MessageBus 的 `HOOK_EXECUTION_REQUEST` 订阅被抽取
-  到 `packages/core/src/config/hook-execution-bus.ts`，两条路径逐字共享（这也
-  让 `config.ts` 缩到行数棘轮之下）。
+  启动完全相同的接线构建它，保留启动时的 `skipFileWatching` 选项，并在初始化
+  失败或中途 shutdown 时干净回滚。MessageBus 的 `HOOK_EXECUTION_REQUEST` 订阅
+  被抽取到 `packages/core/src/config/hook-execution-bus.ts`，两条路径逐字共享
+  （这也让 `config.ts` 缩到行数棘轮之下）。
 - Fail-closed：setter 在 shell 执行沙箱、bare 模式、safe 模式、新的
   `disableAllHooksLocked` 策略标志（CLI 为只读 agent 主机与 SSH 工作区设置）、
-  托管分发器、跳过 hook 的重放助手、以及初始化之前一律 no-op。
+  托管分发器、跳过 hook 的重放助手、初始化完成之前、以及 shutdown 期间/之后
+  一律 no-op。
 - schema 将 `disableAllHooks` 标记为 `requiresRestart: false`；
   `registerDisableAllHooksHotReload`（CLI `hot-reload.ts`，在 `llm.tsx` 中与
   MCP/modelProviders 监听器并列接线）在设置变更时转发合并值。单条
@@ -169,22 +193,23 @@ reload 保持两条不变量：
 ### Listing 表面
 
 `buildHooksListing` 为每行计算 `hookKey` 与 `health`，在纯设置路径上消费持久
-列表与单条 `enabled`，对 session 行尊重 `enabled: false`，并把被熔断器静音的
-条目标记为 `enabled: false, disabledReason: 'autoMuted'` 附带熔断器消息。
-原因优先级保持最外层优先：bare > safe > disableAllHooks > 信任 > 审批 > 条目
-开关 > 自动静音。openTUI 对话框的 exhaustive switch 新增 `'autoMuted'` 分支
-（编译强制）；i18n 键已加 en、zh、zh-TW、ar、ru（后两者有键对齐测试），其余
-语言回退英文。
+列表与单条 `enabled`，对 session 行读取不过滤的
+`getAllSessionHooks(sessionId)` 使 `enabled: false` 条目保持以
+`registryDisabled` 可见，并把被熔断器静音的条目标记为
+`enabled: false, disabledReason: 'autoMuted'` 附带熔断器消息。原因优先级保持
+最外层优先：bare > safe > disableAllHooks > 信任 > 审批 > 条目开关 > 自动
+静音。openTUI 对话框的 exhaustive switch 新增 `'autoMuted'` 分支（编译强制）；
+i18n 键已加 en、zh、zh-TW、ar、ru（后两者有键对齐测试），其余语言回退英文。
 
 ## 设计决策与理由
 
 - **持久禁用复用 `'registryDisabled'`。** listing 联合已有「条目自身开关」的
   成员；新增第二个成员会迫使所有消费者区分两个如今渲染完全相同的状态。
-  `'autoMuted'` 是新的，因为它的补救方式确实不同（reload 或重新启用，而非改
-  设置）。
-- **熔断器按会话内执行身份（`getHookKey`）而非稳定 hook 键。** 熔断器随会话
-  生灭；稳定键为跨重启寻址而存在。共享同一命令的两个 matcher 共担失败命运，
-  对运维类失败可以接受。
+  `'autoMuted'` 是新的，因为它的补救方式确实不同（重载 hooks，而非改设置）。
+- **持久键（`computeHookKey`）与会话熔断键（`getCircuitBreakerKey`）分离。**
+  `computeHookKey` 按 PR 1/2/3 共享契约刻意省略 `if` 与 `onFailure`；
+  `getCircuitBreakerKey` 在 `getHookKey`（含 `if` 与 `onFailure`）前加
+  `eventName` 前缀，按事件隔离静音状态并把阻塞变体彻底分开。两种身份严格分离。
 - **按消息精确去重，而非限频。** 退出码修复后，相同的运维失败携带相同消息；
   每个签名只发一次比时间窗更简单，且不会静默丢掉变化了的错误。
 - **监视器只转发 `disableAllHooks`。** 从监视器做通用 hooks reload 会绕过
@@ -204,7 +229,16 @@ reload 保持两条不变量：
 - 健康诊断是启发式的：非 darwin 平台上无关参数里的 `/Users/` 子串也会被标记。
   这与本功能针对的注入 hook 签名一致；误报只是给用户的警告，不改变执行。
 - 消息精确去重会压制字节相同的重复，即使底层原因不同；首条通知仍点名失败。
+  去重键包含按条执行身份（`dedupKey` / `getCircuitBreakerKey`），因此共享同
+  一可执行文件但 `args` 不同的两条 hook（例如两条不同的 `node` 脚本）会各自
+  独立报告首次失败。
+- 仅 `if` 条件不同的两条 hook 共享同一个 `v1` `computeHookKey`（按上文
+  canonical JSON 契约），按键禁用会同时禁用两行。后续 UI（PR 2 / PR 3）如需
+  对仅 `if` 不同的变体逐行独立开关，应记录此行为或引入 `v2` 键。
 - 静音按设计是会话级的；重启后的会话会重试该 hook。
+- 在 `sequential: true` 组内禁用某条 hook 会跳过它对下游 hook 的输入改写；这
+  与遵从用户显式关闭开关一致，且 `onFailure: 'block'` 的安全 hook 绝不会被
+  自动静音。
 
 ## 验证计划
 

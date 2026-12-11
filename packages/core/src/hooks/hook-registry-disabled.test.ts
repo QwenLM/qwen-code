@@ -120,23 +120,29 @@ describe('HookRegistry persistent disable', () => {
     ]);
   });
 
-  it('consumes an active extension disabled list and ignores inactive ones', async () => {
+  it('ignores disabled lists supplied by extensions (settings scopes only) while allowing settings to disable extension hooks', async () => {
     const registry = makeRegistry({
       extensions: [
         {
           isActive: true,
-          hooks: block([command('ext-hook')], undefined, ['ext-hook']),
+          hooks: block([command('ext-hook')], undefined, [
+            'user-security-hook',
+            'ext-hook',
+          ]),
         },
-        { isActive: false, hooks: { disabled: ['ext-hook'] } },
       ],
-      userHooks: block([command('ext-hook')]),
+      userHooks: block([command('user-security-hook')], undefined, [
+        'ext-hook',
+      ]),
     });
     await registry.initialize();
-    const entries = registry.getAllHooks();
-    expect(entries).toHaveLength(2);
-    // The active extension's own hook is disabled by its own list; the user
-    // hook with the same name is disabled by the UNION too.
-    expect(entries.every((entry) => entry.enabled === false)).toBe(true);
+    const byName = new Map(
+      registry.getAllHooks().map((entry) => [entry.config.name, entry.enabled]),
+    );
+    // Extension's `disabled` cannot silence a user hook.
+    expect(byName.get('user-security-hook')).toBe(true);
+    // User's `hooks.disabled` can still disable an extension hook.
+    expect(byName.get('ext-hook')).toBe(false);
   });
 
   it('ignores non-string and empty disabled entries', async () => {
@@ -166,6 +172,20 @@ describe('HookRegistry persistent disable', () => {
     expect(registry.getAllHooks()[0].enabled).toBe(false);
   });
 
+  it('adding a disabled entry between reloads disables a previously enabled hook', async () => {
+    const userHooks = block([command('notify')]);
+    const registry = makeRegistry({ userHooks });
+    await registry.initialize();
+    expect(registry.getAllHooks()[0].enabled).toBe(true);
+
+    // Settings' persistent disable must outrank the earlier enabled:true
+    // snapshot carried into reloadConfiguredHooks().
+    userHooks.disabled = ['notify'];
+    await registry.reloadConfiguredHooks();
+    expect(registry.getAllHooks()[0].enabled).toBe(false);
+    expect(registry.getHooksForEvent(HookEventName.PreToolUse)).toEqual([]);
+  });
+
   it('removing the disabled entry re-enables the hook on reload', async () => {
     const userHooks = block([command('notify')], undefined, ['notify']);
     const registry = makeRegistry({ userHooks });
@@ -190,5 +210,96 @@ describe('HookRegistry persistent disable', () => {
       .getAllHooks()
       .filter((entry) => entry.agentScope === 'agent-1');
     expect(agentEntries.map((entry) => entry.enabled)).toEqual([true, false]);
+  });
+
+  it('keeps two unnamed hooks in the same event/source isolated across reload', async () => {
+    const broken: CommandHookConfig = {
+      type: HookType.Command,
+      command: '/Users/mac/broken.sh',
+    };
+    const healthy: CommandHookConfig = {
+      type: HookType.Command,
+      command: 'echo healthy',
+    };
+    const brokenKey = computeHookKey(broken, HookEventName.PreToolUse);
+    const healthyKey = computeHookKey(healthy, HookEventName.PreToolUse);
+    const registry = makeRegistry({
+      userHooks: block([broken, healthy], undefined, [brokenKey]),
+    });
+    await registry.initialize();
+    expect(registry.getAllHooks().map((entry) => entry.enabled)).toEqual([
+      false,
+      true,
+    ]);
+
+    // In-memory toggle by stable key on the second unnamed hook carries across
+    // reload without colliding with the persistently disabled first hook.
+    registry.setHookEnabled(healthyKey, false);
+    await registry.reloadConfiguredHooks();
+    expect(registry.getAllHooks().map((entry) => entry.enabled)).toEqual([
+      false,
+      false,
+    ]);
+
+    registry.setHookEnabled(healthyKey, true);
+    await registry.reloadConfiguredHooks();
+    expect(registry.getAllHooks().map((entry) => entry.enabled)).toEqual([
+      false,
+      true,
+    ]);
+  });
+
+  it('rolls back persistent-disable tracking when reloadConfiguredHooks throws', async () => {
+    const userHooks = block([command('notify')], undefined, ['notify']);
+    let shouldThrow = false;
+    const config: HookRegistryConfig = {
+      getProjectRoot: () => '/tmp/project',
+      isTrustedFolder: () => true,
+      getSystemHooks: () => undefined,
+      getUserHooks: () => userHooks,
+      getProjectHooks: () => undefined,
+      getExtensions: () => {
+        if (shouldThrow) throw new Error('extension read failure');
+        return [];
+      },
+    };
+    const registry = new HookRegistry(config);
+    await registry.initialize();
+    expect(registry.getAllHooks()[0].enabled).toBe(false);
+
+    // Failed reload must not corrupt persistentlyDisabledEntries, otherwise
+    // removing the entry from hooks.disabled on the next reload would fail to
+    // re-enable the hook (the stale false would be snapshotted as in-memory).
+    shouldThrow = true;
+    await expect(registry.reloadConfiguredHooks()).rejects.toThrow(
+      'extension read failure',
+    );
+    shouldThrow = false;
+    delete userHooks.disabled;
+    await registry.reloadConfiguredHooks();
+    expect(registry.getAllHooks()[0].enabled).toBe(true);
+  });
+
+  it('warns when enabled is not a boolean', async () => {
+    const warnings: string[] = [];
+    const config: HookRegistryConfig = {
+      getProjectRoot: () => '/tmp/project',
+      isTrustedFolder: () => true,
+      getSystemHooks: () => undefined,
+      getUserHooks: () =>
+        block([
+          {
+            ...command('bad-enabled'),
+            enabled: 'false' as unknown as boolean,
+          },
+        ]),
+      getProjectHooks: () => undefined,
+      getExtensions: () => [],
+    };
+    const registry = new HookRegistry(config, {
+      emitFeedback: (_type, message) => warnings.push(message),
+    });
+    await registry.initialize();
+    expect(warnings.some((w) => w.includes('"enabled"'))).toBe(true);
   });
 });

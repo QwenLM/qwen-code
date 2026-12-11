@@ -23,12 +23,18 @@ export type {
   HooksListingOrigin,
   HooksListingRow,
 } from './hooks-listing.js';
-export { computeHookKey, isHookDisabledByList } from './hook-key.js';
+export {
+  collectDisabledHookEntries,
+  computeHookKey,
+  isHookDisabledByList,
+  matchesHookIdentifier,
+} from './hook-key.js';
 export { inspectHookHealth } from './hook-health.js';
 export type { HookHealthStatus } from './hook-health.js';
 export {
   HookCircuitBreaker,
   DEFAULT_HOOK_FAILURE_THRESHOLD,
+  getCircuitBreakerKey,
 } from './hook-circuit-breaker.js';
 export type { HookMuteReason, HookMuteState } from './hook-circuit-breaker.js';
 

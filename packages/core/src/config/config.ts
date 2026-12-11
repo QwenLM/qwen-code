@@ -3346,6 +3346,10 @@ export class Config {
   private readonly disableAllHooksLocked: boolean;
   /** Replay helpers that skipped hook loading must not gain hooks later. */
   private hooksInitializationSkipped = false;
+  /** Startup `skipFileWatching` option preserved for lazy hook-system builds. */
+  private hooksSkipFileWatching = false;
+  /** Serializes concurrent hot `disableAllHooks` toggles. */
+  private disableAllHooksToggleChain: Promise<void> = Promise.resolve();
   private readonly stopHookBlockingCap: number;
   /** System-level hooks (always loaded regardless of trust) */
   private systemHooks?: Record<string, unknown>;
@@ -4347,6 +4351,7 @@ export class Config {
     // Bare mode and read-only replay helpers skip all hook loading and execution.
     recordStartupEvent('config_initialize_hooks_start');
     this.hooksInitializationSkipped = options?.skipHooks === true;
+    this.hooksSkipFileWatching = options?.skipFileWatching === true;
     if (
       !this.shellExecutionSandbox &&
       (options?.managedHookDispatcher ||
@@ -12078,8 +12083,13 @@ export class Config {
     managedHookDispatcher?: ManagedHookDispatcher,
     skipFileWatching?: boolean,
   ): Promise<void> {
-    this.hookSystem = new HookSystem(this, managedHookDispatcher);
-    await this.hookSystem.initialize({ skipFileWatching });
+    const hookSystem = new HookSystem(this, managedHookDispatcher);
+    await hookSystem.initialize({ skipFileWatching });
+    if (this.shutdownRequested) {
+      await hookSystem.close();
+      return;
+    }
+    this.hookSystem = hookSystem;
     this.debugLogger.debug('Hook system initialized');
 
     // Initialize MessageBus for hook execution
@@ -12101,11 +12111,19 @@ export class Config {
   /**
    * Hot-toggle `disableAllHooks` without a process restart. Fail-closed:
    * sandbox, bare and safe mode, policy-locked sessions (read-only agent
-   * hosts, remote workspaces), managed dispatchers and hook-skipping replay
-   * helpers can never enable hooks through this setter. Disabling stops
-   * events live; enabling builds the hook system if startup skipped it.
+   * hosts, remote workspaces), managed dispatchers, hook-skipping replay
+   * helpers, uninitialized configs, and shutting-down configs can never
+   * enable hooks through this setter. Concurrent calls serialize in order.
    */
-  async setDisableAllHooks(disabled: boolean): Promise<void> {
+  setDisableAllHooks(disabled: boolean): Promise<void> {
+    const run = this.disableAllHooksToggleChain.then(() =>
+      this.applyDisableAllHooks(disabled),
+    );
+    this.disableAllHooksToggleChain = run.catch(() => {});
+    return run;
+  }
+
+  private async applyDisableAllHooks(disabled: boolean): Promise<void> {
     if (
       this.shellExecutionSandbox ||
       this.getBareMode() ||
@@ -12113,14 +12131,29 @@ export class Config {
       this.disableAllHooksLocked ||
       this.hooksInitializationSkipped ||
       !this.initializationSucceeded ||
+      this.shutdownRequested ||
       this.hookSystem?.isManaged()
     ) {
       return;
     }
     if (this.disableAllHooks === disabled) return;
+    const previous = this.disableAllHooks;
     this.disableAllHooks = disabled;
     if (!this.hookSystem) {
-      if (!disabled) await this.initializeHookSystem();
+      if (!disabled) {
+        try {
+          await this.initializeHookSystem(
+            undefined,
+            this.hooksSkipFileWatching,
+          );
+          if (this.shutdownRequested) {
+            this.disableAllHooks = previous;
+          }
+        } catch (err) {
+          this.disableAllHooks = previous;
+          throw err;
+        }
+      }
       return;
     }
     // Re-arm or clear the FileChanged watch paths for the new state.

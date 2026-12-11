@@ -5,15 +5,18 @@
  */
 
 import { describe, it, expect, vi } from 'vitest';
+import { createServer } from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import type { Config } from '../config/config.js';
 import { HookRunner } from './hookRunner.js';
+import { getCircuitBreakerKey } from './hook-circuit-breaker.js';
 import {
-  getHookKey,
   HookEventName,
   HookType,
   type CommandHookConfig,
+  type HttpHookConfig,
   type HookInput,
 } from './types.js';
 
@@ -99,6 +102,60 @@ describe('async hook failure reporting', () => {
     const { messages } = runner.getAsyncRegistry().getPendingOutput();
     expect(messages).toHaveLength(2);
   });
+
+  it('strips ANSI and control characters from the stderr summary line', async () => {
+    const runner = new HookRunner();
+    const config = asyncCommand(
+      'printf "\\033[31m\\033[0m\\n\\033[31mred error\\033[0m\\n" >&2; exit 3',
+      'ansi-stderr',
+    );
+    await runner.executeHook(config, HookEventName.PreToolUse, input);
+    await drain(runner);
+    const { messages } = runner.getAsyncRegistry().getPendingOutput();
+    expect(messages).toHaveLength(1);
+    expect(messages[0].message).toContain('exit code 3: red error');
+    expect(messages[0].message).not.toContain('\x1b');
+  });
+
+  it('keeps distinct exec-form hooks with shared executable separate in dedup and resets on clearSession', async () => {
+    const runner = new HookRunner();
+    const hookA: CommandHookConfig = {
+      type: HookType.Command,
+      command: 'sh',
+      args: ['-c', 'exit 1'],
+      async: true,
+    };
+    const hookB: CommandHookConfig = {
+      type: HookType.Command,
+      command: 'sh',
+      args: ['-c', 'true && exit 1'],
+      async: true,
+    };
+    await runner.executeHook(hookA, HookEventName.PreToolUse, input);
+    await drain(runner);
+    await runner.executeHook(hookB, HookEventName.PreToolUse, input);
+    await drain(runner);
+    // Both hooks share `command: 'sh'` and fail with identical exit-code text,
+    // yet each reports once because dedup keys on per-hook identity.
+    expect(runner.getAsyncRegistry().getPendingOutput().messages).toHaveLength(
+      2,
+    );
+
+    // Repeating hookA in the same session stays deduplicated; clearSession
+    // forgets that session's signatures so a fresh notice is emitted again.
+    await runner.executeHook(hookA, HookEventName.PreToolUse, input);
+    await drain(runner);
+    expect(runner.getAsyncRegistry().getPendingOutput().messages).toHaveLength(
+      0,
+    );
+
+    runner.getAsyncRegistry().clearSession(input.session_id);
+    await runner.executeHook(hookA, HookEventName.PreToolUse, input);
+    await drain(runner);
+    expect(runner.getAsyncRegistry().getPendingOutput().messages).toHaveLength(
+      1,
+    );
+  });
 });
 
 describe('HookRunner circuit breaker integration', () => {
@@ -113,9 +170,9 @@ describe('HookRunner circuit breaker integration', () => {
     };
     await runner.executeHook(config, HookEventName.PreToolUse, input);
     await drain(runner);
-    const key = getHookKey(config, HookEventName.PreToolUse);
-    expect(runner.getCircuitBreaker().isMuted(key)).toBe(true);
-    expect(runner.getCircuitBreaker().getMuteState(key)?.reason).toBe(
+    const key = getCircuitBreakerKey(config, HookEventName.PreToolUse);
+    expect(runner.getCircuitBreaker().isMuted(key, config)).toBe(true);
+    expect(runner.getCircuitBreaker().getMuteState(key, config)?.reason).toBe(
       'missing',
     );
 
@@ -126,6 +183,7 @@ describe('HookRunner circuit breaker integration', () => {
     );
     expect(skipped.success).toBe(true);
     expect(skipped.duration).toBe(0);
+    expect(skipped.output).toBeUndefined();
     expect(skipped.isAsync).toBeUndefined();
     expect(runner.getAsyncRegistry().getPendingHooks()).toHaveLength(0);
   });
@@ -145,9 +203,9 @@ describe('HookRunner circuit breaker integration', () => {
       );
       expect(result.success).toBe(false);
     }
-    const key = getHookKey(config, HookEventName.PreToolUse);
-    expect(runner.getCircuitBreaker().isMuted(key)).toBe(true);
-    expect(runner.getCircuitBreaker().getMuteState(key)?.reason).toBe(
+    const key = getCircuitBreakerKey(config, HookEventName.PreToolUse);
+    expect(runner.getCircuitBreaker().isMuted(key, config)).toBe(true);
+    expect(runner.getCircuitBreaker().getMuteState(key, config)?.reason).toBe(
       'consecutiveFailures',
     );
     const skipped = await runner.executeHook(
@@ -157,7 +215,7 @@ describe('HookRunner circuit breaker integration', () => {
     );
     expect(skipped.success).toBe(true);
     expect(skipped.duration).toBe(0);
-    expect(skipped.output?.continue).toBe(true);
+    expect(skipped.output).toBeUndefined();
   });
 
   it('never auto-mutes an onFailure:block hook (fail-closed negative witness)', async () => {
@@ -180,7 +238,75 @@ describe('HookRunner circuit breaker integration', () => {
     expect(
       runner
         .getCircuitBreaker()
-        .isMuted(getHookKey(config, HookEventName.PreToolUse)),
+        .isMuted(
+          getCircuitBreakerKey(config, HookEventName.PreToolUse),
+          config,
+        ),
+    ).toBe(false);
+  });
+
+  it('does not cross-mute the same command on a different event', async () => {
+    const runner = new HookRunner();
+    const shared: CommandHookConfig = {
+      type: HookType.Command,
+      command: 'exit 127',
+    };
+    await runner.executeHook(shared, HookEventName.PostToolUse, input);
+    expect(
+      runner
+        .getCircuitBreaker()
+        .isMuted(
+          getCircuitBreakerKey(shared, HookEventName.PostToolUse),
+          shared,
+        ),
+    ).toBe(true);
+
+    // PreToolUse with the exact same command still executes (not muted by PostToolUse).
+    const preResult = await runner.executeHook(
+      shared,
+      HookEventName.PreToolUse,
+      input,
+    );
+    expect(preResult.success).toBe(false);
+    expect(preResult.exitCode).toBe(127);
+  });
+
+  it('mutes an async hook exiting 2 after 3 failures, while never muting a sync exit-2 block', async () => {
+    const runner = new HookRunner();
+    const asyncExit2 = asyncCommand('exit 2', 'async-exit-2');
+    for (let i = 0; i < 3; i++) {
+      await runner.executeHook(asyncExit2, HookEventName.PreToolUse, input);
+      await drain(runner);
+    }
+    expect(
+      runner
+        .getCircuitBreaker()
+        .isMuted(
+          getCircuitBreakerKey(asyncExit2, HookEventName.PreToolUse),
+          asyncExit2,
+        ),
+    ).toBe(true);
+
+    const syncExit2: CommandHookConfig = {
+      type: HookType.Command,
+      command: 'echo blocked >&2; exit 2',
+      name: 'sync-exit-2',
+    };
+    for (let i = 0; i < 4; i++) {
+      const result = await runner.executeHook(
+        syncExit2,
+        HookEventName.PreToolUse,
+        input,
+      );
+      expect(result.outcome).toBe('blocking');
+    }
+    expect(
+      runner
+        .getCircuitBreaker()
+        .isMuted(
+          getCircuitBreakerKey(syncExit2, HookEventName.PreToolUse),
+          syncExit2,
+        ),
     ).toBe(false);
   });
 
@@ -195,7 +321,7 @@ describe('HookRunner circuit breaker integration', () => {
       command: `test -f ${marker} && exit 0 || exit 1`,
       name: 'intermittent',
     };
-    const key = getHookKey(config, HookEventName.PreToolUse);
+    const key = getCircuitBreakerKey(config, HookEventName.PreToolUse);
     try {
       await runner.executeHook(config, HookEventName.PreToolUse, input);
       await runner.executeHook(config, HookEventName.PreToolUse, input);
@@ -209,11 +335,79 @@ describe('HookRunner circuit breaker integration', () => {
       rmSync(marker);
       await runner.executeHook(config, HookEventName.PreToolUse, input);
       await runner.executeHook(config, HookEventName.PreToolUse, input);
-      expect(runner.getCircuitBreaker().isMuted(key)).toBe(false);
+      expect(runner.getCircuitBreaker().isMuted(key, config)).toBe(false);
       await runner.executeHook(config, HookEventName.PreToolUse, input);
-      expect(runner.getCircuitBreaker().isMuted(key)).toBe(true);
+      expect(runner.getCircuitBreaker().isMuted(key, config)).toBe(true);
     } finally {
       rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it('auto-mutes a non-blocking HTTP hook after 3 real HTTP 500s while never muting an onFailure:block HTTP hook', async () => {
+    let hits = 0;
+    const server = createServer((_req, res) => {
+      hits++;
+      res.writeHead(500, { 'Content-Type': 'text/plain' });
+      res.end('server error');
+    });
+    await new Promise<void>((resolve) =>
+      server.listen(0, '127.0.0.1', resolve),
+    );
+    const address = server.address();
+    const port = typeof address === 'object' && address ? address.port : 0;
+    const url = `http://127.0.0.1:${port}/hook`;
+    const stubConfig = {
+      getAllowPrivateNetworkHooks: () => true,
+    } as unknown as Config;
+    const runner = new HookRunner([`http://127.0.0.1:${port}/*`], stubConfig);
+    try {
+      const nonBlocking: HttpHookConfig = {
+        type: HookType.Http,
+        url,
+        name: 'http-500',
+      };
+      for (let i = 0; i < 4; i++) {
+        await runner.executeHook(nonBlocking, HookEventName.PreToolUse, input);
+      }
+      // 3 failures hit the server and tripped the breaker; the 4th skipped.
+      expect(hits).toBe(3);
+      expect(
+        runner
+          .getCircuitBreaker()
+          .isMuted(
+            getCircuitBreakerKey(nonBlocking, HookEventName.PreToolUse),
+            nonBlocking,
+          ),
+      ).toBe(true);
+
+      // Fail-closed negative witness: onFailure:block HTTP hook keeps hitting
+      // the server and blocking on every call.
+      hits = 0;
+      const blocking: HttpHookConfig = {
+        type: HookType.Http,
+        url,
+        name: 'http-block',
+        onFailure: 'block',
+      };
+      for (let i = 0; i < 5; i++) {
+        const res = await runner.executeHook(
+          blocking,
+          HookEventName.PreToolUse,
+          input,
+        );
+        expect(res.outcome).toBe('blocking');
+      }
+      expect(hits).toBe(5);
+      expect(
+        runner
+          .getCircuitBreaker()
+          .isMuted(
+            getCircuitBreakerKey(blocking, HookEventName.PreToolUse),
+            blocking,
+          ),
+      ).toBe(false);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
     }
   });
 });

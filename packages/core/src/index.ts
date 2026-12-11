@@ -908,12 +908,18 @@ export type {
   HooksListingOrigin,
   HooksListingRow,
 } from './hooks/hooks-listing.js';
-export { computeHookKey, isHookDisabledByList } from './hooks/hook-key.js';
+export {
+  collectDisabledHookEntries,
+  computeHookKey,
+  isHookDisabledByList,
+  matchesHookIdentifier,
+} from './hooks/hook-key.js';
 export { inspectHookHealth } from './hooks/hook-health.js';
 export type { HookHealthStatus } from './hooks/hook-health.js';
 export {
   HookCircuitBreaker,
   DEFAULT_HOOK_FAILURE_THRESHOLD,
+  getCircuitBreakerKey,
 } from './hooks/hook-circuit-breaker.js';
 export type {
   HookMuteReason,

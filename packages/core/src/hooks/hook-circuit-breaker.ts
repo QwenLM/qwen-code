@@ -5,9 +5,12 @@
  */
 
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { stripAnsiAndControl } from '../utils/textUtils.js';
 import {
+  getHookKey,
   HookType,
   type HookConfig,
+  type HookEventName,
   type HookExecutionResult,
 } from './types.js';
 
@@ -19,12 +22,25 @@ export const DEFAULT_HOOK_FAILURE_THRESHOLD = 3;
 export type HookMuteReason = 'missing' | 'consecutiveFailures';
 
 export interface HookMuteState {
-  /** In-session execution identity of the muted hook (getHookKey). */
+  /** In-session circuit-breaker key of the muted hook. */
   key: string;
   reason: HookMuteReason;
   message: string;
   mutedAt: number;
   failureCount: number;
+}
+
+/**
+ * In-session identity used by {@link HookCircuitBreaker}. Prefixes the
+ * event name ahead of {@link getHookKey} so the same command configured on
+ * two different events (for example a failing non-blocking PostToolUse hook
+ * and a PreToolUse safety hook) never shares mute state across events.
+ */
+export function getCircuitBreakerKey(
+  config: HookConfig,
+  eventName: HookEventName,
+): string {
+  return `${eventName}:${getHookKey(config, eventName)}`;
 }
 
 /**
@@ -39,7 +55,7 @@ export interface HookMuteState {
  * likewise ineligible.
  *
  * Muting survives successes and resets only on `reset()` — wired to hook
- * reload and to manually re-enabling a hook.
+ * reload (`/hooks`) and to programmatic re-enable (`HookSystem.setHookEnabled`).
  */
 export class HookCircuitBreaker {
   private readonly muted = new Map<string, HookMuteState>();
@@ -57,11 +73,18 @@ export class HookCircuitBreaker {
     return config.onFailure !== 'block';
   }
 
-  isMuted(key: string): boolean {
+  /**
+   * Whether `key` is auto-muted. Passing `config` re-checks eligibility as
+   * defense in depth so an ineligible hook (for example `onFailure: 'block'`)
+   * can never be skipped even if another hook shared its key.
+   */
+  isMuted(key: string, config?: HookConfig): boolean {
+    if (config !== undefined && !this.isEligible(config)) return false;
     return this.muted.has(key);
   }
 
-  getMuteState(key: string): HookMuteState | undefined {
+  getMuteState(key: string, config?: HookConfig): HookMuteState | undefined {
+    if (config !== undefined && !this.isEligible(config)) return undefined;
     return this.muted.get(key);
   }
 
@@ -74,17 +97,38 @@ export class HookCircuitBreaker {
     this.consecutiveFailures.delete(key);
   }
 
+  /**
+   * Classify a finished hook execution and update the breaker. Unlike a raw
+   * `result.success` check, this handles HTTP hooks whose operational errors
+   * (5xx, timeout, connection refusal) report `success: true` with
+   * `outcome: 'non_blocking_error' | 'timeout'`, and keeps cancellations
+   * neutral so a cancelled call neither trips nor resets the streak.
+   */
+  recordOutcome(
+    key: string,
+    config: HookConfig,
+    result: HookExecutionResult,
+  ): void {
+    if (result.outcome === 'cancelled') return;
+    if (isOperationalFailure(config, result)) {
+      this.recordFailure(key, config, result);
+      return;
+    }
+    if (result.success) {
+      this.recordSuccess(key);
+    }
+  }
+
   recordFailure(
     key: string,
     config: HookConfig,
     result: HookExecutionResult,
   ): void {
-    if (result.success || !this.isEligible(config) || this.muted.has(key)) {
-      return;
-    }
-    // Cancellations are user intent and blocking outcomes are deliberate
-    // decisions, not operational failures.
-    if (result.outcome === 'cancelled' || result.outcome === 'blocking') {
+    if (
+      !isOperationalFailure(config, result) ||
+      !this.isEligible(config) ||
+      this.muted.has(key)
+    ) {
       return;
     }
 
@@ -94,13 +138,25 @@ export class HookCircuitBreaker {
     if (!missing && failureCount < this.failureThreshold) return;
 
     const reason: HookMuteReason = missing ? 'missing' : 'consecutiveFailures';
-    const lastError = result.error?.message ?? `exit code ${result.exitCode}`;
+    const stderrFirstLine = result.stderr
+      ?.split('\n')
+      .map((line) => stripAnsiAndControl(line).trim())
+      .find((line) => line !== '');
+    const rawError =
+      result.error?.message ??
+      (stderrFirstLine
+        ? `exit code ${result.exitCode}: ${stderrFirstLine}`
+        : `exit code ${result.exitCode}`);
+    const lastError = stripAnsiAndControl(rawError)
+      .replace(/\s+/g, ' ')
+      .trim()
+      .slice(0, 200);
     const message = missing
       ? `Hook auto-muted for this session: command or script not found ` +
-        `(ENOENT / exit 127). Fix the path, then reload hooks or re-enable ` +
-        `the hook to retry. Last error: ${lastError}`
+        `(ENOENT / exit 127). Fix the path, then reload hooks (for example ` +
+        `via /hooks) to retry. Last error: ${lastError}`
       : `Hook auto-muted for this session after ${failureCount} consecutive ` +
-        `failures. Reload hooks or re-enable the hook to retry. ` +
+        `failures. Reload hooks (for example via /hooks) to retry. ` +
         `Last error: ${lastError}`;
     this.muted.set(key, {
       key,
@@ -124,6 +180,27 @@ export class HookCircuitBreaker {
     this.muted.delete(key);
     this.consecutiveFailures.delete(key);
   }
+}
+
+/**
+ * Whether a hook result represents an operational failure for breaker
+ * accounting. Cancellations are user intent; a synchronous blocking outcome
+ * (exit 2 or HTTP deny) is a deliberate decision. HTTP hooks report 5xx,
+ * timeouts, and transport failures with `success: true` plus a failing
+ * `outcome`, so `outcome` is inspected before `result.success`.
+ */
+function isOperationalFailure(
+  config: HookConfig,
+  result: HookExecutionResult,
+): boolean {
+  if (result.outcome === 'cancelled') return false;
+  if (result.outcome === 'blocking') {
+    return config.type === HookType.Command && config.async === true;
+  }
+  if (result.outcome === 'non_blocking_error' || result.outcome === 'timeout') {
+    return true;
+  }
+  return !result.success;
 }
 
 /** ENOENT spawn errors and shell exit 127 both mean "not found", deterministically. */

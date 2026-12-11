@@ -9,13 +9,15 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { buildHooksListing, type HooksListingConfig } from './hooks-listing.js';
-import { HookCircuitBreaker } from './hook-circuit-breaker.js';
+import {
+  getCircuitBreakerKey,
+  HookCircuitBreaker,
+} from './hook-circuit-breaker.js';
 import { computeHookKey } from './hook-key.js';
 import type { HookRegistryEntry } from './hookRegistry.js';
 import { SessionHooksManager } from './sessionHooksManager.js';
 import type { HookSystem } from './hookSystem.js';
 import {
-  getHookKey,
   HookEventName,
   HookType,
   HooksConfigSource,
@@ -113,14 +115,18 @@ describe('buildHooksListing resilience fields', () => {
 
   it('an auto-muted entry is disabled with reason autoMuted and a message', () => {
     const breaker = new HookCircuitBreaker();
-    breaker.recordFailure(getHookKey(hook, HookEventName.PreToolUse), hook, {
-      hookConfig: hook,
-      eventName: HookEventName.PreToolUse,
-      success: false,
-      outcome: 'non_blocking_error',
-      exitCode: 127,
-      duration: 1,
-    });
+    breaker.recordFailure(
+      getCircuitBreakerKey(hook, HookEventName.PreToolUse),
+      hook,
+      {
+        hookConfig: hook,
+        eventName: HookEventName.PreToolUse,
+        success: false,
+        outcome: 'non_blocking_error',
+        exitCode: 127,
+        duration: 1,
+      },
+    );
     const listing = buildHooksListing(
       makeConfig({ entries: [entry()], breaker }),
     );
@@ -132,14 +138,18 @@ describe('buildHooksListing resilience fields', () => {
 
   it('the entry switch outranks the auto-mute reason', () => {
     const breaker = new HookCircuitBreaker();
-    breaker.recordFailure(getHookKey(hook, HookEventName.PreToolUse), hook, {
-      hookConfig: hook,
-      eventName: HookEventName.PreToolUse,
-      success: false,
-      outcome: 'non_blocking_error',
-      exitCode: 127,
-      duration: 1,
-    });
+    breaker.recordFailure(
+      getCircuitBreakerKey(hook, HookEventName.PreToolUse),
+      hook,
+      {
+        hookConfig: hook,
+        eventName: HookEventName.PreToolUse,
+        success: false,
+        outcome: 'non_blocking_error',
+        exitCode: 127,
+        duration: 1,
+      },
+    );
     const listing = buildHooksListing(
       makeConfig({ entries: [entry({ enabled: false })], breaker }),
     );
@@ -148,14 +158,18 @@ describe('buildHooksListing resilience fields', () => {
 
   it('disableAllHooks outranks the auto-mute reason', () => {
     const breaker = new HookCircuitBreaker();
-    breaker.recordFailure(getHookKey(hook, HookEventName.PreToolUse), hook, {
-      hookConfig: hook,
-      eventName: HookEventName.PreToolUse,
-      success: false,
-      outcome: 'non_blocking_error',
-      exitCode: 127,
-      duration: 1,
-    });
+    breaker.recordFailure(
+      getCircuitBreakerKey(hook, HookEventName.PreToolUse),
+      hook,
+      {
+        hookConfig: hook,
+        eventName: HookEventName.PreToolUse,
+        success: false,
+        outcome: 'non_blocking_error',
+        exitCode: 127,
+        duration: 1,
+      },
+    );
     const listing = buildHooksListing(
       makeConfig({ entries: [entry()], breaker, disableAll: true }),
     );

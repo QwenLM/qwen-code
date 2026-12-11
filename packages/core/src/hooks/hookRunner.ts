@@ -12,12 +12,14 @@ import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import {
   EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
-  getHookKey,
   HookEventName,
   HookPhase,
   HookType,
 } from './types.js';
-import { HookCircuitBreaker } from './hook-circuit-breaker.js';
+import {
+  getCircuitBreakerKey,
+  HookCircuitBreaker,
+} from './hook-circuit-breaker.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
 import { applyHookOutputToInput } from './hook-sequential-input.js';
 import { blockOnFailure } from './hook-on-failure.js';
@@ -719,7 +721,7 @@ interface HookExecutionOptions {
 function describeBackgroundHookFailure(result: HookExecutionResult): Error {
   const firstStderrLine = result.stderr
     ?.split('\n')
-    .map((line) => line.trim())
+    .map((line) => stripAnsiAndControl(line).trim())
     .find((line) => line !== '');
   const detail = firstStderrLine ? `: ${firstStderrLine.slice(0, 200)}` : '';
   return new Error(
@@ -793,8 +795,8 @@ export class HookRunner {
       'phase' in input && input.phase === HookPhase.PostWrite
         ? HookPhase.PostWrite
         : undefined;
-    const breakerKey = getHookKey(hookConfig, eventName);
-    if (this.circuitBreaker.isMuted(breakerKey)) {
+    const breakerKey = getCircuitBreakerKey(hookConfig, eventName);
+    if (this.circuitBreaker.isMuted(breakerKey, hookConfig)) {
       debugLogger.debug(
         `Hook ${breakerKey} is auto-muted for this session; skipping execution for ${eventName}`,
       );
@@ -803,7 +805,6 @@ export class HookRunner {
         eventName,
         success: true,
         outcome: 'success',
-        output: { continue: true },
         duration: 0,
       };
     }
@@ -820,11 +821,7 @@ export class HookRunner {
     // An async launch reports success at spawn time; its real outcome is
     // recorded when the background execution completes.
     if (!result.isAsync) {
-      if (result.success) {
-        this.circuitBreaker.recordSuccess(breakerKey);
-      } else {
-        this.circuitBreaker.recordFailure(breakerKey, hookConfig, result);
-      }
+      this.circuitBreaker.recordOutcome(breakerKey, hookConfig, result);
     }
     return result;
   }
@@ -1037,6 +1034,7 @@ export class HookRunner {
     const registeredId = this.asyncRegistry.register({
       hookId,
       hookName,
+      dedupKey: getCircuitBreakerKey(hookConfig, eventName),
       hookEvent: eventName,
       sessionId: input.session_id,
       startTime: Date.now(),
@@ -1131,7 +1129,7 @@ export class HookRunner {
       );
 
       // Update registry with result
-      const breakerKey = getHookKey(hookConfig, eventName);
+      const breakerKey = getCircuitBreakerKey(hookConfig, eventName);
       if (result.success) {
         this.asyncRegistry.updateOutput(hookId, result.stdout, result.stderr);
         this.asyncRegistry.complete(hookId, result.output);
@@ -1141,7 +1139,10 @@ export class HookRunner {
         );
       } else {
         const error = result.error ?? describeBackgroundHookFailure(result);
-        this.circuitBreaker.recordFailure(breakerKey, hookConfig, result);
+        this.circuitBreaker.recordFailure(breakerKey, hookConfig, {
+          ...result,
+          error,
+        });
         this.asyncRegistry.fail(hookId, error);
         debugLogger.warn(
           `Async hook failed: ${hookId} (${hookName}): ${error.message}`,
@@ -1151,7 +1152,7 @@ export class HookRunner {
       const errorObj =
         error instanceof Error ? error : new Error(String(error));
       this.circuitBreaker.recordFailure(
-        getHookKey(hookConfig, eventName),
+        getCircuitBreakerKey(hookConfig, eventName),
         hookConfig,
         {
           hookConfig,

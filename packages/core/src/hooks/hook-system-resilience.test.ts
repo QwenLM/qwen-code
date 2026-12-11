@@ -4,14 +4,16 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { describe, it, expect, afterEach } from 'vitest';
+import { describe, it, expect, afterEach, vi } from 'vitest';
 import { mkdtempSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import type { Config } from '../config/config.js';
 import { HookSystem } from './hookSystem.js';
+import { getCircuitBreakerKey } from './hook-circuit-breaker.js';
+import { computeHookKey } from './hook-key.js';
+import { registerSkillHooks } from './registerSkillHooks.js';
 import {
-  getHookKey,
   HookEventName,
   HookType,
   PermissionMode,
@@ -76,32 +78,66 @@ async function makeSystem(
 }
 
 describe('HookSystem resilience wiring', () => {
-  it('reload() clears session auto-mutes', async () => {
+  it('reload() clears session auto-mutes and async failure dedup signatures', async () => {
+    const asyncBroken: CommandHookConfig = {
+      type: HookType.Command,
+      command: 'exit 127',
+      async: true,
+      name: 'noisy-async',
+    };
     const { system } = await makeSystem({
-      userHooks: { [HookEventName.PreToolUse]: [{ hooks: [hook] }] },
+      userHooks: { [HookEventName.PreToolUse]: [{ hooks: [asyncBroken] }] },
     });
     const breaker = system.getHookCircuitBreaker();
-    const key = getHookKey(hook, HookEventName.PreToolUse);
-    breaker.recordFailure(key, hook, {
-      hookConfig: hook,
-      eventName: HookEventName.PreToolUse,
-      success: false,
-      outcome: 'non_blocking_error',
-      exitCode: 127,
-      duration: 1,
-    });
-    expect(breaker.isMuted(key)).toBe(true);
+    const key = getCircuitBreakerKey(asyncBroken, HookEventName.PreToolUse);
+    await system.firePreToolUseEvent(
+      'Bash',
+      {},
+      'tool-1',
+      PermissionMode.Default,
+    );
+    await vi.waitFor(
+      () => expect(system.getPendingAsyncHooks()).toHaveLength(0),
+      { timeout: 15000, interval: 25 },
+    );
+    expect(breaker.isMuted(key, asyncBroken)).toBe(true);
+    expect(system.getPendingAsyncOutput().messages).toHaveLength(1);
+
     await system.reload();
-    expect(breaker.isMuted(key)).toBe(false);
+    expect(breaker.isMuted(key, asyncBroken)).toBe(false);
+
+    // After reload, if it still fails, the user receives a fresh failure notice.
+    await system.firePreToolUseEvent(
+      'Bash',
+      {},
+      'tool-2',
+      PermissionMode.Default,
+    );
+    await vi.waitFor(
+      () => expect(system.getPendingAsyncHooks()).toHaveLength(0),
+      { timeout: 15000, interval: 25 },
+    );
+    expect(system.getPendingAsyncOutput().messages).toHaveLength(1);
   });
 
-  it('manually re-enabling a hook clears its auto-mute', async () => {
+  it('programmatically re-enabling a hook by name or stable key clears its auto-mute', async () => {
+    const unnamed: CommandHookConfig = {
+      type: HookType.Command,
+      command: 'exit 127',
+    };
     const { system } = await makeSystem({
-      userHooks: { [HookEventName.PreToolUse]: [{ hooks: [hook] }] },
+      userHooks: {
+        [HookEventName.PreToolUse]: [{ hooks: [hook, unnamed] }],
+      },
     });
     const breaker = system.getHookCircuitBreaker();
-    const key = getHookKey(hook, HookEventName.PreToolUse);
-    breaker.recordFailure(key, hook, {
+    const namedKey = getCircuitBreakerKey(hook, HookEventName.PreToolUse);
+    const unnamedBreakerKey = getCircuitBreakerKey(
+      unnamed,
+      HookEventName.PreToolUse,
+    );
+    const unnamedStableKey = computeHookKey(unnamed, HookEventName.PreToolUse);
+    breaker.recordFailure(namedKey, hook, {
       hookConfig: hook,
       eventName: HookEventName.PreToolUse,
       success: false,
@@ -109,9 +145,98 @@ describe('HookSystem resilience wiring', () => {
       exitCode: 127,
       duration: 1,
     });
-    expect(breaker.isMuted(key)).toBe(true);
+    breaker.recordFailure(unnamedBreakerKey, unnamed, {
+      hookConfig: unnamed,
+      eventName: HookEventName.PreToolUse,
+      success: false,
+      outcome: 'non_blocking_error',
+      exitCode: 127,
+      duration: 1,
+    });
+    expect(breaker.isMuted(namedKey, hook)).toBe(true);
+    expect(breaker.isMuted(unnamedBreakerKey, unnamed)).toBe(true);
+
     system.setHookEnabled('noisy', true);
-    expect(breaker.isMuted(key)).toBe(false);
+    expect(breaker.isMuted(namedKey, hook)).toBe(false);
+    expect(breaker.isMuted(unnamedBreakerKey, unnamed)).toBe(true);
+
+    system.setHookEnabled(unnamedStableKey, true);
+    expect(breaker.isMuted(unnamedBreakerKey, unnamed)).toBe(false);
+  });
+
+  it('auto-muted hooks emit no progress events or outputs on subsequent fires', async () => {
+    const progressEvents: unknown[] = [];
+    const stub = {
+      ...makeStub({
+        userHooks: {
+          [HookEventName.Stop]: [
+            {
+              hooks: [
+                {
+                  type: HookType.Command,
+                  command: 'exit 127',
+                  name: 'bad-stop',
+                },
+              ],
+            },
+          ],
+        },
+      }),
+      getMessageBus: () => ({
+        publish: (event: unknown) => progressEvents.push(event),
+      }),
+    };
+    const system = new HookSystem(stub as unknown as Config);
+    await system.initialize({ skipFileWatching: true });
+
+    await system.fireStopEvent(false);
+    const firstCount = progressEvents.length;
+    expect(firstCount).toBeGreaterThan(0);
+
+    // Second fire: already auto-muted, so neither progress events nor outputs fire.
+    const second = await system.fireStopEvent(false);
+    expect(progressEvents.length).toBe(firstCount);
+    expect(second?.allOutputs).toEqual([]);
+  });
+
+  it('disabled session hooks stay listed, do not trigger hasHooksForEvent, and do not duplicate on skill reload', async () => {
+    const { system } = await makeSystem();
+    const manager = system.getSessionHooksManager();
+    const skill = {
+      name: 'demo-skill',
+      description: 'demo',
+      level: 'user' as const,
+      filePath: join(tmpRoot(), 'SKILL.md'),
+      body: '',
+      skillRoot: tmpRoot(),
+      hooks: {
+        [HookEventName.PreToolUse]: [
+          {
+            matcher: 'Bash',
+            hooks: [
+              {
+                type: HookType.Command,
+                command: 'echo off',
+                enabled: false,
+              } as CommandHookConfig,
+            ],
+          },
+        ],
+      },
+    };
+    expect(registerSkillHooks(manager, 'session-1', skill)).toBe(1);
+    // Re-registering the same skill must deduplicate the disabled hook too.
+    expect(registerSkillHooks(manager, 'session-1', skill)).toBe(0);
+    expect(manager.getAllSessionHooks('session-1')).toHaveLength(1);
+    expect(
+      manager.getHooksForEvent('session-1', HookEventName.PreToolUse),
+    ).toEqual([]);
+    expect(
+      manager.hasHooksForEvent(HookEventName.PreToolUse, 'session-1'),
+    ).toBe(false);
+    expect(system.hasHooksForEvent(HookEventName.PreToolUse, 'session-1')).toBe(
+      false,
+    );
   });
 
   it('a live disableAllHooks toggle stops events without a restart', async () => {

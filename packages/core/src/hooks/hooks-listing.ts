@@ -10,11 +10,15 @@ import {
   hasInvalidCommandHookArgs,
   hookRegistryIdentity,
 } from './hookRegistry.js';
-import { computeHookKey, isHookDisabledByList } from './hook-key.js';
+import {
+  collectDisabledHookEntries,
+  computeHookKey,
+  isHookDisabledByList,
+} from './hook-key.js';
+import { getCircuitBreakerKey } from './hook-circuit-breaker.js';
 import { inspectHookHealth, type HookHealthStatus } from './hook-health.js';
 import {
   formatCommandHook,
-  getHookKey,
   HookEventName,
   HookType,
   HooksConfigSource,
@@ -328,6 +332,7 @@ function displayableSettingsHook(raw: unknown): HookConfig | undefined {
   if (typeof raw['timeout'] !== 'number') delete copy['timeout'];
   if (typeof raw['async'] !== 'boolean') delete copy['async'];
   if (typeof raw['once'] !== 'boolean') delete copy['once'];
+  if (typeof raw['enabled'] !== 'boolean') delete copy['enabled'];
   return copy as unknown as HookConfig;
 }
 
@@ -358,7 +363,12 @@ function rowsFromSettings(
       scopes.push([extension.hooks, HooksConfigSource.Extensions]);
     }
   }
-  return settingsRows(scopes, gates);
+  const disabledEntries = collectDisabledHookEntries([
+    config.getSystemHooks(),
+    config.getUserHooks(),
+    config.getProjectHooks(),
+  ]);
+  return settingsRows(scopes, gates, false, false, disabledEntries);
 }
 
 function settingsRows(
@@ -366,19 +376,9 @@ function settingsRows(
   gates: HooksListingGates,
   pendingApproval: boolean | 'rejected' = false,
   trustGated = false,
+  disabledEntries: ReadonlySet<string> = new Set(),
 ): HooksListingRow[] {
   const rows: HooksListingRow[] = [];
-  // The same persistent disable list the registry consumes, UNIONed across
-  // the scopes this listing reads.
-  const disabledEntries = new Set<string>();
-  for (const [hooks] of scopes) {
-    if (!isRecord(hooks)) continue;
-    const list = hooks['disabled'];
-    if (!Array.isArray(list)) continue;
-    for (const entry of list) {
-      if (typeof entry === 'string' && entry !== '') disabledEntries.add(entry);
-    }
-  }
   // The registry drops a hook whose source, event, identity, matcher and
   // `sequential` all equal an earlier entry's, comparing the raw values with
   // `===`. Mirror that so this listing shows the rows the registry would keep.
@@ -502,7 +502,8 @@ export function buildHooksListing(config: HooksListingConfig): HooksListing {
     config: HookConfig,
     eventName: HookEventName,
   ): string | undefined =>
-    breaker?.getMuteState(getHookKey(config, eventName))?.message;
+    breaker?.getMuteState(getCircuitBreakerKey(config, eventName), config)
+      ?.message;
 
   for (const entry of hookSystem.getAllHooks()) {
     listing.rows.push(

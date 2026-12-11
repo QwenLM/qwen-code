@@ -193,4 +193,105 @@ describe('inspectHookHealth', () => {
     expect(status.status).toBe('broken');
     expect(status.code).toBe('missing_script');
   });
+
+  it('splits shell operators and redirections so healthy chained commands stay ok', () => {
+    const script = join(tmpRoot(), 'real.sh');
+    writeFileSync(script, 'exit 0\n');
+    for (const cmd of [
+      `bash ${script}; echo ok`,
+      `bash ${script}&&echo ok`,
+      `bash ${script} >/dev/null 2>&1`,
+      `FOO=1 bash ${script} | cat`,
+    ]) {
+      expect(inspectHookHealth(command({ command: cmd }))).toEqual({
+        status: 'ok',
+      });
+    }
+  });
+
+  it('probes scripts behind interpreter flags and ignores inline-code flags', () => {
+    const missing = join(tmpRoot(), 'flagged.sh');
+    expect(
+      inspectHookHealth(command({ command: `bash -eu ${missing}` })).code,
+    ).toBe('missing_script');
+    expect(
+      inspectHookHealth(command({ command: `bash -o errexit ${missing}` }))
+        .code,
+    ).toBe('missing_script');
+    expect(
+      inspectHookHealth(command({ command: `python3 -u ${missing}` })).code,
+    ).toBe('missing_script');
+    expect(
+      inspectHookHealth(command({ command: 'bash', args: ['-e', missing] }))
+        .code,
+    ).toBe('missing_script');
+    // Inline-code flags mean the following token is code or data, not a script.
+    expect(
+      inspectHookHealth(command({ command: `bash -c ${missing}` })),
+    ).toEqual({ status: 'ok' });
+    expect(
+      inspectHookHealth(command({ command: `bash -ec ${missing}` })),
+    ).toEqual({ status: 'ok' });
+    expect(
+      inspectHookHealth(
+        command({ command: 'python3', args: ['-c', 'pass', missing] }),
+      ),
+    ).toEqual({ status: 'ok' });
+  });
+
+  it('probes executables after env assignments or shell command separators', () => {
+    const missing = join(tmpRoot(), 'missing-bin');
+    expect(
+      inspectHookHealth(command({ command: `FOO=1 ${missing} --flag` })).code,
+    ).toBe('missing_executable');
+    expect(
+      inspectHookHealth(command({ command: `cd /tmp && ${missing}` })).code,
+    ).toBe('missing_executable');
+  });
+
+  it('does not false-positive platform_path_mismatch on URLs or Windows drive paths', () => {
+    expect(
+      withPlatform('linux', () =>
+        inspectHookHealth(
+          command({ command: 'curl -s https://api.example.com/Users/me/hook' }),
+        ),
+      ),
+    ).toEqual({ status: 'ok' });
+    expect(
+      withPlatform('win32', () =>
+        inspectHookHealth(command({ command: 'node C:/Users/alice/hook.js' })),
+      ).code,
+    ).not.toBe('platform_path_mismatch');
+  });
+
+  it('unwraps env / /usr/bin/env wrappers in both shell and exec form', () => {
+    const missing = join(tmpRoot(), 'env-script.sh');
+    expect(
+      inspectHookHealth(command({ command: `env FOO=1 bash ${missing}` })).code,
+    ).toBe('missing_script');
+    expect(
+      inspectHookHealth(command({ command: `/usr/bin/env python3 ${missing}` }))
+        .code,
+    ).toBe('missing_script');
+    expect(
+      inspectHookHealth(command({ command: 'env', args: ['bash', missing] }))
+        .code,
+    ).toBe('missing_script');
+  });
+
+  it('ignores unexpanded shell variable paths and malformed non-string args', () => {
+    expect(
+      inspectHookHealth(command({ command: 'bash /tmp/$HOOK_DIR/run.sh' })),
+    ).toEqual({ status: 'ok' });
+    expect(
+      inspectHookHealth(command({ command: 'bash /tmp/${HOOK_DIR}/run.sh' })),
+    ).toEqual({ status: 'ok' });
+    const missing = join(tmpRoot(), 'after-bad-arg.sh');
+    const malformed = {
+      type: HookType.Command,
+      command: 'bash',
+      args: [123, missing],
+    } as unknown as CommandHookConfig;
+    expect(inspectHookHealth(malformed).code).toBe('missing_script');
+  });
 });

@@ -80,10 +80,13 @@ export function registerSkillHooks(
         // Unloading a skill body (/unskill, eviction sync) never unregisters
         // its session hooks, so without this dedup every unload/reload cycle
         // would push a duplicate entry and the hook would fire once per cycle.
+        // Read the unfiltered list so a hook declared with `enabled: false` is
+        // not duplicated on reload either.
         const alreadyRegistered = sessionHooksManager
-          .getHooksForEvent(sessionId, eventName)
+          .getAllSessionHooks(sessionId)
           .some(
             (entry) =>
+              entry.eventName === eventName &&
               entry.matcher === matcherPattern &&
               entry.skillRoot === skill.skillRoot &&
               getSkillHookConfigKey(entry.config, eventName) === configKey,

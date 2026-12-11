@@ -249,10 +249,12 @@ export class SessionHooksManager {
   }
 
   /**
-   * Get all hooks for a session and event
+   * Get all executable (enabled) hooks for a session and event.
+   * Listings read {@link getAllSessionHooks} instead so disabled session
+   * hooks remain visible.
    * @param sessionId Session ID
    * @param event Hook event name
-   * @returns Array of session hook entries
+   * @returns Array of enabled session hook entries
    */
   getHooksForEvent(
     sessionId: string,
@@ -263,26 +265,24 @@ export class SessionHooksManager {
       return [];
     }
 
-    // A session hook registered with `enabled: false` stays listed but never
-    // executes; both execution accessors read through here.
-    return (storage.hooks.get(event) || []).filter(
-      (entry) => !('enabled' in entry.config && entry.config.enabled === false),
-    );
+    return (storage.hooks.get(event) || []).filter(isSessionHookEnabled);
   }
 
   /**
    * Returns true when any session (or just `sessionId`, when provided) has at
-   * least one hook registered for `event`. Used as the fast-path skip check by
-   * the turn engine so it knows to actually fire the event for session-scoped
-   * hooks, such as a skill's.
+   * least one enabled hook registered for `event`. Used as the fast-path skip
+   * check by the turn engine so it knows to actually fire the event for
+   * session-scoped hooks, such as a skill's.
    */
   hasHooksForEvent(event: HookEventName, sessionId?: string): boolean {
     if (sessionId !== undefined) {
       const storage = this.sessions.get(sessionId);
-      return (storage?.hooks.get(event)?.length ?? 0) > 0;
+      return (storage?.hooks.get(event) || []).some(isSessionHookEnabled);
     }
     for (const storage of this.sessions.values()) {
-      if ((storage.hooks.get(event)?.length ?? 0) > 0) return true;
+      if ((storage.hooks.get(event) || []).some(isSessionHookEnabled)) {
+        return true;
+      }
     }
     return false;
   }
@@ -379,4 +379,8 @@ export class SessionHooksManager {
     }
     return allHooks;
   }
+}
+
+function isSessionHookEnabled(entry: SessionHookEntry): boolean {
+  return !('enabled' in entry.config && entry.config.enabled === false);
 }

@@ -1590,6 +1590,12 @@ export interface HookExecutionPlan {
 export interface PendingAsyncHook {
   hookId: string;
   hookName: string;
+  /**
+   * Optional per-hook identity for deduplicating repeated failure notices
+   * (for example exec-form hooks that share an executable like `node` but
+   * differ in `args`). Falls back to `hookName` when omitted.
+   */
+  dedupKey?: string;
   hookEvent: HookEventName;
   sessionId: string;
   startTime: number;

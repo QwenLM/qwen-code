@@ -119,11 +119,15 @@ ever executed. For command hooks (exec or shell form):
   on non-darwin platforms. Checked first, because it is the root cause of the
   missing-file symptom.
 - `missing_executable` (broken): an absolute-path executable that does not
-  exist (exec-form `command`, or the leading token of a shell command).
+  exist (exec-form `command`, or the leading non-env-assignment word of a shell
+  command segment).
 - `missing_script` (broken): an absolute script path referenced by
   `bash/sh/zsh/node/python/python3` that does not exist, including quoted paths
-  with spaces, mid-command references (`cd x && bash /abs/script.sh`), and
-  exec-form interpreter args.
+  with spaces, interpreter flags (`bash -eu /abs/script.sh`), mid-command
+  references (`cd x && bash /abs/script.sh`), and exec-form interpreter args.
+  Shell operators (`;`, `&&`, `||`, `|`, redirections), inline-code flags
+  (`-c`, `-e`/`--eval`, `-m`), and paths containing unexpanded shell variables
+  (`$VAR`, `${VAR}`) are handled so healthy commands do not false-positive.
 - `legacy_ms_timeout` (warning): a command timeout still read as legacy
   milliseconds (`isLegacyMillisecondHookTimeout`, values >= 1000).
 
@@ -133,55 +137,85 @@ Non-command hooks report `{ status: 'ok' }`.
 
 ### Registry consumption and reload semantics
 
-`HookRegistry` UNIONs the `disabled` string lists from system, user, project,
-and active extension scope objects. At load, an entry is disabled when
-`enabled === false` or the persistent list matches it (agent-scoped ephemeral
-entries ignore the list but honor their own `enabled`). Reload keeps two
+`HookRegistry` UNIONs the `disabled` string lists from the three trusted
+settings scopes — system, user, and trusted project — (via shared
+`collectDisabledHookEntries`). Extensions are not a settings scope and cannot
+inject `hooks.disabled` entries to silence user, system, or project hooks,
+whereas settings scopes can disable extension hooks. At load, an entry is
+disabled when `enabled === false` or the persistent list matches it
+(agent-scoped ephemeral entries ignore the list but honor their own `enabled`);
+non-boolean `enabled` values emit a validation warning. Reload keeps three
 invariants:
 
 - The in-memory enabled snapshot never re-enables a persistently disabled
-  entry (the settings outrank the snapshot).
+  entry (the settings outrank the snapshot). Persistent-disable membership is
+  tracked per entry object (`WeakSet`) and unnamed entries are keyed by their
+  stable `hookKey` in `getHookStateKey`, so sibling entries sharing a name or
+  lacking a name never collide across reloads.
 - A disable that came from the settings is not snapshotted as an in-memory
   toggle, so removing the list entry re-enables the hook on the next reload.
+  Follow-up UIs (PR 2 / PR 3) therefore edit settings (`hooks.disabled` or
+  per-hook `enabled`) and reload to persist changes across reloads.
+- A failed reload rolls back entries, the disabled list, and the persistent
+  disable tracking together.
+
+For session hooks, `SessionHooksManager.getAllSessionHooks(sessionId)` stays
+unfiltered so listings (`buildHooksListing`) and skill-hook deduplication
+(`registerSkillHooks`) still see `enabled: false` entries, while the execution
+accessors (`getHooksForEvent`, `hasHooksForEvent`, `getMatchingHooks`) filter
+disabled entries out.
 
 ### Execution resilience
 
 - `executeCommandHookInBackground` now builds a clear error when the result
   has no error object: `Hook failed with exit code <N>: <first non-empty
-stderr line, truncated to 200 chars>`.
+stderr line with ANSI/control codes stripped, truncated to 200 chars>`.
 - `AsyncHookRegistry` deduplicates failure notices by session + hook name +
   message: the first occurrence reaches the model context, identical repeats
   stay in the debug log. Timeout warnings use the same path. `clearSession`
-  forgets the session's signatures.
+  forgets the session's signatures, and `HookSystem.reload()` clears all
+  signatures so a reloaded hook that still fails reports a fresh error.
 - `HookCircuitBreaker` (new module) mutes non-blocking command/http hooks for
   the session: immediately on deterministic missing errors (spawn `ENOENT` or
   exit 127), or after 3 consecutive failures (configurable threshold).
   Successes clear the streak but never an active mute. Cancellations and
-  blocking outcomes are not failures. `HookRunner.executeHook` skips muted
-  hooks with an empty success result; async outcomes are recorded when the
-  background execution completes, not at launch.
+  synchronous exit-2 blocking outcomes are not operational failures (async
+  exit-2 errors cannot block and still count). `HookEventHandler` filters
+  already-muted hooks before progress/telemetry events and `if` checks, and
+  `HookRunner.executeHook` defensively skips them with a bare success result
+  (`output: undefined`) so muted hooks never fabricate `stopHookCount` or
+  synthetic outputs; async outcomes are recorded when the background execution
+  completes, not at launch.
 - Fail-closed guard: any hook with `onFailure: 'block'` is never auto-muted,
   on any event, no matter how often it fails. Function and prompt hooks are
-  likewise ineligible.
-- `HookSystem.reload()` resets the breaker; `setHookEnabled(name, true)`
-  clears the mute of the matching entries (manual recovery).
+  likewise ineligible. Every lookup (`isMuted` / `getMuteState`) re-checks
+  `isEligible(config)` as defense in depth.
+- Recovery: in today's CLI, the user-facing recovery path is reloading hooks
+  (for example via `/hooks`), which calls `HookSystem.reload()` and resets the
+  breaker plus async dedup signatures; the `autoMuted` message points directly
+  to reloading hooks rather than promising an interactive button that ships in
+  PR 2 / PR 3. Programmatically, `HookSystem.setHookEnabled(nameOrKey, true)`
+  accepts either a hook's `name` or its stable `hookKey`, updates in-memory
+  `entry.enabled`, and clears the matching entry's mute and dedup signature.
 
 ### Live disableAllHooks toggle
 
-- `Config.setDisableAllHooks(disabled)` flips the field live. With an existing
-  hook system, `HookEventHandler.executeHooks` and the `hasHooks*` fast paths
-  consult `getDisableAllHooks()` on every event, so disabling stops execution
-  immediately and re-enabling resumes it; FileChanged watch paths are
-  refreshed for the new state.
+- `Config.setDisableAllHooks(disabled)` flips the field live and serializes
+  concurrent calls. With an existing hook system, `HookEventHandler.executeHooks`
+  and the `hasHooks*` fast paths consult `getDisableAllHooks()` on every event,
+  so disabling stops execution immediately and re-enabling resumes it;
+  FileChanged watch paths are refreshed for the new state.
 - When startup skipped the hook system (`disableAllHooks: true`), enabling
-  builds it through the same wiring as startup. The MessageBus
-  `HOOK_EXECUTION_REQUEST` subscription was extracted to
-  `packages/core/src/config/hook-execution-bus.ts` so both paths share it
-  verbatim (this also shrinks `config.ts` under the line-count ratchet).
+  builds it through the same wiring as startup, preserving the startup
+  `skipFileWatching` option and rolling back cleanly on initialization error or
+  mid-flight shutdown. The MessageBus `HOOK_EXECUTION_REQUEST` subscription was
+  extracted to `packages/core/src/config/hook-execution-bus.ts` so both paths
+  share it verbatim (this also shrinks `config.ts` under the line-count
+  ratchet).
 - Fail-closed: the setter is a no-op under shell execution sandbox, bare mode,
   safe mode, the new `disableAllHooksLocked` policy flag (set by the CLI for
   read-only agent hosts and SSH workspaces), managed dispatchers, hook-skipping
-  replay helpers, and before initialization.
+  replay helpers, before initialization completes, and during/after shutdown.
 - The schema marks `disableAllHooks` `requiresRestart: false`;
   `registerDisableAllHooksHotReload` (CLI `hot-reload.ts`, wired in `llm.tsx`
   next to the MCP/modelProviders listeners) forwards the merged value on
@@ -192,8 +226,9 @@ stderr line, truncated to 200 chars>`.
 ### Listing surface
 
 `buildHooksListing` computes `hookKey` and `health` for every row, consumes the
-persistent list and per-hook `enabled` on the settings-only path, honors
-`enabled: false` for session rows, and marks breaker-muted entries
+persistent list and per-hook `enabled` on the settings-only path, reads
+unfiltered `getAllSessionHooks(sessionId)` so `enabled: false` session rows
+remain visible as `registryDisabled`, and marks breaker-muted entries
 `enabled: false, disabledReason: 'autoMuted'` with the breaker's message.
 Reason priority stays outermost-first: bare > safe > disableAllHooks > trust >
 approval > entry switch > auto-mute. The openTUI dialog's exhaustive switch
@@ -207,11 +242,14 @@ fall back to English.
   already had a member for "the entry's own switch"; adding a second member
   would force every consumer to distinguish two states that render identically
   today. `'autoMuted'` is new because it is a genuinely different remedy
-  (reload or re-enable, not a settings edit).
-- **Breaker keyed by the in-session execution identity (`getHookKey`), not the
-  stable hook key.** The breaker lives and dies with the session; the stable
-  key exists for cross-restart addressing. Two matchers sharing one command
-  share failure fate, which is acceptable for operational failures.
+  (reloading hooks, not a settings edit).
+- **Separate persistent key (`computeHookKey`) vs in-session breaker key
+  (`getCircuitBreakerKey`).** `computeHookKey` intentionally omits `if` and
+  `onFailure` so cross-restart `hooks.disabled` entries match the shared
+  PR 1/2/3 contract; `getCircuitBreakerKey` prefixes `eventName` ahead of
+  `getHookKey` (which includes `if` and `onFailure`), isolating mute state per
+  event and keeping blocking variants separate. The two identities stay
+  strictly separate.
 - **Dedup by exact message, not rate limiting.** Identical operational failures
   carry identical messages after the exit-code fix; emitting once per signature
   is simpler than a time window and cannot silently drop a changed error.
@@ -238,7 +276,19 @@ fall back to English.
   execution changes.
 - Message-exact dedup suppresses a repeat whose message is byte-identical even
   if the underlying cause differs; the first notice still names the failure.
+  Dedup keys include the per-hook execution identity (`dedupKey` /
+  `getCircuitBreakerKey`), so distinct hooks sharing an executable (for
+  example two `node` hooks with different `args`) each report their first
+  failure independently.
+- Two hooks that differ only by their `if` condition share one `v1`
+  `computeHookKey` (per the canonical-JSON contract above), so disabling that
+  key disables both rows. Follow-up UIs (PR 2 / PR 3) should document this or
+  introduce a `v2` key if independent toggling of `if`-variants is required.
 - Muting is session-scoped by design; a restarted session retries the hook.
+- Disabling a hook that participates in a `sequential: true` group skips its
+  input rewrite for downstream hooks in that group. This is consistent with
+  honoring the user's explicit disable switch; safety hooks with
+  `onFailure: 'block'` are never auto-muted.
 
 ## Validation plan
 

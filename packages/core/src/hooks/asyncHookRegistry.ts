@@ -209,7 +209,8 @@ export class AsyncHookRegistry {
     type: 'error' | 'warning',
     message: string,
   ): void {
-    const signature = `${hook.sessionId}\0${hook.hookName}\0${message}`;
+    const identity = hook.dedupKey ?? hook.hookName;
+    const signature = `${hook.sessionId}\0${identity}\0${message}`;
     if (this.emittedFailureSignatures.has(signature)) {
       debugLogger.debug(
         `Suppressing repeated async hook failure notice: ${hookId} (${hook.hookName})`,
@@ -345,6 +346,25 @@ export class AsyncHookRegistry {
     const prefix = `${sessionId}\0`;
     for (const signature of this.emittedFailureSignatures) {
       if (signature.startsWith(prefix)) {
+        this.emittedFailureSignatures.delete(signature);
+      }
+    }
+  }
+
+  /**
+   * Forget all previously emitted failure notices (used on hooks reload so a
+   * hook that still fails after the user edits settings reports fresh output).
+   */
+  clearFailureSignatures(): void {
+    this.emittedFailureSignatures.clear();
+  }
+
+  /** Forget emitted failure notices for one hook name (manual recovery). */
+  clearFailureSignaturesForHook(hookName: string): void {
+    if (!hookName) return;
+    const needle = `\0${hookName}\0`;
+    for (const signature of this.emittedFailureSignatures) {
+      if (signature.includes(needle)) {
         this.emittedFailureSignatures.delete(signature);
       }
     }

@@ -29,11 +29,15 @@ import type {
 } from './types.js';
 import {
   createHookOutput,
-  getHookKey,
   PermissionMode,
   HookEventName,
+  HookType,
 } from './types.js';
-import type { HookCircuitBreaker } from './hook-circuit-breaker.js';
+import {
+  getCircuitBreakerKey,
+  type HookCircuitBreaker,
+} from './hook-circuit-breaker.js';
+import { matchesHookIdentifier } from './hook-key.js';
 import type {
   SessionStartSource,
   SessionEndReason,
@@ -139,8 +143,10 @@ export class HookSystem {
     if (this.managedDispatcher) return;
     this.configWarnings.clear();
     await this.hookRegistry.reloadConfiguredHooks();
-    // A reload is the user's "try again": session auto-mutes do not survive it.
+    // A reload is the user's "try again": session auto-mutes and deduped
+    // async failure notices do not survive it.
     this.hookRunner.getCircuitBreaker().reset();
+    this.hookRunner.getAsyncRegistry?.().clearFailureSignatures();
     await this.refreshFileWatching();
     debugLogger.debug('Hook system reloaded successfully');
   }
@@ -186,16 +192,38 @@ export class HookSystem {
   }
 
   /**
-   * Enable or disable a hook
+   * Enable or disable a hook in memory by name or stable hookKey.
    */
-  setHookEnabled(hookName: string, enabled: boolean): void {
-    this.hookRegistry.setHookEnabled(hookName, enabled);
+  setHookEnabled(hookNameOrKey: string, enabled: boolean): void {
+    this.hookRegistry.setHookEnabled(hookNameOrKey, enabled);
     if (enabled) {
-      // Manual recovery also clears any session auto-mute on the hook.
+      // Programmatic recovery also clears any session auto-mute and deduped
+      // failure notice on matching entries.
       const breaker = this.hookRunner.getCircuitBreaker();
+      const asyncRegistry = this.hookRunner.getAsyncRegistry?.();
       for (const entry of this.hookRegistry.getAllHooks()) {
-        if (entry.config.name === hookName) {
-          breaker.reset(getHookKey(entry.config, entry.eventName));
+        if (
+          matchesHookIdentifier(
+            entry.config,
+            entry.eventName,
+            entry.matcher,
+            hookNameOrKey,
+          )
+        ) {
+          const breakerKey = getCircuitBreakerKey(
+            entry.config,
+            entry.eventName,
+          );
+          breaker.reset(breakerKey);
+          asyncRegistry?.clearFailureSignaturesForHook(breakerKey);
+          const hookName =
+            entry.config.name ||
+            (entry.config.type === HookType.Command
+              ? entry.config.command
+              : undefined);
+          if (hookName) {
+            asyncRegistry?.clearFailureSignaturesForHook(hookName);
+          }
         }
       }
     }

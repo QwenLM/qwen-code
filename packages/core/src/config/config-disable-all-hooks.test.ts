@@ -183,4 +183,47 @@ describe('Config.setDisableAllHooks hot toggle', () => {
     expect(config.getHookSystem()).toBeUndefined();
     expect(config.getDisableAllHooks()).toBe(true);
   });
+
+  it('serializes concurrent toggles without racing hook-system initialization', async () => {
+    const config = createConfig({ disableAllHooks: true });
+    await config.initialize({ ...INIT_OPTIONS, skipFileWatching: true });
+    await Promise.all([
+      config.setDisableAllHooks(false),
+      config.setDisableAllHooks(true),
+    ]);
+    // Final state reflects the last queued toggle, and a single HookSystem exists.
+    expect(config.getDisableAllHooks()).toBe(true);
+    expect(config.hasHooksForEvent(HookEventName.PreToolUse)).toBe(false);
+    expect(config.getHookSystem()).toBeDefined();
+  });
+
+  it('never builds a hook system after shutdown', async () => {
+    const config = createConfig({ disableAllHooks: true });
+    await config.initialize({ ...INIT_OPTIONS, skipFileWatching: true });
+    await config.shutdown();
+    await config.setDisableAllHooks(false);
+    expect(config.getDisableAllHooks()).toBe(true);
+    expect(config.getHookSystem()).toBeUndefined();
+  });
+
+  it('ignores toggles when a managed hook dispatcher is installed', async () => {
+    const config = createConfig({ disableAllHooks: false });
+    await config.initialize({
+      ...INIT_OPTIONS,
+      skipFileWatching: true,
+      managedHookDispatcher: {
+        hasHooksForEvent: () => true,
+        execute: async () => ({
+          success: true,
+          allOutputs: [],
+          errors: [],
+          totalDuration: 0,
+        }),
+      },
+    });
+    expect(config.getDisableAllHooks()).toBe(false);
+    await config.setDisableAllHooks(true);
+    expect(config.getDisableAllHooks()).toBe(false);
+    expect(config.hasHooksForEvent(HookEventName.PreToolUse)).toBe(true);
+  });
 });

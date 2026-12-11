@@ -10,6 +10,7 @@ import type { Config } from '../config/config.js';
 import type { HookPlanner, HookEventContext } from './hookPlanner.js';
 import { getHookMatcherTarget } from './hookPlanner.js';
 import type { HookRunner } from './hookRunner.js';
+import { getCircuitBreakerKey } from './hook-circuit-breaker.js';
 import { blockOnFailure, blocksOnFailure } from './hook-on-failure.js';
 import type { HookAggregator, AggregatedHookResult } from './hookAggregator.js';
 import type { SessionHooksManager } from './sessionHooksManager.js';
@@ -1103,6 +1104,10 @@ export class HookEventHandler {
         (plan?.sequential ?? false) ||
         sessionHooks.some((entry) => entry.sequential === true);
       const candidates = [...registryHookConfigs, ...sessionHookConfigs];
+      const breaker = this.hookRunner.getCircuitBreaker?.();
+      const isAutoMuted = (config: HookConfig): boolean =>
+        breaker?.isMuted(getCircuitBreakerKey(config, eventName), config) ??
+        false;
       const hasIf = candidates.some((config) => 'if' in config && config.if);
       const checkBeforeStart =
         hasIf && sequential && eventName === HookEventName.PreToolUse;
@@ -1124,6 +1129,10 @@ export class HookEventHandler {
       if (hasIf) {
         await Promise.all(
           candidates.map(async (config, index) => {
+            if (isAutoMuted(config)) {
+              initialMatches[index] = false;
+              return;
+            }
             if (
               !checkBeforeStart ||
               (timeoutTracking && blocksOnFailure(config, eventName))
@@ -1134,7 +1143,8 @@ export class HookEventHandler {
         );
       }
       const selected = candidates.flatMap((config, index) =>
-        checkBeforeStart || initialMatches[index] !== false
+        !isAutoMuted(config) &&
+        (checkBeforeStart || initialMatches[index] !== false)
           ? [{ config, index }]
           : [],
       );

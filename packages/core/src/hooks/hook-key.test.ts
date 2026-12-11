@@ -6,7 +6,12 @@
 
 import { describe, it, expect } from 'vitest';
 import { createHash } from 'node:crypto';
-import { computeHookKey, isHookDisabledByList } from './hook-key.js';
+import {
+  collectDisabledHookEntries,
+  computeHookKey,
+  isHookDisabledByList,
+  matchesHookIdentifier,
+} from './hook-key.js';
 import {
   HookEventName,
   HookType,
@@ -173,5 +178,45 @@ describe('isHookDisabledByList', () => {
         new Set(),
       ),
     ).toBe(false);
+  });
+});
+
+describe('matchesHookIdentifier and collectDisabledHookEntries', () => {
+  const named: CommandHookConfig = { ...command, name: 'notify' };
+
+  it('matches by name or stable hook key, never by raw command or empty string', () => {
+    const key = computeHookKey(command, HookEventName.PreToolUse, 'Bash');
+    expect(
+      matchesHookIdentifier(command, HookEventName.PreToolUse, 'Bash', key),
+    ).toBe(true);
+    expect(
+      matchesHookIdentifier(
+        command,
+        HookEventName.PreToolUse,
+        'Bash',
+        command.command,
+      ),
+    ).toBe(false);
+    expect(
+      matchesHookIdentifier(command, HookEventName.PreToolUse, 'Bash', ''),
+    ).toBe(false);
+    expect(
+      matchesHookIdentifier(
+        named,
+        HookEventName.PreToolUse,
+        undefined,
+        'notify',
+      ),
+    ).toBe(true);
+  });
+
+  it('UNIONs non-empty string entries across scopes and ignores invalid values', () => {
+    const collected = collectDisabledHookEntries([
+      undefined,
+      null,
+      { disabled: ['a', '', 42] },
+      { disabled: ['b', 'a'] },
+    ]);
+    expect([...collected].sort()).toEqual(['a', 'b']);
   });
 });

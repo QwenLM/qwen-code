@@ -8,6 +8,7 @@ import { describe, it, expect } from 'vitest';
 import {
   HookCircuitBreaker,
   DEFAULT_HOOK_FAILURE_THRESHOLD,
+  getCircuitBreakerKey,
 } from './hook-circuit-breaker.js';
 import {
   HookEventName,
@@ -191,6 +192,96 @@ describe('HookCircuitBreaker', () => {
     expect(states[0].key).toBe(KEY);
     expect(states[0].reason).toBe('missing');
     expect(states[0].message).toContain('auto-muted');
+    expect(states[0].message).toContain('/hooks');
     expect(states[0].mutedAt).toBeGreaterThan(0);
+  });
+
+  it('isolates breaker keys per event and never treats ineligible configs as muted', () => {
+    const config = commandConfig();
+    const preKey = getCircuitBreakerKey(config, HookEventName.PreToolUse);
+    const postKey = getCircuitBreakerKey(config, HookEventName.PostToolUse);
+    expect(preKey).not.toBe(postKey);
+
+    const breaker = new HookCircuitBreaker();
+    breaker.recordFailure(postKey, config, failure(config, { exitCode: 127 }));
+    expect(breaker.isMuted(postKey, config)).toBe(true);
+    expect(breaker.isMuted(preKey, config)).toBe(false);
+
+    // Even if a blocking config somehow received a muted key, eligibility wins.
+    const blockingConfig = commandConfig({ onFailure: 'block' });
+    expect(breaker.isMuted(postKey, blockingConfig)).toBe(false);
+    expect(breaker.getMuteState(postKey, blockingConfig)).toBeUndefined();
+  });
+
+  it('counts exit-2 failures for async hooks while never muting sync exit-2 blocks', () => {
+    const breaker = new HookCircuitBreaker();
+    const syncConfig = commandConfig({ name: 'sync-guard' });
+    const asyncConfig = commandConfig({ name: 'async-syntax', async: true });
+    for (let i = 0; i < 3; i++) {
+      breaker.recordFailure(
+        'sync',
+        syncConfig,
+        failure(syncConfig, { outcome: 'blocking', exitCode: 2 }),
+      );
+      breaker.recordFailure(
+        'async',
+        asyncConfig,
+        failure(asyncConfig, { outcome: 'blocking', exitCode: 2 }),
+      );
+    }
+    expect(breaker.isMuted('sync', syncConfig)).toBe(false);
+    expect(breaker.isMuted('async', asyncConfig)).toBe(true);
+  });
+
+  it('counts HTTP non-blocking errors and timeouts even when result.success is true, and keeps cancellations neutral', () => {
+    const breaker = new HookCircuitBreaker();
+    const httpConfig: HookConfig = {
+      type: HookType.Http,
+      url: 'http://127.0.0.1:9/hook',
+      name: 'webhook',
+    };
+    const key = getCircuitBreakerKey(httpConfig, HookEventName.PreToolUse);
+    // Two HTTP 500s (`success: true, outcome: 'non_blocking_error'`).
+    breaker.recordOutcome(key, httpConfig, {
+      hookConfig: httpConfig,
+      eventName: HookEventName.PreToolUse,
+      success: true,
+      outcome: 'non_blocking_error',
+      error: new Error('HTTP hook returned 500'),
+      duration: 1,
+    });
+    breaker.recordOutcome(key, httpConfig, {
+      hookConfig: httpConfig,
+      eventName: HookEventName.PreToolUse,
+      success: true,
+      outcome: 'timeout',
+      error: new Error('HTTP hook timed out'),
+      duration: 1,
+    });
+    expect(breaker.isMuted(key, httpConfig)).toBe(false);
+    // Cancelled call (`success: true, outcome: 'cancelled'`) must neither mute
+    // nor reset the streak of 2.
+    breaker.recordOutcome(key, httpConfig, {
+      hookConfig: httpConfig,
+      eventName: HookEventName.PreToolUse,
+      success: true,
+      outcome: 'cancelled',
+      error: new Error('aborted'),
+      duration: 1,
+    });
+    expect(breaker.isMuted(key, httpConfig)).toBe(false);
+    // 3rd failure tips the breaker because the cancellation did not clear it.
+    breaker.recordOutcome(key, httpConfig, {
+      hookConfig: httpConfig,
+      eventName: HookEventName.PreToolUse,
+      success: true,
+      outcome: 'non_blocking_error',
+      error: new Error('HTTP hook returned 503'),
+      duration: 1,
+    });
+    expect(breaker.isMuted(key, httpConfig)).toBe(true);
+    expect(breaker.getMuteState(key, httpConfig)?.reason).toBe(
+      'consecutiveFailures',
+    );
   });
 });

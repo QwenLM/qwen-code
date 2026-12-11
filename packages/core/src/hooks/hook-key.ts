@@ -32,6 +32,22 @@ export function computeHookKey(
 }
 
 /**
+ * Whether `identifier` addresses this hook: matches either the hook's
+ * non-empty `name` or its stable hook key (`v1:<event>:<matcher>:<hash>`).
+ * Never matches a raw command string, URL, or empty identifier.
+ */
+export function matchesHookIdentifier(
+  config: HookConfig,
+  eventName: HookEventName | string,
+  matcher: string | undefined,
+  identifier: string,
+): boolean {
+  if (!identifier) return false;
+  if (config.name && config.name === identifier) return true;
+  return computeHookKey(config, eventName, matcher) === identifier;
+}
+
+/**
  * Whether a `hooks.disabled` entry addresses this hook: an entry matches
  * either the stable hook key or the hook's non-empty `name`.
  */
@@ -44,6 +60,26 @@ export function isHookDisabledByList(
   if (disabled.size === 0) return false;
   if (config.name && disabled.has(config.name)) return true;
   return disabled.has(computeHookKey(config, eventName, matcher));
+}
+
+/**
+ * UNION of the `hooks.disabled` string lists across scope objects, mirroring
+ * the settings layer's UNION merge: a lower scope cannot remove an entry a
+ * higher scope declared. Non-string and empty entries are ignored.
+ */
+export function collectDisabledHookEntries(
+  hooksObjects: readonly unknown[],
+): ReadonlySet<string> {
+  const disabled = new Set<string>();
+  for (const hooks of hooksObjects) {
+    if (!hooks || typeof hooks !== 'object') continue;
+    const list = (hooks as Record<string, unknown>)['disabled'];
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (typeof entry === 'string' && entry !== '') disabled.add(entry);
+    }
+  }
+  return disabled;
 }
 
 function canonicalHookJson(config: HookConfig): string {
