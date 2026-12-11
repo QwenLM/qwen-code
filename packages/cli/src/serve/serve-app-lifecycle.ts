@@ -196,11 +196,18 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
   }
 
   isListenerClosed(): boolean {
+    return this.sealed && this.listenerIsGone();
+  }
+
+  /**
+   * Shared with `closeListener()`'s early return: the update restart forgives a
+   * failed `close()` on this predicate, so the two must not drift apart.
+   */
+  private listenerIsGone(): boolean {
     return (
-      this.sealed &&
-      (!this.server ||
-        this.listenerClosed ||
-        (!this.listenerReady && !this.server.listening))
+      !this.server ||
+      this.listenerClosed ||
+      (!this.listenerReady && !this.server.listening)
     );
   }
 
@@ -292,14 +299,12 @@ export class ServeAppLifecycleController implements ServeAppLifecycle {
   }
 
   private closeListener(timeoutMs: number): Promise<void> {
-    if (
-      !this.server ||
-      this.listenerClosed ||
-      (!this.listenerReady && !this.server.listening)
-    ) {
+    const server = this.server;
+    // The local binding keeps `server` narrowed below; the predicate itself is
+    // shared with isListenerClosed() so the two cannot drift.
+    if (!server || this.listenerIsGone()) {
       return Promise.resolve();
     }
-    const server = this.server;
     if (!server.listening) {
       return this.waitForClosingListener(server, timeoutMs);
     }

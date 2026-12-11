@@ -279,6 +279,126 @@ describe('daemon update restart', () => {
     expect(execve).toHaveBeenCalledOnce();
   });
 
+  it('waits for the swept children to be reaped before execve replaces the image', async () => {
+    execve.mockReturnValue(undefined as never);
+    const launcher = join(directory, 'cli-entry.js');
+    await writeFile(launcher, '');
+    // Only a real timer flips this, so microtask hops between the sweep and
+    // execve cannot satisfy it — that is the permanent-<defunct> hazard.
+    let reaped = false;
+    const settleTimer = setTimeout(() => {
+      reaped = true;
+    }, 120);
+    let execveSawReaped: boolean | undefined;
+    execve.mockImplementation((() => {
+      execveSawReaped = reaped;
+    }) as never);
+    const target = {
+      killAllSync: vi.fn(),
+      get activeProcessCount() {
+        return reaped ? 0 : 1;
+      },
+    };
+    try {
+      const restart = createDaemonUpdateRestarter({
+        argv: ['serve'],
+        env: {},
+        getPort: () => 4170,
+        close: () =>
+          closeDaemonForUpdateRestart({
+            lifecycle: {
+              close: async () => {
+                throw new Error('ACP child process shutdown failed');
+              },
+              isListenerClosed: () => true,
+            },
+            hasBlockingShutdownState: () => false,
+            getCleanupTargets: () => [target],
+            logWarning: () => {},
+          }),
+      });
+
+      await restart!(launcher);
+
+      expect(target.killAllSync).toHaveBeenCalledOnce();
+      expect(execveSawReaped).toBe(true);
+    } finally {
+      clearTimeout(settleTimer);
+    }
+  });
+
+  it('still replaces the image when a swept child never settles', async () => {
+    execve.mockReturnValue(undefined as never);
+    const launcher = join(directory, 'cli-entry.js');
+    await writeFile(launcher, '');
+    const wedged = { killAllSync: vi.fn(), activeProcessCount: 1 };
+    const restart = createDaemonUpdateRestarter({
+      argv: ['serve'],
+      env: {},
+      getPort: () => 4170,
+      close: () =>
+        closeDaemonForUpdateRestart({
+          lifecycle: {
+            close: async () => {
+              throw new Error('ACP child process shutdown failed');
+            },
+            isListenerClosed: () => true,
+          },
+          hasBlockingShutdownState: () => false,
+          getCleanupTargets: () => [wedged],
+          logWarning: () => {},
+        }),
+    });
+
+    await restart!(launcher);
+
+    expect(execve).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the innermost cause when close rejects with nested aggregates', async () => {
+    execve.mockReturnValue(undefined as never);
+    const launcher = join(directory, 'cli-entry.js');
+    await writeFile(launcher, '');
+    const warnings: string[] = [];
+    const nested = new AggregateError(
+      [
+        new Error('Worktree retention drain is incomplete.'),
+        new AggregateError(
+          [
+            new Error(
+              'ACP child pid=914784 process-tree snapshot exceeded 4096 processes or depth 32',
+            ),
+          ],
+          'ACP child process shutdown failed',
+        ),
+      ],
+      'Serve app shutdown is incomplete.',
+    );
+    const restart = createDaemonUpdateRestarter({
+      argv: ['serve'],
+      env: {},
+      getPort: () => 4170,
+      close: () =>
+        closeDaemonForUpdateRestart({
+          lifecycle: {
+            close: async () => {
+              throw nested;
+            },
+            isListenerClosed: () => true,
+          },
+          hasBlockingShutdownState: () => false,
+          getCleanupTargets: () => [],
+          logWarning: (message) => warnings.push(message),
+        }),
+    });
+
+    await restart!(launcher);
+
+    expect(warnings).toEqual([
+      'qwen serve: continuing update restart after incomplete shutdown: Serve app shutdown is incomplete.: Worktree retention drain is incomplete.; ACP child process shutdown failed: ACP child pid=914784 process-tree snapshot exceeded 4096 processes or depth 32',
+    ]);
+  });
+
   it('skips recovery cleanup and warnings when close succeeds cleanly', async () => {
     execve.mockReturnValue(undefined as never);
     const launcher = join(directory, 'cli-entry.js');

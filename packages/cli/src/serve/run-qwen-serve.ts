@@ -95,6 +95,7 @@ import {
   resolveWorkspaceInputs,
 } from './workspace-inputs.js';
 import type { AcpSessionBridge } from '@qwen-code/acp-bridge/bridgeTypes';
+import type { ProcessRegistry } from '@qwen-code/acp-bridge/processRegistry';
 import {
   formatMemoryBudgetStderr,
   resolveDaemonMemoryBudget,
@@ -4556,12 +4557,7 @@ async function runQwenServeImpl(
     | (typeof import('./workspace-runtime-coordinator.js'))['getWorkspaceRuntimeCoordinatorIfSupported']
     | undefined;
   let bridgeRef: AcpSessionBridge | undefined = deps.bridge;
-  let managedProcessRegistry:
-    | {
-        shutdown(): Promise<void>;
-        killAllSync(): void;
-      }
-    | undefined;
+  let managedProcessRegistry: ProcessRegistry | undefined;
   // Held for daemon status: `observe` mode's whole product is the would-be
   // refusal count, which is useless unless it can be read back out.
   let managedChildHeapPolicy: ChildHeapPolicy | undefined;

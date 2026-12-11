@@ -35,6 +35,25 @@ vi.mock('./daemon-update-restart.js', async (importOriginal) => {
   };
 });
 
+const capturedChannelManager = vi.hoisted(() => ({
+  manager: undefined as { state(): { enabled: boolean } } | undefined,
+}));
+
+vi.mock('./channel-worker-manager.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('./channel-worker-manager.js')>();
+  return {
+    ...actual,
+    createChannelWorkerManager: (
+      ...args: Parameters<typeof actual.createChannelWorkerManager>
+    ) => {
+      const manager = actual.createChannelWorkerManager(...args);
+      capturedChannelManager.manager = manager;
+      return manager;
+    },
+  };
+});
+
 import { runQwenServe, type RunHandle } from './run-qwen-serve.js';
 // Preload modules that runQwenServe dynamically imports so Vitest transforms
 // them during collection instead of inside the first test body.
@@ -128,6 +147,7 @@ describe('runQwenServe update-restart shutdown recovery', () => {
       fs.mkdtempSync(path.join(os.tmpdir(), 'qws-update-restart-close-')),
     );
     capturedRestarter.close = undefined;
+    capturedChannelManager.manager = undefined;
     vi.stubEnv('QWEN_HOME', path.join(tmpDir, '.qwen'));
     vi.stubEnv('QWEN_RUNTIME_DIR', path.join(tmpDir, 'runtime'));
   });
@@ -185,6 +205,83 @@ describe('runQwenServe update-restart shutdown recovery', () => {
       .join('');
     expect(stderrText).toContain(
       'qwen serve: continuing update restart after incomplete shutdown: ACP child process shutdown failed: ACP child pid=914784 process-tree snapshot exceeded 4096 processes or depth 32',
+    );
+    handle = undefined;
+  });
+
+  it('continues update restart when a configured channel worker stopped cleanly', async () => {
+    const workspace = path.join(tmpDir, 'project');
+    fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(workspace, '.qwen', 'settings.json'),
+      JSON.stringify({ channels: { telegram: { type: 'telegram' } } }),
+    );
+    const worker = makeWorker({
+      enabled: true,
+      state: 'running',
+      pid: 4321,
+      channels: ['telegram'],
+      requestedChannels: ['telegram'],
+    });
+    const workerFactory = vi.fn(
+      (opts: CreateChannelWorkerSupervisorOptions) => {
+        worker.start.mockImplementation(async () => {
+          opts.onReady?.(worker.snapshot());
+        });
+        return worker;
+      },
+    );
+    const bridge = makeFakeBridge();
+    vi.spyOn(ProcessRegistry.prototype, 'shutdown').mockRejectedValue(
+      new AggregateError(
+        [
+          new Error(
+            'ACP child pid=914784 process-tree snapshot exceeded 4096 processes or depth 32',
+          ),
+        ],
+        'ACP child process shutdown failed',
+      ),
+    );
+    const registryKillSpy = vi
+      .spyOn(ProcessRegistry.prototype, 'killAllSync')
+      .mockImplementation(() => undefined);
+    const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+
+    handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace,
+        serveWebShell: false,
+        channelSelection: { mode: 'names', names: ['telegram'] },
+      },
+      {
+        bridge,
+        daemonLogBaseDir: path.join(tmpDir, 'debug'),
+        updateRestartArgv: ['serve'],
+        channelWorkerSupervisorFactory: workerFactory,
+        channelServicePidfile: makePidfileDeps(),
+      },
+    );
+
+    expect(capturedChannelManager.manager).toBeDefined();
+    expect(capturedChannelManager.manager!.state().enabled).toBe(true);
+
+    await expect(capturedRestarter.close!()).resolves.toBeUndefined();
+
+    // A clean stop clears committedSelection, group and leaseReserved, so the
+    // guard must read false here — regressing it to "a manager exists" would
+    // restore this PR's bug for exactly the channel-hosting users.
+    expect(capturedChannelManager.manager!.state().enabled).toBe(false);
+    expect(worker.stop).toHaveBeenCalled();
+    expect(registryKillSpy).toHaveBeenCalledOnce();
+    expect(bridge.killAllSync).toHaveBeenCalledOnce();
+    const stderrText = stderr.mock.calls
+      .map(([chunk]) => String(chunk))
+      .join('');
+    expect(stderrText).toContain(
+      'continuing update restart after incomplete shutdown',
     );
     handle = undefined;
   });

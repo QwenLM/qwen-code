@@ -492,4 +492,19 @@ describe('ServeAppLifecycle', () => {
     await expect(lifecycle3.close()).rejects.toThrow('host drain failed');
     expect(lifecycle3.isListenerClosed()).toBe(true);
   });
+
+  it('treats a bound server that never listened as closed once sealed', async () => {
+    const app = express();
+    const lifecycle = installServeAppLifecycle(app);
+    const server = createServer(app);
+    servers.add(server);
+    lifecycle.bindServer(server);
+
+    expect(lifecycle.isListenerClosed()).toBe(false);
+    lifecycle.sealBoot();
+    expect(lifecycle.isListenerClosed()).toBe(true);
+    // closeListener() shares this predicate, so the same controller must also
+    // resolve without ever touching the never-opened socket.
+    await expect(lifecycle.close()).resolves.toBeUndefined();
+  });
 });
