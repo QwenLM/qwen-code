@@ -99,8 +99,8 @@ export interface RankedInputHistoryMatch {
 - v2 JSON 对象：`{ "version": 2, "items": InputHistoryItem[] }`，沿用按文件路径串行队列与 `0o600` 原子替换。
 - **读取向后兼容**：旧版 v1 `string[]` 文件无损读取为 `{ text, count: 1, lastUsedAt: 0 }`；损坏文件仍抛出错误，绝不静默覆盖。
 - **写入操作**：
-  - `appendWorkspaceInputHistory(workspaceCwd, 'prompt', rawEntry)`：trim 并校验长度；若条目已存在则 `count + 1`、更新 `lastUsedAt`、保留 `pinned`/`pinnedAt` 并移至最新尾（连续重复提交也递增计数）；否则追加 `{ text, count: 1, lastUsedAt: now }`；执行 `pruneInputHistoryItems` 后原子写盘。为避免既走 `/session/:id/prompt` 又由浏览器补录 `POST /workspace/input-history` 的斜杠命令被双重计数，Prompt 写入按来源记录 5 秒内的一次性跨源回声令牌（`session` ↔ `client` 双向配对消费，不重复递增 `count`；同源连发始终正常计次）。由于配对基于时间窗而非跨接口提交 ID，若单次发送的两条腿因 daemon 繁忙或移动网络较慢相隔超过 5 秒到达，令牌会过期并导致两条腿各计一次。每次追加都会清扫**所有**工作区路径上的过期令牌，避免空闲工作区的 prompt 原文在 daemon 生命周期内被无限期驻留。
-  - `setWorkspaceInputHistoryPinned(workspaceCwd, rawEntry, pinned)`：更新已有条目的 `pinned`/`pinnedAt`（若置顶本地已知但尚未落盘的条目则创建 `{ count: 1, lastUsedAt: now, pinned: true, pinnedAt: now }`）；取消置顶保留条目为普通历史并重新执行裁剪；返回最新快照。
+  - `appendWorkspaceInputHistory(workspaceCwd, 'prompt', rawEntry, now, source, recordUsage = true)`：trim 并校验长度；若条目已存在则 `count + 1`、更新 `lastUsedAt`、保留 `pinned`/`pinnedAt` 并移至最新尾（连续重复提交也递增计数）；否则追加 `{ text, count: 1, lastUsedAt: now }`；执行 `pruneInputHistoryItems` 后原子写盘。从未提交过的已有条目（`lastUsedAt === 0` 且 `count <= 1`，无论来自置顶未落盘条目、`recordUsage: false` 的草稿保全，还是旧版 v1 迁移）首次带时间戳的提交计为 `1` 而非 `2`，与浏览器客户端的计数一致；已是 `count > 1` 的未盖时间戳条目仍正常递增。传 `recordUsage: false` 时条目照常落盘（或刷新位置）但 `count` 与 `lastUsedAt` 保持不变——新条目记为 `{ count: 1, lastUsedAt: 0 }`——且不记录回声令牌，因此保全未发送草稿不会抬高频次。为避免既走 `/session/:id/prompt` 又由浏览器补录 `POST /workspace/input-history` 的斜杠命令被双重计数，Prompt 写入按来源记录 5 秒内的一次性跨源回声令牌（`session` ↔ `client` 双向配对消费，不重复递增 `count`；同源连发始终正常计次）。由于配对基于时间窗而非跨接口提交 ID，若单次发送的两条腿因 daemon 繁忙或移动网络较慢相隔超过 5 秒到达，令牌会过期并导致两条腿各计一次。每次追加都会清扫**所有**工作区路径上的过期令牌，避免空闲工作区的 prompt 原文在 daemon 生命周期内被无限期驻留。
+  - `setWorkspaceInputHistoryPinned(workspaceCwd, rawEntry, pinned)`：更新已有条目的 `pinned`/`pinnedAt`（若置顶本地已知但尚未落盘的条目则创建 `{ count: 1, lastUsedAt: 0, pinned: true, pinnedAt: now }`，使其首次真实提交计为 `1`）；取消置顶把条目降级为普通历史，按 `lastUsedAt` 插回其新旧次序位置而非最新尾，并在该次裁剪中豁免它，使在 `100` 条普通上限处取消置顶淘汰的是**其他**最旧条目而不是刚取消置顶的这条；返回最新快照。
   - `deleteWorkspaceInputHistoryEntry(workspaceCwd, rawEntry)`：幂等移除匹配条目（无论是否置顶），文件不存在时不创建空文件，且保留在途的跨源回声令牌，使刚删除发送的迟到对向请求被吸收而不复活条目；返回最新快照。
 - **快照与 `ETag`**：
   - `WorkspaceInputHistorySnapshot` 保留 `{ kind, entries, revision }`，并对 `kind === 'prompt'` 附带 `items?: InputHistoryItem[]`。
@@ -131,10 +131,11 @@ export interface RankedInputHistoryMatch {
   - 保留 `${storageKey}` 为纯 `string[]`，完整兼容既有浏览器数据、测试及严格时间顺序的 `navigateUp`/`navigateDown` 回溯。
   - 在 `${storageKey}:meta` 中旁存 `Record<string, { count, lastUsedAt, pinned?, pinnedAt? }>`，随 `push`、`pushInputHistoryEntry`、`setPinned`、`remove` 与 `applyRemoteEntries` 同步维护。由于键就是 prompt 原文，这些映射使用 null 原型，确保名为 `__proto__` 的 prompt 保持为自有属性，而不会触发原型 setter 并在下次写入时被丢弃。
   - `applyRemoteEntries(..., remoteItems?)` 在收到 `remoteItems` 时合并权威服务端元数据（对仍在 pending 中的本地提交保留更高本地计数，并救回超出 100 条合并窗口的纯本地离线置顶项，同时绝不复活曾从 daemon 同步且已在远端删除的置顶项），并且在文本序列未变但元数据（`count`、`pinned`、`pinnedAt`）变化时同样返回 `true`，保证已打开的历史面板即时刷新。
+  - 取消置顶在本地镜像 daemon 的降级次序：按 `lastUsedAt` 把条目插回其新旧位置（并列时排在同样未盖时间戳的同伴之前，使从未盖戳的条目不会变成最新的 `ArrowUp` 召回项），并作为 `protectedText` 传入该次裁剪，使其在 `100` 条普通上限下不被淘汰。
   - 本地乐观执行 `setPinned` 与 `remove` 时递增 `mutationVersionRef`，防止在途的旧 `GET` 响应覆写刚完成的操作；远端 `PATCH`/`DELETE` 按点击顺序 FIFO 串行发出，写队列在途期间到达的 `prompt` `GET` 同步推迟到写队列排空后再执行，且 `PATCH`/`DELETE` 的瞬时网络错误经 `/health` 探测而不直接锁死会话操作；当 `PATCH`/`DELETE` 返回且期间无更新的本地变更时，用权威快照收敛并刷新 `ETag`。
 - **Composer 集成（`packages/web-shell/client/hooks/useComposerCore.ts`）**：
   - 在保留 `searchMatches: string[]` 的前提下，扩展 `SearchState` 增加 `searchItems: RankedInputHistoryMatch[]`、`canManageHistory: boolean`（`!shellMode`）、`toggleHistoryPin` 与 `deleteHistoryEntry`。
-  - 在 `handleSearchKeyDown` 中补充 `ArrowUp`/`ArrowDown` 循环上下选择，与现有 `Ctrl+R`、`Tab`、`Enter`、`Escape` 共存。
+  - 在 `handleSearchKeyDown` 中补充 `ArrowUp`/`ArrowDown` 循环上下选择，与现有 `Ctrl+R`、`Tab`、`Enter`、`Escape` 共存；并在非 shell 模式下补充 `Alt+P`（切换当前行置顶）与 `Alt+Delete`（删除当前行）。置顶快捷键按 `event.code === 'KeyP'` 判定，使 Option+P 上报组合字符（macOS 美式布局的 `π`）时仍能触发；`Alt+Backspace` 有意留给搜索输入框的「向前删除一个词」手势。
 - **独立历史面板组件（`packages/web-shell/client/components/composer/HistorySearchPanel.tsx`）**：
   - 从 `ChatEditor.tsx` 拆出独立组件，使 `ChatEditor.tsx` 保持在行数棘轮之下。
   - 空查询且存在置顶或常用条目时展示分区标题（**置顶**、**常用**、**最近**）；若仅有普通最近条目则不展示多余标题。
