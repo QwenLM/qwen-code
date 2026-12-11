@@ -485,6 +485,8 @@ export async function runHostedHarnessTextTurn(input: {
   userPrompt?: boolean;
   publicChildModelRoute?: PublicChildModelRoute;
   agentInstructions?: string;
+  /** The user instructions the Session pinned; they precede the Workspace's. */
+  userInstructions?: string;
   extensionInstructions?: string;
   skills?: HostedSkillCatalog;
   textDeltas?: HostedHarnessTextDeltas;
@@ -604,6 +606,9 @@ async function runPreparedHostedHarnessTextTurn(
       input.skills?.instructions(),
       input.toolTurn?.planModeInstructions?.(),
       todoContext,
+      input.userInstructions
+        ? `# User instructions\n\n${input.userInstructions}`
+        : undefined,
       context,
     ]
       .filter(Boolean)
@@ -1358,6 +1363,13 @@ async function runPreparedHostedHarnessTextTurn(
                   name: 'Agent instructions',
                   text: input.agentInstructions
                     ? `# Agent instructions\n\n${input.agentInstructions}`
+                    : undefined,
+                },
+                {
+                  category: 'instructionFiles',
+                  name: 'User instructions',
+                  text: input.userInstructions
+                    ? `# User instructions\n\n${input.userInstructions}`
                     : undefined,
                 },
                 {

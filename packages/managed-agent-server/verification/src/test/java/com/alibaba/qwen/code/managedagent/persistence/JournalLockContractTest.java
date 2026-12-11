@@ -145,6 +145,7 @@ class JournalLockContractTest {
         assertThat(statements.getFirst()).contains(" from ma_session ").endsWith(" for update");
         assertThat(statements).filteredOn(sql -> sql.matches(".*\\b(from|into|update) ma_session .*")).hasSize(1);
         assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session_head ")).hasSize(1);
+        assertThat(statements).filteredOn(sql -> sql.contains("unix_timestamp") && !sql.contains("ma_operation")).isEmpty();
     }
 
     @Test
@@ -194,6 +195,7 @@ class JournalLockContractTest {
         assertThat(statements.getFirst()).contains(" from ma_session ").endsWith(" for update");
         assertThat(statements).filteredOn(sql -> sql.matches(".*\\b(from|into|update) ma_session .*")).hasSize(1);
         assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session_head ")).hasSize(1);
+        assertThat(statements).filteredOn(sql -> sql.contains("unix_timestamp") && !sql.contains("ma_operation")).isEmpty();
     }
 
     @Test
