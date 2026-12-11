@@ -460,7 +460,6 @@ import {
   inactiveExtensionSkillRefs,
   isInactiveExtensionSkill,
 } from '../extension-skills.js';
-
 import { RequestError } from '@agentclientprotocol/sdk';
 import {
   AcpModSession,
@@ -5124,9 +5123,8 @@ export class Session implements SessionContext {
       holds.push({ category: 'session', id: 'loop-wakeup' });
     }
     if (includeScheduledTasks && cronEnabled) {
-      // Conditional close additionally retains active/queued scheduled work.
-      // Archive/unarchive pauses and restores durable registrations, so
-      // those alone must not block archiving an idle session.
+      // Conditional close also retains active/queued scheduled work. Durable
+      // registrations are paused/restored by archive/unarchive, not blockers.
       const hasScheduledWork =
         this.cronQueue.length > 0 ||
         this.pendingCronChildren > 0 ||
