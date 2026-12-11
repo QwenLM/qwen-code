@@ -223,9 +223,9 @@ import {
   resolveVoiceWorkspaceTarget,
   setVoiceModelSetting,
   supportsVoiceModelSettings,
-  unsetTargetedModelSetting,
   type VoiceStatusRevision,
 } from './voice/voice-workspace-target';
+import { useVoiceModelSettingReset } from './voice/use-voice-model-setting-reset';
 import { useVoiceWorkspaceSettings } from './voice/use-voice-workspace-settings';
 import {
   useSessionCatalogController,
@@ -17022,50 +17022,18 @@ export function App({
       workspace.client,
     ],
   );
-  const bumpVoiceRevision = useCallback(
-    (target: typeof mainVoiceTarget, scope: 'workspace' | 'user') => {
-      if (!target) return;
-      if (scope === 'user') {
-        setVoiceUserRevision((revision) => revision + 1);
-        return;
-      }
-      setVoiceWorkspaceRevisions((revisions) => ({
-        ...revisions,
-        [target.workspaceKey]: (revisions[target.workspaceKey] ?? 0) + 1,
-      }));
-    },
-    [],
-  );
-  const unsetModelSetting = useCallback(
-    (
-      scope: 'workspace' | 'user',
-      key:
-        | 'visionModel'
-        | 'visionBridgeTimeoutMs'
-        | 'imageModel'
-        | 'voiceModel',
-    ) =>
-      unsetTargetedModelSetting({
-        client: workspace.client,
-        target: mainVoiceTarget,
-        features: workspace.capabilities?.features ?? [],
-        sessionIsStandalone,
-        scope,
-        key,
-        unsetWorkspaceSetting,
-        bumpVoiceRevision,
-        unavailableMessage: t('session.workspaceActionUnavailable'),
-      }),
-    [
-      bumpVoiceRevision,
-      mainVoiceTarget,
+  const { bumpVoiceRevision, unsetValue: unsetTargetedSettingValue } =
+    useVoiceModelSettingReset({
+      client: workspace.client,
+      target: mainVoiceTarget,
+      features: workspace.capabilities?.features ?? [],
       sessionIsStandalone,
-      t,
       unsetWorkspaceSetting,
-      workspace.capabilities?.features,
-      workspace.client,
-    ],
-  );
+      setVoiceUserRevision,
+      setVoiceWorkspaceRevisions,
+      isVisionBridgeSetting,
+      unavailableMessage: t('session.workspaceActionUnavailable'),
+    });
   const targetedWorkspaceSettingsState = {
     ...workspaceSettingsState,
     settings: targetedWorkspaceSettings,
@@ -17074,10 +17042,7 @@ export function App({
       isVisionBridgeSetting(key) || key === 'imageModel'
         ? writeModelSetting(scope, key, value)
         : setWorkspaceSetting(scope, key, value),
-    unsetValue: (scope: 'workspace' | 'user', key: string) =>
-      isVisionBridgeSetting(key) || key === 'imageModel' || key === 'voiceModel'
-        ? unsetModelSetting(scope, key)
-        : unsetWorkspaceSetting(scope, key),
+    unsetValue: unsetTargetedSettingValue,
     liveSetup: liveSidebarEnabled ? undefined : liveSetup,
   };
   const themeSetting = workspaceSettings.find(
