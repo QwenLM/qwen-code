@@ -2746,6 +2746,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.showAllSessions': '展開顯示',
   'sidebar.showMoreSessions': (v) => `再顯示 ${v?.['count'] ?? 0} 個`,
   'sidebar.subSessions': (v) => `${v?.['count'] ?? 0} 個子會話`,
+  'sidebar.parentSession': '父會話',
+  'sidebar.parentSessionNamed': (v) => `父會話：${v?.['name'] ?? ''}`,
+  'sidebar.subSessionStatusError': '發生錯誤',
   'sidebar.collapseProject': '收起工作區',
   'sidebar.expandProject': '展開工作區',
   'sidebar.search': '搜尋會話',
@@ -4468,6 +4471,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'status.mode': '審批模式',
   'chat.scrollToBottom': '回到底部',
   'chatHeader.toggleEnvironment': '切換環境資訊',
+  'chatHeader.backToParentSession': (v) => `返回父會話：${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': '切換右側擴充區',
   'chatHeader.openScheduledTasks': (v) => `定時任務（${v?.count ?? 0}）`,
   'chatHeader.scheduledTasksPaused': (v) =>
