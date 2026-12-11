@@ -5,6 +5,10 @@ import {
   replayCompleteEvent,
 } from './utils/mockDaemon';
 
+// The 390px case walks geometry, multiselect and the badge-opened sheet in one
+// session; measured at ~40s of work, which sits on the 60s default under load.
+test.setTimeout(120_000);
+
 const WORKSPACE_CWD = '/tmp/mobile-sidebar-readability/qwen-code';
 const NOW = '2026-12-11T08:00:00.000Z';
 
@@ -355,4 +359,54 @@ test('iPhone SE (320px) mobile sidebar keeps readable ellipsis titles and zero h
     { width: 320, height: 568 },
     115,
   );
+});
+
+test('a 430px drawer stays wide because the column clears the 280px threshold @smoke', async ({
+  browser,
+  browserName,
+}, testInfo) => {
+  // The drawer clamps to clamp(min(276px, 100%), 85%, 420px): 85% of 430 is
+  // 365.5, so the session column is 285.5px and must NOT be flagged narrow.
+  // A model that capped the drawer at 340px reported 260px and hid the branch
+  // glyph on these larger phones.
+  const baseURL = String(testInfo.project.use.baseURL);
+  const baseDevice =
+    browserName === 'webkit' ? devices['iPhone 13'] : devices['Pixel 7'];
+  const context = await browser.newContext({
+    ...baseDevice,
+    viewport: { width: 430, height: 932 },
+    reducedMotion: 'reduce',
+    baseURL,
+  });
+  const page = await context.newPage();
+  try {
+    const scenario = createReadabilityScenario();
+    const daemon = await installMockDaemon(page, scenario, { baseURL });
+    await page.goto(`/session/${scenario.sessionId}?lang=en`);
+    await daemon.sse.waitForConnection(scenario.sessionId);
+    await daemon.sendEvent(
+      replayCompleteEvent({
+        sessionId: scenario.sessionId,
+        replayedCount: scenario.events.length,
+      }),
+    );
+    await page.getByRole('button', { name: 'Toggle menu', exact: true }).tap();
+    const aside = page.locator('aside[aria-label="Workspace sidebar"]');
+    await expect(aside).toBeVisible();
+    await expect(aside.locator('[class*="sessionRow"]').first()).toBeVisible();
+
+    const measured = await aside.evaluate((el) => {
+      const home = el.querySelector('[data-web-shell-home-column]');
+      return {
+        drawerWidth: el.getBoundingClientRect().width,
+        homeWidth: home ? home.getBoundingClientRect().width : null,
+      };
+    });
+    expect(measured.drawerWidth).toBeCloseTo(365.5, 1);
+    expect(measured.homeWidth).toBeCloseTo(309.5, 1);
+    await expect(aside).not.toHaveAttribute('data-narrow');
+    await expect(aside).not.toHaveAttribute('data-ultra-narrow');
+  } finally {
+    await context.close();
+  }
 });

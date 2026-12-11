@@ -1,10 +1,14 @@
 export const SIDEBAR_NARROW_COLUMN_WIDTH = 280;
 export const SIDEBAR_ULTRA_NARROW_HOST_WIDTH = 280;
 
-const MOBILE_DRAWER_WIDTH_RATIO = 0.85;
-const MOBILE_DRAWER_EDGE_INSET = 48;
-const MOBILE_DRAWER_MAX_WIDTH = 340;
-const MOBILE_RAIL_COLUMN_HORIZONTAL_PADDING = 24;
+/**
+ * Mirrors the `0.85` factor of `.sidebar.mobileOpen` under
+ * `@media (pointer: coarse)`. The base rule uses `0.7`, but the only consumer of
+ * `data-narrow` lives inside that coarse block, so the coarse factor decides it.
+ */
+export const MOBILE_DRAWER_WIDTH_RATIO = 0.85;
+/** `.railLayout .homeColumn` pads 12px on each inline side. */
+export const RAIL_COLUMN_HORIZONTAL_PADDING = 24;
 
 export interface EffectiveSidebarColumnOptions {
   containerWidth?: number;
@@ -12,13 +16,17 @@ export interface EffectiveSidebarColumnOptions {
   mobileOpen: boolean;
   railLayout: boolean;
   railWidth: number;
+  /** Resolved `--web-shell-sidebar-min-width`, including the rail when shown. */
+  drawerMinWidth: number;
+  /** Resolved `--web-shell-sidebar-max-width` (window-scaled, 420px floor). */
+  drawerMaxWidth: number;
 }
 
 /**
- * Computes the effective usable width of the sidebar's main session column
- * after accounting for the mobile drawer clamp (`min(85%, 100% - 48px, 340px)`),
- * the 56px navigation rail when `railLayout` is active, and the home column's
- * horizontal padding in the mobile drawer.
+ * Computes the effective usable width of the sidebar's main session column by
+ * mirroring the stylesheet's drawer clamp
+ * `clamp(min(--min-width, 100%), container * 0.85, --max-width)`, then
+ * subtracting the navigation rail and the home column's inline padding.
  */
 export function computeEffectiveSidebarColumnWidth({
   containerWidth,
@@ -26,6 +34,8 @@ export function computeEffectiveSidebarColumnWidth({
   mobileOpen,
   railLayout,
   railWidth,
+  drawerMinWidth,
+  drawerMaxWidth,
 }: EffectiveSidebarColumnOptions): number | undefined {
   const hostWidth = containerWidth ?? viewportWidth;
   if (
@@ -36,17 +46,16 @@ export function computeEffectiveSidebarColumnWidth({
     return undefined;
   }
   const drawerWidth = mobileOpen
-    ? Math.min(
-        hostWidth * MOBILE_DRAWER_WIDTH_RATIO,
-        Math.max(0, hostWidth - MOBILE_DRAWER_EDGE_INSET),
-        MOBILE_DRAWER_MAX_WIDTH,
+    ? Math.max(
+        Math.min(drawerMinWidth, hostWidth),
+        Math.min(hostWidth * MOBILE_DRAWER_WIDTH_RATIO, drawerMaxWidth),
       )
     : hostWidth;
   const columnWidth = railLayout
     ? Math.max(0, drawerWidth - railWidth)
     : drawerWidth;
   return mobileOpen && railLayout
-    ? Math.max(0, columnWidth - MOBILE_RAIL_COLUMN_HORIZONTAL_PADDING)
+    ? Math.max(0, columnWidth - RAIL_COLUMN_HORIZONTAL_PADDING)
     : columnWidth;
 }
 

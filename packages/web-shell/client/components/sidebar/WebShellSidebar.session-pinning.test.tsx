@@ -2146,6 +2146,13 @@ describe('WebShellSidebar PR badge rows', () => {
 
       const slot = metaSlotFor('Coarse actions');
       const row = slot.closest('[role="button"]');
+      // Touch mode moves the slot into the two-line row structure, so re-read it
+      // from the live row after each media flip instead of holding a node that
+      // React replaced.
+      const liveSlotWidth = () =>
+        row
+          ?.querySelector<HTMLElement>('[class*="sessionMetaSlot"]')
+          ?.style.getPropertyValue('--session-actions-width');
       expect(row?.querySelector('button[aria-label="Pin"]')).not.toBeNull();
       expect(slot.style.getPropertyValue('--session-actions-width')).toBe(
         '52px',
@@ -2153,9 +2160,7 @@ describe('WebShellSidebar PR badge rows', () => {
 
       await setCoarse(true);
       expect(row?.querySelector('button[aria-label="Pin"]')).toBeNull();
-      expect(slot.style.getPropertyValue('--session-actions-width')).toBe(
-        '36px',
-      );
+      expect(liveSlotWidth()).toBe('36px');
 
       // Fine pointers preserve an explicitly configured inline action again.
       await setCoarse(false);

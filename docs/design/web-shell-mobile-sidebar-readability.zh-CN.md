@@ -71,11 +71,16 @@ Web Shell 移动端侧栏抽屉存在 8 项影响可读性、视觉对齐与 iOS
 
 - 抽离纯函数模块
   `packages/web-shell/client/components/sidebar/mobile-sidebar-layout.ts`：
-  - `computeEffectiveSidebarColumnWidth()` 先按抽屉宽度约束
-    `min(85%, 100% - 48px, 340px)` 计算抽屉宽度，在启用 `railLayout` 时减去
-    `SIDEBAR_RAIL_WIDTH`（`56px`），移动端抽屉下再扣除主列水平内边距（`24px`）。
-  - 当有效主列净宽 `<= 280px` 时激活 `isNarrowSidebar`（覆盖 `320px`、`390px` 与
-    `430px` 手机，桌面 `300px+` 主列不受影响）。
+  - `computeEffectiveSidebarColumnWidth()` 忠实镜像样式表自身的抽屉约束
+    `clamp(min(--web-shell-sidebar-min-width, 100%), container * 0.85,
+--web-shell-sidebar-max-width)`——`0.85` 取自 `@media (pointer: coarse)`
+    覆盖档，也正是 `data-narrow` 唯一消费者所在的媒体块。调用方传入已解析的两个
+    自定义属性（`SIDEBAR_MIN_WIDTH` 加导航栏宽，以及 `getSidebarMaxWidth()`），
+    因此 helper 不为抽屉边界引入第二套真值源；随后在启用 `railLayout` 时减去
+    `SIDEBAR_RAIL_WIDTH`（`56px`），并扣除主列水平内边距（每侧 `12px`，共 `24px`）。
+  - 当有效主列净宽 `<= 280px` 时激活 `isNarrowSidebar`：iPhone SE `320px`（抽屉被
+    下限抬到 `276px`，主列 `196px`）与 iPhone 13 `390px`（抽屉 `331.5px`，主列
+    `251.5px`）命中，而 `430px` 手机为 `285.5px` 保持宽列，桌面主列同样不受影响。
   - 保留独立的 `isUltraNarrowHost`（宿主宽度 `<= 280px`，对应 `data-ultra-narrow`）
     以兼容既有的 `200–280px` 极窄嵌入式宿主 `26px` 按钮契约，同时在 `320px+` 手机
     抽屉中保持 `36px × 36px` 舒适触控目标。

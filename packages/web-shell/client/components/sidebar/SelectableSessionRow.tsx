@@ -54,6 +54,8 @@ export function SelectableSessionRow({
     hasRunningBackgroundTasks,
     onRefresh,
   ]);
+  // Matches getSessionLabel(session) with no untitled label: selection rows
+  // never pass one, so the id prefix stays the fallback.
   const label = session.displayName?.trim() || session.sessionId.slice(0, 8);
   return (
     <button

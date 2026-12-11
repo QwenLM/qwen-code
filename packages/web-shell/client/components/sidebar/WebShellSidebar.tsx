@@ -1689,6 +1689,8 @@ export function WebShellSidebar({
     mobileOpen: Boolean(mobileOpen),
     railLayout,
     railWidth: SIDEBAR_RAIL_WIDTH,
+    drawerMinWidth: SIDEBAR_MIN_WIDTH + (railLayout ? SIDEBAR_RAIL_WIDTH : 0),
+    drawerMaxWidth: getSidebarMaxWidth(),
     narrowViewport,
   });
   useEffect(() => {
@@ -7404,10 +7406,12 @@ export function WebShellSidebar({
           }
         />
       );
+      // The background dot ignores completedUnread, so that combination still
+      // has a left carrier and must not also spin on the right.
       const leftShowsRunningStatus =
         liveStarting ||
-        (!completedUnread &&
-          (session.hasActivePrompt || sessionWorkActive || backgroundRunning));
+        backgroundRunning ||
+        (!completedUnread && (session.hasActivePrompt || sessionWorkActive));
       const isMobileTwoLineRow =
         useActionSheet &&
         hasMobileSecondaryMeta({

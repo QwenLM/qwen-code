@@ -783,6 +783,9 @@ test('A touch embedded host sizes dense rows by its own width @smoke', async ({
 test('Recent touch rows keep actions reachable and preserve pointer focus @smoke', async ({
   browser,
 }, testInfo) => {
+  // This spec walks every dense row through tap, sheet, Escape and re-open
+  // cycles; measured at ~120s locally, above the 60s default.
+  test.setTimeout(180_000);
   const baseURL = resolveBaseURL(testInfo);
   const context = await browser.newContext({
     ...devices['iPhone 13'],

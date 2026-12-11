@@ -88,13 +88,19 @@ Shell mobile sidebar drawer:
 
 - Extract pure layout helpers into
   `packages/web-shell/client/components/sidebar/mobile-sidebar-layout.ts`:
-  - `computeEffectiveSidebarColumnWidth()` computes the effective session column
-    width after mobile drawer clamping (`min(85%, 100% - 48px, 340px)`),
-    subtracting `SIDEBAR_RAIL_WIDTH` (`56px`) when `railLayout` is active and
-    rail column horizontal padding (`24px`) in mobile drawer mode.
+  - `computeEffectiveSidebarColumnWidth()` mirrors the stylesheet's own drawer
+    clamp `clamp(min(--web-shell-sidebar-min-width, 100%), container * 0.85,
+--web-shell-sidebar-max-width)` — the `0.85` factor is the
+    `@media (pointer: coarse)` override, which is where the sole `data-narrow`
+    consumer lives. The caller passes the already-resolved custom properties
+    (`SIDEBAR_MIN_WIDTH` plus the rail, and `getSidebarMaxWidth()`), so the
+    helper introduces no second source of truth for the drawer bounds. It then
+    subtracts `SIDEBAR_RAIL_WIDTH` (`56px`) when `railLayout` is active and the
+    home column's inline padding (`12px` per side, `24px` total).
   - `isNarrowSidebar` activates whenever the effective column width is
-    `<= 280px` (covering iPhone SE `320px`, iPhone 13 `390px`, and `430px`
-    phones with rail layout while keeping desktop `300px+` columns unaffected).
+    `<= 280px`: iPhone SE `320px` (drawer floored to `276px`, column `196px`) and
+    iPhone 13 `390px` (drawer `331.5px`, column `251.5px`) qualify, while a
+    `430px` phone lands at `285.5px` and stays wide, as do desktop columns.
   - Keep a distinct `isUltraNarrowHost` (`<= 280px` host container) flag for
     legacy `200–280px` embedded webview hosts that rely on `26px` compact action
     buttons (`data-ultra-narrow`), while preserving `36px × 36px` touch targets

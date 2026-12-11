@@ -1075,6 +1075,58 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     expect(startInNewSession).not.toHaveBeenCalled();
   });
 
+  it('keeps a single indicator when an unread row still runs background work', async () => {
+    setTouchMedia(true);
+    const session = {
+      sessionId: 'bg-unread',
+      workspaceCwd: '/tmp/project',
+      displayName: 'BG unread mobile',
+      hasRunningBackgroundTasks: true,
+    };
+    const props = {
+      mobileOpen: true,
+      layout: 'rail' as const,
+      containerWidth: 390,
+    };
+    const row = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>('[class*="sessionRow"]'),
+      ).find((r) => r.textContent?.includes('BG unread mobile'));
+
+    active.sessions = [{ ...session, hasActivePrompt: true }];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+    expect(
+      row()?.querySelector('[data-web-shell-session-running]'),
+    ).not.toBeNull();
+
+    // Control phase: with background work cleared, the running->idle promotion
+    // must actually mark the row unread, so the state below is real.
+    active.sessions = [
+      { ...session, hasActivePrompt: false, hasRunningBackgroundTasks: false },
+    ];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+    expect(
+      row()?.querySelector('[data-web-shell-session-completed-unread]'),
+    ).not.toBeNull();
+
+    // Unread + background work: the left background dot carries the state, so
+    // the right spinner must stay absent rather than duplicating it.
+    active.sessions = [{ ...session, hasActivePrompt: false }];
+    active.data = active.sessions;
+    renderSidebar(props);
+    await flushSidebar();
+    const bgRow = row();
+    expect(bgRow).toBeDefined();
+    expect(
+      bgRow!.querySelector('[data-web-shell-session-background-running]'),
+    ).not.toBeNull();
+    expect(bgRow!.querySelector('[class*="sessionLoading"]')).toBeNull();
+  });
+
   it('activates data-narrow on 390px/320px rail drawers with 36px actions, merges running indicators, and puts PR/worktree in a second line', async () => {
     setTouchMedia(true);
     active.sessions = [
