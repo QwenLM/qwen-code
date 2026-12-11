@@ -170,7 +170,8 @@ import {
 import {
   createDeferredChannelWebhookAuth,
   isChannelWebhookRequest,
-  type ChannelWebhookConfigRuntime,
+  loadChannelWebhookConfigRuntime,
+  type DeferredChannelWebhookAuthenticator,
 } from './deferred-channel-webhook-auth.js';
 import {
   applyDiskSpaceToIssues,
@@ -184,12 +185,14 @@ import {
   SERVE_CAPABILITY_REGISTRY,
 } from './capabilities.js';
 import { reclaimDetachedSessionsUnderMemoryPressure } from './daemon-memory-pressure.js';
-import { isNativeDirectoryPickerAvailable } from './native-directory-picker.js';
-import { isGitAvailable } from './git-availability.js';
 import {
-  isLocalPathOpenAvailable,
-  isLocalTerminalAvailable,
-} from './local-path-open.js';
+  getGitAvailability,
+  primeGitAvailability,
+} from './git-availability.js';
+import {
+  createHostCapabilitiesProbe,
+  type HostCapabilities,
+} from './host-capabilities.js';
 import {
   EXTERNAL_TOOL_GUARD_PROVIDER_ATTACHED_VALUE,
   EXTERNAL_TOOL_GUARD_REQUIRED_VALUE,
@@ -586,7 +589,7 @@ const DEFAULT_RUNTIME_STARTUP_TIMEOUT_MS = 120_000;
 // Let the first /health response flush before evaluating the runtime graph.
 const FAST_PATH_RUNTIME_START_AFTER_HEALTH_MS = 50;
 // Keep manual/non-probed starts moving; health probes cancel this fallback.
-const FAST_PATH_RUNTIME_START_FALLBACK_MS = 1_000;
+const FAST_PATH_RUNTIME_START_FALLBACK_MS = 500;
 // Cap parked pre-transport upgrades: the park is pre-auth, so without a cap
 // an unauthenticated peer could hold one connection slot per upgrade for the
 // whole boot window.
@@ -1989,25 +1992,6 @@ function loadSettingsRuntimeModules(): Promise<{
   return settingsRuntimePromise;
 }
 
-let channelWebhookConfigRuntimePromise:
-  | Promise<ChannelWebhookConfigRuntime>
-  | undefined;
-function loadChannelWebhookConfigRuntime(): Promise<ChannelWebhookConfigRuntime> {
-  channelWebhookConfigRuntimePromise ??= Promise.all([
-    import('../commands/channel/runtime.js'),
-    import('../commands/channel/config-utils.js'),
-  ])
-    .then(([channelRuntime, configUtils]) => ({
-      loadChannelsConfig: channelRuntime.loadChannelsConfig,
-      parseChannelWebhookConfig: configUtils.parseChannelWebhookConfig,
-    }))
-    .catch((err: unknown) => {
-      channelWebhookConfigRuntimePromise = undefined;
-      throw err;
-    });
-  return channelWebhookConfigRuntimePromise;
-}
-
 async function loadServeRuntimeModules() {
   const [
     serverModule,
@@ -2123,9 +2107,8 @@ function currentServeFeaturesForRunQwenServe(
   currentSessionSchedulingAvailable: boolean,
   workspaceGenerationOptionsAvailable: boolean,
   env: Readonly<Record<string, string | undefined>>,
-  nativeDirectoryPickerAvailable: boolean,
-  localPathOpenAvailable: boolean,
-  localTerminalOpenAvailable: boolean,
+  hostCapabilities: HostCapabilities,
+  gitWorkspaceCloneAvailable: boolean,
 ): string[] {
   return getAdvertisedServeFeatures(undefined, {
     requireAuth: opts.requireAuth === true,
@@ -2161,16 +2144,14 @@ function currentServeFeaturesForRunQwenServe(
     // Advertise the same host-conditional and WS feature flags as the runtime
     // path (serve-features.ts) so the bootstrap `/capabilities` window doesn't
     // briefly under-report them.
-    nativeDirectoryPickerAvailable,
+    ...hostCapabilities,
     workspaceRuntimeAvailable,
-    localPathOpenAvailable,
-    localTerminalOpenAvailable,
     // The production wiring below always registers these, so the bootstrap
     // envelope must not under-report them either — the runtime envelope
     // serves all five once the app is up.
     dynamicWorkspaceRegistrationAvailable: true,
     scratchWorkspaceRegistrationAvailable: true,
-    gitWorkspaceCloneAvailable: isGitAvailable(),
+    gitWorkspaceCloneAvailable,
     standaloneSessionsAvailable: true,
     sessionPrRefreshAvailable:
       opts.profile !== 'hosted-harness' && isSessionPrRefreshEnabledByEnv(env),
@@ -2195,9 +2176,8 @@ function createBootstrapCapabilities(input: {
   workspaceGenerationOptionsAvailable: boolean;
   permissionPolicy: PermissionPolicy | undefined;
   env: Readonly<Record<string, string | undefined>>;
-  nativeDirectoryPickerAvailable: boolean;
-  localPathOpenAvailable: boolean;
-  localTerminalOpenAvailable: boolean;
+  hostCapabilities: HostCapabilities;
+  gitWorkspaceCloneAvailable: boolean;
 }): CapabilitiesEnvelope {
   return {
     v: CAPABILITIES_SCHEMA_VERSION,
@@ -2214,9 +2194,8 @@ function createBootstrapCapabilities(input: {
       input.currentSessionSchedulingAvailable,
       input.workspaceGenerationOptionsAvailable,
       input.env,
-      input.nativeDirectoryPickerAvailable,
-      input.localPathOpenAvailable,
-      input.localTerminalOpenAvailable,
+      input.hostCapabilities,
+      input.gitWorkspaceCloneAvailable,
     ),
     modelServices: [],
     workspaceCwd: input.boundWorkspace,
@@ -2381,6 +2360,7 @@ function createBootstrapServeApp(input: {
   getChannelWorkerSnapshots: () => ChannelWorkerGroupSnapshot[];
   getChannelRestoreFailures: () => readonly ChannelRestoreFailure[];
   getDiskSpaceSnapshot?: () => DiskSpaceSnapshot;
+  hostCapabilities: HostCapabilities;
   onHealthServed?: () => void;
 }): Application {
   const {
@@ -2402,16 +2382,10 @@ function createBootstrapServeApp(input: {
     getChannelWorkerSnapshots,
     getChannelRestoreFailures,
     getDiskSpaceSnapshot,
+    hostCapabilities,
     onHealthServed,
   } = input;
   const app = express();
-  // The probe stats `/dev/console` (macOS) or scans `PATH` for `zenity`
-  // (Linux), and both bootstrap endpoints below rebuild their envelope per
-  // request, so evaluate it once here — the runtime path likewise probes once,
-  // at `createApp` time (server.ts).
-  const nativeDirectoryPickerAvailable = isNativeDirectoryPickerAvailable();
-  const localPathOpenAvailable = isLocalPathOpenAvailable();
-  const localTerminalOpenAvailable = isLocalTerminalAvailable();
 
   installSelfOriginStripMiddleware(app, getPort, opts.hostname);
   // Same admission order as the runtime app (createServeApp): Host gate, then
@@ -2477,6 +2451,11 @@ function createBootstrapServeApp(input: {
       res.status(503).json(runtimeStartupEnvelope(runtimeError));
       return;
     }
+    const [workspaceGenerationOptionsAvailable, gitWorkspaceCloneAvailable] =
+      await Promise.all([
+        getWorkspaceGenerationOptionsAvailable(),
+        getGitAvailability(),
+      ]);
     res.status(200).json(
       createBootstrapCapabilities({
         opts,
@@ -2486,13 +2465,11 @@ function createBootstrapServeApp(input: {
         sessionArtifactsPersistenceAvailable,
         workspaceRuntimeAvailable,
         currentSessionSchedulingAvailable,
-        workspaceGenerationOptionsAvailable:
-          await getWorkspaceGenerationOptionsAvailable(),
+        workspaceGenerationOptionsAvailable,
         permissionPolicy,
         env: process.env,
-        nativeDirectoryPickerAvailable,
-        localPathOpenAvailable,
-        localTerminalOpenAvailable,
+        hostCapabilities,
+        gitWorkspaceCloneAvailable,
       }),
     );
   });
@@ -2506,8 +2483,11 @@ function createBootstrapServeApp(input: {
       });
       return;
     }
-    const workspaceGenerationOptionsAvailable =
-      await getWorkspaceGenerationOptionsAvailable();
+    const [workspaceGenerationOptionsAvailable, gitWorkspaceCloneAvailable] =
+      await Promise.all([
+        getWorkspaceGenerationOptionsAvailable(),
+        getGitAvailability(),
+      ]);
     const runtimeError = getRuntimeError();
     // Same gate the runtime applies (see runQwenServeImpl): pinned journal
     // flags or a budget with no usable pool disable growth, so the
@@ -2666,9 +2646,8 @@ function createBootstrapServeApp(input: {
           currentSessionSchedulingAvailable,
           workspaceGenerationOptionsAvailable,
           process.env,
-          nativeDirectoryPickerAvailable,
-          localPathOpenAvailable,
-          localTerminalOpenAvailable,
+          hostCapabilities,
+          gitWorkspaceCloneAvailable,
         ),
       },
       runtime: {
@@ -2760,7 +2739,7 @@ function createDelegatingServeApp(
     startRuntime?: () => boolean;
     runtimeReady?: Promise<void>;
     authenticateDeferredRuntimeRequest?: RequestHandler;
-    authenticateDeferredChannelWebhookRequest?: RequestHandler;
+    authenticateDeferredChannelWebhookRequest?: DeferredChannelWebhookAuthenticator;
     isPreAuthRequest?: (req: Request) => boolean | Promise<boolean>;
   } = {},
 ): Application {
@@ -2781,22 +2760,25 @@ function createDelegatingServeApp(
           startedAt: new Date(),
           path: 'joined',
         };
-        const webhookRequest = isChannelWebhookRequest(req);
-        const authGate = webhookRequest
-          ? (options.authenticateDeferredChannelWebhookRequest ??
-            options.authenticateDeferredRuntimeRequest)
+        const webhookAuth = isChannelWebhookRequest(req)
+          ? options.authenticateDeferredChannelWebhookRequest
+          : undefined;
+        const authGate = webhookAuth
+          ? undefined
           : options.authenticateDeferredRuntimeRequest;
-        // A rejecting predicate must not 500 every deferred request —
-        // fail closed to the bearer gate instead.
         const preAuthExempted =
-          authGate !== undefined &&
+          (webhookAuth !== undefined || authGate !== undefined) &&
           (await Promise.resolve(options.isPreAuthRequest?.(req)).catch(
             () => false,
           )) === true;
-        if (authGate && !preAuthExempted) {
-          if (!runSynchronousRequestGate(authGate, req, res, next)) {
-            return;
+        let webhookPassed = false;
+        if (!preAuthExempted) {
+          if (webhookAuth) {
+            webhookPassed = await webhookAuth(req, res);
+            if (!webhookPassed) return;
           }
+          if (authGate && !runSynchronousRequestGate(authGate, req, res, next))
+            return;
         }
         setDeferredRuntimeRequestTiming(req, timing);
         if (options.startRuntime()) {
@@ -2805,10 +2787,11 @@ function createDelegatingServeApp(
         try {
           await options.runtimeReady;
         } catch {
-          if (preAuthExempted) {
+          if (preAuthExempted || webhookPassed) {
             // The bootstrap app serves the failure envelope only behind its
-            // bearer gate, which a pre-auth navigation cannot pass — answer
-            // here so the browser sees the startup failure, not a 401.
+            // bearer gate, which neither a pre-auth navigation nor a
+            // secret-authenticated webhook can pass — answer here so the
+            // caller sees the startup failure, not a 401.
             res.status(503).json(RUNTIME_STARTUP_FAILED_ENVELOPE);
             return;
           }
@@ -5083,6 +5066,8 @@ async function runQwenServeImpl(
     return { bootTrustSnapshot, trustedWorkspace };
   };
 
+  const getHostCapabilities = createHostCapabilitiesProbe();
+
   const buildRuntime = async (): Promise<{
     app: Application;
     bridge: AcpSessionBridge | undefined;
@@ -5094,6 +5079,7 @@ async function runQwenServeImpl(
       resolvedCliVersion,
       trustPolicy,
       workflowTrust,
+      gitWorkspaceCloneAvailable,
     ] = await Promise.all([
       loadServeRuntimeModules(),
       loadCoreRuntime(),
@@ -5101,6 +5087,7 @@ async function runQwenServeImpl(
       cliVersionPromise,
       import('../config/daemon-trust-policy.js'),
       import('./workflow-ancestor-trust.js'),
+      getGitAvailability(),
     ]);
     getWorkspaceRuntimeCoordinatorIfSupported =
       runtime.getWorkspaceRuntimeCoordinatorIfSupported;
@@ -8937,6 +8924,8 @@ async function runQwenServeImpl(
     };
 
     const app = runtime.createServeApp(opts, () => actualPort, {
+      ...getHostCapabilities(),
+      gitWorkspaceCloneAvailable,
       managedLocalWeb: deps.managedLocalWeb,
       restartForUpdate,
       maxChannelControlWorkspaces: MAX_CHANNEL_CONTROL_WORKSPACES,
@@ -9433,6 +9422,7 @@ async function runQwenServeImpl(
     getChannelWorkerSnapshots,
     getChannelRestoreFailures: () => channelRestoreFailures.list(),
     getDiskSpaceSnapshot: diskSpace.getSnapshot,
+    hostCapabilities: getHostCapabilities(),
     onHealthServed: deferRuntimeUntilFirstHealth
       ? () => startRuntimeAfterHealth?.()
       : undefined,
@@ -9440,7 +9430,7 @@ async function runQwenServeImpl(
   const deferredChannelWebhookAuth = deferRuntimeUntilFirstHealth
     ? createDeferredChannelWebhookAuth(
         resolveChannelWebhookConfigSource,
-        await loadChannelWebhookConfigRuntime(),
+        loadChannelWebhookConfigRuntime,
         daemonLog,
       )
     : undefined;
@@ -11413,8 +11403,10 @@ async function runQwenServeImpl(
           }
         }
       } else if (deferRuntimeUntilFirstHealth) {
+        void primeGitAvailability();
         scheduleRuntimeStartFallback();
       } else {
+        void primeGitAvailability();
         startRuntime();
       }
 
