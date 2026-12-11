@@ -1,8 +1,11 @@
-import { useEffect, type ReactNode } from 'react';
+import { useEffect, useMemo, type ReactNode } from 'react';
+import type { DaemonSettingDescriptor } from '@qwen-code/sdk/daemon';
 import { useSettings } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { SettingsMessageSettingsState } from '../components/messages/SettingsMessage';
 import type { UseLiveVoiceSetupResult } from '../live/useLiveVoiceSetup';
 import type { SecondarySettingsSnapshot } from './model-setting-target';
+
+const NO_SETTINGS: DaemonSettingDescriptor[] = [];
 
 export function SecondaryWorkspaceSettingsBridge({
   workspaceCwd,
@@ -24,9 +27,19 @@ export function SecondaryWorkspaceSettingsBridge({
       reloadRef.current = undefined;
     };
   }, [reloadRef, state.reload]);
+  // Key on the payload's own array, not on a value the hook derives per render:
+  // a fresh array (or a fresh status wrapper) while loading would republish the
+  // snapshot, re-render the host, and mint another one — an unbounded loop.
+  // Memoizing the snapshot also makes a republish idempotent, so a host that
+  // passes an inline callback cannot loop either.
+  const settings = state.status?.settings ?? NO_SETTINGS;
+  const snapshot = useMemo(
+    () => ({ workspaceCwd, settings }),
+    [settings, workspaceCwd],
+  );
   useEffect(() => {
-    onSettingsChange({ workspaceCwd, settings: state.settings });
-  }, [onSettingsChange, state.settings, workspaceCwd]);
+    onSettingsChange(snapshot);
+  }, [onSettingsChange, snapshot]);
   useEffect(
     () => () => {
       onSettingsChange(undefined);

@@ -2165,19 +2165,6 @@ describe('SettingsMessage P0 scope policy, bounds, rollback, concurrency, and er
         makeState([boolSetting(), ...restricted], vi.fn()),
       );
 
-      // Model and Tools only contain restricted rows, so both disappear on
-      // the Workspace tab instead of showing editable rows that 400.
-      const navText = () => container.querySelector('nav')?.textContent ?? '';
-      expect(navText()).not.toContain('Model');
-      expect(navText()).not.toContain('Tools');
-      expect(
-        container.querySelector('input[name="serve.maxSessions"]'),
-      ).toBeNull();
-
-      clickUserTab(container);
-      expect(navText()).toContain('Model');
-      expect(navText()).toContain('Tools');
-
       const clickCategory = (label: string) => {
         const btn = Array.from(
           container.querySelectorAll<HTMLButtonElement>('nav button'),
@@ -2185,6 +2172,24 @@ describe('SettingsMessage P0 scope policy, bounds, rollback, concurrency, and er
         if (!btn) throw new Error(`category ${label} not found`);
         act(() => btn.click());
       };
+
+      // Model and Tools only contain restricted rows, so both disappear on
+      // the Workspace tab instead of showing editable rows that 400.
+      const navText = () => container.querySelector('nav')?.textContent ?? '';
+      expect(navText()).not.toContain('Model');
+      expect(navText()).not.toContain('Tools');
+      // Daemon keeps its built-in local-control row, so the restricted numeric
+      // row must not add to its badge — and must not render when selected.
+      expect(navText()).toContain('Daemon1');
+      clickCategory('Daemon');
+      expect(
+        container.querySelector('input[name="serve.maxSessions"]'),
+      ).toBeNull();
+
+      clickUserTab(container);
+      expect(navText()).toContain('Model');
+      expect(navText()).toContain('Tools');
+      expect(navText()).toContain('Daemon2');
 
       clickCategory('Model');
       expect(
@@ -2267,6 +2272,96 @@ describe('SettingsMessage P0 scope policy, bounds, rollback, concurrency, and er
     expect(container.textContent).not.toContain(
       'Workspace can only tighten the user setting, not loosen it.',
     );
+  });
+
+  it.each([
+    ['tools.workflowNameOnly', 'Named Workflows Only', 'Tools'],
+    ['agents.crossSessionMessaging', 'Cross-Session Messaging', 'Agents'],
+    ['agents.crossSessionInbound', 'Cross-Session Inbound', 'Agents'],
+  ])(
+    'shows the tighten-only hint for %s from the legacy fallback when the daemon omits scopePolicy',
+    (key, label, category) => {
+      const legacyTightenOnly: DaemonSettingDescriptor = {
+        key,
+        type: 'boolean',
+        label,
+        category,
+        requiresRestart: false,
+        default: false,
+        values: { effective: false },
+      };
+      const container = renderPanel(makeState([legacyTightenOnly], vi.fn()), {
+        initialCategory: category,
+      });
+      expect(container.textContent).toContain(
+        'Workspace can only tighten the user setting, not loosen it.',
+      );
+
+      clickUserTab(container);
+      expect(container.textContent).not.toContain(
+        'Workspace can only tighten the user setting, not loosen it.',
+      );
+    },
+  );
+
+  it('drops the draft and the inline error on Escape without committing', async () => {
+    const setValue = vi.fn(
+      async (scope: 'workspace' | 'user', key: string, value: unknown) =>
+        ({
+          key,
+          scope,
+          value,
+          requiresRestart: false,
+        }) as DaemonSettingUpdateResult,
+    );
+    const bounded: DaemonSettingDescriptor = {
+      ...integerSetting(),
+      minimum: 1,
+      maximum: 100,
+      values: { effective: 10, workspace: 10 },
+    };
+    const container = renderPanel(makeState([bounded], setValue), {
+      initialCategory: 'Tools',
+    });
+    const input = container.querySelector<HTMLInputElement>(
+      'input[name="tools.webSearch.maxPerSession"]',
+    )!;
+    const field = input.closest('[data-slot="field"]')!;
+
+    // Produce a real inline range error first.
+    setInputValueAndBlur(input, '500');
+    expect(setValue).not.toHaveBeenCalled();
+    expect(field.querySelector('[role="alert"]')?.textContent).toBe(
+      'Value must be between 1 and 100.',
+    );
+
+    // Type a new draft, then Escape: draft resets, error clears, no write.
+    // The input must really hold focus, or `.blur()` emits no focusout and the
+    // skip-blur guard would never be exercised.
+    act(() => {
+      input.focus();
+    });
+    expect(document.activeElement).toBe(input);
+    act(() => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, '55');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    expect(input.value).toBe('55');
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(input.value).toBe('10');
+    expect(field.querySelector('[role="alert"]')).toBeNull();
+    expect(setValue).not.toHaveBeenCalled();
   });
 
   it('enforces numeric min/max and integer validation locally without calling setValue', async () => {

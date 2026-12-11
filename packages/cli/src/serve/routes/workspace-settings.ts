@@ -8,7 +8,11 @@ import type { Application, Request, Response } from 'express';
 import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
 import { ModelsConfig } from '@qwen-code/qwen-code-core/models/modelsConfig.js';
 import { resolveModelId } from '@qwen-code/qwen-code-core/utils/modelId.js';
-import { loadSettings, SettingScope } from '../../config/settings.js';
+import {
+  loadSettings,
+  SettingScope,
+  workspaceTightenOnlyVerdict,
+} from '../../config/settings.js';
 import {
   redactMcpServersSetting,
   restoreRedactedMcpServersSetting,
@@ -208,6 +212,46 @@ function rejectWorkspaceRestrictedWrite(
     return true;
   }
   return false;
+}
+
+/**
+ * Refuse a workspace-scope tighten-only write the merge would strip anyway.
+ *
+ * The descriptor advertises `tighten-only`, so accepting a value the strip
+ * drops persists a committable dead key and answers 200 while GET serves
+ * `workspace: false` beside `effective: true` — the control paints the lock as
+ * off directly above the tighten-only hint while it stays on. Shares the
+ * merge's own verdict, so the guard and the strip cannot disagree.
+ *
+ * Returns true when the request was answered and the caller must stop.
+ */
+function rejectWorkspaceLooseningWrite(
+  res: Response,
+  scope: string,
+  key: string,
+  value: unknown,
+  workspaceCwd: string,
+): boolean {
+  if (scope !== 'workspace') return false;
+  if (!WORKSPACE_TIGHTEN_ONLY_KEYS.has(key)) return false;
+  const loaded = loadSettings(workspaceCwd, { skipLoadEnvironment: true });
+  const verdict = workspaceTightenOnlyVerdict(key, value, {
+    system: loaded.system.settings,
+    systemDefaults: loaded.systemDefaults.settings,
+    user: loaded.user.settings,
+  });
+  if (!verdict || verdict.kept) return false;
+  const reason =
+    verdict.reason === 'system-sets'
+      ? 'System scope settings also set it'
+      : verdict.reason === 'looser'
+        ? `it would loosen the ${verdict.against} value`
+        : 'it would not make the setting stricter';
+  res.status(400).json({
+    error: `Setting "${key}" is tighten-only at workspace scope: ${reason}. A workspace may only make this setting stricter.`,
+    code: 'workspace_tighten_only_setting',
+  });
+  return true;
 }
 
 /** Keys the daemon may serve to Web Shell clients; exported for tests. */
@@ -782,6 +826,9 @@ export function registerWorkspaceSettingsRoutes(
         return;
       }
 
+      if (rejectWorkspaceLooseningWrite(res, scope, key, value, boundWorkspace))
+        return;
+
       const clientId = parseAndValidateClientId(req, res);
       if (clientId === null) return;
 
@@ -1093,6 +1140,16 @@ export function registerWorkspaceQualifiedSettingsRoutes(
         });
         return;
       }
+      if (
+        rejectWorkspaceLooseningWrite(
+          res,
+          scope,
+          key,
+          value,
+          runtime.workspaceCwd,
+        )
+      )
+        return;
       const clientId = parseAndValidateWorkspaceClientId(
         req,
         res,

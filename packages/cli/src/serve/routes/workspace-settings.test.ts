@@ -2272,3 +2272,127 @@ describe('setting descriptor scopePolicy and numeric bounds', () => {
     });
   });
 });
+
+describe('tighten-only workspace writes', () => {
+  // The descriptor advertises `tighten-only`, so a write the merge strips must
+  // not answer 200: it would persist a committable dead key and GET would then
+  // serve `workspace: false` beside `effective: true`, painting the lock as off.
+  function seedScopes(scopes: {
+    user?: Record<string, unknown>;
+    system?: Record<string, unknown>;
+    systemDefaults?: Record<string, unknown>;
+    workspace?: Record<string, unknown>;
+  }) {
+    const user = scopes.user ?? {};
+    const workspace = scopes.workspace ?? {};
+    vi.mocked(loadSettings).mockReturnValue({
+      merged: { ...user, ...workspace },
+      user: { settings: user },
+      workspace: { settings: workspace },
+      system: { settings: scopes.system ?? {} },
+      systemDefaults: { settings: scopes.systemDefaults ?? {} },
+      forScope: vi.fn().mockReturnValue({ settings: {} }),
+    } as never);
+  }
+
+  it('rejects a loosening workspace write and persists nothing', async () => {
+    const { app, persistSetting } = makeApp();
+    seedScopes({ user: { tools: { workflowNameOnly: true } } });
+
+    const res = await request(app).post('/workspace/settings').send({
+      scope: 'workspace',
+      key: 'tools.workflowNameOnly',
+      value: false,
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: 'workspace_tighten_only_setting' });
+    expect(res.body.error).toContain('loosen the User value');
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('still accepts the tightening workspace write', async () => {
+    const { app, persistSetting } = makeApp();
+    seedScopes({});
+
+    const res = await request(app).post('/workspace/settings').send({
+      scope: 'workspace',
+      key: 'tools.workflowNameOnly',
+      value: true,
+    });
+
+    expect(res.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.Workspace,
+      'tools.workflowNameOnly',
+      true,
+    );
+  });
+
+  it('rejects a workspace write that only repeats the value already in force', async () => {
+    const { app, persistSetting } = makeApp();
+    seedScopes({ user: { tools: { workflowNameOnly: true } } });
+
+    const res = await request(app).post('/workspace/settings').send({
+      scope: 'workspace',
+      key: 'tools.workflowNameOnly',
+      value: true,
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: 'workspace_tighten_only_setting' });
+    expect(res.body.error).toContain('would not make the setting stricter');
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('rejects any workspace write when System scope sets the key', async () => {
+    const { app, persistSetting } = makeApp();
+    seedScopes({ system: { tools: { workflowNameOnly: false } } });
+
+    const res = await request(app).post('/workspace/settings').send({
+      scope: 'workspace',
+      key: 'tools.workflowNameOnly',
+      value: true,
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: 'workspace_tighten_only_setting' });
+    expect(res.body.error).toContain('System scope settings also set it');
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('leaves user scope untouched', async () => {
+    const { app, persistSetting } = makeApp();
+    seedScopes({ user: { tools: { workflowNameOnly: true } } });
+
+    const res = await request(app).post('/workspace/settings').send({
+      scope: 'user',
+      key: 'tools.workflowNameOnly',
+      value: false,
+    });
+
+    expect(res.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.User,
+      'tools.workflowNameOnly',
+      false,
+    );
+  });
+
+  it('rejects the loosening write on the qualified route too', async () => {
+    const { app, persistSetting } = makeQualifiedApp();
+    seedScopes({ user: { tools: { workflowNameOnly: true } } });
+
+    const res = await request(app).post('/workspaces/primary/settings').send({
+      scope: 'workspace',
+      key: 'tools.workflowNameOnly',
+      value: false,
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: 'workspace_tighten_only_setting' });
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
+});

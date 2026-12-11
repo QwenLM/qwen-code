@@ -647,6 +647,27 @@ function tightenOnlyVerdict(
 }
 
 /**
+ * The merge's verdict for a candidate workspace write of a tighten-only key,
+ * or `undefined` when the key is not tighten-only. Shares `tightenOnlyVerdict`
+ * with the merge so a write guard and the strip cannot disagree about a value.
+ */
+export function workspaceTightenOnlyVerdict(
+  key: string,
+  value: unknown,
+  scopes: { system: Settings; systemDefaults: Settings; user: Settings },
+): TightenOnlyVerdict | undefined {
+  const entry = WORKSPACE_TIGHTEN_ONLY_SETTINGS.find(
+    (candidate) => `${candidate.section}.${candidate.key}` === key,
+  );
+  if (!entry) return undefined;
+  return tightenOnlyVerdict(
+    entry,
+    { [entry.section]: { [entry.key]: value } } as Settings,
+    scopes,
+  );
+}
+
+/**
  * Drop the workspace's tighten-only values that would not make the
  * setting stricter than the operator scopes already have it.
  */

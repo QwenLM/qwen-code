@@ -16694,6 +16694,18 @@ export function App({
     autoLoad: providersEnabled,
     enabled: providersEnabled,
   });
+  // Model management adds/deletes in the session workspace, so it keeps the
+  // session catalog above; only the pickers follow the Settings selection.
+  const settingsCatalogEnabled =
+    providersEnabled && modelSettingWorkspaceCwd !== undefined;
+  const settingsCatalogProviders = useProviders({
+    autoLoad: settingsCatalogEnabled,
+    enabled: settingsCatalogEnabled,
+    workspaceCwd: modelSettingWorkspaceCwd,
+  });
+  const pickerProvidersState = modelSettingWorkspaceCwd
+    ? settingsCatalogProviders
+    : providersState;
   const modelConfigurations = useModelConfigurations(projectFeaturesAvailable);
   const reloadModelConfigurations = modelConfigurations.reload;
   const imageModelConfigurations = useImageModelConfigurations(
@@ -17011,28 +17023,56 @@ export function App({
         secondarySnapshot: secondarySettingsSnapshot,
         workspaceSettings,
         targetedWorkspaceSettings,
-        providers: providersState.providers,
+        providers: pickerProvidersState.providers,
         connectionModels: connection.models ?? [],
       }),
     [
       connection.models,
       modelSettingScope,
       modelSettingWorkspaceCwd,
-      providersState.providers,
+      pickerProvidersState.providers,
       secondarySettingsSnapshot,
       targetedWorkspaceSettings,
       workspaceSettings,
     ],
+  );
+  // Fast and Vision otherwise fall back to the session's ACP model list, which
+  // cannot offer a model only the selected workspace declares.
+  const settingsWorkspacePickerModels = useMemo<ModelDialogModel[]>(
+    () =>
+      modelSettingWorkspaceCwd
+        ? pickerProvidersState.providers.flatMap((provider) =>
+            provider.models
+              .filter(
+                (model) =>
+                  !model.isRuntime &&
+                  isVisibleComposerModel({ id: model.modelId }),
+              )
+              .map((model) => ({
+                id: model.modelId,
+                baseModelId: model.baseModelId,
+                label: model.name,
+                authType: provider.authType,
+                baseUrl: model.baseUrl,
+                envKey: model.envKey,
+                contextWindow: model.contextLimit,
+                modalities: model.modalities,
+              })),
+          )
+        : [],
+    [modelSettingWorkspaceCwd, pickerProvidersState.providers],
   );
   const roleModelsReady =
     !modelConfigurations.loading &&
     !modelConfigurations.error &&
     modelConfigurations.data !== undefined;
   const advisorModels: ModelDialogModel[] =
-    roleModelsReady && !providersState.loading && !providersState.error
+    roleModelsReady &&
+    !pickerProvidersState.loading &&
+    !pickerProvidersState.error
       ? [
           { id: '', label: t('model.useMain') },
-          ...providersState.providers.flatMap((provider) =>
+          ...pickerProvidersState.providers.flatMap((provider) =>
             provider.models.flatMap((model) => {
               if (
                 model.isRuntime ||
@@ -25525,6 +25565,12 @@ export function App({
   > = {
     voice: voiceModels,
     advisor: advisorModels,
+    ...(modelSettingWorkspaceCwd
+      ? {
+          fast: settingsWorkspacePickerModels,
+          vision: settingsWorkspacePickerModels,
+        }
+      : {}),
     image: [
       { id: '', label: t('model.disabled') },
       ...(!imageModelConfigurations.loading &&
@@ -27192,12 +27238,22 @@ export function App({
                 }
                 models={modelDialogModels[modelDialogMode]}
                 loading={
-                  modelDialogMode === 'advisor' && (providersState.loading || modelConfigurations.loading)
+                  modelDialogMode === 'advisor'
+                    ? pickerProvidersState.loading ||
+                      modelConfigurations.loading
+                    : modelSettingWorkspaceCwd !== undefined &&
+                      (modelDialogMode === 'fast' ||
+                        modelDialogMode === 'vision') &&
+                      pickerProvidersState.loading
                 }
                 error={
                   modelDialogMode === 'advisor'
-                    ? providersState.error ?? modelConfigurations.error
-                    : undefined
+                    ? (pickerProvidersState.error ?? modelConfigurations.error)
+                    : modelSettingWorkspaceCwd !== undefined &&
+                        (modelDialogMode === 'fast' ||
+                          modelDialogMode === 'vision')
+                      ? pickerProvidersState.error
+                      : undefined
                 }
                 filterModel={
                   modelDialogMode === 'main' ? mainModelFilter : undefined

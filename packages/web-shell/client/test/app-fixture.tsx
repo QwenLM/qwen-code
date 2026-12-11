@@ -1209,6 +1209,13 @@ const {
       latestProvidersHookOptions: undefined as
         | { autoLoad?: boolean; enabled?: boolean }
         | undefined,
+      latestScopedProvidersHookOptions: undefined as
+        | { autoLoad?: boolean; enabled?: boolean; workspaceCwd?: string }
+        | undefined,
+      providersByWorkspace: {} as Record<
+        string,
+        DaemonWorkspaceProviderStatus[]
+      >,
       workspaceEventSignals: {
         artifactsVersion: 0,
         sourcesVersion: 0,
@@ -1496,10 +1503,23 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => {
         error: testState.settingsError,
       };
     },
-    useProviders: (options?: { autoLoad?: boolean; enabled?: boolean }) => {
-      testState.latestProvidersHookOptions = options;
+    useProviders: (options?: {
+      autoLoad?: boolean;
+      enabled?: boolean;
+      workspaceCwd?: string;
+    }) => {
+      // The Settings pickers ask for another workspace's catalog; keep that
+      // call separate so the session-catalog assertions stay about the session.
+      if (options && 'workspaceCwd' in options) {
+        testState.latestScopedProvidersHookOptions = options;
+      } else {
+        testState.latestProvidersHookOptions = options;
+      }
       return {
-        providers: testState.providers,
+        providers: options?.workspaceCwd
+          ? (testState.providersByWorkspace[options.workspaceCwd] ??
+            testState.providers)
+          : testState.providers,
         current: undefined,
         loading: false,
         error: undefined,
@@ -4318,6 +4338,8 @@ beforeEach(() => {
   testState.settingsError = undefined;
   testState.latestSettingsHookOptions = undefined;
   testState.latestProvidersHookOptions = undefined;
+  testState.latestScopedProvidersHookOptions = undefined;
+  testState.providersByWorkspace = {};
   testState.latestSettingsState = null;
   testState.latestSettingsWorkspaceControl = null;
   testState.latestSettingsWorkspaceDirectoriesSection = null;

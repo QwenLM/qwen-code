@@ -2019,14 +2019,19 @@ describe('settings validation and scope-policy catalog parity', () => {
       [string, Record<string, string | number> | undefined]
     > = [
       ['settings.invalidInteger', undefined],
-      ['settings.numberOutOfRange', { min: 1, max: 10 }],
-      ['settings.numberTooSmall', { min: 0 }],
-      ['settings.numberTooLarge', { max: 100 }],
+      // Bounds whose digits are not already substrings of the surrounding
+      // copy, so a template that dropped its interpolation could not pass.
+      ['settings.numberOutOfRange', { min: 7, max: 42 }],
+      ['settings.numberTooSmall', { min: 7 }],
+      ['settings.numberTooLarge', { max: 42 }],
       ['settings.tightenOnlyHint', undefined],
     ];
     for (const [key, vars] of entries) {
       const en = getTranslator('en')(key, vars);
       expect(en).not.toBe(key);
+      // The source catalog must interpolate too, not only the translations.
+      if (vars?.min !== undefined) expect(en).toContain(String(vars.min));
+      if (vars?.max !== undefined) expect(en).toContain(String(vars.max));
       for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);

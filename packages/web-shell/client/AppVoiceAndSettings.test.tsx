@@ -3066,5 +3066,189 @@ describe('App session callbacks', () => {
     expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
     expect(secondarySettingsReload).toHaveBeenCalledTimes(1);
     expect(settingsReload).toHaveBeenCalledTimes(1);
+
+    // A workspace-scope fastModel pick for the primary target must refresh the
+    // primary settings too: the write went through the qualified client, so the
+    // legacy primary cache would otherwise stay stale.
+    const primarySetWorkspaceSetting = vi
+      .fn()
+      .mockResolvedValue({ requiresRestart: false });
+    const baseByCwd =
+      mockWorkspace.client.workspaceByCwd.getMockImplementation();
+    mockWorkspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
+      ...(baseByCwd ? baseByCwd(cwd) : {}),
+      setWorkspaceSetting:
+        cwd === '/work/primary'
+          ? primarySetWorkspaceSetting
+          : vi.fn().mockResolvedValue({ requiresRestart: false }),
+    }));
+    settingsSetValue.mockClear();
+    settingsReload.mockClear();
+    secondarySettingsReload.mockClear();
+    mockSessionActions.sendPrompt.mockClear();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-fast-model"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="model-select"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+
+    expect(primarySetWorkspaceSetting).toHaveBeenCalledWith(
+      'workspace',
+      'fastModel',
+      'fast-model-x',
+    );
+    expect(settingsSetValue).not.toHaveBeenCalled();
+    expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+    expect(settingsReload).toHaveBeenCalledTimes(1);
+    expect(secondarySettingsReload).toHaveBeenCalledTimes(1);
+  });
+
+  it('closes an open model sub-dialog without writing when the Settings workspace changes', async () => {
+    mockWorkspace.workspaceCwd = '/work/primary';
+    mockConnection.workspaceCwd = '/work/primary';
+    mockConnection.sessionContext = {
+      kind: 'workspace',
+      cwd: '/work/primary',
+    };
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/work/primary',
+      features: ['workspace_settings', 'workspace_qualified_rest_core'],
+      workspaces: [
+        { id: 'primary', cwd: '/work/primary', primary: true, trusted: true },
+        {
+          id: 'secondary',
+          cwd: '/work/secondary',
+          primary: false,
+          trusted: true,
+        },
+        { id: 'third', cwd: '/work/third', primary: false, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+
+    const workspaceSelect = () =>
+      testState.latestSettingsWorkspaceControl as React.ReactElement<{
+        value: string;
+        onValueChange: (cwd: string) => void;
+      }>;
+    act(() => workspaceSelect().props.onValueChange('/work/secondary'));
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-fast-model"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-testid="model-select"]'),
+    ).not.toBeNull();
+
+    const secondarySetWorkspaceSetting = vi
+      .fn()
+      .mockResolvedValue({ requiresRestart: false });
+    const baseByCwd =
+      mockWorkspace.client.workspaceByCwd.getMockImplementation();
+    mockWorkspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
+      ...(baseByCwd ? baseByCwd(cwd) : {}),
+      setWorkspaceSetting: secondarySetWorkspaceSetting,
+    }));
+    settingsSetValue.mockClear();
+
+    // Switching the Settings workspace while the picker is open must close it:
+    // the pending selection belongs to the workspace it was opened for.
+    act(() => workspaceSelect().props.onValueChange('/work/third'));
+    await flush();
+
+    expect(container.querySelector('[data-testid="model-select"]')).toBeNull();
+    expect(secondarySetWorkspaceSetting).not.toHaveBeenCalled();
+    expect(settingsSetValue).not.toHaveBeenCalled();
+  });
+
+  it('offers a model only the selected Settings workspace declares', async () => {
+    mockWorkspace.workspaceCwd = '/work/primary';
+    mockConnection.workspaceCwd = '/work/primary';
+    mockConnection.sessionContext = {
+      kind: 'workspace',
+      cwd: '/work/primary',
+    };
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/work/primary',
+      features: ['workspace_settings', 'workspace_qualified_rest_core'],
+      workspaces: [
+        { id: 'primary', cwd: '/work/primary', primary: true, trusted: true },
+        {
+          id: 'secondary',
+          cwd: '/work/secondary',
+          primary: false,
+          trusted: true,
+        },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    testState.providers = [
+      {
+        kind: 'model_provider',
+        authType: 'openai',
+        current: true,
+        models: [{ modelId: 'primary-only(openai)', name: 'Primary Only' }],
+      } as unknown as (typeof testState.providers)[number],
+    ];
+    testState.providersByWorkspace['/work/secondary'] = [
+      {
+        kind: 'model_provider',
+        authType: 'openai',
+        current: true,
+        models: [{ modelId: 'secondary-only(openai)', name: 'Secondary Only' }],
+      } as unknown as (typeof testState.providers)[number],
+    ];
+
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+
+    const workspaceSelect =
+      testState.latestSettingsWorkspaceControl as React.ReactElement<{
+        value: string;
+        onValueChange: (cwd: string) => void;
+      }>;
+    act(() => workspaceSelect.props.onValueChange('/work/secondary'));
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="open-fast-model"]')
+        ?.click();
+      await Promise.resolve();
+    });
+
+    expect(testState.latestScopedProvidersHookOptions?.workspaceCwd).toBe(
+      '/work/secondary',
+    );
+    const picker = container.querySelector<HTMLButtonElement>(
+      '[data-testid="model-select"]',
+    );
+    const offered = (
+      JSON.parse(picker?.getAttribute('data-models') ?? '[]') as Array<{
+        id: string;
+      }>
+    ).map((model) => model.id);
+    expect(offered).toContain('secondary-only(openai)');
+    expect(offered).not.toContain('primary-only(openai)');
   });
 });

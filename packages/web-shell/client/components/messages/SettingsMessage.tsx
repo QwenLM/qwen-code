@@ -784,7 +784,7 @@ function SettingInput({
       name={name}
       min={type !== 'text' ? minimum : undefined}
       max={type !== 'text' ? maximum : undefined}
-      step={type === 'integer' ? 1 : undefined}
+      step={type === 'integer' ? 1 : type === 'number' ? 'any' : undefined}
       autoComplete="off"
       aria-label={label}
       aria-invalid={invalid || undefined}
