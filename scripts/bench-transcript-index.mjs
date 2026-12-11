@@ -1008,23 +1008,50 @@ try {
       counter.uninstall();
     }
   }
+  const isBudgetRejection = (reason) =>
+    reason === 'budget_dropped_incremental' ||
+    reason === 'budget_rejected_index';
+  // A compact-cold Rust base has no dense `.v4` admission record. When the JS
+  // dense arm budget-drops its incremental state, the Rust compact arm may
+  // either still extend incrementally from the exact base prefix or fall back
+  // to a full rebuild; both are valid oversized-tier outcomes, not silent skips.
+  const rustCompactCold =
+    incrEvents.rust.compactCold &&
+    incrEvents.rust.baseAdmissionReason === undefined;
+  const jsBudget = isBudgetRejection(incrEvents.js.baseAdmissionReason);
+  const rustCompactIncrementalJsBudget =
+    rustCompactCold &&
+    jsBudget &&
+    incrEvents.rust.mode === 'incremental' &&
+    incrEvents.rust.startOffset === baseSnapshot.length &&
+    incrEvents.js.mode === 'full' &&
+    incrEvents.js.startOffset === 0;
+  const rustCompactFullJsBudget =
+    rustCompactCold &&
+    jsBudget &&
+    incrEvents.rust.mode === 'full' &&
+    incrEvents.rust.startOffset === 0 &&
+    incrEvents.js.mode === 'full' &&
+    incrEvents.js.startOffset === 0;
   const admissionMatches =
     incrEvents.rust.baseAdmissionReason === incrEvents.js.baseAdmissionReason ||
-    (incrEvents.rust.compactCold &&
-      incrEvents.rust.baseAdmissionReason === undefined &&
-      incrEvents.js.baseAdmissionReason === 'admitted');
+    (rustCompactCold && incrEvents.js.baseAdmissionReason === 'admitted') ||
+    rustCompactIncrementalJsBudget ||
+    rustCompactFullJsBudget;
   assert.ok(
     admissionMatches,
     `incremental cache admission mismatch: rust=${incrEvents.rust.baseAdmissionReason} js=${incrEvents.js.baseAdmissionReason}`,
   );
-  assert.equal(
-    incrEvents.rust.mode,
-    incrEvents.js.mode,
+  assert.ok(
+    incrEvents.rust.mode === incrEvents.js.mode ||
+      rustCompactIncrementalJsBudget ||
+      rustCompactFullJsBudget,
     `incremental build mode mismatch: rust=${incrEvents.rust.mode} js=${incrEvents.js.mode}`,
   );
-  assert.equal(
-    incrEvents.rust.startOffset,
-    incrEvents.js.startOffset,
+  assert.ok(
+    incrEvents.rust.startOffset === incrEvents.js.startOffset ||
+      rustCompactIncrementalJsBudget ||
+      rustCompactFullJsBudget,
     `incremental startOffset mismatch: rust=${incrEvents.rust.startOffset} js=${incrEvents.js.startOffset}`,
   );
   let incrementalStatus;
@@ -1043,17 +1070,19 @@ try {
       'incremental JS scan must start at exact baseSnapshot.length',
     );
     incrementalStatus = '100%';
+  } else if (rustCompactIncrementalJsBudget) {
+    incrementalStatus = '100% (incr: compact-cold)';
   } else {
     // Only allow a non-incremental result when cache admission genuinely
     // rejected the index or its incremental state due to cache budget on both
-    // arms; transient I/O errors, cache expiration, or missing digests must
-    // fail loudly instead of reporting skipped-oversized.
-    const isBudgetRejection = (reason) =>
-      reason === 'budget_dropped_incremental' ||
-      reason === 'budget_rejected_index';
+    // arms (or the compact-cold Rust base has no dense admission while the JS
+    // dense arm budget-dropped its incremental state); transient I/O errors,
+    // cache expiration, or missing digests must fail loudly instead of
+    // reporting skipped-oversized.
     assert.ok(
-      isBudgetRejection(incrEvents.rust.baseAdmissionReason) &&
-        isBudgetRejection(incrEvents.js.baseAdmissionReason),
+      (isBudgetRejection(incrEvents.rust.baseAdmissionReason) &&
+        isBudgetRejection(incrEvents.js.baseAdmissionReason)) ||
+        rustCompactFullJsBudget,
       `expected incremental extend from offset ${baseSnapshot.length} (base cache admission: rust=${incrEvents.rust.baseAdmissionReason} js=${incrEvents.js.baseAdmissionReason}), got rust=${incrEvents.rust.mode}@${incrEvents.rust.startOffset} js=${incrEvents.js.mode}@${incrEvents.js.startOffset}`,
     );
     incrementalStatus = '100% (incr: skipped-oversized)';
