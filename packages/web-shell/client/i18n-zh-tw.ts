@@ -4927,6 +4927,16 @@ export const ZH_TW: Record<string, MessageValue> = {
   'splitView.noOtherSessions': '沒有其他會話',
   'splitView.empty': '分屏中還沒有會話，新增一個開始。',
   'splitView.composerPlaceholder': '給這個會話發訊息…',
+  'splitView.openInChat': '在單會話中開啟',
+  'splitView.paneReconnect': '重新連線',
+  'splitView.paneReconnecting': '正在重連…',
+  'splitView.paneStatusRunning': '執行中',
+  'splitView.paneStatusApproval': '等待輸入',
+  'splitView.paneStatusError': '連線異常',
+  'splitView.paneTabs': '分屏窗格分頁',
+  'splitView.pickerSearchPlaceholder': '搜尋會話…',
+  'splitView.pickerSearchLabel': '篩選要新增的會話',
+  'splitView.pickerNoMatches': '沒有符合的會話',
   'channels.title': '頻道',
   'channels.description': '讓 Qwen Code 在團隊日常使用的平臺中收發訊息。',
   'channels.summary': (v) =>
@@ -6508,7 +6518,7 @@ export const ZH_TW: Record<string, MessageValue> = {
     '啟用持久化的工作區 Agent 在共享任務執行緒上協作（實驗性）。與 Agent Team 相互獨立：兩個開關互不隱含。啟用只表示允許協作；把 Agent 開放給外部呼叫方、信任某個連線、註冊 host 仍各自需要顯式配置。也可透過 QWEN_CODE_ENABLE_AGENT_COLLABORATION=1 環境變數啟用。',
   'settings.label.experimental.unifiedAgentLoop': '統一 Agent Loop',
   'settings.description.experimental.unifiedAgentLoop':
-    '讓會話執行在共享的 agent loop 上。未設定時，所有入口都執行在共享 loop 上：headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI、子代理、speculation（Ink TUI 對下一條輸入的預測）和 Hosted Harness（它的模型輪執行在共享 loop 上，同時保留其 journal 化工具派發）。設為 `true` 時相同，設為 `false` 時 OpenTUI、speculation 和 Hosted Harness 用各自的 loop。headless 會話、ACP 會話、Ink TUI 和子代理總是執行在共享 loop 上，不受此設定和環境變數影響，因此留在自己 loop 上的會話啟動的子代理仍執行在共享 loop 上。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 環境變數按入口覆蓋此設定：`1` 開啟所有入口，`0` 關閉所有入口，逗號分隔的列表（如 `opentui,hosted=0`）強制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作為整值識別，不在列表內生效；列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
+    '讓會話執行在共享的 agent loop 上。未設定時，所有入口都執行在共享 loop 上：headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI、子代理、speculation（Ink TUI 對下一條輸入的預測）和 Hosted Harness（它的模型輪執行在共享 loop 上，同時保留其 journal 化工具派發）。設為 `true` 時相同，設為 `false` 時 speculation 和 Hosted Harness 用各自的 loop。headless 會話、ACP 會話、Ink TUI、OpenTUI 和子代理總是執行在共享 loop 上，不受此設定和環境變數影響，因此留在自己 loop 上的會話啟動的子代理仍執行在共享 loop 上。QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP 環境變數按入口覆蓋此設定：`1` 開啟所有入口，`0` 關閉所有入口，逗號分隔的列表（如 `speculation,hosted=0`）強制指定入口（headless、acp、ink、opentui、agent-core、speculation、hosted）。裸 `1`/`0` 只作為整值識別，不在列表內生效；列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
   'settings.label.experimental.eventBusAgentLoop': '事件匯流排 Agent Loop',
   'settings.description.experimental.eventBusAgentLoop':
     '讓共享 agent loop 執行在事件匯流排架構上。對執行在共享 agent loop 上的入口生效：預設是 headless 會話（`-p` 與 stream-json）、ACP 會話（Zed、VS Code、Web Shell、channel）、Ink TUI、OpenTUI 和子代理；其他 surface 保留現有的 loop 內部實現。未設定時，headless 會話、ACP 會話、Ink TUI、OpenTUI 和子代理執行在核心上。設為 `true` 時使用核心，設為 `false` 時使用過程式路徑，這五個入口也可切回。QWEN_CODE_ENABLE_EVENT_BUS_AGENT_LOOP 環境變數覆蓋此設定：`1` 開啟，`0` 關閉，逗號分隔的列表（如 `headless=0`）強制指定入口（headless、acp、ink、opentui、agent-core；`speculation` 為保留名）。今天只有這些已接線的入口生效；裸 `1`/`0` 只作為整值識別，不在列表內生效，列表未點名的入口回退到此設定。專案級 `.env` 或 `settings.env` 無法設定該變數。',
