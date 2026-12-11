@@ -1102,3 +1102,5 @@ export type {
   DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
 } from './disk-space-types.js';
+
+export type { DaemonStatusQuarantinedChannel } from './channel-quarantine-types.js';

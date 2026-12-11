@@ -25,6 +25,7 @@ import type {
   DaemonExtensionDetails,
 } from './extension-status-types.js';
 import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
+import type { DaemonStatusQuarantinedChannel } from './channel-quarantine-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
@@ -1279,7 +1280,11 @@ export interface DaemonStatusReport {
       };
     };
     diskSpace?: DaemonDiskSpaceSnapshot;
-    channel: { live: boolean };
+    channel: {
+      live: boolean;
+      quarantinedCount?: number;
+      quarantined?: DaemonStatusQuarantinedChannel[];
+    };
     // Mirrors the daemon's ChannelWorkerSnapshot. `state` and `signal` are
     // widened to string to avoid coupling the wire type to the daemon's unions.
     channelWorker: DaemonChannelWorkerSnapshot;

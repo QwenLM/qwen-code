@@ -269,6 +269,7 @@ import type {
   AcpSessionBridge,
   MidTurnQueueEntry,
   PendingPromptEntry,
+  BridgeChannelQuarantineSnapshot,
   BridgeDaemonStatusSnapshot,
   BridgeConversationDirectoryExpectation,
   ChangeSessionCwdRequest,
@@ -293,6 +294,11 @@ import type {
   RuntimeMcpServerRemoveResult,
 } from './bridgeTypes.js';
 import {
+  buildChannelQuarantineTelemetry,
+  collectQuarantinedChannelSnapshots,
+  type ChannelQuarantine,
+} from './channel-quarantine.js';
+import {
   isSessionAttachmentReference,
   SessionAttachmentReferenceError,
   SessionAttachmentStore,
@@ -306,7 +312,6 @@ import type {
   BridgeOptions,
   BridgeSessionLifecycleEvent,
   BridgeTelemetry,
-  BridgeTelemetryAttributes,
   LiveScreenContextCaptureHandler,
   LiveSpeakToUserHandler,
   LiveTaskToolRequestHandler,
@@ -743,25 +748,6 @@ interface ChannelInfo {
    * sending it again.
    */
   userLanguageDelivery?: Promise<void>;
-}
-
-/**
- * A paired channel's quarantine, from the moment it first stops taking fresh
- * sessions until its process tree is confirmed gone. While it lasts the
- * channel admits no new prompt, message from another session or side request,
- * and a background notification turn only until its termination starts; its
- * engine admits no fresh session — even after termination starts, because a
- * child that has not exited may still hold work nobody can cancel.
- */
-interface ChannelQuarantine {
-  readonly startedAt: number;
-  /** The first cause, kept for refusals once the flags no longer say. */
-  readonly reason: BridgeChannelUnavailableReason;
-  /** Armed once at the start; activity never re-arms it. */
-  drainTimer?: NodeJS.Timeout;
-  exitTimer?: NodeJS.Timeout;
-  /** Not confirmed gone one budget after termination; operators must act. */
-  exitUnverified: boolean;
 }
 
 interface SessionEntry {
@@ -2710,7 +2696,7 @@ export function createSessionControlPlane(
     if (ci.workspaceChangesMissing?.size) {
       return 'workspace_change_unacknowledged';
     }
-    return ci.quarantine?.reason;
+    return ci.quarantine?.strict ? ci.quarantine.reason : undefined;
   };
   // Two independent conditions close a channel to NEW session work while
   // leaving its existing sessions usable: cleanup after a timed-out restore
@@ -2719,9 +2705,8 @@ export function createSessionControlPlane(
   // cannot cancel or account for). Both want existing work to drain so the
   // channel can be recycled, so they share one 503 shape and differ by
   // `reason`. Scanned rather than tracked in a single variable, so a second
-  // condemned channel can never silently displace the first. On a paired
-  // Bridge the same conditions start a quarantine with a drain deadline; see
-  // `syncChannelQuarantine`.
+  // condemned channel can never silently displace the first. Each condition
+  // starts a quarantine with a drain deadline; see `syncChannelQuarantine`.
   const freshSessionBlocker = (
     engine: BridgeExecutionEngine | undefined,
   ):
@@ -2729,9 +2714,9 @@ export function createSessionControlPlane(
     | undefined => {
     for (const ci of [...channelInfos(), ...releasingQuarantines]) {
       if (executionEngines && ci.harness.executionEngine !== engine) continue;
-      // A paired quarantine outlives the channel's termination: until its
-      // process tree is confirmed gone, the child may still hold work for its
-      // sessions, so no fresh session of the same engine may start beside it.
+      // A quarantine outlives the channel's termination: until its process tree
+      // is confirmed gone, the child may still hold work for its sessions, so
+      // no fresh session may start beside it.
       if (ci.harness.isDying && !ci.quarantine) continue;
       const reason = channelUnavailableReason(ci);
       if (reason !== undefined) return { channel: ci, reason };
@@ -2763,7 +2748,7 @@ export function createSessionControlPlane(
    */
   const assertChannelAdmitsPrompts = (entry: SessionEntry): void => {
     const owner = channelInfoForEntry(entry);
-    const reason = owner?.quarantine && channelUnavailableReason(owner);
+    const reason = owner?.quarantine?.strict && channelUnavailableReason(owner);
     if (reason) {
       throw new BridgeChannelQuarantinedError(
         reason,
@@ -3827,48 +3812,47 @@ export function createSessionControlPlane(
   // released its process tree yet. They keep their engine closed.
   const releasingQuarantines = new Set<ChannelInfo>();
 
-  /**
-   * Start a paired channel's quarantine when it first stops taking fresh
-   * sessions; every site that sets a cause calls this afterwards.
-   *
-   * Every current cause means the child holds work the daemon can no longer
-   * account for, so the quarantine never ends before the channel does: its
-   * settled sessions are closed now and again as each one settles, it retires
-   * as soon as it drains, and the drain deadline bounds the wait.
-   */
-  function syncChannelQuarantine(ci: ChannelInfo): void {
-    if (!executionEngines || !harness.has(ci.harness)) return;
-    if (!ci.quarantine) {
-      const reason = channelUnavailableReason(ci);
-      if (reason === undefined || ci.harness.isDying) return;
-      startChannelQuarantine(ci, reason);
-    }
-    drainQuarantinedChannel(ci);
+  function clearChannelQuarantine(ci: ChannelInfo, message: string): void {
+    const episode = ci.quarantine;
+    if (!episode) return;
+    if (episode.drainTimer) clearTimeout(episode.drainTimer);
+    if (episode.exitTimer) clearTimeout(episode.exitTimer);
+    ci.quarantine = undefined;
+    writeStderrLine(message);
+    telemetry.event(
+      'channel.quarantine.cleared',
+      buildChannelQuarantineTelemetry(ci, episode),
+    );
   }
 
-  function quarantineTelemetry(
-    ci: ChannelInfo,
-    episode: ChannelQuarantine,
-  ): BridgeTelemetryAttributes {
-    return {
-      'qwen-code.daemon.acp_channel.id': ci.id,
-      'qwen-code.daemon.acp_channel.execution_engine':
-        ci.harness.executionEngine ?? 'legacy',
-      'qwen-code.daemon.acp_channel.quarantine_reason': episode.reason,
-      'qwen-code.daemon.acp_channel.quarantine_age_ms':
-        Date.now() - episode.startedAt,
-      'qwen-code.daemon.acp_channel.session_count': ci.sessionIds.size,
-    };
+  function syncChannelQuarantine(ci: ChannelInfo): void {
+    if (!harness.has(ci.harness)) return;
+    const reason = channelUnavailableReason(ci);
+    if (!ci.quarantine) {
+      if (reason === undefined || ci.harness.isDying) return;
+      startChannelQuarantine(ci, reason);
+    } else if (reason === undefined) {
+      if (!ci.quarantine.strict && !ci.harness.isDying) {
+        clearChannelQuarantine(
+          ci,
+          `qwen serve: cleared quarantine of ACP channel ${ci.id} after ${Date.now() - ci.quarantine.startedAt}ms; overdue work settled`,
+        );
+      }
+      return;
+    }
+    drainQuarantinedChannel(ci);
   }
 
   function startChannelQuarantine(
     ci: ChannelInfo,
     reason: BridgeChannelUnavailableReason,
   ): void {
+    const strict = executionEngines !== undefined;
     const episode: ChannelQuarantine = {
       startedAt: Date.now(),
       reason,
       exitUnverified: false,
+      strict,
     };
     episode.drainTimer = setTimeout(
       () => onChannelQuarantineDeadline(ci, episode),
@@ -3876,12 +3860,18 @@ export function createSessionControlPlane(
     );
     episode.drainTimer.unref();
     ci.quarantine = episode;
+    const refusalScope = strict
+      ? 'refusing new sessions and turns, terminating it'
+      : 'refusing new sessions, terminating it';
+    const clearClause = strict
+      ? 'unless it drains first'
+      : 'unless it settles or drains first';
     writeStderrLine(
       `qwen serve: quarantining ${ci.harness.executionEngine ?? 'legacy'} ACP channel ${ci.id} (${reason}); ` +
-        `refusing new sessions and turns, terminating it in ${quarantineDrainTimeoutMs}ms unless it drains first`,
+        `${refusalScope} in ${quarantineDrainTimeoutMs}ms ${clearClause}`,
     );
     telemetry.event('channel.quarantine.started', {
-      ...quarantineTelemetry(ci, episode),
+      ...buildChannelQuarantineTelemetry(ci, episode),
       'qwen-code.daemon.acp_channel.quarantine_drain_timeout_ms':
         quarantineDrainTimeoutMs,
     });
@@ -3900,10 +3890,6 @@ export function createSessionControlPlane(
       endChannelQuarantine(ci);
       return;
     }
-    if (episode.drainTimer) {
-      clearTimeout(episode.drainTimer);
-      episode.drainTimer = undefined;
-    }
     releasingQuarantines.add(ci);
     armQuarantineExitCheck(ci, episode);
     void released.then(() => endChannelQuarantine(ci));
@@ -3921,7 +3907,7 @@ export function createSessionControlPlane(
       `qwen serve: quarantine of ACP channel ${ci.id} ended after ${Date.now() - episode.startedAt}ms; its process is gone`,
     );
     telemetry.event('channel.quarantine.ended', {
-      ...quarantineTelemetry(ci, episode),
+      ...buildChannelQuarantineTelemetry(ci, episode),
       'qwen-code.daemon.acp_channel.quarantine_exit_unverified':
         episode.exitUnverified,
     });
@@ -3939,6 +3925,7 @@ export function createSessionControlPlane(
   ): void {
     if (ci.quarantine !== episode || shuttingDown) return;
     episode.drainTimer = undefined;
+    episode.strict = true;
     const unsettled = Array.from(ci.sessionIds).flatMap((sessionId) => {
       const entry = byId.get(sessionId);
       return entry?.channel === ci.channel && !entryIsSettled(entry)
@@ -3950,7 +3937,7 @@ export function createSessionControlPlane(
         `cancelling ${unsettled.length} unsettled session(s) and terminating it`,
     );
     telemetry.event('channel.quarantine.deadline', {
-      ...quarantineTelemetry(ci, episode),
+      ...buildChannelQuarantineTelemetry(ci, episode),
       'qwen-code.daemon.acp_channel.unsettled_session_count': unsettled.length,
     });
     for (const entry of unsettled) {
@@ -3978,12 +3965,17 @@ export function createSessionControlPlane(
     ci: ChannelInfo,
     episode: ChannelQuarantine,
   ): void {
-    if (ci.quarantine !== episode || episode.exitTimer) return;
-    if (episode.exitUnverified) return;
+    if (ci.quarantine !== episode) return;
+    episode.strict = true;
+    if (episode.drainTimer) {
+      clearTimeout(episode.drainTimer);
+      episode.drainTimer = undefined;
+    }
+    if (episode.exitTimer || episode.exitUnverified || shuttingDown) return;
     const exitCheckMs = Math.max(initTimeoutMs, QUARANTINE_EXIT_CHECK_FLOOR_MS);
     episode.exitTimer = setTimeout(() => {
       episode.exitTimer = undefined;
-      if (ci.quarantine !== episode) return;
+      if (ci.quarantine !== episode || shuttingDown) return;
       episode.exitUnverified = true;
       const engine = ci.harness.executionEngine ?? 'legacy';
       writeStderrLine(
@@ -3992,7 +3984,7 @@ export function createSessionControlPlane(
       );
       telemetry.event(
         'channel.quarantine.exit_unverified',
-        quarantineTelemetry(ci, episode),
+        buildChannelQuarantineTelemetry(ci, episode),
       );
     }, exitCheckMs);
     episode.exitTimer.unref();
@@ -4038,7 +4030,7 @@ export function createSessionControlPlane(
    * last one lets the ordinary reap retire the channel before its deadline.
    */
   function drainQuarantinedChannel(ci: ChannelInfo): void {
-    if (!ci.quarantine || ci.harness.isDying) return;
+    if (!ci.quarantine?.strict || ci.harness.isDying) return;
     for (const sessionId of Array.from(ci.sessionIds)) {
       const entry = byId.get(sessionId);
       if (
@@ -4122,17 +4114,11 @@ export function createSessionControlPlane(
   }
 
   /**
-   * A restore that blew its public deadline is left running because the ACP
-   * request cannot be cancelled — but "cannot cancel" must not mean "wait
-   * forever". One further budget after abandonment, a still-unsettled restore
-   * closes the channel to NEW session work: it is holding an admission slot,
-   * an in-flight entry, and a session-id fence that nothing else can release.
-   * Existing sessions keep running, and once they drain the channel is reaped,
-   * which closes the transport and finally releases the hung request. We
-   * deliberately do NOT force-kill a channel that still has live siblings —
-   * that is the failure this whole change exists to remove. A paired Bridge
-   * bounds the wait instead: its quarantine drain deadline terminates the
-   * channel (see `syncChannelQuarantine`).
+   * One further budget after abandonment, a still-unsettled restore closes the
+   * channel to NEW session work and starts a bounded quarantine drain (see
+   * `syncChannelQuarantine`): existing single-factory siblings keep running
+   * until the channel settles, drains naturally, or hits
+   * `quarantineDrainTimeoutMs` and is terminated.
    */
   function armRestoreSettlementGrace(
     ci: ChannelInfo,
@@ -4467,15 +4453,10 @@ export function createSessionControlPlane(
       }
       return;
     }
-    clearTimeout(episode.drainTimer);
-    ci.quarantine = undefined;
-    writeStderrLine(
+    clearChannelQuarantine(
+      ci,
       `qwen serve: ACP channel ${ci.id} acknowledged the workspace changes it missed; ` +
         `its quarantine ended after ${Date.now() - episode.startedAt}ms`,
-    );
-    telemetry.event(
-      'channel.quarantine.cleared',
-      quarantineTelemetry(ci, episode),
     );
   }
 
@@ -5195,7 +5176,7 @@ export function createSessionControlPlane(
           // An unacknowledged change that tightened permissions admits no
           // model turn at all until it is acknowledged (#12737 Q2).
           entry.workspaceChangeFence !== undefined ||
-          (infoRef.current?.quarantine !== undefined &&
+          (infoRef.current?.quarantine?.strict === true &&
             !quarantineAdmitsBackgroundTurn(infoRef.current, turn))
         )
           return false;
@@ -5659,6 +5640,7 @@ export function createSessionControlPlane(
       }
       ci.unsettledAbandonedNewSessions.delete(token);
       ci.overdueAbandonedNewSessions.delete(token);
+      syncChannelQuarantine(ci);
       const graceTimer = ci.newSessionSettlementTimers.get(token);
       if (graceTimer !== undefined) {
         clearTimeout(graceTimer);
@@ -9334,6 +9316,7 @@ export function createSessionControlPlane(
           channel.restoreSettlementTimers.delete(req.sessionId);
         }
         channel.overdueAbandonedRestores.delete(req.sessionId);
+        syncChannelQuarantine(channel);
         releaseAdmissionOnce();
         resolveSettlement();
         return;
@@ -9443,6 +9426,7 @@ export function createSessionControlPlane(
           channel.restoreSettlementTimers.delete(req.sessionId);
         }
         channel.overdueAbandonedRestores.delete(req.sessionId);
+        syncChannelQuarantine(channel);
         releaseAdmissionOnce();
         resolveSettlement();
       }
@@ -11019,7 +11003,19 @@ export function createSessionControlPlane(
     setLiveSpeakToUserHandler(handler) {
       liveSpeakToUserHandler = handler;
     },
+    getQuarantinedChannels(): BridgeChannelQuarantineSnapshot[] {
+      return collectQuarantinedChannelSnapshots(
+        [...channelInfos(), ...releasingQuarantines],
+        channelUnavailableReason,
+        quarantineDrainTimeoutMs,
+      );
+    },
     getDaemonStatusSnapshot(): BridgeDaemonStatusSnapshot {
+      const quarantinedChannels = collectQuarantinedChannelSnapshots(
+        [...channelInfos(), ...releasingQuarantines],
+        channelUnavailableReason,
+        quarantineDrainTimeoutMs,
+      );
       return {
         limits: {
           maxSessions: maxSessions === Infinity ? null : maxSessions,
@@ -11046,6 +11042,7 @@ export function createSessionControlPlane(
         sessionCount: byId.size,
         pendingPermissionCount: permissionMediator.pendingCount,
         channelLive: liveChannelInfos().length > 0,
+        ...(quarantinedChannels.length > 0 ? { quarantinedChannels } : {}),
         permissionPolicy: permissionMediator.policy,
         sessions: [...byId.values()].map((entry) => {
           const journalLimits = entry.events.journalLimits();
@@ -11215,7 +11212,8 @@ export function createSessionControlPlane(
         runtimeStop !== undefined ||
         Array.from(channelInfos()).some(
           (candidate) => candidate.harness.isDying,
-        );
+        ) ||
+        releasingQuarantines.size > 0;
       const reservedWork =
         harness.runtimeOperationReservations > 0 ||
         inFlightSpawns.size > 0 ||
@@ -11249,7 +11247,12 @@ export function createSessionControlPlane(
           ? {
               workspaceControl: control
                 ? 'live'
-                : runtimeStop || harness.current?.isDying
+                : runtimeStop ||
+                    harness.current?.isDying ||
+                    Array.from(releasingQuarantines).some(
+                      (candidate) =>
+                        candidate.harness.executionEngine === 'legacy',
+                    )
                   ? 'stopping'
                   : harness.starting
                     ? 'starting'
