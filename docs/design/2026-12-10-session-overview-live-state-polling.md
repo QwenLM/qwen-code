@@ -3,7 +3,7 @@
 [English](2026-12-10-session-overview-live-state-polling.md) | [简体中文](2026-12-10-session-overview-live-state-polling.zh-CN.md)
 
 - **Date:** 2026-12-10
-- **Status:** Implemented (locally verified)
+- **Status:** Implemented — merged in [#19877](https://github.com/QwenLM/qwen-code/pull/19877) (`bb4f5395556`) on 2026-12-11
 
 ## Problem Statement
 
