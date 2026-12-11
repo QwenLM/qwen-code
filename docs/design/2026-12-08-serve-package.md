@@ -8,7 +8,9 @@ the split of the argument parser out of `packages/cli/src/config/config.ts`
 (#19477); the package with its first module (#19498); nine modules of
 `runtime/` (#19537); the settings layer's references to the terminal UI cut
 (#19774). In progress: block L, moving leaf modules in batches, and block T,
-whose package exists with its first module. The rest is proposed.
+whose package (#19822) holds fourteen modules of the settings layer, moved
+leaves first, with the layer's defaults and file bytes pinned by tests
+(#19932). The rest is proposed.
 
 ## Problem
 
