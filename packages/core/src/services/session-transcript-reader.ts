@@ -148,6 +148,11 @@ import {
   type SessionExecutionEngineState,
 } from './session-execution-engine.js';
 import {
+  withSessionPromptReconciliation,
+  type SessionPromptReconciliationResult,
+  type SessionPromptReconciliationTarget,
+} from './session-prompt-reconciliation.js';
+import {
   addPromptUuidToBloom,
   buildPromptUuidBloom,
   decodePromptUuidBloom,
@@ -425,6 +430,7 @@ export type SessionRestoreReplaySelection =
 
 export interface SelectiveSessionRestoreOptions {
   replay: SessionRestoreReplaySelection;
+  promptReconciliation?: SessionPromptReconciliationTarget;
 }
 
 export interface SessionRestoreReplayPage {
@@ -489,6 +495,7 @@ export interface SessionRestoreProjection {
   runtime: SessionRuntimeResumeState;
   executionEngine?: SessionExecutionEngineState;
   replay?: SessionRestoreReplayPage;
+  promptReconciliation?: SessionPromptReconciliationResult;
 }
 
 interface ManagedSessionRestoreProjectionInput {
@@ -502,6 +509,7 @@ interface ManagedSessionRestoreProjectionInput {
   readonly fallbackLastCompletedUuid: string;
   readonly customTitle?: string;
   readonly titleSource?: TitleSource;
+  readonly promptReconciliation?: SessionPromptReconciliationTarget;
 }
 
 /** Rebuilds the existing runtime resume shape from a durable Managed journal. */
@@ -627,15 +635,20 @@ function buildManagedSessionRestoreProjection(
       apiHistory.getPendingBackgroundNotificationTaskIds(),
   };
   const replay = managedReplayPage(records, input.replay);
-  return {
-    sessionId: input.sessionId,
-    filePath: input.filePath,
-    startTime: input.startTime,
-    lastUpdated: input.lastUpdated,
-    runtime,
-    executionEngine: input.executionEngine,
-    ...(replay ? { replay } : {}),
-  };
+  return withSessionPromptReconciliation(
+    {
+      sessionId: input.sessionId,
+      filePath: input.filePath,
+      startTime: input.startTime,
+      lastUpdated: input.lastUpdated,
+      runtime,
+      executionEngine: input.executionEngine,
+      ...(replay ? { replay } : {}),
+    },
+    input.promptReconciliation,
+    records,
+    apiHistory.getCompletedToolCallIds(),
+  );
 }
 
 export interface SessionLiveRestoreProjection
@@ -710,7 +723,7 @@ export const SESSION_TRANSCRIPT_MAX_INDEX_ESTIMATE_BYTES = 512 * 1024 * 1024;
 const INDEX_CACHE_TTL_MS = 5 * 60 * 1000;
 const INDEX_SEGMENT_BYTES = 64;
 const INDEX_CONTAINER_SLOT_BYTES = 8;
-const READ_CHUNK_SIZE = 64 * 1024;
+export const READ_CHUNK_SIZE = 64 * 1024;
 const COOPERATIVE_READ_BYTE_BUDGET = 2 * 1024 * 1024;
 const COOPERATIVE_READ_TIME_BUDGET_MS = 8;
 const CURSOR_HMAC_KEY_BYTES = 32;
@@ -6117,6 +6130,9 @@ export class SessionTranscriptReader {
       GoalStateRecordPayloadV2 | undefined
     >();
     const replayRecordsByUuid = new Map<string, ChatRecord>();
+    const reconciliationRecords = options.promptReconciliation
+      ? new Map<string, ChatRecord>()
+      : undefined;
     let attributionSnapshot: AttributionSnapshot | undefined;
     let parentSessionId: string | undefined;
     let sourceType: string | undefined;
@@ -6128,6 +6144,7 @@ export class SessionTranscriptReader {
     let firstRecordSeen = false;
     const deferredPreReadRecords = new Map<string, ChatRecord>();
     const dispatchRecord = (record: ChatRecord): void => {
+      reconciliationRecords?.set(record.uuid, record);
       if (modelSet.has(record.uuid)) apiHistory.add(record);
       if (record.uuid === tokenUuid) resumeTokenCounts.add(record);
       if (uiTelemetrySet.has(record.uuid)) {
@@ -6210,6 +6227,7 @@ export class SessionTranscriptReader {
             index,
             preReadUuids,
             async (record) => {
+              reconciliationRecords?.set(record.uuid, record);
               if (record.uuid === index.firstRecordUuid) {
                 if (
                   readOptions.validateFirstRecord &&
@@ -6266,6 +6284,7 @@ export class SessionTranscriptReader {
             selectGoalRecoveryFromRecords(goalRecords);
           const selectedRuntimeUuids = index.runtimeUuids.filter(
             (uuid) =>
+              options.promptReconciliation !== undefined ||
               modelSet.has(uuid) ||
               uuid === tokenUuid ||
               uuid === attributionUuid ||
@@ -6435,17 +6454,22 @@ export class SessionTranscriptReader {
       pendingBackgroundNotificationTaskIds:
         apiHistory.getPendingBackgroundNotificationTaskIds(),
     };
-
     await assertIndexSnapshotUnchanged(index, sessionId);
-    return {
-      sessionId,
-      filePath,
-      startTime: index.restoreStartTime,
-      lastUpdated: index.lastUpdated,
-      runtime,
-      executionEngine: index.executionEngine,
-      ...(replay ? { replay } : {}),
-    };
+    return withSessionPromptReconciliation(
+      {
+        sessionId,
+        filePath,
+        startTime: index.restoreStartTime,
+        lastUpdated: index.lastUpdated,
+        runtime,
+        executionEngine: index.executionEngine,
+        ...(replay ? { replay } : {}),
+      },
+      options.promptReconciliation,
+      reconciliationRecords,
+      completedToolCallIds,
+      index.runtimeUuids,
+    );
   }
 
   /**
@@ -6502,6 +6526,7 @@ export class SessionTranscriptReader {
       ...(persistedTitle.source !== undefined
         ? { titleSource: persistedTitle.source }
         : {}),
+      promptReconciliation: options.promptReconciliation,
     });
     await assertIndexSnapshotUnchanged(index, sessionId);
     return projection;

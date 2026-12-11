@@ -54,8 +54,6 @@ import {
   readSessionPrs,
   toSessionPrInfo,
   upsertSessionPr,
-  isSessionPrRole,
-  SESSION_PR_URL_MAX_LENGTH,
   type SessionPrRole,
   type SessionSourceInput,
   type ApprovalMode,
@@ -166,7 +164,11 @@ import {
   registerAgentTranscriptRoute,
   serializeWorkspaceTranscriptResponse,
 } from './agent-transcript.js';
-import { hydrateSessionPrsForStatus } from './session-pr-bindings.js';
+import {
+  hydrateSessionPrsForStatus,
+  parseSessionPrBody,
+} from './session-pr-bindings.js';
+import { registerSessionPrRefreshRoute } from './session-pr-refresh-route.js';
 import {
   refuseStaleWorkspaceGeneration,
   type ParsedSessionRestoreFields,
@@ -336,6 +338,16 @@ import {
   redactWorkflowsFromReplayArrays,
   redactWorkflowsFromSupportedCommands,
 } from '../workflow-session-gate.js';
+import {
+  BRANCH_RESTORE_RELEASE_MESSAGES,
+  LEGACY_ADOPTION_RELEASE_MESSAGES,
+  LIVE_BRANCH_RELEASE_MESSAGES,
+  logDisconnectRelease,
+  logReleaseOutcome,
+  readClientCount,
+  releaseDisconnectedSession,
+  releaseDisconnectedSideTask,
+} from '../server/disconnect-release.js';
 import { WorkspaceGenerationClosedError } from '../workspace-registry.js';
 import type {
   WorkspaceEntry,
@@ -2774,69 +2786,6 @@ export function registerSessionRoutes(
     return undefined;
   };
 
-  // Mirrors the bridge's displayName control-character rule (ESLint forbids
-  // control-char regexes).
-  const hasControlCharacter = (value: string): boolean =>
-    Array.from(value).some((character) => {
-      const code = character.charCodeAt(0);
-      return code <= 31 || code === 127;
-    });
-
-  // Tri-state: absent → undefined (skip); invalid → null (400 already sent);
-  // valid → the PR binding to apply.
-  const parseSessionPrBody = (
-    req: Request,
-    res: Response,
-  ):
-    | {
-        number: number;
-        url: string;
-        state?: 'open' | 'merged' | 'closed';
-        role?: SessionPrRole | null;
-      }
-    | null
-    | undefined => {
-    const raw: unknown = safeBody(req)['pr'];
-    if (raw === undefined) return undefined;
-    const candidate = raw as Record<string, unknown> | null;
-    const number = candidate?.['number'];
-    const url = candidate?.['url'];
-    const state = candidate?.['state'];
-    const role = candidate?.['role'];
-    if (
-      candidate === null ||
-      typeof candidate !== 'object' ||
-      typeof number !== 'number' ||
-      !Number.isInteger(number) ||
-      number <= 0 ||
-      typeof url !== 'string' ||
-      url.length > SESSION_PR_URL_MAX_LENGTH ||
-      !/^https?:\/\//i.test(url) ||
-      // The url lands in the bridge's stderr audit line — control
-      // characters would let a caller forge log lines.
-      hasControlCharacter(url) ||
-      (state !== undefined &&
-        state !== 'open' &&
-        state !== 'merged' &&
-        state !== 'closed') ||
-      // null is the explicit clear; an omitted role preserves the known one.
-      (role !== undefined && role !== null && !isSessionPrRole(role))
-    ) {
-      res.status(400).json({
-        error: `\`pr\` must be an object with a positive integer \`number\` and an http(s) \`url\` of at most ${SESSION_PR_URL_MAX_LENGTH} characters, without control characters, an optional \`state\` that is one of \`open\`, \`merged\`, or \`closed\`, and an optional \`role\` that is one of \`review\`, \`verify\`, \`fix\`, or null to clear`,
-        code: 'invalid_metadata',
-        field: 'pr',
-      });
-      return null;
-    }
-    return {
-      number,
-      url,
-      ...(state ? { state } : {}),
-      ...(role !== undefined ? { role: role as SessionPrRole | null } : {}),
-    };
-  };
-
   const serializeSessionErrors = (
     errors: Array<{ sessionId: string; error: unknown }>,
     redactDetails = false,
@@ -3705,6 +3654,37 @@ export function registerSessionRoutes(
       // The disconnect-without-reap branch also needs to skip
       // `res.json` — writing to a closed socket would throw EPIPE
       // through Express's default error handler.
+      // The marker and the sidecar are the ownership evidence the orphan
+      // reaper and a restart rebind read, so every path that keeps the
+      // session must write them — not just the one that answers the caller.
+      // Does not assert generation-open: a drain closing the runtime is one of
+      // the reasons the kept arm runs, and the sidecar still needs to land.
+      const persistWorktreeOwnership = async (
+        meta: NonNullable<typeof worktreeMeta>,
+      ): Promise<void> => {
+        await createWorktreeSessionMarkerExclusive(
+          meta.path,
+          session.sessionId,
+        );
+        await writeWorktreeSession(
+          createWorkspaceRuntimeSessionService(runtime).getWorktreeSessionPath(
+            session.sessionId,
+          ),
+          {
+            slug: meta.slug,
+            worktreePath: meta.path,
+            worktreeBranch: meta.branch,
+            originalCwd: workspaceCwd,
+            workspaceCwd,
+            originalBranch: worktreeBaseBranch ?? '',
+            originalHeadCommit: worktreeBaseCommit ?? '',
+            worktreeBase: worktreeBaseCommit,
+            // Record the carried overlay so the orphan reaper can exempt it
+            // (R9-6). Absent when the creation carried nothing.
+            carriedEntries: worktreeCarriedEntries,
+          },
+        );
+      };
       if (daemonLog) {
         daemonLog.info(
           session.attached ? 'session attached' : 'session spawned',
@@ -3752,25 +3732,40 @@ export function registerSessionRoutes(
                   daemonLog,
                 );
               }
-              daemonLog?.warn(
+              logReleaseOutcome(
+                daemonLog,
                 'session reaped (client disconnected before response)',
                 { sessionId: session.sessionId, outcome: 'removed' },
+                'removed',
               );
             } else {
-              // Another client attached before we could reap — the session
-              // is alive, so the checkout it now owns must stay. Name it, so
-              // a kept checkout is never indistinguishable from a lost one.
-              daemonLog?.warn(
-                'session kept (client disconnected but another client attached)',
-                { sessionId: session.sessionId, outcome: 'attached' },
-              );
+              // The kill was refused. `killSession` resolves false for an
+              // attach, a draining runtime and a closing entry with no
+              // channel alike, so the observed client count — not an
+              // assumed second client — is what the record carries.
+              const clientCount = readClientCount(runtime, session.sessionId);
               if (worktreeMeta) {
-                wtInit.logPreservedWorktreeWarning(
-                  daemonLog,
-                  'preserving worktree because the disconnected session was adopted by another client',
-                  { ...worktreeMeta, sessionId: session.sessionId },
+                worktreeMeta = await wtInit.registerKeptWorktreeAfterDisconnect(
+                  {
+                    bridge: runtime.bridge,
+                    session,
+                    workspaceCwd,
+                    worktreeMeta,
+                    allowedRoots: worktreeAllowedRoots,
+                    persist: async (meta) => {
+                      await persistWorktreeOwnership(meta);
+                      session.worktreeState = 'persisted-v1';
+                      worktreeDurablyAttached = true;
+                    },
+                    daemonLog,
+                  },
                 );
               }
+              daemonLog?.warn('session kept (client disconnected)', {
+                sessionId: session.sessionId,
+                outcome: 'kept',
+                clientCount,
+              });
               if (branchMeta) {
                 // Transfer the in-flight reservation to the active map so the
                 // workspace is tracked, not permanently blocked.
@@ -3819,9 +3814,14 @@ export function registerSessionRoutes(
           void runtime.bridge
             .detachClient(session.sessionId, session.clientId)
             .then(() => {
-              daemonLog?.warn(
-                'session reaped (client disconnected before response)',
+              // A resolved detach only drops this caller's reference; the
+              // bridge closes the child only when it is idle and unattached,
+              // so this is not a reap.
+              logReleaseOutcome(
+                daemonLog,
+                'session detached (client disconnected before response)',
                 { sessionId: session.sessionId, outcome: 'detached' },
+                'detached',
               );
             })
             .catch((detachError: unknown) => {
@@ -3863,28 +3863,7 @@ export function registerSessionRoutes(
         worktreeMeta = canonicalMeta;
 
         try {
-          await createWorktreeSessionMarkerExclusive(
-            worktreeMeta.path,
-            session.sessionId,
-          );
-          await writeWorktreeSession(
-            createWorkspaceRuntimeSessionService(
-              runtime,
-            ).getWorktreeSessionPath(session.sessionId),
-            {
-              slug: worktreeMeta.slug,
-              worktreePath: worktreeMeta.path,
-              worktreeBranch: worktreeMeta.branch,
-              originalCwd: workspaceCwd,
-              workspaceCwd,
-              originalBranch: worktreeBaseBranch ?? '',
-              originalHeadCommit: worktreeBaseCommit ?? '',
-              worktreeBase: worktreeBaseCommit,
-              // Record the carried overlay so the orphan reaper can exempt it
-              // (R9-6). Absent when the creation carried nothing.
-              carriedEntries: worktreeCarriedEntries,
-            },
-          );
+          await persistWorktreeOwnership(worktreeMeta);
           assertRuntimeGenerationOpen?.();
           session.worktreeState = 'persisted-v1';
           worktreeDurablyAttached = true;
@@ -4213,17 +4192,17 @@ export function registerSessionRoutes(
               clientId: session.clientId,
             });
             if (isClientDisconnected(res)) {
-              if (session.attached) {
-                runtime.bridge
-                  .detachClient(session.sessionId, session.clientId)
-                  .catch(() => {});
-              } else {
-                runtime.bridge
-                  .killSession(session.sessionId, {
-                    requireZeroAttaches: true,
-                  })
-                  .catch(() => {});
-              }
+              void releaseDisconnectedSession(runtime, session).then(
+                (outcome) => {
+                  logDisconnectRelease(
+                    daemonLog,
+                    runtime,
+                    LEGACY_ADOPTION_RELEASE_MESSAGES,
+                    session.sessionId,
+                    outcome,
+                  );
+                },
+              );
               return;
             }
             res
@@ -6909,20 +6888,10 @@ export function registerSessionRoutes(
                 }
                 await clearBranchWorktreeJournalDurable(journalPath);
               };
-              const releaseRestored = async (): Promise<void> => {
-                if (!restored) return;
-                if (restored.attached) {
-                  await runtime.bridge
-                    .detachClient(restored.sessionId, restored.clientId)
-                    .catch(() => {});
-                } else {
-                  await runtime.bridge
-                    .killSession(restored.sessionId, {
-                      requireZeroAttaches: true,
-                    })
-                    .catch(() => false);
-                }
-              };
+              const releaseRestored = (): Promise<unknown> =>
+                restored
+                  ? releaseDisconnectedSession(runtime, restored)
+                  : Promise.resolve();
 
               try {
                 // Pre-commit load check: a worktree branch always runs a cold
@@ -7165,7 +7134,17 @@ export function registerSessionRoutes(
                 restored.currentCwd = changed.newCwd;
                 restored.worktree = worktree;
                 if (isClientDisconnected(res)) {
-                  await releaseRestored();
+                  const outcome = await releaseDisconnectedSession(
+                    runtime,
+                    restored,
+                  );
+                  logDisconnectRelease(
+                    daemonLog,
+                    runtime,
+                    BRANCH_RESTORE_RELEASE_MESSAGES,
+                    targetSessionId,
+                    outcome,
+                  );
                   return;
                 }
                 res
@@ -7331,37 +7310,18 @@ export function registerSessionRoutes(
               branchBaseCommit,
             );
           }
-          // Returns the outcome so the disconnect log cannot report success
-          // for a refused kill; the cleanup itself stays best-effort.
-          const releaseLiveBranch = async (): Promise<
-            'detached' | 'removed' | 'kept' | 'failed'
-          > => {
-            try {
-              if (restored.attached) {
-                await runtime.bridge.detachClient(
-                  restored.sessionId,
-                  restored.clientId,
-                );
-                return 'detached';
-              }
-              const killed = await runtime.bridge.killSession(
-                restored.sessionId,
-                { requireZeroAttaches: true },
-              );
-              return killed ? 'removed' : 'kept';
-            } catch {
-              return 'failed';
-            }
-          };
           if (isClientDisconnected(res)) {
-            void releaseLiveBranch().then((outcome) => {
-              daemonLog?.warn(
-                outcome === 'failed'
-                  ? 'branch session release failed'
-                  : 'branch session reaped (caller disconnected)',
-                { sessionId: restored.sessionId, outcome },
-              );
-            });
+            void releaseDisconnectedSession(runtime, restored).then(
+              (outcome) => {
+                logDisconnectRelease(
+                  daemonLog,
+                  runtime,
+                  LIVE_BRANCH_RELEASE_MESSAGES,
+                  restored.sessionId,
+                  outcome,
+                );
+              },
+            );
             return;
           }
         }
@@ -7429,57 +7389,9 @@ export function registerSessionRoutes(
           throw error;
         }
         if (isClientDisconnected(res)) {
-          if (!result.attached) {
-            void runtime.bridge
-              .killSession(result.sessionId, { requireZeroAttaches: true })
-              .then(async (killed) => {
-                if (!killed) {
-                  // Another client attached in the window; the side task is
-                  // now theirs, so neither the transcript nor the catalog
-                  // entry may be dropped.
-                  daemonLog?.warn(
-                    'side task kept (caller disconnected but another client attached)',
-                    { sessionId: result.sessionId, outcome: 'attached' },
-                  );
-                  return;
-                }
-                const removed = await createWorkspaceRuntimeSessionService(
-                  runtime,
-                ).removeSession(result.sessionId);
-                if (removed) runtime.bridge.markSessionCatalogChanged();
-                daemonLog?.warn('side task reaped (caller disconnected)', {
-                  sessionId: result.sessionId,
-                  outcome: removed ? 'removed' : 'transcript-kept',
-                });
-              })
-              .catch((reapError: unknown) => {
-                daemonLog?.warn('side task cleanup failed', {
-                  sessionId: result.sessionId,
-                  error:
-                    reapError instanceof Error
-                      ? reapError.message
-                      : String(reapError),
-                });
-              });
-          } else {
-            void runtime.bridge
-              .detachClient(result.sessionId, result.clientId)
-              .then(() => {
-                daemonLog?.warn('side task reaped (caller disconnected)', {
-                  sessionId: result.sessionId,
-                  outcome: 'detached',
-                });
-              })
-              .catch((detachError: unknown) => {
-                daemonLog?.warn('side task detach failed', {
-                  sessionId: result.sessionId,
-                  error:
-                    detachError instanceof Error
-                      ? detachError.message
-                      : String(detachError),
-                });
-              });
-          }
+          // Side tasks take only `name`, so there is no worktree or branch
+          // reservation to roll back here.
+          releaseDisconnectedSideTask(runtime, result, daemonLog);
           return;
         }
         res.status(201).json(redactSdkSurfaceReplay(result, runtime.trusted));
@@ -11334,6 +11246,12 @@ export function registerSessionRoutes(
       },
     ),
   );
+
+  registerSessionPrRefreshRoute(app, {
+    mutate,
+    requireTrustedRuntimeForWorkspaceRoute,
+    sendBridgeError,
+  });
 
   app.patch(
     '/workspaces/:workspace/session/:id/metadata',
