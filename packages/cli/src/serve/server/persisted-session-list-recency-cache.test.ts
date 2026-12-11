@@ -154,4 +154,23 @@ describe('persisted session recency cache invalidation', () => {
       (await h.cache.peekFreshVersion(SCOPE, h.tempDir))?.sidecarVersion,
     ).not.toBe(version);
   });
+
+  it('evicts all case-twin recency entries on non-exact casing and bumps in-flight epoch', async () => {
+    const initial = initialSnapshot();
+    initial.recencyBySessionId = new Map([
+      ['aa-1', { value: '2026-06-01T00:00:00.000Z', persisted: true }],
+      ['AA-1', { value: '2026-06-01T00:01:00.000Z', persisted: true }],
+      ['s-1', { value: '2026-06-01T00:02:00.000Z', persisted: true }],
+    ]);
+    const inFlight = { count: 1, epoch: 0 };
+    initial.recencyInFlight = new Map([['aa-1', inFlight]]);
+    const h = setup(initial);
+    await h.lookup();
+
+    h.emit('Aa-1.recency.json');
+    expect(initial.recencyBySessionId.has('aa-1')).toBe(false);
+    expect(initial.recencyBySessionId.has('AA-1')).toBe(false);
+    expect(initial.recencyBySessionId.has('s-1')).toBe(true);
+    expect(inFlight.epoch).toBe(1);
+  });
 });

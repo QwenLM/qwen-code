@@ -151,11 +151,19 @@ function deleteRecencyEntry(
   snapshot: PersistedSessionListSnapshot,
   sessionId: string,
 ): void {
-  const found = findRecencyEntryCaseInsensitive(
-    snapshot.recencyBySessionId,
-    sessionId,
-  );
-  if (found) snapshot.recencyBySessionId?.delete(found.key);
+  const lower = sessionId.toLowerCase();
+  const inFlight = snapshot.recencyInFlight?.get(lower);
+  if (inFlight !== undefined) {
+    inFlight.epoch += 1;
+  }
+  const map = snapshot.recencyBySessionId;
+  if (!map) return;
+  if (map.delete(sessionId)) return;
+  for (const key of [...map.keys()]) {
+    if (key.toLowerCase() === lower) {
+      map.delete(key);
+    }
+  }
 }
 
 function extractCatalogFilenameSessionId(filename: string): string | undefined {
@@ -230,10 +238,15 @@ export interface PersistedSessionPromptTimeEntry {
 }
 
 export interface PersistedSessionRecencyEntry {
-  value: string | undefined;
+  value: string;
   persisted: boolean;
   /** See PersistedSessionPromptTimeEntry.ignoreSidecarEchoUntil. */
   ignoreSidecarEchoUntil?: number;
+}
+
+export interface PersistedSessionRecencyInFlight {
+  count: number;
+  epoch: number;
 }
 
 export interface PersistedSessionListSnapshot {
@@ -250,6 +263,8 @@ export interface PersistedSessionListSnapshot {
   promptTimesBySessionId?: Map<string, PersistedSessionPromptTimeEntry>;
   /** Optional lazily populated recency cache invalidated per session. */
   recencyBySessionId?: Map<string, PersistedSessionRecencyEntry>;
+  /** Tracks active recency reads by lowercase sessionId to reject stale writes. */
+  recencyInFlight?: Map<string, PersistedSessionRecencyInFlight>;
   /**
    * Optional transcript filenames skipped during a cold scan because a
    * transient I/O error prevented reading a required sidecar; merged into the
@@ -2451,6 +2466,9 @@ export class PersistedSessionListCache {
                   }
                 }
               } else if (sidecar.kind === 'recency') {
+                // Safe to skip bumping sidecarVersion on self-echo: the window
+                // is only armed when fallback initialization persisted the
+                // exact canonical value already computed for this snapshot.
                 const found = findRecencyEntryCaseInsensitive(
                   slot.value?.snapshot.recencyBySessionId,
                   sidecar.sessionId,

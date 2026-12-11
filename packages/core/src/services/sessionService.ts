@@ -11,6 +11,7 @@ import {
   sessionRecencyPath,
   type SessionRecencyReadOptions,
 } from './session-recency.js';
+
 import {
   createBorrowedHandleReadStream,
   openRegularTranscriptFileWithStat,
@@ -56,6 +57,7 @@ import {
   SessionTranscriptDurabilityError,
   type SessionMoveRefusal,
 } from './session-errors.js';
+
 export {
   SessionArtifactLibraryError,
   SessionIdCaseConflictError,
@@ -64,6 +66,7 @@ export {
   SessionTranscriptDurabilityError,
   type SessionMoveRefusal,
 };
+
 import { Storage } from '../config/storage.js';
 import { removeWorktreeSnapshotsForSessionSync } from './worktree-snapshot-prune.js';
 import {
@@ -3735,25 +3738,19 @@ export class SessionService {
 
   async getSessionRecencyAt(
     sessionId: string,
-    archiveState: SessionArchiveState = 'active',
+    state: SessionArchiveState = 'active',
     options: SessionRecencyReadOptions = {},
   ): Promise<string | undefined> {
     options.signal?.throwIfAborted();
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
-    const existing = await readSessionRecencyAsync(
-      sessionRecencyPath(this.getChatsDirForState(archiveState), sessionId),
-      options,
-    );
+    const file = sessionRecencyPath(this.getChatsDirForState(state), sessionId);
+    const existing = await readSessionRecencyAsync(file, options);
     if (existing !== undefined) return existing;
-    const item = await this.getSessionListItem(sessionId, archiveState);
+    const item = await this.getSessionListItem(sessionId, state);
     options.signal?.throwIfAborted();
     if (!item) return undefined;
-    const prompt = await this.getLastUserPromptAt(sessionId, archiveState, {
-      ...(options.signal ? { signal: options.signal } : {}),
-      ...(options.allowSidecarWrite === undefined
-        ? {}
-        : { allowSidecarWrite: options.allowSidecarWrite }),
-    });
+    const { onSidecarWrite, ...opts } = options;
+    const prompt = await this.getLastUserPromptAt(sessionId, state, opts);
     options.signal?.throwIfAborted();
     const time = Math.max(
       Date.parse(item.startTime) || 0,
@@ -3762,12 +3759,8 @@ export class SessionService {
     if (time <= 0) return undefined;
     const fallback = new Date(time).toISOString();
     if (options.allowSidecarWrite === false) return fallback;
-    const init = this.initializeSessionRecencyAt(
-      sessionId,
-      fallback,
-      archiveState,
-    );
-    if (init !== undefined) options.onSidecarWrite?.();
+    const init = this.initializeSessionRecencyAt(sessionId, fallback, state);
+    if (init !== undefined) onSidecarWrite?.();
     return init ?? fallback;
   }
 

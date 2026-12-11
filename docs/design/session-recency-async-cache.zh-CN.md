@@ -31,27 +31,28 @@
 
 ### Core 异步读取
 
-`packages/core/src/services/session-recency.ts` 导出 `readSessionRecencyAsync(filePath, { signal })`。它使用已有的异步 `openNoFollow(..., { nonBlocking: true })`：支持的平台以 `O_NOFOLLOW | O_NONBLOCK` 打开，其他平台保留补偿性的身份核对。读取前先 stat 已打开的 handle，只接受不超过 4096 字节的常规文件。JSON parse 与 version/timestamp/turn schema 校验和同步读取共用。无论成功或失败，handle 都在 `finally` 中关闭。
+`packages/core/src/services/session-recency.ts` 导出 `readSessionRecencyAsync(filePath, { signal })`。它使用已有的异步 `openNoFollow(..., { nonBlocking: true })`：支持的平台以 `O_NOFOLLOW | O_NONBLOCK` 打开，其他平台保留补偿性的身份核对。读取前先 stat 已打开的 handle，只接受 1 至 4096 字节的常规文件。实现不调用 `handle.readFile('utf8')`（其内部会多做一次 `fstat` 和一次 EOF `read`，且文件在 `stat` 后暴涨时无内存上限），而是直接用有界 `handle.read(...)` 读入 4097 字节缓冲区，超过 4096 字节立即拒绝。JSON parse 与 version/timestamp/turn schema 校验和同步读取共用。无论成功或失败，handle 都在 `finally` 中关闭。
 
-文件缺失、软链、非常规文件、超限、坏 JSON 和非法记录都按同步读取的语义 fail closed 到 `undefined`。Abort 则不同：取消必须对调用方可见，不能误当作数据不存在。`SessionService.getSessionRecencyAt()` 先 await 异步读取，再执行既有 transcript fallback 和可选初始化。`readSessionRecencyAt()` 与 recency 写入方保留同步行为。
+文件缺失、0 字节空文件、软链、非常规文件、超限（含 `stat` 后增长）、坏 JSON 和非法记录都按同步读取的语义 fail closed 到 `undefined`。Abort 则不同：取消必须对调用方可见，不能误当作数据不存在。`SessionService.getSessionRecencyAt()` 先 await 异步读取，再执行既有 transcript fallback 和可选初始化。`readSessionRecencyAt()` 与 recency 写入方保留同步行为。
 
 ### 快照内 recency 条目
 
-`PersistedSessionListSnapshot` 新增 `recencyBySessionId`，生命周期参照 prompt-time 条目。每项保存解析出的持久化值、读取是否允许落盘，以及可选的自身写回声期限。
+`PersistedSessionListSnapshot` 新增 `recencyBySessionId` 与 `recencyInFlight`，生命周期参照 prompt-time 条目。每项缓存保存解析出的非空持久化值（`string`）、读取是否允许落盘，以及可选的自身写回声期限。`recencyInFlight` 按小写 sessionId 跟踪在途读取（稳态为空）并维护单调失效 epoch，防止并发 watcher 或 reconcile 失效之后，旧的在途读取把过期值写回缓存。
 
-冷扫描与增量快照替换都携带该缓存。`enrichRecencyTimes()` 接收快照 map 和 live 会话 ID 集合：
+冷扫描与增量快照替换都携带该缓存。`enrichRecencyTimes()` 接收快照 map、在途跟踪 map 和 live 会话 ID 集合：
 
-- 非 live 缓存命中同时回填 cursor floor（`persistedTimes`）与 `session.recencyAt`，无需调用 `SessionService`。
-- 未命中沿既有并发上限走异步 service 读取，且只为非 live 会话写入缓存。
+- 非 live 缓存命中同时回填 cursor floor（`persistedTimes`）与 `session.recencyAt`，既不调用也不实例化 `SessionService`。
+- 未命中沿既有并发上限走异步 service 读取，并通过 `waitForQuestionTime` 对 `signal` 立即竞速取消；仅对非 live 会话、结果非空（`!== undefined`）、未取消且在途 epoch 未推进时写入缓存。
+- 瞬态 `undefined`（如 `EMFILE`/`EACCES`）永不写入 30 秒快照缓存。
 - live 会话始终重新解析与合并，避免旧的持久化条目遮蔽内存中的新 recency。
 - `allowSidecarWrite=false` 得到的值可供后续只读请求使用，但后续可写请求必须重新解析，不能跳过初始化。
 - 内部列表结果把同一份快照 map 传到最后仅针对当前页的 enrichment，避免出现失去缓存跟踪的第二套缓存。
 
 ### 精准失效与写回声
 
-watcher 将 `.recency.json` 与通用 row sidecar 分开分类。外部 recency 事件仅删除该会话的 recency 项并推进既有 sidecar version；它不会排队 transcript refresh、调用目录 loader，或删除无关 sidecar 投影。对应 `.jsonl` 事件和 daemon 观测到的会话 reconcile 也删除该会话的 recency 项，因为 transcript fallback 可能已改变。
+watcher 将 `.recency.json` 与通用 row sidecar 分开分类。外部 recency 事件仅删除该会话的 recency 项（非精确大小写时清除全部大小写孪生项）、递增匹配的 `recencyInFlight` epoch 并推进既有 `sidecarVersion`；它不会排队 transcript refresh、调用目录 loader，或删除无关 sidecar 投影。对应 `.jsonl` 事件和 daemon 观测到的会话 reconcile 也调用相同的单会话 recency 失效，因为 transcript fallback 可能已改变。
 
-只有 fallback 初始化确实返回可读 sidecar 的解析器才为新条目设置 500 ms 短回声窗口，与 prompt-time 缓存一致。普通 sidecar 命中没有该窗口，外部更新不会被误当作初始化写入。窗口内 recency watcher 回声保留刚安装的值；transcript 事件始终失效，窗口过期或其他 recency 事件正常失效。该窗口只用于抑制解析器自身初始化产生的重复观测，不是通用的时间戳新鲜度判定。
+只有 fallback 初始化确实返回可读 sidecar 的解析器才为新条目设置 500 ms 短回声窗口，与 prompt-time 缓存一致。窗口内跳过 `sidecarVersion` 推进是安全的，因为 `onSidecarWrite` 仅在 `initializeSessionRecencyAt` 落盘与本次快照已计算返回完全一致的规范 fallback 时间戳后触发（只读条目 `persisted: false`，永不设置 `ignoreSidecarEchoUntil`）。将 `ignoreSidecarEchoUntil` 挂在缓存条目上而非独立 map 是与 `promptTimesBySessionId` 一致的 fail-safe 选择：一旦 transcript 或 reconcile 驱逐了条目，回声窗口立即清除，避免误吞随后的真实外部更新；最坏情况只是多一次保守的 `sidecarVersion` 推进。普通 sidecar 命中没有该窗口，外部更新会立即失效。
 
 ## 正确性与并发
 
@@ -88,21 +89,24 @@ watcher 将 `.recency.json` 与通用 row sidecar 分开分类。外部 recency 
 
 ## 实测结果
 
-本机 Linux、Node v26.14.0，测量时没有并行构建或测试负载。两臂各自在随机回环端口启动隔离 daemon，使用等价夹具：2,048 份合法 UUID transcript 和 2,048 份预先存在的 recency sidecar。修改前臂使用编辑前构建的原始 `d891a1c91653f89ce7da67c9e3048bbf37442958` bundle；修改后臂使用本地最终 `build && typecheck && bundle` 产物。
+本机 Linux、Node v26.14.0，测量时没有并行构建或测试负载。两臂各自在随机回环端口启动隔离 daemon，使用等价夹具：2,048 份合法 UUID transcript 和 2,048 份预先存在的 recency sidecar。修改前臂使用编辑前构建的原始 `d891a1c91653f89ce7da67c9e3048bbf37442958` bundle（其涉及的 4 个 recency/session-list 生产文件与合入后的 `95cc58ece57f` main 逐字节一致）；修改后臂使用改用有界 4-op `handle.read(...)` 后的最终本地 `build && typecheck && bundle` 产物。
 
-先以单行默认请求预热目录并触及一条 recency；计时冷请求使用 `sortBy=recencyAt&size=100`，对应 2,047 个未缓存候选项。随后 5 次请求测量热中位数。测试专用 preload 在每个 daemon 内采样 1 ms timer 的真实延迟，分别覆盖单个冷、热窗口；信号快照包含请求工作以及窗口内其他 daemon 活动。
+先以单行默认请求预热目录并触及一条 recency；计时冷请求使用 `sortBy=recencyAt&size=100`，对应 2,047 个未缓存候选项。随后 5 次请求测量热中位数。测试专用 preload 在每个 daemon 内采样 1 ms timer 的真实延迟，分别覆盖单个冷、热窗口；信号快照包含请求工作以及窗口内其他 daemon 活动。修改后独立复测两轮以验证稳定性：
 
-| 指标                    | 修改前（`d891`） |     修改后 |        变化 |
-| ----------------------- | ---------------: | ---------: | ----------: |
-| 目录热 / recency 冷墙钟 |       347.037 ms | 598.887 ms | **+72.57%** |
-| 热墙钟中位数（5 次）    |       109.927 ms |  57.384 ms | **-47.80%** |
-| 冷窗口最大 timer 延迟   |        93.180 ms |  23.631 ms | **-74.64%** |
-| 热窗口最大 timer 延迟   |       127.986 ms |  30.283 ms | **-76.34%** |
+| 指标                    | 修改前（`d891`） | 修改后（第 1 轮） | 修改后（第 2 轮） | 变化（第 1 轮 / 第 2 轮） |
+| ----------------------- | ---------------: | ----------------: | ----------------: | ------------------------: |
+| 目录热 / recency 冷墙钟 |       347.037 ms |        284.527 ms |        322.897 ms |      **-18.01% / -6.96%** |
+| 热墙钟中位数（5 次）    |       109.927 ms |         28.013 ms |         51.865 ms |     **-74.52% / -52.82%** |
+| 冷窗口最大 timer 延迟   |        93.180 ms |          8.586 ms |         10.133 ms |     **-90.79% / -89.13%** |
+| 热窗口最大 timer 延迟   |       127.986 ms |         21.850 ms |         24.330 ms |     **-82.93% / -80.99%** |
 
-修改前热样本为 `167.964, 109.927, 118.503, 109.325, 91.096 ms`，修改后为 `72.342, 60.105, 50.695, 57.384, 52.052 ms`。两臂全量分页得到的 2,048 个 `(sessionId, recencyAt)` 完全相等。计时完成后，把一个受 watch 的 recency sidecar 替换为 `2027-01-01T00:00:00.000Z`，真实响应中会话 `00000000-0000-4000-8000-000000001023` 随即排到首位。
+修改前热样本为 `167.964, 109.927, 118.503, 109.325, 91.096 ms`；修改后第 1 轮为 `44.764, 29.088, 27.692, 25.500, 28.013 ms`，第 2 轮为 `51.865, 58.916, 75.465, 51.475, 30.370 ms`。两轮修改后与基线的全量 2,048 个分页 `(sessionId, recencyAt)` 均完全相等。计时完成后，把一个受 watch 的 recency sidecar 替换为 `2027-01-01T00:00:00.000Z`，真实响应中会话 `00000000-0000-4000-8000-000000001023` 随即排到首位。
 
-冷路径墙钟回退是结果的一部分，不隐藏这项开销：数千个微小文件的异步 open/stat/read/close 均要支付 libuv 桥接成本，此处并发上限为 16；同步实现则直接完成这些调用。收益在于主线程调度不再等待整个冷遍历，而后续快照命中完全不再调用 recency service，单元测试中的 spy 已对此钉住。剩余热墙钟还包含目录响应和其他行 sidecar 工作，不能将其声称为零磁盘 I/O 的耗时。timer 延迟衡量的是调度停顿，不是纯文件系统时间，并包含同窗口的其他 daemon 活动。这些回环数据不承诺网络路径或其他机器上的绝对延迟。
+将初版 `handle.readFile('utf8')`（每文件 6 次 libuv 往返，冷墙钟实测 598.887 ms，+72.57%）替换为有界 `handle.read(...)`（每文件 4 次 libuv 往返、4,097 字节上限）后，在保持主线程调度延迟大幅下降的同时消除了冷路径墙钟回退。此外，独立 8 场景真实隔离 daemon E2E 全部通过：冷/热排序与旧会话自动初始化、真实 `fs.watch` `.recency.json` 外部改写、真实 `fs.watch` `.jsonl` 追加失效、软链逃逸攻击拒绝、预填 FIFO 非阻塞拒绝（18 ms）、精确 4,096 字节通过与 4,097 字节拒绝、0 字节/坏 JSON 降级，以及 10 并发请求中 5 次中途 HTTP 取消。
+
+剩余热墙钟还包含目录响应和其他行 sidecar 工作，不能将其声称为零磁盘 I/O 的耗时。timer 延迟衡量的是调度停顿，不是纯文件系统时间，并包含同窗口的其他 daemon 活动。这些回环数据不承诺网络路径或其他机器上的绝对延迟。
 
 ## 待解决问题
 
-无。不同平台的异步文件耗时会随文件系统与主机负载变化；基准只报告本机 Linux 回环环境，不承诺其他环境获得相同绝对延迟。
+- **macOS（Darwin）无 `fs.watch` 时的新鲜度**：`PersistedSessionListCache` 在 Darwin 上默认关闭 `fs.watch`，改用目录指纹 + 30 秒 watched TTL。在 macOS 上：(1) daemon 内部回合调用 `reconcileWorkspaceSessionListCache`，无 watcher 时回退为整槽失效（立即新鲜）；(2) 外部 CLI 回合同时写 `.jsonl` 与 `.recency.json`，目录指纹检测到 `.jsonl` 变更后经 `refreshPersistedCatalogFiles` 清除该会话 recency（下次查询立即新鲜）；(3) 仅当外部进程只改 `.recency.json` 而不触碰 `.jsonl` 时，新鲜度受 30 秒快照 TTL 约束——与既有 `promptTimesBySessionId` 行为一致。
+- **跨平台耗时**：微小文件的异步 I/O 耗时会随文件系统与主机负载变化；基准只报告本机 Linux 回环环境，不承诺其他环境获得相同绝对延迟。

@@ -91,8 +91,24 @@ export async function readSessionRecencyAsync(
     handle = await openNoFollow(filePath, { nonBlocking: true });
     const stat = await handle.stat();
     signal?.throwIfAborted();
-    if (!stat.isFile() || stat.size > MAX_RECENCY_BYTES) return undefined;
-    const recency = parseRecency(await handle.readFile('utf8'));
+    if (!stat.isFile() || stat.size <= 0 || stat.size > MAX_RECENCY_BYTES)
+      return undefined;
+    const buffer = Buffer.allocUnsafe(MAX_RECENCY_BYTES + 1);
+    let totalRead = 0;
+    while (totalRead <= MAX_RECENCY_BYTES) {
+      const { bytesRead } = await handle.read(
+        buffer,
+        totalRead,
+        buffer.length - totalRead,
+        totalRead,
+      );
+      signal?.throwIfAborted();
+      if (bytesRead === 0) break;
+      totalRead += bytesRead;
+      if (totalRead === stat.size) break;
+    }
+    if (totalRead === 0 || totalRead > MAX_RECENCY_BYTES) return undefined;
+    const recency = parseRecency(buffer.toString('utf8', 0, totalRead));
     signal?.throwIfAborted();
     return recency?.recencyAt;
   } catch {

@@ -283,8 +283,9 @@ describe('session recency async cache', () => {
     await vi.waitFor(() => expect(read).toHaveBeenCalledTimes(16));
     const reason = new Error('stop recency enrichment');
     controller.abort(reason);
-    pending.forEach((resolve) => resolve(undefined));
+    // Reject immediately even while underlying reads remain stalled.
     await expect(request).rejects.toBe(reason);
+    pending.forEach((resolve) => resolve(summary(99).createdAt));
     await new Promise((resolve) => setImmediate(resolve));
     expect(read).toHaveBeenCalledTimes(16);
 
@@ -296,5 +297,110 @@ describe('session recency async cache', () => {
       allowSidecarWrite: false,
     });
     expect(read).toHaveBeenCalledTimes(34);
+  });
+
+  it.skipIf(process.platform === 'darwin')(
+    'does not cache a stale in-flight recency read invalidated while pending',
+    async () => {
+      const row = summary(1);
+      await persist(row);
+      const chats = path.join(
+        new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+        'chats',
+      );
+      const stale = summary(2).createdAt;
+      const fresh = summary(10).createdAt;
+      await fs.writeFile(
+        path.join(chats, `${row.sessionId}.recency.json`),
+        JSON.stringify({ version: 1, recencyAt: stale }),
+      );
+      let emit = (_filename: string) => {};
+      vi.spyOn(fsSync, 'watch').mockImplementation(((...args: unknown[]) => {
+        const listener = args[2] as fsSync.WatchListener<string>;
+        emit = (filename) => listener('rename', filename);
+        return {
+          on: vi.fn(),
+          close: vi.fn(),
+        } as unknown as fsSync.FSWatcher;
+      }) as typeof fsSync.watch);
+      let releaseFirst: ((value: string | undefined) => void) | undefined;
+      const realGet = SessionService.prototype.getSessionRecencyAt;
+      const read = vi
+        .spyOn(SessionService.prototype, 'getSessionRecencyAt')
+        .mockImplementationOnce(
+          () =>
+            new Promise((resolve) => {
+              releaseFirst = resolve;
+            }),
+        )
+        .mockImplementation(function (this: SessionService, ...args) {
+          return realGet.apply(this, args);
+        });
+      const { bridge } = bridgeFor([]);
+      const options = { sortBy: 'recencyAt' as const, size: 10 };
+
+      const firstPromise = listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        options,
+        { runtimeBaseDir },
+      );
+      await vi.waitFor(() => expect(releaseFirst).toBeDefined());
+      await fs.writeFile(
+        path.join(chats, `${row.sessionId}.recency.json`),
+        JSON.stringify({ version: 1, recencyAt: fresh }),
+      );
+      emit(`${row.sessionId}.recency.json`);
+      releaseFirst!(stale);
+      const first = await firstPromise;
+      expect(first.sessions[0]?.recencyAt).toBe(stale);
+
+      const second = await listWorkspaceSessionsForResponse(
+        bridge,
+        workspaceCwd,
+        options,
+        { runtimeBaseDir },
+      );
+      expect(second.sessions[0]?.recencyAt).toBe(fresh);
+      expect(read).toHaveBeenCalledTimes(2);
+    },
+  );
+
+  it('does not pin transient undefined recency results in the snapshot cache', async () => {
+    const row = summary(1);
+    await persist(row);
+    const { bridge } = bridgeFor([]);
+    const fresh = summary(15).createdAt;
+    const read = vi
+      .spyOn(SessionService.prototype, 'getSessionRecencyAt')
+      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce(fresh);
+    const options = { sortBy: 'recencyAt' as const, size: 10 };
+
+    const first = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      options,
+      { runtimeBaseDir },
+    );
+    expect(first.sessions[0]?.recencyAt).toBe(row.createdAt);
+
+    const second = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      options,
+      { runtimeBaseDir },
+    );
+    expect(second.sessions[0]?.recencyAt).toBe(fresh);
+    expect(read).toHaveBeenCalledTimes(2);
+
+    const third = await listWorkspaceSessionsForResponse(
+      bridge,
+      workspaceCwd,
+      options,
+      { runtimeBaseDir },
+    );
+    expect(third.sessions[0]?.recencyAt).toBe(fresh);
+    expect(read).toHaveBeenCalledTimes(2);
   });
 });

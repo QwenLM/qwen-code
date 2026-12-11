@@ -142,6 +142,34 @@ describe('session recency', () => {
     await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
   });
 
+  it('accepts an exact 4096-byte sidecar and rejects a 4097-byte sidecar', async () => {
+    const base = JSON.stringify({
+      version: 1,
+      recencyAt: PROMPT,
+      turnId: '',
+    });
+    const padLength = 4096 - Buffer.byteLength(base);
+    const exact = JSON.stringify({
+      version: 1,
+      recencyAt: PROMPT,
+      turnId: 'a'.repeat(padLength),
+    });
+    expect(Buffer.byteLength(exact)).toBe(4096);
+    fs.writeFileSync(file, exact);
+    expect(readSessionRecency(file)).toBe(PROMPT);
+    await expect(readSessionRecencyAsync(file)).resolves.toBe(PROMPT);
+
+    const overByOne = JSON.stringify({
+      version: 1,
+      recencyAt: PROMPT,
+      turnId: 'a'.repeat(padLength + 1),
+    });
+    expect(Buffer.byteLength(overByOne)).toBe(4097);
+    fs.writeFileSync(file, overByOne);
+    expect(readSessionRecency(file)).toBeUndefined();
+    await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
+  });
+
   it('rejects a prefilled FIFO without reading its valid recency payload', async () => {
     if (process.platform === 'win32') return;
     fs.rmSync(file, { force: true });
@@ -173,9 +201,75 @@ describe('session recency', () => {
             ...stat,
             isFile: () => false,
           });
-          vi.spyOn(handle, 'readFile').mockImplementation(async () => {
+          vi.spyOn(handle, 'read').mockImplementation(async () => {
             readCalled = true;
-            return raw;
+            return { bytesRead: 0, buffer: Buffer.alloc(0) };
+          });
+          return handle;
+        },
+      );
+    try {
+      await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
+      expect(readCalled).toBe(false);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('rejects a file that grows past the 4096-byte cap after stat without reading unbounded data', async () => {
+    // Valid JSON followed by trailing whitespace stays valid JSON even when
+    // truncated to 4097 bytes, so only the post-read byte-cap check rejects it.
+    const oversized =
+      JSON.stringify({ version: 1, recencyAt: PROMPT }) + ' '.repeat(5000);
+    fs.writeFileSync(file, oversized);
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let maxRequestedLength = 0;
+    const open = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof fs.promises.open>) => {
+          const handle = await realOpen(...args);
+          const stat = await handle.stat();
+          vi.spyOn(handle, 'stat').mockResolvedValue({
+            ...stat,
+            isFile: () => true,
+            size: 64,
+          });
+          const realRead = handle.read.bind(handle);
+          vi.spyOn(handle, 'read').mockImplementation((async (
+            buffer: NodeJS.ArrayBufferView,
+            offset?: number,
+            length?: number,
+            position?: number | null,
+          ) => {
+            if (typeof length === 'number') {
+              maxRequestedLength = Math.max(maxRequestedLength, length);
+            }
+            return realRead(buffer, offset, length, position);
+          }) as typeof handle.read);
+          return handle;
+        },
+      );
+    try {
+      await expect(readSessionRecencyAsync(file)).resolves.toBeUndefined();
+      expect(maxRequestedLength).toBe(4097);
+    } finally {
+      open.mockRestore();
+    }
+  });
+
+  it('skips reading a 0-byte sidecar file', async () => {
+    fs.writeFileSync(file, '');
+    const realOpen = fs.promises.open.bind(fs.promises);
+    let readCalled = false;
+    const open = vi
+      .spyOn(fs.promises, 'open')
+      .mockImplementationOnce(
+        async (...args: Parameters<typeof fs.promises.open>) => {
+          const handle = await realOpen(...args);
+          vi.spyOn(handle, 'read').mockImplementation(async () => {
+            readCalled = true;
+            return { bytesRead: 0, buffer: Buffer.alloc(0) };
           });
           return handle;
         },
