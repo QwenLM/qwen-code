@@ -61,6 +61,29 @@ export function makeFakeBridge(opts?: {
    * the first await), which must not clobber the launch error. */
   closeSessionFails?: 'sync' | 'async' | 'not-found';
   closeSessionHangs?: boolean;
+  /** Mutable close-failure mode for the TTL tests: read at call time, so a
+   * test can start failing and recover (retry-after-failure pinning). Takes
+   * precedence over the static options above. */
+  closeSessionState?: { fail?: 'sync' | 'async' };
+  /** Hang `closeSession` for exactly these session ids until
+   * `releaseCloseHang` fires — serializes the overlapping-sweep pinning. */
+  closeSessionHangsOn?: string[];
+  /** Model the real bridge for an unknown id: a `closeSession` for a
+   * session that is not live throws `SessionNotFoundError` (the TTL
+   * sweep's tolerance branch is the production path for idle-reaped
+   * entries). */
+  closeThrowsWhenNotLive?: boolean;
+  /** A revival that bypasses the lifecycle lane re-creates the live entry
+   * when `closeSession` succeeds for these ids — witnesses the TTL
+   * pre-removal re-validation. */
+  reviveAfterClose?: readonly string[];
+  /** Fixed id the fake `spawnOrAttach` returns for the spawned sub-session
+   * (default `sub-N`). A UUID-format id, so the persisted-row lifecycle
+   * classifier (`getMaintainableSessionLocation`) can see the transcript. */
+  spawnedSessionId?: string;
+  /** One-shot `getSessionSummary` failures: the first call for each id throws
+   * a plain Error, later calls behave normally (transient-error pinning). */
+  summaryErrors?: Map<string, string>;
   /** Accepted acknowledgements returned by successive completion deliveries. */
   notificationAcks?: boolean[];
   beforeNotificationAck?: () => Promise<void>;
@@ -87,6 +110,25 @@ export function makeFakeBridge(opts?: {
   titles?: Readonly<Record<string, string>>;
   /** What spawning a child with a parent reports about the marker write. */
   parentSessionPersisted?: boolean;
+  /** Per-session live summary overrides read by the completion TTL sweep:
+   * `null` = the entry is gone (SessionNotFoundError), an object merges
+   * `updatedAt`/`hasActivePrompt`/work-state fields into the default
+   * summary. Read at call time, so tests can mutate it mid-flight
+   * (revival, reaper). */
+  liveSessionSummaries?: Map<
+    string,
+    {
+      createdAt?: string;
+      updatedAt?: string;
+      hasActivePrompt?: boolean;
+      hasRunningBackgroundTasks?: boolean;
+      activeWorkState?: string;
+      /** Attached clients. The production summary always reports at least
+       * the launcher's own registration (1); a second client (a reader)
+       * must keep a TTL-expired session live. */
+      clientCount?: number;
+    } | null
+  >;
 }) {
   const closedSessions = new Set<string>();
   const spawns: Array<{
@@ -120,6 +162,7 @@ export function makeFakeBridge(opts?: {
   }> = [];
   const kills: string[] = [];
   const detaches: Array<{ sessionId: string; clientId?: string }> = [];
+  const attachmentDeletions: string[] = [];
   const resumes: Array<{
     sessionId: string;
     workspaceCwd: string;
@@ -154,6 +197,7 @@ export function makeFakeBridge(opts?: {
     approvalModes.set(id, mode);
     approvalRevisions.set(id, (approvalRevisions.get(id) ?? 0) + 1);
   };
+  let hangCloseRelease: (() => void) | undefined;
 
   const bridge = {
     permissionPolicy: opts?.permissionPolicy ?? 'first-responder',
@@ -192,7 +236,13 @@ export function makeFakeBridge(opts?: {
       return { sessionId, mode, previous: 'auto', persisted: false };
     },
     getSessionSummary: (sessionId: string) => {
-      if (closedSessions.has(sessionId))
+      const pendingError = opts?.summaryErrors?.get(sessionId);
+      if (pendingError !== undefined && opts?.summaryErrors) {
+        opts.summaryErrors.delete(sessionId);
+        throw new Error(pendingError);
+      }
+      const override = opts?.liveSessionSummaries?.get(sessionId);
+      if (closedSessions.has(sessionId) || override === null)
         throw new SessionNotFoundError(sessionId);
       if (opts?.notLive?.includes(sessionId)) {
         throw new SessionNotFoundError(sessionId);
@@ -203,6 +253,7 @@ export function makeFakeBridge(opts?: {
         sourceType: opts?.callerSourceTypes?.[sessionId],
         sourceId: opts?.sourceIds?.[sessionId],
         displayName: opts?.titles?.[sessionId],
+        ...(override ?? {}),
       };
     },
     getSessionExecutionSnapshot: (sessionId: string) =>
@@ -224,7 +275,7 @@ export function makeFakeBridge(opts?: {
     }) => {
       spawns.push(req);
       return {
-        sessionId: `sub-${++n}`,
+        sessionId: opts?.spawnedSessionId ?? `sub-${++n}`,
         ...(req.modelServiceId !== undefined && opts?.modelApplied !== undefined
           ? { modelApplied: opts.modelApplied }
           : {}),
@@ -369,19 +420,76 @@ export function makeFakeBridge(opts?: {
         ? opts.beforeQueuedDispatch().then(dispatch)
         : dispatch();
     },
-    closeSession: (sessionId: string) => {
+    closeSession: (
+      sessionId: string,
+      _context?: unknown,
+      closeOpts?: { closeIfUnheld?: boolean },
+    ) => {
       closes.push(sessionId);
+      const state = opts?.closeSessionState;
+      if (state?.fail === 'sync') throw new Error('closeSession exploded');
+      if (state?.fail === 'async') {
+        return Promise.reject(new Error('closeSession rejected'));
+      }
       if (opts?.closeSessionHangs) return new Promise<void>(() => {});
+      if (opts?.closeSessionHangsOn?.includes(sessionId)) {
+        return new Promise<void>((resolve) => {
+          hangCloseRelease = resolve;
+        });
+      }
       if (opts?.closeSessionFails === 'sync') {
         throw new Error('closeSession exploded');
       }
       if (opts?.closeSessionFails === 'async') {
         return Promise.reject(new Error('closeSession rejected'));
       }
+      const override = opts?.liveSessionSummaries?.get(sessionId);
+      const notLive =
+        override === null ||
+        closedSessions.has(sessionId) ||
+        (opts?.notLive?.includes(sessionId) ?? false);
+      if (notLive && opts?.closeThrowsWhenNotLive) {
+        // The real bridge throws SessionNotFoundError for unknown ids —
+        // the normal outcome for an idle-reaped entry.
+        throw new SessionNotFoundError(sessionId);
+      }
+      // The launcher holds the first registration; a second attached
+      // client makes a conditional close a silent no-close, modelled on
+      // the real bridge's closeIfUnheld path.
+      const clientCount =
+        override !== null && override !== undefined
+          ? (override.clientCount ?? 1)
+          : 1;
+      if (closeOpts?.closeIfUnheld === true && clientCount > 1) {
+        return Promise.resolve();
+      }
       closedSessions.add(sessionId);
       if (opts?.closeSessionFails === 'not-found') {
         throw new SessionNotFoundError(sessionId);
       }
+      // A successful close tears the live entry down — model the real bridge
+      // so the TTL pre-removal re-validation sees the session gone.
+      if (opts?.liveSessionSummaries?.has(sessionId)) {
+        opts.liveSessionSummaries.set(sessionId, null);
+      }
+      if (opts?.reviveAfterClose?.includes(sessionId)) {
+        // A revival that bypasses the lifecycle lane re-created the live
+        // entry between the close and the unlink. A fixed fresh stamp: the
+        // revival's activity is newer than the armed clock, so a later sweep
+        // restarts it. Literal timestamps — the TTL describe's `OLD`/`Date`
+        // are out of scope in this module-level helper.
+        closedSessions.delete(sessionId);
+        opts?.liveSessionSummaries?.set(sessionId, {
+          createdAt: '2026-01-01T00:00:00.000Z',
+          updatedAt: '2026-01-01T00:00:01.000Z',
+        });
+      }
+      return Promise.resolve();
+    },
+    // Present so a TTL attachment cleanup cannot fail silently inside its
+    // swallowing catch — the production bridge always implements it.
+    deleteSessionAttachments: (sessionId: string) => {
+      attachmentDeletions.push(sessionId);
       return Promise.resolve();
     },
     enqueueBackgroundNotification: async (
@@ -466,6 +574,7 @@ export function makeFakeBridge(opts?: {
     relocations,
     kills,
     detaches,
+    attachmentDeletions,
     resumes,
     operations,
     notifications,
@@ -475,5 +584,8 @@ export function makeFakeBridge(opts?: {
     modeChanges,
     changeApprovalMode,
     subscribeCalls: () => subscribeCalls,
+    releaseCloseHang: () => {
+      hangCloseRelease?.();
+    },
   };
 }

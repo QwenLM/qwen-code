@@ -45,6 +45,7 @@ import { getLanguageSettingsOptions } from '../i18n/languages.js';
 import { MergeStrategy } from '../utils/deepMerge.js';
 import type { Mem0Settings } from './mem0-settings.js';
 import { TOOL_MODE_SETTINGS } from './tool-mode-settings.js';
+import { SERVE_SETTINGS } from './serve-settings-schema.js';
 import type { ModPluginConfigs } from '@qwen-code/qwen-code-core/mods/types.js';
 
 export const DEFAULT_OPENAI_LOG_RETENTION_DAYS = 7;
@@ -354,116 +355,7 @@ const SETTINGS_SCHEMA = {
     mergeStrategy: MergeStrategy.SHALLOW_MERGE,
   },
 
-  serve: {
-    type: 'object',
-    label: 'Serve',
-    category: 'Advanced',
-    requiresRestart: true,
-    default: {},
-    description: 'Persistent qwen serve settings.',
-    showInDialog: false,
-    mergeStrategy: MergeStrategy.SHALLOW_MERGE,
-    properties: {
-      channels: {
-        type: 'array',
-        label: 'Startup Channels',
-        category: 'Advanced',
-        requiresRestart: true,
-        default: [] as string[],
-        description:
-          'Messaging channels to start automatically when the daemon boots.',
-        showInDialog: false,
-        items: { type: 'string' },
-      },
-      tokenQr: {
-        type: 'boolean',
-        label: 'Token QR',
-        category: 'Advanced',
-        requiresRestart: true,
-        default: false,
-        description:
-          "Print the token-bearing QR even when stdout is captured and the bearer is an operator-supplied (stable) token. Honored from user, system, and system-defaults settings only — a workspace settings file must not be able to push the operator's credential into logs; qwen serve --no-token-qr suppresses the QR for that run. Same effect as qwen serve --token-qr.",
-        showInDialog: false,
-      },
-      maxSessions: {
-        type: 'integer',
-        label: 'Max Sessions',
-        category: 'Advanced',
-        requiresRestart: true,
-        default: 32,
-        minimum: 0,
-        description:
-          'Per-workspace cap on concurrent live sessions. New spawn requests beyond this return 503; attaching to an existing session still works. Set to 0 to disable. Honored from user, system, and system-defaults settings only — a workspace settings file must not raise a daemon-wide resource cap; qwen serve --max-sessions wins when passed.',
-        showInDialog: false,
-      },
-      maxConcurrentSubSessionsPerCaller: {
-        type: 'integer',
-        label: 'Max Concurrent Sub-Sessions Per Caller',
-        category: 'Advanced',
-        requiresRestart: true,
-        default: 16,
-        minimum: 1,
-        description:
-          'Per-session ceiling on concurrent in-flight sub-sessions spawned via the create_sub_session tool.',
-        showInDialog: false,
-      },
-      maxConcurrentSubSessionsTotal: {
-        type: 'integer',
-        label: 'Max Concurrent Sub-Sessions Total',
-        category: 'Advanced',
-        requiresRestart: true,
-        default: 24,
-        minimum: 1,
-        maximum: 1024,
-        description:
-          'Workspace-wide ceiling on concurrent in-flight sub-sessions across all callers, including sessions in other workspaces that start sub-sessions in this one.',
-        showInDialog: false,
-      },
-      sessionPrWatch: {
-        type: 'object',
-        label: 'Session PR Watch',
-        category: 'Advanced',
-        requiresRestart: true,
-        default: {},
-        description:
-          "PR-state transitions delivered to the sessions bound to a pull request. Off until events are subscribed. Honored from user, system, and system-defaults settings only — a workspace settings file must not spend daemon-wide gh budget or inject prompts across workspaces; a hosted GitHub channel's prWatchEvents is the trust-gated per-workspace path.",
-        showInDialog: false,
-        properties: {
-          events: {
-            type: 'array',
-            label: 'PR Watch Events',
-            category: 'Advanced',
-            requiresRestart: true,
-            default: [] as string[],
-            description:
-              'Transition types to deliver: ci_failure, merge_conflict, head_change, state_change. Empty (the default) delivers nothing (UI observation still runs with the refresh timer). QWEN_SESSION_PR_WATCH_EVENTS overrides this as a comma-separated list; an unrecognized entry is dropped with a warning and the recognized members still apply. Files under a served project may not set either this key or its environment override.',
-            showInDialog: false,
-            items: { type: 'string' },
-          },
-          wakeDormant: {
-            type: 'boolean',
-            label: 'PR Watch Wake Dormant',
-            category: 'Advanced',
-            requiresRestart: true,
-            default: true,
-            description:
-              "Restore a dormant bound session to deliver a transition. When false, the transition stays queued until that session's next live turn, bounded by the watch's retention (7 days) and per-PR pending cap (16 entries); older or overflow entries are dropped. QWEN_SESSION_PR_WATCH_WAKE_DORMANT overrides this.",
-            showInDialog: false,
-          },
-          actions: {
-            type: 'object',
-            label: 'PR Watch Actions',
-            category: 'Advanced',
-            requiresRestart: true,
-            default: {} as Record<string, string>,
-            description:
-              'Operator instruction templates keyed by event type, optionally prefixed with a role (review, verify, fix). Without it, delivery is the single most recently active binder and the generic prompt. An unrecognized key, an empty template or one over 2000 code points refuses the boot. Settings-only: no environment override.',
-            showInDialog: false,
-          },
-        },
-      },
-    },
-  },
+  serve: SERVE_SETTINGS,
 
   // Model providers configuration grouped by provider id
   modelProviders: {
