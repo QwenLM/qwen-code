@@ -108,6 +108,11 @@ class WorkspaceSessionRetentionMySqlIT {
         })).isInstanceOfSatisfying(ManagedAgentException.class,
                 error -> assertThat(error.getCode()).isEqualTo("handover_recipient_forbidden"));
 
+        jdbc.update("INSERT INTO ma_session_worktree (tenant_id, session_id, workspace_id, storage_id, physical_id,"
+                + " worktree_id, owner_actor_key, state, revision, plan_json, operation_id, gmt_create, gmt_modified)"
+                + " VALUES (?, ?, 'workspace', 'storage', ?, ?, ?, 'READY', 1, '{}', ?, 1, 1)", tenant, session,
+                com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage.key(tenant, "storage"),
+                "a".repeat(32), OWNER, "worktree-operation");
         var fault = faultStore("UPDATE ma_request_receipt SET result_json");
         assertThatThrownBy(() -> transaction(() -> {
             fault.handoverWorkspaceSession(tenant, session, OWNER, "recipient", "handover", "digest");
@@ -118,12 +123,16 @@ class WorkspaceSessionRetentionMySqlIT {
         assertThat(jdbc.queryForObject("SELECT execution_actor_key FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                 String.class, tenant, session)).isNull();
         assertThat(count("ma_request_receipt", "operation = 'HANDOVER_SESSION'")).isZero();
+        assertThat(jdbc.queryForObject("SELECT owner_actor_key FROM ma_session_worktree WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, session)).isEqualTo(OWNER);
 
         transaction(() -> {
             store.handoverWorkspaceSession(tenant, session, OWNER, "recipient", "handover", "digest");
             return null;
         });
         assertThat(jdbc.queryForObject("SELECT execution_actor_key FROM ma_session WHERE tenant_id = ? AND session_id = ?",
+                String.class, tenant, session)).isEqualTo("recipient");
+        assertThat(jdbc.queryForObject("SELECT owner_actor_key FROM ma_session_worktree WHERE tenant_id = ? AND session_id = ?",
                 String.class, tenant, session)).isEqualTo("recipient");
         assertThat(count("ma_request_receipt", "operation = 'HANDOVER_SESSION' AND result_json IS NOT NULL")).isEqualTo(1);
         assertThat(count("ma_public_event", "event_type = 'session.ownership.changed'")).isZero();

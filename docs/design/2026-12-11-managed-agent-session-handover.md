@@ -14,6 +14,8 @@ Start with an idle, active, shared public root Session on a local Workspace. The
 
 Exclude child Sessions and roots with existing descendants, `owner-only` Sessions, Sessions bound to personal memory or scheduled execution, foreground-Shell tool profiles, and external and SSH Workspaces from this first release. Before transfer, check queued input, preparing or running side queries, open approvals or operations, and any retained runtime. Where existing storage cannot establish a safe boundary, narrow the supported Session shape before shipping. The initial entry point is the public Managed Agent HTTP API. WebShell UI and ACP entry points can follow independently.
 
+A ready Session worktree follows the Session owner in the same transaction. Handover refuses a retained worktree in any other state. Cleanup still requires the new owner's current Workspace write permission, a terminal Session, and the existing Git safety checks.
+
 ## Command and transaction
 
 - Propose `POST /v1/agents/sessions/{sessionId}/handover` with `recipientActorId` and the existing `Idempotency-Key` header. An empty `204` response can be replayed without reading the Session's newer state. Follow existing `404` rules for invisible Sessions, deny visible callers without authority, and return a conflict for ineligible state or key reuse with different inputs.

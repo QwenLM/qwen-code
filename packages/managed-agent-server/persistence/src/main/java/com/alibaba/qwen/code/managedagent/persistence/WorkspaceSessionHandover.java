@@ -82,6 +82,13 @@ final class WorkspaceSessionHandover {
                     "Release the existing Session runtime before handover.");
         }
 
+        var worktreeStates = jdbc.queryForList("SELECT state FROM ma_session_worktree WHERE tenant_id = ?"
+                + " AND session_id = ? AND state <> 'REMOVED' FOR UPDATE", String.class, tenantId, sessionId);
+        if (!worktreeStates.isEmpty() && !"READY".equals(worktreeStates.getFirst())) {
+            throw new ManagedAgentException(409, "session_context_busy",
+                    "The Session worktree must be ready before handover.");
+        }
+
         long now = storeRows.lifecycleDatabaseTime();
         sessionCommands.insertCommand(tenantId, operation, scopedKey, requestDigest, sessionId,
                 null, "COMPLETED", session.status(), AgentSessionCommands.commandActorKey(tenantId, actorId), now);
@@ -89,6 +96,11 @@ final class WorkspaceSessionHandover {
             jdbc.update("UPDATE ma_session SET owner_actor_key = ?, execution_actor_key = ?,"
                     + " gmt_modified = ?, version = version + 1 WHERE tenant_id = ? AND session_id = ?",
                     recipientActorId, recipientActorId, now, tenantId, sessionId);
+            if (!worktreeStates.isEmpty()) {
+                jdbc.update("UPDATE ma_session_worktree SET owner_actor_key = ?, revision = revision + 1,"
+                        + " gmt_modified = ? WHERE tenant_id = ? AND session_id = ?",
+                        recipientActorId, now, tenantId, sessionId);
+            }
             // Store the audit event on the internal receipt, outside the public event stream.
             jdbc.update("UPDATE ma_request_receipt SET result_json = ? WHERE receipt_key = ?",
                     storeRows.writeJson(Map.of("type", "session.ownership.changed",

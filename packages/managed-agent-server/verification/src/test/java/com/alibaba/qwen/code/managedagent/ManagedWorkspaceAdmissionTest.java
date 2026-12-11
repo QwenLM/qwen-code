@@ -97,6 +97,9 @@ class ManagedWorkspaceAdmissionTest {
     private JdbcManagedWorkspaceRegistry registry;
 
     @Autowired
+    private JdbcSessionWorktreeStore worktreeStore;
+
+    @Autowired
     private ManagedAgentProperties contextProperties;
 
     @Autowired
@@ -2413,6 +2416,74 @@ class ManagedWorkspaceAdmissionTest {
     }
 
     @Test
+    void handoverTransfersReadyWorktreeCleanupAuthority() throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String session = boundSession(tenant);
+        com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage.register(jdbc, tenant, "storage-a");
+        grant(tenant, "ws-a", "operator2", true);
+        persistWorktree(tenant, session, "READY");
+        var original = JdbcSessionWorktreeStore.find(jdbc, tenant, session);
+
+        service.handoverSession(tenant, "actor-a", "transfer", session, "operator2");
+        service.handoverSession(tenant, "actor-a", "transfer", session, "operator2");
+
+        var transferred = worktreeStore.get(tenant, "operator2", "ws-a", original.worktreeId(), true);
+        assertThat(transferred.actor()).isEqualTo("operator2");
+        assertThat(transferred.revision()).isEqualTo(original.revision() + 1);
+        assertThat(transferred.plan()).isEqualTo(original.plan());
+        assertThat(transferred.operationId()).isEqualTo(original.operationId());
+        assertRefused(() -> worktreeStore.cleanup(tenant, "operator2", "ws-a", original.worktreeId(), "cleanup"),
+                "worktree_session_active");
+
+        jdbc.update("UPDATE ma_session SET status = 'CLOSED' WHERE tenant_id = ? AND session_id = ?", tenant, session);
+        assertRefused(() -> worktreeStore.cleanup(tenant, "actor-a", "ws-a", original.worktreeId(), "cleanup"),
+                "worktree_not_found");
+        assertThat(worktreeStore.cleanup(tenant, "operator2", "ws-a", original.worktreeId(), "cleanup").state())
+                .isEqualTo("REMOVING");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"PREPARING", "REMOVING", "FAILED", "BLOCKED"})
+    void handoverRefusesWorktreeThatIsNotReady(String state) throws Exception {
+        String tenant = UUID.randomUUID().toString();
+        String session = boundSession(tenant);
+        com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage.register(jdbc, tenant, "storage-a");
+        grant(tenant, "ws-a", "operator2", true);
+        persistWorktree(tenant, session, state);
+
+        assertHandoverRefusedWithoutMutation(tenant, session, "session_context_busy");
+        var worktree = JdbcSessionWorktreeStore.find(jdbc, tenant, session);
+        assertThat(worktree.actor()).isEqualTo("actor-a");
+        assertThat(worktree.state()).isEqualTo(state);
+        assertThat(worktree.revision()).isEqualTo(1);
+    }
+
+    @Test
+    void turnStoreRefusesWhenTheHandoverRecipientLosesExecutionAuthority() {
+        String tenant = UUID.randomUUID().toString();
+        String session = boundSession(tenant);
+        com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage.register(jdbc, tenant, "storage-a");
+        grant(tenant, "ws-a", "operator2", true);
+        grant(tenant, "ws-a", "operator3", true);
+        service.handoverSession(tenant, "actor-a", "transfer", session, "operator2");
+        assertThat(store.hasExecutionRegistryFacts(tenant, session)).isTrue();
+
+        var properties = new ManagedAgentProperties();
+        properties.getHarness().setWorkspaceFilesEnabled(true);
+        var enabled = VerificationFixtures.managedAgentStore(jdbc, mapper, Clock.systemUTC(), ignored -> {},
+                registry, properties, new com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules());
+        var tx = new TransactionTemplate(transactionManager);
+        assertRefused(() -> tx.executeWithoutResult(status -> {
+            jdbc.update("UPDATE ma_workspace_access SET role = 'READER' WHERE tenant_id = ?"
+                    + " AND workspace_id = 'ws-a' AND actor_id = 'operator2'", tenant);
+            enabled.insertTurnCommand(tenant, "SUBMIT_TURN", "after-demotion", "digest", session,
+                    List.of(Map.of("type", "text", "text", "go")), "digest", "operator3");
+        }), "workspace_unavailable");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_turn WHERE tenant_id = ? AND session_id = ?",
+                Integer.class, tenant, session)).isZero();
+    }
+
+    @Test
     void recordedCreatorCanTransferLegacySessionAndNewOwnerCanRepeatToSelf() {
         String tenant = UUID.randomUUID().toString();
         String session = boundSession(tenant);
@@ -2540,14 +2611,59 @@ class ManagedWorkspaceAdmissionTest {
     }
 
     @ParameterizedTest
-    @ValueSource(strings = {"private", "shell", "mcp", "child", "parent"})
-    void handoverRefusesOutOfScopeSessions(String shape) {
+    @CsvSource({
+        "unbound, handover_unsupported",
+        "archived, session_state_conflict",
+        "private, handover_unsupported",
+        "shell, handover_unsupported",
+        "mcp, handover_unsupported",
+        "child, handover_unsupported",
+        "parent, handover_unsupported",
+        "other-agent, handover_unsupported",
+        "external-storage, handover_unsupported",
+        "scheduled, handover_unsupported",
+        "draining-workspace, handover_unsupported",
+        "stale-workspace, handover_unsupported",
+        "child-workspace, handover_unsupported"
+    })
+    void handoverRefusesOutOfScopeSessions(String shape, String expectedCode) {
         String tenant = UUID.randomUUID().toString();
+        if ("unbound".equals(shape)) {
+            String session = store.insertSessionCommand(tenant, "CREATE_SESSION", "legacy-create", "legacy-digest",
+                    "qwen-code", null, null, List.of(), null).sessionId();
+            jdbc.update("UPDATE ma_session SET creator_actor_key = 'actor-a', owner_actor_key = NULL"
+                    + " WHERE tenant_id = ? AND session_id = ?", tenant, session);
+            assertHandoverRefusedWithoutMutation(tenant, session, expectedCode);
+            return;
+        }
+
         String session = boundSession(tenant);
         com.alibaba.qwen.code.managedagent.persistence.WorkspaceTestStorage.register(jdbc, tenant, "storage-a");
         grant(tenant, "ws-a", "operator2", true);
 
         switch (shape) {
+            case "archived" -> jdbc.update("UPDATE ma_session SET status = 'ARCHIVED' WHERE tenant_id = ? AND session_id = ?",
+                    tenant, session);
+            case "other-agent" -> jdbc.update("UPDATE ma_session SET agent_id = 'custom-agent'"
+                    + " WHERE tenant_id = ? AND session_id = ?", tenant, session);
+            case "external-storage" -> jdbc.update("UPDATE ma_storage SET storage_kind = 'EXTERNAL'"
+                    + " WHERE tenant_id = ? AND storage_id = 'storage-a'", tenant);
+            case "scheduled" -> jdbc.update("INSERT INTO ma_schedule (tenant_id, schedule_id, session_id, workspace_id,"
+                    + "actor_id, record_revision, definition_revision, definition_digest, goal, cron, timezone,"
+                    + "session_mode, overlap, catch_up, is_enabled, state, armed_at, gmt_create, gmt_modified)"
+                    + " VALUES (?, 'handover-schedule', ?, 'ws-a', 'actor-a', 1, 1, ?, 'probe', '0 2 * * *', 'UTC',"
+                    + " 'persistent', 'skip', 'none', FALSE, 'live', 1, 1, 1)", tenant, session, "0".repeat(64));
+            case "draining-workspace" -> jdbc.update("UPDATE ma_workspace SET state = 'DRAINING'"
+                    + " WHERE tenant_id = ? AND workspace_id = 'ws-a'", tenant);
+            case "stale-workspace" -> jdbc.update("UPDATE ma_workspace SET workspace_generation = workspace_generation + 1"
+                    + " WHERE tenant_id = ? AND workspace_id = 'ws-a'", tenant);
+            case "child-workspace" -> {
+                register(tenant, "ws-parent", "storage-a", WorkspaceExecutionProfile.CONFIG_REF,
+                        WorkspaceExecutionProfile.POLICY_REF);
+                grant(tenant, "ws-parent", "actor-a", true);
+                jdbc.update("UPDATE ma_workspace SET workspace_kind = 'CHILD_GIT', parent_workspace_id = 'ws-parent',"
+                        + " is_default = FALSE WHERE tenant_id = ? AND workspace_id = 'ws-a'", tenant);
+            }
             case "private" -> jdbc.update("UPDATE ma_session SET owner_only = TRUE WHERE tenant_id = ? AND session_id = ?",
                     tenant, session);
             case "shell", "mcp" -> jdbc.update("UPDATE ma_session SET tool_profile = ? WHERE tenant_id = ? AND session_id = ?",
@@ -2565,7 +2681,7 @@ class ManagedWorkspaceAdmissionTest {
             default -> throw new AssertionError("Unrecognized handover fixture " + shape);
         }
 
-        assertHandoverRefusedWithoutMutation(tenant, session, "handover_unsupported");
+        assertHandoverRefusedWithoutMutation(tenant, session, expectedCode);
     }
 
     private void assertHandoverRefusedWithoutMutation(String tenant, String session, String code) {
