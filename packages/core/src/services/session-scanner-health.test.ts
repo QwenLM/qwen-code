@@ -91,19 +91,27 @@ describe('session-scanner health diagnostics', () => {
       expect(noPrebuilt.unavailableReason).toBeUndefined();
     }
 
-    const availablePath = sessionScannerPath();
-    if (availablePath && inspectSessionScannerHealth().sessionScanShipped) {
-      expect(availablePath.startsWith(`${nativeHealthRoot}${path.sep}`)).toBe(
-        true,
-      );
-      fs.mkdirSync(path.dirname(availablePath), { recursive: true });
-      fs.writeFileSync(availablePath, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
-      const available = inspectSessionScannerHealth();
-      expect(available.available).toBe(true);
-      expect(available.disabled).toBe(false);
-      expect(available.sessionScanShipped).toBe(true);
-      expect(available.resolvedPath).toBeDefined();
-      expect(available.unavailableReason).toBeUndefined();
+    const availablePath = sessionScannerPath('linux', 'x64');
+    expect(availablePath).toBeDefined();
+    if (availablePath) {
+      expect(
+        availablePath.startsWith(`${path.join(nativeHealthRoot)}${path.sep}`),
+      ).toBe(true);
+      try {
+        fs.mkdirSync(path.dirname(availablePath), { recursive: true });
+        fs.writeFileSync(availablePath, '#!/bin/sh\nexit 0\n', {
+          mode: 0o755,
+        });
+        const available = inspectSessionScannerHealth('linux', 'x64');
+        expect(available.available).toBe(true);
+        expect(available.disabled).toBe(false);
+        expect(available.sessionScanShipped).toBe(true);
+        expect(available.resolvedPath).toBeDefined();
+        expect(available.unavailableReason).toBeUndefined();
+      } finally {
+        fs.rmSync(availablePath, { force: true });
+        resetSessionScannerCacheForTesting();
+      }
     }
   });
 
@@ -138,7 +146,9 @@ describe('session-scanner health diagnostics', () => {
   it('reports retirement on an unshipped target without an override', () => {
     const binary = sessionScannerPath('darwin', 'x64');
     expect(binary).toBeDefined();
-    expect(binary!.startsWith(`${nativeHealthRoot}${path.sep}`)).toBe(true);
+    expect(
+      binary!.startsWith(`${path.join(nativeHealthRoot)}${path.sep}`),
+    ).toBe(true);
     const directory = path.dirname(binary!);
     const directoryExisted = fs.existsSync(directory);
     const binaryExisted = fs.existsSync(binary!);
@@ -192,9 +202,7 @@ describe('session-scanner health diagnostics', () => {
       const health = inspectSessionScannerHealth(plat, arch);
       expect(health.sessionScanShipped).toBe(true);
       expect(health.expectedPackage).toBe(pkg);
-      expect(health.unavailableReason).toBe(
-        health.available ? undefined : 'missing_package',
-      );
+      expect(health.unavailableReason).toBe('missing_package');
     }
   });
 });
