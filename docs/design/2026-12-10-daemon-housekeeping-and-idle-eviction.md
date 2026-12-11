@@ -14,7 +14,7 @@ Long-running `qwen serve` daemons currently suffer from two independent resource
 
 ## 2. Scope Boundaries and Orthogonality
 
-This slice delivers two orthogonal, self-contained improvements with zero file overlap against Slice 1 (PR #19834, which governs worktree retention, delta snapshots, and snapshot lifecycle pruning), with only additive edits to `packages/core` (project-directory cleanup abort support and its tests, plus the shared OpenAI-retention default), and without touching `packages/cli/src/serve/server.ts` (which sits at its TypeScript file-size ratchet ceiling of `5001` lines):
+This slice delivers two orthogonal, self-contained improvements with zero file overlap against Slice 1 (PR #19834, which governs worktree retention, delta snapshots, and snapshot lifecycle pruning), with only additive edits to `packages/core` (project-directory cleanup abort support and its tests, plus the shared OpenAI-retention default), and without touching `packages/cli/src/serve/server.ts` (which sits at its TypeScript file-size ratchet ceiling of `4962` lines):
 
 - **In scope (Capability A):** A stoppable daemon housekeeping controller wired into `qwen serve` runtime lifecycle (`run-qwen-serve.ts` + `serveAppLifecycle`) that reuses existing housekeeping cleaners, `runThrottledOnce` cross-process locks/markers, and retention settings (`general.cleanupPeriodDays`, `model.openAILogRetentionDays`, `model.openAILoggingDir`).
 - **In scope (Capability B):** Pre-rejection LRU eviction of eligible idle zero-subscriber sessions in `packages/acp-bridge` before throwing `SessionLimitExceededError` on session creation, restore, and branch/side-task admission.

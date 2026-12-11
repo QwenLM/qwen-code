@@ -14,7 +14,7 @@
 
 ## 2. 范围边界与正交性
 
-本切片交付两项相互正交、职责清晰的改进，与切片 1（PR #19834，负责 worktree 保留、增量快照与快照生命周期回收）保持**零文件重叠**，仅对 `packages/core` 做增量改动（项目目录清理的中止支持及其测试，以及共享的 OpenAI 保留期默认值），且不修改卡在 TS 行数棘轮上限（`5001` 行）的 `packages/cli/src/serve/server.ts`：
+本切片交付两项相互正交、职责清晰的改进，与切片 1（PR #19834，负责 worktree 保留、增量快照与快照生命周期回收）保持**零文件重叠**，仅对 `packages/core` 做增量改动（项目目录清理的中止支持及其测试，以及共享的 OpenAI 保留期默认值），且不修改卡在 TS 行数棘轮上限（`4962` 行）的 `packages/cli/src/serve/server.ts`：
 
 - **范围内（能力 A）：** 新增可启停的 Daemon housekeeping 控制器并接入 `qwen serve` 运行时生命周期（`run-qwen-serve.ts` + `serveAppLifecycle`），直接复用既有清理器、`runThrottledOnce` 跨进程锁/标记文件以及 `general.cleanupPeriodDays` / `model.openAILogRetentionDays` / `model.openAILoggingDir` 配置。
 - **范围内（能力 B）：** 在 `packages/acp-bridge` 抛出 `SessionLimitExceededError` 之前，按 LRU（最久未活跃优先）查找并安全关闭至多 1 条合格的零订阅空闲会话，覆盖会话新建、恢复及分支/侧任务创建三条准入路径。

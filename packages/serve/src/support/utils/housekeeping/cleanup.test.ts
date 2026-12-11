@@ -81,6 +81,14 @@ describe('getCutoffDate', () => {
     expect(cutoff.getTime()).toBeLessThanOrEqual(after); // NOT in future
   });
 
+  it('clamps a NaN retention to the 1-hour floor rather than the schema default', () => {
+    const before = Date.now();
+    const cutoff = getCutoffDate(Number.NaN);
+    const after = Date.now();
+    expect(cutoff.getTime()).toBeGreaterThanOrEqual(before - MS_PER_HOUR);
+    expect(cutoff.getTime()).toBeLessThanOrEqual(after - MS_PER_HOUR);
+  });
+
   it('keeps oversized retention values within the valid Date range', () => {
     const cutoff = getCutoffDate(Number.MAX_VALUE);
     expect(cutoff.getTime()).toBe(-8_640_000_000_000_000);

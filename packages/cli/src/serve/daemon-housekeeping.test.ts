@@ -768,7 +768,7 @@ describe('daemon-housekeeping', () => {
     expect(fs.existsSync(staleFh)).toBe(true);
   });
 
-  it('ignores workspace-scoped OpenAI retention on a shared custom logging dir, so NaN and 7 days both fall back to the default', async () => {
+  it('keeps the longer effective retention when two workspaces collide on a shared openAILoggingDir (NaN vs 7 days)', async () => {
     const sharedOpenAIDir = path.join(tempRoot, 'shared-openai-nan');
     fs.mkdirSync(sharedOpenAIDir, { recursive: true });
     // 3 days old: would be deleted if NaN clamped to 1h, preserved under 7d.
