@@ -2908,6 +2908,25 @@ describe('gitPull with a dirty working tree', () => {
     expect(read(dir, 'a.txt')).toBe(upstream);
   });
 
+  it('keeps the staged blob and leaves a clean tree when upstream edits the same line', async () => {
+    const { dir } = upstreamAhead('a.txt');
+    write(dir, { 'a.txt': 'staged\n' });
+    git(dir, 'add', 'a.txt');
+    const stagedBlob = git(dir, 'rev-parse', ':a.txt');
+
+    const result = await pullOk(dir, { stash: true });
+
+    expect(result.stashRestoreConflict).toBe(true);
+    expect(result.stashSha).toBe(
+      git(dir, 'stash', 'list', '--format=%H').trim(),
+    );
+    expect(git(dir, 'rev-parse', `${result.stashSha}^2:a.txt`)).toBe(
+      stagedBlob,
+    );
+    expect(git(dir, 'status', '--porcelain')).toBe('');
+    expect(read(dir, 'a.txt')).toBe('remote\n');
+  });
+
   it('stash pull with nothing to stash is a plain pull', async () => {
     const { dir } = upstreamAhead();
 

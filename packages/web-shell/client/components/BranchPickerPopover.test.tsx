@@ -1120,7 +1120,7 @@ describe('BranchPickerPopover actions', () => {
     expect(footerText()).not.toContain(sha.slice(0, 12));
   });
 
-  it('keeps a kept-entry notice, as a warning, across a reopen', async () => {
+  it('keeps the displaced stash recovery command across a successful retry and reopen', async () => {
     workspaceGitPull.mockRejectedValueOnce(dirtyTreeError());
     workspaceGitPull.mockResolvedValueOnce({
       success: true,
@@ -1128,6 +1128,10 @@ describe('BranchPickerPopover actions', () => {
         'Updating 1..2\nrestored; stash entry aaaa was kept because the stash changed while dropping it, and the displaced entry bbbb could not be stored back — recover it with: git stash store bbbb',
       stashKept: true,
       stashSha: 'aaaa',
+    });
+    workspaceGitPull.mockResolvedValueOnce({
+      success: true,
+      output: 'Already up to date.',
     });
     mountWithBranches();
     await flush();
@@ -1137,6 +1141,11 @@ describe('BranchPickerPopover actions', () => {
     clickButton('Stash Changes and Update');
     await flush();
 
+    expect(footerText()).toContain('recover it with: git stash store bbbb');
+
+    clickButton('Update Project');
+    await flush();
+    expect(footerText()).toContain('Already up to date.');
     expect(footerText()).toContain('recover it with: git stash store bbbb');
 
     mount({ open: false });
@@ -3159,7 +3168,7 @@ describe('BranchPickerPopover remotes view', () => {
     expect(content?.textContent).not.toContain('No remotes configured');
   });
 
-  it('keeps a sticky stash warning across a remotes round trip', async () => {
+  it('keeps a push error alongside stash recovery across a remotes round trip', async () => {
     workspaceGitPull.mockRejectedValueOnce(dirtyTreeError());
     workspaceGitPull.mockResolvedValueOnce({
       success: true,
@@ -3167,6 +3176,7 @@ describe('BranchPickerPopover remotes view', () => {
       stashRestoreConflict: true,
       stashSha: 'dcda4a53ed6526ecc6c4cda837d665140a2baff1',
     });
+    workspaceGitPush.mockRejectedValueOnce(new Error('push rejected'));
     mountWithBranches();
     await flush();
 
@@ -3176,8 +3186,10 @@ describe('BranchPickerPopover remotes view', () => {
     await flush();
     expect(footerText()).toContain('restoring your stashed changes failed');
 
-    // Navigating into the remotes view and back must not destroy the only
-    // record that the user's changes sit in a stash entry.
+    clickButton('Push');
+    await flush();
+    expect(footerText()).toContain('push rejected');
+
     clickTestId('branch-picker-manage-remotes');
     await flush();
     clickTestId('remotes-back');
@@ -3185,6 +3197,7 @@ describe('BranchPickerPopover remotes view', () => {
 
     expect(footerText()).toContain('restoring your stashed changes failed');
     expect(footerText()).toContain('dcda4a53ed65');
+    expect(footerText()).toContain('push rejected');
   });
 
   it('restores the sticky stash warning a remotes mutation overwrote', async () => {

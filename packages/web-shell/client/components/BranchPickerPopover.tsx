@@ -481,10 +481,11 @@ export function BranchPickerPopover({
   const [statusType, setStatusType] = useState<
     'info' | 'error' | 'success' | 'warning'
   >('info');
-  const [pullRecovery, setPullRecovery] = useState<{
-    scopeKey: string;
-    sha: string;
-  } | null>(null);
+  const [pullRecovery, setPullRecovery] = useState<
+    | { scopeKey: string; sha: string }
+    | { scopeKey: string; output: string }
+    | null
+  >(null);
   const recovery = pullRecovery?.scopeKey === scopeKey ? pullRecovery : null;
   const [search, setSearch] = useState(restoredOnMount?.search ?? '');
   const [newBranchMode, setNewBranchMode] = useState(
@@ -526,10 +527,11 @@ export function BranchPickerPopover({
   // signal that the user's changes sit in a stash entry, so it must survive
   // the reopen reset below even when the pull settled while closed.
   const stickyWarningRef = useRef(false);
-  // The standing sticky warning while the remotes view is up: a remotes
-  // mutation's own footer (add/remove status) would otherwise overwrite
-  // the only in-product record of the stash entry AND disarm its flag.
-  const remotesStickySnapshotRef = useRef<string | null>(null);
+  // A remotes mutation uses the same status row as the branches view.
+  const remotesStatusSnapshotRef = useRef<{
+    message: string;
+    type: typeof statusType;
+  } | null>(null);
   const [collapsed, setCollapsed] = useState<Record<SectionKey, boolean>>({
     recent: false,
     local: false,
@@ -655,7 +657,7 @@ export function BranchPickerPopover({
     remotesRequestIdRef.current++;
     addFocusRestoreRef.current = null;
     removeFocusRestoreRef.current = null;
-    remotesStickySnapshotRef.current = null;
+    remotesStatusSnapshotRef.current = null;
   }, [ws, gitCwd, gitSessionId]);
 
   const effectiveStatus = useMemo(
@@ -729,14 +731,14 @@ export function BranchPickerPopover({
     // restore would run, overwriting it — the held snapshot is
     // restored on a later open once the mutation has settled.
     if (!busyActionRef.current) {
-      const stickySnapshot = remotesStickySnapshotRef.current;
-      remotesStickySnapshotRef.current = null;
+      const snapshot = remotesStatusSnapshotRef.current;
+      remotesStatusSnapshotRef.current = null;
       // A warning armed at open time is the same warning the
       // snapshot holds (a view-up dismissal never disarms it) or a
       // newer one — either way the standing warning wins and the
       // held snapshot is dropped.
-      if (stickySnapshot && !stickyWarningRef.current) {
-        setStatusMsg(stickySnapshot);
+      if (snapshot?.type === 'warning' && !stickyWarningRef.current) {
+        setStatusMsg(snapshot.message);
         setStatusType('warning');
         stickyWarningRef.current = true;
       }
@@ -1096,9 +1098,8 @@ export function BranchPickerPopover({
         if (result.stashRestoreConflict) {
           setPullRecovery({ scopeKey, sha: result.stashSha ?? '' });
         } else if (result.stashKept) {
-          // A kept or displaced stash entry: the output is the only record
-          // of where it went, so render it sticky like the conflict case.
-          showStatus(result.output, 'warning');
+          // The daemon output includes the recovery command for a displaced entry.
+          setPullRecovery({ scopeKey, output: result.output });
         } else {
           showStatus(result.output || t('branchPicker.pullSuccess'), 'success');
         }
@@ -1185,18 +1186,16 @@ export function BranchPickerPopover({
   }, []);
 
   const openRemotes = useCallback(() => {
-    // Only a standing pull-resolution panel competes with the remotes view;
-    // an unrelated sticky warning (a kept stash entry) must survive the
-    // round trip, per stickyWarningRef's contract — so snapshot it: a
-    // remotes mutation's own footer would otherwise overwrite the message
-    // and disarm the flag.
     if (pullBlocked) clearPullPanel();
-    // Snapshot the standing warning only when one actually stands: a
-    // snapshot held through a busy view-exit (a mutation settled after
-    // the exit, disarming the flag) must not be nulled here before any
-    // restore point consumes it.
-    if (stickyWarningRef.current) {
-      remotesStickySnapshotRef.current = statusMsg;
+    // Only a sticky warning can carry over from an earlier, busy view exit.
+    if (
+      stickyWarningRef.current ||
+      remotesStatusSnapshotRef.current?.type !== 'warning'
+    ) {
+      remotesStatusSnapshotRef.current =
+        !pullBlocked && statusMsg && (recovery || stickyWarningRef.current)
+          ? { message: statusMsg, type: statusType }
+          : null;
     }
     setNewBranchMode(false);
     setCheckoutRefMode(false);
@@ -1207,7 +1206,14 @@ export function BranchPickerPopover({
     setSearch('');
     setView('remotes');
     void fetchRemotes();
-  }, [pullBlocked, clearPullPanel, fetchRemotes, statusMsg]);
+  }, [
+    pullBlocked,
+    clearPullPanel,
+    fetchRemotes,
+    recovery,
+    statusMsg,
+    statusType,
+  ]);
 
   useEffect(() => {
     if (
@@ -1228,18 +1234,14 @@ export function BranchPickerPopover({
     // The row that opens the panel is unmounted while the remotes view is
     // up, so focus can only be restored after the branches view commits.
     pendingManageFocusRef.current = true;
-    // Restore the sticky warning the view entry snapshotted — through
-    // showStatus so the sticky flag is re-armed, not just the text. Not
-    // while a mutation is in flight: its settle lands its own footer
-    // after this restore would run, overwriting it — the held snapshot
-    // is restored on the next open instead.
+    // Let an in-flight mutation report its own result after Back.
     if (!busyAction) {
-      const snapshot = remotesStickySnapshotRef.current;
-      remotesStickySnapshotRef.current = null;
-      if (snapshot) showStatus(snapshot, 'warning');
-      else if (recovery) setStatusMsg(null);
+      const snapshot = remotesStatusSnapshotRef.current;
+      remotesStatusSnapshotRef.current = null;
+      if (snapshot) showStatus(snapshot.message, snapshot.type);
+      else if (recovery && statusType !== 'error') setStatusMsg(null);
     }
-  }, [busyAction, recovery, showStatus]);
+  }, [busyAction, recovery, showStatus, statusType]);
 
   useEffect(() => {
     if (view !== 'branches' || !pendingManageFocusRef.current) return;
@@ -2305,7 +2307,9 @@ export function BranchPickerPopover({
         )}
         {view === 'branches' && !pullBlocked && recovery && (
           <div className={`${styles.statusBar} ${styles.statusBarWarning}`}>
-            {t('branchPicker.pullStashConflict', { sha: recovery.sha })}{' '}
+            {'output' in recovery
+              ? recovery.output
+              : t('branchPicker.pullStashConflict', { sha: recovery.sha })}{' '}
             <button
               type="button"
               className={styles.pullBlockedButton}
