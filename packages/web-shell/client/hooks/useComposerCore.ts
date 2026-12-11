@@ -88,10 +88,8 @@ import {
 } from '../hooks/useInputHistory';
 import { useRemoteInputHistory } from './useRemoteInputHistory';
 import type { DaemonInputHistoryKind } from '../daemon/workspace/types';
-import {
-  MAX_INPUT_HISTORY_ENTRY_CHARS,
-  type RankedInputHistoryMatch,
-} from '@qwen-code/qwen-code-core/utils/input-history.js';
+import { MAX_INPUT_HISTORY_ENTRY_CHARS } from '@qwen-code/qwen-code-core/utils/input-history.js';
+import type { RankedInputHistoryMatch } from '../utils/inputHistoryTypes';
 import {
   isBuiltinProviderEnabled,
   useAtMentionMenu,
