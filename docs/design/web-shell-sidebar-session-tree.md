@@ -88,6 +88,15 @@ Searching expands the matched parents: when a child matches and its parent is in
 the filtered result, the parent's children are shown regardless of the stored
 toggle, so a matched row is never hidden behind a collapsed parent.
 
+Manually collapsing a search-forced parent while searching applies to the
+current hit set only: the collapse is never written to storage, a changed hit
+set forces the parent open again, and the collapse expires when the search
+ends. A collapse-intent click never adds the parent to the stored expanded set.
+
+The main sidebar's session search currently lives in its own dialog and no
+production host passes `searchQuery` to `WorkspaceSection`, so this search-state
+contract is carried today by `useSessionTree` and its unit tests.
+
 ## Design decisions and rationale
 
 **Render-layer tree, not a daemon change.** The page already carries the lineage
@@ -254,6 +263,13 @@ an exact count if the daemon ever exposes a child total per summary.
   supporting cross-workspace cached lookups) and surface parent/child lineage
   in `SessionDetailsContent` (shared by desktop `SessionDetailsTooltip` and
   mobile `SessionActionSheet`).
+- **sessionId index for cached parent lookups.** `SessionCatalogStore`
+  `.peekSessionSummary` no longer linearly scans every cached page per lookup:
+  the store keeps a per-sessionId index validated against snapshot object
+  identity on each peek, so any code path that replaces a snapshot or adds or
+  removes an entry invalidates it without a version counter. Resolving a parent
+  per rendered row (cross-workspace, archived, or out-of-page parents) therefore
+  costs an amount independent of the total number of cached sessions.
 
 ### Additional acceptance criteria
 
@@ -269,6 +285,13 @@ an exact count if the daemon ever exposes a child total per summary.
   excluded.
 - Viewing a child session auto-expands its parent in the sidebar without
   persisting the auto-expansion, and manual collapse still works.
+- Collapsing a search-forced parent hides its children at once and leaves the
+  stored expanded set untouched; a changed hit set forces it open again and the
+  collapse expires when the search ends.
+- With an in-preview parent expanded, select-all includes its expanded children
+  and excludes the roots kept behind `Show more`.
+- Repeated cached parent lookups do not rescan cached pages; a replaced snapshot
+  yields the latest row and a cleaned-up entry no longer yields its sessions.
 - Viewing a child session shows a clickable parent breadcrumb in
   `ChatContextHeader` (and lineage info in session details/action sheet) that
   navigates back to the parent session.
@@ -295,10 +318,15 @@ Both surfaces now share one predicate:
 - Otherwise the scope must be `primary`, `locked`, or `restricted`; `untrusted`
   stays refused.
 
-The header applies the same rule through the advertised workspace list: a known
-entry must be trusted, and an unadvertised cwd must equal the connected
-workspace. A refused parent still shows its label (or the localized generic
-"Parent session" fallback) so lineage stays readable without offering navigation.
+The header no longer re-implements the rule inline: it shares
+`resolveSessionPrWorkspaceScope` and `canOpenParentWorkspace` with the details
+surfaces and is fed the same full workspace list (including `kind: 'live'`
+entries) and the same `workspaceCatalogAdvertised` / `primaryWorkspaceCwd`
+facts. A parent in a trusted live workspace and a parent in the primary
+workspace of a catalog-less daemon therefore get the same navigation verdict on
+the header and on the details surfaces. A refused parent still shows its label
+(or the localized generic "Parent session" fallback) so lineage stays readable
+without offering navigation.
 
 ### Additional acceptance criteria
 
@@ -308,3 +336,6 @@ workspace. A refused parent still shows its label (or the localized generic
 - An untrusted parent workspace is refused on both surfaces.
 - A parent in an unadvertised workspace is refused unless it is the connected
   workspace; a catalog-less primary workspace keeps its parent navigation.
+- A parent in a trusted `kind: 'live'` workspace, and a parent in the primary
+  workspace of a catalog-less daemon even when the child runs in another cwd,
+  are navigable on both the header and the details surfaces.

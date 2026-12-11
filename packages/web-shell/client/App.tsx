@@ -26735,8 +26735,18 @@ export function App({
     connection,
     currentSessionSummary,
     client: workspace.client,
+    // Mirror the sidebar's workspace facts so the header breadcrumb and the
+    // details surfaces resolve a parent workspace identically.
+    workspaces,
+    workspaceCatalogAdvertised:
+      workspaces.length > 0 ||
+      workspace.capabilities?.workspaces !== undefined ||
+      connection.capabilities?.workspaces !== undefined,
+    primaryWorkspaceCwd:
+      workspaces.find((entry) => entry.primary)?.cwd ??
+      workspace.capabilities?.workspaceCwd ??
+      connection.workspaceCwd,
     lockedWorkspaceCwd,
-    ordinaryWorkspaces,
     onOpen: (id, cwd, n) => loadSidebarSession(id, cwd, undefined, n),
     onError: (err) => reportError(err, 'Failed to open session'),
   });

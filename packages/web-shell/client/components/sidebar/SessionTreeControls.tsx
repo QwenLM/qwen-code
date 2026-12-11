@@ -5,7 +5,11 @@
  */
 
 import { Fragment, useCallback, useMemo, useRef, type ReactNode } from 'react';
-import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import type {
+  DaemonClient,
+  DaemonSessionSummary,
+  DaemonWorkspaceCapability,
+} from '@qwen-code/sdk/daemon';
 import { ChevronDownIcon, ChevronRightIcon } from 'lucide-react';
 import { useI18n } from '../../i18n';
 import { peekSessionCatalogSummary } from '../../session-catalog/session-catalog-store';
@@ -17,9 +21,25 @@ import {
   type SessionTreeRow,
 } from './sessionTree';
 import { useSessionTree, type SessionTreeControllers } from './useSessionTree';
-import type { SessionPrWorkspaceScope } from './session-pr-refresh';
+import {
+  resolveSessionPrWorkspaceScope,
+  type SessionPrWorkspaceScope,
+} from './session-pr-refresh';
 
 export type ParentWorkspaceScopeKind = SessionPrWorkspaceScope['kind'];
+
+/**
+ * Workspace facts the chat header resolves parent navigation against. They are
+ * the exact inputs the sidebar feeds its own scope resolver, so both surfaces
+ * classify a parent workspace identically.
+ */
+export interface ParentNavigationWorkspaceSource {
+  /** The advertised workspace catalog, including `kind: 'live'` entries. */
+  workspaces: readonly DaemonWorkspaceCapability[] | undefined;
+  workspaceCatalogAdvertised: boolean;
+  primaryWorkspaceCwd: string | undefined;
+  lockedWorkspaceCwd: string | undefined;
+}
 
 const NAVIGABLE_KNOWN_SCOPE_KINDS: Record<
   Exclude<ParentWorkspaceScopeKind, 'unknown'>,
@@ -208,22 +228,22 @@ export function buildParentSessionDetails(options: {
   };
 }
 
-export function resolveHeaderParentSession(options: {
-  enabled: boolean;
-  sessionId: string | undefined;
-  sessionContextKind: string | undefined;
-  currentSessionSummary: DaemonSessionSummary | undefined;
-  workspaceCwd: string | undefined;
-  client: DaemonClient | undefined;
-  lockedWorkspaceCwd: string | undefined;
-  ordinaryWorkspaces: ReadonlyArray<{ cwd: string; trusted: boolean }>;
-  t: Translate;
-  onOpen: (
-    sessionId: string,
-    workspaceCwd: string | undefined,
-    artifactCount?: number,
-  ) => void;
-}):
+export function resolveHeaderParentSession(
+  options: {
+    enabled: boolean;
+    sessionId: string | undefined;
+    sessionContextKind: string | undefined;
+    currentSessionSummary: DaemonSessionSummary | undefined;
+    workspaceCwd: string | undefined;
+    client: DaemonClient | undefined;
+    t: Translate;
+    onOpen: (
+      sessionId: string,
+      workspaceCwd: string | undefined,
+      artifactCount?: number,
+    ) => void;
+  } & ParentNavigationWorkspaceSource,
+):
   | { label: string; hasResolvedName: boolean; onOpen?: () => void }
   | undefined {
   if (
@@ -255,25 +275,23 @@ export function resolveHeaderParentSession(options: {
     t: options.t,
   });
   if (!parentInfo) return undefined;
-  const blockedByLock = Boolean(
-    options.lockedWorkspaceCwd &&
-      parentInfo.workspaceCwd &&
-      parentInfo.workspaceCwd !== options.lockedWorkspaceCwd,
-  );
-  const targetWorkspace = parentInfo.workspaceCwd
-    ? options.ordinaryWorkspaces.find(
-        (entry) => entry.cwd === parentInfo.workspaceCwd,
-      )
-    : undefined;
-  // A known workspace must be trusted; an unadvertised cwd is only navigable
-  // when it is the workspace this session already runs in. A refused parent
-  // keeps its read-only label so lineage stays visible across both surfaces.
-  const blockedByScope =
-    !parentInfo.workspaceCwd ||
-    (targetWorkspace
-      ? !targetWorkspace.trusted
-      : parentInfo.workspaceCwd !== options.workspaceCwd);
-  if (blockedByLock || blockedByScope) {
+  // Same resolver, workspace source, and predicate as the sidebar details
+  // surfaces, so lock, trust, and unadvertised-cwd policy cannot diverge. A
+  // refused parent keeps its read-only label so lineage stays visible.
+  const openable = canOpenParentWorkspace({
+    kind: resolveSessionPrWorkspaceScope({
+      sessionWorkspaceCwd: parentInfo.workspaceCwd,
+      workspaces: options.workspaces,
+      workspaceCatalogAdvertised: options.workspaceCatalogAdvertised,
+      primaryWorkspaceCwd: options.primaryWorkspaceCwd,
+      lockedWorkspaceCwd: options.lockedWorkspaceCwd,
+      allowImplicitPrimaryFallback: true,
+    }).kind,
+    targetCwd: parentInfo.workspaceCwd,
+    lockedWorkspaceCwd: options.lockedWorkspaceCwd,
+    currentWorkspaceCwd: options.workspaceCwd,
+  });
+  if (!openable) {
     return {
       label: parentInfo.label,
       hasResolvedName: parentInfo.hasResolvedName,
@@ -294,10 +312,12 @@ export function resolveHeaderParentSession(options: {
 
 /**
  * Parent navigation must agree across the chat header and the details
- * surfaces: only a known, trusted workspace is navigable, and a locked sidebar
- * may not link out to another workspace. An `unknown` scope means the cwd is
- * absent from the advertised catalog, so it is only navigable when it is the
- * workspace the session already runs in (the catalog-less primary case).
+ * surfaces: both resolve the parent's workspace with
+ * `resolveSessionPrWorkspaceScope` and gate it here — only a known, trusted
+ * workspace is navigable, and a locked sidebar may not link out to another
+ * workspace. An `unknown` scope means the cwd is absent from the advertised
+ * catalog, so it is only navigable when it is the workspace the session
+ * already runs in (the catalog-less primary case).
  */
 export function canOpenParentWorkspace(options: {
   kind: ParentWorkspaceScopeKind;
@@ -399,32 +419,34 @@ export function useSidebarSessionTree(options: {
 }
 
 /** Chat-header parent breadcrumb, resolved from already-cached catalog pages. */
-export function useHeaderParentSession(options: {
-  enabled: boolean;
-  connection: {
-    sessionId?: string;
-    workspaceCwd?: string;
-    sessionContext?: { kind?: string } | null;
-  };
-  currentSessionSummary: DaemonSessionSummary | undefined;
-  client: DaemonClient | undefined;
-  lockedWorkspaceCwd: string | undefined;
-  ordinaryWorkspaces: ReadonlyArray<{ cwd: string; trusted: boolean }>;
-  onOpen: (
-    sessionId: string,
-    workspaceCwd: string | undefined,
-    artifactCount?: number,
-  ) => Promise<unknown> | void;
-  onError?: (error: unknown) => void;
-}) {
+export function useHeaderParentSession(
+  options: {
+    enabled: boolean;
+    connection: {
+      sessionId?: string;
+      workspaceCwd?: string;
+      sessionContext?: { kind?: string } | null;
+    };
+    currentSessionSummary: DaemonSessionSummary | undefined;
+    client: DaemonClient | undefined;
+    onOpen: (
+      sessionId: string,
+      workspaceCwd: string | undefined,
+      artifactCount?: number,
+    ) => Promise<unknown> | void;
+    onError?: (error: unknown) => void;
+  } & ParentNavigationWorkspaceSource,
+) {
   const { t } = useI18n();
   const {
     enabled,
     connection,
     currentSessionSummary,
     client,
+    workspaces,
+    workspaceCatalogAdvertised,
+    primaryWorkspaceCwd,
     lockedWorkspaceCwd,
-    ordinaryWorkspaces,
     onOpen,
     onError,
   } = options;
@@ -444,8 +466,10 @@ export function useHeaderParentSession(options: {
         currentSessionSummary,
         workspaceCwd: connection.workspaceCwd,
         client,
+        workspaces,
+        workspaceCatalogAdvertised,
+        primaryWorkspaceCwd,
         lockedWorkspaceCwd,
-        ordinaryWorkspaces,
         t,
         onOpen: (sessionId, workspaceCwd, artifactCount) => {
           void Promise.resolve()
@@ -465,8 +489,10 @@ export function useHeaderParentSession(options: {
       currentSessionSummary,
       enabled,
       lockedWorkspaceCwd,
-      ordinaryWorkspaces,
+      primaryWorkspaceCwd,
       t,
+      workspaces,
+      workspaceCatalogAdvertised,
     ],
   );
 }
