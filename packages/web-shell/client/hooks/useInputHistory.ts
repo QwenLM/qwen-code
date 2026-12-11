@@ -6,10 +6,12 @@ import {
   pruneInputHistoryItems,
   rankInputHistoryMatches,
   sanitizeInputHistoryItem,
-  type InputHistoryItem,
-  type RankedInputHistoryMatch,
-  type RankInputHistoryOptions,
 } from '@qwen-code/qwen-code-core/utils/input-history.js';
+import type {
+  InputHistoryItem,
+  RankedInputHistoryMatch,
+  RankInputHistoryOptions,
+} from '../utils/inputHistoryTypes';
 
 const DEFAULT_STORAGE_KEY = 'qwen-web-shell-history';
 const DEFAULT_SHELL_STORAGE_KEY = 'qwen-web-shell-command-history';
