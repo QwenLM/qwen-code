@@ -54,6 +54,7 @@ export const LEGACY_LOOP_REMOVED: ReadonlySet<AgentLoopSurface> = new Set([
   'headless',
   'acp',
   'ink',
+  'opentui',
   'agent-core',
 ]);
 
