@@ -18,6 +18,7 @@ import {
   withOnFailure,
 } from './types.js';
 import { hookIfProblem } from './hook-if-condition.js';
+import { isHookDisabledByList } from './hook-key.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 import { stripAnsiAndControl } from '../utils/textUtils.js';
 
@@ -82,6 +83,26 @@ function hookIdentityWithoutIf(
 }
 
 /**
+ * UNION of the `hooks.disabled` string lists across scope objects, mirroring
+ * the settings layer's UNION merge: a lower scope cannot remove an entry a
+ * higher scope declared. Non-string and empty entries are ignored.
+ */
+function collectDisabledHookEntries(
+  hooksObjects: readonly unknown[],
+): ReadonlySet<string> {
+  const disabled = new Set<string>();
+  for (const hooks of hooksObjects) {
+    if (!hooks || typeof hooks !== 'object') continue;
+    const list = (hooks as Record<string, unknown>)['disabled'];
+    if (!Array.isArray(list)) continue;
+    for (const entry of list) {
+      if (typeof entry === 'string' && entry !== '') disabled.add(entry);
+    }
+  }
+  return disabled;
+}
+
+/**
  * Extension with hooks support
  */
 export interface ExtensionWithHooks {
@@ -142,6 +163,17 @@ export class HookRegistry {
   private readonly config: HookRegistryConfig;
   private readonly feedbackEmitter?: FeedbackEmitter;
   private entries: HookRegistryEntry[] = [];
+  /**
+   * UNION of the `hooks.disabled` string lists across settings scopes and
+   * active extensions. Entries match a stable hook key or a hook name.
+   */
+  private disabledHookEntries: ReadonlySet<string> = new Set();
+  /**
+   * State keys of entries the settings themselves keep disabled (persistent
+   * list or `enabled: false`), so a reload's in-memory snapshot cannot
+   * re-enable them.
+   */
+  private persistentlyDisabledKeys = new Set<string>();
 
   constructor(config: HookRegistryConfig, feedbackEmitter?: FeedbackEmitter) {
     this.config = config;
@@ -162,11 +194,16 @@ export class HookRegistry {
 
   async reloadConfiguredHooks(): Promise<void> {
     const previousEntries = this.entries;
+    // A disable that came from the settings (persistent list or
+    // `enabled: false`) is not an in-memory toggle: snapshotting it would
+    // keep the hook off after the list entry is removed.
     const enabledSnapshot = new Map(
-      previousEntries.map((entry) => [
-        this.getHookStateKey(entry),
-        entry.enabled,
-      ]),
+      previousEntries
+        .filter(
+          (entry) =>
+            !this.persistentlyDisabledKeys.has(this.getHookStateKey(entry)),
+        )
+        .map((entry) => [this.getHookStateKey(entry), entry.enabled]),
     );
     const agentEntries = this.entries.filter(
       (entry) => entry.agentScope !== undefined,
@@ -178,6 +215,13 @@ export class HookRegistry {
       const restoredKeys = new Set<string>();
       for (const entry of this.entries) {
         const key = this.getHookStateKey(entry);
+        // The settings' own disable (persistent list or `enabled: false`)
+        // outranks the in-memory snapshot: a reload must not re-enable what
+        // the user persistently switched off.
+        if (this.persistentlyDisabledKeys.has(key)) {
+          restoredKeys.add(key);
+          continue;
+        }
         const enabled = enabledSnapshot.get(key);
         if (enabled !== undefined) {
           entry.enabled = enabled;
@@ -336,25 +380,34 @@ export class HookRegistry {
     // not decide execution order: getHooksForEvent sorts by source priority
     // (Project, User, System, Extensions).
     const systemHooks = this.config.getSystemHooks();
-    if (systemHooks) {
-      this.processHooksConfiguration(systemHooks, HooksConfigSource.System);
-    }
-
     // Load user hooks (always available, regardless of folder trust)
     const userHooks = this.config.getUserHooks();
-    if (userHooks) {
-      this.processHooksConfiguration(userHooks, HooksConfigSource.User);
-    }
-
     // Load project hooks (only in explicitly trusted folders)
     // The config.getProjectHooks() already checks trust status internally
     const projectHooks = this.config.getProjectHooks();
+    // Extension hooks are always loaded
+    const extensions = this.config.getExtensions() || [];
+    const activeExtensionHooks = extensions
+      .filter((extension) => extension.isActive && extension.hooks)
+      .map((extension) => extension.hooks);
+
+    this.disabledHookEntries = collectDisabledHookEntries([
+      systemHooks,
+      userHooks,
+      projectHooks,
+      ...activeExtensionHooks,
+    ]);
+    this.persistentlyDisabledKeys = new Set();
+
+    if (systemHooks) {
+      this.processHooksConfiguration(systemHooks, HooksConfigSource.System);
+    }
+    if (userHooks) {
+      this.processHooksConfiguration(userHooks, HooksConfigSource.User);
+    }
     if (projectHooks) {
       this.processHooksConfiguration(projectHooks, HooksConfigSource.Project);
     }
-
-    // Extension hooks are always loaded
-    const extensions = this.config.getExtensions() || [];
     for (const [index, extension] of extensions.entries()) {
       if (extension.isActive && extension.hooks) {
         this.processHooksConfiguration(
@@ -467,15 +520,30 @@ export class HookRegistry {
         (hookConfig as { source?: HooksConfigSource }).source = source;
       }
 
-      this.entries.push({
+      // The persistent disable list addresses settings hooks; ephemeral
+      // per-agent entries are not settings and only honor their own switch.
+      const persistentlyDisabled =
+        ('enabled' in hookConfig && hookConfig.enabled === false) ||
+        (agentScope === undefined &&
+          isHookDisabledByList(
+            hookConfig,
+            eventName,
+            definition.matcher,
+            this.disabledHookEntries,
+          ));
+      const entry: HookRegistryEntry = {
         config: hookConfig,
         source,
         eventName,
         matcher: definition.matcher,
         sequential: definition.sequential,
-        enabled: true,
+        enabled: !persistentlyDisabled,
         ...(agentScope !== undefined ? { agentScope } : {}),
-      });
+      };
+      if (persistentlyDisabled && agentScope === undefined) {
+        this.persistentlyDisabledKeys.add(this.getHookStateKey(entry));
+      }
+      this.entries.push(entry);
     }
   }
 

@@ -89,6 +89,7 @@ vi.mock('./theme.js', () => ({
 
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import type { HooksListingRow } from '@qwen-code/qwen-code-core/hooks/hooks-listing.js';
+import { computeHookKey } from '@qwen-code/qwen-code-core/hooks/hook-key.js';
 import {
   HookEventName,
   HookType,
@@ -116,8 +117,10 @@ function row(
     type: HookType.Command,
     command: './lint.sh',
   };
+  const eventName = overrides.eventName ?? HookEventName.PreToolUse;
   return {
-    eventName: HookEventName.PreToolUse,
+    eventName,
+    hookKey: computeHookKey(config, eventName, overrides.matcher),
     source: HooksConfigSource.User,
     origin: 'registry',
     enabled: true,

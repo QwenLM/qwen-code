@@ -27,7 +27,13 @@ import type {
   FileChangeEvent,
   UserPromptSource,
 } from './types.js';
-import { createHookOutput, PermissionMode, HookEventName } from './types.js';
+import {
+  createHookOutput,
+  getHookKey,
+  PermissionMode,
+  HookEventName,
+} from './types.js';
+import type { HookCircuitBreaker } from './hook-circuit-breaker.js';
 import type {
   SessionStartSource,
   SessionEndReason,
@@ -133,8 +139,15 @@ export class HookSystem {
     if (this.managedDispatcher) return;
     this.configWarnings.clear();
     await this.hookRegistry.reloadConfiguredHooks();
+    // A reload is the user's "try again": session auto-mutes do not survive it.
+    this.hookRunner.getCircuitBreaker().reset();
     await this.refreshFileWatching();
     debugLogger.debug('Hook system reloaded successfully');
+  }
+
+  /** Session-scoped auto-mute state for non-blocking command/http hooks. */
+  getHookCircuitBreaker(): HookCircuitBreaker {
+    return this.hookRunner.getCircuitBreaker();
   }
 
   /** Hooks from settings and extensions that were skipped or partly ignored. */
@@ -177,6 +190,15 @@ export class HookSystem {
    */
   setHookEnabled(hookName: string, enabled: boolean): void {
     this.hookRegistry.setHookEnabled(hookName, enabled);
+    if (enabled) {
+      // Manual recovery also clears any session auto-mute on the hook.
+      const breaker = this.hookRunner.getCircuitBreaker();
+      for (const entry of this.hookRegistry.getAllHooks()) {
+        if (entry.config.name === hookName) {
+          breaker.reset(getHookKey(entry.config, entry.eventName));
+        }
+      }
+    }
     this.refreshFileWatchingInBackground();
   }
 
@@ -350,6 +372,8 @@ export class HookSystem {
   hasHooksForEvent(eventName: string, sessionId?: string): boolean {
     if (this.managedDispatcher)
       return this.managedDispatcher.hasHooksForEvent(eventName);
+    // Live gate: a hot `disableAllHooks` toggle stops events without a restart.
+    if (this.config.getDisableAllHooks?.()) return false;
     const event = eventName as HookEventName;
     if (this.hookRegistry.getHooksForEvent(event).length > 0) return true;
     return this.sessionHooksManager.hasHooksForEvent(event, sessionId);
@@ -362,6 +386,7 @@ export class HookSystem {
   ): boolean {
     if (this.managedDispatcher)
       return this.managedDispatcher.hasHooksForEvent(eventName);
+    if (this.config.getDisableAllHooks?.()) return false;
     const event = eventName as HookEventName;
     const owner = resolveHookExecutionOwner(
       this.runtimeId,

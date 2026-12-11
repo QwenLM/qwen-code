@@ -22,6 +22,7 @@ const debugLogger = createDebugLogger('MCP_HOT_RELOAD');
 const modelProvidersDebugLogger = createDebugLogger(
   'MODEL_PROVIDERS_HOT_RELOAD',
 );
+const hooksDebugLogger = createDebugLogger('HOOKS_HOT_RELOAD');
 
 /**
  * The three connection-admission lists discovery consults to decide whether a
@@ -258,6 +259,40 @@ export function registerMcpHotReload(
         )}]`,
       );
       appEvents.emit(AppEvent.McpPendingApprovalChanged);
+    }
+  });
+}
+
+/**
+ * Subscribe the running {@link Config} to settings changes so a
+ * `disableAllHooks` edit toggles hooks without a session restart. The core
+ * setter is fail-closed (bare/safe mode, policy-locked, managed and
+ * hook-skipping sessions ignore it) and idempotent, so this listener only
+ * forwards the merged value. Per-hook `hooks.disabled` entries are consumed
+ * by the registry on its next reload (`/hooks`), not here: a settings edit
+ * must not re-register project hooks without the approval gate.
+ */
+export function registerDisableAllHooksHotReload(
+  watcher: SettingsWatcher,
+  settings: LoadedSettings,
+  config: Config,
+): () => void {
+  hooksDebugLogger.debug(
+    'registered disableAllHooks hot-reload listener on SettingsWatcher',
+  );
+  return watcher.addChangeListener(async () => {
+    try {
+      await config.setDisableAllHooks(settings.merged.disableAllHooks ?? false);
+    } catch (err) {
+      hooksDebugLogger.error(
+        `setDisableAllHooks threw: ${
+          err instanceof Error ? (err.stack ?? err.message) : String(err)
+        }`,
+      );
+      appEvents.emit(
+        AppEvent.LogError,
+        'Failed to apply the disableAllHooks setting change; the previous hook state is unchanged. Run with --debug for details.',
+      );
     }
   });
 }

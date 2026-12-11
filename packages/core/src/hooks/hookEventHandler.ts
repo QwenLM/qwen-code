@@ -991,6 +991,12 @@ export class HookEventHandler {
       };
       return this.managedDispatcher.execute(eventName, managedInput, signal);
     }
+    // Live gate for a hot `disableAllHooks` toggle: with hooks switched off
+    // no event runs, including events fired through the message bus. This is
+    // the user's switch, not a failure, so the result is an empty success.
+    if (this.config.getDisableAllHooks?.()) {
+      return { success: true, allOutputs: [], errors: [], totalDuration: 0 };
+    }
     const failClosedResult: AggregatedHookResult = {
       success: false,
       allOutputs: [],

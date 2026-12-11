@@ -248,6 +248,8 @@ function disabledReasonText(reason: HooksListingDisabledReason): string {
       return t('disabled (rejected)');
     case 'registryDisabled':
       return t('disabled (turned off for this session)');
+    case 'autoMuted':
+      return t('disabled (auto-muted after repeated failures)');
     default: {
       const exhaustive: never = reason;
       void exhaustive;

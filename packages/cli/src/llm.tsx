@@ -69,6 +69,7 @@ import {
 } from './config/settings.js';
 import { SettingsWatcher } from './config/settingsWatcher.js';
 import {
+  registerDisableAllHooksHotReload,
   registerMcpHotReload,
   registerModelProvidersHotReload,
 } from './config/hot-reload.js';
@@ -1216,6 +1217,15 @@ export async function main() {
         config,
       );
       registerCleanup(disposeModelProvidersHotReload);
+
+      // Same plumbing for disableAllHooks edits: toggle hooks live without a
+      // session restart (fail-closed in bare/safe/policy-locked sessions).
+      const disposeDisableAllHooksHotReload = registerDisableAllHooksHotReload(
+        settingsWatcher,
+        settings,
+        config,
+      );
+      registerCleanup(disposeDisableAllHooksHotReload);
     }
 
     registerLspHotReload(config, registerCleanup);

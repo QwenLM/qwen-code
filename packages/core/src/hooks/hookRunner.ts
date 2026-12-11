@@ -12,10 +12,12 @@ import { tmpdir } from 'node:os';
 import { join, win32 } from 'node:path';
 import {
   EXEC_FORM_PROJECT_DIR_PLACEHOLDER,
+  getHookKey,
   HookEventName,
   HookPhase,
   HookType,
 } from './types.js';
+import { HookCircuitBreaker } from './hook-circuit-breaker.js';
 import { resolveCommandHookTimeoutMs } from './hook-timeout.js';
 import { applyHookOutputToInput } from './hook-sequential-input.js';
 import { blockOnFailure } from './hook-on-failure.js';
@@ -709,6 +711,25 @@ interface HookExecutionOptions {
 }
 
 /**
+ * A non-zero exit without an error object (bash exiting 127 for a missing
+ * script prints nothing) used to degrade to "Unknown error". Name the exit
+ * code and the first non-empty stderr line so the injected failure notice is
+ * diagnosable.
+ */
+function describeBackgroundHookFailure(result: HookExecutionResult): Error {
+  const firstStderrLine = result.stderr
+    ?.split('\n')
+    .map((line) => line.trim())
+    .find((line) => line !== '');
+  const detail = firstStderrLine ? `: ${firstStderrLine.slice(0, 200)}` : '';
+  return new Error(
+    result.exitCode !== undefined
+      ? `Hook failed with exit code ${result.exitCode}${detail}`
+      : `Hook failed without an exit code${detail}`,
+  );
+}
+
+/**
  * Hook runner that executes command, HTTP, function, and prompt hooks
  */
 export class HookRunner {
@@ -716,6 +737,7 @@ export class HookRunner {
   private readonly functionRunner: FunctionHookRunner;
   private readonly promptRunner: PromptHookRunner | null;
   private readonly asyncRegistry: AsyncHookRegistry;
+  private readonly circuitBreaker = new HookCircuitBreaker();
 
   constructor(allowedHttpUrls?: string[], config?: Config) {
     this.httpRunner = new HttpHookRunner(
@@ -732,6 +754,11 @@ export class HookRunner {
    */
   getAsyncRegistry(): AsyncHookRegistry {
     return this.asyncRegistry;
+  }
+
+  /** Session-scoped auto-mute state for non-blocking command/http hooks. */
+  getCircuitBreaker(): HookCircuitBreaker {
+    return this.circuitBreaker;
   }
 
   /**
@@ -766,7 +793,21 @@ export class HookRunner {
       'phase' in input && input.phase === HookPhase.PostWrite
         ? HookPhase.PostWrite
         : undefined;
-    return blockOnFailure(
+    const breakerKey = getHookKey(hookConfig, eventName);
+    if (this.circuitBreaker.isMuted(breakerKey)) {
+      debugLogger.debug(
+        `Hook ${breakerKey} is auto-muted for this session; skipping execution for ${eventName}`,
+      );
+      return {
+        hookConfig,
+        eventName,
+        success: true,
+        outcome: 'success',
+        output: { continue: true },
+        duration: 0,
+      };
+    }
+    const result = blockOnFailure(
       await this.runHook(
         hookConfig,
         eventName,
@@ -776,6 +817,16 @@ export class HookRunner {
       ),
       phase,
     );
+    // An async launch reports success at spawn time; its real outcome is
+    // recorded when the background execution completes.
+    if (!result.isAsync) {
+      if (result.success) {
+        this.circuitBreaker.recordSuccess(breakerKey);
+      } else {
+        this.circuitBreaker.recordFailure(breakerKey, hookConfig, result);
+      }
+    }
+    return result;
   }
 
   private async runHook(
@@ -1080,14 +1131,17 @@ export class HookRunner {
       );
 
       // Update registry with result
+      const breakerKey = getHookKey(hookConfig, eventName);
       if (result.success) {
         this.asyncRegistry.updateOutput(hookId, result.stdout, result.stderr);
         this.asyncRegistry.complete(hookId, result.output);
+        this.circuitBreaker.recordSuccess(breakerKey);
         debugLogger.debug(
           `Async hook completed successfully: ${hookId} (${hookName})`,
         );
       } else {
-        const error = result.error || new Error('Unknown error');
+        const error = result.error ?? describeBackgroundHookFailure(result);
+        this.circuitBreaker.recordFailure(breakerKey, hookConfig, result);
         this.asyncRegistry.fail(hookId, error);
         debugLogger.warn(
           `Async hook failed: ${hookId} (${hookName}): ${error.message}`,
@@ -1096,6 +1150,18 @@ export class HookRunner {
     } catch (error) {
       const errorObj =
         error instanceof Error ? error : new Error(String(error));
+      this.circuitBreaker.recordFailure(
+        getHookKey(hookConfig, eventName),
+        hookConfig,
+        {
+          hookConfig,
+          eventName,
+          success: false,
+          outcome: 'non_blocking_error',
+          error: errorObj,
+          duration: 0,
+        },
+      );
       this.asyncRegistry.fail(hookId, errorObj);
       debugLogger.error(
         `Async hook threw exception: ${hookId} (${hookName}): ${errorObj.message}`,

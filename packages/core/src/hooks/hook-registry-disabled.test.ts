@@ -1,0 +1,194 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, it, expect } from 'vitest';
+import { HookRegistry, type HookRegistryConfig } from './hookRegistry.js';
+import { computeHookKey } from './hook-key.js';
+import {
+  HookEventName,
+  HookType,
+  type CommandHookConfig,
+  type HookDefinition,
+} from './types.js';
+
+type HooksBlock = { [K in HookEventName]?: HookDefinition[] } & {
+  disabled?: unknown;
+};
+
+function makeRegistry(options: {
+  systemHooks?: HooksBlock;
+  userHooks?: HooksBlock;
+  projectHooks?: HooksBlock;
+  extensions?: Array<{ isActive: boolean; hooks?: HooksBlock }>;
+}): HookRegistry {
+  const config: HookRegistryConfig = {
+    getProjectRoot: () => '/tmp/project',
+    isTrustedFolder: () => true,
+    getSystemHooks: () => options.systemHooks,
+    getUserHooks: () => options.userHooks,
+    getProjectHooks: () => options.projectHooks,
+    getExtensions: () => options.extensions ?? [],
+  };
+  return new HookRegistry(config);
+}
+
+function command(name?: string): CommandHookConfig {
+  return {
+    type: HookType.Command,
+    command: '/usr/local/bin/notify.sh',
+    ...(name ? { name } : {}),
+  };
+}
+
+function block(
+  hooks: CommandHookConfig[],
+  matcher?: string,
+  disabled?: unknown,
+): HooksBlock {
+  return {
+    [HookEventName.PreToolUse]: [{ ...(matcher ? { matcher } : {}), hooks }],
+    ...(disabled !== undefined ? { disabled } : {}),
+  };
+}
+
+describe('HookRegistry persistent disable', () => {
+  it('disables a hook listed by name in hooks.disabled', async () => {
+    const registry = makeRegistry({
+      userHooks: block([command('notify')], undefined, ['notify']),
+    });
+    await registry.initialize();
+    const entries = registry.getAllHooks();
+    expect(entries).toHaveLength(1);
+    expect(entries[0].enabled).toBe(false);
+    expect(registry.getHooksForEvent(HookEventName.PreToolUse)).toEqual([]);
+  });
+
+  it('disables an unnamed hook listed by its stable hook key', async () => {
+    const hook = command();
+    const key = computeHookKey(hook, HookEventName.PreToolUse, 'Bash');
+    const registry = makeRegistry({
+      userHooks: block([hook], 'Bash', [key]),
+    });
+    await registry.initialize();
+    expect(registry.getAllHooks()[0].enabled).toBe(false);
+  });
+
+  it('keys include the matcher and event: other hooks stay enabled', async () => {
+    const hook = command();
+    const key = computeHookKey(hook, HookEventName.PreToolUse, 'Bash');
+    const registry = makeRegistry({
+      userHooks: {
+        [HookEventName.PreToolUse]: [
+          { matcher: 'Bash', hooks: [hook] },
+          { matcher: 'Edit', hooks: [{ ...hook }] },
+        ],
+        [HookEventName.PostToolUse]: [{ hooks: [{ ...hook }] }],
+        disabled: [key],
+      },
+    });
+    await registry.initialize();
+    const entries = registry.getAllHooks();
+    expect(entries).toHaveLength(3);
+    expect(entries.map((entry) => entry.enabled)).toEqual([false, true, true]);
+  });
+
+  it('honors a per-hook enabled: false', async () => {
+    const registry = makeRegistry({
+      userHooks: block([{ ...command('notify'), enabled: false }]),
+    });
+    await registry.initialize();
+    expect(registry.getAllHooks()[0].enabled).toBe(false);
+    expect(registry.getHooksForEvent(HookEventName.PreToolUse)).toEqual([]);
+  });
+
+  it('UNIONs disabled lists across scopes', async () => {
+    const registry = makeRegistry({
+      userHooks: { disabled: ['from-user'] },
+      projectHooks: block(
+        [command('from-user'), command('from-project')],
+        undefined,
+        ['from-project'],
+      ),
+    });
+    await registry.initialize();
+    expect(registry.getAllHooks().map((entry) => entry.enabled)).toEqual([
+      false,
+      false,
+    ]);
+  });
+
+  it('consumes an active extension disabled list and ignores inactive ones', async () => {
+    const registry = makeRegistry({
+      extensions: [
+        {
+          isActive: true,
+          hooks: block([command('ext-hook')], undefined, ['ext-hook']),
+        },
+        { isActive: false, hooks: { disabled: ['ext-hook'] } },
+      ],
+      userHooks: block([command('ext-hook')]),
+    });
+    await registry.initialize();
+    const entries = registry.getAllHooks();
+    expect(entries).toHaveLength(2);
+    // The active extension's own hook is disabled by its own list; the user
+    // hook with the same name is disabled by the UNION too.
+    expect(entries.every((entry) => entry.enabled === false)).toBe(true);
+  });
+
+  it('ignores non-string and empty disabled entries', async () => {
+    const registry = makeRegistry({
+      userHooks: block([command('notify')], undefined, ['', 42, null, {}]),
+    });
+    await registry.initialize();
+    expect(registry.getAllHooks()[0].enabled).toBe(true);
+  });
+
+  it('a reload cannot re-enable a persistently disabled hook', async () => {
+    const registry = makeRegistry({
+      userHooks: block([command('notify')], undefined, ['notify']),
+    });
+    await registry.initialize();
+    registry.setHookEnabled('notify', true);
+    expect(registry.getAllHooks()[0].enabled).toBe(true);
+    await registry.reloadConfiguredHooks();
+    expect(registry.getAllHooks()[0].enabled).toBe(false);
+  });
+
+  it('a reload still carries an in-memory disable for hooks not in the list', async () => {
+    const registry = makeRegistry({ userHooks: block([command('notify')]) });
+    await registry.initialize();
+    registry.setHookEnabled('notify', false);
+    await registry.reloadConfiguredHooks();
+    expect(registry.getAllHooks()[0].enabled).toBe(false);
+  });
+
+  it('removing the disabled entry re-enables the hook on reload', async () => {
+    const userHooks = block([command('notify')], undefined, ['notify']);
+    const registry = makeRegistry({ userHooks });
+    await registry.initialize();
+    expect(registry.getAllHooks()[0].enabled).toBe(false);
+    delete userHooks.disabled;
+    await registry.reloadConfiguredHooks();
+    expect(registry.getAllHooks()[0].enabled).toBe(true);
+  });
+
+  it('agent hooks ignore the persistent list but honor enabled: false', async () => {
+    const registry = makeRegistry({
+      userHooks: { disabled: ['agent-hook'] },
+    });
+    await registry.initialize();
+    registry.addAgentHooks(
+      block([command('agent-hook'), { ...command('off'), enabled: false }]),
+      'agent-1',
+      { owner: { sessionId: 's', agentId: 'a' } },
+    );
+    const agentEntries = registry
+      .getAllHooks()
+      .filter((entry) => entry.agentScope === 'agent-1');
+    expect(agentEntries.map((entry) => entry.enabled)).toEqual([true, false]);
+  });
+});

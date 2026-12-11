@@ -124,6 +124,7 @@ describe('HookSystem', () => {
     mockHookRunner = {
       executeHooksSequential: vi.fn(),
       executeHooksParallel: vi.fn(),
+      getCircuitBreaker: vi.fn().mockReturnValue({ reset: vi.fn() }),
     } as unknown as HookRunner;
 
     mockHookAggregator = {

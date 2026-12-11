@@ -106,6 +106,8 @@ export interface CommandHookConfig {
   argsForDisplay?: string[];
   name?: string;
   description?: string;
+  /** Persisted per-hook switch; `false` keeps the hook from executing. Default true. */
+  enabled?: boolean;
   timeout?: number;
   source?: HooksConfigSource;
   env?: Record<string, string>;
@@ -129,6 +131,8 @@ export interface HttpHookConfig {
   if?: string;
   name?: string;
   description?: string;
+  /** Persisted per-hook switch; `false` keeps the hook from executing. Default true. */
+  enabled?: boolean;
   statusMessage?: string;
   once?: boolean;
   source?: HooksConfigSource;
@@ -217,6 +221,8 @@ export interface PromptHookConfig {
   timeout?: number;
   name?: string;
   description?: string;
+  /** Persisted per-hook switch; `false` keeps the hook from executing. Default true. */
+  enabled?: boolean;
   source?: HooksConfigSource;
   statusMessage?: string;
   if?: string;

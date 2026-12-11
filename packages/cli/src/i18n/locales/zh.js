@@ -1493,6 +1493,8 @@ export default {
   'disabled (rejected)': '已禁用（已拒绝）',
   'disabled (folder not trusted)': '已禁用（文件夹未受信任）',
   'disabled (turned off for this session)': '已禁用（本会话中已关闭）',
+  'disabled (auto-muted after repeated failures)':
+    '已禁用（连续失败后本会话自动静音）',
   'Server:': '服务器：',
   'Error:': '错误：',
   tool: '工具',

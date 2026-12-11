@@ -32,6 +32,7 @@ import type {
 import {
   registerMcpHotReload,
   registerModelProvidersHotReload,
+  registerDisableAllHooksHotReload,
   mcpServersEqual,
   mcpGatingEqual,
 } from './hot-reload.js';
@@ -1002,5 +1003,64 @@ describe('registerModelProvidersHotReload', () => {
       merged.modelProviders,
     );
     expect(refreshAuth).toHaveBeenCalledOnce();
+  });
+});
+
+describe('registerDisableAllHooksHotReload', () => {
+  let listener: SettingsChangeListener;
+  let watcher: SettingsWatcher;
+  let unsubscribe: Mock;
+  let merged: Settings;
+  let settings: LoadedSettings;
+  let setDisableAllHooks: Mock;
+  let config: Config;
+
+  beforeEach(() => {
+    unsubscribe = vi.fn();
+    watcher = {
+      addChangeListener: vi.fn((l: SettingsChangeListener) => {
+        listener = l;
+        return unsubscribe;
+      }),
+    } as unknown as SettingsWatcher;
+    merged = {} as Settings;
+    settings = { merged } as LoadedSettings;
+    setDisableAllHooks = vi.fn(async () => {});
+    config = { setDisableAllHooks } as unknown as Config;
+  });
+
+  it('forwards the merged disableAllHooks value on a settings change', async () => {
+    const dispose = registerDisableAllHooksHotReload(watcher, settings, config);
+    merged.disableAllHooks = true;
+    await listener([]);
+    expect(setDisableAllHooks).toHaveBeenCalledWith(true);
+
+    merged.disableAllHooks = false;
+    await listener([]);
+    expect(setDisableAllHooks).toHaveBeenLastCalledWith(false);
+
+    dispose();
+    expect(unsubscribe).toHaveBeenCalledOnce();
+  });
+
+  it('defaults an absent setting to false (hooks enabled)', async () => {
+    registerDisableAllHooksHotReload(watcher, settings, config);
+    await listener([]);
+    expect(setDisableAllHooks).toHaveBeenCalledWith(false);
+  });
+
+  it('surfaces a setter failure without throwing into the watcher', async () => {
+    const errors: string[] = [];
+    const onError = (message: string) => errors.push(message);
+    appEvents.on(AppEvent.LogError, onError);
+    try {
+      setDisableAllHooks.mockRejectedValueOnce(new Error('boom'));
+      registerDisableAllHooksHotReload(watcher, settings, config);
+      await expect(listener([])).resolves.toBeUndefined();
+      expect(errors).toHaveLength(1);
+      expect(errors[0]).toContain('disableAllHooks');
+    } finally {
+      appEvents.off(AppEvent.LogError, onError);
+    }
   });
 });

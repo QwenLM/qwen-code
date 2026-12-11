@@ -800,6 +800,8 @@ export default {
   'disabled (folder not trusted)': 'disabled (folder not trusted)',
   'disabled (turned off for this session)':
     'disabled (turned off for this session)',
+  'disabled (auto-muted after repeated failures)':
+    'disabled (auto-muted after repeated failures)',
   'View Details': 'View Details',
   'Update failed:': 'Update failed:',
   'Updating {{name}}...': 'Updating {{name}}...',

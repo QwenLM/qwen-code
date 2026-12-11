@@ -2719,6 +2719,7 @@ export async function loadCliConfig(
   if (agentHostReadOnly) {
     configParams.coreTools = [...AGENT_HOST_TOOL_NAMES];
     configParams.disableAllHooks = true;
+    configParams.disableAllHooksLocked = true;
     configParams.mcpServers = {};
     configParams.topTierMcpServers = undefined;
     configParams.pendingMcpServers = undefined;
@@ -2743,6 +2744,7 @@ export async function loadCliConfig(
     );
     configParams.toolMode = 'direct';
     configParams.disableAllHooks = true;
+    configParams.disableAllHooksLocked = true;
     configParams.mcpServers = {};
     configParams.overrideExtensions = [];
     configParams.workflowsEnabled = false;

@@ -48,6 +48,13 @@ export class AsyncHookRegistry {
   private readonly pendingHooks: Map<string, PendingAsyncHook> = new Map();
   private readonly completedOutputs: AsyncHookOutputMessage[] = [];
   private readonly completedContexts: string[] = [];
+  /**
+   * Failure notices already injected, keyed by session, hook name and
+   * message. A hook that keeps failing the same way (missing script, same
+   * error) is reported once per session instead of flooding every turn's
+   * model context with identical notices.
+   */
+  private readonly emittedFailureSignatures = new Set<string>();
   private readonly maxConcurrentHooks: number;
   private timeoutCheckTimer: ReturnType<typeof setInterval> | undefined;
 
@@ -178,19 +185,45 @@ export class AsyncHookRegistry {
     hook.status = 'failed';
     hook.error = error;
 
-    // Add error message to outputs
-    this.completedOutputs.push({
-      type: 'error',
-      message: `Async hook ${hook.hookName} failed: ${error.message}`,
-      hookName: hook.hookName,
+    this.pushFailureNotice(
+      hook,
       hookId,
-      timestamp: Date.now(),
-    });
+      'error',
+      `Async hook ${hook.hookName} failed: ${error.message}`,
+    );
 
     // Remove from pending
     this.pendingHooks.delete(hookId);
 
     debugLogger.debug(`Async hook failed: ${hookId} (${hook.hookName})`);
+  }
+
+  /**
+   * Queue a failure notice unless the same session+hook+message was already
+   * reported. The first occurrence always reaches the model context; repeats
+   * stay in the debug log.
+   */
+  private pushFailureNotice(
+    hook: PendingAsyncHook,
+    hookId: string,
+    type: 'error' | 'warning',
+    message: string,
+  ): void {
+    const signature = `${hook.sessionId}\0${hook.hookName}\0${message}`;
+    if (this.emittedFailureSignatures.has(signature)) {
+      debugLogger.debug(
+        `Suppressing repeated async hook failure notice: ${hookId} (${hook.hookName})`,
+      );
+      return;
+    }
+    this.emittedFailureSignatures.add(signature);
+    this.completedOutputs.push({
+      type,
+      message,
+      hookName: hook.hookName,
+      hookId,
+      timestamp: Date.now(),
+    });
   }
 
   /**
@@ -224,14 +257,12 @@ export class AsyncHookRegistry {
     hook.status = 'timeout';
     hook.error = new Error(`Hook timed out after ${hook.timeout / 1000}s`);
 
-    // Add timeout message to outputs
-    this.completedOutputs.push({
-      type: 'warning',
-      message: `Async hook ${hook.hookName} timed out after ${hook.timeout / 1000}s`,
-      hookName: hook.hookName,
+    this.pushFailureNotice(
+      hook,
       hookId,
-      timestamp: Date.now(),
-    });
+      'warning',
+      `Async hook ${hook.hookName} timed out after ${hook.timeout / 1000}s`,
+    );
 
     // Remove from pending
     this.pendingHooks.delete(hookId);
@@ -309,6 +340,12 @@ export class AsyncHookRegistry {
         debugLogger.debug(
           `Cleared async hook on session end: ${hookId} (${hook.hookName})`,
         );
+      }
+    }
+    const prefix = `${sessionId}\0`;
+    for (const signature of this.emittedFailureSignatures) {
+      if (signature.startsWith(prefix)) {
+        this.emittedFailureSignatures.delete(signature);
       }
     }
   }

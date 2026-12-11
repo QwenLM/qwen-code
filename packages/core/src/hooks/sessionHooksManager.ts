@@ -263,7 +263,11 @@ export class SessionHooksManager {
       return [];
     }
 
-    return storage.hooks.get(event) || [];
+    // A session hook registered with `enabled: false` stays listed but never
+    // executes; both execution accessors read through here.
+    return (storage.hooks.get(event) || []).filter(
+      (entry) => !('enabled' in entry.config && entry.config.enabled === false),
+    );
   }
 
   /**

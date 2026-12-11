@@ -272,6 +272,10 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
             type: 'string',
             description: 'An optional description of what the hook does.',
           },
+          enabled: {
+            type: 'boolean',
+            description: 'Whether this hook executes. Default true.',
+          },
           timeout: {
             type: 'number',
             description:
@@ -4255,10 +4259,10 @@ const SETTINGS_SCHEMA = {
     type: 'boolean',
     label: 'Disable All Hooks',
     category: 'Advanced',
-    requiresRestart: true, // Future enhancement: consider supporting mid-session toggle for better UX
+    requiresRestart: false,
     default: false,
     description:
-      'Temporarily disable all hooks without deleting configurations. Default is false (hooks enabled).',
+      'Temporarily disable all hooks without deleting configurations. Default is false (hooks enabled). Changes take effect in running sessions without a restart; bare mode, safe mode and policy-locked sessions always keep hooks off.',
     showInDialog: false,
   },
 
@@ -4301,6 +4305,22 @@ const SETTINGS_SCHEMA = {
       'Hook event configurations for extending CLI behavior at various lifecycle points.',
     showInDialog: false,
     properties: {
+      disabled: {
+        type: 'array',
+        label: 'Disabled Hooks',
+        category: 'Advanced',
+        requiresRestart: false,
+        default: undefined as string[] | undefined,
+        description:
+          'Hooks to keep configured but switched off. Each entry matches ' +
+          'either a stable hook key (v1:<Event>:<matcher>:<hash>, shown by ' +
+          'hook listings) or a hook\'s non-empty "name". UNION-merged across ' +
+          'settings scopes — a lower scope cannot re-enable a hook a higher ' +
+          'scope disabled. Applies on the next hooks reload or session start.',
+        showInDialog: false,
+        mergeStrategy: MergeStrategy.UNION,
+        items: { type: 'string' },
+      },
       UserPromptSubmit: {
         type: 'array',
         label: 'Before Agent Hooks',
