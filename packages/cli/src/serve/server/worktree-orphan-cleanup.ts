@@ -97,11 +97,20 @@ function logInfo(message: string): void {
 export function logWorktreeCleanupPreserve(
   sessionId: string,
   reason: string,
+  subject: 'checkout' | 'snapshot anchor' = 'checkout',
+  context?: { directory: string; error: string },
 ): void {
+  // Keep these bounded fields separate so a path cannot consume
+  // reason's budget and erase the causal error.
+  const contextSuffix = context
+    ? ` directory=${safeLogValue(context.directory)} error=${safeLogValue(
+        context.error,
+      )}`
+    : '';
   logWarning(
-    `worktree cleanup preserved checkout action=delete session=${safeLogValue(
+    `worktree cleanup preserved ${subject} action=delete session=${safeLogValue(
       sessionId,
-    )} reason=${safeLogValue(reason)}`,
+    )} reason=${safeLogValue(reason)}${contextSuffix}`,
   );
 }
 
