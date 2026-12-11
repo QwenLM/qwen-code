@@ -149,7 +149,8 @@
 - 预监听导入守卫同时跑单工作区与重复 `--workspace` 两臂，并新增第三例钉住只有重复 `--workspace` 才能到达的分支：注册数量守卫必须在 `listen()` 之前拒绝且不加载运行时模块图。该守卫刻意只发 `/health` 一个请求——响应 `/capabilities` 会启动 settings/core 的懒加载，其在飞的 promise 会落到**下一条**用例的 mock 注册表上并被误归因。
 - 编译缓存用例覆盖 `default` 路由、显式 `NODE_COMPILE_CACHE`、以及非 `ENABLED` 状态；在尚无 `module.enableCompileCache` 的 Node 22.0.x 上显式跳过而非静默全绿。
 - webhook 鉴权补齐「响应已提交」（`headersSent`、`writableEnded`）两臂，以及 loader 失败清理后重试与单飞共享。
-- `loadChannelsFromExtensions()` 用真实的扩展声明插件、不可解析入口、非激活/无 channel 扩展、以及扩展管理器失败四种情形驱动。
+- `loadChannelsFromExtensions()` 用真实的扩展声明插件、不可解析入口、非激活/无 channel 扩展、以及扩展管理器失败四种情形驱动。模块加载本身已移到上报用的 `try` **之外**：损坏构建现在向上传播、让启动响亮失败，而不是报告「启动成功且零扩展 channel」。三处调用点都是无保护 `await`，因此该 rejection 会表现为启动错误；逐条目的 `try` 仍把单个坏扩展与其它扩展隔离开。
+- 编译缓存发布门控按子句各有直接单测：显式缓存优先、被拒绝的状态、未知的 enabled 哨兵、缺目录、缺探测结果、哨兵为 0、以及向子进程交接（含禁用开关）。
 - 新增无 git 宿主臂，断言两个 bootstrap 信封都不广告 `git_workspace_clone`。
 - 探针复用用例让 `git` 探测在 `listen()` 返回后才落定，因此把预热改成 await 或移到 `listen()` 之前会挂住启动而不是全绿。
 

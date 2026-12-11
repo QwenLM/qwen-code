@@ -658,4 +658,24 @@ describe('loadChannelsFromExtensions', () => {
       'Failed to load extensions: extension graph unavailable',
     );
   });
+
+  // A broken build must not look like a daemon that legitimately has no
+  // extension channels: the module load sits outside the reporting catch.
+  it('propagates a failed extension-module load instead of reporting zero channels', async () => {
+    vi.resetModules();
+    vi.doMock('../extensions/utils.js', () => {
+      throw new Error('extension chunk missing from bundle');
+    });
+    try {
+      const fresh = await import('./runtime.js');
+      await expect(fresh.loadChannelsFromExtensions()).rejects.toThrow();
+      expect(extensionHarness.registered).toHaveLength(0);
+      expect(stderr.mock.calls.join('')).not.toContain(
+        'Failed to load extensions',
+      );
+    } finally {
+      vi.doUnmock('../extensions/utils.js');
+      vi.resetModules();
+    }
+  });
 });

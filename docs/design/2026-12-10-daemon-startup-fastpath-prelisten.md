@@ -339,7 +339,15 @@ the pin) and `server.ts` 4,988.
   and single-flight sharing.
 - `loadChannelsFromExtensions()` is exercised with a real extension-declared
   plugin, an unresolvable entry, inactive/channel-less extensions, and a failing
-  extension manager.
+  extension manager. The module load itself moved **outside** the reporting
+  `try`: a broken build now propagates to the caller and fails startup loudly
+  instead of reporting a successful start with zero extension channels. All
+  three call sites await it unguarded, so the rejection surfaces as a startup
+  error; the per-entry `try` still isolates one bad extension from the others.
+- The compile-cache publish gate has direct per-clause unit coverage: explicit
+  cache wins, refused status, unknown enabled sentinel, missing directory,
+  missing probe result, a zero-valued sentinel, and the hand-off to children
+  including the disable switch.
 - A git-less host arm asserts neither bootstrap envelope advertises
   `git_workspace_clone`.
 - The probe-reuse test holds the `git` probe pending until after `listen()`
