@@ -1132,6 +1132,33 @@ describe('qwen-triage tmux workflow', () => {
     ).toBeLessThan(workflow.indexOf("- name: 'Checkout PR merge ref'"));
   });
 
+  it('treats the moved ANSI escaper as a tmux TUI surface', () => {
+    const resolveStep = stepIn('tmux-testing', 'Resolve PR and check state');
+    const pattern = resolveStep.match(/grep -qE '([^']+)'/)?.[1];
+    expect(pattern).toBeTruthy();
+
+    const matches = (files) => {
+      const script =
+        "if printf '%s\\n' \"$FILES\" | grep -qE '" +
+        pattern +
+        "'; then echo run; else echo na; fi";
+      const out = execFileSync('bash', ['-c', script], {
+        env: { PATH: process.env.PATH, FILES: files.join('\n') },
+        encoding: 'utf8',
+      });
+      return out.trim() === 'run';
+    };
+
+    // The moved escaper still drives the real-user tmux lane.
+    expect(
+      matches(['packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts']),
+    ).toBe(true);
+    // The old CLI path still matches.
+    expect(matches(['packages/cli/src/ui/utils/textUtils.ts'])).toBe(true);
+    // A CI-only change does not.
+    expect(matches(['.github/workflows/qwen-triage.yml'])).toBe(false);
+  });
+
   it('escapes injected model names and fails loudly when the signature literal is gone', () => {
     const injectStep = step('Inject model name into triage signature');
     const body = injectStep.match(/run: \|-\n([\s\S]*)$/)?.[1];

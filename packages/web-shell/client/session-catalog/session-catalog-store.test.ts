@@ -2505,6 +2505,215 @@ describe('SessionCatalogStore live-session snapshots (#9487)', () => {
     await Promise.resolve();
     unsubscribe();
   });
+
+  it('tracks live-state user counts, idempotent releases, and coverage subscriptions', async () => {
+    const listener = vi.fn();
+    const unsubscribe = store.subscribeWorkspaceLiveState(listener);
+    const initialVersion = store.getWorkspaceLiveStateVersion();
+
+    expect(store.getWorkspaceLiveStateUserCount('/work')).toBe(0);
+
+    const releaseFirst = store.retainWorkspaceLiveState('/work');
+    expect(store.getWorkspaceLiveStateUserCount('/work')).toBe(1);
+    expect(store.getWorkspaceLiveStateVersion()).toBe(initialVersion + 1);
+    expect(listener).toHaveBeenCalledTimes(1);
+
+    const releaseSecond = store.retainWorkspaceLiveState('/work');
+    expect(store.getWorkspaceLiveStateUserCount('/work')).toBe(2);
+    expect(listener).toHaveBeenCalledTimes(2);
+
+    // Calling release twice must be a no-op and must not under-count the other owner.
+    releaseFirst();
+    releaseFirst();
+    expect(store.getWorkspaceLiveStateUserCount('/work')).toBe(1);
+    await Promise.resolve();
+    expect(listener).toHaveBeenCalledTimes(3);
+
+    releaseSecond();
+    expect(store.getWorkspaceLiveStateUserCount('/work')).toBe(0);
+    await Promise.resolve();
+    expect(listener).toHaveBeenCalledTimes(4);
+
+    // Same-tick handoff should not emit a bogus 0-owner transition.
+    const releaseHandoff = store.retainWorkspaceLiveState('/work');
+    const callsBeforeHandoff = listener.mock.calls.length;
+    releaseHandoff();
+    const releaseReplacement = store.retainWorkspaceLiveState('/work');
+    await Promise.resolve();
+    expect(store.getWorkspaceLiveStateUserCount('/work')).toBe(1);
+    expect(listener).toHaveBeenCalledTimes(callsBeforeHandoff + 1);
+
+    // dispose() notifies active subscribers when clearing retained workspaces,
+    // and stale pre-dispose release callbacks must not decrement later retainers.
+    const callsBeforeDispose = listener.mock.calls.length;
+    store.dispose();
+    expect(store.getWorkspaceLiveStateUserCount('/work')).toBe(0);
+    expect(listener).toHaveBeenCalledTimes(callsBeforeDispose + 1);
+    const releasePostDispose = store.retainWorkspaceLiveState('/work');
+    releaseReplacement();
+    expect(store.getWorkspaceLiveStateUserCount('/work')).toBe(1);
+    releasePostDispose();
+    unsubscribe();
+  });
+
+  it('clears armed catalog poll timers only for the retained workspace and avoids scheduling idle timers while retained', async () => {
+    const listWorkspaceSessionsPage = vi
+      .fn()
+      .mockImplementation(async (cwd: string) => page(`s-${cwd}`));
+    const localStore = new SessionCatalogStore({
+      listWorkspaceSessionsPage,
+    } as unknown as DaemonClient);
+    try {
+      const targetQuery: SessionCatalogQuery = {
+        routeKind: 'legacy',
+        workspaceCwd: '/work',
+        options: {},
+      };
+      const otherQuery: SessionCatalogQuery = {
+        routeKind: 'legacy',
+        workspaceCwd: '/other',
+        options: {},
+      };
+      const unsubscribe = localStore.subscribe(targetQuery, vi.fn(), {
+        autoLoad: true,
+        pollIntervalMs: 3000,
+      });
+      const unsubscribeOther = localStore.subscribe(otherQuery, vi.fn(), {
+        autoLoad: true,
+        pollIntervalMs: 3000,
+      });
+      await flushMicrotasks();
+      expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+      expect(vi.getTimerCount()).toBe(2);
+
+      // Retaining /work clears only /work's timer; /other keeps polling.
+      const release = localStore.retainWorkspaceLiveState('/work');
+      expect(vi.getTimerCount()).toBe(1);
+
+      // Subscribing an additional polled reader on /work while retained must not arm a timer.
+      const unsubscribeSecond = localStore.subscribe(targetQuery, vi.fn(), {
+        autoLoad: true,
+        pollIntervalMs: 3000,
+      });
+      expect(vi.getTimerCount()).toBe(1);
+      listWorkspaceSessionsPage.mockClear();
+      await vi.advanceTimersByTimeAsync(9000);
+      expect(
+        listWorkspaceSessionsPage.mock.calls.map((call) => call[0]),
+      ).toEqual(['/other', '/other', '/other']);
+
+      // Releasing restores fallback polling for /work while /other continues.
+      release();
+      await flushMicrotasks();
+      expect(vi.getTimerCount()).toBe(2);
+      listWorkspaceSessionsPage.mockClear();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(
+        new Set(listWorkspaceSessionsPage.mock.calls.map((call) => call[0])),
+      ).toEqual(new Set(['/work', '/other']));
+
+      unsubscribeSecond();
+      unsubscribeOther();
+      unsubscribe();
+    } finally {
+      localStore.dispose();
+    }
+  });
+
+  it('drops queued background poll jobs on retain while preserving queued initial loads', async () => {
+    let resolvePollA!: (value: ReturnType<typeof page>) => void;
+    let pollCycle = 0;
+    const listWorkspaceSessionsPage = vi
+      .fn()
+      .mockImplementation(
+        async (_cwd: string, options?: { pageSize?: number }) => {
+          // First two calls are initial loads for queryA (100) and queryB (1000).
+          if (pollCycle < 2) {
+            pollCycle += 1;
+            return page(`init-${options?.pageSize ?? 0}`);
+          }
+          // Third call is queryA's 3s background poll, held open so queryB's
+          // background poll sits in this.queue.
+          if (pollCycle === 2) {
+            pollCycle += 1;
+            return new Promise<ReturnType<typeof page>>((resolve) => {
+              resolvePollA = resolve;
+            });
+          }
+          pollCycle += 1;
+          return page(`later-${options?.pageSize ?? 0}`);
+        },
+      );
+    const localStore = new SessionCatalogStore({
+      listWorkspaceSessionsPage,
+    } as unknown as DaemonClient);
+    try {
+      const queryA: SessionCatalogQuery = {
+        routeKind: 'legacy',
+        workspaceCwd: '/work',
+        options: { pageSize: 100 },
+      };
+      const queryB: SessionCatalogQuery = {
+        routeKind: 'legacy',
+        workspaceCwd: '/work',
+        options: { pageSize: 1000 },
+      };
+      const unsubscribeA = localStore.subscribe(queryA, vi.fn(), {
+        autoLoad: true,
+        pollIntervalMs: 3000,
+      });
+      const unsubscribeB = localStore.subscribe(queryB, vi.fn(), {
+        autoLoad: true,
+        pollIntervalMs: 3000,
+      });
+      await flushMicrotasks();
+      expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(2);
+
+      // Fire the 3s poll tick: queryA occupies the background slot, queryB's
+      // PRIORITY.poll job queues behind it.
+      listWorkspaceSessionsPage.mockClear();
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(listWorkspaceSessionsPage).toHaveBeenCalledTimes(1);
+      expect(localStore.getSnapshot(queryB).loading).toBe(true);
+
+      // Also subscribe a brand-new queryC whose PRIORITY.initial load queues
+      // behind queryA before live-state takes over: retain must drop queryB's
+      // queued poll without stranding queryC's initial load.
+      const queryC: SessionCatalogQuery = {
+        routeKind: 'legacy',
+        workspaceCwd: '/work',
+        options: { pageSize: 50 },
+      };
+      const unsubscribeC = localStore.subscribe(queryC, vi.fn(), {
+        autoLoad: true,
+        pollIntervalMs: 3000,
+      });
+
+      const release = localStore.retainWorkspaceLiveState('/work');
+      expect(localStore.getSnapshot(queryB).loading).toBe(false);
+      expect(localStore.getSnapshot(queryC).loading).toBe(true);
+
+      resolvePollA(page('poll-a'));
+      await flushMicrotasks();
+      // Only queryA's in-flight poll + queryC's initial load ran; queryB's
+      // queued background poll (pageSize 1000) was dropped and never dispatched.
+      expect(
+        listWorkspaceSessionsPage.mock.calls.map(
+          (call) => (call[1] as { pageSize?: number } | undefined)?.pageSize,
+        ),
+      ).toEqual([100, 50]);
+      expect(
+        localStore.getSnapshot(queryC).page?.sessions.map((s) => s.sessionId),
+      ).toEqual(['later-50']);
+
+      release();
+      unsubscribeC();
+      unsubscribeB();
+      unsubscribeA();
+    } finally {
+      localStore.dispose();
+    }
+  });
 });
 
 describe('SessionCatalogStore.peekSessionSummary', () => {

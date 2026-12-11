@@ -21,6 +21,7 @@ import { ARTIFACT_LIBRARY_MESSAGES_EN } from './components/managed/managed-artif
 import { WORKSPACE_ARTIFACT_LIBRARY_MESSAGES_EN } from './components/artifacts/workspace-artifact-library-messages.js';
 import { ARCHIVED_SESSIONS_MESSAGES_EN } from './components/sidebar/archived-sessions-messages.js';
 import { PR_ATTENTION_MESSAGES_EN } from './components/sidebar/pr-attention-messages.js';
+import { DAEMON_STATUS_MESSAGES_EN } from './components/dialogs/daemon-status-messages.js';
 import { MANAGED_MCP_MESSAGES_EN } from './components/managed/managed-mcp-messages.js';
 import {
   createContext,
@@ -2067,9 +2068,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
     'Connection interrupted. Please try again after it reconnects.',
   'editor.sessionLoading': 'Session is still loading. Try again in a moment.',
   'editor.processing': 'Processing. New messages will be queued.',
-  'editor.searchHint': 'ctrl+r next · tab accept · enter send · esc cancel',
+  'editor.searchHint': '↑/↓ select · tab insert · enter send · esc cancel',
   'editor.searchLabel': 'reverse-i-search:',
   'editor.searchPlaceholder': 'type to search...',
+  'editor.historySection.pinned': 'Pinned',
+  'editor.historySection.frequent': 'Frequent',
+  'editor.historySection.recent': 'Recent',
+  'editor.historyPin': 'Pin',
+  'editor.historyUnpin': 'Unpin',
+  'editor.historySend': 'Send now',
+  'editor.historyDelete': 'Remove from history',
   'editor.newSessionSuggestionTitle': 'This looks like a new topic',
   'editor.newSessionSuggestionStart': 'Send in new session',
   'editor.btwSuggestionTitle': 'This looks like a side question',
@@ -5714,6 +5722,7 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   ...TRAJECTORY_WINDOW_MESSAGES_EN,
   ...ARCHIVED_SESSIONS_MESSAGES_EN,
   ...PR_ATTENTION_MESSAGES_EN,
+  ...DAEMON_STATUS_MESSAGES_EN,
 };
 
 /**
