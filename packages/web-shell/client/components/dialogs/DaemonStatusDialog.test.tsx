@@ -3905,6 +3905,33 @@ describe('DaemonStatusDialog', () => {
     expect(container.textContent).not.toContain('GET /poll-fresh');
   });
 
+  it.each([
+    ['status', DaemonStatusDialog, true],
+    ['connections', DaemonConnectionsSettings, true],
+    ['status', DaemonStatusDialog, false],
+  ] as const)('wires the Local Control link (%s, cb=%s)', (_, View, hasCb) => {
+    const fn = vi.fn();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    act(() =>
+      root!.render(
+        <StandaloneContext.Provider value>
+          <I18nProvider language="en">
+            <View onOpenDaemonSettings={hasCb ? fn : undefined} />
+          </I18nProvider>
+        </StandaloneContext.Provider>,
+      ),
+    );
+    const link = Array.from(container.querySelectorAll('button')).find((el) =>
+      el.textContent?.includes('Open Local Control in Settings'),
+    );
+    if (!hasCb) return expect(link).toBeUndefined();
+    expect(link).toBeTruthy();
+    act(() => link!.click());
+    expect(fn).toHaveBeenCalledTimes(1);
+  });
+
   it('renders DiskSpaceDiagnosticsCard, suppresses duplicate daemon_disk_* issues, copies diagnostics, and clears when fresher summary recovers', async () => {
     const GIB = 1024 ** 3;
     const writeText = vi.fn().mockResolvedValue(undefined);
