@@ -28,7 +28,7 @@
 
 - **单控制器、单定时器：** 无论 Daemon 注册了多少个工作区（`W`），整个 Daemon 进程仅维护 1 个控制器与 1 个 `.unref()` 定时器，不出现 `W` 倍重复定时器。
 - **调度节奏：**
-  - 首轮延迟：若任意相关节流标记缺失或已超过 `CATCHUP_THRESHOLD_MS`（7 天），则按 `STARTUP_DELAY_CATCHUP_MS`（`60_000` ms）执行 catch-up；否则按 `STARTUP_DELAY_MS`（`10 * 60_000` ms）延迟执行。
+  - 首轮延迟：若 file-history、debug 日志、空项目、OpenAI 日志四类节流标记中任一缺失或已超过 `CATCHUP_THRESHOLD_MS`（7 天），则按 `STARTUP_DELAY_CATCHUP_MS`（`60_000` ms）执行 catch-up；否则按 `STARTUP_DELAY_MS`（`10 * 60_000` ms）延迟执行。subagent 标记刻意不参与，与交互式 scheduler 的 `getFirstPassDelay` 一致：只有 subagent 转录积压的主机等待常规的 10 分钟。
   - 周期调度：每轮结束后按 `RECURRING_INTERVAL_MS`（24 小时）重新排程。
   - 所有定时器均调用 `.unref()`，绝不阻止进程正常退出。
 - **优雅停止（`stop(): Promise<void>`）：**
@@ -107,7 +107,7 @@
 - **未满额零 `await` 同步快路径：** 当 `queueDepth === 0 && usedSlots < maxSessions` 时，`tryReserveSlotSync()` 同步预留槽位，零 `await` 开销，完整保留正常流量的同 tick 合并语义。
 - **触顶串行化驱逐 + 槽位预留：** `usedSlots` 计入 `capacityEviction.reservedSlots`。一旦存在排队或进行中的驱逐（`queueDepth > 0`），新到达请求进入串行队列，避免在关闭中途 `byId.delete` 刚执行完时插队突破上限。
 - **并发合并免重复驱逐：** `restoreSession` 与 `spawnOrAttach` 将驱逐互斥锁保持到同步注册 `inFlightRestores` / `inFlightSpawns` 之后的 `finally` 才释放；排队等待者唤醒后先复查 `shouldBypass()`（命中已有 `byId`、`inFlightRestores`、`inFlightSpawns` 或 `inFlightSessionIdReservations`），因此同 `sessionId` 并发恢复或 `single` 作用域并发新建会自动合并，不会多驱逐第二条空闲会话。残余：在互斥锁被取走之前就已准入的调用方，可能在另一调用方的子进程关闭探测期间完成注册，于是驱逐后的 `shouldBypass()` 复查会在一条空闲会话已被关闭之后才返回 `bypassed`。被关者必然已空闲超过 `minIdleMs`、不在宽限窗内且子进程确认无活跃工作，其转录保留，上限也从未被突破；该窗口就是探测自身的时长，无法在不预测未来的前提下进一步收窄。
-- **先准入后驱逐与分支/侧任务预留交接：** `restoreSession`、`spawnOrAttach` 以及会恢复会话的 `branchSession` 均先申请 `freshSessionAdmission` 预留再触发破坏性容量驱逐（在 bypass 或异常时对称释放），避免过载、排空或总量超限拒绝时先销毁一条活跃空闲会话。会恢复会话的 `branchSession` / `createSideTaskSession` 排除源 `sessionId`，在异步 `extMethod` 前释放互斥锁同时保持槽位预留（`pendingReservations`），随后把预留句柄直接交接给 `restoreSession`（或在异常时释放），避免并发请求抢占已腾出的槽位；`persistOnly` 分支仅在派发前做非破坏性容量探测，不跨 fork RPC 持有被计数槽位。该探测只统计在线槽位（`activeSessionSlots()`），绝不计入其他调用方的 `reservedSlots`：关闭会话无法减少并发预留，计入预留会让回收的停止条件永远无法满足，从而先销毁全部 detached-retained 会话再拒绝。已 dispatch 的分支在其 Promise 落定前（含失败清理路径）持有容量驱逐专用的 `branchSourceCapacityHoldCount`，既防止源会话被容量 LRU 误逐，又不扩大既有条件关闭对排队分支的阻塞语义。
+- **先准入后驱逐与分支/侧任务预留交接：** `restoreSession`、`spawnOrAttach` 以及会恢复会话的 `branchSession` 均先申请 `freshSessionAdmission` 预留再触发破坏性容量驱逐（在 bypass 或异常时对称释放），避免过载、排空或总量超限拒绝时先销毁一条活跃空闲会话。会恢复会话的 `branchSession` / `createSideTaskSession` 排除源 `sessionId`，在异步 `extMethod` 前释放互斥锁同时保持槽位预留（`pendingReservations`），随后把预留句柄直接交接给 `restoreSession`（或在异常时释放），避免并发请求抢占已腾出的槽位；`persistOnly` 分支仅在派发前做非破坏性容量探测，不跨 fork RPC 持有被计数槽位。该探测只统计在线槽位（`activeSessionSlots()`），绝不计入其他调用方的 `reservedSlots`：关闭会话无法减少并发预留，计入预留会让回收的停止条件永远无法满足，从而先销毁全部 detached-retained 会话再拒绝。已 dispatch 的分支在其 Promise 落定前（含失败清理路径）持有容量驱逐专用的 `branchSourceCapacityHoldCount`，既防止源会话被容量 LRU 误逐，又不扩大既有条件关闭对排队分支的阻塞语义。残余：fork RPC 刻意无截止（`raceLongLived` 对传输关闭拒绝竞速），因此子进程接受 fork 后永不答复且保持传输打开时，其源会话对 TTL 回收器与容量 LRU 都不可回收。已协商通道存活能力的子进程会在探测无应答后使传输失败，从而释放该持有；对没有该能力的 legacy 子进程，上界是所配置的通道空闲超时，若将其禁用则持有持续到进程结束。我们拒绝了与 `ignoreParkedDeferredRestore` 同形的过期逃逸：它会让仍在进行中的 fork 源重新暴露于驱逐，而且与挂起问题不同，该持有确有真实出口。
 
 ## 5. 约束、风险与缓解措施
 
