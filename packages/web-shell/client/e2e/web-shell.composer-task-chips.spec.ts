@@ -1120,10 +1120,10 @@ type RowGeometry = Awaited<ReturnType<typeof snapshotRowGeometry>>;
  */
 async function settledRowGeometry(
   page: Page,
-  maxAttempts = 60,
+  maxRetries = 60,
 ): Promise<RowGeometry> {
   let previous = await snapshotRowGeometry(page);
-  for (let attempt = 0; attempt < maxAttempts; attempt += 1) {
+  for (let retry = 0; retry < maxRetries; retry += 1) {
     await page.waitForTimeout(50);
     const next = await snapshotRowGeometry(page);
     if (
@@ -1137,7 +1137,7 @@ async function settledRowGeometry(
     previous = next;
   }
   throw new Error(
-    `composer geometry did not settle within ${maxAttempts} samples: ${JSON.stringify(previous)}`,
+    `composer geometry did not settle within ${maxRetries + 1} samples: ${JSON.stringify(previous)}`,
   );
 }
 
@@ -1714,7 +1714,9 @@ test('settledRowGeometry rejects when the composer row never stops moving @smoke
       }`,
   });
 
+  // Two retries plus the initial sample is three samples, which is what the
+  // diagnostic reports.
   await expect(settledRowGeometry(page, 2)).rejects.toThrow(
-    /composer geometry did not settle within 2 samples/,
+    /composer geometry did not settle within 3 samples/,
   );
 });
