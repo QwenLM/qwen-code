@@ -262,6 +262,11 @@ vi.mock('./session-catalog/session-catalog-hooks', () => ({
     renamed: vi.fn(),
   }),
   useSessionCatalogPolling: () => undefined,
+  useWorkspaceLiveStateCoverage: () => ({
+    version: 0,
+    isEnabled: () => false,
+    getUserCount: () => 0,
+  }),
   useSessionCatalogQuery: () => staticSidebarSessionCatalogQuery(),
   useSessionCatalogQueries: sidebarMocks.useSessionCatalogQueries,
   useSessionActivePromptState: () => ({
