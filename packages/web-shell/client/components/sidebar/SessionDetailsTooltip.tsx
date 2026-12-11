@@ -266,27 +266,21 @@ export function SessionDetailsContent({
   const folderPath = session.workspaceCwd;
   const branch =
     session.worktree?.branch || session.worktree?.slug || session.branch?.name;
-  const newestFirstEntries = useMemo(() => {
-    // Rows are keyed by URL, so a hand-edited sidecar repeating one binding
-    // must collapse to a single row rather than produce duplicate keys. Keep
-    // the newest occurrence, matching the closing-issue dedupe below.
-    const seenUrls = new Set<string>();
-    const entries: Array<{
-      catalogPr: DaemonSessionPrInfo;
-      pr: DaemonSessionPrInfo;
-    }> = [];
-    for (const catalogPr of openableSessionPrs(
-      [...(session.prs ?? [])].reverse(),
-    )) {
-      if (seenUrls.has(catalogPr.url)) continue;
-      seenUrls.add(catalogPr.url);
-      entries.push({
-        catalogPr,
-        pr: resolveDisplayedPr(catalogPr, refreshedPrOverrides[catalogPr.url]),
-      });
-    }
-    return entries;
-  }, [session.prs, refreshedPrOverrides]);
+  const newestFirstEntries = useMemo(
+    () =>
+      // openableSessionPrs already collapses repeated binding URLs, so rows
+      // keyed by URL stay unique without a second dedupe here.
+      openableSessionPrs(session.prs ?? [])
+        .reverse()
+        .map((catalogPr) => ({
+          catalogPr,
+          pr: resolveDisplayedPr(
+            catalogPr,
+            refreshedPrOverrides[catalogPr.url],
+          ),
+        })),
+    [session.prs, refreshedPrOverrides],
+  );
   const { activeEntries, terminalEntries } = useMemo(() => {
     const active: typeof newestFirstEntries = [];
     const terminal: typeof newestFirstEntries = [];

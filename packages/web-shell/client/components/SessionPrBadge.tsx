@@ -540,7 +540,20 @@ export function PrAttentionSignals({
 export function openableSessionPrs(
   prs: readonly DaemonSessionPrInfo[],
 ): DaemonSessionPrInfo[] {
-  return prs.filter((pr) => isExternalOpenUrl(pr.url));
+  // One binding URL is one entry. The reader validates shape, not uniqueness,
+  // so a hand-edited sidecar can repeat a URL; deduping here keeps the badge's
+  // overflow count, the details rows and the autofix menu on the same set
+  // instead of letting one surface collapse a row the others still count.
+  // Newest occurrence wins and binding order is preserved.
+  const seen = new Set<string>();
+  const newestFirst: DaemonSessionPrInfo[] = [];
+  for (let i = prs.length - 1; i >= 0; i -= 1) {
+    const pr = prs[i]!;
+    if (!isExternalOpenUrl(pr.url) || seen.has(pr.url)) continue;
+    seen.add(pr.url);
+    newestFirst.push(pr);
+  }
+  return newestFirst.reverse();
 }
 
 /**

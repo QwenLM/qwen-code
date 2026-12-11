@@ -20,10 +20,63 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { I18nProvider } from '../../i18n';
 import { SessionDetailsContent } from './SessionDetailsTooltip';
+import { SessionPrBadge } from '../SessionPrBadge';
+
+vi.mock('../../hooks/useExternalLinkOpener', () => ({
+  useExternalLinkOpener: () => () => false,
+}));
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
 describe('SessionDetailsContent PR row identity', () => {
+  it('keeps the badge overflow count and the details row count on the same deduped set', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const duplicate = {
+      number: 901,
+      url: 'https://github.com/o/r/pull/901',
+      state: 'open' as const,
+    };
+    const other = {
+      number: 902,
+      url: 'https://github.com/o/r/pull/902',
+      state: 'open' as const,
+    };
+    const prs = [duplicate, { ...duplicate }, other];
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionPrBadge prs={prs} sessionId="s-cross-surface" />
+            <SessionDetailsContent
+              session={{
+                sessionId: 's-cross-surface',
+                workspaceCwd: '/work/qwen-code',
+                prs,
+              }}
+              label="Cross surface"
+              time="1m ago"
+              completedUnread={false}
+            />
+          </I18nProvider>,
+        );
+      });
+      const rows = container.querySelectorAll(
+        '[data-web-shell-session-pr-group]',
+      );
+      const badge = container.querySelector('a[data-web-shell-pr-badge]');
+      expect(rows).toHaveLength(2);
+      // Collapsing the row on one surface only would leave the badge counting
+      // a binding the details list no longer renders.
+      expect(badge?.textContent).toContain('#902 +1');
+      expect(badge?.getAttribute('aria-label')).toContain('(2 total)');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
   it('keeps the merge-base DOM for an all-terminal session: inline rows, no toggle, no collapse list', () => {
     const container = document.createElement('div');
     document.body.appendChild(container);
