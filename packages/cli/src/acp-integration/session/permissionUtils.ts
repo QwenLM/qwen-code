@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { PERMISSION_REJECTION_REASON_META_KEY } from '@qwen-code/acp-bridge/permission';
 import type { ToolCallConfirmationDetails } from '@qwen-code/qwen-code-core';
 import { ToolConfirmationOutcome } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { ToolErrorType } from '@qwen-code/qwen-code-core/tools/tool-error.js';
@@ -16,6 +17,7 @@ import type {
   PermissionOption,
   RequestPermissionRequest,
   RequestPermissionResponse,
+  SessionUpdate,
   ToolCallContent,
 } from '@agentclientprotocol/sdk';
 
@@ -69,6 +71,26 @@ export function buildPermissionCancellation(
       executionStatus: 'not_started' as const,
       stopAfterPermissionCancel: !isHostRefusal,
       ...(opts?.skipPersistence === true ? { skipPersistence: true } : {}),
+    },
+  };
+}
+
+export function buildWorkflowApprovalUpdate(
+  toolCall: RequestPermissionRequest['toolCall'],
+  success: boolean,
+  rejectionReason?: string,
+): SessionUpdate {
+  return {
+    sessionUpdate: 'tool_call_update',
+    toolCallId: toolCall.toolCallId,
+    status: success ? 'completed' : 'failed',
+    content: [],
+    _meta: {
+      ...toolCall._meta,
+      approvalOutcome: success ? 'approved' : 'denied',
+      ...(rejectionReason !== undefined
+        ? { [PERMISSION_REJECTION_REASON_META_KEY]: rejectionReason }
+        : {}),
     },
   };
 }

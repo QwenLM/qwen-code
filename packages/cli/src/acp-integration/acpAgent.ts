@@ -420,6 +420,8 @@ import {
   REASONING_EFFORT_DEFAULT,
   REASONING_EFFORT_NAMES,
   REASONING_EFFORT_NONE,
+  applyHotReloadModelSwitch,
+  resolveHotReloadModelSwitch,
   type ModelReasoningConfiguration,
   type ReasoningSelection,
 } from './model-configuration.js';
@@ -13502,9 +13504,7 @@ class QwenAgent implements Agent {
         return { sessionId, persisted: transcript.length };
       }
       case SERVE_CONTROL_EXT_METHODS.sessionModelUsage:
-        return handleSessionModelUsage(params, (sessionId) =>
-          this.sessionOrThrow(sessionId).getConfig(),
-        );
+        return handleSessionModelUsage(params, this.sessionOrThrow.bind(this));
       case SERVE_CONTROL_EXT_METHODS.sessionBackgroundNotification: {
         const sessionId = params['sessionId'];
         const displayText = params['displayText'];
@@ -16984,15 +16984,14 @@ class QwenAgent implements Agent {
               );
             }
 
-            const newModelName = newMerged.model?.name;
-            if (
-              changed.has('model') &&
-              newModelName &&
-              newModelName !== config.getModel() &&
-              authType
-            ) {
+            const reloadSwitch = resolveHotReloadModelSwitch(
+              changed,
+              newMerged,
+              config,
+            );
+            if (reloadSwitch) {
               try {
-                await config.switchModel(authType, newModelName);
+                await applyHotReloadModelSwitch(config, reloadSwitch);
                 session.reloadReasoningSelection();
               } catch (err) {
                 debugLogger.warn(
@@ -19121,8 +19120,7 @@ class QwenAgent implements Agent {
         options.fileDerivedApprovalMode ?? config.getApprovalMode(),
       );
       published = true;
-      // The Session set itself is part of the snapshot: publish so the daemon
-      // learns about this Session from a report rather than inferring it.
+      // Publish the updated Session set so the daemon can track this session.
       this.activeWorkReporter?.notifyChanged();
       this.initializingConfigs.delete(config);
       if (options.enableLiveScreenContext) {

@@ -423,10 +423,7 @@ import {
   USER_CANCEL_ABORT_REASON,
   INTERRUPTED_PROMPT_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
-import {
-  PERMISSION_REJECTION_REASON_META_KEY,
-  readPermissionRejectionReason,
-} from '@qwen-code/acp-bridge/permission';
+import { readPermissionRejectionReason } from '@qwen-code/acp-bridge/permission';
 import { isReservedStandaloneSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
 import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
 import {
@@ -596,6 +593,10 @@ import {
   storedTextAttachmentReferences,
   type DrainedMidTurnMessage,
 } from './mid-turn-message-recording.js';
+import {
+  keepsUnsentMessageWhole,
+  unsentMessageToKeep,
+} from './unsent-message.js';
 import { projectAcpToolResultUpdate } from './acp-tool-result-text-projection.js';
 import {
   buildContinuationPromptId,
@@ -629,6 +630,7 @@ import {
 import {
   buildPermissionCancellation,
   buildPermissionRequestContent,
+  buildWorkflowApprovalUpdate,
   describeToolCancellation,
   interactionMetaFields,
   type PermissionCancellationOptions,
@@ -3527,19 +3529,9 @@ export class Session implements SessionContext {
     rejectionReason?: string,
   ): Promise<void> {
     try {
-      await this.sendUpdate({
-        sessionUpdate: 'tool_call_update',
-        toolCallId: toolCall.toolCallId,
-        status: success ? 'completed' : 'failed',
-        content: [],
-        _meta: {
-          ...toolCall._meta,
-          approvalOutcome: success ? 'approved' : 'denied',
-          ...(rejectionReason !== undefined
-            ? { [PERMISSION_REJECTION_REASON_META_KEY]: rejectionReason }
-            : {}),
-        },
-      });
+      await this.sendUpdate(
+        buildWorkflowApprovalUpdate(toolCall, success, rejectionReason),
+      );
     } catch (error) {
       debugLogger.warn(
         'Failed to finalize workflow approval tool call:',
@@ -9089,6 +9081,7 @@ export class Session implements SessionContext {
       preparationTracker,
       keepUnsent,
     } = round;
+    const keepsWhole = keepsUnsentMessageWhole(roundType);
     let usageMetadata: GenerateContentResponseUsageMetadata | null = null;
     let streamStartTime = Date.now();
     const requestRouteKey = await this.#requestRouteKeyForModel(
@@ -9359,7 +9352,7 @@ export class Session implements SessionContext {
           if (signal.aborted) {
             markApiHistoryPrompt(message, responseCapture.turnId);
           }
-          keepUnsent(message, signal.aborted);
+          keepUnsent(message, signal.aborted || keepsWhole);
         }
         return {
           ended: await this.#endFailedModelRound(
@@ -9420,7 +9413,7 @@ export class Session implements SessionContext {
       this.todoStopGuard.suspend();
       await showBackgroundResponse();
       if (!pushed) {
-        keepUnsent(message, round.keepFullOnStop === true);
+        keepUnsent(message, round.keepFullOnStop === true || keepsWhole);
       }
       if (roundStop === 'session_token_limit') {
         return { ended: { stopReason: 'max_tokens' } };
@@ -11788,30 +11781,8 @@ export class Session implements SessionContext {
     message: Content | null,
     preserveFullMessage: boolean,
   ): void {
-    if (!message) return;
-
-    if (preserveFullMessage) {
-      this.#getCurrentChat().addHistory(message);
-      return;
-    }
-
-    const functionResponseParts =
-      message.parts?.filter(
-        (part: Part) => 'functionResponse' in part && part.functionResponse,
-      ) ?? [];
-    const droppedParts =
-      (message.parts?.length ?? 0) - functionResponseParts.length;
-    if (droppedParts > 0) {
-      debugLogger.debug(
-        `Dropping ${droppedParts} non-functionResponse part(s) from unsent ACP message after send was skipped.`,
-      );
-    }
-    if (functionResponseParts.length > 0) {
-      this.#getCurrentChat().addHistory({
-        ...message,
-        parts: functionResponseParts,
-      });
-    }
+    const kept = message && unsentMessageToKeep(message, preserveFullMessage);
+    if (kept) this.#getCurrentChat().addHistory(kept);
   }
 
   async #preserveStoppedToolRun(

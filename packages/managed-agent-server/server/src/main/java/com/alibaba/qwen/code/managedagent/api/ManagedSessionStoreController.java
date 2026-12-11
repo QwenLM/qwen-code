@@ -251,9 +251,10 @@ public class ManagedSessionStoreController {
         if (grant == null) {
             return null;
         }
-        WriterGrant advertised = wakeDispatch
-                ? grant.withWakeDispatch().withSuspensionPlacementRelease()
-                : grant;
+        WriterGrant advertised = grant.withEphemeralTextDeltas();
+        advertised = wakeDispatch
+                ? advertised.withWakeDispatch().withSuspensionPlacementRelease()
+                : advertised;
         advertised = runtimeObservation ? advertised.withRuntimeObservation() : advertised;
         return actionParking ? advertised.withActionParking() : advertised;
     }
