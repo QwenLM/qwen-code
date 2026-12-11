@@ -51,9 +51,9 @@ class SharedModelRoundClosed extends Error {
 }
 
 /**
- * A round on the shared agent loop (`experimental.unifiedAgentLoop`), its
- * model request and its tool batch in one `runAgentLoop` call, on the
- * event-bus kernel under `experimental.eventBusAgentLoop`. The turn reads
+ * A round on the shared agent loop, its model request and its tool batch in
+ * one `runAgentLoop` call, on the event-bus kernel under
+ * `experimental.eventBusAgentLoop`. The turn reads
  * the model round as an event stream: the loop sends the round, collects its
  * tool calls, drops those of an attempt a retry or fallback replaced, and
  * turns the client's terminal events into a stop reason.
