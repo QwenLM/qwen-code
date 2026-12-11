@@ -212,6 +212,16 @@ test('reaps stale Actions job containers and owner-labelled containers while spa
         },
       },
       {
+        // The digest-pinned image qwen-code-pr-review.yml runs, after the
+        // runner's NameValidation.Sanitize strips it to [A-Za-z0-9_].
+        id: 'actions-stale-digest-image',
+        name:
+          'e1f2a3b4c5d6e7f8091a2b3c4d5e6f7a_node22bookwormsha256' +
+          '7c400d78797d8cbe3f6bb21d2227b86af4cd24b0014cc9f62ff989cc16de988e_9ab12c',
+        created: staleCreated,
+        labels: { '2fc8a5': '' },
+      },
+      {
         id: 'owner-stale',
         name: 'custom-owner-container',
         created: staleCreated,
@@ -274,6 +284,7 @@ test('reaps stale Actions job containers and owner-labelled containers while spa
   ]);
   assert.match(result.calls, /^rm --force actions-stale-hz8$/m);
   assert.match(result.calls, /^rm --force actions-stale-extra-labels$/m);
+  assert.match(result.calls, /^rm --force actions-stale-digest-image$/m);
   assert.match(result.calls, /^rm --force owner-stale$/m);
 });
 

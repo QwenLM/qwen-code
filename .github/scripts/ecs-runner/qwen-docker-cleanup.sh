@@ -42,6 +42,9 @@ reap_stale() {
 # its name prefixes. `actions/runner` names them
 # `<32-hex-guid>_<sanitized-image>_<6-hex>` and attaches an empty-value 6-hex
 # `DockerInstanceLabel`; requiring both avoids touching unrelated containers.
+# The image segment never carries a registry host, tag or digest: the runner's
+# NameValidation.Sanitize drops every character outside [A-Za-z0-9_], so
+# `node:22-bookworm@sha256:7c4...` becomes `node22bookwormsha2567c4...`.
 reap_stale_actions_containers() {
   local now="$1" id name label
   while IFS=' ' read -r id name; do
