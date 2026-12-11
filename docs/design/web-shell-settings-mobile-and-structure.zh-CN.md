@@ -80,7 +80,7 @@ Web Shell 设置面板目前在移动端/窄屏交互、路由持久化与信息
 
 ## 约束与风险
 
-- **TS 行数棘轮约束**：`scripts/ts-file-size-ratchet.json` 设置 `largeFileThreshold: 5000`，并将 `packages/web-shell/client/App.tsx` 固定在 `31414` 行（`globalMaxLines: 31414`）；`SettingsMessage.tsx` 与 `DaemonStatusDialog.tsx` 未在清单中固定，均远低于 5000 行阈值。抽取 `OutputLanguageCombobox.tsx`、`SettingsWorkspaceSelector.tsx` 与 `hooks/use-settings-panel-navigation.ts` 后，`App.tsx` 保持在 `31414` 上限以内（当前 `31401` 行，余量 13 行），`DaemonStatusDialog.tsx` 为 `1771` 行。
+- **TS 行数棘轮约束**：`scripts/ts-file-size-ratchet.json` 设置 `largeFileThreshold: 5000`，并将 `packages/web-shell/client/App.tsx` 固定在 `31354` 行（`globalMaxLines: 31354`）；`SettingsMessage.tsx` 与 `DaemonStatusDialog.tsx` 未在清单中固定，均远低于 5000 行阈值。抽取 `OutputLanguageCombobox.tsx`、`SettingsWorkspaceSelector.tsx` 与 `hooks/use-settings-panel-navigation.ts` 后，`App.tsx` 保持在 `31354` 上限以内（当前 `31319` 行，余量 35 行），`DaemonStatusDialog.tsx` 为 `1771` 行。
 - **diff 范围测试文件体积门禁**：`.github/scripts/check-test-file-size.mjs` 会阻断「超过 2,500 行且本 diff 净增超过 +30 行」的测试文件。因此新增设置用例放入主题套件（`SettingsMessage.mobile-nav.dom.test.tsx`、`OutputLanguageCombobox.dom.test.tsx`、`AppSettingsNavigation.test.tsx`）并共用 `test/settingsMessageHarness.tsx`，Daemon 互链用例改为复用套件自带 mount helper 的表驱动形式；该门禁对本 diff 评分为 0 红 / 0 黄。
 - **既有 E2E URL 预期**：`web-shell.model-configuration.spec.ts` 与 `web-shell.remote-workspace-add.spec.ts` 会在点击分类后校验刷新或返回 URL，需同步更新以匹配新的 `?category=...` 保活行为；打开裸 `/settings` 的既有测试保持零改动。
 - **iOS Safari 模拟边界**：由于宿主机缺少 `libx264`，本地 WebKit 验证在 `node:22-bookworm` 容器内以 Playwright WebKit（`iPhone 13` 配置）实跑。Linux WebKit 与真机 iOS Safari 在 `maxTouchPoints`（`0`）与 `-webkit-touch-callout`（`false`）上存在已知差异，但该差异不影响本次改动的 Portal 定位、响应式布局及触控 blur/click 竞态守卫，报告中将如实披露真机未实测边界。
