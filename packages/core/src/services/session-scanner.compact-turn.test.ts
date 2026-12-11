@@ -10,8 +10,7 @@ import { tmpdir } from 'node:os';
 import * as path from 'node:path';
 import { PassThrough } from 'node:stream';
 import { afterEach, describe, expect, it } from 'vitest';
-import type {
-  RustTranscriptLineTooLargeError} from './session-scanner.js';
+import type { RustTranscriptLineTooLargeError } from './session-scanner.js';
 import {
   forEachPrunedTranscriptLine,
   resolveSessionScanner,
