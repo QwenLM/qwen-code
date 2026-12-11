@@ -241,7 +241,7 @@ case 委托）对绑定到该工作区根的每个活 config（bootstrap + 活�
   广播助手分别移入 `acp-integration/hooks-wire.ts` 与
   `serve/settings-broadcast.ts`（逐字节等价搬运），使两文件回到 pin 之内。
   文档导出渲染器预算与 main 一致：管理文案移入交互-only 文案包后，此前
-  迫使重track 的增长已消失（对当前 merge-base 的配对测量：base
+  迫使重track 的增长已消失（对当时 merge-base `335559b6fc3` 的配对测量：base
   2,193,907 字节，head 2,193,788 字节）。
 
 ## 风险
@@ -310,7 +310,7 @@ case 委托）对绑定到该工作区根的每个活 config（bootstrap + 活�
   上限，因此 hook wire 序列化器移入 `acp-integration/hooks-wire.ts`、
   settings 广播助手移入 `serve/settings-broadcast.ts`；两处均为逐字节等价
   搬运。文档导出渲染器预算的重track 撤回：管理文案进入交互-only 文案包后，
-  对当前 merge-base 的配对测量为 base 2,193,907 / head 2,193,788 字节，
+  对当时 merge-base `335559b6fc3` 的配对测量为 base 2,193,907 / head 2,193,788 字节，
   main 自己的 pin 即可通过且不触发警告。
 - **如实的禁用文案。** 在 PR 1 的 registry 消费落地前，徽章为
   「已禁用（尚未生效）」，开关注释说明该列表只被记录、尚未强制执行；
