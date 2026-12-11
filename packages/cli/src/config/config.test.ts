@@ -5623,6 +5623,20 @@ describe('Approval mode tool exclusion logic', () => {
     expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
   });
 
+  it('should keep Monitor disabled in one-shot YOLO when allow rules only cover Bash', async () => {
+    process.argv = ['node', 'script.js', '--yolo', '-p', 'test'];
+    const argv = await parseArguments();
+    const config = await loadCliConfig(
+      { permissions: { allow: ['Bash(git *)'] } },
+      argv,
+      undefined,
+      [],
+    );
+
+    expect(config.getDisabledTools().has(ToolNames.MONITOR)).toBe(true);
+    expect(config.getPermissionsDeny()).not.toContain(ToolNames.MONITOR);
+  });
+
   it('should keep Monitor for ACP one-shot YOLO runs', async () => {
     process.argv = ['node', 'script.js', '--acp', '--yolo', '-p', 'test'];
     const argv = await parseArguments();
@@ -7879,6 +7893,38 @@ describe('loadCliConfig tool exclusions', () => {
     expect(config.getPermissionsDeny()).not.toContain('run_shell_command');
     expect(config.getPermissionsDeny()).not.toContain('write_file');
     expect(config.getPermissionsDeny()).toContain('edit');
+  });
+
+  it('should apply rule meta-categories for Edit allow rules while keeping Monitor denied for Bash allow rules in non-interactive default mode', async () => {
+    process.stdin.isTTY = false;
+    process.argv = ['node', 'script.js', '-p', 'test'];
+    const argv = await parseArguments();
+    const editConfig = await loadCliConfig(
+      {
+        permissions: {
+          allow: ['Edit(./.qwen/**)'],
+        },
+      },
+      argv,
+      undefined,
+      [],
+    );
+    expect(editConfig.getPermissionsDeny()).not.toContain('write_file');
+    expect(editConfig.getPermissionsDeny()).not.toContain('edit');
+    expect(editConfig.getPermissionsDeny()).toContain('run_shell_command');
+
+    const bashConfig = await loadCliConfig(
+      {
+        permissions: {
+          allow: ['Bash(git *)'],
+        },
+      },
+      argv,
+      undefined,
+      [],
+    );
+    expect(bashConfig.getPermissionsDeny()).not.toContain('run_shell_command');
+    expect(bashConfig.getPermissionsDeny()).toContain('monitor');
   });
 });
 

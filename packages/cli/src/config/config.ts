@@ -45,6 +45,7 @@ import {
   isSafeModeEnv,
   isToolEnabled,
   parseRule,
+  toolMatchesRuleToolName,
   isTlsVerificationDisabled,
   resolveUsageStatisticsEnabled,
   SchemaValidator,
@@ -1741,7 +1742,15 @@ export async function loadCliConfig(
           return true;
         }
         const parsed = parseRule(rule);
-        return !parsed.invalid && parsed.toolName === toolName;
+        if (parsed.invalid) {
+          return false;
+        }
+        // Keep Monitor exact: a one-shot run does not wait for monitors (see
+        // the YOLO branch below), so only a rule naming Monitor itself keeps
+        // it — a `Bash(...)` allow rule must not re-enable Monitor in one-shot runs.
+        return toolName === ToolNames.MONITOR
+          ? parsed.toolName === toolName
+          : toolMatchesRuleToolName(parsed.toolName, toolName);
       })
     ) {
       return true;

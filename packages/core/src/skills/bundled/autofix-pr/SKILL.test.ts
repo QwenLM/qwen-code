@@ -65,9 +65,11 @@ describe('bundled autofix-pr skill', () => {
     const shell = (command: string) =>
       decide(pm, 'run_shell_command', { command });
 
-    // The helpers cannot be named alone (the matcher reads a leading
-    // `"${QWEN_CODE_CLI:-qwen}"` as an empty word), and an allow rule for
-    // a read-only command such as `gh pr view *` would also admit command
+    // The matcher keeps a leading `"${QWEN_CODE_CLI:-qwen}"` as written (not
+    // expanded), so a rule could name the helpers alone, but the skill grants
+    // none because the shell resolves the variable at run time and such a rule
+    // would admit whatever binary it points to; and an allow rule for a
+    // read-only command such as `gh pr view *` would also admit command
     // substitution, redirections and environment prefixes behind it.
     for (const command of [
       `"\${QWEN_CODE_CLI:-qwen}" autofix-pr push 7`,

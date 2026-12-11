@@ -90,4 +90,16 @@ describe('matchesCommandPattern parameter expansion preservation', () => {
       ),
     ).toBe(false);
   });
+
+  it('keeps legacy collapsed expansion matching for deny/ask rules', () => {
+    expect(matchesCommandPattern('rm -rf *', '${NOTHING}rm -rf /')).toBe(true);
+    expect(
+      matchesCommandPattern('git push *', 'git ${X}push --force origin main'),
+    ).toBe(true);
+  });
+
+  it('keeps command substitution and special/positional parameters unchanged', () => {
+    expect(matchesCommandPattern('echo $(date)', 'echo "$(date)"')).toBe(true);
+    expect(matchesCommandPattern('echo $?', 'echo "$?"')).toBe(true);
+  });
 });

@@ -1239,15 +1239,30 @@ export function matchesCommandPattern(
   pattern: string,
   command: string,
 ): boolean {
-  // This function matches a single pattern against a single simple command.
-  // Compound command splitting is handled by the caller (PermissionManager).
-  const normalizedCommand = stripLeadingVariableAssignments(command);
-
   // Special case: lone `*` matches any single command
   if (pattern === '*') {
     return true;
   }
 
+  // Match on either the preserved-expansion form or the legacy collapsed form:
+  // allow rules gain the as-written `${VAR}` spelling, while deny/ask rules
+  // keep the coverage they had when expansions collapsed (`git ${X}push`
+  // still hits `Bash(git push:*)`). Since this is a strict superset of the
+  // legacy matcher, existing allow rules do not regress.
+  const preserved = stripLeadingVariableAssignments(command, true);
+  const collapsed = stripLeadingVariableAssignments(command, false);
+  return (
+    matchesNormalizedCommand(pattern, preserved) ||
+    (collapsed !== preserved && matchesNormalizedCommand(pattern, collapsed))
+  );
+}
+
+function matchesNormalizedCommand(
+  pattern: string,
+  normalizedCommand: string,
+): boolean {
+  // This function matches a single pattern against a single normalized simple command.
+  // Compound command splitting is handled by the caller (PermissionManager).
   if (!pattern.includes('*')) {
     // No wildcards: prefix matching (backward compat).
     // "git commit" matches "git commit" and "git commit -m test"
@@ -1409,8 +1424,20 @@ function evaluateParamMatchers(
 }
 
 const ENV_ASSIGNMENT_REGEX = /^[A-Za-z_][A-Za-z0-9_]*=/;
+const SPECIAL_PARAMETER_REGEX = /^(?:[?$@#!*-]|\d+)$/;
 
-function stripLeadingVariableAssignments(command: string): string {
+function preserveExpansion(name: string): string {
+  // shell-quote passes `$(` as the empty name: keep `$` so "$(date)" still normalizes to `$(date)`.
+  if (name === '') return '$';
+  // Special/positional parameters ($?, $$, $1…) keep their short form.
+  if (SPECIAL_PARAMETER_REGEX.test(name)) return `$${name}`;
+  return `\${${name}}`;
+}
+
+function stripLeadingVariableAssignments(
+  command: string,
+  preserveExpansions: boolean,
+): string {
   const trimmed = command.trim();
   if (!trimmed) {
     return trimmed;
@@ -1419,9 +1446,14 @@ function stripLeadingVariableAssignments(command: string): string {
   try {
     const tokens: string[] = [];
 
-    // Preserve `${...}` parameter expansions instead of collapsing them to empty strings
-    // so patterns like `Shell(${QWEN_CODE_CLI:-qwen} review:*)` match the real invocation.
-    for (const token of parse(trimmed, (name) => `\${${name}}`)) {
+    // When `preserveExpansions` is true, keep `${...}` parameter expansions
+    // instead of collapsing them to empty strings so patterns like
+    // `Shell(${QWEN_CODE_CLI:-qwen} review:*)` match the real invocation, while
+    // preserving `$(...)` and special parameters (`$?`, `$$`, `$1`, …) verbatim.
+    const parsed = preserveExpansions
+      ? parse(trimmed, preserveExpansion)
+      : parse(trimmed);
+    for (const token of parsed) {
       if (typeof token === 'string') {
         tokens.push(token);
       } else if (
