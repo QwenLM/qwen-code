@@ -65,6 +65,86 @@ export interface DaemonCleanupCommandDeps {
   stderr?: (line: string) => void;
 }
 
+function asObject(value: unknown): Record<string, unknown> | undefined {
+  return value !== null && typeof value === 'object' && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : undefined;
+}
+
+function hasFiniteNonNegativeFields(
+  record: Record<string, unknown>,
+  fields: readonly string[],
+): boolean {
+  return fields.every((field) => {
+    const value = record[field];
+    return typeof value === 'number' && Number.isFinite(value) && value >= 0;
+  });
+}
+
+function isCleanupReason(value: unknown): boolean {
+  return value === 'scheduled' || value === 'pressure' || value === 'manual';
+}
+
+function parseCleanupHttpResponse(
+  value: unknown,
+): DaemonCleanupHttpResponse | undefined {
+  const payload = asObject(value);
+  const cleanup = asObject(payload?.['cleanup']);
+  const housekeeping = asObject(payload?.['housekeeping']);
+  if (
+    !payload ||
+    !cleanup ||
+    !housekeeping ||
+    typeof cleanup['dryRun'] !== 'boolean' ||
+    !isCleanupReason(cleanup['reason']) ||
+    typeof cleanup['startedAt'] !== 'string' ||
+    typeof cleanup['finishedAt'] !== 'string' ||
+    !hasFiniteNonNegativeFields(cleanup, [
+      'durationMs',
+      'totalRemoved',
+      'totalReclaimedBytes',
+      'totalErrors',
+    ]) ||
+    !Array.isArray(cleanup['categories']) ||
+    typeof housekeeping['enabled'] !== 'boolean' ||
+    typeof housekeeping['running'] !== 'boolean' ||
+    !hasFiniteNonNegativeFields(housekeeping, ['intervalMs'])
+  ) {
+    return undefined;
+  }
+  const validRows = cleanup['categories'].every((entry) => {
+    const row = asObject(entry);
+    return (
+      row !== undefined &&
+      isDaemonCleanupCategory(row['category']) &&
+      hasFiniteNonNegativeFields(row, [
+        'removed',
+        'reclaimedBytes',
+        'errors',
+      ]) &&
+      (row['skipped'] === undefined || typeof row['skipped'] === 'boolean') &&
+      (row['skipReason'] === undefined || typeof row['skipReason'] === 'string')
+    );
+  });
+  const lastRun =
+    housekeeping['lastRun'] === null ? null : asObject(housekeeping['lastRun']);
+  const validLastRun =
+    lastRun !== undefined &&
+    (lastRun === null ||
+      (isCleanupReason(lastRun['reason']) &&
+        typeof lastRun['startedAt'] === 'string' &&
+        typeof lastRun['finishedAt'] === 'string' &&
+        hasFiniteNonNegativeFields(lastRun, [
+          'durationMs',
+          'totalRemoved',
+          'totalReclaimedBytes',
+          'totalErrors',
+        ])));
+  return validRows && validLastRun
+    ? (value as DaemonCleanupHttpResponse)
+    : undefined;
+}
+
 function formatDiskBytes(bytes: number): string {
   const safe = Math.max(0, bytes);
   if (safe >= BYTES_PER_GIB) {
@@ -336,8 +416,8 @@ export async function runDaemonCleanupCommand(
     return 1;
   }
 
-  const payload = body as DaemonCleanupHttpResponse | undefined;
-  if (!payload?.cleanup || !Array.isArray(payload.cleanup.categories)) {
+  const payload = parseCleanupHttpResponse(body);
+  if (!payload) {
     stderr(
       'qwen daemon cleanup: unexpected response payload from daemon (daemon may need an update).',
     );

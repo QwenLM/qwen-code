@@ -59,7 +59,7 @@
 - 通过 `loadSettings(primaryWorkspace, { skipLoadEnvironment: true, skipWorkspaceSettings: true })` 读取 `serve.cleanup` 与 `general.cleanupPeriodDays`，确保未受信任工作区配置无法篡改 Daemon 级保留策略。若配置无法加载或解析，`resolveDaemonCleanupSettings` 按 fail-closed 返回 `enabled: false`，绝不退化为默认开启删除。
 - `intervalHours` 校验范围为 `[1, 596]`，派生的 `intervalMs` 钳制到 Node 32 位定时器上限（`2_147_483_647`），确保再大的配置间隔也不会让 `setInterval`/`setTimeout` 溢出成 1 毫秒忙循环。
 - 定时任务在每次清理完成后用 `setTimeout` 重新计时（而非固定 `setInterval`），使下一次清理落在上一次完成后的整整一个间隔。若固定周期恰好等于跨进程节流的新鲜度窗口，完成后的下一个 tick 必然被跳过，实际频率会减半。
-- 在 `file-history`、`debug-logs`、`subagents` 清理中自动排除全部已注册工作区的活跃 sessionId；在 `empty-projects` 清理中排除全部已注册工作区及其派生项目目录。若任一已注册工作区无法枚举其活跃会话，或任一工作区条目处于 `draining`/`transitioning`（其会话仍在运行且可恢复），这三类会话相关清理整体跳过（`session_enumeration_unavailable`），绝不带着不完整的排除集执行删除。由于这些目录是全机共享的，排除集还会并入跨进程 `tmp/session-writer-locks/<sid>.lock` 记录中确认存活的会话（属主 PID 存活且 `state: active`），确保其它 daemon 或交互式/ACP 进程在同一 `$QWEN_HOME` 下拥有的会话不会在对话中途被回收。
+- 在 `file-history`、`debug-logs`、`subagents` 清理中自动排除全部已注册工作区的活跃 sessionId；在 `empty-projects` 清理中排除全部已注册工作区及其派生项目目录。若任一已注册工作区无法枚举其活跃会话，或任一工作区条目处于 `draining`/`transitioning`（其会话仍在运行且可恢复），这三类会话相关清理整体跳过（`session_enumeration_unavailable`），绝不带着不完整的排除集执行删除。由于这些目录是全机共享的，排除集还会并入跨进程 `tmp/session-writer-locks/<sid>.lock` 记录中确认存活的会话。读取复用 `SessionWriterLease` 的 canonical 锁路径、完整 schema 校验、文件名与 `session_id` 绑定、host/PID namespace 隔离以及进程启动身份核对；既覆盖当前的 active 记录，也覆盖没有 `state` 字段或新增身份元数据的 schema-v1 锁。sealed 锁不再保护旧产物。任一锁读取失败或身份不匹配都会使活跃集合不完整，三类会话相关清理整体跳过且不写入完成 marker。
 - `debug-logs` 与 `tool-results` 按运行时根目录划分：控制器逐个清理每个不同的工作区运行时根（`advanced.runtimeOutputDir` / `QWEN_RUNTIME_DIR`）以及 Daemon 自身的根目录，使配置了独立运行时根的工作区也被回收，而不是静默报告 `removed: 0`。`file-history` 保持单一全局清理（它读取 `Storage.getGlobalQwenDir()`，而非运行时根）。
 - `agent-worktrees` 仅扫描**受信任**工作区并使用各自解析的 `worktree.root` 与 `serve.cleanup.staleAgentWorktreeDays` 保留窗口（默认 **7 天**），沿用 fail-closed 的脏工作区/未合并提交保护，并通过 `cleanupStaleAgentWorktreesWithStats({ measureBytes: true })` 准确报告回收/可回收字节数。dry-run 预览记录 `would remove N`，绝不声称发生了并未执行的删除。
 - 定时任务（启动延迟 60 秒，默认每 6 小时）通过按 daemon 区分的 `.daemon-housekeeping-<workspaceHash>` marker（`runThrottledOnce`）跨进程节流。marker 以绑定主工作区的哈希命名，使多个共享同一 `$QWEN_HOME` 的 daemon 不会互相饿死对方的计划清理——若使用全机唯一 marker 并按完成时刻重臂，后来的 daemon 会永久 `throttled_fresh`。同一 daemon 的进程共享该键，保留跨进程单飞与新鲜度窗口。任一类别被跳过（含项目根枚举失败，或任一工作区条目处于 draining/transitioning）的定时清理会返回未完成结果，从而**不**写入 marker，被跳过的类别在下一个 tick 重试；强制（手动/压力）分支在写入 marker 前应用同一规则。手动清理与磁盘压力触发（30 分钟冷却且遵守启动宽限期）立即执行，并通过单飞互斥锁（`DaemonCleanupInProgressError`）防止并发写清理重叠。
@@ -69,7 +69,7 @@
 
 - **路由归属**：`GET /daemon/cleanup` 与 `POST /daemon/cleanup` 均为 **process-global** 路由，仅允许 primary listener + runtime credential 访问（与 `/daemon/update` 对齐），`POST` 额外经过 `mutate({ strict: true })`。
 - `POST /daemon/cleanup` 严格校验 `{ dryRun?: boolean; categories?: DaemonCleanupCategory[] }`（未知字段、非法类型、空数组或未知类别返回 `400`，并发执行返回 `409 cleanup_in_progress`）。磁盘读数统一位于 `/daemon/status`（`runtime.diskSpace`）；清理响应只携带清理报告与 housekeeping 状态。
-- `qwen daemon cleanup [--port <n>] [--dry-run] [--category <name>...] [--json]` 自动发现本地 Daemon，输出不可读发现记录的原因，在联系端点前探测监听存活性，并且仅向身份已校验的 `auth: 'bearer'` 记录发送环境令牌 `QWEN_SERVER_TOKEN`（或持久化 sidecar 令牌）——绝不向 `auth: 'none'` 记录或未校验身份的监听者发送。Daemon 返回字段与解析路径在打印前先做净化。
+- `qwen daemon cleanup [--port <n>] [--dry-run] [--category <name>...] [--json]` 自动发现本地 Daemon，输出不可读发现记录的原因，在联系端点前探测监听存活性，并且仅向身份已校验的 `auth: 'bearer'` 记录发送环境令牌 `QWEN_SERVER_TOKEN`（或持久化 sidecar 令牌）——绝不向 `auth: 'none'` 记录或未校验身份的监听者发送。Daemon 返回的清理字段在使用前校验：类别必须已知、数值计数必须有限且非负、可选字符串/布尔值类型必须合法；其余字符串与解析路径在打印前先做净化。
 
 ## 验收标准
 

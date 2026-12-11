@@ -2409,6 +2409,17 @@ export class SessionWriterLease {
     }
   }
 
+  static async isLockLive(
+    runtimeBaseDir: string,
+    sessionId: string,
+  ): Promise<boolean> {
+    const state = await this.inspectExistingLock(
+      getSessionWriterLockPath(runtimeBaseDir, sessionId),
+      sessionId,
+    );
+    return state.kind === 'live';
+  }
+
   private static async inspectExistingLock(
     lockPath: string,
     expectedSessionId: string,

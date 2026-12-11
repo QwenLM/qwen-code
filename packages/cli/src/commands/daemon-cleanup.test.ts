@@ -486,6 +486,63 @@ describe('daemon cleanup command', () => {
     expect(err.join('\n')).not.toContain('\x1b');
   });
 
+  it('rejects malformed daemon report fields instead of rendering them', async () => {
+    const valid = makePayload(false);
+    const malformedPayloads: unknown[] = [
+      {
+        ...valid,
+        cleanup: { ...valid.cleanup, categories: [42] },
+      },
+      {
+        ...valid,
+        cleanup: { ...valid.cleanup, durationMs: '1\u001b[2J' },
+      },
+      {
+        ...valid,
+        cleanup: {
+          ...valid.cleanup,
+          categories: [{ ...valid.cleanup.categories[0]!, removed: '2' }],
+        },
+      },
+      {
+        ...valid,
+        cleanup: {
+          ...valid.cleanup,
+          categories: [
+            {
+              ...valid.cleanup.categories[0]!,
+              skipped: true,
+              skipReason: 42,
+            },
+          ],
+        },
+      },
+      {
+        ...valid,
+        cleanup: { ...valid.cleanup, totalErrors: Number.POSITIVE_INFINITY },
+      },
+    ];
+    for (const payload of malformedPayloads) {
+      const out: string[] = [];
+      const err: string[] = [];
+      const code = await runDaemonCleanupCommand(
+        {},
+        {
+          readDiscoveries: () => ({ entries: [makeEntry(4170)] }),
+          fetchImpl: vi.fn(
+            async () => new Response(JSON.stringify(payload), { status: 200 }),
+          ) as unknown as typeof fetch,
+          env: {},
+          stdout: (line) => out.push(line),
+          stderr: (line) => err.push(line),
+        },
+      );
+      expect(code).toBe(1);
+      expect(err.join('\n')).toContain('unexpected response payload');
+      expect(out).toEqual([]);
+    }
+  });
+
   it('rejects unknown categories and supports --json output', async () => {
     const err: string[] = [];
     const badCode = await runDaemonCleanupCommand(

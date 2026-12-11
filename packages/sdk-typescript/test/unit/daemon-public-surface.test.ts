@@ -161,6 +161,8 @@ import type {
   DaemonDiskSpaceLevel,
   DaemonDiskSpaceMountSnapshot,
   DaemonDiskSpaceSnapshot,
+  DaemonHousekeepingSnapshot,
+  DaemonHousekeepingLastRunSummary,
   DaemonStatusQuarantinedChannel,
   DaemonStreamErrorData,
   DaemonStreamErrorEvent,
@@ -1150,6 +1152,15 @@ it('mirrors runtime.diskSpace as an additive optional member', () => {
   expectTypeOf<DaemonDiskSpaceSnapshot['mounts']>().toEqualTypeOf<
     readonly DaemonDiskSpaceMountSnapshot[]
   >();
+});
+
+it('exports runtime.housekeeping from the main SDK entry', () => {
+  expectTypeOf<DaemonStatusReport['runtime']['housekeeping']>().toEqualTypeOf<
+    DaemonHousekeepingSnapshot | undefined
+  >();
+  expectTypeOf<
+    NonNullable<DaemonHousekeepingSnapshot['lastRun']>
+  >().toEqualTypeOf<DaemonHousekeepingLastRunSummary>();
 });
 
 it('mirrors runtime.nativeScanner as an additive path-free optional member', () => {

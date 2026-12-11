@@ -10,6 +10,7 @@ import { writeFile } from 'node:fs/promises';
 import * as path from 'node:path';
 import { getSubagentsRootDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { SessionWriterLease } from '@qwen-code/qwen-code-core/services/session-writer-lease.js';
 import {
   cleanupEmptyProjectDirs,
   DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS,
@@ -249,60 +250,49 @@ export function resolveDaemonCleanupSettings(
   }
 }
 
-function isPidAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    // EPERM still means the process exists.
-    return (error as NodeJS.ErrnoException).code !== 'ESRCH';
-  }
-}
-
-// The session-writer lock is the cross-process liveness primitive every qwen
-// process (serve daemon, interactive CLI, ACP agent) writes while a session it
-// owns is live. The file-history and debug-log roots are machine-global, so the
-// exclusion set must cover sessions owned by OTHER daemons and interactive
-// processes sharing $QWEN_HOME — not just this daemon's own registry. Sealed or
-// dead-owner locks protect nothing and are simply ignored; their artifacts stay
-// eligible for the normal time-based sweep.
-function collectCrossProcessActiveSessionIds(
+// Use the same canonical filename, complete record validation, host/PID
+// namespace fencing, and process-start identity checks as the writer itself.
+// A failed inspection means the live set cannot be trusted; skip session
+// deletions rather than guessing which stale-looking record is safe.
+async function collectCrossProcessActiveSessionIds(
   runtimeBaseDirs: ReadonlySet<string>,
-): Set<string> {
+): Promise<{ ids: Set<string>; complete: boolean }> {
   const ids = new Set<string>();
+  let complete = true;
   for (const baseDir of runtimeBaseDirs) {
     const lockDir = path.join(baseDir, 'tmp', 'session-writer-locks');
     let entries: string[];
     try {
       entries = fs.readdirSync(lockDir);
-    } catch {
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT') complete = false;
       continue;
     }
     for (const entry of entries) {
       if (!entry.endsWith('.lock')) continue;
+      let sessionId: string;
       try {
-        const record = JSON.parse(
-          fs.readFileSync(path.join(lockDir, entry), 'utf8'),
-        ) as { state?: string; pid?: number };
-        if (record.state !== 'active' || typeof record.pid !== 'number') {
-          continue;
-        }
-        if (isPidAlive(record.pid)) {
-          ids.add(decodeURIComponent(entry.slice(0, -'.lock'.length)));
+        sessionId = decodeURIComponent(entry.slice(0, -'.lock'.length));
+      } catch {
+        continue;
+      }
+      try {
+        if (await SessionWriterLease.isLockLive(baseDir, sessionId)) {
+          ids.add(sessionId);
         }
       } catch {
-        // An unreadable lock protects nothing by itself; keep sweeping by time.
+        complete = false;
       }
     }
   }
-  return ids;
+  return { ids, complete };
 }
 
-function collectRuntimeContext(
+async function collectRuntimeContext(
   primaryWorkspace: string,
   workspaceRegistry: WorkspaceRegistry,
   isPrimaryWorkspaceTrusted: () => boolean,
-): {
+): Promise<{
   runtimes: readonly WorkspaceRuntime[];
   trustedRuntimes: WorkspaceRuntime[];
   activeSessionIds: Set<string>;
@@ -311,7 +301,7 @@ function collectRuntimeContext(
   projectsDirsByBase: Set<string>;
   runtimeBaseDirs: Set<string>;
   sessionEnumerationComplete: boolean;
-} {
+}> {
   const runtimes = workspaceRegistry.listAll?.() ?? workspaceRegistry.list();
   const trustedRuntimes: WorkspaceRuntime[] = [];
   const activeSessionIds = new Set<string>();
@@ -374,11 +364,12 @@ function collectRuntimeContext(
   // Union in live sessions owned by other daemons or interactive/ACP processes
   // sharing this home, so a foreign live session's rewind snapshots and debug
   // log are never deleted mid-conversation by this daemon's pass.
-  for (const sessionId of collectCrossProcessActiveSessionIds(
-    runtimeBaseDirs,
-  )) {
+  const crossProcess =
+    await collectCrossProcessActiveSessionIds(runtimeBaseDirs);
+  for (const sessionId of crossProcess.ids) {
     activeSessionIds.add(sessionId);
   }
+  if (!crossProcess.complete) sessionEnumerationComplete = false;
 
   return {
     runtimes,
@@ -437,7 +428,7 @@ export function createDaemonHousekeepingController(
     dryRun: boolean,
     settings: ResolvedDaemonCleanupSettings,
   ): Promise<DaemonCleanupCategoryReport[]> => {
-    const ctx = collectRuntimeContext(
+    const ctx = await collectRuntimeContext(
       options.primaryWorkspace,
       options.workspaceRegistry,
       options.isPrimaryWorkspaceTrusted,

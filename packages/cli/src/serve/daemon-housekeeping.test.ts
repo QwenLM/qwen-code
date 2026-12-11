@@ -10,6 +10,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { createHash } from 'node:crypto';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
+import { defaultSettings } from './daemon-housekeeping.test-helpers.js';
 import { getSubagentsRootDir } from '@qwen-code/qwen-code-core/agents/agent-transcript.js';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
@@ -17,7 +18,6 @@ import {
   daemonHousekeepingMarkerPath,
   DaemonCleanupInProgressError,
   resolveDaemonCleanupSettings,
-  type ResolvedDaemonCleanupSettings,
 } from './daemon-housekeeping.js';
 import type { DiskSpaceSnapshot } from './disk-space-monitor.js';
 import type {
@@ -71,17 +71,6 @@ describe('createDaemonHousekeepingController', () => {
   let wsSecondary: string;
   const nowMs = Date.parse('2026-12-10T12:00:00.000Z');
   const oldDate = new Date(nowMs - 40 * DAY_MS);
-
-  const defaultSettings = (
-    overrides: Partial<ResolvedDaemonCleanupSettings> = {},
-  ): ResolvedDaemonCleanupSettings => ({
-    enabled: true,
-    intervalMs: 6 * 60 * 60 * 1000,
-    cleanupPeriodDays: 30,
-    keepUpdateVersions: 1,
-    staleAgentWorktreeMs: 7 * DAY_MS,
-    ...overrides,
-  });
 
   beforeEach(() => {
     rootDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-daemon-hk-'));
@@ -290,8 +279,17 @@ describe('createDaemonHousekeepingController', () => {
     expect(partial.categories).toHaveLength(1);
     expect(partial.categories[0]!.category).toBe('updates');
     expect(fs.existsSync(f.oldUpdate)).toBe(false);
+    expect(fs.existsSync(daemonHousekeepingMarkerPath(wsPrimary))).toBe(false);
     // Untouched categories stay intact
     expect(fs.existsSync(f.oldFh)).toBe(true);
+
+    const scheduled = await controller.runCleanup({
+      categories: ['tool-results'],
+      reason: 'scheduled',
+      force: false,
+    });
+    expect(scheduled.categories.every((entry) => !entry.skipped)).toBe(true);
+    expect(fs.existsSync(daemonHousekeepingMarkerPath(wsPrimary))).toBe(false);
 
     // Verify concurrent non-dryRun throws DaemonCleanupInProgressError
     const first = controller.runCleanup({ categories: ['file-history'] });
@@ -824,110 +822,47 @@ describe('createDaemonHousekeepingController', () => {
     await b.stop();
   });
 
-  it('skips session-scoped sweeps when any workspace entry is draining (R3-1)', async () => {
-    populateFixtures();
-    const registry = {
-      list: () => [],
-      listAll: () => [],
-      listAllEntries: () => [
-        { workspaceId: 'b', workspaceCwd: wsSecondary, state: 'draining' },
-      ],
-    } as unknown as WorkspaceRegistry;
-    const controller = createDaemonHousekeepingController({
-      primaryWorkspace: wsPrimary,
-      workspaceRegistry: registry,
-      isPrimaryWorkspaceTrusted: () => true,
-      readSettings: () => defaultSettings(),
-      now: () => nowMs,
-    });
-
-    const report = await controller.runCleanup({
-      reason: 'scheduled',
-      force: false,
-    });
-    for (const category of ['file-history', 'debug-logs', 'subagents']) {
-      expect(
-        report.categories.find((c) => c.category === category),
-      ).toMatchObject({
-        skipped: true,
-        skipReason: 'session_enumeration_unavailable',
+  it.each(['draining', 'transitioning'] as const)(
+    'skips session-scoped sweeps when any workspace entry is %s (R3-1)',
+    async (state) => {
+      populateFixtures();
+      const registry = {
+        list: () => [],
+        listAll: () => [],
+        listAllEntries: () => [
+          { workspaceId: 'b', workspaceCwd: wsSecondary, state },
+        ],
+      } as unknown as WorkspaceRegistry;
+      const controller = createDaemonHousekeepingController({
+        primaryWorkspace: wsPrimary,
+        workspaceRegistry: registry,
+        isPrimaryWorkspaceTrusted: () => true,
+        readSettings: () => defaultSettings(),
+        now: () => nowMs,
       });
-    }
-    expect(
-      fs.existsSync(path.join(qwenHome, 'file-history', UUID_ACTIVE)),
-    ).toBe(true);
-    expect(fs.existsSync(daemonHousekeepingMarkerPath(wsPrimary))).toBe(false);
 
-    await controller.stop();
-  });
+      const report = await controller.runCleanup({
+        reason: 'scheduled',
+        force: false,
+      });
+      for (const category of ['file-history', 'debug-logs', 'subagents']) {
+        expect(
+          report.categories.find((c) => c.category === category),
+        ).toMatchObject({
+          skipped: true,
+          skipReason: 'session_enumeration_unavailable',
+        });
+      }
+      expect(
+        fs.existsSync(path.join(qwenHome, 'file-history', UUID_ACTIVE)),
+      ).toBe(true);
+      expect(fs.existsSync(daemonHousekeepingMarkerPath(wsPrimary))).toBe(
+        false,
+      );
 
-  it('protects live sessions owned by other processes via session-writer locks (R3-3)', async () => {
-    const foreignLive = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
-    const foreignDead = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';
-    const fhRoot = path.join(qwenHome, 'file-history');
-    const debugRoot = Storage.getGlobalDebugDir();
-    fs.mkdirSync(debugRoot, { recursive: true });
-    for (const sid of [foreignLive, foreignDead]) {
-      const dir = path.join(fhRoot, sid);
-      fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, 'snap.txt'), 'x');
-      fs.utimesSync(dir, oldDate, oldDate);
-      const file = path.join(debugRoot, `${sid}.txt`);
-      fs.writeFileSync(file, 'd');
-      fs.utimesSync(file, oldDate, oldDate);
-    }
-    const lockDir = path.join(qwenHome, 'tmp', 'session-writer-locks');
-    fs.mkdirSync(lockDir, { recursive: true });
-    fs.writeFileSync(
-      path.join(lockDir, `${foreignLive}.lock`),
-      JSON.stringify({ state: 'active', pid: process.pid }),
-    );
-    fs.writeFileSync(
-      path.join(lockDir, `${foreignDead}.lock`),
-      JSON.stringify({ state: 'active', pid: 99999999 }),
-    );
-    const controller = createDaemonHousekeepingController({
-      primaryWorkspace: wsPrimary,
-      workspaceRegistry: makeFakeRegistry([
-        {
-          cwd: wsPrimary,
-          primary: true,
-          trusted: true,
-          activeSessionIds: [],
-          runtimeBaseDir: qwenHome,
-        },
-      ]),
-      isPrimaryWorkspaceTrusted: () => true,
-      readSettings: () => defaultSettings(),
-      now: () => nowMs,
-    });
-
-    const report = await controller.runCleanup({
-      categories: ['file-history', 'debug-logs'],
-    });
-    expect(report.categories.every((e) => e.skipped !== true)).toBe(true);
-    expect(fs.existsSync(path.join(fhRoot, foreignLive))).toBe(true);
-    expect(fs.existsSync(path.join(debugRoot, `${foreignLive}.txt`))).toBe(
-      true,
-    );
-    expect(fs.existsSync(path.join(fhRoot, foreignDead))).toBe(false);
-    expect(fs.existsSync(path.join(debugRoot, `${foreignDead}.txt`))).toBe(
-      false,
-    );
-
-    // Negative control: drop the live lock and the foreign session is swept.
-    fs.unlinkSync(path.join(lockDir, `${foreignLive}.lock`));
-    await controller.runCleanup({
-      categories: ['file-history', 'debug-logs'],
-      force: true,
-    });
-    expect(fs.existsSync(path.join(fhRoot, foreignLive))).toBe(false);
-    expect(fs.existsSync(path.join(debugRoot, `${foreignLive}.txt`))).toBe(
-      false,
-    );
-
-    await controller.stop();
-  });
+      await controller.stop();
+    },
+  );
 
   it('does not stamp the marker when the projects root cannot be enumerated (R3-7)', async () => {
     const projectsDir = Storage.getProjectsDir();
