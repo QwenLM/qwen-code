@@ -21,6 +21,9 @@ import {
   toWebShellDeliverableArtifact,
 } from './managed-deliverables-adapter';
 import { ManagedDeliverablePanel } from './ManagedDeliverablePanel';
+import { ManagedAgentWebShell } from '../../ManagedAgentWebShell';
+import { WebShellCustomizationProvider } from '../../customization';
+import type { ManagedAgentProvider } from './managed-agent-provider';
 import { useManagedDeliverables } from './use-managed-deliverables';
 import type {
   ManagedDeliverableArtifact,
@@ -108,6 +111,13 @@ describe('Managed Agent deliverables adapter & event projection', () => {
       action: 'created',
       revision: 1,
     });
+
+    const taggedRef = toWebShellDeliverableArtifact(
+      makeRawDeliverable({
+        metadata: { role: 'reference' },
+      }),
+    );
+    expect(taggedRef.role).toBe('reference');
   });
 
   it('projects artifact.created/updated/removed without splitting streaming assistant bubbles and stamps promptId', () => {
@@ -284,6 +294,151 @@ describe('ManagedDeliverablePanel', () => {
         screen.getByTestId('managed-deliverable-preview-text').textContent,
       ).toBe('# Hello Report\nDone.'),
     );
+  });
+
+  it('passes turnId to resolveMeta and honors onClick intercept inside ManagedDeliverablePanel', () => {
+    const deliverable = toWebShellDeliverableArtifact(makeRawDeliverable());
+    const onSelectArtifact = vi.fn();
+    const resolveMeta = vi.fn(() => ({ title: 'Panel Override Title' }));
+    const onClick = vi.fn().mockReturnValue(true);
+
+    render(
+      <I18nProvider language="en">
+        <WebShellCustomizationProvider
+          value={{ artifact: { resolveMeta, onClick } }}
+        >
+          <ManagedDeliverablePanel
+            artifacts={[deliverable]}
+            onSelectArtifact={onSelectArtifact}
+            onClose={vi.fn()}
+          />
+        </WebShellCustomizationProvider>
+      </I18nProvider>,
+    );
+
+    expect(resolveMeta).toHaveBeenCalledWith(deliverable, {
+      turnId: 'turn-2',
+      sourceSessionId: 'sess-1',
+    });
+    fireEvent.click(
+      screen.getByRole('button', { name: /Panel Override Title/i }),
+    );
+    expect(onClick).toHaveBeenCalledTimes(1);
+    expect(onClick).toHaveBeenCalledWith(deliverable, {
+      turnId: 'turn-2',
+      sourceSessionId: 'sess-1',
+    });
+    expect(onSelectArtifact).not.toHaveBeenCalled();
+  });
+});
+
+describe('ManagedAgentWebShell page-level onClick intercept', () => {
+  function makeStubProvider(): ManagedAgentProvider {
+    const summary = {
+      sessionId: 'sess-1',
+      title: 'Deliverable Demo',
+      createdAt: 1700000000000,
+      admittedAt: 1700000000000,
+      updatedAt: 1700000002000,
+      phase: 'completed' as const,
+      runtimeReady: true,
+      runtimeState: 'ready' as const,
+      capabilities: { canSend: true, canCancel: false },
+    };
+    return {
+      storageKey: 'test-managed-onclick',
+      canCancel: false,
+      listSessions: vi.fn().mockResolvedValue([summary]),
+      getSession: vi.fn().mockResolvedValue(summary),
+      getTranscript: vi.fn().mockResolvedValue({
+        lastEventId: 2,
+        events: [
+          {
+            id: 1,
+            at: 1700000001000,
+            type: 'accepted',
+            sessionId: 'sess-1',
+            turnId: 'turn-1',
+            data: { prompt: [{ type: 'text', text: 'Create deliverable' }] },
+          },
+          {
+            id: 2,
+            at: 1700000002000,
+            type: 'assistant_delta',
+            sessionId: 'sess-1',
+            turnId: 'turn-1',
+            data: { text: 'Report created.' },
+          },
+        ],
+      }),
+      createSession: vi.fn(),
+      sendMessage: vi.fn(),
+      subscribeEvents: vi.fn(async function* () {}),
+      deliverables: {
+        query: vi.fn().mockResolvedValue({
+          data: [
+            makeRawDeliverable({
+              id: 'deliv-page-1',
+              title: 'Quarterly Summary',
+              workspace_path: 'reports/q4.md',
+              turn_id: 'turn-1',
+              turn_attributions: [
+                {
+                  turn_id: 'turn-1',
+                  action: 'created',
+                  revision: 1,
+                  occurred_at: 1700000002000,
+                  source: 'hook',
+                },
+              ],
+            }),
+          ],
+          nextCursor: null,
+          hasMore: false,
+        }),
+        get: vi.fn(),
+        downloadContent: vi.fn(),
+      },
+    };
+  }
+
+  it('suppresses ManagedDeliverablePanel when artifact.onClick returns true and opens it when returning false', async () => {
+    const onClickTrue = vi.fn().mockReturnValue(true);
+    const { unmount } = render(
+      <ManagedAgentWebShell
+        managedAgentProvider={makeStubProvider()}
+        sessionId="sess-1"
+        hostSessionOnly
+        language="en"
+        artifact={{ onClick: onClickTrue }}
+      />,
+    );
+
+    const openBtn = await screen.findByRole('button', {
+      name: /preview|open/i,
+    });
+    fireEvent.click(openBtn);
+    expect(onClickTrue).toHaveBeenCalledTimes(1);
+    expect(screen.queryByTestId('managed-deliverable-panel')).toBeNull();
+    unmount();
+
+    const onClickFalse = vi.fn().mockReturnValue(false);
+    render(
+      <ManagedAgentWebShell
+        managedAgentProvider={makeStubProvider()}
+        sessionId="sess-1"
+        hostSessionOnly
+        language="en"
+        artifact={{ onClick: onClickFalse }}
+      />,
+    );
+
+    const openBtn2 = await screen.findByRole('button', {
+      name: /preview|open/i,
+    });
+    fireEvent.click(openBtn2);
+    expect(onClickFalse).toHaveBeenCalledTimes(1);
+    expect(await screen.findByTestId('managed-deliverable-panel')).toBeTruthy();
   });
 });
 

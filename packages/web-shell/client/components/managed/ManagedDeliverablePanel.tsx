@@ -102,6 +102,7 @@ export function ManagedDeliverablePanel({
   const { t } = useI18n();
   const { artifact: artifactCustomization } = useWebShellCustomization();
   const resolveMeta = artifactCustomization?.resolveMeta;
+  const onHostArtifactClick = artifactCustomization?.onClick;
   const [downloadingId, setDownloadingId] = useState<string | null>(null);
   const [downloadError, setDownloadError] = useState<string | null>(null);
 
@@ -124,8 +125,10 @@ export function ManagedDeliverablePanel({
   const hasRoleGrouping = references.length > 0;
 
   const resolveTitle = (item: WebShellSessionArtifact) =>
-    resolveMeta?.(item, { sourceSessionId: item.sessionId })?.title?.trim() ||
-    artifactDisplayName(item);
+    resolveMeta?.(item, {
+      turnId: item.turnId,
+      sourceSessionId: item.sessionId,
+    })?.title?.trim() || artifactDisplayName(item);
 
   const handleDownload = async (artifact: WebShellSessionArtifact) => {
     if (!onDownload || downloadingId) return;
@@ -146,6 +149,7 @@ export function ManagedDeliverablePanel({
     <ul className="space-y-1.5" data-testid="managed-deliverable-list">
       {items.map((artifact) => {
         const meta = resolveMeta?.(artifact, {
+          turnId: artifact.turnId,
           sourceSessionId: artifact.sessionId,
         });
         return (
@@ -153,7 +157,17 @@ export function ManagedDeliverablePanel({
             <button
               type="button"
               className="flex w-full flex-col items-start gap-1 rounded-md border px-2.5 py-2 text-left hover:bg-accent"
-              onClick={() => onSelectArtifact(artifact.id)}
+              onClick={() => {
+                if (
+                  onHostArtifactClick?.(artifact, {
+                    turnId: artifact.turnId,
+                    sourceSessionId: artifact.sessionId,
+                  }) === true
+                ) {
+                  return;
+                }
+                onSelectArtifact(artifact.id);
+              }}
             >
               <span className="w-full truncate font-medium">
                 {meta?.title?.trim() || artifactDisplayName(artifact)}
@@ -284,6 +298,8 @@ function DeliverableDetail({
   ) => Promise<Blob>;
 }) {
   const { t } = useI18n();
+  const { artifact: artifactCustomization } = useWebShellCustomization();
+  const onHostArtifactClick = artifactCustomization?.onClick;
   const safeExternalUrl = isHttpArtifactUrl(artifact.url)
     ? artifact.url!.trim()
     : undefined;
@@ -396,6 +412,16 @@ function DeliverableDetail({
             href={safeExternalUrl}
             target="_blank"
             rel="noopener noreferrer"
+            onClick={(event) => {
+              if (
+                onHostArtifactClick?.(artifact, {
+                  turnId: artifact.turnId,
+                  sourceSessionId: artifact.sessionId,
+                }) === true
+              ) {
+                event.preventDefault();
+              }
+            }}
             className="inline-flex h-8 items-center gap-1.5 rounded-md border border-input bg-background px-3 text-xs font-medium hover:bg-accent"
           >
             <ExternalLinkIcon className="size-3.5" />

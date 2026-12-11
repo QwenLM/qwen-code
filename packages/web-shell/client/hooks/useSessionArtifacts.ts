@@ -71,7 +71,9 @@ export function useSessionArtifacts(
     options?.artifactsProvider ?? customization.artifactsProvider;
   const ownerGuard = useDaemonSessionOwnerGuard();
   const ownerRef = useRef(ownerGuard.capture());
-  if (!ownerRef.current?.isCurrent()) ownerRef.current = ownerGuard.capture();
+  if (!artifactsProvider && !ownerRef.current?.isCurrent()) {
+    ownerRef.current = ownerGuard.capture();
+  }
   const owner = ownerRef.current;
   const workspaceEventSignals = useWorkspaceEventSignals();
   const artifactsVersion = workspaceEventSignals?.artifactsVersion;

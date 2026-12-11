@@ -46,6 +46,9 @@ export function toWebShellDeliverableArtifact(
 ): WebShellSessionArtifact {
   const safeUrl = isHttpArtifactUrl(raw.url) ? raw.url!.trim() : undefined;
   const status = raw.status === 'removed' ? 'missing' : 'available';
+  const rawRole = raw.metadata?.['role'];
+  const role =
+    rawRole === 'reference' || rawRole === 'deliverable' ? rawRole : undefined;
   return {
     id: raw.id,
     sessionId: raw.session_id,
@@ -75,6 +78,7 @@ export function toWebShellDeliverableArtifact(
     turnAttributions: raw.turn_attributions.map(toTurnAttribution),
     contentStatus: raw.content_status,
     canReadContent: raw.can_read_content,
+    ...(role ? { role } : {}),
   };
 }
 
@@ -135,7 +139,7 @@ export function createManagedDeliverablesArtifactsProvider(
       return { artifacts };
     },
     readArtifactContent(artifact, options) {
-      const sessionId = options?.sessionId ?? artifact.sessionId;
+      const sessionId = artifact.sessionId ?? options?.sessionId;
       if (!sessionId) {
         return Promise.reject(
           new Error('Session id is required to read deliverable content'),
