@@ -17,6 +17,9 @@ const LEGACY_USER_ONLY_SETTING_KEYS = new Set([
   'serve.maxSessions',
 ]);
 
+// Mirrors WORKSPACE_TIGHTEN_ONLY_SETTINGS. The two agents keys are showInDialog:
+// false today, so the daemon never serves them and these entries cannot match;
+// they stay so the fallback keeps mirroring the authoritative list if that changes.
 const LEGACY_TIGHTEN_ONLY_SETTING_KEYS = new Set([
   'tools.workflowNameOnly',
   'agents.crossSessionMessaging',

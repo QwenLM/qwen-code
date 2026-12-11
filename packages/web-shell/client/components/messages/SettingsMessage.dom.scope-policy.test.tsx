@@ -618,6 +618,44 @@ describe('SettingsMessage P0 scope policy, bounds, rollback, concurrency, and er
     );
   });
 
+  it('lets a number setting take fractional values via step=any and commits them', async () => {
+    const setValue = vi.fn(async () => ({ requiresRestart: false }));
+    const ratioSetting: DaemonSettingDescriptor = {
+      key: 'context.compactionRatio',
+      type: 'number',
+      label: 'Compaction Ratio',
+      category: 'Tools',
+      requiresRestart: false,
+      minimum: 0,
+      maximum: 1,
+      default: 0.7,
+      values: { effective: 0.7, workspace: 0.7 },
+    };
+    const container = renderPanel(makeState([ratioSetting], setValue), {
+      initialCategory: 'Tools',
+    });
+    const input = container.querySelector<HTMLInputElement>(
+      'input[name="context.compactionRatio"]',
+    )!;
+    // An integer step would make the browser reject a fractional draft before
+    // the handler ever sees it; `any` is what lets a number setting take it.
+    expect(input.getAttribute('step')).toBe('any');
+    expect(input.validity.stepMismatch).toBe(false);
+
+    await act(async () => {
+      setInputValueAndBlur(input, '0.85');
+      await Promise.resolve();
+    });
+    expect(setValue).toHaveBeenCalledWith(
+      'workspace',
+      'context.compactionRatio',
+      0.85,
+    );
+    expect(
+      input.closest('[data-slot="field"]')!.querySelector('[role="alert"]'),
+    ).toBeNull();
+  });
+
   it('rolls back SettingInput draft and shows an inline error when daemon save rejects', async () => {
     const pending = deferredPromise<DaemonSettingUpdateResult>();
     const setValue = vi.fn(() => pending.promise);
