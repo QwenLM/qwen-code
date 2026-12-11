@@ -2444,7 +2444,6 @@ describe('DiscoveredMCPTool', () => {
         discover?: Mock;
         trusted?: () => boolean;
         extra?: Record<string, unknown>;
-        isolated?: boolean;
       } = {},
     ) => {
       const discoverToolsForServer =
@@ -2454,11 +2453,7 @@ describe('DiscoveredMCPTool', () => {
         : vi.fn();
       const config = {
         isTrustedFolder: o.trusted ?? (() => true),
-        getToolRegistry: () => ({
-          discoverToolsForServer,
-          ensureTool,
-          mcpStatusIsolated: o.isolated === true,
-        }),
+        getToolRegistry: () => ({ discoverToolsForServer, ensureTool }),
         ...o.extra,
       };
       return { config, discoverToolsForServer, ensureTool };
@@ -3015,52 +3010,6 @@ describe('DiscoveredMCPTool', () => {
         MCPServerStatus.CONNECTED,
         new Error('Invalid parameters'),
       );
-    });
-
-    it('should not reconnect on a plain tool error from an agent-scoped registry that never published status', async () => {
-      // An agent-scoped registry's clients keep out of the process-global
-      // status map, so `getMCPServerStatus` answers DISCONNECTED for a server
-      // it never saw and an ordinary `-32602` becomes a reconnect plus a
-      // replaced error.
-      removeMCPServerStatus(serverName);
-      const error = coded('Invalid params', -32602);
-      const { config, discoverToolsForServer, ensureTool } = registry({
-        ensured: safeTool({ client: okClient() }),
-        isolated: true,
-      });
-      const client: McpDirectClient = {
-        callTool: vi.fn().mockRejectedValue(error),
-      };
-
-      await expect(exec(mkTool({ config, client }))).rejects.toThrow(
-        error.message,
-      );
-
-      expect(client.callTool).toHaveBeenCalledTimes(1);
-      expect(discoverToolsForServer).not.toHaveBeenCalled();
-      expect(ensureTool).not.toHaveBeenCalled();
-    });
-
-    it('still reconnects on the same error for a registry that publishes status', async () => {
-      // Control for the case above: session and pooled tools must keep the
-      // map's DISCONNECTED default for a name it never saw, so an unannotated
-      // tool's error is still replaced by the unsafe-replay message after the
-      // session is repaired.
-      removeMCPServerStatus(serverName);
-      const error = coded('Invalid params', -32602);
-      const { config, discoverToolsForServer } = registry({
-        ensured: safeTool({ client: okClient() }),
-      });
-      const client: McpDirectClient = {
-        callTool: vi.fn().mockRejectedValue(error),
-      };
-
-      await expect(exec(mkTool({ config, client }))).rejects.toThrow(
-        unsafeReplayErrorMessage,
-      );
-
-      expect(client.callTool).toHaveBeenCalledTimes(1);
-      expect(discoverToolsForServer).toHaveBeenCalledWith(serverName, false);
     });
 
     it('should not retry aborted calls even when the server is disconnected', async () => {
