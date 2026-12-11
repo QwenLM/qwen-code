@@ -208,6 +208,10 @@ export function clampTableBodyHitTestPoint({
     };
   }
 
+  // RTL lays the columns out right-to-left, so the DOM-first cell is the
+  // rightmost one and the DOM-last cell the leftmost: take the edges by
+  // position, or the bounds invert and every hit test is skipped. The rotated
+  // branch above pairs top/bottom the same way for the same reason.
   const headerHeight = headerRect?.height ?? 0;
   const left = Math.max(
     0,
