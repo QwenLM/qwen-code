@@ -693,6 +693,33 @@ function clampProviderOutputBudgetKeys(
   return samplingParams;
 }
 
+/**
+ * Characters of new content in a Chat Completions chunk for the stream
+ * progress window: every string under the choices' deltas, so text,
+ * reasoning in any field, refusals and tool names and arguments all count.
+ * The role and tool-call ids and types are labels, not content.
+ */
+export function chatChunkContentChars(
+  chunk: OpenAI.Chat.ChatCompletionChunk,
+): number {
+  return (chunk.choices ?? []).reduce(
+    (chars, choice) => chars + stringChars(choice.delta),
+    0,
+  );
+}
+
+const NON_CONTENT_KEYS: ReadonlySet<string> = new Set(['role', 'id', 'type']);
+
+function stringChars(value: unknown): number {
+  if (typeof value === 'string') return value.length;
+  if (value === null || typeof value !== 'object') return 0;
+  let chars = 0;
+  for (const [key, v] of Object.entries(value)) {
+    if (!NON_CONTENT_KEYS.has(key)) chars += stringChars(v);
+  }
+  return chars;
+}
+
 // The stream-guard timeout resolvers and `withStreamGuards` are shared with
 // the Anthropic wire — see ../stream-guards.ts (issue #9005 finding 4).
 
@@ -888,6 +915,7 @@ export class ContentGenerationPipeline {
         // retryable ETIMEDOUT after `idleMs` of no chunks; the lifetime cap
         // covers what the watchdog cannot — a drip-fed stream resets the idle
         // timer forever while never completing (issue #8597), so it aborts
+        // once the stream brings too little content per progress window, or
         // once `maxLifetimeMs` of accumulated upstream-wait has passed.
         // `<= 0` disables each guard.
         const idleMs = this.streamIdleTimeoutMs;
@@ -900,6 +928,7 @@ export class ContentGenerationPipeline {
                 maxLifetimeMs,
                 () => perRequestAc.abort(),
                 parentSignal,
+                chatChunkContentChars,
               )
             : stream;
 
@@ -1357,6 +1386,8 @@ export class ContentGenerationPipeline {
               ? {
                   maxLifetimeMs: (error as StreamLifetimeExceededError)
                     .maxLifetimeMs,
+                  progressChars: (error as StreamLifetimeExceededError)
+                    .progressChars,
                 }
               : { idleMs: (error as StreamInactivityTimeoutError).idleMs }),
             ...(timeoutError instanceof StreamInactivityTimeoutError &&
