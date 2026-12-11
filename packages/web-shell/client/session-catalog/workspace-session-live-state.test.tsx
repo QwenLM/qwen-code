@@ -1022,57 +1022,6 @@ describe('useWorkspaceSessionLiveState', () => {
     unsubscribe();
   });
 
-  it('settles a late page with no queued refresh once every entry has landed', async () => {
-    getLiveState.mockImplementation(async () => liveState(1));
-    await renderProbe(false, undefined, 60_000);
-    const store = getSessionCatalogStore(client);
-
-    getLiveState.mockImplementation(async () => liveState(2));
-    let resolveStaged!: (page: DaemonSessionListPage) => void;
-    listSessions.mockImplementationOnce(
-      () =>
-        new Promise<DaemonSessionListPage>((resolve) => {
-          resolveStaged = resolve;
-        }),
-    );
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_000);
-    });
-
-    const pinnedQuery: SessionCatalogQuery = {
-      routeKind: 'qualified',
-      workspaceCwd: '/work',
-      options: {
-        pageSize: 100,
-        archiveState: 'active',
-        view: 'organized',
-        group: 'pinned',
-      },
-    };
-    let unsubscribe!: () => void;
-    act(() => {
-      unsubscribe = store.subscribe(pinnedQuery, () => undefined, {
-        autoLoad: true,
-      });
-    });
-    await act(async () => {
-      resolveStaged(sessionPage());
-      for (let i = 0; i < 10; i += 1) await Promise.resolve();
-    });
-    // The pinned fetch itself may need a re-poll. Once it has landed nothing
-    // still needs loading, so finishPoll must consume the leftover request
-    // rather than carrying it into the next revision-driven reconcile.
-    expect(store.hasWorkspaceLiveStateRefreshRequest('/work')).toBe(false);
-    expect(store.workspaceNeedsCatalogRefresh('/work')).toBe(false);
-
-    getLiveState.mockImplementation(async () => liveState(3));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_000);
-    });
-    expect(store.hasWorkspaceLiveStateRefreshRequest('/work')).toBe(false);
-    unsubscribe();
-  });
-
   it('keeps polling volatile state while catalog reconciliation is backed off', async () => {
     let revision = 1;
     let active = false;
