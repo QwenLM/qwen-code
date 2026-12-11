@@ -270,3 +270,166 @@ test('makes a self-contained mobile PR decision and refreshes through daemon @sm
     contentType: 'image/png',
   });
 });
+
+test('promotes remaining open PR when latest PRs are merged and collapses terminal PRs in mobile sheet @smoke', async ({
+  page,
+}, testInfo) => {
+  const observedAt = new Date().toISOString();
+  const openPr: DaemonSessionPrInfo = {
+    number: 17417,
+    url: prUrl,
+    state: 'open',
+    activity: {
+      observedAt,
+      commentsObservedAt: observedAt,
+      headSha: 'a'.repeat(40),
+      mergeable: 'mergeable',
+      checks: 'failing',
+      failingChecks: ['CI / unit'],
+      failingChecksTotal: 1,
+      reviewDecision: 'changes_requested',
+    },
+  };
+  const scenario = createWebShellDaemonScenario({
+    workspaceCwd,
+    sessionId: 'mobile-active-pr-priority',
+    displayName: 'Mobile active PR priority',
+    capabilities: {
+      features: [
+        'session_events',
+        'session_organization',
+        'session_archive',
+        'session_source_metadata',
+        'workspace_session_live_state',
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+        'session_pr_refresh',
+      ],
+    },
+    sessions: [
+      {
+        sessionId: 'mobile-active-pr-priority',
+        workspaceCwd,
+        displayName: 'Mobile active PR priority',
+        updatedAt: observedAt,
+        clientCount: 0,
+        hasActivePrompt: false,
+        prs: [
+          openPr,
+          {
+            number: 43,
+            url: 'https://github.com/QwenLM/qwen-code/pull/43',
+            state: 'closed',
+          },
+          {
+            number: 44,
+            url: 'https://github.com/QwenLM/qwen-code/pull/44',
+            state: 'merged',
+          },
+        ],
+      },
+    ],
+  });
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+  await page.route('**/health', (route) =>
+    route.fulfill({ status: 200, json: { status: 'ok' } }),
+  );
+
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Toggle menu', exact: true }).tap();
+  const targetRow = page
+    .locator('[class*="sessionRow"]')
+    .filter({ hasText: 'Mobile active PR priority' })
+    .first();
+  await expect(targetRow).toBeVisible();
+
+  // Sidebar badge promotes #17417 over the later merged/closed PRs (#44, #43).
+  const badge = targetRow.locator('a[data-web-shell-pr-badge]').first();
+  await expect(badge).toHaveAttribute('href', prUrl);
+  await expect(badge).toContainText('#17417 +2');
+  await expect(badge.locator('[data-pr-signal="ci"]')).toBeVisible();
+
+  await targetRow
+    .getByRole('button', { name: 'More actions', exact: true })
+    .tap();
+  const sheet = page.locator('[data-web-shell-session-action-sheet]');
+  await expect(sheet).toBeVisible();
+
+  // Active PR #17417 is immediately visible at the top; 2 terminal PRs collapse.
+  const groups = sheet.locator('[data-web-shell-session-pr-group]');
+  await expect(groups).toHaveCount(1);
+  await expect(groups.first()).toHaveAttribute(
+    'data-web-shell-session-pr-group',
+    '17417',
+  );
+  const toggle = sheet.locator('[data-web-shell-session-pr-terminal-toggle]');
+  await expect(toggle).toBeVisible();
+  await expect(toggle).toHaveText('Merged / closed PRs (2)');
+  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
+
+  const toggleBox = await toggle.boundingBox();
+  expect(toggleBox).not.toBeNull();
+  expect(toggleBox!.height).toBeGreaterThanOrEqual(44);
+
+  const collapsedGeometry = await sheet.evaluate((element) => ({
+    viewportWidth: window.innerWidth,
+    pageWidth: document.documentElement.scrollWidth,
+    clientWidth: element.clientWidth,
+    scrollWidth: element.scrollWidth,
+  }));
+  expect(collapsedGeometry.pageWidth).toBeLessThanOrEqual(
+    collapsedGeometry.viewportWidth,
+  );
+  expect(collapsedGeometry.scrollWidth).toBeLessThanOrEqual(
+    collapsedGeometry.clientWidth + 1,
+  );
+
+  await testInfo.attach(
+    `active-pr-priority-${testInfo.project.name}-collapsed`,
+    {
+      body: await sheet.screenshot(),
+      contentType: 'image/png',
+    },
+  );
+
+  await toggle.tap();
+  await expect(toggle).toHaveAttribute('aria-expanded', 'true');
+  await expect(groups).toHaveCount(3);
+  await expect(groups.nth(1)).toHaveAttribute(
+    'data-web-shell-session-pr-group',
+    '44',
+  );
+  await expect(groups.nth(2)).toHaveAttribute(
+    'data-web-shell-session-pr-group',
+    '43',
+  );
+  await expect(
+    sheet.getByRole('link', { name: 'Pull Request #44 · Merged' }),
+  ).toBeVisible();
+  await expect(
+    sheet.getByRole('link', { name: 'Pull Request #43 · Closed' }),
+  ).toBeVisible();
+
+  const expandedGeometry = await sheet.evaluate((element) => ({
+    viewportWidth: window.innerWidth,
+    pageWidth: document.documentElement.scrollWidth,
+    clientWidth: element.clientWidth,
+    scrollWidth: element.scrollWidth,
+  }));
+  expect(expandedGeometry.pageWidth).toBeLessThanOrEqual(
+    expandedGeometry.viewportWidth,
+  );
+  expect(expandedGeometry.scrollWidth).toBeLessThanOrEqual(
+    expandedGeometry.clientWidth + 1,
+  );
+
+  await testInfo.attach(
+    `active-pr-priority-${testInfo.project.name}-expanded`,
+    {
+      body: await sheet.screenshot(),
+      contentType: 'image/png',
+    },
+  );
+});

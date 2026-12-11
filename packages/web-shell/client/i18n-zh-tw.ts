@@ -2831,6 +2831,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.sessionPrRemoteUpdate': '遠端有新提交',
   'sidebar.sessionPrRemoteUpdateSha': (v) => `遠端提交 ${v?.sha ?? ''}`,
   'sidebar.sessionPrUpdatedAt': (v) => `同步於 ${v?.time ?? ''}`,
+  'sidebar.sessionPrOtherHeading': '其他 PR',
+  'sidebar.sessionPrCompletedCount': (v) =>
+    `已合入 / 已關閉 PR（${v?.count ?? 0}）`,
   'sidebar.sessionIssue': (v) => `議題 #${v?.number ?? ''}`,
   'sidebar.sessionIssueStateCompleted': '已完成',
   'sidebar.sessionIssueStateNotPlanned': '未計劃',
