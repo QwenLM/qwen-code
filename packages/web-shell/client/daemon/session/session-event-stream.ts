@@ -523,6 +523,13 @@ export function createCreateTracker(
  * shared ref alone: a resync clears both before reconnecting, so it must not
  * read as a switch, while a switch or clear leaves the runner holding a session
  * the ref no longer points at.
+ *
+ * Used after the backoff wait to skip the next iteration's metadata reads and
+ * pre-guard bookkeeping for an abandoned session. It is not what prevents a
+ * second SSE subscription: the load-bearing check is the older
+ * `sessionRef.current !== activeSession` guard that returns from the runner
+ * once those reads settle, ahead of the loop's only `activeSession.events(`
+ * call.
  */
 export function isReconnectSuperseded(
   runnerSession: DaemonSessionClient | undefined,
@@ -535,26 +542,13 @@ export function isReconnectSuperseded(
  * Owns the whole page-hide teardown wiring for a session provider: the state
  * ref, its commit-phase endpoint publish, and the release listener.
  */
-export function useSessionPageHideTeardown(opts: {
-  sessionRef: { current: DaemonSessionClient | undefined };
-  eventStreamRef: { current: SessionEventStreamHandle | undefined };
-  reconnectAbortRef: { current: AbortController | undefined };
-  pendingSessionLoadRef: { current: PageHidePendingLoad | undefined };
-  adapterOwnedSessions: WeakSet<DaemonSessionClient>;
-  endpoint: SessionEndpoint;
-}): { current: SessionPageHideState } {
+export function useSessionPageHideTeardown(
+  opts: Omit<Parameters<typeof useSessionPageHideRelease>[0], 'teardownRef'>,
+): { current: SessionPageHideState } {
   const teardownRef = useRef<SessionPageHideState>(
     createSessionPageHideState(opts.endpoint.baseUrl, opts.endpoint.token),
   );
-  useSessionPageHideRelease({
-    sessionRef: opts.sessionRef,
-    teardownRef,
-    eventStreamRef: opts.eventStreamRef,
-    reconnectAbortRef: opts.reconnectAbortRef,
-    pendingSessionLoadRef: opts.pendingSessionLoadRef,
-    adapterOwnedSessions: opts.adapterOwnedSessions,
-    endpoint: opts.endpoint,
-  });
+  useSessionPageHideRelease({ ...opts, teardownRef });
   return teardownRef;
 }
 
