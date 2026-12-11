@@ -1091,6 +1091,7 @@ export type {
 export {
   SERVE_CAPABILITY_REGISTRY,
   SERVE_PROTOCOL_VERSION,
+  SESSION_PR_REFRESH_CAPABILITY,
   SUPPORTED_SERVE_PROTOCOL_VERSIONS,
 } from './capabilities.js';
 export type {

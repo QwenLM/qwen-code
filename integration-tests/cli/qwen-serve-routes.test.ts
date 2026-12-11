@@ -582,6 +582,7 @@ describe('qwen serve — capabilities envelope', () => {
       'workspace_session_live_state_batch',
       'restart_recovery',
       'workspace_session_metadata',
+      'session_pr_refresh',
       'session_worktree_persistence_v1',
       'session_worktree_reset_v1',
       'session_worktree_restore_v1',

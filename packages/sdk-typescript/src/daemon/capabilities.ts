@@ -36,6 +36,8 @@ export interface ServeCapabilityDescriptor {
   modes?: readonly string[];
 }
 
+export const SESSION_PR_REFRESH_CAPABILITY = 'session_pr_refresh' as const;
+
 export const SERVE_CAPABILITY_REGISTRY = {
   health: { since: 'v1' },
   daemon_status: { since: 'v1' },
@@ -649,6 +651,12 @@ export const SERVE_CAPABILITY_REGISTRY = {
   // Workspace-qualified metadata updates for active, inactive, and archived
   // persisted sessions.
   workspace_session_metadata: { since: 'v1' },
+  // Workspace-qualified on-demand refresh for a single bound pull request
+  // (`POST /workspaces/:workspace/session/:id/prs/:number/refresh`).
+  // Independent from `workspace_qualified_rest_core`: released daemons can
+  // advertise that tag without implementing this route or with PR refresh
+  // disabled, so clients must pre-flight `session_pr_refresh` directly.
+  session_pr_refresh: { since: 'v1' },
   // Worktree-backed session create/load responses are durably persisted and
   // carry per-response `persisted-v1` attestation.
   session_worktree_persistence_v1: { since: 'v1' },
