@@ -16881,32 +16881,38 @@ export function App({
     reloadQualifiedWorkspaceSettings,
     reloadWorkspaceSettings,
   ]);
-  const recapUsesScopedSettings =
+  const recapNeedsQualifiedSettings =
     workspaceContextActive && mainVoiceTarget?.route !== 'legacy-primary';
-  const recapSetting = (
-    recapUsesScopedSettings
-      ? qualifiedWorkspaceSettings?.settings
-      : workspaceSettings
-  )?.find((setting) => setting.key === SESSION_RECAP_SETTING_KEY);
-  const recapPreference = sessionIsStandalone
+  const qualifiedRecapSetting = qualifiedWorkspaceSettings?.settings.find(
+    (setting) => setting.key === SESSION_RECAP_SETTING_KEY,
+  );
+  const recapSetting =
+    qualifiedRecapSetting ??
+    workspaceSettings.find(
+      (setting) => setting.key === SESSION_RECAP_SETTING_KEY,
+    );
+  const recapUsesUserSetting =
+    sessionIsStandalone ||
+    (recapNeedsQualifiedSettings && !qualifiedRecapSetting);
+  const recapPreference = recapUsesUserSetting
     ? (recapSetting?.values.user ?? recapSetting?.default)
     : recapSetting?.values.effective;
   const targetedWorkspaceSettings = useMemo(() => {
     if (mainView !== 'split' && mainVoiceTarget?.route === 'legacy-primary') {
       return workspaceSettings;
     }
+    const replaceRecapSetting = recapUsesUserSetting || !!qualifiedRecapSetting;
     const settings = workspaceSettings.filter(
       (setting) =>
         setting.key !== 'voiceModel' &&
-        (setting.key !== SESSION_RECAP_SETTING_KEY ||
-          (!recapUsesScopedSettings && !sessionIsStandalone)) &&
+        (setting.key !== SESSION_RECAP_SETTING_KEY || !replaceRecapSetting) &&
         (setting.key !== 'imageModel' || sessionIsStandalone) &&
         (!isVisionBridgeSetting(setting.key) ||
           (sessionIsStandalone && setting.key === 'visionModel')),
     );
-    if (recapSetting && (recapUsesScopedSettings || sessionIsStandalone)) {
+    if (recapSetting && replaceRecapSetting) {
       settings.push(
-        sessionIsStandalone
+        recapUsesUserSetting
           ? {
               ...recapSetting,
               values: {
@@ -16941,11 +16947,12 @@ export function App({
   }, [
     mainView,
     mainVoiceTarget?.route,
+    qualifiedRecapSetting,
     qualifiedVoiceSetting,
     qualifiedWorkspaceSettings,
     recapPreference,
     recapSetting,
-    recapUsesScopedSettings,
+    recapUsesUserSetting,
     sessionIsStandalone,
     voiceModelSettingsSupported,
     workspaceSettings,
@@ -16960,6 +16967,13 @@ export function App({
         | typeof SESSION_RECAP_SETTING_KEY,
       value: unknown,
     ) => {
+      if (
+        key === SESSION_RECAP_SETTING_KEY &&
+        scope === 'workspace' &&
+        recapUsesUserSetting
+      ) {
+        throw new Error(t('session.workspaceActionUnavailable'));
+      }
       if (
         scope === 'user' ||
         mainVoiceTarget?.route === 'legacy-primary' ||
@@ -16976,6 +16990,7 @@ export function App({
     },
     [
       mainVoiceTarget,
+      recapUsesUserSetting,
       sessionIsStandalone,
       setWorkspaceSetting,
       t,
@@ -16989,7 +17004,8 @@ export function App({
     setValue: (scope: 'workspace' | 'user', key: string, value: unknown) =>
       isVisionBridgeSetting(key) ||
       key === 'imageModel' ||
-      (key === SESSION_RECAP_SETTING_KEY && recapUsesScopedSettings)
+      (key === SESSION_RECAP_SETTING_KEY &&
+        (recapNeedsQualifiedSettings || sessionIsStandalone))
         ? writeTargetedWorkspaceSetting(scope, key, value)
         : setWorkspaceSetting(scope, key, value),
     liveSetup: liveSidebarEnabled ? undefined : liveSetup,
@@ -26347,6 +26363,14 @@ export function App({
     () => JSON.parse(recordedMentionTextsKey) as string[],
     [recordedMentionTextsKey],
   );
+  const handleAgentMentionAccepted = useCallback(
+    (sessionId: string) => {
+      if (connectionRef.current.sessionId !== sessionId) return;
+      clearFollowup();
+      dismissAutoRecap();
+    },
+    [clearFollowup, dismissAutoRecap],
+  );
   const agentChatEntry = useAgentChatEntry({
     enabled: collaborationAvailable,
     t,
@@ -26357,6 +26381,7 @@ export function App({
     sessionApi: sessionAgentsApi,
     ensureSession: ensureAgentMentionSession,
     onSubmit: handleEditorSubmit,
+    onMentionAccepted: handleAgentMentionAccepted,
     onError: handleAgentCollaborationError,
     sessionId: connection.sessionId,
     recordedMentionTexts,
@@ -26373,35 +26398,17 @@ export function App({
   const submitComposerInput = useCallback(
     (...args: Parameters<typeof handleEditorSubmit>) => {
       if (sessionWriteBlockedRef.current) return false;
-      const [text, images, files, commit, metadata] = args;
+      const [text] = args;
       if (
         !collaborationAvailable ||
         (sendCommandAvailable && /^\/send(?:\s|$)/i.test(text))
       ) {
         return handleEditorSubmit(...args);
       }
-      // `handleEditorSubmit` already clears follow-up hints via `sendPrompt`;
-      // only an `@agent` mention handled by `submitAgentChat` bypasses
-      // `sendPrompt` and relies on the deferred `commit` callback to clear.
-      if (/^@/.test(text.trim())) {
-        const submitSessionId = connectionRef.current.sessionId;
-        const commitAndClear = commit
-          ? () => {
-              if (connectionRef.current.sessionId === submitSessionId) {
-                clearFollowup();
-                dismissAutoRecap();
-              }
-              commit();
-            }
-          : undefined;
-        return submitAgentChat(text, images, files, commitAndClear, metadata);
-      }
       return submitAgentChat(...args);
     },
     [
-      clearFollowup,
       collaborationAvailable,
-      dismissAutoRecap,
       handleEditorSubmit,
       sendCommandAvailable,
       submitAgentChat,

@@ -12,7 +12,9 @@ conversation, where it stays after the user sends a new message.
 
 - Use the effective `general.showSessionRecap` value for the active workspace
   from the existing settings resources. Read and save the displayed workspace
-  setting in the same workspace. Standalone sessions use the user setting.
+  setting in the same workspace. Standalone sessions and sessions whose
+  qualified settings are unavailable use the user setting or the schema default.
+  In these cases, the recap preference can be changed at user scope.
   Only an explicit `true` enables the automatic request. Keep the existing
   daemon capability, idle, absence, and transcript-activity checks.
 - Display the automatic recap as a single, truncated status line above the
@@ -36,4 +38,5 @@ it opens a dismissible hint after a qualifying return, and sending a message
 closes the hint without adding a transcript card. Verify that manual `/recap`
 still produces an inline result when the setting is off. Cover late results
 after switching sessions, sending, and turning off the setting in focused
-tests.
+tests. Verify the user preference fallback when qualified settings are
+unavailable and dismissal after an accepted mid-message agent mention.

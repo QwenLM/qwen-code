@@ -1963,6 +1963,76 @@ describe('App session callbacks', () => {
     expect(mockSessionActions.recapSession).toHaveBeenCalledOnce();
   });
 
+  it.each([
+    { source: 'unsupported', userEnabled: true },
+    { source: 'rejected', userEnabled: true },
+    { source: 'untrusted', userEnabled: true },
+    { source: 'rejected', userEnabled: undefined },
+  ])(
+    'keeps the user recap setting when workspace settings are $source (user: $userEnabled)',
+    async ({ source, userEnabled }) => {
+      mockConnection.workspaceCwd = '/work/secondary';
+      mockConnection.capabilities.features = ['session_recap'];
+      mockWorkspace.capabilities = {
+        workspaceCwd: '/work/primary',
+        features: [
+          'workspace_qualified_rest_core',
+          ...(source === 'unsupported' ? [] : ['workspace_settings']),
+        ],
+        workspaces: [
+          { id: 'primary', cwd: '/work/primary', primary: true, trusted: true },
+          {
+            id: 'secondary',
+            cwd: '/work/secondary',
+            primary: false,
+            trusted: source !== 'untrusted',
+          },
+        ],
+      } as typeof mockWorkspace.capabilities;
+      testState.settings = [
+        {
+          ...recapSetting(!userEnabled),
+          values: {
+            effective: !userEnabled,
+            workspace: !userEnabled,
+            user: userEnabled,
+          },
+        },
+      ];
+      testState.blocks = [{}, {}, {}, {}];
+      qualifiedWorkspaceSettings.mockRejectedValue(new Error('Unavailable'));
+      const returnFromAway = mockRecapAwayCycle();
+      const { container } = renderApp();
+      await flush();
+
+      expect(qualifiedWorkspaceSettings).toHaveBeenCalledTimes(
+        source === 'rejected' ? 1 : 0,
+      );
+      returnFromAway();
+      expect(mockSessionActions.recapSession).toHaveBeenCalledTimes(
+        userEnabled ? 1 : 0,
+      );
+      testState.prompt = '/settings';
+      await clickSubmit(container);
+      const settingsState = testState.latestSettingsState!;
+      expect(settingsState.settings).toContainEqual({
+        ...recapSetting(userEnabled ?? false),
+        values: { effective: userEnabled ?? false, user: userEnabled },
+      });
+      await expect(
+        settingsState.setValue('workspace', 'general.showSessionRecap', true),
+      ).rejects.toThrow();
+      expect(qualifiedSetWorkspaceSetting).not.toHaveBeenCalled();
+      expect(settingsSetValue).not.toHaveBeenCalled();
+      await settingsState.setValue('user', 'general.showSessionRecap', true);
+      expect(settingsSetValue).toHaveBeenCalledWith(
+        'user',
+        'general.showSessionRecap',
+        true,
+      );
+    },
+  );
+
   it('uses the user recap preference in a standalone session', async () => {
     mockConnection.sessionContext = { kind: 'standalone' };
     mockConnection.workspaceCwd = '';
@@ -2047,6 +2117,52 @@ describe('App session callbacks', () => {
       expect(getAutoRecap(container)).toBeNull();
     },
   );
+
+  it('dismisses the automatic recap once a mid-message agent mention is accepted', async () => {
+    mentionApiSpy.mockClear();
+    const mention = deferred<{ recordId: string; runs: [] }>();
+    mentionApiSpy.mockReturnValueOnce(mention.promise);
+    const { recap, container, rerender } = await triggerAutoRecap();
+    mockWorkspace.capabilities = {
+      features: ['agent_collaboration_v1'],
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+    vi.stubGlobal('fetch', async (input: RequestInfo | URL) => ({
+      ok: true,
+      json: async () =>
+        String(input).includes('/agent/agents')
+          ? {
+              agents: [
+                { id: 'a1', name: 'helper', enabled: true, status: 'idle' },
+              ],
+            }
+          : { squads: [] },
+    }));
+    try {
+      rerender();
+      await flush();
+      await act(async () => {
+        recap.resolve({ sessionId: 'session-1', recap: 'Automatic recap' });
+        await recap.promise;
+      });
+      testState.prompt = 'please ask @helper to review';
+      await clickSubmit(container);
+      await flush();
+      expect(mentionApiSpy).toHaveBeenCalledOnce();
+      expect(mockSessionActions.sendPrompt).not.toHaveBeenCalled();
+      expect(getAutoRecap(container)).not.toBeNull();
+
+      await act(async () => {
+        mention.resolve({ recordId: '', runs: [] });
+        await mention.promise;
+      });
+      expect(getAutoRecap(container)).toBeNull();
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
 
   it('prevents a pending automatic recap from appearing after submitting a message', async () => {
     const { recap, container } = await triggerAutoRecap();
