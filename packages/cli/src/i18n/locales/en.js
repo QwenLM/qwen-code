@@ -798,6 +798,8 @@ export default {
   'disabled (not approved)': 'disabled (not approved)',
   'disabled (rejected)': 'disabled (rejected)',
   'disabled (folder not trusted)': 'disabled (folder not trusted)',
+  'disabled (persistently disabled in settings)':
+    'disabled (persistently disabled in settings)',
   'disabled (turned off for this session)':
     'disabled (turned off for this session)',
   'disabled (auto-muted after repeated failures)':

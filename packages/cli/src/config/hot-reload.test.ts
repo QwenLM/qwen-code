@@ -1013,6 +1013,7 @@ describe('registerDisableAllHooksHotReload', () => {
   let merged: Settings;
   let settings: LoadedSettings;
   let setDisableAllHooks: Mock;
+  let setProjectHooksApproval: Mock;
   let config: Config;
 
   beforeEach(() => {
@@ -1024,16 +1025,28 @@ describe('registerDisableAllHooksHotReload', () => {
       }),
     } as unknown as SettingsWatcher;
     merged = {} as Settings;
-    settings = { merged } as LoadedSettings;
+    settings = {
+      merged,
+      workspace: { path: '/tmp/unset/settings.json', originalSettings: {} },
+      getProjectHooks: () => undefined,
+    } as unknown as LoadedSettings;
     setDisableAllHooks = vi.fn(async () => {});
-    config = { setDisableAllHooks } as unknown as Config;
+    setProjectHooksApproval = vi.fn();
+    config = {
+      setDisableAllHooks,
+      setProjectHooksApproval,
+    } as unknown as Config;
   });
 
   it('forwards the merged disableAllHooks value on a settings change', async () => {
     const dispose = registerDisableAllHooksHotReload(watcher, settings, config);
     merged.disableAllHooks = true;
     await listener([]);
+    expect(setProjectHooksApproval).toHaveBeenCalledWith(undefined, undefined);
     expect(setDisableAllHooks).toHaveBeenCalledWith(true);
+    expect(setProjectHooksApproval.mock.invocationCallOrder[0]).toBeLessThan(
+      setDisableAllHooks.mock.invocationCallOrder[0],
+    );
 
     merged.disableAllHooks = false;
     await listener([]);

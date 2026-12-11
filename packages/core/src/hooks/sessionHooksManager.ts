@@ -5,6 +5,7 @@
  */
 
 import { createDebugLogger } from '../utils/debugLogger.js';
+import { isHookDisabledByList } from './hook-key.js';
 import type {
   CommandHookConfig,
   HttpHookConfig,
@@ -65,8 +66,19 @@ interface SessionHooksStorage {
  */
 export class SessionHooksManager {
   private readonly sessions: Map<string, SessionHooksStorage> = new Map();
+  private disabledHookEntries: ReadonlySet<string> = new Set();
+  private projectDisabledHookEntries: ReadonlySet<string> = new Set();
 
   constructor(private readonly onHooksChanged?: (sessionId: string) => void) {}
+
+  /** Share the trusted settings scopes' disable lists with execution paths. */
+  setDisabledHookEntries(
+    disabled: ReadonlySet<string>,
+    projectDisabled = disabled,
+  ): void {
+    this.disabledHookEntries = disabled;
+    this.projectDisabledHookEntries = projectDisabled;
+  }
 
   /**
    * Get or create session storage
@@ -265,7 +277,37 @@ export class SessionHooksManager {
       return [];
     }
 
-    return (storage.hooks.get(event) || []).filter(isSessionHookEnabled);
+    return (storage.hooks.get(event) || []).filter(
+      (entry) => !this.isSessionHookDisabledBySettings(entry),
+    );
+  }
+
+  /** Whether settings switched this runtime hook off (including enabled:false). */
+  isSessionHookDisabledBySettings(entry: SessionHookEntry): boolean {
+    if ('enabled' in entry.config && entry.config.enabled === false) {
+      return true;
+    }
+    if (
+      isHookDisabledByList(
+        entry.config,
+        entry.eventName,
+        entry.matcher,
+        this.disabledHookEntries,
+      )
+    ) {
+      return true;
+    }
+    // Only repo-controlled/session trusted entries are affected by a project
+    // scope disable. It cannot cross scope and silence ordinary user ones.
+    return (
+      entry.trustGated === true &&
+      isHookDisabledByList(
+        entry.config,
+        entry.eventName,
+        entry.matcher,
+        this.projectDisabledHookEntries,
+      )
+    );
   }
 
   /**
@@ -277,10 +319,16 @@ export class SessionHooksManager {
   hasHooksForEvent(event: HookEventName, sessionId?: string): boolean {
     if (sessionId !== undefined) {
       const storage = this.sessions.get(sessionId);
-      return (storage?.hooks.get(event) || []).some(isSessionHookEnabled);
+      return (storage?.hooks.get(event) || []).some(
+        (entry) => !this.isSessionHookDisabledBySettings(entry),
+      );
     }
     for (const storage of this.sessions.values()) {
-      if ((storage.hooks.get(event) || []).some(isSessionHookEnabled)) {
+      if (
+        (storage.hooks.get(event) || []).some(
+          (entry) => !this.isSessionHookDisabledBySettings(entry),
+        )
+      ) {
         return true;
       }
     }
@@ -379,8 +427,4 @@ export class SessionHooksManager {
     }
     return allHooks;
   }
-}
-
-function isSessionHookEnabled(entry: SessionHookEntry): boolean {
-  return !('enabled' in entry.config && entry.config.enabled === false);
 }

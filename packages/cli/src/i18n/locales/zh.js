@@ -1492,6 +1492,8 @@ export default {
   'disabled (not approved)': '已禁用（未批准）',
   'disabled (rejected)': '已禁用（已拒绝）',
   'disabled (folder not trusted)': '已禁用（文件夹未受信任）',
+  'disabled (persistently disabled in settings)':
+    '已禁用（设置中持久禁用，修改设置后重载恢复）',
   'disabled (turned off for this session)': '已禁用（本会话中已关闭）',
   'disabled (auto-muted after repeated failures)':
     '已禁用（连续失败后本会话自动静音）',

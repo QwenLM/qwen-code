@@ -140,6 +140,28 @@ describe('hook-approvals (hash-bound approval store)', () => {
     }
   });
 
+  it('keeps a stored approval when the projected hooks.disabled metadata changes', async () => {
+    const withMetadata = { ...hooks, disabled: ['v1:PreToolUse:*:abc'] };
+    const withoutMetadata = { ...hooks, disabled: ['another-hook'] };
+    expect(hashProjectHooks(subject(withMetadata))).toBe(
+      hashProjectHooks(subject(withoutMetadata)),
+    );
+    await loadHookApprovals().setState(subject(), 'approved');
+    expect(loadHookApprovals().getState(subject(withMetadata))).toBe(
+      'approved',
+    );
+    expect(
+      getProjectHooksForApproval({
+        merged: {},
+        getProjectHooks: () => ({ disabled: ['guard'] }),
+        workspace: {
+          path: `${projectRoot}/.qwen/settings.json`,
+          originalSettings: { hooks: { disabled: ['guard'] } },
+        },
+      }),
+    ).toBeUndefined();
+  });
+
   it('hashes independently of key order', () => {
     const a = { PreToolUse: [{ matcher: 'Bash', hooks: [] }], Stop: [] };
     const b = { Stop: [], PreToolUse: [{ hooks: [], matcher: 'Bash' }] };

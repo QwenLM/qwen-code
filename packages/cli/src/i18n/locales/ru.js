@@ -1225,6 +1225,8 @@ export default {
   'disabled (not approved)': 'отключен (не одобрен)',
   'disabled (rejected)': 'отключен (отклонён)',
   'disabled (folder not trusted)': 'отключен (папка не доверенная)',
+  'disabled (persistently disabled in settings)':
+    'отключен (постоянно отключен в настройках)',
   'disabled (turned off for this session)': 'отключен (выключен в этой сессии)',
   'disabled (auto-muted after repeated failures)':
     'отключен (автозаглушение после повторных сбоев)',

@@ -103,6 +103,8 @@ export interface CommandHookConfig {
    * these arguments and no shell.
    */
   args?: string[];
+  /** Executable as configured, before settings environment expansion. */
+  commandForDisplay?: string;
   /** Args as configured, before settings environment expansion, for display. */
   argsForDisplay?: string[];
   name?: string;

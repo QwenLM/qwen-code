@@ -17,6 +17,10 @@ import {
   getPromptableMcpServers,
 } from './mcpApprovals.js';
 import { appEvents, AppEvent } from '../utils/events.js';
+import {
+  getProjectHooksForApproval,
+  getProjectHooksApprovalState,
+} from './hook-approvals.js';
 
 const debugLogger = createDebugLogger('MCP_HOT_RELOAD');
 const modelProvidersDebugLogger = createDebugLogger(
@@ -264,6 +268,23 @@ export function registerMcpHotReload(
 }
 
 /**
+ * Apply the global hook switch to a live Config, restoring the approval
+ * subject and its hash-bound decision BEFORE enabling project hooks. An early
+ * `disableAllHooks: true` does not mean repository hooks are approved.
+ */
+export async function applyHooksReload(
+  config: Config,
+  settings: LoadedSettings,
+): Promise<void> {
+  const subject = getProjectHooksForApproval(settings);
+  config.setProjectHooksApproval?.(
+    subject,
+    getProjectHooksApprovalState(subject),
+  );
+  await config.setDisableAllHooks(settings.merged.disableAllHooks ?? false);
+}
+
+/**
  * Subscribe the running {@link Config} to settings changes so a
  * `disableAllHooks` edit toggles hooks without a session restart. The core
  * setter is fail-closed (bare/safe mode, policy-locked, managed and
@@ -282,7 +303,7 @@ export function registerDisableAllHooksHotReload(
   );
   return watcher.addChangeListener(async () => {
     try {
-      await config.setDisableAllHooks(settings.merged.disableAllHooks ?? false);
+      await applyHooksReload(config, settings);
     } catch (err) {
       hooksDebugLogger.error(
         `setDisableAllHooks threw: ${

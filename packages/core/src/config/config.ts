@@ -2996,7 +2996,7 @@ export class Config {
   private projectHooksRejected: boolean;
   private projectHooksApproved: boolean;
   private readonly projectHooksDisplayOnly?: Record<string, unknown>;
-  private readonly projectHooksApprovalSubject?: ConfigParameters['projectHooksApprovalSubject'];
+  private projectHooksApprovalSubject?: ConfigParameters['projectHooksApprovalSubject'];
   private readonly projectHooksYoloExempt: boolean;
   private readonly mcpToolIdleTimeoutMs: number;
   /**
@@ -6417,6 +6417,12 @@ export class Config {
       this.codeModeSession = new CodeModeSession();
     }
     if (isSessionTransition) {
+      // /clear (and /new) must also restart async-hook resilience, not only
+      // registration. A broken callback's session-scoped deferral/consecutive
+      // failures do not belong to the fresh session; an explicit /hooks
+      // reload has this same clearing semantics only when the user asks.
+      this.hookSystem?.getHookCircuitBreaker?.().reset();
+      this.hookSystem?.clearAsyncFailureNotices?.();
       logSessionEnd(this);
     }
     this.sessionId = nextSessionId;
@@ -9344,6 +9350,24 @@ export class Config {
     | ConfigParameters['projectHooksApprovalSubject']
     | undefined {
     return this.projectHooksApprovalSubject;
+  }
+
+  /**
+   * Re-apply a saved gate decision to this exact block, as startup would.
+   * Enabling hooks via a settings toggle must not manufacture approval: it
+   * restores the current subject and its hash-bound pending/rejected state.
+   */
+  setProjectHooksApproval(
+    subject: ConfigParameters['projectHooksApprovalSubject'],
+    state: 'approved' | 'pending' | 'rejected' | undefined,
+  ): void {
+    this.projectHooksApprovalSubject = subject;
+    this.projectHooksPendingApproval =
+      state !== undefined &&
+      state !== 'approved' &&
+      !(this.isExplicitlyTrustedFolder() && state !== 'rejected');
+    this.projectHooksRejected = state === 'rejected';
+    this.projectHooksApproved = state === 'approved';
   }
 
   isProjectHooksApprovalGated(): boolean {

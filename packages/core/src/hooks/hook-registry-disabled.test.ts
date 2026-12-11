@@ -145,6 +145,24 @@ describe('HookRegistry persistent disable', () => {
     expect(byName.get('ext-hook')).toBe(false);
   });
 
+  it('a project disabled entry never silences the same-named user hook', async () => {
+    const registry = makeRegistry({
+      userHooks: block([command('guard')]),
+      projectHooks: {
+        ...block([{ ...command('guard') }]),
+        disabled: ['guard'],
+      },
+    });
+    await registry.initialize();
+    const entries = registry.getAllHooks();
+    expect(entries.find((entry) => entry.source === 'user')?.enabled).toBe(
+      true,
+    );
+    expect(entries.find((entry) => entry.source === 'project')?.enabled).toBe(
+      false,
+    );
+  });
+
   it('ignores non-string and empty disabled entries', async () => {
     const registry = makeRegistry({
       userHooks: block([command('notify')], undefined, ['', 42, null, {}]),

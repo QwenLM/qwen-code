@@ -40923,6 +40923,20 @@ describe('sessionLanguage multi-session propagation', () => {
     expect(getSessionReasoningSelection).toHaveBeenCalledOnce();
     expect(reloadReasoningSelection).toHaveBeenCalledOnce();
 
+    let hooksDisabled = false;
+    cfg.getDisableAllHooks = vi.fn(() => hooksDisabled);
+    const setDisableAllHooks = vi.fn(async (value: boolean) => {
+      hooksDisabled = value;
+    });
+    cfg.setDisableAllHooks = setDisableAllHooks;
+    cfg.setProjectHooksApproval = vi.fn();
+    mergedSettings = { disableAllHooks: true };
+    await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {});
+    expect(setDisableAllHooks).toHaveBeenCalledWith(true);
+    expect(cfg.getDisableAllHooks()).toBe(true);
+    mergedSettings = { disableAllHooks: false };
+    await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {});
+    expect(cfg.getDisableAllHooks()).toBe(false);
     mockConnectionState.resolve();
     await agentPromise;
   });

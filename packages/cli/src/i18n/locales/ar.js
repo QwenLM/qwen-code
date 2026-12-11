@@ -815,6 +815,8 @@ export default {
   'disabled (not approved)': 'معطّل (غير معتمد)',
   'disabled (rejected)': 'معطّل (مرفوض)',
   'disabled (folder not trusted)': 'معطّل (المجلد غير موثوق)',
+  'disabled (persistently disabled in settings)':
+    'معطّل (معطّل بشكل دائم في الإعدادات)',
   'disabled (turned off for this session)': 'معطّل (موقف لهذه الجلسة)',
   'disabled (auto-muted after repeated failures)':
     'معطّل (كتم تلقائي بعد إخفاقات متكررة)',

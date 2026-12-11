@@ -7,7 +7,7 @@
 import { existsSync } from 'node:fs';
 import path from 'node:path';
 import { HookType, type CommandHookConfig, type HookConfig } from './types.js';
-import { isLegacyMillisecondHookTimeout } from './hook-timeout.js';
+import { describeHookTimeout } from './hook-timeout.js';
 
 /**
  * Read-only local health diagnosis of a configured hook. Never executes the
@@ -73,15 +73,22 @@ const MACOS_USERS_PATH_RE = /(?:^|[\s"'=(;|&])\/Users\//;
 
 const OK: HookHealthStatus = { status: 'ok' };
 
+function hasUncertainShellSyntax(text: string): boolean {
+  if (/<<-?\s*['"]?[A-Za-z_][\w-]*/.test(text)) return true;
+  if (text.includes('$(') || text.includes('`')) return true;
+  return ['*', '?', '[', ']', '{', '}'].some((token) => text.includes(token));
+}
+
 export function inspectHookHealth(config: HookConfig): HookHealthStatus {
   if (config.type !== HookType.Command) return OK;
 
   const pathProblem = inspectCommandPaths(config);
   if (pathProblem) return pathProblem;
 
+  // Match the runner's timeout reading, including numeric string values.
   if (
-    typeof config.timeout === 'number' &&
-    isLegacyMillisecondHookTimeout(config.timeout)
+    describeHookTimeout(HookType.Command, config.timeout).source ===
+    'legacy-milliseconds'
   ) {
     return {
       status: 'warning',
@@ -113,9 +120,14 @@ function inspectCommandPaths(
     return {
       status: 'broken',
       code: 'platform_path_mismatch',
-      message: `Command references a macOS-style path on ${process.platform}: ${command}`,
+      message: `Command references a macOS-style path on ${process.platform}: ${text}`,
     };
   }
+
+  // Globs and heredocs require runtime expansion, and $(...) executes a
+  // command to obtain the path. We cannot probe those safely and read-only,
+  // so report no diagnosis instead of claiming a healthy hook is broken.
+  if (hasUncertainShellSyntax(text)) return undefined;
 
   if (args) {
     // Exec form: the command itself is the executable.
@@ -213,6 +225,14 @@ function unwrapEnvCommand(
     if (arg === '--') {
       i++;
       break;
+    }
+    if (arg === '-S' || arg === '--split-string') {
+      const segments = shellCommandSegments(args[i + 1] ?? '');
+      const [executable, ...splitArgs] = segments[0] ?? [];
+      return {
+        executable: executable ?? '',
+        args: [...splitArgs, ...args.slice(i + 2)],
+      };
     }
     if (arg === '-u' || arg === '-C' || arg === '--chdir') {
       i += 2;

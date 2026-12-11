@@ -732,6 +732,8 @@ export default {
   'disabled (not approved)': '已禁用（未核准）',
   'disabled (rejected)': '已禁用（已拒絕）',
   'disabled (folder not trusted)': '已禁用（資料夾未受信任）',
+  'disabled (persistently disabled in settings)':
+    '已禁用（於設定中持續禁用，修改設定後重載恢復）',
   'disabled (turned off for this session)': '已禁用（本工作階段中已關閉）',
   'disabled (auto-muted after repeated failures)':
     '已禁用（連續失敗後本工作階段自動靜音）',

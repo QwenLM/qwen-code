@@ -133,6 +133,10 @@ export class HookSystem {
     if (this.managedDispatcher) return;
     this.configWarnings.clear();
     await this.hookRegistry.initialize();
+    this.sessionHooksManager.setDisabledHookEntries(
+      this.hookRegistry.getDisabledHookEntries?.() ?? new Set(),
+      this.hookRegistry.getProjectDisabledHookEntries?.() ?? new Set(),
+    );
     this.fileWatchingAllowed = !options?.skipFileWatching;
     this.fileWatchingSessionId = this.config.getSessionId();
     await this.refreshFileWatching();
@@ -143,12 +147,21 @@ export class HookSystem {
     if (this.managedDispatcher) return;
     this.configWarnings.clear();
     await this.hookRegistry.reloadConfiguredHooks();
+    this.sessionHooksManager.setDisabledHookEntries(
+      this.hookRegistry.getDisabledHookEntries?.() ?? new Set(),
+      this.hookRegistry.getProjectDisabledHookEntries?.() ?? new Set(),
+    );
     // A reload is the user's "try again": session auto-mutes and deduped
     // async failure notices do not survive it.
     this.hookRunner.getCircuitBreaker().reset();
     this.hookRunner.getAsyncRegistry?.().clearFailureSignatures();
     await this.refreshFileWatching();
     debugLogger.debug('Hook system reloaded successfully');
+  }
+
+  /** Reset session-scoped deduped async-hook failure notices on reset/new. */
+  clearAsyncFailureNotices(): void {
+    this.hookRunner.getAsyncRegistry().clearFailureSignatures();
   }
 
   /** Session-scoped auto-mute state for non-blocking command/http hooks. */
@@ -217,6 +230,29 @@ export class HookSystem {
           );
           breaker.reset(breakerKey);
           asyncRegistry?.clearFailureSignaturesForHook(breakerKey);
+          const hookName =
+            entry.config.name ||
+            (entry.config.type === HookType.Command
+              ? entry.config.command
+              : undefined);
+          if (hookName) {
+            asyncRegistry?.clearFailureSignaturesForHook(hookName);
+          }
+        }
+      }
+      for (const entry of this.sessionHooksManager.getAllSessionHooks(
+        this.config.getSessionId(),
+      )) {
+        if (
+          !('enabled' in entry.config && entry.config.enabled === false) &&
+          matchesHookIdentifier(
+            entry.config,
+            entry.eventName,
+            entry.matcher,
+            hookNameOrKey,
+          )
+        ) {
+          breaker.reset(getCircuitBreakerKey(entry.config, entry.eventName));
           const hookName =
             entry.config.name ||
             (entry.config.type === HookType.Command

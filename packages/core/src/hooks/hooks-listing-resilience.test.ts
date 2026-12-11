@@ -161,6 +161,21 @@ describe('buildHooksListing resilience fields', () => {
     expect(row.muteMessage).toContain('auto-muted');
   });
 
+  it('distinguishes a persistent settings disable from an in-memory disable', () => {
+    const listing = buildHooksListing(
+      makeConfig({
+        entries: [
+          entry({ settingsDisabled: true }),
+          entry({ config: { ...hook, name: 'manual-off' }, enabled: false }),
+        ],
+      }),
+    );
+    expect(listing.rows.map((row) => row.disabledReason)).toEqual([
+      'settingsDisabled',
+      'registryDisabled',
+    ]);
+  });
+
   it('the entry switch outranks the auto-mute reason', () => {
     const breaker = new HookCircuitBreaker();
     breaker.recordFailure(
@@ -212,7 +227,7 @@ describe('buildHooksListing resilience fields', () => {
       (candidate) => candidate.origin === 'session',
     );
     expect(row?.enabled).toBe(false);
-    expect(row?.disabledReason).toBe('registryDisabled');
+    expect(row?.disabledReason).toBe('settingsDisabled');
   });
 
   it('the settings-only path consumes hooks.disabled and per-hook enabled', () => {

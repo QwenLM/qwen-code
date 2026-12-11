@@ -9,8 +9,15 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Config, type ConfigParameters } from './config.js';
+import { HookSystem } from '../hooks/hookSystem.js';
 import { Storage } from './storage.js';
-import { HookEventName } from '../hooks/types.js';
+import { getCircuitBreakerKey } from '../hooks/hook-circuit-breaker.js';
+import {
+  HookEventName,
+  HookType,
+  PermissionMode,
+  type CommandHookConfig,
+} from '../hooks/types.js';
 
 // The capability probe needs bundled sandbox assets this unit environment
 // does not have; the behavior under test is the setter's fail-closed guard,
@@ -37,6 +44,7 @@ function tmpRoot(): string {
   return root;
 }
 afterEach(() => {
+  vi.restoreAllMocks();
   for (const root of roots.splice(0)) {
     rmSync(root, { recursive: true, force: true });
   }
@@ -114,11 +122,13 @@ describe('Config.setDisableAllHooks hot toggle', () => {
 
   it('builds the hook system when enabling after a disabled startup', async () => {
     const config = createConfig({ disableAllHooks: true });
-    await config.initialize(INIT_OPTIONS);
+    await config.initialize({ ...INIT_OPTIONS, skipFileWatching: true });
     expect(config.getHookSystem()).toBeUndefined();
     expect(config.getMessageBus()).toBeUndefined();
+    const initializeSpy = vi.spyOn(HookSystem.prototype, 'initialize');
 
     await config.setDisableAllHooks(false);
+    expect(initializeSpy).toHaveBeenCalledWith({ skipFileWatching: true });
     expect(config.getDisableAllHooks()).toBe(false);
     expect(config.getHookSystem()).toBeDefined();
     expect(config.getMessageBus()).toBeDefined();
@@ -135,7 +145,7 @@ describe('Config.setDisableAllHooks hot toggle', () => {
   });
 
   it('never enables hooks in bare mode', async () => {
-    const config = createConfig({ bareMode: true, disableAllHooks: false });
+    const config = createConfig({ bareMode: true, disableAllHooks: true });
     await config.initialize(INIT_OPTIONS);
     await config.setDisableAllHooks(false);
     expect(config.getDisableAllHooks()).toBe(true);
@@ -143,7 +153,7 @@ describe('Config.setDisableAllHooks hot toggle', () => {
   });
 
   it('never enables hooks in safe mode', async () => {
-    const config = createConfig({ safeMode: true, disableAllHooks: false });
+    const config = createConfig({ safeMode: true, disableAllHooks: true });
     await config.initialize(INIT_OPTIONS);
     await config.setDisableAllHooks(false);
     expect(config.getDisableAllHooks()).toBe(true);
@@ -151,7 +161,7 @@ describe('Config.setDisableAllHooks hot toggle', () => {
   });
 
   it('never enables hooks in a shell execution sandbox', async () => {
-    const config = createConfig({ disableAllHooks: false }, { sandbox: true });
+    const config = createConfig({ disableAllHooks: true }, { sandbox: true });
     await config.initialize(INIT_OPTIONS);
     await config.setDisableAllHooks(false);
     expect(config.getDisableAllHooks()).toBe(true);
@@ -170,7 +180,7 @@ describe('Config.setDisableAllHooks hot toggle', () => {
   });
 
   it('never enables hooks for a replay helper that skipped hook loading', async () => {
-    const config = createConfig({ disableAllHooks: false });
+    const config = createConfig({ disableAllHooks: true });
     await config.initialize({ ...INIT_OPTIONS, skipHooks: true });
     expect(config.getHookSystem()).toBeUndefined();
     await config.setDisableAllHooks(false);
@@ -207,7 +217,7 @@ describe('Config.setDisableAllHooks hot toggle', () => {
   });
 
   it('ignores toggles when a managed hook dispatcher is installed', async () => {
-    const config = createConfig({ disableAllHooks: false });
+    const config = createConfig({ disableAllHooks: true });
     await config.initialize({
       ...INIT_OPTIONS,
       skipFileWatching: true,
@@ -225,5 +235,99 @@ describe('Config.setDisableAllHooks hot toggle', () => {
     await config.setDisableAllHooks(true);
     expect(config.getDisableAllHooks()).toBe(false);
     expect(config.hasHooksForEvent(HookEventName.PreToolUse)).toBe(true);
+  });
+
+  it('re-applies approval rather than letting enable manufacture it', async () => {
+    const subject = {
+      hooks: {
+        [HookEventName.PreToolUse]: [
+          { hooks: [{ type: 'command', command: 'echo approved-project' }] },
+        ],
+      },
+      env: { files: {}, settings: null },
+    };
+    const approved = createConfig({
+      disableAllHooks: true,
+      projectHooks: subject.hooks,
+    });
+    await approved.initialize({ ...INIT_OPTIONS, skipFileWatching: true });
+    approved.setProjectHooksApproval(subject, 'approved');
+    await approved.setDisableAllHooks(false);
+    expect(approved.getProjectHooks()).toBeDefined();
+  });
+
+  it('keeps the current pending subject withheld after enable', async () => {
+    const subject = {
+      hooks: {
+        [HookEventName.PreToolUse]: [
+          { hooks: [{ type: 'command', command: 'echo unapproved-project' }] },
+        ],
+      },
+      env: { files: {}, settings: null },
+    };
+    const pending = createConfig({
+      disableAllHooks: true,
+      projectHooks: subject.hooks,
+    });
+    await pending.initialize({ ...INIT_OPTIONS, skipFileWatching: true });
+    pending.setProjectHooksApproval(subject, 'pending');
+    expect(pending.getProjectHooksApprovalSubject()).toBe(subject);
+    await pending.setDisableAllHooks(false);
+    expect(pending.isProjectHooksPendingApproval()).toBe(true);
+    expect(pending.getProjectHooks()).toBeUndefined();
+  });
+
+  it('clears breaker and async dedup only on a real session transition', async () => {
+    const config = createConfig({
+      disableAllHooks: true,
+      sessionId: 'first-session',
+    });
+    await config.initialize({ ...INIT_OPTIONS, skipFileWatching: true });
+    await config.setDisableAllHooks(false);
+    const system = config.getHookSystem()!;
+    const hook: CommandHookConfig = {
+      type: HookType.Command,
+      command: 'exit 127',
+      async: true,
+    };
+    const key = getCircuitBreakerKey(hook, HookEventName.PreToolUse);
+    system.getHookCircuitBreaker().recordFailure(key, hook, {
+      hookConfig: hook,
+      eventName: HookEventName.PreToolUse,
+      success: false,
+      outcome: 'non_blocking_error',
+      exitCode: 127,
+      duration: 0,
+    });
+    expect(system.getHookCircuitBreaker().isMuted(key, hook)).toBe(true);
+    config.setHooksFromSettings({
+      userHooks: { [HookEventName.PreToolUse]: [{ hooks: [hook] }] },
+    });
+    await system.reload();
+
+    const registerAndFail = async () => {
+      await system.firePreToolUseEvent(
+        'Bash',
+        {},
+        'async-session-echo',
+        PermissionMode.Default,
+      );
+      await vi.waitFor(
+        () => expect(system.getPendingAsyncHooks()).toHaveLength(0),
+        { timeout: 15000, interval: 25 },
+      );
+    };
+    await registerAndFail();
+    expect(system.getPendingAsyncOutput().messages).toHaveLength(1);
+
+    config.startNewSession('first-session');
+    expect(system.getHookCircuitBreaker().isMuted(key, hook)).toBe(true);
+
+    config.startNewSession('second-session');
+    expect(system.getHookCircuitBreaker().isMuted(key, hook)).toBe(false);
+    // A hook still broken after /clear must notify once again rather than
+    // staying silent behind the prior session's identical-error dedup.
+    await registerAndFail();
+    expect(system.getPendingAsyncOutput().messages).toHaveLength(1);
   });
 });

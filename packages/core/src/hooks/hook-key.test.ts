@@ -12,6 +12,8 @@ import {
   isHookDisabledByList,
   matchesHookIdentifier,
 } from './hook-key.js';
+import { resolveEnvVarsInObject } from '../utils/envVarResolver.js';
+import type { HookConfig } from './types.js';
 import {
   HookEventName,
   HookType,
@@ -61,6 +63,60 @@ describe('computeHookKey', () => {
     );
     expect(computeHookKey(exec, HookEventName.PreToolUse)).not.toBe(
       computeHookKey(command, HookEventName.PreToolUse),
+    );
+  });
+
+  it('uses the unexpanded literal command and exec args so identities survive environment changes', () => {
+    const base: CommandHookConfig = {
+      type: HookType.Command,
+      command: '/home/a/.qwen/hooks/guard.sh',
+      commandForDisplay: '${HOME}/.qwen/hooks/guard.sh',
+      args: ['/home/a/scripts/lint.sh'],
+      argsForDisplay: ['${HOME}/scripts/lint.sh'],
+    };
+    const elsewhere: CommandHookConfig = {
+      ...base,
+      command: '/home/b/.qwen/hooks/guard.sh',
+      args: ['/home/b/scripts/lint.sh'],
+    };
+    expect(computeHookKey(base, HookEventName.PreToolUse)).toBe(
+      computeHookKey(elsewhere, HookEventName.PreToolUse),
+    );
+    // Fallback for legacy configs without the literal-display fields.
+    expect(computeHookKey(command, HookEventName.PreToolUse)).toBe(
+      `v1:PreToolUse:*:${sha16(
+        JSON.stringify({ type: 'command', command: command.command }),
+      )}`,
+    );
+
+    const resolveCommandHook = (home: string): HookConfig => {
+      const resolved = resolveEnvVarsInObject(
+        {
+          PreToolUse: [
+            {
+              matcher: 'Bash',
+              hooks: [
+                {
+                  type: 'command' as const,
+                  command: '${HOME}/scripts/lint.sh',
+                  args: ['${HOME}/scripts/lint.sh'],
+                },
+              ],
+            },
+          ],
+        },
+        { HOME: home },
+        { resolveCommandHooks: true },
+      );
+      return resolved.PreToolUse[0].hooks[0] as HookConfig;
+    };
+    const first = resolveCommandHook('/home/a');
+    const second = resolveCommandHook('/home/b');
+    expect((first as CommandHookConfig).commandForDisplay).toBe(
+      '${HOME}/scripts/lint.sh',
+    );
+    expect(computeHookKey(first, HookEventName.PreToolUse, 'Bash')).toBe(
+      computeHookKey(second, HookEventName.PreToolUse, 'Bash'),
     );
   });
 

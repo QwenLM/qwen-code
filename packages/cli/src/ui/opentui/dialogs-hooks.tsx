@@ -246,6 +246,8 @@ function disabledReasonText(reason: HooksListingDisabledReason): string {
       return t('disabled (not approved)');
     case 'rejected':
       return t('disabled (rejected)');
+    case 'settingsDisabled':
+      return t('disabled (persistently disabled in settings)');
     case 'registryDisabled':
       return t('disabled (turned off for this session)');
     case 'autoMuted':

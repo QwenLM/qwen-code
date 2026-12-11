@@ -187,9 +187,18 @@ function hashHookBlock(
   approval: Pick<ProjectHooksApproval, 'hooks' | 'env'>,
   execForm: boolean,
 ): string {
+  // Remove only the non-executable disable list while preserving every other
+  // raw key (including own __proto__) for the reviewed-block identity.
+  const reviewedHooks: Record<string, unknown> = Object.create(null);
+  for (const [event, definition] of Object.entries(approval.hooks)) {
+    if (event !== 'disabled') reviewedHooks[event] = definition;
+  }
   const stable = JSON.stringify(
     {
-      hooks: approval.hooks,
+      // Approval covers commands that run, not metadata like hooks.disabled.
+      // It can never create a runnable hook, and must not silently invalidate
+      // a reviewed list while leaving the dialog byte-identical.
+      hooks: reviewedHooks,
       env: approval.env,
       // Before exec form, a command hook with `args` was skipped and left out
       // of the approval prompt, or run through the shell. Binding exec form

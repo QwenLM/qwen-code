@@ -79,7 +79,10 @@ v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
 - `function`: `JSON.stringify({ type: 'function', id: id ?? name ?? 'unknown' })`.
 
 Cosmetic fields (description, statusMessage, timeout, name) do not change the
-key. `isHookDisabledByList` matches a `hooks.disabled` entry against either the
+key. Exec-form commands hash their configured literal executable and args
+(`commandForDisplay` / `argsForDisplay`, falling back to the older command and
+args), so moving to another home directory does not orphan a persisted key.
+`isHookDisabledByList` matches a `hooks.disabled` entry against either the
 stable key or the hook's non-empty `name`.
 
 ### Persistent disable fields
@@ -90,11 +93,12 @@ stable key or the hook's non-empty `name`.
 - Per-hook `enabled?: boolean` on `CommandHookConfig`, `HttpHookConfig`, and
   `PromptHookConfig` (default `true`). `false` keeps the hook configured but
   never executing.
-- The registry consumes both at load; a persistently disabled entry has
-  `enabled = false` and lists with `disabledReason: 'registryDisabled'` (the
-  existing union member, reused for compatibility).
+- The registry consumes both at load; a persistent settings-driven disable has
+  `enabled = false` and lists with `disabledReason: 'settingsDisabled'`, whereas
+  an in-memory toggle uses `'registryDisabled'`.
 - `HooksListingRow` gains `hookKey: string`, `health?: HookHealthStatus`, and
-  `muteMessage?: string`; `HooksListingDisabledReason` gains `'autoMuted'`.
+  `muteMessage?: string`; `HooksListingDisabledReason` gains
+  `'settingsDisabled'` and `'autoMuted'`.
 
 ### Static health diagnosis
 
@@ -128,8 +132,11 @@ ever executed. For command hooks (exec or shell form):
   Shell operators (`;`, `&&`, `||`, `|`, redirections), inline-code flags
   (`-c`, `-e`/`--eval`, `-m`), and paths containing unexpanded shell variables
   (`$VAR`, `${VAR}`) are handled so healthy commands do not false-positive.
-- `legacy_ms_timeout` (warning): a command timeout still read as legacy
-  milliseconds (`isLegacyMillisecondHookTimeout`, values >= 1000).
+- `legacy_ms_timeout` (warning): read via `describeHookTimeout`, including
+  numeric-string legacy milliseconds, not only numeric `timeout` values.
+- Globs, heredocs and command substitution skip probing with an "ok" fallback:
+  runtime-only expansions are not safe to inspect by `existsSync`, and command
+  substitution must never run during a supposedly read-only diagnosis.
 
 Non-command hooks report `{ status: 'ok' }`.
 
@@ -137,15 +144,16 @@ Non-command hooks report `{ status: 'ok' }`.
 
 ### Registry consumption and reload semantics
 
-`HookRegistry` UNIONs the `disabled` string lists from the three trusted
-settings scopes — system, user, and trusted project — (via shared
-`collectDisabledHookEntries`). Extensions are not a settings scope and cannot
-inject `hooks.disabled` entries to silence user, system, or project hooks,
-whereas settings scopes can disable extension hooks. At load, an entry is
-disabled when `enabled === false` or the persistent list matches it
-(agent-scoped ephemeral entries ignore the list but honor their own `enabled`);
-non-boolean `enabled` values emit a validation warning. Reload keeps three
-invariants:
+`HookRegistry` UNIONs only the trusted system and user scopes' `disabled` lists
+(via shared `collectDisabledHookEntries`). A project scope's entries are kept
+separate and apply only to project hooks, never cross scope to user/system
+hooks; extensions cannot contribute them at all. The approval hash includes
+only executable event definitions, so changing `hooks.disabled` neither creates
+an approval subject nor invalidates a previously reviewed command list. At
+load, an entry is disabled when `enabled === false` or the corresponding list
+matches it (agent-scoped ephemeral entries ignore the list but honor their own
+`enabled`); non-boolean `enabled` values emit a validation warning. Reload
+keeps three invariants:
 
 - The in-memory enabled snapshot never re-enables a persistently disabled
   entry (the settings outrank the snapshot). Persistent-disable membership is
@@ -160,21 +168,26 @@ invariants:
   disable tracking together.
 
 For session hooks, `SessionHooksManager.getAllSessionHooks(sessionId)` stays
-unfiltered so listings (`buildHooksListing`) and skill-hook deduplication
-(`registerSkillHooks`) still see `enabled: false` entries, while the execution
-accessors (`getHooksForEvent`, `hasHooksForEvent`, `getMatchingHooks`) filter
-disabled entries out.
+unfiltered so listings and skill-hook dedup see `enabled: false` entries, while
+execution accessors filter both own `enabled: false` and persistent-list entries
+(with `trustGated` controlling project-scope matching). Listing/session status
+uses the same `isSessionHookDisabledBySettings` predicate. HookSystem forwards
+the lists on initialize and every reload. `HookSystem.setHookEnabled(nameOrKey,
+true)` clears their auto-mute by name or stable key too, and `Config.startNewSession`
+clears the breaker and dedup signatures on a real session transition (not for a
+same-id resume).
 
 ### Execution resilience
 
 - `executeCommandHookInBackground` now builds a clear error when the result
   has no error object: `Hook failed with exit code <N>: <first non-empty
 stderr line with ANSI/control codes stripped, truncated to 200 chars>`.
-- `AsyncHookRegistry` deduplicates failure notices by session + hook name +
-  message: the first occurrence reaches the model context, identical repeats
-  stay in the debug log. Timeout warnings use the same path. `clearSession`
-  forgets the session's signatures, and `HookSystem.reload()` clears all
-  signatures so a reloaded hook that still fails reports a fresh error.
+- `AsyncHookRegistry` deduplicates failure notices by session + per-hook
+  execution identity (`dedupKey`, falling back to the name) + message: the first
+  occurrence reaches the model context, identical repeats stay in the debug log.
+  Timeout warnings use the same path. `clearSession` forgets the session's
+  signatures, and `HookSystem.reload()` clears all signatures so a reloaded hook
+  that still fails reports a fresh error.
 - `HookCircuitBreaker` (new module) mutes non-blocking command/http hooks for
   the session: immediately on deterministic missing errors (spawn `ENOENT` or
   exit 127), or after 3 consecutive failures (configurable threshold).
@@ -208,6 +221,11 @@ stderr line with ANSI/control codes stripped, truncated to 200 chars>`.
   and the `hasHooks*` fast paths consult `getDisableAllHooks()` on every event,
   so disabling stops execution immediately and re-enabling resumes it;
   FileChanged watch paths are refreshed for the new state.
+- Before a lazy enable, both the interactive CLI's settings watcher and the
+  daemon's `workspaceReload` rebuild the approval subject from the current raw
+  file and re-apply its saved hash-bound decision via
+  `Config.setProjectHooksApproval()`; an unapproved/pending subject therefore
+  stays withheld after enabling. Then,
 - When startup skipped the hook system (`disableAllHooks: true`), enabling
   builds it through the same wiring as startup, preserving the startup
   `skipFileWatching` option and rolling back cleanly on initialization error or
@@ -244,11 +262,12 @@ fall back to English.
 
 ## Design decisions and rationale
 
-- **Reuse `'registryDisabled'` for persistent disable.** The listing union
-  already had a member for "the entry's own switch"; adding a second member
-  would force every consumer to distinguish two states that render identically
-  today. `'autoMuted'` is new because it is a genuinely different remedy
-  (reloading hooks, not a settings edit).
+- **Distinguish persistent `'settingsDisabled'` from in-memory
+  `'registryDisabled'`.** Settings persist across restarts, so describing a
+  settings-driven entry as "turned off for this session" would be false; the new
+  reason preserves the in-memory label and makes the remedy clear in both docs
+  and locale keys. `'autoMuted'` names session-scoped circuit breaking;
+  recovery is a hooks reload rather than a settings edit.
 - **Separate persistent key (`computeHookKey`) vs in-session breaker key
   (`getCircuitBreakerKey`).** `computeHookKey` intentionally omits `if` and
   `onFailure` so cross-restart `hooks.disabled` entries match the shared

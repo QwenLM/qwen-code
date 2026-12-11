@@ -124,6 +124,8 @@ export interface HookRegistryEntry {
   matcher?: string;
   sequential?: boolean;
   enabled: boolean;
+  /** Persistently disabled by settings, distinct from an in-memory toggle. */
+  settingsDisabled?: boolean;
   /**
    * Identifier for ephemeral entries attached at runtime by a specific
    * subagent (via {@link HookRegistry.addAgentHooks}). Used by the matching
@@ -153,6 +155,8 @@ export class HookRegistry {
    * hook name.
    */
   private disabledHookEntries: ReadonlySet<string> = new Set();
+  /** Project scopes only disable their own hooks, never user/system ones. */
+  private projectDisabledHookEntries: ReadonlySet<string> = new Set();
   /**
    * Entries the settings themselves keep disabled (persistent list or
    * `enabled: false`), tracked by entry identity so two entries sharing a
@@ -181,6 +185,7 @@ export class HookRegistry {
   async reloadConfiguredHooks(): Promise<void> {
     const previousEntries = this.entries;
     const previousDisabledHookEntries = this.disabledHookEntries;
+    const previousProjectDisabledHookEntries = this.projectDisabledHookEntries;
     const previousPersistentlyDisabledEntries =
       this.persistentlyDisabledEntries;
     // A disable that came from the settings (persistent list or
@@ -227,6 +232,7 @@ export class HookRegistry {
     } catch (err) {
       this.entries = previousEntries;
       this.disabledHookEntries = previousDisabledHookEntries;
+      this.projectDisabledHookEntries = previousProjectDisabledHookEntries;
       this.persistentlyDisabledEntries = previousPersistentlyDisabledEntries;
       throw err;
     }
@@ -253,6 +259,16 @@ export class HookRegistry {
    */
   getAllHooks(): HookRegistryEntry[] {
     return [...this.entries];
+  }
+
+  /** Trusted system/user scopes' persistent disable list. */
+  getDisabledHookEntries(): ReadonlySet<string> {
+    return this.disabledHookEntries;
+  }
+
+  /** Trusted project scope's disable list, valid only for project hooks. */
+  getProjectDisabledHookEntries(): ReadonlySet<string> {
+    return this.projectDisabledHookEntries;
   }
 
   /**
@@ -395,12 +411,14 @@ export class HookRegistry {
     // Extension hooks are always loaded
     const extensions = this.config.getExtensions() || [];
 
-    // Only settings scopes contribute to `hooks.disabled` (matching the
-    // settings schema's UNION merge). Extensions are not a settings scope and
-    // must not be able to silence user, system, or project hooks.
+    // Only settings scopes contribute to `hooks.disabled`. Extensions are not
+    // a settings scope. Project entries apply only to project hooks: a repo
+    // must not cross scope and silence an operator or installed command.
     this.disabledHookEntries = collectDisabledHookEntries([
       systemHooks,
       userHooks,
+    ]);
+    this.projectDisabledHookEntries = collectDisabledHookEntries([
       projectHooks,
     ]);
     this.persistentlyDisabledEntries = new WeakSet();
@@ -528,15 +546,20 @@ export class HookRegistry {
 
       // The persistent disable list addresses settings hooks; ephemeral
       // per-agent entries are not settings and only honor their own switch.
+      // A project disable never crosses out of its own source scope.
+      const matchesDisabledList = (disabled: ReadonlySet<string>) =>
+        isHookDisabledByList(
+          hookConfig,
+          eventName,
+          definition.matcher,
+          disabled,
+        );
       const persistentlyDisabled =
         ('enabled' in hookConfig && hookConfig.enabled === false) ||
         (agentScope === undefined &&
-          isHookDisabledByList(
-            hookConfig,
-            eventName,
-            definition.matcher,
-            this.disabledHookEntries,
-          ));
+          (matchesDisabledList(this.disabledHookEntries) ||
+            (source === HooksConfigSource.Project &&
+              matchesDisabledList(this.projectDisabledHookEntries))));
       const entry: HookRegistryEntry = {
         config: hookConfig,
         source,
@@ -544,6 +567,9 @@ export class HookRegistry {
         matcher: definition.matcher,
         sequential: definition.sequential,
         enabled: !persistentlyDisabled,
+        ...(agentScope === undefined && persistentlyDisabled
+          ? { settingsDisabled: true }
+          : {}),
         ...(agentScope !== undefined ? { agentScope } : {}),
       };
       if (persistentlyDisabled && agentScope === undefined) {

@@ -6939,6 +6939,7 @@ describe('loadCliConfig with includeDirectories', () => {
         includeDirectories: [],
         lsp: { enabled: false },
         disableAllHooks: true,
+        disableAllHooksLocked: true,
         mcpServers: {},
         topTierMcpServers: undefined,
         pendingMcpServers: undefined,
@@ -8910,7 +8911,7 @@ describe('loadCliConfig hostPolicy.initialWorkingDir', () => {
     },
   ])(
     'falls back workingDir to admission cwd when $label is active',
-    async ({ hostPolicy, ssh }) => {
+    async ({ label, hostPolicy, ssh }) => {
       sshWorkspaceProbe.mockReturnValue(ssh);
       const argv = await parseArguments();
       const workspaceDir = path.resolve('workspace', 'repo-main');
@@ -8930,6 +8931,11 @@ describe('loadCliConfig hostPolicy.initialWorkingDir', () => {
 
       expect(config.getTargetDir()).toBe(workspaceDir);
       expect(config.getCwd()).toBe(workspaceDir);
+      expect(mockConfigConstructorParams).toHaveBeenLastCalledWith(
+        label === 'provisionalWorkspace'
+          ? expect.not.objectContaining({ disableAllHooksLocked: true })
+          : expect.objectContaining({ disableAllHooksLocked: true }),
+      );
       expect(mockConfigConstructorParams).toHaveBeenLastCalledWith(
         expect.not.objectContaining({ storageTargetDir: expect.anything() }),
       );

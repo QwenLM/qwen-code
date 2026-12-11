@@ -293,6 +293,50 @@ describe('inspectHookHealth', () => {
     ).toBe('missing_script');
   });
 
+  it('unwraps env -S split strings', () => {
+    const missing = join(tmpRoot(), 'split-script.sh');
+    expect(
+      inspectHookHealth(
+        command({ command: 'env', args: ['-S', `bash ${missing}`] }),
+      ).code,
+    ).toBe('missing_script');
+    expect(
+      inspectHookHealth(command({ command: `env -S "bash ${missing}"` })).code,
+    ).toBe('missing_script');
+  });
+
+  it('ignores health probes on runtime-expanded globs, heredocs and command substitution', () => {
+    expect(
+      inspectHookHealth(command({ command: 'bash /opt/scripts/*.sh' })),
+    ).toEqual({ status: 'ok' });
+    expect(
+      inspectHookHealth(
+        command({ command: 'bash /scripts/lint.sh <<EOF\n-echo ok\nEOF' }),
+      ),
+    ).toEqual({ status: 'ok' });
+    expect(
+      inspectHookHealth(
+        command({ command: 'bash "$(git rev-parse --show-toplevel)/lint.sh"' }),
+      ),
+    ).toEqual({ status: 'ok' });
+  });
+
+  it('uses the runner legacy reading for numeric-string timeouts', () => {
+    expect(
+      inspectHookHealth(command({ timeout: '60000' as unknown as number })),
+    ).toMatchObject({ status: 'warning', code: 'legacy_ms_timeout' });
+  });
+
+  it('places the expanded exec-form path in the platform mismatch message', () => {
+    const status = withPlatform('linux', () =>
+      inspectHookHealth(
+        command({ command: 'bash', args: ['/Users/alice/hook.sh'] }),
+      ),
+    );
+    expect(status.code).toBe('platform_path_mismatch');
+    expect(status.message).toContain('/Users/alice/hook.sh');
+  });
+
   it('ignores unexpanded shell variable paths and malformed non-string args', () => {
     expect(
       inspectHookHealth(command({ command: 'bash /tmp/$HOOK_DIR/run.sh' })),

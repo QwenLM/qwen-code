@@ -10,11 +10,7 @@ import {
   hasInvalidCommandHookArgs,
   hookRegistryIdentity,
 } from './hookRegistry.js';
-import {
-  collectDisabledHookEntries,
-  computeHookKey,
-  isHookDisabledByList,
-} from './hook-key.js';
+import { computeHookKey } from './hook-key.js';
 import { getCircuitBreakerKey } from './hook-circuit-breaker.js';
 import { inspectHookHealth, type HookHealthStatus } from './hook-health.js';
 import {
@@ -46,6 +42,7 @@ export type HooksListingDisabledReason =
   | 'pendingApproval'
   | 'rejected'
   | 'registryDisabled'
+  | 'settingsDisabled'
   | 'autoMuted';
 
 /** One configured hook, flattened for display. */
@@ -205,6 +202,8 @@ interface RowPlacement {
   origin: HooksListingOrigin;
   /** The entry's own switch; `true` for entries that have none. */
   entryEnabled: boolean;
+  /** Settings-driven persistent disable (survives restarts), if any. */
+  settingsDisabled?: boolean;
   /** The circuit breaker's mute notice, when this entry is auto-muted. */
   muteMessage?: string;
   trustGated?: boolean;
@@ -234,6 +233,7 @@ export interface HooksListingGates {
 export function resolveRowEnabled(
   placement: {
     entryEnabled: boolean;
+    settingsDisabled?: boolean;
     muteMessage?: string;
     trustGated?: boolean;
     pendingApproval?: boolean | 'rejected';
@@ -251,6 +251,9 @@ export function resolveRowEnabled(
   }
   if (placement.pendingApproval === true) {
     return { enabled: false, reason: 'pendingApproval' };
+  }
+  if (placement.settingsDisabled) {
+    return { enabled: false, reason: 'settingsDisabled' };
   }
   if (!placement.entryEnabled) {
     return { enabled: false, reason: 'registryDisabled' };
@@ -379,12 +382,7 @@ function rowsFromSettings(
       scopes.push([extension.hooks, HooksConfigSource.Extensions]);
     }
   }
-  const disabledEntries = collectDisabledHookEntries([
-    config.getSystemHooks(),
-    config.getUserHooks(),
-    config.getProjectHooks(),
-  ]);
-  return settingsRows(scopes, gates, false, false, disabledEntries);
+  return settingsRows(scopes, gates);
 }
 
 function settingsRows(
@@ -392,7 +390,6 @@ function settingsRows(
   gates: HooksListingGates,
   pendingApproval: boolean | 'rejected' = false,
   trustGated = false,
-  disabledEntries: ReadonlySet<string> = new Set(),
 ): HooksListingRow[] {
   const rows: HooksListingRow[] = [];
   // The registry drops a hook whose source, event, identity, matcher and
@@ -454,14 +451,7 @@ function settingsRows(
                 sequential,
                 source,
                 origin: 'registry',
-                entryEnabled:
-                  !('enabled' in hookConfig && hookConfig.enabled === false) &&
-                  !isHookDisabledByList(
-                    hookConfig,
-                    eventName as HookEventName,
-                    matcher,
-                    disabledEntries,
-                  ),
+                entryEnabled: true,
                 ...(pendingApproval ? { pendingApproval } : {}),
                 ...(trustGated ? { trustGated: true } : {}),
               },
@@ -533,6 +523,7 @@ export function buildHooksListing(config: HooksListingConfig): HooksListing {
           source: entry.source,
           origin: 'registry',
           entryEnabled: entry.enabled,
+          settingsDisabled: entry.settingsDisabled,
           muteMessage: muteMessageFor(entry.config, entry.eventName),
           agentScope: entry.agentScope,
           trustGated: entry.isSourceTrusted !== undefined,
@@ -571,9 +562,8 @@ export function buildHooksListing(config: HooksListingConfig): HooksListing {
 
   const sessionId = config.getSessionId();
   if (sessionId) {
-    const sessionHooks = hookSystem
-      .getSessionHooksManager()
-      .getAllSessionHooks(sessionId);
+    const sessionHooksManager = hookSystem.getSessionHooksManager();
+    const sessionHooks = sessionHooksManager.getAllSessionHooks(sessionId);
     for (const entry of sessionHooks) {
       listing.rows.push(
         toRow(
@@ -589,6 +579,8 @@ export function buildHooksListing(config: HooksListingConfig): HooksListing {
             entryEnabled: !(
               'enabled' in entry.config && entry.config.enabled === false
             ),
+            settingsDisabled:
+              sessionHooksManager.isSessionHookDisabledBySettings?.(entry),
             muteMessage: muteMessageFor(entry.config, entry.eventName),
             trustGated: entry.trustGated,
             hookId: entry.hookId,

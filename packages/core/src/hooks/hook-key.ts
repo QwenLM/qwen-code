@@ -84,12 +84,19 @@ export function collectDisabledHookEntries(
 
 function canonicalHookJson(config: HookConfig): string {
   switch (config.type) {
-    case HookType.Command:
+    case HookType.Command: {
+      // Environment-expanded paths differ across machines, so persistent
+      // identities prefer the literal form (exactly as configured). The
+      // canonical JSON shape deliberately stays the shared v1 contract:
+      // if/onFailure/etc. remain excluded even though variants alias.
+      const command = config.commandForDisplay ?? config.command;
+      const args = config.argsForDisplay ?? config.args;
       return JSON.stringify(
         Array.isArray(config.args)
-          ? { type: 'command', command: config.command, args: config.args }
-          : { type: 'command', command: config.command },
+          ? { type: 'command', command, args }
+          : { type: 'command', command },
       );
+    }
     case HookType.Http:
       return JSON.stringify({ type: 'http', url: config.url });
     case HookType.Prompt:

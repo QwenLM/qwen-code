@@ -2246,7 +2246,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -2381,7 +2380,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -2516,7 +2514,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -2651,7 +2648,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -2786,7 +2782,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -2921,7 +2916,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -3056,7 +3050,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -3191,7 +3184,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -3326,7 +3318,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -3461,7 +3452,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -3596,7 +3586,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -3731,7 +3720,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -3866,7 +3854,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -4001,7 +3988,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -4136,7 +4122,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -4271,7 +4256,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -4406,7 +4390,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -4541,7 +4524,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -4676,7 +4658,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -4811,7 +4792,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -4946,7 +4926,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -5081,7 +5060,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {
@@ -5216,7 +5194,6 @@
                       "type": "string"
                     },
                     "enabled": {
-                      "description": "Whether this hook executes. Default true.",
                       "type": "boolean"
                     },
                     "timeout": {

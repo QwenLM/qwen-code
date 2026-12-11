@@ -193,6 +193,7 @@ function resolveEnvVarsInObjectInternal<T>(
       const expand = (value: string) =>
         resolveEnvVarsInString(value, customEnv, options, true);
       if (typeof raw['command'] === 'string') {
+        hook['commandForDisplay'] = raw['command'];
         hook['command'] = expand(raw['command']);
       }
       hook['args'] = args.map(expand);

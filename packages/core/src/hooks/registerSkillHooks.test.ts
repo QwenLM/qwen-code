@@ -13,6 +13,7 @@ import { SessionHooksManager } from './sessionHooksManager.js';
 import { HookEventName, HookType } from './types.js';
 import type { CommandHookConfig, HookConfig } from './types.js';
 import type { SkillConfig } from '../skills/types.js';
+import { SkillManager } from '../skills/skill-manager.js';
 
 type SkillHooks = NonNullable<SkillConfig['hooks']>;
 
@@ -379,5 +380,26 @@ describe('registerSkillHooks — narrow session manager compatibility', () => {
     expect(registerSkillHooks(narrow, 'session-1', skill)).toBe(1);
     expect(registerSkillHooks(narrow, 'session-1', skill)).toBe(0);
     expect(registered).toHaveLength(1);
+  });
+});
+
+describe('SkillManager frontmatter — enabled preservation', () => {
+  it('drops enabled:false from both command and HTTP hooks so they do not run', () => {
+    for (const hook of [
+      { type: 'command', command: 'exit 0', enabled: false },
+      { type: 'http', url: 'http://localhost/hook', enabled: false },
+    ]) {
+      const parser = Object.create(SkillManager.prototype) as {
+        parseHookMatcher(matcher: Record<string, unknown>): {
+          hooks: HookConfig[];
+        } | null;
+      };
+      const parsed = parser.parseHookMatcher({
+        matcher: 'Bash',
+        hooks: [hook],
+      });
+      expect(parsed).not.toBeNull();
+      expect(parsed?.hooks[0]).toMatchObject({ enabled: false });
+    }
   });
 });

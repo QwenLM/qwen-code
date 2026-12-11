@@ -325,7 +325,8 @@ import {
   assembleMcpServers,
   getDisplayMcpServerConfig,
 } from '../config/mcpServers.js';
-import { recomputeMcpGating } from '../config/hot-reload.js';
+import { applyHooksReload, recomputeMcpGating } from '../config/hot-reload.js';
+import { buildSessionHooksStatus } from './session-hooks-status.js';
 import {
   REDACTED_MCP_SECRET,
   redactMcpServerSecrets,
@@ -10604,43 +10605,9 @@ class QwenAgent implements Agent {
     const session = this.sessionOrThrow(sessionId);
     const config = session.getConfig();
     try {
-      const workspaceCwd = liveWorkspaceCwd(config);
-      const disabled = config.getDisableAllHooks();
-      const hookSystem = config.getHookSystem();
-      if (!hookSystem) {
-        return {
-          v: STATUS_SCHEMA_VERSION,
-          sessionId,
-          workspaceCwd,
-          disabled,
-          hooks: [],
-        };
-      }
-      const sessionHooks = hookSystem
-        .getSessionHooksManager()
-        .getAllSessionHooks(sessionId);
-      const hooks: ServeHookEntry[] = sessionHooks.map(
-        (entry): ServeHookEntry => ({
-          kind: 'hook',
-          eventName: entry.eventName,
-          config: this.serializeHookConfig(entry.config),
-          source: 'session',
-          ...(entry.matcher ? { matcher: entry.matcher } : {}),
-          ...(entry.sequential !== undefined
-            ? { sequential: entry.sequential }
-            : {}),
-          enabled: true,
-          hookId: entry.hookId,
-          ...(entry.skillRoot ? { skillRoot: entry.skillRoot } : {}),
-        }),
+      return buildSessionHooksStatus(config, sessionId, (hookConfig) =>
+        this.serializeHookConfig(hookConfig),
       );
-      return {
-        v: STATUS_SCHEMA_VERSION,
-        sessionId,
-        workspaceCwd,
-        disabled,
-        hooks,
-      };
     } catch (error) {
       let disabled = false;
       try {
@@ -16904,6 +16871,7 @@ class QwenAgent implements Agent {
         const results = await Promise.allSettled(
           sessions.map(async ([id, session]) => {
             const config = session.getConfig();
+            await applyHooksReload(config, this.settings);
             // Workflow admission and controls follow the live flag even
             // while a turn or a detached workflow is running.
             const workflowsWereEnabled = config.isWorkflowsEnabled();

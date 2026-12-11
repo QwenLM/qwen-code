@@ -70,9 +70,11 @@ v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
 - `prompt`：`JSON.stringify({ type: 'prompt', prompt })`。
 - `function`：`JSON.stringify({ type: 'function', id: id ?? name ?? 'unknown' })`。
 
-外观字段（description、statusMessage、timeout、name）不改变键。
-`isHookDisabledByList` 用 `hooks.disabled` 条目匹配稳定键或 hook 的非空
-`name`。
+外观字段（description、statusMessage、timeout、name）不改变键。exec 形式的
+可执行文件与参数优先采用配置原文（`commandForDisplay` /
+`argsForDisplay`，旧配置回退到 `command` / `args`），因此换一台主目录不同的
+机器不会让持久禁用键失效。`isHookDisabledByList` 用 `hooks.disabled` 条目
+匹配稳定键或 hook 的非空 `name`。
 
 ### 持久化禁用字段
 
@@ -81,10 +83,12 @@ v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
   `HOOKS_CONFIG_FIELDS` 已包含 `disabled`。
 - 单条 `enabled?: boolean`，位于 `CommandHookConfig`、`HttpHookConfig`、
   `PromptHookConfig`（默认 `true`）。`false` 让 hook 保持配置但永不执行。
-- 注册表在加载时消费两者；被持久禁用的条目 `enabled = false`，listing 中
-  `disabledReason: 'registryDisabled'`（复用已有联合成员以保持兼容）。
+- 注册表在加载时消费两者；设置驱动的持久禁用条目 `enabled = false`，listing
+  用 `disabledReason: 'settingsDisabled'`；内存临时禁用则用
+  `'registryDisabled'`。
 - `HooksListingRow` 新增 `hookKey: string`、`health?: HookHealthStatus`、
-  `muteMessage?: string`；`HooksListingDisabledReason` 新增 `'autoMuted'`。
+  `muteMessage?: string`；`HooksListingDisabledReason` 新增
+  `'settingsDisabled'` 与 `'autoMuted'`。
 
 ### 静态健康诊断
 
@@ -115,8 +119,10 @@ interface HookHealthStatus {
   会正确切分 shell 操作符（`;`、`&&`、`||`、`|`、重定向）、识别内联代码参数
   （`-c`、`-e`/`--eval`、`-m`），并跳过含未展开 shell 变量（`$VAR`、
   `${VAR}`）的路径，避免对健康命令误报。
-- `legacy_ms_timeout`（warning）：command 超时仍按遗留毫秒解读
-  （`isLegacyMillisecondHookTimeout`，>= 1000 的值）。
+- `legacy_ms_timeout`（warning）：统一走 `describeHookTimeout`，包括数字字符串
+  形式的遗留毫秒 timeout，而不只接受数值型 `timeout`。
+- glob、heredoc 与命令替换直接以 `ok` 代表无法静态判定：运行时才能展开的路径
+  不能用 `existsSync` 静态探测，且命令替换在所谓只读诊断中绝不执行。
 
 非 command hook 报告 `{ status: 'ok' }`。
 
@@ -124,12 +130,13 @@ interface HookHealthStatus {
 
 ### 注册表消费与 reload 语义
 
-`HookRegistry` 通过共享的 `collectDisabledHookEntries` 把三个受信任设置作用
-域（system、user 与受信任的 project）里的 `disabled` 字符串列表做 UNION。
-扩展不是设置作用域，不能借 `hooks.disabled` 静默关掉用户、系统或项目 hook，
-而设置作用域可以禁用扩展 hook。加载时，条目在 `enabled === false` 或持久列表
-命中它时被禁用（agent 作用域的临时条目忽略该列表，但尊重自身的 `enabled`）；
-非布尔 `enabled` 会发出校验警告。reload 保持三条不变量：
+`HookRegistry` 通过共享的 `collectDisabledHookEntries` 只对受信任的
+system/user 作用域做 UNION。project 的禁用列表单独保存且只作用于 project 自身的
+hook，绝不跨作用域关掉用户或系统 hook；扩展也不能提供禁用条目。审批哈希只
+包含可执行的事件定义，所以修改 `hooks.disabled` 既不创造也不需要新的审批主体，
+更不会让已审核的命令列表失效。加载时，条目在 `enabled === false` 或相应列表命中它时
+被禁用（agent 作用域的临时条目忽略该列表，但尊重自身的 `enabled`）；非布尔
+`enabled` 会发出校验警告。reload 保持三条不变量：
 
 - 内存启用快照绝不能重新启用被持久禁用的条目（设置优先于快照）。持久禁用归属
   按条目对象（`WeakSet`）追踪，无名条目在 `getHookStateKey` 中以其稳定
@@ -140,19 +147,22 @@ interface HookHealthStatus {
 - reload 抛错时，条目列表、禁用列表与持久禁用追踪三者一并回滚。
 
 对于 session hook，`SessionHooksManager.getAllSessionHooks(sessionId)` 保持
-不过滤，使 listing（`buildHooksListing`）与技能 hook 去重
-（`registerSkillHooks`）仍能看到 `enabled: false` 条目；执行期访问器
-（`getHooksForEvent`、`hasHooksForEvent`、`getMatchingHooks`）则过滤掉禁用
-条目。
+不过滤，listing 与技能 hook 去重仍能看到 `enabled: false` 条目；执行期访问器
+既过滤自身的 `enabled: false`，也过滤持久列表命中项（`trustGated` 决定匹配
+project 作用域）。listing/session status 同样通过
+`isSessionHookDisabledBySettings` 判定，HookSystem 在初始化与每次 reload 时
+同步这些列表。`HookSystem.setHookEnabled(nameOrKey, true)` 也能按 name 或稳定
+key 清除 session hook 的静音；`Config.startNewSession` 仅在真实会话切换时清零
+熔断与去重签名（同 id resume 不会误清除）。
 
 ### 执行期容错
 
 - `executeCommandHookInBackground` 在结果没有错误对象时构造清晰错误：
   `Hook failed with exit code <N>: <剥除 ANSI/控制字符后的 stderr 首个非空行，截断到 200 字符>`。
-- `AsyncHookRegistry` 按 会话 + hook 名 + 消息 去重失败通知：首次出现进入模型
-  上下文，相同重复只留在 debug 日志。超时警告走同一路径。`clearSession` 遗忘
-  该会话的签名，`HookSystem.reload()` 清空全部签名，确保用户 reload 后若仍
-  失败能收到新鲜通知。
+- `AsyncHookRegistry` 按 会话 + 单条 hook 的执行身份（`dedupKey`，未提供时
+  回退 name）+ 消息 去重失败通知：首次出现进入模型上下文，相同重复只留在 debug
+  日志。超时警告走同一路径。`clearSession` 遗忘该会话的签名，`HookSystem.reload()`
+  清空全部签名，确保用户 reload 后若仍失败能收到新鲜通知。
 - `HookCircuitBreaker`（新模块）在会话内静音非阻塞 command/http hook：遇到
   确定性缺失错误（spawn `ENOENT` 或退出 127）立即静音，或连续失败 3 次后静音
   （阈值可配）。成功清零连击但绝不解开已生效的静音。取消与同步退出码 2 阻塞
@@ -177,6 +187,9 @@ interface HookHealthStatus {
   hook system 时，`HookEventHandler.executeHooks` 与 `hasHooks*` 快路径在每
   个事件上消费 `getDisableAllHooks()`，因此禁用立即停止执行、重新启用即恢复；
   FileChanged 监视路径按新状态刷新。
+- 懒启用之前，交互 CLI 的 SettingsWatcher 与 daemon 的 `workspaceReload` 都从
+  当前原始 settings 重建 approval subject，并复用已存的哈希绑定审批决定
+  （`Config.setProjectHooksApproval()`），未批准/待批准块在启用后仍然 withheld。
 - 启动时跳过了 hook system（`disableAllHooks: true`）的情况下，启用会通过与
   启动完全相同的接线构建它，保留启动时的 `skipFileWatching` 选项，并在初始化
   失败或中途 shutdown 时干净回滚。MessageBus 的 `HOOK_EXECUTION_REQUEST` 订阅
@@ -207,9 +220,10 @@ i18n 键已加 en、zh、zh-TW、ar、ru（后两者有键对齐测试），其�
 
 ## 设计决策与理由
 
-- **持久禁用复用 `'registryDisabled'`。** listing 联合已有「条目自身开关」的
-  成员；新增第二个成员会迫使所有消费者区分两个如今渲染完全相同的状态。
-  `'autoMuted'` 是新的，因为它的补救方式确实不同（重载 hooks，而非改设置）。
+- **设置驱动的持久禁用用 `'settingsDisabled'`，内存切换仍用
+  `'registryDisabled'。** 设置会跨重启存活，故不能把持久禁用描述为「只是本
+  会话关闭」；新原因保留了内存临时禁用的原意，并在双语文档与 locale key 中
+  指明正确恢复途径。`'autoMuted'` 则专指会话级熔断，恢复靠 reload 而不是改设置。
 - **持久键（`computeHookKey`）与会话熔断键（`getCircuitBreakerKey`）分离。**
   `computeHookKey` 按 PR 1/2/3 共享契约刻意省略 `if` 与 `onFailure`；
   `getCircuitBreakerKey` 在 `getHookKey`（含 `if` 与 `onFailure`）前加
