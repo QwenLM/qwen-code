@@ -51,6 +51,7 @@ export function RewindDialog({
   // Inline failure text. The app-level onError toast deduplicates repeats, so
   // a second identical failure would otherwise be invisible in this dialog.
   const [message, setMessage] = useState<string | null>(null);
+  const [targetUnavailable, setTargetUnavailable] = useState(false);
 
   useEffect(() => {
     let alive = true;
@@ -121,12 +122,12 @@ export function RewindDialog({
         item.snapshot.daemonPromptId === initialDaemonPromptId,
     );
     if (index < 0) {
-      setMessage(t('rewind.targetUnavailable'));
+      setTargetUnavailable(true);
       return;
     }
     setCursorIdx(index);
     setSelectedPromptId(items[index]!.snapshot.promptId);
-  }, [loading, initialDaemonPromptId, items, t]);
+  }, [loading, initialDaemonPromptId, items]);
 
   const listRef = useRef<HTMLDivElement>(null);
   const isRewinding = rewindingPromptId !== null;
@@ -135,6 +136,7 @@ export function RewindDialog({
     if (!promptId || rewindingPromptId) return;
     setRewindingPromptId(promptId);
     setMessage(null);
+    setTargetUnavailable(false);
     rewind(promptId)
       .then(() => {
         onClose();
@@ -158,7 +160,7 @@ export function RewindDialog({
     if (item?.available) {
       setCursorIdx(index);
       setSelectedPromptId(item.snapshot.promptId);
-      setMessage(null);
+      setTargetUnavailable(false);
     }
   };
   const { keyboardMode } = useListboxKeyboard({
@@ -244,9 +246,9 @@ export function RewindDialog({
         })}
       </div>
       <div className={styles.footer}>
-        {message && (
+        {(message || targetUnavailable) && (
           <span className={styles.footerMessage} role="alert">
-            {message}
+            {message ?? t('rewind.targetUnavailable')}
           </span>
         )}
         <button

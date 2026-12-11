@@ -6886,6 +6886,7 @@ export const MessageList = memo(
               }
               deleteMessageDisabled={deletion?.active}
               onRewindToMessage={
+                !frozenViewport &&
                 displayItem.message.role === 'user' &&
                 !displayItem.message.agentMessage?.sentTo &&
                 !isResponding &&

@@ -37,6 +37,16 @@ const snapshots: DaemonRewindSnapshotInfo[] = [
 
 let container: HTMLDivElement | null = null;
 let root: Root | null = null;
+let mountedProps: Parameters<typeof RewindDialog>[0] | null = null;
+
+function renderDialog(props: Parameters<typeof RewindDialog>[0]) {
+  mountedProps = props;
+  root!.render(
+    <I18nProvider language="en">
+      <RewindDialog {...props} />
+    </I18nProvider>,
+  );
+}
 
 async function mount(
   rewind: (id: string) => Promise<void>,
@@ -48,18 +58,14 @@ async function mount(
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => {
-    root!.render(
-      <I18nProvider language="en">
-        <RewindDialog
-          blocks={transcriptBlocks}
-          initialDaemonPromptId={initialDaemonPromptId}
-          loadSnapshots={() => Promise.resolve({ snapshots: entries })}
-          rewind={rewind}
-          onError={vi.fn()}
-          onClose={vi.fn()}
-        />
-      </I18nProvider>,
-    );
+    renderDialog({
+      blocks: transcriptBlocks,
+      initialDaemonPromptId,
+      loadSnapshots: () => Promise.resolve({ snapshots: entries }),
+      rewind,
+      onError: vi.fn(),
+      onClose: vi.fn(),
+    });
   });
   // Flush the async loadSnapshots() effect.
   await act(async () => {});
@@ -239,6 +245,45 @@ describe('RewindDialog keyboard', () => {
     press('Enter');
     expect(rewindButton().disabled).toBe(false);
     expect(container!.textContent).not.toContain('has no rewind point');
+  });
+
+  it('does not preselect a duplicated identity and explains why', async () => {
+    const entry = { ...snapshots[0]! };
+    const rewind = vi.fn().mockResolvedValue(undefined);
+    await mount(
+      rewind,
+      [entry, { ...entry, promptId: 'duplicate' }],
+      blocks,
+      'daemon-A',
+    );
+    expect(container!.textContent).toContain('has no rewind point');
+    expect(rewindButton().disabled).toBe(true);
+    expect(rewind).not.toHaveBeenCalled();
+  });
+
+  it('keeps a turn picked after the preselection when the transcript updates', async () => {
+    const rewind = vi.fn().mockResolvedValue(undefined);
+    await mount(rewind, snapshots, blocks, 'daemon-B');
+    press('ArrowUp');
+    press('Enter');
+    await act(async () => {
+      renderDialog({ ...mountedProps!, blocks: [...blocks] });
+    });
+    await act(async () => {
+      rewindButton().click();
+    });
+    expect(rewind).toHaveBeenCalledWith('p0');
+  });
+
+  it('keeps a rewind failure visible when the row is picked again', async () => {
+    const rewind = vi.fn().mockRejectedValue(new Error('boom'));
+    await mount(rewind, snapshots, blocks, 'daemon-B');
+    await act(async () => {
+      rewindButton().click();
+    });
+    expect(container!.textContent).toContain('boom');
+    press('Enter');
+    expect(container!.textContent).toContain('boom');
   });
 
   it('disables keyboard navigation while a rewind is in flight', async () => {

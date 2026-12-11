@@ -37,18 +37,20 @@ The button is shown only on a user message that:
 
 - resolves to a turn the dialog can target (see "Resolving the turn");
 - is not an agent-to-agent message (`agentMessage.sentTo`);
-- is not in a historical (frozen) transcript viewport;
+- is not in a historical (frozen) transcript viewport (the row checks the frozen flag itself, and the viewport also withholds the handler);
 - and only while no reply is streaming. This uses the same `isResponding` flag that already gates the edit action, so the row does not flicker differently from edit.
 
 ### Resolving the turn
 
-One function, `rewindPromptIdForMessage`, decides whether a row is a rewind target: the row's `promptId` must resolve back to the same row through `findDaemonRewindUserBlock` (the lookup the dialog already uses). A row without an identity, or whose identity is shared, for example with an injected mid-turn row, does not resolve.
+One rule decides whether a row is a rewind target: the row's `promptId` must resolve back to that row alone, the rule `findDaemonRewindUserBlock` (the lookup the dialog already uses) applies. A row without an identity, or whose identity is shared, for example with an injected mid-turn row, does not resolve.
 
-The same function gates the button when the list renders and resolves the turn on click. Because both use it, an unresolvable row has no button rather than a button that fails. The click re-checks against the latest transcript; if the row stopped resolving in between, the dialog is not opened and a toast says the message has no rewind point.
+The rule lives next to the other user-block helpers (`rewindableUserBlockIds` and `rewindPromptIdForMessage`). `rewindableUserBlockIds` builds the set of rewindable rows in one pass, once per transcript change, and the list checks each row against that set, so rendering does not re-scan the transcript per row. The same helpers resolve the turn on click and back the existing edit-and-resend and cancel-and-rewind paths, which keep their own "exactly one snapshot" checks. A test pins that the helpers agree with `findDaemonRewindUserBlock`.
+
+Because the gate and the click use the same rule, an unresolvable row has no button rather than a button that fails. The click re-checks against the latest transcript; if the row stopped resolving in between, the dialog is not opened and a toast says the message has no rewind point.
 
 ### Pre-selection
 
-`RewindDialog` gains an optional `initialDaemonPromptId`. Once the snapshots load, the dialog moves the cursor to the available snapshot with that `daemonPromptId` and marks it selected. The rewind still happens only when the user clicks the red button. If no available snapshot matches, for example because the daemon kept no snapshot for that turn, nothing is selected and the dialog says that the message has no rewind point; the user can still pick another turn from the list, which clears the message. `/rewind` opens the dialog without a pre-selection, as before.
+`RewindDialog` gains an optional `initialDaemonPromptId`. Once the snapshots load, the dialog moves the cursor to the available snapshot with that `daemonPromptId` and marks it selected. The rewind still happens only when the user clicks the red button. If no available snapshot matches, for example because the daemon kept no snapshot for that turn, nothing is selected and the dialog says that the message has no rewind point; the user can still pick another turn from the list, which clears that notice. Picking a row does not clear other messages, such as a rewind failure. A pick made after the pre-selection survives transcript updates while the dialog is open. `/rewind` opens the dialog without a pre-selection, as before.
 
 ## Design decisions
 
@@ -66,11 +68,13 @@ The streaming predicate is the existing `isResponding` flag used by the edit act
 
 Unit tests, colocated:
 
-- `MessageList.rewind.test.tsx`: the button opens the rewind for its own message; it is hidden while a reply is streaming and returns once idle; it is hidden on a user message that does not resolve to a rewind target.
-- `rewindTarget.test.ts`: a row resolves to its identity; a row without an identity, a row not in the transcript, rows sharing an identity, and an injected row sharing its owner's identity do not.
-- `RewindDialog.test.tsx`: the given identity's turn is pre-selected and the rewind still waits for the button; an identity with no snapshot selects nothing and shows the message; picking a turn clears the message.
+- `MessageList.rewind.test.tsx`: the button opens the rewind for its own message; it is hidden while a reply is streaming and returns once idle; it is hidden on a user message that does not resolve to a rewind target, and in a frozen viewport.
+- `TranscriptViewport.test.tsx`: the frozen viewport withholds the rewind handler and restores it when returning live.
+- `userBlocks.rewind.test.ts`: a row resolves to its identity; a row without an identity, a row not in the transcript, rows sharing an identity, and an injected row sharing its owner's identity do not; the one-pass set agrees with `findDaemonRewindUserBlock` for every row of a mixed transcript.
+- `RewindDialog.test.tsx`: the given identity's turn is pre-selected and the rewind still waits for the button; an identity with no snapshot, or a duplicated one, selects nothing and shows the notice; picking a turn clears that notice but keeps a rewind failure; a pick survives a transcript update.
+- `AppRewindButton.test.tsx`: a row that stopped resolving before the click shows a toast and opens no dialog; `/rewind` after a closed button-opened dialog has no pre-selection.
 
-Each new test was checked to fail when the behavior it covers is removed: the render gate, the streaming gate, the self-resolution check, the pre-selection, and the message reset.
+Each new test was checked to fail when the behavior it covers is removed: the render gate, the frozen-viewport gate and override, the streaming gate, the uniqueness rule, the click-time re-check, the `/rewind` reset, the availability and apply-once guards of the pre-selection, and the conditional notice reset.
 
 Manual check on a desktop build: in a session with a local model, send three prompts, click the button under the second one, confirm, and check that the next model request no longer contains the second and third turns.
 

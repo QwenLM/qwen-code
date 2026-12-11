@@ -44,7 +44,7 @@ function mount(messages: Message[], rewindable = new Set(['prompt'])) {
   const root = createRoot(container);
   mounted.push({ root, container });
   const onRewindToUserMessage = vi.fn();
-  const render = (isResponding: boolean) => {
+  const render = (isResponding: boolean, frozenViewport = false) => {
     act(() => {
       root.render(
         <I18nProvider language="en">
@@ -53,6 +53,7 @@ function mount(messages: Message[], rewindable = new Set(['prompt'])) {
               messages={messages}
               pendingApproval={null}
               isResponding={isResponding}
+              frozenViewport={frozenViewport}
               onRewindToUserMessage={onRewindToUserMessage}
               canRewindToUserMessage={(id) => rewindable.has(id)}
             />
@@ -103,6 +104,15 @@ describe('MessageList rewind-to-here button', () => {
       new Set(),
     );
     render(false);
+    expect(rewindButtons()).toHaveLength(0);
+  });
+
+  it('is hidden in a frozen historical viewport', () => {
+    const { render, rewindButtons } = mount([
+      { id: 'prompt', role: 'user', content: 'Question', promptId: 'daemon-1' },
+      answer,
+    ]);
+    render(false, true);
     expect(rewindButtons()).toHaveLength(0);
   });
 });
