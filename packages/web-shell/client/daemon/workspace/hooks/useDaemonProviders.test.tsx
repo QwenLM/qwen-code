@@ -14,16 +14,28 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // `load`/`reload` identities stay put across renders — a fresh object each
 // render would loop the auto-load effect. `signals` is a mutable holder so a
 // test can advance `settingsVersion` between renders to drive the reload.
-const { loadProviders, actions, signals } = vi.hoisted(() => {
-  const fn = vi.fn();
-  return {
-    loadProviders: fn,
-    actions: { loadProviders: fn },
-    signals: { current: { settingsVersion: 1 } as { settingsVersion: number } },
-  };
-});
+const { loadProviders, actions, signals, workspaceLoads, client } = vi.hoisted(
+  () => {
+    const fn = vi.fn();
+    const loads = new Map<string, () => Promise<unknown>>();
+    return {
+      loadProviders: fn,
+      actions: { loadProviders: fn },
+      signals: {
+        current: { settingsVersion: 1 } as { settingsVersion: number },
+      },
+      workspaceLoads: loads,
+      client: {
+        workspaceByCwd: (cwd: string) => ({
+          workspaceProviders: () => loads.get(cwd)!(),
+        }),
+      },
+    };
+  },
+);
 vi.mock('../DaemonWorkspaceProvider.js', () => ({
   useDaemonWorkspaceActions: () => actions,
+  useDaemonWorkspace: () => ({ client, actions }),
 }));
 vi.mock('../../session/DaemonSessionProvider.js', () => ({
   useDaemonWorkspaceEventSignals: () => signals.current,
@@ -44,6 +56,7 @@ describe('useDaemonProviders', () => {
     root = createRoot(container);
     loadProviders.mockReset();
     signals.current = { settingsVersion: 1 };
+    workspaceLoads.clear();
   });
 
   afterEach(() => {
@@ -189,5 +202,96 @@ describe('useDaemonProviders', () => {
     expect(loadProviders).toHaveBeenCalledTimes(1);
     await render(true);
     expect(loadProviders).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads the requested workspace catalog instead of the session one', async () => {
+    workspaceLoads.set('/work/secondary', async () => ({
+      v: 1,
+      workspaceCwd: '/work/secondary',
+      initialized: true,
+      providers: [
+        { authType: 'openai', models: [{ modelId: 'secondary-only' }] },
+      ],
+      current: undefined,
+    }));
+    let result: ReturnType<typeof useDaemonProviders> | undefined;
+    function TestComponent() {
+      result = useDaemonProviders({
+        workspaceCwd: '/work/secondary',
+        autoLoad: true,
+        enabled: true,
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<TestComponent />);
+    });
+
+    expect(loadProviders).not.toHaveBeenCalled();
+    expect(
+      result?.providers.flatMap((p) => p.models.map((m) => m.modelId)),
+    ).toEqual(['secondary-only']);
+  });
+
+  it('does not list the previous workspace catalog while the new one loads', async () => {
+    workspaceLoads.set('/a', async () => ({
+      v: 1,
+      workspaceCwd: '/a',
+      initialized: true,
+      providers: [{ authType: 'openai', models: [{ modelId: 'a-only' }] }],
+      current: undefined,
+    }));
+    let resolveB: (value: unknown) => void = () => undefined;
+    workspaceLoads.set(
+      '/b',
+      () =>
+        new Promise((resolve) => {
+          resolveB = resolve;
+        }),
+    );
+
+    const observed: Array<{ cwd: string; ids: string[] }> = [];
+    function TestComponent({ cwd }: { cwd: string }) {
+      const state = useDaemonProviders({
+        workspaceCwd: cwd,
+        autoLoad: true,
+        enabled: true,
+      });
+      observed.push({
+        cwd,
+        ids: state.providers.flatMap((p) => p.models.map((m) => m.modelId)),
+      });
+      return null;
+    }
+
+    await act(async () => {
+      root.render(<TestComponent cwd="/a" />);
+    });
+    expect(observed.at(-1)).toEqual({ cwd: '/a', ids: ['a-only'] });
+
+    await act(async () => {
+      root.render(<TestComponent cwd="/b" />);
+    });
+
+    // The resource still holds /a's payload until /b resolves; none of the /b
+    // observations may list it.
+    const bObservations = observed.filter((o) => o.cwd === '/b');
+    expect(bObservations.length).toBeGreaterThan(0);
+    for (const o of bObservations) {
+      expect(o.ids).not.toContain('a-only');
+    }
+
+    await act(async () => {
+      resolveB({
+        v: 1,
+        workspaceCwd: '/b',
+        initialized: true,
+        providers: [{ authType: 'openai', models: [{ modelId: 'b-only' }] }],
+        current: undefined,
+      });
+      await Promise.resolve();
+    });
+    expect(observed.at(-1)).toEqual({ cwd: '/b', ids: ['b-only'] });
   });
 });

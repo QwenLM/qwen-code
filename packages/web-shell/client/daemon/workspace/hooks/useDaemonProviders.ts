@@ -55,10 +55,17 @@ export function useDaemonProviders(options: DaemonProvidersOptions = {}) {
       (resourceOptions.autoLoad === true || result.data !== undefined),
     resourceOptions.autoLoad === true,
   );
+  // The resource keeps the previous payload until the next load resolves, so a
+  // picker retargeted at another workspace would briefly list the old one's
+  // models. Same guard the image-model catalog applies.
+  const data =
+    workspaceCwd && result.data && result.data.workspaceCwd !== workspaceCwd
+      ? undefined
+      : result.data;
   return {
     ...result,
-    status: result.data,
-    providers: result.data?.providers ?? NO_PROVIDERS,
-    current: result.data?.current,
+    status: data,
+    providers: data?.providers ?? NO_PROVIDERS,
+    current: data?.current,
   };
 }
