@@ -4,9 +4,19 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import type { ReactNode } from 'react';
+import {
+  useCallback,
+  useEffect,
+  useId,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import type { DaemonStatusReportLevel } from '@qwen-code/web-shell/daemon-react-sdk';
+import { Popover, PopoverAnchor, PopoverContent } from '../ui/popover';
 import styles from './DaemonStatusDialog.module.css';
+
+const INFO_HINT_CLOSE_DELAY_MS = 120;
 
 // One level→badge map for the whole dialog: the Overview rollup and the
 // Diagnostics section/cell badges must never drift into two colours for the
@@ -26,20 +36,115 @@ export function levelClass(
   }
 }
 
-// Self-documenting metric: an ⓘ affordance next to a chart title whose hover /
-// focus reveals a plain-language explanation (what it measures, its unit, and
-// what's normal). The button's `aria-label` carries the text to assistive tech,
-// so the visual bubble is `aria-hidden` to avoid a double read.
+// Self-documenting metric: an ⓘ affordance next to a chart title whose click /
+// tap toggles a portaled explanation bubble (and desktop mouse hover previews
+// it). Portal positioning via `PopoverContent` (`useWebShellPortalRoot()` +
+// Floating UI collision shift) prevents right-edge clipping on narrow mobile
+// viewports, while keeping the trigger button a sibling of `<h3>` so the
+// heading's accessible name stays clean.
 function InfoHint({ text }: { text: string }) {
+  const [clickOpen, setClickOpen] = useState(false);
+  const [hoverOpen, setHoverOpen] = useState(false);
+  const open = clickOpen || hoverOpen;
+  const contentId = useId();
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const closeTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(
+    undefined,
+  );
+
+  const cancelHoverClose = useCallback(() => {
+    if (closeTimerRef.current !== undefined) {
+      clearTimeout(closeTimerRef.current);
+      closeTimerRef.current = undefined;
+    }
+  }, []);
+
+  const scheduleHoverClose = useCallback(() => {
+    cancelHoverClose();
+    closeTimerRef.current = setTimeout(() => {
+      closeTimerRef.current = undefined;
+      setHoverOpen(false);
+    }, INFO_HINT_CLOSE_DELAY_MS);
+  }, [cancelHoverClose]);
+
+  useEffect(() => cancelHoverClose, [cancelHoverClose]);
+
+  const closeAll = useCallback(() => {
+    cancelHoverClose();
+    setClickOpen(false);
+    setHoverOpen(false);
+  }, [cancelHoverClose]);
+
   return (
-    <span className={styles.infoHint}>
-      <button type="button" className={styles.infoHintButton} aria-label={text}>
-        <span aria-hidden="true">ⓘ</span>
-      </button>
-      <span aria-hidden="true" className={styles.infoHintTip}>
-        {text}
+    <Popover
+      open={open}
+      onOpenChange={(nextOpen) => {
+        if (!nextOpen) closeAll();
+      }}
+    >
+      <span
+        className={styles.infoHint}
+        onPointerEnter={(e) => {
+          if (e.pointerType === 'touch') return;
+          cancelHoverClose();
+          setHoverOpen(true);
+        }}
+        onPointerLeave={(e) => {
+          if (e.pointerType === 'touch') return;
+          scheduleHoverClose();
+        }}
+      >
+        <PopoverAnchor asChild>
+          <button
+            ref={triggerRef}
+            type="button"
+            className={styles.infoHintButton}
+            aria-label={text}
+            aria-expanded={open}
+            aria-controls={open ? contentId : undefined}
+            data-info-hint-trigger=""
+            onClick={() => {
+              cancelHoverClose();
+              setClickOpen((prev) => !prev);
+              setHoverOpen(false);
+            }}
+          >
+            <span aria-hidden="true">ⓘ</span>
+          </button>
+        </PopoverAnchor>
       </span>
-    </span>
+      <PopoverContent
+        id={contentId}
+        side="bottom"
+        align="start"
+        sideOffset={6}
+        collisionPadding={8}
+        className={styles.infoHintPopover}
+        data-info-hint-popover=""
+        data-info-hint-hover-only={open && !clickOpen ? '' : undefined}
+        onOpenAutoFocus={(e) => e.preventDefault()}
+        onCloseAutoFocus={(e) => e.preventDefault()}
+        onPointerDownOutside={(e) => {
+          // Let the trigger button's own onClick handle toggling closed.
+          if (
+            e.target instanceof Node &&
+            triggerRef.current?.contains(e.target)
+          ) {
+            e.preventDefault();
+          }
+        }}
+        onFocusOutside={(e) => {
+          if (
+            e.target instanceof Node &&
+            triggerRef.current?.contains(e.target)
+          ) {
+            e.preventDefault();
+          }
+        }}
+      >
+        {text}
+      </PopoverContent>
+    </Popover>
   );
 }
 
