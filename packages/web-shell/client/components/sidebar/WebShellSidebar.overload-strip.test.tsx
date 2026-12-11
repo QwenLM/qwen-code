@@ -141,6 +141,7 @@ vi.mock('./WorkspaceSection', async () => {
 
 const { I18nProvider } = await import('../../i18n');
 const { WebShellSidebar } = await import('./WebShellSidebar');
+type SidebarProps = ComponentProps<typeof WebShellSidebar>;
 
 installSidebarDomShims();
 
@@ -150,9 +151,27 @@ const onNewSession = vi.fn(() => false);
 const onError = vi.fn();
 
 function renderSidebar(
-  // Derive from the component so every prop a caller passes is declared; a
-  // hand-written subset silently drifts from the real surface.
-  props: Partial<ComponentProps<typeof WebShellSidebar>> = {},
+  // Every prop a caller passes is declared here, typed from the component's own
+  // surface so the helper cannot silently drift from it.
+  props: {
+    collapsed?: boolean;
+    layout?: 'rail';
+    activePage?: string;
+    overloadPaused?: boolean;
+    overloadDetail?: string;
+    onOverloadRefused?: () => void;
+    onInspectOverload?: () => void;
+    onOpenDaemonStatus?: () => void;
+    onNewWorktreeSession?: (cwd?: string) => void;
+    onLoadStandaloneSession?: (id: string) => void;
+    onStandaloneNotice?: (message: string) => void;
+    diskSpace?: SidebarProps['diskSpace'];
+    onInspectDiskSpace?: () => void;
+    daemonHealthStatus?: SidebarProps['daemonHealthStatus'];
+    daemonIssueCount?: number;
+    footer?: SidebarProps['footer'];
+    newSessionDisabled?: boolean;
+  } = {},
   language: 'en' | 'zh-CN' = 'en',
 ) {
   const sidebar = (

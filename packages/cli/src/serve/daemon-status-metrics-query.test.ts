@@ -19,6 +19,7 @@ import {
 import type { LoadAdmissionSnapshot } from './load-admission.js';
 import { registerDaemonStatusRoutes } from './routes/daemon-status.js';
 import { createServeApp } from './server.js';
+import { getServeAppLifecycle } from './serve-app-lifecycle.js';
 import type { WorkspaceRegistry } from './workspace-registry.js';
 import type { DaemonWorkspaceService } from './workspace-service/index.js';
 
@@ -42,6 +43,7 @@ function makeOptions(): BuildDaemonStatusOptions {
     getWorkspaceToolsStatus: async () => okStatus({ tools: [] }),
     activePromptCount: 0,
     lastActivityAt: null,
+    shutdown: async () => {},
   } as unknown as AcpSessionBridge;
   const workspace = {
     getWorkspaceMcpStatus: async () => okStatus({ servers: [] }),
@@ -320,35 +322,37 @@ describe('GET /daemon/status metrics option through the real serve app', () => {
       bridge: base.bridge,
       workspace: base.workspace,
       deviceFlowRegistry: base.deviceFlowRegistry,
-      getRestSseActive: base.getRestSseActive,
-      getStreamOccupancy: base.getStreamOccupancy,
       getMetricsSeries,
       getSlowRoutes,
     });
     const host = `127.0.0.1:${base.opts.port}`;
 
-    const lightweight = await supertest(app)
-      .get('/daemon/status?metrics=0')
-      .set('Host', host);
-    expect(lightweight.status).toBe(200);
-    expect(lightweight.body.runtime.metrics).toBeUndefined();
-    expect(getMetricsSeries).not.toHaveBeenCalled();
-    expect(getSlowRoutes).not.toHaveBeenCalled();
+    try {
+      const lightweight = await supertest(app)
+        .get('/daemon/status?metrics=0')
+        .set('Host', host);
+      expect(lightweight.status).toBe(200);
+      expect(lightweight.body.runtime.metrics).toBeUndefined();
+      expect(getMetricsSeries).not.toHaveBeenCalled();
+      expect(getSlowRoutes).not.toHaveBeenCalled();
 
-    const standard = await supertest(app)
-      .get('/daemon/status')
-      .set('Host', host);
-    expect(standard.status).toBe(200);
-    expect(standard.body.runtime.metrics).toEqual({
-      series: [],
-      slowRoutes: [],
-    });
-    expect(getMetricsSeries).toHaveBeenCalledTimes(1);
+      const standard = await supertest(app)
+        .get('/daemon/status')
+        .set('Host', host);
+      expect(standard.status).toBe(200);
+      expect(standard.body.runtime.metrics).toEqual({
+        series: [],
+        slowRoutes: [],
+      });
+      expect(getMetricsSeries).toHaveBeenCalledTimes(1);
 
-    const invalid = await supertest(app)
-      .get('/daemon/status?metrics=bogus')
-      .set('Host', host);
-    expect(invalid.status).toBe(400);
-    expect(invalid.body).toMatchObject({ code: 'invalid_metrics' });
+      const invalid = await supertest(app)
+        .get('/daemon/status?metrics=bogus')
+        .set('Host', host);
+      expect(invalid.status).toBe(400);
+      expect(invalid.body).toMatchObject({ code: 'invalid_metrics' });
+    } finally {
+      await getServeAppLifecycle(app).close();
+    }
   });
 });

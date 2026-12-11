@@ -622,8 +622,8 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
 
   it('does not duplicate an outstanding summary poll when resuming auto-refresh', async () => {
     vi.useFakeTimers();
-    let release!: () => void;
-    const outstanding = new Promise<void>((resolve) => {
+    let release!: (value: undefined) => void;
+    const outstanding = new Promise<undefined>((resolve) => {
       release = resolve;
     });
     mount();
@@ -649,7 +649,7 @@ describe('DaemonStatusDialog toolbar controls and usage prefetch', () => {
     expect(summaryReload).not.toHaveBeenCalled();
 
     await act(async () => {
-      release();
+      release(undefined);
       await outstanding;
     });
     summaryReload.mockImplementation(async () => undefined);
