@@ -39,6 +39,174 @@ vi.mock('../../browser-turn-notifications', () => ({
 
 afterEach(() => cleanupMounted());
 
+function mountCombo(onCommit: (next: string) => unknown) {
+  const portalRoot = document.createElement('div');
+  document.body.appendChild(portalRoot);
+  const container = document.createElement('div');
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  mounted.push({ root, container });
+  act(() => {
+    root.render(
+      <WebShellPortalRootContext.Provider value={portalRoot}>
+        <I18nProvider language="en">
+          <SettingsMessage
+            settingsState={makeState(
+              [outputLanguageSetting('French')],
+              vi.fn(),
+            )}
+            onLanguageChange={vi.fn()}
+            onOutputLanguageChange={onCommit}
+            onSubDialog={vi.fn()}
+            onThemeChange={vi.fn()}
+            chatWidthMode="1000"
+            onChatWidthModeChange={vi.fn()}
+            initialScope="user"
+          />
+        </I18nProvider>
+      </WebShellPortalRootContext.Provider>,
+    );
+  });
+  const input = container.querySelector<HTMLInputElement>(
+    'input[name="general.outputLanguage"]',
+  )!;
+  return { portalRoot, input };
+}
+
+function typeDraft(input: HTMLInputElement, value: string) {
+  act(() => {
+    input.focus();
+    Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!.call(input, value);
+    input.dispatchEvent(new Event('input', { bubbles: true }));
+  });
+}
+
+function pressKey(
+  input: HTMLInputElement,
+  key: string,
+  init: { isComposing?: boolean; keyCode?: number } = {},
+) {
+  act(() => {
+    const event = new KeyboardEvent('keydown', {
+      key,
+      bubbles: true,
+      cancelable: true,
+      isComposing: init.isComposing ?? false,
+    });
+    if (init.keyCode !== undefined) {
+      Object.defineProperty(event, 'keyCode', { get: () => init.keyCode });
+    }
+    input.dispatchEvent(event);
+  });
+}
+
+describe('OutputLanguageCombobox IME, Escape index, and shared option list', () => {
+  it('ignores composing Enter/Escape so a half-composed CJK draft is neither committed nor discarded', () => {
+    const onCommit = vi.fn();
+    const { portalRoot, input } = mountCombo(onCommit);
+    try {
+      typeDraft(input, 'Chi');
+
+      // IME candidate-confirm Enter arrives as key=Enter with isComposing.
+      pressKey(input, 'Enter', { isComposing: true });
+      expect(onCommit).not.toHaveBeenCalled();
+      expect(input.value).toBe('Chi');
+      expect(portalRoot.querySelector('[role="listbox"]')).toBeTruthy();
+
+      // keyCode 229 is the legacy IME signal on engines that leave isComposing false.
+      pressKey(input, 'Enter', { keyCode: 229 });
+      expect(onCommit).not.toHaveBeenCalled();
+      expect(input.value).toBe('Chi');
+
+      // Composing Escape cancels the IME candidate, not the typed draft.
+      pressKey(input, 'Escape', { isComposing: true });
+      expect(input.value).toBe('Chi');
+      expect(portalRoot.querySelector('[role="listbox"]')).toBeTruthy();
+
+      // Positive control: a non-composing Enter still resolves the draft.
+      pressKey(input, 'Enter');
+      expect(onCommit).toHaveBeenCalledTimes(1);
+    } finally {
+      portalRoot.remove();
+    }
+  });
+
+  it('resets the highlight on Escape so the next ArrowDown starts from the first row', () => {
+    const onCommit = vi.fn();
+    const { portalRoot, input } = mountCombo(onCommit);
+    try {
+      act(() => input.focus());
+      // Walk down to a later row, then Escape (which does not blur the input).
+      pressKey(input, 'ArrowDown');
+      pressKey(input, 'ArrowDown');
+      pressKey(input, 'ArrowDown');
+      pressKey(input, 'Escape');
+      expect(portalRoot.querySelector('[role="listbox"]')).toBeNull();
+
+      // Reopen: with the index reset this lands on row 1 (English), not the
+      // stale row 4 (Japanese) an unreset index would select.
+      pressKey(input, 'ArrowDown');
+      pressKey(input, 'Enter');
+      expect(onCommit).toHaveBeenCalledTimes(1);
+      expect(onCommit).toHaveBeenCalledWith('English');
+    } finally {
+      portalRoot.remove();
+    }
+  });
+
+  it('resets the highlight when Escape arrives through the popover layer, not the input', () => {
+    // Escape pressed while focus sits inside the popover never reaches the input
+    // handler, so only Radix's onEscapeKeyDown runs. Pin that path separately or a
+    // reset in just one of the two branches would satisfy the input-only case.
+    const onCommit = vi.fn();
+    const { portalRoot, input } = mountCombo(onCommit);
+    try {
+      act(() => input.focus());
+      pressKey(input, 'ArrowDown');
+      pressKey(input, 'ArrowDown');
+      pressKey(input, 'ArrowDown');
+      act(() => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', {
+            key: 'Escape',
+            bubbles: true,
+            cancelable: true,
+          }),
+        );
+      });
+      expect(portalRoot.querySelector('[role="listbox"]')).toBeNull();
+
+      pressKey(input, 'ArrowDown');
+      pressKey(input, 'Enter');
+      expect(onCommit).toHaveBeenCalledTimes(1);
+      expect(onCommit).toHaveBeenCalledWith('English');
+    } finally {
+      portalRoot.remove();
+    }
+  });
+
+  it('resolves Enter through the same normalized list the listbox renders', () => {
+    const onCommit = vi.fn();
+    const { portalRoot, input } = mountCombo(onCommit);
+    try {
+      // A label-only draft must resolve to its canonical value: the resolver and
+      // the listbox share one normalized list, so label normalization cannot drift.
+      typeDraft(input, '日本語 (Japanese)');
+      const rendered = Array.from(
+        portalRoot.querySelectorAll<HTMLElement>('[role="option"]'),
+      ).map((node) => node.textContent);
+      expect(rendered).toContain('日本語 (Japanese)');
+      pressKey(input, 'Enter');
+      expect(onCommit).toHaveBeenCalledWith('Japanese');
+    } finally {
+      portalRoot.remove();
+    }
+  });
+});
+
 describe('OutputLanguageCombobox portal, touch, and rejection semantics', () => {
   it('portals OutputLanguageCombobox into WebShellPortalRoot, handles deferred touch blur/click release, and rolls back rejected commits', async () => {
     const portalRoot = document.createElement('div');
