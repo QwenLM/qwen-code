@@ -1773,9 +1773,9 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                     .thenApply(bytes -> ManagedTerminalProtocol.response(bytes, session, immutable));
         }
         ProviderRuntimeProtocol.control(immutable, session.getHarnessSessionId(), session.getRuntimeSessionId());
-        // Workspace context reads the Session's files directly, as file history
-        // does: neither needs a provider Session acquired first.
-        if (Set.of("history", "raw-file-history", "workspace-context").contains(immutable.get("kind"))) {
+        // File history reads the Session's files directly: it needs no
+        // provider Session acquired first.
+        if (Set.of("history", "raw-file-history").contains(immutable.get("kind"))) {
             return provider(lease, session, immutable);
         }
         return provider(lease, session, Map.of("kind", "acquire"))
