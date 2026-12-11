@@ -149,9 +149,8 @@ import {
   mapWorkflowMode,
   getCurrentMode,
   getPlanExecutionMode,
+  getReplayUsageSummary,
   getSessionDisplayName,
-  getReplayTokenUsage,
-  getTokenCountFromUsage,
   mapProviderStatus,
   mapSessionContextModels,
   mapSessionContextReasoning,
@@ -2318,8 +2317,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
           // Only populated when this attempt (re)loads the session: a reused
           // session object carries the snapshot from its original load, whose
           // usage may be older than the in-memory count.
-          let replayTokenUsage: DaemonConnectionState['tokenUsage'];
-          let replayTokenCount: number | undefined;
+          let replayUsage: ReturnType<typeof getReplayUsageSummary> = {};
           let repairingEpisode: LiveJournalRepairEpisode | undefined;
           let repairSuffix: LiveJournalRepairSuffix | undefined;
           if (!session) {
@@ -3018,8 +3016,7 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
               ...nextSession.replaySnapshot.compactedReplay,
               ...nextSession.replaySnapshot.liveJournal,
             ];
-            replayTokenUsage = getReplayTokenUsage(replayEvents);
-            replayTokenCount = getTokenCountFromUsage(replayTokenUsage);
+            replayUsage = getReplayUsageSummary(replayEvents);
             if (disposed || abort.signal.aborted) {
               inFlight.release(nextSession);
               return;
@@ -3733,17 +3730,20 @@ export function DaemonSessionProvider(props: DaemonSessionProviderProps) {
                 ? current.displayName
                 : undefined),
             tokenUsage:
-              replayTokenUsage !== undefined
-                ? replayTokenUsage
-                : current.sessionId === activeSession.sessionId
-                  ? current.tokenUsage
-                  : undefined,
+              replayUsage.tokenUsage ??
+              (current.sessionId === activeSession.sessionId
+                ? current.tokenUsage
+                : undefined),
             tokenCount:
-              replayTokenCount !== undefined
-                ? replayTokenCount
-                : current.sessionId === activeSession.sessionId
-                  ? (current.tokenCount ?? 0)
-                  : 0,
+              replayUsage.tokenCount ??
+              (current.sessionId === activeSession.sessionId
+                ? (current.tokenCount ?? 0)
+                : 0),
+            contextWindow:
+              replayUsage.contextWindow ??
+              (current.sessionId === activeSession.sessionId
+                ? current.contextWindow
+                : undefined),
             goalState:
               current.sessionId === activeSession.sessionId
                 ? current.goalState
