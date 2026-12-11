@@ -335,13 +335,15 @@ hooks。第 5 条（settings schema 条目）归 PR 1，它把
 - **保守的解释器旗标脚本探针。** 静态探针曾把解释器后的第一个 token 当作脚本
   路径，导致内联代码形态（`bash -c '…'`、`node -e '…'`）与带值旗标被报
   `missing_script`。现在探针跳过布尔短旗标（`python3 -u x.py`），遇到内联
-  代码、长旗标或带值旗标即停止探测，这些形态报健康。新增 3 条契约用例；恢复
-  首 token 捕获的变异体杀 3 条。
+  代码、stdin、长旗标或带值旗标即停止探测，这些形态报健康。新增 3 条契约
+  用例；恢复首 token 捕获的变异体杀 3 条，把 stdin 旗标加回布尔集杀 stdin
+  用例。
 - **仅 settings 来源的禁用控件。** 临时 session hook 此前仍有禁用 Switch 且被
   计入批量禁用键，但持久 `hooks.disabled` 列表不作用于它们（hooks-core
   registry 豁免 agent 作用域条目）。现在 session 源隐藏 Switch、批量动作排除
-  它们、没有可处置的 settings 来源失效 hook 时横幅按钮隐藏。2 条组件用例加
-  1 条 E2E 断言钉住；移除任一门禁杀 2 条。
+  它们、没有可处置的 settings 来源失效 hook 时横幅按钮隐藏；按钮带本地化
+  说明：session hook 不被批量动作处置。2 条组件用例加 1 条 E2E 断言钉住；
+  移除任一门禁杀 2 条。
 - **文档纠正。** 热重载段仍描述扇出前的单 runtime 限制，现改为跨 runtime
   扇出；探针旗标语义、session 只读范围、daemon 环境 PATH advisory 均已入文档。
 - **73b32aab4a8 上的验证。** 全量 build 与 typecheck exit 0；cli 六文件电池

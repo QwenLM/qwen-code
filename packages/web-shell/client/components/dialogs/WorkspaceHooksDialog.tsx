@@ -357,6 +357,7 @@ export function WorkspaceHooksDialog({
                 size="sm"
                 variant="outline"
                 disabled={busy}
+                title={t('workspaceHooks.bulkScopeNote')}
                 onClick={() => void disableAllBroken()}
               >
                 {t('workspaceHooks.disableAllBroken')}

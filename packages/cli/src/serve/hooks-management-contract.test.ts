@@ -205,6 +205,8 @@ describe('checkHookHealth (read-only static)', () => {
       "bash -lc 'echo hi'",
       "node -e 'process.exit(0)'",
       "python3 -c 'pass'",
+      `sh -s ${path.join(dir, 'gone.sh')}`,
+      `bash -s ${path.join(dir, 'gone.sh')}`,
     ]) {
       expect(checkHookHealth({ type: 'command', command }, dir)).toEqual({
         status: 'ok',

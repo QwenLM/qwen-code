@@ -33,6 +33,8 @@ export const WORKSPACE_HOOKS_MESSAGES_EN: Record<string, MessageEntry> = {
   'workspaceHooks.brokenBanner': (v) =>
     `${v?.count ?? 0} hook${v?.count === 1 ? '' : 's'} statically broken (missing executable or script, cross-platform path, or legacy millisecond timeout).`,
   'workspaceHooks.disableAllBroken': 'Disable all broken hooks',
+  'workspaceHooks.bulkScopeNote':
+    'Session hooks are not settings entries; the bulk action leaves them untouched.',
   'workspaceHooks.actionFailed': 'The hooks change could not be saved.',
   'workspaceHooks.filter.all': 'All',
   'workspaceHooks.filter.broken': 'Broken',
@@ -75,6 +77,8 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH: Record<string, MessageEntry> = {
   'workspaceHooks.brokenBanner': (v) =>
     `${v?.count ?? 0} 个 hook 静态失效（可执行文件或脚本缺失、跨平台路径、遗留毫秒超时）。`,
   'workspaceHooks.disableAllBroken': '一键禁用全部失效 Hooks',
+  'workspaceHooks.bulkScopeNote':
+    'session hook 不是 settings 条目，批量动作不会处置它们。',
   'workspaceHooks.actionFailed': 'Hooks 更改保存失败。',
   'workspaceHooks.filter.all': '全部',
   'workspaceHooks.filter.broken': '异常',
@@ -115,6 +119,8 @@ export const WORKSPACE_HOOKS_MESSAGES_ZH_TW: Record<string, MessageEntry> = {
   'workspaceHooks.brokenBanner': (v) =>
     `${v?.count ?? 0} 個 hook 靜態失效（可執行檔或腳本缺失、跨平台路徑、遺留毫秒超時）。`,
   'workspaceHooks.disableAllBroken': '一鍵停用全部失效 Hooks',
+  'workspaceHooks.bulkScopeNote':
+    'session hook 不是 settings 條目，批量動作不會處置它們。',
   'workspaceHooks.actionFailed': 'Hooks 變更儲存失敗。',
   'workspaceHooks.filter.all': '全部',
   'workspaceHooks.filter.broken': '異常',
@@ -155,6 +161,8 @@ export const WORKSPACE_HOOKS_MESSAGES_RU: Record<string, MessageEntry> = {
   'workspaceHooks.brokenBanner': (v) =>
     `${v?.count ?? 0} ${ruPlural(v?.count, 'хук', 'хука', 'хуков')} статически сломано (нет исполняемого файла или скрипта, путь другой платформы, устаревший таймаут в миллисекундах).`,
   'workspaceHooks.disableAllBroken': 'Отключить все сломанные хуки',
+  'workspaceHooks.bulkScopeNote':
+    'Сессионные хуки не являются записями settings; массовое действие их не затрагивает.',
   'workspaceHooks.actionFailed': 'Не удалось сохранить изменение хуков.',
   'workspaceHooks.filter.all': 'Все',
   'workspaceHooks.filter.broken': 'Сломанные',

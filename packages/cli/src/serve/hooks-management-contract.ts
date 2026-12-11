@@ -115,11 +115,12 @@ const SCRIPT_EXTENSIONS = /\.(?:sh|bash|zsh|js|mjs|cjs|py|rb|ps1)$/i;
 const INTERPRETER_PREFIX_RE =
   /^\s*(?:bash|sh|zsh|dash|node|python3?|ruby|perl|pwsh|powershell)\s+/;
 // Short flags that take no value across the interpreters above. Any other
-// flag (inline code like -c/-e, long flags, value-taking flags) stops the
-// probe: guessing which token after it is a script would flag healthy
-// hooks such as `bash -c '…'` as broken. `-e` is deliberately absent: it is
-// errexit for shells but inline code for node/perl/ruby.
-const BOOLEAN_FLAG_RE = /^-[uxnvBEOsS]+$/;
+// flag (inline code like -c/-e, stdin like -s, long flags, value-taking
+// flags) stops the probe: guessing which token after it is a script would
+// flag healthy hooks such as `bash -c '…'` as broken. `-e` is deliberately
+// absent: errexit for shells but inline code for node/perl/ruby; `-s` reads
+// stdin for shells, so a following token is not a script path.
+const BOOLEAN_FLAG_RE = /^-[uxnvBEO]+$/;
 const COMMAND_TOKEN_RE = /"[^"]*"|'[^']+'|[^\s;|&]+/g;
 
 /** Script paths a shell-form command references, best-effort and read-only. */

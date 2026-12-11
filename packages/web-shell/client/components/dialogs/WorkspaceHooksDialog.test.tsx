@@ -314,6 +314,9 @@ describe('WorkspaceHooksDialog management', () => {
     expect(
       container.querySelector('[data-testid="workspace-hooks-broken-banner"]'),
     ).not.toBeNull();
+    expect(findButton('Disable all broken hooks').title).toContain(
+      'Session hooks are not settings entries',
+    );
     await act(async () => {
       findButton('Disable all broken hooks').click();
     });

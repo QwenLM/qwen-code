@@ -391,16 +391,18 @@ Finding 5 (the settings schema entry) is owned by PR 1, which adds
   first token after an interpreter as a script path, so inline-code shapes
   (`bash -c '…'`, `node -e '…'`) and value-taking flags were reported
   `missing_script`. The probe now skips boolean short flags (`python3 -u x.py`)
-  and stops at inline-code, long, or value-taking flags, reporting those shapes
-  healthy. Three new contract tests; restoring the first-token capture kills
-  three of them.
+  and stops at inline-code, stdin, long, or value-taking flags, reporting those
+  shapes healthy. Three new contract tests; restoring the first-token capture
+  kills three of them, and re-adding the stdin flag to the boolean set kills
+  the stdin case.
 - **Settings-only disable controls.** Ephemeral session hooks kept a disable
   Switch and were included in the bulk-disable keys even though the persistent
   `hooks.disabled` list cannot address them (the hooks-core registry exempts
   agent-scope entries). The Switch is now hidden for session sources, the bulk
   action excludes them, and the banner button hides when no settings-backed
-  broken hook remains. Two component tests plus an E2E assertion pin this;
-  removing either gate kills two tests.
+  broken hook remains; the button carries a localized note that session hooks
+  stay untouched. Two component tests plus an E2E assertion pin this; removing
+  either gate kills two tests.
 - **Documentation corrections.** The hot-reload section still described the
   pre-fan-out single-runtime limitation; it now describes the cross-runtime
   fan-out. The probe flag semantics, the session read-only scope, and the
