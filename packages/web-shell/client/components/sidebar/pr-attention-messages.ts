@@ -48,6 +48,9 @@ export const PR_ATTENTION_MESSAGES_EN: Record<string, MessageEntry> = {
   'sidebar.sessionPrRemoteUpdate': 'Remote commits updated',
   'sidebar.sessionPrRemoteUpdateSha': (v) => `Remote head ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrUpdatedAt': (v) => `Synced ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrOtherHeading': 'Other PRs',
+  'sidebar.sessionPrCompletedCount': (v) =>
+    `Merged / closed PRs (${v?.['count'] ?? 0})`,
 };
 
 export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
@@ -85,6 +88,9 @@ export const PR_ATTENTION_MESSAGES_ZH: Record<string, MessageEntry> = {
   'sidebar.sessionPrRemoteUpdate': '远端有新提交',
   'sidebar.sessionPrRemoteUpdateSha': (v) => `远端提交 ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrUpdatedAt': (v) => `同步于 ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrOtherHeading': '其他 PR',
+  'sidebar.sessionPrCompletedCount': (v) =>
+    `已合入 / 已关闭 PR（${v?.['count'] ?? 0}）`,
 };
 
 export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
@@ -127,4 +133,7 @@ export const PR_ATTENTION_MESSAGES_RU: Record<string, MessageEntry> = {
   'sidebar.sessionPrRemoteUpdateSha': (v) =>
     `Удалённый head ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrUpdatedAt': (v) => `Синхронизировано ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrOtherHeading': 'Другие PR',
+  'sidebar.sessionPrCompletedCount': (v) =>
+    `Слитые и закрытые PR (${v?.['count'] ?? 0})`,
 };

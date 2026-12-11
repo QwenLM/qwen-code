@@ -457,6 +457,9 @@ export const CAPABILITY_PARITY: Record<ServeFeature, ParityRow> = {
   workspace_input_history: NO_MANAGED_EQUIVALENT(
     'no Managed input history route',
   ),
+  workspace_input_history_metadata: NO_MANAGED_EQUIVALENT(
+    'no Managed input history route',
+  ),
   workspace_mcp_restart: {
     standing: 'managed',
     evidence: 'surface:MCP_MANAGEMENT',

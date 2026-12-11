@@ -2,7 +2,7 @@
 
 [English](2026-12-10-mobile-session-pr-decision-view.md) | [简体中文](2026-12-10-mobile-session-pr-decision-view.zh-CN.md)
 
-**状态：** 设计提案
+**状态：** 已实现（#19820）
 **日期：** 2026-12-10
 
 ## 问题与现状
