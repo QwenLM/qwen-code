@@ -241,7 +241,9 @@ cut along that line:
   mock of a module on the allowlist, none of them of the `runtime/` modules
   that move first; `utils/stdioHelpers.ts` (3) and `config/settings.ts` (2)
   belong to block T, whose plan has to allow for it. The fix is to mock the new
-  path.
+  path. Block T leaves `utils/stdioHelpers.ts` in the CLI: the settings layer
+  writes through its own copies of the two writers it took from it, so the
+  module's mocks stay valid, and serve's imports of it are block L's.
 
 ## Validation and acceptance
 

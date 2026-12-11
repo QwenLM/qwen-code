@@ -183,7 +183,8 @@ CLI 的 bundle，没有根入口，CLI 在同样三个地方从源码读它。�
   的检查失败。到 2026-12-08 为止的两周里，528 个提交中有 8 个新加了对白名单模块的 mock，
   没有一个指向先搬的 `runtime/` 模块；`utils/stdioHelpers.ts`（3 个）和
   `config/settings.ts`（2 个）属于块 T，块 T 的计划要考虑这一点。修复方法是改为 mock
-  新路径。
+  新路径。块 T 不搬 `utils/stdioHelpers.ts`：配置层改用自己的两个写函数副本，这个模块的
+  mock 照旧有效，serve 对它的导入归块 L。
 
 ## 验证与验收
 
