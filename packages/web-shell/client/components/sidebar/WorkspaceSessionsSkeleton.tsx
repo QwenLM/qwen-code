@@ -9,13 +9,8 @@ import styles from './WorkspaceSection.module.css';
 
 const SKELETON_ROW_WIDTHS = ['74%', '58%', '66%'] as const;
 
-export function WorkspaceSessionsSkeleton({
-  rows = SKELETON_ROW_WIDTHS.length,
-}: {
-  rows?: number;
-}) {
+export function WorkspaceSessionsSkeleton() {
   const { t } = useI18n();
-  const count = Math.max(1, Math.min(rows, SKELETON_ROW_WIDTHS.length));
   return (
     <div
       className={styles.skeletonList}
@@ -24,7 +19,7 @@ export function WorkspaceSessionsSkeleton({
       aria-label={t('common.loading')}
       data-web-shell-workspace-sessions-loading=""
     >
-      {SKELETON_ROW_WIDTHS.slice(0, count).map((width, index) => (
+      {SKELETON_ROW_WIDTHS.map((width, index) => (
         <div
           key={index}
           className={styles.skeletonRow}

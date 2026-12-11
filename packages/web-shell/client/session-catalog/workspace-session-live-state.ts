@@ -242,6 +242,13 @@ export function useWorkspaceSessionLiveState(
       invalidationReconcileAt: Number.NEGATIVE_INFINITY,
     }));
 
+    // Workspaces whose group catalog a reconcile has already attempted to
+    // fetch (success or failure). A group-coverage refresh that lands while a
+    // poll is in flight must still be served if the newly covered workspace's
+    // groups were never attempted; tracking attempts (not just publishes)
+    // keeps a persistently failing group endpoint from looping the re-poll.
+    const groupFetchAttempted = new Set<string>();
+
     const publishGroups = (
       workspaceCwd: string,
       catalog: DaemonSessionGroupCatalog | undefined,
@@ -273,7 +280,9 @@ export function useWorkspaceSessionLiveState(
     > => {
       // Groups and sessions are independent failure domains: a failing
       // groups endpoint must not discard a committable staged catalog.
-      const groupRequest = groupTargetsRef.current.has(state.workspaceCwd)
+      const isGroupTarget = groupTargetsRef.current.has(state.workspaceCwd);
+      if (isGroupTarget) groupFetchAttempted.add(state.workspaceCwd);
+      const groupRequest = isGroupTarget
         ? client
             .workspaceByCwd(state.workspaceCwd)
             .listSessionGroups()
@@ -403,15 +412,24 @@ export function useWorkspaceSessionLiveState(
       // new one (beginPollContext refuses to overlap). If it recorded a
       // refresh request after this poll had already consumed its request,
       // the flag is gone but the request survives. Serve it now instead of
-      // leaving it for the next periodic tick — but only when an entry of
-      // this workspace still needs loading: a full re-stage of already-fresh
-      // pages would re-fetch pinned pages that just landed, undoing the
-      // dedup this hook exists for. A request with nothing left to load is
-      // moot; consume it so it cannot drive a redundant reconcile later.
+      // leaving it for the next periodic tick — but only when something still
+      // needs loading: a full re-stage of already-fresh pages would re-fetch
+      // pinned pages that just landed, undoing the dedup this hook exists for.
+      // "Needs loading" covers both session entries and group coverage: a
+      // newly covered workspace whose groups were never attempted must not be
+      // consumed as moot just because its session pages are fresh. A request
+      // with nothing left to load is moot; consume it so it cannot drive a
+      // redundant reconcile later.
       if (
         catalogStore.hasWorkspaceLiveStateRefreshRequest(state.workspaceCwd)
       ) {
-        if (catalogStore.workspaceNeedsCatalogRefresh(state.workspaceCwd)) {
+        const needsGroupFetch =
+          groupTargetsRef.current.has(state.workspaceCwd) &&
+          !groupFetchAttempted.has(state.workspaceCwd);
+        if (
+          catalogStore.workspaceNeedsCatalogRefresh(state.workspaceCwd) ||
+          needsGroupFetch
+        ) {
           void pollStates([state]);
         } else {
           catalogStore.consumeWorkspaceLiveStateRefreshRequest(

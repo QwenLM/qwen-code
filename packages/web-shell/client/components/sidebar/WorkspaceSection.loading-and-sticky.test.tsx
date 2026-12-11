@@ -69,6 +69,7 @@ function renderSection(
               {session.displayName ?? session.sessionId}
             </div>
           )}
+          noSessionsLabel="No sessions"
           expanded
           {...overrides}
         />

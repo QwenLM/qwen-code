@@ -136,6 +136,10 @@ export function WorkspaceMenu({
   const openRef = useRef(false);
   const onOpenChangeRef = useRef(onOpenChange);
   onOpenChangeRef.current = onOpenChange;
+  const handleOpenChange = (open: boolean) => {
+    openRef.current = open;
+    onOpenChange?.(open);
+  };
   useEffect(
     () => () => {
       // Radix emits no onOpenChange(false) when an open menu unmounts (its
@@ -145,6 +149,19 @@ export function WorkspaceMenu({
     },
     [],
   );
+  const prevTouchFriendlyRef = useRef(touchFriendly);
+  useEffect(() => {
+    if (prevTouchFriendlyRef.current === touchFriendly) return;
+    prevTouchFriendlyRef.current = touchFriendly;
+    // The renderer swap unmounts the open dropdown/sheet while WorkspaceMenu
+    // stays mounted, so the empty-deps cleanup above never runs. Emit the
+    // close signal the unmounted surface would have sent, or the sidebar's
+    // menu-open state latches true.
+    if (openRef.current) {
+      openRef.current = false;
+      onOpenChangeRef.current?.(false);
+    }
+  }, [touchFriendly]);
   if (!hasWorkspaceMenuActions(actions)) return null;
 
   if (touchFriendly) {
@@ -156,7 +173,7 @@ export function WorkspaceMenu({
         summary={summary}
         disabled={disabled}
         triggerClassName={triggerClassName}
-        onOpenChange={onOpenChange}
+        onOpenChange={handleOpenChange}
       />
     );
   }
@@ -309,12 +326,7 @@ export function WorkspaceMenu({
   }
 
   return (
-    <DropdownMenu
-      onOpenChange={(open) => {
-        openRef.current = open;
-        onOpenChange?.(open);
-      }}
-    >
+    <DropdownMenu onOpenChange={handleOpenChange}>
       <DropdownMenuTrigger asChild>
         <button
           className={triggerClassName}

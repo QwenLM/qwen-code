@@ -232,16 +232,6 @@
   }
 }
 
-@media (prefers-reduced-motion: reduce) {
-  .sessionItemReadOnly:hover .sessionNameInner {
-    animation: none;
-  }
-
-  .skeletonBar {
-    animation: none;
-  }
-}
-
 .stickyHeader {
   position: sticky;
   top: 0;
@@ -273,7 +263,8 @@
   display: flex;
   flex-direction: column;
   gap: 6px;
-  padding: 6px 10px 8px 26px;
+  padding-block: 6px 8px;
+  padding-inline: 26px 10px;
 }
 
 .skeletonRow {
@@ -297,5 +288,17 @@
   }
   50% {
     opacity: 0.9;
+  }
+}
+
+/* Declared after the base .skeletonBar rule so the same-specificity override
+   wins the cascade; an @media block does not change source order. */
+@media (prefers-reduced-motion: reduce) {
+  .sessionItemReadOnly:hover .sessionNameInner {
+    animation: none;
+  }
+
+  .skeletonBar {
+    animation: none;
   }
 }

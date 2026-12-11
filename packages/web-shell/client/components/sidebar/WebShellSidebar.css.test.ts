@@ -302,7 +302,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       /\.sessionRow\s+\.sessionStatusSlot\s*\{[^}]*pointer-events:\s*none;/,
     );
     expect(touchMedia).toMatch(
-      /\.sidebar:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionTreeToggle\s*\{[^}]*min-height:\s*28px;[^}]*min-width:\s*38px;/,
+      /\.sidebar:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionTreeToggle\s*\{[^}]*min-height:\s*var\(--sidebar-touch-target\);[^}]*min-width:\s*var\(--sidebar-touch-target\);/,
     );
     expect(touchMedia).toMatch(
       /\.sidebar\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionMetaSlot\s*\{[^}]*padding-inline-end:\s*0;/,
@@ -311,7 +311,7 @@ describe('WebShellSidebar session row actions stylesheet', () => {
       /\.sidebar\.mobileOpen\[data-narrow\]\s+\.sessionRow:not\(\.archivedRow\)\.sessionTreeRow\[data-session-tree-depth='1'\]\s*\{[^}]*padding-inline-start:\s*42px;/,
     );
     expect(sidebarCss).toMatch(
-      /\.sidebar\.mobileOpen:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionTreeToggle\s*\{[^}]*min-height:\s*28px;[^}]*min-width:\s*38px;/,
+      /\.sidebar\.mobileOpen:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionTreeToggle\s*\{[^}]*min-height:\s*var\(--sidebar-touch-target\);[^}]*min-width:\s*var\(--sidebar-touch-target\);/,
     );
     expect(sidebarCss).toMatch(
       /\.sidebar\.mobileOpen\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionMetaSlot\s*\{[^}]*padding-inline-end:\s*0;/,

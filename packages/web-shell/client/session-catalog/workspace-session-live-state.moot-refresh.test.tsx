@@ -46,8 +46,7 @@ afterEach(() => {
 });
 
 describe('workspace live-state moot refresh consumption', () => {
-  it('settles a late page with no queued refresh once every entry has landed', async () => {
-    const calls: Array<{ group?: string }> = [];
+  it('consumes a refresh request recorded in flight once every entry has landed', async () => {
     const listSessions = vi.fn(async () => ({ sessions: [] }));
     const getLiveState = vi.fn(async () => snapshot(1));
     const client = {
@@ -88,51 +87,128 @@ describe('workspace live-state moot refresh consumption', () => {
       return null;
     }
 
+    // Initial load settles: the active page and the group catalog are fresh.
+    await act(async () => {
+      root.render(<Probe />);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+
+    // The next poll sees a new revision and enters reconcile; hold its staged
+    // page so a refresh request can land while the poll is in flight.
     getLiveState.mockImplementation(async () => snapshot(2));
     let resolveStaged!: (page: DaemonSessionListPage) => void;
     listSessions.mockImplementationOnce(
-      (options) =>
+      () =>
         new Promise<DaemonSessionListPage>((resolve) => {
-          calls.push({ group: options.group });
           resolveStaged = resolve;
         }),
     );
     await act(async () => {
-      root.render(<Probe />);
       await vi.advanceTimersByTimeAsync(60_000);
     });
 
-    const pinnedQuery: SessionCatalogQuery = {
+    // Record the request directly (no new unloaded entry): the wake is refused
+    // because a poll is in flight, so only finishPoll can serve it. Every
+    // subscribed entry is already staged and the group catalog was attempted,
+    // which is exactly the consume arm — nothing is left to load.
+    act(() => {
+      store.requestWorkspaceLiveStateRefresh('/work');
+    });
+    const sessionsBeforeResolve = listSessions.mock.calls.length;
+    await act(async () => {
+      resolveStaged({ sessions: [] });
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    expect(store.hasWorkspaceLiveStateRefreshRequest('/work')).toBe(false);
+    expect(store.workspaceNeedsCatalogRefresh('/work')).toBe(false);
+
+    // A consumed request must not drive a redundant reconcile on the next
+    // tick; deleting the consume branch leaves the request queued and the
+    // next poll re-fetches the already-fresh page. The revision is unchanged
+    // so only a leftover request (not a version bump) could trigger a fetch.
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+    expect(store.hasWorkspaceLiveStateRefreshRequest('/work')).toBe(false);
+    expect(listSessions.mock.calls.length).toBe(sessionsBeforeResolve);
+    unsubscribeActive();
+  });
+
+  it('serves a group-coverage refresh recorded in flight instead of consuming it as moot', async () => {
+    const listSessions = vi.fn(async () => ({ sessions: [] }));
+    const getLiveState = vi.fn(async () => snapshot(1));
+    const listGroups = vi.fn(async () => ({ groups: [], colorOptions: [] }));
+    const client = {
+      getWorkspaceSessionLiveState: getLiveState,
+      getSessionsLiveState: vi.fn(async () => ({
+        workspaces: [{ workspace: '/work', cwd: '/work', ...snapshot(1) }],
+      })),
+      workspaceByCwd: () => ({
+        listWorkspaceSessionsPage: listSessions,
+        listSessionGroups: listGroups,
+      }),
+    } as unknown as DaemonClient;
+    const store = getSessionCatalogStore(client);
+    const activeQuery: SessionCatalogQuery = {
       routeKind: 'qualified',
       workspaceCwd: '/work',
       options: {
         pageSize: 100,
         archiveState: 'active',
+        sortBy: 'recencyAt',
         view: 'organized',
-        group: 'pinned',
+        group: 'all',
       },
     };
-    let unsubscribe!: () => void;
-    act(() => {
-      unsubscribe = store.subscribe(pinnedQuery, () => undefined, {
-        autoLoad: true,
+    const unsubscribeActive = store.subscribe(activeQuery, () => undefined, {
+      autoLoad: true,
+    });
+
+    let groupCwds: string[] = [];
+    function Probe() {
+      useWorkspaceSessionLiveState(client, {
+        enabled: true,
+        workspaceCwds: ['/work'],
+        groupWorkspaceCwds: groupCwds,
       });
+      return null;
+    }
+
+    // Initial load with no group coverage: sessions fresh, groups never fetched.
+    await act(async () => {
+      root.render(<Probe />);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
+    });
+    expect(listGroups).toHaveBeenCalledTimes(0);
+
+    // Next poll enters reconcile; hold its staged page.
+    getLiveState.mockImplementation(async () => snapshot(2));
+    let resolveStaged!: (page: DaemonSessionListPage) => void;
+    listSessions.mockImplementationOnce(
+      () =>
+        new Promise<DaemonSessionListPage>((resolve) => {
+          resolveStaged = resolve;
+        }),
+    );
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(60_000);
+    });
+
+    // Group coverage expands while the poll is in flight: the growth refresh
+    // is recorded and its wake refused. Session pages are fresh, so only the
+    // group-coverage arm of the predicate can keep this from being moot.
+    groupCwds = ['/work'];
+    await act(async () => {
+      root.render(<Probe />);
+      for (let i = 0; i < 10; i += 1) await Promise.resolve();
     });
     await act(async () => {
       resolveStaged({ sessions: [] });
       for (let i = 0; i < 10; i += 1) await Promise.resolve();
     });
-    // Once the late page lands, finishPoll consumes its leftover request
-    // instead of carrying a full refresh into the next revision.
-    expect(store.hasWorkspaceLiveStateRefreshRequest('/work')).toBe(false);
-    expect(store.workspaceNeedsCatalogRefresh('/work')).toBe(false);
 
-    getLiveState.mockImplementation(async () => snapshot(3));
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(60_000);
-    });
-    expect(store.hasWorkspaceLiveStateRefreshRequest('/work')).toBe(false);
-    unsubscribe();
+    // The newly covered workspace's groups must actually be fetched.
+    expect(listGroups.mock.calls.length).toBeGreaterThanOrEqual(1);
     unsubscribeActive();
   });
 });

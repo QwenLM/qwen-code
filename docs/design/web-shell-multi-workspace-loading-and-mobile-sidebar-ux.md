@@ -139,7 +139,8 @@ Furthermore:
      `pinnedSessions` alongside primary `sessions`.
    - Coverage is decided **per workspace**, not for the whole list: a workspace
      present in `liveStateWorkspaceCwdSet` skips `group: 'pinned'` unless its own
-     loaded active page reports `nextCursor !== undefined || truncated === true`.
+     loaded active page reports `nextCursor !== undefined || truncated === true`,
+     and only then enables the fallback on demand (with `autoLoad: true`).
      A workspace live-state cannot cover keeps its own pinned page.
    - The owning cwd is read off the active **query**, never off a parallel
      workspace array, so a filtered pinned subset can never be attributed to a

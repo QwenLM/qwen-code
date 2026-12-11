@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import {
   ArrowLeftIcon,
@@ -73,6 +73,22 @@ export function SessionSortSheet({
       setPage('root');
     }
   };
+
+  const prevPageRef = useRef(page);
+  useEffect(() => {
+    const previous = prevPageRef.current;
+    prevPageRef.current = page;
+    if (!open || previous === page) return;
+    // Drilling into the workspace sub-page unmounts the focused trigger; move
+    // focus into the new page so keyboard/AT users don't drop to document.body.
+    const scroll = contentRef.current?.querySelector<HTMLElement>(
+      '[data-web-shell-session-sort-sheet-scroll]',
+    );
+    const target = scroll?.querySelector<HTMLElement>(
+      'button, [href], [tabindex]:not([tabindex="-1"])',
+    );
+    (target ?? contentRef.current)?.focus({ preventScroll: true });
+  }, [page, open]);
 
   return (
     <>

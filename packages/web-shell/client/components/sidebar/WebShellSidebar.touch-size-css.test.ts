@@ -22,21 +22,18 @@ describe('WebShellSidebar shared touch-size scope', () => {
     const declarations = block![1]!;
     expect(declarations).toContain('--sidebar-touch-target: 40px;');
     expect(declarations).toContain('--sidebar-touch-target-lg: 44px;');
-    for (const property of [
-      'position',
-      'display',
-      'width',
-      'height',
-      'min-width',
-      'min-height',
-      'max-width',
-      'overflow',
-      'overflow-x',
-      'overflow-y',
-    ]) {
-      expect(declarations).not.toMatch(
-        new RegExp(`(^|\\n)\\s*${property}\\s*:`),
-      );
+    // The block must carry ONLY custom properties. Enumerating a fixed list of
+    // layout properties would let any other concrete declaration (padding,
+    // flex, …) leak the sidebar box onto the portal root, so assert the shape
+    // of every declaration instead.
+    const properties = declarations
+      .split(';')
+      .map((declaration) => declaration.trim())
+      .filter(Boolean)
+      .map((declaration) => declaration.split(':')[0]!.trim());
+    expect(properties.length).toBeGreaterThan(0);
+    for (const property of properties) {
+      expect(property.startsWith('--')).toBe(true);
     }
   });
 
@@ -44,5 +41,23 @@ describe('WebShellSidebar shared touch-size scope', () => {
     const layout = css.match(/\n\.sidebar\s*\{([^}]*)\}/);
     expect(layout).not.toBeNull();
     expect(layout![1]).toContain('position: relative;');
+  });
+});
+
+describe('SessionDetails sheet enlarged touch sizes', () => {
+  it('declares the enlarged sheet row link and action button heights', () => {
+    const linkRule = css.match(
+      /\.sessionDetailsSheet\s+\.sessionDetailsRow\s+a\s*\{([^}]*)\}/,
+    );
+    expect(linkRule).not.toBeNull();
+    expect(linkRule![1]).toContain('min-height: 44px;');
+
+    const buttonRule = css.match(
+      /\.sessionDetailsSheet\s+\.sessionDetailsRowActions\s+button\s*\{([^}]*)\}/,
+    );
+    expect(buttonRule).not.toBeNull();
+    expect(buttonRule![1]).toContain(
+      'min-height: var(--sidebar-touch-target-lg, 44px);',
+    );
   });
 });

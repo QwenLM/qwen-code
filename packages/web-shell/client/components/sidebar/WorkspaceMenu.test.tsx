@@ -264,6 +264,36 @@ describe('WorkspaceMenu', () => {
     expect(onOpenChange).toHaveBeenLastCalledWith(false);
   });
 
+  it('signals close when the renderer swaps to touch while open', async () => {
+    const onOpenChange = vi.fn();
+    const actions = { copyPath: vi.fn() };
+    await render(
+      <WorkspaceMenu
+        workspace={workspace}
+        actions={actions}
+        onOpenChange={onOpenChange}
+      />,
+    );
+    await open();
+    expect(onOpenChange).toHaveBeenLastCalledWith(true);
+    // The dropdown unmounts but WorkspaceMenu stays mounted, so the
+    // empty-deps unmount cleanup never runs; the swap itself must emit the
+    // close signal or the sidebar's menu-open state latches true.
+    await act(async () => {
+      root.render(
+        <I18nProvider language="en">
+          <WorkspaceMenu
+            workspace={workspace}
+            actions={actions}
+            onOpenChange={onOpenChange}
+            touchFriendly
+          />
+        </I18nProvider>,
+      );
+    });
+    expect(onOpenChange).toHaveBeenLastCalledWith(false);
+  });
+
   it('renders the management section as one flat group', async () => {
     await render(
       <WorkspaceMenu
