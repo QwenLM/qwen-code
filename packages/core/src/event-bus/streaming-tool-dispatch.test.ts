@@ -1923,6 +1923,90 @@ describe('streaming tool dispatch on the event-bus kernel', () => {
     expect(ran).toEqual([fileA, fileB]);
   });
 
+  it.each(['build', 'permission'] as const)(
+    'closes the leading prefix when tool.%s throws so a trailing authoritative read does not jump ahead',
+    async (failure) => {
+      const { dir, fileA, fileB } = makeWorkspace();
+      let streamFinished = false;
+      let startedBeforeStreamEnd = 0;
+      const ran: string[] = [];
+
+      const readTool = new DelayedReadTool(
+        { getFileReadCache: () => new FileReadCache() } as unknown as Config,
+        {
+          onExecute: async ({ file_path }) => {
+            ran.push(file_path);
+            if (!streamFinished) startedBeforeStreamEnd++;
+            return {
+              llmContent: `body:${file_path}`,
+              returnDisplay: file_path,
+            };
+          },
+        },
+      );
+      if (failure === 'build') {
+        vi.spyOn(readTool, 'build').mockImplementationOnce(() => {
+          throw new Error('build exploded');
+        });
+      } else {
+        const realBuild = readTool.build.bind(readTool);
+        vi.spyOn(readTool, 'build').mockImplementationOnce((params) => {
+          const invocation = realBuild(params);
+          vi.spyOn(invocation, 'getDefaultPermission').mockRejectedValue(
+            new Error('permission flow exploded'),
+          );
+          return invocation;
+        });
+      }
+      const config = makeTestConfig({
+        cwd: dir,
+        tools: new Map([[ToolNames.READ_FILE, readTool as never]]),
+        streamingEnabled: true,
+      });
+
+      const result = await runAgentLoop({
+        client: makeScriptedClient([
+          async function* () {
+            yield {
+              type: LlmEventType.ToolCallRequest,
+              value: makeRequest(
+                'throw-1',
+                ToolNames.READ_FILE,
+                { file_path: fileA },
+                { streamingReady: true },
+              ),
+            };
+            yield {
+              type: LlmEventType.ToolCallRequest,
+              value: makeRequest(
+                'auth-2',
+                ToolNames.READ_FILE,
+                { file_path: fileB },
+                { streamingReady: true },
+              ),
+            };
+            await new Promise((r) => setTimeout(r, 30));
+            streamFinished = true;
+            return undefined;
+          },
+          emptyStream,
+        ]),
+        config,
+        signal: new AbortController().signal,
+        first: {
+          parts: [{ text: 'throwing barrier' }],
+          promptId: 'p1',
+          options: { type: SendMessageType.UserQuery },
+        },
+        useEventBus: true,
+      });
+
+      expect(result.reason).toBe('completed');
+      expect(startedBeforeStreamEnd).toBe(0);
+      expect(ran).toEqual([fileA, fileB]);
+    },
+  );
+
   it('does not clobber a newer non-staged recordRead on the same inode when an in-flight early read settles later', async () => {
     const { dir, fileA } = makeWorkspace();
     const fileReadCache = new FileReadCache();

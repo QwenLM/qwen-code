@@ -781,6 +781,31 @@ describe('FileReadCache', () => {
       expect(cache.evictNotAccessedSince(0.0000001)).toBe(0);
       expect(cache.size()).toBe(1);
     });
+
+    it('a no-op tick advances no mutation generation and keeps an in-flight stage valid', () => {
+      const localCache = new FileReadCache();
+      localCache.recordRead('/x/recent.ts', makeStats({ ino: 1 }), {
+        full: true,
+        cacheable: true,
+      });
+      const stage = new FileReadCacheStage(localCache);
+      const stagedStats = makeStats({ ino: 2 });
+      runWithStagedFileReadCache(stage, () => {
+        localCache.recordRead('/x/staged.ts', stagedStats, {
+          full: true,
+          cacheable: true,
+        });
+      });
+
+      const generationBefore = localCache.getMutationGeneration();
+      // The pressure monitor evicts on a timer and most ticks evict nothing;
+      // such a tick must not discard a speculative read still in flight.
+      expect(localCache.evictNotAccessedSince(30)).toBe(0);
+      expect(localCache.getMutationGeneration()).toBe(generationBefore);
+      expect(stage.isValid()).toBe(true);
+      expect(stage.commit()).toBe(true);
+      expect(localCache.check(stagedStats).state).toBe('fresh');
+    });
   });
 
   describe('FileReadCacheStage (speculative read isolation)', () => {
