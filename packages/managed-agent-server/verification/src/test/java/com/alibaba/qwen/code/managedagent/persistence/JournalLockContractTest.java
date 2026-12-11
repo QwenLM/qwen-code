@@ -146,6 +146,8 @@ class JournalLockContractTest {
         assertThat(statements).filteredOn(sql -> sql.matches(".*\\b(from|into|update) ma_session .*")).hasSize(1);
         assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session_head ")).hasSize(1);
         assertThat(statements).filteredOn(sql -> sql.contains("unix_timestamp") && !sql.contains("ma_operation")).isEmpty();
+        assertThat(statements).filteredOn(sql -> sql.contains("lifecycle_protocol_version = 2")).singleElement()
+                .satisfies(sql -> assertThat(sql).contains(" from ma_session_head ").endsWith(" for update"));
     }
 
     @Test
