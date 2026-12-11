@@ -99,7 +99,7 @@ hosted-harness 挂载器位于 `hosted-harness-mount.ts`。`runQwenServe` 只在
 
 ## 约束
 
-- 必须守住 `scripts/tests/ts-file-size-ratchet.test.js` 的上限。在原始测量基线（`f6db90d2ba0`）上，`run-qwen-serve.ts` 为 12,329 行（上限 12,343），`server.ts` 为 4,986 行（上限 5,001）。合并 `origin/main` 中的第一批-A 后，上限分别为 `run-qwen-serve.ts` 11,878、`server.ts` 5,001 与 `acp-http/dispatch.ts` 6,755；本分支将三者均保持在上限以内（`run-qwen-serve.ts` 11,784 行、`server.ts` 5,000 行、`acp-http/dispatch.ts` 6,753 行）。
+- 必须守住 `scripts/tests/ts-file-size-ratchet.test.js` 的上限。在原始测量基线（`f6db90d2ba0`）上，`run-qwen-serve.ts` 为 12,329 行（上限 12,343），`server.ts` 为 4,986 行（上限 5,001）。合并 `origin/main` 中的第一批-A 与第一批-B 后，上限分别为 `run-qwen-serve.ts` 11,878、`server.ts` 5,001 与 `acp-http/dispatch.ts` 6,755；本分支将三者均保持在上限以内（`run-qwen-serve.ts` 11,746 行、`server.ts` 5,000 行、`acp-http/dispatch.ts` 6,753 行）。
 - `process-env-guard` 仍然通过：没有向受守卫模块新增直接的 `process.env` 读取。
 
 ## 风险
@@ -136,7 +136,7 @@ hosted-harness 挂载器位于 `hosted-harness-mount.ts`。`runQwenServe` 只在
 | `core-runtime`   | 10,906.9 KB / 206 文件 | 353.9 KB / 28 文件     | 字节 −96.8%，−178 文件 |
 | `server`         | 21,526.9 KB / 421 文件 | 10,977.0 KB / 380 文件 | 字节 −49.0%，−41 文件  |
 
-合并更晚的上游改动（含第一批-A `#19893` 与 `#19933`）后，**没有**重建基线臂，因此上面的百分比仍钉在 `f6db90d2ba0`，而不是按更新的 base 重述。在把 `HOSTED_TURN_RECEIVED_HEADER` 迁入 `hosted-harness-contract.ts` 并在 `acp-http/dispatch.ts` 中延迟导入 `setup-github` / `workspace-voice` 后，仅对当前 head 重测得到：`run-qwen-serve` 1,916.8 KB / 111 文件、`core-runtime` 356.6 KB / 28 文件、`server` 10,957.8 KB / 378 文件——保持同等瘦身形态且零违禁依赖（不含 `undici`、`setup-github` 或 `workspace-voice`）。
+合并更晚的上游改动（含第一批-A `#19893`、第一批-B `#19895` 与 `#19933`）后，**没有**重建基线臂，因此上面的百分比仍钉在 `f6db90d2ba0`，而不是按更新的 base 重述。在把 `HOSTED_TURN_RECEIVED_HEADER` 迁入 `hosted-harness-contract.ts`、把 `channel-startup.ts` 迁至 `@qwen-code/channel-base/sanitize` 并在 `acp-http/dispatch.ts` 中延迟导入 `setup-github` / `workspace-voice` 后，仅对当前 head 重测得到：`run-qwen-serve` 1,925.9 KB / 111 文件、`core-runtime` 356.6 KB / 28 文件、`server` 10,960.0 KB / 378 文件——保持同等瘦身形态且零违禁依赖（不含 `undici`、`ChannelBase`、`setup-github` 或 `workspace-voice`）。
 
 worktree 恢复与语音协调器这两处预监听推迟，对本 PR 所测的闭包是有效的：两个模块都已从 `run-qwen-serve` 静态闭包中消失。它们仍存在于监听后的 `server` 闭包中，因此不会缩小后者。
 

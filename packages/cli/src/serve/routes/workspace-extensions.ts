@@ -64,9 +64,10 @@ import {
   sendGenerationClosedError,
   sendUntrustedWorkspaceResponse,
 } from '../workspace-route-runtime.js';
-import type {
-  WorkspaceRegistry,
-  WorkspaceRuntime,
+import {
+  WorkspaceGenerationClosedError,
+  type WorkspaceRegistry,
+  type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import type { ConversationRuntimeActivityGate } from '../conversations/conversation-runtime-activity.js';
 import type { DaemonWorkspaceService } from '../workspace-service/index.js';
@@ -2014,6 +2015,7 @@ export function registerWorkspaceExtensionRoutes(
       sessionIds?: readonly string[];
       deadlineMs?: number;
       assertGenerationOpen?: () => void;
+      targetRuntime?: WorkspaceRuntime;
     } = {},
   ): void => {
     if (
@@ -2303,16 +2305,64 @@ export function registerWorkspaceExtensionRoutes(
       return;
     }
     const activationRecord = activation as Record<string, unknown>;
+    const versioned = activationRecord['versioned'];
+    const declarationOwnedParam = activationRecord['declarationOwned'];
+    if (versioned !== undefined && typeof versioned !== 'boolean') {
+      res
+        .status(400)
+        .json({ error: '`activation.versioned` must be a boolean' });
+      return;
+    }
+    if (
+      declarationOwnedParam !== undefined &&
+      typeof declarationOwnedParam !== 'boolean'
+    ) {
+      res
+        .status(400)
+        .json({ error: '`activation.declarationOwned` must be a boolean' });
+      return;
+    }
+    if (
+      versioned === true &&
+      declarationOwnedParam !== false &&
+      gitCredential !== undefined
+    ) {
+      res.status(400).json({
+        error:
+          '`activation.declarationOwned` is not supported for credentialed Git install sources',
+      });
+      return;
+    }
     let initialActivation:
       | { scope: 'user' }
-      | { scope: 'workspace'; workspacePath: string };
+      | {
+          scope: 'workspace';
+          workspacePath: string;
+          versioned?: true;
+          declarationOwned?: boolean;
+        };
+    let targetRuntime: WorkspaceRuntime | undefined;
     if (activationRecord['scope'] === 'user') {
+      if (versioned !== undefined || declarationOwnedParam !== undefined) {
+        res.status(400).json({
+          error:
+            '`activation.versioned` and `declarationOwned` require workspace scope',
+        });
+        return;
+      }
       initialActivation = { scope: 'user' };
     } else if (
       activationRecord['scope'] === 'workspace' &&
       typeof activationRecord['workspaceId'] === 'string' &&
       workspaceRegistry
     ) {
+      if (versioned !== true && declarationOwnedParam !== undefined) {
+        res.status(400).json({
+          error:
+            '`activation.declarationOwned` requires `activation.versioned: true`',
+        });
+        return;
+      }
       const runtime = workspaceRegistry.getByWorkspaceId(
         activationRecord['workspaceId'],
       );
@@ -2324,16 +2374,35 @@ export function registerWorkspaceExtensionRoutes(
         return;
       }
       if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
-      initialActivation = {
-        scope: 'workspace',
-        workspacePath: runtime.workspaceCwd,
-      };
+      if (versioned === true && runtime.routeFileSystemFactory.sshWorkspace) {
+        res.status(501).json({
+          code: 'ssh_workspace_operation_unsupported',
+          error: 'Versioned extension installs do not support SSH workspaces.',
+        });
+        return;
+      }
+      targetRuntime = runtime;
+      initialActivation =
+        versioned === true
+          ? {
+              scope: 'workspace',
+              workspacePath: runtime.workspaceCwd,
+              versioned: true,
+              declarationOwned: declarationOwnedParam !== false,
+            }
+          : {
+              scope: 'workspace',
+              workspacePath: runtime.workspaceCwd,
+            };
     } else {
       res.status(400).json({ error: 'Invalid initial activation' });
       return;
     }
+    const versionedRuntime = versioned === true ? targetRuntime : undefined;
+    const installWorkspaceCwd =
+      versionedRuntime?.workspaceCwd ?? boundWorkspace;
     const manager = primaryController.createExtensionManager(
-      boundWorkspace,
+      installWorkspaceCwd,
       true,
     );
     sendOperation(
@@ -2385,7 +2454,7 @@ export function registerWorkspaceExtensionRoutes(
                 : {}),
             },
             requestConsent: () => Promise.resolve(),
-            cwd: boundWorkspace,
+            cwd: installWorkspaceCwd,
             initialActivation,
             signal,
             ...(gitCredential ? { gitCredential } : {}),
@@ -2404,8 +2473,15 @@ export function registerWorkspaceExtensionRoutes(
             ...(gitCredential?.persistence === 'one_time'
               ? {}
               : { source: sourceValue }),
+            extensionId: committed.identity.id,
             name: committed.identity.name,
             version: committed.version,
+            ...(committed.versionKey
+              ? { versionKey: committed.versionKey }
+              : {}),
+            ...(committed.versionSlot
+              ? { versionSlot: committed.versionSlot }
+              : {}),
             ...(gitCredential
               ? {
                   credentialPersistence: gitCredential.persistence,
@@ -2421,8 +2497,27 @@ export function registerWorkspaceExtensionRoutes(
       },
       {
         deadlineMs: EXTENSION_PREPARE_DEADLINE_MS,
+        ...(versionedRuntime
+          ? {
+              targetRuntime: versionedRuntime,
+              assertGenerationOpen: () => {
+                if (
+                  workspaceRegistry?.getByWorkspaceId(
+                    versionedRuntime.workspaceId,
+                  ) !== versionedRuntime
+                ) {
+                  throw new WorkspaceGenerationClosedError();
+                }
+                versionedRuntime.generationGuard?.assertOpen();
+              },
+            }
+          : {}),
         ...(workspaceRegistry
-          ? { refreshRuntimes: () => workspaceRegistry.listAll() }
+          ? {
+              refreshRuntimes: versionedRuntime
+                ? [versionedRuntime]
+                : () => workspaceRegistry.listAll(),
+            }
           : {}),
       },
     );

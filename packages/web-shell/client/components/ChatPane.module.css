@@ -77,10 +77,57 @@
   white-space: nowrap;
 }
 
+/* Per-pane live status indicator dot before the title: error > approval > running. */
+.paneStatusDot {
+  width: 7px;
+  height: 7px;
+  flex: 0 0 7px;
+  border-radius: 999px;
+  background: currentColor;
+}
+
+.paneStatusRunning {
+  color: var(--success-color, #48bb78);
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 16%, transparent);
+  animation: paneStatusPulse 1.6s ease-in-out infinite;
+}
+
+.paneStatusApproval {
+  color: var(--warning-color, #ecc94b);
+  box-shadow: 0 0 0 3px color-mix(in srgb, currentColor 18%, transparent);
+  animation: paneStatusPulse 1.6s ease-in-out infinite;
+}
+
+.paneStatusError {
+  color: var(--error-color, #fc8181);
+  box-shadow: 0 0 0 2px color-mix(in srgb, currentColor 18%, transparent);
+}
+
+@keyframes paneStatusPulse {
+  0%,
+  100% {
+    opacity: 1;
+  }
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .paneStatusRunning,
+  .paneStatusApproval {
+    animation: none;
+  }
+}
+
 /* Per-pane connection-loss indicator: each pane has its own daemon connection,
    so a drop on one shouldn't silently leave stale messages with no signal. */
 .connectionError {
   flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   padding: 6px 10px;
   background: var(--warning-bg);
   border-bottom: 1px solid var(--warning-border);
@@ -89,9 +136,33 @@
 }
 .connectionErrorText {
   display: block;
+  flex: 1 1 auto;
+  min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+.connectionRetryButton {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border: 1px solid var(--warning-border);
+  border-radius: 6px;
+  background: transparent;
+  color: inherit;
+  font-size: 11px;
+  font-weight: 600;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.connectionRetryButton:hover:not(:disabled) {
+  background: color-mix(in srgb, currentColor 12%, transparent);
+}
+.connectionRetryButton:disabled {
+  opacity: 0.6;
+  cursor: default;
 }
 
 .title {
@@ -112,6 +183,51 @@
   align-items: center;
   gap: 4px;
   min-width: 0;
+}
+
+.headerMetaInline {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+  flex: 0 0 auto;
+}
+
+.headerMetaHidden {
+  position: absolute;
+  visibility: hidden;
+  pointer-events: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  white-space: nowrap;
+}
+
+.headerMetaChip {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  max-width: 112px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--foreground) 6%, transparent);
+  color: var(--muted-foreground);
+  font-size: 11px;
+  line-height: 1.4;
+  white-space: nowrap;
+}
+
+.headerMetaChip svg {
+  width: 11px;
+  height: 11px;
+  flex: 0 0 auto;
+}
+
+.headerMetaText {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .headerActionsInline {
