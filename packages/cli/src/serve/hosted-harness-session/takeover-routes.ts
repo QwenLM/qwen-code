@@ -470,7 +470,11 @@ export function registerHostedTakeoverRoutes({
                 },
                 ...identity,
               });
-            const deltas = new HostedTextDeltaStream(session.managed, promptId);
+            const deltas = new HostedTextDeltaStream(
+              session.managed,
+              promptId,
+              () => session.eventIngests?.get(promptId)?.wake(),
+            );
             const commit = async (
               type: 'assistant' | 'tool_result',
               parts: Part[],
@@ -945,6 +949,7 @@ export function registerHostedTakeoverRoutes({
               }
             }
             await session.managed.sink.write(turnResultRecord(state));
+            session.eventIngests?.get(promptId)?.wake();
             if (state === 'cancelled') interactionStatus = 'cancelled';
             else if (state === 'error') interactionStatus = 'error';
             // A Turn that never resumes never reconciles its pending file
@@ -1053,6 +1058,7 @@ export function registerHostedTakeoverRoutes({
             interactionStatus = 'error';
             try {
               await session.managed.sink.write(turnResultRecord('error'));
+              session.eventIngests?.get(promptId)?.wake();
               // The direct settle above retired the pending file-history marker
               // after its terminal record; the compensating path settles the
               // same deadline, so it retires the marker the same way.
@@ -1450,6 +1456,7 @@ export function registerHostedTakeoverRoutes({
             },
           }),
         );
+        session.eventIngests?.get(promptId)?.wake();
         // The recovered Turn settled, so /prompt stops refusing the Session.
         // The refusal stays armed on the retryable failure path, where the
         // coordinator's retry re-drives the same Turn.
@@ -1566,6 +1573,7 @@ export function registerHostedTakeoverRoutes({
                   },
                 }),
               );
+              session.eventIngests?.get(promptId)?.wake();
               landed = true;
             } catch (writeCause) {
               writeStderrLineSafe(
