@@ -2449,6 +2449,7 @@ describe('Session', () => {
               hookEventName: 'PostToolUse',
               toolName: 'read_file',
               toolCallId: 'call-1',
+              promptId: 'test-session-id########1',
               artifacts: [
                 {
                   title: 'Success report',
