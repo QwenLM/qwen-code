@@ -296,6 +296,7 @@ interface ServeArgs {
   'managed-web-config'?: string;
   'hosted-harness-capability-digest'?: string;
   token?: string;
+  'openai-logging-dir'?: string | string[];
   'max-sessions'?: number;
   'max-total-sessions'?: number;
   'load-admission': boolean;
@@ -1281,6 +1282,11 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
     const openWithAuth = argv['open-with-auth'];
     const open = argv.open || openWithAuth;
 
+    const rawOpenAILoggingDir = argv['openai-logging-dir'];
+    const lastOpenAILoggingDir = Array.isArray(rawOpenAILoggingDir)
+      ? rawOpenAILoggingDir.at(-1)
+      : rawOpenAILoggingDir;
+
     // Lazy-load the slim serve runner so the yargs fallback path does not pull
     // the public serve barrel, which also exports REST/ACP runtime modules.
     const { runQwenServe } = await import('../serve/run-qwen-serve.js');
@@ -1291,9 +1297,9 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         profile: argv.profile,
         token: argv.token,
         openaiLoggingDir:
-          typeof argv['openai-logging-dir'] === 'string' &&
-          argv['openai-logging-dir'].length > 0
-            ? argv['openai-logging-dir']
+          typeof lastOpenAILoggingDir === 'string' &&
+          lastOpenAILoggingDir.length > 0
+            ? lastOpenAILoggingDir
             : undefined,
         mode: 'http-bridge',
         maxSessions: argv['max-sessions'],

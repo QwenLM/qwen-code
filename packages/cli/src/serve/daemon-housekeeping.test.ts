@@ -38,6 +38,10 @@ import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from './workspace-registry.js';
+import yargs from 'yargs';
+import { serveCommand } from '../commands/serve.js';
+import { parseServeFastPathArgs } from './fast-path.js';
+import * as runQwenServeModule from './run-qwen-serve.js';
 import {
   attachServeDaemonHousekeeping,
   runDaemonHousekeepingPass,
@@ -853,12 +857,23 @@ describe('daemon-housekeeping', () => {
     );
   });
 
-  it('protects live internal runtime sessions even when the ordinary workspace list hides them', async () => {
+  it('protects live internal and transitioning draining runtime sessions even when ordinary lists hide them', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
     const timerSpy = vi.spyOn(globalThis, 'setTimeout');
     const internalHistory = path.join(fakeQwenDir, 'file-history', UUID_LIVE);
-    seedDirWithAge(internalHistory, 45 * MS_PER_DAY, 'snapshot');
-    const workspace = (id: string, cwd: string, primary: boolean) =>
+    const drainingId = '44444444-4444-4444-8444-444444444444';
+    const drainingHistory = path.join(fakeQwenDir, 'file-history', drainingId);
+    const staleHistory = path.join(fakeQwenDir, 'file-history', UUID_STALE);
+    seedDirWithAge(internalHistory, 45 * MS_PER_DAY, 'internal-live');
+    seedDirWithAge(drainingHistory, 45 * MS_PER_DAY, 'draining-live');
+    seedDirWithAge(staleHistory, 45 * MS_PER_DAY, 'stale-unowned');
+    const workspace = (
+      id: string,
+      cwd: string,
+      primary: boolean,
+      sessionIds: string[],
+      provenance?: 'live-conversation',
+    ) =>
       ({
         workspaceId: id,
         workspaceCwd: cwd,
@@ -867,14 +882,32 @@ describe('daemon-housekeeping', () => {
         primary,
         bridge: {
           getDaemonStatusSnapshot: () => ({
-            sessions: [{ sessionId: UUID_LIVE }],
+            sessions: sessionIds.map((sessionId) => ({ sessionId })),
           }),
         },
-        ...(primary ? {} : { provenance: 'live-conversation' }),
+        ...(provenance ? { provenance } : {}),
       }) as unknown as WorkspaceRuntime;
+    const wsC = fs.realpathSync(
+      fs.mkdtempSync(path.join(tempRoot, 'draining-ws-')),
+    );
     const registry = createWorkspaceRegistry([
-      workspace('ordinary', wsA, true),
-      workspace('live-conversation', wsB, false),
+      workspace('ordinary', wsA, true, []),
+      workspace(
+        'live-conversation',
+        wsB,
+        false,
+        [UUID_LIVE],
+        'live-conversation',
+      ),
+      workspace('draining', wsC, false, [drainingId]),
+    ]);
+    const drainingEntry = registry.getEntryByWorkspaceId('draining');
+    expect(drainingEntry).toBeDefined();
+    expect(registry.beginReplacement(drainingEntry!, 'rev-2')).toBe(true);
+    expect(registry.list().map((r) => r.workspaceId)).toEqual(['ordinary']);
+    expect(registry.listAll().map((r) => r.workspaceId)).toEqual([
+      'ordinary',
+      'live-conversation',
     ]);
     const lifecycle = new ServeAppLifecycleController();
     lifecycle.bindListenerless({ drainHost: async () => undefined });
@@ -888,6 +921,8 @@ describe('daemon-housekeeping', () => {
       fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER)),
     );
     expect(fs.existsSync(internalHistory)).toBe(true);
+    expect(fs.existsSync(drainingHistory)).toBe(true);
+    expect(fs.existsSync(staleHistory)).toBe(false);
     await lifecycle.close();
   });
 
@@ -1326,4 +1361,59 @@ describe('daemon-housekeeping', () => {
 
     await controller.stop();
   });
+
+  it.each([
+    [
+      'last non-empty value wins',
+      [
+        '--openai-logging-dir',
+        '/tmp/first',
+        '--openai-logging-dir',
+        '/tmp/second',
+      ],
+      '/tmp/second',
+    ],
+    [
+      'trailing empty string clears prior value',
+      ['--openai-logging-dir', '/tmp/first', '--openai-logging-dir', ''],
+      undefined,
+    ],
+  ])(
+    'matches fast-path and yargs fallback for repeated --openai-logging-dir (%s)',
+    async (_label, flags, expected) => {
+      const fastPath = parseServeFastPathArgs(['serve', ...flags]);
+      expect(fastPath.kind).toBe('serve');
+      if (fastPath.kind === 'serve') {
+        expect(fastPath.options.openaiLoggingDir).toBe(expected);
+      }
+
+      const parser = (
+        serveCommand.builder as (
+          a: ReturnType<typeof yargs>,
+        ) => ReturnType<typeof yargs>
+      )(yargs([]).exitProcess(false).fail(false));
+      const parsed = parser.parseSync(flags);
+      let capturedDir: string | undefined = 'unset';
+      const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => {
+        throw new Error('process.exit');
+      }) as never);
+      const runSpy = vi
+        .spyOn(runQwenServeModule, 'runQwenServe')
+        .mockImplementation(async (opts) => {
+          capturedDir = opts.openaiLoggingDir;
+          throw new Error('stop-after-capture');
+        });
+      try {
+        await expect(
+          serveCommand.handler(
+            parsed as unknown as Parameters<typeof serveCommand.handler>[0],
+          ),
+        ).rejects.toThrow(/process\.exit|stop-after-capture/);
+        expect(capturedDir).toBe(expected);
+      } finally {
+        runSpy.mockRestore();
+        exitSpy.mockRestore();
+      }
+    },
+  );
 });

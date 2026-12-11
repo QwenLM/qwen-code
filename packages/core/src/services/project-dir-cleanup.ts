@@ -396,7 +396,7 @@ export async function cleanupEmptyProjectDirs(
     dirHandle = await fs.opendir(resolvedProjectsDir);
   } catch (error) {
     if (getErrnoCode(error) === 'ENOENT') {
-      result.completed = true;
+      if (!options.signal?.aborted) result.completed = true;
       return result;
     }
     debugLogger.debug(`Cannot open projectsDir ${resolvedProjectsDir}:`, error);

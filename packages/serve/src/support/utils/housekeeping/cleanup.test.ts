@@ -763,7 +763,7 @@ describe('cleanupOldOpenAILogs confinedToDir symlink TOCTOU guards', () => {
     expect(fs.existsSync(inWorkspaceLog)).toBe(false);
   });
 
-  it('refuses unlink when a file entry is swapped to a symlink after opendir', async () => {
+  it('refuses unlink when a file entry is swapped to a symlink after dir.read and before lstat', async () => {
     const logDir = path.join(workspace, 'logs', 'openai');
     fs.mkdirSync(logDir, { recursive: true });
     const entryPath = path.join(logDir, staleName);
@@ -771,15 +771,21 @@ describe('cleanupOldOpenAILogs confinedToDir symlink TOCTOU guards', () => {
     const outsideTarget = path.join(outside, 'victim.json');
     fs.writeFileSync(outsideTarget, 'outside-victim');
 
-    const realOpendir = fsPromises.opendir;
-    vi.spyOn(fsPromises, 'opendir').mockImplementationOnce(
-      async (dirPath, options) => {
-        const dir = await realOpendir(dirPath, options);
+    const realRealpath = fsPromises.realpath;
+    let realpathCalls = 0;
+    vi.spyOn(fsPromises, 'realpath').mockImplementation(async (p, options) => {
+      realpathCalls++;
+      const resolved = await realRealpath(p, options);
+      // 1: confinedToDir, 2: logDir before opendir, 3: verifyConfinedDirUnchanged
+      // strictly after dir.read() returned the regular-file Dirent and before lstat.
+      if (realpathCalls === 3) {
         fs.unlinkSync(entryPath);
         fs.symlinkSync(outsideTarget, entryPath);
-        return dir;
-      },
-    );
+      }
+      return resolved;
+    });
+    const lstatSpy = vi.spyOn(fsPromises, 'lstat');
+    const unlinkSpy = vi.spyOn(fsPromises, 'unlink');
 
     const r = await cleanupOldOpenAILogs({
       logDir,
@@ -787,6 +793,8 @@ describe('cleanupOldOpenAILogs confinedToDir symlink TOCTOU guards', () => {
       confinedToDir: workspace,
     });
 
+    expect(lstatSpy).toHaveBeenCalledWith(entryPath);
+    expect(unlinkSpy).not.toHaveBeenCalled();
     expect(r.removed).toBe(0);
     expect(fs.lstatSync(entryPath).isSymbolicLink()).toBe(true);
     expect(fs.readFileSync(outsideTarget, 'utf8')).toBe('outside-victim');
