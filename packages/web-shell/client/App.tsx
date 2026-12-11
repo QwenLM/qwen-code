@@ -42,12 +42,23 @@ import {
   type WebShellMessageNavigationResult,
 } from './hooks/useMessageNavigation';
 import { ConversationSearch } from './components/ConversationSearch';
-import { useWebShellNavigation } from './navigation';
+import {
+  useWebShellNavigation,
+  type WebShellSettingsRouteOptions,
+} from './navigation';
 import {
   isCoarsePointerDevice,
   useIsTouchComposer,
 } from './hooks/useIsTouchComposer';
 import { isWebShellPage, type WebShellPage } from './utils/navigationUrl';
+import {
+  buildSettingsModelManagementProps,
+  dispatchSettingsSubDialog,
+  reconcileNonUrlPanelNavigation,
+  resolveSettingsCrossLinkGates,
+  useSettingsPanelNavigation,
+} from './hooks/use-settings-panel-navigation';
+import { SettingsWorkspaceSelector } from './components/messages/SettingsWorkspaceSelector';
 import { getSourceEntries } from './components/sources/sourceEntries';
 import { openSourceEntry } from './components/panels/SourcesSection';
 import {
@@ -236,11 +247,15 @@ import {
   SESSION_CATALOG_TRAILING_REFRESH_MS,
   type SessionCatalogQuery,
 } from './session-catalog/session-catalog-store';
+import type { ContextUsageControls } from './hooks/useContextUsageControls';
 import {
-  useContextUsageControls,
-  type ContextUsageControls,
-  type RegisterContextUsageControls,
-} from './hooks/useContextUsageControls';
+  filterBackendToolbarActions,
+  formatDeliveryUncertainToast,
+  getContextUsageAvailability,
+  isBackendSlashCommandBlocked,
+  runBackendCompressSlashCommand,
+  useAppContextUsageRegistry,
+} from './hooks/useBackendContextUsageSync';
 import { useAppWorkspaceLiveState } from './session-catalog/use-app-workspace-live-state';
 import { isAbsolutePath } from './components/sidebar/WorkspaceSection';
 import { useLiveVoiceSetup } from './live/useLiveVoiceSetup';
@@ -332,13 +347,6 @@ import type {
 } from './components/managed/managed-agent-provider';
 import type { WorkspaceSelectorOption } from './components/WorkspaceSelector';
 import { DropdownMenuItem } from './components/ui/dropdown-menu';
-import {
-  Select,
-  SelectContent,
-  SelectItem,
-  SelectTrigger,
-  SelectValue,
-} from './components/ui/select';
 import {
   managedSelectionFromRoute,
   managedSelectionFromUrl,
@@ -523,7 +531,6 @@ import {
   leaveRemoteWorkspaceAdd,
 } from './config/remote-workspace-add';
 import {
-  clearInitialConnectionsSettingsCategory,
   formatOriginHost,
   getInitialConnectionsSettingsCategory,
   listRemoteComputers,
@@ -617,7 +624,6 @@ import {
   useMessagesFromBlocks,
 } from './hooks/useMessages';
 import { useSessionSources } from './hooks/useSessionSources';
-import { useContextCompressionReconcile } from './hooks/useContextCompressionReconcile';
 import { useSubscriptionLogout } from './hooks/useSubscriptionLogout';
 import type { SessionSource } from '@qwen-code/sdk/daemon';
 import { useSessionArtifacts } from './hooks/useSessionArtifacts';
@@ -755,6 +761,7 @@ import {
   type WebShellTheme,
 } from './themeContext';
 import {
+  resolveWebShellBackendCapabilities,
   WebShellCustomizationProvider,
   type WebShellCustomization,
   type WebShellWorkspaceDirectoryPicker,
@@ -1677,6 +1684,8 @@ export interface WebShellProps {
    */
   messageTurnOutputs?: readonly TurnOutputKind[];
   filterArtifact?: ArtifactFilter;
+  /** Optional backend capability gates and compression override for custom session adapters. */
+  backendCapabilities?: WebShellCustomization['backendCapabilities'];
   /** Imperative handle for externally opening WebShell surfaces. */
   shellRef?: React.Ref<WebShellApi>;
   /**
@@ -3993,6 +4002,7 @@ export function App({
   onContextUsageOpen,
   messageTurnOutputs,
   filterArtifact,
+  backendCapabilities,
   shellRef,
   composerToolbarActions,
   hostOwnsAddMenu = false,
@@ -4122,6 +4132,19 @@ export function App({
   );
   // Menu defaults do not restrict page URLs; only explicit host lists do.
   const hostSidebar = typeof sidebar === 'object' ? sidebar : undefined;
+  const resolvedBackendCaps = useMemo(
+    () => resolveWebShellBackendCapabilities(backendCapabilities),
+    [backendCapabilities],
+  );
+  const {
+    contextUsage: supportsContextUsage,
+    plan: supportsPlan,
+    approval: supportsApproval,
+    compressContext: backendCompressContext,
+  } = resolvedBackendCaps;
+  const primaryContextControlsRef = useRef<ContextUsageControls | undefined>(
+    undefined,
+  );
   const showMobileAccess = header?.showMobileAccess ?? false;
   const chatHeaderItems = header?.items ?? DEFAULT_CHAT_HEADER_ITEMS;
   const chatHeaderEnabled =
@@ -4134,7 +4157,7 @@ export function App({
   const artifactsHeaderItemVisible = chatHeaderItems.includes('artifacts');
   const tokenUsageHeaderItemVisible = chatHeaderItems.includes('tokenUsage');
   const contextUsageHeaderItemVisible =
-    chatHeaderItems.includes('contextUsage');
+    supportsContextUsage && chatHeaderItems.includes('contextUsage');
   const rightPanelItems = rightPanel?.items ?? DEFAULT_RIGHT_PANEL_ITEMS;
   // Workspace-scoped entries are the only ones usable before a session
   // exists; the empty new-task page offers just those.
@@ -4395,6 +4418,7 @@ export function App({
       modelPicker,
       allowedApprovalModes,
       artifact,
+      backendCapabilities,
       filterArtifact,
       hostOwnsArtifactPreview,
       askUserFreeTextLabel,
@@ -4439,6 +4463,7 @@ export function App({
       modelPicker,
       allowedApprovalModes,
       artifact,
+      backendCapabilities,
       filterArtifact,
       hostOwnsArtifactPreview,
       askUserFreeTextLabel,
@@ -12078,17 +12103,8 @@ export function App({
   // Control QR popover). Cleared on any panel close/switch, not just
   // closePanel — several paths call setActivePanel directly (approval
   // overlay auto-close, openScheduledTasks, openSplitView, ...).
-  const [settingsInitialCategory, setSettingsInitialCategory] = useState<
-    string | undefined
-  >(initialConnectionsSettingsCategory);
-  useEffect(() => {
-    if (initialConnectionsSettingsCategory) {
-      clearInitialConnectionsSettingsCategory();
-    }
-  }, [initialConnectionsSettingsCategory]);
   useEffect(() => {
     if (activePanel !== 'settings') {
-      setSettingsInitialCategory(undefined);
       setSettingsWorkspaceCwd(undefined);
     }
     if (activePanel !== 'plugins') {
@@ -12193,16 +12209,45 @@ export function App({
   // Status left the panel rendered behind the Scheduled Tasks overlay, looking
   // like the button did nothing.
   const openPanel = useCallback(
-    (panel: BuiltinActivePanel) => {
+    (
+      panel: BuiltinActivePanel,
+      settingsOptions?: WebShellSettingsRouteOptions,
+    ) => {
       pendingCustomPanelRef.current = null;
       splitClassificationGenerationRef.current += 1;
-      if (navigationRef.current && isWebShellPage(panel)) setMainView('chat');
+      const currentNavigation = navigationRef.current;
+      if (currentNavigation && isWebShellPage(panel)) setMainView('chat');
       else showChat();
       setActivePanel(panel);
-      if (isWebShellPage(panel)) navigationRef.current?.openPage(panel);
+      if (isWebShellPage(panel)) {
+        currentNavigation?.openPage(panel, settingsOptions);
+      } else if (currentNavigation) {
+        reconcileNonUrlPanelNavigation(
+          panel,
+          currentNavigation,
+          navigationAppliedRef.current,
+          pendingCustomPanelRef,
+        );
+      }
     },
     [showChat],
   );
+  const {
+    settingsInitialCategory,
+    settingsInitialScope,
+    syncFromSettingsRoute,
+    handleSettingsNavigationChange,
+    handleOpenLocalControlSettings,
+    handleOpenDaemonStatus,
+  } = useSettingsPanelNavigation({
+    activePanel,
+    initialConnectionsSettingsCategory,
+    navigation,
+    navigationRef,
+    openPanel,
+    closeMobileDrawer,
+    setDaemonStatusTabRequest,
+  });
   const openScheduledTasks = useCallback(() => {
     splitClassificationGenerationRef.current += 1;
     setActivePanel(null);
@@ -12503,7 +12548,7 @@ export function App({
   const navigationExpectedPageRef = useRef<WebShellPage | undefined>(undefined);
   const navigationSettledRef = useRef(false);
   const pendingCustomPanelRef = useRef<{
-    panel: CustomSidebarPageKey;
+    panel: BuiltinActivePanel | CustomSidebarPageKey;
     revision: number;
   } | null>(null);
   const visibleNavigationPage: WebShellPage | undefined =
@@ -12589,10 +12634,13 @@ export function App({
               ? 'artifacts'
               : 'chat',
     );
-    if (nextPage === 'settings') setSettingsInitialCategory(undefined);
+    if (nextPage === 'settings') {
+      syncFromSettingsRoute(navigation.route, navigation.revision);
+    }
     if (!allowed) navigation.reconcilePage(undefined);
   }, [
     navigation,
+    syncFromSettingsRoute,
     projectFeaturesAvailable,
     settingsAvailable,
     hostSidebar?.footer,
@@ -13247,10 +13295,13 @@ export function App({
       openPanel('sessions');
     }
   }, [notifyControlledSplitClose, openPanel, returnToChat]);
-  const handleOpenLocalControlSettings = useCallback(() => {
-    setSettingsInitialCategory('Daemon');
-    openPanel('settings');
-  }, [openPanel]);
+  const { canOpenLocalControlSettings, canOpenDaemonStatus } =
+    resolveSettingsCrossLinkGates({
+      settingsAvailable,
+      managedMode,
+      hostFooter: hostSidebar?.footer,
+      settingsPresentation,
+    });
   // Built-in per-pane actions follow the same opt-ins as the chat header.
   // Hosts can override via `renderPaneHeaderActions` to replace or extend it.
   const defaultPaneHeaderActions = useCallback<PaneHeaderActionsRenderer>(
@@ -17708,6 +17759,7 @@ export function App({
       if (managedModeRef.current) return false;
       if (modeTransitionRef.current?.owner.isCurrent()) return false;
       if (sessionWriteBlocked) return false;
+      if (!supportsApproval || (planMode && !supportsPlan)) return false;
       if (!isDaemonApprovalMode(modeId) || modeId === 'plan') {
         reportError(
           new Error(`Unsupported execution approval mode: ${modeId}`),
@@ -17771,6 +17823,8 @@ export function App({
     },
     [
       sessionWriteBlocked,
+      supportsApproval,
+      supportsPlan,
       reportError,
       sessionActions,
       sessionOwnerGuard,
@@ -18413,6 +18467,10 @@ export function App({
       // Read-only: every entry point (keyboard, status-bar button) runs
       // immediately, even mid-turn — only the echo is skipped while streaming
       // so the active turn is not split.
+      if (!supportsContextUsage) {
+        pushToast('info', t('session.backendActionUnavailable'));
+        return;
+      }
       if (!requireActiveSessionForLocalCommand()) return;
       const owner = sessionOwnerGuard.capture();
       const localCommandId = echoLocalCommandIfIdle(commandText);
@@ -18439,6 +18497,8 @@ export function App({
     },
     [
       echoLocalCommandIfIdle,
+      supportsContextUsage,
+      pushToast,
       dispatchReadOnlyStatus,
       requireActiveSessionForLocalCommand,
       sessionActions,
@@ -18448,10 +18508,8 @@ export function App({
       t,
     ],
   );
-  const contextUsageAvailable = !shouldBlockComposerSubmit({
-    connectionStatus: connection.status,
-    hasSession: Boolean(connection.sessionId),
-  });
+  const { contextUsageAvailable, observedContextUsageAvailable } =
+    getContextUsageAvailability(connection, supportsContextUsage);
 
   const pendingBranchRequestsRef = useRef(new Map<string, Promise<void>>());
   const branchCurrentSession = useCallback(
@@ -22874,7 +22932,13 @@ export function App({
               });
             }
             if (admissionUncertain) {
-              pushToast('warning', t('userMessage.deliveryUncertain'));
+              pushToast(
+                'warning',
+                formatDeliveryUncertainToast(
+                  t('userMessage.deliveryUncertain'),
+                  error,
+                ),
+              );
               console.warn(
                 '[WebShell] prompt admission outcome is unknown',
                 error,
@@ -22906,6 +22970,10 @@ export function App({
         const match = text.match(SLASH_COMMAND_PATTERN);
         if (match) {
           const cmd = match[1];
+          if (isBackendSlashCommandBlocked(cmd, resolvedBackendCaps)) {
+            pushToast('info', t('session.backendActionUnavailable'));
+            return true;
+          }
           const standaloneResumeSessionId =
             cmd === 'resume' && effectiveSessionContext?.kind === 'standalone'
               ? text.slice(match[0].length).trim()
@@ -23551,6 +23619,13 @@ export function App({
               );
               return true;
             }
+          }
+          if (cmd === 'compress' && backendCompressContext) {
+            runBackendCompressSlashCommand(
+              primaryContextControlsRef.current,
+              (key) => pushToast('info', t(key)),
+            );
+            return true;
           }
           if (cmd === 'memory') {
             const memoryArg = text.slice(match[0].length).trim().toLowerCase();
@@ -24253,6 +24328,8 @@ export function App({
       mainVoiceTarget,
       reloadQualifiedWorkspaceSettings,
       showContextUsage,
+      resolvedBackendCaps,
+      backendCompressContext,
       t,
       workspaceActions,
       workspace.capabilities,
@@ -25932,6 +26009,10 @@ export function App({
     )
       .filter(
         (command) =>
+          !isBackendSlashCommandBlocked(command.name, resolvedBackendCaps),
+      )
+      .filter(
+        (command) =>
           subscriptionAvailable ||
           !['logout', 'upgrade'].includes(command.name) ||
           Boolean(command.source && command.source !== 'builtin-command'),
@@ -25964,6 +26045,7 @@ export function App({
   }, [
     additionalSlashCommands,
     subscriptionAvailable,
+    resolvedBackendCaps,
     modelManagementPolicy.allowAdd,
     connection.commands,
     connection.sessionId,
@@ -26517,16 +26599,22 @@ export function App({
       (composerToolbarAdditionalActions?.length
         ? [...defaults, ...composerToolbarAdditionalActions]
         : defaults);
-    return isStandaloneModelPickerUnavailable({
+    const modelUnavailable = isStandaloneModelPickerUnavailable({
       sessionId: connection.sessionId,
       sessionContextKind: effectiveSessionContext?.kind,
       models: connection.models,
-    })
-      ? configured.filter((action) => action !== 'model')
-      : configured;
+    });
+    return filterBackendToolbarActions(
+      configured,
+      resolvedBackendCaps,
+      connection.contextWindow,
+      modelUnavailable,
+    );
   }, [
     composerToolbarActions,
+    resolvedBackendCaps,
     composerToolbarAdditionalActions,
+    connection.contextWindow,
     connection.models,
     connection.sessionId,
     environmentGitReplacementEnabled,
@@ -27003,141 +27091,25 @@ export function App({
     },
     [connection.sessionId, prepareContextCompression],
   );
-  const primaryContextControls = useContextUsageControls({
+  const {
+    primaryContextControls,
+    contextUsageControls,
+    registerContextUsageControls,
+  } = useAppContextUsageRegistry({
     connection,
-    actions: sessionActions,
-    ownerGuard: sessionOwnerGuard,
+    sessionActions,
+    sessionOwnerGuard,
     onBeforeCompress: prepareContextCompression,
     busy: streamingState !== 'idle' || sessionHasActivePrompt,
     writeBlocked:
       isDisabled || isStartingNewSessionSuggestion || approvalOverlayActive,
-  });
-  const [paneContextControls, setPaneContextControls] = useState<
-    Record<string, ContextUsageControls>
-  >({});
-  const registerContextUsageControls =
-    useCallback<RegisterContextUsageControls>((controls) => {
-      setPaneContextControls((current) => ({
-        ...current,
-        [controls.sessionId]: controls,
-      }));
-      return () =>
-        setPaneContextControls((current) => {
-          if (current[controls.sessionId] !== controls) return current;
-          const next = { ...current };
-          delete next[controls.sessionId];
-          return next;
-        });
-    }, []);
-  const [compressionResults, setCompressionResults] = useState<
-    Record<string, NonNullable<ContextUsageControls['result']>>
-  >({});
-  const observedCompressionResults = useRef(
-    new WeakSet<NonNullable<ContextUsageControls['result']>>(),
-  );
-  const reconciledContextReaders = useRef(
-    new WeakMap<
-      ContextUsageControls['getContextUsage'],
-      {
-        result: NonNullable<ContextUsageControls['result']>;
-        owner: ReturnType<ContextUsageControls['captureOwner']>;
-      }
-    >(),
-  );
-  useEffect(() => {
-    const updates: typeof compressionResults = {};
-    const owners = [
-      primaryContextControls,
-      ...Object.values(paneContextControls),
-    ];
-    for (const controls of owners) {
-      const result = controls?.result;
-      if (result && !observedCompressionResults.current.has(result)) {
-        observedCompressionResults.current.add(result);
-        updates[controls.sessionId] = result;
-        reconciledContextReaders.current.set(controls.getContextUsage, {
-          result,
-          owner: controls.captureOwner(),
-        });
-      }
-    }
-    if (Object.keys(updates).length > 0)
-      setCompressionResults((current) => ({ ...current, ...updates }));
-    for (const controls of owners) {
-      const result =
-        controls &&
-        (updates[controls.sessionId] ?? compressionResults[controls.sessionId]);
-      const reconciled =
-        controls &&
-        reconciledContextReaders.current.get(controls.getContextUsage);
-      if (
-        !controls?.canCompress ||
-        !result ||
-        result.kind === 'failed' ||
-        (reconciled?.result === result && reconciled.owner.isCurrent())
-      )
-        continue;
-      reconciledContextReaders.current.set(controls.getContextUsage, {
-        result,
-        owner: controls.captureOwner(),
-      });
-      // Reattachment can restore old replay counters even on the same reader.
-      // Reconcile through its current owner, never copy another one's counters.
-      void controls
-        .getContextUsage({ silent: true, syncCounters: true })
-        .catch(() => undefined);
-    }
-  }, [primaryContextControls, paneContextControls, compressionResults]);
-  // A compression typed into the composer never reaches the controls above, so
-  // the transcript outcome reconciles the ring for both entry points.
-  useContextCompressionReconcile({
+    backendCapabilities,
+    supportsContextUsage,
     blocks,
-    sessionId: connection.sessionId,
-    live:
-      connection.status === 'connected' &&
-      !connection.catchingUp &&
-      !connection.loadingTranscript,
-    currentModel: connection.currentModel ?? undefined,
-    contextWindow: connection.contextWindow ?? undefined,
-    getContextUsage: sessionActions.getContextUsage,
-  });
-  const reconciledContextControls = useRef(
-    new WeakMap<ContextUsageControls, ContextUsageControls>(),
-  );
-  const contextUsageControls = useMemo(() => {
-    const live =
-      primaryContextControls &&
-      (mainView !== 'split' ||
-        !splitSessionIds.includes(primaryContextControls.sessionId))
-        ? {
-            ...paneContextControls,
-            [primaryContextControls.sessionId]: primaryContextControls,
-          }
-        : paneContextControls;
-    return Object.fromEntries(
-      Object.entries(live).map(([id, controls]) => {
-        const result = controls.compressing
-          ? undefined
-          : controls.result &&
-              !observedCompressionResults.current.has(controls.result)
-            ? controls.result
-            : (compressionResults[id] ?? controls.result);
-        const previous = reconciledContextControls.current.get(controls);
-        const reconciled =
-          previous && previous.result === result
-            ? previous
-            : { ...controls, result };
-        reconciledContextControls.current.set(controls, reconciled);
-        return [id, reconciled];
-      }),
-    );
-  }, [
     mainView,
     splitSessionIds,
-    paneContextControls,
-    primaryContextControls,
-    compressionResults,
-  ]);
+  });
+  primaryContextControlsRef.current = primaryContextControls;
 
   // Shared by the drawer and docked render sites below; only the genuine
   // per-variant props (variant / panelWidth) stay at each site.
@@ -28014,14 +27986,7 @@ export function App({
                         }
                       : undefined
                   }
-                  onOpenDaemonStatus={() => {
-                    closeMobileDrawer();
-                    setDaemonStatusTabRequest((prev) => ({
-                      tab: 'overview',
-                      key: prev.key + 1,
-                    }));
-                    openPanel('status');
-                  }}
+                  onOpenDaemonStatus={handleOpenDaemonStatus}
                   onOpenScheduledTasks={() => {
                     closeMobileDrawer();
                     openScheduledTasks();
@@ -28831,6 +28796,13 @@ export function App({
                             presentation={settingsPresentation}
                             embedded
                             initialCategory={settingsInitialCategory}
+                            initialScope={settingsInitialScope}
+                            onNavigationChange={handleSettingsNavigationChange}
+                            onOpenDaemonStatus={
+                              canOpenDaemonStatus
+                                ? handleOpenDaemonStatus
+                                : undefined
+                            }
                             onLanguageChange={(nextLanguage, scope) =>
                               handleSettingsLanguageChange(
                                 nextLanguage,
@@ -28847,7 +28819,13 @@ export function App({
                             onChatWidthModeChange={handleChatWidthModeChange}
                             connections={
                               standalone ? (
-                                <DaemonConnectionsSettings />
+                                <DaemonConnectionsSettings
+                                  onOpenDaemonSettings={
+                                    canOpenLocalControlSettings
+                                      ? handleOpenLocalControlSettings
+                                      : undefined
+                                  }
+                                />
                               ) : undefined
                             }
                             archivedSessions={
@@ -28861,35 +28839,16 @@ export function App({
                             workspaceControl={
                               !sessionIsStandalone &&
                               ordinaryWorkspaces.length > 1 ? (
-                                <Select
+                                <SettingsWorkspaceSelector
                                   value={
                                     secondarySettingsWorkspaceCwd ??
                                     uiLanguageWorkspaceCwd
                                   }
-                                  onValueChange={(cwd) =>
-                                    setSettingsWorkspaceCwd(cwd)
-                                  }
-                                >
-                                  <SelectTrigger
-                                    className="h-8 w-48"
-                                    aria-label={t(
-                                      'sidebar.workspaceSelectLabel',
-                                    )}
-                                  >
-                                    <SelectValue />
-                                  </SelectTrigger>
-                                  <SelectContent>
-                                    {ordinaryWorkspaces.map((entry) => (
-                                      <SelectItem
-                                        key={entry.id}
-                                        value={entry.cwd}
-                                        disabled={!entry.trusted}
-                                      >
-                                        {workspaceLabel(entry)}
-                                      </SelectItem>
-                                    ))}
-                                  </SelectContent>
-                                </Select>
+                                  onValueChange={setSettingsWorkspaceCwd}
+                                  ariaLabel={t('sidebar.workspaceSelectLabel')}
+                                  workspaces={ordinaryWorkspaces}
+                                  getLabel={workspaceLabel}
+                                />
                               ) : undefined
                             }
                             workspaceDirectoriesSection={
@@ -28910,81 +28869,37 @@ export function App({
                             modelPreferencesWorkspaceCwd={
                               modelPreferencesWorkspaceCwd
                             }
-                            modelManagementSectionProps={
-                              projectFeaturesAvailable
-                                ? {
-                                    ...modelManagementPolicy,
-                                    providers: providersState.providers,
-                                    configurations: modelConfigurations.models,
-                                    onUpdateContextWindow:
-                                      handleModelContextWindowUpdate,
-                                    currentModelId:
-                                      (connection.sessionId
-                                        ? connection.currentModel
-                                        : currentModel ||
-                                          connection.currentModel) ?? undefined,
-                                    loading:
-                                      providersState.loading ||
-                                      modelConfigurations.loading,
-                                    error:
-                                      providersState.error ??
-                                      modelConfigurations.error,
-                                    busy: modelActionBusy,
-                                    onSelectModel: handleModelSelect,
-                                    onDeleteModel: handleDeleteModel,
-                                    onAddModel: () => {
-                                      if (!modelManagementRef.current.allowAdd)
-                                        return;
-                                      if (
-                                        !isItemVisible(
-                                          'builtin:model-management',
-                                          settingsPresentation,
-                                        )
-                                      )
-                                        return;
-                                      settingsDialogKeyRef.current =
-                                        'builtin:model-management';
-                                      setShowAuthDialog(true);
-                                    },
-                                  }
-                                : undefined
+                            modelManagementSectionProps={buildSettingsModelManagementProps(
+                              {
+                                enabled: projectFeaturesAvailable,
+                                policy: modelManagementPolicy,
+                                providersState,
+                                modelConfigurations,
+                                connection,
+                                onUpdateContextWindow:
+                                  handleModelContextWindowUpdate,
+                                currentModel,
+                                busy: modelActionBusy,
+                                onSelectModel: handleModelSelect,
+                                onDeleteModel: handleDeleteModel,
+                                allowAddRef: modelManagementRef,
+                                settingsPresentation,
+                                settingsDialogKeyRef,
+                                setShowAuthDialog,
+                              },
+                            )}
+                            onSubDialog={(key, scope) =>
+                              dispatchSettingsSubDialog(key, scope, {
+                                presentation: settingsPresentation,
+                                settingsDialogKeyRef,
+                                reloadModelConfigurations,
+                                reloadProviders,
+                                setModelSettingScope,
+                                setModelDialogMode,
+                                openVoiceModelPicker,
+                                setShowFallbacksDialog,
+                              })
                             }
-                            onSubDialog={(key, scope) => {
-                              if (!isSettingVisible(key, settingsPresentation))
-                                return;
-                              settingsDialogKeyRef.current = key;
-                              // Record the persist scope only for model settings —
-                              // the reset effect is gated on the dialog/fallback/auth
-                              // flags, so it never runs for the approvalMode dialog
-                              // and would leave a stale scope behind.
-                              if (
-                                key === 'advisorModel' ||
-                                key === 'imageModel'
-                              ) {
-                                if (key === 'advisorModel') {
-                                  void reloadModelConfigurations();
-                                  void reloadProviders();
-                                }
-                                setModelSettingScope(scope);
-                                setModelDialogMode(
-                                  key === 'advisorModel' ? 'advisor' : 'image',
-                                );
-                              } else if (key === 'fastModel') {
-                                setModelSettingScope(scope);
-                                setModelDialogMode('fast');
-                              } else if (key === 'visionModel') {
-                                setModelSettingScope(scope);
-                                setModelDialogMode('vision');
-                              } else if (key === 'voiceModel') {
-                                void openVoiceModelPicker(scope, 'settings');
-                              } else if (key === 'modelFallbacks') {
-                                setModelSettingScope(scope);
-                                setShowFallbacksDialog(true);
-                              } else if (key === 'tools.approvalMode') {
-                                // Not a model setting — leave modelSettingScope alone.
-                                setShowApprovalModeDialog(true);
-                              }
-                            }}
                           />
                         );
                         return secondarySettingsWorkspaceCwd &&
@@ -29011,6 +28926,11 @@ export function App({
                         overloadHintSource={
                           overloadPaused && !managedMode
                             ? overloadHintSource
+                            : undefined
+                        }
+                        onOpenDaemonSettings={
+                          canOpenLocalControlSettings
+                            ? handleOpenLocalControlSettings
                             : undefined
                         }
                       />
@@ -30841,7 +30761,7 @@ export function App({
                           availableModes: availableApprovalModes,
                           modeControlsDisabled: modeControlsBusy,
                           planMode: currentMode === 'plan',
-                          onTogglePlan: handleTogglePlan,
+                          onTogglePlan: supportsPlan ? handleTogglePlan : undefined,
                           sessionWorkflowEnabled,
                           currentModel,
                           gitBranch: workspaceContextActive
@@ -30903,13 +30823,14 @@ export function App({
                             ? 'below'
                             : 'header',
                           mobileControlsRow: isChatEmptyState,
-                          tokenCount: contextUsageAvailable
+                          tokenCount: observedContextUsageAvailable
                             ? (connection.tokenCount ?? 0)
                             : 0,
-                          contextWindow: contextUsageAvailable
+                          contextWindow: observedContextUsageAvailable
                             ? (connection.contextWindow ?? 0)
                             : 0,
-                          contextUsageAlwaysVisible,
+                          contextUsageAlwaysVisible:
+                            supportsContextUsage && contextUsageAlwaysVisible,
                           contextUsageControls: connection.sessionId
                             ? contextUsageControls[connection.sessionId]
                             : undefined,
