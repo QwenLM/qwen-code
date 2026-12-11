@@ -2455,6 +2455,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'sidebar.sessionPrRemoteUpdateSha': (v) =>
     `الإيداع البعيد ${v?.['sha'] ?? ''}`,
   'sidebar.sessionPrUpdatedAt': (v) => `متزامن ${v?.['time'] ?? ''}`,
+  'sidebar.sessionPrOtherHeading': 'طلبات سحب أخرى',
+  'sidebar.sessionPrCompletedCount': (v) =>
+    `طلبات السحب المدمجة أو المغلقة (${v?.['count'] ?? 0})`,
   'sidebar.sessionIssue': (v) => `المشكلة #${v?.['number'] ?? ''}`,
   'sidebar.sessionIssueStateCompleted': 'مكتملة',
   'sidebar.sessionIssueStateNotPlanned': 'غير مخطط لها',
