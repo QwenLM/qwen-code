@@ -308,8 +308,9 @@ construction + lazy heavy subcomponents + shared on-demand reaper** instead:
 ## Measured A/B Results
 
 Re-measured on Linux x86_64 against the current merge-base of `origin/main`
-(`c255f2fdefe`, after merging `#19895`, `#19921`, `#19932`, `#19939` and the
-rest of the current main line) using compiled bundles
+(`e7da6a4c0fb`, after merging `#19895`, `#19921`, `#19932`, `#19939`,
+`#19969` / `#19970` (settings layer moved into its own package), `#19978`
+and the rest of the current main line) using compiled bundles
 (`npm run build && npm run bundle`) in an isolated temporary `HOME` with
 default `qwen serve` CLI startup, comparing 1 vs 23 persisted git workspaces
 (each with `.qwen/settings.json`, `.gitignore`, `worktree.maxRetained: 15`,
@@ -335,12 +336,12 @@ deterministic counter below was **identical in all 5 rounds** for every arm.
 | Startup `session reaper started` log lines | 1 → 0                      | 23 → 0                       | **-100%**                                               |
 | Worktree retention scope sweeps (first 5s) | 1 → 0                      | 1 (all 23 repos) → 0         | **-100%** (30s backoff)                                 |
 | `git` subprocess spawns (first 5s)         | 2 → 1                      | 24 → 1                       | **-95.8%** (-23 spawns)                                 |
-| Post-ready 5s process-tree CPU             | 80 ms → 360 ms             | 80 ms → 90 ms                | +10 ms (no saving claimed)                              |
-| `processToListenMs` (5-round median)       | 425 ms → 684 ms            | 468 ms → 580 ms              | +112 ms (within host variance)                          |
-| `runQwenServeToListenMs` (5-round median)  | 63 ms → 127 ms             | 114 ms → 136 ms              | +22 ms (within host variance)                           |
-| `listenToReadyMs` (5-round median)         | 1374 ms → 1719 ms          | 1424 ms → 1789 ms            | +365 ms (within host variance)                          |
-| Total start → ready (5-round median)       | 1748 ms → 2425 ms          | 2131 ms → 2386 ms            | +255 ms (within host variance)                          |
-| Process-tree CPU at ready (5-round median) | 4930 ms → 5200 ms          | 5270 ms → 5640 ms            | +370 ms (within host variance)                          |
+| Post-ready 5s process-tree CPU             | 50 ms → 50 ms              | 60 ms → 60 ms                | parity (no saving claimed)                              |
+| `processToListenMs` (5-round median)       | 377 ms → 347 ms            | 377 ms → 366 ms              | -11 ms (within host variance)                           |
+| `runQwenServeToListenMs` (5-round median)  | 57 ms → 69 ms              | 74 ms → 82 ms                | +8 ms (within host variance)                            |
+| `listenToReadyMs` (5-round median)         | 1038 ms → 987 ms           | 1172 ms → 1098 ms            | -74 ms (within host variance)                           |
+| Total start → ready (5-round median)       | 1420 ms → 1358 ms          | 1555 ms → 1460 ms            | -95 ms (within host variance)                           |
+| Process-tree CPU at ready (5-round median) | 3930 ms → 3820 ms          | 4340 ms → 4020 ms            | -320 ms (within host variance)                          |
 
 **Measurement caveats.** On a shared host with warm OS page cache and small
 local JSON files, cold Node/V8 startup wall-clock variance dominates the timing
