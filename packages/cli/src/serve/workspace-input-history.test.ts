@@ -720,7 +720,10 @@ describe('workspace-input-history', () => {
       t0 + 4000,
       'client',
     );
-    expect(draftFirstSend?.items?.find((i) => i.text === 'draft-only')).toEqual({
+    const firstSendItem = draftFirstSend?.items?.find(
+      (i) => i.text === 'draft-only',
+    );
+    expect(firstSendItem).toEqual({
       text: 'draft-only',
       count: 1,
       lastUsedAt: t0 + 4000,
@@ -732,13 +735,14 @@ describe('workspace-input-history', () => {
       t0 + 5000,
       'client',
     );
-    expect(draftSecondSend?.items?.find((i) => i.text === 'draft-only')).toEqual(
-      {
-        text: 'draft-only',
-        count: 2,
-        lastUsedAt: t0 + 5000,
-      },
+    const secondSendItem = draftSecondSend?.items?.find(
+      (i) => i.text === 'draft-only',
     );
+    expect(secondSendItem).toEqual({
+      text: 'draft-only',
+      count: 2,
+      lastUsedAt: t0 + 5000,
+    });
   });
 
   it('increments an unstamped entry that already carries count above 1 instead of resetting it', async () => {
