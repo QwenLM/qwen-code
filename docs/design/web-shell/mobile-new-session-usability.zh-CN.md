@@ -91,6 +91,7 @@
 - **Portal 作用域与 React 18/19 兼容**：全部底部抽屉复用共享 `Drawer` / `DrawerContent` 原语，天然挂载到 `useWebShellPortalRoot()`、保持 `forwardRef` 兼容。这里改动了两处原语级默认值，它们作用于**壳内所有基于抽屉的面板**——包括会话操作抽屉、artifact 抽屉与 `+` 加号菜单，而不只是本设计新增的几个选择器：
   - 默认开启 `noBodyStyles = true`，防止 Vaul 在 iOS Safari 上把 `document.body` 改成 `position: fixed; height: auto` 导致全屏背景输入区上跳。所有调用方本就传入 `shouldScaleBackground={false}`，因此没有任何面板失去原有的背景缩放。
   - 在 `DrawerOverlay` 与 `DrawerContent` 上添加 `data-[state=closed]:pointer-events-none!`，避免关闭抽屉后的 500 ms 退场动画期间吞掉紧随其后对相邻控件的点击。这对任何把工作推迟到 `onCloseAutoFocus` 的面板都有连带影响：下一次点击现在可以在该事件触发之前就把抽屉重开。`AddMenu` 正是把所选动作推迟到那里执行，且此前在重开时直接清空它，导致动作被静默丢弃——点了一行再点触发器，模式并没有切换。现在 `handleOpenChange` 在菜单重开时执行仍未落地的动作，而不是丢弃它。承重见证在浏览器层的 `web-shell.btw-composer.mobile.spec.ts` 流程；jsdom 里抽屉是同步卸载的，该时序在那里结构上不可达，因此不声称有 jsdom 夹具覆盖它。
+- **测试文件体积门禁**：上游按 diff 评分的守卫会阻断「超过 2,500 行且本次净增超过 +30 行」的测试文件。本设计触及的七个套件本就高于该上限，因此新增用例改放主题 sibling 文件（`AppPresentation.mobile-header`、`AppWorkspaceActions.draft-carry`、`AddWorkspaceDialog.touch-inputs`、`BranchPickerPopover.mobile-sheet`、`ChatEditor.mobile-sheet`、`useComposerCore.mobile-draft-handoff.dom`、`web-shell.composer-new-session.mobile.spec.ts`）。没有删除或弱化任何断言：用例总数不变，巨型套件的净增收敛到 +3 至 +14 行。新增的 Playwright 文件保留 `.mobile.spec.ts` 后缀，因为两个 mobile 项目都按该后缀选取用例——换成别的后缀会把这些用例静默挪到桌面项目。
 - **按指针门控触控尺寸**：所有 44 px 触控放大规则均保留在 `@media (hover: none) and (pointer: coarse)` 内，避免窄桌面鼠标窗口变得臃肿。
 - **既有 E2E 同步更新**：`web-shell.composer.mobile.spec.ts` 中此前针对窄屏空态断言 `[data-web-shell-mode-popover]` 或 `[data-web-shell-composer-context-row]` 的用例需同步更新为验证顶栏上下文条与底部抽屉，同时保持 480 px+ 平板/分屏用例不变。
 
@@ -106,4 +107,4 @@
    - `useComposerCore`：空态切工作区在目标为空时带走文本/附件且清空旧键、目标非空时不覆盖既有草稿（含目标仅有 IndexedDB 持久化附件的情形，并配空记录正对照），以及移动端 `<textarea>` 的 `pagehide` 刷盘见证。
    - `MobileNewSessionHeaderContext`：触摸按下防失焦守卫在聚焦态不丢点击。
 2. 全量构建（`npm run build`）、类型检查（`npm run typecheck`）、Lint、格式化与 TS 行数棘轮检查。
-3. 运行 Playwright 移动端 E2E（`web-shell.composer.mobile.spec.ts`），并采集 Chromium 与 WebKit（iPhone 13 引擎）截图，覆盖新建页顶栏上下文条（常态与聚焦态）、审批模式抽屉、工作区抽屉、Git 模式抽屉及会话页顶栏新建按钮。
+3. 运行 Playwright 移动端 E2E（`web-shell.composer.mobile.spec.ts` 与 `web-shell.composer-new-session.mobile.spec.ts`），并采集 Chromium 与 WebKit（iPhone 13 引擎）截图，覆盖新建页顶栏上下文条（常态与聚焦态）、审批模式抽屉、工作区抽屉、Git 模式抽屉及会话页顶栏新建按钮。
