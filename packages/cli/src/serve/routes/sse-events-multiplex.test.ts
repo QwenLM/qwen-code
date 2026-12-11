@@ -12,9 +12,44 @@ import {
   EventBus,
   SubscriberLimitExceededError,
   type BridgeEvent,
+  type EventBusSubscriberDiagnostic,
 } from '@qwen-code/acp-bridge/eventBus';
+
+const telemetrySpies = vi.hoisted(() => ({
+  addDaemonRequestAttribute: vi.fn(),
+  emitDaemonLog: vi.fn(),
+  setDaemonTelemetryWorkspace: vi.fn(),
+}));
+
+vi.mock('@qwen-code/qwen-code-core/telemetry/daemon-tracing.js', async () => {
+  const actual = await vi.importActual<
+    typeof import('@qwen-code/qwen-code-core/telemetry/daemon-tracing.js')
+  >('@qwen-code/qwen-code-core/telemetry/daemon-tracing.js');
+  return {
+    ...actual,
+    addDaemonRequestAttribute: telemetrySpies.addDaemonRequestAttribute,
+    emitDaemonLog: telemetrySpies.emitDaemonLog,
+  };
+});
+
+vi.mock('../server/telemetry.js', async () => {
+  const actual = await vi.importActual<typeof import('../server/telemetry.js')>(
+    '../server/telemetry.js',
+  );
+  return {
+    ...actual,
+    setDaemonTelemetryWorkspace: telemetrySpies.setDaemonTelemetryWorkspace,
+  };
+});
+
 import { SessionNotFoundError } from '../acp-session-bridge.js';
+import type { DaemonLogger } from '../daemon-logger.js';
+import { DaemonDrainingError } from '../server/session-archive.js';
 import { getSseOccupancy } from '../sse-occupancy.js';
+import {
+  createVirtualSubagentSessionId,
+  type VirtualSubagentSessions,
+} from '../virtual-subagent-sessions.js';
 import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
@@ -24,6 +59,10 @@ import {
   MAX_SUBSCRIPTIONS_PER_MUX_STREAM,
   MUX_STREAM_TOKEN_HEADER,
 } from './sse-events-multiplex.js';
+
+type VirtualSubagentSubscribeOptions = Parameters<
+  VirtualSubagentSessions['subscribe']
+>[2];
 
 interface TestSessionBus {
   readonly sessionId: string;
@@ -271,11 +310,25 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
     while (cleanups.length > 0) {
       await cleanups.pop()?.();
     }
+    telemetrySpies.addDaemonRequestAttribute.mockClear();
+    telemetrySpies.emitDaemonLog.mockClear();
+    telemetrySpies.setDaemonTelemetryWorkspace.mockClear();
   });
 
   async function startServer(opts: {
     runtimes: WorkspaceRuntime[];
     maxSseConnections?: number;
+    writerIdleTimeoutMs?: number;
+    daemonLog?: DaemonLogger;
+    resolveSubagentSessionRuntime?: Parameters<
+      typeof registerSseEventsRoutes
+    >[1]['resolveSubagentSessionRuntime'];
+    virtualSubagentSessions?: Parameters<
+      typeof registerSseEventsRoutes
+    >[1]['virtualSubagentSessions'];
+    conversationRuntimeActivity?: Parameters<
+      typeof registerSseEventsRoutes
+    >[1]['conversationRuntimeActivity'];
   }) {
     const app = express();
     app.use(express.json());
@@ -283,6 +336,10 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
     registerSseEventsRoutes(app, {
       bridge: registry.primary.bridge,
       workspaceRegistry: registry,
+      daemonLog: opts.daemonLog,
+      writerIdleTimeoutMs: opts.writerIdleTimeoutMs,
+      virtualSubagentSessions: opts.virtualSubagentSessions,
+      conversationRuntimeActivity: opts.conversationRuntimeActivity,
       sendBridgeError: (res, err) => {
         if (err instanceof SessionNotFoundError) {
           res.status(404).json({
@@ -293,7 +350,8 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
         }
         res.status(500).json({ error: String(err) });
       },
-      resolveSubagentSessionRuntime: async () => undefined,
+      resolveSubagentSessionRuntime:
+        opts.resolveSubagentSessionRuntime ?? (async () => undefined),
       ...(opts.maxSseConnections !== undefined
         ? {
             admissionCaps: {
@@ -340,9 +398,11 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
     cleanups.push(mux.close);
 
     const ready = await mux.waitForFrame((f) => f['type'] === 'mux_ready');
-    expect((ready['data'] as Record<string, unknown>)['streamId']).toBe(
-      mux.streamId,
-    );
+    const readyData = ready['data'] as Record<string, unknown>;
+    expect(readyData['streamId']).toBe(mux.streamId);
+    // R1-22: pin the body copy of streamToken (the cross-origin fallback path).
+    expect(readyData['streamToken']).toBe(mux.streamToken);
+    expect(readyData['streamToken']).toMatch(/^[a-f0-9]{64}$/);
 
     // Subscribe all 6 sessions onto the single physical stream.
     for (let i = 1; i <= 6; i += 1) {
@@ -394,6 +454,29 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
           >
         )['pane'],
       ).toBe(i);
+    }
+
+    // R1-20: negative cross-routing assertion — no pane received any other
+    // pane's sessionId or payload.
+    const messageFrames = mux.frames.filter(
+      (f) =>
+        f.data?.['type'] === 'mux_event' &&
+        (f.data['event'] as Record<string, unknown>)['type'] ===
+          'message_chunk',
+    );
+    expect(messageFrames).toHaveLength(6);
+    for (const f of messageFrames) {
+      const subId = String(f.data!['subscriptionId']);
+      const paneIdx = Number(subId.replace('sub-', ''));
+      expect(f.data!['sessionId']).toBe(`sess-${paneIdx}`);
+      expect(
+        (
+          (f.data!['event'] as Record<string, unknown>)['data'] as Record<
+            string,
+            unknown
+          >
+        )['pane'],
+      ).toBe(paneIdx);
     }
 
     // Unsubscribe session 3 dynamically; its subscriber drops immediately
@@ -842,7 +925,8 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
         f['reason'] === 'iterator_error',
     );
 
-    // Healthy sibling subscription keeps receiving events without interruption.
+    // Healthy sibling subscription keeps receiving events without interruption
+    // and never receives any error or close frame meant for sub-fail (R1-20).
     healthyBus.bus.publish({
       type: 'message_chunk',
       data: { stillAlive: true },
@@ -858,6 +942,16 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
           >
         )['stillAlive'] === true,
     );
+    expect(
+      mux.frames.some(
+        (f) =>
+          f.data?.['subscriptionId'] === 'sub-ok' &&
+          (f.data['type'] === 'mux_subscription_closed' ||
+            (f.data['type'] === 'mux_event' &&
+              (f.data['event'] as Record<string, unknown>)['type'] ===
+                'stream_error')),
+      ),
+    ).toBe(false);
 
     // Fill up to MAX_SUBSCRIPTIONS_PER_MUX_STREAM (sub-ok is already 1) and
     // verify the 65th subscription is rejected with 429.
@@ -964,6 +1058,593 @@ describe('multiplexed REST SSE routes (/events/multiplex)', () => {
             unknown
           >
         )['reason'] === 'epoch_reset',
+    );
+  });
+
+  it('cancels an in-flight POST subscription when DELETE arrives before attach completes (R1-4)', async () => {
+    let releaseSubscribe!: () => void;
+    const subscribeGate = new Promise<void>((r) => (releaseSubscribe = r));
+    let subscribeSignal: AbortSignal | undefined;
+    const bus = new EventBus(64, 16);
+    const parentId = '11111111-1111-4111-8111-111111111111';
+    const virtualId = createVirtualSubagentSessionId(parentId, 'agent-1');
+
+    const primary = createFakeRuntime({
+      workspaceCwd: '/work/primary',
+      workspaceId: 'ws-primary',
+      primary: true,
+      trusted: true,
+      sessions: new Map([[parentId, makeSessionBus(parentId)]]),
+    });
+
+    const { baseUrl } = await startServer({
+      runtimes: [primary],
+      resolveSubagentSessionRuntime: async () => primary,
+      virtualSubagentSessions: {
+        subscribe: async (
+          _rt: WorkspaceRuntime,
+          _sid: string,
+          subOpts: VirtualSubagentSubscribeOptions,
+        ) => {
+          subscribeSignal = subOpts.signal;
+          await subscribeGate;
+          return bus.subscribe({ signal: subOpts.signal });
+        },
+      } as unknown as Parameters<
+        typeof registerSseEventsRoutes
+      >[1]['virtualSubagentSessions'],
+    });
+
+    const mux = await openMuxStream(baseUrl);
+    cleanups.push(mux.close);
+    await mux.waitForFrame((f) => f['type'] === 'mux_ready');
+
+    // Start slow POST attach (blocked inside virtualSubagentSessions.subscribe).
+    const postPromise = fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+        },
+        body: JSON.stringify({
+          subscriptionId: 'sub-race-cancel',
+          sessionId: virtualId,
+        }),
+      },
+    );
+
+    await waitForCondition(() => subscribeSignal !== undefined);
+
+    // Concurrent DELETE arrives while POST is still awaiting attach.
+    const delRes = await fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions/sub-race-cancel`,
+      {
+        method: 'DELETE',
+        headers: { [MUX_STREAM_TOKEN_HEADER]: mux.streamToken },
+      },
+    );
+    expect(delRes.status).toBe(200);
+    expect(await delRes.json()).toEqual({
+      removed: true,
+      subscriptionId: 'sub-race-cancel',
+    });
+    expect(subscribeSignal!.aborted).toBe(true);
+
+    // Release the slow subscribe; POST must reject with 404 mux_subscription_cancelled
+    // and never register the subscriber or forward events.
+    releaseSubscribe();
+    const postRes = await postPromise;
+    expect(postRes.status).toBe(404);
+    expect(((await postRes.json()) as { code: string }).code).toBe(
+      'mux_subscription_cancelled',
+    );
+
+    bus.publish({ type: 'message_chunk', data: { leaked: true } });
+    await new Promise((r) => setTimeout(r, 40));
+    expect(
+      mux.frames.some((f) => f.data?.['subscriptionId'] === 'sub-race-cancel'),
+    ).toBe(false);
+  });
+
+  it('returns 404 mux_subscription_cancelled instead of 500 when openSubscription throws AbortError after mid-attach DELETE', async () => {
+    let subscribeSignal: AbortSignal | undefined;
+    const parentId = '11111111-1111-4111-8111-111111111112';
+    const virtualId = createVirtualSubagentSessionId(parentId, 'agent-abort');
+    const primary = createFakeRuntime({
+      workspaceCwd: '/work/primary',
+      workspaceId: 'ws-primary',
+      primary: true,
+      trusted: true,
+      sessions: new Map([[parentId, makeSessionBus(parentId)]]),
+    });
+
+    const { baseUrl } = await startServer({
+      runtimes: [primary],
+      resolveSubagentSessionRuntime: async () => primary,
+      virtualSubagentSessions: {
+        subscribe: async (
+          _rt: WorkspaceRuntime,
+          _sid: string,
+          subOpts: VirtualSubagentSubscribeOptions,
+        ) => {
+          subscribeSignal = subOpts.signal;
+          await new Promise<void>((_resolve, reject) => {
+            subOpts.signal?.addEventListener(
+              'abort',
+              () => reject(new DOMException('Aborted', 'AbortError')),
+              { once: true },
+            );
+          });
+          return undefined;
+        },
+      } as unknown as Parameters<
+        typeof registerSseEventsRoutes
+      >[1]['virtualSubagentSessions'],
+    });
+
+    const mux = await openMuxStream(baseUrl);
+    cleanups.push(mux.close);
+    await mux.waitForFrame((f) => f['type'] === 'mux_ready');
+
+    const postPromise = fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+        },
+        body: JSON.stringify({
+          subscriptionId: 'sub-abort-throw',
+          sessionId: virtualId,
+        }),
+      },
+    );
+
+    await waitForCondition(() => subscribeSignal !== undefined);
+    const delRes = await fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions/sub-abort-throw`,
+      {
+        method: 'DELETE',
+        headers: { [MUX_STREAM_TOKEN_HEADER]: mux.streamToken },
+      },
+    );
+    expect(delRes.status).toBe(200);
+
+    const postRes = await postPromise;
+    expect(postRes.status).toBe(404);
+    expect(((await postRes.json()) as { code: string }).code).toBe(
+      'mux_subscription_cancelled',
+    );
+  });
+
+  it('maps runtime resolution rejections to structured JSON errors instead of HTML 500 (R1-12)', async () => {
+    const parentId = '22222222-2222-4222-8222-222222222222';
+    const virtualId = createVirtualSubagentSessionId(parentId, 'agent-err');
+    const primary = createFakeRuntime({
+      workspaceCwd: '/work/primary',
+      workspaceId: 'ws-primary',
+      primary: true,
+      trusted: true,
+    });
+
+    let mode: 'not_found' | 'draining' = 'not_found';
+    const { baseUrl } = await startServer({
+      runtimes: [primary],
+      resolveSubagentSessionRuntime: async () => {
+        if (mode === 'not_found') {
+          throw new SessionNotFoundError(parentId);
+        }
+        throw new DaemonDrainingError();
+      },
+    });
+
+    const mux = await openMuxStream(baseUrl);
+    cleanups.push(mux.close);
+    await mux.waitForFrame((f) => f['type'] === 'mux_ready');
+
+    const res404 = await fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+        },
+        body: JSON.stringify({
+          subscriptionId: 'sub-err-404',
+          sessionId: virtualId,
+        }),
+      },
+    );
+    expect(res404.status).toBe(404);
+    expect(res404.headers.get('content-type')).toContain('application/json');
+    expect(((await res404.json()) as { code: string }).code).toBe(
+      'session_not_found',
+    );
+
+    mode = 'draining';
+    const res503 = await fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+        },
+        body: JSON.stringify({
+          subscriptionId: 'sub-err-503',
+          sessionId: virtualId,
+        }),
+      },
+    );
+    expect(res503.status).toBe(503);
+    expect(res503.headers.get('content-type')).toContain('application/json');
+  });
+
+  it('forwards clientId & onSubscriberDiagnostic on virtual subagent and regular subscriptions and emits SSE/workspace telemetry (R1-5, R1-13, R1-16, R1-19)', async () => {
+    const parentId = '33333333-3333-4333-8333-333333333333';
+    const virtualId = createVirtualSubagentSessionId(parentId, 'agent-diag');
+    const primarySessions = new Map([[parentId, makeSessionBus(parentId)]]);
+    const primary = createFakeRuntime({
+      workspaceCwd: '/work/primary-telemetry',
+      workspaceId: 'ws-primary',
+      primary: true,
+      trusted: true,
+      sessions: primarySessions,
+    });
+
+    const warnLogs: Array<{ msg: string; meta: unknown }> = [];
+    const fakeDaemonLog = {
+      info: vi.fn(),
+      warn: vi.fn((msg: string, meta?: unknown) => {
+        warnLogs.push({ msg, meta });
+      }),
+      error: vi.fn(),
+    } as unknown as DaemonLogger;
+
+    let capturedClientId: string | undefined;
+    let capturedDiag:
+      | ((d: EventBusSubscriberDiagnostic) => boolean)
+      | undefined;
+    const virtualBus = new EventBus(64, 16);
+
+    const { baseUrl } = await startServer({
+      runtimes: [primary],
+      daemonLog: fakeDaemonLog,
+      resolveSubagentSessionRuntime: async () => primary,
+      virtualSubagentSessions: {
+        subscribe: async (
+          _rt: WorkspaceRuntime,
+          _sid: string,
+          subOpts: VirtualSubagentSubscribeOptions,
+        ) => {
+          capturedClientId = subOpts.clientId;
+          capturedDiag = subOpts.onSubscriberDiagnostic;
+          return virtualBus.subscribe({ signal: subOpts.signal });
+        },
+      } as unknown as Parameters<
+        typeof registerSseEventsRoutes
+      >[1]['virtualSubagentSessions'],
+    });
+
+    const mux = await openMuxStream(baseUrl);
+    cleanups.push(mux.close);
+    await mux.waitForFrame((f) => f['type'] === 'mux_ready');
+
+    // R1-19: stream open records stream_id attribute and emits sse.opened.
+    expect(telemetrySpies.addDaemonRequestAttribute).toHaveBeenCalledWith(
+      'qwen-code.daemon.sse.stream_id',
+      mux.streamId,
+    );
+    expect(telemetrySpies.emitDaemonLog).toHaveBeenCalledWith(
+      'Daemon multiplexed SSE stream opened.',
+      expect.objectContaining({
+        'qwen-code.daemon.sse.stream_id': mux.streamId,
+        'qwen-code.daemon.sse.multiplex': true,
+      }),
+      { eventName: 'qwen-code.daemon.sse.opened' },
+    );
+
+    const subRes = await fetch(
+      `${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+        },
+        body: JSON.stringify({
+          subscriptionId: 'sub-virtual-diag',
+          sessionId: virtualId,
+          workspace: '/work/primary-telemetry',
+          clientId: 'client-web-1',
+        }),
+      },
+    );
+    expect(subRes.status).toBe(200);
+
+    // R1-16: selected-runtime path sets daemon telemetry workspace attribution.
+    expect(telemetrySpies.setDaemonTelemetryWorkspace).toHaveBeenCalledWith(
+      expect.anything(),
+      '/work/primary-telemetry',
+    );
+    // R1-13: virtual subagent subscribe receives clientId.
+    expect(capturedClientId).toBe('client-web-1');
+    // R1-5: diagnostic callback fires structured warn + OTel log events and returns true.
+    expect(capturedDiag).toBeTypeOf('function');
+    expect(
+      capturedDiag!({
+        type: 'slow_client_warning',
+        data: {
+          queueSize: 200,
+          maxQueued: 256,
+          lastEventId: 205,
+          queuedBytes: 40_000,
+          maxQueuedBytes: 2_097_152,
+          threshold: 'frames',
+          triggerEventType: 'message_chunk',
+          triggerEventBytes: 200,
+        },
+      }),
+    ).toBe(true);
+    expect(
+      capturedDiag!({
+        type: 'client_evicted',
+        data: {
+          reason: 'queue_overflow',
+          droppedAfter: 5,
+          queueSize: 256,
+          maxQueued: 256,
+          queuedBytes: 50_000,
+          maxQueuedBytes: 2_097_152,
+          triggerEventType: 'message_chunk',
+          triggerEventBytes: 200,
+        },
+      }),
+    ).toBe(true);
+    expect(warnLogs.length).toBeGreaterThanOrEqual(2);
+    expect(telemetrySpies.emitDaemonLog).toHaveBeenCalledWith(
+      'Daemon multiplexed SSE slow client warning.',
+      expect.objectContaining({
+        'qwen-code.daemon.sse.stream_id': mux.streamId,
+        'qwen-code.daemon.sse.subscription_id': 'sub-virtual-diag',
+        'qwen-code.daemon.client_id': 'client-web-1',
+        'qwen-code.daemon.sse.queue_size': 200,
+        'qwen-code.daemon.sse.threshold': 'frames',
+      }),
+      { eventName: 'qwen-code.daemon.sse.slow_client_warning' },
+    );
+    expect(telemetrySpies.emitDaemonLog).toHaveBeenCalledWith(
+      'Daemon multiplexed SSE client evicted.',
+      expect.objectContaining({
+        'qwen-code.daemon.sse.stream_id': mux.streamId,
+        'qwen-code.daemon.sse.subscription_id': 'sub-virtual-diag',
+        'qwen-code.daemon.sse.event_bus_eviction_reason': 'queue_overflow',
+        'qwen-code.daemon.sse.dropped_after_event_id': 5,
+      }),
+      { eventName: 'qwen-code.daemon.sse.client_evicted' },
+    );
+
+    await mux.close();
+    await waitForCondition(() =>
+      telemetrySpies.emitDaemonLog.mock.calls.some(
+        (c) =>
+          (c[2] as { eventName?: string } | undefined)?.eventName ===
+            'qwen-code.daemon.sse.closed' &&
+          (c[1] as Record<string, unknown> | undefined)?.[
+            'qwen-code.daemon.sse.stream_id'
+          ] === mux.streamId,
+      ),
+    );
+    expect(telemetrySpies.emitDaemonLog).toHaveBeenCalledWith(
+      'Daemon multiplexed SSE stream closed.',
+      expect.objectContaining({
+        'qwen-code.daemon.sse.stream_id': mux.streamId,
+        'qwen-code.daemon.sse.slow_warning_count': 1,
+      }),
+      { eventName: 'qwen-code.daemon.sse.closed' },
+    );
+  });
+
+  it('isolates event_bus_evicted and session_terminal close reasons per subscription (R1-10)', async () => {
+    const healthyBus = makeSessionBus('s-ok');
+    const customRuntime = createFakeRuntime({
+      workspaceCwd: '/work/primary',
+      workspaceId: 'ws-primary',
+      primary: true,
+      trusted: true,
+      sessions: new Map([['s-ok', healthyBus]]),
+      customSubscribe: (sessionId, subOpts) => {
+        if (sessionId === 's-evict') {
+          return (async function* () {
+            yield {
+              v: 1,
+              id: 1,
+              type: 'client_evicted',
+              data: { reason: 'queue_overflow' },
+            } as BridgeEvent;
+          })();
+        }
+        if (sessionId === 's-term') {
+          return (async function* () {
+            yield {
+              v: 1,
+              id: 1,
+              type: 'session_closed',
+              data: {},
+            } as BridgeEvent;
+          })();
+        }
+        return healthyBus.bus.subscribe({ signal: subOpts.signal });
+      },
+    });
+    vi.spyOn(customRuntime.bridge, 'getSessionEventEpoch').mockReturnValue(
+      'epoch-shared',
+    );
+    vi.spyOn(customRuntime.bridge, 'getSessionSummary').mockImplementation(
+      (id) => ({ sessionId: id }) as never,
+    );
+
+    const { baseUrl } = await startServer({ runtimes: [customRuntime] });
+    const mux = await openMuxStream(baseUrl);
+    cleanups.push(mux.close);
+    await mux.waitForFrame((f) => f['type'] === 'mux_ready');
+
+    const postSub = (subscriptionId: string, sessionId: string) =>
+      fetch(`${baseUrl}/events/multiplex/${mux.streamId}/subscriptions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: mux.streamToken,
+        },
+        body: JSON.stringify({ subscriptionId, sessionId }),
+      });
+
+    expect((await postSub('sub-ok', 's-ok')).status).toBe(200);
+    expect((await postSub('sub-evict', 's-evict')).status).toBe(200);
+    expect((await postSub('sub-term', 's-term')).status).toBe(200);
+
+    await mux.waitForFrame(
+      (f) =>
+        f['type'] === 'mux_subscription_closed' &&
+        f['subscriptionId'] === 'sub-evict' &&
+        f['reason'] === 'event_bus_evicted',
+    );
+    await mux.waitForFrame(
+      (f) =>
+        f['type'] === 'mux_subscription_closed' &&
+        f['subscriptionId'] === 'sub-term' &&
+        f['reason'] === 'session_terminal',
+    );
+
+    // Healthy sibling stays live after both sibling terminations.
+    healthyBus.bus.publish({
+      type: 'message_chunk',
+      data: { afterEvictAndTerm: true },
+    });
+    await mux.waitForFrame(
+      (f) =>
+        f['type'] === 'mux_event' &&
+        f['subscriptionId'] === 'sub-ok' &&
+        (
+          (f['event'] as Record<string, unknown>)['data'] as Record<
+            string,
+            unknown
+          >
+        )['afterEvictAndTerm'] === true,
+    );
+  });
+
+  it('delivers writer_idle_timeout eviction via graceful res.end() and releases occupancy (R1-6, R1-10)', async () => {
+    const primary = createFakeRuntime({
+      workspaceCwd: '/work/primary',
+      workspaceId: 'ws-primary',
+      primary: true,
+      trusted: true,
+      sessions: new Map([['s-stall', makeSessionBus('s-stall')]]),
+      customSubscribe: (_sessionId, subOpts) => {
+        // Stream 512 KiB chunks directly into the response until socket
+        // backpressure stalls writes (bypassing EventBus's 2 MiB byte cap).
+        const chunk = 'x'.repeat(512 * 1024);
+        return (async function* () {
+          for (let i = 1; i <= 64 && !subOpts.signal?.aborted; i += 1) {
+            yield {
+              v: 1,
+              id: i,
+              type: 'message_chunk',
+              data: { chunk, i },
+            } as BridgeEvent;
+          }
+        })();
+      },
+    });
+    vi.spyOn(primary.bridge, 'getSessionEventEpoch').mockReturnValue(
+      'epoch-stall',
+    );
+    const { baseUrl } = await startServer({
+      runtimes: [primary],
+      writerIdleTimeoutMs: 400,
+    });
+    const before = getSseOccupancy();
+
+    // Open via raw Node http.get so we can pause the client socket and fill
+    // TCP send buffers to trigger backpressure + writer_idle_timeout.
+    const target = new URL(`${baseUrl}/events/multiplex`);
+    const { req, res, streamId, streamToken } = await new Promise<{
+      req: http.ClientRequest;
+      res: http.IncomingMessage;
+      streamId: string;
+      streamToken: string;
+    }>((resolve, reject) => {
+      const r = http.get(
+        {
+          hostname: target.hostname,
+          port: target.port,
+          path: target.pathname,
+          headers: { Accept: 'text/event-stream' },
+        },
+        (incoming) => {
+          resolve({
+            req: r,
+            res: incoming,
+            streamId: String(incoming.headers['x-qwen-sse-stream-id'] ?? ''),
+            streamToken: String(
+              incoming.headers[MUX_STREAM_TOKEN_HEADER.toLowerCase()] ?? '',
+            ),
+          });
+        },
+      );
+      r.on('error', reject);
+    });
+    cleanups.push(async () => {
+      req.destroy();
+    });
+
+    // Pause reading on the client socket BEFORE attaching the flooding stream.
+    res.pause();
+
+    const subRes = await fetch(
+      `${baseUrl}/events/multiplex/${streamId}/subscriptions`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          [MUX_STREAM_TOKEN_HEADER]: streamToken,
+        },
+        body: JSON.stringify({
+          subscriptionId: 'sub-stall',
+          sessionId: 's-stall',
+          workspace: '/work/primary',
+        }),
+      },
+    );
+    expect(subRes.status).toBe(200);
+
+    // Wait for writer_idle_timeout reaper (400 ms) to fire and release occupancy.
+    await waitForCondition(
+      () =>
+        getSseOccupancy().bySurface.restEvents === before.bySurface.restEvents,
+      5_000,
+    );
+
+    // Resume reading: graceful res.end() lets the recovering reader receive
+    // the queued client_evicted (writer_idle_timeout) frame and clean EOF.
+    const chunks: Buffer[] = [];
+    const endedCleanly = await new Promise<boolean>((resolve) => {
+      res.on('data', (c: Buffer) => chunks.push(c));
+      res.on('end', () => resolve(true));
+      res.on('error', () => resolve(false));
+      res.resume();
+    });
+    const text = Buffer.concat(chunks).toString('utf8');
+    expect(endedCleanly).toBe(true);
+    expect(text).toContain('"type":"client_evicted"');
+    expect(text).toContain('"reason":"writer_idle_timeout"');
+    expect(getSseOccupancy().bySurface.restEvents).toBe(
+      before.bySurface.restEvents,
     );
   });
 });

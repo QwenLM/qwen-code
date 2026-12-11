@@ -151,7 +151,6 @@ import type {
 import { isGoalGateBlocked as isGoalGateBlockedFor } from './utils/goalGate';
 import { cancelledTurnProducedNothing } from './utils/cancelledTurn';
 import { useDaemonPromptSettled } from './daemon/session/DaemonSessionProvider';
-import { useSuspendDaemonSessionEventStream } from './daemon/session/session-event-stream.js';
 import {
   keepWorkspaceSplitSessionIds,
   type SplitSessionClassification,
@@ -13288,11 +13287,6 @@ export function App({
       saveSplitSessions(splitSessionIds);
     }
   }, [mainView, splitSessionIds, externalSplitControlled]);
-  useSuspendDaemonSessionEventStream(
-    mainView === 'split' &&
-      connection.sessionId !== undefined &&
-      splitSessionIds.includes(connection.sessionId),
-  );
   // If the viewport shrinks below the large-screen breakpoint, fold away the
   // split view. It is only folded, not discarded: growing back past the
   // breakpoint restores it, so a transient resize is lossless. When a shrink

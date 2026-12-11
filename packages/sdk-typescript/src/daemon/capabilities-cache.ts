@@ -159,3 +159,13 @@ export function resetCapabilitiesCache(state: CapabilitiesCacheState): void {
   state.attachmentCapabilitiesRequest = undefined;
   state.attachmentCapabilities = undefined;
 }
+
+export function bindTransportMultiplexCapability(
+  state: CapabilitiesCacheState,
+  transport: { setMultiplexEnabled?: (enabled: boolean) => void },
+): void {
+  state.onFeaturesUpdated = (features) =>
+    transport.setMultiplexEnabled?.(
+      features?.has('session_events_multiplex') === true,
+    );
+}

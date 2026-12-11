@@ -133,6 +133,13 @@ export interface DaemonTransport {
   readonly connected: boolean;
 
   /**
+   * Optional hook for transports that support capability-negotiated SSE
+   * multiplexing (e.g. `RestSseTransport` and wrapper transports forwarding
+   * to it). No-op or omitted on transports that do not use REST SSE mux.
+   */
+  setMultiplexEnabled?(enabled: boolean): void;
+
+  /**
    * Release any underlying connection resources (WebSocket close,
    * SSE abort, etc.). Idempotent — safe to call multiple times.
    */

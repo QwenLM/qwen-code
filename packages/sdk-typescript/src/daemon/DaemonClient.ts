@@ -57,6 +57,7 @@ export type {
 import { RestSseTransport } from './RestSseTransport.js';
 import {
   applyCapabilitiesCacheUpdate,
+  bindTransportMultiplexCapability,
   createCapabilitiesCacheState,
   parseAttachmentChunkCapability,
   resetCapabilitiesCache,
@@ -1132,9 +1133,7 @@ export class DaemonClient {
     this.transport =
       opts.transport ??
       new RestSseTransport(this.baseUrl, this.token, this._fetch);
-    if (this.transport instanceof RestSseTransport)
-      this.capabilitiesCache.onFeaturesUpdated = (f) =>
-        (this.transport as RestSseTransport).syncCapabilities(f);
+    bindTransportMultiplexCapability(this.capabilitiesCache, this.transport);
     if (opts.initialCapabilities)
       this.seedCapabilities(opts.initialCapabilities);
   }

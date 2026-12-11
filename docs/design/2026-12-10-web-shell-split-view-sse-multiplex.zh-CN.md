@@ -44,24 +44,26 @@
 
 #### 挂起判定条件
 
-外层 `App` 计算：
+`SplitView` 在每个窗格的 `<ErrorBoundary>` 与 `<DaemonSessionProvider>` 内部挂载轻量 `PaneLiveReporter`，仅当该窗格真实处于已连接态（`connection.status === 'connected' && connection.sessionId === sessionId`）时上报 `true`，在卸载、崩溃或断连时自动清除为 `false`。`SplitView` 据此驱动外层挂起：
 
 ```ts
-const shouldSuspendOuterSse =
-  mainView === 'split' &&
-  connection.sessionId !== undefined &&
-  splitSessionIds.includes(connection.sessionId);
+useSuspendDaemonSessionEventStream(
+  currentSessionId !== undefined &&
+    paneIds.includes(currentSessionId) &&
+    livePaneIds.has(currentSessionId),
+);
 ```
 
 该精确判定覆盖全部场景边界：
 
-| 场景                                                  | `shouldSuspendOuterSse` | 行为与 `splitApprovalNotice` 安全性                                                                                                                                                                                              |
-| ----------------------------------------------------- | ----------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| 普通聊天 / 概览 / 任务视图（`mainView !== 'split'`）  | `false`                 | 外层 SSE 保持正常活跃。                                                                                                                                                                                                          |
-| 处于分屏视图，外层主会话**在** `splitSessionIds` 中   | `true`                  | 外层 SSE 挂起（消除重复订阅与双份转录更新）。对应分屏窗格负责实时渲染与审批弹窗。外层已有 store 状态不清空，因此若进入分屏前外层已有待审批且窗格仍在加载或失败（`!outerSplitPanePending`），`splitApprovalNotice` 依然正常显示。 |
-| 处于分屏视图，用户关闭了外层主会话对应的窗格          | `true` → `false`        | 外层 SSE 立即凭 `Last-Event-ID` + `eventEpoch` 增量恢复，继续接收后续事件与审批提醒。                                                                                                                                            |
-| 处于分屏视图，外层主会话**不在** `splitSessionIds` 中 | `false`                 | 外层 SSE 保持订阅，后台审批照常触发 `splitApprovalNotice`。在启用第二层多路复用后，外层会话与分屏窗格复用同一条物理 SSE 连接，零额外 HTTP/1.1 连接成本。                                                                         |
-| 用户退出分屏（`mainView` 离开 `'split'`）             | `true` → `false`        | 外层 SSE 以 `Last-Event-ID`（`connectReason: 'resume'`）增量追平分屏期间事件，避免触发完整 `/load`。                                                                                                                             |
+| 场景                                                                   | 外层 SSE 是否挂起 | 行为与 `splitApprovalNotice` 安全性                                                                                                                                  |
+| ---------------------------------------------------------------------- | ----------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| 普通聊天 / 概览 / 任务视图（`mainView !== 'split'`）                   | `false`           | `SplitView` 未挂载；外层 SSE 保持正常活跃。                                                                                                                          |
+| 处于分屏视图，外层主会话窗格已挂载且已连接（`livePaneIds` 包含该会话） | `true`            | 外层 SSE 挂起（消除重复订阅与双份转录更新）。对应分屏窗格负责实时渲染与审批弹窗，外层已有 store 状态不清空。                                                         |
+| 处于分屏视图，外层窗格仍在建连、已断开或崩溃进入 `<ErrorBoundary>`     | `false`           | `PaneLiveReporter` 未上报存活（或在 `<ErrorBoundary>` 内被卸载），外层 SSE 保持活跃或立即凭 `Last-Event-ID` 恢复，即使窗格渲染崩溃也绝不丢失 `splitApprovalNotice`。 |
+| 处于分屏视图，用户关闭了外层主会话对应的窗格                           | `true` → `false`  | 外层 SSE 立即凭 `Last-Event-ID` + `eventEpoch` 增量恢复，继续接收后续事件与审批提醒。                                                                                |
+| 处于分屏视图，外层主会话**不在** `splitSessionIds` 中                  | `false`           | 外层 SSE 保持订阅，后台审批照常触发 `splitApprovalNotice`。在启用第二层多路复用后，外层会话与分屏窗格复用同一条物理 SSE 连接，零额外 HTTP/1.1 连接成本。             |
+| 用户退出分屏（`mainView` 离开 `'split'`）                              | `true` → `false`  | `SplitView` 卸载清理立即解除挂起；外层 SSE 以 `Last-Event-ID`（`connectReason: 'resume'`）增量追平分屏期间事件，避免触发完整 `/load`。                               |
 
 #### `DaemonSessionProvider` 内实现机制
 
@@ -79,9 +81,10 @@ const shouldSuspendOuterSse =
 #### 能力协商与向后兼容
 
 - 在 `SERVE_CAPABILITY_REGISTRY`（`packages/sdk-typescript/src/daemon/capabilities.ts`）、`CAPABILITY_PARITY`（标记 `LEGACY_ONLY`）、`DAEMON_CHAT_CAPABILITY_MAP` 与 `EXPECTED_STAGE1_FEATURES` 中注册 `session_events_multiplex: { since: 'v1' }`。
-- `DaemonClient` 直接从已有 `capabilitiesCache`（由 `capabilities()` 或 `seedCapabilities()` 填充）同步调用 `RestSseTransport.setMultiplexEnabled(boolean)`，零额外网络往返。
+- `DaemonClient` 直接从已有 `capabilitiesCache`（由 `capabilities()` 或 `seedCapabilities()` 填充）通过可选接口 `DaemonTransport.setMultiplexEnabled?.(boolean)`（由 `RestSseTransport` 实现，并经 `AutoReconnectTransport` 与 Web Shell 的 `availability.wrapTransport` 透传）同步开关，零额外网络往返。
 - 不包含 `session_events_multiplex` 的旧版 daemon（或未查询 `/capabilities` 的既有 SDK 单测）完全走原单会话 `GET /session/:id/events` 路径，零行为变化。
-- 若建立 `GET /events/multiplex` 意外返回 HTTP `404`（例如反向代理未转发新路由或 daemon 降级重启），`RestSseTransport` 将多路复用标记为暂不可用（直至下次能力刷新）并透明降级回 `GET /session/:id/events`。
+- 若建立 `GET /events/multiplex` 意外返回 HTTP `404` 或抛出浏览器 CORS/网络级 `TypeError`（例如反向代理未转发新路由/未放行新请求头，或 daemon 降级重启），`RestSseTransport` 将多路复用标记为暂不可用（直至下次能力刷新）并透明降级回 `GET /session/:id/events`。
+- Daemon CORS（`packages/cli/src/serve/auth.ts`）已在 `Access-Control-Allow-Headers` 中放行 `Cache-Control` 与 `X-Qwen-Mux-Stream-Token`，并在 `Access-Control-Expose-Headers` 中暴露 `X-Qwen-Mux-Stream-Token`。
 
 #### Daemon 路由契约与所有权分类
 
@@ -97,7 +100,7 @@ const shouldSuspendOuterSse =
 
 - `GET /events/multiplex` 生成 UUID `streamId` 与 256-bit 随机 `streamToken`（`randomBytes(32).toString('hex')`），通过响应头（`X-Qwen-SSE-Stream-Id`、`X-Qwen-Mux-Stream-Token`）与立即 flush 的 `mux_ready` 首帧返回给发起者。
 - `POST` 与 `DELETE` 必须携带请求头 `X-Qwen-Mux-Stream-Token`，服务端采用常量时间比对（`timingSafeEqual`）。`streamId` 不存在或已关闭返回 `404 mux_stream_not_found`，令牌不匹配返回 `403 invalid_mux_stream_token`。
-- 单条复用流设最大逻辑订阅上限 `MAX_SUBSCRIPTIONS_PER_MUX_STREAM = 64`（超限返回 `429 mux_subscription_limit_exceeded`）。同流内重复 `subscriptionId` 返回 `409 duplicate_subscription_id`。
+- 单条复用流设最大逻辑订阅上限（活跃 + 在途合计）`MAX_SUBSCRIPTIONS_PER_MUX_STREAM = 64`（超限返回 `429 mux_subscription_limit_exceeded`）。同流内重复 `subscriptionId`（含在途订阅）返回 `409 duplicate_subscription_id`。若 `DELETE` 在异步 `POST` 挂载完成前到达，服务端在 pending 表标记取消并立即中止其 signal，`POST` 随后以 `404 mux_subscription_cancelled` 结束，绝不残留孤儿订阅者。
 
 #### 多工作区运行时解析与失败语义
 
@@ -133,17 +136,17 @@ const shouldSuspendOuterSse =
     "event": { "v": 1, "id": 42, "type": "...", "data": {} }
   }
   ```
-- **单订阅终止控制帧**（将单个会话的完成、慢消费驱逐或迭代器错误完全隔离在该订阅内，绝不拖垮同流上的其他健康窗格）：
+- **单订阅终止控制帧**（将单个会话的完成、终态结束、慢消费驱逐或迭代器错误完全隔离在该订阅内，绝不拖垮同流上的其他健康窗格）：
   ```json
   {
     "v": 1,
     "type": "mux_subscription_closed",
     "subscriptionId": "<subId>",
     "sessionId": "<sid>",
-    "reason": "source_complete|event_bus_evicted|iterator_error"
+    "reason": "source_complete|event_bus_evicted|session_terminal|iterator_error"
   }
   ```
-  当发生 `event_bus_evicted` 时，服务端先向该 `subscriptionId` 下发合成的 `client_evicted` `mux_event`，再下发 `mux_subscription_closed`，并仅移除该订阅。
+  当发生 `event_bus_evicted` 时，服务端先向该 `subscriptionId` 下发 `client_evicted` `mux_event`，再下发 `mux_subscription_closed`，并仅移除该订阅。当收到 `session_closed` 或 `session_died` 时，服务端转发该事件后以 `reason: "session_terminal"` 干净结束该订阅（区别于 `iterator_error`，客户端将其视为正常会话终结而非传输错误）。
 - **订阅同步响应**（`POST /events/multiplex/:streamId/subscriptions` → `200 OK`）：
   ```json
   {
@@ -161,8 +164,8 @@ const shouldSuspendOuterSse =
 
 #### 背压、心跳、准入记账与资源回收
 
-- **串行写入与背压回收：** 每条物理复用流维护单一串行写队列与共享 `drain` / 60 秒 `writer_idle_timeout` 回收器（与 `sse-events.ts` 一致）；整条物理流只需 1 个 15 秒 `: heartbeat\n\n` 定时器。
-- **单会话队列隔离：** 每个已订阅会话保持独立的 `EventBus` 订阅队列与 `maxQueued` 上限；单个高频/慢消费窗格可被独立驱逐，不影响同流上其余会话。
+- **串行写入、背压回收与遥测对齐：** 每条物理复用流维护单一串行写队列与共享 `drain` / 60 秒 `writer_idle_timeout` 回收器（对齐 `sse-events.ts`：排队写出 `client_evicted` 帧后调用优雅 `res.end()` 并配 5 秒兜底强关，让恢复中的读端可收到驱逐帧）；整条物理流只需 1 个 15 秒 `: heartbeat\n\n` 定时器。全生命周期遥测（`qwen-code.daemon.sse.opened` / `.closed`）、慢消费诊断（`qwen-code.daemon.sse.slow_client_warning` / `.client_evicted`）及工作区归属打点（`setDaemonTelemetryWorkspace`）与 `GET /session/:id/events` 保持一致。
+- **双端单会话队列隔离（服务端与客户端）：** 每个已订阅会话在服务端保持独立的 `EventBus` 队列与 `maxQueued` 上限，同时在客户端 `RestSseMultiplexer` 内也保持独立的单订阅缓冲上限（`opts.maxQueued ?? 256`）；单个停滞或高频窗格会被独立驱逐（抛 `Session event queue overflow` 并发送 `DELETE`），防止客户端内存无界增长且不影响同流上其余健康窗格。
 - **准入与占用记账：** `GET /events/multiplex` 调用 `checkSseAdmission` 与 `countSseStream('restEvents', req, res)`。6 个并发分屏窗格仅记为 **1 个** `restEvents` 槽位。当 socket 发生 `close` / `error` / `writer_idle_timeout` 时，服务端一次性 abort 该流上的所有子订阅并归还这 1 个槽位。
 - **客户端单飞合并与空闲关闭：** `RestSseMultiplexer` 通过单飞 Promise 合并并发的流建连请求（6 个窗格同时首次打开或同时断线重连均只发起 **1 次** `GET /events/multiplex`）。当活跃订阅数与在途订阅请求均归零时，若 `document.visibilityState === 'hidden'` 立即关闭底层连接，否则在 1.5 秒短宽限后关闭释放 TCP 与 daemon 槽位；`RestSseTransport.dispose()` 立即关闭并清空全部定时器。
 

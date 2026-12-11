@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { composeAbortSignals } from './acpTransportUtils.js';
 import { DaemonHttpError } from './DaemonHttpError.js';
 import {
   DaemonTransportClosedError,
@@ -13,16 +14,12 @@ import { parseNamedSseStream } from './sse.js';
 import type { DaemonEvent } from './types.js';
 
 const DEFAULT_IDLE_CLOSE_MS = 1_500;
+const DEFAULT_MAX_QUEUED = 256;
 const SSE_STREAM_ID_RE = /^[a-z0-9-]{1,64}$/i;
 const MUX_PATH = '/events/multiplex';
 const MUX_TOKEN_HEADER = 'X-Qwen-Mux-Stream-Token';
 
-export class SseMultiplexUnavailableError extends Error {
-  constructor() {
-    super('Mux SSE unavailable');
-    this.name = 'SseMultiplexUnavailableError';
-  }
-}
+export class SseMultiplexUnavailableError extends Error {}
 
 export interface RestSseMultiplexerOptions {
   idleCloseMs?: number;
@@ -41,6 +38,7 @@ export interface RestSseMultiplexer {
 
 interface MuxSub {
   readonly id: string;
+  readonly maxQ: number;
   readonly buffer: DaemonEvent[];
   ended: boolean;
   error: unknown;
@@ -150,34 +148,6 @@ export async function assertEventStream(
   return res.body;
 }
 
-export function composeAbortSignals(signals: AbortSignal[]): AbortSignal {
-  const anyFn = (
-    AbortSignal as unknown as { any?: (s: AbortSignal[]) => AbortSignal }
-  ).any;
-  if (typeof anyFn === 'function') return anyFn.call(AbortSignal, signals);
-
-  const ctrl = new AbortController();
-  const cleanups: Array<() => void> = [];
-  const detach = () => {
-    while (cleanups.length > 0) cleanups.pop()?.();
-  };
-  for (const s of signals) {
-    if (s.aborted) {
-      ctrl.abort(s.reason);
-      detach();
-      return ctrl.signal;
-    }
-    const onAbort = () => {
-      ctrl.abort(s.reason);
-      detach();
-    };
-    s.addEventListener('abort', onAbort, { once: true });
-    cleanups.push(() => s.removeEventListener('abort', onAbort));
-  }
-  ctrl.signal.addEventListener('abort', detach, { once: true });
-  return ctrl.signal;
-}
-
 function wakeSub(sub: MuxSub): void {
   const w = sub.waiter;
   sub.waiter = undefined;
@@ -247,6 +217,17 @@ export function createRestSseMultiplexer(
     }
   };
 
+  const subBaseUrl = (s: MuxStream) =>
+    `${baseUrl}${MUX_PATH}/${encodeURIComponent(s.id)}/subscriptions`;
+
+  const unsub = (s: MuxStream, subId: string) => {
+    if (s.closed) return;
+    void fetchFn(`${subBaseUrl(s)}/${encodeURIComponent(subId)}`, {
+      method: 'DELETE',
+      headers: authHeaders({ [MUX_TOKEN_HEADER]: s.token }),
+    }).catch(() => {});
+  };
+
   const closeStream = () => {
     clearIdle();
     openCtrl?.abort();
@@ -254,6 +235,9 @@ export function createRestSseMultiplexer(
     const s = stream;
     stream = undefined;
     if (s && !s.closed) {
+      if (s.pendingPosts > 0) {
+        for (const id of s.subs.keys()) unsub(s, id);
+      }
       s.closed = true;
       s.ctrl.abort();
       for (const sub of s.subs.values()) finishSub(sub);
@@ -282,17 +266,6 @@ export function createRestSseMultiplexer(
     unref(idleTimer);
   };
 
-  const subBaseUrl = (s: MuxStream) =>
-    `${baseUrl}${MUX_PATH}/${encodeURIComponent(s.id)}/subscriptions`;
-
-  const unsub = (s: MuxStream, subId: string) => {
-    if (s.closed || disposed) return;
-    void fetchFn(`${subBaseUrl(s)}/${encodeURIComponent(subId)}`, {
-      method: 'DELETE',
-      headers: authHeaders({ [MUX_TOKEN_HEADER]: s.token }),
-    }).catch(() => {});
-  };
-
   const pump = async (
     s: MuxStream,
     iter: AsyncGenerator<{ event?: string; data: Record<string, unknown> }>,
@@ -308,8 +281,15 @@ export function createRestSseMultiplexer(
           const ev = data['event'];
           const sub = s.subs.get(subId);
           if (sub && !sub.ended && isValidEvent(ev)) {
-            sub.buffer.push(ev);
-            wakeSub(sub);
+            if (sub.buffer.length >= sub.maxQ) {
+              s.subs.delete(subId);
+              unsub(s, subId);
+              finishSub(sub, new Error('Session event queue overflow'));
+              scheduleIdle(s);
+            } else {
+              sub.buffer.push(ev);
+              wakeSub(sub);
+            }
           }
         } else if (type === 'mux_subscription_closed') {
           const sub = s.subs.get(subId);
@@ -354,6 +334,12 @@ export function createRestSseMultiplexer(
         }),
         signal: ctrl.signal,
       });
+    } catch (e) {
+      if (!ctrl.signal.aborted && e instanceof TypeError) {
+        unavailable = true;
+        throw new SseMultiplexUnavailableError();
+      }
+      throw e;
     } finally {
       if (timer !== undefined) clearTimeout(timer);
       if (openCtrl === ctrl) openCtrl = undefined;
@@ -370,26 +356,26 @@ export function createRestSseMultiplexer(
 
     const body = await assertEventStream(res, `GET ${MUX_PATH}`);
     const iter = parseNamedSseStream(body, ctrl.signal);
-    const hId = res.headers.get('x-qwen-sse-stream-id') ?? undefined;
+    const hId = res.headers.get('x-qwen-sse-stream-id');
     let id = hId && SSE_STREAM_ID_RE.test(hId) ? hId.toLowerCase() : undefined;
     let tok = res.headers.get('x-qwen-mux-stream-token') || undefined;
 
     if (!id || !tok) {
       const first = await iter.next();
-      const ready =
-        !first.done &&
-        first.value?.data['type'] === 'mux_ready' &&
-        isRecord(first.value.data['data'])
-          ? first.value.data['data']
+      const d = !first.done ? first.value?.data : undefined;
+      const r =
+        d?.['type'] === 'mux_ready' && isRecord(d['data'])
+          ? d['data']
           : undefined;
-      const bId =
-        typeof ready?.['streamId'] === 'string' ? ready['streamId'] : undefined;
-      const bTok =
-        typeof ready?.['streamToken'] === 'string'
-          ? ready['streamToken']
-          : undefined;
-      if (bId && SSE_STREAM_ID_RE.test(bId)) id = bId.toLowerCase();
-      if (bTok) tok = bTok;
+      if (
+        typeof r?.['streamId'] === 'string' &&
+        SSE_STREAM_ID_RE.test(r['streamId'])
+      ) {
+        id = r['streamId'].toLowerCase();
+      }
+      if (typeof r?.['streamToken'] === 'string' && r['streamToken']) {
+        tok = r['streamToken'];
+      }
       if (!id || !tok) {
         ctrl.abort();
         throw new Error('Missing mux_ready credentials');
@@ -411,6 +397,7 @@ export function createRestSseMultiplexer(
     };
     stream = s;
     void pump(s, iter);
+    scheduleIdle(s);
     return s;
   };
 
@@ -425,6 +412,7 @@ export function createRestSseMultiplexer(
     }
     openWaiters += 1;
     let acquired: MuxStream | undefined;
+    let inFlightOpen: Promise<MuxStream> | undefined;
     try {
       if (!opening) {
         const p = connect(timeoutMs);
@@ -434,12 +422,20 @@ export function createRestSseMultiplexer(
         };
         p.then(clear, clear);
       }
+      inFlightOpen = opening;
       acquired = await raceAbort(opening, signal);
       acquired.pendingPosts += 1;
       return acquired;
     } finally {
       openWaiters -= 1;
-      if (!acquired && stream) scheduleIdle(stream);
+      if (!acquired) {
+        if (stream) scheduleIdle(stream);
+        else
+          inFlightOpen?.then(
+            (st) => scheduleIdle(st),
+            () => {},
+          );
+      }
     }
   };
 
@@ -463,8 +459,13 @@ export function createRestSseMultiplexer(
       }
 
       const subId = nextSubId();
+      const maxQ =
+        opts.maxQueued && Number.isFinite(opts.maxQueued) && opts.maxQueued > 0
+          ? Math.floor(opts.maxQueued)
+          : DEFAULT_MAX_QUEUED;
       const sub: MuxSub = {
         id: subId,
+        maxQ,
         buffer: [],
         ended: false,
         error: undefined,
@@ -517,8 +518,8 @@ export function createRestSseMultiplexer(
           });
         } catch (e) {
           s.subs.delete(subId);
+          unsub(s, subId);
           if (opts.signal?.aborted) {
-            unsub(s, subId);
             throw e;
           }
           if (s.closed && attempt === 0 && !disposed) continue;
@@ -553,6 +554,7 @@ export function createRestSseMultiplexer(
           throw e;
         }
       } finally {
+        postCtrl.abort();
         s.pendingPosts -= 1;
         scheduleIdle(s);
       }

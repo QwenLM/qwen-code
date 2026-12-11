@@ -18,7 +18,8 @@ import { Response as UndiciResponse } from 'undici';
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { DaemonEvent } from '@qwen-code/sdk/daemon';
+import type { DaemonEvent, DaemonTranscriptBlock } from '@qwen-code/sdk/daemon';
+import { ErrorBoundary } from '../../components/ErrorBoundary.js';
 import {
   DaemonSessionProvider,
   useDaemonConnection,
@@ -26,6 +27,12 @@ import {
 } from './DaemonSessionProvider.js';
 import { useSuspendDaemonSessionEventStream } from './session-event-stream.js';
 import type { DaemonConnectionState } from './types.js';
+
+function collectText(blocks: readonly DaemonTranscriptBlock[]): string {
+  return blocks
+    .map((b) => ('text' in b && typeof b.text === 'string' ? b.text : ''))
+    .join('');
+}
 
 interface RecordedStream {
   lastEventId: number | undefined;
@@ -304,7 +311,7 @@ describe('DaemonSessionProvider event stream suspension', () => {
     globalThis.fetch = createNodeHttpFetch();
 
     let latestConnection: DaemonConnectionState | undefined;
-    let latestBlockCount = 0;
+    let latestBlocks: readonly DaemonTranscriptBlock[] = [];
     let setSuspended!: (next: boolean) => void;
 
     function Harness() {
@@ -312,7 +319,7 @@ describe('DaemonSessionProvider event stream suspension', () => {
       setSuspended = setSup;
       useSuspendDaemonSessionEventStream(suspended);
       latestConnection = useDaemonConnection();
-      latestBlockCount = useDaemonTranscriptBlocks().length;
+      latestBlocks = useDaemonTranscriptBlocks();
       return null;
     }
 
@@ -353,7 +360,9 @@ describe('DaemonSessionProvider event stream suspension', () => {
         },
       });
     });
-    await waitFor(() => latestBlockCount >= 1);
+    await waitFor(() =>
+      collectText(latestBlocks).includes('hello before split'),
+    );
     expect(latestConnection?.status).toBe('connected');
 
     // Suspend outer SSE (simulating outer session also opened in Split View).
@@ -369,7 +378,7 @@ describe('DaemonSessionProvider event stream suspension', () => {
     expect(wire.loadCount).toBe(1);
     expect(wire.detachCount).toBe(0);
     expect(latestConnection?.status).toBe('connected');
-    expect(latestBlockCount).toBeGreaterThanOrEqual(1);
+    expect(collectText(latestBlocks)).toContain('hello before split');
 
     // Resume outer SSE (simulating exiting Split View or closing that pane).
     await act(async () => {
@@ -398,6 +407,11 @@ describe('DaemonSessionProvider event stream suspension', () => {
         },
       });
     });
+    // R1-11: assert the resumed chunk actually rendered into the transcript
+    // alongside the preserved pre-suspension content.
+    await waitFor(() => collectText(latestBlocks).includes(' resumed!'));
+    expect(collectText(latestBlocks)).toContain('hello before split');
+    expect(collectText(latestBlocks)).toContain(' resumed!');
     expect(latestConnection?.status).toBe('connected');
   });
 
@@ -488,5 +502,93 @@ describe('DaemonSessionProvider event stream suspension', () => {
     await waitFor(() => wire!.streams.length === 2);
     expect(wire.loadCount).toBe(1);
     expect(wire.streams[1]!.sseConnectReason).toBe('resume');
+  });
+
+  it('automatically resumes outer SSE over the wire when a suspending pane crashes inside ErrorBoundary', async () => {
+    const consoleErrorSpy = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {});
+    wire = await startWireServer();
+    globalThis.fetch = createNodeHttpFetch();
+
+    let latestBlocks: readonly DaemonTranscriptBlock[] = [];
+    let crashPane!: () => void;
+
+    function SuspendingPaneChild({ exploded }: { exploded: boolean }) {
+      useSuspendDaemonSessionEventStream(true);
+      if (exploded) throw new Error('simulated pane crash');
+      return <div data-testid="healthy-pane">ok</div>;
+    }
+
+    function SimulatedSplitHost() {
+      const [exploded, setExploded] = useState(false);
+      crashPane = () => setExploded(true);
+      latestBlocks = useDaemonTranscriptBlocks();
+      return (
+        <ErrorBoundary
+          label="test-split-pane"
+          fallback={() => <div role="alert">pane crashed</div>}
+        >
+          <SuspendingPaneChild exploded={exploded} />
+        </ErrorBoundary>
+      );
+    }
+
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+
+    try {
+      await act(async () => {
+        root!.render(
+          <DaemonSessionProvider
+            baseUrl={wire!.baseUrl}
+            workspaceCwd="/work/primary"
+            sessionId="sess-outer"
+            prefetchGitBranch={false}
+            prefetchSkills={false}
+          >
+            <SimulatedSplitHost />
+          </DaemonSessionProvider>,
+        );
+      });
+
+      // Outer session loaded once; suspended while the healthy child pane mounts.
+      await waitFor(() => wire!.loadCount === 1);
+      await act(async () => {
+        await new Promise((r) => setTimeout(r, 40));
+      });
+      expect(wire.streams).toHaveLength(0);
+
+      // Crashing the pane unmounts the suspending child inside ErrorBoundary,
+      // lifting suspension so the outer provider opens SSE immediately and
+      // receives live events without reloading.
+      await act(async () => {
+        crashPane();
+      });
+      await waitFor(() => wire!.streams.length === 1);
+      expect(wire.loadCount).toBe(1);
+      expect(wire.streams[0]!.lastEventId).toBe(1);
+
+      await act(async () => {
+        wire!.streams[0]!.push({
+          v: 1,
+          id: 2,
+          type: 'session_update',
+          data: {
+            sessionUpdate: 'agent_message_chunk',
+            content: { type: 'text', text: 'after pane crash' },
+          },
+        });
+      });
+      await waitFor(() =>
+        collectText(latestBlocks).includes('after pane crash'),
+      );
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+        'pane crashed',
+      );
+    } finally {
+      consoleErrorSpy.mockRestore();
+    }
   });
 });

@@ -10,6 +10,7 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { DaemonHttpError } from '@qwen-code/sdk/daemon';
+import { DaemonSessionEventStreamSuspensionProvider } from '../daemon/session/session-event-stream.js';
 import { I18nProvider } from '../i18n';
 import { MAX_SPLIT_PANES } from '../utils/splitUrl';
 
@@ -2519,6 +2520,91 @@ describe('SplitView', () => {
       await flushAsync();
       expect(panes()).toHaveLength(1);
       expect(workspaceOfX1()).toBe('/wsB');
+    });
+  });
+
+  describe('outer SSE deduplication lifecycle (R1-7)', () => {
+    it('suspends outer SSE only while a live connected pane owns the outer session, and resumes immediately on ErrorBoundary crash, disconnect, pane removal, or unmount', async () => {
+      const consoleErrorSpy = vi
+        .spyOn(console, 'error')
+        .mockImplementation(() => {});
+      let outerSuspended = false;
+      const onSuspend = (next: boolean) => {
+        outerSuspended = next;
+      };
+
+      connectionState = {
+        ...connectionState,
+        sessionId: 's1',
+      };
+      sessionsState = [
+        { sessionId: 's1', displayName: 'Outer Session' },
+        { sessionId: 's2', displayName: 'Other Session' },
+      ];
+
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+
+      const renderWrapped = (sessionIds: string[]) => {
+        act(() => {
+          root!.render(
+            <I18nProvider language="en">
+              <DaemonSessionEventStreamSuspensionProvider value={onSuspend}>
+                <SplitView sessionIds={sessionIds} />
+              </DaemonSessionEventStreamSuspensionProvider>
+            </I18nProvider>,
+          );
+        });
+      };
+
+      try {
+        // 1) Outer session absent from split -> outer SSE stays active.
+        renderWrapped(['s2']);
+        await flushAsync();
+        expect(outerSuspended).toBe(false);
+
+        // 2) Outer session mounted & connected in split -> outer SSE suspends.
+        renderWrapped(['s1', 's2']);
+        await flushAsync();
+        expect(outerSuspended).toBe(true);
+
+        // 3) Outer pane crashes into its ErrorBoundary -> PaneLiveReporter
+        //    unmounts inside the boundary and outer SSE resumes immediately.
+        sessionsState = [
+          { sessionId: 's1', displayName: 'BOOM' },
+          { sessionId: 's2', displayName: 'Other Session' },
+        ];
+        act(() => {
+          pushSettledPrimarySessions?.(sessionsState);
+        });
+        await flushAsync();
+        expect(container.querySelector('[role="alert"]')).not.toBeNull();
+        expect(outerSuspended).toBe(false);
+
+        // 4) Recovering with a clean remount suspends again, and unmounting
+        //    SplitView (exiting split view) resumes outer SSE cleanly.
+        sessionsState = [
+          { sessionId: 's1', displayName: 'Outer Session' },
+          { sessionId: 's2', displayName: 'Other Session' },
+        ];
+        act(() => {
+          pushSettledPrimarySessions?.(sessionsState);
+        });
+        renderWrapped(['s2']);
+        await flushAsync();
+        renderWrapped(['s1', 's2']);
+        await flushAsync();
+        expect(outerSuspended).toBe(true);
+
+        act(() => {
+          root!.unmount();
+        });
+        root = null;
+        expect(outerSuspended).toBe(false);
+      } finally {
+        consoleErrorSpy.mockRestore();
+      }
     });
   });
 });

@@ -46,6 +46,7 @@ export class AutoReconnectTransport implements DaemonTransport {
   private readonly fetchFn: typeof globalThis.fetch;
   private readonly preferredType: DaemonTransportType;
   private readonly factory?: TransportFactory;
+  private multiplexEnabled: boolean | undefined;
   private _disposed = false;
 
   /** Mutex: only one reconnect attempt at a time. */
@@ -125,6 +126,11 @@ export class AutoReconnectTransport implements DaemonTransport {
     }
   }
 
+  setMultiplexEnabled(enabled: boolean): void {
+    this.multiplexEnabled = enabled;
+    this.inner.setMultiplexEnabled?.(enabled);
+  }
+
   dispose(): void {
     if (this._disposed) return;
     this._disposed = true;
@@ -174,5 +180,8 @@ export class AutoReconnectTransport implements DaemonTransport {
     this.inner =
       replacement ??
       new RestSseTransport(this.baseUrl, this.token, this.fetchFn);
+    if (this.multiplexEnabled !== undefined) {
+      this.inner.setMultiplexEnabled?.(this.multiplexEnabled);
+    }
   }
 }

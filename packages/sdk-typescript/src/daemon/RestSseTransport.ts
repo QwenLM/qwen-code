@@ -10,11 +10,11 @@ import type {
   DaemonTransportFetchOptions,
   DaemonTransportSubscribeOptions,
 } from './DaemonTransport.js';
+import { composeAbortSignals } from './acpTransportUtils.js';
 import { DaemonTransportClosedError } from './DaemonTransport.js';
 import { parseSseStream } from './sse.js';
 import {
   assertEventStream,
-  composeAbortSignals,
   createRestSseMultiplexer,
   SseMultiplexUnavailableError,
   startConnectTimer,
@@ -71,16 +71,6 @@ export class RestSseTransport implements DaemonTransport {
     }
   }
 
-  syncCapabilities(features: ReadonlySet<string> | undefined): void {
-    this.setMultiplexEnabled(
-      features?.has('session_events_multiplex') === true,
-    );
-  }
-
-  get isMultiplexEnabled(): boolean {
-    return this.multiplexEnabled && !this.multiplexer?.isUnavailable;
-  }
-
   get connected(): boolean {
     return !this._disposed;
   }
@@ -113,6 +103,7 @@ export class RestSseTransport implements DaemonTransport {
       throw new DaemonTransportClosedError();
     }
 
+    let degradedFromMux = false;
     if (this.multiplexEnabled && !this.multiplexer?.isUnavailable) {
       const mux =
         this.multiplexer ??
@@ -129,6 +120,7 @@ export class RestSseTransport implements DaemonTransport {
         if (!(err instanceof SseMultiplexUnavailableError)) {
           throw err;
         }
+        degradedFromMux = true;
       }
     }
 
@@ -197,6 +189,17 @@ export class RestSseTransport implements DaemonTransport {
       let res: Response;
       try {
         res = await this._fetch(url, { headers, signal: fetchSignal });
+      } catch (err) {
+        if (
+          degradedFromMux &&
+          !fetchSignal.aborted &&
+          err instanceof TypeError
+        ) {
+          // Both mux and legacy failed at the network layer (e.g. daemon restart);
+          // do not permanently disable multiplexing once connectivity returns.
+          this.multiplexer?.resetAvailability();
+        }
+        throw err;
       } finally {
         if (connectTimer !== undefined) clearTimeout(connectTimer);
       }
