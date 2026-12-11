@@ -26,6 +26,7 @@ import {
   PinIcon,
   PlusIcon,
   RotateCwIcon,
+  SplitIcon,
   Trash2Icon,
   WrenchIcon,
   XIcon,
@@ -42,6 +43,7 @@ import styles from './WebShellSidebar.module.css';
 export type SessionActionSheetItemId =
   | 'pin'
   | 'rename'
+  | 'branch'
   | 'bindPr'
   | 'autofixOpen'
   | 'autofixResume'
@@ -142,6 +144,8 @@ function ActionIcon({ id }: { id: SessionActionSheetItemId }) {
       return <PinIcon className="size-4 shrink-0" aria-hidden="true" />;
     case 'rename':
       return <PencilIcon className="size-4 shrink-0" aria-hidden="true" />;
+    case 'branch':
+      return <SplitIcon className="size-4 shrink-0" aria-hidden="true" />;
     case 'bindPr':
       return (
         <GitPullRequestIcon className="size-4 shrink-0" aria-hidden="true" />

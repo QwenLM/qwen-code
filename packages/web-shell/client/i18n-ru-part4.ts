@@ -260,6 +260,7 @@ export const RU_PART4: Record<
   'notification.agent.cancelled': (v) =>
     `Фоновый агент «${v?.description ?? ''}» отменён.`,
   'branch.failed': 'Не удалось создать ветку сессии.',
+  'branch.openFailed': 'Ветка создана. Откройте её в списке сессий.',
   'branch.stale':
     'Этот ответ больше не находится на активном пути истории. Транскрипт обновлён.',
   'branch.staleRefreshFailed':

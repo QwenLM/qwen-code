@@ -2839,6 +2839,7 @@ export const ZH: Messages = {
   'sidebar.searchNavigate': '选择',
   'sidebar.searchOpen': '打开',
   'sidebar.rename': '重命名',
+  'sidebar.branch': '创建聊天分支',
   'sidebar.export': '导出对话记录',
   'sidebar.exportFailed': '导出会话失败',
   'sidebar.delete': '删除',
@@ -3054,6 +3055,7 @@ export const ZH: Messages = {
   'notification.agent.cancelled': (v) =>
     `后台智能体已取消：${v?.description ?? ''}`,
   'branch.failed': '分支会话失败。',
+  'branch.openFailed': '分支已创建，请从会话列表打开。',
   'branch.stale': '这条回复已不在当前活跃历史路径中，会话记录已刷新。',
   'branch.staleRefreshFailed':
     '这条回复已不在当前活跃历史路径中，且会话记录刷新失败，请重试。',
