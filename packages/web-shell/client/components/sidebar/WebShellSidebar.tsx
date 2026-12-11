@@ -182,8 +182,11 @@ import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
 import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useLivePresence } from '../../live/live-presence';
-import { SessionPrBadge, orderSessionPrsForDisplay } from '../SessionPrBadge';
-import { openableSessionPrs } from '../SessionPrBadge';
+import {
+  SessionPrBadge,
+  openableSessionPrs,
+  orderSessionPrsForDisplay,
+} from '../SessionPrBadge';
 import {
   isAutofixWatchStateReady,
   useAutofixPrOptional,

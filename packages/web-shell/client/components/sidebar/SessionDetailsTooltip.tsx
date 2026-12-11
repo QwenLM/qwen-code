@@ -541,7 +541,7 @@ export function SessionDetailsContent({
             {branch}
           </span>
         </div>
-      )}{' '}
+      )}
       {parentSession &&
         (() => {
           const parentDisplayText =

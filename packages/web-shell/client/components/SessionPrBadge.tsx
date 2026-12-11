@@ -586,9 +586,8 @@ export function openableSessionPrs(
 }
 
 /**
- * The exact complement of the autofix launch gate, so a state added to one
- * literal can never make the badge promote a PR as active while its watch dot
- * is suppressed (or the reverse).
+ * Keeps partitioning and the autofix launch gate on the same state set, so a
+ * new state cannot be active in one place and terminal in the other.
  */
 export function isTerminalSessionPr(
   pr: Pick<DaemonSessionPrInfo, 'state'>,
