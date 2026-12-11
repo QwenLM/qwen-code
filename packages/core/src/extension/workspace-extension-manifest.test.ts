@@ -1219,10 +1219,9 @@ describe('ExtensionManager workspace manifest selection precedence', () => {
     const policies = Object.values(
       (await mgrWorktree.getExtensionStoreSnapshot()).extensions,
     );
-    // Roll back the mismatched install, but still sync later declarations.
-    const tampered = policies.find(({ name }) => name === 'bar');
-    expect(tampered?.workspaceOverrides).toEqual({});
-    expect(tampered?.declarationOwned).toBeUndefined();
+    // The tampered `bar` artifact fails identity validation before commit, so
+    // no policy is written; the later `baz` declaration still syncs.
+    expect(policies.find(({ name }) => name === 'bar')).toBeUndefined();
     expect(policies.find(({ name }) => name === 'baz')?.declarationOwned).toBe(
       true,
     );

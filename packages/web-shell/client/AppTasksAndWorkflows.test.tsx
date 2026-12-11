@@ -2163,6 +2163,54 @@ describe('App session callbacks', () => {
     expect(testState.latestTaskChipsIncludeAgents).toBe(true);
   });
 
+  it('hands the task chips the full-width slot that precedes the shared status row', () => {
+    const shell: DaemonSessionShellTaskStatus = {
+      kind: 'shell',
+      id: 'shell-running',
+      label: 'npm run build',
+      description: 'npm run build',
+      status: 'running',
+      startTime: 2,
+      runtimeMs: 20,
+      command: 'npm run build',
+      cwd: '/tmp/project',
+    };
+    testState.backgroundTasks = [shell];
+    testState.streamingState = 'responding';
+
+    const { container } = renderApp({
+      header: { items: ['title', 'environment', 'rightPanel'] },
+      environmentPanel: {
+        items: [
+          'environment',
+          'sources',
+          'subagents',
+          'backgroundTasks',
+          'artifacts',
+        ],
+      },
+    });
+
+    const row = container.querySelector('[data-web-shell-composer-status-row]');
+    expect(row).not.toBeNull();
+    // The chips are mocked here, so the portal cannot run; pin the wiring it
+    // depends on instead. Without `listContainerRef` the component silently
+    // renders the expanded list inside its own root and no browser-free test
+    // would notice.
+    // `?? null` matters: `expect(undefined).not.toBeNull()` passes, so without
+    // it a dropped prop would crash on the next line instead of failing here.
+    const slot = testState.latestTaskChipsListContainerRef?.current ?? null;
+    expect(slot).not.toBeNull();
+    expect(slot!.nextElementSibling).toBe(row);
+    expect(row!.contains(slot!)).toBe(false);
+    expect(
+      row!.querySelector('[data-testid="composer-task-chips"]'),
+    ).not.toBeNull();
+    expect(
+      row!.querySelector('[data-testid="streaming-status"]'),
+    ).not.toBeNull();
+  });
+
   it('keeps background agents out of the chips in headerless embeds', () => {
     // Headerless embeds (e.g. the VS Code companion, header={{ items: [] }})
     // have no environment panel and keep background agents out of their
