@@ -52,6 +52,7 @@ type SchedulerOptions = {
     status: string,
     durationMs: number,
   ) => void;
+  onManagedToolExecutionSettled?: (callId: string) => void;
   isTrustedTool?: (tool: unknown) => boolean;
   readOnlyRefusalMessage?: string;
 };
@@ -1219,101 +1220,125 @@ describe('runAcpToolBatch', () => {
     },
   );
 
-  it('preserves a nested rejection reason when reconstructing the parent result at the deadline', async () => {
-    vi.useFakeTimers();
-    const turn = new AbortController();
-    const rejected = deferred<void>();
-    const stalled = deferred<[]>();
-    const agent = {
-      ...read,
-      name: ToolNames.AGENT,
-      args: { subagent_type: 'explore' },
-    };
-    const eventEmitter = new EventEmitter();
-    const reason = 'Leave the workspace as is.';
-    requestPermission.mockResolvedValue({
-      outcome: { outcome: 'cancelled' },
-      _meta: { 'qwen-code/rejectionReason': reason },
-    });
-    batch.execute = async (_requests, signal, hooks) => {
-      hooks.beforeLaunch(agent, []);
-      batch.options.onToolCallsUpdate([
-        {
-          status: 'executing',
-          request: agent,
-          invocation: { ...invocation, eventEmitter },
-        },
-      ]);
-      const cancelled = new Promise<void>((resolve) =>
-        signal.addEventListener('abort', () => resolve(), { once: true }),
-      );
-      eventEmitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, {
-        subagentId: 'child',
-        round: 1,
-        callId: 'nested_call',
-        name: ToolNames.SHELL,
-        description: 'Shell permission',
-        args: {},
-        confirmationDetails: {
-          type: 'info',
-          title: 'Shell permission',
-          prompt: 'Allow shell?',
-        },
-        respond: vi.fn().mockResolvedValue(undefined),
-        timestamp: Date.now(),
+  it.each(['terminal update', 'managed fallback'])(
+    'keeps the same nested rejection reason in the deadline result and card (%s)',
+    async (source) => {
+      vi.useFakeTimers();
+      if (source === 'managed fallback') {
+        host.ctx.config.getSessionExecutionEngine = () => 'managed';
+      }
+      const turn = new AbortController();
+      const rejected = deferred<void>();
+      const stalled = deferred<[]>();
+      const agent = {
+        ...read,
+        name: ToolNames.AGENT,
+        args: { subagent_type: 'explore' },
+      };
+      const eventEmitter = new EventEmitter();
+      const reason = 'Leave the workspace as is.';
+      requestPermission.mockResolvedValue({
+        outcome: { outcome: 'cancelled' },
+        _meta: { 'qwen-code/rejectionReason': reason },
       });
-      await cancelled;
-      batch.options.onToolCallsUpdate([
-        {
-          status: 'cancelled',
-          request: agent,
-          response: response(agent, {
-            responseParts: [
-              {
-                functionResponse: {
-                  id: agent.callId,
-                  name: agent.name,
-                  response: {
-                    error:
-                      '[Operation Cancelled] Reason: The tool had already completed; its output was discarded. User intentionally cancelled. Stop and await further instructions; do not retry.\n\nFailure hook context.',
+      batch.execute = async (_requests, signal, hooks) => {
+        hooks.beforeLaunch(agent, []);
+        batch.options.onToolCallsUpdate([
+          {
+            status: 'executing',
+            request: agent,
+            invocation: { ...invocation, eventEmitter },
+          },
+        ]);
+        const cancelled = new Promise<void>((resolve) =>
+          signal.addEventListener('abort', () => resolve(), { once: true }),
+        );
+        eventEmitter.emit(AgentEventType.TOOL_WAITING_APPROVAL, {
+          subagentId: 'child',
+          round: 1,
+          callId: 'nested_call',
+          name: ToolNames.SHELL,
+          description: 'Shell permission',
+          args: {},
+          confirmationDetails: {
+            type: 'info',
+            title: 'Shell permission',
+            prompt: 'Allow shell?',
+          },
+          respond: vi.fn().mockResolvedValue(undefined),
+          timestamp: Date.now(),
+        });
+        await cancelled;
+        if (source === 'managed fallback') {
+          batch.options.onToolExecutionSettled(agent.callId, 'success', 10);
+          batch.options.onManagedToolExecutionSettled!(agent.callId);
+        } else {
+          batch.options.onToolCallsUpdate([
+            {
+              status: 'cancelled',
+              request: agent,
+              response: response(agent, {
+                responseParts: [
+                  {
+                    functionResponse: {
+                      id: agent.callId,
+                      name: agent.name,
+                      response: {
+                        error:
+                          '[Operation Cancelled] Reason: The tool had already completed; its output was discarded. User intentionally cancelled. Stop and await further instructions; do not retry.\n\nFailure hook context.',
+                      },
+                    },
                   },
-                },
-              },
-            ],
-          }),
-        },
-      ]);
-      rejected.resolve();
-      return stalled.promise;
-    };
+                ],
+              }),
+            },
+          ]);
+        }
+        rejected.resolve();
+        return stalled.promise;
+      };
 
-    const running = runOnKernel([agent], turn.signal);
-    try {
-      await Promise.race([
-        rejected.promise,
-        running.then(() => {
-          throw new Error('Batch returned before the nested rejection settled');
-        }),
-      ]);
-      turn.abort();
-      await vi.advanceTimersByTimeAsync(CANCEL_SETTLEMENT_CAP_MS);
-      const result = await running;
-      expect(result.stop).toBe('cancelled');
-      expect(result.parts[0]?.functionResponse?.response).toEqual({
-        error:
-          '[Operation Cancelled] Reason: User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.\n\nFailure hook context.\nRejection reason: ' +
-          reason,
-      });
-      expect(
-        recordToolResult.mock.calls.map(([parts]) => parts).flat(),
-      ).toContainEqual(result.parts[0]);
-    } finally {
-      turn.abort();
-      stalled.resolve([]);
-      await running;
-      vi.useRealTimers();
-    }
-  });
+      const running = runOnKernel([agent], turn.signal);
+      try {
+        await Promise.race([
+          rejected.promise,
+          running.then(() => {
+            throw new Error(
+              'Batch returned before the nested rejection settled',
+            );
+          }),
+        ]);
+        turn.abort();
+        await vi.advanceTimersByTimeAsync(CANCEL_SETTLEMENT_CAP_MS);
+        const result = await running;
+        expect(result.stop).toBe('cancelled');
+        const notice =
+          source === 'managed fallback'
+            ? 'The turn was cancelled before the tool output was ready. Stop and await further instructions; do not retry.'
+            : 'User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.\n\nFailure hook context.';
+        expect(result.parts[0]?.functionResponse?.response).toEqual({
+          error: `[Operation Cancelled] Reason: ${notice}\nRejection reason: ${reason}`,
+        });
+        expect(log.filter(([kind]) => kind === 'result')).toEqual([
+          [
+            'result',
+            expect.objectContaining({
+              callId: agent.callId,
+              message: result.parts,
+            }),
+          ],
+        ]);
+        expect(
+          recordToolResult.mock.calls.map(([parts]) => parts).flat(),
+        ).toContainEqual(result.parts[0]);
+      } finally {
+        turn.abort();
+        stalled.resolve([]);
+        await running;
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('stops the batch at a call whose plan approval went stale before its launch', async () => {
     const exitPlan: ToolCallRequestInfo = {

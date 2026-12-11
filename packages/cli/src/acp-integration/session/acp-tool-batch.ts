@@ -544,7 +544,7 @@ export async function runAcpToolBatch(
 
   const settle = ({
     request,
-    response: toolResponse,
+    response,
     status,
     startTime,
   }: Pick<ToolCall, 'request' | 'startTime'> & {
@@ -554,7 +554,6 @@ export async function runAcpToolBatch(
     const state = stateOf(request);
     if (state.settled) return;
     state.settled = true;
-    const response = responseForSettlement(request, status, toolResponse);
     if (batchCallIds.has(request.callId)) {
       options.onCallSettled?.(request.callId, status);
     }
@@ -680,8 +679,17 @@ export async function runAcpToolBatch(
           break;
         case 'success':
         case 'error':
-        case 'cancelled':
           settle(call);
+          break;
+        case 'cancelled':
+          settle({
+            ...call,
+            response: responseForSettlement(
+              call.request,
+              call.status,
+              call.response,
+            ),
+          });
           break;
         default:
           break;
