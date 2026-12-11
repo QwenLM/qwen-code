@@ -893,6 +893,7 @@ function DaemonStatusDialogInner({
   tabRequestKey = 0,
   overloadHint,
   overloadHintSource,
+  onOpenDaemonSettings,
 }: {
   onChangeTarget: (daemonOrigin: string, token?: string) => boolean | void;
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void;
@@ -901,6 +902,7 @@ function DaemonStatusDialogInner({
   tabRequestKey?: number;
   overloadHint?: string;
   overloadHintSource?: 'poll' | 'refusal';
+  onOpenDaemonSettings?: () => void;
 }) {
   const { t, language, isRtl } = useI18n();
   const workspace = useWorkspace();
@@ -1370,6 +1372,19 @@ function DaemonStatusDialogInner({
               expanded={Boolean(connectionError)}
             />
           </form>
+        </div>
+      )}
+      {onOpenDaemonSettings && (
+        <div className="mt-3 border-t border-border pt-3">
+          <Button
+            type="button"
+            variant="outline"
+            size="sm"
+            className="w-full max-md:min-h-10"
+            onClick={onOpenDaemonSettings}
+          >
+            {t('settings.localControl.openInSettings')}
+          </Button>
         </div>
       )}
     </Card>
@@ -1983,12 +1998,14 @@ export function DaemonStatusDialog({
   tabRequestKey,
   overloadHint,
   overloadHintSource,
+  onOpenDaemonSettings,
 }: {
   onChangeTarget?: (daemonOrigin: string, token?: string) => boolean | void;
   initialTab?: DaemonTab;
   tabRequestKey?: number;
   overloadHint?: string;
   overloadHintSource?: 'poll' | 'refusal';
+  onOpenDaemonSettings?: () => void;
 } = {}) {
   const { t } = useI18n();
   return (
@@ -2008,6 +2025,7 @@ export function DaemonStatusDialog({
         tabRequestKey={tabRequestKey}
         overloadHint={overloadHint}
         overloadHintSource={overloadHintSource}
+        onOpenDaemonSettings={onOpenDaemonSettings}
       />
     </ErrorBoundary>
   );
@@ -2016,9 +2034,11 @@ export function DaemonStatusDialog({
 export function DaemonConnectionsSettings({
   onChangeTarget = navigateToDaemon,
   onAddConnection = startRemoteConnectionAdd,
+  onOpenDaemonSettings,
 }: {
   onChangeTarget?: (daemonOrigin: string, token?: string) => boolean | void;
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void;
+  onOpenDaemonSettings?: () => void;
 } = {}) {
   const { t } = useI18n();
   return (
@@ -2034,6 +2054,7 @@ export function DaemonConnectionsSettings({
         connectionsOnly
         onChangeTarget={onChangeTarget}
         onAddConnection={onAddConnection}
+        onOpenDaemonSettings={onOpenDaemonSettings}
       />
     </ErrorBoundary>
   );

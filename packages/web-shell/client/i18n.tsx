@@ -1488,6 +1488,8 @@ const EN: Messages = {
   'session.unarchiveFailed': 'Failed to unarchive this conversation.',
   'session.workspaceActionUnavailable':
     'This action is available only in project conversations.',
+  'session.backendActionUnavailable':
+    'This action is not supported by the current session backend.',
   'common.save': 'save',
   'common.navigate': '↑↓ to navigate',
   'common.next': 'next',
