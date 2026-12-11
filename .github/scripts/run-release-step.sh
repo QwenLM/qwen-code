@@ -42,6 +42,27 @@ publish_package() {
   )
 }
 
+post_reconcile_skip_comment() {
+  local issue_number="$1"
+  local issue_url="$2"
+  local release_version="$3"
+  local skip_reason="$4"
+  local body_file
+  body_file="$(mktemp)"
+  cat > "${body_file}" <<BODY
+The release completed successfully on a later attempt of this run.
+
+Release tag: ${release_version}
+Run: ${DETAILS_URL} (attempt ${RUN_ATTEMPT:-unknown})
+
+${skip_reason}
+BODY
+  gh issue comment "${issue_number}" --repo "${GH_REPO}" --body-file "${body_file}" || {
+    echo "::warning::Failed to comment on ${issue_url}; leaving it open."
+  }
+  rm -f "${body_file}"
+}
+
 case "${step}" in
   set-flags)
     release_is_nightly="false"
@@ -621,25 +642,92 @@ BODY
     # release.yml's.
     release_version="${RELEASE_VERSION:-${RELEASE_TAG:-unknown}}"
     title_prefix="${FAILURE_TITLE_PREFIX:-Release Failed for }"
+    repo_owner="${GH_REPO%/*}"
+    repo_name="${GH_REPO#*/}"
+    linked_pr_query='query($owner: String!, $name: String!, $number: Int!) { repository(owner: $owner, name: $name) { issue(number: $number) { closedByPullRequestsReferences(first: 100, includeClosedPrs: false) { pageInfo { hasNextPage } nodes { number state url } } } } }'
     existing_issues="$(
       gh issue list --repo "${GH_REPO}" \
         --state open \
-        --search "\"${title_prefix}${release_version}\" in:title -linked:pr" \
+        --search "\"${title_prefix}${release_version}\" in:title" \
         --limit 30 \
-        --json number,url,labels,author,title,assignees \
+        --json number,url,labels,author,title \
       | jq -c --arg prefix "${title_prefix}" --arg version "${release_version}" \
         '[ .[] | select(.title | startswith($prefix + $version + " on ")) | select(.author.login == "app/github-actions") ]'
     )"
-    while read -r existing_issue; do
+    if [[ "${existing_issues}" == '[]' ]]; then
+      echo "No workflow-owned release-failure issue is open for ${release_version}; nothing to reconcile."
+      exit 0
+    fi
+    while IFS= read -r existing_issue; do
       [[ -z "${existing_issue}" ]] && continue
       issue_number="$(jq -r '.number' <<< "${existing_issue}")"
       issue_url="$(jq -r '.url' <<< "${existing_issue}")"
-      if (( $(jq -r '.assignees | length' <<< "${existing_issue}") > 0 )) || jq -e \
-        '(.labels // []) | map(.name) | any(. == "autofix/in-progress" or . == "status/need-information" or . == "status/need-retesting")' \
-        <<< "${existing_issue}" >/dev/null; then
-        echo "::warning::${issue_url} looks maintainer-owned; leaving it open."
+      opt_out_labels="$(
+        jq -r '(.labels // []) | map(.name) | map(select(. == "autofix/in-progress" or . == "status/need-information" or . == "status/need-retesting")) | unique | join(", ")' \
+          <<< "${existing_issue}"
+      )"
+      if [[ -n "${opt_out_labels}" ]]; then
+        echo "::notice::${issue_url} has opt-out label(s) (${opt_out_labels}); leaving it open."
+        post_reconcile_skip_comment \
+          "${issue_number}" \
+          "${issue_url}" \
+          "${release_version}" \
+          "Leaving this issue open because it has opt-out label(s): ${opt_out_labels}."
         continue
       fi
+
+      linked_pr_response=""
+      linked_pr_lookup_error=""
+      if ! linked_pr_response="$(
+        gh api graphql \
+          -f query="${linked_pr_query}" \
+          -f owner="${repo_owner}" \
+          -f name="${repo_name}" \
+          -F number="${issue_number}"
+      )"; then
+        linked_pr_lookup_error="gh api graphql failed while checking linked pull requests"
+      elif ! jq -e '
+        type == "object"
+        and ((.errors // []) | length == 0)
+        and (.data.repository.issue | type == "object")
+        and (.data.repository.issue.closedByPullRequestsReferences | type == "object")
+        and (.data.repository.issue.closedByPullRequestsReferences.pageInfo.hasNextPage | type == "boolean")
+        and (.data.repository.issue.closedByPullRequestsReferences.nodes | type == "array")
+        and (.data.repository.issue.closedByPullRequestsReferences.nodes | all(type == "object" and (.state | type == "string") and (.url | type == "string" and length > 0)))
+      ' <<< "${linked_pr_response}" >/dev/null 2>&1; then
+        linked_pr_lookup_error="GraphQL response for linked pull requests was incomplete or returned errors"
+      fi
+
+      if [[ -z "${linked_pr_lookup_error}" ]]; then
+        open_linked_prs="$(
+          jq -r '.data.repository.issue.closedByPullRequestsReferences.nodes | map(select(.state == "OPEN") | .url) | unique | join(", ")' \
+            <<< "${linked_pr_response}"
+        )"
+        if [[ -n "${open_linked_prs}" ]]; then
+          echo "::notice::${issue_url} has open linked pull request(s) (${open_linked_prs}); leaving it open."
+          post_reconcile_skip_comment \
+            "${issue_number}" \
+            "${issue_url}" \
+            "${release_version}" \
+            "Leaving this issue open because it is linked to open pull request(s): ${open_linked_prs}."
+          continue
+        fi
+        if jq -e '.data.repository.issue.closedByPullRequestsReferences.pageInfo.hasNextPage == true' \
+          <<< "${linked_pr_response}" >/dev/null; then
+          linked_pr_lookup_error="linked pull request list was truncated (hasNextPage=true)"
+        fi
+      fi
+
+      if [[ -n "${linked_pr_lookup_error}" ]]; then
+        echo "::warning::Could not verify linked pull requests for ${issue_url} (${linked_pr_lookup_error}); leaving it open."
+        post_reconcile_skip_comment \
+          "${issue_number}" \
+          "${issue_url}" \
+          "${release_version}" \
+          "Leaving this issue open because linked pull request status could not be verified (${linked_pr_lookup_error})."
+        continue
+      fi
+
       body_file="$(mktemp)"
       cat > "${body_file}" <<BODY
 The release completed successfully on a later attempt of this run, so the failure this issue reported is no longer current.
@@ -652,6 +740,7 @@ BODY
       gh issue comment "${issue_number}" --repo "${GH_REPO}" --body-file "${body_file}" || {
         echo "::warning::Failed to comment on ${issue_url}; closing regardless."
       }
+      rm -f "${body_file}"
       # Removed one at a time: `gh issue edit --remove-label` fails the whole call
       # when any label is absent, and an absent label must not block the close.
       for label in 'status/ready-for-agent' 'autofix/approved' 'autofix/in-progress'; do
@@ -661,24 +750,6 @@ BODY
         echo "::warning::Failed to close ${issue_url}; continuing with the remaining matches."
       }
     done < <(jq -c '.[]' <<< "${existing_issues}")
-    linked_issues="$(
-      gh issue list --repo "${GH_REPO}" \
-        --state open \
-        --search "\"${title_prefix}${release_version}\" in:title linked:pr" \
-        --limit 30 \
-        --json url,author,title \
-      | jq -c --arg prefix "${title_prefix}" --arg version "${release_version}" \
-        '[ .[] | select(.title | startswith($prefix + $version + " on ")) | select(.author.login == "app/github-actions") ]'
-    )" || {
-      echo "::warning::Failed to look up linked release-failure issues for ${release_version}."
-      exit 0
-    }
-    if [[ "${existing_issues}" == '[]' && "${linked_issues}" == '[]' ]]; then
-      echo "No workflow-owned release-failure issue is open for ${release_version}; nothing to reconcile."
-    fi
-    while read -r issue_url; do
-      echo "::notice::${issue_url} was not reconciled because it is linked to a pull request."
-    done < <(jq -r '.[].url' <<< "${linked_issues}")
     ;;
 
   publish-export-renderer)
