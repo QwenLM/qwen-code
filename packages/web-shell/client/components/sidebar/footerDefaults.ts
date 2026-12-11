@@ -21,20 +21,16 @@ export const DEFAULT_FOOTER_ITEMS: readonly WebShellSidebarFooterItem[] = [
   'collapse',
 ];
 
-// The desktop shell always spawns its own loopback daemon, whose regular tools
-// already reach the local disk and desktop, so neither bridge has anything to
-// add there — and on WebKit webviews the local-files one could only ever render
-// a dead entry. An explicit `footer.items` still wins, so both stay reachable.
-export const DESKTOP_DEFAULT_FOOTER_ITEMS: readonly WebShellSidebarFooterItem[] =
-  DEFAULT_FOOTER_ITEMS.filter(
-    (item) => item !== 'localFiles' && item !== 'desktopRelay',
-  );
-
 /**
  * Platform-filtered footer list. The standalone shell uses the full default;
  * embedded hosts pass their intentionally smaller fallback so normalization
  * never opts them into entries they did not request. An explicit `footer.items`
  * bypasses this resolver entirely.
+ *
+ * The desktop shell always spawns its own loopback daemon, whose regular tools
+ * already reach the local disk and desktop, so neither bridge has anything to
+ * add there — and on WebKit webviews the local-files one could only ever render
+ * a dead entry. An explicit `footer.items` still wins, so both stay reachable.
  */
 export function resolveDefaultFooterItems(
   items: readonly WebShellSidebarFooterItem[] = DEFAULT_FOOTER_ITEMS,

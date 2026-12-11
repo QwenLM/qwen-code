@@ -89,16 +89,23 @@ Non-goals:
 
 Two small reads over `navigator`, with tests supplying platform fixtures:
 
-- `isMobilePlatform()`: true for iPhone/iPad/iPod UA, Android UA,
-  `userAgentData.mobile === true`, or a Mac-like `platform` with
-  `maxTouchPoints > 1` (iPadOS desktop-mode Safari reports `MacIntel`).
+Both reads resolve the platform string the same way: the UA-CH
+`userAgentData.platform` when it is non-empty, otherwise `navigator.platform`
+(an empty UA-CH platform is treated as absent, not as a blank answer).
+
+- `isMobilePlatform()`: true for an iPhone/iPad/iPod or Android user-agent;
+  `userAgentData.mobile === true`; an explicit iPhone/iPad/iPod/Android platform
+  string; or a `Macintosh`/`Mac OS X` UA with `maxTouchPoints > 1` while the
+  platform string is empty or mac-like (iPadOS desktop-mode Safari reports
+  `MacIntel`). An explicit non-Mac platform blocks that Mac-UA touch heuristic,
+  so a touch Linux/Windows desktop with a Mac-like UA is not called a phone.
   It does not infer a phone merely from anonymous ARM Linux and touch inputs,
   which can also describe an ARM Linux desktop. Ambiguous inputs retain Local
   files rather than being assigned an unproven mobile classification.
 - `isDesktopMacPlatform()`: true only when not mobile and the platform is macOS
-  (`userAgentData.platform === 'macOS'` or a `Mac` platform string). A
-  `Macintosh`/`Mac OS X` UA is a fallback only when the platform string is
-  absent; a nonempty non-Mac platform takes precedence over that UA.
+  (a `Mac` platform string). A `Macintosh`/`Mac OS X` UA is a fallback only when
+  the platform string is absent; a nonempty non-Mac platform takes precedence
+  over that UA.
 
 Detection keys on the OS/browser, never on layout, so desktop touch laptops and
 narrow windows are unaffected. Components that need the result during rendering

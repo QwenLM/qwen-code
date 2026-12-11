@@ -133,34 +133,46 @@ const MOBILE_HINT_ONLY = {
 
 describe('isMobilePlatform', () => {
   it.each([
-    ['iPhone', IPHONE, true],
-    ['iPhone with desktop-site Safari UA', IPHONE_DESKTOP_SITE, true],
-    ['iPadOS desktop mode', IPAD_DESKTOP_MODE, true],
-    ['Android Chrome', ANDROID_CHROME, true],
-    [
-      'Android desktop site without a mobile UA flag',
-      ANDROID_DESKTOP_SITE,
-      true,
-    ],
-    ['Ambiguous ARM input without UA-CH', ARM_WITHOUT_UA_CH, false],
-    [
-      'One touch point on ambiguous ARM input',
-      { ...ARM_WITHOUT_UA_CH, maxTouchPoints: 1 },
-      false,
-    ],
-    ['Only a mobile UA-CH flag', MOBILE_HINT_ONLY, true],
-    ['macOS Safari', MAC_SAFARI, false],
-    [
-      'macOS Safari with a blank platform',
-      { ...MAC_SAFARI, platform: '' },
-      false,
-    ],
-    ['macOS Chrome', MAC_CHROME, false],
-    ['Windows', WINDOWS, false],
-    ['Windows touch laptop', WINDOWS_TOUCH, false],
-    ['Linux', LINUX, false],
-    ['Macintosh UA with an explicit Linux platform', LINUX_WITH_MAC_UA, false],
-  ] as const)('%s → %s', (_label, nav, expected) => {
+    { name: 'iPhone', nav: IPHONE, expected: true },
+    {
+      name: 'iPhone with desktop-site Safari UA',
+      nav: IPHONE_DESKTOP_SITE,
+      expected: true,
+    },
+    { name: 'iPadOS desktop mode', nav: IPAD_DESKTOP_MODE, expected: true },
+    { name: 'Android Chrome', nav: ANDROID_CHROME, expected: true },
+    {
+      name: 'Android desktop site without a mobile UA flag',
+      nav: ANDROID_DESKTOP_SITE,
+      expected: true,
+    },
+    {
+      name: 'Ambiguous ARM input without UA-CH',
+      nav: ARM_WITHOUT_UA_CH,
+      expected: false,
+    },
+    {
+      name: 'One touch point on ambiguous ARM input',
+      nav: { ...ARM_WITHOUT_UA_CH, maxTouchPoints: 1 },
+      expected: false,
+    },
+    { name: 'Only a mobile UA-CH flag', nav: MOBILE_HINT_ONLY, expected: true },
+    { name: 'macOS Safari', nav: MAC_SAFARI, expected: false },
+    {
+      name: 'macOS Safari with a blank platform',
+      nav: { ...MAC_SAFARI, platform: '' },
+      expected: false,
+    },
+    { name: 'macOS Chrome', nav: MAC_CHROME, expected: false },
+    { name: 'Windows', nav: WINDOWS, expected: false },
+    { name: 'Windows touch laptop', nav: WINDOWS_TOUCH, expected: false },
+    { name: 'Linux', nav: LINUX, expected: false },
+    {
+      name: 'Macintosh UA with an explicit Linux platform',
+      nav: LINUX_WITH_MAC_UA,
+      expected: false,
+    },
+  ])('$name → $expected', ({ nav, expected }) => {
     stubNavigator(nav);
     expect(isMobilePlatform()).toBe(expected);
   });
@@ -194,28 +206,40 @@ describe('isMobilePlatform', () => {
 
 describe('isDesktopMacPlatform', () => {
   it.each([
-    ['macOS Chrome', MAC_CHROME, true],
-    ['macOS Safari', MAC_SAFARI, true],
-    [
-      'macOS Safari with a blank platform',
-      { ...MAC_SAFARI, platform: '' },
-      true,
-    ],
-    ['Ambiguous ARM input without UA-CH', ARM_WITHOUT_UA_CH, false],
-    ['iPhone', IPHONE, false],
-    ['iPadOS desktop mode', IPAD_DESKTOP_MODE, false],
-    ['iPhone with desktop-site Safari UA', IPHONE_DESKTOP_SITE, false],
-    [
-      'Android desktop site without a mobile UA flag',
-      ANDROID_DESKTOP_SITE,
-      false,
-    ],
-    ['Android Chrome', ANDROID_CHROME, false],
-    ['Windows', WINDOWS, false],
-    ['Windows touch laptop', WINDOWS_TOUCH, false],
-    ['Linux', LINUX, false],
-    ['Macintosh UA with an explicit Linux platform', LINUX_WITH_MAC_UA, false],
-  ] as const)('%s → %s', (_label, nav, expected) => {
+    { name: 'macOS Chrome', nav: MAC_CHROME, expected: true },
+    { name: 'macOS Safari', nav: MAC_SAFARI, expected: true },
+    {
+      name: 'macOS Safari with a blank platform',
+      nav: { ...MAC_SAFARI, platform: '' },
+      expected: true,
+    },
+    {
+      name: 'Ambiguous ARM input without UA-CH',
+      nav: ARM_WITHOUT_UA_CH,
+      expected: false,
+    },
+    { name: 'iPhone', nav: IPHONE, expected: false },
+    { name: 'iPadOS desktop mode', nav: IPAD_DESKTOP_MODE, expected: false },
+    {
+      name: 'iPhone with desktop-site Safari UA',
+      nav: IPHONE_DESKTOP_SITE,
+      expected: false,
+    },
+    {
+      name: 'Android desktop site without a mobile UA flag',
+      nav: ANDROID_DESKTOP_SITE,
+      expected: false,
+    },
+    { name: 'Android Chrome', nav: ANDROID_CHROME, expected: false },
+    { name: 'Windows', nav: WINDOWS, expected: false },
+    { name: 'Windows touch laptop', nav: WINDOWS_TOUCH, expected: false },
+    { name: 'Linux', nav: LINUX, expected: false },
+    {
+      name: 'Macintosh UA with an explicit Linux platform',
+      nav: LINUX_WITH_MAC_UA,
+      expected: false,
+    },
+  ])('$name → $expected', ({ nav, expected }) => {
     stubNavigator(nav);
     expect(isDesktopMacPlatform()).toBe(expected);
   });

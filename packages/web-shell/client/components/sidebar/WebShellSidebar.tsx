@@ -640,7 +640,6 @@ export interface WebShellSidebarFooterOptions {
 // sidebar's public surface.
 export {
   DEFAULT_FOOTER_ITEMS,
-  DESKTOP_DEFAULT_FOOTER_ITEMS,
   resolveDefaultFooterItems,
 } from './footerDefaults';
 

@@ -79,15 +79,21 @@ daemon 直接就能访问本地磁盘与桌面。同样的「不要渲染死入�
 
 对 `navigator` 的两个小型读取，测试提供平台夹具：
 
-- `isMobilePlatform()`：iPhone/iPad/iPod UA、Android UA、
-  `userAgentData.mobile === true`，或 Mac 类 `platform` 且
-  `maxTouchPoints > 1`（iPadOS 桌面模式 Safari 报告 `MacIntel`）时为真。
-  不会仅凭匿名的 ARM Linux 与触控信息就推断为手机，因为这些信号也可能
-  描述 ARM Linux 桌面。证据不足的输入会保留本地文件，而不硬判为手机。
-- `isDesktopMacPlatform()`：仅当非移动端且平台为 macOS
-  （`userAgentData.platform === 'macOS'` 或 `Mac` 平台字符串）时为真。
-  `Macintosh`/`Mac OS X` UA 只作为缺少平台字符串时的回退；非空的非 Mac
-  平台信息优先于该 UA。
+两个读取以同样方式解析平台字符串：优先取非空的 UA-CH
+`userAgentData.platform`，否则取 `navigator.platform`（空的 UA-CH 平台
+按「缺失」处理，而不是当作空白答案）。
+
+- `isMobilePlatform()`：iPhone/iPad/iPod 或 Android UA、
+  `userAgentData.mobile === true`、明确的 iPhone/iPad/iPod/Android 平台
+  字符串，或 `Macintosh`/`Mac OS X` UA 且 `maxTouchPoints > 1`、同时平台
+  字符串为空或为 Mac 类（iPadOS 桌面模式 Safari 报告 `MacIntel`）时为真。
+  明确的非 Mac 平台会挡住该 Mac-UA 触控启发式，因此带 Mac 类 UA 的触控
+  Linux/Windows 桌面不会被判为手机。不会仅凭匿名的 ARM Linux 与触控信息
+  就推断为手机，因为这些信号也可能描述 ARM Linux 桌面。证据不足的输入会
+  保留本地文件，而不硬判为手机。
+- `isDesktopMacPlatform()`：仅当非移动端且平台为 macOS（`Mac` 平台字符串）
+  时为真。`Macintosh`/`Mac OS X` UA 只作为缺少平台字符串时的回退；非空的
+  非 Mac 平台信息优先于该 UA。
 
 检测键于 OS/浏览器，绝不键于布局，因此桌面触摸笔记本与窄窗口不受影响。
 渲染期间需要结果的组件用 memo 捕获一次；平台变化不会在无关重渲染时静默
