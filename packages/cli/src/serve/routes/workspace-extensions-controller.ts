@@ -87,8 +87,11 @@ export type ExtensionMutationEvent = {
     | 'checked'
     | 'refreshed';
   source?: string;
+  extensionId?: string;
   name?: string;
   version?: string;
+  versionKey?: string;
+  versionSlot?: string;
   credentialPersistence?: 'stored' | 'one_time';
   credentialStorage?: 'keychain' | 'encrypted_file';
   updated?: boolean;
@@ -298,6 +301,7 @@ export interface ExtensionsController {
         storeGeneration: number;
       };
       assertGenerationOpen?: () => void;
+      targetRuntime?: WorkspaceRuntime;
     },
   ): void;
 }
@@ -622,10 +626,18 @@ export function createExtensionsController(
         storeGeneration: number;
       };
       assertGenerationOpen?: () => void;
+      targetRuntime?: WorkspaceRuntime;
     } = {},
   ): void => {
     const assertGenerationOpen =
       options.assertGenerationOpen ?? deps.captureGenerationAssertion?.();
+    const targetRuntime = options.targetRuntime;
+    const operationBridge = targetRuntime?.bridge ?? bridge;
+    const operationWorkspace = targetRuntime?.workspaceCwd ?? boundWorkspace;
+    const warningWorkspace = {
+      ...(targetRuntime ? { workspaceId: targetRuntime.workspaceId } : {}),
+      workspaceCwd: operationWorkspace,
+    };
     const refreshOptions =
       options.skillsOnly || options.sessionIds !== undefined
         ? {
@@ -802,7 +814,7 @@ export function createExtensionsController(
             }
             for (const warning of result.warnings ?? []) {
               commitWarnings.push({
-                workspaceCwd: boundWorkspace,
+                ...warningWorkspace,
                 code: warning.code,
                 error: sanitizeDaemonMessage(warning.error).slice(0, 500),
               });
@@ -818,14 +830,17 @@ export function createExtensionsController(
             context,
             operationId,
           );
-        const event = options.waitForTurnDrainMs
-          ? await withExtensionTurnDrainWait(
-              options.waitForTurnDrainMs,
-              deadlineController.signal,
-              assertGenerationOpen,
-              perform,
-            )
-          : await perform();
+        // Scoped writes must recheck ownership under the store lock even when
+        // the caller did not ask to wait for a running turn.
+        const event =
+          options.waitForTurnDrainMs || targetRuntime
+            ? await withExtensionTurnDrainWait(
+                options.waitForTurnDrainMs ?? 0,
+                deadlineController.signal,
+                assertGenerationOpen,
+                perform,
+              )
+            : await perform();
         mutationEvent = event;
         if (deadline) clearTimeout(deadline);
         invalidateExtensionsStatus();
@@ -1078,19 +1093,32 @@ export function createExtensionsController(
               0,
               500,
             );
+          const postCommitRuntime =
+            targetRuntime ??
+            (Array.isArray(options.refreshRuntimes)
+              ? options.refreshRuntimes[0]
+              : undefined);
+          const postCommitWorkspace = {
+            ...(postCommitRuntime
+              ? { workspaceId: postCommitRuntime.workspaceId }
+              : {}),
+            workspaceCwd: postCommitRuntime?.workspaceCwd ?? operationWorkspace,
+          };
           const warnings: NonNullable<ExtensionOperationStatus['warnings']> = [
             ...commitWarnings,
             {
-              workspaceCwd: boundWorkspace,
+              ...postCommitWorkspace,
               code: 'post_commit_failed',
               error,
             },
           ];
           try {
-            workspace.invalidateWorkspaceSkillsStatus();
+            (
+              postCommitRuntime?.workspaceService ?? workspace
+            ).invalidateWorkspaceSkillsStatus();
           } catch (invalidationError) {
             warnings.push({
-              workspaceCwd: boundWorkspace,
+              ...postCommitWorkspace,
               code: 'status_invalidation_failed',
               error: sanitizeDaemonMessage(
                 invalidationError instanceof Error
@@ -1108,7 +1136,9 @@ export function createExtensionsController(
             warnings,
           });
           try {
-            bridge.broadcastExtensionsChanged({
+            (
+              postCommitRuntime?.bridge ?? operationBridge
+            ).broadcastExtensionsChanged({
               ...(mutationEvent
                 ? bridgeMutationEvent(mutationEvent)
                 : {
@@ -1132,7 +1162,7 @@ export function createExtensionsController(
           }
           try {
             writeStderrLine(
-              `qwen serve: [${boundWorkspace}] extensions ${operation}: ${error}`,
+              `qwen serve: [${operationWorkspace}] extensions ${operation}: ${error}`,
             );
           } catch {
             // Keep queued background work from surfacing as unhandledRejection.
@@ -1147,7 +1177,7 @@ export function createExtensionsController(
           ...(code ? { code } : {}),
         });
         try {
-          bridge.broadcastExtensionsChanged({
+          operationBridge.broadcastExtensionsChanged({
             status: 'failed',
             ...(failureContext.source
               ? { source: redactExtensionDisplaySource(failureContext.source) }
@@ -1159,7 +1189,7 @@ export function createExtensionsController(
           });
         } catch (broadcastErr) {
           writeStderrLine(
-            `qwen serve: [${boundWorkspace}] extensions ${operation}: failed to broadcast failure: ${sanitizeDaemonMessage(
+            `qwen serve: [${operationWorkspace}] extensions ${operation}: failed to broadcast failure: ${sanitizeDaemonMessage(
               broadcastErr instanceof Error
                 ? broadcastErr.message
                 : String(broadcastErr),
@@ -1168,7 +1198,7 @@ export function createExtensionsController(
         }
         try {
           writeStderrLine(
-            `qwen serve: [${boundWorkspace}] extensions ${operation}: background task failed: ${message}`,
+            `qwen serve: [${operationWorkspace}] extensions ${operation}: background task failed: ${message}`,
           );
         } catch {
           // Keep queued background work from surfacing as unhandledRejection.

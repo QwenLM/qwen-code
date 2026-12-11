@@ -2553,52 +2553,212 @@ describe('App conversation indicator keep-alive (#9487)', () => {
         { id: 'idle', cwd: '/tmp/idle', primary: false, trusted: true },
       ],
     };
-    const { container, rerender } = renderApp();
-    await flush();
-
-    await act(async () => {
-      container
-        .querySelector<HTMLButtonElement>(
-          '[data-testid="open-sessions-overview"]',
-        )
-        ?.click();
-      await Promise.resolve();
-    });
-    expect(testState.latestSessionOverviewProps).not.toBeNull();
-    // The sidebar owns live state while it is enabled: no app-level polling.
-    expect(mockUseWorkspaceSessionLiveState).toHaveBeenLastCalledWith(
-      mockWorkspace.client,
-      expect.objectContaining({ enabled: false, workspaceCwds: [] }),
+    const { getSessionCatalogStore } = await import(
+      './session-catalog/session-catalog-store'
     );
+    const store = getSessionCatalogStore(mockWorkspace.client);
+    store.dispose();
+    // The sidebar owns live state for every displayed workspace.
+    const sidebarReleases = [
+      store.retainWorkspaceLiveState('/tmp/project'),
+      store.retainWorkspaceLiveState('/tmp/other'),
+      store.retainWorkspaceLiveState('/tmp/idle'),
+    ];
+    try {
+      const { container, rerender } = renderApp();
+      await flush();
 
-    rerender({ sidebar: false });
-    await flush();
-    act(() => {
-      testState.latestSessionOverviewProps?.onLiveStateWorkspaceCwdsChange?.([
-        '/tmp/other',
-      ]);
-    });
-
-    expect(mockUseWorkspaceSessionLiveState).toHaveBeenLastCalledWith(
-      mockWorkspace.client,
-      {
-        enabled: true,
-        batchEnabled: false,
-        pollIntervalMs: undefined,
-        workspaceCwds: ['/tmp/project', '/tmp/other'],
-        groupWorkspaceCwds: [],
-      },
-    );
-
-    act(() => {
-      testState.latestSessionOverviewProps?.onLiveStateWorkspaceCwdsChange?.(
-        [],
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="open-sessions-overview"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      expect(testState.latestSessionOverviewProps).not.toBeNull();
+      // Every displayed workspace is already covered: no duplicate channel.
+      expect(mockUseWorkspaceSessionLiveState).toHaveBeenLastCalledWith(
+        mockWorkspace.client,
+        expect.objectContaining({ enabled: false, workspaceCwds: [] }),
       );
-    });
-    expect(mockUseWorkspaceSessionLiveState).toHaveBeenLastCalledWith(
-      mockWorkspace.client,
-      expect.objectContaining({ workspaceCwds: ['/tmp/project'] }),
+
+      // The sidebar unmounts, so its retainers go away and the app-level poller
+      // takes over the overview's displayed set.
+      for (const release of sidebarReleases) release();
+      await flush();
+      rerender({ sidebar: false });
+      await flush();
+      act(() => {
+        testState.latestSessionOverviewProps?.onLiveStateWorkspaceCwdsChange?.([
+          '/tmp/other',
+        ]);
+      });
+
+      expect(mockUseWorkspaceSessionLiveState).toHaveBeenLastCalledWith(
+        mockWorkspace.client,
+        {
+          enabled: true,
+          batchEnabled: false,
+          pollIntervalMs: undefined,
+          workspaceCwds: ['/tmp/project', '/tmp/other', '/tmp/idle'],
+          groupWorkspaceCwds: [],
+        },
+      );
+    } finally {
+      for (const release of sidebarReleases) release();
+      store.dispose();
+    }
+  });
+
+  it('declares gap coverage on the overview panel first commit without waiting for its report', async () => {
+    const { getSessionCatalogStore } = await import(
+      './session-catalog/session-catalog-store'
     );
+    const store = getSessionCatalogStore(mockWorkspace.client);
+    store.dispose();
+    mockConnection.capabilities.features = ['workspace_session_live_state'];
+    mockWorkspace.capabilities = {
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+        { id: 'other', cwd: '/tmp/other', primary: false, trusted: true },
+        {
+          id: 'live',
+          cwd: '/tmp/live',
+          primary: false,
+          trusted: true,
+          kind: 'live',
+        },
+      ],
+    };
+    // Sidebar covers only /tmp/project; /tmp/other is the overview's gap.
+    const releasePrimary = store.retainWorkspaceLiveState('/tmp/project');
+    try {
+      const { container } = renderApp();
+      await flush();
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="open-sessions-overview"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+
+      // No manual onLiveStateWorkspaceCwdsChange: these are the props the panel
+      // receives on its first commit, which is what decides whether its passive
+      // effect arms a discarded `detail=full` request.
+      expect(
+        testState.latestSessionOverviewProps?.hostLiveStateWorkspaceCwds,
+      ).toEqual(['/tmp/other']);
+      expect(mockUseWorkspaceSessionLiveState).toHaveBeenLastCalledWith(
+        mockWorkspace.client,
+        expect.objectContaining({
+          enabled: true,
+          workspaceCwds: ['/tmp/other'],
+        }),
+      );
+    } finally {
+      releasePrimary();
+      store.dispose();
+    }
+  });
+
+  it('fills uncovered overview workspaces while the sidebar is enabled and releases on sidebar handoff', async () => {
+    const { getSessionCatalogStore } = await import(
+      './session-catalog/session-catalog-store'
+    );
+    const store = getSessionCatalogStore(mockWorkspace.client);
+    store.dispose();
+    mockConnection.capabilities.features = ['workspace_session_live_state'];
+    mockWorkspace.capabilities = {
+      workspaces: [
+        { id: 'primary', cwd: '/tmp/project', primary: true, trusted: true },
+        { id: 'other', cwd: '/tmp/other', primary: false, trusted: true },
+        {
+          id: 'live',
+          cwd: '/tmp/live',
+          primary: false,
+          trusted: true,
+          kind: 'live',
+        },
+      ],
+    };
+
+    // Sidebar is filtered to /tmp/project, so only /tmp/project is retained.
+    const releasePrimary = store.retainWorkspaceLiveState('/tmp/project');
+    let releaseOther: (() => void) | undefined;
+    try {
+      const { container } = renderApp();
+      await flush();
+
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-testid="open-sessions-overview"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+
+      act(() => {
+        testState.latestSessionOverviewProps?.onLiveStateWorkspaceCwdsChange?.([
+          '/tmp/project',
+          '/tmp/other',
+        ]);
+      });
+
+      // App fills only /tmp/other and forwards it as hostLiveStateWorkspaceCwds.
+      expect(mockUseWorkspaceSessionLiveState).toHaveBeenLastCalledWith(
+        mockWorkspace.client,
+        {
+          enabled: true,
+          batchEnabled: false,
+          pollIntervalMs: undefined,
+          workspaceCwds: ['/tmp/other'],
+          groupWorkspaceCwds: [],
+        },
+      );
+      expect(
+        testState.latestSessionOverviewProps?.hostLiveStateWorkspaceCwds,
+      ).toEqual(['/tmp/other']);
+
+      // Simulate App's own live-state poller retaining /tmp/other (1 user total):
+      // App must remain stable without oscillating.
+      const releaseAppOther = store.retainWorkspaceLiveState('/tmp/other');
+      await flush();
+      expect(mockUseWorkspaceSessionLiveState).toHaveBeenLastCalledWith(
+        mockWorkspace.client,
+        expect.objectContaining({
+          enabled: true,
+          workspaceCwds: ['/tmp/other'],
+        }),
+      );
+
+      // Once the sidebar switches back to "all" and retains /tmp/other (2 users),
+      // App releases /tmp/other with zero duplicate steady-state polling.
+      act(() => {
+        releaseOther = store.retainWorkspaceLiveState('/tmp/other');
+      });
+      await flush();
+      expect(mockUseWorkspaceSessionLiveState).toHaveBeenLastCalledWith(
+        mockWorkspace.client,
+        expect.objectContaining({
+          enabled: false,
+          workspaceCwds: [],
+        }),
+      );
+      expect(
+        testState.latestSessionOverviewProps?.hostLiveStateWorkspaceCwds,
+      ).toBeUndefined();
+
+      releaseAppOther();
+    } finally {
+      releaseOther?.();
+      releasePrimary();
+      store.dispose();
+    }
   });
 
   it('forwards batchEnabled when workspace_session_live_state_batch capability and client method exist', async () => {
