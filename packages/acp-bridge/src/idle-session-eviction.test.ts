@@ -11,6 +11,7 @@ import type {
   PromptResponse,
 } from '@agentclientprotocol/sdk';
 import {
+  BridgeChannelQuarantinedError,
   RestoreInProgressError,
   SessionLimitExceededError,
   TotalSessionLimitExceededError,
@@ -25,6 +26,7 @@ import {
   ACTIVE_WORK_HEARTBEAT_VERSION,
   ACTIVE_WORK_HOLD_CATEGORIES,
   ACTIVE_WORK_NOTIFICATION_METHOD,
+  DAEMON_RESTORE_ASK_USER_QUESTION_META_KEY,
   type AcpSessionBridge,
 } from './bridgeTypes.js';
 import {
@@ -1501,6 +1503,223 @@ describe('maxSessions LRU idle session eviction', () => {
       await bridge.shutdown();
     }
   });
+
+  it('re-checks fresh-session admission after an in-flight branch mutation', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const branchStarted = deferred<void>();
+    const branchFinish = deferred<void>();
+    const abandoned = deferred<void>();
+    const handle = makeChannel({
+      loadSessionImpl: (params) =>
+        params.sessionId === 'abandoned-before-fork'
+          ? abandoned.promise.then(() => ({}))
+          : {},
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionBranch) {
+          branchStarted.resolve();
+          await branchFinish.promise;
+          return { newSessionId: 'branch-after-quarantine' };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      sessionScope: 'thread',
+      sessionRestoreTimeoutMs: 20,
+      maxSessions: 5,
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const timedOut = bridge.loadSession({
+        sessionId: 'abandoned-before-fork',
+        workspaceCwd: WS_A,
+      });
+      const timedOutResult = timedOut.catch(() => undefined);
+      await vi.advanceTimersByTimeAsync(20);
+
+      const branch = bridge.branchSession(
+        bridge.getDaemonStatusSnapshot().sessions[0]!.sessionId,
+        {},
+      );
+      const branchResult = branch.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await branchStarted.promise;
+      await vi.advanceTimersByTimeAsync(20);
+      branchFinish.resolve();
+
+      const branchError = await branchResult;
+      expect(branchError).toBeInstanceOf(BridgeChannelQuarantinedError);
+      expect(branchError).toMatchObject({
+        reason: 'restore_settlement_overdue',
+      });
+      expect(() =>
+        bridge.getSessionSummary('branch-after-quarantine'),
+      ).toThrow();
+      await timedOutResult;
+    } finally {
+      branchFinish.resolve();
+      abandoned.reject(new Error('test cleanup'));
+      await bridge.shutdown();
+    }
+  });
+
+  it('protects a dispatched legacy branch source from detached-retention reclaim', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const branchStarted = deferred<void>();
+    const branchFinish = deferred<void>();
+    const handle = makeChannel({
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionBranch) {
+          branchStarted.resolve();
+          await branchFinish.promise;
+          return { newSessionId: 'detached-dispatch-child' };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 2,
+      sessionPromptSettledCloseGraceMs: 300_000,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const source = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await bridge.sendPrompt(source.sessionId, {
+        sessionId: source.sessionId,
+        prompt: [{ type: 'text', text: 'settle before detaching' }],
+      });
+      await bridge.detachClient(source.sessionId, source.clientId);
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+
+      const branch = bridge.branchSession(source.sessionId, {});
+      const branchResult = branch.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await branchStarted.promise;
+      const contenderError = await bridge
+        .spawnOrAttach({ workspaceCwd: WS_A })
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      const sourceSurvived = () => {
+        try {
+          bridge.getSessionSummary(source.sessionId);
+          return true;
+        } catch {
+          return false;
+        }
+      };
+      expect(contenderError).toBeInstanceOf(SessionLimitExceededError);
+      expect(sourceSurvived()).toBe(true);
+
+      branchFinish.resolve();
+      expect(await branchResult).toBeUndefined();
+    } finally {
+      branchFinish.resolve();
+      await bridge.shutdown();
+    }
+  });
+
+  it('protects a dispatched legacy branch source from the idle reaper', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const branchStarted = deferred<void>();
+    const branchFinish = deferred<void>();
+    const handle = makeChannel({
+      extMethodImpl: async (method) => {
+        if (method === SERVE_CONTROL_EXT_METHODS.sessionBranch) {
+          branchStarted.resolve();
+          await branchFinish.promise;
+          return { newSessionId: 'reaper-dispatch-child' };
+        }
+        return {};
+      },
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 3,
+      sessionIdleTimeoutMs: 1_000,
+      sessionReapIntervalMs: 1_000,
+      sessionScope: 'thread',
+    });
+    try {
+      const source = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const sibling = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const subscription = openSseSubscription(bridge, sibling.sessionId);
+      const branch = bridge.branchSession(source.sessionId, {});
+      const branchResult = branch.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await branchStarted.promise;
+      await vi.advanceTimersByTimeAsync(3_000);
+
+      expect(() => bridge.getSessionSummary(source.sessionId)).not.toThrow();
+      branchFinish.resolve();
+      expect(await branchResult).toBeUndefined();
+      await subscription.close();
+    } finally {
+      branchFinish.resolve();
+      await bridge.shutdown();
+    }
+  });
+
+  it('does not evict a real parked deferred restore question at maxSessions', async () => {
+    vi.useFakeTimers();
+    vi.setSystemTime(new Date('2026-12-10T00:00:00.000Z'));
+    const handle = makeChannel({
+      loadSessionImpl: () => ({
+        configOptions: [],
+        _meta: { [DAEMON_RESTORE_ASK_USER_QUESTION_META_KEY]: true },
+      }),
+    });
+    const bridge = makeBridge({
+      channelFactory: async () => handle.channel,
+      maxSessions: 1,
+      restoreAskUserQuestion: true,
+      sessionScope: 'thread',
+      sessionReapIntervalMs: 0,
+    });
+    try {
+      const restored = await bridge.loadSession({
+        sessionId: 'parked-question-under-cap-pressure',
+        workspaceCwd: WS_A,
+        clientId: 'restore-client',
+        deferRestoreAskUserQuestionPrompt: true,
+      });
+      await vi.advanceTimersByTimeAsync(
+        DEFAULT_IDLE_EVICTION_MIN_IDLE_MS + 1_000,
+      );
+
+      await expect(
+        bridge.spawnOrAttach({ workspaceCwd: WS_A }),
+      ).rejects.toBeInstanceOf(SessionLimitExceededError);
+      expect(
+        bridge.fireDeferredRestoreAskUserQuestionPrompt?.(
+          restored.sessionId,
+          restored.clientId,
+        ),
+      ).toBe(true);
+      await vi.waitFor(() => {
+        expect(handle.agent.promptCalls).toHaveLength(1);
+      });
+    } finally {
+      await bridge.shutdown();
+    }
+  });
 });
 
 describe('idle eviction local eligibility clauses', () => {
@@ -1524,6 +1743,11 @@ describe('idle eviction local eligibility clauses', () => {
 
   it.each([
     ['a goal turn', { goalTurnActive: true }],
+    ['a dispatched branch source', { branchSourceCapacityHoldCount: 1 }],
+    [
+      'a parked deferred restore prompt',
+      { deferredRestoreAskUserQuestionPrompts: new Map([['client', 'ask']]) },
+    ],
     ['background tasks', { hasRunningBackgroundTasks: true }],
     ['pending interactions', { pendingInteractions: new Set(['question']) }],
     ['queued mid-turn input', { midTurnMessageQueue: ['queued'] }],

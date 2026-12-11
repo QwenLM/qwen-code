@@ -40,6 +40,7 @@ import type { WorkspaceRegistry } from './workspace-registry.js';
 
 const debugLogger = createDebugLogger('HOUSEKEEPING');
 const DEFAULT_CLEANUP_PERIOD_DAYS = 30;
+const DAEMON_STOP_GRACE_MS = 250;
 
 export interface DaemonHousekeepingWorkspace {
   readonly workspaceCwd: string;
@@ -375,11 +376,15 @@ export async function runDaemonHousekeepingPass(
 
   for (const target of openAILogTargets.values()) {
     if (signal.aborted) return;
-    await runOpenAILogCleanup(
-      target,
-      getOpenAILogsMarkerPath(qwenDir, target.logDir),
-      signal,
-    );
+    try {
+      await runOpenAILogCleanup(
+        target,
+        getOpenAILogsMarkerPath(qwenDir, target.logDir),
+        signal,
+      );
+    } catch (err) {
+      debugLogger.error(`openai-logs (${target.logDir}): sweep failed`, err);
+    }
   }
 }
 
@@ -455,10 +460,27 @@ export function startDaemonHousekeeping(
       timer = undefined;
     }
     abortController.abort();
-    stopPromise = Promise.allSettled([
-      bootstrapPromise,
-      activePassPromise,
-    ]).then(() => undefined);
+    let graceTimer: NodeJS.Timeout | undefined;
+    let graceElapsed = false;
+    const drained = Promise.allSettled([bootstrapPromise, activePassPromise]);
+    const grace = new Promise<void>((resolve) => {
+      graceTimer = setTimeout(() => {
+        graceElapsed = true;
+        resolve();
+      }, DAEMON_STOP_GRACE_MS);
+      graceTimer.unref();
+    });
+    stopPromise = Promise.race([drained, grace])
+      .then(() => {
+        if (graceElapsed) {
+          debugLogger.warn(
+            `daemon housekeeping still running after ${DAEMON_STOP_GRACE_MS}ms stop grace; continuing shutdown without cancelling its filesystem work`,
+          );
+        }
+      })
+      .finally(() => {
+        if (graceTimer !== undefined) clearTimeout(graceTimer);
+      });
     return stopPromise;
   };
 

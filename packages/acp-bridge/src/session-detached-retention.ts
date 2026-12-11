@@ -47,6 +47,7 @@ export interface PromptSettledCloseController<
   reclaimForCapacity(
     excludeSessionId?: string,
     shouldStop?: () => boolean,
+    additionalCanClose?: (entry: TEntry) => boolean,
   ): Promise<boolean>;
 }
 
@@ -234,12 +235,14 @@ export function createPromptSettledCloseController<
   const reclaimForCapacity = (
     excludeSessionId?: string,
     shouldStop?: () => boolean,
+    additionalCanClose?: (entry: TEntry) => boolean,
   ): Promise<boolean> =>
     reclaimDetachedRetainedSessions({
       ...(excludeSessionId ? { excludeSessionId } : {}),
       entries: getEntries(),
       shouldStop: shouldStop ?? (() => getActiveSlots() < maxSessions),
-      canClose: isAutoCloseCandidate,
+      canClose: (entry) =>
+        isAutoCloseCandidate(entry) && (additionalCanClose?.(entry) ?? true),
       closeEntry: (entry) => closeForTrigger(entry, 'session_limit'),
     });
 

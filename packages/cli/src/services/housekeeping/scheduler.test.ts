@@ -250,8 +250,12 @@ describe('_runHousekeepingForTesting (openai-logs cleanup)', () => {
   let logDir: string;
 
   beforeEach(() => {
-    qwenHome = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-scheduler-test-'));
-    logDir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-openai-logs-'));
+    qwenHome = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-scheduler-test-')),
+    );
+    logDir = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-openai-logs-')),
+    );
     vi.stubEnv('QWEN_HOME', qwenHome);
     // getFirstPassDelay keys the debug-logs marker on
     // Storage.getGlobalDebugDir(), which prefers QWEN_RUNTIME_DIR — keep the
@@ -396,8 +400,8 @@ describe('_runHousekeepingForTesting (openai-logs cleanup)', () => {
   });
 
   it('throttles OpenAI log cleanup independently for different directories', async () => {
-    const otherLogDir = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'qwen-openai-logs-other-'),
+    const otherLogDir = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-openai-logs-other-')),
     );
     try {
       const first = mkOpenAILog(10);

@@ -14,7 +14,7 @@ import {
   resolveOpenAILogDir,
 } from '@qwen-code/qwen-code-core/utils/openaiLogger.js';
 import { DEFAULT_EMPTY_PROJECT_DIR_MAX_AGE_MS } from '@qwen-code/qwen-code-core/services/project-dir-cleanup.js';
-import { isValidSessionId } from '@qwen-code/serve/support/config/session-id.js';
+import { isValidSessionId } from '../../config/session-id.js';
 import { cleanupOldOpenAILogs, getCutoffDate } from './cleanup.js';
 import { runThrottledOnce } from './throttledOnce.js';
 
@@ -176,7 +176,10 @@ export function resolveOpenAILogCleanupTarget(
     if (
       customLogDir &&
       workspaceRetention !== undefined &&
-      systemRetention === undefined
+      systemRetention === undefined &&
+      settings.user?.settings.model?.openAILogRetentionDays === undefined &&
+      settings.systemDefaults?.settings.model?.openAILogRetentionDays ===
+        undefined
     ) {
       debugLogger.error(
         'workspace-scoped openAILogRetentionDays is unsafe with a custom openAILoggingDir; skipping cleanup',
@@ -190,16 +193,20 @@ export function resolveOpenAILogCleanupTarget(
         DEFAULT_OPENAI_LOG_RETENTION_DAYS)
       : (settings.merged.model?.openAILogRetentionDays ??
         DEFAULT_OPENAI_LOG_RETENTION_DAYS);
-    const nominalLogDir = resolveOpenAILogDir(customLogDir, workingDir);
+    const canonicalWorkingDir = canonicalizeExistingRoot(workingDir);
+    const nominalLogDir = resolveOpenAILogDir(
+      customLogDir,
+      canonicalWorkingDir,
+    );
     const logDir = canonicalizeExistingRoot(nominalLogDir);
     const customLogDirInsideWorkspace = !pathEscapesWorkspace(
       nominalLogDir,
-      workingDir,
+      canonicalWorkingDir,
     );
     if (
       !settings.isTrusted &&
       (!customLogDir || customLogDirInsideWorkspace) &&
-      pathEscapesWorkspace(logDir, workingDir)
+      pathEscapesWorkspace(logDir, canonicalWorkingDir)
     ) {
       debugLogger.error(
         `default OpenAI log dir escapes its untrusted workspace; skipping cleanup of ${logDir}`,

@@ -312,6 +312,30 @@ describe('evaluateManagedCompatibility', () => {
     await expect(evaluate()).resolves.toEqual({ status: 'compatible' });
   });
 
+  it('classifies an OpenAI logging directory pair without admitting other arguments', async () => {
+    runtime.forwardedArgs = [
+      '--openai-logging-dir',
+      path.join(root, 'session-openai-logs'),
+    ];
+    await expect(evaluate()).resolves.toEqual({ status: 'compatible' });
+
+    runtime.forwardedArgs = ['--openai-logging-dir'];
+    await expect(evaluate()).resolves.toEqual({
+      status: 'unknown',
+      reason: 'the daemon forwards an argument the evaluation does not know',
+    });
+
+    runtime.forwardedArgs = [
+      '--openai-logging-dir',
+      path.join(root, 'session-openai-logs'),
+      '--managed-extensions',
+    ];
+    await expect(evaluate()).resolves.toEqual({
+      status: 'unknown',
+      reason: 'the daemon forwards an argument the evaluation does not know',
+    });
+  });
+
   it('defers when a user-scoped setting enables LSP', async () => {
     writeJson(userSettings(), { tools: { lspEnabled: true } });
 

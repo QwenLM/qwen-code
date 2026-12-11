@@ -50,6 +50,9 @@ export interface IdleEvictionLocalState {
   readonly sessionId: string;
   readonly promptActive: boolean;
   readonly branchSourceCapacityHoldCount?: number;
+  readonly deferredRestoreAskUserQuestionPrompts?: {
+    readonly size: number;
+  };
   readonly goalTurnActive?: boolean;
   readonly hasRunningBackgroundTasks?: boolean;
   readonly pendingPermissionIds: { readonly size: number };
@@ -58,12 +61,43 @@ export interface IdleEvictionLocalState {
   readonly attachments: { hasRetirementHold(): boolean };
 }
 
+/**
+ * Whether the session has prompt work in flight, counting a parked deferred
+ * restore prompt (`deferredRestoreAskUserQuestionPrompts`) as active. The
+ * parked prompt owns no promptActive/goalTurnActive flag and no
+ * pendingInteractions entry, so without this term a session with a deferred
+ * restore question reads quiescent to `getSessionSummary` consumers
+ * (quiescence preconditions, the Channel busy probe), to the coalesced-restore
+ * waiter response, and to the daemon status snapshot's per-session table.
+ *
+ * Deliberately NOT used for the restore RESPONSE's `hasActivePrompt`
+ * (computed as `restorePromptAdmitted || promptActive || goalTurnActive`):
+ * the restore route reads that value to decide between relocating the
+ * restored session and re-firing the deferred prompt, and counting the
+ * parked prompt there would push a working deferred restore into the
+ * fail-closed active-session branch.
+ */
+export function hasInFlightPromptActivity(
+  entry: Pick<
+    IdleEvictionLocalState,
+    'promptActive' | 'goalTurnActive' | 'deferredRestoreAskUserQuestionPrompts'
+  > & { readonly backgroundTurn?: unknown },
+): boolean {
+  return (
+    entry.promptActive ||
+    entry.goalTurnActive === true ||
+    !!entry.backgroundTurn ||
+    (entry.deferredRestoreAskUserQuestionPrompts?.size ?? 0) > 0
+  );
+}
+
 export function hasLocalIdleEvictionBlocker(
   entry: IdleEvictionLocalState,
   retiringSessions: ReadonlyMap<string, unknown>,
 ): boolean {
   return (
     (entry.branchSourceCapacityHoldCount ?? 0) > 0 ||
+    (entry.deferredRestoreAskUserQuestionPrompts?.size ?? 0) > 0 ||
     entry.promptActive ||
     entry.goalTurnActive === true ||
     entry.hasRunningBackgroundTasks === true ||

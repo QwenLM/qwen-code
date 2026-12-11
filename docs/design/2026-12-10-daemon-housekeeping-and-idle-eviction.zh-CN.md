@@ -14,7 +14,7 @@
 
 ## 2. 范围边界与正交性
 
-本切片交付两项相互正交、职责清晰的改进，与切片 1（PR #19834，负责 worktree 保留、增量快照与快照生命周期回收）保持**零文件重叠**，且不修改 `packages/core` 及卡在 TS 行数棘轮上限（`5001` 行）的 `packages/cli/src/serve/server.ts`：
+本切片交付两项相互正交、职责清晰的改进，与切片 1（PR #19834，负责 worktree 保留、增量快照与快照生命周期回收）保持**零文件重叠**，仅对 `packages/core` 做增量改动（项目目录清理的中止支持及其测试，以及共享的 OpenAI 保留期默认值），且不修改卡在 TS 行数棘轮上限（`5001` 行）的 `packages/cli/src/serve/server.ts`：
 
 - **范围内（能力 A）：** 新增可启停的 Daemon housekeeping 控制器并接入 `qwen serve` 运行时生命周期（`run-qwen-serve.ts` + `serveAppLifecycle`），直接复用既有清理器、`runThrottledOnce` 跨进程锁/标记文件以及 `general.cleanupPeriodDays` / `model.openAILogRetentionDays` / `model.openAILoggingDir` 配置。
 - **范围内（能力 B）：** 在 `packages/acp-bridge` 抛出 `SessionLimitExceededError` 之前，按 LRU（最久未活跃优先）查找并安全关闭至多 1 条合格的零订阅空闲会话，覆盖会话新建、恢复及分支/侧任务创建三条准入路径。
@@ -32,8 +32,8 @@
   - 周期调度：每轮结束后按 `RECURRING_INTERVAL_MS`（24 小时）重新排程。
   - 所有定时器均调用 `.unref()`，绝不阻止进程正常退出。
 - **优雅停止（`stop(): Promise<void>`）：**
-  - 幂等可重入；将 `stopped = true`、清除已武装的定时器、触发内部 `AbortController.abort()`，并等待首轮延迟探测及正在运行的 pass 完整排空。
-  - `cleanupOldFileHistoryBackups`、`cleanupOldDebugLogs`、`cleanupOldSubagentTranscripts` 与 `cleanupOldOpenAILogs` 在批次间检查 `AbortSignal`；被中止的任务向 `runThrottledOnce` 返回 `false`，避免在未完成清扫时提前写入 24 小时节流标记。
+  - 幂等可重入；将 `stopped = true`、清除已武装的定时器、触发内部 `AbortController.abort()`，并给首轮延迟探测与正在运行的 pass 最多 250ms（与同类调度器一致）的停止宽限来落定。若协作式文件 I/O 超过该宽限仍在执行，则记录警告并继续关停，不声称底层 I/O 已被取消；竞速失败的定时器会被清理或 `.unref()`，不会产生未处理拒绝。
+  - `cleanupOldFileHistoryBackups`、`cleanupOldDebugLogs`、`cleanupOldSubagentTranscripts` 与 `cleanupOldOpenAILogs` 在批次间检查 `AbortSignal`；被中止的任务向 `runThrottledOnce` 返回 `false`，避免在未完成清扫时提前写入 24 小时节流标记，包括停止宽限先耗尽的情况。
 - **生命周期挂载：**
   - `packages/cli/src/serve/run-qwen-serve.ts` 在 `loadServeRuntimeModules()` 中通过动态 `import()` 加载 `daemon-housekeeping.ts`（守住 `fast-path.test.ts` 验证的 serve fast-path 静态导入边界）。
   - 在 `opts.profile !== 'hosted-harness'` 时调用 `attachServeDaemonHousekeeping` 启动控制器、向 `serveAppLifecycle.addAppDrain(() => controller.stop())` 注册优雅停止钩子，并把 `stopDaemonHousekeeping` 挂到 `app.locals`，确保创建 app 后启动失败走 `disposeRuntimeAppResources` 时也能立即停机零泄漏。
@@ -78,6 +78,7 @@
    - 子进程未上报有效活跃 hold（`!childReportsHeldWork(entry)`）。
 3. 显式本地状态守卫：
    - `!entry.promptActive`、`!entry.goalTurnActive` 且 `entry.hasRunningBackgroundTasks !== true`；
+   - 没有已 dispatch 的分支源容量保护持有，也没有挂起的延迟恢复 ask-user 问题；
    - `entry.pendingPermissionIds.size === 0` 且 `entry.pendingInteractions.size === 0`；
    - `entry.midTurnMessageQueue.length === 0`；
    - `!entry.attachments.hasRetirementHold()` 且 `!retiringSessions.has(entry.sessionId)`。

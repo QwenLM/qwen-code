@@ -135,6 +135,7 @@ import { SessionStatsCache } from './session-stats-cache.js';
 import {
   createCapacityEvictionController,
   createIdleSessionReaper,
+  hasInFlightPromptActivity,
   hasLocalIdleEvictionBlocker,
   parseMaxSessions,
   resolveEffectiveIdleEvictionMinIdleMs,
@@ -454,39 +455,6 @@ function getChannelPromptDisplayText(
   return entry.sourceType === 'channel' && typeof displayText === 'string'
     ? displayText
     : undefined;
-}
-
-/**
- * Whether the session has prompt work in flight, counting a parked deferred
- * restore prompt (`deferredRestoreAskUserQuestionPrompts`) as active. The
- * parked prompt owns no promptActive/goalTurnActive flag and no
- * pendingInteractions entry, so without this term a session with a deferred
- * restore question reads quiescent to `getSessionSummary` consumers
- * (quiescence preconditions, the Channel busy probe), to the coalesced-restore
- * waiter response, and to the daemon status snapshot's per-session table.
- *
- * Deliberately NOT used for the restore RESPONSE's `hasActivePrompt`
- * (computed as `restorePromptAdmitted || promptActive || goalTurnActive`):
- * the restore route reads that value to decide between relocating the
- * restored session and re-firing the deferred prompt, and counting the
- * parked prompt there would push a working deferred restore into the
- * fail-closed active-session branch.
- */
-function hasInFlightPromptActivity(
-  entry: Pick<
-    SessionEntry,
-    | 'promptActive'
-    | 'goalTurnActive'
-    | 'backgroundTurn'
-    | 'deferredRestoreAskUserQuestionPrompts'
-  >,
-): boolean {
-  return (
-    entry.promptActive ||
-    entry.goalTurnActive === true ||
-    !!entry.backgroundTurn ||
-    (entry.deferredRestoreAskUserQuestionPrompts?.size ?? 0) > 0
-  );
 }
 
 function isDefinitiveAcpRequestError(error: unknown): boolean {
@@ -4460,7 +4428,8 @@ export function createSessionControlPlane(
     isStopped: () => shuttingDown || Boolean(runtimeStop),
     getEntries: () => byId,
     isAutoCloseCandidate: (entry) =>
-      entryIsAutoCloseCandidate(entry, { allowChannelSubscribers: true }),
+      entryIsAutoCloseCandidate(entry, { allowChannelSubscribers: true }) &&
+      !hasLocalIdleEvictionBlocker(entry, retiringSessions),
     onReap: (entry) => void closeUnheldForReason(entry, 'idle_timeout'),
     writeLog: writeStderrLine,
   });
@@ -4471,7 +4440,11 @@ export function createSessionControlPlane(
       maxSessions,
       getUsedSlots: () => activeSessionSlots() + capacityEviction.reservedSlots,
       reclaimDetachedForCapacity: (excludeSessionId, shouldStop) =>
-        promptSettledClose.reclaimForCapacity(excludeSessionId, shouldStop),
+        promptSettledClose.reclaimForCapacity(
+          excludeSessionId,
+          shouldStop,
+          (entry) => !hasLocalIdleEvictionBlocker(entry, retiringSessions),
+        ),
       getCandidates: () => byId.values(),
       isEligible: (e) =>
         entryIsAutoCloseCandidate(e, { allowChannelSubscribers: false }) &&
@@ -9206,10 +9179,10 @@ export function createSessionControlPlane(
     }
 
     let releaseCapacity: () => void;
+    assertFreshSessionAdmissionOpen();
     if (options.capacityReservation) {
       releaseCapacity = options.capacityReservation;
     } else {
-      assertFreshSessionAdmissionOpen();
       const syncRelease = capacityEviction.tryReserveSlotSync();
       if (syncRelease) {
         releaseCapacity = syncRelease;

@@ -11,7 +11,13 @@ import * as path from 'node:path';
 import * as os from 'node:os';
 import type { FileHandle } from 'node:fs/promises';
 import { runThrottledOnce } from './throttledOnce.js';
-import { needsCatchUp } from '@qwen-code/serve/support/utils/housekeeping/shared.js';
+import {
+  getOpenAILogsMarkerPath,
+  needsCatchUp,
+  resolveOpenAILogCleanupTarget,
+  runOpenAILogCleanup,
+  type HousekeepingSettingsView,
+} from './shared.js';
 
 vi.mock('node:fs/promises', { spy: true });
 
@@ -325,5 +331,171 @@ describe('runThrottledOnce future timestamps', () => {
     );
     expect(result.status).toBe('fresh');
     expect(await needsCatchUp(marker)).toBe(false);
+  });
+});
+
+describe('resolveOpenAILogCleanupTarget', () => {
+  let root: string;
+
+  beforeEach(() => {
+    root = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-openai-target-')),
+    );
+  });
+
+  afterEach(() => {
+    vi.restoreAllMocks();
+    fs.rmSync(root, { recursive: true, force: true });
+  });
+
+  function settings(
+    overrides: {
+      trusted?: boolean;
+      customLogDir?: string;
+      workspaceRetention?: number;
+      userRetention?: number;
+      systemRetention?: number;
+      systemDefaultsRetention?: number;
+    } = {},
+  ): HousekeepingSettingsView {
+    return {
+      isTrusted: overrides.trusted ?? true,
+      merged: {
+        model: {
+          openAILoggingDir: overrides.customLogDir,
+        },
+      },
+      ...(overrides.workspaceRetention !== undefined
+        ? {
+            workspace: {
+              settings: {
+                model: {
+                  openAILogRetentionDays: overrides.workspaceRetention,
+                },
+              },
+            },
+          }
+        : {}),
+      ...(overrides.userRetention !== undefined
+        ? {
+            user: {
+              settings: {
+                model: { openAILogRetentionDays: overrides.userRetention },
+              },
+            },
+          }
+        : {}),
+      ...(overrides.systemRetention !== undefined
+        ? {
+            system: {
+              settings: {
+                model: { openAILogRetentionDays: overrides.systemRetention },
+              },
+            },
+          }
+        : {}),
+      ...(overrides.systemDefaultsRetention !== undefined
+        ? {
+            systemDefaults: {
+              settings: {
+                model: {
+                  openAILogRetentionDays: overrides.systemDefaultsRetention,
+                },
+              },
+            },
+          }
+        : {}),
+    };
+  }
+
+  function seedOldLog(dir: string, body: string): string {
+    fs.mkdirSync(dir, { recursive: true });
+    const file = path.join(
+      dir,
+      'openai-2025-01-01T00-00-00.000Z-a1b2c3d4.json',
+    );
+    fs.writeFileSync(file, body);
+    const old = new Date(Date.now() - 30 * 24 * MS_PER_HOUR);
+    fs.utimesSync(file, old, old);
+    return file;
+  }
+
+  it('does not cross a repo log symlink merely because the workspace is an alias', async () => {
+    const workspace = path.join(root, 'workspace-real');
+    const outside = path.join(root, 'outside-openai');
+    const alias = path.join(root, 'workspace-alias');
+    fs.mkdirSync(path.join(workspace, 'logs'), { recursive: true });
+    fs.mkdirSync(outside, { recursive: true });
+    fs.symlinkSync(workspace, alias, 'dir');
+    fs.symlinkSync(outside, path.join(workspace, 'logs', 'openai'), 'dir');
+    const outsideLog = seedOldLog(outside, 'outside-must-survive');
+    const untrusted = settings({ trusted: false, customLogDir: 'logs/openai' });
+
+    const target = resolveOpenAILogCleanupTarget(untrusted, alias);
+    if (target) {
+      await runOpenAILogCleanup(
+        target,
+        getOpenAILogsMarkerPath(root, target.logDir),
+      );
+    }
+    expect(fs.existsSync(outsideLog)).toBe(true);
+    expect(fs.readFileSync(outsideLog, 'utf8')).toBe('outside-must-survive');
+    expect(target).toBeUndefined();
+
+    fs.rmSync(path.join(workspace, 'logs', 'openai'));
+    const validLog = seedOldLog(path.join(workspace, 'logs', 'openai'), 'old');
+    const validTarget = resolveOpenAILogCleanupTarget(untrusted, alias);
+    expect(validTarget?.logDir).toBe(path.join(workspace, 'logs', 'openai'));
+    if (validTarget) {
+      await runOpenAILogCleanup(
+        validTarget,
+        getOpenAILogsMarkerPath(root, validTarget.logDir),
+      );
+    }
+    expect(fs.existsSync(validLog)).toBe(false);
+  });
+
+  it.each([
+    ['user', { userRetention: 30 }],
+    ['systemDefaults', { systemDefaultsRetention: 30 }],
+  ])(
+    'uses %s retention instead of a workspace value for a custom directory',
+    (_scope, retention) => {
+      const custom = path.join(root, 'global-openai');
+      fs.mkdirSync(custom);
+      const target = resolveOpenAILogCleanupTarget(
+        settings({
+          customLogDir: custom,
+          workspaceRetention: 7,
+          ...retention,
+        }),
+        root,
+      );
+      expect(target).toEqual({ logDir: custom, retentionDays: 30 });
+    },
+  );
+
+  it('keeps the conservative skip when only workspace retention exists', () => {
+    const custom = path.join(root, 'global-openai');
+    fs.mkdirSync(custom);
+    expect(
+      resolveOpenAILogCleanupTarget(
+        settings({ customLogDir: custom, workspaceRetention: 7 }),
+        root,
+      ),
+    ).toBeUndefined();
+  });
+
+  it('preserves the supported external custom-dir override', () => {
+    const external = path.join(root, 'external-openai');
+    const workspace = path.join(root, 'real-workspace');
+    fs.mkdirSync(external);
+    fs.mkdirSync(workspace);
+    expect(
+      resolveOpenAILogCleanupTarget(
+        settings({ trusted: false, customLogDir: external, userRetention: 7 }),
+        workspace,
+      ),
+    ).toEqual({ logDir: external, retentionDays: 7 });
   });
 });

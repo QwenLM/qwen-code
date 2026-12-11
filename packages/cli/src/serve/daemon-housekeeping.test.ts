@@ -173,7 +173,9 @@ describe('daemon-housekeeping', () => {
   let wsD: string;
 
   beforeEach(() => {
-    tempRoot = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-daemon-hk-'));
+    tempRoot = fs.realpathSync.native(
+      fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-daemon-hk-')),
+    );
     fakeQwenDir = path.join(tempRoot, 'qwen-global');
     wsA = path.join(tempRoot, 'ws-a');
     wsB = path.join(tempRoot, 'ws-b');
@@ -1057,6 +1059,86 @@ describe('daemon-housekeeping', () => {
     expect(fs.readFileSync(settingsPath, 'utf8')).toBe(original);
     expect(fs.existsSync(`${settingsPath}.corrupted`)).toBe(false);
     expect(fs.existsSync(oldHistory)).toBe(true);
+  });
+
+  it('continues to later OpenAI targets after one regular-file root rejects', async () => {
+    const badRoot = path.join(tempRoot, 'openai-regular-file');
+    fs.writeFileSync(badRoot, 'not a directory');
+    const goodRoot = path.join(tempRoot, 'openai-valid');
+    const expired = path.join(
+      goodRoot,
+      'openai-2025-01-01T00-00-00.000Z-a1b2c3d4.json',
+    );
+    seedFileWithAge(expired, 45 * MS_PER_DAY, '{}');
+
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+          {
+            workspaceCwd: wsB,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+        ],
+        loadSettings: (cwd) =>
+          makeSettings({
+            openAILoggingDir: cwd === wsA ? badRoot : goodRoot,
+            openAILogRetentionDays: 7,
+          }),
+      },
+      new AbortController().signal,
+    );
+
+    expect(fs.existsSync(expired)).toBe(false);
+    expect(fs.existsSync(getOpenAILogsMarkerPath(fakeQwenDir, badRoot))).toBe(
+      false,
+    );
+    expect(fs.existsSync(getOpenAILogsMarkerPath(fakeQwenDir, goodRoot))).toBe(
+      true,
+    );
+  });
+
+  it('bounds stop when cooperative filesystem work never settles', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    const sweepStarted = deferred();
+    vi.spyOn(
+      housekeepingCleanup,
+      'cleanupOldFileHistoryBackups',
+    ).mockImplementation(async () => {
+      sweepStarted.resolve();
+      return new Promise(() => undefined);
+    });
+    const timerSpy = vi.spyOn(globalThis, 'setTimeout');
+    const controller = startDaemonHousekeeping({
+      getWorkspaces: () => [
+        {
+          workspaceCwd: wsA,
+          trusted: true,
+          sessionRuntimeBaseDir: fakeQwenDir,
+        },
+      ],
+      loadSettings: () => makeSettings({}),
+    });
+    await waitForRealIo(() => timerSpy.mock.calls.length >= 1);
+    await vi.advanceTimersByTimeAsync(STARTUP_DELAY_CATCHUP_MS);
+    await sweepStarted.promise;
+
+    let stopped = false;
+    const stopping = controller.stop().then(() => {
+      stopped = true;
+    });
+    await vi.advanceTimersByTimeAsync(250);
+
+    expect(stopped).toBe(true);
+    await stopping;
+    expect(fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER))).toBe(
+      false,
+    );
   });
 
   it('drains an in-flight sweep on stop and does not write that phase marker', async () => {

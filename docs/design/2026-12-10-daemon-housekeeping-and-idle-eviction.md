@@ -14,7 +14,7 @@ Long-running `qwen serve` daemons currently suffer from two independent resource
 
 ## 2. Scope Boundaries and Orthogonality
 
-This slice delivers two orthogonal, self-contained improvements with zero file overlap against Slice 1 (PR #19834, which governs worktree retention, delta snapshots, and snapshot lifecycle pruning) and without touching `packages/core` or `packages/cli/src/serve/server.ts` (which sits at its TypeScript file-size ratchet ceiling of `5001` lines):
+This slice delivers two orthogonal, self-contained improvements with zero file overlap against Slice 1 (PR #19834, which governs worktree retention, delta snapshots, and snapshot lifecycle pruning), with only additive edits to `packages/core` (project-directory cleanup abort support and its tests, plus the shared OpenAI-retention default), and without touching `packages/cli/src/serve/server.ts` (which sits at its TypeScript file-size ratchet ceiling of `5001` lines):
 
 - **In scope (Capability A):** A stoppable daemon housekeeping controller wired into `qwen serve` runtime lifecycle (`run-qwen-serve.ts` + `serveAppLifecycle`) that reuses existing housekeeping cleaners, `runThrottledOnce` cross-process locks/markers, and retention settings (`general.cleanupPeriodDays`, `model.openAILogRetentionDays`, `model.openAILoggingDir`).
 - **In scope (Capability B):** Pre-rejection LRU eviction of eligible idle zero-subscriber sessions in `packages/acp-bridge` before throwing `SessionLimitExceededError` on session creation, restore, and branch/side-task admission.
@@ -32,8 +32,8 @@ A dedicated serve-side module `packages/cli/src/serve/daemon-housekeeping.ts` ex
   - Subsequent passes reschedule every `RECURRING_INTERVAL_MS` (24 hours) after the prior pass settles.
   - All timers call `.unref()` so housekeeping never keeps a shutting-down process alive.
 - **Graceful shutdown (`stop(): Promise<void>`):**
-  - Idempotent; flips `stopped = true`, clears any armed timer, aborts an internal `AbortController`, and awaits both initial delay discovery and any in-flight pass.
-  - `cleanupOldFileHistoryBackups`, `cleanupOldDebugLogs`, `cleanupOldSubagentTranscripts`, and `cleanupOldOpenAILogs` honor `AbortSignal` between batches; aborted tasks return `false` to `runThrottledOnce` so the 24-hour throttle marker is not advanced prematurely.
+  - Idempotent; flips `stopped = true`, clears any armed timer, aborts an internal `AbortController`, and allows initial delay discovery and any in-flight pass up to the sibling-compatible 250 ms grace to settle. If cooperative filesystem work outlives that grace, shutdown continues with a warning rather than claiming the underlying I/O was cancelled; the losing timer is cleared or `.unref()`'d and cannot reject unhandled.
+  - `cleanupOldFileHistoryBackups`, `cleanupOldDebugLogs`, `cleanupOldSubagentTranscripts`, and `cleanupOldOpenAILogs` honor `AbortSignal` between batches; aborted tasks return `false` to `runThrottledOnce` so the 24-hour throttle marker is not advanced prematurely, including when stop grace expires first.
 - **Lifecycle wiring:**
   - `packages/cli/src/serve/run-qwen-serve.ts` dynamically imports `daemon-housekeeping.ts` inside `loadServeRuntimeModules()` (preserving the serve fast-path static import boundary verified by `fast-path.test.ts`).
   - When `opts.profile !== 'hosted-harness'`, `attachServeDaemonHousekeeping` starts the controller, registers `serveAppLifecycle.addAppDrain(() => controller.stop())`, and stores `app.locals.stopDaemonHousekeeping` so `disposeRuntimeAppResources` also tears it down on post-creation startup failures.
@@ -78,6 +78,7 @@ Before throwing `SessionLimitExceededError`, the bridge searches live sessions i
    - Child does not report any fresh held work (`!childReportsHeldWork(entry)`).
 3. Additional explicit local-state guards:
    - `!entry.promptActive`, `!entry.goalTurnActive`, and `entry.hasRunningBackgroundTasks !== true`;
+   - No dispatched branch-source capacity hold and no parked deferred-restore ask-user question;
    - `entry.pendingPermissionIds.size === 0` and `entry.pendingInteractions.size === 0`;
    - `entry.midTurnMessageQueue.length === 0`;
    - `!entry.attachments.hasRetirementHold()` and `!retiringSessions.has(entry.sessionId)`.
