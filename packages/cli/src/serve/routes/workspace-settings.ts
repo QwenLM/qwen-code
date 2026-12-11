@@ -218,15 +218,17 @@ function rejectWorkspaceRestrictedWrite(
 /**
  * Decides a workspace-scope tighten-only write.
  *
- * `looser` and `system-sets` are refused: the merge strips them, so accepting
- * one persists a committable dead key while GET serves `workspace: false`
- * beside `effective: true`.
+ * `looser` is refused: the merge strips it, so accepting one persists a
+ * committable dead key while GET serves `workspace: false` beside
+ * `effective: true`.
  *
- * `same` means the incoming value cannot tighten anything. If the workspace
- * already stores an override, the write is a *clear*: the key must be deleted,
- * because persisting the default would leave a dead key the merge keeps
- * stripping and the panel keeps badging. With no stored override it is a no-op
- * and is refused for the same dead-key reason.
+ * `same` and `system-sets` both mean the merge already strips the workspace
+ * value. If the workspace stores an override, the write is a *clear*: the key
+ * must be deleted, because persisting the incoming value would leave a dead
+ * key the merge keeps stripping and the panel keeps badging. Deleting an
+ * already-stripped override loosens nothing, so this is also the only way to
+ * remove an override that System later made dead. With no stored override the
+ * write is a no-op and is refused for the same dead-key reason.
  */
 function decideWorkspaceTightenOnlyWrite(
   res: Response,
@@ -244,7 +246,7 @@ function decideWorkspaceTightenOnlyWrite(
     user: loaded.user.settings,
   });
   if (!verdict || verdict.kept) return 'allow';
-  if (verdict.reason === 'same') {
+  if (verdict.reason === 'same' || verdict.reason === 'system-sets') {
     const section = key.slice(0, key.lastIndexOf('.'));
     const leaf = key.slice(key.lastIndexOf('.') + 1);
     const stored = (loaded.workspace.settings as Record<string, unknown>)[

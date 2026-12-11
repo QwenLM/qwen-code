@@ -2219,6 +2219,33 @@ describe('tighten-only workspace writes', () => {
     expect(persistSetting).not.toHaveBeenCalled();
   });
 
+  it('clears an override that System later made dead instead of trapping it', async () => {
+    const { app, persistSetting } = makeApp();
+    // System set the key after the workspace stored its tightening, so the
+    // merge strips the workspace value. `system-sets` short-circuits before any
+    // strictness comparison, so no incoming value can reach the `same` clear.
+    seedScopes({
+      system: { tools: { workflowNameOnly: false } },
+      workspace: { tools: { workflowNameOnly: true } },
+    });
+
+    const res = await request(app).post('/workspace/settings').send({
+      scope: 'workspace',
+      key: 'tools.workflowNameOnly',
+      value: true,
+    });
+
+    expect(res.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.Workspace,
+      'tools.workflowNameOnly',
+      undefined,
+    );
+    expect(res.body).toMatchObject({ unset: true });
+    expect(res.body).not.toHaveProperty('value');
+  });
+
   it('leaves user scope untouched', async () => {
     const { app, persistSetting } = makeApp();
     seedScopes({ user: { tools: { workflowNameOnly: true } } });
