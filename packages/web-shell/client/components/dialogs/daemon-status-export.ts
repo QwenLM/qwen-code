@@ -98,9 +98,11 @@ const COOKIE_ASSIGNMENT_RE = new RegExp(
 );
 
 // Multi-parameter schemes (Digest, AWS4, OAuth) keep further credentials in
-// trailing named params that the single-credential rule does not reach.
+// trailing named params that the single-credential rule does not reach. They go
+// through the same separator and value matchers as every other assignment, so a
+// colon- or arrow-spelled param cannot slip past.
 const AUTH_TRAILING_PARAM_RE = new RegExp(
-  String.raw`\b(username|response|cnonce|opaque|password|passwd|signature)\s*=\s*(?!\[REDACTED\])(?:${QUOTED}|[^\s,;'"}\]]+)`,
+  String.raw`\b(username|response|cnonce|opaque|password|passwd|signature)(${ASSIGN_SEP})(?!\[REDACTED\])(${SECRET_VALUE})`,
   'gi',
 );
 
@@ -168,7 +170,11 @@ export function redactDiagnosticText(value: string): string {
           return `${quote}${key}${quote}${sep}${scheme ? `${scheme} ` : ''}${redactAuthValue(raw)}`;
         },
       )
-      .replace(AUTH_TRAILING_PARAM_RE, `$1=${REDACTED}`)
+      .replace(
+        AUTH_TRAILING_PARAM_RE,
+        (_m, key: string, sep: string, raw: string) =>
+          `${key}${sep}${redactValue(raw)}`,
+      )
       // Bare prose tokens must look like credentials: an English word after
       // "Basic"/"Bearer" ("Basic authentication failed") is not a secret.
       .replace(

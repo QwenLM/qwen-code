@@ -715,6 +715,17 @@ describe('daemon-status-export', () => {
       ['long compound key', 'A_B_C_D_E_F_G_H_I_J_TOKEN=elevenSegSecret99'],
       // `key => value` is the same assignment as `key = value`.
       ['arrow assignment', 'token => "arrowSecret99"'],
+      // Trailing auth params go through the same separator/value matchers, so a
+      // colon- or arrow-spelled param cannot slip past the `=`-only form.
+      [
+        'digest response colon',
+        'Authorization: Digest realm="x", response: "respColonSecret99"',
+      ],
+      [
+        'digest response arrow',
+        'Authorization: Digest realm="x", response => "respArrowSecret99"',
+      ],
+      ['bare cnonce colon', 'cnonce: "cnonceColon99"'],
     ];
     const secrets = [
       'npm_abcdefghijklmnopqrstuvwx',
@@ -734,6 +745,9 @@ describe('daemon-status-export', () => {
       'shortSecret',
       'elevenSegSecret99',
       'arrowSecret99',
+      'respColonSecret99',
+      'respArrowSecret99',
+      'cnonceColon99',
     ];
     for (const [label, input] of shapes) {
       const out = redactDiagnosticText(input);
