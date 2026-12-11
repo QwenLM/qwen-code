@@ -31,10 +31,9 @@ Neither can work on a phone:
   never succeed. The same dead end exists on Windows and Linux desktops, where the
   installer also refuses to run.
 
-The desktop shell already hides both entries (`DESKTOP_DEFAULT_FOOTER_ITEMS`)
-because its own loopback daemon reaches the local disk and desktop directly. The
-same "do not render a dead entry" reasoning was never extended to mobile or to
-non-macOS desktops.
+The desktop shell already hides both entries because its own loopback daemon
+reaches the local disk and desktop directly. The same "do not render a dead
+entry" reasoning was never extended to mobile or to non-macOS desktops.
 
 ## 2. Current state (verified at the parent commit)
 
@@ -114,12 +113,12 @@ mounted panel or restart a relay probe on an unrelated rerender.
 
 ### 4.2 One default-footer resolver (`footerDefaults.ts`)
 
-Move `DEFAULT_FOOTER_ITEMS` / `DESKTOP_DEFAULT_FOOTER_ITEMS` into a new
-`components/sidebar/footerDefaults.ts` and add `resolveDefaultFooterItems()`
-there. The extraction keeps `WebShellSidebar.tsx` under its TS file-size ratchet
-ceiling (the ratchet only lets ceilings go down and tells oversized files to
-extract helpers). The sidebar re-exports all three names so its public surface is
-unchanged.
+Move `DEFAULT_FOOTER_ITEMS` into a new `components/sidebar/footerDefaults.ts`
+and add `resolveDefaultFooterItems()` there. The extraction keeps
+`WebShellSidebar.tsx` under its TS file-size ratchet ceiling (the ratchet only
+lets ceilings go down and tells oversized files to extract helpers). The sidebar
+re-exports both names so its public surface is unchanged. The desktop-shell rule
+lives inside `resolveDefaultFooterItems()` rather than in a separate constant.
 
 `resolveDefaultFooterItems()` filters its supplied default list: the standalone
 shell and a directly mounted sidebar supply the full list, while embedded `App`
@@ -320,9 +319,10 @@ retain Desktop Relay or start a loopback probe, and desktop-mode iPad behavior
 is preserved.
 
 The 12104 line ceiling recorded in §8 belongs to that earlier round's measured
-snapshot. After merging main, both WebShellSidebar and its manifest pin measure
-12105 lines, still below main's previous 12124 ceiling rather than a new
-allowance.
+snapshot. Merging main briefly raised WebShellSidebar to 12105 lines; removing
+the unread `DESKTOP_DEFAULT_FOOTER_ITEMS` re-export brought it back to 12104, and
+the manifest pin is lowered to match — still below main's previous 12124 ceiling
+rather than a new allowance.
 
 Four classifier cases were added: three regression cases failed before the
 fix, while the desktop-mode iPad case is a positive control for preserved

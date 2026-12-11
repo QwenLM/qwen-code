@@ -28,9 +28,8 @@
   `127.0.0.1:47821`，并展示一条永远跑不通的 macOS `npx … install` 命令。
   Windows 与 Linux 桌面同样装不上中继，存在相同的死入口。
 
-桌面壳已经隐藏了这两个入口（`DESKTOP_DEFAULT_FOOTER_ITEMS`），因为它自己的回环
-daemon 直接就能访问本地磁盘与桌面。同样的「不要渲染死入口」推理从未扩展到移动端
-或非 macOS 桌面。
+桌面壳已经隐藏了这两个入口，因为它自己的回环 daemon 直接就能访问本地磁盘与桌面。
+同样的「不要渲染死入口」推理从未扩展到移动端或非 macOS 桌面。
 
 ## 2. 现状（已在父提交核实）
 
@@ -101,10 +100,11 @@ daemon 直接就能访问本地磁盘与桌面。同样的「不要渲染死入�
 
 ### 4.2 单一默认底栏解析器（`footerDefaults.ts`）
 
-把 `DEFAULT_FOOTER_ITEMS` / `DESKTOP_DEFAULT_FOOTER_ITEMS` 移入新增的
-`components/sidebar/footerDefaults.ts`，并在那里新增 `resolveDefaultFooterItems()`。
-此抽取让 `WebShellSidebar.tsx` 保持在其 TS 行数棘轮上限之下（棘轮只允许上限下调，
-并要求超限文件抽取 helper）。侧边栏重新导出这三个名字，公开面不变。
+把 `DEFAULT_FOOTER_ITEMS` 移入新增的 `components/sidebar/footerDefaults.ts`，
+并在那里新增 `resolveDefaultFooterItems()`。此抽取让 `WebShellSidebar.tsx` 保持在
+其 TS 行数棘轮上限之下（棘轮只允许上限下调，并要求超限文件抽取 helper）。侧边栏
+重新导出这两个名字，公开面不变。桌面壳规则位于 `resolveDefaultFooterItems()` 内部，
+而不是一个单独的常量。
 
 `resolveDefaultFooterItems()` 过滤传入的默认列表：独立壳与直接挂载的侧边栏
 提供完整列表，嵌入式 `App` 归一化只提供 `['collapse']`。两种形态中，桌面壳
@@ -260,8 +260,9 @@ Firefox、手机硬件或目录授权对话框。
 空字符串不再遮蔽有效的旧式 `navigator.platform`，分类器会回退读取它。因此，明确的
 Android 平台会隐藏 Local files，明确的非 Mac 平台不会保留 Desktop Relay 或发起回环探测，
 而桌面模式的 iPad 行为保持不变。§8 的 12104 行上限属于那一轮的历史测量快照；合并
-main 后，WebShellSidebar 与其 manifest pin 均为实测的 12105 行，仍低于 main 此前的
-12124 上限，并非新增余量。
+main 曾把 WebShellSidebar 短暂抬到 12105 行，删除无消费者的
+`DESKTOP_DEFAULT_FOOTER_ITEMS` 重新导出后又回到 12104 行，manifest pin 随之下调到
+实测值——仍低于 main 此前的 12124 上限，并非新增余量。
 
 新增四个分类用例，其中三个回归用例在修复前失败；桌面模式 iPad 则是验证既有行为不变的
 正对照。真实继电器控件用例与 Windows 启动命令用例也都在修复前失败。分别删除两个分类
