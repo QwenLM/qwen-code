@@ -83,8 +83,9 @@ daemon 直接就能访问本地磁盘与桌面。同样的「不要渲染死入�
   `userAgentData.mobile === true`，或 Mac 类 `platform` 且
   `maxTouchPoints > 1`（iPadOS 桌面模式 Safari 报告 `MacIntel`）时为真。
 - `isDesktopMacPlatform()`：仅当非移动端且平台为 macOS
-  （`userAgentData.platform === 'macOS'`、`Mac` 平台字符串，或
-  `Macintosh`/`Mac OS X` UA）时为真。
+  （`userAgentData.platform === 'macOS'` 或 `Mac` 平台字符串）时为真。
+  `Macintosh`/`Mac OS X` UA 只作为缺少平台字符串时的回退；非空的非 Mac
+  平台信息优先于该 UA。
 
 检测键于 OS/浏览器，绝不键于布局，因此桌面触摸笔记本与窄窗口不受影响。
 渲染期间需要结果的组件用 memo 捕获一次；平台变化不会在无关重渲染时静默
@@ -196,3 +197,20 @@ macOS 上出现 insecure HTTP 访问时，仍保留可操作的 secure-context/S
 平台、5 个触点），并禁用 `showDirectoryPicker`，避免桌面 Chromium 意外提供
 与移动端不符的能力。记录中会同时保留分类器结果与中继面板文案。这些是
 Chromium/WebKit 模拟环境，不等同于实机 iOS、macOS 或 Windows 验证。
+
+## 9. 独立对抗验证后的跟进
+
+独立验证发现，非空的 Linux `navigator.platform` 与 Macintosh UA 并存时，
+UA 回退仍把平台判作 macOS 桌面。该问题不是仅阅读测试名推断出来的：验证器
+以真实 Linux WebKit 中的浏览器信号调用生产分类函数并计算底栏解析结果，观察到
+中继入口被保留。新增夹具同时约束两个分类函数，并在旧实现上让
+`isDesktopMacPlatform()` 获得目标失败（`AssertionError: expected true to be false`）。
+现在以明确的非 Mac 平台信息优先，仅在没有平台信息时才用 UA 回退；明确的
+Macintosh 平台仍可识别。
+
+浏览器矩阵新增了真实 WebKit 上的 Linux 平台 / Macintosh UA 冲突场景，以及
+真实 Chromium 上的 Android 桌面版网站场景。两者都记录浏览器中实际观察到的
+navigator 信号，以其调用生产分类函数，并检查独立壳默认入口：Linux 冲突场景保留
+本地文件而隐藏中继；Android 桌面版网站隐藏两个入口。移动标志独立于桌面 UA
+断言，避免 UA-CH 缺失或 `mobile:false` 定义错误而静默绕过目标场景。
+真实硬件上的行为仍不属于本 PR 已验证范围。

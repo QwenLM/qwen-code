@@ -52,6 +52,7 @@ export function isDesktopMacPlatform(): boolean {
   if (isMobilePlatform()) return false;
   const nav = currentNavigator();
   if (nav === undefined) return false;
-  if (/mac/i.test(platformString(nav))) return true;
+  const platform = platformString(nav);
+  if (platform) return /mac/i.test(platform);
   return /Macintosh|Mac OS X/.test(nav.userAgent ?? '');
 }

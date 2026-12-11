@@ -98,6 +98,8 @@ const LINUX = {
   maxTouchPoints: 0,
 };
 
+const LINUX_WITH_MAC_UA = { ...MAC_SAFARI, platform: 'Linux x86_64' };
+
 describe('isMobilePlatform', () => {
   it.each([
     ['iPhone', IPHONE, true],
@@ -114,6 +116,7 @@ describe('isMobilePlatform', () => {
     ['Windows', WINDOWS, false],
     ['Windows touch laptop', WINDOWS_TOUCH, false],
     ['Linux', LINUX, false],
+    ['Macintosh UA with an explicit Linux platform', LINUX_WITH_MAC_UA, false],
   ] as const)('%s → %s', (_label, nav, expected) => {
     stubNavigator(nav);
     expect(isMobilePlatform()).toBe(expected);
@@ -141,6 +144,7 @@ describe('isDesktopMacPlatform', () => {
     ['Windows', WINDOWS, false],
     ['Windows touch laptop', WINDOWS_TOUCH, false],
     ['Linux', LINUX, false],
+    ['Macintosh UA with an explicit Linux platform', LINUX_WITH_MAC_UA, false],
   ] as const)('%s → %s', (_label, nav, expected) => {
     stubNavigator(nav);
     expect(isDesktopMacPlatform()).toBe(expected);

@@ -93,8 +93,9 @@ Two small reads over `navigator`, with tests supplying platform fixtures:
   `userAgentData.mobile === true`, or a Mac-like `platform` with
   `maxTouchPoints > 1` (iPadOS desktop-mode Safari reports `MacIntel`).
 - `isDesktopMacPlatform()`: true only when not mobile and the platform is macOS
-  (`userAgentData.platform === 'macOS'`, a `Mac` platform string, or a
-  `Macintosh`/`Mac OS X` UA).
+  (`userAgentData.platform === 'macOS'` or a `Mac` platform string). A
+  `Macintosh`/`Mac OS X` UA is a fallback only when the platform string is
+  absent; a nonempty non-Mac platform takes precedence over that UA.
 
 Detection keys on the OS/browser, never on layout, so desktop touch laptops and
 narrow windows are unaffected. Components that need the result during rendering
@@ -231,3 +232,24 @@ iPhone (Macintosh UA, iPhone platform, five touch points) and disables
 capability accidentally. It records both the classifier result and relay-panel
 text. These are simulated Chromium/WebKit environments, not physical iOS,
 macOS, or Windows hardware verification.
+
+## 9. Follow-up after independent adversarial verification
+
+The independent verifier found that a nonempty Linux `navigator.platform`
+combined with a Macintosh UA was still treated as a desktop Mac through the
+UA fallback. This was observed by evaluating the production helpers with the
+actual Linux WebKit browser signals and evaluating the resolver, not merely by
+reading a test name. A new fixture sets expectations for both classification
+functions and failed `isDesktopMacPlatform()` on the original implementation
+(`AssertionError: expected true to be false`). Desktop-mac detection now gives
+an explicit non-Mac platform precedence and uses the UA only when that signal
+is absent; explicit Macintosh platforms remain recognized.
+
+The browser matrices now include both a Linux-platform/Macintosh-UA case in
+real WebKit and an Android desktop-site case in real Chromium. Each records
+its observed navigator signals, compares the production helpers with them, and
+checks the standalone default entries: the Linux conflict case retains Local
+files but withholds relay, and Android desktop-site withholds both. The mobile
+flag is asserted independently of its desktop UA, preventing a missing client
+hint or a false `mobile:false` value from silently bypassing the target case.
+Physical-device behavior remains outside the verified scope.
