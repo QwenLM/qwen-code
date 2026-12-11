@@ -1163,7 +1163,7 @@ describe('GlobTool', () => {
       const stream = mockGlobStreamResults('denied-', 1002);
       const result = await run(
         { pattern: '*.streamlimit' },
-        toolWith({
+        jsFallbackTool({
           getPermissionManager: () => denyPm(['Read(./*.streamlimit)']),
         }),
       );
@@ -1186,7 +1186,7 @@ describe('GlobTool', () => {
       const denied = path.join(tempRootDir, 'denied-1.streamlimit');
       const result = await run(
         { pattern: '*.streamlimit' },
-        toolWith({
+        jsFallbackTool({
           getPermissionManager: () => denyPm(['Read(./denied-1.streamlimit)']),
         }),
       );
