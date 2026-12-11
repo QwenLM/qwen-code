@@ -5,7 +5,7 @@
  */
 
 import type { ReactNode } from 'react';
-import type { InputHistoryItem } from '@qwen-code/qwen-code-core/utils/input-history.js';
+import type { InputHistoryItem } from '../../utils/inputHistoryTypes';
 import type {
   DaemonAgentMutationResult,
   DaemonAuthProviderId,
