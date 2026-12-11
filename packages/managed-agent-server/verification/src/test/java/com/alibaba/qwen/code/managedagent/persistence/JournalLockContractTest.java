@@ -5,8 +5,10 @@ import com.alibaba.qwen.code.managedagent.config.ManagedAgentProperties;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.*;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
+import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaTime;
+import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.codec.digest.DigestUtils;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -14,6 +16,8 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
+import org.springframework.transaction.IllegalTransactionStateException;
+import org.springframework.transaction.TransactionDefinition;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
@@ -149,6 +153,28 @@ class JournalLockContractTest {
                 .map(StoreLockTrace.Event::sql).toList();
         assertThat(statements.getFirst()).contains(" from ma_session ").endsWith(" for update");
         assertThat(statements).filteredOn(sql -> sql.matches(".*\\b(from|into|update) ma_session .*")).hasSize(1);
+        assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session_head ")).hasSize(1);
+    }
+
+    @Test
+    void authorizationFencesDrainingHeadAndRejectsHarnessOnlyHead() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        jdbc.update("UPDATE ma_session_head SET phase = 'DRAINING' WHERE tenant_id = ?", TENANT);
+        assertThatThrownBy(this::authorize)
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("managed_session_lifecycle_active"));
+
+        jdbc.update("UPDATE ma_session_head SET head_kind = 'HARNESS', journal_revision = NULL,"
+                + " committed_sequence = NULL, writer_generation = NULL, activation_epoch = NULL"
+                + " WHERE tenant_id = ?", TENANT);
+        assertThatThrownBy(this::authorize)
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("managed_session_lifecycle_active"));
+
+        jdbc.update("UPDATE ma_session_head SET phase = 'OPEN' WHERE tenant_id = ?", TENANT);
+        assertThatThrownBy(this::authorize)
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("managed_session_not_found"));
     }
 
     @Test
@@ -157,6 +183,80 @@ class JournalLockContractTest {
         assertThatThrownBy(this::authorize)
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getCode()).isEqualTo("tool_output_session_retired"));
+    }
+
+    @Test
+    void renewReadsItsSessionRootAndHeadOnce() {
+        proxy.renewWriter(TENANT, SESSION, TOKEN, new RenewWriterRequest("workspace", "writer", 1, 60_000L));
+        var statements = trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .map(StoreLockTrace.Event::sql).toList();
+        assertThat(statements.getFirst()).contains(" from ma_session ").endsWith(" for update");
+        assertThat(statements).filteredOn(sql -> sql.matches(".*\\b(from|into|update) ma_session .*")).hasSize(1);
+        assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session_head ")).hasSize(1);
+    }
+
+    @Test
+    void renewRegistersARootNoWriterRegisteredAndRefusesRetired() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        jdbc.update("UPDATE ma_session SET is_publication_retention_registered = 0 WHERE tenant_id = ?", TENANT);
+        proxy.renewWriter(TENANT, SESSION, TOKEN, new RenewWriterRequest("workspace", "writer", 1, 60_000L));
+        trace.assertRootBeforeHead(TENANT, SESSION);
+        assertThat(jdbc.queryForObject("SELECT is_publication_retention_registered FROM ma_session WHERE tenant_id = ?",
+                Integer.class, TENANT)).isEqualTo(1);
+
+        jdbc.update("UPDATE ma_session SET retired_at = 1 WHERE tenant_id = ?", TENANT);
+        assertThatThrownBy(() -> proxy.renewWriter(TENANT, SESSION, TOKEN,
+                new RenewWriterRequest("workspace", "writer", 1, 60_000L)))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getCode()).isEqualTo("tool_output_session_retired"));
+    }
+
+    @Test
+    void approvalSelectionLocksItsSessionRowOnce() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        jdbc.update("UPDATE ma_session SET agent_id = 'qwen-code', workspace_id = 'workspace' WHERE tenant_id = ?", TENANT);
+        trace.clear();
+        var selection = proxy.approvalSelection(TENANT, SESSION, TOKEN,
+                new AuthorizeLifecycleRequest("workspace", "writer", 1));
+        assertThat(selection).containsEntry("mode", "yolo").containsEntry("revision", 0L);
+        var statements = trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .map(StoreLockTrace.Event::sql).toList();
+        assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session ") && sql.contains("for update"))
+                .hasSize(1);
+        assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session_head ")).hasSize(1);
+    }
+
+    @Test
+    void authorizedUserMessageClaimLocksSessionAndHeadOnce() {
+        var jdbc = new ManagedSchemaJdbcTemplate(trace);
+        var userMessages = new JdbcManagedUserMessageStore(jdbc, new ObjectMapper(), new RequestDigests(), null);
+        var transactionalUserMessages = AgentLockContractTest.transactional(userMessages, trace);
+        var readCommitted = new TransactionTemplate(new DataSourceTransactionManager(trace));
+        readCommitted.setIsolationLevel(TransactionDefinition.ISOLATION_READ_COMMITTED);
+        trace.clear();
+
+        var claimed = readCommitted.execute(status -> {
+            String sessionStatus = proxy.authorizeOrdinaryStatus(TENANT, SESSION, TOKEN,
+                    new AuthorizeLifecycleRequest("workspace", "writer", 1));
+            return transactionalUserMessages.claimWithLockedSession(TENANT, SESSION, sessionStatus, "prompt-1", false);
+        });
+        assertThat(claimed).isEmpty();
+        var statements = trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .map(StoreLockTrace.Event::sql).toList();
+        assertThat(statements.getFirst()).contains(" from ma_session ").endsWith(" for update");
+        assertThat(statements).filteredOn(sql -> sql.matches(".*\\b(from|into|update) ma_session .*")).hasSize(1);
+        assertThat(statements).filteredOn(sql -> sql.contains(" from ma_session_head ")).hasSize(1);
+        trace.assertRootBeforeHead(TENANT, SESSION);
+        trace.assertOneTransaction(TENANT, SESSION);
+
+        assertThatThrownBy(() -> transactionalUserMessages.claimWithLockedSession(TENANT, SESSION, "ACTIVE", "prompt-1", false))
+                .isInstanceOf(IllegalTransactionStateException.class);
+
+        trace.clear();
+        assertThat(userMessages.claimWithLockedSession(TENANT, SESSION, "ACTIVE", "prompt-1", false)).isEmpty();
+        assertThat(trace.events().stream().filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .map(StoreLockTrace.Event::sql))
+                .filteredOn(sql -> sql.contains(" from ma_session ") && sql.contains("for update")).hasSize(1);
     }
 
     @Test
