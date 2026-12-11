@@ -14540,7 +14540,6 @@ class QwenAgent implements Agent {
         debugLogger.debug(`recap ext-method received for session=${sessionId}`);
         const session = this.sessionOrThrow(sessionId);
         session.assertHistoryContextAvailable();
-        const config = session.getConfig();
         // v1: no cross-process abort plumbing. The bridge does not listen
         // for HTTP client disconnect and no AbortSignal is threaded through
         // the ext-method, so the LLM call in this child always runs to
@@ -14550,10 +14549,8 @@ class QwenAgent implements Agent {
         // (single-attempt side-query, `maxOutputTokens: 300`). A future
         // request-id-based cancel ext-method can plumb a real signal
         // end-to-end if the bandwidth cost ever becomes an issue.
-        const recap = await generateSessionRecap(
-          config,
-          new AbortController().signal,
-        );
+        const { signal } = new AbortController();
+        const recap = await generateSessionRecap(session.getConfig(), signal);
         debugLogger.debug(
           `recap ext-method completed for session=${sessionId} result=${recap ? `len=${recap.length}` : 'null'}`,
         );
