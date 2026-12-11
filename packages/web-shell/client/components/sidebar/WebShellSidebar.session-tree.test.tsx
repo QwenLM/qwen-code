@@ -187,11 +187,19 @@ describe('WebShellSidebar session tree enhancements', () => {
     const badge = container.querySelector<HTMLElement>(
       '[data-web-shell-session-tree-count]',
     );
+    expect(badge?.tagName).toBe('BUTTON');
     expect(badge?.textContent).toBe('2');
     expect(badge?.getAttribute('data-child-status')).toBe('approval');
     expect(toggleOf('Parent session')?.getAttribute('aria-label')).toBe(
       '2 sub-sessions · Waiting for approval',
     );
+    // Parent rows keep ordinary top-level left alignment (no sessionTreeRow)
+    // and reserve hover-action width so the inline toggle pill never shifts on hover.
+    const parentRow = rowOf('Parent session');
+    expect(parentRow?.className).not.toMatch(/sessionTreeRow/);
+    expect(
+      parentRow?.querySelector('[class*="sessionMetaSlot"]')?.className,
+    ).toMatch(/sessionMetaSlotReserved/);
 
     act(() => click(toggleOf('Parent session')!));
     await flushSidebar();
@@ -204,6 +212,7 @@ describe('WebShellSidebar session tree enhancements', () => {
     expect(toggleOf('Parent session')?.getAttribute('aria-label')).toBe(
       '2 sub-sessions',
     );
+    expect(rowOf('Running child')?.className).toMatch(/sessionTreeRow/);
   });
 
   it('reveals all children when expanding the 5th root without clipping', async () => {

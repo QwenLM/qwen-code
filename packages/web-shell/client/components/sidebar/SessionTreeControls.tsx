@@ -56,11 +56,19 @@ export function sessionTreeChildStatusLabel(
 export interface SessionTreeToggleButtonProps {
   tree: SessionTreeRenderOptions | undefined;
   className: string;
+  dotClassName: string;
 }
 
+/**
+ * Inline parent-row toggle pill showing the derived-session count, an optional
+ * collapsed child-status indicator, and the expand/collapse chevron. Keeping
+ * the control after the title preserves left-edge alignment across all
+ * top-level sessions.
+ */
 export function SessionTreeToggleButton({
   tree,
   className,
+  dotClassName,
 }: SessionTreeToggleButtonProps) {
   const { t } = useI18n();
   if (!tree || tree.childCount <= 0) return null;
@@ -74,6 +82,8 @@ export function SessionTreeToggleButton({
     <button
       type="button"
       className={className}
+      data-web-shell-session-tree-count=""
+      data-child-status={collapsedStatus ?? undefined}
       aria-expanded={tree.expanded}
       aria-label={accessibleLabel}
       title={accessibleLabel}
@@ -91,43 +101,21 @@ export function SessionTreeToggleButton({
         }
       }}
     >
+      {collapsedStatus ? (
+        <span className={dotClassName} aria-hidden="true" />
+      ) : null}
+      <span aria-hidden="true">{tree.childCount}</span>
       {tree.expanded ? (
-        <ChevronDownIcon size={12} strokeWidth={1.75} aria-hidden="true" />
+        <ChevronDownIcon size={11} strokeWidth={2} aria-hidden="true" />
       ) : (
         <ChevronRightIcon
-          size={12}
-          strokeWidth={1.75}
+          size={11}
+          strokeWidth={2}
           className="rtl:-scale-x-100"
           aria-hidden="true"
         />
       )}
     </button>
-  );
-}
-
-export interface SessionTreeCountBadgeProps {
-  tree: SessionTreeRenderOptions | undefined;
-  className: string;
-  dotClassName: string;
-}
-
-export function SessionTreeCountBadge({
-  tree,
-  className,
-  dotClassName,
-}: SessionTreeCountBadgeProps) {
-  if (!tree || tree.childCount <= 0) return null;
-  const collapsedStatus = !tree.expanded ? tree.childStatus : null;
-  return (
-    <span
-      className={className}
-      data-web-shell-session-tree-count=""
-      data-child-status={collapsedStatus ?? undefined}
-      aria-hidden="true"
-    >
-      {collapsedStatus ? <span className={dotClassName} /> : null}
-      <span>{tree.childCount}</span>
-    </span>
   );
 }
 

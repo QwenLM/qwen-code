@@ -1144,15 +1144,12 @@ button.livePendingSession:hover {
   }
 }
 
-/* A parent row reserves space for its chevron before the title; a child row
-   indents one level further with a vertical guide rail and a shifted status
-   slot so the parent-child block boundary reads clearly at a glance. */
-.sessionRow.sessionTreeRow {
-  padding-inline-start: 40px;
-}
-
+/* Parent rows keep the exact left edge of ordinary top-level sessions because
+   their expand/collapse toggle lives inline after the title. Only depth-1 child
+   rows indent further, with an ::after vertical guide rail aligned to the
+   parent title's leading edge and a shifted status slot. */
 .sessionRow.sessionTreeRow[data-session-tree-depth='1'] {
-  padding-inline-start: 52px;
+  padding-inline-start: 42px;
   color: color-mix(in srgb, var(--sidebar-foreground) 68%, transparent);
 }
 
@@ -1168,7 +1165,7 @@ button.livePendingSession:hover {
 .sessionRow.sessionTreeRow[data-session-tree-depth='1']::after {
   content: '';
   position: absolute;
-  inset-inline-start: 31px;
+  inset-inline-start: 27px;
   inset-block: 0;
   width: 1px;
   background: color-mix(in srgb, var(--sidebar-foreground) 16%, transparent);
@@ -1180,45 +1177,18 @@ button.livePendingSession:hover {
 }
 
 .sessionRow.sessionTreeRow[data-session-tree-depth='1'] .sessionStatusSlot {
-  inset-inline-start: 34px;
-  width: 16px;
+  inset-inline-start: 28px;
+  width: 14px;
 }
 
 .sessionTreeToggle {
-  position: absolute;
-  top: 50%;
-  inset-inline-start: 24px;
-  width: 16px;
-  height: 16px;
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  padding: 0;
-  border: 0;
-  border-radius: 3px;
-  background: transparent;
-  color: color-mix(in srgb, currentColor 70%, transparent);
-  cursor: pointer;
-  transform: translateY(-50%);
-}
-
-.sessionTreeToggle:hover {
-  background: color-mix(in srgb, currentColor 12%, transparent);
-  color: currentColor;
-}
-
-.sessionTreeToggle:focus-visible {
-  outline: 2px solid var(--sidebar-ring, currentColor);
-  outline-offset: 1px;
-}
-
-.sessionTreeCountBadge {
   flex: 0 0 auto;
   display: inline-flex;
   align-items: center;
-  gap: 4px;
-  height: 18px;
-  padding-inline: 5px;
+  justify-content: center;
+  gap: 3px;
+  height: 20px;
+  padding-inline: 6px 4px;
   margin-inline-start: 2px;
   border: 1px solid
     color-mix(in srgb, var(--sidebar-foreground) 12%, transparent);
@@ -1229,10 +1199,22 @@ button.livePendingSession:hover {
   font-weight: 500;
   line-height: 1;
   font-variant-numeric: tabular-nums;
+  cursor: pointer;
 }
 
-.sessionTreeCountBadge[data-child-status='approval'],
-.sessionTreeCountBadge[data-child-status='input'] {
+.sessionTreeToggle:hover {
+  border-color: color-mix(in srgb, var(--sidebar-foreground) 22%, transparent);
+  background: color-mix(in srgb, var(--sidebar-foreground) 12%, transparent);
+  color: var(--sidebar-foreground);
+}
+
+.sessionTreeToggle:focus-visible {
+  outline: 2px solid var(--sidebar-ring, currentColor);
+  outline-offset: 1px;
+}
+
+.sessionTreeToggle[data-child-status='approval'],
+.sessionTreeToggle[data-child-status='input'] {
   border-color: color-mix(
     in srgb,
     var(--warning-color, #d29922) 45%,
@@ -1246,7 +1228,7 @@ button.livePendingSession:hover {
   color: var(--warning-color, #d29922);
 }
 
-.sessionTreeCountBadge[data-child-status='error'] {
+.sessionTreeToggle[data-child-status='error'] {
   border-color: color-mix(
     in srgb,
     var(--destructive, #f85149) 45%,
@@ -1256,7 +1238,7 @@ button.livePendingSession:hover {
   color: var(--destructive, #f85149);
 }
 
-.sessionTreeCountBadge[data-child-status='running'] {
+.sessionTreeToggle[data-child-status='running'] {
   border-color: color-mix(
     in srgb,
     var(--success-color, #3fb950) 40%,
@@ -1270,7 +1252,7 @@ button.livePendingSession:hover {
   color: var(--success-color, #3fb950);
 }
 
-.sessionTreeCountBadge[data-child-status='unread'] {
+.sessionTreeToggle[data-child-status='unread'] {
   border-color: color-mix(in srgb, var(--agent-blue-500) 40%, transparent);
   background: color-mix(in srgb, var(--agent-blue-500) 12%, transparent);
   color: var(--agent-blue-500);
@@ -1284,13 +1266,12 @@ button.livePendingSession:hover {
   background: currentColor;
 }
 
-.sessionTreeCountBadge[data-child-status='running'] .sessionTreeCountBadgeDot {
+.sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot {
   animation: sidebarPulse 1.6s ease-in-out infinite;
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .sessionTreeCountBadge[data-child-status='running']
-    .sessionTreeCountBadgeDot {
+  .sessionTreeToggle[data-child-status='running'] .sessionTreeCountBadgeDot {
     animation: none;
   }
 }
@@ -2057,14 +2038,7 @@ button.livePendingSession:hover {
       .sessionMetaSlotReserved .sessionContinuation,
       .sessionMetaSlotReserved .sessionLoading
     )
-    .sessionStatusSlot,
-  .sidebar.mobileOpen[data-narrow]
-    .sessionRow:not(.archivedRow):has(
-      .sessionMetaSlotReserved .sessionAttention,
-      .sessionMetaSlotReserved .sessionContinuation,
-      .sessionMetaSlotReserved .sessionLoading
-    )
-    .sessionTreeToggle {
+    .sessionStatusSlot {
     top: 12px;
   }
 
@@ -2222,95 +2196,67 @@ button.livePendingSession:hover {
     width: 14px;
   }
 
-  .sidebar:not([data-narrow])
-    .sessionRow:not(.archivedRow).sessionTreeRow:not(
-      [data-session-tree-depth='1']
-    ) {
-    padding-inline-start: 48px;
-  }
-
   .sessionRow .sessionStatusSlot {
     pointer-events: none;
   }
 
-  .sidebar:not([data-narrow])
-    .sessionRow:not(.archivedRow).sessionTreeRow:not(
-      [data-session-tree-depth='1']
-    )
-    .sessionStatusSlot {
-    inset-inline-start: 1px;
-    width: 14px;
-  }
-
-  .sidebar:not([data-narrow])
-    .sessionRow:not(.archivedRow).sessionTreeRow
-    .sessionTreeToggle {
-    inset-inline-start: 14px;
-    width: 32px;
-    height: 36px;
-    border-radius: 7px;
+  .sidebar:not([data-narrow]) .sessionRow:not(.archivedRow) .sessionTreeToggle {
+    min-height: 28px;
+    min-width: 38px;
+    padding-inline: 8px 6px;
+    gap: 4px;
+    font-size: 12px;
   }
 
   .sidebar:not([data-narrow])
     .sessionRow:not(.archivedRow).sessionTreeRow[data-session-tree-depth='1'] {
-    padding-inline-start: 54px;
+    padding-inline-start: 34px;
   }
 
   .sidebar:not([data-narrow])
     .sessionRow:not(
       .archivedRow
     ).sessionTreeRow[data-session-tree-depth='1']::after {
-    inset-inline-start: 30px;
+    inset-inline-start: 17px;
   }
 
   .sidebar:not([data-narrow])
     .sessionRow:not(.archivedRow).sessionTreeRow[data-session-tree-depth='1']
     .sessionStatusSlot {
-    inset-inline-start: 35px;
+    inset-inline-start: 19px;
     width: 14px;
   }
 
   .sidebar.mobileOpen[data-narrow]
-    .sessionRow:not(.archivedRow).sessionTreeRow:not(
-      [data-session-tree-depth='1']
-    ) {
-    padding-inline-start: 42px;
-  }
-
-  .sidebar.mobileOpen[data-narrow]
-    .sessionRow:not(.archivedRow).sessionTreeRow:not(
-      [data-session-tree-depth='1']
-    )
-    .sessionStatusSlot {
-    inset-inline-start: 1px;
-    width: 14px;
-  }
-
-  .sidebar.mobileOpen[data-narrow]
-    .sessionRow:not(.archivedRow).sessionTreeRow
+    .sessionRow:not(.archivedRow)
     .sessionTreeToggle {
-    inset-inline-start: 18px;
-    width: 22px;
-    height: 22px;
+    min-height: 24px;
+    padding-inline: 6px 4px;
   }
 
   .sidebar.mobileOpen[data-narrow]
     .sessionRow:not(.archivedRow).sessionTreeRow[data-session-tree-depth='1'] {
-    padding-inline-start: 48px;
+    padding-inline-start: 40px;
   }
 
   .sidebar.mobileOpen[data-narrow]
     .sessionRow:not(
       .archivedRow
     ).sessionTreeRow[data-session-tree-depth='1']::after {
+    inset-inline-start: 27px;
+  }
+
+  .sidebar.mobileOpen[data-narrow]
+    .sessionRow:not(.archivedRow).sessionTreeRow[data-session-tree-depth='1']
+    .sessionStatusSlot {
     inset-inline-start: 28px;
+    width: 12px;
   }
 
-  .sidebar.mobileOpen[data-narrow]
-    .sessionRow:not(.archivedRow).sessionTreeRow[data-session-tree-depth='1']
-    .sessionStatusSlot {
-    inset-inline-start: 32px;
-    width: 14px;
+  /* In-flow touch actions sit flush at the trailing edge on every row so the
+     More button column aligns regardless of whether a row carries a marker. */
+  .sidebar .sessionRow:not(.archivedRow) .sessionMetaSlot {
+    padding-inline-end: 0;
   }
 
   .sidebar:not([data-narrow]) .sessionRow:not(.archivedRow) .sessionMetaSlot {
@@ -2396,47 +2342,36 @@ button.livePendingSession:hover {
 }
 
 .sidebar.mobileOpen:not([data-narrow])
-  .sessionRow:not(.archivedRow).sessionTreeRow:not(
-    [data-session-tree-depth='1']
-  ) {
-  padding-inline-start: 48px;
-}
-
-.sidebar.mobileOpen:not([data-narrow])
-  .sessionRow:not(.archivedRow).sessionTreeRow:not(
-    [data-session-tree-depth='1']
-  )
-  .sessionStatusSlot {
-  inset-inline-start: 1px;
-  width: 14px;
-}
-
-.sidebar.mobileOpen:not([data-narrow])
-  .sessionRow:not(.archivedRow).sessionTreeRow
+  .sessionRow:not(.archivedRow)
   .sessionTreeToggle {
-  inset-inline-start: 14px;
-  width: 32px;
-  height: 36px;
-  border-radius: 7px;
+  min-height: 28px;
+  min-width: 38px;
+  padding-inline: 8px 6px;
+  gap: 4px;
+  font-size: 12px;
 }
 
 .sidebar.mobileOpen:not([data-narrow])
   .sessionRow:not(.archivedRow).sessionTreeRow[data-session-tree-depth='1'] {
-  padding-inline-start: 54px;
+  padding-inline-start: 34px;
 }
 
 .sidebar.mobileOpen:not([data-narrow])
   .sessionRow:not(
     .archivedRow
   ).sessionTreeRow[data-session-tree-depth='1']::after {
-  inset-inline-start: 30px;
+  inset-inline-start: 17px;
 }
 
 .sidebar.mobileOpen:not([data-narrow])
   .sessionRow:not(.archivedRow).sessionTreeRow[data-session-tree-depth='1']
   .sessionStatusSlot {
-  inset-inline-start: 35px;
+  inset-inline-start: 19px;
   width: 14px;
+}
+
+.sidebar.mobileOpen .sessionRow:not(.archivedRow) .sessionMetaSlot {
+  padding-inline-end: 0;
 }
 
 .sidebar.mobileOpen:not([data-narrow])

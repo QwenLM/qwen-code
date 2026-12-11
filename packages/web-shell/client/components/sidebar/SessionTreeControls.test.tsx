@@ -6,7 +6,6 @@ import type { DaemonClient, DaemonSessionSummary } from '@qwen-code/sdk/daemon';
 import { I18nProvider, getTranslator } from '../../i18n';
 import { getSessionCatalogStore } from '../../session-catalog/session-catalog-store';
 import {
-  SessionTreeCountBadge,
   SessionTreeToggleButton,
   buildParentSessionDetails,
   canOpenParentWorkspace,
@@ -80,10 +79,9 @@ describe('useSessionTree active child auto-expansion', () => {
               data-row={row.session.sessionId}
               data-depth={row.depth}
             >
-              <SessionTreeToggleButton tree={opts} className="toggle" />
-              <SessionTreeCountBadge
+              <SessionTreeToggleButton
                 tree={opts}
-                className="badge"
+                className="toggle"
                 dotClassName="dot"
               />
             </div>
@@ -151,6 +149,7 @@ describe('useSessionTree active child auto-expansion', () => {
       <div role="button" tabIndex={0} onKeyDown={onRowKeyDown}>
         <SessionTreeToggleButton
           className="toggle"
+          dotClassName="dot"
           tree={{
             depth: 0,
             childCount: 2,

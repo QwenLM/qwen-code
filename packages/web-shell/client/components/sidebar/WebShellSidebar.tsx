@@ -151,7 +151,6 @@ import {
   type SessionTreeRenderOptions,
 } from './sessionTree';
 import {
-  SessionTreeCountBadge,
   SessionTreeToggleButton,
   buildSessionTreeSection,
   useParentSessionDetails,
@@ -7005,7 +7004,8 @@ export function WebShellSidebar({
       // it on hover — growing slid `#N` left and put Pin where it had been.
       const reserveActionsWidth =
         orderSessionPrsForDisplay(session.prs ?? []).length > 0 ||
-        hasGoalMarker;
+        hasGoalMarker ||
+        Boolean(tree && tree.childCount > 0);
       const resolvedCwd =
         nonEmptyCwd(getSessionWorkspaceCwd(session)) ?? session.workspaceCwd;
       const detailsReadOnly =
@@ -7492,9 +7492,7 @@ export function WebShellSidebar({
           }}
           className={cx(
             styles.sessionRow,
-            tree &&
-              (tree.childCount > 0 || tree.depth > 0) &&
-              styles.sessionTreeRow,
+            tree && tree.depth > 0 && styles.sessionTreeRow,
             isSelected && styles.currentSession,
             session.isPinned && styles.pinnedSession,
             running && !backgroundRunning && styles.runningSession,
@@ -7534,10 +7532,6 @@ export function WebShellSidebar({
             }
           }}
         >
-          <SessionTreeToggleButton
-            tree={tree}
-            className={styles.sessionTreeToggle}
-          />
           <span className={styles.sessionStatusSlot}>
             {liveStarting ? (
               <LoaderCircleIcon
@@ -7610,9 +7604,9 @@ export function WebShellSidebar({
                   </span>
                 )}
               </span>
-              <SessionTreeCountBadge
+              <SessionTreeToggleButton
                 tree={tree}
-                className={styles.sessionTreeCountBadge}
+                className={styles.sessionTreeToggle}
                 dotClassName={styles.sessionTreeCountBadgeDot}
               />
               {prBadge}

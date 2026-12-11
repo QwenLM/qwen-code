@@ -136,16 +136,52 @@ test('renders collapsed child status badge, unclipped 5th-root expansion, indent
       .filter({ hasText: 'Show 1 more' }),
   ).toBeVisible();
 
-  // Verify child title visibly indents further than its parent title.
+  // Parent rows must share the exact leading edge of ordinary top-level rows,
+  // while children visibly indent further than their parent.
+  const plainTitleBox = await row('Docs Cleanup')
+    .locator('[data-web-shell-session-title]')
+    .boundingBox();
   const parentTitleBox = await row('Release Coordination')
     .locator('[data-web-shell-session-title]')
     .boundingBox();
   const childTitleBox = await row('Approval Sub-task')
     .locator('[data-web-shell-session-title]')
     .boundingBox();
+  expect(plainTitleBox).not.toBeNull();
   expect(parentTitleBox).not.toBeNull();
   expect(childTitleBox).not.toBeNull();
-  expect(childTitleBox!.x - parentTitleBox!.x).toBeGreaterThanOrEqual(10);
+  expect(Math.abs(parentTitleBox!.x - plainTitleBox!.x)).toBeLessThanOrEqual(
+    0.5,
+  );
+  expect(childTitleBox!.x - parentTitleBox!.x).toBeGreaterThanOrEqual(12);
+
+  // Desktop hover stability: hovering a parent row must not slide the inline
+  // toggle pill out from under the pointer, and its More button must align with
+  // an ordinary row's More button.
+  const toggleBeforeHover = await row('Release Coordination')
+    .locator('[class*="sessionTreeToggle"]')
+    .boundingBox();
+  await row('Release Coordination').hover();
+  const toggleOnHover = await row('Release Coordination')
+    .locator('[class*="sessionTreeToggle"]')
+    .boundingBox();
+  const parentMoreBox = await row('Release Coordination')
+    .locator('[class*="sessionActions"] button')
+    .last()
+    .boundingBox();
+  await row('Docs Cleanup').hover();
+  const plainMoreBox = await row('Docs Cleanup')
+    .locator('[class*="sessionActions"] button')
+    .last()
+    .boundingBox();
+  expect(toggleBeforeHover).not.toBeNull();
+  expect(toggleOnHover).not.toBeNull();
+  expect(parentMoreBox).not.toBeNull();
+  expect(plainMoreBox).not.toBeNull();
+  expect(Math.abs(toggleOnHover!.x - toggleBeforeHover!.x)).toBeLessThanOrEqual(
+    0.5,
+  );
+  expect(Math.abs(parentMoreBox!.x - plainMoreBox!.x)).toBeLessThanOrEqual(0.5);
 
   await maybeShot(page, 'desktop-expanded.png');
 

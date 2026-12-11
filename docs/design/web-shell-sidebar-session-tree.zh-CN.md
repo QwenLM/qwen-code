@@ -151,8 +151,12 @@ task、隔离的定时任务派发）。每个派生会话都是一个完整的�
 
 ### 后续增强方案
 
-- **清晰的二级视觉层级。** 为 `[data-session-tree-depth='1']` 增加额外逻辑缩进
-  （`padding-inline-start`）、通过 `::after` 绘制并对齐父行箭头中心的细竖向引导线（使
+- **顶层左缘齐平与清晰的二级视觉层级。** 将展开/收起箭头并入标题后的内联计数胶囊按钮
+  （`[N ▸]` / `[● N ▸]` / `[N ▾]`），不再在父会话标题前单独占位。所有顶层会话（无论是否
+  含子会话）共享完全相同的左侧标题起点与状态槽位；父行纳入 `reserveActionsWidth` 确保桌
+  面悬停展开操作区时切换胶囊不漂移，并在粗指针/移动抽屉下清零 `.sessionMetaSlot` 尾部内
+  边距，使普通行、父行、子行及带标记行的右侧「更多（⋮）」按钮严格落于同一纵线。仅
+  `depth = 1` 子行进一步缩进，通过 `::after` 绘制对齐父标题左缘的细竖向引导线（使
   `.currentSession::before` 在选中子行上完整保留 2px 主色激活竖条；末位子行通过
   `data-session-tree-last-child='true'` 收口）、右移 `.sessionStatusSlot`，并在静止态略微
   弱化子行字色（`:hover` / `:focus-visible` / `.currentSession` 恢复高亮）。全部使用 CSS
@@ -171,9 +175,9 @@ task、隔离的定时任务派发）。每个派生会话都是一个完整的�
 - **自动展开当前子会话的父节点且不污染持久化偏好。** `useSessionTree` 接收可选
   `activeSessionId`：当前会话为列表内某父行的子会话时临时展开该父行而不写入
   `localStorage`；若用户停留在同一子会话时手动收起该父行，则尊重手动收起直到切换会话。
-- **扩大移动端触控热区。** 在 `@media (pointer: coarse)` 与 `.sidebar.mobileOpen` 下放大
-  `.sessionTreeToggle` 的触控区域，同时完整保留 `WebShellSidebar.css.test.ts` 锁定的窄抽屉
-  `top: 12px` 契约。
+- **扩大移动端触控热区并统一右侧操作列。** 在 `@media (pointer: coarse)` 与
+  `.sidebar.mobileOpen` 下将内联 `.sessionTreeToggle` 胶囊放大至舒适的拇指热区
+  （`min-height: 28px; min-width: 38px`），同时保持所有行的右侧「更多」按钮垂直对齐。
 - **会话页内返回父会话面包屑与详情族谱信息。** 在 `ChatContextHeader` 新增可选
   `parentSession` 面包屑按钮（基于 `currentSessionSummary.parentSessionId` 与
   `peekSessionCatalogSummary` 解析，支持跨工作区已缓存目录查找），并在桌面

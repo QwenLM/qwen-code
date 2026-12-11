@@ -203,11 +203,18 @@ an exact count if the daemon ever exposes a child total per summary.
 
 ### Follow-up design
 
-- **Distinct depth-1 presentation.** Give `[data-session-tree-depth='1']` an
-  extra logical indent (`padding-inline-start`), a subtle vertical guide rail
-  painted via `::after` (so `.currentSession::before` keeps ownership of the
-  2px primary active-session bar on selected child rows) aligned to the parent
-  chevron center and trimmed on the last child via
+- **Aligned top-level edges and distinct depth-1 presentation.** Fold the
+  expand/collapse chevron into the inline count pill right after the title
+  (`[N ▸]` / `[● N ▸]` / `[N ▾]`) instead of placing a separate leading chevron
+  before the title. Every top-level session (with or without derived children)
+  now shares the exact same leading edge and status-slot column; parent rows
+  join `reserveActionsWidth` so desktop hover actions never slide the toggle
+  under the pointer, and touch/mobile rows clear `.sessionMetaSlot` trailing
+  padding so the `More` button column aligns across plain, parent, child, and
+  marker-bearing rows. Only depth-1 child rows indent further, with a subtle
+  vertical guide rail painted via `::after` aligned to the parent title's
+  leading edge (so `.currentSession::before` keeps ownership of the 2px primary
+  active-session bar on selected child rows) and trimmed on the last child via
   `data-session-tree-last-child='true'`, a shifted `.sessionStatusSlot`, and a
   slightly softer resting text tone that restores on `:hover`, `:focus-visible`,
   and `.currentSession`. All spacing uses CSS logical properties for RTL parity.
@@ -234,9 +241,9 @@ an exact count if the daemon ever exposes a child total per summary.
   writing to `localStorage`; if the user explicitly collapses it while staying
   on the same child, honor the collapse until `activeSessionId` changes.
 - **Touch-friendly toggle target.** Under `@media (pointer: coarse)` and
-  `.sidebar.mobileOpen`, enlarge `.sessionTreeToggle` to a comfortable touch
-  hit area while preserving the narrow-drawer `top: 12px` contract pinned by
-  `WebShellSidebar.css.test.ts`.
+  `.sidebar.mobileOpen`, size the inline `.sessionTreeToggle` pill to a
+  comfortable thumb target (`min-height: 28px; min-width: 38px`) while keeping
+  every row's trailing `More` button flush on the same right column.
 - **In-chat back-to-parent breadcrumb and details lineage.** Add an optional
   `parentSession` breadcrumb button to `ChatContextHeader` (resolved from
   `currentSessionSummary.parentSessionId` and `peekSessionCatalogSummary`,

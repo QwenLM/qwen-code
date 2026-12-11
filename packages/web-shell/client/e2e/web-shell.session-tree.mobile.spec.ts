@@ -88,11 +88,11 @@ test('enlarges session tree touch toggle, indents children, and shows mobile par
   await expect(badge).toHaveText('2');
   await expect(badge).toHaveAttribute('data-child-status', 'input');
 
-  // Touch drawer toggle must meet the enlarged touch target geometry.
+  // Touch drawer inline toggle pill must provide a comfortable hit target.
   const toggleBox = await toggle.boundingBox();
   expect(toggleBox).not.toBeNull();
-  expect(toggleBox!.width).toBeGreaterThanOrEqual(30);
-  expect(toggleBox!.height).toBeGreaterThanOrEqual(34);
+  expect(toggleBox!.width).toBeGreaterThanOrEqual(36);
+  expect(toggleBox!.height).toBeGreaterThanOrEqual(28);
 
   await maybeShot(page, `${testInfo.project.name}-drawer-collapsed.png`);
 
@@ -101,15 +101,39 @@ test('enlarges session tree touch toggle, indents children, and shows mobile par
   await expect(row('Child Needs Input')).toBeVisible();
   await expect(row('Child Follow-up')).toBeVisible();
 
+  // Parent and ordinary root titles must align on the leading edge; child indents further.
+  const plainTitleBox = await row('Current Mobile Chat')
+    .locator('[data-web-shell-session-title]')
+    .boundingBox();
   const parentTitleBox = await row('Mobile Parent Task')
     .locator('[data-web-shell-session-title]')
     .boundingBox();
   const childTitleBox = await row('Child Needs Input')
     .locator('[data-web-shell-session-title]')
     .boundingBox();
+  expect(plainTitleBox).not.toBeNull();
   expect(parentTitleBox).not.toBeNull();
   expect(childTitleBox).not.toBeNull();
-  expect(childTitleBox!.x).toBeGreaterThan(parentTitleBox!.x);
+  expect(Math.abs(parentTitleBox!.x - plainTitleBox!.x)).toBeLessThanOrEqual(
+    0.5,
+  );
+  expect(childTitleBox!.x - parentTitleBox!.x).toBeGreaterThanOrEqual(14);
+
+  // Every row's trailing More button must share the exact same horizontal column.
+  const moreBoxes = await Promise.all(
+    [
+      'Mobile Parent Task',
+      'Child Needs Input',
+      'Child Follow-up',
+      'Current Mobile Chat',
+    ].map((name) =>
+      row(name).locator('button[aria-label="More actions"]').boundingBox(),
+    ),
+  );
+  for (const box of moreBoxes) {
+    expect(box).not.toBeNull();
+    expect(Math.abs(box!.x - moreBoxes[0]!.x)).toBeLessThanOrEqual(0.5);
+  }
 
   await maybeShot(page, `${testInfo.project.name}-drawer-expanded.png`);
 
