@@ -116,6 +116,12 @@ function writeWorkspaceWorktreeSettings(
   );
 }
 
+function worktreeSnapshotFiles(sidecarPath: string): string[] {
+  return fs
+    .readdirSync(path.dirname(sidecarPath))
+    .filter((name) => name.includes('.worktree-snapshot.'));
+}
+
 /**
  * Replaces a runtime the way the daemon does: `WorkspaceRuntime.trusted` is
  * readonly and the only production writer is runtime replacement via the trust
@@ -764,9 +770,7 @@ describe('worktree retention coordinated multi-workspace shared repository', () 
       if (after.state === 'valid') {
         expect(after.session.worktreeRemoved).toBeUndefined();
       }
-      const leftoverSnapshots = fs
-        .readdirSync(path.dirname(oldA.sidecarPath))
-        .filter((name) => name.includes('.worktree-snapshot.'));
+      const leftoverSnapshots = worktreeSnapshotFiles(oldA.sidecarPath);
       expect(leftoverSnapshots).toEqual([]);
     } finally {
       await Promise.all([cA.stop(), cB.stop()]);
@@ -1312,6 +1316,97 @@ describe('worktree retention coordinated multi-workspace shared repository', () 
     }
   });
 
+  it.each(['record', 'no-record'] as const)(
+    'preserves a unique-root checkout when an admitted sibling is removed before capture (%s)',
+    async (siblingRecord) => {
+      const base = makeRetentionRepo(
+        root,
+        `unique-removed-sibling-${siblingRecord}`,
+      );
+      const customRoot = '.wt-shared';
+      const appA = makeMonorepoSubdirWorkspace(base, root, 'app-a', {
+        primary: true,
+      });
+      const appB = makeMonorepoSubdirWorkspace(base, root, 'app-b', {
+        primary: false,
+      });
+      writeWorkspaceWorktreeSettings(appA, {
+        root: customRoot,
+        maxRetained: 1,
+      });
+      writeWorkspaceWorktreeSettings(appB, { maxRetained: 1 });
+      const targetA: RetentionTestRuntime = {
+        ...appA,
+        git: new GitWorktreeService(appA.repo, { worktreeRoot: customRoot }),
+      };
+
+      const old = await makeRetainedSession(targetA, {
+        slug: `unique-removed-${siblingRecord}-old`,
+        dirty: true,
+        activity: '2026-01-01T00:00:00.000Z',
+      });
+      await makeRetainedSession(targetA, {
+        slug: `unique-removed-${siblingRecord}-new`,
+        activity: '2026-01-02T00:00:00.000Z',
+      });
+      let siblingSidecar: string | undefined;
+      if (siblingRecord === 'record') {
+        siblingSidecar = appB.service.getWorktreeSessionPathForArchiveState(
+          'removed-sibling-claim',
+          'active',
+        );
+        await writeWorktreeSession(siblingSidecar, {
+          ...old.sidecar,
+          workspaceCwd: appB.repo,
+        });
+      }
+
+      const registry = createWorkspaceRegistry([appA.runtime, appB.runtime]);
+      const realAcquire = cleanupLockModule.acquireWorktreeCleanupLock;
+      let oldAcquires = 0;
+      vi.spyOn(
+        cleanupLockModule,
+        'acquireWorktreeCleanupLock',
+      ).mockImplementation(async (plan) => {
+        if (plan.sessionId === old.id) {
+          oldAcquires += 1;
+          if (oldAcquires === 2) {
+            expect(registry.beginDrain(appB.runtime)).toBe(true);
+            registry.completeDrain(appB.runtime);
+            expect(
+              registry.getManagedEntryByWorkspaceId(appB.runtime.workspaceId),
+            ).toBeUndefined();
+          }
+        }
+        return realAcquire(plan);
+      });
+      const capture = vi.spyOn(snapshotService, 'captureWorktreeSnapshot');
+
+      const report = await runWithWorkspaceRuntimeStorage(appA.runtime, () =>
+        sweepWorktreeRetentionOnce(appA.runtime, registry, coordinator),
+      );
+      expect(oldAcquires).toBeGreaterThanOrEqual(2);
+      expect(capture).toHaveBeenCalledTimes(1);
+      expect(report.issues).toEqual([]);
+      expect(report.skipped).toContain(old.id);
+      expect(report.removed).toEqual([]);
+      expect(fs.existsSync(old.worktreePath)).toBe(true);
+      if (siblingSidecar !== undefined) {
+        // Keep the misleading artifact visible: ownership must be refused even
+        // though the sibling has vanished from the live registry.
+        expect(fs.existsSync(siblingSidecar)).toBe(true);
+      }
+      expect(worktreeSnapshotFiles(old.sidecarPath)).toHaveLength(
+        siblingRecord === 'record' ? 2 : 0,
+      );
+      const after = await readWorktreeSessionStrict(old.sidecarPath);
+      expect(after.state).toBe('valid');
+      if (after.state === 'valid') {
+        expect(after.session.worktreeRemoved).toBeUndefined();
+      }
+    },
+  );
+
   it('preserves a unique-root checkout when trust is lost during capture without a sibling record naming it', async () => {
     const base = makeRetentionRepo(root, 'unique-mid-capture-trust-no-record');
     const customRoot = '.wt-shared';
@@ -1363,6 +1458,7 @@ describe('worktree retention coordinated multi-workspace shared repository', () 
     expect(report.skipped).toContain(old.id);
     expect(report.removed).toEqual([]);
     expect(fs.existsSync(old.worktreePath)).toBe(true);
+    expect(worktreeSnapshotFiles(old.sidecarPath)).toEqual([]);
     const after = await readWorktreeSessionStrict(old.sidecarPath);
     expect(after.state).toBe('valid');
     if (after.state === 'valid') {
@@ -1440,6 +1536,7 @@ describe('worktree retention coordinated multi-workspace shared repository', () 
         { timeout: 20_000 },
       );
       expect(fs.existsSync(old.worktreePath)).toBe(true);
+      expect(worktreeSnapshotFiles(old.sidecarPath)).toHaveLength(2);
       const after = await readWorktreeSessionStrict(old.sidecarPath);
       expect(after.state).toBe('valid');
       if (after.state === 'valid') {
@@ -1521,6 +1618,7 @@ describe('worktree retention coordinated multi-workspace shared repository', () 
         { timeout: 20_000 },
       );
       expect(fs.existsSync(old.worktreePath)).toBe(true);
+      expect(worktreeSnapshotFiles(old.sidecarPath)).toHaveLength(2);
       const after = await readWorktreeSessionStrict(old.sidecarPath);
       expect(after.state).toBe('valid');
       if (after.state === 'valid') {

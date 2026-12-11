@@ -112,6 +112,52 @@ export function collectSiblingSidecarDirs(
   return dirs;
 }
 
+export function formatRetentionScopeLogSignature(
+  scopes: readonly RetentionScopeDescriptor[],
+): string {
+  return JSON.stringify(
+    scopes.map((scope) => ({
+      id: scope.runtime.workspaceId,
+      primary: scope.runtime.primary,
+      trusted: scope.runtime.trusted,
+      root: scope.root,
+      limit: scope.limit,
+      ...(scope.settingsError !== undefined
+        ? { settingsError: scope.settingsError }
+        : {}),
+    })),
+  );
+}
+
+/**
+ * A removed sibling disappears from fresh scopes but leaves its chats on disk.
+ * Keep both admission and fresh sidecar directories visible, and separately
+ * report whether fresh discovery still contains the exact admitted id set.
+ */
+export function resolveUniqueSiblingSidecars(
+  admitted: readonly RetentionScopeDescriptor[],
+  fresh: readonly RetentionScopeDescriptor[],
+  runtime: WorkspaceRuntime,
+): { unchanged: boolean; dirs: string[] } {
+  const admittedIds = new Set(
+    admitted.map((sibling) => sibling.runtime.workspaceId),
+  );
+  const unchanged =
+    admitted.length === fresh.length &&
+    fresh.every((sibling) => admittedIds.has(sibling.runtime.workspaceId));
+  const dirs = [
+    ...new Set([
+      ...collectSiblingSidecarDirs(
+        admitted.filter((sibling) => sibling.runtime !== runtime),
+      ),
+      ...collectSiblingSidecarDirs(
+        fresh.filter((sibling) => sibling.runtime !== runtime),
+      ),
+    ]),
+  ];
+  return { unchanged, dirs };
+}
+
 /**
  * Trust arm of the shared fence, named so the unique-root classification and the
  * full predicate below cannot drift apart: a sibling that lost trust drops its

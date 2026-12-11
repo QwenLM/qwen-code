@@ -49,15 +49,16 @@ import { registerWorkspaceRetention } from './worktree-retention-scheduler.js';
 import { selectWorktreeEvictionOrder } from './worktree-retention-priority.js';
 import {
   boundSessionIdsAcrossHolders,
-  collectSiblingSidecarDirs,
   createPinnedAcrossHoldersChecker,
   evaluateSharedRootCoordination,
+  formatRetentionScopeLogSignature,
   isSessionLiveAcrossHolders,
   isSessionRetirementFencedAcrossHolders,
   refreshSiblingRetentionSettings,
   repoSiblingsSweepable,
   repoSiblingsTrusted,
   resolveLiveRepoSiblings,
+  resolveUniqueSiblingSidecars,
   rootHoldersSweepable,
   verifyCoordinatedSharedRootUnchanged,
   type CoordinatedSharedRootContext,
@@ -95,6 +96,7 @@ export interface RetentionFailureBackoff {
 export interface RetentionScope {
   runtime: WorkspaceRuntime;
   repoTop: string | undefined;
+  repoSiblings?: readonly RetentionScopeDescriptor[];
   root: string | undefined;
   worktreeRoot: ParsedWorktreeRoot;
   /**
@@ -365,19 +367,18 @@ async function discoverRegistryRetentionScopes(
       scope.sharedWithNonActive = true;
     }
   }
-  const logSignature = JSON.stringify(
-    scopes.map((scope) => ({
-      id: scope.runtime.workspaceId,
-      primary: scope.runtime.primary,
-      trusted: scope.runtime.trusted,
-      root: scope.root,
-      limit: scope.limit,
-      ...(scope.settingsError !== undefined
-        ? { settingsError: scope.settingsError }
-        : {}),
-    })),
-  );
-  return { scopes, logSignature };
+  const repoScopes = new Map<string, RetentionScope[]>();
+  for (const scope of scopes) {
+    if (scope.repoTop === undefined) continue;
+    const siblings = repoScopes.get(scope.repoTop) ?? [];
+    siblings.push(scope);
+    scope.repoSiblings = siblings;
+    repoScopes.set(scope.repoTop, siblings);
+  }
+  return {
+    scopes,
+    logSignature: formatRetentionScopeLogSignature(scopes),
+  };
 }
 
 async function loadScopes(
@@ -839,7 +840,7 @@ async function removeRetainedCheckout(
   const effectiveHolders: readonly RetentionScopeDescriptor[] = coordinated
     ? coordinated.repoSiblings
     : [scope];
-  const siblingSidecarDirs = coordinated?.siblingSidecarDirs ?? [];
+  let siblingSidecarDirs = coordinated?.siblingSidecarDirs ?? [];
   const isSessionLive = (id: string) =>
     isSessionLiveAcrossHolders(effectiveHolders, id);
   const isSessionPinned = createPinnedAcrossHoldersChecker(effectiveHolders);
@@ -1041,27 +1042,27 @@ async function removeRetainedCheckout(
               ) {
                 return false;
               }
-              // The unique classification applied the same-repo trust arm, so the
-              // last gate must re-apply it: a sibling can lose trust during the
-              // capture and fall back to the default root, leaving this holder
-              // "unique" while that sibling's sidecars still name this checkout.
-              // Sibling dirs must come from the fresh scopes — the entry-time
-              // `siblingSidecarDirs` is empty on the independent path.
               if (expectedRepoTop !== undefined) {
                 const repoSiblings = scopes.filter(
                   (candidate) => candidate.repoTop === expectedRepoTop,
                 );
-                if (!repoSiblingsTrusted(repoSiblings)) {
+                // completeDrain removes the registry entry but not its chats.
+                // Reject any admitted-id drift and retain the union of admission
+                // and fresh directories for both ownership and later cleanup.
+                const siblings = resolveUniqueSiblingSidecars(
+                  scope.repoSiblings ?? [scope],
+                  repoSiblings,
+                  runtime,
+                );
+                siblingSidecarDirs = siblings.dirs;
+                if (!siblings.unchanged || !repoSiblingsTrusted(repoSiblings)) {
                   return false;
                 }
-                const freshSiblingDirs = collectSiblingSidecarDirs(
-                  repoSiblings.filter((sibling) => sibling.runtime !== runtime),
-                );
                 const freshOwnership = await verifyWorktreeCleanupOwnership(
                   plan,
                   isSessionLive,
                   undefined,
-                  freshSiblingDirs,
+                  siblingSidecarDirs,
                 );
                 if (!freshOwnership.ok) {
                   return false;
