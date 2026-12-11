@@ -313,7 +313,7 @@ const HOOK_DEFINITION_ITEMS: SettingItemDefinition = {
             enum: ['continue', 'block'],
           },
           if: hookStringProperty(
-            'A permission rule such as "Bash(git *)" or "Edit(src/**)". The hook runs only for tool calls that a deny rule with the same text would deny. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with "if" never runs.',
+            'A permission rule such as "Bash(git *)" or "Edit(src/**)", written like a permissions.deny entry. The hook runs only for tool calls the rule matches. Evaluated on PreToolUse, PostToolUse, PostToolUseFailure, PermissionRequest and PermissionDenied; on other events a hook with "if" never runs.',
           ),
         },
       },
