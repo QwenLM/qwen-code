@@ -1,12 +1,15 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AuthorizeLifecycleRequest;
 import com.alibaba.qwen.code.managedagent.contracts.session.EventProjectionStore;
 import com.alibaba.qwen.code.managedagent.exception.ManagedAgentException;
 import com.alibaba.qwen.code.managedagent.repository.ManagedDeliverableStore;
+import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchemaProjection;
 import com.fasterxml.jackson.core.type.TypeReference;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.dao.DeadlockLoserDataAccessException;
@@ -43,6 +46,7 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
     private final JdbcTemplate jdbc;
     private final TransactionTemplate writeTx;
     private final EventProjectionStore events;
+    private final ManagedSessionStore internalSessions;
     private final ObjectMapper objectMapper;
     private final Clock clock;
     private final RowMapper<RawDeliverable> deliverableMapper;
@@ -54,10 +58,23 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             @Qualifier("managedAgentTransactionManager")
                     PlatformTransactionManager transactionManager,
             EventProjectionStore events,
+            ObjectProvider<ManagedSessionStore> internalSessions,
             @Qualifier("managedAgentObjectMapper") ObjectMapper objectMapper,
             @Qualifier("managedAgentClock") Clock clock) {
+        this(jdbc, transactionManager, events, internalSessions.getIfAvailable(),
+                objectMapper, clock);
+    }
+
+    public JdbcManagedDeliverableStore(
+            JdbcTemplate jdbc,
+            PlatformTransactionManager transactionManager,
+            EventProjectionStore events,
+            ManagedSessionStore internalSessions,
+            ObjectMapper objectMapper,
+            Clock clock) {
         this.jdbc = jdbc;
         this.events = events;
+        this.internalSessions = internalSessions;
         this.objectMapper = objectMapper;
         this.clock = clock;
         this.writeTx = new TransactionTemplate(transactionManager);
@@ -89,6 +106,39 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                 }
             }
             return List.copyOf(results);
+        }));
+    }
+
+    @Override
+    public InternalRecordResult recordInternalBatch(String tenantId,
+            String sessionId, String promptId, String explicitTurnId,
+            List<UpsertCommand> commands, WriterAuthorization writerAuth) {
+        List<UpsertCommand> ordered = commands == null || commands.isEmpty()
+                ? List.of() : new ArrayList<>(commands);
+        if (ordered.size() > 1) {
+            ordered.sort(Comparator.comparing(UpsertCommand::dedupeKey));
+        }
+        return executeWithRetry(() -> writeTx.execute(status -> {
+            // Authorize the writer lease in the same transaction as the write so
+            // a displaced or expired writer cannot commit deliverables or events.
+            authorizeInternalWriter(tenantId, sessionId, writerAuth);
+            lockLiveSession(tenantId, sessionId);
+            String resolvedTurnId = resolveInternalTurnIdInTx(tenantId,
+                    sessionId, promptId, explicitTurnId);
+            if (ordered.isEmpty()) {
+                return new InternalRecordResult(resolvedTurnId, List.of());
+            }
+            long now = clock.millis();
+            List<UpsertResult> results = new ArrayList<>(ordered.size());
+            for (UpsertCommand command : ordered) {
+                UpsertResult applied = applyUpsert(tenantId, sessionId,
+                        resolvedTurnId, command, now);
+                if (applied != null) {
+                    results.add(applied);
+                }
+            }
+            return new InternalRecordResult(resolvedTurnId,
+                    List.copyOf(results));
         }));
     }
 
@@ -213,7 +263,19 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
     @Override
     public AttachContentOutcome attachContent(String tenantId, String sessionId,
             String deliverableId, AttachContentCommand command) {
+        return attachContent(tenantId, sessionId, deliverableId, command, null);
+    }
+
+    @Override
+    public AttachContentOutcome attachContent(String tenantId, String sessionId,
+            String deliverableId, AttachContentCommand command,
+            WriterAuthorization writerAuth) {
         return executeWithRetry(() -> writeTx.execute(status -> {
+            if (writerAuth != null) {
+                // Re-authorize the writer lease in the commit transaction after
+                // spooling and object upload, keeping root-before-head lock order.
+                authorizeInternalWriter(tenantId, sessionId, writerAuth);
+            }
             lockLiveSession(tenantId, sessionId);
             RawDeliverable existing = findById(tenantId, sessionId, deliverableId)
                     .orElseThrow(JdbcManagedDeliverableStore::notFound);
@@ -379,6 +441,10 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                     existing.objectKey());
         }
 
+        String nextTitle = command.updateOnly()
+                ? existing.title() : command.title();
+        String nextKind = command.updateOnly()
+                ? existing.kind() : command.kind();
         String nextDescription = command.description() != null
                 ? command.description() : existing.description();
         String nextMimeType = command.mimeType() != null
@@ -391,12 +457,12 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                 command.contentStatus());
         boolean clearingObject = !"available".equals(nextContentStatus)
                 && "available".equals(existing.contentStatus());
-        boolean materialChanged = !Objects.equals(existing.title(), command.title())
-                || !Objects.equals(existing.kind(), command.kind())
+        boolean materialChanged = !Objects.equals(existing.title(), nextTitle)
+                || !Objects.equals(existing.kind(), nextKind)
                 || !Objects.equals(existing.description(), nextDescription)
                 || !Objects.equals(existing.mimeType(), nextMimeType)
                 || !Objects.equals(existing.sizeBytes(), nextSizeBytes)
-                || !Objects.equals(existing.metadata(), nextMetadata)
+                || !metadataEquals(existing.metadata(), nextMetadata)
                 || !Objects.equals(existing.contentStatus(), nextContentStatus);
 
         if (!materialChanged) {
@@ -456,8 +522,8 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
                         + " gmt_modified = ?, version = version + 1"
                         + " WHERE tenant_id = ? AND session_id = ?"
                         + " AND deliverable_id = ? AND version = ?",
-                command.kind(), command.source(), nextContentStatus,
-                command.title(), nextDescription, nextMimeType, nextSizeBytes,
+                nextKind, command.source(), nextContentStatus,
+                nextTitle, nextDescription, nextMimeType, nextSizeBytes,
                 nextSha256, nextObjectKey, metadataJson, nextRevision,
                 nextTurnId, nextToolName, nextToolCallId, nextHookEventName,
                 now, tenantId, sessionId, existing.deliverableId(),
@@ -530,6 +596,54 @@ public class JdbcManagedDeliverableStore implements ManagedDeliverableStore {
             return "updated";
         }
         return incoming;
+    }
+
+    private static boolean metadataEquals(Map<String, Object> left,
+            Map<String, Object> right) {
+        boolean leftEmpty = left == null || left.isEmpty();
+        boolean rightEmpty = right == null || right.isEmpty();
+        if (leftEmpty && rightEmpty) {
+            return true;
+        }
+        return Objects.equals(left, right);
+    }
+
+    private void authorizeInternalWriter(String tenantId, String sessionId,
+            WriterAuthorization writerAuth) {
+        if (writerAuth == null) {
+            throw new ManagedAgentException(403, "writer_credential_invalid",
+                    "Writer authorization is required.");
+        }
+        if (internalSessions == null) {
+            throw new ManagedAgentException(503, "session_store_unavailable",
+                    "Internal session store is not available.");
+        }
+        internalSessions.authorizeOrdinary(tenantId, sessionId,
+                writerAuth.writerToken(),
+                new AuthorizeLifecycleRequest(writerAuth.workspaceId(),
+                        writerAuth.writerId(), writerAuth.writerGeneration()));
+    }
+
+    private String resolveInternalTurnIdInTx(String tenantId, String sessionId,
+            String promptId, String explicitTurnId) {
+        if (promptId != null) {
+            String resolved = resolveTurnIdByPromptId(tenantId, sessionId,
+                            promptId)
+                    .orElseThrow(() -> new ManagedAgentException(404,
+                            "turn_not_found",
+                            "No Turn matches the provided promptId in this Session."));
+            if (explicitTurnId != null && !explicitTurnId.equals(resolved)) {
+                throw new ManagedAgentException(400, "turn_prompt_mismatch",
+                        "turnId does not match the Turn resolved from promptId.");
+            }
+            return resolved;
+        }
+        if (explicitTurnId != null
+                && !turnExists(tenantId, sessionId, explicitTurnId)) {
+            throw new ManagedAgentException(404, "turn_not_found",
+                    "The referenced Turn was not found in this Session.");
+        }
+        return explicitTurnId;
     }
 
     private static String resolveContentStatus(String existing, String incoming) {

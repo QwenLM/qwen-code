@@ -14,11 +14,13 @@ import com.alibaba.qwen.code.managedagent.contracts.event.CommittedEventPublishe
 import com.alibaba.qwen.code.managedagent.contracts.harness.HarnessConnector;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.AcquireWriterRequest;
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.SealWriterRequest;
 import com.alibaba.qwen.code.managedagent.contracts.security.WriterCredentialPolicy;
 import com.alibaba.qwen.code.managedagent.harness.SdkHarnessRules;
 import com.alibaba.qwen.code.managedagent.model.RequestDigests;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedDeliverableStore;
+import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedExtensionRecordStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedWorkspaceRegistry;
 import com.alibaba.qwen.code.managedagent.persistence.ManagedAgentStore;
@@ -41,6 +43,7 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.transaction.support.TransactionTemplate;
 
 import javax.sql.DataSource;
 
@@ -88,6 +91,8 @@ class ManagedDeliverableApiIntegrationTest {
     private static final String BINDING_KEY = "0123456789abcdef0123456789abcdef";
 
     JdbcTemplate jdbc;
+    TransactionTemplate txTemplate;
+    JdbcManagedSessionStore internalSessions;
     JdbcManagedDeliverableStore deliverableStore;
     ManagedDeliverableService service;
     MockMvc mvc;
@@ -112,6 +117,7 @@ class ManagedDeliverableApiIntegrationTest {
         ManagedSchema.initialize(source);
         jdbc = new JdbcTemplate(source);
         var txManager = new DataSourceTransactionManager(source);
+        txTemplate = new TransactionTemplate(txManager);
         clockMillis = new AtomicLong(1_700_000_000_000L);
         Clock clock = new Clock() {
             @Override
@@ -144,11 +150,12 @@ class ManagedDeliverableApiIntegrationTest {
                 mock(HarnessCoordinator.class), mock(HarnessConnector.class),
                 workspaces, new SdkHarnessRules());
         var credentials = new WriterCredentialPolicy(properties);
-        var internalSessions = new JdbcManagedSessionStore(jdbc, null, null,
+        internalSessions = new JdbcManagedSessionStore(jdbc,
+                new JdbcManagedExtensionRecordStore(jdbc), null,
                 new SdkHarnessRules(), null, null, null, null, null,
                 credentials, properties);
         deliverableStore = new JdbcManagedDeliverableStore(jdbc, txManager,
-                agentStore, JSON, clock);
+                agentStore, internalSessions, JSON, clock);
         objectStore = new InMemoryPathObjectStore();
         service = new ManagedDeliverableService(sessions, workspaces,
                 deliverableStore, internalSessions, objectStore, properties,
@@ -608,6 +615,49 @@ class ManagedDeliverableApiIntegrationTest {
                         .startsWith("managed-deliverables/")
                         .contains("/" + uploadedHtmlId + "/1/"));
         String v1ObjectKey = objectStore.storedKeys().getFirst();
+
+        // An updateOnly probe omitting contentStatus and carrying a generic filename title
+        // must preserve the existing title, revision, content_status='available', object_key,
+        // and sha256 without clearing readable bytes before a follow-up upload.
+        mvc.perform(post("/internal/managed-session-store/v1/sessions/"
+                        + SESSION + "/deliverables:record")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                writerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "workspaceId": "%s",
+                                  "writerId": "%s",
+                                  "writerGeneration": %d,
+                                  "promptId": "prompt-1",
+                                  "deliverables": [
+                                    {
+                                      "title": "report.html",
+                                      "kind": "file",
+                                      "storage": "workspace",
+                                      "source": "tool",
+                                      "workspacePath": "out/report.html",
+                                      "toolName": "edit",
+                                      "toolCallId": "call-probe",
+                                      "updateOnly": true
+                                    }
+                                  ]
+                                }
+                                """.formatted(WORKSPACE, WRITER_ID,
+                                writerGeneration)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliverables[0].id").value(htmlId))
+                .andExpect(jsonPath("$.deliverables[0].title").value("Interactive Report"))
+                .andExpect(jsonPath("$.deliverables[0].kind").value("html"))
+                .andExpect(jsonPath("$.deliverables[0].revision").value(1))
+                .andExpect(jsonPath("$.deliverables[0].content_status").value("available"))
+                .andExpect(jsonPath("$.deliverables[0].sha256").value(sha256))
+                .andExpect(jsonPath("$.deliverables[0].can_read_content").value(true));
+        assertThat(deliverableStore.findDeliverable(TENANT, SESSION, htmlId)
+                .orElseThrow().objectKey()).isEqualTo(v1ObjectKey);
+        assertThat(objectStore.storedKeys()).containsExactly(v1ObjectKey);
+        assertThat(objectStore.deletedKeys).isEmpty();
 
         // Retry with mismatched revision fails cleanly AND uses a distinct immutable key
         mvc.perform(post("/internal/managed-session-store/v1/sessions/"
@@ -1199,6 +1249,280 @@ class ManagedDeliverableApiIntegrationTest {
         assertThat(objectStore.storedKeys()).isEmpty();
     }
 
+    @Test
+    void emptyMetadataReplaysIdempotentlyWithoutSpuriousRevisionOrEvents()
+            throws Exception {
+        JsonNode created = readJson(mvc.perform(
+                        post("/internal/managed-session-store/v1/sessions/"
+                                + SESSION + "/deliverables:record")
+                                .header(TenantContextFilter.HEADER, TENANT)
+                                .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                        writerToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("""
+                                        {
+                                          "workspaceId": "%s",
+                                          "writerId": "%s",
+                                          "writerGeneration": %d,
+                                          "promptId": "prompt-1",
+                                          "deliverables": [
+                                            {
+                                              "title": "Empty Meta Doc",
+                                              "storage": "workspace",
+                                              "source": "tool",
+                                              "workspacePath": "out/empty-meta.md",
+                                              "metadata": {}
+                                            }
+                                          ]
+                                        }
+                                        """.formatted(WORKSPACE, WRITER_ID,
+                                        writerGeneration)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliverables[0].revision").value(1))
+                .andReturn());
+        String id = created.path("deliverables").get(0).path("id").asText();
+        long versionAfterCreate = deliverableStore
+                .findDeliverable(TENANT, SESSION, id).orElseThrow().version();
+        int eventsAfterCreate = publishedEvents.size();
+
+        // Same-turn replay with explicit empty metadata object must stay revision 1 and emit no event.
+        mvc.perform(post("/internal/managed-session-store/v1/sessions/"
+                        + SESSION + "/deliverables:record")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                writerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "workspaceId": "%s",
+                                  "writerId": "%s",
+                                  "writerGeneration": %d,
+                                  "promptId": "prompt-1",
+                                  "deliverables": [
+                                    {
+                                      "title": "Empty Meta Doc",
+                                      "storage": "workspace",
+                                      "source": "tool",
+                                      "workspacePath": "out/empty-meta.md",
+                                      "metadata": {}
+                                    }
+                                  ]
+                                }
+                                """.formatted(WORKSPACE, WRITER_ID,
+                                writerGeneration)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliverables[0].revision").value(1));
+        assertThat(deliverableStore.findDeliverable(TENANT, SESSION, id)
+                .orElseThrow().version()).isEqualTo(versionAfterCreate);
+        assertThat(publishedEvents).hasSize(eventsAfterCreate);
+
+        // Cross-turn replay with empty metadata object must record 'referenced' without bumping revision.
+        mvc.perform(post("/internal/managed-session-store/v1/sessions/"
+                        + SESSION + "/deliverables:record")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                writerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "workspaceId": "%s",
+                                  "writerId": "%s",
+                                  "writerGeneration": %d,
+                                  "promptId": "prompt-2",
+                                  "deliverables": [
+                                    {
+                                      "title": "Empty Meta Doc",
+                                      "storage": "workspace",
+                                      "source": "tool",
+                                      "workspacePath": "out/empty-meta.md",
+                                      "metadata": {}
+                                    }
+                                  ]
+                                }
+                                """.formatted(WORKSPACE, WRITER_ID,
+                                writerGeneration)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliverables[0].revision").value(1))
+                .andExpect(jsonPath("$.deliverables[0].turn_id").value("turn-2"))
+                .andExpect(jsonPath("$.deliverables[0].turn_attributions[1].turn_id")
+                        .value("turn-2"))
+                .andExpect(jsonPath("$.deliverables[0].turn_attributions[1].action")
+                        .value("referenced"))
+                .andExpect(jsonPath("$.deliverables[0].turn_attributions[1].revision")
+                        .value(1));
+
+        // Setting non-empty metadata bumps revision to 2, and passing {} clears it at revision 3.
+        mvc.perform(post("/internal/managed-session-store/v1/sessions/"
+                        + SESSION + "/deliverables:record")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                writerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "workspaceId": "%s",
+                                  "writerId": "%s",
+                                  "writerGeneration": %d,
+                                  "promptId": "prompt-2",
+                                  "deliverables": [
+                                    {
+                                      "title": "Empty Meta Doc",
+                                      "storage": "workspace",
+                                      "source": "tool",
+                                      "workspacePath": "out/empty-meta.md",
+                                      "metadata": {"env": "prod"}
+                                    }
+                                  ]
+                                }
+                                """.formatted(WORKSPACE, WRITER_ID,
+                                writerGeneration)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliverables[0].revision").value(2))
+                .andExpect(jsonPath("$.deliverables[0].metadata.env").value("prod"));
+
+        mvc.perform(post("/internal/managed-session-store/v1/sessions/"
+                        + SESSION + "/deliverables:record")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                writerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "workspaceId": "%s",
+                                  "writerId": "%s",
+                                  "writerGeneration": %d,
+                                  "promptId": "prompt-3",
+                                  "deliverables": [
+                                    {
+                                      "title": "Empty Meta Doc",
+                                      "storage": "workspace",
+                                      "source": "tool",
+                                      "workspacePath": "out/empty-meta.md",
+                                      "metadata": {}
+                                    }
+                                  ]
+                                }
+                                """.formatted(WORKSPACE, WRITER_ID,
+                                writerGeneration)))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.deliverables[0].revision").value(3))
+                .andExpect(jsonPath("$.deliverables[0].metadata").doesNotExist());
+    }
+
+    @Test
+    void staleWriterRejectedAtomicallyOnRecordAndUploadAfterLeaseTakeover()
+            throws Exception {
+        JsonNode created = readJson(mvc.perform(
+                        post("/internal/managed-session-store/v1/sessions/"
+                                + SESSION + "/deliverables:record")
+                                .header(TenantContextFilter.HEADER, TENANT)
+                                .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                        writerToken)
+                                .contentType(MediaType.APPLICATION_JSON)
+                                .content("""
+                                        {
+                                          "workspaceId": "%s",
+                                          "writerId": "%s",
+                                          "writerGeneration": %d,
+                                          "promptId": "prompt-1",
+                                          "deliverables": [
+                                            {
+                                              "title": "Fenced Report",
+                                              "storage": "workspace",
+                                              "source": "tool",
+                                              "workspacePath": "out/fenced.txt"
+                                            }
+                                          ]
+                                        }
+                                        """.formatted(WORKSPACE, WRITER_ID,
+                                        writerGeneration)))
+                .andExpect(status().isOk())
+                .andReturn());
+        String id = created.path("deliverables").get(0).path("id").asText();
+        long initialVersion = deliverableStore
+                .findDeliverable(TENANT, SESSION, id).orElseThrow().version();
+        int initialEvents = publishedEvents.size();
+
+        // Seal writer-1 and let writer-2 take over the session lease (generation 2).
+        txTemplate.executeWithoutResult(status -> internalSessions.sealWriter(
+                TENANT, SESSION, writerToken,
+                new SealWriterRequest(WORKSPACE, WRITER_ID, writerGeneration)));
+        var writer2 = internalSessions.acquireWriter(TENANT, SESSION, writerToken,
+                new AcquireWriterRequest(WORKSPACE, "writer-2", 60_000L));
+        assertThat(writer2.writerGeneration()).isGreaterThan(writerGeneration);
+
+        // Stale writer-1 cannot commit a deliverable update or event.
+        mvc.perform(post("/internal/managed-session-store/v1/sessions/"
+                        + SESSION + "/deliverables:record")
+                        .header(TenantContextFilter.HEADER, TENANT)
+                        .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                writerToken)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content("""
+                                {
+                                  "workspaceId": "%s",
+                                  "writerId": "%s",
+                                  "writerGeneration": %d,
+                                  "promptId": "prompt-2",
+                                  "deliverables": [
+                                    {
+                                      "title": "Stale Overwrite",
+                                      "storage": "workspace",
+                                      "source": "tool",
+                                      "workspacePath": "out/fenced.txt"
+                                    }
+                                  ]
+                                }
+                                """.formatted(WORKSPACE, WRITER_ID,
+                                writerGeneration)))
+                .andExpect(status().isConflict());
+        var afterStaleRecord = deliverableStore
+                .findDeliverable(TENANT, SESSION, id).orElseThrow();
+        assertThat(afterStaleRecord.title()).isEqualTo("Fenced Report");
+        assertThat(afterStaleRecord.revision()).isEqualTo(1);
+        assertThat(afterStaleRecord.version()).isEqualTo(initialVersion);
+        assertThat(publishedEvents).hasSize(initialEvents);
+
+        // Simulate writer-2 losing its lease AFTER pre-check + body spool + object upload
+        // and BEFORE the attachContent write transaction commits.
+        objectStore.onPathPut = () -> {
+            txTemplate.executeWithoutResult(status -> internalSessions.sealWriter(
+                    TENANT, SESSION, writerToken,
+                    new SealWriterRequest(WORKSPACE, "writer-2",
+                            writer2.writerGeneration())));
+            internalSessions.acquireWriter(TENANT, SESSION, writerToken,
+                    new AcquireWriterRequest(WORKSPACE, "writer-3", 60_000L));
+        };
+        try {
+            mvc.perform(post("/internal/managed-session-store/v1/sessions/"
+                            + SESSION + "/deliverables/" + id + "/content:upload")
+                            .header(TenantContextFilter.HEADER, TENANT)
+                            .header(ManagedSessionStoreModels.WRITER_TOKEN_HEADER,
+                                    writerToken)
+                            .param("workspaceId", WORKSPACE)
+                            .param("writerId", "writer-2")
+                            .param("writerGeneration",
+                                    String.valueOf(writer2.writerGeneration()))
+                            .param("expectedRevision", "1")
+                            .contentType(MediaType.APPLICATION_OCTET_STREAM)
+                            .content("stale-writer-bytes".getBytes(
+                                    StandardCharsets.UTF_8)))
+                    .andExpect(status().isConflict());
+        } finally {
+            objectStore.onPathPut = null;
+        }
+        var afterStaleUpload = deliverableStore
+                .findDeliverable(TENANT, SESSION, id).orElseThrow();
+        assertThat(afterStaleUpload.contentStatus()).isEqualTo("none");
+        assertThat(afterStaleUpload.objectKey()).isNull();
+        assertThat(afterStaleUpload.revision()).isEqualTo(1);
+        assertThat(afterStaleUpload.version()).isEqualTo(initialVersion);
+        assertThat(publishedEvents).hasSize(initialEvents);
+        // The uploaded temporary object must be cleaned up when the fenced commit rolls back.
+        assertThat(objectStore.storedKeys()).isEmpty();
+        assertThat(objectStore.deletedKeys).hasSize(1);
+    }
+
     private MockHttpServletRequestBuilder authed(
             MockHttpServletRequestBuilder builder, String actor) {
         builder.header(TenantContextFilter.HEADER, TENANT);
@@ -1234,6 +1558,7 @@ class ManagedDeliverableApiIntegrationTest {
         int pathPutCount;
         int byteArrayPutCount;
         int truncateRangeBy;
+        Runnable onPathPut;
 
         @Override
         public void putIfAbsent(String key, byte[] bytes) {
@@ -1249,6 +1574,9 @@ class ManagedDeliverableApiIntegrationTest {
             byte[] bytes = Files.readAllBytes(file);
             if (data.putIfAbsent(key, bytes) != null) {
                 throw new IllegalStateException("Key already exists: " + key);
+            }
+            if (onPathPut != null) {
+                onPathPut.run();
             }
         }
 

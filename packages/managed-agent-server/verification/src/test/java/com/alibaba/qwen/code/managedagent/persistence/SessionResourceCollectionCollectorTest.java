@@ -1994,6 +1994,70 @@ public class SessionResourceCollectionCollectorTest extends ToolPublicationReten
     }
 
     @Test
+    void concurrentRecoveryDuringDeliverableObjectDeleteLeavesNoRowPointingToDeletedBytes() {
+        initSession();
+        head(session);
+        String key1 = "managed-deliverables/scope/dlv_obj_1/1/uuid-1";
+        String key2 = "managed-deliverables/scope/dlv_obj_2/1/uuid-2";
+        jdbc.update(
+                "INSERT INTO ma_session_deliverable (tenant_id, session_id, deliverable_id,"
+                        + " dedupe_key, kind, storage, source, status, content_status, title,"
+                        + " workspace_path, size_bytes, sha256, object_key, revision,"
+                        + " latest_turn_id, gmt_create, gmt_modified, version)"
+                        + " VALUES (?, ?, 'dlv_obj_1', ?, 'file', 'workspace', 'tool',"
+                        + " 'available', 'available', 'One', 'out/one.txt', 10, ?, ?, 1,"
+                        + " 'turn-1', 1, 1, 0)",
+                tenant, session, "1".repeat(64), "a".repeat(64), key1);
+        jdbc.update(
+                "INSERT INTO ma_session_deliverable (tenant_id, session_id, deliverable_id,"
+                        + " dedupe_key, kind, storage, source, status, content_status, title,"
+                        + " workspace_path, size_bytes, sha256, object_key, revision,"
+                        + " latest_turn_id, gmt_create, gmt_modified, version)"
+                        + " VALUES (?, ?, 'dlv_obj_2', ?, 'file', 'workspace', 'tool',"
+                        + " 'available', 'available', 'Two', 'out/two.txt', 10, ?, ?, 1,"
+                        + " 'turn-1', 1, 1, 0)",
+                tenant, session, "2".repeat(64), "b".repeat(64), key2);
+        jdbc.update("DELETE FROM ma_output_capture WHERE tenant_id = ? AND session_id = ?",
+                tenant, session);
+        retire();
+
+        var deletedKeys = new java.util.ArrayList<String>();
+        var objects = org.mockito.Mockito.mock(
+                com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore.class);
+        org.mockito.Mockito.doAnswer(invocation -> {
+            String key = invocation.getArgument(0);
+            deletedKeys.add(key);
+            if (key1.equals(key)) {
+                recovery("op-concurrent", "CAPTURING");
+            }
+            return null;
+        }).when(objects).deleteIfPresent(org.mockito.ArgumentMatchers.anyString());
+
+        var props = new ManagedAgentProperties();
+        props.getToolPublication().setGcEnabled(true);
+        props.getToolPublication().setDeletionGrace(Duration.ZERO);
+        var collector = new SessionResourceCollectionCollector(jdbc, manager, props, objects);
+        jdbc.update("UPDATE ma_operation SET available_at = 0"
+                + " WHERE operation_kind = 'SESSION_RESOURCE_GC'");
+
+        assertThat(collector.runOnce()).isFalse();
+        // key1 was deleted inside its guarded transaction and its row was deleted in the same commit;
+        // key2 was deferred by the newly observed recovery before its bytes were ever touched.
+        assertThat(deletedKeys).containsExactly(key1);
+        var remaining = jdbc.queryForList(
+                "SELECT deliverable_id, object_key FROM ma_session_deliverable"
+                        + " WHERE tenant_id = ? AND session_id = ? ORDER BY deliverable_id",
+                tenant, session);
+        assertThat(remaining).singleElement().satisfies(row -> {
+            assertThat(row.get("deliverable_id")).isEqualTo("dlv_obj_2");
+            assertThat(row.get("object_key")).isEqualTo(key2);
+        });
+        assertThat(ledger().get("gc_blocker")).isEqualTo("collection_retry");
+        assertThat(jdbc.queryForObject("SELECT is_resource_gc_completed FROM ma_session"
+                + " WHERE tenant_id = ? AND session_id = ?", Boolean.class, tenant, session)).isFalse();
+    }
+
+    @Test
     void mysqlOnlyGcDeletesMetadataOnlyDeliverables() {
         initSession();
         head(session);

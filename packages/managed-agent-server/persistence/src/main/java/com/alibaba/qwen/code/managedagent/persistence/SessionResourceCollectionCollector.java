@@ -166,14 +166,12 @@ public final class SessionResourceCollectionCollector {
             }
             if (!outcome.deliverableObjects().isEmpty()) {
                 for (DeliverableObject item : outcome.deliverableObjects()) {
-                    objects.deleteIfPresent(item.objectKey());
-                }
-                boolean deleted = Boolean.TRUE.equals(transactions.execute(
-                        status -> deleteDeliverableRowsWithObjects(claim,
-                                outcome.deliverableObjects())));
-                if (!deleted) {
-                    defer(claim);
-                    return false;
+                    boolean deleted = Boolean.TRUE.equals(transactions.execute(
+                            status -> deleteDeliverableRowWithObject(claim, item)));
+                    if (!deleted) {
+                        defer(claim);
+                        return false;
+                    }
                 }
             }
             return true;
@@ -582,8 +580,8 @@ public final class SessionResourceCollectionCollector {
                 false, List.copyOf(withObjects));
     }
 
-    private Boolean deleteDeliverableRowsWithObjects(Claim claim,
-            List<DeliverableObject> items) {
+    private Boolean deleteDeliverableRowWithObject(Claim claim,
+            DeliverableObject item) {
         var head = ToolPublicationRetentionStore.lockSessionHeadWithoutGuard(
                 jdbc, claim.tenant(), claim.session());
         var row = jdbc.query(
@@ -604,7 +602,16 @@ public final class SessionResourceCollectionCollector {
                 || recoveryInFlight(claim.tenant(), claim.session(), true)) {
             return false;
         }
-        for (DeliverableObject item : items) {
+        // Delete uncopied object bytes only inside the guarded transaction after
+        // blocker and recoveryInFlight(FOR UPDATE) pass, right before deleting the row.
+        List<String> present = jdbc.queryForList(
+                "SELECT object_key FROM ma_session_deliverable WHERE tenant_id = ?"
+                        + " AND session_id = ? AND deliverable_id = ? AND object_key = ?"
+                        + " FOR UPDATE",
+                String.class, claim.tenant(), claim.session(),
+                item.deliverableId(), item.objectKey());
+        if (!present.isEmpty()) {
+            objects.deleteIfPresent(item.objectKey());
             jdbc.update(
                     "DELETE FROM ma_session_deliverable WHERE tenant_id = ?"
                             + " AND session_id = ? AND deliverable_id = ? AND object_key = ?",

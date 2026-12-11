@@ -98,8 +98,24 @@ public interface ManagedDeliverableStore {
             String previousObjectKey) {
     }
 
+    public record WriterAuthorization(
+            String writerToken,
+            String workspaceId,
+            String writerId,
+            long writerGeneration) {
+    }
+
+    public record InternalRecordResult(
+            String turnId,
+            List<UpsertResult> results) {
+    }
+
     public List<UpsertResult> recordBatch(String tenantId, String sessionId,
             String turnId, List<UpsertCommand> commands);
+
+    public InternalRecordResult recordInternalBatch(String tenantId,
+            String sessionId, String promptId, String explicitTurnId,
+            List<UpsertCommand> commands, WriterAuthorization writerAuth);
 
     public Optional<DeliverableRecord> findDeliverable(String tenantId,
             String sessionId, String deliverableId);
@@ -114,6 +130,10 @@ public interface ManagedDeliverableStore {
 
     public AttachContentOutcome attachContent(String tenantId, String sessionId,
             String deliverableId, AttachContentCommand command);
+
+    public AttachContentOutcome attachContent(String tenantId, String sessionId,
+            String deliverableId, AttachContentCommand command,
+            WriterAuthorization writerAuth);
 
     public Optional<String> resolveTurnIdByPromptId(String tenantId,
             String sessionId, String promptId);
