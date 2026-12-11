@@ -141,7 +141,7 @@ export async function assertEventStream(
     throw new DaemonHttpError(
       res.status,
       ct,
-      `${label}: bad content-type ${ct}`,
+      `${label}: expected text/event-stream, got "${ct}"`,
     );
   }
   if (!res.body) throw new Error('No SSE body');
@@ -343,12 +343,7 @@ export function createRestSseMultiplexer(
       // A CORS/network TypeError or our own connect deadline means this
       // daemon/intermediary cannot serve the mux endpoint right now; mark it
       // unavailable so the caller degrades instead of erroring every pane.
-      if (
-        connectTimedOut ||
-        (!ctrl.signal.aborted &&
-          (e instanceof TypeError ||
-            (e instanceof DOMException && e.name === 'TimeoutError')))
-      ) {
+      if (connectTimedOut || (!ctrl.signal.aborted && e instanceof TypeError)) {
         unavailable = true;
         throw new SseMultiplexUnavailableError();
       }
