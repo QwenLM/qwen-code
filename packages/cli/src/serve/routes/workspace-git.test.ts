@@ -93,13 +93,12 @@ function mountWorktreeRoute(
     gitState: { getStatus } as unknown as WorkspaceGitState,
     sendBridgeError,
   });
-  vi.spyOn(
-    routeRuntime,
-    'resolveSessionManagedGitCwdForRoute',
-  ).mockImplementation(async (req) =>
-    typeof req.query['cwd'] === 'string' ? req.query['cwd'] : worktreeCwd,
-  );
-  return { app, getStatus, worktreeCwd };
+  const resolveGitCwd = vi
+    .spyOn(routeRuntime, 'resolveSessionManagedGitCwdForRoute')
+    .mockImplementation(async (req) =>
+      typeof req.query['cwd'] === 'string' ? req.query['cwd'] : worktreeCwd,
+    );
+  return { app, getStatus, worktreeCwd, resolveGitCwd };
 }
 
 describe('workspace Git routes', () => {
@@ -352,6 +351,30 @@ describe('qualified worktree Git status caching', () => {
     expect(getStatus).not.toHaveBeenCalled();
   });
 
+  it('retries unresolved status instead of caching a null branch', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    getGitWorkingTreeStatusMock
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(workingTreeStatus());
+    const { app, getStatus } = mountWorktreeRoute();
+
+    const unavailable = await request(app).get('/workspaces/primary/git');
+    expect(unavailable.status).toBe(200);
+    expect(unavailable.body.branch).toBeNull();
+
+    const recovered = await request(app).get('/workspaces/primary/git');
+    expect(recovered.status).toBe(200);
+    expect(recovered.body.branch).toBe('feature');
+    expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(2);
+
+    const cached = await request(app)
+      .get('/workspaces/primary/git')
+      .set('If-None-Match', recovered.headers['etag'] as string);
+    expect(cached.status).toBe(304);
+    expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(2);
+    expect(getStatus).not.toHaveBeenCalled();
+  });
+
   it('bounds the cache with LRU eviction without creating watcher entries', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(1_000);
     const firstPath = '/work/main/.qwen/worktrees/first';
@@ -385,6 +408,77 @@ describe('qualified worktree Git status caching', () => {
         ([cwd]) => cwd === evictedPath,
       ),
     ).toHaveLength(2);
+    expect(getStatus).not.toHaveBeenCalled();
+  });
+
+  it('does not resurrect an evicted entry when its in-flight Git result arrives', async () => {
+    vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    const evictedPath = '/work/main/.qwen/worktrees/evicted';
+    const resolvers = new Map<
+      string,
+      Array<(status: GitWorkingTreeStatus | null) => void>
+    >();
+    getGitWorkingTreeStatusMock.mockImplementation(
+      (cwd) =>
+        new Promise((resolve) => {
+          const pending = resolvers.get(cwd) ?? [];
+          pending.push(resolve);
+          resolvers.set(cwd, pending);
+        }),
+    );
+    const { app, getStatus, resolveGitCwd } = mountWorktreeRoute();
+    const requests: Array<Promise<unknown>> = [];
+    const start = (cwd: string) => {
+      const pending = request(app)
+        .get('/workspaces/primary/git')
+        .query({ cwd })
+        .then((response) => response);
+      requests.push(pending);
+      return pending;
+    };
+
+    const first = start(evictedPath);
+    await vi.waitFor(() => {
+      expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(1);
+    });
+    for (let index = 0; index < 64; index += 1) {
+      start(`/work/main/.qwen/worktrees/pending-${index}`);
+    }
+    await vi.waitFor(() => {
+      expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(65);
+    });
+
+    const revisited = start(evictedPath);
+    await vi.waitFor(() => {
+      expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(66);
+    });
+    resolvers.get(evictedPath)!.shift()!(
+      workingTreeStatus({ branch: 'late-evicted' }),
+    );
+    expect((await first).body.branch).toBe('late-evicted');
+    const third = start(evictedPath);
+    try {
+      await vi.waitFor(
+        () => {
+          expect(resolveGitCwd).toHaveBeenCalledTimes(67);
+        },
+        { timeout: 5_000 },
+      );
+    } finally {
+      for (const pending of resolvers.values()) {
+        for (const resolve of pending.splice(0)) {
+          resolve(workingTreeStatus());
+        }
+      }
+      await Promise.all(requests);
+    }
+
+    expect((await revisited).body.branch).toBe('feature');
+    expect((await third).body.branch).toBe('feature');
+    expect((await third).headers['etag']).toBe(
+      (await revisited).headers['etag'],
+    );
+    expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(66);
     expect(getStatus).not.toHaveBeenCalled();
   });
 
@@ -456,6 +550,56 @@ describe('qualified worktree Git status caching', () => {
     expect(getGitWorkingTreeStatusMock).toHaveBeenCalledTimes(2);
   });
 
+  it('serves conditional requests for the primary workspace branch', async () => {
+    const { app, getStatus } = mountWorktreeRoute();
+    vi.mocked(
+      routeRuntime.resolveSessionManagedGitCwdForRoute,
+    ).mockResolvedValue('/work/main');
+    getStatus
+      .mockResolvedValueOnce({
+        v: 1,
+        workspaceCwd: '/work/main',
+        branch: 'main',
+        staged: 0,
+        computedAt: 1_000,
+      })
+      .mockResolvedValueOnce({
+        v: 1,
+        workspaceCwd: '/work/main',
+        branch: 'main',
+        staged: 0,
+        computedAt: 2_000,
+      })
+      .mockResolvedValueOnce({
+        v: 1,
+        workspaceCwd: '/work/main',
+        branch: 'changed',
+        staged: 1,
+        computedAt: 3_000,
+      });
+
+    const first = await request(app).get('/workspaces/primary/git');
+    expect(first.status).toBe(200);
+    expect(first.headers['cache-control']).toBe('no-cache');
+    const cached = await request(app)
+      .get('/workspaces/primary/git')
+      .set('If-None-Match', first.headers['etag'] as string);
+    expect(cached.status).toBe(304);
+    expect(cached.text).toBe('');
+    expect(cached.headers['etag']).toBe(first.headers['etag']);
+    expect(getGitWorkingTreeStatusMock).not.toHaveBeenCalled();
+
+    const changed = await request(app)
+      .get('/workspaces/primary/git?wait=1')
+      .set('If-None-Match', first.headers['etag'] as string);
+    expect(changed.status).toBe(200);
+    expect(changed.body.branch).toBe('changed');
+    expect(changed.body.staged).toBe(1);
+    expect(changed.body.computedAt).toBe(3_000);
+    expect(changed.headers['etag']).not.toBe(first.headers['etag']);
+    expect(getStatus).toHaveBeenCalledTimes(3);
+  });
+
   it('does not serve an in-flight cached result after the generation closes', async () => {
     const generationGuard = createWorkspaceGenerationGuard();
     let finish!: (status: GitWorkingTreeStatus | null) => void;
@@ -482,7 +626,7 @@ describe('qualified worktree Git status caching', () => {
     expect(getStatus).not.toHaveBeenCalled();
   });
 
-  it('caches worktree capability probes by base checkout and respects base changes', async () => {
+  it('caches capabilities by base and honors forced refresh and base changes', async () => {
     vi.spyOn(Date, 'now').mockReturnValue(1_000);
     getGitWorkingTreeStatusMock.mockResolvedValue(workingTreeStatus());
     const { app, getStatus } = mountWorktreeRoute();
@@ -504,8 +648,10 @@ describe('qualified worktree Git status caching', () => {
       .spyOn(branchWorktreePreparation, 'isBranchWorktreeCreationSupported')
       .mockResolvedValue(true);
     const sessionId = '00000000-0000-4000-8000-000000000001';
-    const get = () =>
-      request(app).get('/workspaces/primary/git').query({ sessionId });
+    const get = (force = false) =>
+      request(app)
+        .get('/workspaces/primary/git')
+        .query({ sessionId, ...(force ? { wait: '1' } : {}) });
 
     const first = await get();
     const cached = await get();
@@ -514,13 +660,17 @@ describe('qualified worktree Git status caching', () => {
     expect(first.body.worktreeSupported).toBe(true);
     expect(capability).toHaveBeenCalledTimes(1);
 
+    const forced = await get(true);
+    expect(forced.status).toBe(200);
+    expect(capability).toHaveBeenCalledTimes(2);
+
     const changedBase = { ...base, headCommit: 'b'.repeat(40) };
     resolveBase.mockResolvedValue(changedBase);
     const changed = await get();
     expect(changed.status).toBe(200);
-    expect(capability).toHaveBeenCalledTimes(2);
+    expect(capability).toHaveBeenCalledTimes(3);
     expect(capability).toHaveBeenLastCalledWith(changedBase, '.qwen/worktrees');
-    expect(resolveBase).toHaveBeenCalledTimes(3);
+    expect(resolveBase).toHaveBeenCalledTimes(4);
     expect(getStatus).not.toHaveBeenCalled();
   });
 });
