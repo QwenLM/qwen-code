@@ -180,6 +180,20 @@ import {
   isAutoEditApproved,
 } from './permissionFlow.js';
 import {
+  claimPreDispatchedToolExecution,
+  discardPreDispatchedToolExecution,
+  type ClaimedPreDispatchedToolExecution,
+} from '../event-bus/streaming-tool-dispatch.js';
+import {
+  getToolConcurrencyLimit,
+  partitionByConcurrencySafety,
+  type ConcurrencyBatch,
+} from './tool-concurrency-partition.js';
+export {
+  partitionByConcurrencySafety,
+  type ConcurrencyBatch,
+} from './tool-concurrency-partition.js';
+import {
   decoratePlanModeShellConfirmation,
   evaluatePlanModeShellPolicy,
   validatePlanModeShellApproval,
@@ -1698,15 +1712,6 @@ interface CoreToolSchedulerOptions {
 
 // ─── Tool Concurrency Helpers ────────────────────────────────
 
-/**
- * A batch of items grouped by concurrency safety: `concurrent` batches may run
- * their `calls` in parallel; non-concurrent batches run one at a time.
- */
-export interface ConcurrencyBatch<T> {
-  concurrent: boolean;
-  calls: T[];
-}
-
 type ToolBatch = ConcurrencyBatch<ScheduledToolCall>;
 
 /**
@@ -1836,46 +1841,12 @@ function isConcurrencySafe(
   );
 }
 
-/**
- * Partition items into consecutive batches by concurrency safety: consecutive
- * safe items are merged into a single parallel batch, and each unsafe item
- * forms its own sequential batch. Order is preserved.
- *
- * Used by the scheduler ({@link partitionToolCalls}) with the
- * {@link isToolCallConcurrencySafe} predicate, so every caller partitions
- * using one algorithm and can't silently diverge.
- *
- * Example: [Read, Read, Edit, Read] → [[Read,Read](parallel), [Edit](seq), [Read](seq)]
- */
-export function partitionByConcurrencySafety<T>(
-  items: T[],
-  isSafe: (item: T) => boolean,
-): Array<ConcurrencyBatch<T>> {
-  return items.reduce<Array<ConcurrencyBatch<T>>>((batches, item) => {
-    const safe = isSafe(item);
-    const lastBatch = batches[batches.length - 1];
-    if (safe && lastBatch?.concurrent) {
-      lastBatch.calls.push(item);
-    } else {
-      batches.push({ concurrent: safe, calls: [item] });
-    }
-    return batches;
-  }, []);
-}
-
 function partitionToolCalls(
   calls: ScheduledToolCall[],
   hookReplacedInputCallIds: ReadonlySet<string>,
 ): ToolBatch[] {
   return partitionByConcurrencySafety(calls, (call) =>
     isConcurrencySafe(call, hookReplacedInputCallIds.has(call.request.callId)),
-  );
-}
-
-function getToolConcurrencyLimit(): number {
-  return parsePositiveIntegerEnv(
-    process.env['QWEN_CODE_MAX_TOOL_CONCURRENCY'],
-    10,
   );
 }
 
@@ -6122,6 +6093,7 @@ export class CoreToolScheduler {
     const beforeToolLaunch = this.schedulerOptions.beforeToolLaunch;
     if (!beforeToolLaunch || (await beforeToolLaunch(call))) return false;
     const { callId } = call.request;
+    discardPreDispatchedToolExecution(callId, this.config, 'launch_refused');
     this.launchRefusedCallIds.add(callId);
     this.setStatusInternal(
       callId,
@@ -6813,10 +6785,15 @@ export class CoreToolScheduler {
     // validation and approval time. Read from the monotonic clock so a system
     // clock adjustment during a long tool cannot skew the duration.
     let executionStartedAt: number | undefined;
-    const elapsedExecutionMs = (): number | undefined =>
-      executionStartedAt === undefined
+    let preDispatched: ClaimedPreDispatchedToolExecution | undefined;
+    let preDispatchedCommitted = false;
+    const elapsedExecutionMs = (): number | undefined => {
+      const preDispatchedMs = preDispatched?.getExecutionDurationMs();
+      if (preDispatchedMs !== undefined) return preDispatchedMs;
+      return executionStartedAt === undefined
         ? undefined
         : Math.round(performance.now() - executionStartedAt);
+    };
     let producerToolResult: ToolResult | null | undefined;
     let normalizedEmptyChars: number | undefined;
     let appliedOutputBudget:
@@ -7020,6 +6997,20 @@ export class CoreToolScheduler {
             executionStatus = 'error';
             const execute = () => {
               startInvocation();
+              const claimed =
+                scheduledCall.request.name !== ToolNames.EXEC &&
+                scheduledCall.request.source !== 'code_mode' &&
+                !this.schedulerOptions.modToolCheck
+                  ? claimPreDispatchedToolExecution(
+                      scheduledCall.request,
+                      canonicalName,
+                      this.config,
+                    )
+                  : undefined;
+              if (claimed) {
+                preDispatched = claimed;
+                return claimed.awaitResult(execSignal);
+              }
               return invocation.execute(
                 execSignal,
                 liveOutputCallback,
@@ -8003,6 +7994,10 @@ export class CoreToolScheduler {
           return;
         }
         observeProducerOutput(successResponse);
+        if (preDispatched && !preDispatchedCommitted) {
+          preDispatchedCommitted = true;
+          preDispatched.commitFileReadCache();
+        }
         this.setStatusInternal(callId, 'success', successResponse);
         // Mirrors setToolSpanFailure/setToolSpanCancelled — every tool span
         // ends with an explicit `success` attribute so backends can filter
@@ -8600,6 +8595,9 @@ export class CoreToolScheduler {
         );
       }
     } finally {
+      if (preDispatched && !preDispatchedCommitted) {
+        preDispatched.discardFileReadCache();
+      }
       removeParentAbortForward?.();
       sleepInhibitorHandle.release();
     }
