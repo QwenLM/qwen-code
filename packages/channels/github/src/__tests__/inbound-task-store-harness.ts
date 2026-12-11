@@ -1,20 +1,33 @@
 /**
- * Shared on-disk inbound-task store helpers for the GitHub channel tests.
- * Every path mirrors the production `channelFilePath` encoding, so a change to
- * the naming cannot silently point an assertion at a file the adapter never
- * reads. Lives under `__tests__/` so it is neither collected as a suite nor
- * counted as production source.
+ * Shared on-disk store helpers for the GitHub channel tests. The file-name
+ * encoding mirrors the adapter's own `channelFilePath`: the display segment is
+ * the sanitised channel name cut at 200 characters, and the hash segment is the
+ * raw name. `pathMatchesProductionChannelFile` pins that equality against the
+ * adapter's private helper, so a rename on either side cannot silently point an
+ * assertion at a file the adapter never writes.
+ * Lives under `__tests__/` so it is neither collected as a suite nor counted as
+ * production source.
  */
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { getWorkspaceScopeDirName } from '@qwen-code/channel-base';
 
-function channelScopedPath(
+const DISPLAY_NAME_MAX = 200;
+
+/**
+ * Test-only stand-in for the adapter's private `channelFilePath`. Kept as one
+ * function so a suite cannot reintroduce the raw-name interpolation that made
+ * negative assertions pass against files nothing had written.
+ */
+export function channelFilePath(
   fileName: string,
-  cwd: string,
-  channelName: string,
+  cwd = '/tmp/test',
+  channelName = 'test-github',
 ): string {
+  const encodedName = channelName
+    .replace(/[^a-zA-Z0-9_-]/g, '_')
+    .slice(0, DISPLAY_NAME_MAX);
   const nameHash = createHash('sha256')
     .update(channelName)
     .digest('hex')
@@ -23,7 +36,7 @@ function channelScopedPath(
     process.env['QWEN_HOME']!,
     'channels',
     getWorkspaceScopeDirName(cwd),
-    `${channelName}-${nameHash}-${fileName}`,
+    `${encodedName}-${nameHash}-${fileName}`,
   );
 }
 
@@ -31,7 +44,7 @@ export function inboundTaskPath(
   cwd = '/tmp/test',
   channelName = 'test-github',
 ): string {
-  return channelScopedPath('github-inbound-tasks.json', cwd, channelName);
+  return channelFilePath('github-inbound-tasks.json', cwd, channelName);
 }
 
 /** Mirrors channelFilePath('github-bound-deadletter.jsonl') for assertions. */
@@ -39,7 +52,7 @@ export function boundDeadLetterPath(
   cwd = '/tmp/test',
   channelName = 'test-github',
 ): string {
-  return channelScopedPath('github-bound-deadletter.jsonl', cwd, channelName);
+  return channelFilePath('github-bound-deadletter.jsonl', cwd, channelName);
 }
 
 export function makeInboundTaskRecord(

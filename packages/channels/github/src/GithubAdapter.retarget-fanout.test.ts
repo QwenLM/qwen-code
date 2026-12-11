@@ -18,12 +18,14 @@ import {
 } from 'vitest';
 import {
   BoundSessionQueueFullError,
-  type ChannelAgentBridge,
   type ChannelBoundSessions,
-  type ChannelConfig,
-  type PrBindingSummary,
 } from '@qwen-code/channel-base';
 import { GithubChannel } from './GithubAdapter.js';
+import {
+  makeBinding,
+  makeBridge,
+  makeConfig,
+} from './__tests__/github-adapter-fixture.js';
 import {
   boundDeadLetterPath,
   inboundTaskPath,
@@ -32,26 +34,11 @@ import {
   writeInboundTasks,
 } from './__tests__/inbound-task-store-harness.js';
 
-vi.mock('@octokit/rest', () => {
-  const mockOctokit = {
-    rest: {
-      users: { getAuthenticated: vi.fn() },
-      activity: {
-        listNotificationsForAuthenticatedUser: vi.fn(),
-        markNotificationsAsRead: vi.fn(),
-      },
-      issues: { listComments: vi.fn(), createComment: vi.fn(), get: vi.fn() },
-      pulls: { get: vi.fn(), listReviewComments: vi.fn() },
-      checks: { listForRef: vi.fn() },
-      repos: { getCombinedStatusForRef: vi.fn() },
-      reactions: {
-        createForIssueComment: vi.fn(),
-        deleteForIssueComment: vi.fn(),
-      },
-    },
-    paginate: vi.fn(),
-    hook: { wrap: vi.fn() },
-  };
+vi.mock('@octokit/rest', async () => {
+  const { createOctokitMock } = await import(
+    './__tests__/github-adapter-fixture.js'
+  );
+  const mockOctokit = createOctokitMock();
   return { Octokit: vi.fn(() => mockOctokit), __mockOctokit: mockOctokit };
 });
 
@@ -66,40 +53,21 @@ const octokitModule = (await import('@octokit/rest')) as unknown as {
     paginate: Mock;
   };
 };
-const mockOctokit = octokitModule.__mockOctokit;
+const mockOctokit = octokitModule.__mockOctokit as {
+  rest: {
+    users: { getAuthenticated: Mock };
+    activity: { markNotificationsAsRead: Mock };
+    issues: { createComment: Mock; listEvents: Mock };
+    repos: { getCombinedStatusForRef: Mock };
+  };
+  paginate: Mock;
+  hook: { wrap: Mock };
+  __requestHookName?: unknown;
+};
 
 /** Poll loop disabled: every case drives recovery explicitly. */
 class RetargetTestChannel extends GithubChannel {
   protected override startPollLoop(): void {}
-}
-
-function makeConfig(
-  overrides: Record<string, unknown> = {},
-): ChannelConfig & Record<string, unknown> {
-  return {
-    type: 'github',
-    token: 'test-token',
-    senderPolicy: 'open',
-    allowedUsers: [],
-    sessionScope: 'chat_thread',
-    cwd: '/tmp/test',
-    groupPolicy: 'open',
-    dmPolicy: 'open',
-    groups: { '*': {} },
-    ...overrides,
-  };
-}
-
-function makeBridge(): ChannelAgentBridge {
-  return {
-    newSession: vi.fn().mockResolvedValue('session-1'),
-    loadSession: vi.fn(),
-    prompt: vi.fn().mockResolvedValue('response'),
-    cancelSession: vi.fn(),
-    on: vi.fn(),
-    off: vi.fn(),
-    emit: vi.fn(),
-  } as unknown as ChannelAgentBridge;
 }
 
 describe('GithubChannel bound-session retarget fan-out', () => {
@@ -111,24 +79,6 @@ describe('GithubChannel bound-session retarget fan-out', () => {
     deliverToBoundSessions: true,
     prCommentWatch: true,
   };
-
-  function makeBinding(
-    overrides: Partial<PrBindingSummary> = {},
-  ): PrBindingSummary {
-    return {
-      sessionId: 'bound-session',
-      workspaceCwd: '/tmp/test',
-      updatedAt: '2026-07-02T00:00:00.000Z',
-      prs: [
-        {
-          number: 42,
-          url: 'https://github.com/owner/repo/pull/42',
-          state: 'open',
-        },
-      ],
-      ...overrides,
-    };
-  }
 
   beforeEach(() => {
     savedQwenHome = process.env.QWEN_HOME;
@@ -672,5 +622,36 @@ describe('GithubChannel bound-session retarget fan-out', () => {
     expect(readFileSync(boundDeadLetterPath(), 'utf-8')).toContain(
       'all matching bound sessions authored this comment (authorExclude)',
     );
+  });
+
+  it('derives store paths through the adapter own encoding, including names that need sanitising (R3-1)', async () => {
+    await initChannel({ ...commentWatchConfig });
+    const productionPath = (
+      channel as unknown as { channelFilePath: (suffix: string) => string }
+    ).channelFilePath;
+    // The adapter sanitises the display segment and cuts it at 200 characters,
+    // while hashing the raw name. A channel name outside [A-Za-z0-9_-] is the
+    // case where an unencoded copy reads a file nothing ever wrote, which is
+    // exactly what makes a negative dead-letter assertion pass vacuously.
+    for (const name of ['test-github', 'gh.alpha', 'a/b c']) {
+      const receiver = { name, config: { cwd: '/tmp/test' } };
+      expect(inboundTaskPath('/tmp/test', name)).toBe(
+        productionPath.call(receiver, 'github-inbound-tasks.json'),
+      );
+      expect(boundDeadLetterPath('/tmp/test', name)).toBe(
+        productionPath.call(receiver, 'github-bound-deadletter.jsonl'),
+      );
+    }
+  });
+
+  it('installs the shared Octokit stub, including the surface a trigger lookup needs (R3-2)', () => {
+    // Both suites install the same factory, so a stub one suite needs is there
+    // for the other. listEvents and the hook.wrap recorder are the two the
+    // split-out copy was missing; without them a case reaching the direct
+    // trigger lookup throws from the unstubbed mock.
+    expect(vi.isMockFunction(mockOctokit.rest.issues.listEvents)).toBe(true);
+    expect(vi.isMockFunction(mockOctokit.hook.wrap)).toBe(true);
+    mockOctokit.hook.wrap('request', () => {});
+    expect(mockOctokit.__requestHookName).toBe('request');
   });
 });
