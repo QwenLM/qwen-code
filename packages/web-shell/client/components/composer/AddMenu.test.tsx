@@ -1510,4 +1510,17 @@ describe('AddMenu BTW entry', () => {
     await settle();
     expect(onSelect).toHaveBeenCalledOnce();
   });
+
+  it('offers Input history in the desktop Add menu when onHistory is provided', async () => {
+    const onHistory = vi.fn();
+    renderWith(baseProps({ onHistory }));
+    await openMenu();
+    const item = menuItem('composer-add-menu-history');
+    expect(item).not.toBeNull();
+    expect(item?.textContent).toContain('Input history');
+    expect(item?.textContent).toContain('Ctrl+R');
+    await act(async () => item!.click());
+    await settle();
+    expect(onHistory).toHaveBeenCalledOnce();
+  });
 });
