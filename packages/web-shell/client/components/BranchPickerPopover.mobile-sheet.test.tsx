@@ -263,8 +263,10 @@ workspaceGit.mockRejectedValue(new Error('no status'));
 workspaceGitRemotes.mockResolvedValue(defaultRemotesResult());
 workspaceGitCheckout.mockResolvedValue({ branch: 'main', detached: false });
 
-function mountWithBranches(): void {
-  workspaceGitBranches.mockResolvedValue(BRANCHES);
+function mountWithBranches(
+  branchesResult: DaemonGitBranchesResult = BRANCHES,
+): void {
+  workspaceGitBranches.mockResolvedValue(branchesResult);
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -295,7 +297,7 @@ function clickTestId(testId: string): void {
 }
 
 async function openRemotesView(): Promise<void> {
-  mountWithBranches();
+  mountWithBranches(BRANCHES);
   await flush();
   // The popover's open-time autofocus fires on an unawaited 50ms timer:
   // let it land before a test moves focus, or under load the timer
@@ -310,7 +312,7 @@ async function openRemotesView(): Promise<void> {
 
 describe('BranchPickerPopover pointer-aware focus', () => {
   it('focuses the search input on a fine pointer', async () => {
-    mountWithBranches();
+    mountWithBranches(BRANCHES);
     await flush();
     // The open-time autofocus lands on an unawaited 50ms timer.
     await act(async () => {

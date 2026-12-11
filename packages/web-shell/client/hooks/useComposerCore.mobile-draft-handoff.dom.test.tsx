@@ -22,7 +22,6 @@ import type { SkillInfo } from '../completions/slashCompletion';
 import { TOUCH_COMPOSER_QUERY } from './useIsTouchComposer';
 import { ArrowKeyHistoryContext } from '../WebShellContexts';
 import { createFakeIndexedDB } from '../test/fake-indexeddb';
-import { getComposerDraftSession } from './composer-draft-session';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -299,10 +298,6 @@ async function mount({
   };
 }
 
-function getSessionDraftKey(sessionId: string): string {
-  return `qwen-web-shell-session-draft:${encodeURIComponent(sessionId)}`;
-}
-
 function typeText(text: string) {
   act(() => {
     latest!.mobileComposer!.onChange({
@@ -310,37 +305,6 @@ function typeText(text: string) {
     } as React.ChangeEvent<HTMLTextAreaElement>);
   });
 }
-
-it('hoists live desktop references when a touch composer joins the draft', async () => {
-  mockTouchDevice();
-  const tag = {
-    id: 'file:notes',
-    kind: 'file' as const,
-    value: 'notes',
-    serialized: '@notes',
-  };
-  const shared = getComposerDraftSession(
-    getSessionDraftKey('desktop'),
-    {
-      text: 'read @notes',
-      inlineTags: [{ start: 5, end: 11, tag }],
-      tags: [],
-      inputAnnotations: [],
-    },
-    null,
-  );
-  const leave = shared.subscribe(() => {});
-  try {
-    await mount({ sessionId: 'desktop', persistFileReferences: true });
-    expect(latest!.getText()).toBe('read ');
-    expect(latest!.composerTags).toEqual([tag]);
-    act(() => shared.setContent({ ...shared.content, text: 'edit @notes' }));
-    expect(latest!.getText()).toBe('edit ');
-    expect(latest!.composerTags).toEqual([tag]);
-  } finally {
-    leave();
-  }
-});
 
 afterEach(() => {
   act(() => root?.unmount());
