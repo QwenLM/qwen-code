@@ -8053,69 +8053,12 @@ describe('runQwenServe deployment profiles', () => {
   });
 
   it.each([
-    { hosted: false, expectedCalls: 1 },
-    { hosted: true, expectedCalls: 0 },
-  ])(
-    'attaches daemon housekeeping only to ordinary serve profiles (Hosted: $hosted)',
-    async ({ hosted, expectedCalls }) => {
-      const workspace = fs.realpathSync(
-        fs.mkdtempSync(path.join(os.tmpdir(), 'qws-housekeeping-profile-')),
-      );
-      const attach = vi.spyOn(
-        daemonHousekeeping,
-        'attachServeDaemonHousekeeping',
-      );
-      const openaiLoggingDir = path.join(workspace, 'custom-openai-logs');
-      let handle: RunHandle | undefined;
-      try {
-        handle = await runQwenServe(
-          {
-            port: 0,
-            hostname: '127.0.0.1',
-            mode: 'http-bridge',
-            workspace,
-            openaiLoggingDir,
-            serveWebShell: false,
-            ...(hosted
-              ? {
-                  profile: 'hosted-harness' as const,
-                  token: 'hosted-secret',
-                  hostedHarnessCapabilityDigest: `sha256:${'a'.repeat(64)}`,
-                  managedRuntimeBrokerUrl: 'https://broker.internal',
-                  managedRuntimeBrokerToken: 'broker-secret',
-                }
-              : {}),
-          },
-          {
-            bridge: makeRuntimeBridge(),
-            daemonLogBaseDir: path.join(workspace, 'debug'),
-          },
-        );
-        expect(attach).toHaveBeenCalledTimes(expectedCalls);
-        if (!hosted) {
-          expect(attach).toHaveBeenLastCalledWith(
-            expect.anything(),
-            expect.anything(),
-            expect.anything(),
-            expect.anything(),
-            openaiLoggingDir,
-          );
-        }
-      } finally {
-        await handle?.close();
-        attach.mockRestore();
-        fs.rmSync(workspace, { recursive: true, force: true });
-      }
-    },
-  );
-
-  it.each([
     { hosted: false, deferred: false },
     { hosted: true, deferred: false },
     { hosted: false, deferred: true },
     { hosted: true, deferred: true },
   ])(
-    'scopes local session recovery to ordinary profiles (Hosted: $hosted, deferred: $deferred)',
+    'scopes local recovery and housekeeping to ordinary profiles (Hosted: $hosted, deferred: $deferred)',
     async ({ hosted, deferred }) => {
       const workspace = fs.realpathSync(
         fs.mkdtempSync(path.join(os.tmpdir(), 'qws-hosted-local-state-')),
@@ -8124,6 +8067,11 @@ describe('runQwenServe deployment profiles', () => {
         qwenCore.SessionService.prototype,
         'getWorktreeSessionPath',
       );
+      const attach = vi.spyOn(
+        daemonHousekeeping,
+        'attachServeDaemonHousekeeping',
+      );
+      const openaiLoggingDir = path.join(workspace, 'custom-openai-logs');
       let handle: RunHandle | undefined;
       let restoreBridge: (() => void) | undefined;
       try {
@@ -8132,6 +8080,7 @@ describe('runQwenServe deployment profiles', () => {
           hostname: '127.0.0.1',
           mode: 'http-bridge',
           workspace,
+          openaiLoggingDir,
           serveWebShell: false,
           ...(hosted
             ? {
@@ -8164,10 +8113,21 @@ describe('runQwenServe deployment profiles', () => {
         }
         if (hosted) expect(chats).not.toHaveBeenCalled();
         else expect(chats).toHaveBeenCalled();
+        expect(attach).toHaveBeenCalledTimes(hosted ? 0 : 1);
+        if (!hosted) {
+          expect(attach).toHaveBeenLastCalledWith(
+            expect.anything(),
+            expect.anything(),
+            expect.anything(),
+            expect.anything(),
+            openaiLoggingDir,
+          );
+        }
       } finally {
         await handle?.close();
         restoreBridge?.();
         chats.mockRestore();
+        attach.mockRestore();
         fs.rmSync(workspace, { recursive: true, force: true });
       }
     },
