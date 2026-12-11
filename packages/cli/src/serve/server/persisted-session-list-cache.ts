@@ -160,7 +160,8 @@ function deleteRecencyEntry(
   if (!map) return;
   // Evict the exact key and every case twin unconditionally: an early return
   // on the exact hit would leave twins serving a pre-event value until TTL.
-  for (const key of [...map.keys()]) {
+  // Map iteration tolerates deleting the current key, so no key-set copy.
+  for (const key of map.keys()) {
     if (key.toLowerCase() === lower) {
       map.delete(key);
     }
