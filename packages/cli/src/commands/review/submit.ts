@@ -45,7 +45,7 @@
 
 import type { CommandModule } from 'yargs';
 import { roundModelIdFrom } from './lib/round-model.js';
-import { atomicWriteFileSync } from '@qwen-code/qwen-code-core';
+import { atomicWriteFileSync } from '@qwen-code/qwen-code-core/utils/atomicFileWrite.js';
 import { readFileSync } from 'node:fs';
 import {
   writeStdoutLine,
@@ -116,6 +116,7 @@ import {
   severityOf,
 } from './lib/inline-counts.js';
 import { validateNewSideAnchors } from './lib/anchors.js';
+import { parseLedger, type Ledger } from './lib/ledger.js';
 import {
   commentMarker,
   footerVersion,
@@ -287,8 +288,46 @@ interface SubmitArgs {
   /** The CLI-written record of what the user typed. Overridable for tests. */
   skillArgs?: string;
   userAuthorized: boolean;
+  commentOnly?: boolean;
+  prevReviews?: string;
   host?: string;
   dryRun: boolean;
+}
+
+function readPrevLedgerFromReviews(
+  prevReviewsPath: string | undefined,
+): Ledger | undefined {
+  if (!prevReviewsPath) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(readFileSync(prevReviewsPath, 'utf8'));
+    if (!Array.isArray(parsed)) return undefined;
+    let best: { ledger: Ledger; at: string; id: number } | undefined;
+    for (const item of parsed) {
+      if (!item || typeof item !== 'object') continue;
+      const record = item as {
+        body?: unknown;
+        submitted_at?: unknown;
+        id?: unknown;
+      };
+      if (typeof record.body !== 'string') continue;
+      const ledger = parseLedger(record.body);
+      if (!ledger) continue;
+      const at =
+        typeof record.submitted_at === 'string' ? record.submitted_at : '';
+      const id = typeof record.id === 'number' ? record.id : 0;
+      if (
+        !best ||
+        ledger.round > best.ledger.round ||
+        (ledger.round === best.ledger.round &&
+          (at > best.at || (at === best.at && id > best.id)))
+      ) {
+        best = { ledger, at, id };
+      }
+    }
+    return best?.ledger;
+  } catch {
+    return undefined;
+  }
 }
 
 interface ReviewComment {
@@ -412,6 +451,7 @@ function compose(
   cliVersion: string,
   attribution: boolean,
   runtimeModelId: string | undefined,
+  trustedLedger?: { prNumber: number; prevLedger?: Ledger },
 ): {
   event: string;
   body: string;
@@ -473,15 +513,30 @@ function compose(
     env: _dropped,
     prBodyFetcher: _droppedFetcher,
     draftedComments: _droppedDrafted,
+    ledgerPrNumber: _droppedLedgerPr,
+    prevLedger: _droppedPrevLedger,
+    isolatedForkPublication: _droppedIsolatedFork,
     ...rest
   } = state;
   void _dropped;
   void _droppedFetcher;
   void _droppedDrafted;
+  void _droppedLedgerPr;
+  void _droppedPrevLedger;
+  void _droppedIsolatedFork;
 
   const r = composeReview(
     {
       ...rest,
+      ...(trustedLedger
+        ? {
+            ledgerPrNumber: trustedLedger.prNumber,
+            isolatedForkPublication: true,
+            ...(trustedLedger.prevLedger
+              ? { prevLedger: trustedLedger.prevLedger }
+              : {}),
+          }
+        : {}),
       // The state's own claim stands on BOTH platforms and is handed
       // through RAW: compose-review's boundary deliberately refuses a
       // malformed non-boolean here, and coercing the claim to a boolean
@@ -979,6 +1034,7 @@ function submit(
     );
   }
 
+  const commentOnly = args.commentOnly === true;
   const auth = authorization(args, defaultComment);
   if (!auth.ok) {
     // Not an error the caller can retry around — a refusal it must accept. The
@@ -1521,6 +1577,13 @@ function submit(
   let fixedFindings: FixedFinding[];
   let draftedIds: Array<string | undefined> | undefined;
   let mintedIds: string[] | undefined;
+  const trustedLedger =
+    !aoneWrite && commentOnly && typeof payload.state?.planPath !== 'string'
+      ? {
+          prNumber: args.pr,
+          prevLedger: readPrevLedgerFromReviews(args.prevReviews),
+        }
+      : undefined;
   try {
     ({
       event,
@@ -1544,6 +1607,7 @@ function submit(
       // forgeable posture DESIGN.md records for the cache path.
       // The identity this round runs under — see lib/round-model.ts.
       roundModelIdFrom(process.env),
+      trustedLedger,
     ));
   } catch (err) {
     throw new Error(
@@ -1710,6 +1774,51 @@ function submit(
         };
       });
 
+  if (commentOnly) {
+    if (!args.userAuthorized || aoneWrite) {
+      refuse(
+        'COMMENT-only publication requires GitHub and its trusted publisher.',
+        'comment-only-requires-github',
+      );
+    }
+    event = 'COMMENT';
+  }
+
+  // Same-commit retry tripwire (GitHub only). The Create Review POST is
+  // atomic: a receipt recording THIS commit means every inline finding is
+  // already on the PR. A re-run is not a no-op — the thread lifecycle below
+  // would find this round's OWN roots, read them as carried re-post targets,
+  // and reply a second copy of every finding into its own thread (measured;
+  // DESIGN.md — The retry that replied to itself (PR #15853)). Refuse before
+  // the thread read, in the one refusal shape Step 7 treats as a complete
+  // outcome. Failed thread replies are named in the landed submit's output
+  // and re-ruled next round by design — a re-submit is not how they finish.
+  // The Aone path keeps its own partial-post contract (references/aone.md:
+  // `partial: true` is already the do-not-retry signal there).
+  const submitReceiptPath = tmpFile(`pr-${args.pr}`, 'submit-receipt.json');
+  const priorReceipt = aoneWrite ? {} : readReceiptObject(submitReceiptPath);
+  const alreadyPostedThisCommit =
+    !aoneWrite &&
+    typeof priorReceipt['lastCommitId'] === 'string' &&
+    priorReceipt['lastCommitId'] === payload.commit_id;
+  if (alreadyPostedThisCommit && !args.dryRun) {
+    const priorIds = Array.isArray(priorReceipt['reviewIds'])
+      ? (priorReceipt['reviewIds'] as unknown[]).join(', ')
+      : 'unknown';
+    refuse(
+      `REFUSED to post to ${args.repo}#${args.pr}: a review of commit ` +
+        `${payload.commit_id} already posted from this workspace ` +
+        `(review ${priorIds}). The Create Review call is atomic — every ` +
+        `inline finding is on the PR, and a re-run would reply a second ` +
+        `copy of each into its own thread. Thread replies that failed are ` +
+        `named in that submit's output and re-ruled next round; they are ` +
+        `not finished by a re-submit. A deliberate second review of the ` +
+        `same commit is the user's call — run \`qwen review cleanup ` +
+        `pr-${args.pr}\` first. Nothing was written.`,
+      'already-posted-this-commit',
+    );
+  }
+
   // The thread lifecycle (GitHub only — #9906). Two postings this pass
   // makes BEYOND the review itself, both into threads this account opened
   // in earlier rounds:
@@ -1740,43 +1849,58 @@ function submit(
     commentId: number;
     body: string;
   }> = [];
-  if (aoneWrite) {
+  // The DRAFTED bodies, at the same indices `finalComments` maps —
+  // the projection the ledger builder and `stampCarriedId` read, so
+  // this agrees with the id a comment is actually posted under. Reading
+  // the POST here instead let the diversion act on ids the gate could
+  // not see (a payload then replied "still stands" AND "fixed by" into
+  // one thread and resolved it); the gate now reads a superset of this
+  // set, which is the safe direction (`carriedInEitherProjection`).
+  // A strip-only id is fresh work to the ledger — minted, stamped, and
+  // excluded below — so diverting it here would answer a thread under
+  // an id the post no longer claims (#9940 review, round 30).
+  // Computed for both lanes: the skipped lanes still name how many of
+  // these post as NEW threads instead of replies.
+  const carried = (payload.comments ?? [])
+    .map((c, index) => ({
+      index,
+      finding: carriedFindingOf(c.body ?? ''),
+    }))
+    // A stamped-fresh id was minted THIS round; no existing thread can
+    // carry it, so it is no carry candidate — left in, it would pay the
+    // thread read on every round with new findings for a match that
+    // cannot exist, and cost a first round its short-circuit.
+    .filter((x) => !stampedFresh.has(x.index))
+    .filter(
+      (
+        x,
+      ): x is {
+        index: number;
+        finding: { id: string; fixInduced: boolean };
+      } => x.finding !== null && !x.finding.fixInduced,
+    );
+  if (aoneWrite || commentOnly) {
     if (fixedFindings.length > 0) {
       writeStderrLine(
-        `Note: ${fixedFindings.length} fixed ruling(s) name threads to ` +
-          `resolve, but the thread lifecycle is GitHub-only — Aone's MR ` +
-          `discussions stay as posted.`,
+        aoneWrite
+          ? `Note: ${fixedFindings.length} fixed ruling(s) name threads to ` +
+              `resolve, but the thread lifecycle is GitHub-only — Aone's MR ` +
+              `discussions stay as posted.`
+          : `COMMENT-only publication leaves ${fixedFindings.length} ` +
+              `historical thread(s) unchanged; resolve them separately.`,
+      );
+    }
+    if (carried.length > 0) {
+      writeStderrLine(
+        aoneWrite
+          ? `Note: ${carried.length} carried finding(s) re-post as new ` +
+              `discussion(s); Aone's thread lifecycle stays as posted.`
+          : `COMMENT-only publication re-posts ${carried.length} carried ` +
+              `finding(s) as new threads; the earlier threads stay open.`,
       );
     }
   } else {
-    // The DRAFTED bodies, at the same indices `finalComments` maps —
-    // the projection the ledger builder and `stampCarriedId` read, so
-    // this agrees with the id a comment is actually posted under. Reading
-    // the POST here instead let the diversion act on ids the gate could
-    // not see (a payload then replied "still stands" AND "fixed by" into
-    // one thread and resolved it); the gate now reads a superset of this
-    // set, which is the safe direction (`carriedInEitherProjection`).
-    // A strip-only id is fresh work to the ledger — minted, stamped, and
-    // excluded below — so diverting it here would answer a thread under
-    // an id the post no longer claims (#9940 review, round 30).
-    const carried = (payload.comments ?? [])
-      .map((c, index) => ({
-        index,
-        finding: carriedFindingOf(c.body ?? ''),
-      }))
-      // A stamped-fresh id was minted THIS round; no existing thread can
-      // carry it, so it is no carry candidate — left in, it would pay the
-      // thread read on every round with new findings for a match that
-      // cannot exist, and cost a first round its short-circuit.
-      .filter((x) => !stampedFresh.has(x.index))
-      .filter(
-        (
-          x,
-        ): x is {
-          index: number;
-          finding: { id: string; fixInduced: boolean };
-        } => x.finding !== null && !x.finding.fixInduced,
-      );
+    // (commentOnly never reaches here: the gate above refused it.)
     if (carried.length > 0 || fixedFindings.length > 0) {
       const threads = fetchReviewThreads(args.repo, args.pr);
       const plan = planThreadActions(
@@ -1931,9 +2055,14 @@ function submit(
           // A dry run whose gate could not run (missing capture) composes
           // the preview but reports the real post would refuse — the
           // reason distinguishes it from both a would-post and the
-          // real write's exit-3 refusal shape.
-          wouldPost: !anchorsUnchecked,
-          ...(anchorsUnchecked ? { reason: 'aone-diff-missing' } : {}),
+          // real write's exit-3 refusal shape. The same-commit tripwire
+          // previews its refusal the same way.
+          wouldPost: !anchorsUnchecked && !alreadyPostedThisCommit,
+          ...(alreadyPostedThisCommit
+            ? { reason: 'already-posted-this-commit' }
+            : anchorsUnchecked
+              ? { reason: 'aone-diff-missing' }
+              : {}),
           target,
           event,
           cappedBy,
@@ -2255,6 +2384,10 @@ function submit(
           ...readReceiptObject(receiptPath),
           reviewIds,
           event,
+          // The commit the landed review posted — the same-commit retry
+          // tripwire's key. A re-submit at this commit would reply this
+          // round's own roots back to themselves (PR #15853).
+          lastCommitId: payload.commit_id,
           postedAt: new Date().toISOString(),
         })}\n`,
       );
@@ -2376,6 +2509,17 @@ export const submitCommand: CommandModule = {
         default: false,
         describe:
           'Pass ONLY when the user asked, in a message they typed this session, for this review to be published. Never infer it.',
+      })
+      .option('comment-only', {
+        type: 'boolean',
+        default: false,
+        describe:
+          'Authorized CI only: publish a new COMMENT review, never APPROVE or thread mutations.',
+      })
+      .option('prev-reviews', {
+        type: 'string',
+        describe:
+          'Authorized CI only: path to prior own-account PR reviews JSON for cross-round ledger continuity.',
       })
       .option('host', {
         type: 'string',

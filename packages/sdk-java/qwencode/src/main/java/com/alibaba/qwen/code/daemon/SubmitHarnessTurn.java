@@ -23,6 +23,7 @@ public final class SubmitHarnessTurn {
     private final Long deadlineMillis;
     private final Map<String, Object> modelSelection;
     private final Map<String, Object> approvalSelection;
+    private final String ingestTurnId;
 
     private SubmitHarnessTurn(Builder builder) {
         if (builder.session == null) {
@@ -42,28 +43,15 @@ public final class SubmitHarnessTurn {
         this.promptContent = Collections.unmodifiableList(content);
         this.payloadDigest = HostedHarnessClient.requireDigest(
                 builder.payloadDigest, "payloadDigest");
-        // The hosted route recomputes the digest over the received prompt's
-        // key order before any replay check, so the digest must cover the
-        // exact bytes the wire carries. New digests are minted over the
-        // canonical (key-sorted) form; a digest persisted by a build that
-        // predates canonicalization covers the as-built key order instead,
-        // and neither the stored digest nor the stored input may be
-        // rewritten. Accept that legacy shape and keep it on the wire, or
-        // recovering such a turn row fails this self-check before any
-        // request is sent.
-        if (computePayloadDigest(this.promptContent).equals(
-                this.payloadDigest)) {
-            this.wirePromptContent = canonicalForDigest(this.promptContent);
-        } else if (digestOver(this.promptContent).equals(
-                this.payloadDigest)) {
-            this.wirePromptContent = this.promptContent;
-        } else {
+        if (!computePayloadDigest(this.promptContent).equals(this.payloadDigest)) {
             throw new IllegalArgumentException(
                     "payloadDigest does not match promptContent");
         }
+        this.wirePromptContent = canonicalForDigest(this.promptContent);
         this.deadlineMillis = builder.deadlineMillis;
         this.modelSelection = builder.modelSelection;
         this.approvalSelection = builder.approvalSelection;
+        this.ingestTurnId = builder.ingestTurnId;
     }
 
     public static Builder builder() {
@@ -154,6 +142,9 @@ public final class SubmitHarnessTurn {
         if (approvalSelection != null) {
             result.put("approvalSelection", approvalSelection);
         }
+        if (ingestTurnId != null) {
+            result.put("eventDelivery", Map.of("mode", "ingest", "turnId", ingestTurnId));
+        }
         return result;
     }
 
@@ -166,8 +157,18 @@ public final class SubmitHarnessTurn {
         private Long deadlineMillis;
         private Map<String, Object> modelSelection;
         private Map<String, Object> approvalSelection;
+        private String ingestTurnId;
 
         private Builder() {
+        }
+
+        /** Asks the Harness to push the admitted Turn's events to the Session Store. */
+        public Builder eventIngest(String turnId) {
+            if (turnId == null || turnId.isEmpty() || turnId.length() > 64) {
+                throw new IllegalArgumentException("Invalid Hosted event ingest Turn");
+            }
+            this.ingestTurnId = turnId;
+            return this;
         }
 
         public Builder session(HarnessSessionRef session) {
@@ -222,13 +223,24 @@ public final class SubmitHarnessTurn {
         }
 
         public Builder approvalSelection(String mode, long revision, boolean planMode) {
-            if (mode == null || !List.of("default", "auto-edit", "yolo").contains(mode)
-                    || revision < 0 || revision > 9_007_199_254_740_991L || planMode && revision == 0) {
+            return approvalSelection(mode, revision, planMode, null);
+        }
+
+        public Builder approvalSelection(String mode, long revision, boolean planMode, Map<String, ? extends List<String>> permissionRules) {
+            if (mode == null || !List.of("default", "auto", "auto-edit", "yolo").contains(mode)
+                    || revision < 0 || revision > 9_007_199_254_740_991L || (planMode || "auto".equals(mode)) && revision == 0) {
                 throw new IllegalArgumentException("Invalid Hosted approval selection");
             }
             Map<String, Object> fields = new LinkedHashMap<>(Map.of("mode", mode, "revision", revision));
             if (planMode) {
                 fields.put("planMode", true);
+            }
+            var rules = HostedPermissionRules.nonEmpty(HostedPermissionRules.copyOf(permissionRules));
+            if (rules != null) {
+                if (revision == 0) {
+                    throw new IllegalArgumentException("Permission rules require a selected approval revision");
+                }
+                fields.put("permissionRules", rules);
             }
             approvalSelection = Collections.unmodifiableMap(fields);
             return this;

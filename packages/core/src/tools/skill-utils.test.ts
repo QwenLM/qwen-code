@@ -20,6 +20,7 @@ vi.mock('../utils/debugLogger.js', async (importOriginal) => ({
 import {
   applySkillAllowedTools,
   applySkillSideEffects,
+  AutofixPrActivationError,
   canApplySkillSideEffects,
   collectAvailableSkillEntries,
   clearCollectedSkillEntriesCache,
@@ -103,8 +104,8 @@ describe('applySkillAllowedTools', () => {
 });
 
 describe('canApplySkillSideEffects', () => {
-  const trusted = { isTrustedFolder: () => true };
-  const untrusted = { isTrustedFolder: () => false };
+  const trusted = { isExplicitlyTrustedFolder: () => true };
+  const untrusted = { isExplicitlyTrustedFolder: () => false };
 
   it('gates project skills on folder trust', () => {
     expect(canApplySkillSideEffects({ level: 'project' }, trusted)).toBe(true);
@@ -156,7 +157,7 @@ describe('applySkillSideEffects', () => {
 
   function makeConfig(
     overrides: Partial<{
-      isTrustedFolder: () => boolean;
+      isExplicitlyTrustedFolder: () => boolean;
       getHookSystem: () => unknown;
       getSessionId: () => string | undefined;
       isWorkspaceAgentSession: () => boolean;
@@ -165,10 +166,11 @@ describe('applySkillSideEffects', () => {
     const { pm, addSessionAllowRule } = mockPermissionManager();
     const addSessionHook = vi.fn();
     const config = {
-      isTrustedFolder: () => true,
+      isExplicitlyTrustedFolder: () => true,
       getPermissionManager: () => pm,
       getSessionId: () => 'session-1',
       enableReviewWorkflow: vi.fn().mockResolvedValue(undefined),
+      enableAutofixPrTool: vi.fn().mockResolvedValue(undefined),
       getHookSystem: () => ({
         getSessionHooksManager: () => ({
           addSessionHook,
@@ -254,7 +256,7 @@ describe('applySkillSideEffects', () => {
 
   it('applies neither for a project skill in an untrusted folder', async () => {
     const { config, addSessionAllowRule, addSessionHook } = makeConfig({
-      isTrustedFolder: () => false,
+      isExplicitlyTrustedFolder: () => false,
     });
     const projectSkill = {
       ...gatedSkill,
@@ -267,7 +269,7 @@ describe('applySkillSideEffects', () => {
 
   it('warns for a project skill in an untrusted folder that declares only hooks', async () => {
     const { config, addSessionAllowRule, addSessionHook } = makeConfig({
-      isTrustedFolder: () => false,
+      isExplicitlyTrustedFolder: () => false,
     });
     // The sibling test above uses a skill carrying both halves, so it passes
     // on the `allowedTools` operand alone. This one pins the `|| skill.hooks`
@@ -283,7 +285,7 @@ describe('applySkillSideEffects', () => {
     expect(addSessionAllowRule).not.toHaveBeenCalled();
     expect(addSessionHook).not.toHaveBeenCalled();
     expect(debugLoggerSpies.warn).toHaveBeenCalledWith(
-      expect.stringContaining('untrusted folder'),
+      expect.stringContaining('requires explicit folder trust'),
     );
   });
 
@@ -306,6 +308,13 @@ describe('applySkillSideEffects', () => {
       level: 'bundled',
     } as SkillConfig);
     expect(config.enableReviewWorkflow).not.toHaveBeenCalled();
+
+    await applySkillSideEffects(config, {
+      ...gatedSkill,
+      name: 'autofix-pr',
+      level: 'bundled',
+    } as SkillConfig);
+    expect(config.enableAutofixPrTool).not.toHaveBeenCalled();
   });
 
   it('is a no-op without a config', async () => {
@@ -327,6 +336,33 @@ describe('applySkillSideEffects', () => {
       );
     },
   );
+  it.each([
+    ['autofix-pr', 'bundled', true],
+    ['autofix-pr', 'project', false],
+    ['autofix-pr', 'user', false],
+    ['other', 'bundled', false],
+  ] as const)(
+    'activates autofix_pr tool only for %s at %s level',
+    async (name, level, enabled) => {
+      const { config } = makeConfig();
+      await applySkillSideEffects(config, { ...gatedSkill, name, level });
+      expect(config.enableAutofixPrTool).toHaveBeenCalledTimes(enabled ? 1 : 0);
+    },
+  );
+
+  it('wraps autofix_pr activation errors in AutofixPrActivationError', async () => {
+    const { config } = makeConfig();
+    vi.mocked(config.enableAutofixPrTool).mockRejectedValueOnce(
+      new Error('setTools failed'),
+    );
+    await expect(
+      applySkillSideEffects(config, {
+        ...gatedSkill,
+        name: 'autofix-pr',
+        level: 'bundled',
+      }),
+    ).rejects.toBeInstanceOf(AutofixPrActivationError);
+  });
 });
 
 describe('skillModelInvocationBlock', () => {

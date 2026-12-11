@@ -23,6 +23,10 @@ import {
 } from '@qwen-code/sdk/daemon';
 import { HistoryReplayer } from '../../../acp-integration/session/history-replayer.js';
 import { getExplicitToolResultCallId } from '../../../utils/chat-record-tool-call-id.js';
+import {
+  buildToolCallMessageFromResult,
+  mergeToolCallData,
+} from './normalize.js';
 import type {
   ExportConfig,
   ExportMessage,
@@ -528,6 +532,25 @@ class ExportSessionContext implements SessionContext {
     this.pendingGoalStates = goalStates;
   }
 
+  registerRecord(record: ChatRecord, index: number): void {
+    this.recordPositions.set(record.uuid, index);
+    if (record.type === 'system' && record.subtype === 'goal_state') {
+      const payload = parseGoalStateRecordPayloadV2(record.systemPayload);
+      if (payload) {
+        this.pendingGoalStates.push({
+          index,
+          uuid: record.uuid,
+          timestamp: record.timestamp,
+          payload,
+        });
+      }
+    }
+  }
+
+  getToolCall(toolCallId: string): ExportMessage['toolCall'] | undefined {
+    return this.toolCallMap.get(toolCallId);
+  }
+
   async sendUpdate(update: SessionUpdate): Promise<void> {
     switch (update.sessionUpdate) {
       case 'user_message_chunk':
@@ -890,4 +913,317 @@ export async function collectSessionData(
     messages,
     metadata,
   };
+}
+
+/**
+ * Incremental equivalent of {@link collectSessionMetadata} that processes one
+ * active-branch ChatRecord at a time without retaining raw records or full
+ * tool-call argument payloads in V8 heap.
+ */
+export class SessionMetadataAccumulator {
+  private sawFirstRecord = false;
+  private cwd = '';
+  private gitBranch: string | undefined;
+  private model: string | undefined;
+  private promptCount = 0;
+  private totalTokens = 0;
+  private lastValidContext: {
+    totalTokenCount: number;
+    contextWindowSize: number;
+  } | null = null;
+  private lastContextWindowSize: number | undefined;
+  private linesAdded = 0;
+  private linesRemoved = 0;
+  private readonly writtenFilePaths = new Set<string>();
+  private readonly argsFilePathById = new Map<string, string | undefined>();
+  private readonly argsFilePathByName = new Map<
+    string,
+    Array<string | undefined>
+  >();
+  private readonly byNameCursor = new Map<string, number>();
+
+  constructor(
+    private readonly sessionId: string,
+    private readonly startTime: string,
+    private readonly config: ExportConfig,
+  ) {}
+
+  add(record: ChatRecord): void {
+    if (!this.sawFirstRecord) {
+      this.sawFirstRecord = true;
+      this.cwd = record.cwd ?? '';
+      this.gitBranch = record.gitBranch;
+    }
+
+    if (record.type === 'user') {
+      this.promptCount += 1;
+      return;
+    }
+
+    if (record.type === 'assistant') {
+      if (!this.model && record.model) {
+        this.model = record.model;
+      }
+      if (record.usageMetadata) {
+        this.totalTokens += record.usageMetadata.totalTokenCount ?? 0;
+      }
+      if (record.contextWindowSize !== undefined) {
+        this.lastContextWindowSize = record.contextWindowSize;
+        if (record.usageMetadata?.totalTokenCount !== undefined) {
+          this.lastValidContext = {
+            totalTokenCount: record.usageMetadata.totalTokenCount,
+            contextWindowSize: record.contextWindowSize,
+          };
+        }
+      }
+      if (record.message?.parts) {
+        for (const part of record.message.parts) {
+          if (!('functionCall' in part) || !part.functionCall?.name) continue;
+          const normalizedArgs = normalizeFunctionCallArgs(
+            part.functionCall.args,
+          );
+          if (!normalizedArgs) continue;
+          const filePath =
+            typeof normalizedArgs['file_path'] === 'string' &&
+            normalizedArgs['file_path'].length > 0
+              ? normalizedArgs['file_path']
+              : undefined;
+          const callId =
+            typeof part.functionCall.id === 'string'
+              ? part.functionCall.id
+              : null;
+          if (callId) {
+            this.argsFilePathById.set(callId, filePath);
+          }
+          const toolName = part.functionCall.name;
+          let queue = this.argsFilePathByName.get(toolName);
+          if (!queue) {
+            queue = [];
+            this.argsFilePathByName.set(toolName, queue);
+          }
+          queue.push(filePath);
+        }
+      }
+      return;
+    }
+
+    if (record.type !== 'tool_result') return;
+
+    const taskTokens = extractTaskToolTokens(record);
+    if (taskTokens > 0) {
+      this.totalTokens += taskTokens;
+    }
+
+    if (isInternalCodeModeToolResult(record) || !record.toolCallResult) return;
+
+    const toolName = extractToolNameFromRecord(record);
+    const callId = getExplicitToolResultCallId(record);
+    const hasArgsFromId = Boolean(callId && this.argsFilePathById.has(callId));
+    let argFilePath = hasArgsFromId
+      ? this.argsFilePathById.get(callId!)
+      : undefined;
+    if (!hasArgsFromId && toolName) {
+      const queue = this.argsFilePathByName.get(toolName);
+      if (queue && queue.length > 0) {
+        const cursor = this.byNameCursor.get(toolName) ?? 0;
+        argFilePath = queue[cursor];
+        this.byNameCursor.set(toolName, cursor + 1);
+      }
+    }
+
+    const { resultDisplay } = record.toolCallResult;
+    if (
+      resultDisplay &&
+      typeof resultDisplay === 'object' &&
+      'fileName' in resultDisplay
+    ) {
+      const display = resultDisplay as {
+        fileName: string;
+        originalContent?: string | null;
+        newContent?: string;
+        diffStat?: { model_added_lines?: number; model_removed_lines?: number };
+        truncatedForSession?: boolean;
+      };
+      const hasOriginalContent = 'originalContent' in display;
+      const hasNewContent = 'newContent' in display;
+      const filePath =
+        typeof display.fileName === 'string'
+          ? argFilePath || display.fileName
+          : 'unknown';
+
+      if (hasOriginalContent || hasNewContent) {
+        this.writtenFilePaths.add(filePath);
+        if (display.diffStat) {
+          this.linesAdded += display.diffStat.model_added_lines ?? 0;
+          this.linesRemoved += display.diffStat.model_removed_lines ?? 0;
+        } else if (!display.truncatedForSession) {
+          const oldText = String(display.originalContent ?? '');
+          const newText = String(display.newContent ?? '');
+          const oldLines = oldText
+            .split('\n')
+            .filter((line) => line.length > 0).length;
+          const newLines = newText
+            .split('\n')
+            .filter((line) => line.length > 0).length;
+          this.linesAdded += newLines;
+          this.linesRemoved += oldLines;
+        }
+      }
+    }
+  }
+
+  async finish(): Promise<ExportMetadata> {
+    let gitRepo: string | undefined;
+    if (this.cwd) {
+      const { getGitRepoName } = await import(
+        '../../../utils/deferred-core-runtime.js'
+      );
+      gitRepo = getGitRepoName(this.cwd);
+    }
+
+    const contextUsagePercent = this.lastValidContext
+      ? Math.round(
+          (this.lastValidContext.totalTokenCount /
+            this.lastValidContext.contextWindowSize) *
+            100 *
+            10,
+        ) / 10
+      : undefined;
+    const contextWindowSize = this.lastValidContext
+      ? this.lastValidContext.contextWindowSize
+      : this.lastContextWindowSize;
+
+    return {
+      sessionId: this.sessionId,
+      startTime: this.startTime,
+      exportTime: new Date().toISOString(),
+      cwd: this.cwd,
+      gitRepo,
+      gitBranch: this.gitBranch,
+      model: this.model,
+      channel: this.config.getChannel?.(),
+      promptCount: this.promptCount,
+      contextUsagePercent,
+      contextWindowSize,
+      totalTokens: this.totalTokens,
+      filesWritten: this.writtenFilePaths.size,
+      linesAdded: this.linesAdded,
+      linesRemoved: this.linesRemoved,
+      uniqueFiles: Array.from(this.writtenFilePaths),
+    };
+  }
+}
+
+/**
+ * Streaming collector + normalizer for Markdown/JSON/JSONL exports. Replays
+ * and normalizes one active-branch ChatRecord at a time so the full raw
+ * ChatRecord[] array never needs to reside in V8 heap.
+ */
+export class StreamingExportCollector {
+  private readonly metadataAcc: SessionMetadataAccumulator;
+  private readonly exportContext: ExportSessionContext;
+  private readonly replayer: HistoryReplayer;
+  private readonly deferredOrphans: ExportMessage[] = [];
+  private readonly deferredOrphanById = new Map<string, ExportMessage>();
+  private readonly pendingUsageByUuid = new Map<
+    string,
+    GenerateContentResponseUsageMetadata
+  >();
+  private recordIndex = 0;
+
+  constructor(
+    private readonly sessionId: string,
+    private readonly startTime: string,
+    private readonly config: ExportConfig,
+  ) {
+    this.metadataAcc = new SessionMetadataAccumulator(
+      sessionId,
+      startTime,
+      config,
+    );
+    this.exportContext = new ExportSessionContext(sessionId, config, []);
+    this.replayer = new HistoryReplayer(this.exportContext);
+  }
+
+  async addRecord(record: ChatRecord): Promise<void> {
+    this.metadataAcc.add(record);
+    this.exportContext.registerRecord(record, this.recordIndex);
+    this.recordIndex += 1;
+    await this.replayer.replayRecord(record);
+
+    if (
+      record.type === 'tool_result' &&
+      !isInternalCodeModeToolResult(record)
+    ) {
+      const toolCallMessage = buildToolCallMessageFromResult(
+        record,
+        this.config,
+      );
+      if (toolCallMessage?.toolCall) {
+        const callId = toolCallMessage.toolCall.toolCallId;
+        const existing = this.exportContext.getToolCall(callId);
+        if (existing) {
+          mergeToolCallData(existing, toolCallMessage.toolCall);
+        } else {
+          const orphan = this.deferredOrphanById.get(callId);
+          if (orphan?.toolCall) {
+            mergeToolCallData(orphan.toolCall, toolCallMessage.toolCall);
+          } else {
+            this.deferredOrphanById.set(callId, toolCallMessage);
+            this.deferredOrphans.push(toolCallMessage);
+          }
+        }
+      }
+    } else if (record.type === 'assistant' && record.usageMetadata) {
+      this.pendingUsageByUuid.set(record.uuid, record.usageMetadata);
+    }
+  }
+
+  async finish(): Promise<ExportSessionData> {
+    await this.replayer.finalizeReplay();
+    this.exportContext.flushMessages();
+    const messages = this.exportContext.getMessages();
+
+    for (const orphan of this.deferredOrphans) {
+      if (!orphan.toolCall) continue;
+      const existing = this.exportContext.getToolCall(
+        orphan.toolCall.toolCallId,
+      );
+      if (existing) {
+        mergeToolCallData(existing, orphan.toolCall);
+      } else {
+        messages.push(orphan);
+      }
+    }
+
+    if (this.pendingUsageByUuid.size > 0) {
+      const assistantMessageIndexByUuid = new Map<string, number>();
+      messages.forEach((message, index) => {
+        if (
+          message.type === 'assistant' &&
+          (message.message?.role !== 'thinking' ||
+            !assistantMessageIndexByUuid.has(message.uuid))
+        ) {
+          assistantMessageIndexByUuid.set(message.uuid, index);
+        }
+      });
+      for (const [uuid, usageMetadata] of this.pendingUsageByUuid) {
+        const existingIndex = assistantMessageIndexByUuid.get(uuid);
+        if (
+          existingIndex !== undefined &&
+          !messages[existingIndex]!.usageMetadata
+        ) {
+          messages[existingIndex]!.usageMetadata = usageMetadata;
+        }
+      }
+    }
+
+    const metadata = await this.metadataAcc.finish();
+    return {
+      sessionId: this.sessionId,
+      startTime: this.startTime,
+      messages,
+      metadata,
+    };
+  }
 }

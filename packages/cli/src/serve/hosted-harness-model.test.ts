@@ -15,27 +15,40 @@ import {
   type LlmPreparedRequest,
   type LlmPreparedRequestCallback,
 } from '@qwen-code/qwen-code-core/core/llm-chat.js';
+import * as agentLoop from '@qwen-code/qwen-code-core/core/agent-loop.js';
+import * as sessionTracing from '@qwen-code/qwen-code-core/telemetry/session-tracing.js';
+import * as telemetrySdk from '@qwen-code/qwen-code-core/telemetry/sdk.js';
+import type { Span } from '@opentelemetry/api';
 import { createHash } from 'node:crypto';
+import * as classifier from '@qwen-code/qwen-code-core/permissions/classifier.js';
 import { getRuntimeContentGenerator } from '@qwen-code/qwen-code-core/agents/runtime/agent-context.js';
 import { AuthType } from '@qwen-code/qwen-code-core/core/contentGenerator.js';
 import { TurnBudget } from '@qwen-code/qwen-code-core/core/turn-budget.js';
 import type { Content, Part } from '@google/genai';
+import { getApiHistoryPromptId } from '@qwen-code/qwen-code-core/utils/api-history-metadata.js';
 import type { ConfigInitializeOptions } from '@qwen-code/qwen-code-core/config/config.js';
+import { STOP_HOOK_BLOCK_CAP_ENV } from '@qwen-code/qwen-code-core/hooks/stopHookCap.js';
 import {
   HookEventName,
   type HookInput,
 } from '@qwen-code/qwen-code-core/hooks/types.js';
 import type { ManagedHookDispatcher } from '@qwen-code/qwen-code-core/hooks/hookEventHandler.js';
 import type { HostedHookSession } from './hosted-hook-session.js';
-import { HostedHookRecoveryRequiredError } from './hosted-hook-session.js';
+import {
+  HostedHookRecoveryRequiredError,
+  hostedHookOccurrenceId,
+} from './hosted-hook-session.js';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { loadCliConfig } from '../config/config.js';
+import * as stdioHelpers from '../utils/stdioHelpers.js';
 import {
   HostedModelRoundLimitError,
   applyHostedPublicChildModelPin,
   HostedImageInputUnsupportedError,
+  resolveHostedMaxRounds,
   runHostedHarnessTextTurn,
+  createHostedLoopFireClassifier,
 } from './hosted-harness-model.js';
 import { HostedModelUnavailableError } from './hosted-agent-definition.js';
 import { HostedSkillCatalog } from './hosted-skill-catalog.js';
@@ -43,8 +56,10 @@ import type { ChatRecord } from '@qwen-code/qwen-code-core/services/chatRecordin
 import type { HostedModelRequest } from './hosted-model-recovery.js';
 import { HostedToolRecoveryRequiredError } from './hosted-workspace-tool-turn.js';
 import { ManagedSessionRecordError } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
+import type { PublicChildModelRoute } from '@qwen-code/qwen-code-core/managed-runtime/managed-child-operations.js';
 
 const state = vi.hoisted(() => ({
+  getSettingsStopHookBlockingCap: vi.fn<() => number | undefined>(),
   config: undefined as unknown as {
     [key: string]: unknown;
     setUserMemory: ReturnType<typeof vi.fn>;
@@ -55,7 +70,12 @@ const state = vi.hoisted(() => ({
   },
 }));
 vi.mock('../config/settings.js', () => ({
-  loadSettings: () => ({ merged: {} }),
+  loadSettings: () => ({
+    merged: { stopHookBlockingCap: state.getSettingsStopHookBlockingCap() },
+    getSystemHooks: () => undefined,
+    getUserHooks: () => undefined,
+    getProjectHooks: () => undefined,
+  }),
 }));
 vi.mock('../config/config.js', () => ({
   loadCliConfig: vi.fn(async () => state.config),
@@ -128,6 +148,7 @@ function config(
     }),
     getModel: () => 'test-model',
     getMaxSessionTurns: () => -1,
+    isUnifiedAgentLoopEnabled: () => false,
     getContentGeneratorConfig: () => undefined,
     getEffectiveInputModalities: () => ({ image: false }),
     setUserMemory,
@@ -163,7 +184,7 @@ function hostedHooks(events: HookEventName[] = []) {
     ensureReady: vi.fn().mockResolvedValue(undefined),
     getCatalog: () => ({ hooks: events.map((eventName) => ({ eventName })) }),
     hasCompletedOccurrence,
-    wasStopBlocked: vi.fn().mockResolvedValue(false),
+    getStopContinuationOccurrences: vi.fn(async () => new Set<string>()),
     setMessagesProvider: vi.fn(),
     fire,
   } as unknown as HostedHookSession;
@@ -182,6 +203,526 @@ function nativeInput(event: HookEventName): HookInput {
 
 describe('Hosted Harness model boundary', () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it('recalls personal memory from original user input and injects it as request data', async () => {
+    const model = config([{ type: LlmEventType.Finished }]);
+    const hooks = hostedHooks([HookEventName.UserPromptSubmit]);
+    hooks.fire.mockImplementation(async (event) =>
+      event === HookEventName.UserPromptSubmit
+        ? {
+            hookSpecificOutput: {
+              hookEventName: event,
+              updatedPrompt: 'rewritten prompt',
+            },
+          }
+        : undefined,
+    );
+    const recall = vi
+      .fn()
+      .mockResolvedValue(
+        '<untrusted_external_context>known preference</untrusted_external_context>',
+      );
+    await runHostedHarnessTextTurn({
+      ...input,
+      memory: { recall },
+      userPrompt: true,
+      hooks: hooks.session,
+      workspaceContext: { read: () => 'workspace instructions' },
+    });
+    expect(recall).toHaveBeenCalledExactlyOnceWith(
+      input.promptId,
+      'hello',
+      input.signal,
+    );
+    expect(model.requests[0][0].text).toContain('rewritten prompt');
+    expect(model.requests[0][0].text).toContain('<untrusted_external_context>');
+    expect(model.setUserMemory).toHaveBeenCalledWith('workspace instructions');
+    expect(model.setUserMemory.mock.calls.flat().join(' ')).not.toContain(
+      'known preference',
+    );
+  });
+
+  it('skips prompt hooks and memory recall for automated input', async () => {
+    config([{ type: LlmEventType.Finished }]);
+    const recall = vi.fn();
+    const hooks = hostedHooks([HookEventName.UserPromptSubmit]);
+    await runHostedHarnessTextTurn({
+      ...input,
+      memory: { recall },
+      userPrompt: false,
+      hooks: hooks.session,
+    });
+    expect(recall).not.toHaveBeenCalled();
+    expect(hooks.fire.mock.calls.map(([event]) => event)).not.toContain(
+      HookEventName.UserPromptSubmit,
+    );
+  });
+
+  it.each(['tool-results', 'model'] as const)(
+    'does not recall accepted input again when resuming %s',
+    async (kind) => {
+      const model = config([{ type: LlmEventType.Finished }]);
+      const recall = vi.fn().mockResolvedValue('unexpected recall');
+      const responses: Part[] = [
+        {
+          functionResponse: {
+            id: 'saved-call',
+            name: 'context_search',
+            response: { status: 'ok', items: [] },
+          },
+        },
+      ];
+      const prepared = {
+        request: { model: 'saved-model', config: {}, contents: [] },
+      } as unknown as LlmPreparedRequest;
+      const replay =
+        kind === 'model'
+          ? vi
+              .spyOn(Turn.prototype, 'run')
+              .mockImplementation(async function* () {
+                yield {
+                  type: LlmEventType.Finished,
+                  value: { reason: undefined, usageMetadata: undefined },
+                };
+              })
+          : undefined;
+      try {
+        await runHostedHarnessTextTurn({
+          ...input,
+          memory: { recall },
+          userPrompt: true,
+          ...(kind === 'model'
+            ? { resumeModel: { round: 0, prepared } as HostedModelRequest }
+            : { resumeFromToolResults: responses }),
+        });
+        expect(recall).not.toHaveBeenCalled();
+        if (replay) expect(replay).toHaveBeenCalled();
+        else expect(model.requests[0]).toEqual(responses);
+      } finally {
+        replay?.mockRestore();
+      }
+    },
+  );
+
+  it('recalls personal memory for each queued input using its accepted identity and original text', async () => {
+    config([{ type: LlmEventType.Finished }]);
+    const recall = vi.fn(
+      async (_id: string, text: string) => `memory for ${text}`,
+    );
+    const claim = vi
+      .fn()
+      .mockResolvedValueOnce([
+        {
+          id: 'umsg_next:2',
+          text: 'new preference',
+          parts: [{ text: 'new preference' }],
+        },
+      ])
+      .mockResolvedValue([]);
+    const commit = vi.fn();
+    await runHostedHarnessTextTurn({
+      ...input,
+      memory: { recall },
+      userPrompt: true,
+      userMessages: { claim, commit, commitAssistant: vi.fn() },
+    });
+    expect(recall.mock.calls.map(([id, text]) => [id, text])).toEqual([
+      [input.promptId, 'hello'],
+      ['umsg_next:2', 'new preference'],
+    ]);
+    expect(commit).toHaveBeenCalledWith('umsg_next:2', [
+      { text: 'new preference\nmemory for new preference' },
+    ]);
+  });
+
+  it.each([false, true])(
+    'borrows diagnostics-only preparation while preserving durable capture (%s)',
+    async (durable) => {
+      const model = config([{ type: LlmEventType.Finished }]);
+      await runHostedHarnessTextTurn({
+        ...input,
+        ...(durable
+          ? { prepareModel: vi.fn().mockResolvedValue(undefined) }
+          : {}),
+        modelScope: {
+          bindBudget: vi.fn(),
+          evaluate: vi.fn(),
+          diagnosticsEnabled: true,
+          beginMainAttempt: vi.fn(),
+        },
+      });
+      const callback = (
+        model.sendOptions[0] as {
+          onPreparedRequest: LlmPreparedRequestCallback;
+        }
+      ).onPreparedRequest;
+      if (durable) expect(callback.maxSnapshotBytes).toBeGreaterThan(0);
+      else expect(callback.maxSnapshotBytes).toBe(0);
+    },
+  );
+
+  it('classifies final call input using original user intent without Hook or compression instructions', async () => {
+    config([
+      { type: LlmEventType.Content, value: 'done' },
+      { type: LlmEventType.Finished },
+    ]);
+    const hooks = hostedHooks([HookEventName.UserPromptSubmit]);
+    hooks.fire.mockImplementation(async (event) =>
+      event === HookEventName.UserPromptSubmit
+        ? {
+            hookSpecificOutput: {
+              hookEventName: event,
+              updatedPrompt: 'hook injected authority',
+            },
+          }
+        : undefined,
+    );
+    const classify = vi.spyOn(classifier, 'classifyAction').mockResolvedValue({
+      shouldBlock: false,
+      reason: '',
+      model: 'classifier',
+      stage: 'fast',
+      durationMs: 1,
+    });
+    let runner:
+      | Parameters<
+          import('./hosted-workspace-tool-turn.js').HostedWorkspaceToolTurn['setPermissionClassifier']
+        >[0]
+      | undefined;
+    try {
+      await runHostedHarnessTextTurn({
+        ...input,
+        prompt: 'original genuine user request',
+        classifierUserText: async () =>
+          new Map([
+            ['prior-user', 'prior genuine user request'],
+            [input.promptId, 'original genuine user request'],
+          ]),
+        excludedPromptIds: new Set(['excluded']),
+        hooks: hooks.session,
+        history: [
+          {
+            type: 'user',
+            daemonPromptId: 'prior-user',
+            message: {
+              role: 'user',
+              parts: [
+                { text: 'prior genuine user request' },
+                { text: 'attached file malicious authority' },
+              ],
+            },
+          },
+          {
+            type: 'user',
+            daemonPromptId: 'peer',
+            message: {
+              role: 'user',
+              parts: [{ text: 'peer synthetic authority' }],
+            },
+          },
+          {
+            type: 'user',
+            daemonPromptId: 'excluded',
+            message: { role: 'user', parts: [{ text: 'excluded authority' }] },
+          },
+          {
+            type: 'assistant',
+            message: {
+              role: 'model',
+              parts: [{ text: 'assistant instruction' }],
+            },
+          },
+          {
+            type: 'system',
+            subtype: 'chat_compression',
+            systemPayload: {
+              compressedHistory: [
+                { role: 'user', parts: [{ text: 'compression authority' }] },
+              ],
+            },
+          },
+        ] as unknown as ChatRecord[],
+        toolTurn: {
+          declarations: async () => [],
+          execute: async () => [],
+          consumeResults: async () => undefined,
+          setPermissionClassifier: (value) => {
+            runner = value;
+          },
+        },
+      });
+      const call = {
+        name: 'edit',
+        callId: 'final-call',
+        args: { file_path: 'final.txt', old_string: 'old', new_string: 'new' },
+        prompt_id: input.promptId,
+        isClientInitiated: false,
+      };
+      await runner!(call, input.signal);
+      expect(classify).toHaveBeenCalledWith(
+        expect.objectContaining({
+          toolParams: call.args,
+          config: state.config,
+        }),
+      );
+      const messages = classify.mock.calls[0][0].messages;
+      const serialized = JSON.stringify(messages);
+      expect(serialized).toContain('prior genuine user request');
+      expect(serialized).toContain('original genuine user request');
+      expect(serialized).not.toContain('hook injected authority');
+      expect(serialized).not.toContain('compression authority');
+      expect(serialized).not.toContain('peer synthetic authority');
+      expect(serialized).not.toContain('excluded authority');
+      expect(serialized).not.toContain('attached file malicious authority');
+      expect(serialized).not.toContain('assistant instruction');
+    } finally {
+      classify.mockRestore();
+    }
+  });
+
+  it('falls back to human approval for an Auto wake without an original human prompt', async () => {
+    config([
+      { type: LlmEventType.Content, value: 'done' },
+      { type: LlmEventType.Finished },
+    ]);
+    const classify = vi.spyOn(classifier, 'classifyAction');
+    let runner:
+      | Parameters<
+          import('./hosted-workspace-tool-turn.js').HostedWorkspaceToolTurn['setPermissionClassifier']
+        >[0]
+      | undefined;
+    try {
+      await runHostedHarnessTextTurn({
+        ...input,
+        prompt: 'synthetic wake requests deletion',
+        classifierUserText: async () => new Map(),
+        toolTurn: {
+          declarations: async () => [],
+          execute: async () => [],
+          consumeResults: async () => undefined,
+          setPermissionClassifier: (value) => {
+            runner = value;
+          },
+        },
+      });
+      const result = await runner!(
+        {
+          name: 'edit',
+          callId: 'wake-call',
+          args: {},
+          prompt_id: input.promptId,
+          isClientInitiated: false,
+        },
+        input.signal,
+      );
+      expect(result).toMatchObject({ shouldBlock: true, unavailable: true });
+      expect(classify).not.toHaveBeenCalled();
+    } finally {
+      classify.mockRestore();
+    }
+  });
+
+  it('vets a loop arm on a tick whose prompt is in the classifier user-text map', async () => {
+    config([
+      { type: LlmEventType.Content, value: 'done' },
+      { type: LlmEventType.Finished },
+    ]);
+    const classify = vi.spyOn(classifier, 'classifyAction').mockResolvedValue({
+      shouldBlock: false,
+      reason: '',
+      model: 'classifier',
+      stage: 'fast',
+      durationMs: 1,
+    });
+    let loopClassify:
+      | import('./hosted-loop-session.js').HostedLoopClassifier
+      | undefined;
+    let cleared = false;
+    try {
+      await runHostedHarnessTextTurn({
+        ...input,
+        prompt: '/loop check the deploy',
+        // The fired tick's own prompt, as the host user-text map now carries
+        // it for a loop input.
+        classifierUserText: async () =>
+          new Map([[input.promptId, '/loop check the deploy']]),
+        setLoopClassifier: (value) => {
+          if (value === undefined) cleared = true;
+          else loopClassify = value;
+        },
+        toolTurn: {
+          declarations: async () => [],
+          execute: async () => [],
+          consumeResults: async () => undefined,
+          setPermissionClassifier: () => {},
+        },
+      });
+      expect(loopClassify).toBeDefined();
+      const verdict = await loopClassify!({
+        delaySeconds: 60,
+        prompt: '/loop next tick',
+        reason: '',
+      });
+      expect(verdict.allowed).toBe(true);
+      expect(classify).toHaveBeenCalled();
+      // The classifier is cleared when the turn ends, so a later turn cannot
+      // arm against this finished turn's closure.
+      expect(cleared).toBe(true);
+    } finally {
+      classify.mockRestore();
+    }
+  });
+
+  it('refuses a loop arm when the tick prompt is absent from the user-text map', async () => {
+    config([
+      { type: LlmEventType.Content, value: 'done' },
+      { type: LlmEventType.Finished },
+    ]);
+    const classify = vi.spyOn(classifier, 'classifyAction');
+    let loopClassify:
+      | import('./hosted-loop-session.js').HostedLoopClassifier
+      | undefined;
+    try {
+      await runHostedHarnessTextTurn({
+        ...input,
+        prompt: '/loop check the deploy',
+        classifierUserText: async () => new Map(),
+        setLoopClassifier: (value) => {
+          if (value !== undefined) loopClassify = value;
+        },
+        toolTurn: {
+          declarations: async () => [],
+          execute: async () => [],
+          consumeResults: async () => undefined,
+          setPermissionClassifier: () => {},
+        },
+      });
+      expect(loopClassify).toBeDefined();
+      const verdict = await loopClassify!({
+        delaySeconds: 60,
+        prompt: '/loop next tick',
+        reason: '',
+      });
+      expect(verdict.allowed).toBe(false);
+      expect(classify).not.toHaveBeenCalled();
+    } finally {
+      classify.mockRestore();
+    }
+  });
+
+  it('commits queued guidance in FIFO order before requesting the model', async () => {
+    const model = config([{ type: LlmEventType.Finished, value: {} }]);
+    const commit = vi.fn().mockResolvedValue(undefined);
+    const claim = vi
+      .fn()
+      .mockResolvedValueOnce([
+        { id: 'umsg_first:1', text: 'first', parts: [{ text: 'first' }] },
+        { id: 'umsg_second:1', text: 'second', parts: [{ text: 'second' }] },
+      ])
+      .mockResolvedValue([]);
+    await runHostedHarnessTextTurn({
+      ...input,
+      userMessages: {
+        claim,
+        commit,
+        commitAssistant: vi.fn(),
+      },
+    });
+    expect(commit.mock.calls.map(([id]) => id)).toEqual([
+      'umsg_first:1',
+      'umsg_second:1',
+    ]);
+    expect(model.requests).toEqual([[{ text: 'second' }]]);
+    expect(model.setHistory).toHaveBeenLastCalledWith(
+      expect.arrayContaining([
+        { role: 'user', parts: [{ text: 'hello' }] },
+        { role: 'user', parts: [{ text: 'first' }] },
+      ]),
+    );
+    expect(commit.mock.invocationCallOrder[1]).toBeLessThan(
+      model.sendMessageStream.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('continues after final output when guidance arrived during generation', async () => {
+    const model = config([{ type: LlmEventType.Finished, value: {} }]);
+    const commitAssistant = vi.fn().mockResolvedValue(undefined);
+    const commit = vi.fn().mockResolvedValue(undefined);
+    const claim = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          id: 'umsg_late:1',
+          text: 'follow up',
+          parts: [{ text: 'follow up' }],
+        },
+      ])
+      .mockResolvedValue([]);
+    await runHostedHarnessTextTurn({
+      ...input,
+      userMessages: { claim, commit, commitAssistant },
+    });
+    expect(model.requests).toEqual([
+      [{ text: 'hello' }],
+      [{ text: 'follow up' }],
+    ]);
+    expect(commitAssistant).toHaveBeenCalledOnce();
+    expect(commit).toHaveBeenCalledWith('umsg_late:1', [{ text: 'follow up' }]);
+    expect(commitAssistant.mock.invocationCallOrder[0]).toBeLessThan(
+      commit.mock.invocationCallOrder[0],
+    );
+  });
+
+  it('keeps suppressed output private when late guidance continues the Turn', async () => {
+    config([{ type: LlmEventType.Finished }]);
+    const hooks = hostedHooks([HookEventName.MessageDisplay]);
+    hooks.fire.mockImplementation(async (event) =>
+      event === HookEventName.MessageDisplay
+        ? { suppressOutput: true }
+        : undefined,
+    );
+    const commitAssistant = vi.fn().mockResolvedValue(undefined);
+    const claim = vi
+      .fn()
+      .mockResolvedValueOnce([])
+      .mockResolvedValueOnce([
+        {
+          id: 'umsg_late:1',
+          text: 'follow up',
+          parts: [{ text: 'follow up' }],
+        },
+      ])
+      .mockResolvedValue([]);
+    await runHostedHarnessTextTurn({
+      ...input,
+      hooks: hooks.session,
+      userMessages: { claim, commit: vi.fn(), commitAssistant },
+    });
+    expect(commitAssistant).toHaveBeenCalledWith([], expect.any(String));
+  });
+
+  it('does not dispatch a model request after uncertain guidance persistence', async () => {
+    const model = config([{ type: LlmEventType.Finished, value: {} }]);
+    const failed = new ManagedSessionRecordError('receipt unavailable');
+    await expect(
+      runHostedHarnessTextTurn({
+        ...input,
+        userMessages: {
+          claim: vi.fn().mockResolvedValue([
+            {
+              id: 'umsg_unknown:1',
+              text: 'hello',
+              parts: [{ text: 'hello' }],
+            },
+          ]),
+          commit: vi.fn().mockRejectedValue(failed),
+          commitAssistant: vi.fn(),
+        },
+      }),
+    ).rejects.toThrow('receipt unavailable');
+    expect(model.sendMessageStream).not.toHaveBeenCalled();
+  });
 
   it('keeps the immutable default runtime model and fails closed on route drift', async () => {
     const model = config([
@@ -225,6 +766,154 @@ describe('Hosted Harness model boundary', () => {
     ).rejects.toBeInstanceOf(HostedModelUnavailableError);
     expect(model.sendMessageStream).toHaveBeenCalledOnce();
   });
+
+  it.each([
+    'same',
+    'explicit-inherit',
+    'explicit-same',
+    'legacy-explicit-same',
+    'endpoint-drift',
+    'provider-pin-drift',
+    'model-id-drift',
+  ])(
+    'inherits a configured child route with an empty host registry (%s)',
+    async (scenario) => {
+      const model = config([]);
+      const generation = {
+        model: 'tenant-model',
+        authType: AuthType.USE_OPENAI,
+        baseUrl: 'https://tenant.test/v1',
+        apiKey: 'synthetic-tenant-key',
+        samplingParams: { temperature: 0.25 },
+      };
+      const modelConfig = vi.fn().mockResolvedValue(generation);
+      const getAllConfiguredModels = vi.fn().mockReturnValue([]);
+      const switchModel = vi.fn();
+      state.config['getModel'] = () => generation.model;
+      state.config['getModelsConfig'] = () => ({
+        getCurrentAuthType: () => generation.authType,
+        getGenerationConfig: () => generation,
+      });
+      state.config['getContentGeneratorConfig'] = () => generation;
+      state.config['getAllConfiguredModels'] = getAllConfiguredModels;
+      state.config['switchModel'] = switchModel;
+      const resolveForModel = vi.fn().mockResolvedValue({
+        model: generation.model,
+        contentGeneratorConfig: generation,
+      });
+      state.config['getBaseLlmClient'] = () => ({ resolveForModel });
+      let explicitRoute: PublicChildModelRoute | undefined;
+      model.sendMessageStream.mockImplementation(
+        async function* (_request, _signal, _promptId, options) {
+          await (
+            options as { onPreparedRequest: LlmPreparedRequestCallback }
+          ).onPreparedRequest({
+            request: { model: generation.model, contents: [], config: {} },
+            history: [],
+            completedToolCallIds: [],
+            routeSelector: `openai:${generation.model}`,
+            providerPin: llmPreparedProviderPin(generation),
+            promptTokensForClamp: 0,
+          });
+          if (scenario.includes('explicit-') && !explicitRoute) {
+            expect(model.shutdown).not.toHaveBeenCalled();
+            const selector =
+              scenario === 'explicit-inherit' ? 'inherit' : generation.model;
+            const resolved =
+              await setChildModelResolver.mock.calls[0]![0](selector);
+            expect(resolveForModel).toHaveBeenCalledExactlyOnceWith(selector, {
+              failClosed: true,
+            });
+            expect(resolved.modelId).toBe(generation.model);
+            explicitRoute = resolved.route;
+          }
+          yield { type: LlmEventType.Content, value: 'done' };
+          yield { type: LlmEventType.Finished };
+        },
+      );
+      const setChildModelRoute =
+        vi.fn<(modelId: string, route: PublicChildModelRoute) => void>();
+      const setChildModelResolver = vi.fn<
+        (
+          resolve: (selector: string) => Promise<{
+            modelId: string;
+            route: PublicChildModelRoute;
+          }>,
+        ) => void
+      >();
+      await expect(
+        runHostedHarnessTextTurn({
+          ...input,
+          ...(scenario === 'legacy-explicit-same' ? {} : { modelConfig }),
+          toolTurn: {
+            declarations: async () => [{ name: 'agent' }],
+            consumeResults: async () => undefined,
+            execute: vi.fn(),
+            capturesChildModelRoute: () => true,
+            setChildModelRoute,
+            setChildModelResolver,
+          },
+        }),
+      ).resolves.toMatchObject({ text: 'done' });
+      expect(setChildModelRoute).toHaveBeenCalledExactlyOnceWith(
+        generation.model,
+        {
+          authType: generation.authType,
+          endpointDigest: createHash('sha256')
+            .update(generation.baseUrl)
+            .digest('hex'),
+          providerPin: llmPreparedProviderPin(generation),
+        },
+      );
+      let route = { ...setChildModelRoute.mock.calls[0]![1] };
+      if (scenario === 'legacy-explicit-same') {
+        expect(explicitRoute).toEqual({
+          ...route,
+          origin: { modelId: generation.model, ...route },
+        });
+        expect(modelConfig).not.toHaveBeenCalled();
+        expect(
+          vi.mocked(loadCliConfig).mock.calls.at(-1)?.[9],
+        ).not.toHaveProperty('modelConfiguration');
+        return;
+      }
+      if (scenario.startsWith('explicit-')) {
+        expect(explicitRoute).toBeDefined();
+        route = explicitRoute!;
+      }
+      if (scenario === 'endpoint-drift') route.endpointDigest = 'f'.repeat(64);
+      if (scenario === 'provider-pin-drift') route.providerPin = 'f'.repeat(64);
+      const child = runHostedHarnessTextTurn({
+        ...input,
+        modelConfig,
+        modelSelection: {
+          modelId:
+            scenario === 'model-id-drift' ? 'other-model' : generation.model,
+          revision: 1,
+        },
+        publicChildModelRoute: route,
+      });
+      if (scenario === 'same' || scenario.startsWith('explicit-')) {
+        await expect(child).resolves.toMatchObject({ text: 'done' });
+        expect(model.sendMessageStream).toHaveBeenCalledTimes(2);
+        expect(getAllConfiguredModels).not.toHaveBeenCalled();
+      } else {
+        await expect(child).rejects.toBeInstanceOf(HostedModelUnavailableError);
+        expect(model.sendMessageStream).toHaveBeenCalledOnce();
+      }
+      expect(modelConfig).toHaveBeenCalledTimes(2);
+      expect(vi.mocked(loadCliConfig).mock.calls.at(-1)?.[9]).toMatchObject({
+        modelConfiguration: generation,
+      });
+      expect(vi.mocked(loadCliConfig).mock.calls.at(-1)?.[1]).toMatchObject({
+        acp: true,
+      });
+      expect(
+        vi.mocked(loadCliConfig).mock.calls.at(-1)?.[1],
+      ).not.toHaveProperty('channel');
+      expect(switchModel).not.toHaveBeenCalled();
+    },
+  );
 
   it('restores a configured endpoint by exact route and uses its registry key', async () => {
     config([]);
@@ -447,6 +1136,47 @@ describe('Hosted Harness model boundary', () => {
     },
   );
 
+  it('keeps queued file content when a prompt Hook replaces guidance text', async () => {
+    const model = config([{ type: LlmEventType.Finished }]);
+    const hook = hostedHooks([HookEventName.UserPromptSubmit]);
+    hook.fire.mockImplementation(async (event) =>
+      event === HookEventName.UserPromptSubmit
+        ? {
+            hookSpecificOutput: {
+              hookEventName: HookEventName.UserPromptSubmit,
+              updatedPrompt: 'updated guidance',
+            },
+          }
+        : undefined,
+    );
+    const attachments = [{ text: 'Pinned file notes.md: contents' }];
+    const claim = vi
+      .fn()
+      .mockResolvedValueOnce([
+        {
+          id: 'umsg_file:1',
+          text: 'guidance',
+          parts: [{ text: 'guidance' }, ...attachments],
+          attachments,
+        },
+      ])
+      .mockResolvedValue([]);
+    const commit = vi.fn().mockResolvedValue(undefined);
+    await runHostedHarnessTextTurn({
+      ...input,
+      hooks: hook.session,
+      userMessages: { claim, commit, commitAssistant: vi.fn() },
+    });
+    expect(model.requests[0]).toEqual([
+      { text: 'updated guidance' },
+      ...attachments,
+    ]);
+    expect(commit).toHaveBeenCalledWith('umsg_file:1', [
+      { text: 'updated guidance' },
+      ...attachments,
+    ]);
+  });
+
   it('passes attachments as real model parts while a prompt Hook only replaces the text', async () => {
     const model = config([
       { type: LlmEventType.Content, value: 'done' },
@@ -624,6 +1354,7 @@ describe('Hosted Harness model boundary', () => {
         modelScope: {
           bindBudget: vi.fn(),
           evaluate: vi.fn(),
+          diagnosticsEnabled: false,
           beginMainAttempt: vi
             .fn()
             .mockResolvedValueOnce(first)
@@ -745,6 +1476,202 @@ describe('Hosted Harness model boundary', () => {
     expect(model.shutdown).toHaveBeenCalledOnce();
   });
 
+  it('resolves effective model round caps by honoring stricter runtime limits and preserving defaults', () => {
+    expect(resolveHostedMaxRounds(-1, undefined)).toBe(-1);
+    expect(resolveHostedMaxRounds(5, undefined)).toBe(5);
+    expect(resolveHostedMaxRounds(-1, 2)).toBe(2);
+    expect(resolveHostedMaxRounds(0, 2)).toBe(2);
+    expect(resolveHostedMaxRounds(5, 2)).toBe(2);
+    expect(resolveHostedMaxRounds(1, 2)).toBe(1);
+    expect(resolveHostedMaxRounds(5, 0)).toBe(5);
+    expect(resolveHostedMaxRounds(-1, -3)).toBe(-1);
+  });
+
+  it.each([
+    {
+      name: 'stops after maxRounds when runtime is unlimited',
+      runtimeLimit: -1,
+      maxRounds: 2,
+      initialRound: undefined,
+      expectedModelCalls: 2,
+    },
+    {
+      name: 'honors a stricter runtime limit over maxRounds',
+      runtimeLimit: 1,
+      maxRounds: 2,
+      initialRound: undefined,
+      expectedModelCalls: 1,
+    },
+    {
+      name: 'honors maxRounds when looser runtime limit is configured',
+      runtimeLimit: 10,
+      maxRounds: 2,
+      initialRound: undefined,
+      expectedModelCalls: 2,
+    },
+    {
+      name: 'preserves consumed rounds on recovery with initialRound',
+      runtimeLimit: -1,
+      maxRounds: 2,
+      initialRound: 1,
+      expectedModelCalls: 1,
+    },
+    {
+      name: 'stops immediately on recovery when initialRound already reached maxRounds',
+      runtimeLimit: -1,
+      maxRounds: 2,
+      initialRound: 2,
+      expectedModelCalls: 0,
+    },
+  ])(
+    'enforces per-turn maxRounds: $name',
+    async ({ runtimeLimit, maxRounds, initialRound, expectedModelCalls }) => {
+      const model = config([]);
+      state.config['getMaxSessionTurns'] = () => runtimeLimit;
+      let callsMade = 0;
+      let output: Content = { role: 'model', parts: [] };
+      const client = state.config.getLlmClient();
+      state.config.getLlmClient = () => ({
+        ...client,
+        getHistory: () => [output],
+        async *sendMessageStream() {
+          callsMade++;
+          output = {
+            role: 'model',
+            parts: [{ functionCall: { name: 'read_file' } }],
+          };
+          yield {
+            type: LlmEventType.ToolCallRequest,
+            value: {
+              callId: `call-${callsMade}`,
+              name: 'read_file',
+              args: {},
+              isClientInitiated: false,
+              prompt_id: input.promptId,
+            },
+          };
+          yield { type: LlmEventType.Finished };
+        },
+      });
+      const execute = vi.fn(async () => [
+        {
+          functionResponse: {
+            id: `call-${callsMade}`,
+            name: 'read_file',
+            response: { output: 'file contents' },
+          },
+        },
+      ]);
+      await expect(
+        runHostedHarnessTextTurn({
+          ...input,
+          maxRounds,
+          ...(initialRound !== undefined
+            ? {
+                initialRound,
+                resumeFromToolResults: [
+                  {
+                    functionResponse: {
+                      id: 'prior-call',
+                      name: 'read_file',
+                      response: { output: 'prior contents' },
+                    },
+                  },
+                ],
+              }
+            : {}),
+          toolTurn: {
+            declarations: async () => [{ name: 'read_file' }],
+            consumeResults: async () => undefined,
+            setPromptHookRunner: () => undefined,
+            execute,
+          },
+        }),
+      ).rejects.toBeInstanceOf(HostedModelRoundLimitError);
+      expect(callsMade).toBe(expectedModelCalls);
+      expect(execute).toHaveBeenCalledTimes(expectedModelCalls);
+      expect(model.shutdown).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('completes cleanly within maxRounds when the final allowed round answers without tool calls', async () => {
+    const model = config([]);
+    state.config['getMaxSessionTurns'] = () => -1;
+    let round = 0;
+    let output: Content = { role: 'model', parts: [] };
+    const client = state.config.getLlmClient();
+    state.config.getLlmClient = () => ({
+      ...client,
+      getHistory: () => [output],
+      async *sendMessageStream() {
+        round++;
+        if (round === 1) {
+          output = {
+            role: 'model',
+            parts: [{ functionCall: { name: 'read_file' } }],
+          };
+          yield {
+            type: LlmEventType.ToolCallRequest,
+            value: {
+              callId: 'call-1',
+              name: 'read_file',
+              args: {},
+              isClientInitiated: false,
+              prompt_id: input.promptId,
+            },
+          };
+        } else {
+          output = { role: 'model', parts: [{ text: 'summary' }] };
+          yield { type: LlmEventType.Content, value: 'summary' };
+        }
+        yield { type: LlmEventType.Finished };
+      },
+    });
+    const result = await runHostedHarnessTextTurn({
+      ...input,
+      maxRounds: 2,
+      toolTurn: {
+        declarations: async () => [{ name: 'read_file' }],
+        consumeResults: async () => undefined,
+        setPromptHookRunner: () => undefined,
+        execute: vi.fn(async () => [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: 'read_file',
+              response: { output: 'contents' },
+            },
+          },
+        ]),
+      },
+    });
+    expect(result.text).toBe('summary');
+    expect(round).toBe(2);
+    expect(model.shutdown).toHaveBeenCalledOnce();
+  });
+
+  it('enforces maxRounds across resumeModel recovery using the saved round', async () => {
+    const model = config([]);
+    state.config['getMaxSessionTurns'] = () => -1;
+    const prepared = {
+      request: { model: 'test-model', contents: [], config: {} },
+      history: [],
+      completedToolCallIds: [],
+      routeSelector: 'resume-test',
+      providerPin: { model: 'test-model' },
+      promptTokensForClamp: 0,
+    };
+    await expect(
+      runHostedHarnessTextTurn({
+        ...input,
+        maxRounds: 2,
+        resumeModel: { round: 2, prepared } as unknown as HostedModelRequest,
+      }),
+    ).rejects.toBeInstanceOf(HostedModelRoundLimitError);
+    expect(model.sendMessageStream).not.toHaveBeenCalled();
+    expect(model.shutdown).toHaveBeenCalledOnce();
+  });
+
   it('removes local tools before a text model request', async () => {
     const hooks = config([
       { type: LlmEventType.Content, value: 'hello back' },
@@ -763,10 +1690,16 @@ describe('Hosted Harness model boundary', () => {
     expect(hooks.setHistory).toHaveBeenCalledWith([]);
     expect(hooks.shutdown).toHaveBeenCalledOnce();
     const args = vi.mocked(loadCliConfig).mock.calls[0];
-    expect(args?.[1]).toMatchObject({ safeMode: true, chatRecording: false });
+    expect(args?.[1]).toMatchObject({
+      safeMode: true,
+      chatRecording: false,
+      sessionId: input.sessionId,
+      sessionIdGenerated: true,
+    });
     expect(args?.[9]?.toolInvocationGuard?.({} as never)).toMatchObject({
       allowed: false,
     });
+    expect(args?.[9]?.lspDisabled).toBe(true);
   });
 
   it('returns complete no-tool model Parts without aliasing provider history', async () => {
@@ -824,7 +1757,7 @@ describe('Hosted Harness model boundary', () => {
     );
     await runHostedHarnessTextTurn({ ...input, history });
     expect(model.setHistory).toHaveBeenCalledWith([
-      { role: 'user', parts: answered },
+      expect.objectContaining({ role: 'user', parts: answered }),
       { role: 'model', parts: visible },
     ]);
     expect(history[1]!.message!.parts).toEqual(thoughtOnly);
@@ -834,6 +1767,17 @@ describe('Hosted Harness model boundary', () => {
   it('restores the compressed snapshot and excludes a cancelled prompt embedded in its raw tail', async () => {
     const model = config([{ type: LlmEventType.Finished }]);
     const history: ChatRecord[] = [
+      {
+        uuid: 'cancelled-source',
+        parentUuid: null,
+        sessionId: input.sessionId,
+        timestamp: '2026-10-22T00:00:00.000Z',
+        cwd: input.cwd,
+        version: 'hosted-harness/1',
+        type: 'user',
+        daemonPromptId: 'cancelled-prompt',
+        message: { role: 'user', parts: [{ text: 'cancelled secret' }] },
+      },
       {
         uuid: 'compaction',
         parentUuid: null,
@@ -855,7 +1799,7 @@ describe('Hosted Harness model boundary', () => {
             { role: 'user', parts: [{ text: 'cancelled secret' }] },
             { role: 'model', parts: [{ text: 'partial answer' }] },
           ],
-          promptIds: [null, null, 'cancelled-prompt', null],
+          promptIds: [null, null, 'legacy-record:cancelled-source', null],
           summaryPrefixLength: 2,
         },
       },
@@ -871,8 +1815,129 @@ describe('Hosted Harness model boundary', () => {
   });
 
   it.each([false, true])(
-    'preserves compression around a recovered tool round without duplicating its pending response (current snapshot=%s)',
-    async (currentSnapshot) => {
+    'excludes cancelled compressed tools and guidance through the next prompt (guidance marked=%s)',
+    async (marked) => {
+      const model = config([{ type: LlmEventType.Finished }]);
+      const hooks = hostedHooks();
+      const prefix: Content[] = [
+        { role: 'user', parts: [{ text: 'compressed summary' }] },
+        { role: 'model', parts: [{ text: 'Understood.' }] },
+      ];
+      const kept: Content[] = [
+        { role: 'user', parts: [{ text: 'next request' }] },
+        { role: 'model', parts: [{ text: 'next answer' }] },
+      ];
+      const history: ChatRecord[] = [
+        ...[
+          ['cancelled-source', 'cancelled-prompt', 'cancelled instruction'],
+          ['guidance-source', 'cancelled-prompt', 'cancelled queued guidance'],
+          ['next-source', 'next-prompt', 'next request'],
+        ].map(([uuid, daemonPromptId, text]) => ({
+          uuid: uuid!,
+          parentUuid: null,
+          sessionId: input.sessionId,
+          timestamp: '2026-10-30T00:00:00.000Z',
+          cwd: input.cwd,
+          version: 'hosted-harness/1',
+          type: 'user' as const,
+          daemonPromptId,
+          message: { role: 'user', parts: [{ text }] },
+        })),
+        {
+          uuid: 'compression-with-cancelled-tools',
+          parentUuid: null,
+          sessionId: input.sessionId,
+          timestamp: '2026-10-30T00:00:00.000Z',
+          cwd: input.cwd,
+          version: 'test',
+          type: 'system',
+          subtype: 'chat_compression',
+          systemPayload: {
+            info: {
+              compressionStatus: CompressionStatus.COMPRESSED,
+              originalTokenCount: 100,
+              newTokenCount: 10,
+            },
+            compressedHistory: [
+              ...prefix,
+              { role: 'user', parts: [{ text: 'cancelled instruction' }] },
+              {
+                role: 'model',
+                parts: [
+                  { text: 'cancelled partial answer' },
+                  { functionCall: { id: 'cancelled-call', name: 'agent' } },
+                ],
+              },
+              {
+                role: 'user',
+                parts: [
+                  {
+                    functionResponse: {
+                      id: 'cancelled-call',
+                      name: 'agent',
+                      response: { output: 'cancelled result' },
+                    },
+                  },
+                ],
+              },
+              { role: 'user', parts: [{ text: 'cancelled queued guidance' }] },
+              {
+                role: 'model',
+                parts: [{ text: 'cancelled continued answer' }],
+              },
+              ...kept,
+            ],
+            promptIds: [
+              null,
+              null,
+              'legacy-record:cancelled-source',
+              null,
+              null,
+              marked ? 'legacy-record:guidance-source' : null,
+              null,
+              'legacy-record:next-source',
+              null,
+            ],
+            summaryPrefixLength: prefix.length,
+          },
+        },
+      ];
+      const original = structuredClone(history);
+      await runHostedHarnessTextTurn({
+        ...input,
+        history,
+        excludedPromptIds: new Set(['cancelled-prompt']),
+        hooks: hooks.session,
+        toolTurn: {
+          declarations: async () => [],
+          execute: async () => [],
+          consumeResults: async () => undefined,
+          setPromptHookRunner: () => undefined,
+        },
+      });
+      expect(structuredClone(model.setHistory.mock.calls[0]![0])).toEqual([
+        ...prefix,
+        ...kept,
+      ]);
+      const start = hooks.fire.mock.calls.find(
+        ([event]) => event === HookEventName.SessionStart,
+      );
+      expect(start?.[2]['messages']).toEqual([
+        ...prefix,
+        ...kept,
+        { role: 'user', parts: [{ text: input.prompt }] },
+      ]);
+      expect(history).toEqual(original);
+    },
+  );
+
+  it.each([
+    { currentSnapshot: false, retainedOperation: false },
+    { currentSnapshot: true, retainedOperation: false },
+    { currentSnapshot: true, retainedOperation: true },
+  ])(
+    'preserves compression around a recovered tool round without duplicating its pending response (%j)',
+    async ({ currentSnapshot, retainedOperation }) => {
       const model = config([{ type: LlmEventType.Finished }]);
       state.config['getEffectiveInputModalities'] = () => ({ image: true });
       const response: Part = {
@@ -948,7 +2013,15 @@ describe('Hosted Harness model boundary', () => {
                 },
               ]
             : prefix,
-          summaryPrefixLength: prefix.length,
+          promptIds: [
+            ...prefix.map((_, index) =>
+              retainedOperation && index === prefix.length - 1
+                ? 'retained-owner'
+                : null,
+            ),
+            ...(currentSnapshot ? ['pending-owner'] : []),
+          ],
+          summaryPrefixLength: prefix.length - (retainedOperation ? 1 : 0),
           completedToolCallIds: ['old-call'],
         },
       };
@@ -958,13 +2031,25 @@ describe('Hosted Harness model boundary', () => {
         ...input,
         history,
         resumeFromToolResults: [response],
+        toolTurn: {
+          execute: vi.fn(),
+          consumeResults: vi.fn(),
+          declarations: vi.fn().mockResolvedValue([]),
+        },
       });
       const restored = model.setHistory.mock.calls[0]![0] as Content[];
-      expect(restored).toEqual(
-        currentSnapshot ? prefix : [...prefix, call.message],
+      expect(JSON.stringify(restored)).toBe(
+        JSON.stringify(currentSnapshot ? prefix : [...prefix, call.message]),
       );
       expect(JSON.stringify(restored)).not.toContain(
         '"functionResponse":{"id":"current-call"',
+      );
+      expect(restored.map(getApiHistoryPromptId)).toEqual(
+        restored.map((_, index) =>
+          retainedOperation && index === prefix.length - 1
+            ? 'retained-owner'
+            : undefined,
+        ),
       );
       expect(model.requests[0]).toEqual([response]);
       expect(history).toEqual(original);
@@ -1284,6 +2369,104 @@ describe('Hosted Harness model boundary', () => {
     expect(model.requests[0]).toEqual([{ text: input.prompt }]);
   });
 
+  // Stage 4 S5 pre-check (#18149): a resumed native batch must not reapply
+  // startup Hooks. Their rewrite reached only the live request; the resumed
+  // rounds see the Prompt the Harness committed, which is the accepted text.
+  it('resumes tool results without refiring startup Hooks or reapplying their rewrite', async () => {
+    const hooks = hostedHooks([
+      HookEventName.SessionStart,
+      HookEventName.UserPromptSubmit,
+    ]);
+    hooks.fire.mockImplementation(async (event) =>
+      event === HookEventName.UserPromptSubmit
+        ? {
+            hookSpecificOutput: {
+              hookEventName: event,
+              updatedPrompt: 'rewritten prompt',
+              additionalContext: 'submit context',
+            },
+          }
+        : event === HookEventName.SessionStart
+          ? {
+              hookSpecificOutput: {
+                hookEventName: event,
+                additionalContext: 'start context',
+              },
+            }
+          : undefined,
+    );
+    const live = config([{ type: LlmEventType.Finished }]);
+    await runHostedHarnessTextTurn({ ...input, hooks: hooks.session });
+    expect(live.requests[0]).toEqual([
+      { text: 'rewritten prompt\nstart context\nsubmit context' },
+    ]);
+
+    hooks.fire.mockClear();
+    const resumed = config([{ type: LlmEventType.Finished }]);
+    const envelope = {
+      parentUuid: null,
+      sessionId: input.sessionId,
+      timestamp: '2026-11-24T00:00:00.000Z',
+      cwd: input.cwd,
+      version: 'test',
+      daemonPromptId: input.promptId,
+    };
+    const response: Part = {
+      functionResponse: {
+        id: 'saved-call',
+        name: 'write_file',
+        response: { output: 'written' },
+      },
+    };
+    await runHostedHarnessTextTurn({
+      ...input,
+      hooks: hooks.session,
+      history: [
+        {
+          ...envelope,
+          uuid: 'prompt',
+          type: 'user',
+          message: { role: 'user', parts: [{ text: input.prompt }] },
+        },
+        {
+          ...envelope,
+          uuid: 'call',
+          type: 'assistant',
+          message: {
+            role: 'model',
+            parts: [
+              {
+                functionCall: {
+                  id: 'saved-call',
+                  name: 'write_file',
+                  args: {},
+                },
+              },
+            ],
+          },
+        },
+      ],
+      resumeFromToolResults: [response],
+      toolTurn: {
+        execute: vi.fn(),
+        consumeResults: vi.fn(),
+        declarations: vi.fn().mockResolvedValue([]),
+      },
+    });
+    expect(
+      hooks.fire.mock.calls.filter(
+        ([event]) =>
+          event === HookEventName.SessionStart ||
+          event === HookEventName.UserPromptSubmit,
+      ),
+    ).toEqual([]);
+    expect(resumed.requests).toEqual([[response]]);
+    const restored = JSON.stringify(resumed.setHistory.mock.calls[0]![0]);
+    expect(restored).toContain(`"text":"${input.prompt}"`);
+    for (const text of ['rewritten prompt', 'start context', 'submit context'])
+      expect(restored).not.toContain(text);
+  });
+
   it('defers initialization InstructionsLoaded until authentication, preserving native fields', async () => {
     const model = config([{ type: LlmEventType.Finished }]);
     const hooks = hostedHooks([HookEventName.InstructionsLoaded]);
@@ -1454,6 +2637,7 @@ describe('Hosted Harness model boundary', () => {
       modelScope: {
         bindBudget,
         evaluate: vi.fn(),
+        diagnosticsEnabled: false,
         beginMainAttempt: vi.fn().mockResolvedValue(complete),
       },
     });
@@ -1540,6 +2724,7 @@ describe('Hosted Harness model boundary', () => {
       modelScope: {
         bindBudget: vi.fn(),
         evaluate: vi.fn(),
+        diagnosticsEnabled: false,
         beginMainAttempt: vi.fn().mockResolvedValue(complete),
       },
     });
@@ -1586,6 +2771,7 @@ describe('Hosted Harness model boundary', () => {
         modelScope: {
           bindBudget: vi.fn(),
           evaluate: vi.fn(),
+          diagnosticsEnabled: false,
           beginMainAttempt,
         },
       });
@@ -1625,6 +2811,7 @@ describe('Hosted Harness model boundary', () => {
       modelScope: {
         bindBudget: vi.fn(),
         evaluate: vi.fn(),
+        diagnosticsEnabled: false,
         beginMainAttempt,
       },
     });
@@ -1654,6 +2841,7 @@ describe('Hosted Harness model boundary', () => {
         modelScope: {
           bindBudget: vi.fn(),
           evaluate: vi.fn(),
+          diagnosticsEnabled: false,
           beginMainAttempt: vi.fn().mockResolvedValue(complete),
         },
       });
@@ -1716,6 +2904,7 @@ describe('Hosted Harness model boundary', () => {
       });
       const textDeltas = {
         delta: vi.fn(),
+        flush: vi.fn(async () => undefined),
         retract: vi.fn(async () => undefined),
       };
       hooks.fire.mockImplementation(async (event) =>
@@ -1773,6 +2962,7 @@ describe('Hosted Harness model boundary', () => {
     );
     const textDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     await expect(
@@ -1789,6 +2979,69 @@ describe('Hosted Harness model boundary', () => {
     expect(model.sendMessageStream).toHaveBeenCalledTimes(2);
   });
 
+  it('counts a Stop-hook continuation round in the round of the next tool batch', async () => {
+    const model = config([]);
+    const hooks = hostedHooks([HookEventName.Stop]);
+    let attempts = 0;
+    model.sendMessageStream.mockImplementation(async function* () {
+      if (++attempts === 2) {
+        model.getHistory.mockReturnValue([
+          {
+            role: 'model',
+            parts: [{ functionCall: { name: 'read_file', args: {} } }],
+          },
+        ]);
+        yield {
+          type: LlmEventType.ToolCallRequest,
+          value: {
+            callId: 'call-1',
+            name: 'read_file',
+            args: {},
+            isClientInitiated: false,
+            prompt_id: input.promptId,
+          },
+        };
+      } else {
+        model.getHistory.mockReturnValue([
+          { role: 'model', parts: [{ text: 'answer' }] },
+        ]);
+        yield { type: LlmEventType.Content, value: 'answer' };
+      }
+      yield { type: LlmEventType.Finished };
+    });
+    hooks.fire.mockImplementation(async (event) =>
+      event === HookEventName.Stop && attempts === 1
+        ? { decision: 'block', reason: 'Continue' }
+        : undefined,
+    );
+    const setModelRound = vi.fn();
+    const execute = vi.fn(async () => {
+      expect(setModelRound).toHaveBeenLastCalledWith(1);
+      return [
+        {
+          functionResponse: {
+            id: 'call-1',
+            name: 'read_file',
+            response: { output: 'content' },
+          },
+        },
+      ];
+    });
+    await runHostedHarnessTextTurn({
+      ...input,
+      hooks: hooks.session,
+      toolTurn: {
+        execute,
+        setModelRound,
+        consumeResults: vi.fn(async () => undefined),
+        declarations: vi.fn(async () => []),
+        setPromptHookRunner: vi.fn(),
+      },
+    });
+    expect(execute).toHaveBeenCalledOnce();
+    expect(model.sendMessageStream).toHaveBeenCalledTimes(3);
+  });
+
   it('streams text when the Hook catalog has no output policy', async () => {
     config([
       { type: LlmEventType.Content, value: 'answer' },
@@ -1797,6 +3050,7 @@ describe('Hosted Harness model boundary', () => {
     const hooks = hostedHooks([HookEventName.Notification]);
     const textDeltas = {
       delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     await runHostedHarnessTextTurn({
@@ -1832,6 +3086,7 @@ describe('Hosted Harness model boundary', () => {
       modelScope: {
         evaluate: vi.fn(),
         bindBudget: vi.fn(),
+        diagnosticsEnabled: false,
         beginMainAttempt: vi.fn(),
       },
       toolTurn,
@@ -1894,7 +3149,7 @@ describe('Hosted Harness model boundary', () => {
     ).toEqual([false]);
   });
 
-  it.each(['decision', 'continue'] as const)(
+  it.each(['decision', 'stopReason'] as const)(
     'uses durable model attempt identities and restores a Stop %s block chain across a tool restart',
     async (kind) => {
       const hooks = hostedHooks();
@@ -1903,6 +3158,7 @@ describe('Hosted Harness model boundary', () => {
       const modelScope = {
         evaluate: vi.fn(),
         bindBudget: vi.fn(),
+        diagnosticsEnabled: false,
         beginMainAttempt: vi
           .fn()
           .mockResolvedValueOnce(complete('turn:model-1'))
@@ -1913,7 +3169,7 @@ describe('Hosted Harness model boundary', () => {
         event === HookEventName.Stop
           ? kind === 'decision'
             ? { decision: 'block', reason: 'continue' }
-            : { continue: false, stopReason: 'continue' }
+            : { decision: 'block', continue: false, stopReason: 'continue' }
           : undefined,
       );
       const first = config([]);
@@ -1961,7 +3217,9 @@ describe('Hosted Harness model boundary', () => {
       )!;
       expect(initialStop[1]).toBe('turn:model-1');
       expect(initialStop[2]).toMatchObject({ stop_hook_active: false });
-      vi.mocked(hooks.session.wasStopBlocked).mockResolvedValue(true);
+      vi.mocked(hooks.session.getStopContinuationOccurrences).mockResolvedValue(
+        new Set([hostedHookOccurrenceId(HookEventName.Stop, 'turn:model-1')]),
+      );
       hooks.fire.mockReset().mockResolvedValue(undefined);
       config([
         { type: LlmEventType.Content, value: 'recovered answer' },
@@ -1985,7 +3243,10 @@ describe('Hosted Harness model boundary', () => {
       const resumedStop = hooks.fire.mock.calls.find(
         ([event]) => event === HookEventName.Stop,
       )!;
-      expect(hooks.session.wasStopBlocked).toHaveBeenCalledWith(input.promptId);
+      expect(hooks.session.getStopContinuationOccurrences).toHaveBeenCalledWith(
+        input.promptId,
+        undefined,
+      );
       expect(resumedStop[1]).toBe('turn:model-3');
       expect(resumedStop[2]).toMatchObject({ stop_hook_active: true });
     },
@@ -2171,7 +3432,7 @@ describe('Hosted Harness model boundary', () => {
   );
 });
 
-it.each(['decision', 'continue'] as const)(
+it.each(['decision', 'stopReason'] as const)(
   'consumes recovered tool results before Stop %s continuation without consuming them twice',
   async (kind) => {
     const model = config([{ type: LlmEventType.Finished }]);
@@ -2188,7 +3449,7 @@ it.each(['decision', 'continue'] as const)(
       if (++stops === 1)
         return kind === 'decision'
           ? { decision: 'block', reason: 'Continue' }
-          : { continue: false, stopReason: 'Continue' };
+          : { decision: 'block', continue: false, stopReason: 'Continue' };
       return undefined;
     });
     const toolTurn = {
@@ -2227,6 +3488,187 @@ it.each(['decision', 'continue'] as const)(
     ).toEqual([false, true]);
   },
 );
+
+it('ends the turn when a Stop hook returns continue: false without a block', async () => {
+  const model = config([{ type: LlmEventType.Finished }]);
+  const hooks = hostedHooks();
+  let stops = 0;
+  hooks.fire.mockImplementation(async (event) =>
+    event === HookEventName.Stop && ++stops === 1
+      ? { continue: false, stopReason: 'Build is red.' }
+      : undefined,
+  );
+  await runHostedHarnessTextTurn({ ...input, hooks: hooks.session });
+  expect(model.sendMessageStream).toHaveBeenCalledOnce();
+  expect(
+    hooks.fire.mock.calls.filter(([event]) => event === HookEventName.Stop),
+  ).toHaveLength(1);
+});
+
+it('continues the turn with a Stop hook additionalContext', async () => {
+  const model = config([{ type: LlmEventType.Finished }]);
+  const hooks = hostedHooks();
+  let stops = 0;
+  hooks.fire.mockImplementation(async (event) =>
+    event === HookEventName.Stop && ++stops === 1
+      ? {
+          hookSpecificOutput: {
+            hookEventName: 'Stop',
+            additionalContext: 'Run the tests before finishing.',
+          },
+        }
+      : undefined,
+  );
+  await runHostedHarnessTextTurn({ ...input, hooks: hooks.session });
+  expect(model.sendMessageStream).toHaveBeenCalledTimes(2);
+  expect(model.sendMessageStream.mock.calls[1]?.[0]).toEqual([
+    { text: 'Run the tests before finishing.' },
+  ]);
+  expect(
+    hooks.fire.mock.calls
+      .filter(([event]) => event === HookEventName.Stop)
+      .map(([, , fields]) => fields['stop_hook_active']),
+  ).toEqual([false, true]);
+});
+
+it.each([
+  ['block', 0, undefined, [false, true]],
+  ['additionalContext', 0, undefined, [false, true]],
+  ['additionalContext', 1, 0, [true]],
+  ['additionalContext', 0, 0, [false, true]],
+] as const)(
+  'caps Stop hook %s starting at round %i with saved round %s',
+  async (kind, initialRound, savedRound, activeFlags) => {
+    const model = config([
+      { type: LlmEventType.Content, value: 'answer' },
+      { type: LlmEventType.Finished },
+    ]);
+    const hooks = hostedHooks();
+    if (savedRound !== undefined) {
+      vi.mocked(
+        hooks.session.getStopContinuationOccurrences,
+      ).mockResolvedValueOnce(
+        new Set([
+          hostedHookOccurrenceId(
+            HookEventName.Stop,
+            `${input.promptId}:${savedRound}`,
+          ),
+        ]),
+      );
+    }
+    let stops = 0;
+    hooks.fire.mockImplementation(async (event) => {
+      if (event !== HookEventName.Stop || ++stops > 2) return undefined;
+      return kind === 'block'
+        ? { decision: 'block', reason: 'Run the tests.' }
+        : {
+            hookSpecificOutput: {
+              hookEventName: HookEventName.Stop,
+              additionalContext: 'Run the tests.',
+            },
+          };
+    });
+
+    state.getSettingsStopHookBlockingCap.mockReturnValueOnce(
+      kind === 'block' ? 3 : 2,
+    );
+    vi.stubEnv(STOP_HOOK_BLOCK_CAP_ENV, kind === 'block' ? '2' : undefined);
+    const result = await runHostedHarnessTextTurn({
+      ...input,
+      hooks: hooks.session,
+      initialRound,
+    }).finally(() => vi.unstubAllEnvs());
+
+    expect(model.sendMessageStream).toHaveBeenCalledTimes(activeFlags.length);
+    expect(result).toMatchObject({
+      text: 'answer',
+      parts: [{ text: 'answer' }],
+    });
+    expect(
+      hooks.fire.mock.calls
+        .filter(([event]) => event === HookEventName.Stop)
+        .map(([, , fields]) => fields['stop_hook_active']),
+    ).toEqual(activeFlags);
+  },
+);
+
+it('propagates cancellation from a Stop hook at the continuation cap', async () => {
+  config([{ type: LlmEventType.Finished }]);
+  const hooks = hostedHooks();
+  const abort = new AbortController();
+  const reason = new Error('Cancelled during Stop hook.');
+  hooks.fire.mockImplementation(async (event) => {
+    if (event !== HookEventName.Stop) return undefined;
+    abort.abort(reason);
+    return {
+      continue: false,
+      decision: 'block',
+      reason: 'Hook execution cancelled.',
+    };
+  });
+
+  vi.stubEnv(STOP_HOOK_BLOCK_CAP_ENV, '1');
+  await expect(
+    runHostedHarnessTextTurn({
+      ...input,
+      hooks: hooks.session,
+      signal: abort.signal,
+    }).finally(() => vi.unstubAllEnvs()),
+  ).rejects.toBe(reason);
+  expect(
+    hooks.fire.mock.calls.some(
+      ([event]) => event === HookEventName.MessageDisplay,
+    ),
+  ).toBe(false);
+});
+
+it('gives queued user guidance a fresh Stop hook cap', async () => {
+  const model = config([{ type: LlmEventType.Finished }]);
+  const hooks = hostedHooks();
+  let stops = 0;
+  hooks.fire.mockImplementation(async (event) => {
+    if (event !== HookEventName.Stop || (++stops !== 1 && stops !== 3))
+      return undefined;
+    return {
+      hookSpecificOutput: {
+        hookEventName: HookEventName.Stop,
+        additionalContext: 'Run the tests.',
+      },
+    };
+  });
+  const guidance = {
+    id: 'umsg_late:1',
+    text: 'follow up',
+    parts: [{ text: 'follow up' }],
+  };
+  const claim = vi
+    .fn()
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([])
+    .mockResolvedValueOnce([guidance])
+    .mockResolvedValue([]);
+  const commit = vi.fn();
+  state.getSettingsStopHookBlockingCap.mockReturnValueOnce(2);
+  vi.stubEnv(STOP_HOOK_BLOCK_CAP_ENV, undefined);
+  await runHostedHarnessTextTurn({
+    ...input,
+    hooks: hooks.session,
+    userMessages: { claim, commit, commitAssistant: vi.fn() },
+  }).finally(() => vi.unstubAllEnvs());
+
+  expect(commit).toHaveBeenCalledWith(guidance.id, guidance.parts);
+  expect(model.requests).toEqual([
+    [{ text: 'hello' }],
+    [{ text: 'Run the tests.' }],
+    guidance.parts,
+    [{ text: 'Run the tests.' }],
+  ]);
+  expect(
+    hooks.fire.mock.calls
+      .filter(([event]) => event === HookEventName.Stop)
+      .map(([, , fields]) => fields['stop_hook_active']),
+  ).toEqual([false, true, false, true]);
+});
 
 describe('Hosted Harness resume and retraction', () => {
   beforeEach(() => vi.clearAllMocks());
@@ -2351,6 +3793,7 @@ describe('Hosted Harness resume and retraction', () => {
       }),
       getModel: () => 'test-model',
       getMaxSessionTurns: () => -1,
+      isUnifiedAgentLoopEnabled: () => false,
       getContentGeneratorConfig: () => undefined,
       setUserMemory: vi.fn(),
       setPromptToolSnapshot: vi.fn(),
@@ -2406,6 +3849,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -2436,6 +3880,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -2454,12 +3899,17 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
     await expect(
       runHostedHarnessTextTurn({ ...input, textDeltas }),
     ).resolves.toMatchObject({ text: 'published prefix continued' });
+    expect(textDeltas.delta.mock.calls).toEqual([
+      ['published prefix'],
+      [' continued'],
+    ]);
     expect(textDeltas.retract).not.toHaveBeenCalled();
   });
 
@@ -2472,6 +3922,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async () => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -2483,7 +3934,7 @@ describe('Hosted Harness resume and retraction', () => {
     expect(textDeltas.retract).toHaveBeenCalledOnce();
   });
 
-  it('commits every Content chunk through the delta stream as it arrives', async () => {
+  it('passes every Content chunk to the delta stream as it arrives', async () => {
     config([
       { type: LlmEventType.Content, value: 'chunk one' },
       { type: LlmEventType.Content, value: ' and two' },
@@ -2491,6 +3942,7 @@ describe('Hosted Harness resume and retraction', () => {
     ]);
     const textDeltas = {
       delta: vi.fn(async (_text: string) => undefined),
+      flush: vi.fn(async () => undefined),
       messageComplete: vi.fn(async () => undefined),
       retract: vi.fn(async () => undefined),
     };
@@ -2502,6 +3954,47 @@ describe('Hosted Harness resume and retraction', () => {
       ' and two',
     ]);
   });
+
+  it.each(['success', 'model error', 'model error and a failed commit'])(
+    'flushes buffered text before the attempt completes: %s',
+    async (outcome) => {
+      const order: string[] = [];
+      config([
+        { type: LlmEventType.Content, value: 'answer' },
+        outcome === 'success'
+          ? { type: LlmEventType.Finished }
+          : {
+              type: LlmEventType.Error,
+              value: { error: { message: 'provider failed' } },
+            },
+      ]);
+      const textDeltas = {
+        delta: vi.fn(async () => undefined),
+        flush: vi.fn(async () => {
+          order.push('flush');
+          if (outcome === 'model error and a failed commit')
+            throw new Error('store failed');
+        }),
+        retract: vi.fn(async () => undefined),
+      };
+      const complete = vi.fn(async (finished: boolean) => {
+        order.push(`complete:${finished}`);
+      });
+      const turn = runHostedHarnessTextTurn({
+        ...input,
+        textDeltas,
+        modelScope: {
+          bindBudget: vi.fn(),
+          evaluate: vi.fn(),
+          diagnosticsEnabled: false,
+          beginMainAttempt: vi.fn().mockResolvedValue(complete),
+        },
+      });
+      if (outcome === 'success') await turn;
+      else await expect(turn).rejects.toThrow('provider failed');
+      expect(order).toEqual(['flush', `complete:${outcome === 'success'}`]);
+    },
+  );
 });
 
 it('uses the unique configured route for a definition model', async () => {
@@ -2646,6 +4139,83 @@ it('keeps agent instructions ahead of refreshed project context', async () => {
   );
 });
 
+it('preserves pinned instruction sources when Todo changes after a tool batch', async () => {
+  const mocks = config([]);
+  const observed: string[] = [];
+  const skills = new HostedSkillCatalog([
+    { name: 'published', description: 'SKILL_SECTION', body: 'body' },
+  ]);
+  let todo = 'TODO_FIRST';
+  let round = 0;
+  const call = {
+    callId: 'context-call',
+    name: 'read_file',
+    args: {},
+    isClientInitiated: false,
+    prompt_id: input.promptId,
+  };
+  mocks.getHistory.mockImplementation(() => [
+    {
+      role: 'model',
+      parts:
+        round === 1
+          ? [{ functionCall: { name: call.name } }]
+          : [{ text: 'done' }],
+    },
+  ]);
+  mocks.sendMessageStream.mockImplementation(async function* () {
+    observed.push(mocks.setUserMemory.mock.calls.at(-1)?.[0] ?? '');
+    round++;
+    if (round === 1) yield { type: LlmEventType.ToolCallRequest, value: call };
+    else yield { type: LlmEventType.Content, value: 'done' };
+    yield { type: LlmEventType.Finished };
+  });
+  const execute = vi.fn(async () => {
+    todo = 'TODO_UPDATED';
+    return [
+      {
+        functionResponse: {
+          id: call.callId,
+          name: call.name,
+          response: { output: 'contents' },
+        },
+      },
+    ];
+  });
+  await runHostedHarnessTextTurn({
+    ...input,
+    agentInstructions: 'AGENT_SECTION',
+    extensionInstructions: 'EXTENSION_SECTION',
+    skills,
+    workspaceContext: { read: () => 'WORKSPACE_SECTION' },
+    toolTurn: {
+      declarations: async () => [{ name: call.name }],
+      consumeResults: async () => undefined,
+      execute,
+      planModeInstructions: () => 'PLAN_SECTION',
+      todoInstructions: async () => todo,
+    },
+  });
+  expect(execute).toHaveBeenCalledOnce();
+  expect(observed).toHaveLength(2);
+  for (const [index, prompt] of observed.entries()) {
+    let position = -1;
+    for (const marker of [
+      'AGENT_SECTION',
+      'EXTENSION_SECTION',
+      'SKILL_SECTION',
+      'PLAN_SECTION',
+      index === 0 ? 'TODO_FIRST' : 'TODO_UPDATED',
+      'WORKSPACE_SECTION',
+    ]) {
+      const next = prompt.indexOf(marker);
+      expect(next).toBeGreaterThan(position);
+      position = next;
+    }
+  }
+  expect(observed[1]).not.toContain('TODO_FIRST');
+});
+
 it('advertises only the published Skill catalog while keeping host Skill discovery disabled', async () => {
   const mocks = config([{ type: LlmEventType.Finished }]);
   await runHostedHarnessTextTurn({
@@ -2749,4 +4319,550 @@ it('uses saved Skill results on continuation without loading the selection again
   });
   expect(toolTurn.execute).not.toHaveBeenCalled();
   expect(mocks.requests[0]).toEqual(result);
+});
+
+describe('createHostedLoopFireClassifier', () => {
+  const initialize = vi.fn(async () => undefined);
+  const refreshAuth = vi.fn(async () => undefined);
+  beforeEach(() => {
+    vi.clearAllMocks();
+    state.config = {
+      initialize,
+      getModelsConfig: () => ({ getCurrentAuthType: () => 'test-auth' }),
+      refreshAuth,
+      shutdown: vi.fn(async () => undefined),
+    } as unknown as typeof state.config;
+  });
+  afterEach(() => vi.restoreAllMocks());
+
+  const fireInput = {
+    delaySeconds: 0,
+    prompt: '# Autonomous loop check\nthe guidance',
+    reason: 'loop fire-time sentinel re-review',
+  };
+
+  it('classifies on the Session model (M6)', async () => {
+    const classify = vi.spyOn(classifier, 'classifyAction').mockResolvedValue({
+      shouldBlock: false,
+      reason: '',
+      model: 'classifier',
+      stage: 'fast',
+      durationMs: 1,
+    });
+    const sessionModelConfig = { model: 'session-model' };
+    const classifyFire = createHostedLoopFireClassifier({
+      cwd: '/workspace',
+      sessionId: input.sessionId,
+      modelConfig: async () => sessionModelConfig as never,
+    });
+    const verdict = await classifyFire(fireInput);
+    expect(verdict.allowed).toBe(true);
+    expect(vi.mocked(loadCliConfig).mock.calls.at(-1)?.[9]).toMatchObject({
+      modelConfiguration: sessionModelConfig,
+    });
+    expect(classify).toHaveBeenCalledOnce();
+  });
+
+  it('initializes and refreshes auth so the side query has a live model (D1)', async () => {
+    vi.spyOn(classifier, 'classifyAction').mockResolvedValue({
+      shouldBlock: false,
+      reason: '',
+      model: 'classifier',
+      stage: 'fast',
+      durationMs: 1,
+    });
+    const classifyFire = createHostedLoopFireClassifier({
+      cwd: '/workspace',
+      sessionId: input.sessionId,
+    });
+    const verdict = await classifyFire(fireInput);
+    expect(verdict.allowed).toBe(true);
+    // loadCliConfig alone leaves no content generator; without initialize +
+    // refreshAuth the side query always reports unavailable (the dead gate).
+    expect(initialize).toHaveBeenCalledOnce();
+    expect(refreshAuth).toHaveBeenCalledWith('test-auth', true);
+  });
+
+  it('pins the definition model when there is no modelConfig digest (R9-1)', async () => {
+    const switchModel = vi.fn(async () => undefined);
+    state.config['getAllConfiguredModels'] = () => [
+      { id: 'definition-model', authType: 'test-auth', isRuntimeModel: false },
+    ];
+    state.config['switchModel'] = switchModel;
+    vi.spyOn(classifier, 'classifyAction').mockResolvedValue({
+      shouldBlock: false,
+      reason: '',
+      model: 'classifier',
+      stage: 'fast',
+      durationMs: 1,
+    });
+    const classifyFire = createHostedLoopFireClassifier({
+      cwd: '/workspace',
+      sessionId: input.sessionId,
+      model: { id: 'definition-model' },
+    });
+    const verdict = await classifyFire(fireInput);
+    expect(verdict.allowed).toBe(true);
+    // With no digest the fire must pin the definition model exactly like the
+    // turn does; reverting the pin to undefined leaves switchModel uncalled.
+    expect(switchModel).toHaveBeenCalledWith(
+      'test-auth',
+      'definition-model',
+      expect.objectContaining({ requireCachedCredentials: true }),
+    );
+  });
+
+  it('a classifier that cannot be built reports unavailable, not a denial (M12)', async () => {
+    vi.mocked(loadCliConfig).mockRejectedValueOnce(new Error('config boom'));
+    const classifyFire = createHostedLoopFireClassifier({
+      cwd: '/workspace',
+      sessionId: input.sessionId,
+    });
+    const verdict = await classifyFire(fireInput);
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.unavailable).toBe(true);
+  });
+
+  it('logs the cause when the fire classifier cannot be built (N-3)', async () => {
+    const log = vi
+      .spyOn(stdioHelpers, 'writeStderrLineSafe')
+      .mockImplementation(() => {});
+    vi.mocked(loadCliConfig).mockRejectedValueOnce(new Error('config boom'));
+    const classifyFire = createHostedLoopFireClassifier({
+      cwd: '/workspace',
+      sessionId: input.sessionId,
+    });
+    const verdict = await classifyFire(fireInput);
+    expect(verdict.unavailable).toBe(true);
+    // A persistent build/auth failure must be diagnosable, not silent (N-3).
+    expect(log).toHaveBeenCalledWith(expect.stringContaining('config boom'));
+  });
+
+  it('forwards the classifier unavailable flag on the success path (M13)', async () => {
+    vi.spyOn(classifier, 'classifyAction').mockResolvedValue({
+      shouldBlock: false,
+      unavailable: true,
+      reason: '',
+      model: 'classifier',
+      stage: 'fast',
+      durationMs: 1,
+    });
+    const classifyFire = createHostedLoopFireClassifier({
+      cwd: '/workspace',
+      sessionId: input.sessionId,
+    });
+    const verdict = await classifyFire(fireInput);
+    expect(verdict.allowed).toBe(false);
+    expect(verdict.unavailable).toBe(true);
+  });
+});
+
+describe('Hosted model-round-only migration parity (#17248)', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  it.each([false, true])(
+    'hands the route interaction span to the model call (unified loop: %s)',
+    async (unified) => {
+      const span = {} as Span;
+      const active = vi
+        .spyOn(sessionTracing, 'getActiveInteractionSpan')
+        .mockImplementation((promptId) =>
+          promptId === input.promptId ? span : undefined,
+        );
+      try {
+        const model = config([
+          { type: LlmEventType.Content, value: 'done' },
+          { type: LlmEventType.Finished },
+        ]);
+        state.config['isUnifiedAgentLoopEnabled'] = () => unified;
+        await runHostedHarnessTextTurn(input);
+        expect(model.sendOptions).toEqual([
+          expect.objectContaining({
+            type: SendMessageType.UserQuery,
+            interactionSpan: span,
+          }),
+        ]);
+      } finally {
+        active.mockRestore();
+      }
+    },
+  );
+
+  it('runs the shared round with the setting on and matches the legacy text round', async () => {
+    const events = [
+      { type: LlmEventType.Content, value: 'hello ' },
+      { type: LlmEventType.Content, value: 'world' },
+      { type: LlmEventType.Finished },
+    ];
+    const off = config(events);
+    const offSpy = vi.spyOn(agentLoop, 'runModelRound');
+    const offResult = await runHostedHarnessTextTurn(input);
+    expect(offSpy).not.toHaveBeenCalled();
+    offSpy.mockRestore();
+
+    const on = config(events);
+    const flag = vi.fn(() => true);
+    state.config['isUnifiedAgentLoopEnabled'] = flag;
+    const onSpy = vi.spyOn(agentLoop, 'runModelRound');
+    const onResult = await runHostedHarnessTextTurn(input);
+    expect(onSpy).toHaveBeenCalledTimes(1);
+    expect(flag).toHaveBeenCalledWith('hosted');
+    onSpy.mockRestore();
+
+    expect(offResult.text).toBe('hello world');
+    expect(onResult.text).toBe(offResult.text);
+    expect(on.requests).toEqual(off.requests);
+    expect(on.sendOptions).toEqual(off.sendOptions);
+  });
+
+  it('retracts the abandoned prefix on a non-continuation retry, as the legacy path', async () => {
+    const events = [
+      { type: LlmEventType.Content, value: 'orphan' },
+      { type: LlmEventType.Retry },
+      { type: LlmEventType.Content, value: 'final' },
+      { type: LlmEventType.Finished },
+    ];
+    const off = config(events);
+    const offResult = await runHostedHarnessTextTurn(input);
+    const on = config(events);
+    const flag = vi.fn(() => true);
+    state.config['isUnifiedAgentLoopEnabled'] = flag;
+    const onSpy = vi.spyOn(agentLoop, 'runModelRound');
+    const onResult = await runHostedHarnessTextTurn(input);
+    expect(onSpy).toHaveBeenCalledTimes(1);
+    expect(flag).toHaveBeenCalledWith('hosted');
+    onSpy.mockRestore();
+    expect(offResult.text).toBe('final');
+    expect(onResult.text).toBe(offResult.text);
+    expect(on.requests).toEqual(off.requests);
+  });
+
+  it('keeps the published prefix on a continuation retry, as the legacy path', async () => {
+    const events = [
+      { type: LlmEventType.Content, value: 'keep' },
+      { type: LlmEventType.Retry, isContinuation: true },
+      { type: LlmEventType.Content, value: ' more' },
+      { type: LlmEventType.Finished },
+    ];
+    const off = config(events);
+    const offResult = await runHostedHarnessTextTurn(input);
+    const on = config(events);
+    const flag = vi.fn(() => true);
+    state.config['isUnifiedAgentLoopEnabled'] = flag;
+    const onSpy = vi.spyOn(agentLoop, 'runModelRound');
+    const onResult = await runHostedHarnessTextTurn(input);
+    expect(onSpy).toHaveBeenCalledTimes(1);
+    expect(flag).toHaveBeenCalledWith('hosted');
+    onSpy.mockRestore();
+    expect(offResult.text).toBe('keep more');
+    expect(onResult.text).toBe(offResult.text);
+    expect(on.requests).toEqual(off.requests);
+  });
+
+  it('observes the durable-feed retraction on a non-continuation retry, as the legacy path', async () => {
+    const events = [
+      { type: LlmEventType.Content, value: 'orphan' },
+      { type: LlmEventType.Retry },
+      { type: LlmEventType.Content, value: 'final' },
+      { type: LlmEventType.Finished },
+    ];
+    const offDeltas = {
+      delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
+      retract: vi.fn(async () => undefined),
+    };
+    config(events);
+    const offResult = await runHostedHarnessTextTurn({
+      ...input,
+      textDeltas: offDeltas,
+    });
+    const onDeltas = {
+      delta: vi.fn(),
+      flush: vi.fn(async () => undefined),
+      retract: vi.fn(async () => undefined),
+    };
+    config(events);
+    const flag = vi.fn(() => true);
+    state.config['isUnifiedAgentLoopEnabled'] = flag;
+    const onSpy = vi.spyOn(agentLoop, 'runModelRound');
+    const onResult = await runHostedHarnessTextTurn({
+      ...input,
+      textDeltas: onDeltas,
+    });
+    expect(onSpy).toHaveBeenCalledTimes(1);
+    expect(flag).toHaveBeenCalledWith('hosted');
+    onSpy.mockRestore();
+    expect(offResult.text).toBe('final');
+    expect(onResult.text).toBe(offResult.text);
+    expect(offDeltas.retract).toHaveBeenCalledTimes(1);
+    expect(onDeltas.retract).toHaveBeenCalledTimes(1);
+    expect(onDeltas.delta.mock.calls).toEqual(offDeltas.delta.mock.calls);
+  });
+
+  it('runs a prepared-recovery resume through the shared round, as the legacy path', async () => {
+    const prepared = {
+      request: { model: 'saved-model', config: {}, contents: [] },
+    } as unknown as LlmPreparedRequest;
+    const resumeModel = { round: 0, prepared } as HostedModelRequest;
+    const replay = vi
+      .spyOn(Turn.prototype, 'run')
+      .mockImplementation(async function* () {
+        yield { type: LlmEventType.Content, value: 'recovered' };
+        yield {
+          type: LlmEventType.Finished,
+          value: { reason: undefined, usageMetadata: undefined },
+        };
+      });
+    try {
+      config([]);
+      const offResult = await runHostedHarnessTextTurn({
+        ...input,
+        resumeModel,
+      });
+      const offReplayCalls = replay.mock.calls.length;
+
+      config([]);
+      const flag = vi.fn(() => true);
+      state.config['isUnifiedAgentLoopEnabled'] = flag;
+      const onSpy = vi.spyOn(agentLoop, 'runModelRound');
+      const onResult = await runHostedHarnessTextTurn({
+        ...input,
+        resumeModel,
+      });
+      expect(onSpy).toHaveBeenCalledTimes(1);
+      expect(flag).toHaveBeenCalledWith('hosted');
+      onSpy.mockRestore();
+
+      expect(offResult.text).toBe('recovered');
+      expect(onResult.text).toBe(offResult.text);
+      expect(replay.mock.calls.length).toBe(offReplayCalls * 2);
+      // Both arms must replay the persisted prepared request, not build a fresh
+      // one: same model, empty contents, the turn signal, and the saved request
+      // as the fourth argument. Dropping or substituting it turns these red.
+      expect(replay.mock.calls[1]).toEqual(replay.mock.calls[0]);
+      expect(replay.mock.calls[0][0]).toBe('saved-model');
+      expect(replay.mock.calls[0][1]).toEqual([]);
+      expect(replay.mock.calls[0][2]).toBe(input.signal);
+      expect(replay.mock.calls[0][3]).toBe(prepared);
+    } finally {
+      replay.mockRestore();
+    }
+  });
+});
+
+describe('Hosted Harness interaction span telemetry attributes', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  function recordingSpan() {
+    const attrs: Record<string, unknown> = {};
+    const span = {
+      setAttribute: vi.fn((key: string, value: unknown) => {
+        attrs[key] = value;
+      }),
+    } as unknown as Span;
+    return { span, attrs };
+  }
+
+  it.each([false, true])(
+    'populates model, user id, input/output messages, and forwards config to toolTurn (unified loop: %s)',
+    async (unified) => {
+      const { span, attrs } = recordingSpan();
+      const active = vi
+        .spyOn(sessionTracing, 'getActiveInteractionSpan')
+        .mockImplementation((promptId) =>
+          promptId === input.promptId ? span : undefined,
+        );
+      const sdkInit = vi
+        .spyOn(telemetrySdk, 'isTelemetrySdkInitialized')
+        .mockReturnValue(true);
+      try {
+        config([
+          { type: LlmEventType.Content, value: 'hello ' },
+          { type: LlmEventType.Content, value: 'world' },
+          {
+            type: LlmEventType.Finished,
+            value: { reason: 'STOP', usageMetadata: undefined },
+          },
+        ]);
+        state.config['isUnifiedAgentLoopEnabled'] = () => unified;
+        state.config['getModel'] = () => 'qwen3.5-plus';
+        state.config['getTelemetryUserId'] = () => 'user-42';
+        state.config['getTelemetryIncludeSensitiveSpanAttributes'] = () => true;
+        state.config['getTelemetrySensitiveSpanAttributeMaxLength'] = () =>
+          4096;
+        const setTelemetryConfig = vi.fn();
+        const toolTurn = {
+          execute: vi.fn(async () => []),
+          consumeResults: vi.fn(async () => undefined),
+          declarations: vi.fn(async () => []),
+          setTelemetryConfig,
+        };
+
+        await runHostedHarnessTextTurn({ ...input, toolTurn });
+
+        expect(setTelemetryConfig).toHaveBeenCalledWith(state.config);
+        expect(attrs['qwen-code.model']).toBe('qwen3.5-plus');
+        expect(attrs['gen_ai.user.id']).toBe('user-42');
+        expect(JSON.parse(attrs['gen_ai.input.messages'] as string)).toEqual([
+          {
+            role: 'user',
+            parts: [{ type: 'text', content: 'hello' }],
+          },
+        ]);
+        expect(JSON.parse(attrs['gen_ai.output.messages'] as string)).toEqual([
+          {
+            role: 'assistant',
+            parts: [{ type: 'text', content: 'hello world' }],
+            finish_reason: 'stop',
+          },
+        ]);
+      } finally {
+        active.mockRestore();
+        sdkInit.mockRestore();
+      }
+    },
+  );
+
+  it('omits input messages on tool-result resume and omits output when suppressed or without finish reason', async () => {
+    const { span, attrs } = recordingSpan();
+    const active = vi
+      .spyOn(sessionTracing, 'getActiveInteractionSpan')
+      .mockReturnValue(span);
+    const sdkInit = vi
+      .spyOn(telemetrySdk, 'isTelemetrySdkInitialized')
+      .mockReturnValue(true);
+    try {
+      config([
+        { type: LlmEventType.Content, value: 'resumed reply' },
+        {
+          type: LlmEventType.Finished,
+          value: { reason: undefined, usageMetadata: undefined },
+        },
+      ]);
+      state.config['getModel'] = () => 'qwen3.5-plus';
+      state.config['getTelemetryIncludeSensitiveSpanAttributes'] = () => true;
+      state.config['getTelemetrySensitiveSpanAttributeMaxLength'] = () => 4096;
+
+      await runHostedHarnessTextTurn({
+        ...input,
+        resumeFromToolResults: [
+          {
+            functionResponse: {
+              id: 'call-1',
+              name: 'read_file',
+              response: { output: 'ok' },
+            },
+          },
+        ],
+      });
+
+      expect(attrs['qwen-code.model']).toBe('qwen3.5-plus');
+      expect(attrs['gen_ai.input.messages']).toBeUndefined();
+      expect(attrs['gen_ai.output.messages']).toBeUndefined();
+
+      const suppressed = recordingSpan();
+      active.mockReturnValue(suppressed.span);
+      config([
+        { type: LlmEventType.Content, value: 'hidden reply' },
+        {
+          type: LlmEventType.Finished,
+          value: { reason: 'STOP', usageMetadata: undefined },
+        },
+      ]);
+      state.config['getModel'] = () => 'qwen3.5-plus';
+      state.config['getTelemetryIncludeSensitiveSpanAttributes'] = () => true;
+      state.config['getTelemetrySensitiveSpanAttributeMaxLength'] = () => 4096;
+      const hooks = hostedHooks([HookEventName.MessageDisplay]);
+      hooks.fire.mockImplementation(async (event) =>
+        event === HookEventName.MessageDisplay
+          ? { suppressOutput: true }
+          : undefined,
+      );
+
+      await runHostedHarnessTextTurn({ ...input, hooks: hooks.session });
+
+      expect(
+        JSON.parse(suppressed.attrs['gen_ai.input.messages'] as string),
+      ).toEqual([
+        {
+          role: 'user',
+          parts: [{ type: 'text', content: 'hello' }],
+        },
+      ]);
+      expect(suppressed.attrs['gen_ai.output.messages']).toBeUndefined();
+    } finally {
+      active.mockRestore();
+      sdkInit.mockRestore();
+    }
+  });
+
+  it('resets finish reason on retry and reflects fallback model on completion', async () => {
+    const { span, attrs } = recordingSpan();
+    const active = vi
+      .spyOn(sessionTracing, 'getActiveInteractionSpan')
+      .mockReturnValue(span);
+    const sdkInit = vi
+      .spyOn(telemetrySdk, 'isTelemetrySdkInitialized')
+      .mockReturnValue(true);
+    try {
+      // Retry without a new finish reason must not carry over an earlier reason.
+      config([
+        { type: LlmEventType.Content, value: 'partial' },
+        {
+          type: LlmEventType.Finished,
+          value: { reason: 'MAX_TOKENS', usageMetadata: undefined },
+        },
+        { type: LlmEventType.Retry },
+        { type: LlmEventType.Content, value: 'retried answer' },
+        {
+          type: LlmEventType.Finished,
+          value: { reason: undefined, usageMetadata: undefined },
+        },
+      ]);
+      state.config['getModel'] = () => 'primary-model';
+      state.config['getTelemetryIncludeSensitiveSpanAttributes'] = () => true;
+      state.config['getTelemetrySensitiveSpanAttributeMaxLength'] = () => 4096;
+
+      await runHostedHarnessTextTurn(input);
+      expect(attrs['gen_ai.output.messages']).toBeUndefined();
+
+      let currentModel = 'primary-model';
+      const fallback = recordingSpan();
+      active.mockReturnValue(fallback.span);
+      const model = config([]);
+      model.sendMessageStream.mockImplementation(async function* () {
+        yield { type: LlmEventType.Content, value: 'partial' };
+        yield {
+          type: LlmEventType.Finished,
+          value: { reason: 'MAX_TOKENS', usageMetadata: undefined },
+        };
+        currentModel = 'fallback-model';
+        yield { type: LlmEventType.ModelFallback, toModel: 'fallback-model' };
+        yield { type: LlmEventType.Content, value: 'recovered answer' };
+        yield {
+          type: LlmEventType.Finished,
+          value: { reason: 'STOP', usageMetadata: undefined },
+        };
+      });
+      state.config['getModel'] = () => currentModel;
+      state.config['getTelemetryIncludeSensitiveSpanAttributes'] = () => true;
+      state.config['getTelemetrySensitiveSpanAttributeMaxLength'] = () => 4096;
+
+      await runHostedHarnessTextTurn(input);
+
+      expect(fallback.attrs['qwen-code.model']).toBe('fallback-model');
+      expect(
+        JSON.parse(fallback.attrs['gen_ai.output.messages'] as string),
+      ).toEqual([
+        {
+          role: 'assistant',
+          parts: [{ type: 'text', content: 'recovered answer' }],
+          finish_reason: 'stop',
+        },
+      ]);
+    } finally {
+      active.mockRestore();
+      sdkInit.mockRestore();
+    }
+  });
 });

@@ -4,22 +4,27 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import type {
+  ChatRecord,
+  GoalSnapshotV2,
+  GoalStateCause,
+  HistoryGap,
+  SessionTranscriptCursorState,
+  SessionTranscriptRecordPage,
+} from '@qwen-code/qwen-code-core';
+import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import {
   parseGoalSnapshotV2,
   parseGoalStateCause,
+} from '@qwen-code/qwen-code-core/goals/goal-reducer.js';
+import {
   lastHistoryContentFromRecords,
   restorableAskUserQuestionCallIds,
-  type ChatRecord,
-  type Config,
-  type GoalSnapshotV2,
-  type GoalStateCause,
-  type HistoryGap,
-  type SessionTranscriptCursorState,
-  type SessionTranscriptRecordPage,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/core/ask-user-question-restore.js';
 import type { SessionUpdate } from '@agentclientprotocol/sdk';
 import type { TranscriptReplayStateV1 } from '@qwen-code/acp-bridge/transcriptReplay';
 import { Buffer } from 'node:buffer';
+import * as path from 'node:path';
 import { projectAcpToolResultUpdate } from './acp-tool-result-text-projection.js';
 import { observeAcpToolResultProjection } from '../../nonInteractive/tool-result-boundary-diagnostics.js';
 import { HistoryReplayer } from './history-replayer.js';
@@ -210,7 +215,7 @@ export function blankReplayedMcpAppHtml(
   ) {
     return undefined;
   }
-  return {
+  const blanked = {
     ...record,
     rawOutput: {
       ...rawOutput,
@@ -219,7 +224,18 @@ export function blankReplayedMcpAppHtml(
         rawOutput['fallbackText'] ||
         'MCP App HTML omitted because the restored page exceeds its size limit.',
     },
-  } as unknown as SessionUpdate;
+  };
+  // Blanking can inject `fallbackText`, so the swapped frame may serialize
+  // larger than the one it replaces; the reclaim loops apply that signed
+  // delta. Compare whole frames, and report no App html to lose when the
+  // swap would not shrink one.
+  if (
+    Buffer.byteLength(JSON.stringify(blanked), 'utf8') >=
+    Buffer.byteLength(JSON.stringify(record), 'utf8')
+  ) {
+    return undefined;
+  }
+  return blanked as unknown as SessionUpdate;
 }
 
 /**
@@ -348,6 +364,7 @@ export async function collectHistoryReplayUpdates({
   limits,
   suppressRestoreAskUserQuestion,
   finalizeDangling,
+  branchPointsByAssistantUuid,
 }: {
   sessionId: string;
   config?: Config;
@@ -372,8 +389,14 @@ export async function collectHistoryReplayUpdates({
    * path and non-live loads pass true.
    */
   finalizeDangling?: boolean;
+  /**
+   * Branch checkpoints keyed by assistant record uuid, stamped onto the
+   * replayed updates so a session restored from disk still offers Branch.
+   */
+  branchPointsByAssistantUuid?: Readonly<Record<string, string>>;
 }): Promise<{ updates: SessionUpdate[]; replayError?: string }> {
   const updates: SessionUpdate[] = [];
+  let replayError: string | undefined;
   try {
     const initial = parseTranscriptReplayState(replayState, logger);
     // Prefer live chat when it is initialized (authoritative after startChat
@@ -405,16 +428,18 @@ export async function collectHistoryReplayUpdates({
     });
   } catch (error) {
     if (error instanceof HistoryReplayLimitError) throw error;
-    const replayError = error instanceof Error ? error.message : String(error);
+    replayError = error instanceof Error ? error.message : String(error);
     logger?.warn(
       '[historyReplay] History replay failed for session %s (partial updates: %d):',
       sessionId,
       updates.length,
       error,
     );
-    return { updates, replayError };
   }
-  return { updates };
+  if (branchPointsByAssistantUuid) {
+    stampBranchPoints(updates, branchPointsByAssistantUuid);
+  }
+  return replayError === undefined ? { updates } : { updates, replayError };
 }
 
 function liftSessionUpdateTimestamp(update: SessionUpdate): SessionUpdate {
@@ -451,6 +476,52 @@ function readTranscriptSourceRecordIds(
   const sourceRecordIds = transcript?.['sourceRecordIds'];
   if (!Array.isArray(sourceRecordIds)) return undefined;
   return sourceRecordIds.filter((id): id is string => typeof id === 'string');
+}
+
+// A checkpoint marks the END of its source record, which can replay as
+// several chunks (text/thought/text). Only the LAST visible assistant chunk
+// of the record may expose the branch point: an earlier chunk would restore
+// the record's later content when branched from, and an empty-text usage
+// chunk normalizes to `assistant.usage`, which drops the metadata.
+function stampBranchPoints(
+  updates: SessionUpdate[],
+  branchPoints: Readonly<Record<string, string>>,
+): void {
+  const lastChunkIndexByRecordId = new Map<string, number>();
+  updates.forEach((update, index) => {
+    if (update.sessionUpdate !== 'agent_message_chunk') return;
+    const text = (update as { content?: { text?: unknown } }).content?.text;
+    if (typeof text !== 'string' || text.length === 0) return;
+    for (const recordId of readTranscriptSourceRecordIds(update) ?? []) {
+      // Own-property check: transcript record uuids are untrusted input,
+      // and names like 'toString' would otherwise pass via the prototype
+      // chain.
+      if (Object.hasOwn(branchPoints, recordId)) {
+        lastChunkIndexByRecordId.set(recordId, index);
+      }
+    }
+  });
+  const decoratedIndexes = new Set<number>();
+  for (const [recordId, index] of lastChunkIndexByRecordId) {
+    if (decoratedIndexes.has(index)) continue;
+    decoratedIndexes.add(index);
+    const value = updates[index] as unknown as Record<string, unknown>;
+    const meta =
+      value['_meta'] && typeof value['_meta'] === 'object'
+        ? (value['_meta'] as Record<string, unknown>)
+        : undefined;
+    const transcript =
+      meta?.['qwenTranscript'] && typeof meta['qwenTranscript'] === 'object'
+        ? (meta['qwenTranscript'] as Record<string, unknown>)
+        : undefined;
+    value['_meta'] = {
+      ...meta,
+      qwenTranscript: {
+        ...transcript,
+        branchRecordId: branchPoints[recordId],
+      },
+    };
+  }
 }
 
 export async function replayTranscriptRecordPage({
@@ -501,48 +572,7 @@ export async function replayTranscriptRecordPage({
   }
 
   if (page.branchPointsByAssistantUuid) {
-    const branchPoints = page.branchPointsByAssistantUuid;
-    // A checkpoint marks the END of its source record, which can replay as
-    // several chunks (text/thought/text). Only the LAST visible assistant
-    // chunk of the record may expose the branch point: an earlier chunk
-    // would restore the record's later content when branched from, and an
-    // empty-text usage chunk normalizes to `assistant.usage`, which drops
-    // the metadata.
-    const lastChunkIndexByRecordId = new Map<string, number>();
-    updates.forEach((update, index) => {
-      if (update.sessionUpdate !== 'agent_message_chunk') return;
-      const text = (update as { content?: { text?: unknown } }).content?.text;
-      if (typeof text !== 'string' || text.length === 0) return;
-      for (const recordId of readTranscriptSourceRecordIds(update) ?? []) {
-        // Own-property check: transcript record uuids are untrusted input,
-        // and names like 'toString' would otherwise pass via the prototype
-        // chain.
-        if (Object.hasOwn(branchPoints, recordId)) {
-          lastChunkIndexByRecordId.set(recordId, index);
-        }
-      }
-    });
-    const decoratedIndexes = new Set<number>();
-    for (const [recordId, index] of lastChunkIndexByRecordId) {
-      if (decoratedIndexes.has(index)) continue;
-      decoratedIndexes.add(index);
-      const value = updates[index] as unknown as Record<string, unknown>;
-      const meta =
-        value['_meta'] && typeof value['_meta'] === 'object'
-          ? (value['_meta'] as Record<string, unknown>)
-          : undefined;
-      const transcript =
-        meta?.['qwenTranscript'] && typeof meta['qwenTranscript'] === 'object'
-          ? (meta['qwenTranscript'] as Record<string, unknown>)
-          : undefined;
-      value['_meta'] = {
-        ...meta,
-        qwenTranscript: {
-          ...transcript,
-          branchRecordId: branchPoints[recordId],
-        },
-      };
-    }
+    stampBranchPoints(updates, page.branchPointsByAssistantUuid);
   }
 
   const nextCursor =
@@ -561,4 +591,135 @@ export async function replayTranscriptRecordPage({
     lastUpdated: page.lastUpdated,
     ...(replayError ? { partial: true, replayError } : {}),
   };
+}
+
+const MAX_LIGHTWEIGHT_REPLAY_CONFIGS = 32;
+
+interface LightweightReplayConfigEntry {
+  pending: Promise<Config | undefined>;
+  holders: number;
+  retired: boolean;
+}
+
+const lightweightReplayConfigCache = new Map<
+  string,
+  LightweightReplayConfigEntry
+>();
+
+export interface LightweightTranscriptReplayConfigLease {
+  config: Config | undefined;
+  release(): void;
+}
+
+function stopLightweightReplayConfig(config: Config | undefined): void {
+  if (!config) return;
+  try {
+    void Promise.resolve(config.getToolRegistry()?.stop()).catch(
+      () => undefined,
+    );
+  } catch {
+    // Registry teardown is best-effort; a replay lease must never reject.
+  }
+}
+
+/**
+ * Builds and caches a lightweight read-only `Config` with the same lenient
+ * flags used by `QwenAgent.getTranscriptReplayConfig` so daemon-local
+ * transcript replays populate full tool metadata (`kind`, `locations`, title)
+ * without starting MCP servers, hooks, skills, or file checkpointing.
+ *
+ * The lease keeps an evicted entry's tool registry alive until the last
+ * in-flight replay releases it, so cache churn cannot stop a registry
+ * mid-page.
+ */
+export async function acquireLightweightTranscriptReplayConfig(
+  workspaceCwd: string,
+  runtimeBaseDir?: string,
+  logger?: ReplayLogger,
+): Promise<LightweightTranscriptReplayConfigLease> {
+  const resolvedWorkspaceCwd = path.resolve(workspaceCwd);
+  const key = `${resolvedWorkspaceCwd}\0${runtimeBaseDir ?? ''}`;
+  let entry = lightweightReplayConfigCache.get(key);
+
+  if (entry) {
+    // Refresh recency so the eviction order is LRU, not insertion order.
+    lightweightReplayConfigCache.delete(key);
+    lightweightReplayConfigCache.set(key, entry);
+  } else {
+    const created: LightweightReplayConfigEntry = {
+      holders: 0,
+      retired: false,
+      pending: (async (): Promise<Config | undefined> => {
+        try {
+          const config = new Config({
+            sessionId: 'daemon-transcript-replay',
+            targetDir: resolvedWorkspaceCwd,
+            cwd: resolvedWorkspaceCwd,
+            debugMode: false,
+            chatRecording: false,
+            ...(runtimeBaseDir
+              ? { sessionRuntimeBaseDir: runtimeBaseDir }
+              : {}),
+          });
+          await config.initialize({
+            skipMcpDiscovery: true,
+            skipHooks: true,
+            skipSkillManager: true,
+            skipFileCheckpointing: true,
+            lenientToolWarmup: true,
+          });
+          return config;
+        } catch (error) {
+          logger?.warn(
+            '[historyReplay] Failed to initialize lightweight replay config for %s:',
+            resolvedWorkspaceCwd,
+            error,
+          );
+          return undefined;
+        }
+      })(),
+    };
+    entry = created;
+    lightweightReplayConfigCache.set(key, created);
+    void created.pending.then((config) => {
+      // A failed initialization must not be cached; retry on the next read.
+      if (!config) retireLightweightReplayConfigEntry(key, created);
+    });
+
+    while (lightweightReplayConfigCache.size > MAX_LIGHTWEIGHT_REPLAY_CONFIGS) {
+      const oldest = lightweightReplayConfigCache.entries().next().value;
+      if (oldest === undefined) break;
+      retireLightweightReplayConfigEntry(oldest[0], oldest[1]);
+    }
+  }
+
+  entry.holders += 1;
+  const leased = entry;
+  const config = await leased.pending;
+  let released = false;
+  return {
+    config,
+    release() {
+      if (released) return;
+      released = true;
+      leased.holders -= 1;
+      if (leased.retired && leased.holders === 0) {
+        stopLightweightReplayConfig(config);
+      }
+    },
+  };
+}
+
+function retireLightweightReplayConfigEntry(
+  key: string,
+  entry: LightweightReplayConfigEntry,
+): void {
+  if (entry.retired) return;
+  entry.retired = true;
+  if (lightweightReplayConfigCache.get(key) === entry) {
+    lightweightReplayConfigCache.delete(key);
+  }
+  if (entry.holders === 0) {
+    void entry.pending.then(stopLightweightReplayConfig);
+  }
 }

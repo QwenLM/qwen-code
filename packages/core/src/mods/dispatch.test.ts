@@ -5,6 +5,7 @@
  */
 
 import { afterEach, describe, expect, it } from 'vitest';
+import { jsonDepth, validateInput, validateResult } from './dispatch.js';
 import { ModRuntime } from './runtime.js';
 import type { ModLog } from './types.js';
 
@@ -71,6 +72,71 @@ describe('Mod middleware through real isolated realms', () => {
     expect(runtime.getCommands('id1')).toEqual([]);
     expect(await runtime.runCommand('hello', '', signal())).toBe('1:');
     expect(logs.some((log) => /already registered/.test(log.text))).toBe(true);
+  });
+
+  it('takes the command fields of Claude Code 2.1.332 and keeps the ones it runs', async () => {
+    const runtime = await group(`export function register(on) {
+      on('session.start', async ($, e, next) => {
+        await $.command.register({
+          name: 'hello', description: 'Hello', aliases: ['hi', 'Hey'],
+          immediate: true, isHidden: true, isTerminalOnly: true, isWorkspaceFree: true,
+        });
+        return next(e);
+      });
+      on('command.run', {command:'hello'}, ($, e) => ({text: e.command, isTextDisplayOnly: true}));
+    }`);
+    expect(runtime.getCommands('id0')).toEqual([
+      {
+        name: 'hello',
+        description: 'Hello',
+        aliases: ['hi', 'Hey'],
+        isTerminalOnly: true,
+      },
+    ]);
+    expect(await runtime.runCommand('hello', '', signal())).toBe('hello');
+  });
+
+  it.each([
+    ['an unknown field', `{name:'x',description:'X',color:'red'}`],
+    ['a flag that is not true', `{name:'x',description:'X',isHidden:false}`],
+    ['an alias with a space', `{name:'x',description:'X',aliases:['a b']}`],
+    [
+      'more than eight aliases',
+      `{name:'x',description:'X',aliases:['a','b','c','d','e','f','g','h','i']}`,
+    ],
+  ])('refuses a command specification with %s', async (_, spec) => {
+    const runtime = await group(`export function register(on) {
+      on('session.start', async ($, e, next) => {
+        try { await $.command.register(${spec}); } catch (error) { $.ui.log(error.message); }
+        return next(e);
+      });
+    }`);
+    expect(runtime.getCommands('id0')).toEqual([]);
+    expect(logs.map((log) => log.text)).toEqual([
+      'Error: Invalid Mod command specification.',
+    ]);
+  });
+
+  it('refuses an alias another Mod command holds, in any case', async () => {
+    const register = (spec: string) => `export function register(on) {
+      on('session.start', async ($, e, next) => {
+        try { await $.command.register(${spec}); } catch (error) { $.ui.log(error.message); }
+        return next(e);
+      });
+    }`;
+    const runtime = await group(
+      register(`{name:'hello',description:'Hello',aliases:['hi']}`),
+      register(`{name:'other',description:'Other',aliases:['HELLO']}`),
+      register(`{name:'HI',description:'Upper'}`),
+      register(`{name:'third',description:'Third',aliases:['third-x']}`),
+    );
+    expect(runtime.getCommands('id1')).toEqual([]);
+    expect(runtime.getCommands('id2')).toEqual([]);
+    expect(runtime.getCommands('id3')).toHaveLength(1);
+    expect(logs.map((log) => log.text)).toEqual([
+      'Error: Mod command name already registered: HELLO',
+      'Error: Mod command name already registered: HI',
+    ]);
   });
 
   it('registers and logs at the group and command capacity', async () => {
@@ -647,4 +713,133 @@ describe('Mod middleware through real isolated realms', () => {
     },
     20_000,
   );
+});
+
+describe('Mod API event shapes', () => {
+  const usage = { startedAt: 1, context: { window: 0 }, rateLimits: [] };
+  it.each([
+    ['clock.now', 0, true],
+    ['clock.now', -1, false],
+    ['clock.sleep', undefined, true],
+    ['clock.sleep', 0, false],
+    ['session.id', 'abc', true],
+    ['session.model', 1, false],
+    ['session.turns', 3, true],
+    ['session.turns', 1.5, false],
+    ['session.surfaces', ['terminal', 'vscode'], true],
+    ['session.surfaces', ['web'], false],
+    ['session.surface', null, true],
+    ['session.surface', 'web', false],
+    ['session.usage', usage, true],
+    [
+      'session.usage',
+      {
+        startedAt: 1,
+        context: { tokens: 5, window: 10, percent: 50, breakdown: {} },
+        rateLimits: [{ kind: 'five_hour', percentUsed: 12.5, resetsAt: 'x' }],
+        cost: { usd: 0.5 },
+      },
+      true,
+    ],
+    [
+      'session.usage',
+      { ...usage, context: { window: 10, percent: 100 } },
+      true,
+    ],
+    [
+      'session.usage',
+      { ...usage, context: { window: 10, percent: 33.5 } },
+      false,
+    ],
+    [
+      'session.usage',
+      { ...usage, context: { window: 10, percent: 101 } },
+      false,
+    ],
+    ['session.usage', { ...usage, extra: 1 }, false],
+    ['session.usage', { ...usage, context: {} }, false],
+    ['session.usage', { ...usage, rateLimits: [{ kind: 'x' }] }, false],
+    ['session.usage', { ...usage, cost: { usd: -1 } }, false],
+    ['turn.abort', undefined, true],
+    ['turn.abort', true, false],
+  ] as const)('checks a %s answer of %j', (event, value, valid) => {
+    const check = () => validateResult(event, { value });
+    if (valid) expect(check).not.toThrow();
+    else expect(check).toThrow('Unsupported ' + event + ' result fields.');
+  });
+
+  it.each([
+    ['clock.sleep', { ms: 0 }, true],
+    ['clock.sleep', { ms: -1 }, false],
+    ['clock.sleep', { ms: Infinity }, false],
+    ['clock.sleep', { ms: 1, signal: {} }, false],
+    ['session.usage', {}, true],
+    ['session.usage', { breakdown: 'full', columns: 80 }, true],
+    ['session.usage', { columns: 0 }, false],
+    ['session.usage', { mode: 'full' }, false],
+    ['session.id', {}, true],
+    ['session.id', { force: true }, false],
+    ['turn.abort', { turnId: 'turn-1' }, true],
+    ['turn.abort', {}, false],
+    ['turn.abort', { turnId: 1 }, false],
+    ['turn.abort', { turnId: 'turn-1', reason: 'x' }, false],
+  ] as const)('checks %s arguments %j', (event, value, valid) => {
+    const check = () => validateInput(event, value, {});
+    if (valid) expect(check).not.toThrow();
+    else expect(check).toThrow();
+  });
+
+  const turnUsage = {
+    input_tokens: 1,
+    output_tokens: 2,
+    cache_read_input_tokens: 3,
+    cache_creation_input_tokens: 0,
+    model: 'qwen-max',
+  };
+  it.each([
+    ['turn.start', { turnId: 'turn-1' }, true],
+    ['turn.start', { turnId: 'turn-1', text: 'x' }, false],
+    ['turn.start', {}, false],
+    ['turn.complete', { text: '' }, true],
+    ['turn.complete', { text: 'TL;DR', usage: turnUsage }, true],
+    ['turn.complete', { text: 'x', extra: 1 }, false],
+    ['turn.complete', { usage: turnUsage }, false],
+    ['turn.complete', { text: 'x', usage: { ...turnUsage, model: 1 } }, false],
+    [
+      'turn.complete',
+      { text: 'x', usage: { ...turnUsage, output_tokens: 1.5 } },
+      false,
+    ],
+    [
+      'turn.complete',
+      { text: 'x', usage: { ...turnUsage, cache_read_input_tokens: -1 } },
+      false,
+    ],
+  ] as const)('checks a %s result of %j', (event, value, valid) => {
+    const check = () => validateResult(event, value);
+    if (valid) expect(check).not.toThrow();
+    else expect(check).toThrow('Unsupported ' + event + ' result fields.');
+  });
+
+  it('pins the turn events against a rewritten input', () => {
+    const start = { text: 'Fix it', turnId: 'turn-1' };
+    expect(() =>
+      validateInput('turn.start', { ...start }, start),
+    ).not.toThrow();
+    expect(() =>
+      validateInput('turn.start', { ...start, text: 'other' }, start),
+    ).toThrow('Mod hook changed pinned event fields.');
+  });
+});
+
+describe('Mod value depth', () => {
+  it.each([
+    ['1', 0],
+    ['"[{"', 0],
+    ['{"a":"\\"[{"}', 1],
+    ['[[1],[[2]]]', 3],
+    ['{"a":{"b":[{}]}}', 4],
+  ])('counts the nesting of %s without parsing it', (json, depth) => {
+    expect(jsonDepth(json)).toBe(depth);
+  });
 });

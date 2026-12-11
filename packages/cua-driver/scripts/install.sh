@@ -16,8 +16,8 @@
 #   --backend=swift      retired Swift backend (no-op; accepted for compat)
 #
 # Env overrides:
-#   CUA_DRIVER_RS_VERSION=0.26.0   pin a specific Rust release tag
-#   CUA_DRIVER_VERSION=0.26.0      legacy alias for CUA_DRIVER_RS_VERSION
+#   CUA_DRIVER_RS_VERSION=0.27.0   pin a specific Rust release tag
+#   CUA_DRIVER_VERSION=0.27.0      legacy alias for CUA_DRIVER_RS_VERSION
 #   CUA_DRIVER_RS_INSTALL_DIR=PATH same as --bin-dir
 #   CUA_DRIVER_BIN_DIR=PATH        legacy alias for --bin-dir
 #   CUA_DRIVER_NO_MODIFY_PATH=1    same as --no-modify-path
@@ -28,7 +28,6 @@
 set -euo pipefail
 
 BIN_DIR="${CUA_DRIVER_BIN_DIR:-$HOME/.local/bin}"
-NO_MODIFY_PATH="${CUA_DRIVER_NO_MODIFY_PATH:-0}"
 
 # Rust implementation delegation target. The Rust install logic is a private
 # helper script colocated with this one — _install-rust.sh — so that
@@ -71,7 +70,7 @@ while [[ $# -gt 0 ]]; do
             fi
             BIN_DIR="$2"; FORWARDED_ARGS+=("$1" "$2"); shift 2 ;;
         --bin-dir=*)         BIN_DIR="${1#*=}"; FORWARDED_ARGS+=("$1"); shift ;;
-        --no-modify-path)    NO_MODIFY_PATH=1; FORWARDED_ARGS+=("$1"); shift ;;
+        --no-modify-path)    FORWARDED_ARGS+=("$1"); shift ;;
         --)                  PASSTHROUGH=1; shift ;;  # forward the rest verbatim
         *)                   FORWARDED_ARGS+=("$1"); shift ;;
     esac

@@ -342,6 +342,81 @@ export async function readWorkflowSnapshot(
   }
 }
 
+export interface WorkflowSnapshotListing {
+  snapshots: WorkflowSnapshot[];
+  /** Files whose stat or read failed; a later poll can still succeed. */
+  readErrors: number;
+  /** Permanent skips: a non-file entry, bad JSON, or a schema mismatch. */
+  invalid: number;
+}
+
+/**
+ * Load all persisted snapshots from a workflow runs directory, newest-first
+ * by `startTime`. Reports transient read errors separately from permanent
+ * skips so callers can decide whether caching a short listing is safe.
+ */
+export async function listWorkflowSnapshotsInDirDetailed(
+  dir: string,
+): Promise<WorkflowSnapshotListing> {
+  let files: string[];
+  try {
+    files = (await fs.readdir(dir)).filter((f) => f.endsWith('.json'));
+  } catch (e) {
+    // A failed directory read must never look like an empty directory: the
+    // caller caches listings with no read errors, so reporting zero here
+    // would pin every workflow out of the task list until a rewrite. Warn on
+    // real I/O failures, but keep the genuinely-absent dir silent (the
+    // signature stage already maps ENOENT/ENOTDIR to 'missing').
+    const code = (e as NodeJS.ErrnoException).code;
+    if (code !== 'ENOENT' && code !== 'ENOTDIR') {
+      debugLogger.warn(`skipping unreadable workflow dir ${dir}: ${e}`);
+    }
+    return { snapshots: [], readErrors: 1, invalid: 0 };
+  }
+  const snapshots: WorkflowSnapshot[] = [];
+  let readErrors = 0;
+  let invalid = 0;
+  for (const file of files) {
+    let raw: string;
+    try {
+      const filePath = path.join(dir, file);
+      const stat = await fs.lstat(filePath);
+      if (!stat.isFile()) {
+        invalid += 1;
+        debugLogger.warn(`skipping non-file snapshot ${file}`);
+        continue;
+      }
+      // A dangling symlink and a concurrently removed file both give ENOENT.
+      // Classify the entry itself before reading, not the resulting errno.
+      raw = await fs.readFile(filePath, 'utf8');
+    } catch (e) {
+      readErrors += 1;
+      debugLogger.warn(`skipping unreadable snapshot ${file}: ${e}`);
+      continue;
+    }
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      if (!isWorkflowSnapshot(parsed)) {
+        invalid += 1;
+        debugLogger.warn(`skipping invalid workflow snapshot ${file}`);
+        continue;
+      }
+      snapshots.push(parsed);
+    } catch (e) {
+      invalid += 1;
+      debugLogger.warn(`skipping unparseable snapshot ${file}: ${e}`);
+    }
+  }
+  snapshots.sort((a, b) => (b.startTime ?? 0) - (a.startTime ?? 0));
+  return { snapshots, readErrors, invalid };
+}
+
+export async function listWorkflowSnapshotsInDir(
+  dir: string,
+): Promise<WorkflowSnapshot[]> {
+  return (await listWorkflowSnapshotsInDirDetailed(dir)).snapshots;
+}
+
 /**
  * Load all persisted snapshots, newest-first by `startTime`. Tolerates a
  * missing directory and skips unparseable files.
@@ -351,29 +426,7 @@ export async function listWorkflowSnapshots(
 ): Promise<WorkflowSnapshot[]> {
   const storage = config.storage;
   if (!storage) return [];
-  const dir = storage.getWorkflowRunsDir();
-  let files: string[];
-  try {
-    files = (await fs.readdir(dir)).filter((f) => f.endsWith('.json'));
-  } catch {
-    return [];
-  }
-  const snapshots: WorkflowSnapshot[] = [];
-  for (const file of files) {
-    try {
-      const raw = await fs.readFile(`${dir}/${file}`, 'utf8');
-      const parsed: unknown = JSON.parse(raw);
-      if (!isWorkflowSnapshot(parsed)) {
-        debugLogger.warn(`skipping invalid workflow snapshot ${file}`);
-        continue;
-      }
-      snapshots.push(parsed);
-    } catch (e) {
-      debugLogger.warn(`skipping unparseable snapshot ${file}: ${e}`);
-    }
-  }
-  snapshots.sort((a, b) => (b.startTime ?? 0) - (a.startTime ?? 0));
-  return snapshots;
+  return listWorkflowSnapshotsInDir(storage.getWorkflowRunsDir());
 }
 
 /**
@@ -678,7 +731,29 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
   // Before the retention check, not after it: a project under the cap would
   // otherwise keep every temp file a crash ever left in this directory.
   await sweepSnapshotTempFiles(dir, entries);
-  const files = entries.filter((f) => f.endsWith('.json'));
+  const candidates = entries.filter((f) => f.endsWith('.json'));
+  if (candidates.length <= MAX_RETAINED_SNAPSHOTS) return;
+  // Only well-formed snapshots count toward the cap. `listWorkflowSnapshots`
+  // filters `.json` too, but then skips whatever `isWorkflowSnapshot` rejects,
+  // so a malformed file never reaches the user's history. Counting it here
+  // would push the project over the cap and evict a real run in its place —
+  // oldest-mtime-first, so the newest malformed file survives while a
+  // legitimate snapshot is silently lost. Such a file is left on disk: prune
+  // is best-effort and only ever removes what this module wrote.
+  const settled = await Promise.all(
+    candidates.map(async (f) => {
+      try {
+        const parsed: unknown = JSON.parse(
+          await fs.readFile(`${dir}/${f}`, 'utf8'),
+        );
+        return isWorkflowSnapshot(parsed) ? f : undefined;
+      } catch (e) {
+        debugLogger.warn(`prune skipped unreadable snapshot ${f}: ${e}`);
+        return undefined;
+      }
+    }),
+  );
+  const files = settled.filter((f): f is string => f !== undefined);
   if (files.length <= MAX_RETAINED_SNAPSHOTS) return;
   // Sort by mtime ascending (oldest first) and unlink the overflow.
   const stats = await Promise.all(

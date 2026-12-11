@@ -34,3 +34,27 @@ export {
   shutdownTelemetry,
   startEventLoopLagMonitor,
 } from '@qwen-code/qwen-code-core';
+import { inspectSessionScannerHealth } from '@qwen-code/qwen-code-core/services/session-scanner.js';
+
+export { getMemoryBaseDir } from '@qwen-code/qwen-code-core/memory/paths.js';
+
+export function warnIfNativeSessionScannerUnavailable(daemonLog: {
+  warn(message: string, fields?: Record<string, unknown>): void;
+}): void {
+  const health = inspectSessionScannerHealth();
+  if (
+    !health.available &&
+    !health.disabled &&
+    (health.sessionScanShipped || health.expectedPath !== undefined)
+  ) {
+    daemonLog.warn(
+      'native session-scan helper unavailable; falling back to JS scanners',
+      {
+        ...(health.expectedPackage
+          ? { expectedPackage: health.expectedPackage }
+          : {}),
+        ...(health.expectedPath ? { expectedPath: health.expectedPath } : {}),
+      },
+    );
+  }
+}

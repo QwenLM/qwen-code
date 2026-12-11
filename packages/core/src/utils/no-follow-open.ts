@@ -45,6 +45,7 @@
  */
 
 import fs from 'node:fs';
+import type { BigIntStats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
 
 import { hasVerifiableInode } from './file-identity.js';
@@ -120,6 +121,36 @@ function assertSameIdentity(
 }
 
 /**
+ * Best-effort removal of the entry an exclusive-create fallback just created
+ * when the post-create verification refused it. This branch is the only place
+ * that knows THIS call created the entry (`O_EXCL`), so the cleanup lives
+ * here rather than with callers that never see the fd.
+ *
+ * The unlink proceeds only while the path still PROVABLY names the created
+ * handle: a regular, single-link entry whose dev/ino identity is verifiable
+ * (non-zero) and matches `created`. A path swapped in the create→verify
+ * window, a symlink, or an entry on an inode-0 volume fails that proof and is
+ * left alone — a zero-byte leftover is recoverable, deleting an entry whose
+ * identity could not be verified is not.
+ */
+function unlinkVerifiedCreatedEntry(
+  filePath: string,
+  created: BigIntStats,
+): void {
+  try {
+    if (!hasVerifiableInode(created.ino)) return;
+    const atPath = fs.lstatSync(filePath, { bigint: true });
+    if (!atPath.isFile() || atPath.nlink !== 1n) return;
+    if (!hasVerifiableInode(atPath.ino)) return;
+    if (atPath.dev !== created.dev || atPath.ino !== created.ino) return;
+    fs.unlinkSync(filePath);
+  } catch {
+    // Best-effort cleanup; the refusal the caller is about to rethrow is the
+    // primary error.
+  }
+}
+
+/**
  * The platform's O_NOFOLLOW flag, or `undefined` when the runtime does not
  * expose it (Windows) — the caller then takes the compensating path.
  */
@@ -130,11 +161,19 @@ function getNoFollowFlag(): number | undefined {
 /**
  * Synchronous variant of {@link openNoFollow}. Returns a raw fd; the caller
  * owns closing it.
+ *
+ * `nonBlocking` adds `O_NONBLOCK` where available so a FIFO planted at the
+ * path cannot block the event loop before the caller checks `fstatSync(fd)`.
  */
-export function openSyncNoFollow(filePath: string): number {
+export function openSyncNoFollow(
+  filePath: string,
+  { nonBlocking = false }: { nonBlocking?: boolean } = {},
+): number {
   // Optional chain so strict vitest mocks of node:fs that omit `constants`
   // degrade to plain O_RDONLY (= 0) instead of throwing at call time.
-  const baseFlags = fs.constants?.O_RDONLY ?? 0;
+  const baseFlags =
+    (fs.constants?.O_RDONLY ?? 0) |
+    (nonBlocking ? (fs.constants?.O_NONBLOCK ?? 0) : 0);
   const noFollowFlag = getNoFollowFlag();
   if (typeof noFollowFlag === 'number') {
     return fs.openSync(filePath, baseFlags | noFollowFlag);
@@ -159,6 +198,108 @@ export function openSyncNoFollow(filePath: string): number {
 }
 
 /**
+ * Options for {@link openSyncNoFollowWrite}.
+ *
+ * Intentionally excludes `O_TRUNC` and non-exclusive `O_CREAT`: callers must
+ * separate exclusive creation (`createExclusive: true`) from opening an
+ * existing file (`createExclusive: false`), and verify the opened descriptor
+ * before truncating via `ftruncateSync`.
+ */
+export interface OpenSyncNoFollowWriteOptions {
+  /** `'append'` (`O_WRONLY | O_APPEND`) or `'write'` (`O_WRONLY`). */
+  access: 'append' | 'write';
+  /**
+   * When true, creates a new file exclusively (`O_CREAT | O_EXCL`).
+   * When false, opens an existing file only (no `O_CREAT`).
+   */
+  createExclusive?: boolean;
+  /** File mode applied when creating a new file (default `0o600`). */
+  mode?: number;
+  /** Adds `O_NONBLOCK` where available so a FIFO cannot block the event loop. */
+  nonBlocking?: boolean;
+}
+
+/**
+ * Synchronous write/append counterpart to {@link openSyncNoFollow}. Returns a
+ * raw fd; the caller owns closing it.
+ *
+ * On platforms with `O_NOFOLLOW`, the kernel enforces the no-follow guarantee
+ * at open time. On platforms without it (Windows):
+ * - `createExclusive: true` relies on `O_CREAT | O_EXCL` refusing any existing
+ *   entry (including a symlink), then verifies that the path still names the
+ *   created handle with a verifiable inode.
+ * - `createExclusive: false` uses the same lstat → open → fstat identity check
+ *   as {@link openSyncNoFollow}.
+ */
+export function openSyncNoFollowWrite(
+  filePath: string,
+  {
+    access,
+    createExclusive = false,
+    mode = 0o600,
+    nonBlocking = false,
+  }: OpenSyncNoFollowWriteOptions,
+): number {
+  const accessFlags =
+    (fs.constants?.O_WRONLY ?? 0) |
+    (access === 'append' ? (fs.constants?.O_APPEND ?? 0) : 0) |
+    (createExclusive
+      ? (fs.constants?.O_CREAT ?? 0) | (fs.constants?.O_EXCL ?? 0)
+      : 0) |
+    (nonBlocking ? (fs.constants?.O_NONBLOCK ?? 0) : 0);
+  const noFollowFlag = getNoFollowFlag();
+  if (typeof noFollowFlag === 'number') {
+    return createExclusive
+      ? fs.openSync(filePath, accessFlags | noFollowFlag, mode)
+      : fs.openSync(filePath, accessFlags | noFollowFlag);
+  }
+
+  if (createExclusive) {
+    const fd = fs.openSync(filePath, accessFlags, mode);
+    let created: BigIntStats | undefined;
+    try {
+      created = fs.fstatSync(fd, { bigint: true });
+      const atPath = fs.lstatSync(filePath, { bigint: true });
+      if (atPath.isSymbolicLink()) {
+        throw noFollowRejection(filePath, 'the path is a symlink');
+      }
+      assertSameIdentity(filePath, atPath, created);
+    } catch (error) {
+      try {
+        fs.closeSync(fd);
+      } catch {
+        // The rejection below is the primary error; closing is best-effort.
+      }
+      // This call created the entry (O_EXCL); if the refusal above means it
+      // cannot be used, remove it here — but only while the path still
+      // verifiably names the created handle.
+      if (created !== undefined) {
+        unlinkVerifiedCreatedEntry(filePath, created);
+      }
+      throw error;
+    }
+    return fd;
+  }
+
+  const before = fs.lstatSync(filePath, { bigint: true });
+  if (before.isSymbolicLink()) {
+    throw noFollowRejection(filePath, 'the path is a symlink');
+  }
+  const fd = fs.openSync(filePath, accessFlags);
+  try {
+    assertSameIdentity(filePath, before, fs.fstatSync(fd, { bigint: true }));
+  } catch (error) {
+    try {
+      fs.closeSync(fd);
+    } catch {
+      // The rejection below is the primary error; closing is best-effort.
+    }
+    throw error;
+  }
+  return fd;
+}
+
+/**
  * Open `filePath` for reading without following a symlink in the final path
  * component.
  *
@@ -169,15 +310,18 @@ export function openSyncNoFollow(filePath: string): number {
  * {@link UNVERIFIABLE_IDENTITY_CODE}. The caller owns closing the returned
  * handle.
  *
- * Deliberately read-only with no `flags`/`mode` parameters: no caller needs
- * them, and an `fs.open`-shaped signature would invite write/create flags
- * through a helper whose semantics and tests cover only the read-only case.
- * Re-add them (with a caller and tests) in the PR that first needs them.
+ * `nonBlocking` adds `O_NONBLOCK` where available so callers can check the
+ * opened handle's type before reading. The helper always opens read-only.
  */
-export async function openNoFollow(filePath: string): Promise<FileHandle> {
+export async function openNoFollow(
+  filePath: string,
+  { nonBlocking = false }: { nonBlocking?: boolean } = {},
+): Promise<FileHandle> {
   // Optional chain so strict vitest mocks of node:fs that omit `constants`
   // degrade to plain O_RDONLY (= 0) instead of throwing at call time.
-  const baseFlags = fs.constants?.O_RDONLY ?? 0;
+  const baseFlags =
+    (fs.constants?.O_RDONLY ?? 0) |
+    (nonBlocking ? (fs.constants?.O_NONBLOCK ?? 0) : 0);
   const noFollowFlag = getNoFollowFlag();
   if (typeof noFollowFlag === 'number') {
     return fs.promises.open(filePath, baseFlags | noFollowFlag);
@@ -197,4 +341,32 @@ export async function openNoFollow(filePath: string): Promise<FileHandle> {
     throw error;
   }
   return handle;
+}
+
+/**
+ * Reads up to `length` bytes from `handle` starting at `position` into
+ * `buffer`, looping across POSIX short reads until `length` bytes are read or
+ * EOF is reached, and honoring `signal` cancellation between iterations.
+ */
+export async function readRangeAsync(
+  handle: FileHandle,
+  buffer: Buffer,
+  length: number,
+  position: number,
+  signal?: AbortSignal,
+): Promise<number> {
+  signal?.throwIfAborted();
+  let totalRead = 0;
+  while (totalRead < length) {
+    const { bytesRead } = await handle.read(
+      buffer,
+      totalRead,
+      length - totalRead,
+      position + totalRead,
+    );
+    signal?.throwIfAborted();
+    if (bytesRead === 0) break;
+    totalRead += bytesRead;
+  }
+  return totalRead;
 }

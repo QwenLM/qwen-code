@@ -18,6 +18,8 @@
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { Session } from './Session.js';
+import type { Part } from '@google/genai';
+import { getAutoMemorySnapshot } from '@qwen-code/qwen-code-core/memory/request-context.js';
 import type { Config, LlmChat } from '@qwen-code/qwen-code-core';
 import {
   ApprovalMode,
@@ -64,7 +66,7 @@ function makePromptRequest(text = 'hello'): PromptRequest {
 describe('Session.pendingWorktreeNotice', () => {
   const SESSION_ID = 'wt-test-session';
 
-  /** Parts arrays captured on each sendMessageStream call. */
+  /** Parts arrays captured on each model send. */
   let capturedMessages: unknown[][];
   let mockChat: LlmChat;
   let mockConfig: Config;
@@ -76,18 +78,6 @@ describe('Session.pendingWorktreeNotice', () => {
     vi.mocked(handleSlashCommand).mockReset();
 
     mockChat = {
-      sendMessageStream: vi
-        .fn()
-        .mockImplementation(
-          async (
-            _model: string,
-            args: { message: unknown[]; config: unknown },
-            _promptId: string,
-          ) => {
-            capturedMessages.push(args.message);
-            return createEmptyStream();
-          },
-        ),
       addHistory: vi.fn(),
       getHistory: vi.fn().mockReturnValue([]),
       getHistoryShallow: vi.fn(() => mockChat.getHistory()),
@@ -99,6 +89,13 @@ describe('Session.pendingWorktreeNotice', () => {
     const mockLlmClient = {
       isInitialized: vi.fn().mockReturnValue(true),
       getChat: vi.fn().mockReturnValue(mockChat),
+      admitUserPrompt: vi.fn().mockResolvedValue({ blocked: false }),
+      sendMessageStream: vi.fn((request: unknown[]) => {
+        capturedMessages.push(request);
+        return createEmptyStream();
+      }),
+      consumePendingMemoryTaskPromises: vi.fn().mockReturnValue([]),
+      stripOrphanedUserEntriesFromHistory: vi.fn().mockReturnValue([]),
       tryCompressChat: vi.fn().mockResolvedValue({
         originalTokenCount: 0,
         newTokenCount: 0,
@@ -156,7 +153,10 @@ describe('Session.pendingWorktreeNotice', () => {
       }),
       getSessionService: vi.fn().mockReturnValue({
         setSessionPrBoundCallback: vi.fn(),
+        setSessionGoalChangedCallback: vi.fn(),
       }),
+      setCurrentSessionScheduledTaskCreator: vi.fn(),
+      getCurrentSessionScheduledTaskCreator: vi.fn(),
       getToolRegistry: vi.fn().mockReturnValue({
         getTool: vi.fn(),
         ensureTool: vi.fn().mockResolvedValue(true),
@@ -179,6 +179,8 @@ describe('Session.pendingWorktreeNotice', () => {
       isCronEnabled: vi.fn().mockReturnValue(false),
       getSessionTokenLimit: vi.fn().mockReturnValue(0),
       getLlmClient: vi.fn().mockReturnValue(mockLlmClient),
+      isUnifiedAgentLoopEnabled: vi.fn().mockReturnValue(true),
+      isEventBusAgentLoopEnabled: vi.fn().mockReturnValue(true),
       getManagedAutoMemoryEnabled: vi.fn().mockReturnValue(false),
       getMemoryManager: vi.fn().mockReturnValue({
         resetExhaustedBodyRefsForCurrentTurn: vi.fn(),
@@ -436,6 +438,46 @@ describe('Session.pendingWorktreeNotice', () => {
     // Message was still sent to the model.
     expect(capturedMessages.length).toBeGreaterThanOrEqual(1);
   });
+
+  it.each([false, true])(
+    'preserves plan reminders on catalog-bearing continuation, existing reminder=%s',
+    async (withReminder) => {
+      vi.mocked(mockConfig.getApprovalMode).mockReturnValue(ApprovalMode.PLAN);
+      const parts: Part[] = [
+        { text: 'do the thing' },
+        getAutoMemorySnapshot(
+          [],
+          '<system-reminder>CATALOG</system-reminder>',
+        )!,
+      ];
+      if (withReminder) {
+        parts.unshift({
+          text: '<system-reminder>Existing plan reminder</system-reminder>',
+        });
+      }
+      vi.mocked(mockChat.getHistory).mockReturnValue([{ role: 'user', parts }]);
+      const session = new Session(
+        SESSION_ID,
+        mockConfig,
+        mockClient,
+        mockSettings,
+      );
+      await session.prompt({
+        sessionId: SESSION_ID,
+        prompt: [],
+        _meta: { 'qwen.daemon.continueLastTurn': true },
+      } as unknown as PromptRequest);
+      expect(capturedMessages).toHaveLength(1);
+      expect(capturedMessages[0]).toEqual(
+        withReminder
+          ? parts
+          : [
+              { text: expect.stringContaining('Plan mode is active.') },
+              ...parts,
+            ],
+      );
+    },
+  );
 
   // VP5: ordering contract when the worktree notice, system reminders, and a
   // continuation that leads with functionResponse parts all combine. Locks the

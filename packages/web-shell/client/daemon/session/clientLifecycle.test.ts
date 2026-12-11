@@ -157,7 +157,7 @@ describe('detachDaemonClient', () => {
     expect(fetch).not.toHaveBeenCalled();
   });
 
-  it('sends POST with keepalive: true', async () => {
+  it('sends POST and forwards the caller keepalive intent', async () => {
     await detachDaemonClient({
       baseUrl: 'http://localhost:3000',
       token: 'tok',
@@ -166,15 +166,25 @@ describe('detachDaemonClient', () => {
     });
     expect(fetch).toHaveBeenCalledWith(
       'http://localhost:3000/session/sess-1/detach',
-      expect.objectContaining({
-        method: 'POST',
-        keepalive: true,
-        headers: expect.objectContaining({
-          'X-Qwen-Client-Id': 'client-1',
-          Authorization: 'Bearer tok',
-        }),
+      expect.objectContaining({ method: 'POST' }),
+    );
+    expect(vi.mocked(fetch).mock.calls[0]?.[1]?.keepalive).toBeUndefined();
+    expect(new Headers(vi.mocked(fetch).mock.calls[0]?.[1]?.headers)).toEqual(
+      new Headers({
+        'X-Qwen-Client-Id': 'client-1',
+        Authorization: 'Bearer tok',
       }),
     );
+
+    vi.mocked(fetch).mockClear();
+    await detachDaemonClient({
+      baseUrl: 'http://localhost:3000',
+      token: 'tok',
+      sessionId: 'sess-1',
+      clientId: 'client-1',
+      keepalive: true,
+    });
+    expect(vi.mocked(fetch).mock.calls[0]?.[1]?.keepalive).toBe(true);
   });
 
   it('strips trailing slashes from baseUrl', async () => {

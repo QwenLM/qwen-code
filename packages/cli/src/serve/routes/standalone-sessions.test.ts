@@ -15,8 +15,10 @@ import {
   type ListStandaloneSessionsOptions,
   type StandaloneSessionService,
 } from '../conversations/standalone-session-service.js';
+import { SystemOverloadedError } from '@qwen-code/acp-bridge/bridgeErrors';
 import { sendBridgeError } from '../server/error-response.js';
 import { InvalidCursorError } from '../server/session-list.js';
+import { gzipJsonResponses } from '../gzip-response.js';
 import { registerStandaloneSessionRoutes } from './standalone-sessions.js';
 
 const sessionId = '11111111-1111-4111-8111-111111111111';
@@ -68,12 +70,14 @@ function createHarness({
       sessionId,
       displayName,
     })),
-    export: vi.fn(async () => ({
-      format: 'md' as const,
-      filename: 'session.md',
-      mimeType: 'text/markdown; charset=utf-8',
-      content: '# Session',
-    })),
+    export: vi.fn(
+      async (_sessionId: string, _format: string, _signal?: AbortSignal) => ({
+        format: 'md' as const,
+        filename: 'session.md',
+        mimeType: 'text/markdown; charset=utf-8',
+        content: '# Session',
+      }),
+    ),
     archive: vi.fn(async () => ({
       archived: [sessionId],
       alreadyArchived: [],
@@ -155,6 +159,24 @@ describe('standalone session routes', () => {
     expect(response.body).toMatchObject({
       code: 'startup_config_rejected',
       error: 'unsupported effort',
+    });
+  });
+
+  it('returns 503 system_overloaded with Retry-After 15 for a load refusal', async () => {
+    const { app, service } = createHarness();
+    service.create.mockRejectedValueOnce(
+      new SystemOverloadedError('cpu_load', 2.5, 20),
+    );
+    const response = await request(app)
+      .post('/standalone/sessions')
+      .send({ sessionId })
+      .expect(503);
+    expect(response.headers['retry-after']).toBe('15');
+    expect(response.body).toMatchObject({
+      code: 'system_overloaded',
+      reason: 'cpu_load',
+      loadRatio: 2.5,
+      eventLoopLagP99Ms: 20,
     });
   });
 
@@ -336,7 +358,12 @@ describe('standalone session routes', () => {
 
   it('returns invalid_cursor for an invalid standalone list cursor', async () => {
     const { app, service } = createHarness();
-    service.list.mockRejectedValueOnce(new InvalidCursorError('invalid'));
+    // The standalone list passes `conversationKind: 'standalone-top-level'`,
+    // so its cursor parser reports the metadata kind (see
+    // listWorkspaceSessionsByMetadataForResponse).
+    service.list.mockRejectedValueOnce(
+      new InvalidCursorError('invalid', 'metadata'),
+    );
 
     const response = await request(app).get(
       '/standalone/sessions?cursor=invalid',
@@ -344,9 +371,75 @@ describe('standalone session routes', () => {
 
     expect(response.status).toBe(400);
     expect(response.body).toEqual({
-      error: 'Invalid cursor: "invalid" is not a valid numeric cursor',
+      error: 'Invalid cursor: "invalid" is not a valid metadata cursor',
       code: 'invalid_cursor',
     });
+  });
+
+  it('tells pollers to revalidate the standalone list rather than reuse it', async () => {
+    const { app, service } = createHarness();
+
+    const first = await request(app).get('/standalone/sessions');
+    expect(first.status).toBe(200);
+    expect(first.headers['cache-control']).toBe('private, no-cache');
+
+    // The header must not displace the conditional GET this route already
+    // serves: a matching validator still answers an empty 304, and that
+    // response carries the header too.
+    const etag = first.headers['etag'] as string;
+    expect(etag).toBeTruthy();
+    const revalidated = await request(app)
+      .get('/standalone/sessions')
+      .set('If-None-Match', etag);
+    expect(revalidated.status).toBe(304);
+    expect(revalidated.text).toBe('');
+    expect(revalidated.headers['cache-control']).toBe('private, no-cache');
+    // Revalidation recomputes the listing; it is not a cached replay.
+    expect(service.list).toHaveBeenCalledTimes(2);
+  });
+
+  // The case above mounts a bare app, so it pins the identity path only.
+  // Production mounts gzipJsonResponses ahead of the routes and its compress
+  // branch ends the response itself; this pins the combination the directive
+  // actually depends on.
+  it('revalidates a compressed standalone list behind the gzip middleware', async () => {
+    const { service, mutate } = createHarness();
+    const sessions = Array.from({ length: 8 }, (_, i) => ({
+      sessionId: `session-${i}-0123456789abcdef`,
+      title: `Conversation ${i} with a reasonably long title`,
+      workingDirectory: `/home/user/projects/example-${i}`,
+      createdAt: '2026-12-10T10:00:00.000Z',
+      updatedAt: '2026-12-10T10:05:00.000Z',
+      model: 'qwen3-coder-plus',
+      approvalMode: 'default',
+      state: 'idle',
+    }));
+    service.list.mockResolvedValue({ sessions } as never);
+
+    const app = express();
+    app.use(express.json());
+    app.use(gzipJsonResponses());
+    registerStandaloneSessionRoutes(app, {
+      service: service as unknown as StandaloneSessionService,
+      mutate,
+      sendBridgeError,
+      isWorkspaceTrusted: () => true,
+    });
+
+    const first = await request(app)
+      .get('/standalone/sessions')
+      .set('Accept-Encoding', 'gzip');
+    expect(first.status).toBe(200);
+    expect(first.headers['content-encoding']).toBe('gzip');
+    expect(first.headers['cache-control']).toBe('private, no-cache');
+    expect(first.headers['etag']).toBeTruthy();
+
+    const revalidated = await request(app)
+      .get('/standalone/sessions')
+      .set('Accept-Encoding', 'gzip')
+      .set('If-None-Match', first.headers['etag'] as string);
+    expect(revalidated.status).toBe(304);
+    expect(revalidated.text).toBe('');
   });
 
   it('aborts a standalone catalog scan when the request disconnects', async () => {
@@ -625,7 +718,72 @@ describe('standalone session routes', () => {
       'attachment; filename="session.md"',
     );
     expect(response.text).toBe('# Session');
-    expect(service.export).toHaveBeenCalledWith(sessionId, 'md');
+    expect(service.export).toHaveBeenCalledWith(
+      sessionId,
+      'md',
+      expect.any(AbortSignal),
+    );
+    const passedSignal = service.export.mock.calls[0]?.[2];
+    expect(passedSignal).toBeInstanceOf(AbortSignal);
+    expect(passedSignal?.aborted).toBe(false);
+  });
+
+  it('aborts the export AbortSignal when the HTTP client disconnects before headers are sent', async () => {
+    const { app, service } = createHarness();
+    let capturedSignal: AbortSignal | undefined;
+    let exportStarted!: () => void;
+    const exportStartedPromise = new Promise<void>((resolve) => {
+      exportStarted = resolve;
+    });
+    let abortObserved!: () => void;
+    const abortObservedPromise = new Promise<void>((resolve) => {
+      abortObserved = resolve;
+    });
+
+    service.export.mockImplementationOnce(
+      (_id: string, _format: string, signal?: AbortSignal) =>
+        new Promise((_resolve, reject) => {
+          capturedSignal = signal;
+          signal?.addEventListener(
+            'abort',
+            () => {
+              abortObserved();
+              const err = new Error('Session export aborted.');
+              err.name = 'AbortError';
+              reject(err);
+            },
+            { once: true },
+          );
+          exportStarted();
+        }),
+    );
+
+    const server = await new Promise<ReturnType<typeof app.listen>>(
+      (resolve) => {
+        const s = app.listen(0, '127.0.0.1', () => resolve(s));
+      },
+    );
+    try {
+      const { port } = server.address() as AddressInfo;
+      const clientReq = httpRequest({
+        host: '127.0.0.1',
+        port,
+        path: `/standalone/sessions/${sessionId}/export?format=md`,
+        method: 'GET',
+      });
+      clientReq.on('error', () => {});
+      clientReq.end();
+
+      await exportStartedPromise;
+      expect(capturedSignal).toBeInstanceOf(AbortSignal);
+      expect(capturedSignal!.aborted).toBe(false);
+
+      clientReq.destroy();
+      await abortObservedPromise;
+      expect(capturedSignal!.aborted).toBe(true);
+    } finally {
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
   });
 
   it.each(['archive', 'unarchive', 'delete'] as const)(

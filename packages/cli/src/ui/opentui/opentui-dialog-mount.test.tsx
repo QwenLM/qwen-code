@@ -27,10 +27,16 @@
  */
 
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { act, render, screen } from '@testing-library/react';
+import { act, render, screen, waitFor } from '@testing-library/react';
+import { useSubscriptionSignedIn } from '../hooks/use-subscription-command-visibility.js';
+import { refreshSubscriptionCatalog } from '../../utils/refresh-subscription-catalog.js';
 import { OpenTuiDialogMount } from './opentui-dialog-mount.js';
+import { ExtensionRefreshState } from '../../config/extension-refresh-state.js';
+import { AppEvent } from '../../utils/events.js';
 import {
   addWorkspaceDirectory,
+  applyExtensionUpdate,
+  applyExtensionUpdateCheck,
   applyModelSelection,
   applyMcpServerAction,
   applyThemeSelection,
@@ -99,6 +105,12 @@ vi.mock('@opentui/react', () => ({
 
 vi.mock('@opentui/react/jsx-runtime', () => mocks.buildJsxRuntime());
 vi.mock('@opentui/react/jsx-dev-runtime', () => mocks.buildJsxRuntime());
+vi.mock('../hooks/use-subscription-command-visibility.js', () => ({
+  useSubscriptionSignedIn: vi.fn(() => false),
+}));
+vi.mock('../../utils/refresh-subscription-catalog.js', () => ({
+  refreshSubscriptionCatalog: vi.fn(async () => undefined),
+}));
 
 // The real theme/key-map/help-content/dialog-data modules pull the native FFI
 // and heavier transitive deps; stub the surface the mount touches.
@@ -150,8 +162,8 @@ vi.mock('./dialog-data.js', () => ({
   applyExtensionFavorite: () => {},
   applyExtensionUninstall: async () => {},
   applyExtensionScopeChange: async () => {},
-  applyExtensionUpdate: async () => {},
-  applyExtensionUpdateCheck: async () => null,
+  applyExtensionUpdate: vi.fn(async () => {}),
+  applyExtensionUpdateCheck: vi.fn(async () => null),
   buildModelEntries: () => [],
   computeModelDialogInitialKey: () => undefined,
   applyModelSelection: vi.fn(async () => ({ ok: true as const })),
@@ -199,12 +211,14 @@ vi.mock('./dialogs-stats-skills.js', () => ({
 vi.mock('./dialogs-hooks.js', () => ({
   OpenTuiHooksDialog: mocks.stub('hooks'),
 }));
+vi.mock('./session-rewind.js', () => ({
+  OpentuiRewindSelector: mocks.stub('rewind'),
+}));
 vi.mock('./dialogs-misc.js', () => ({
   OpenTuiDeleteDialog: mocks.stub('delete'),
   OpenTuiDiffDialog: mocks.stub('diff'),
   OpenTuiEditorDialog: mocks.stub('editor'),
   OpenTuiResumeDialog: mocks.stub('resume'),
-  OpenTuiRewindDialog: mocks.stub('rewind'),
   OpenTuiSubagentCreateDialog: mocks.stub('subagent_create'),
   OpenTuiSubagentListDialog: mocks.stub('subagent_list'),
   OpenTuiTrustDialog: mocks.stub('trust'),
@@ -213,7 +227,11 @@ vi.mock('./dialogs-misc.js', () => ({
 const mockGetHookSystem = vi.fn<Config['getHookSystem']>();
 const recordSlashCommand = vi.fn();
 const CONFIG = {
+  getTargetDir: () => '/owned/workspace',
+  getSessionId: () => 'owned-session',
+  getExtensionManager: () => undefined,
   getModel: () => 'fake-model',
+  getFileCheckpointingEnabled: () => true,
   getHookSystem: mockGetHookSystem,
   getChatRecordingService: () => ({ recordSlashCommand }),
 } as unknown as Config;
@@ -305,12 +323,127 @@ const REQUESTS: Array<[string, OpenTuiDialogRequest]> = [
 ];
 
 describe('OpenTuiDialogMount routing', () => {
+  it('preserves subscription success metadata in history', () => {
+    const ui = mount({ dialog: 'auth' });
+    dialogProp('auth', 'notify')('new member login', 'subscription-success');
+    expect(addItem).toHaveBeenCalledWith(
+      expect.objectContaining({
+        text: 'new member login',
+        presentation: 'subscription-success',
+      }),
+      expect.any(Number),
+    );
+    ui.unmount();
+  });
   beforeEach(() => {
     mocks.state.keyboardHandlers.length = 0;
     mocks.state.dialogProps = {};
     mocks.state.helpLineCount = 0;
     vi.clearAllMocks();
     mockGetHookSystem.mockReset();
+    vi.mocked(useSubscriptionSignedIn).mockReturnValue(false);
+    vi.mocked(refreshSubscriptionCatalog)
+      .mockReset()
+      .mockResolvedValue(undefined);
+  });
+
+  it.each(['primary', 'image', 'voice'] as const)(
+    'refreshes every %s picker opening and blocks selection while loading',
+    async (mode) => {
+      vi.mocked(useSubscriptionSignedIn).mockReturnValue(true);
+      for (let count = 1; count <= 2; count++) {
+        let finish!: (value: undefined) => void;
+        vi.mocked(refreshSubscriptionCatalog).mockReturnValueOnce(
+          new Promise((resolve) => {
+            finish = resolve;
+          }),
+        );
+        const ui = mount({ dialog: 'model', mode });
+        expect(mocks.state.dialogProps['model']['loading']).toBe(true);
+        dialogProp('model', 'onSelect')('qwen-subscription:model');
+        expect(applyModelSelection).not.toHaveBeenCalled();
+        expect(refreshSubscriptionCatalog).toHaveBeenCalledTimes(count);
+        expect(refreshSubscriptionCatalog).toHaveBeenLastCalledWith(
+          CONFIG,
+          mode !== 'primary',
+          expect.any(AbortSignal),
+        );
+        await act(async () => finish(undefined));
+        await waitFor(() =>
+          expect(mocks.state.dialogProps['model']['loading']).toBe(false),
+        );
+        ui.unmount();
+      }
+    },
+  );
+
+  it.each([
+    'update-available',
+    'up-to-date',
+    'not-updatable',
+    'error',
+  ] as const)('returns the extension update check state: %s', async (state) => {
+    const message = `Update check result: ${state}`;
+    vi.mocked(applyExtensionUpdateCheck).mockResolvedValueOnce({
+      message,
+      state,
+    });
+    mount({ dialog: 'extensions_manage' });
+    let result: unknown;
+    await act(async () => {
+      result = await dialogProp('extensions_manage', 'onDetailAction')(
+        { key: 'owned-extension' },
+        'mark-update',
+      );
+    });
+    expect(applyExtensionUpdateCheck).toHaveBeenCalledWith(
+      CONFIG,
+      'owned-extension',
+    );
+    expect(result).toBe(state);
+    expect(mocks.state.dialogProps['extensions_manage']['status']).toEqual({
+      type: state === 'error' ? 'error' : 'info',
+      text: message,
+    });
+    expect(mocks.state.dialogProps['extensions_manage']['busy']).toBe(false);
+  });
+
+  it.each([true, false])(
+    'settles an extension update with changed=%s',
+    async (changed) => {
+      vi.mocked(applyExtensionUpdate).mockResolvedValueOnce({
+        message: 'Update result',
+        changed,
+        level: changed ? 'success' : 'error',
+      });
+      mount({ dialog: 'extensions_manage' });
+      let state: unknown;
+      await act(async () => {
+        state = await dialogProp('extensions_manage', 'onDetailAction')(
+          { key: 'owned-extension' },
+          'update',
+        );
+      });
+      expect(applyExtensionUpdate).toHaveBeenCalledWith(
+        CONFIG,
+        'owned-extension',
+      );
+      expect(state).toBe(changed ? 'up-to-date' : undefined);
+      expect(mocks.state.dialogProps['extensions_manage']['busy']).toBe(false);
+      expect(mocks.state.dialogProps['extensions_manage']['status']).toEqual({
+        type: changed ? 'success' : 'error',
+        text: 'Update result',
+      });
+    },
+  );
+
+  it('binds Memory actions to the actual selected Config/settings host', () => {
+    mount({ dialog: 'memory' });
+    expect(mocks.state.dialogProps['memory']).toMatchObject({
+      config: CONFIG,
+      settings: SETTINGS,
+      host: HOST,
+    });
   });
 
   it('routes every dialog request to its own component', () => {
@@ -753,8 +886,190 @@ describe('OpenTuiDialogMount routing', () => {
     expect(recordSlashCommand).not.toHaveBeenCalled();
   });
 
+  it.each([true, undefined])(
+    'passes the auth command origin %s to the dialog',
+    (openedViaCommand) => {
+      mount({ dialog: 'auth', openedViaCommand });
+      expect(mocks.state.dialogProps['auth']?.['openedViaCommand']).toBe(
+        openedViaCommand,
+      );
+    },
+  );
+
   it('throws for an unhandled dialog kind', () => {
     const bad = { dialog: 'nope' } as unknown as OpenTuiDialogRequest;
     expect(() => mount(bad)).toThrow(/Unhandled OpenTUI dialog request/);
   });
+});
+
+describe('extension catalog shared refresh lifecycle', () => {
+  function heldRefresh() {
+    let resolve!: () => void;
+    let reject!: (error: Error) => void;
+    const promise = new Promise<void>((yes, no) => {
+      resolve = yes;
+      reject = no;
+    });
+    return { promise, resolve, reject };
+  }
+
+  function refreshOwnerHarness() {
+    const state = new ExtensionRefreshState();
+    const needed = vi.fn();
+    const content = vi.fn();
+    state.on(AppEvent.ExtensionRefreshNeeded, needed);
+    state.on(AppEvent.ExtensionContentChanged, content);
+    let cwd = '/owned/refresh-a';
+    const refreshCache = vi.fn<() => Promise<void>>();
+    const refreshTools = vi.fn(async () => {});
+    const manager = { refreshCache, refreshTools };
+    const config = {
+      ...CONFIG,
+      getTargetDir: () => cwd,
+      getExtensionManager: () => manager,
+      isSafeMode: () => false,
+      getActiveExtensions: () => [],
+    } as unknown as Config;
+    const reloadCommands = vi.fn(async () => {});
+    const host = { ...HOST, reloadCommands } as unknown as OpenTuiAppHost;
+    const request: OpenTuiDialogRequest = { dialog: 'extensions_manage' };
+    const element = () => (
+      <OpenTuiDialogMount
+        request={request}
+        host={host}
+        config={config}
+        settings={SETTINGS}
+        commands={[]}
+        extensionRefreshState={state}
+        onClose={() => {}}
+        notify={() => {}}
+        availableTerminalHeight={35}
+      />
+    );
+    const view = render(element());
+    const reload = () => {
+      const catalog = mocks.state.dialogProps['extensions_manage'][
+        'catalog'
+      ] as {
+        reload: () => Promise<void>;
+        isCurrent: () => boolean;
+      };
+      expect(catalog.isCurrent()).toBe(true);
+      return catalog.reload;
+    };
+    const replace = (kind: 'unmount' | 'cwd') => {
+      if (kind === 'unmount') {
+        view.unmount();
+        return render(element());
+      }
+      cwd = '/owned/refresh-b';
+      view.rerender(element());
+      return view;
+    };
+    return {
+      state,
+      needed,
+      content,
+      refreshCache,
+      refreshTools,
+      reloadCommands,
+      view,
+      reload,
+      replace,
+      invalidate: (kind: 'unmount' | 'cwd') => {
+        if (kind === 'unmount') view.unmount();
+        else {
+          cwd = '/owned/refresh-b';
+          view.rerender(element());
+        }
+      },
+    };
+  }
+
+  it.each(['unmount', 'cwd'] as const)(
+    'settles shared refresh after the only reload owner is invalidated by %s',
+    async (kind) => {
+      const h = refreshOwnerHarness();
+      const gate = heldRefresh();
+      h.refreshCache.mockImplementationOnce(() => gate.promise);
+      let settled!: Promise<unknown>;
+      act(() => {
+        settled = h
+          .reload()()
+          .then(
+            () => null,
+            (error: unknown) => error,
+          );
+      });
+      expect(h.refreshCache).toHaveBeenCalledTimes(1);
+      expect(h.state.isReloadInProgress()).toBe(true);
+      act(() => h.invalidate(kind));
+      await act(async () => {
+        gate.resolve();
+        await settled;
+      });
+      expect(await settled).toBeInstanceOf(Error);
+      expect(h.reloadCommands).not.toHaveBeenCalled();
+      expect(h.state.isReloadInProgress()).toBe(false);
+      expect(h.state.needsExtensionRefresh()).toBe(true);
+      expect(h.needed).toHaveBeenCalled();
+      h.state.clearExtensionsChanged();
+      expect(h.state.markExtensionContentChanged('later actual content')).toBe(
+        true,
+      );
+      expect(h.content).toHaveBeenCalledWith('later actual content');
+    },
+  );
+
+  it.each(['unmount', 'cwd'] as const)(
+    'does not let old owner late failure settle the successor reload after %s',
+    async (kind) => {
+      const h = refreshOwnerHarness();
+      const a = heldRefresh();
+      const b = heldRefresh();
+      h.refreshCache
+        .mockImplementationOnce(() => a.promise)
+        .mockImplementationOnce(() => b.promise);
+      let old!: Promise<unknown>;
+      act(() => {
+        old = h
+          .reload()()
+          .then(
+            () => null,
+            (error: unknown) => error,
+          );
+      });
+      expect(h.state.isReloadInProgress()).toBe(true);
+      let successor!: ReturnType<typeof render>;
+      act(() => {
+        successor = h.replace(kind);
+      });
+      let next!: Promise<void>;
+      act(() => {
+        next = h.reload()();
+      });
+      expect(h.refreshCache).toHaveBeenCalledTimes(2);
+      expect(h.state.isReloadInProgress()).toBe(true);
+      const neededBeforeOldFailure = h.needed.mock.calls.length;
+      await act(async () => {
+        a.reject(new Error('old refresh failure'));
+        await old;
+      });
+      expect(await old).toBeInstanceOf(Error);
+      expect(h.state.isReloadInProgress()).toBe(true);
+      expect(h.needed).toHaveBeenCalledTimes(neededBeforeOldFailure);
+      expect(h.reloadCommands).not.toHaveBeenCalled();
+      await act(async () => {
+        b.resolve();
+        await next;
+      });
+      expect(h.state.isReloadInProgress()).toBe(false);
+      expect(h.reloadCommands).toHaveBeenCalledTimes(1);
+      expect(h.state.needsExtensionRefresh()).toBe(false);
+      expect(h.state.markExtensionsChanged('new owner change')).toBe(true);
+      expect(h.needed).toHaveBeenCalledTimes(neededBeforeOldFailure + 1);
+      expect(h.needed).toHaveBeenLastCalledWith('new owner change');
+      successor.unmount();
+    },
+  );
 });

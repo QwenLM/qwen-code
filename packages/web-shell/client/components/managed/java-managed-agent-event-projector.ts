@@ -1,5 +1,4 @@
 import type {
-  JavaAgentDate,
   JavaAgentEvent,
   JavaAgentItem,
 } from './java-managed-agent-client';
@@ -15,7 +14,7 @@ export function projectJavaAgentEvent(
   if (!type) return undefined;
   return {
     id: event.sequence,
-    at: toTimestamp(event.createdAt),
+    at: event.createdAt,
     type,
     sessionId: event.sessionId,
     turnId: event.turnId ?? '',
@@ -29,6 +28,14 @@ export function projectJavaAgentEvent(
 export function projectJavaAgentItem(
   item: JavaAgentItem,
 ): ManagedAgentSessionEvent[] {
+  if (item.type === 'user_shell') {
+    return [
+      projectedItemEvent(item, item.firstSequence, 'user_shell', {
+        ...item.attributes,
+        itemId: item.itemId,
+      }),
+    ];
+  }
   if (item.type === 'message' && item.role === 'user') {
     return [
       projectedItemEvent(item, item.firstSequence, 'accepted', {
@@ -93,7 +100,7 @@ function projectedItemEvent(
 ): ManagedAgentSessionEvent {
   return {
     id,
-    at: toTimestamp(item.createdAt),
+    at: item.createdAt,
     type,
     sessionId: item.sessionId,
     turnId: item.turnId,
@@ -107,7 +114,10 @@ function eventType(
   data: Record<string, unknown> | undefined,
 ): ManagedAgentSessionEventType | undefined {
   switch (type) {
+    case 'user_shell.completed':
+      return 'user_shell';
     case 'turn.accepted':
+    case 'item.input.added':
       return 'accepted';
     case 'environment.provisioning':
       return 'runtime_starting';
@@ -183,11 +193,4 @@ function normalizeData(
   if (type !== 'accepted') return value;
   const input = Array.isArray(value['input']) ? value['input'] : [];
   return { ...value, prompt: input };
-}
-
-export function toTimestamp(value: JavaAgentDate | undefined): number {
-  if (typeof value === 'number') return value;
-  if (!value) return Date.now();
-  const parsed = Date.parse(value);
-  return Number.isNaN(parsed) ? Date.now() : parsed;
 }

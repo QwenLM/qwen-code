@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { codeModeFields } from './tool-call-source.js';
 import fs from 'node:fs';
 import fsPromises from 'node:fs/promises';
 import type { FileHandle } from 'node:fs/promises';
@@ -25,6 +26,11 @@ import { createDebugLogger } from './debugLogger.js';
 import { getErrorMessage, isAbortError, isNodeError } from './errors.js';
 import type { InputModalities } from '../core/contentGenerator.js';
 import { detectEncodingFromBuffer } from './systemEncoding.js';
+import {
+  base64ByteLength,
+  readFileWithinBase64Limit,
+  type ReadFileMediaLimits,
+} from './inline-media.js';
 import type { PDFRenderedImage } from './pdf.js';
 import {
   buildLargePDFGuidance,
@@ -1043,6 +1049,7 @@ export async function detectFileType(
 }
 
 export interface ProcessedFileReadResult {
+  codeModeData?: import('../tools/tools.js').ToolResult['codeModeData'];
   // string for text; a single Part for image / native-PDF / unreadable binary;
   // an array of image Parts when a PDF is rendered page-by-page (vision
   // fallback / bridge transcription).
@@ -1050,9 +1057,11 @@ export interface ProcessedFileReadResult {
   returnDisplay: string;
   error?: string; // Optional error message for the LLM if file processing failed
   errorType?: ToolErrorType; // Structured error type
+  emptyTextRange?: true;
   originalLineCount?: number; // For text files, the total number of lines in the original file
   originalLineCountExact?: boolean; // False when a large range read stopped before EOF
   isTruncated?: boolean; // Indicates if displayed content was truncated
+  nextLineOffset?: number;
   linesShown?: [number, number]; // For text files [startLine, endLine] (1-based for display)
   /**
    * The Stats taken at the start of the read pipeline, before the
@@ -1129,6 +1138,7 @@ export interface ProcessSingleFileContentOptions {
    */
   preparePdfForVisionBridge?: boolean;
   signal?: AbortSignal;
+  mediaLimits?: ReadFileMediaLimits;
   /**
    * Large full-PDF text fallback returns a tool error by default. `@`-attached
    * PDFs use `reference` so the model gets guidance without a failed read.
@@ -1216,6 +1226,7 @@ export async function processSingleFileContent(
     preserveUnsupportedImage = false,
     preparePdfForVisionBridge = false,
     signal,
+    mediaLimits,
     largePdfBehavior = 'error',
     displayPath = filePath,
   } = options;
@@ -1233,11 +1244,36 @@ export async function processSingleFileContent(
           signal,
         )
       : fs.promises.readFile(contentPath, signal ? { signal } : undefined));
+  const readMediaBytes = async () => {
+    if (!mediaLimits) return readBytes();
+    if (!descriptor) {
+      return readFileWithinBase64Limit(
+        contentPath,
+        mediaLimits.maxInlineMediaBase64Bytes,
+        signal,
+      );
+    }
+    if (
+      base64ByteLength(descriptor.stats.size) >
+      mediaLimits.maxInlineMediaBase64Bytes
+    ) {
+      return undefined;
+    }
+    return readBytes();
+  };
   const relativePathForDisplay = (
     path.isAbsolute(displayPath)
       ? path.relative(rootDirectory, displayPath)
       : displayPath
   ).replace(/\\/g, '/');
+  const mediaTooLarge = (
+    message = "File exceeds the inline media byte limit. For PDFs, use 'pages' with a narrower range; otherwise use a smaller file.",
+  ): ProcessedFileReadResult => ({
+    llmContent: message,
+    returnDisplay: message,
+    error: message,
+    errorType: ToolErrorType.FILE_TOO_LARGE,
+  });
   try {
     signal?.throwIfAborted();
     let stats: import('node:fs').Stats;
@@ -1309,10 +1345,11 @@ export async function processSingleFileContent(
     const shouldRenderImageOverview =
       fileType === 'image' && CANONICAL_IMAGE_MIME_TYPES.has(mediaMimeType);
     const displayName = path.basename(displayPath);
-    // Use optional call (`?.()`) so mock Configs that don't implement
-    // getContentGeneratorConfig still work for non-media file types.
+    // An empty effective view is authoritative; only legacy mocks fall back.
     const modalities: InputModalities =
-      config.getContentGeneratorConfig?.()?.modalities ?? {};
+      typeof config.getEffectiveInputModalities === 'function'
+        ? config.getEffectiveInputModalities()
+        : (config.getContentGeneratorConfig?.()?.modalities ?? {});
 
     // Vision-capable main model, explicit read (not `@`-reference): when text
     // extraction overflows or fails, render pages to images for the model
@@ -1401,6 +1438,7 @@ export async function processSingleFileContent(
     }
     if (willExtractPdfText && !pageRange) {
       pdfPageCount = await getPDFPageCount(pdfSource, signal);
+      signal?.throwIfAborted();
       const requirement = shouldRequirePDFPageRange(pdfPageCount, stats.size);
       // A vision render can hold up to PDF_MAX_PAGES_PER_READ pages, so only
       // require an explicit range past that ceiling; the text path keeps the
@@ -1413,10 +1451,11 @@ export async function processSingleFileContent(
         `PDF full-text fallback gate: file=${relativePathForDisplay}, sizeMB=${fileSizeInMB.toFixed(2)}, pageCount=${pdfPageCount ?? 'unknown'}, required=${requirement.required}, rangeRequired=${rangeRequired}, effectivePageCount=${requirement.effectivePageCount}, hadPdfInfo=${requirement.hadPdfInfo}, behavior=${largePdfBehavior}`,
       );
       if (rangeRequired) {
-        if (
-          largePdfBehavior === 'error' &&
-          !(await isPdftotextAvailable(descriptor?.fileHandle, signal))
-        ) {
+        const textAvailable =
+          largePdfBehavior !== 'error' ||
+          (await isPdftotextAvailable(descriptor?.fileHandle, signal));
+        signal?.throwIfAborted();
+        if (largePdfBehavior === 'error' && !textAvailable) {
           return {
             llmContent: `[Cannot extract text from PDF: "${displayName}". ${PDF_TEXT_EXTRACTION_UNAVAILABLE_MESSAGE}]`,
             returnDisplay: `Failed to read pdf: ${relativePathForDisplay}`,
@@ -1628,9 +1667,34 @@ export async function processSingleFileContent(
         const startLine = offset || 0;
         const selectedLineCount =
           content.length === 0 ? 0 : selectedLines.length;
-        const hasOriginalLineCount = _meta?.originalLineCount !== undefined;
+        const reportedLines = _meta?.originalLineCount;
+        const hasOriginalLineCount = reportedLines !== undefined;
+        // A remote editor can return an empty selection from an unsaved buffer.
+        // Only the reader's own line count can distinguish a blank line from EOF.
+        if (
+          content === '' &&
+          !_meta?.truncatedByBytes &&
+          (reportedLines === undefined || startLine >= reportedLines)
+        ) {
+          const exact =
+            reportedLines !== undefined &&
+            _meta?.originalLineCountExact !== false;
+          return {
+            llmContent: '',
+            returnDisplay: exact
+              ? `Read 0 lines at offset ${startLine} (EOF, ${reportedLines} total lines).`
+              : `No text returned at offset ${startLine}. The total line count is unknown.`,
+            emptyTextRange: true,
+            ...(exact && {
+              originalLineCount: reportedLines,
+              originalLineCountExact: true,
+            }),
+            isTruncated: true,
+            stats,
+          };
+        }
         const originalLineCount =
-          _meta?.originalLineCount ??
+          reportedLines ??
           (stats.size >= TEXT_RANGE_FAST_PATH_MAX_SIZE
             ? startLine + selectedLineCount
             : await countFileLines(contentPath));
@@ -1696,6 +1760,10 @@ export async function processSingleFileContent(
         }
 
         const actualEndLine = startLine + linesIncluded;
+        // If the last line was clipped, a continuation must reread that line.
+        const nextLineOffset = contentLengthTruncated
+          ? actualEndLine - 1
+          : actualEndLine;
         const contentRangeTruncated =
           startLine > 0 ||
           !originalLineCountExact ||
@@ -1723,6 +1791,11 @@ export async function processSingleFileContent(
           originalLineCount,
           originalLineCountExact,
           linesShown: [startLine + 1, actualEndLine],
+          ...(!_meta?.truncatedByBytes &&
+            nextLineOffset > startLine &&
+            (contentLengthTruncated ||
+              !originalLineCountExact ||
+              nextLineOffset < originalLineCount) && { nextLineOffset }),
           stats,
         };
       }
@@ -1750,6 +1823,14 @@ export async function processSingleFileContent(
                   viewSignal,
                 )
               : await renderImageOverview(contentPath, viewSignal);
+            signal?.throwIfAborted();
+            if (
+              mediaLimits &&
+              base64ByteLength(view.bytes.length) >
+                mediaLimits.maxInlineMediaBase64Bytes
+            ) {
+              return mediaTooLarge();
+            }
             const registry = config.getToolRegistry?.();
             const codeModeOnly = config.getCodeModeOnly?.();
             const declaredTools = new Set(
@@ -1866,7 +1947,9 @@ export async function processSingleFileContent(
             returnDisplay: `Omitted unsupported image format: ${relativePathForDisplay} (${mediaMimeType})`,
           };
         }
-        const contentBuffer = await readBytes();
+        const contentBuffer = await readMediaBytes();
+        if (contentBuffer === undefined) return mediaTooLarge();
+        signal?.throwIfAborted();
         if (mediaMimeType === 'image/gif') {
           // GIFs skip the overview renderer, so nothing has validated the
           // bytes yet: a corrupt or mislabeled .gif would reach the provider
@@ -1962,7 +2045,9 @@ export async function processSingleFileContent(
         // Otherwise, fall back to pdftotext for text extraction.
         if (!pageRange && modalities.pdf) {
           // Model supports PDF natively — send as base64
-          const contentBuffer = await readBytes();
+          const contentBuffer = await readMediaBytes();
+          if (contentBuffer === undefined) return mediaTooLarge();
+          signal?.throwIfAborted();
           const base64Data = contentBuffer.toString('base64');
           const base64SizeInMB = base64Data.length / (1024 * 1024);
           if (base64SizeInMB > 9.9) {
@@ -2036,9 +2121,55 @@ export async function processSingleFileContent(
               lastPage: PDF_MAX_PAGES_PER_READ,
             }),
             signal,
+            ...(mediaLimits && {
+              maxTotalBase64Bytes: mediaLimits.maxInlineMediaBase64Bytes,
+            }),
           });
+          signal?.throwIfAborted();
+          if (
+            (!render.success && render.tooLarge) ||
+            (mediaLimits &&
+              pageRange &&
+              render.success &&
+              render.bytesTruncated)
+          ) {
+            return mediaTooLarge(!render.success ? render.error : undefined);
+          }
           if (render.success && render.images.length > 0) {
+            if (
+              mediaLimits &&
+              pageRange &&
+              render.images.length !== pageRange.lastPage - startPage + 1
+            ) {
+              pdfPageCount = await getPDFPageCount(pdfSource, signal);
+              signal?.throwIfAborted();
+              const lastPage = Math.min(
+                pageRange.lastPage,
+                pdfPageCount ?? pageRange.lastPage,
+              );
+              if (render.images.length !== lastPage - startPage + 1) {
+                const message =
+                  'The requested PDF page range was not fully rendered. Use a range within the document.';
+                return {
+                  llmContent: message,
+                  returnDisplay: message,
+                  error: message,
+                  errorType: ToolErrorType.READ_CONTENT_FAILURE,
+                };
+              }
+            }
             const parts = toImageParts(render.images, startPage);
+            const reportedPageCount =
+              pageRange &&
+              pdfPageCount != null &&
+              pageRange.lastPage > pdfPageCount
+                ? pdfPageCount
+                : undefined;
+            if (reportedPageCount !== undefined) {
+              parts.push({
+                text: `[The document has ${pdfPageCount} pages; rendered pages ${startPage}-${startPage + render.images.length - 1}.]`,
+              });
+            }
             // Never drop pages silently. Two ways a no-page-range read can be
             // partial: the byte cap kicked in, or the render filled the page
             // ceiling (the page count was unknown/underestimated upstream, so
@@ -2057,6 +2188,23 @@ export async function processSingleFileContent(
             }
             return {
               llmContent: parts,
+              ...(parts.length > render.images.length &&
+                codeModeFields(() => {
+                  const lastPage = startPage + render.images.length - 1;
+                  return {
+                    firstPage: startPage,
+                    lastPage,
+                    ...(reportedPageCount !== undefined && {
+                      totalPages: reportedPageCount,
+                    }),
+                    ...((render.bytesTruncated ||
+                      (!pageRange &&
+                        render.images.length >= PDF_MAX_PAGES_PER_READ)) && {
+                      nextPage: lastPage + 1,
+                      morePages: render.bytesTruncated ? 'known' : 'possible',
+                    }),
+                  };
+                })),
               returnDisplay: `Read pdf as ${render.images.length} image(s): ${relativePathForDisplay}`,
               stats,
             };
@@ -2086,6 +2234,7 @@ export async function processSingleFileContent(
         if (renderForBridge && (!pdfResult.success || singlePageTextOverflow)) {
           if (pageRange && pdfPageCount === undefined) {
             pdfPageCount = await getPDFPageCount(pdfSource, signal);
+            signal?.throwIfAborted();
           }
           const firstPage = pageRange?.firstPage ?? 1;
           const requestedLastPage =
@@ -2106,11 +2255,24 @@ export async function processSingleFileContent(
                   firstPage,
                   lastPage,
                   signal,
+                  ...(mediaLimits && {
+                    maxTotalBase64Bytes: mediaLimits.maxInlineMediaBase64Bytes,
+                  }),
                 })
               : {
                   success: false as const,
                   error: 'The requested page range is outside the PDF.',
                 };
+          signal?.throwIfAborted();
+          if (
+            (!render.success && 'tooLarge' in render && render.tooLarge) ||
+            (mediaLimits &&
+              pageRange &&
+              render.success &&
+              render.bytesTruncated)
+          ) {
+            return mediaTooLarge(!render.success ? render.error : undefined);
+          }
           if (render.success && render.images.length > 0) {
             const parts = toImageParts(render.images, firstPage);
             const renderedLastPage = firstPage + render.images.length - 1;
@@ -2208,6 +2370,13 @@ export async function processSingleFileContent(
             }
             return {
               llmContent: parts,
+              ...(continuation &&
+                codeModeFields(() => ({
+                  firstPage,
+                  lastPage: renderedLastPage,
+                  nextPage: continuation.firstPage,
+                  morePages: continuation.certainty,
+                }))),
               returnDisplay: `Rendered ${render.images.length} page(s) for transcription: ${relativePathForDisplay}`,
               stats,
               ...(candidate && { pdfVisionBridgeCandidate: candidate }),
@@ -2261,11 +2430,12 @@ export async function processSingleFileContent(
       }
       case 'notebook': {
         try {
-          const { content, isTruncated } = descriptor
+          const { content, isTruncated, codeModeData } = descriptor
             ? formatNotebookWithMetadata((await readBytes()).toString('utf8'))
             : await readNotebookWithMetadata(contentPath);
           return {
             llmContent: content,
+            ...(codeModeData && { codeModeData }),
             returnDisplay: `Read notebook: ${relativePathForDisplay}`,
             isTruncated,
             stats,

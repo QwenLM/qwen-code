@@ -6,19 +6,23 @@
 
 import express from 'express';
 import supertest from 'supertest';
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   createHostedHarnessContract,
   HOSTED_HARNESS_BOOT_ID_HEADER,
   HOSTED_HARNESS_CAPABILITY_DIGEST_ENV,
   HOSTED_HARNESS_PROTOCOL_HEADER,
   HOSTED_HARNESS_UPGRADE,
+  HOSTED_HARNESS_WORK_URL_ENV,
+  HOSTED_LIFECYCLE_V2_PROFILES_ENV,
   installHostedHarnessContractMiddleware,
   isHostedHarnessCapabilityDigest,
 } from './hosted-harness-contract.js';
 
 const DIGEST = `sha256:${'a'.repeat(64)}`;
 const BOOT_ID = '11111111-1111-4111-8111-111111111111';
+
+afterEach(() => vi.unstubAllEnvs());
 
 function createApp() {
   const app = express();
@@ -37,6 +41,7 @@ function createApp() {
 
 describe('Hosted Harness private contract', () => {
   it('creates a stable capability envelope', () => {
+    vi.stubEnv(HOSTED_LIFECYCLE_V2_PROFILES_ENV, undefined);
     const contract = createHostedHarnessContract(DIGEST, BOOT_ID.toUpperCase());
 
     expect(contract).toEqual({
@@ -44,15 +49,25 @@ describe('Hosted Harness private contract', () => {
       bootId: BOOT_ID,
       capabilityDigest: DIGEST,
       lifecycleProtocolVersion: 1,
-      lifecycleV2Profiles: [],
+      lifecycleV2Profiles: [
+        'hosted-workspace-files/1',
+        'hosted-workspace-shell/1',
+        'hosted-workspace-confined-shell/1',
+      ],
       titleProtocolVersion: 1,
       features: [
         'hosted_approval_resume_v1',
         'hosted_model_round_recovery_v1',
         'model-selection/1',
+        'session-model-config/1',
+        'side-query/1',
+        'session-memory/1',
         'context-compression/1',
+        'user-message-queue/1',
         'public-child-agents/1',
         'approval-selection/1',
+        'auto-approval/1',
+        'permission-rules/1',
         'live-approval-selection/1',
         'agent-definition-approval-selection/1',
         'plan-mode/1',
@@ -61,9 +76,20 @@ describe('Hosted Harness private contract', () => {
         'session-skills/2',
         'workspace-shell-mcp/1',
         'session-mcp-management/1',
+        'client-files/1',
+        'session-extension-packages/1',
+        'skill-allowed-tools/1',
+        'mcp-trust/1',
+        'subagent-approval-mode/1',
+        'managed-package-preparation/1',
+        'managed-runtime-skill-import/1',
         'recovery-cleanup/1',
         'targeted-cancel/1',
         'event-keepalive/1',
+        'event-ingest/1',
+        'web-fetch/1',
+        'hosted-workspace-external-files/1',
+        'hosted-workspace-external-shell/1',
       ],
     });
     expect(Object.isFrozen(contract)).toBe(true);
@@ -77,6 +103,17 @@ describe('Hosted Harness private contract', () => {
       createHostedHarnessContract(DIGEST, BOOT_ID, ['hosted-workspace-shell/1'])
         .lifecycleV2Profiles,
     ).toEqual(['hosted-workspace-shell/1']);
+    // shell/3 (the self-paced loop revision) is a supported lifecycle-v2
+    // profile; the retired shell/2 below must stay refused.
+    expect(
+      createHostedHarnessContract(DIGEST, BOOT_ID, ['hosted-workspace-shell/3'])
+        .lifecycleV2Profiles,
+    ).toEqual(['hosted-workspace-shell/3']);
+    // D3: ordinary files/1 joins the lifecycle-v2 profiles.
+    expect(
+      createHostedHarnessContract(DIGEST, BOOT_ID, ['hosted-workspace-files/1'])
+        .lifecycleV2Profiles,
+    ).toEqual(['hosted-workspace-files/1']);
     expect(() =>
       createHostedHarnessContract(DIGEST, BOOT_ID, [
         'hosted-workspace-shell/2',
@@ -88,6 +125,42 @@ describe('Hosted Harness private contract', () => {
         'hosted-workspace-mcp/1',
       ]),
     ).toThrow('once');
+  });
+
+  it('advertises work pull and the holder channel only for a pool member with a work URL', () => {
+    vi.stubEnv('QWEN_HOSTED_HARNESS_INSTANCE_ID', undefined);
+    const features = (instanceId?: string, workPull?: boolean) =>
+      createHostedHarnessContract(DIGEST, BOOT_ID, [], instanceId, workPull)
+        .features;
+    expect(features('pod-a', true)).toEqual(
+      expect.arrayContaining([
+        'harness-pool-owner/1',
+        'harness-instance-lifecycle/1',
+        'work-pull/1',
+        'holder-channel/1',
+        'first-placement/1',
+        'managed-package-preparation-link/1',
+      ]),
+    );
+    expect(features('pod-a', false)).not.toContain(
+      'managed-package-preparation-link/1',
+    );
+    expect(features('pod-a', false)).not.toContain('work-pull/1');
+    expect(features('pod-a', false)).not.toContain('holder-channel/1');
+    expect(features('pod-a', false)).not.toContain('first-placement/1');
+    expect(features(undefined, true)).not.toContain('work-pull/1');
+    expect(features(undefined, true)).not.toContain('holder-channel/1');
+    vi.stubEnv(HOSTED_HARNESS_WORK_URL_ENV, 'http://127.0.0.1:8081');
+    expect(features('pod-a')).toContain('work-pull/1');
+  });
+
+  it('honors complete environment overrides, including explicit disablement', () => {
+    vi.stubEnv(HOSTED_LIFECYCLE_V2_PROFILES_ENV, '');
+    expect(createHostedHarnessContract(DIGEST).lifecycleV2Profiles).toEqual([]);
+    vi.stubEnv(HOSTED_LIFECYCLE_V2_PROFILES_ENV, 'hosted-workspace-mcp/1');
+    expect(createHostedHarnessContract(DIGEST).lifecycleV2Profiles).toEqual([
+      'hosted-workspace-mcp/1',
+    ]);
   });
 
   it('generates a fresh RFC UUID boot id by default', () => {

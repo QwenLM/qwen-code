@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { createHash } from 'node:crypto';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { promises as fsp } from 'node:fs';
@@ -60,6 +61,7 @@ function makeBridge(): AcpSessionBridge {
         maxSessions: 20,
         maxPendingPromptsPerSession: 5,
         eventRingSize: 8000,
+        eventRingMaxBytes: 8 * 1024 * 1024,
         compactedReplayMaxBytes: 4 * 1024 * 1024,
         maxJournalEvents: 10_000,
         maxJournalBytes: 8 * 1024 * 1024,
@@ -1895,6 +1897,196 @@ describe('extension management v2 REST', () => {
     }
   });
 
+  it('does not let a skills-only refresh advance an unapplied manifest revision', async () => {
+    vi.useFakeTimers();
+    const h = await makeHarness();
+    const extension = mockExtensionManager();
+    extension.skills = [
+      {
+        name: 'alpha',
+        description: 'alpha',
+        body: 'alpha',
+        level: 'extension',
+        filePath: '/extensions/demo/alpha/SKILL.md',
+      },
+    ];
+    const snapshot =
+      await ExtensionManager.prototype.getExtensionStoreSnapshot();
+    vi.spyOn(settingsModule, 'loadSettings').mockReturnValue({
+      merged: {},
+      forScope: () => ({ settings: {} }),
+    } as unknown as settingsModule.LoadedSettings);
+    // A skill-state mutation that does not advance the store generation: the
+    // only movement in desiredGeneration is the manifest revision bump, which
+    // a skills-only refresh must not certify as an applied full reconciliation.
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'setExtensionSkillStates',
+    ).mockImplementation(async (_id, _workspace, _updates, committed) => {
+      committed?.(snapshot.generation);
+      return snapshot;
+    });
+    const base = `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`;
+    try {
+      await vi.advanceTimersByTimeAsync(30_000);
+      const before = await auth(request(h.app).get(base));
+      expect(before.body.appliedManifestRevision).toBeNull();
+
+      await fsp.mkdir(path.join(h.secondary.workspaceCwd, '.qwen'), {
+        recursive: true,
+      });
+      await fsp.writeFile(
+        path.join(h.secondary.workspaceCwd, '.qwen', 'extensions.json'),
+        JSON.stringify({ version: 1, extensions: {} }),
+      );
+
+      const state = await auth(
+        request(h.app)
+          .put(`${base}/${extensionId}/state`)
+          .send({ skills: [{ name: 'alpha', state: 'disabled' }] }),
+      );
+      await expect(
+        pollOperation(h.app, state.body.operationId),
+      ).resolves.toMatchObject({ status: 'succeeded' });
+
+      const after = await auth(request(h.app).get(base));
+      expect(after.body.desiredManifestRevision).toBeTypeOf('string');
+      expect(after.body.appliedManifestRevision).not.toBe(
+        after.body.desiredManifestRevision,
+      );
+      // The skills-only refresh must not advance the applied generation past
+      // the store generation while the manifest revision stays unapplied.
+      expect(after.body.appliedGeneration).not.toBe(
+        after.body.desiredGeneration,
+      );
+    } finally {
+      vi.useRealTimers();
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('acknowledges a skills-only refresh that advances the store generation', async () => {
+    vi.useFakeTimers();
+    const h = await makeHarness();
+    const extension = mockExtensionManager();
+    extension.skills = [
+      {
+        name: 'alpha',
+        description: 'alpha',
+        body: 'alpha',
+        level: 'extension',
+        filePath: '/extensions/demo/alpha/SKILL.md',
+      },
+    ];
+    const snapshot =
+      await ExtensionManager.prototype.getExtensionStoreSnapshot();
+    vi.spyOn(settingsModule, 'loadSettings').mockReturnValue({
+      merged: {},
+      forScope: () => ({ settings: {} }),
+    } as unknown as settingsModule.LoadedSettings);
+    // A skill-state mutation that advances the store generation by one, with
+    // no manifest edit: the skills-only refresh must acknowledge its own
+    // advance, or the runtime stays stale and the poller fires a redundant
+    // full reconciliation.
+    vi.spyOn(
+      ExtensionManager.prototype,
+      'setExtensionSkillStates',
+    ).mockImplementation(async (_id, _workspace, _updates, committed) => {
+      snapshot.generation += 1;
+      committed?.(snapshot.generation);
+      return snapshot;
+    });
+    const base = `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`;
+    try {
+      await vi.advanceTimersByTimeAsync(30_000);
+      const before = await auth(request(h.app).get(base));
+      expect(before.body.appliedGeneration).toBe(before.body.desiredGeneration);
+
+      const state = await auth(
+        request(h.app)
+          .put(`${base}/${extensionId}/state`)
+          .send({ skills: [{ name: 'alpha', state: 'disabled' }] }),
+      );
+      await expect(
+        pollOperation(h.app, state.body.operationId),
+      ).resolves.toMatchObject({ status: 'succeeded' });
+
+      const after = await auth(request(h.app).get(base));
+      expect(after.body.desiredGeneration).toBe(
+        before.body.desiredGeneration + 1,
+      );
+      expect(after.body.appliedGeneration).toBe(after.body.desiredGeneration);
+    } finally {
+      vi.useRealTimers();
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('does not certify a manifest revision edited during full reconciliation', async () => {
+    const h = await makeHarness();
+    mockExtensionManager();
+    const base = `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`;
+    const manifestPath = path.join(
+      h.secondary.workspaceCwd,
+      '.qwen',
+      'extensions.json',
+    );
+    await fsp.mkdir(path.dirname(manifestPath), { recursive: true });
+    await fsp.writeFile(
+      manifestPath,
+      JSON.stringify({ version: 1, extensions: {} }),
+    );
+
+    try {
+      const before = await auth(request(h.app).get(base));
+      const capturedRevision = before.body.desiredManifestRevision;
+      expect(capturedRevision).toBeTypeOf('string');
+
+      // The manifest is edited while the runtime refresh is in flight. The
+      // reconciliation must certify the revision captured before the refresh,
+      // not the newer revision the runtime never loaded.
+      vi.mocked(
+        h.secondary.bridge.refreshExtensionsForAllSessions,
+      ).mockImplementation(async () => {
+        await fsp.writeFile(
+          manifestPath,
+          JSON.stringify({
+            version: 1,
+            extensions: {
+              demo: {
+                source: {
+                  type: 'npm',
+                  source: '@acme/demo',
+                  releaseTag: '1.0.0',
+                },
+                versionKey: 'npm:default:demo@1.0.0',
+                enabled: true,
+              },
+            },
+          }),
+        );
+        return { refreshed: 1, failed: 0 };
+      });
+
+      const refreshOp = await auth(
+        request(h.app).post(`${base}/refresh`).send({}),
+      );
+      expect(refreshOp.status).toBe(202);
+      await expect(
+        pollOperation(h.app, refreshOp.body.operationId),
+      ).resolves.toMatchObject({ status: 'succeeded' });
+
+      const after = await auth(request(h.app).get(base));
+      expect(after.body.appliedManifestRevision).toBe(capturedRevision);
+      expect(after.body.desiredManifestRevision).toBeTypeOf('string');
+      expect(after.body.desiredManifestRevision).not.toBe(
+        after.body.appliedManifestRevision,
+      );
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
   it('reconciles runtimes when the authoritative generation rolls back', async () => {
     vi.useFakeTimers();
     const h = await makeHarness();
@@ -2470,6 +2662,109 @@ describe('extension management v2 REST', () => {
       await fsp.rm(h.scratch, { recursive: true, force: true });
     }
   });
+
+  it.each([
+    'update',
+    'late-abort',
+    'digest',
+    'name',
+    'version',
+    'stale',
+    'remote',
+    'consent',
+    'outside',
+    'untrusted',
+    'symlink',
+  ])(
+    'verifies a local ZIP before replacing the extension (%s)',
+    async (scenario) => {
+      const h = await makeHarness({
+        secondaryTrusted: scenario !== 'untrusted',
+      });
+      const extension = mockExtensionManager(
+        scenario === 'remote' ? 'archive-url' : 'local',
+      );
+      const bytes = Buffer.from('candidate ZIP');
+      const digest = createHash('sha256').update(bytes).digest('hex');
+      const source = path.join(
+        scenario === 'outside'
+          ? h.primary.workspaceCwd
+          : h.secondary.workspaceCwd,
+        digest + '.zip',
+      );
+      const version = '2.0.0';
+      const identity = { id: extensionId, name: extension.name };
+      const prepare = vi
+        .spyOn(ExtensionManager.prototype, 'prepareLocalArchiveUpdate')
+        .mockImplementation(async ({ archivePath, archiveSha256, signal }) => {
+          expect(archivePath).not.toBe(source);
+          expect(await fsp.readFile(archivePath)).toEqual(bytes);
+          expect(archiveSha256).toBe(digest);
+          if (scenario === 'late-abort') {
+            // Simulate expiration after staging, at the controller's post-task check.
+            vi.spyOn(signal!, 'throwIfAborted').mockImplementationOnce(() => {
+              throw new Error('Preparation expired');
+            });
+          }
+          return {
+            identity:
+              scenario === 'name' ? { ...identity, name: 'wrong' } : identity,
+            version: scenario === 'version' ? '3.0.0' : version,
+          } as never;
+        });
+      const commit = vi
+        .spyOn(ExtensionManager.prototype, 'commitPreparedExtension')
+        .mockResolvedValue({ identity, version, generation: 8 } as never);
+      const dispose = vi
+        .spyOn(ExtensionManager.prototype, 'disposePreparedExtension')
+        .mockResolvedValue();
+      try {
+        if (scenario === 'symlink') {
+          const target = path.join(h.scratch, 'external.zip');
+          await fsp.writeFile(target, bytes);
+          await fsp.symlink(target, source);
+        } else {
+          await fsp.writeFile(source, scenario === 'digest' ? 'wrong' : bytes);
+        }
+        const started = await auth(
+          request(h.app)
+            .post('/extensions/' + extensionId + '/update-local')
+            .send({
+              workspaceId: h.secondary.workspaceId,
+              source,
+              consent: scenario !== 'consent',
+              expectedVersion: scenario === 'stale' ? '0.9.0' : '1.0.0',
+              version,
+            }),
+        );
+        if (['outside', 'consent', 'untrusted'].includes(scenario)) {
+          expect(started.status).toBe(scenario === 'untrusted' ? 403 : 400);
+        } else {
+          expect(started.status).toBe(202);
+          const completed = await pollOperation(
+            h.app,
+            started.body.operationId,
+          );
+          expect(completed.status).toBe(
+            scenario === 'update' ? 'succeeded' : 'failed',
+          );
+        }
+        expect(commit).toHaveBeenCalledTimes(scenario === 'update' ? 1 : 0);
+        const staged = ['name', 'version', 'update', 'late-abort'].includes(
+          scenario,
+        );
+        expect(prepare).toHaveBeenCalledTimes(staged ? 1 : 0);
+        expect(dispose).toHaveBeenCalledTimes(staged ? 1 : 0);
+        if (staged) {
+          await expect(
+            fsp.stat(prepare.mock.calls[0][0].archivePath),
+          ).rejects.toMatchObject({ code: 'ENOENT' });
+        }
+      } finally {
+        await fsp.rm(h.scratch, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('installs a daemon-local path through the global V2 route', async () => {
     const h = await makeHarness();
@@ -3211,6 +3506,81 @@ describe('extension management v2 REST', () => {
           .send({ source: 'https://github.com/example/extension' }),
       );
       expect(response.status).toBe(404);
+    } finally {
+      await fsp.rm(h.scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('tracks workspace manifest edits until the target runtime refreshes', async () => {
+    const h = await makeHarness();
+    mockExtensionManager();
+    try {
+      const beforeEdit = await auth(
+        request(h.app).get(
+          `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`,
+        ),
+      );
+      expect(beforeEdit.status).toBe(200);
+      expect(beforeEdit.body.appliedManifestRevision).toBeNull();
+
+      await fsp.mkdir(path.join(h.secondary.workspaceCwd, '.qwen'), {
+        recursive: true,
+      });
+      await fsp.writeFile(
+        path.join(h.secondary.workspaceCwd, '.qwen', 'extensions.json'),
+        JSON.stringify({
+          version: 1,
+          extensions: {
+            demo: {
+              source: { type: 'local', source: './ext' },
+              versionKey: 'local:2.0.0:abc123',
+              enabled: true,
+            },
+          },
+        }),
+      );
+
+      const afterEdit = await auth(
+        request(h.app).get(
+          `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`,
+        ),
+      );
+      expect(afterEdit.status).toBe(200);
+      expect(afterEdit.body.desiredManifestRevision).toBeTypeOf('string');
+      expect(afterEdit.body.desiredManifestRevision).not.toBe(
+        afterEdit.body.appliedManifestRevision,
+      );
+      expect(afterEdit.body.desiredGeneration).toBeGreaterThan(
+        beforeEdit.body.desiredGeneration,
+      );
+
+      const refreshOp = await auth(
+        request(h.app)
+          .post(
+            `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions/refresh`,
+          )
+          .send({}),
+      );
+      expect(refreshOp.status).toBe(202);
+      await expect(
+        pollOperation(h.app, refreshOp.body.operationId),
+      ).resolves.toMatchObject({ status: 'succeeded' });
+
+      const afterRefresh = await auth(
+        request(h.app).get(
+          `/workspaces/${encodeURIComponent(h.secondary.workspaceId)}/extensions`,
+        ),
+      );
+      expect(afterRefresh.status).toBe(200);
+      expect(afterRefresh.body.appliedGeneration).toBe(
+        afterRefresh.body.desiredGeneration,
+      );
+      expect(afterRefresh.body.appliedManifestRevision).toBe(
+        afterRefresh.body.desiredManifestRevision,
+      );
+      expect(
+        h.primary.bridge.refreshExtensionsForAllSessions,
+      ).not.toHaveBeenCalled();
     } finally {
       await fsp.rm(h.scratch, { recursive: true, force: true });
     }

@@ -558,6 +558,32 @@ describe('McpClientManager', () => {
     expect(McpClient).not.toHaveBeenCalled();
   });
 
+  it('reports unmatched disabled tools on pool and incremental discovery', async () => {
+    const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const getDisabledTools = () => new Set(['run_shel_command']);
+
+    const { config: poolConfiguration, manager: poolMcpManager } = poolManager(
+      () => ({ srv: {} }),
+      vi.fn().mockResolvedValue(mkConn('srv')),
+      { getDisabledTools },
+    );
+    await poolMcpManager.discoverAllMcpTools(poolConfiguration);
+
+    const incrementalConfig = mkConfig(() => ({}), {
+      isMcpServerDisabled: () => false,
+      getDisabledTools,
+    });
+    const incrementalManager = mkManager({ config: incrementalConfig });
+    await incrementalManager.discoverAllMcpToolsIncremental(incrementalConfig);
+
+    expect(warnSpy).toHaveBeenCalledTimes(2);
+    expect(
+      warnSpy.mock.calls.every(([line]) =>
+        String(line).includes('run_shel_command'),
+      ),
+    ).toBe(true);
+  });
+
   it('refreshes metadata on a retained unpooled connection without transport churn', async () => {
     let serverConfig = {
       command: 'node',
@@ -1748,17 +1774,6 @@ describe('McpClientManager — PR 14 guardrails', () => {
     expect(accounting.refusedServerNames).toEqual([]);
   });
 
-  it('off mode does not reserve any slot', async () => {
-    stubConnectedClients();
-    const { manager } = await budgetPass(stdio('a', 'b'), undefined, 'off');
-    const accounting = manager.getMcpClientAccounting();
-    expect(accounting.total).toBe(2);
-    // `off` skips reservation altogether — operators see live count via
-    // `total`, but reservedSlots stays empty.
-    expect(accounting.reservedSlots).toEqual([]);
-    expect(accounting.refusedServerNames).toEqual([]);
-  });
-
   it('refusal is deterministic by config-declaration order', async () => {
     const created = stubConnectedClients();
     // Insertion order: zulu, alpha, mike. Budget 2 → zulu+alpha survive.
@@ -2712,6 +2727,7 @@ describe('McpClientManager — addRuntimeMcpServer / removeRuntimeMcpServer (T2.
           skillsDir: '/bundle/generated-ui/skills',
         },
       });
+      config.setMcpAppHostSupported(true);
       (
         config as unknown as { initializeBundledGeneratedUi(): void }
       ).initializeBundledGeneratedUi();

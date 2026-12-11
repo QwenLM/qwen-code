@@ -22,9 +22,16 @@ import {
   getErrorMessage,
   isSubpath,
 } from '@qwen-code/qwen-code-core';
+import {
+  STAGED_WRITE_MAX_BYTES,
+  STAGED_WRITE_META_KEY,
+  writeStagedPayload,
+  type SameHostStagingCapability,
+} from '@qwen-code/acp-bridge/sameHostStaging';
 import { buildToolWriteOriginMeta } from '@qwen-code/qwen-code-core/toolWriteOrigin';
-import { realpath } from 'node:fs/promises';
+import { realpath, unlink } from 'node:fs/promises';
 import path from 'node:path';
+import { jsonStringPayloadByteLength } from '../../utils/json-string-byte-projection.js';
 
 const RESOURCE_NOT_FOUND_CODE = -32002;
 const PATH_OUTSIDE_WORKSPACE_KIND = 'path_outside_workspace';
@@ -36,7 +43,19 @@ const LOCAL_READ_FALLBACK_ERROR_KINDS = new Set([
 const debugLogger = createDebugLogger('ACP_FILE_SYSTEM');
 
 interface AcpFileSystemServiceOptions {
-  localReadRoots?: readonly string[];
+  localReadRoots?: readonly string[] | (() => readonly string[]);
+  writeStaging?: SameHostStagingCapability;
+}
+
+function shouldStageTextWrite(
+  content: string,
+  thresholdBytes: number,
+): boolean {
+  if (content.length * 6 < thresholdBytes) return false;
+  if (Buffer.byteLength(content, 'utf8') > STAGED_WRITE_MAX_BYTES) return false;
+  return (
+    jsonStringPayloadByteLength(content, thresholdBytes - 1) >= thresholdBytes
+  );
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -223,13 +242,39 @@ export class AcpFileSystemService implements FileSystemService {
       requestMeta?.['bom'] && params.content.charCodeAt(0) !== 0xfeff
         ? '\uFEFF' + params.content
         : params.content;
-    const wireMeta = buildToolWriteOriginMeta(requestMeta, toolWriteOrigin);
+    const rawWireMeta = buildToolWriteOriginMeta(requestMeta, toolWriteOrigin);
+    let wireMeta = rawWireMeta;
+    if (wireMeta && Object.hasOwn(wireMeta, STAGED_WRITE_META_KEY)) {
+      const cleaned = { ...wireMeta };
+      delete cleaned[STAGED_WRITE_META_KEY];
+      wireMeta = Object.keys(cleaned).length > 0 ? cleaned : undefined;
+    }
+
+    const staging = this.options.writeStaging;
+    let staged: { ref: unknown; filePath: string } | undefined;
+    if (staging && shouldStageTextWrite(finalContent, staging.thresholdBytes)) {
+      try {
+        staged = await writeStagedPayload(staging.dir, finalContent, 'txt');
+      } catch (stagingError) {
+        debugLogger.debug(
+          'Same-host write staging failed; falling back to inline ACP write',
+          {
+            path: params.path,
+            error: getErrorMessage(stagingError),
+          },
+        );
+      }
+    }
+
+    const effectiveMeta = staged
+      ? { ...(wireMeta ?? {}), [STAGED_WRITE_META_KEY]: staged.ref }
+      : wireMeta;
 
     try {
       await this.connection.writeTextFile({
         ...wireParams,
-        content: finalContent,
-        ...(wireMeta !== undefined ? { _meta: wireMeta } : {}),
+        content: staged ? '' : finalContent,
+        ...(effectiveMeta !== undefined ? { _meta: effectiveMeta } : {}),
         sessionId: this.sessionId,
       });
     } catch (error) {
@@ -237,6 +282,10 @@ export class AcpFileSystemService implements FileSystemService {
         throw createEnoentError(params.path);
       }
       throw normalizeError(error);
+    } finally {
+      if (staged) {
+        await unlink(staged.filePath).catch(() => undefined);
+      }
     }
 
     return { _meta: params._meta };
@@ -247,8 +296,13 @@ export class AcpFileSystemService implements FileSystemService {
   }
 
   private async getResolvedLocalReadRoots(): Promise<string[]> {
+    const configuredRoots = this.options.localReadRoots;
+    const localReadRoots =
+      typeof configuredRoots === 'function'
+        ? configuredRoots()
+        : configuredRoots;
     const roots = await Promise.all(
-      (this.options.localReadRoots ?? []).map(resolveRealPath),
+      (localReadRoots ?? []).map(resolveRealPath),
     );
     return roots.filter((root): root is string => Boolean(root));
   }

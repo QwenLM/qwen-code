@@ -12,6 +12,10 @@ import {
   worktreeBranchForSlug,
   worktreeHasWork,
 } from './gitWorktreeService.js';
+import {
+  assertWorktreeRootContainment,
+  parseWorktreeRoot,
+} from '../utils/worktree-root.js';
 import { createDebugLogger } from '../utils/debugLogger.js';
 
 const debugLogger = createDebugLogger('WORKTREE_CLEANUP');
@@ -69,13 +73,38 @@ function isEphemeralSlug(slug: string): boolean {
  */
 export async function cleanupStaleAgentWorktrees(
   projectRoot: string,
-  options: { cutoffMs?: number } = {},
+  options: { cutoffMs?: number; worktreeRoot?: string } = {},
 ): Promise<number> {
   const cutoffMs = options.cutoffMs ?? STALE_WORKTREE_CUTOFF_MS;
   const cutoffDate = Date.now() - cutoffMs;
 
-  const service = new GitWorktreeService(projectRoot);
+  let parsedRoot;
+  try {
+    parsedRoot = parseWorktreeRoot(options.worktreeRoot);
+  } catch (error) {
+    debugLogger.warn(
+      `Stale worktree sweep skipped due to invalid worktree.root: ${error}`,
+    );
+    return 0;
+  }
+
+  const service = new GitWorktreeService(projectRoot, {
+    worktreeRoot: parsedRoot.normalized,
+  });
   const worktreesDir = service.getUserWorktreesDir();
+  try {
+    await assertWorktreeRootContainment(
+      projectRoot,
+      worktreesDir,
+      parsedRoot,
+      path.join(projectRoot, '.git'),
+    );
+  } catch (error) {
+    debugLogger.warn(
+      `Stale worktree sweep skipped due to unsafe worktree.root containment: ${error}`,
+    );
+    return 0;
+  }
 
   // Fast bail-out for the common case (user has never used worktrees):
   // skip the dynamic readdir entirely instead of relying on the catch
@@ -150,6 +179,9 @@ export async function cleanupStaleAgentWorktrees(
 
     const result = await service.removeUserWorktree(entry.name, {
       deleteBranch: true,
+      // Stale agent worktrees were created named, so the slug ref is
+      // theirs even if the agent switched branches before exiting.
+      branchOwned: true,
     });
     if (!result.success) {
       debugLogger.warn(
@@ -157,14 +189,14 @@ export async function cleanupStaleAgentWorktrees(
       );
       continue;
     }
-    if (result.branchPreserved) {
+    if (result.branchPreserved || result.keptBranch) {
       // Race: commits landed between hasUnmergedWorktreeCommits and
-      // git branch -d. The directory is gone but the branch remains so
-      // those commits can still be recovered. Surface it so an operator
-      // grepping logs can spot orphan branches.
+      // git branch -d, or the checkout's own branch survives. The
+      // directory is gone but a branch remains so the work can still be
+      // recovered. Surface it so an operator grepping logs can spot it.
       debugLogger.warn(
         `Removed stale agent worktree ${worktreePath} but kept branch ` +
-          `${worktreeBranchForSlug(entry.name)} (unmerged commits at delete time)`,
+          `${result.keptBranch ?? worktreeBranchForSlug(entry.name)}`,
       );
     } else {
       debugLogger.debug(`Removed stale agent worktree ${worktreePath}`);

@@ -18,7 +18,7 @@ vi.mock('node:os', async (importOriginal) => {
   };
 });
 
-// Mirrors packages/cli/src/test-utils/slow-test-host.test.ts; keep both in sync.
+// Mirrors packages/serve/src/support/test-utils/slow-test-host.test.ts; keep both in sync.
 describe('isSlowTestHost', () => {
   const initialRunnerName = process.env['RUNNER_NAME'];
 
@@ -43,6 +43,29 @@ describe('isSlowTestHost', () => {
   it('treats a saturated host as slow without RUNNER_NAME', () => {
     delete process.env['RUNNER_NAME'];
     vi.mocked(os.loadavg).mockReturnValue([96, 0, 0]);
+    expect(isSlowTestHost()).toBe(true);
+  });
+
+  it('treats a contended shared host as slow without RUNNER_NAME', () => {
+    delete process.env['RUNNER_NAME'];
+    vi.mocked(os.loadavg).mockReturnValue([40, 0, 0]);
+    expect(isSlowTestHost()).toBe(true);
+  });
+
+  it('splits at half the available parallelism without RUNNER_NAME', () => {
+    delete process.env['RUNNER_NAME'];
+    vi.mocked(os.loadavg).mockReturnValue([31.9, 0, 0]);
+    expect(isSlowTestHost()).toBe(false);
+    vi.mocked(os.loadavg).mockReturnValue([32, 0, 0]);
+    expect(isSlowTestHost()).toBe(true);
+  });
+
+  it('splits at half the available parallelism on an 8-core host', () => {
+    delete process.env['RUNNER_NAME'];
+    vi.mocked(os.availableParallelism).mockReturnValue(8);
+    vi.mocked(os.loadavg).mockReturnValue([3.9, 0, 0]);
+    expect(isSlowTestHost()).toBe(false);
+    vi.mocked(os.loadavg).mockReturnValue([4, 0, 0]);
     expect(isSlowTestHost()).toBe(true);
   });
 

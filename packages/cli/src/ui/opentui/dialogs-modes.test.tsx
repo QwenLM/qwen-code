@@ -66,6 +66,9 @@ const mocks = vi.hoisted(() => {
 vi.mock('@opentui/react', async () => {
   const React = await import('react');
   return {
+    useAppContext: (
+      await import('../../test-utils/opentui-catalog.js')
+    ).catalogAppContext(mocks.state.keyboardHandlers),
     // opentui registers one stable listener per hook instance (useEffectEvent)
     // on an emitter that fires for every listener, so each mounted list sees
     // each key and its own `focused` flag decides whether it acts.
@@ -1630,6 +1633,7 @@ describe('OpenTuiEffortDialog', () => {
   function renderEffortDialog(
     reasoningEffort: string | undefined,
     availableTerminalHeight?: number,
+    subscription = false,
   ) {
     const setValue = vi.fn();
     const notify = vi.fn();
@@ -1639,11 +1643,20 @@ describe('OpenTuiEffortDialog', () => {
     });
     const config = {
       getModel: () => 'deepseek-v4-pro',
-      getAuthType: () => 'openai',
+      getAuthType: () => (subscription ? 'qwen-subscription' : 'openai'),
+      getModelPreferenceKey: () => undefined,
       getReasoningEffort: () => applied,
       setReasoningEffort,
       getResolvedModelConfig: () => ({
         capabilities: { reasoning: capability },
+        ...(subscription
+          ? {
+              thinkingStrength: [
+                { level: 'high', budget_tokens: 16384 },
+                { level: 'max', budget_tokens: 32768 },
+              ],
+            }
+          : {}),
       }),
     } as unknown as Config;
     const settings = {
@@ -1681,6 +1694,14 @@ describe('OpenTuiEffortDialog', () => {
         'No effort configured — using the model/provider default.',
       ),
     ).not.toBeNull();
+  });
+
+  it('displays account budgets without applying them as request configuration', () => {
+    const harness = renderEffortDialog(undefined, undefined, true);
+    expect(queryRow('high — ')).toContain('16,384 tokens');
+    expect(queryRow('max — ')).toContain('32,768 tokens');
+    expect(harness.setReasoningEffort).not.toHaveBeenCalled();
+    expect(harness.setValue).not.toHaveBeenCalled();
   });
 
   it('reports a configured tier the resolved model does not expose', () => {
@@ -1731,7 +1752,7 @@ describe('OpenTuiEffortDialog', () => {
     renderEffortDialog(undefined);
 
     expect(
-      screen.getByText('(applied across all providers; clamped per model)'),
+      screen.getByText('(for the current model, within provider limits)'),
     ).not.toBeNull();
   });
 
@@ -1887,14 +1908,14 @@ describe('OpenTuiSettingsDialog region budget', () => {
       />,
     );
     press('tab'); // → back to the settings list
-    press('down'); // tools.codeModeOnly — a boolean
+    press('down'); // tools.mode
     press('return');
 
     expect(setValue).toHaveBeenCalledTimes(1);
     expect(setValue).toHaveBeenCalledWith(
       SettingScope.User,
-      'tools.codeModeOnly',
-      true,
+      'tools.mode',
+      'code_mode',
     );
   });
 
@@ -1932,14 +1953,14 @@ describe('OpenTuiSettingsDialog region budget', () => {
       />,
     );
     press('tab'); // → back to the settings list
-    press('down'); // tools.codeModeOnly — a boolean
+    press('down'); // tools.mode
     press('return');
 
     expect(setValue).toHaveBeenCalledTimes(1);
     expect(setValue).toHaveBeenCalledWith(
       SettingScope.User,
-      'tools.codeModeOnly',
-      true,
+      'tools.mode',
+      'code_mode',
     );
   });
 
@@ -1987,7 +2008,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
     );
     expect(screen.getByText(items[2]!.label)).not.toBeNull();
 
-    press('down'); // tools.codeModeOnly — a boolean that requires restart
+    press('down'); // tools.mode requires restart
     press('return');
 
     expect(
@@ -2022,7 +2043,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
     // 19 - 16 chrome rows: three list rows paint before the toggle.
     expect(screen.getByText(items[2]!.label)).not.toBeNull();
 
-    press('down'); // tools.codeModeOnly — a boolean that requires restart
+    press('down'); // tools.mode requires restart
     press('return');
 
     expect(
@@ -2111,12 +2132,12 @@ describe('OpenTuiSettingsDialog region budget', () => {
       />,
     );
 
-    press('down'); // tools.codeModeOnly — a boolean that requires restart
+    press('down'); // tools.mode requires restart
     press('return');
     expect(setValue).toHaveBeenCalledWith(
       SettingScope.User,
-      'tools.codeModeOnly',
-      true,
+      'tools.mode',
+      'code_mode',
     );
     expect(
       screen.getByText(/To see changes, Qwen Code must be restarted/),
@@ -2134,7 +2155,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
     // would be invisible, and the description painted under the list is the
     // tell that it must not happen.
     const items = buildSettingsListItems();
-    expect(items[1]!.key).toBe('tools.codeModeOnly');
+    expect(items[1]!.key).toBe('tools.mode');
     expect(items[1]!.description).toBeTruthy();
     // The description line paints clipped to the frame's content width (ink's
     // wrap="truncate-end" parity), so the tell matches on a prefix.
@@ -2155,7 +2176,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
         availableTerminalHeight={15}
       />,
     );
-    press('down'); // tools.codeModeOnly
+    press('down'); // tools.mode
     press('return'); // the restart prompt takes the last row — window is zero
     expect(descriptionPaints(1)).toBe(true);
 
@@ -2208,7 +2229,7 @@ describe('OpenTuiSettingsDialog region budget', () => {
     const settings = {
       isTrusted: true,
       merged: {},
-      forScope: () => ({ settings: { tools: { codeModeOnly: false } } }),
+      forScope: () => ({ settings: { tools: { mode: 'direct' } } }),
       setValue,
     } as unknown as LoadedSettings;
     render(
@@ -2219,13 +2240,13 @@ describe('OpenTuiSettingsDialog region budget', () => {
       />,
     );
 
-    press('down'); // tools.codeModeOnly — a boolean that requires restart
+    press('down'); // tools.mode requires restart
     press('return');
     expect(setValue).toHaveBeenCalledTimes(1);
     expect(setValue).toHaveBeenCalledWith(
       SettingScope.User,
-      'tools.codeModeOnly',
-      true,
+      'tools.mode',
+      'code_mode',
     );
     // The restart prompt takes the last list row — the window is now zero.
     expect(

@@ -14,26 +14,37 @@ import {
   hashDaemonWorkspace,
   withDaemonSpan,
 } from '@qwen-code/qwen-code-core/telemetry/daemon-tracing.js';
-import type { SessionGroupCatalog } from '@qwen-code/qwen-code-core';
+import type {
+  SessionArchiveState,
+  SessionGroupCatalog,
+} from '@qwen-code/qwen-code-core';
+import type {
+  AcpSessionBridge,
+  BridgeSessionCatalogVersion,
+  BridgeSessionSummary,
+} from '../acp-session-bridge.js';
 import {
   InvalidCursorError,
+  invalidateWorkspaceSessionListCache,
   listWorkspaceSessionsForResponse,
+  reconcileWorkspaceSessionListCache,
   type ListWorkspaceSessionsResult,
 } from '../server/session-list.js';
 import { createSessionOrganizationService } from '../session-organization-helpers.js';
-import type {
-  WorkspaceEntry,
-  WorkspaceRegistry,
-} from '../workspace-registry.js';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
+  captureWorkspaceEntryCurrency,
+  failedBatchMember,
   isGenerationClosedError,
+  MAX_BATCH_WORKSPACES,
+  MAX_MEMBER_BYTES,
+  MAX_SELECTOR_CHARS,
   resolveWorkspaceEntryBySelector,
 } from '../workspace-route-runtime.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
+import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
 
-const MAX_WORKSPACES = 20;
 const READ_CONCURRENCY = 4;
-const MAX_MEMBER_BYTES = 512 * 1024;
 
 const catalogRequestSchema = z
   .object({
@@ -43,16 +54,19 @@ const catalogRequestSchema = z
         .array(
           z
             .object({
-              workspace: z.string().min(1).max(4096),
+              workspace: z.string().min(1).max(MAX_SELECTOR_CHARS),
               cursor: z.string().max(16384).optional(),
             })
             .strict(),
         )
         .min(1)
-        .max(MAX_WORKSPACES),
+        .max(MAX_BATCH_WORKSPACES),
     ]),
     options: z
       .object({
+        sortBy: z
+          .enum(['updatedAt', 'lastUserPromptAt', 'recencyAt'])
+          .optional(),
         size: z.number().int().min(1).max(100).optional(),
         archiveState: z.enum(['active', 'archived']).optional(),
         view: z.literal('organized').optional(),
@@ -79,19 +93,135 @@ type CatalogMember = CatalogMemberIdentity &
     | { error: { code: string; message: string; status: number } }
   );
 
-function failedMember(
-  workspace: string,
-  entry: WorkspaceEntry | undefined,
-  status: number,
-  code: string,
-  message: string,
-): CatalogMember {
+export interface SessionListCacheInvalidationTarget {
+  bridge: Pick<AcpSessionBridge, 'markSessionCatalogChanged'>;
+  sessionRuntimeBaseDir: string;
+  workspaceCwd: string;
+}
+
+export function invalidateSessionLists(
+  runtime: SessionListCacheInvalidationTarget,
+  archiveStates: readonly SessionArchiveState[],
+  reconcile?: { sessionIds?: readonly string[] },
+): void {
+  const scope = {
+    runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+    workspaceCwd: runtime.workspaceCwd,
+    archiveStates,
+  };
+  if (reconcile !== undefined) {
+    reconcileWorkspaceSessionListCache({ ...scope, ...reconcile });
+    return;
+  }
+  invalidateWorkspaceSessionListCache(scope);
+}
+
+// Combined operation for catalog mutations whose conservative
+// finally-semantics match (delete/archive/unarchive/close): invalidate or
+// reconcile the persisted cache scopes, then advance the runtime bridge's
+// catalog revision so a newly exposed version never precedes the cache update.
+export function invalidateSessionListsAndMarkCatalog(
+  runtime: SessionListCacheInvalidationTarget,
+  archiveStates: readonly SessionArchiveState[],
+  reconcile?: { sessionIds?: readonly string[] },
+): void {
+  invalidateSessionLists(runtime, archiveStates, reconcile);
+  runtime.bridge.markSessionCatalogChanged?.();
+}
+
+export async function runWithSessionListInvalidation<T>(
+  runtime: SessionListCacheInvalidationTarget,
+  archiveStates: readonly SessionArchiveState[],
+  mutation: () => Promise<T>,
+  reconcile?: { sessionIds?: readonly string[] },
+): Promise<T> {
+  try {
+    return await mutation();
+  } finally {
+    invalidateSessionListsAndMarkCatalog(runtime, archiveStates, reconcile);
+  }
+}
+
+export function createRuntimeSessionListCacheControls(
+  target: SessionListCacheInvalidationTarget,
+) {
   return {
-    workspace,
-    ...(entry
-      ? { workspaceId: entry.workspaceId, cwd: entry.workspaceCwd }
-      : {}),
-    error: { code, message, status },
+    reconcileActiveSession: (sessionId: string): void => {
+      invalidateSessionLists(target, ['active'], { sessionIds: [sessionId] });
+    },
+    reconcileOrgLists: (): void => {
+      invalidateSessionListsAndMarkCatalog(target, ['active', 'archived'], {});
+    },
+    runWithInvalidation: <T>(
+      archiveStates: readonly SessionArchiveState[],
+      mutation: () => Promise<T>,
+    ): Promise<T> =>
+      runWithSessionListInvalidation(target, archiveStates, mutation),
+  };
+}
+
+export interface LiveStateCatalogReconcileTarget {
+  bridge: AcpSessionBridge;
+  sessionRuntimeBaseDir: string;
+  workspaceCwd: string;
+}
+
+/**
+ * Tracks the last catalog version and live session membership exposed per
+ * bridge by the live-state routes. When a newer version (or first exposure) is
+ * observed, reconciles both catalog scopes before answering without wiping a
+ * healthy watched snapshot: live sessions (current plus any that just closed
+ * since the previous exposure) are marked dirty in `active`, while both
+ * `active` and `archived` schedule a lightweight directory reconcile so newly
+ * created or removed transcripts surface on the next catalog read. The
+ * returned commit callback records the exposed version only after response
+ * preparation and runtime-open checks pass, so a throwing request safely
+ * re-reconciles on the next poll instead of skipping an unexposed version.
+ */
+export function createLiveStateCatalogReconciler(): (
+  target: LiveStateCatalogReconcileTarget,
+  catalogVersion: BridgeSessionCatalogVersion,
+  liveSessions: readonly BridgeSessionSummary[],
+) => () => void {
+  const lastExposedByBridge = new WeakMap<
+    AcpSessionBridge,
+    {
+      version: BridgeSessionCatalogVersion;
+      liveSessionIds: ReadonlySet<string>;
+    }
+  >();
+  return (target, catalogVersion, liveSessions) => {
+    const lastExposed = lastExposedByBridge.get(target.bridge);
+    const currentLiveIds = new Set(
+      liveSessions.map((session) => session.sessionId),
+    );
+    if (
+      lastExposed === undefined ||
+      lastExposed.version.generation !== catalogVersion.generation ||
+      lastExposed.version.revision !== catalogVersion.revision
+    ) {
+      const affectedLiveIds =
+        lastExposed === undefined
+          ? [...currentLiveIds]
+          : [...new Set([...currentLiveIds, ...lastExposed.liveSessionIds])];
+      reconcileWorkspaceSessionListCache({
+        runtimeBaseDir: target.sessionRuntimeBaseDir,
+        workspaceCwd: target.workspaceCwd,
+        archiveStates: ['active'],
+        sessionIds: affectedLiveIds,
+      });
+      reconcileWorkspaceSessionListCache({
+        runtimeBaseDir: target.sessionRuntimeBaseDir,
+        workspaceCwd: target.workspaceCwd,
+        archiveStates: ['archived'],
+      });
+    }
+    return () => {
+      lastExposedByBridge.set(target.bridge, {
+        version: catalogVersion,
+        liveSessionIds: currentLiveIds,
+      });
+    };
   };
 }
 
@@ -131,10 +261,10 @@ export function registerSessionCatalogRoutes(
             cursor: undefined,
           }))
         : parsed.data.workspaces;
-    if (selections.length > MAX_WORKSPACES) {
+    if (selections.length > MAX_BATCH_WORKSPACES) {
       res.status(400).json({
         code: 'too_many_workspaces',
-        error: `Select at most ${MAX_WORKSPACES} workspaces per request.`,
+        error: `Select at most ${MAX_BATCH_WORKSPACES} workspaces per request.`,
       });
       return;
     }
@@ -157,7 +287,7 @@ export function registerSessionCatalogRoutes(
         workspace,
       );
       if (!entry) {
-        return failedMember(
+        return failedBatchMember(
           workspace,
           undefined,
           404,
@@ -166,24 +296,21 @@ export function registerSessionCatalogRoutes(
         );
       }
       const unavailable = () =>
-        failedMember(
+        failedBatchMember(
           workspace,
           entry,
           503,
           'workspace_runtime_unavailable',
           'Workspace runtime is not active.',
         );
-      const generation = entry.current;
-      const isCurrent = () =>
-        workspaceRegistry.getEntryByWorkspaceId(entry.workspaceId) === entry &&
-        entry.state === 'active' &&
-        entry.current?.generationId === generation?.generationId &&
-        generation !== undefined &&
-        !generation.guard.closed;
+      const { generation, isCurrent } = captureWorkspaceEntryCurrency(
+        workspaceRegistry,
+        entry,
+      );
       if (!generation || !isCurrent()) return unavailable();
       const runtime = generation.runtime;
       if (runtime.primary && !runtime.trusted) {
-        return failedMember(
+        return failedBatchMember(
           workspace,
           entry,
           403,
@@ -208,9 +335,11 @@ export function registerSessionCatalogRoutes(
                   { ...options, cursor },
                   {
                     mergeLive: runtime.trusted,
+                    allowSidecarWrite: runtime.trusted,
                     paginateMerged: true,
                     includeGroups,
                     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+                    worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
                     signal: controller.signal,
                   },
                 );
@@ -240,7 +369,7 @@ export function registerSessionCatalogRoutes(
           })),
         };
         if (Buffer.byteLength(JSON.stringify(result)) > MAX_MEMBER_BYTES) {
-          return failedMember(
+          return failedBatchMember(
             workspace,
             entry,
             413,
@@ -267,7 +396,7 @@ export function registerSessionCatalogRoutes(
             : known && code !== 'session_organization_store_unreadable'
               ? 400
               : 500;
-        return failedMember(
+        return failedBatchMember(
           workspace,
           entry,
           status,

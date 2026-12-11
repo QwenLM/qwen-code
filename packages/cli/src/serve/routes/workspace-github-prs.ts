@@ -5,14 +5,24 @@
  */
 
 import type { Application, RequestHandler } from 'express';
+import { createDebugLogger } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
+import { isValidSessionPrUrl } from '@qwen-code/qwen-code-core/services/session-pr-service.js';
 import {
   GITHUB_PR_ERROR_MESSAGE_MAX,
-  fetchGitHubPullRequests,
   createGitHubPullRequest,
+  fetchGitHubPullRequestFiles,
+  fetchGitHubPullRequests,
+  fetchPullRequestByReference,
+  canonicalGhRepoArg,
+  canonicalGhRepoHost,
   getDefaultBranch,
+  ghRepoArgHost,
+  pullRequestViewUrl,
+  type FetchGitHubPullRequestFilesResult,
   type FetchGitHubPullRequestsResult,
-} from '@qwen-code/qwen-code-core';
+} from '@qwen-code/qwen-code-core/utils/github-prs.js';
 import type { SendBridgeError } from '../server/error-response.js';
+import { isAllowedPrSelectorHost } from '../server/pr-watch-gh-hosts.js';
 import { safeBody } from '../server/request-helpers.js';
 import type { WorkspaceRegistry } from '../workspace-registry.js';
 import {
@@ -24,9 +34,73 @@ import {
 import { applyReadHeaders } from './workspace-file-read.js';
 
 const DEFAULT_CACHE_TTL_MS = 60_000;
+const BARE_PR_NUMBER_PATTERN = /^[1-9]\d{0,8}$/;
+const HASH_PR_NUMBER_PATTERN = /^#([1-9]\d*)$/;
+const debugLogger = createDebugLogger('GITHUB_PRS');
+
+type ParsedResolvePrReference =
+  | { kind: 'number'; value: string }
+  | { kind: 'url'; value: string; host: string };
+
+function parseResolvePrReference(
+  rawRef: unknown,
+): ParsedResolvePrReference | undefined {
+  if (typeof rawRef !== 'string') return undefined;
+  const trimmed = rawRef.trim();
+  if (!trimmed) return undefined;
+  if (BARE_PR_NUMBER_PATTERN.test(trimmed)) {
+    return { kind: 'number', value: trimmed };
+  }
+  const hashMatch = HASH_PR_NUMBER_PATTERN.exec(trimmed);
+  if (hashMatch?.[1]) {
+    const number = Number(hashMatch[1]);
+    return Number.isSafeInteger(number) && number > 0
+      ? { kind: 'number', value: String(number) }
+      : undefined;
+  }
+  if (/^https?:\/\//i.test(trimmed)) {
+    const canonical = pullRequestViewUrl(trimmed);
+    if (!canonical || !isValidSessionPrUrl(canonical)) return undefined;
+    try {
+      const host = canonicalGhRepoHost(new URL(canonical).host);
+      return host ? { kind: 'url', value: canonical, host } : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+  return undefined;
+}
 
 function sanitizeMessage(message: string, workspaceCwd: string): string {
   return message.split(workspaceCwd).join('<workspace>');
+}
+
+// The resolved fallback binary can contain spaces (`/Users/John Smith/...`),
+// which a whitespace-bounded token sweep cannot own; redacting the exact value
+// the producer reported removes it whole.
+function redactKnownValue(message: string, value: string | undefined): string {
+  return value === undefined || value === ''
+    ? message
+    : message.split(value).join('<path>');
+}
+
+// The resolved gh binary can be an absolute install path (a launchd-shaped
+// daemon's PATH does not carry the package-manager bin dir), and Node's spawn
+// errors embed it — as can gh's own stderr. Sweep ANY surviving absolute-path
+// token, whatever sentence wraps it, AFTER the two known-path replacements so
+// they still label their payloads, and BEFORE the caller truncates: the
+// display cap must never cut a path before it is redacted.
+//
+// The negative lookbehind is what keeps the sweep honest about token starts:
+// a path glued after `=`, `,`, `[` or a backtick is still a path (`open=/Users/…`
+// from gh's own stderr, `` `/Users/…` `` from Node), while `:` and `/` stay
+// excluded so `https://…` and a mid-path slash are never re-matched, and `>`
+// stays excluded so the `<workspace>/sub` label survives.
+function sweepAbsolutePaths(message: string): string {
+  return message.replace(
+    /(?<![\w~.:/\\<>-])(?:\/|[A-Za-z]:[\\/]|\\\\)[^\s'"<>]*/g,
+    '<path>',
+  );
 }
 
 export function registerWorkspaceQualifiedGitHubPrsRoutes(
@@ -84,6 +158,32 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
     return cache.get(workspaceCwd)!.promise;
   };
 
+  // In-flight coalescing for the files route: concurrent requests for the same
+  // cwd+number+repo share one `gh` spawn, mirroring the PR-list cache's
+  // pending-load reuse. Entries clear once settled so a later open re-reads
+  // fresh data rather than a stale snapshot.
+  const prFilesInFlight = new Map<
+    string,
+    Promise<FetchGitHubPullRequestFilesResult>
+  >();
+  const getPrFiles = (
+    cwd: string,
+    number: number,
+    env?: Readonly<Record<string, string | undefined>>,
+    repo?: string,
+  ): Promise<FetchGitHubPullRequestFilesResult> => {
+    const key = `${cwd}\u0000${number}\u0000${repo ?? ''}`;
+    const existing = prFilesInFlight.get(key);
+    if (existing) return existing;
+    const promise = fetchGitHubPullRequestFiles(cwd, number, env, repo);
+    prFilesInFlight.set(key, promise);
+    const settle = () => {
+      if (prFilesInFlight.get(key) === promise) prFilesInFlight.delete(key);
+    };
+    promise.then(settle, settle);
+    return promise;
+  };
+
   app.get('/workspaces/:workspace/github/prs', async (req, res) => {
     const route = 'GET /workspaces/:workspace/github/prs';
     const runtime = resolveWorkspaceRuntimeFromParam(
@@ -126,11 +226,24 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
           });
           return;
         case 'failed': {
+          // Raw text stays server-side: the wire body is redacted, and the
+          // sweep deletes exactly the token an operator needs to tell which
+          // binary or config file failed.
+          debugLogger.debug('GitHub PR list failed', {
+            workspaceCwd: runtime.workspaceCwd,
+            gitRoot: result.gitRoot,
+            message: result.message,
+          });
           // Sanitize workspace paths before truncating so a path straddling
           // the display boundary is redacted rather than cut mid-token.
-          const error = sanitizeMessage(
-            sanitizeMessage(result.message, runtime.workspaceCwd),
-            result.gitRoot,
+          const error = sweepAbsolutePaths(
+            sanitizeMessage(
+              sanitizeMessage(
+                redactKnownValue(result.message, result.binary),
+                runtime.workspaceCwd,
+              ),
+              result.gitRoot,
+            ),
           ).slice(0, GITHUB_PR_ERROR_MESSAGE_MAX);
           res.status(502).json({
             error,
@@ -148,6 +261,274 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
       deps.sendBridgeError(res, err, { route });
     }
   });
+
+  app.get('/workspaces/:workspace/github/prs/resolve', async (req, res) => {
+    const route = 'GET /workspaces/:workspace/github/prs/resolve';
+    const runtime = resolveWorkspaceRuntimeFromParam(
+      deps.workspaceRegistry,
+      req,
+      res,
+    );
+    if (!runtime) return;
+    if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
+    try {
+      runtime.generationGuard?.assertOpen();
+    } catch (err) {
+      if (sendGenerationClosedError(res, err)) return;
+      deps.sendBridgeError(res, err, { route });
+      return;
+    }
+
+    const validatedRef = parseResolvePrReference(req.query['ref']);
+    if (!validatedRef) {
+      res.status(400).json({
+        errorKind: 'parse_error',
+        error: 'ref must be a positive PR number or http(s) pull request URL',
+        code: 'invalid_pr_reference',
+        status: 400,
+      });
+      return;
+    }
+
+    const cwd = await resolveSessionManagedGitCwdForRoute(
+      req,
+      res,
+      runtime,
+      route,
+      deps.sendBridgeError,
+    );
+    if (cwd === undefined) return;
+
+    if (validatedRef.kind === 'url') {
+      const hostAllowed = await isAllowedPrSelectorHost(
+        validatedRef.host,
+        cwd,
+        runtime.env.effectiveEnv,
+      );
+      try {
+        runtime.generationGuard?.assertOpen();
+      } catch (err) {
+        if (sendGenerationClosedError(res, err)) return;
+        deps.sendBridgeError(res, err, { route });
+        return;
+      }
+      if (!hostAllowed) {
+        res.status(400).json({
+          errorKind: 'parse_error',
+          error: 'pull request host is not configured for this workspace',
+          code: 'invalid_pr_reference',
+          status: 400,
+        });
+        return;
+      }
+    }
+
+    applyReadHeaders(res);
+    try {
+      const resolved = await fetchPullRequestByReference(
+        cwd,
+        validatedRef.value,
+        runtime.env.effectiveEnv,
+      );
+      runtime.generationGuard?.assertOpen();
+      if (
+        resolved.status === 'pr' &&
+        Number.isSafeInteger(resolved.number) &&
+        resolved.number > 0 &&
+        isValidSessionPrUrl(resolved.url)
+      ) {
+        res.status(200).json({
+          v: 1,
+          workspaceCwd: runtime.workspaceCwd,
+          status: 'pr',
+          number: resolved.number,
+          url: resolved.url,
+          state: resolved.state,
+        });
+        return;
+      }
+      res.status(200).json({
+        v: 1,
+        workspaceCwd: runtime.workspaceCwd,
+        status: 'error',
+        reason: resolved.status === 'error' ? resolved.reason : 'failed',
+      });
+    } catch (err) {
+      if (sendGenerationClosedError(res, err)) return;
+      deps.sendBridgeError(res, err, { route });
+    }
+  });
+
+  app.get(
+    '/workspaces/:workspace/github/prs/:number/files',
+    async (req, res) => {
+      const route = 'GET /workspaces/:workspace/github/prs/:number/files';
+      const runtime = resolveWorkspaceRuntimeFromParam(
+        deps.workspaceRegistry,
+        req,
+        res,
+      );
+      if (!runtime) return;
+      if (!requireTrustedWorkspaceRuntime(runtime, res)) return;
+
+      const number = Number(req.params['number']);
+      if (!Number.isInteger(number) || number <= 0) {
+        res.status(400).json({
+          errorKind: 'parse_error',
+          error: 'PR number must be a positive integer',
+          status: 400,
+        });
+        return;
+      }
+
+      const cwd = await resolveSessionManagedGitCwdForRoute(
+        req,
+        res,
+        runtime,
+        route,
+        deps.sendBridgeError,
+      );
+      if (cwd === undefined) return;
+
+      // Optional [host/]owner/repo of the bound PR when it lives in a different
+      // repository (or on an Enterprise host) than the session checkout.
+      // Distinguish absent (resolve the number in the session's repo) from
+      // supplied-but-unusable: a repeated key parses to an array and an empty
+      // value is not a slug, so reject both rather than silently dropping them
+      // and answering with a same-numbered local PR. The core helper validates
+      // the slug before `gh --repo`.
+      const rawRepo = req.query['repo'];
+      let repo: string | undefined;
+      if (rawRepo !== undefined) {
+        if (typeof rawRepo !== 'string' || rawRepo === '') {
+          res.status(400).json({
+            errorKind: 'parse_error',
+            error: 'repo must be a non-empty [host/]owner/repo slug',
+            status: 400,
+          });
+          return;
+        }
+        repo = rawRepo;
+      }
+
+      // A host-qualified slug names the endpoint gh presents its credential to,
+      // so it passes the same trust gate as the resolve route BEFORE any spawn.
+      // A hostless owner/repo resolves against github.com or GH_HOST and needs
+      // none; a malformed slug is left to the core helper's argv gate so it
+      // keeps its own invalid_repo answer.
+      const repoHost = repo === undefined ? undefined : ghRepoArgHost(repo);
+      if (repoHost !== undefined) {
+        // ghRepoArgHost already returns the URL-normalised spelling the gate's
+        // allowed set uses, so an explicit default port compares equal.
+        const hostAllowed = await isAllowedPrSelectorHost(
+          repoHost,
+          cwd,
+          runtime.env.effectiveEnv,
+        );
+        try {
+          runtime.generationGuard?.assertOpen();
+        } catch (err) {
+          if (sendGenerationClosedError(res, err)) return;
+          deps.sendBridgeError(res, err, { route });
+          return;
+        }
+        if (!hostAllowed) {
+          res.status(400).json({
+            errorKind: 'parse_error',
+            error: 'pull request host is not configured for this workspace',
+            code: 'invalid_pr_reference',
+            status: 400,
+          });
+          return;
+        }
+      }
+
+      applyReadHeaders(res);
+      try {
+        const result = await getPrFiles(
+          cwd,
+          number,
+          runtime.env.effectiveEnv,
+          // gh builds its API base from the selector's host verbatim, so an
+          // explicit default port would reach `https://host:443/api/graphql`
+          // and answer 422. Hostless and malformed slugs pass through.
+          // Uses the same endpoint spelling (`canonicalGhRepoHost`) the trust
+          // gate above checked so gate and spawn cannot diverge.
+          repo === undefined ? undefined : (canonicalGhRepoArg(repo) ?? repo),
+        );
+        switch (result.kind) {
+          case 'ok':
+            res.status(200).json({
+              v: 1,
+              workspaceCwd: runtime.workspaceCwd,
+              available: true,
+              ...result.files,
+            });
+            return;
+          case 'not_a_repo':
+            res.status(200).json({
+              v: 1,
+              workspaceCwd: runtime.workspaceCwd,
+              available: false,
+              files: [],
+              hiddenCount: 0,
+              additions: 0,
+              deletions: 0,
+              headSha: '',
+            });
+            return;
+          case 'cli_unavailable':
+            res.status(502).json({
+              error:
+                'The GitHub CLI (gh) is not installed on the daemon host; install it and run `gh auth login`.',
+              code: 'github_cli_unavailable',
+              status: 502,
+            });
+            return;
+          case 'failed': {
+            // A malformed slug is a caller error, not a gh failure: the core
+            // helper refuses it before any process starts. Classify by the
+            // machine-readable reason, not the prose — a reword of the message
+            // must not silently turn this into a retryable 502.
+            if (result.reason === 'invalid_repo') {
+              res.status(400).json({
+                errorKind: 'parse_error',
+                error: 'repo must be a valid [host/]owner/repo slug',
+                status: 400,
+              });
+              return;
+            }
+            debugLogger.debug('GitHub PR files failed', {
+              workspaceCwd: runtime.workspaceCwd,
+              gitRoot: result.gitRoot,
+              message: result.message,
+            });
+            const error = sweepAbsolutePaths(
+              sanitizeMessage(
+                sanitizeMessage(
+                  redactKnownValue(result.message, result.binary),
+                  runtime.workspaceCwd,
+                ),
+                result.gitRoot,
+              ),
+            ).slice(0, GITHUB_PR_ERROR_MESSAGE_MAX);
+            res.status(502).json({
+              error,
+              code: 'github_pr_files_failed',
+              status: 502,
+            });
+            return;
+          }
+          default:
+            throw new Error(
+              `unexpected fetchGitHubPullRequestFiles result: ${JSON.stringify(result)}`,
+            );
+        }
+      } catch (err) {
+        deps.sendBridgeError(res, err, { route });
+      }
+    },
+  );
 
   app.post(
     '/workspaces/:workspace/github/prs/create',
@@ -220,12 +601,23 @@ export function registerWorkspaceQualifiedGitHubPrsRoutes(
             });
             return;
           case 'failed':
+            // Raw text stays server-side; the wire body is redacted.
+            debugLogger.debug('GitHub PR create failed', {
+              workspaceCwd: runtime.workspaceCwd,
+              gitRoot: result.gitRoot,
+              message: result.message,
+            });
             // Sanitize both the workspace cwd and the git root (gh runs at the
             // git root, which may be a parent of the workspace) before truncating.
             res.status(502).json({
-              error: sanitizeMessage(
-                sanitizeMessage(result.message, runtime.workspaceCwd),
-                result.gitRoot,
+              error: sweepAbsolutePaths(
+                sanitizeMessage(
+                  sanitizeMessage(
+                    redactKnownValue(result.message, result.binary),
+                    runtime.workspaceCwd,
+                  ),
+                  result.gitRoot,
+                ),
               ).slice(0, GITHUB_PR_ERROR_MESSAGE_MAX),
               code: 'github_pr_create_failed',
             });

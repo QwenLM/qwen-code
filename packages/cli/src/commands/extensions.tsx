@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { commandMetadata } from './command-metadata.js';
 import type { CommandModule } from 'yargs';
 import { installCommand } from './extensions/install.js';
 import { uninstallCommand } from './extensions/uninstall.js';
@@ -15,10 +16,11 @@ import { linkCommand } from './extensions/link.js';
 import { newCommand } from './extensions/new.js';
 import { settingsCommand } from './extensions/settings.js';
 import { sourcesCommand } from './extensions/sources.js';
+import { pruneCommand } from './extensions/prune.js';
+import { syncCommand } from './extensions/sync.js';
 
 export const extensionsCommand: CommandModule = {
-  command: 'extensions <command>',
-  describe: 'Manage Qwen Code extensions.',
+  ...commandMetadata.extensions,
   builder: (yargs) =>
     yargs
       .command(installCommand)
@@ -31,6 +33,8 @@ export const extensionsCommand: CommandModule = {
       .command(newCommand)
       .command(settingsCommand)
       .command(sourcesCommand)
+      .command(pruneCommand)
+      .command(syncCommand)
       .demandCommand(1, 'You need at least one command before continuing.')
       .version(false),
   handler: () => {

@@ -33,6 +33,10 @@ import type { Config } from '../config/config.js';
 import { parsePriorityField, validateConfig } from './skill-load.js';
 import { validateSymlinkTarget } from './symlinkScope.js';
 import {
+  getTurnSkillActivation,
+  getTurnSkillSnapshot,
+} from './turn-skill-snapshot.js';
+import {
   SkillActivationRegistry,
   splitConditionalSkills,
 } from './skill-activation.js';
@@ -48,10 +52,13 @@ import {
 import {
   HookEventName,
   HookType,
+  isNonBlankHookCommand,
   type HookDefinition,
   type CommandHookConfig,
   type HttpHookConfig,
+  type HookOnFailure,
 } from '../hooks/types.js';
+import { hasInvalidCommandHookArgs } from '../hooks/hookRegistry.js';
 
 const debugLogger = createDebugLogger('SKILL_MANAGER');
 const SKILLS_CONFIG_DIR = 'skills';
@@ -95,6 +102,7 @@ export class SkillManager {
   private slashReloadSuppressed = false;
   private parseErrors: Map<string, SkillError> = new Map();
   private discoveryHasErrors = false;
+  private discoveryHasReadErrors = false;
   private readonly watchers: Map<string, FSWatcher> = new Map();
   private watchStarted = false;
   private refreshTimer: NodeJS.Timeout | null = null;
@@ -307,6 +315,11 @@ export class SkillManager {
     return this.discoveryHasErrors;
   }
 
+  /** Whether discovery could not read every enabled source. */
+  hasDiscoveryReadErrors(): boolean {
+    return this.discoveryHasReadErrors;
+  }
+
   private collectCachedSkills(level?: SkillLevel): SkillConfig[] {
     const skills: SkillConfig[] = [];
     const seenNames = new Set<string>();
@@ -425,6 +438,14 @@ export class SkillManager {
     debugLogger.debug(
       `Loading skill for runtime: ${name}${level ? ` at level: ${level}` : ''}`,
     );
+    const snapshot = getTurnSkillSnapshot();
+    if (snapshot) {
+      const pinned = snapshot.skills.find((skill) => skill.name === name);
+      if (pinned) return !level || pinned.level === level ? pinned : null;
+      return !level || level === 'bundled'
+        ? this.loadSkill(name, 'bundled')
+        : null;
+    }
     const skill = await this.loadSkill(name, level);
     if (!skill) {
       debugLogger.debug(`Skill not found for runtime: ${name}`);
@@ -455,8 +476,17 @@ export class SkillManager {
     const skillsCache = new Map<SkillLevel, SkillConfig[]>();
     this.parseErrors.clear();
     let discoveryHasErrors = false;
-    const onDiscoveryError = () => {
+    let discoveryHasReadErrors = false;
+    const onDiscoveryError = (error?: unknown) => {
       discoveryHasErrors = true;
+      if (
+        !(
+          error instanceof SkillError &&
+          error.code === SkillErrorCode.PARSE_ERROR
+        )
+      ) {
+        discoveryHasReadErrors = true;
+      }
     };
 
     // Safe mode: only load bundled (system) skills
@@ -500,6 +530,7 @@ export class SkillManager {
 
     // Publish completeness with the cache produced by this scan.
     this.discoveryHasErrors = discoveryHasErrors;
+    this.discoveryHasReadErrors = discoveryHasReadErrors;
     this.skillsCache = skillsCache;
 
     // Rebuild the activation registry so that newly added/removed `paths:`
@@ -568,9 +599,13 @@ export class SkillManager {
    * become eligible only after a tool invocation touches a file matching
    * their `paths:` globs.
    */
-  isSkillActive(skill: SkillConfig): boolean {
+  isSkillActive(skill: SkillConfig, liveOnly?: boolean): boolean {
     if (!skill.paths || skill.paths.length === 0) return true;
-    return this.activationRegistry?.isActivated(skill.name) ?? false;
+    const registry =
+      (!liveOnly &&
+        getTurnSkillActivation(this.config.getProjectRoot(), this)) ||
+      this.activationRegistry;
+    return registry?.isActivated(skill.name) ?? false;
   }
 
   /**
@@ -602,7 +637,11 @@ export class SkillManager {
   async matchAndActivateByPaths(
     filePaths: readonly string[],
   ): Promise<string[]> {
-    const registry = this.activationRegistry;
+    const turnRegistry = getTurnSkillActivation(
+      this.config.getProjectRoot(),
+      this,
+    );
+    const registry = turnRegistry ?? this.activationRegistry;
     if (!registry || filePaths.length === 0) return [];
     const newlyAcrossPaths = new Set<string>();
     for (const filePath of filePaths) {
@@ -610,7 +649,7 @@ export class SkillManager {
         newlyAcrossPaths.add(name);
       }
     }
-    if (newlyAcrossPaths.size > 0) {
+    if (!turnRegistry && newlyAcrossPaths.size > 0) {
       await this.notifyChangeListeners();
     }
     return Array.from(newlyAcrossPaths);
@@ -920,12 +959,32 @@ export class SkillManager {
       const hookType = hook['type'] as string;
 
       if (hookType === 'command') {
+        if (hasInvalidCommandHookArgs(hook)) {
+          debugLogger.warn(
+            'Command hook "args" must be a list of strings, skipping',
+          );
+          continue;
+        }
+        const command = hook['command'];
+        if (hook['args'] !== undefined && !isNonBlankHookCommand(command)) {
+          debugLogger.warn(
+            'Exec-form hook requires a non-empty string "command", skipping',
+          );
+          continue;
+        }
         const commandHook: CommandHookConfig = {
           type: HookType.Command,
-          command: hook['command'] as string,
+          command: command as string,
+          ...(hook['args'] !== undefined && { args: hook['args'] as string[] }),
           timeout: hook['timeout'] as number | undefined,
           statusMessage: hook['statusMessage'] as string | undefined,
           shell: hook['shell'] as 'bash' | 'powershell' | undefined,
+          // Skill hooks don't copy the async flag into the runtime config.
+          onFailure:
+            hook['async'] === true && hook['onFailure'] === 'block'
+              ? undefined
+              : (hook['onFailure'] as HookOnFailure | undefined),
+          if: hook['if'] as string | undefined,
         };
         hooks.push(commandHook);
       } else if (hookType === 'http') {
@@ -936,6 +995,8 @@ export class SkillManager {
           allowedEnvVars: hook['allowedEnvVars'] as string[] | undefined,
           timeout: hook['timeout'] as number | undefined,
           statusMessage: hook['statusMessage'] as string | undefined,
+          onFailure: hook['onFailure'] as HookOnFailure | undefined,
+          if: hook['if'] as string | undefined,
         };
         hooks.push(httpHook);
       } else {
@@ -1010,7 +1071,7 @@ export class SkillManager {
    */
   private async listSkillsAtLevel(
     level: SkillLevel,
-    onDiscoveryError?: () => void,
+    onDiscoveryError?: (error?: unknown) => void,
   ): Promise<SkillConfig[]> {
     if (this.config.getBareMode()) {
       debugLogger.debug(`Skipping ${level} level skills in bare mode`);
@@ -1135,7 +1196,7 @@ export class SkillManager {
   async loadSkillsFromDir(
     baseDir: string,
     level: SkillLevel,
-    onDiscoveryError?: () => void,
+    onDiscoveryError?: (error?: unknown) => void,
   ): Promise<SkillConfig[]> {
     debugLogger.debug(`Loading skills from directory: ${baseDir}`);
     try {
@@ -1210,7 +1271,7 @@ export class SkillManager {
             return await this.parseSkillFileInternal(skillManifest, level);
           } catch (error) {
             if (!(isNodeError(error) && error.code === 'ENOENT')) {
-              onDiscoveryError?.();
+              onDiscoveryError?.(error);
             }
             if (error instanceof SkillError) {
               debugLogger.error(

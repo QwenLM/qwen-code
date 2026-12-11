@@ -25,6 +25,13 @@ import {
   HOSTED_STORE_PREFIX,
 } from './scratch-dir.js';
 
+import {
+  PROVIDER_MEDIA_MYSQL_PREFIX,
+  PROVIDER_MEDIA_HARNESS_PREFIX,
+  PROVIDER_MEDIA_FIXTURES_PREFIX,
+  PROVIDER_MEDIA_PROBE_PREFIX,
+} from './helpers/provider-media-process-cleanup.mjs';
+
 // The env keys globalSetup's setup() writes, saved so a case can restore the
 // suite-wide values after re-importing the module and running its lifecycle.
 const SETUP_ENV_KEYS = [
@@ -36,6 +43,7 @@ const SETUP_ENV_KEYS = [
   'VERBOSE',
   'KEEP_OUTPUT',
   'QWEN_CODE_MODELS_DEV_REFRESH',
+  'TMPDIR',
 ] as const;
 
 describe('globalSetup memory-file save/restore', () => {
@@ -108,10 +116,7 @@ describe('globalSetup hermetic qwen home', () => {
   beforeEach(async () => {
     tmpRoot = await mkdtemp(join(tmpdir(), 'qwen-globalsetup-tmp-'));
     savedEnv = new Map(
-      [...SETUP_ENV_KEYS, 'QWEN_HOME', 'TMPDIR'].map((key) => [
-        key,
-        process.env[key],
-      ]),
+      [...SETUP_ENV_KEYS, 'QWEN_HOME'].map((key) => [key, process.env[key]]),
     );
     // The scratch home is only created when nothing has pinned QWEN_HOME, and
     // it lands in the OS temp dir — redirect that so the case owns what the
@@ -151,10 +156,34 @@ describe('globalSetup hermetic qwen home', () => {
     expect(existsSync(home!)).toBe(false);
   });
 
+  it('gives the run its own temp dir and removes it in teardown', async () => {
+    // Suites and the CLIs they spawn leave scratch dirs and the Node compile
+    // cache under the OS temp dir. On the persistent pool that is a shared
+    // tmpfs, and a day of leftovers exhausted its inodes.
+    const { setup, teardown } = await loadGlobalSetup();
+    await setup();
+
+    const runTmp = process.env['TMPDIR']!;
+    expect(runTmp.startsWith(join(tmpRoot, 'qwen-e2e-home-'))).toBe(true);
+    expect(tmpdir()).toBe(runTmp);
+    await mkdir(join(runTmp, 'node-compile-cache', 'v'), { recursive: true });
+    await writeFile(join(runTmp, 'node-compile-cache', 'v', 'entry'), 'x');
+
+    await teardown();
+
+    expect(existsSync(runTmp)).toBe(false);
+    expect(process.env['TMPDIR']).toBe(tmpRoot);
+    expect(await readdir(tmpRoot)).toEqual([]);
+  });
+
   it.each([
     ['per-agent ACP home', ACP_HOME_PREFIX],
     ['Hosted process root', HOSTED_HOME_PREFIX],
     ['Hosted Session Store root', HOSTED_STORE_PREFIX],
+    ['provider media MySQL root', PROVIDER_MEDIA_MYSQL_PREFIX],
+    ['provider media harness root', PROVIDER_MEDIA_HARNESS_PREFIX],
+    ['provider media fixture root', PROVIDER_MEDIA_FIXTURES_PREFIX],
+    ['provider media probe root', PROVIDER_MEDIA_PROBE_PREFIX],
   ])(
     'sweeps a stale %s a torn-down run left behind',
     async (_label, prefix) => {
@@ -239,7 +268,7 @@ describe('globalSetup host config carry-over', () => {
     tmpRoot = await mkdtemp(join(tmpdir(), 'qwen-globalsetup-ci-'));
     homeDir = await mkdtemp(join(tmpdir(), 'qwen-globalsetup-home-'));
     savedEnv = new Map(
-      [...SETUP_ENV_KEYS, 'QWEN_HOME', 'HOME', 'CI', 'TMPDIR'].map((key) => [
+      [...SETUP_ENV_KEYS, 'QWEN_HOME', 'HOME', 'CI'].map((key) => [
         key,
         process.env[key],
       ]),

@@ -18,6 +18,10 @@ import { useConfig } from '../contexts/ConfigContext.js';
 import { theme } from '../semantic-colors.js';
 import { StreamingState } from '../types.js';
 import { FeedbackDialog } from '../FeedbackDialog.js';
+import { AuthType } from '@qwen-code/qwen-code-core/utils/auth-type.js';
+import { useModBand } from '../hooks/use-mod-band.js';
+import { ModBand } from './ModBand.js';
+import { modBandMaxRows } from '../utils/mod-band-tree.js';
 import { t } from '../../i18n/index.js';
 
 interface ComposerProps {
@@ -28,8 +32,12 @@ export const Composer = ({ footerRef }: ComposerProps) => {
   const config = useConfig();
   const isScreenReaderEnabled = useIsScreenReaderEnabled();
   const uiState = useUIState();
+  const subscriptionActive =
+    config.getAuthType() === AuthType.QWEN_SUBSCRIPTION;
   const uiActions = useUIActions();
+  const showInput = uiState.isInputActive || uiState.isStatusLineDialogOpen;
   const { vimEnabled } = useVimModeState();
+  const modBand = useModBand(config);
 
   const {
     showAutoAcceptIndicator,
@@ -81,14 +89,9 @@ export const Composer = ({ footerRef }: ComposerProps) => {
     <Box flexDirection="column" marginTop={1}>
       {!uiState.embeddedShellFocused && !suppressBottomLoadingIndicator && (
         <LoadingIndicator
-          // Hide loading phrases when enableLoadingPhrases is explicitly false.
-          // Using === false ensures phrases show by default when undefined.
-          currentLoadingPhrase={
-            config.getAccessibility()?.enableLoadingPhrases === false
-              ? undefined
-              : uiState.currentLoadingPhrase
-          }
+          currentLoadingPhrase={uiState.currentLoadingPhrase}
           elapsedTime={uiState.elapsedTime}
+          showCancelHint={!uiState.commandCancellationBlocked}
           candidatesTokens={responseCandidateTokens}
           taskStartTokens={taskStartTokens}
           taskStartStreamingChars={taskStartStreamingChars}
@@ -105,17 +108,28 @@ export const Composer = ({ footerRef }: ComposerProps) => {
        * affordance during long-running calls. The full timer/spinner/phrase
        * UI is still suppressed to avoid layout breakage.
        */}
-      {!uiState.embeddedShellFocused && suppressBottomLoadingIndicator && (
-        <Box paddingLeft={2}>
-          <Text color={theme.text.secondary}>({t('Esc to cancel')})</Text>
-        </Box>
-      )}
+      {!uiState.embeddedShellFocused &&
+        suppressBottomLoadingIndicator &&
+        !uiState.commandCancellationBlocked && (
+          <Box paddingLeft={2}>
+            <Text color={theme.text.secondary}>({t('Esc to cancel')})</Text>
+          </Box>
+        )}
 
-      <QueuedMessageDisplay messageQueue={uiState.messageQueue} />
+      {!uiState.isStatusLineDialogOpen && (
+        <QueuedMessageDisplay messageQueue={uiState.messageQueue} />
+      )}
 
       {uiState.isFeedbackDialogOpen && <FeedbackDialog />}
 
-      {uiState.isInputActive && (
+      {uiState.isInputActive && !uiState.isStatusLineDialogOpen && (
+        <ModBand
+          band={modBand}
+          maxRows={modBandMaxRows(uiState.terminalHeight)}
+        />
+      )}
+
+      {showInput && (
         <InputPrompt
           buffer={uiState.buffer}
           pendingPastes={uiState.pendingPastes}
@@ -137,13 +151,18 @@ export const Composer = ({ footerRef }: ComposerProps) => {
           showShortcuts={showShortcuts}
           onSuggestionsVisibilityChange={setShowSuggestions}
           onTabConsumerChange={handleTabConsumerChange}
-          focus={true}
+          focus={!uiState.isStatusLineDialogOpen}
           vimHandleInput={uiActions.vimHandleInput}
           isEmbeddedShellFocused={uiState.embeddedShellFocused}
           placeholder={
             vimEnabled
               ? '  ' + t("Press 'i' for INSERT mode and 'Esc' for NORMAL mode.")
-              : '  ' + t('Type your message or @path/to/file')
+              : '  ' +
+                t(
+                  subscriptionActive
+                    ? 'Type your request, or /usage'
+                    : 'Type your message or @path/to/file',
+                )
           }
           promptSuggestion={uiState.promptSuggestion}
           onPromptSuggestionDismiss={uiState.abortPromptSuggestion}
@@ -157,10 +176,10 @@ export const Composer = ({ footerRef }: ComposerProps) => {
       {/* The footer is the only production consumer of useConfigInitMessage,
           which returns a message exactly while initialization is pending — so
           it has to mount on that window too, or startup shows no progress at
-          all. InputPrompt stays gated on isInputActive alone. */}
-      {(uiState.isInputActive || !uiState.isConfigInitialized) &&
-        !showSuggestions &&
-        (showShortcuts ? (
+          all. The status-line picker also keeps its inactive input visible. */}
+      {(showInput || !uiState.isConfigInitialized) &&
+        (!showSuggestions || uiState.isStatusLineDialogOpen) &&
+        (showShortcuts && !uiState.isStatusLineDialogOpen ? (
           <KeyboardShortcuts />
         ) : (
           !isScreenReaderEnabled && <Footer containerRef={footerRef} />

@@ -15,6 +15,7 @@ import { useBrowserNotificationSettings } from './browser-turn-notifications';
 let workspaceShouldThrow = false;
 const sessionUnmounted = vi.fn();
 const sessionProviderProps: Array<Record<string, unknown>> = [];
+const workspaceProviderProps: Array<Record<string, unknown>> = [];
 const appProps: Array<Record<string, unknown>> = [];
 const notificationObservers: Array<TurnNotificationObserver | undefined> = [];
 const notificationSettings: Array<
@@ -38,7 +39,13 @@ vi.mock('@qwen-code/web-shell/daemon-react-sdk', async () => {
   const React = await import('react');
   return {
     DAEMON_APPROVAL_MODES: ['default', 'plan', 'auto-edit', 'auto', 'yolo'],
-    DaemonWorkspaceProvider: ({ children }: { children: React.ReactNode }) => {
+    DaemonWorkspaceProvider: ({
+      children,
+      ...props
+    }: {
+      children: React.ReactNode;
+    }) => {
+      workspaceProviderProps.push(props);
       if (workspaceShouldThrow) throw new Error('provider boom');
       return React.createElement(React.Fragment, null, children);
     },
@@ -110,6 +117,7 @@ afterEach(() => {
   workspaceShouldThrow = false;
   sessionUnmounted.mockClear();
   sessionProviderProps.length = 0;
+  workspaceProviderProps.length = 0;
   appProps.length = 0;
   notificationObservers.length = 0;
   notificationSettings.length = 0;
@@ -138,10 +146,51 @@ it('forwards settings presentation through the public provider wrapper', async (
   expect(appProps.at(-1)?.settings).toBe(settings);
 });
 
+it('forwards initialCapabilities through the public provider wrapper', async () => {
+  const initialCapabilities = {
+    baseUrl: 'http://127.0.0.1:4170',
+    data: {
+      v: 1 as const,
+      mode: 'native' as const,
+      features: ['health', 'capabilities'],
+      modelServices: [],
+      workspaces: [
+        { id: 'ws-1', cwd: '/workspace', primary: true, trusted: true },
+      ],
+    },
+  };
+  render(
+    <WebShellWithProviders
+      baseUrl="http://127.0.0.1:4170"
+      initialCapabilities={initialCapabilities}
+    />,
+  );
+  expect(workspaceProviderProps.at(-1)?.initialCapabilities).toBe(
+    initialCapabilities,
+  );
+});
+
 it('re-exports the published setting item ids from the public entry', async () => {
   const { WEB_SHELL_SETTING_ITEM_IDS: direct } = await import('./settings');
   expect(WEB_SHELL_SETTING_ITEM_IDS).toBe(direct);
   expect(WEB_SHELL_SETTING_ITEM_IDS.length).toBeGreaterThan(0);
+});
+
+it('hides the view without detaching providers through the public wrapper', async () => {
+  const container = render(<WebShellWithProviders sessionId="session-1" />);
+  const { root } = mounted[mounted.length - 1];
+  expect(container.querySelector('[data-testid="app-ok"]')).not.toBeNull();
+  await act(async () => {
+    root.render(<WebShellWithProviders sessionId="session-1" viewHidden />);
+  });
+  expect(container.querySelector('[data-testid="app-ok"]')).toBeNull();
+  expect(sessionUnmounted).not.toHaveBeenCalled();
+  expect(sessionProviderProps.at(-1)?.sessionId).toBe('session-1');
+  await act(async () => {
+    root.render(<WebShellWithProviders sessionId="session-1" />);
+  });
+  expect(container.querySelector('[data-testid="app-ok"]')).not.toBeNull();
+  expect(sessionUnmounted).not.toHaveBeenCalled();
 });
 
 describe('WebShellWithProviders top-level boundary', () => {

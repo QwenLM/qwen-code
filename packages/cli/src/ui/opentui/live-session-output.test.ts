@@ -12,6 +12,8 @@ import type { Part } from '@google/genai';
 import { SendMessageType } from '@qwen-code/qwen-code-core/core/client.js';
 import { LlmEventType } from '@qwen-code/qwen-code-core/core/turn.js';
 import { MockTool } from '@qwen-code/qwen-code-core/test-utils/mock-tool.js';
+import { makeFakeConfig } from '@qwen-code/qwen-code-core/test-utils/config.js';
+import { ToolRegistry } from '@qwen-code/qwen-code-core/tools/tool-registry.js';
 import { ToolErrorType } from '@qwen-code/qwen-code-core/utils/tool-error-type.js';
 import type {
   Config,
@@ -32,7 +34,11 @@ import type {
   CLIPartialAssistantMessage,
   ControlMessage,
 } from '../../nonInteractive/types.js';
-import { livePromptEvents, type LivePromptOptions } from './live-session.js';
+import {
+  livePromptEvents,
+  type LivePromptOptions,
+  type PreparedLiveRequest,
+} from './live-session.js';
 
 type SchedulerOptions = ConstructorParameters<
   typeof InteractiveModToolScheduler
@@ -60,8 +66,17 @@ vi.mock('../hooks/atCommandProcessor.js', () => ({
 vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@qwen-code/qwen-code-core')>()),
   runVisionBridge: (options: unknown) => control.vision(options),
-  finalizeToolResponses: (...args: unknown[]) => control.finalize(...args),
 }));
+// Where the shared loop's batch finalizes its results.
+vi.mock(
+  '@qwen-code/qwen-code-core/tools/tool-response-finalizer.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/tools/tool-response-finalizer.js')
+    >()),
+    finalizeToolResponses: (...args: unknown[]) => control.finalize(...args),
+  }),
+);
 
 type Frame = CLIMessage | ControlMessage;
 const content = (value: string): ServerLlmStreamEvent => ({
@@ -166,9 +181,12 @@ function setup(
     isInitialized: () => true,
     getChat: () => ({ getGenerationConfig: () => ({ tools: [] }) }),
     addHistory: vi.fn(async () => {}),
+    getHistoryToolCallFingerprints: () => [],
+    recordCompletedToolCall: vi.fn(),
   };
   const config = {
     initialize: vi.fn(async () => {}),
+    isEventBusAgentLoopEnabled: () => true,
     getGeminiClient: () => client,
     getSessionId: () => 'session-output',
     getModel: () => 'test-model',
@@ -462,6 +480,212 @@ function toolHop(onContinuation?: (options: SendMessageOptions) => void) {
 }
 
 describe('logical tools and actual permission transitions', () => {
+  it('retries a failed model-tool continuation without executing the tool again', async () => {
+    const { InteractiveModToolScheduler: RealScheduler } =
+      await vi.importActual<
+        typeof import('../../services/interactive-mod-tool-scheduler.js')
+      >('../../services/interactive-mod-tool-scheduler.js');
+    control.schedule.mockImplementation(
+      (
+        options: SchedulerOptions,
+        requests: ToolCallRequestInfo[],
+        signal: AbortSignal,
+      ) => new RealScheduler(options).schedule(requests, signal),
+    );
+    let attempt = 0;
+    const h = setup(function* () {
+      if (++attempt === 1) {
+        yield {
+          type: LlmEventType.ToolCallRequest,
+          value: {
+            callId: 'ordinary-tool-call',
+            name: 'owned_restore',
+            args: { owned: true },
+            isClientInitiated: false,
+            prompt_id: 'ordinary-tool',
+          },
+        };
+        return;
+      }
+      if (attempt === 2) throw new Error('continuation failed');
+      yield content('retried answer');
+    });
+    const config = makeFakeConfig({
+      targetDir: roots.at(-1)!,
+      cwd: roots.at(-1)!,
+      disableAllHooks: true,
+      usageStatisticsEnabled: false,
+    });
+    Object.assign(config, h.config);
+    const execute = vi.fn(async () => ({
+      llmContent: 'restored-result',
+      returnDisplay: 'restored-result',
+    }));
+    const registry = new ToolRegistry(config);
+    registry.registerTool(new MockTool({ name: 'owned_restore', execute }));
+    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+    const emitUser = vi.spyOn(h.bridge, 'emitUserMessage');
+    const emitResult = vi.spyOn(h.bridge, 'emitToolResult');
+    let prepared: PreparedLiveRequest | undefined;
+    const options: LivePromptOptions = {
+      promptId: 'ordinary-tool',
+      dualOutput: h.bridge,
+      onPreparedRequest: (request) => {
+        prepared = request;
+      },
+    };
+    try {
+      await expect(
+        drain(
+          livePromptEvents(config, 'ordinary model prompt', undefined, options),
+        ),
+      ).rejects.toThrow('continuation failed');
+      expect(execute).toHaveBeenCalledExactlyOnceWith({ owned: true });
+      expect(emitUser).toHaveBeenCalledExactlyOnceWith([
+        { text: 'ordinary model prompt' },
+      ]);
+      expect(emitResult).toHaveBeenCalledOnce();
+      expect(prepared).toBeDefined();
+      const failed = prepared!;
+      expect(failed.content).toEqual([
+        expect.objectContaining({
+          functionResponse: expect.objectContaining({
+            name: 'owned_restore',
+            response: { output: 'restored-result' },
+          }),
+        }),
+      ]);
+      await drain(
+        livePromptEvents(config, failed.content, undefined, {
+          ...options,
+          retry: failed,
+        }),
+      );
+      expect(control.schedule).toHaveBeenCalledOnce();
+      expect(execute).toHaveBeenCalledOnce();
+      expect(emitResult).toHaveBeenCalledOnce();
+      expect(emitUser).toHaveBeenCalledTimes(2);
+      expect(emitUser).toHaveBeenLastCalledWith(failed.content);
+      expect(h.client.sendMessageStream).toHaveBeenCalledTimes(3);
+      expect(h.client.sendMessageStream.mock.calls[0][0]).toBe(
+        'ordinary model prompt',
+      );
+      expect(h.client.sendMessageStream.mock.calls[0][3]).toEqual({
+        type: SendMessageType.UserQuery,
+      });
+      for (const [index, type] of [
+        SendMessageType.ToolResult,
+        SendMessageType.Retry,
+      ].entries()) {
+        const call = h.client.sendMessageStream.mock.calls[index + 1];
+        expect(call[0]).toBe(failed.content);
+        expect(call[2]).toBe('ordinary-tool');
+        expect(call[3]).toEqual({ type });
+      }
+      const frames = await h.frames();
+      expect(users(frames)).toHaveLength(3);
+      expect(users(frames)[0].message.content).toEqual([
+        { type: 'text', text: 'ordinary model prompt' },
+      ]);
+      expect(users(frames)[1].message.content).toEqual([
+        expect.objectContaining({
+          type: 'tool_result',
+          content: 'restored-result',
+        }),
+      ]);
+      expect(users(frames)[2].message.content).toEqual([
+        { type: 'text', text: 'restored-result' },
+      ]);
+    } finally {
+      await config.shutdown({ strictResourceCleanup: true });
+    }
+  });
+
+  it('finishes a client-restored tool locally and sends only an explicit follow-up', async () => {
+    const { InteractiveModToolScheduler: RealScheduler } =
+      await vi.importActual<
+        typeof import('../../services/interactive-mod-tool-scheduler.js')
+      >('../../services/interactive-mod-tool-scheduler.js');
+    control.schedule.mockImplementation(
+      (
+        options: SchedulerOptions,
+        requests: ToolCallRequestInfo[],
+        signal: AbortSignal,
+      ) => new RealScheduler(options).schedule(requests, signal),
+    );
+    const h = setup(function* () {
+      yield content('explicit answer');
+    });
+    const config = makeFakeConfig({
+      targetDir: roots.at(-1)!,
+      cwd: roots.at(-1)!,
+      disableAllHooks: true,
+      usageStatisticsEnabled: false,
+    });
+    Object.assign(config, h.config);
+    const execute = vi.fn(async () => ({
+      llmContent: 'restored-result',
+      returnDisplay: 'restored-result',
+    }));
+    const registry = new ToolRegistry(config);
+    registry.registerTool(new MockTool({ name: 'owned_restore', execute }));
+    vi.spyOn(config, 'getToolRegistry').mockReturnValue(registry);
+    const emitUser = vi.spyOn(h.bridge, 'emitUserMessage');
+    const emitResult = vi.spyOn(h.bridge, 'emitToolResult');
+    const prepared = vi.fn();
+    try {
+      await drain(
+        livePromptEvents(config, [], undefined, {
+          promptId: 'restored-tool',
+          toolCall: { name: 'owned_restore', args: { owned: true } },
+          dualOutput: h.bridge,
+          onPreparedRequest: prepared,
+        }),
+      );
+      expect(execute).toHaveBeenCalledExactlyOnceWith({ owned: true });
+      expect(control.schedule).toHaveBeenCalledOnce();
+      expect(h.client.sendMessageStream).not.toHaveBeenCalled();
+      expect(prepared).not.toHaveBeenCalled();
+      expect(emitUser).not.toHaveBeenCalled();
+      expect(emitResult).toHaveBeenCalledOnce();
+      await drain(
+        livePromptEvents(config, 'explain restored result', undefined, {
+          promptId: 'explicit-followup',
+          dualOutput: h.bridge,
+        }),
+      );
+      expect(h.client.sendMessageStream).toHaveBeenCalledOnce();
+      expect(h.client.sendMessageStream.mock.calls[0][0]).toBe(
+        'explain restored result',
+      );
+      expect(h.client.sendMessageStream.mock.calls[0][3]).toEqual({
+        type: SendMessageType.UserQuery,
+      });
+      expect(execute).toHaveBeenCalledOnce();
+      expect(control.schedule).toHaveBeenCalledOnce();
+      expect(emitResult).toHaveBeenCalledOnce();
+      expect(emitUser).toHaveBeenCalledExactlyOnceWith([
+        { text: 'explain restored result' },
+      ]);
+      const frames = await h.frames();
+      expect(users(frames)).toHaveLength(2);
+      expect(users(frames)[0].message.content).toEqual([
+        expect.objectContaining({
+          type: 'tool_result',
+          content: 'restored-result',
+        }),
+      ]);
+      expect(users(frames)[1].message.content).toEqual([
+        { type: 'text', text: 'explain restored result' },
+      ]);
+      expect(
+        assistants(frames).flatMap((frame) => frame.message.content),
+      ).toEqual([{ type: 'text', text: 'explicit answer' }]);
+    } finally {
+      await config.shutdown({ strictResourceCleanup: true });
+    }
+  });
+
   it('emits one logical result between tool-use and the next model message', async () => {
     const h = setup(toolHop());
     await h.run();
@@ -614,12 +838,20 @@ describe('logical tools and actual permission transitions', () => {
     const h = setup(toolHop());
     await h.run();
     const frames = await h.frames();
-    expect(
-      frames.filter((frame) => frame.type === 'control_request'),
-    ).toHaveLength(1);
-    expect(
-      frames.filter((frame) => frame.type === 'control_response'),
-    ).toHaveLength(0);
+    const requests = frames.filter((frame) => frame.type === 'control_request');
+    expect(requests).toHaveLength(1);
+    // On the kernel, a batch that ends without a decision closes the request
+    // as denied.
+    const responses = frames.filter(
+      (frame) => frame.type === 'control_response',
+    );
+    expect(responses).toHaveLength(1);
+    expect(responses[0]).toMatchObject({
+      response: {
+        request_id: requests[0].request_id,
+        response: { allowed: false },
+      },
+    });
   });
 
   it.each([false, true])(
@@ -717,18 +949,27 @@ describe('logical tools and actual permission transitions', () => {
         await options.onAllToolCallsComplete([call]);
       });
       const h = setup(toolHop());
+      const markAllReadsEvictedFromHistory = vi.fn();
+      Object.assign(h.config, {
+        getFileReadCache: () => ({ markAllReadsEvictedFromHistory }),
+      });
       const emitToolResult = vi.spyOn(h.bridge, 'emitToolResult');
       await h.run();
 
+      // The finalized parts replace the read's body in the model's history.
+      expect(markAllReadsEvictedFromHistory).toHaveBeenCalledOnce();
       expect(control.finalize).toHaveBeenCalledOnce();
-      expect(control.finalize).toHaveBeenCalledWith(h.config, [
-        {
-          callId: request.callId,
-          toolName: request.name,
-          responseParts: call.response.responseParts,
-          persistedOutputFiles: undefined,
-          artifacts: undefined,
-        },
+      expect(control.finalize.mock.calls[0].slice(0, 2)).toEqual([
+        h.config,
+        [
+          {
+            callId: request.callId,
+            toolName: request.name,
+            responseParts: call.response.responseParts,
+            persistedOutputFiles: undefined,
+            artifacts: undefined,
+          },
+        ],
       ]);
       expect(emitToolResult).toHaveBeenCalledOnce();
       expect(emitToolResult).toHaveBeenCalledWith(

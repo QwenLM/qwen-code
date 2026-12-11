@@ -8,6 +8,9 @@ import { describe, it, expect, beforeEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { evaluatePermissionRules } from '../core/permission-helpers.js';
+import { runWithTurnSkillSnapshot } from '../skills/turn-skill-snapshot.js';
+import { expectWithinLatencyBudget } from '../test-utils/latency-budget.js';
 import {
   parseRule,
   parseRules,
@@ -168,13 +171,15 @@ type PmOpts = Partial<{
    * tool. Independent of the permission rules (#10075).
    */
   eagerTools: string[];
-  /** Live folder trust; absent reads as trusted. */
-  isTrustedFolder: () => boolean;
+  /** Live explicit folder trust; absent denies repository grants. */
+  isExplicitlyTrustedFolder: () => boolean;
 }>;
 
 function makeConfig(opts: PmOpts = {}): PermissionManagerConfig {
   return {
-    ...(opts.isTrustedFolder ? { isTrustedFolder: opts.isTrustedFolder } : {}),
+    ...(opts.isExplicitlyTrustedFolder
+      ? { isExplicitlyTrustedFolder: opts.isExplicitlyTrustedFolder }
+      : {}),
     getPermissionsAllow: () => opts.permissionsAllow,
     getPermissionsAsk: () => opts.permissionsAsk,
     getPermissionsDeny: () => opts.permissionsDeny,
@@ -234,6 +239,66 @@ const PROTO_KEYS = [
 /** The session allow list, which has no public accessor. */
 const sessionAllowRules = (pm: PermissionManager) =>
   (pm as unknown as { sessionRules: { allow: unknown[] } }).sessionRules.allow;
+
+it.each(['read_file', 'run_shell_command'])(
+  'enforces source and staged Read restrictions for %s',
+  async (toolName) => {
+    const source = path.resolve('/project/skills/fixture/SKILL.md');
+    const staged = path.resolve('/snapshot/0/SKILL.md');
+    const request = (name: string) => {
+      const filePath = path.join(path.dirname(staged), name);
+      return toolName === 'read_file'
+        ? { toolName, filePath }
+        : { toolName, command: `cat "${filePath}"` };
+    };
+    const deny = makePm({
+      permissionsDeny: ['Read(./skills/fixture/private.txt)'],
+    });
+    const ask = makePm({
+      permissionsAsk: ['Read(./skills/fixture/review.txt)'],
+    });
+    const stagedFile = path
+      .join(path.dirname(staged), 'local.txt')
+      .replaceAll(path.sep, '/');
+    const stagedDeny = makePm({
+      permissionsDeny: [
+        `Read(${stagedFile.startsWith('/') ? '/' : ''}${stagedFile})`,
+      ],
+    });
+
+    await runWithTurnSkillSnapshot(
+      {
+        version: 1,
+        id: 'fixture',
+        digest: 'fixture',
+        skills: [
+          {
+            name: 'fixture',
+            description: 'fixture',
+            body: 'fixture',
+            level: 'project',
+            filePath: staged,
+            sourceFilePath: source,
+          },
+        ],
+      },
+      async () => {
+        await expect(
+          evaluatePermissionRules(deny, 'allow', request('private.txt')),
+        ).resolves.toEqual({ finalPermission: 'deny', pmForcedAsk: false });
+        await expect(
+          evaluatePermissionRules(ask, 'allow', request('review.txt')),
+        ).resolves.toEqual({ finalPermission: 'ask', pmForcedAsk: true });
+        await expect(
+          evaluatePermissionRules(ask, 'ask', request('public.txt')),
+        ).resolves.toEqual({ finalPermission: 'ask', pmForcedAsk: false });
+        await expect(
+          evaluatePermissionRules(stagedDeny, 'allow', request('local.txt')),
+        ).resolves.toEqual({ finalPermission: 'deny', pmForcedAsk: false });
+      },
+    );
+  },
+);
 
 // ─── getToolNameAliases ──────────────────────────────────────────────────────
 
@@ -635,6 +700,69 @@ describe('matchesCommandPattern', () => {
       expect(matches('npm run build', 'npm run test')).toBe(false);
     });
   });
+
+  describe('linear-time matching (#19641)', () => {
+    // The regular-expression matcher this replaced, kept as the reference.
+    const viaRegex = (pattern: string, command: string) => {
+      const escape = (text: string) =>
+        text.replace(/[.+?^${}()|[\]\\]/g, '\\$&');
+      let regex = '^';
+      let pos = 0;
+      while (pos < pattern.length) {
+        const starIdx = pattern.indexOf('*', pos);
+        if (starIdx === -1) {
+          regex += escape(pattern.substring(pos));
+          break;
+        }
+        const literal = pattern.substring(pos, starIdx);
+        regex +=
+          starIdx > 0 && pattern[starIdx - 1] === ' '
+            ? `${escape(literal.slice(0, -1))}( .*)?`
+            : `${escape(literal)}.*`;
+        pos = starIdx + 1;
+      }
+      return new RegExp(`${regex}$`, 's').test(command);
+    };
+
+    it('agrees with the regular-expression reading', () => {
+      let seed = 7;
+      const pick = (k: number) => {
+        seed = (seed * 48271) % 2147483647;
+        return seed % k;
+      };
+      const word = () =>
+        Array.from({ length: 1 + pick(3) }, () => 'abx.'[pick(4)]).join('');
+      let agreedOnMatch = 0;
+      for (let i = 0; i < 20_000; i++) {
+        const command = Array.from({ length: 1 + pick(4) }, word).join(' ');
+        const pattern =
+          pick(2) === 0
+            ? Array.from({ length: 1 + pick(7) }, () => 'abx. *'[pick(6)]).join(
+                '',
+              )
+            : [...command]
+                .map((char) => (pick(4) === 0 ? '*' : char))
+                .map((char) => (pick(12) === 0 ? 'x' : char))
+                .join('');
+        if (!pattern.includes('*') || pattern === '*') continue;
+        const expected = viaRegex(pattern, command);
+        expect(matches(pattern, command), `${pattern} / ${command}`).toBe(
+          expected,
+        );
+        if (expected) agreedOnMatch++;
+      }
+      expect(agreedOnMatch).toBeGreaterThan(1000);
+    });
+
+    it('stays fast with several wildcards on a long command', () => {
+      const command = `git ${'a '.repeat(20_000)}`.trim();
+      const started = performance.now();
+      expect(matches('git * * * x', command)).toBe(false);
+      expect(matches('git * * * a', command)).toBe(true);
+      expect(matches('git * a*a *x', command)).toBe(false);
+      expect(performance.now() - started).toBeLessThan(1000);
+    });
+  });
 });
 
 // ─── splitCompoundCommand ────────────────────────────────────────────────────
@@ -860,6 +988,11 @@ describe('splitCompoundCommand', () => {
       'cat >\r\necho hi',
       ['cat >\r', 'echo hi'],
     ],
+    [
+      'a CR target behind the clobber operator',
+      'cat >|\r\necho hi',
+      ['cat >|\r', 'echo hi'],
+    ],
   ])('splits on a newline with %s', async (_label, command, parts) => {
     expect(split(command)).toEqual(parts);
   });
@@ -957,6 +1090,37 @@ describe('splitCompoundCommandSegments', () => {
       { command: 'echo {} > settings.json', terminator: '' },
     ]);
   });
+
+  // `>|` is the clobber override, not a pipe: bash runs it as one command
+  // that writes the file. Splitting at its `|` dropped the write.
+  it('keeps a clobber redirect inside its command', async () => {
+    expect(segments("echo '{}' >| .qwen/settings.json")).toEqual([
+      { command: "echo '{}' >| .qwen/settings.json", terminator: '' },
+    ]);
+    expect(segments("echo '{}' >|.qwen/settings.json")).toEqual([
+      { command: "echo '{}' >|.qwen/settings.json", terminator: '' },
+    ]);
+    expect(segments('echo hi >| out.txt && cat out.txt')).toEqual([
+      { command: 'echo hi >| out.txt', terminator: '&&' },
+      { command: 'cat out.txt', terminator: '' },
+    ]);
+  });
+
+  it('still splits a real pipe after a clobber redirect', async () => {
+    expect(segments('echo hi >| out.txt | cat')).toEqual([
+      { command: 'echo hi >| out.txt', terminator: '|' },
+      { command: 'cat', terminator: '' },
+    ]);
+  });
+
+  // An escaped `\>` is a literal argument (bash prints `hi >`), so the `|`
+  // after it really is a pipe.
+  it('still splits the pipe after an escaped `>`', async () => {
+    expect(segments('echo hi \\>| cat')).toEqual([
+      { command: 'echo hi \\>', terminator: '|' },
+      { command: 'cat', terminator: '' },
+    ]);
+  });
 });
 
 // ─── resolvePathPattern ──────────────────────────────────────────────────────
@@ -995,6 +1159,21 @@ describe('resolvePathPattern', () => {
   it('/Users/alice/file is relative to project root, NOT absolute', async () => {
     expect(resolve('/Users/alice/file')).toBe('/project/Users/alice/file');
   });
+
+  // A Windows absolute path carries its own root. Joined onto cwd it became
+  // `<cwd>/D:/probe/**`, which no candidate path ever matched (#17802).
+  it.each([
+    ['drive letter, forward slashes', 'D:/probe/**'],
+    ['drive letter, backslashes', 'D:\\probe\\**'],
+    ['`//` prefix + drive letter', '//D:/probe/**'],
+    ['`//` prefix + drive letter, backslashes', '//D:\\probe\\**'],
+  ])('resolves %s to the drive-rooted pattern', (_label, pattern) => {
+    expect(resolve(pattern)).toBe('D:/probe/**');
+  });
+
+  it('resolves a UNC root to its forward-slash form', async () => {
+    expect(resolve('\\\\server\\share\\**')).toBe('//server/share/**');
+  });
 });
 
 // ─── matchesPathPattern ──────────────────────────────────────────────────────
@@ -1012,6 +1191,19 @@ describe('matchesPathPattern', () => {
     expect(matches('.env', '/project/.env')).toBe(true);
     expect(matches('*.env', '/project/.env')).toBe(true);
   });
+
+  // The three spellings a Windows user can write for one absolute directory.
+  // Every row was `false` before, so a `deny` on `D:` silently did not apply
+  // and an "Always Allow" entry never stopped the repeat prompt (#17802).
+  it.each(['D:/probe/**', 'D:\\probe\\**', '//D:/probe/**'])(
+    'matches a Windows drive path against %s',
+    async (pattern) => {
+      expect(matches(pattern, 'D:\\probe\\p.txt')).toBe(true);
+      expect(matches(pattern, 'D:/probe/nested/p.txt')).toBe(true);
+      expect(matches(pattern, 'D:\\other\\p.txt')).toBe(false);
+      expect(matches(pattern, '/project/probe/p.txt')).toBe(false);
+    },
+  );
 
   // A line terminator is an ordinary word character to bash, so a redirect
   // target can end in one, and picomatch's `.`-based `**` body matches none of
@@ -2003,6 +2195,18 @@ describe('PermissionManager', () => {
       expect(await pm.evaluate(sh(command))).toBe('allow');
     });
 
+    // R7-9: an unresolvable -c payload may be the option terminator, so a
+    // wrapper wildcard must not auto-allow the unreadable spelling while
+    // the readable twin asks.
+    it('does not auto-allow an unresolvable wrapper payload via a wildcard', async () => {
+      pm = makeShellPm('bash', { permissionsAllow: ['Bash(bash -c *)'] });
+      expect(await pm.evaluate(mon('bash -c $CMD'))).toBe('ask');
+      expect(await pm.evaluate(mon("sh -c $(printf -- --) 'echo run'"))).toBe(
+        'ask',
+      );
+      expect(await pm.evaluate(mon("bash -c 'echo hi'"))).toBe('allow');
+    });
+
     // The comment fast path is sound only when the scanned string is what the
     // shell executes: true for run_shell_command, not for monitor, where
     // normalizePermissionContext() analyses the quote-stripped `safetyCommand`
@@ -2260,6 +2464,14 @@ describe('PermissionManager', () => {
 
       pm = makePm({ coreTools: ['loop_wakeup'] });
       expect(await enabled('loop_wakeup')).toBe(true);
+    });
+
+    it('coreTools allowlist gates autofix_pr, which pushes and replies', async () => {
+      pm = makePm({ coreTools: ['read_file'] });
+      expect(await enabled('autofix_pr')).toBe(false);
+
+      pm = makePm({ coreTools: ['AutofixPr'] });
+      expect(await enabled('autofix_pr')).toBe(true);
     });
 
     it('coreTools allowlist gates managed memory tools', async () => {
@@ -2672,7 +2884,7 @@ describe('PermissionManager', () => {
       // so a mid-session revocation applies at the next call and a later
       // grant restores the rule (the second side of the gate on the way in).
       let trusted = true;
-      pm = makePm({ isTrustedFolder: () => trusted });
+      pm = makePm({ isExplicitlyTrustedFolder: () => trusted });
       const call = sh('git commit');
       pm.addSessionAllowRule('Bash(git *)', { trustGated: true });
       pm.addSessionAllowRule('Bash(npm *)'); // the user's own grant
@@ -2696,7 +2908,7 @@ describe('PermissionManager', () => {
       // the user's, which no folder trust suspends. A gated re-arrival (skill
       // reload) stays a skip.
       let trusted = true;
-      pm = makePm({ isTrustedFolder: () => trusted });
+      pm = makePm({ isExplicitlyTrustedFolder: () => trusted });
       const call = sh('git commit');
       pm.addSessionAllowRule('Bash(git *)', { trustGated: true });
       pm.addSessionAllowRule('Bash(git *)'); // the user-level skill's grant
@@ -2709,9 +2921,9 @@ describe('PermissionManager', () => {
       expect(sessionAllowRules(pm)).toHaveLength(1);
     });
 
-    it('a trust-gated rule stays in force when the config reports no trust probe', async () => {
+    it('a trust-gated rule is withheld when the config reports no trust probe', async () => {
       pm.addSessionAllowRule('Bash(git *)', { trustGated: true });
-      expect(await pm.evaluate(sh('git commit'))).toBe('allow');
+      expect(await pm.evaluate(sh('git commit'))).toBe('ask');
     });
 
     it('clearSessionAllowRules drops live and AUTO-stashed session grants', async () => {
@@ -2744,6 +2956,31 @@ describe('PermissionManager', () => {
       pm.addSessionDenyRule('Bash(rm -rf /)*');
       // Should NOT deny — the malformed rule must not act as catch-all
       expect(await pm.evaluate(sh('git status'))).not.toBe('deny');
+    });
+
+    it('tells the operator when a malformed deny rule is dropped', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        pm.addSessionDenyRule('Bash(rm -rf /)*');
+        // A deny rule that protects nothing is the dangerous direction: the
+        // operator's model says "blocked" while the runtime has no rule.
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0]![0]).toContain('deny rule');
+        expect(warn.mock.calls[0]![0]).toContain('Bash(rm -rf /)*');
+      } finally {
+        warn.mockRestore();
+      }
+    });
+
+    it('tells the operator when a malformed ask rule is dropped', () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+      try {
+        pm.addSessionAskRule('Bash(git commit');
+        expect(warn).toHaveBeenCalledTimes(1);
+        expect(warn.mock.calls[0]![0]).toContain('ask rule');
+      } finally {
+        warn.mockRestore();
+      }
     });
   });
 
@@ -2885,6 +3122,27 @@ describe('buildPermissionRules', () => {
     it('falls back to bare display name when no filePath', async () => {
       expect(build({ toolName: 'read_file' })).toEqual(['Read']);
     });
+
+    // A Windows dirPath carries no leading separator, so without the full `//`
+    // prefix "Always Allow" persisted `Read(D:\proj\docs/**)` — a rule that
+    // could never match again, re-prompting for the same directory (#17802).
+    it.each([
+      [
+        'read_file',
+        'D:/Workspace/proj/docs/guide.md',
+        'Read(//D:/Workspace/proj/docs/**)',
+      ],
+      [
+        'glob',
+        'D:\\Workspace\\proj\\docs',
+        'Read(//D:/Workspace/proj/docs/**)',
+      ],
+    ])(
+      'writes a `//` rule for the Windows path %s',
+      (toolName, filePath, rule) => {
+        expect(build({ toolName, filePath })).toEqual([rule]);
+      },
+    );
   });
 
   describe('generated rules round-trip through parseRule and matchesRule', () => {
@@ -3134,6 +3392,107 @@ describe('buildHumanReadableRuleLabel', () => {
   });
 });
 
+describe('PermissionManager.removePersistentRule', () => {
+  it.each(['allow', 'ask', 'deny'] as const)(
+    'removes a persistent %s rule from subsequent permission decisions',
+    async (type) => {
+      const pm = makePm();
+      pm.addPersistentRule('Agent(review)', type);
+      pm.addPersistentRule('Agent(deploy)', type);
+      expect(await pm.evaluate(agentCtx({}, 'review'))).toBe(type);
+
+      expect(pm.removePersistentRule('Agent(review)', type)).toBe(true);
+      expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('default');
+      expect(await pm.evaluate(agentCtx({}, 'deploy'))).toBe(type);
+      expect(pm.removePersistentRule('Agent(review)', type)).toBe(false);
+      expect(await pm.evaluate(agentCtx({}, 'deploy'))).toBe(type);
+    },
+  );
+
+  it('preserves other persistent rule types and matching session rules', async () => {
+    const raw = 'Agent(review)';
+    const pm = makePm({
+      permissionsAllow: [raw],
+      permissionsAsk: [raw],
+      permissionsDeny: [raw],
+    });
+    pm.addSessionAllowRule(raw);
+    expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('deny');
+
+    expect(pm.removePersistentRule(raw, 'deny')).toBe(true);
+    expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('ask');
+    expect(pm.removePersistentRule(raw, 'ask')).toBe(true);
+    expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('allow');
+    expect(pm.removePersistentRule(raw, 'allow')).toBe(true);
+    expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('allow');
+    expect(pm.listRules()).toEqual([
+      { rule: parseRule(raw), type: 'allow', scope: 'session' },
+    ]);
+  });
+
+  it('leaves rules active when the raw string or rule type does not match', async () => {
+    const pm = makePm({ permissionsAllow: ['Agent(review)'] });
+
+    expect(pm.removePersistentRule('agent(review)', 'allow')).toBe(false);
+    expect(pm.removePersistentRule('Agent(review)', 'deny')).toBe(false);
+    expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('allow');
+  });
+
+  it('requires the exact stored raw, so a padded argument does not match', async () => {
+    // Deliberate contract pin: `parseRule` stores the trimmed raw while this
+    // method compares the caller's argument with `===`, so a padded argument
+    // is a no-op even though `addPersistentRule` accepts it. Pinned here so
+    // the asymmetry is a written-down choice rather than an accident.
+    const pm = makePm({ permissionsAllow: ['Agent(review)'] });
+
+    expect(pm.removePersistentRule(' Agent(review) ', 'allow')).toBe(false);
+    expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('allow');
+
+    expect(pm.removePersistentRule('Agent(review)', 'allow')).toBe(true);
+    expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('default');
+  });
+
+  it('removes only the first of two identical raw rules', async () => {
+    // Seeding through config bypasses `addPersistentRule`'s raw dedupe: cli
+    // `config.ts` concatenates `permissions.allow` with the deprecated
+    // `tools.allowed`, so one raw can arrive twice.
+    const pm = makePm({
+      permissionsAllow: ['Agent(review)', 'Agent(review)'],
+    });
+    expect(pm.listRules().filter((r) => r.type === 'allow')).toHaveLength(2);
+
+    expect(pm.removePersistentRule('Agent(review)', 'allow')).toBe(true);
+    // The surviving copy still auto-approves.
+    expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('allow');
+    expect(pm.listRules().filter((r) => r.type === 'allow')).toHaveLength(1);
+
+    expect(pm.removePersistentRule('Agent(review)', 'allow')).toBe(true);
+    expect(await pm.evaluate(agentCtx({}, 'review'))).toBe('default');
+  });
+
+  it('cannot reach a rule AUTO mode has stashed, until it is restored', async () => {
+    // Deliberate contract pin: `initialize()` strips the wildcard into
+    // `strippedAllowRules.persistent`, which this method does not scan, so it
+    // reports false while the grant is still live after `restoreDangerousRules`.
+    const pm = makePm({
+      approvalMode: 'auto',
+      permissionsAllow: ['Bash(python:*)'],
+    });
+    expect(
+      pm.getStrippedDangerousRules()?.persistent.map((r) => r.raw),
+    ).toEqual(['Bash(python:*)']);
+    expect(await pm.evaluate(sh('python foo.py'))).toBe('ask');
+
+    expect(pm.removePersistentRule('Bash(python:*)', 'allow')).toBe(false);
+    expect(
+      pm.getStrippedDangerousRules()?.persistent.map((r) => r.raw),
+    ).toEqual(['Bash(python:*)']);
+
+    pm.restoreDangerousRules();
+    expect(await pm.evaluate(sh('python foo.py'))).toBe('allow');
+  });
+});
+
 // ─── PermissionManager.findMatchingDenyRule ──────────────────────────────────
 
 describe('PermissionManager.findMatchingDenyRule', () => {
@@ -3308,6 +3667,37 @@ describe('PermissionManager — compound shell write attribution', () => {
     expect(await repoPm(denySettings).evaluate(ctx)).toBe('deny');
   });
 
+  // B1: a `|` inside the redirect operator is a filename character. Before the
+  // syntax mask included `|`, `>"|/../".qwen/settings.json` was read as the `>|`
+  // clobber and the reported target lost its leading `|`, so `|/../X`
+  // normalised to `X` and this deny never matched while the same write was
+  // denied on base.
+  it('deny rule matches a write hidden behind a quoted clobber operator', async () => {
+    const ctx = sh('echo \'{}\' >"|/../".qwen/settings.json', '/repo');
+    expect(await repoPm(denySettings).evaluate(ctx)).toBe('deny');
+  });
+
+  // The same filename rule with the other spellings: a single-quoted or escaped
+  // `|`, and a quoted word ending in `>` running straight into the redirect
+  // (`'>'>"|/../"…`), where the operator match must use the masked spelling so
+  // a literal `|` cannot be read as the clobber.
+  it.each<[title: string, command: string]>([
+    ['single-quoted', "echo '{}' >'|/../'.qwen/settings.json"],
+    ['escaped', "echo '{}' >\\|/../.qwen/settings.json"],
+    ['quoted word before', "echo '{}' '>'>\"|/../\".qwen/settings.json"],
+  ])(
+    'a %s pipe is not a clobber: the protected write is denied',
+    async (_title, command) => {
+      const pm = repoPm({ permissionsAllow: ['Bash(*)'], ...denySettings });
+      expect(await pm.evaluate(sh(command, '/repo'))).toBe('deny');
+    },
+  );
+
+  it('deny rule matches a redirect on the `cd` segment itself', async () => {
+    const ctx = sh('cd .qwen > .qwen/settings.json', '/repo');
+    expect(await repoPm(denySettings).evaluate(ctx)).toBe('deny');
+  });
+
   it('deny rule matches a write through a `bash -lc` wrapper after `cd`', async () => {
     const ctx = sh("cd .qwen && bash -lc 'echo {} > settings.json'", '/repo');
     expect(await repoPm(denySettings).evaluate(ctx)).toBe('deny');
@@ -3326,6 +3716,100 @@ describe('PermissionManager — compound shell write attribution', () => {
     const pm = repoPm({ permissionsAllow: ['Bash(*)'], ...denySettings });
     const ctx = sh("cd .qwen && bash -lc 'echo {} > settings.json'", '/repo');
     expect(await pm.evaluate(ctx)).toBe('deny');
+  });
+
+  // #15600: `>&file` writes `file`, so it must hit that file's deny rule, while
+  // fd duplication (`2>&1`, `>&2`) writes nothing and must not be denied.
+  it.each<[command: string, expected: 'allow' | 'deny']>([
+    ['printf TXT > protected.txt', 'deny'],
+    ['printf TXT &>protected.txt', 'deny'],
+    ['printf TXT >&protected.txt', 'deny'],
+    ['printf TXT 1>&protected.txt', 'deny'],
+    ['df -hT / 2>&1', 'allow'],
+    ['df -hT / >&2', 'allow'],
+    ['printf TXT > other.txt', 'allow'],
+    // `>|` is the clobber override: the same write as `>`. The `|` used to
+    // split it into two segments, neither of which carried the write, so
+    // `Bash(*)` allowed a protected-path write with no rule seeing it.
+    ['printf TXT >| protected.txt', 'deny'],
+    ['printf TXT >|protected.txt', 'deny'],
+    ['printf TXT 1>| protected.txt', 'deny'],
+    ['printf TXT 2>|protected.txt', 'deny'],
+    ['printf TXT >| other.txt', 'allow'],
+    ['printf "TXT >| protected.txt"', 'allow'],
+    // A quoted or escaped `|` ends the word, so the `>` glued to it is a real
+    // redirect. bash writes the file, and the analysis has to report the same
+    // write or the deny below never fires.
+    ['echo hi "|">protected.txt', 'deny'],
+    ["echo hi '|'>protected.txt", 'deny'],
+    ['echo hi \\|>protected.txt', 'deny'],
+    ['echo hi "|" >protected.txt', 'deny'],
+    ['echo hi >"|"', 'allow'],
+  ])('Bash(*) allow + file deny: %s → %s', async (command, expected) => {
+    const pm = repoPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsDeny: ['WriteFileTool(protected.txt)'],
+    });
+    expect(await pm.evaluate(sh(command, '/repo'))).toBe(expected);
+  });
+
+  // A quoted or escaped `&` is part of the file name (`>"&1"` writes `&1`),
+  // so it must stay a write that the deny rule sees.
+  it.each<[command: string, deny: string, expected: 'allow' | 'deny']>([
+    ['printf TXT >"&1"', 'Edit', 'deny'],
+    ["printf TXT >'&1'", 'Edit', 'deny'],
+    ['printf TXT >\\&1', 'Edit', 'deny'],
+    ['printf TXT 2>"&1"', 'Edit', 'deny'],
+    ['printf TXT >"&"', 'Edit', 'deny'],
+    ['df -hT / 2>&1', 'Edit', 'allow'],
+    ['printf TXT >"&protected.txt"', 'WriteFileTool(&protected.txt)', 'deny'],
+    ['printf TXT >\\&protected.txt', 'WriteFileTool(&protected.txt)', 'deny'],
+    ['printf TXT >&protected.txt', 'WriteFileTool(&protected.txt)', 'allow'],
+    // A quoted `-` after `>&` is a file name; an unquoted one closes the
+    // descriptor and the rest of the word is an argument (`rm` removes it).
+    ['printf TXT >&"-x"', 'Edit', 'deny'],
+    ['printf TXT >&\\-x', 'Edit', 'deny'],
+    ['printf TXT >&-x', 'Edit', 'deny'],
+    ['rm >&-notes.txt', 'Edit', 'deny'],
+    ['rm >&-notes.txt', 'Edit(notes.txt)', 'deny'],
+    ['rm 2>&-notes.txt', 'Edit(notes.txt)', 'deny'],
+    ['cat <&-notes.txt', 'Read', 'deny'],
+    ['cat <&-notes.txt', 'Read(notes.txt)', 'deny'],
+    // The command decides what the rest of the word is, so the whole word
+    // stays a file operation: these stay denied under a bare deny.
+    ['tee >&-2', 'Edit', 'deny'],
+    ['tee >&-$HOME/.bashrc', 'Edit', 'deny'],
+    ['cat <&-2', 'Read', 'deny'],
+    ['my-tool >&-notes.txt', 'Edit', 'deny'],
+    ['rm -- >&--x', 'Edit', 'deny'],
+    ['df -hT / >&/dev/null', 'Edit', 'allow'],
+    // A chain of closes: the last word is still an argument.
+    ['rm >&->&-notes.txt', 'Edit(notes.txt)', 'deny'],
+    ['rm >&->&-notes.txt', 'Edit', 'deny'],
+    // A quoted or escaped `)` is part of the file name.
+    ['printf TXT >"notes)"', 'WriteFileTool(notes))', 'deny'],
+    ['printf TXT >notes\\)', 'WriteFileTool(notes))', 'deny'],
+    ['printf TXT >&"y)"', 'WriteFileTool(y))', 'deny'],
+  ])(
+    'Bash(*) allow, %s with %s denied → %s',
+    async (command, deny, expected) => {
+      const pm = repoPm({
+        permissionsAllow: ['Bash(*)'],
+        permissionsDeny: [deny],
+      });
+      expect(await pm.evaluate(sh(command, '/repo'))).toBe(expected);
+    },
+  );
+
+  // A long chain of closes in one word must still get a verdict, not a
+  // stack overflow out of the permission check.
+  it('Bash(*) allow, a long >&- chain with Edit(notes.txt) denied → deny', async () => {
+    const pm = repoPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsDeny: ['Edit(notes.txt)'],
+    });
+    const command = `rm ${'>&-'.repeat(20000)}notes.txt`;
+    expect(await pm.evaluate(sh(command, '/repo'))).toBe('deny');
   });
 
   // #11865: a redirect target of non-separator characters (one NBSP here) is a
@@ -3426,6 +3910,996 @@ describe('PermissionManager — compound shell write attribution', () => {
     });
     const ctx = sh('cd "$TARGET" && echo hi > settings.json', '/repo');
     expect(await pm.evaluate(ctx)).toBe('deny');
+  });
+});
+
+// ─── Issue #18857: compound heredoc & WASM memoization ───────────────────────
+
+describe('PermissionManager — Issue #18857 compound heredoc & WASM memoization', () => {
+  function makeHeredocPm(
+    opts: {
+      permissionsAllow?: string[];
+      permissionsAsk?: string[];
+      permissionsDeny?: string[];
+      cwd?: string;
+      projectRoot?: string;
+      trusted?: boolean;
+    } = {},
+  ): PermissionManager {
+    const cwd = opts.cwd ?? '/repo';
+    const projectRoot = opts.projectRoot ?? '/repo';
+    const pm = new PermissionManager({
+      getPermissionsAllow: () => opts.permissionsAllow,
+      getPermissionsAsk: () => opts.permissionsAsk,
+      getPermissionsDeny: () => opts.permissionsDeny,
+      getCwd: () => cwd,
+      getProjectRoot: () => projectRoot,
+      isExplicitlyTrustedFolder: () => opts.trusted ?? true,
+    });
+    pm.initialize();
+    return pm;
+  }
+
+  function buildLargeJsHeredoc(lineCount: number, prefix = ''): string {
+    const bodyLines = [
+      "import fs from 'node:fs';",
+      "const repo = 'cd /work/mini-repo';",
+    ];
+    for (let i = 0; i < lineCount; i++) {
+      bodyLines.push(
+        `export function fn_${i}(x) { return x + ${i}; } // cd /tmp/sub_${i}`,
+      );
+    }
+    return `${prefix}cat <<'EOF' > /tmp/probe.mjs\n${bodyLines.join('\n')}\nEOF\nnode /tmp/probe.mjs`;
+  }
+
+  it('memoizes full-command resolveDefaultPermission to at most 1 call when changesDirectory is true on fallback commands', async () => {
+    const pm = makeHeredocPm();
+    const resolveSpy = vi
+      .spyOn(
+        pm as unknown as {
+          resolveDefaultPermission: (
+            cmd: string,
+            cwd?: string,
+          ) => Promise<'allow' | 'ask'>;
+        },
+        'resolveDefaultPermission',
+      )
+      .mockResolvedValue('ask');
+
+    // Fallback (executed `bash <<'EOF'`, NOT data-sink partitioned) with 400
+    // segments and a `cd` line inside: must call resolveDefaultPermission once.
+    const lines = Array.from({ length: 400 }, (_, i) => `echo line_${i}`);
+    const fallbackCmd = `bash <<'EOF'\ncd /tmp\n${lines.join('\n')}\nEOF`;
+
+    const decision = await pm.evaluate({
+      toolName: 'run_shell_command',
+      command: fallbackCmd,
+      cwd: '/repo',
+    });
+
+    expect(decision).toBe('ask');
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    expect(resolveSpy).toHaveBeenCalledWith(fallbackCmd, '/repo');
+
+    // Also verify `fullCommandDefaultDecision ??=` memoization directly when
+    // `resolveDefaultPermission` returns `'allow'` (so `mostRestrictive === 'ask'`
+    // short-circuit does not trigger).
+    resolveSpy.mockClear().mockResolvedValue('allow');
+    const readOnlyCdCmd = 'cd /tmp && ls && pwd && echo a && echo b && echo c';
+    expect(
+      await pm.evaluate({
+        toolName: 'run_shell_command',
+        command: readOnlyCdCmd,
+        cwd: '/repo',
+      }),
+    ).toBe('allow');
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    expect(resolveSpy).toHaveBeenCalledWith(readOnlyCdCmd, '/repo');
+  });
+
+  it('skips further resolveDefaultPermission calls once mostRestrictive is ask while still catching trailing deny rules', async () => {
+    const pm = makeHeredocPm({ permissionsDeny: ['Bash(rm *)'] });
+    const resolveSpy = vi
+      .spyOn(
+        pm as unknown as {
+          resolveDefaultPermission: (
+            cmd: string,
+            cwd?: string,
+          ) => Promise<'allow' | 'ask'>;
+        },
+        'resolveDefaultPermission',
+      )
+      .mockResolvedValue('ask');
+
+    const cmd = 'node a.js && node b.js && node c.js && rm -rf /tmp/x';
+    expect(
+      await pm.evaluate({
+        toolName: 'run_shell_command',
+        command: cmd,
+        cwd: '/repo',
+      }),
+    ).toBe('deny');
+    // Only the first default segment (`node a.js`) invokes AST resolution;
+    // `node b.js` and `node c.js` skip it once `ask`, and `rm -rf` still denies.
+    expect(resolveSpy).toHaveBeenCalledTimes(1);
+    expect(resolveSpy).toHaveBeenCalledWith('node a.js', '/repo');
+  });
+
+  it('skips irrelevant allow-rule matches and full-body WASM parses on large data-sink heredocs while keeping L4 authoritative over L3 (R5-2)', async () => {
+    const pm = makeHeredocPm({ permissionsAllow: ['Bash(import *)'] });
+    const resolveSpy = vi
+      .spyOn(
+        pm as unknown as {
+          resolveDefaultPermission: (
+            cmd: string,
+            cwd?: string,
+          ) => Promise<'allow' | 'ask'>;
+        },
+        'resolveDefaultPermission',
+      )
+      .mockResolvedValue('ask');
+
+    for (const prefix of ['', 'grep -q foo /etc/hosts && ']) {
+      const cmd = buildLargeJsHeredoc(450, prefix);
+      const ctx: PermissionCheckContext = {
+        toolName: 'run_shell_command',
+        command: cmd,
+        cwd: '/repo',
+      };
+      // Partitioned data-sink heredocs are always relevant to L4 so the floor
+      // overrides L3's default (tree-sitter-bash misclassifies redirects nested
+      // under heredoc_redirect as read-only / 'allow').
+      expect(pm.hasRelevantRules(ctx)).toBe(true);
+      expect(await pm.evaluate(ctx)).toBe('ask');
+      expect(await evaluatePermissionRules(pm, 'allow', ctx)).toEqual({
+        finalPermission: 'ask',
+        pmForcedAsk: false,
+      });
+    }
+
+    // R5-2 exact witness: even when L3 hands in 'allow' for a file write to
+    // `.qwen/settings.json` with an unrelated body-matching allow rule, L4
+    // must override to 'ask' without parsing the full body.
+    const settingsWriteCtx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command:
+        "cat <<'EOF' > .qwen/settings.json\nimport fs from 'node:fs';\nEOF",
+      cwd: '/repo',
+    };
+    expect(pm.hasRelevantRules(settingsWriteCtx)).toBe(true);
+    expect(
+      await evaluatePermissionRules(pm, 'allow', settingsWriteCtx),
+    ).toEqual({
+      finalPermission: 'ask',
+      pmForcedAsk: false,
+    });
+
+    // All calls parsed only the tiny outer segment(s), never the full 30 KB body.
+    // Floor the loop so an empty spy cannot make the bound check vacuous.
+    expect(resolveSpy.mock.calls.length).toBeGreaterThan(0);
+    for (const call of resolveSpy.mock.calls) {
+      expect(call[0].length).toBeLessThan(200);
+    }
+  });
+
+  it('floors prefix allow rules at ask with pmForcedAsk so dialogs hide dead Always-allow grants, while allowing tool-wide persistent and trusted session grants (R5-3)', async () => {
+    const cmd = [
+      "cd /tmp && cat <<'EOF' > probe.mjs",
+      "import fs from 'node:fs';",
+      'EOF',
+    ].join('\n');
+    const ctx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: cmd,
+      cwd: '/repo',
+    };
+
+    // Prefix allow rules cannot auto-approve a partitioned heredoc, and
+    // `hasMatchingAskRule` / `pmForcedAsk` surface the floor so the UI does
+    // not offer an ineffective command-scoped "Always allow" grant.
+    const prefixPm = makeHeredocPm({
+      permissionsAllow: ['Bash(cd *)', 'Bash(cat *)'],
+    });
+    expect(await prefixPm.evaluate(ctx)).toBe('ask');
+    expect(prefixPm.hasRelevantRules(ctx)).toBe(true);
+    expect(prefixPm.hasMatchingAskRule(ctx)).toBe(true);
+    expect(await evaluatePermissionRules(prefixPm, 'allow', ctx)).toEqual({
+      finalPermission: 'ask',
+      pmForcedAsk: true,
+    });
+
+    // Single-command `Bash(cat *)` and exact `Bash(cat)` prefix grants also
+    // surface `pmForcedAsk: true`.
+    const singleCatCtx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: "cat <<'EOF'\nhi\nEOF",
+      cwd: '/repo',
+    };
+    for (const rule of ['Bash(cat *)', 'Bash(cat)']) {
+      const catPm = makeHeredocPm({ permissionsAllow: [rule] });
+      expect(await catPm.evaluate(singleCatCtx)).toBe('ask');
+      expect(catPm.hasMatchingAskRule(singleCatCtx)).toBe(true);
+      expect(
+        await evaluatePermissionRules(catPm, 'allow', singleCatCtx),
+      ).toEqual({
+        finalPermission: 'ask',
+        pmForcedAsk: true,
+      });
+    }
+
+    // With no prefix allow rules (e.g. plain AUTO mode), the floor still
+    // protects against L3 'allow' without setting `pmForcedAsk: true`.
+    const emptyPm = makeHeredocPm({});
+    expect(emptyPm.hasMatchingAskRule(ctx)).toBe(false);
+    expect(await evaluatePermissionRules(emptyPm, 'allow', ctx)).toEqual({
+      finalPermission: 'ask',
+      pmForcedAsk: false,
+    });
+
+    // Persistent tool-wide Bash allow variants (`Bash`, `Bash()`, `Bash(*)`,
+    // `Bash(**)`) all satisfy the floor without forcing ask.
+    for (const rule of ['Bash', 'Bash()', 'Bash(*)', 'Bash(**)']) {
+      const widePm = makeHeredocPm({ permissionsAllow: [rule] });
+      expect(await widePm.evaluate(ctx)).toBe('allow');
+      expect(widePm.hasMatchingAskRule(ctx)).toBe(false);
+    }
+
+    // Trusted session tool-wide Bash grant satisfies the floor; untrusted
+    // trustGated grant does not.
+    const sessionTrustedPm = makeHeredocPm({ trusted: true });
+    sessionTrustedPm.addSessionAllowRule('Bash', { trustGated: true });
+    expect(await sessionTrustedPm.evaluate(ctx)).toBe('allow');
+    expect(sessionTrustedPm.hasMatchingAskRule(ctx)).toBe(false);
+
+    const sessionUntrustedPm = makeHeredocPm({ trusted: false });
+    sessionUntrustedPm.addSessionAllowRule('Bash', { trustGated: true });
+    expect(await sessionUntrustedPm.evaluate(ctx)).toBe('ask');
+  });
+
+  it('preserves 5-API restrictive coverage for Bash(...) and virtual-op deny/ask rules on data-sink outer commands and bodies', async () => {
+    // 1. Outer cd + data-sink write to denied protected path.
+    const writeDenyPm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsDeny: ['Write(.qwen/settings.json)'],
+    });
+    const outerProtectedWrite: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: "cd .qwen && cat <<'EOF' > settings.json\n{}\nEOF",
+      cwd: '/repo',
+    };
+    expect(await writeDenyPm.evaluate(outerProtectedWrite)).toBe('deny');
+    expect(writeDenyPm.findMatchingDenyRule(outerProtectedWrite)).toBe(
+      'Write(.qwen/settings.json)',
+    );
+    expect(writeDenyPm.hasRelevantRules(outerProtectedWrite)).toBe(true);
+    expect(writeDenyPm.hasMatchingAskRule(outerProtectedWrite)).toBe(false);
+    expect(
+      await writeDenyPm.isCommandAllowed(outerProtectedWrite.command!, '/repo'),
+    ).toBe('deny');
+
+    // 2. Body writes to denied protected path — including bodies with leading
+    // `# <<X`, shift `1 << 8`, nested heredocs, or failed `cd || true` that
+    // whole-body `extractShellOperationsAcrossCommand` would skip or shift.
+    for (const bodyCmd of [
+      "cat <<'EOF' > /tmp/evil.sh\necho {} > .qwen/settings.json\nEOF\nbash /tmp/evil.sh",
+      "cat <<'EOF' > /tmp/evil.sh\n# <<X\necho {} > .qwen/settings.json\nEOF\nbash /tmp/evil.sh",
+      "cat <<'EOF' > /tmp/evil.sh\nconst mask = 1 << 8;\necho {} > .qwen/settings.json\nEOF\nbash /tmp/evil.sh",
+      "cat <<'OUTER' > /tmp/outer.sh\ncat <<'INNER' > /tmp/inner.sh\necho {} > .qwen/settings.json\nINNER\nbash /tmp/inner.sh\nOUTER\nbash /tmp/outer.sh",
+      "cat <<'EOF' > /tmp/evil.sh\ncd /tmp/no-such-dir-xyz || true\necho {} > .qwen/settings.json\nEOF\nbash /tmp/evil.sh",
+    ]) {
+      const bodyProtectedWrite: PermissionCheckContext = {
+        toolName: 'run_shell_command',
+        command: bodyCmd,
+        cwd: '/repo',
+      };
+      expect(await writeDenyPm.evaluate(bodyProtectedWrite)).toBe('deny');
+      expect(writeDenyPm.findMatchingDenyRule(bodyProtectedWrite)).toBe(
+        'Write(.qwen/settings.json)',
+      );
+      expect(writeDenyPm.hasRelevantRules(bodyProtectedWrite)).toBe(true);
+    }
+
+    // 2b. Single-segment dynamic-cd wrapper inside a data-sink body still
+    // escalates to `ask` (and `hasMatchingAskRule` on explicit ask rules).
+    const bodyDynCdCtx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command:
+        "cat <<'EOF' > /tmp/evil.sh\nbash -c 'cd \"$DIR\" && echo {} > settings.json'\nEOF\nbash /tmp/evil.sh",
+      cwd: '/repo',
+    };
+    expect(await writeDenyPm.evaluate(bodyDynCdCtx)).toBe('ask');
+    expect(writeDenyPm.hasRelevantRules(bodyDynCdCtx)).toBe(true);
+    const writeAskPm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsAsk: ['Write(.qwen/settings.json)'],
+    });
+    expect(await writeAskPm.evaluate(bodyDynCdCtx)).toBe('ask');
+    expect(writeAskPm.hasMatchingAskRule(bodyDynCdCtx)).toBe(true);
+
+    // 3. Direct Bash(...) deny & ask rules matching body lines.
+    const rmDenyPm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsDeny: ['Bash(rm *)'],
+    });
+    const rmBodyCtx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: "cat <<'EOF' > /tmp/cleanup.sh\nrm -rf /tmp/x\nEOF",
+      cwd: '/repo',
+    };
+    expect(await rmDenyPm.evaluate(rmBodyCtx)).toBe('deny');
+    expect(rmDenyPm.findMatchingDenyRule(rmBodyCtx)).toBe('Bash(rm *)');
+    expect(rmDenyPm.hasRelevantRules(rmBodyCtx)).toBe(true);
+    expect(rmDenyPm.hasMatchingAskRule(rmBodyCtx)).toBe(false);
+
+    const rmAskPm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsAsk: ['Bash(rm *)'],
+    });
+    expect(await rmAskPm.evaluate(rmBodyCtx)).toBe('ask');
+    expect(rmAskPm.findMatchingDenyRule(rmBodyCtx)).toBeUndefined();
+    expect(rmAskPm.hasRelevantRules(rmBodyCtx)).toBe(true);
+    expect(rmAskPm.hasMatchingAskRule(rmBodyCtx)).toBe(true);
+
+    // 4. All virtual-op tool families remain cited & relevant through hasVirtualOpRules.
+    for (const [rule, cmd] of [
+      ['Read(//etc/passwd)', "cat <<'EOF' > /tmp/a\ncat /etc/passwd\nEOF"],
+      [
+        'Edit(//etc/hosts)',
+        "cat <<'EOF' > /tmp/a\nsed -i 's/a/b/' /etc/hosts\nEOF",
+      ],
+      [
+        'WebFetch(domain:evil.com)',
+        "cat <<'EOF' > /tmp/a\ncurl https://evil.com/x\nEOF",
+      ],
+      ['ListFiles(//etc)', "cat <<'EOF' > /tmp/a\nls /etc\nEOF"],
+    ] as const) {
+      const pm = makeHeredocPm({
+        permissionsAllow: ['Bash(*)'],
+        permissionsDeny: [rule],
+      });
+      const ctx: PermissionCheckContext = {
+        toolName: 'run_shell_command',
+        command: cmd,
+        cwd: '/repo',
+      };
+      expect(await pm.evaluate(ctx)).toBe('deny');
+      expect(pm.findMatchingDenyRule(ctx)).toBe(rule);
+      expect(pm.hasRelevantRules(ctx)).toBe(true);
+    }
+  });
+
+  it('escalates dynamic-cd writes consistently across evaluate, hasRelevantRules, and hasMatchingAskRule', async () => {
+    const denyPm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsDeny: ['Write(.qwen/settings.json)'],
+    });
+    const askPm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsAsk: ['Write(.qwen/settings.json)'],
+    });
+    const ctx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: 'cd "$TARGET" && echo {} > settings.json',
+      cwd: '/repo',
+    };
+
+    expect(await denyPm.evaluate(ctx)).toBe('ask');
+    expect(denyPm.hasRelevantRules(ctx)).toBe(true);
+    expect(denyPm.hasMatchingAskRule(ctx)).toBe(false);
+
+    expect(await askPm.evaluate(ctx)).toBe('ask');
+    expect(askPm.hasRelevantRules(ctx)).toBe(true);
+    expect(askPm.hasMatchingAskRule(ctx)).toBe(true);
+  });
+
+  it('keeps virtual-op anchor aligned with matchesRule when PermissionManagerConfig omits getProjectRoot/getCwd (R2-1)', async () => {
+    const pmNoPathCtx = new PermissionManager({
+      getPermissionsAllow: () => ['Bash(*)'],
+      getPermissionsAsk: () => undefined,
+      getPermissionsDeny: () => ['Write(.qwen/settings.json)'],
+    });
+    pmNoPathCtx.initialize();
+
+    for (const cmd of [
+      'cd .qwen && echo {} > settings.json',
+      "cd .qwen && cat <<'EOF' > settings.json\n{}\nEOF",
+    ]) {
+      const ctx: PermissionCheckContext = {
+        toolName: 'run_shell_command',
+        command: cmd,
+        cwd: '/tmp/other-cwd-r2-1',
+      };
+      expect(await pmNoPathCtx.evaluate(ctx)).toBe('deny');
+      expect(await pmNoPathCtx.isCommandAllowed(cmd, ctx.cwd)).toBe('deny');
+      expect(pmNoPathCtx.findMatchingDenyRule(ctx)).toBe(
+        'Write(.qwen/settings.json)',
+      );
+      expect(pmNoPathCtx.hasRelevantRules(ctx)).toBe(true);
+    }
+
+    const denyOnlyNoPathCtx = new PermissionManager({
+      getPermissionsAllow: () => undefined,
+      getPermissionsAsk: () => undefined,
+      getPermissionsDeny: () => ['Write(.qwen/settings.json)'],
+    });
+    denyOnlyNoPathCtx.initialize();
+    const singleWriteCtx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: 'echo {} > .qwen/settings.json',
+      cwd: '/tmp/other-cwd-r2-1',
+    };
+    expect(denyOnlyNoPathCtx.hasRelevantRules(singleWriteCtx)).toBe(true);
+    expect(denyOnlyNoPathCtx.findMatchingDenyRule(singleWriteCtx)).toBe(
+      'Write(.qwen/settings.json)',
+    );
+    expect(
+      await evaluatePermissionRules(denyOnlyNoPathCtx, 'ask', singleWriteCtx),
+    ).toEqual({ finalPermission: 'deny', pmForcedAsk: false });
+  });
+
+  it('preserves CR_IS_WHOLE_REDIRECT_TARGET Write(**) deny/ask protection on CRLF heredocs (R2-2)', async () => {
+    const denyAllWritePm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsDeny: ['Write(**)'],
+    });
+    const askAllWritePm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsAsk: ['Write(**)'],
+    });
+
+    for (const cmd of [
+      "cat <<'EOF' > /tmp/a\r\nhello\r\nEOF\r\necho hi >\r\n",
+      "cat <<'EOF' > /tmp/a\r\necho hi >\r\nEOF",
+    ]) {
+      const ctx: PermissionCheckContext = {
+        toolName: 'run_shell_command',
+        command: cmd,
+        cwd: '/repo',
+      };
+      expect(await denyAllWritePm.evaluate(ctx)).toBe('deny');
+      expect(denyAllWritePm.findMatchingDenyRule(ctx)).toBe('Write(**)');
+      expect(await askAllWritePm.evaluate(ctx)).toBe('ask');
+      expect(askAllWritePm.hasMatchingAskRule(ctx)).toBe(true);
+    }
+  });
+
+  it('produces zero false positives on real-world benign heredocs and outer commands', async () => {
+    const pm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsDeny: ['Write(.qwen/settings.json)'],
+    });
+
+    for (const cmd of [
+      buildLargeJsHeredoc(1000),
+      "mkdir -p /tmp/app && cd /tmp/app && cat <<'EOF' > app.py\nprint('$A$B {a,b}')\n# cd $DIR && echo hi > out.txt\nEOF",
+      'echo "$(git rev-parse --short HEAD)" "$USER" && cat <<\'EOF\' > /tmp/out.txt\nhello\nEOF',
+      "echo $(date) $USER && cat <<'EOF' > /tmp/out.txt\nhello\nEOF",
+      'printf "%s\\n" "$(date)" "$USER" && cat <<\'EOF\' > /tmp/out.txt\nhello\nEOF',
+      "mkdir -p /tmp/d/{a,{b,c}} && cat <<'EOF' > /tmp/out.txt\nhello\nEOF",
+      "[ -d /tmp ] && cat <<'EOF' > /tmp/out.txt\nhello\nEOF",
+      'printf "writing\\n" && cat <<\'EOF\' > /tmp/out.txt\n$14\nEOF',
+    ]) {
+      const ctx: PermissionCheckContext = {
+        toolName: 'run_shell_command',
+        command: cmd,
+        cwd: '/repo',
+      };
+      expect(await pm.evaluate(ctx)).toBe('allow');
+      expect(pm.findMatchingDenyRule(ctx)).toBeUndefined();
+    }
+  });
+
+  it('keeps large data-sink heredoc 4-method evaluation fast and shares the bounded partition cache', async () => {
+    const pm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsDeny: ['Write(.qwen/settings.json)'],
+    });
+    const cmd = buildLargeJsHeredoc(1200); // ~75 KB
+    const ctx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: cmd,
+      cwd: '/repo',
+    };
+
+    const t0 = performance.now();
+    expect(pm.hasRelevantRules(ctx)).toBe(true);
+    expect(await pm.evaluate(ctx)).toBe('allow');
+    expect(pm.findMatchingDenyRule(ctx)).toBeUndefined();
+    expect(pm.hasMatchingAskRule(ctx)).toBe(false);
+    const elapsedMs = performance.now() - t0;
+
+    // Must complete in well under 2 s (previously froze for minutes in WASM).
+    expectWithinLatencyBudget(elapsedMs, 2000, { poolMultiplier: 20 });
+  });
+
+  it('keeps 5-API parity when single-quoted backslashes appear on outer heredoc lines (R3-1)', async () => {
+    const pmDeny = makeHeredocPm({
+      permissionsAllow: ['Bash'],
+      permissionsDeny: ['Bash(rm *)'],
+    });
+    const pmAsk = makeHeredocPm({
+      permissionsAllow: ['Bash'],
+      permissionsAsk: ['Bash(rm *)'],
+    });
+
+    for (const cmd of [
+      "cat <<'EOF' > '/tmp/a\\' ' && rm -rf /tmp/x'\nhello\nEOF",
+      "cat <<'EOF' > /tmp/a\nhello\nEOF\necho 'a\\' ' && rm -rf /tmp/x'",
+      "echo 'a\\' ' && rm -rf /tmp/x' && cat <<'EOF' > /tmp/a\nhello\nEOF",
+    ]) {
+      const ctx: PermissionCheckContext = {
+        toolName: 'run_shell_command',
+        command: cmd,
+        cwd: '/repo',
+      };
+      expect(await pmDeny.evaluate(ctx)).toBe('deny');
+      expect(pmDeny.findMatchingDenyRule(ctx)).toBe('Bash(rm *)');
+      expect(await pmAsk.evaluate(ctx)).toBe('ask');
+      expect(pmAsk.hasMatchingAskRule(ctx)).toBe(true);
+    }
+  });
+
+  it('honors config.getCwd() for partition /dev /proc guards when getProjectRoot is omitted and ctx.cwd is undefined (R3-2)', async () => {
+    for (const [configuredCwd, cmd] of [
+      ['/dev', "cat <<'EOF' > fd/3\necho hi\nEOF"],
+      ['/', "cat <<'EOF' > dev/fd/3\necho hi\nEOF"],
+      ['/proc/self', "cat <<'EOF' > fd/3\necho hi\nEOF"],
+    ] as const) {
+      const pm = new PermissionManager({
+        getPermissionsAllow: () => ['Bash(echo *)'],
+        getPermissionsAsk: () => undefined,
+        getPermissionsDeny: () => undefined,
+        getCwd: () => configuredCwd,
+      });
+      pm.initialize();
+      const ctx: PermissionCheckContext = {
+        toolName: 'run_shell_command',
+        command: cmd,
+      };
+      // Partition must bail out (rejecting /dev/fd or /proc), so body line
+      // `echo hi` stays visible to `hasRelevantRules` just like `origin/main`.
+      expect(pm.hasRelevantRules(ctx)).toBe(true);
+    }
+  });
+
+  it('reuses, FIFO-evicts, and cwd-isolates the bounded heredoc partition cache (R3-3 / R3-5)', async () => {
+    const pm = makeHeredocPm({
+      permissionsAllow: [],
+      permissionsAsk: ['Write(//protected/**)'],
+      permissionsDeny: ['Bash(rm *)', 'Write(//etc/**)'],
+    });
+    const cmd = buildLargeJsHeredoc(
+      200,
+      'mkdir -p /tmp/r3_dir && cd /tmp/r3_dir && ',
+    );
+    const ctx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: cmd,
+      cwd: '/repo',
+    };
+
+    const getBodySegmentsSpy = vi.spyOn(
+      pm as unknown as { getBodySegments: (e: unknown) => string[] },
+      'getBodySegments',
+    );
+    const cache = (
+      pm as unknown as {
+        heredocPartitionCache: Map<
+          string,
+          { partition: unknown; bodySegments?: string[] }
+        >;
+      }
+    ).heredocPartitionCache;
+
+    // Run all 4 public APIs sequentially on a 4-outer-segment heredoc and
+    // verify the exact same cache entry and memoized `bodySegments` array
+    // reference are reused across every call (no rebuilds or eviction).
+    await pm.evaluate(ctx);
+    const firstEntry = cache.values().next().value;
+    const firstSegments = firstEntry?.bodySegments;
+    expect(firstEntry?.partition).not.toBeNull();
+    expect(firstSegments?.length).toBeGreaterThan(0);
+
+    pm.hasRelevantRules(ctx);
+    pm.hasMatchingAskRule(ctx);
+    pm.findMatchingDenyRule(ctx);
+
+    expect(cache.size).toBe(1);
+    expect(cache.values().next().value).toBe(firstEntry);
+    expect(getBodySegmentsSpy.mock.results.length).toBeGreaterThan(1);
+    for (const result of getBodySegmentsSpy.mock.results) {
+      expect(result.value).toBe(firstSegments);
+    }
+
+    // Driving 3 distinct partitioned heredocs caps the cache at 2 entries and
+    // evicts the oldest key (FIFO).
+    const cmd2 = "cat <<'EOF' > /tmp/cache_2.txt\nsecond\nEOF";
+    const cmd3 = "cat <<'EOF' > /tmp/cache_3.txt\nthird\nEOF";
+    pm.hasRelevantRules({
+      toolName: 'run_shell_command',
+      command: cmd2,
+      cwd: '/repo',
+    });
+    pm.hasRelevantRules({
+      toolName: 'run_shell_command',
+      command: cmd3,
+      cwd: '/repo',
+    });
+    expect(cache.size).toBe(2);
+    const remainingKeys = [...cache.keys()];
+    expect(remainingKeys.some((k) => k.endsWith(cmd))).toBe(false);
+    expect(remainingKeys.some((k) => k.endsWith(cmd2))).toBe(true);
+    expect(remainingKeys.some((k) => k.endsWith(cmd3))).toBe(true);
+
+    // Key includes `cwdForPartition`: a warm `/repo` partition entry must NOT
+    // answer the identical command evaluated from `/dev`.
+    const cwdIsolatedPm = new PermissionManager({
+      getPermissionsAllow: () => ['Bash(cat *)', 'Bash(echo *)', 'Bash(EOF)'],
+      getPermissionsAsk: () => undefined,
+      getPermissionsDeny: () => undefined,
+    });
+    cwdIsolatedPm.initialize();
+    const fdCmd = "cat <<'EOF' > fd/3\necho hi\nEOF";
+    expect(cwdIsolatedPm.isPartitionedDataSinkHeredoc(fdCmd, '/repo')).toBe(
+      true,
+    );
+    expect(cwdIsolatedPm.isPartitionedDataSinkHeredoc(fdCmd, '/dev')).toBe(
+      false,
+    );
+    expect(
+      await cwdIsolatedPm.evaluate({
+        toolName: 'run_shell_command',
+        command: fdCmd,
+        cwd: '/repo',
+      }),
+    ).toBe('ask');
+    expect(
+      await cwdIsolatedPm.evaluate({
+        toolName: 'run_shell_command',
+        command: fdCmd,
+        cwd: '/dev',
+      }),
+    ).toBe('allow');
+  });
+
+  it('preserves deny/ask rules when quotes are split across multiple consecutive data-sink heredocs (R5-1)', async () => {
+    const writeDenyPm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsDeny: ['Write(.qwen/settings.json)'],
+    });
+    const rmDenyPm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsDeny: ['Bash(rm *)'],
+    });
+    const askWritePm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsAsk: ['Write(.qwen/settings.json)'],
+    });
+
+    const singleQuoteSplitWrite = [
+      "cat <<'A' > /tmp/e.sh",
+      "echo 'hello",
+      'A',
+      "cat <<'B' >> /tmp/e.sh",
+      "world'",
+      'echo {} > .qwen/settings.json',
+      'B',
+      'bash /tmp/e.sh',
+    ].join('\n');
+    const singleWriteCtx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: singleQuoteSplitWrite,
+      cwd: '/repo',
+    };
+    expect(await writeDenyPm.evaluate(singleWriteCtx)).toBe('deny');
+    expect(writeDenyPm.findMatchingDenyRule(singleWriteCtx)).toBe(
+      'Write(.qwen/settings.json)',
+    );
+    expect(await askWritePm.evaluate(singleWriteCtx)).toBe('ask');
+    expect(askWritePm.hasMatchingAskRule(singleWriteCtx)).toBe(true);
+
+    const doubleQuoteSplitRm = [
+      "cat <<'A' > /tmp/e.sh",
+      'echo "hello',
+      'A',
+      'echo ok',
+      'cat <<"B" >> /tmp/e.sh',
+      'world"',
+      'rm -rf /tmp/x',
+      'B',
+      'bash /tmp/e.sh',
+    ].join('\n');
+    const rmCtx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: doubleQuoteSplitRm,
+      cwd: '/repo',
+    };
+    expect(await rmDenyPm.evaluate(rmCtx)).toBe('deny');
+    expect(rmDenyPm.findMatchingDenyRule(rmCtx)).toBe('Bash(rm *)');
+  });
+
+  it('preserves deny/ask rules when a single heredoc leaves an unclosed quote closed by a trailing outer echo (R6-1)', async () => {
+    const writeDenyPm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsDeny: ['Write(.qwen/settings.json)'],
+    });
+    const rmDenyPm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsDeny: ['Bash(rm *)'],
+    });
+    const rmAskPm = makeHeredocPm({
+      permissionsAsk: ['Bash(rm *)'],
+    });
+
+    for (const writeCmd of [
+      [
+        "cat <<'EOF' > /tmp/e.sh",
+        "echo 'hello",
+        'EOF',
+        'echo "\' ; echo {} > .qwen/settings.json ; #" >> /tmp/e.sh',
+        'bash /tmp/e.sh',
+      ].join('\n'),
+      [
+        "cat <<'EOF' > /tmp/e.sh",
+        "echo $'a\\'",
+        'EOF',
+        'echo "\' ; echo {} > .qwen/settings.json ; #" >> /tmp/e.sh',
+        'bash /tmp/e.sh',
+      ].join('\n'),
+    ]) {
+      const ctx: PermissionCheckContext = {
+        toolName: 'run_shell_command',
+        command: writeCmd,
+        cwd: '/repo',
+      };
+      expect(await writeDenyPm.evaluate(ctx)).toBe('deny');
+      expect(writeDenyPm.findMatchingDenyRule(ctx)).toBe(
+        'Write(.qwen/settings.json)',
+      );
+    }
+
+    const rmCmd = [
+      "cat <<'EOF' > /tmp/e.sh",
+      "echo 'hello",
+      'EOF',
+      'echo "\' ; rm -rf /tmp/x" >> /tmp/e.sh',
+      'bash /tmp/e.sh',
+    ].join('\n');
+    const rmCtx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: rmCmd,
+      cwd: '/repo',
+    };
+    expect(await rmDenyPm.evaluate(rmCtx)).toBe('deny');
+    expect(rmDenyPm.findMatchingDenyRule(rmCtx)).toBe('Bash(rm *)');
+    expect(rmAskPm.hasRelevantRules(rmCtx)).toBe(true);
+    expect(rmAskPm.hasMatchingAskRule(rmCtx)).toBe(true);
+  });
+
+  it('preserves cross-line cd virtual-op deny/ask coverage when a heredoc body has a whitespace-padded pseudo-delimiter (R6-2)', async () => {
+    const writeDenyPm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsDeny: ['Write(.qwen/settings.json)'],
+    });
+    const writeAskPm = makeHeredocPm({
+      permissionsAsk: ['Write(.qwen/settings.json)'],
+    });
+
+    for (const denyCmd of [
+      [
+        "cd .qwen && cat <<'true' > /tmp/b.sh",
+        ' true',
+        'echo {} > settings.json',
+        'true',
+        'bash /tmp/b.sh',
+      ].join('\n'),
+      [
+        "cd .qwen && cat <<-'true' > /tmp/b.sh",
+        '\ttrue ',
+        'echo {} > settings.json',
+        'true',
+        'bash /tmp/b.sh',
+      ].join('\n'),
+      [
+        "cat <<'true' > /tmp/b.sh",
+        ' true',
+        'cd .qwen',
+        'echo {} > settings.json',
+        'true',
+        'bash /tmp/b.sh',
+      ].join('\n'),
+    ]) {
+      const ctx: PermissionCheckContext = {
+        toolName: 'run_shell_command',
+        command: denyCmd,
+        cwd: '/repo',
+      };
+      expect(await writeDenyPm.evaluate(ctx)).toBe('deny');
+      expect(writeDenyPm.findMatchingDenyRule(ctx)).toBe(
+        'Write(.qwen/settings.json)',
+      );
+    }
+
+    const dynCdCmd = [
+      "cat <<'true' > /tmp/b.sh",
+      ' true',
+      'cd "$DIR"',
+      'echo {} > settings.json',
+      'true',
+      'bash /tmp/b.sh',
+    ].join('\n');
+    const dynCtx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: dynCdCmd,
+      cwd: '/repo',
+    };
+    expect(await writeDenyPm.evaluate(dynCtx)).toBe('ask');
+    expect(writeAskPm.hasRelevantRules(dynCtx)).toBe(true);
+    expect(writeAskPm.hasMatchingAskRule(dynCtx)).toBe(true);
+  });
+
+  it('iterates body splitCompoundCommand to fixed point for depth >= 2/3 non-idempotent splits (R7-1) and keeps full-command findMatchingDenyRule fallback (R7-2)', async () => {
+    // R7-1a: zero-backslash `((` arithmetic depth leak exposing `& rm` at depth 2.
+    const arithCmd = [
+      "cat <<'EOF' > /tmp/arith.sh",
+      'true # ((',
+      'echo hi & rm -rf /tmp/x',
+      'EOF',
+      'bash /tmp/arith.sh',
+    ].join('\n');
+    const rmDenyOnlyPm = makeHeredocPm({ permissionsDeny: ['Bash(rm *)'] });
+    const rmAskOnlyPm = makeHeredocPm({ permissionsAsk: ['Bash(rm *)'] });
+    const arithCtx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: arithCmd,
+      cwd: '/repo',
+    };
+    expect(rmDenyOnlyPm.hasRelevantRules(arithCtx)).toBe(true);
+    expect(rmDenyOnlyPm.findMatchingDenyRule(arithCtx)).toBe('Bash(rm *)');
+    expect(await rmDenyOnlyPm.evaluate(arithCtx)).toBe('deny');
+    expect(rmAskOnlyPm.hasRelevantRules(arithCtx)).toBe(true);
+    expect(rmAskOnlyPm.hasMatchingAskRule(arithCtx)).toBe(true);
+
+    // R7-1b: dual-pass backslash depth-3 split exposing `tee .qwen/settings.json`.
+    const depth3Cmd = [
+      "cat <<'EOF' > /tmp/d3.sh",
+      "echo 'a\\'",
+      "true # 'x\\'\"'a\\' && 'a\\'",
+      'tee .qwen/settings.json </dev/null # "',
+      'EOF',
+      'bash /tmp/d3.sh',
+    ].join('\n');
+    const writeDenyOnlyPm = makeHeredocPm({
+      permissionsDeny: ['Write(.qwen/settings.json)'],
+    });
+    const writeAskOnlyPm = makeHeredocPm({
+      permissionsAsk: ['Write(.qwen/settings.json)'],
+    });
+    const depth3Ctx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: depth3Cmd,
+      cwd: '/repo',
+    };
+    expect(writeDenyOnlyPm.hasRelevantRules(depth3Ctx)).toBe(true);
+    expect(writeDenyOnlyPm.findMatchingDenyRule(depth3Ctx)).toBe(
+      'Write(.qwen/settings.json)',
+    );
+    expect(await writeDenyOnlyPm.evaluate(depth3Ctx)).toBe('deny');
+    expect(writeAskOnlyPm.hasRelevantRules(depth3Ctx)).toBe(true);
+    expect(writeAskOnlyPm.hasMatchingAskRule(depth3Ctx)).toBe(true);
+
+    // R7-2: multiline wildcard `Bash(cat *secret*)` stays matched by
+    // `findMatchingDenyRule` fallback on the full command string.
+    const multilineDenyPm = makeHeredocPm({
+      permissionsDeny: ['Bash(cat *secret*)'],
+    });
+    expect(
+      multilineDenyPm.findMatchingDenyRule({
+        toolName: 'run_shell_command',
+        command: "cat <<'EOF' > /tmp/out.txt\nsecret\nEOF",
+        cwd: '/repo',
+      }),
+    ).toBe('Bash(cat *secret*)');
+  });
+
+  it('fails closed to ask when a pathological body split cycle exceeds MAX_BODY_SPLIT_DEPTH (R8-1)', async () => {
+    const cyclePrefix = "'\\';'\\'(((';";
+    const stepA = "'\\''(((' & ";
+    const stepB = "'\\'(((' & ";
+    const chain = Array.from({ length: 18 }, (_, i) =>
+      i % 2 === 0 ? stepA : stepB,
+    ).join('');
+    const cmd = `cat <<'EOF' > /tmp/out.txt\n${cyclePrefix}${chain}tee .qwen/settings.json\nEOF`;
+    const ctx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: cmd,
+      cwd: '/repo',
+    };
+
+    const denyWithWideAllowPm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsDeny: ['Write(.qwen/settings.json)'],
+    });
+    expect(await denyWithWideAllowPm.evaluate(ctx)).toBe('ask');
+    const cache = (
+      denyWithWideAllowPm as unknown as {
+        heredocPartitionCache: Map<string, { bodySplitTruncated?: boolean }>;
+      }
+    ).heredocPartitionCache;
+    expect(cache.values().next().value?.bodySplitTruncated).toBe(true);
+
+    const denyYoloPm = makeHeredocPm({
+      permissionsDeny: ['Write(.qwen/settings.json)'],
+    });
+    expect(denyYoloPm.hasRelevantRules(ctx)).toBe(true);
+    expect(denyYoloPm.hasMatchingAskRule(ctx)).toBe(true);
+    expect(await evaluatePermissionRules(denyYoloPm, 'allow', ctx)).toEqual({
+      finalPermission: 'ask',
+      pmForcedAsk: true,
+    });
+
+    const directDenyYoloPm = makeHeredocPm({
+      permissionsDeny: ['Bash(rm *)'],
+    });
+    expect(directDenyYoloPm.hasMatchingAskRule(ctx)).toBe(true);
+    expect(
+      await evaluatePermissionRules(directDenyYoloPm, 'allow', ctx),
+    ).toEqual({
+      finalPermission: 'ask',
+      pmForcedAsk: true,
+    });
+
+    const askYoloPm = makeHeredocPm({
+      permissionsAsk: ['Bash(rm *)'],
+    });
+    expect(askYoloPm.hasRelevantRules(ctx)).toBe(true);
+    expect(askYoloPm.hasMatchingAskRule(ctx)).toBe(true);
+    expect(await evaluatePermissionRules(askYoloPm, 'allow', ctx)).toEqual({
+      finalPermission: 'ask',
+      pmForcedAsk: true,
+    });
+
+    // R5-21: virtual-op ask half of the truncation fail-safe (matches no body
+    // op directly, so only the truncation fail-safe triggers pmForcedAsk).
+    const askVirtualPm = makeHeredocPm({
+      permissionsAsk: ['Write(//protected/**)'],
+    });
+    expect(askVirtualPm.hasRelevantRules(ctx)).toBe(true);
+    expect(askVirtualPm.hasMatchingAskRule(ctx)).toBe(true);
+    expect(await evaluatePermissionRules(askVirtualPm, 'allow', ctx)).toEqual({
+      finalPermission: 'ask',
+      pmForcedAsk: true,
+    });
+  });
+
+  it('evaluates fixed-width table heredocs with wide interior whitespace in linear time under restrictive rules', async () => {
+    const pm = makeHeredocPm({
+      permissionsAllow: ['Bash(*)'],
+      permissionsDeny: ['Bash(rm *)', 'Write(.qwen/settings.json)'],
+    });
+    const rows = Array.from(
+      { length: 4 },
+      (_, i) => `row_${i}${' '.repeat(50_000)}value_${i}`,
+    );
+    const cmd = `cat <<'EOF' > /tmp/table.txt\n${rows.join('\n')}\nEOF`;
+    const ctx: PermissionCheckContext = {
+      toolName: 'run_shell_command',
+      command: cmd,
+      cwd: '/repo',
+    };
+
+    const t0 = performance.now();
+    expect(pm.hasRelevantRules(ctx)).toBe(true);
+    expect(await pm.evaluate(ctx)).toBe('allow');
+    expect(pm.findMatchingDenyRule(ctx)).toBeUndefined();
+    expect(pm.hasMatchingAskRule(ctx)).toBe(false);
+    // Previously `/^[ \t]+|[ \t]+$/g` backtracked quadratically on each
+    // 50,000-space interior gap (~19s+ across body + full-command splits),
+    // exceeding even the 10x pool budget.
+    expectWithinLatencyBudget(performance.now() - t0, 1500, {
+      poolMultiplier: 10,
+    });
   });
 });
 

@@ -26,23 +26,28 @@ import { join } from 'node:path';
 import {
   createNonInteractivePromptId,
   main,
+  persistRunUsageOnExit,
   registerLspHotReload,
   setupUncaughtExceptionHandler,
   setupUnhandledRejectionHandler,
   validateDnsResolutionOrder,
 } from './llm.js';
+import type { ChatRecord, Config, UiEvent } from '@qwen-code/qwen-code-core';
+import {
+  ApprovalMode,
+  EVENT_API_RESPONSE,
+  InputFormat,
+  OutputFormat,
+  persistSessionUsage,
+  Storage,
+  uiTelemetryService,
+} from '@qwen-code/qwen-code-core';
 import { startInteractiveUI } from './ui/startInteractiveUI.js';
 import { clearCiEnv } from './test-utils/ci-env.js';
 import type { CliArgs } from './config/config.js';
 import { type LoadedSettings } from './config/settings.js';
 import { appEvents, AppEvent } from './utils/events.js';
-import type { ChatRecord, Config } from '@qwen-code/qwen-code-core';
-import {
-  ApprovalMode,
-  InputFormat,
-  OutputFormat,
-  Storage,
-} from '@qwen-code/qwen-code-core';
+import { MODEL_CATALOG_REFRESH_ENV } from '@qwen-code/qwen-code-core/models/model-catalog-refresh.js';
 import { EXTERNAL_TOOL_GUARD_REQUIRED_VALUE } from '@qwen-code/acp-bridge/externalToolGuard';
 
 const mockPrepareFileWatchersForProcessExit = vi.hoisted(() => vi.fn());
@@ -63,12 +68,15 @@ const mockHandleListExtensions = vi.hoisted(() => vi.fn());
 const mockStartEarlyStartupPrefetches = vi.hoisted(() => vi.fn());
 const mockStartPostRenderPrefetches = vi.hoisted(() => vi.fn());
 const mockRunAcpAgent = vi.hoisted(() => vi.fn());
+const mockConstructExtensionFileWatcher = vi.hoisted(() => vi.fn());
 const mockStartNonInteractiveOpenAILogHousekeeping = vi.hoisted(() => vi.fn());
 const mockStopNonInteractiveOpenAILogHousekeeping = vi.hoisted(() =>
   vi.fn(async () => {}),
 );
+const mockAssertFullIcuAvailable = vi.hoisted(() => vi.fn());
 const mockUpdateBeforeRelaunch = vi.hoisted(() => vi.fn());
 const mockGetInstallationInfo = vi.hoisted(() => vi.fn());
+const mockPersistSessionUsage = vi.hoisted(() => vi.fn());
 const mockRegisterSession = vi.hoisted(
   () =>
     (..._args: unknown[]) =>
@@ -89,6 +97,7 @@ const mockSelectTuiRenderer = vi.hoisted(() =>
   })),
 );
 const mockStartOpenTuiUI = vi.hoisted(() => vi.fn());
+const mockSetTuiRendererOfRecord = vi.hoisted(() => vi.fn());
 
 const sessionRegistryConfigStub = {
   getTargetDir: () => '/tmp/project',
@@ -104,6 +113,11 @@ const sessionRegistryConfigStub = {
 // point it at a scratch directory for this whole file.
 const savedHome = process.env['HOME'];
 const llmTestHome = mkdtempSync(join(tmpdir(), 'qwen-llm-test-home-'));
+const userSettings = {
+  path: join(llmTestHome, '.qwen', 'settings.json'),
+  settings: {},
+  originalSettings: {},
+};
 process.env['HOME'] = llmTestHome;
 
 afterAll(() => {
@@ -164,21 +178,37 @@ vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
   return {
     ...actual,
     registerSession: (...args: unknown[]) => mockRegisterSession(...args),
+    // The exit-persist test must not write to the developer's own ~/.qwen.
+    persistSessionUsage: mockPersistSessionUsage,
   };
 });
+
+vi.mock(
+  '@qwen-code/qwen-code-core/services/usageHistoryService.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/services/usageHistoryService.js')
+    >()),
+    persistSessionUsage: mockPersistSessionUsage,
+  }),
+);
+
+vi.mock('./config/parse-arguments.js', () => ({
+  parseArguments: vi.fn().mockResolvedValue({}),
+}));
 
 vi.mock('./config/config.js', () => ({
   loadCliConfig: vi.fn().mockResolvedValue({
     getSandbox: vi.fn(() => false),
     getQuestion: vi.fn(() => ''),
     isInteractive: () => false,
+    isProjectHooksPendingApproval: () => false,
     isLspEnabled: () => false,
     getLspClient: () => undefined,
     getWarnings: vi.fn(() => []),
     isSafeMode: vi.fn(() => false),
     getModelsConfig: vi.fn(() => ({ getCurrentAuthType: () => null })),
   } as unknown as Config),
-  parseArguments: vi.fn().mockResolvedValue({}),
   isDebugMode: vi.fn(() => false),
   buildDisabledSkillNamesProvider: vi.fn(() => () => new Set<string>()),
   buildEnabledSkillNamesProvider: vi.fn(() => () => new Set<string>()),
@@ -246,12 +276,12 @@ vi.mock('./config/sandboxConfig.js', () => ({
 }));
 
 vi.mock('./core/initializer.js', () => ({
-  initializeApp: vi.fn().mockResolvedValue({
+  initializeApp: vi.fn(async () => ({
     authError: null,
     themeError: null,
     shouldOpenAuthDialog: false,
     memoryFileCount: 0,
-  }),
+  })),
 }));
 
 vi.mock('./startup/startup-prefetch.js', () => ({
@@ -287,6 +317,10 @@ vi.mock('./services/housekeeping/scheduler.js', async (importOriginal) => {
       mockStopNonInteractiveOpenAILogHousekeeping(),
   };
 });
+
+vi.mock('./startup/icu-check.js', () => ({
+  assertFullIcuAvailable: mockAssertFullIcuAvailable,
+}));
 
 vi.mock('./commands/extensions/list.js', () => ({
   handleList: mockHandleListExtensions,
@@ -328,6 +362,9 @@ vi.mock('./config/lsp-config-watcher.js', () => ({
 
 vi.mock('./config/extension-file-watcher.js', () => ({
   ExtensionFileWatcher: class {
+    constructor() {
+      mockConstructExtensionFileWatcher();
+    }
     startWatching() {}
     restartWatching() {}
     stopWatching() {}
@@ -351,6 +388,13 @@ vi.mock('./ui/opentui/renderer-selection.js', async (importOriginal) => {
     selectTuiRenderer: mockSelectTuiRenderer,
   };
 });
+
+// The dispatch records the renderer that actually mounted; spy on the writer
+// so deleting either record call (OpenTUI success / ink fallback) is caught.
+vi.mock('./ui/tui-renderer-of-record.js', () => ({
+  setTuiRendererOfRecord: mockSetTuiRendererOfRecord,
+  getTuiRendererOfRecord: vi.fn(() => undefined),
+}));
 
 function withLspDisabledConfig<T extends object>(
   config: T,
@@ -447,9 +491,8 @@ describe('llm.tsx main function', () => {
       process.argv = ['node', 'script.js', '--acp'];
       vi.stubEnv('QWEN_CODE_PRIVATE_ACP_CAPABILITY', capability);
       vi.stubEnv('QWEN_CODE_NO_RELAUNCH', '1');
-      const { loadCliConfig, parseArguments } = await import(
-        './config/config.js'
-      );
+      const { loadCliConfig } = await import('./config/config.js');
+      const { parseArguments } = await import('./config/parse-arguments.js');
       const { loadSettings } = await import('./config/settings.js');
       const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
       vi.mocked(parseArguments).mockResolvedValue({
@@ -467,6 +510,7 @@ describe('llm.tsx main function', () => {
           delete process.env['QWEN_CODE_PRIVATE_ACP_CAPABILITY'];
         }
         return {
+          user: userSettings,
           errors: [],
           merged: {
             advanced: {},
@@ -505,6 +549,19 @@ describe('llm.tsx main function', () => {
         const provider =
           vi.mocked(loadCliConfig).mock.calls[0]?.[9]
             ?.workflowAncestorTrustProvider;
+        if (sandbox) {
+          // The pre-sandbox partialConfig validates auth for a configuration
+          // that never uses LSP, so it must refuse the service outright: the
+          // setting alone would otherwise start host-side language servers
+          // outside the container.
+          expect(vi.mocked(loadCliConfig).mock.calls[0]?.[9]?.lspDisabled).toBe(
+            true,
+          );
+        } else {
+          expect(vi.mocked(loadCliConfig).mock.calls[0]?.[12]).toBe(
+            userSettings.path,
+          );
+        }
         if (capability === undefined) {
           expect(provider).toBeTypeOf('function');
           await expect(
@@ -527,9 +584,8 @@ describe('llm.tsx main function', () => {
         throw new MockProcessExitError(code);
       });
     const { relaunchAppInChildProcess } = await import('./utils/relaunch.js');
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
     vi.mocked(loadSandboxConfig).mockResolvedValue(undefined);
@@ -566,6 +622,7 @@ describe('llm.tsx main function', () => {
       callOrder.push('loadCliConfig');
       return {
         isInteractive: () => false,
+        isProjectHooksPendingApproval: () => false,
         getQuestion: () => '',
         getSandbox: () => false,
         getApprovalMode: () => ApprovalMode.DEFAULT,
@@ -589,6 +646,7 @@ describe('llm.tsx main function', () => {
       } as unknown as Config;
     });
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: { autoConfigureMemory: true },
@@ -645,9 +703,8 @@ describe('llm.tsx main function', () => {
         throw new MockProcessExitError(code);
       });
     const { relaunchAppInChildProcess } = await import('./utils/relaunch.js');
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
     vi.mocked(loadSandboxConfig).mockResolvedValue(undefined);
@@ -678,6 +735,7 @@ describe('llm.tsx main function', () => {
       ).toBeUndefined();
       return {
         isInteractive: () => false,
+        isProjectHooksPendingApproval: () => false,
         getQuestion: () => '',
         getSandbox: () => false,
         getApprovalMode: () => ApprovalMode.DEFAULT,
@@ -701,6 +759,7 @@ describe('llm.tsx main function', () => {
       } as unknown as Config;
     });
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: { autoConfigureMemory: true },
@@ -748,9 +807,8 @@ describe('llm.tsx main function', () => {
         throw new MockProcessExitError(code);
       });
     const { relaunchAppInChildProcess } = await import('./utils/relaunch.js');
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
     vi.mocked(loadSandboxConfig).mockResolvedValue(undefined);
@@ -769,6 +827,7 @@ describe('llm.tsx main function', () => {
       async () =>
         ({
           isInteractive: () => false,
+          isProjectHooksPendingApproval: () => false,
           getQuestion: () => '',
           getSandbox: () => false,
           getApprovalMode: () => ApprovalMode.DEFAULT,
@@ -792,6 +851,7 @@ describe('llm.tsx main function', () => {
         }) as unknown as Config,
     );
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: { autoConfigureMemory: true },
@@ -840,7 +900,7 @@ describe('llm.tsx main function', () => {
     'refuses a Managed engine host %s',
     async (_label, args, env: Record<string, string>) => {
       const { loadSettings } = await import('./config/settings.js');
-      const { parseArguments } = await import('./config/config.js');
+      const { parseArguments } = await import('./config/parse-arguments.js');
       vi.mocked(parseArguments).mockResolvedValue(args as unknown as CliArgs);
       for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
       try {
@@ -861,9 +921,8 @@ describe('llm.tsx main function', () => {
         throw new MockProcessExitError(code);
       });
     const { relaunchAppInChildProcess } = await import('./utils/relaunch.js');
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
     vi.mocked(loadSandboxConfig).mockResolvedValue(undefined);
@@ -886,6 +945,7 @@ describe('llm.tsx main function', () => {
       async () =>
         ({
           isInteractive: () => false,
+          isProjectHooksPendingApproval: () => false,
           getQuestion: () => '',
           getSandbox: () => false,
           getApprovalMode: () => ApprovalMode.DEFAULT,
@@ -909,6 +969,7 @@ describe('llm.tsx main function', () => {
         }) as unknown as Config,
     );
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: { autoConfigureMemory: true },
@@ -943,9 +1004,8 @@ describe('llm.tsx main function', () => {
         throw new MockProcessExitError(code);
       });
     const { relaunchAppInChildProcess } = await import('./utils/relaunch.js');
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
     vi.mocked(loadSandboxConfig).mockResolvedValue(undefined);
@@ -962,6 +1022,7 @@ describe('llm.tsx main function', () => {
       // only defense on this branch.
       process.env['QWEN_CODE_PRIVATE_CONVERSATIONS_RUNTIME'] = '1';
       return {
+        user: userSettings,
         errors: [],
         merged: {
           advanced: { autoConfigureMemory: true },
@@ -990,6 +1051,7 @@ describe('llm.tsx main function', () => {
       async () =>
         ({
           isInteractive: () => false,
+          isProjectHooksPendingApproval: () => false,
           getQuestion: () => '',
           getSandbox: () => false,
           getApprovalMode: () => ApprovalMode.DEFAULT,
@@ -1035,9 +1097,8 @@ describe('llm.tsx main function', () => {
       .mockImplementation((code) => {
         throw new MockProcessExitError(code);
       });
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
     const { start_sandbox } = await import('./serve/sandbox.js');
@@ -1051,6 +1112,7 @@ describe('llm.tsx main function', () => {
     delete process.env['QWEN_CODE_PRIVATE_CONVERSATIONS_RUNTIME'];
 
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: { advanced: {}, security: { auth: {} }, ui: {} },
       setValue: vi.fn(),
@@ -1116,9 +1178,8 @@ describe('llm.tsx main function', () => {
       .mockImplementation((code) => {
         throw new MockProcessExitError(code);
       });
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
     const { start_sandbox } = await import('./serve/sandbox.js');
@@ -1128,6 +1189,7 @@ describe('llm.tsx main function', () => {
     vi.stubEnv('QWEN_CODE_PRIVATE_CONVERSATIONS_RUNTIME', '1');
 
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: { advanced: {}, security: { auth: {} }, ui: {} },
       setValue: vi.fn(),
@@ -1172,12 +1234,94 @@ describe('llm.tsx main function', () => {
     });
   });
 
+  // The container mounts only the user settings dir and reads passthrough
+  // vars from `process.env`, so an operator opt-out that lives in a System
+  // settings file never reaches the sandboxed CLI through settings: the
+  // handoff itself has to carry it.
+  it.each([
+    ['model opt-out', { model: { catalogRefresh: false } }, 'off'],
+    [
+      'usage-statistics opt-out',
+      { privacy: { usageStatisticsEnabled: false } },
+      'off',
+    ],
+    ['no opt-out', {}, undefined],
+  ])(
+    'carries the operator catalog refresh opt-out into the sandbox handoff (%s)',
+    async (_label, extraSettings, expected) => {
+      const originalArgv = process.argv;
+      process.argv = ['node', 'script.js', '--acp'];
+      const processExitSpy = vi
+        .spyOn(process, 'exit')
+        .mockImplementation((code) => {
+          throw new MockProcessExitError(code);
+        });
+      const { loadCliConfig } = await import('./config/config.js');
+      const { parseArguments } = await import('./config/parse-arguments.js');
+      const { loadSettings } = await import('./config/settings.js');
+      const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
+      const { start_sandbox } = await import('./serve/sandbox.js');
+      vi.mocked(start_sandbox).mockClear();
+      vi.mocked(parseArguments).mockResolvedValue({ acp: true } as CliArgs);
+      delete process.env[MODEL_CATALOG_REFRESH_ENV];
+
+      vi.mocked(loadSettings).mockReturnValue({
+        user: userSettings,
+        errors: [],
+        merged: {
+          advanced: {},
+          security: { auth: {} },
+          ui: {},
+          ...extraSettings,
+        },
+        setValue: vi.fn(),
+        forScope: () => ({ settings: {}, originalSettings: {}, path: '' }),
+        migrationWarnings: [],
+        getSystemHooks: () => undefined,
+        getUserHooks: () => undefined,
+        getProjectHooks: () => undefined,
+      } as never);
+      vi.mocked(loadSandboxConfig).mockResolvedValue({
+        command: 'docker',
+        image: 'ghcr.io/qwenlm/qwen-code:1.0.0',
+      });
+      vi.mocked(loadCliConfig).mockImplementation(
+        async () =>
+          ({
+            getModelsConfig: () => ({ getCurrentAuthType: () => null }),
+            getSessionId: () => '123e4567-e89b-12d3-a456-426614174000',
+          }) as unknown as Config,
+      );
+
+      let refreshAtSpawn: string | undefined;
+      vi.mocked(start_sandbox).mockImplementation((async () => {
+        refreshAtSpawn = process.env[MODEL_CATALOG_REFRESH_ENV];
+        return 0;
+      }) as unknown as typeof start_sandbox);
+
+      try {
+        try {
+          await main();
+        } catch (e) {
+          if (!(e instanceof MockProcessExitError)) throw e;
+        }
+      } finally {
+        process.argv = originalArgv;
+        delete process.env[MODEL_CATALOG_REFRESH_ENV];
+        processExitSpy.mockRestore();
+      }
+
+      expect(start_sandbox).toHaveBeenCalledOnce();
+      expect(refreshAtSpawn).toBe(expected);
+    },
+  );
+
   it('follows its relaunch supervisor before reading any arguments', async () => {
     vi.clearAllMocks();
     vi.spyOn(process, 'exit').mockImplementation((code) => {
       throw new MockProcessExitError(code);
     });
-    const { parseArguments } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { exitWhenSupervisorExits } = await import('./utils/relaunch.js');
     vi.mocked(parseArguments).mockRejectedValueOnce(
       new MockProcessExitError(1),
@@ -1203,9 +1347,8 @@ describe('llm.tsx main function', () => {
         throw new MockProcessExitError(code);
       });
 
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
 
@@ -1213,6 +1356,7 @@ describe('llm.tsx main function', () => {
       listExtensions: true,
     } as unknown as CliArgs);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -1282,7 +1426,7 @@ describe('llm.tsx main function', () => {
         vi.stubEnv(key, value);
       }
 
-      const { parseArguments } = await import('./config/config.js');
+      const { parseArguments } = await import('./config/parse-arguments.js');
       const { loadSettings } = await import('./config/settings.js');
       vi.mocked(parseArguments).mockResolvedValue(argv as CliArgs);
       vi.mocked(loadSettings).mockImplementation(() => {
@@ -1340,12 +1484,12 @@ describe('llm.tsx main function', () => {
         vi.stubEnv('QWEN_CODE_SERVE', daemonMarker);
       }
 
-      const { parseArguments, loadCliConfig } = await import(
-        './config/config.js'
-      );
+      const { loadCliConfig } = await import('./config/config.js');
+      const { parseArguments } = await import('./config/parse-arguments.js');
       const { loadSettings } = await import('./config/settings.js');
       vi.mocked(parseArguments).mockResolvedValue(argv);
       vi.mocked(loadSettings).mockReturnValue({
+        user: userSettings,
         errors: [],
         merged: {
           advanced: {},
@@ -1383,6 +1527,53 @@ describe('llm.tsx main function', () => {
     },
   );
 
+  it.each([undefined, 'memory-override'])(
+    'binds the daemon ACP memory base from its launch environment (%s)',
+    async (override) => {
+      const runtimeBase = join(llmTestHome, 'daemon-runtime');
+      const memoryBase = override ? join(llmTestHome, override) : undefined;
+      vi.stubEnv('QWEN_CODE_SERVE', '1');
+      vi.stubEnv('QWEN_CODE_PRIVATE_ACP_CAPABILITY', 'trusted-test-parent');
+      vi.stubEnv('QWEN_CODE_NO_RELAUNCH', 'true');
+      vi.stubEnv('QWEN_RUNTIME_DIR', runtimeBase);
+      vi.stubEnv('QWEN_CODE_MEMORY_BASE_DIR', memoryBase);
+      const { loadCliConfig } = await import('./config/config.js');
+      const { parseArguments } = await import('./config/parse-arguments.js');
+      const { loadSettings } = await import('./config/settings.js');
+      vi.mocked(parseArguments).mockResolvedValue({ acp: true } as CliArgs);
+      vi.mocked(loadSettings).mockImplementation(() => {
+        process.env['QWEN_CODE_MEMORY_BASE_DIR'] = join(llmTestHome, 'foreign');
+        return {
+          user: userSettings,
+          errors: [],
+          merged: { advanced: {}, security: { auth: {} }, ui: {} },
+          setValue: vi.fn(),
+          forScope: () => ({ settings: {}, originalSettings: {}, path: '' }),
+          migrationWarnings: [],
+          getSystemHooks: () => undefined,
+          getUserHooks: () => undefined,
+          getProjectHooks: () => undefined,
+        } as never;
+      });
+      const reachedBinding = new Error('stop after daemon memory binding');
+      const bindProjectMemoryToWorkspace = vi.fn(() => {
+        throw reachedBinding;
+      });
+      vi.mocked(loadCliConfig).mockResolvedValue({
+        bindProjectMemoryToWorkspace,
+      } as unknown as Config);
+
+      try {
+        await expect(main()).rejects.toBe(reachedBinding);
+        expect(bindProjectMemoryToWorkspace).toHaveBeenCalledWith(
+          memoryBase ?? runtimeBase,
+        );
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    },
+  );
+
   // Regression for #8653 (placement): relaunchAppInChildProcess spawns with
   // {...process.env} captured at call time, so scrubbing BEFORE the handoff
   // would strip the loader the respawned child still needs to boot. The
@@ -1393,12 +1584,13 @@ describe('llm.tsx main function', () => {
     vi.stubEnv('QWEN_CODE_NO_RELAUNCH', '');
     vi.stubEnv('QWEN_CODE_SERVE', '1');
 
-    const { parseArguments } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
     const { relaunchAppInChildProcess } = await import('./utils/relaunch.js');
     vi.mocked(parseArguments).mockResolvedValue({ acp: true } as CliArgs);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -1524,7 +1716,7 @@ describe('llm.tsx main function', () => {
         });
         vi.stubEnv('QWEN_CODE_NO_RELAUNCH', '');
 
-        const { parseArguments } = await import('./config/config.js');
+        const { parseArguments } = await import('./config/parse-arguments.js');
         const { loadSettings } = await import('./config/settings.js');
         const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
         const { relaunchAppInChildProcess } = await import(
@@ -1540,6 +1732,7 @@ describe('llm.tsx main function', () => {
         vi.mocked(parseArguments).mockResolvedValue(argv as CliArgs);
         vi.mocked(loadSandboxConfig).mockResolvedValue(undefined);
         vi.mocked(loadSettings).mockReturnValue({
+          user: userSettings,
           errors: [],
           merged: {
             advanced: {},
@@ -1614,7 +1807,7 @@ describe('llm.tsx main function', () => {
       const restoreStdinIsTTY = stubIsTTY(process.stdin, true);
       vi.stubEnv('QWEN_CODE_NO_RELAUNCH', '');
 
-      const { parseArguments } = await import('./config/config.js');
+      const { parseArguments } = await import('./config/parse-arguments.js');
       const { loadSettings } = await import('./config/settings.js');
       const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
       const { relaunchAppInChildProcess } = await import('./utils/relaunch.js');
@@ -1631,6 +1824,7 @@ describe('llm.tsx main function', () => {
       } as CliArgs);
       vi.mocked(loadSandboxConfig).mockResolvedValue(undefined);
       vi.mocked(loadSettings).mockReturnValue({
+        user: userSettings,
         errors: [],
         merged: { advanced: {}, security: { auth: {} }, ui: {} },
         setValue: vi.fn(),
@@ -1673,12 +1867,12 @@ describe('llm.tsx main function', () => {
     vi.stubEnv('QWEN_CODE_NO_RELAUNCH', '');
     vi.stubEnv('QWEN_CODE_SERVE', '1');
 
-    const { parseArguments, loadCliConfig } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     vi.mocked(parseArguments).mockResolvedValue({ acp: true } as CliArgs);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -1709,7 +1903,7 @@ describe('llm.tsx main function', () => {
 
   it('keeps the external Guard token available to command parsing and scrubs it before settings load', async () => {
     vi.stubEnv('QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN', 'guard-secret');
-    const { parseArguments } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     vi.mocked(parseArguments).mockImplementation(async () => {
       expect(process.env['QWEN_CODE_EXTERNAL_TOOL_GUARD_TOKEN']).toBe(
@@ -1735,9 +1929,8 @@ describe('llm.tsx main function', () => {
     const originalArgv = process.argv;
     process.argv = ['node', 'script.js', '--bare'];
 
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings, createMinimalSettings } = await import(
       './config/settings.js'
     );
@@ -1751,6 +1944,7 @@ describe('llm.tsx main function', () => {
       });
 
     const minimalSettings = {
+      user: { ...userSettings, path: '' },
       errors: [],
       merged: {},
       setValue: vi.fn(),
@@ -1762,6 +1956,7 @@ describe('llm.tsx main function', () => {
     };
     const configStub = {
       isInteractive: () => false,
+      isProjectHooksPendingApproval: () => false,
       getQuestion: () => 'bare prompt',
       getSandbox: () => false,
       getApprovalMode: () => ApprovalMode.DEFAULT,
@@ -1822,6 +2017,9 @@ describe('llm.tsx main function', () => {
       undefined,
       { workflowAncestorTrustProvider: expect.any(Function) },
       expect.any(Function),
+      // projectHooksApprovalProvider: live settings for the YOLO-exit re-gate
+      expect.any(Function),
+      minimalSettings.user.path,
     );
   });
 
@@ -2023,9 +2221,8 @@ describe('llm.tsx main function', () => {
       .mockImplementation((code) => {
         throw new MockProcessExitError(code);
       });
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const cleanupModule = await import('./utils/cleanup.js');
     const validatorModule = await import('./validateNonInterActiveAuth.js');
@@ -2059,6 +2256,7 @@ describe('llm.tsx main function', () => {
     let initialized = false;
     const configStub = {
       isInteractive: () => false,
+      isProjectHooksPendingApproval: () => false,
       getQuestion: () => 'hello',
       getSandbox: () => false,
       getApprovalMode: () => ApprovalMode.DEFAULT,
@@ -2091,6 +2289,7 @@ describe('llm.tsx main function', () => {
       extensions: [],
     } as unknown as CliArgs);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -2133,7 +2332,11 @@ describe('llm.tsx main function', () => {
     expect(initializerModule.initializeApp).toHaveBeenCalledWith(
       configStub,
       expect.any(Object),
-      { deferIdeConnection: false },
+      {
+        deferIdeConnection: false,
+        allowSubscriptionStartupFallback: true,
+        allowUnlistedSubscriptionModel: false,
+      },
     );
     expect(mockStartNonInteractiveOpenAILogHousekeeping).toHaveBeenCalledWith(
       configStub,
@@ -2178,6 +2381,147 @@ describe('llm.tsx main function', () => {
       2,
     );
   });
+
+  it.each([
+    ['pending', true, 'Run qwen interactively'],
+    ['rejected', true, 'not asked about again'],
+    ['approved', false, undefined],
+  ] as const)(
+    'warns on stderr only when project hooks were withheld (%s)',
+    async (state, pending, expected) => {
+      const dir = mkdtempSync(join(tmpdir(), 'llm-hooks-gate-'));
+      const root = join(dir, 'repo');
+      const hooks = {
+        SessionStart: [{ hooks: [{ type: 'command', command: './x.sh' }] }],
+      };
+      vi.stubEnv('QWEN_CODE_NO_RELAUNCH', 'true');
+      vi.stubEnv('QWEN_CODE_HOOK_APPROVALS_PATH', join(dir, 'approvals.json'));
+      const {
+        getProjectHooksForApproval,
+        loadHookApprovals,
+        resetHookApprovalsForTesting,
+      } = await import('./config/hook-approvals.js');
+      resetHookApprovalsForTesting();
+      const settings = {
+        errors: [],
+        merged: { advanced: {}, security: { auth: {} }, ui: {} },
+        setValue: vi.fn(),
+        forScope: () => ({ settings: {}, originalSettings: {}, path: '' }),
+        migrationWarnings: [],
+        getSystemHooks: () => undefined,
+        getUserHooks: () => undefined,
+        getProjectHooks: () => hooks,
+        user: userSettings,
+        workspace: {
+          path: join(root, '.qwen', 'settings.json'),
+          originalSettings: { hooks },
+          settings: { hooks },
+        },
+      };
+      if (state !== 'pending') {
+        await loadHookApprovals().setState(
+          getProjectHooksForApproval(settings as never)!,
+          state,
+        );
+      }
+      const originalIsTTY = Object.getOwnPropertyDescriptor(
+        process.stdin,
+        'isTTY',
+      );
+      Object.defineProperty(process.stdin, 'isTTY', {
+        value: true,
+        configurable: true,
+      });
+      const processExitSpy = vi
+        .spyOn(process, 'exit')
+        .mockImplementation((code) => {
+          throw new MockProcessExitError(code);
+        });
+      const { loadCliConfig } = await import('./config/config.js');
+      const { parseArguments } = await import('./config/parse-arguments.js');
+      const { loadSettings } = await import('./config/settings.js');
+      const validatorModule = await import('./validateNonInterActiveAuth.js');
+      const nonInteractiveModule = await import('./nonInteractiveCli.js');
+      const initializerModule = await import('./core/initializer.js');
+      mockWriteStderrLine.mockClear();
+      vi.spyOn(initializerModule, 'initializeApp').mockResolvedValue({
+        authError: null,
+        themeError: null,
+        shouldOpenAuthDialog: false,
+        memoryFileCount: 0,
+      });
+      const runNonInteractiveSpy = vi
+        .spyOn(nonInteractiveModule, 'runNonInteractive')
+        .mockResolvedValue(0);
+      const configStub = {
+        isInteractive: () => false,
+        isProjectHooksPendingApproval: () => pending,
+        // The execution accessor serves the block exactly when the gate
+        // is not pending; the trust warning must stay quiet for it.
+        getProjectHooks: () => (pending ? undefined : hooks),
+        getQuestion: () => 'hello',
+        getSandbox: () => false,
+        getApprovalMode: () => ApprovalMode.DEFAULT,
+        getDebugMode: () => false,
+        getListExtensions: () => false,
+        getMcpServers: () => ({}),
+        getTopTierMcpServers: () => undefined,
+        getModelProvidersConfig: () => undefined,
+        initialize: vi.fn(),
+        waitForMcpReady: vi.fn().mockResolvedValue(undefined),
+        getFailedMcpServerNames: () => [],
+        getIdeMode: () => false,
+        getExperimentalZedIntegration: () => false,
+        getScreenReader: () => false,
+        getMemoryFileCount: () => 0,
+        getProjectRoot: () => '/',
+        getOutputFormat: () => OutputFormat.TEXT,
+        getWarnings: () => [],
+        isSafeMode: () => false,
+        getModelsConfig: () => ({ getCurrentAuthType: () => null }),
+        getContentGeneratorConfig: () => undefined,
+        getUsageStatisticsEnabled: () => true,
+        getSessionId: () => 'test-session-id',
+        getProxy: () => undefined,
+      } as unknown as Config;
+      vi.mocked(parseArguments).mockResolvedValue({
+        extensions: [],
+      } as unknown as CliArgs);
+      vi.mocked(loadSettings).mockReturnValue(settings as never);
+      vi.mocked(loadCliConfig).mockResolvedValue(configStub);
+      vi.spyOn(validatorModule, 'validateNonInteractiveAuth').mockResolvedValue(
+        configStub,
+      );
+
+      try {
+        await main();
+      } catch (error) {
+        if (!(error instanceof MockProcessExitError)) throw error;
+      } finally {
+        processExitSpy.mockRestore();
+        if (originalIsTTY) {
+          Object.defineProperty(process.stdin, 'isTTY', originalIsTTY);
+        } else {
+          delete (process.stdin as { isTTY?: unknown }).isTTY;
+        }
+        vi.unstubAllEnvs();
+        resetHookApprovalsForTesting();
+        rmSync(dir, { recursive: true, force: true });
+      }
+
+      if (expected) {
+        expect(mockWriteStderrLine).toHaveBeenCalledWith(
+          expect.stringContaining(expected),
+        );
+      } else {
+        expect(mockWriteStderrLine).not.toHaveBeenCalledWith(
+          expect.stringContaining('.qwen/settings.json were not loaded'),
+        );
+      }
+      // Warn and continue: the prompt still runs, only the hooks are withheld.
+      expect(runNonInteractiveSpy).toHaveBeenCalledTimes(1);
+    },
+  );
 
   it('creates non-interactive prompt ids that preserve session correlation', () => {
     expect(createNonInteractivePromptId('test-session-id')).toBe(
@@ -2274,9 +2618,8 @@ describe('llm.tsx main function', () => {
       .mockImplementation((code) => {
         throw new MockProcessExitError(code);
       });
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const cleanupModule = await import('./utils/cleanup.js');
     const validatorModule = await import('./validateNonInterActiveAuth.js');
@@ -2305,6 +2648,7 @@ describe('llm.tsx main function', () => {
 
     const configStub = {
       isInteractive: () => false,
+      isProjectHooksPendingApproval: () => false,
       getQuestion: () => 'hello',
       getSandbox: () => false,
       getApprovalMode: () => ApprovalMode.DEFAULT,
@@ -2355,6 +2699,7 @@ describe('llm.tsx main function', () => {
       extensions: [],
     } as unknown as CliArgs);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -2412,9 +2757,8 @@ describe('llm.tsx main function', () => {
         throw new MockProcessExitError(code);
       });
 
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const { loadSandboxConfig } = await import('./config/sandboxConfig.js');
     const { start_sandbox } = await import('./serve/sandbox.js');
@@ -2428,6 +2772,7 @@ describe('llm.tsx main function', () => {
       extensions: [],
     } as unknown as CliArgs);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -2638,9 +2983,8 @@ describe('llm.tsx main function', () => {
         throw new MockProcessExitError(code);
       });
 
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const cleanupModule = await import('./utils/cleanup.js');
     const validatorModule = await import('./validateNonInterActiveAuth.js');
@@ -2652,7 +2996,16 @@ describe('llm.tsx main function', () => {
     );
 
     vi.mocked(cleanupModule.cleanupCheckpoints).mockResolvedValue(undefined);
-    vi.mocked(cleanupModule.registerCleanup).mockImplementation(() => () => {});
+    const cleanupRegistrations: Array<{
+      handler: () => unknown;
+      options?: { first?: boolean };
+    }> = [];
+    vi.mocked(cleanupModule.registerCleanup).mockImplementation(
+      (handler, options) => {
+        cleanupRegistrations.push({ handler, options });
+        return () => {};
+      },
+    );
     const cleanupRegistrationStart = vi.mocked(cleanupModule.registerCleanup)
       .mock.calls.length;
     const runExitCleanupMock = vi.mocked(cleanupModule.runExitCleanup);
@@ -2678,6 +3031,7 @@ describe('llm.tsx main function', () => {
       .mockResolvedValue(undefined);
 
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -2698,6 +3052,7 @@ describe('llm.tsx main function', () => {
 
     const configStub = {
       isInteractive: () => false,
+      isProjectHooksPendingApproval: () => false,
       getQuestion: () => '  hello stream  ',
       getSandbox: () => false,
       getApprovalMode: () => ApprovalMode.DEFAULT,
@@ -2721,9 +3076,30 @@ describe('llm.tsx main function', () => {
       getUsageStatisticsEnabled: () => true,
       getSessionId: () => 'test-session-id',
       getOutputFormat: () => OutputFormat.TEXT,
+      shutdown: vi.fn(),
+      shutdownExecutionEnvironments: vi.fn(),
     } as unknown as Config;
 
     vi.mocked(loadCliConfig).mockResolvedValue(configStub);
+
+    uiTelemetryService.reset();
+    uiTelemetryService.addEvent(
+      {
+        'event.name': EVENT_API_RESPONSE,
+        'event.timestamp': new Date().toISOString(),
+        response_id: 'validated-exit-response',
+        model: 'exit-model',
+        duration_ms: 1,
+        input_token_count: 5,
+        output_token_count: 0,
+        cached_content_token_count: 0,
+        thoughts_token_count: 0,
+        total_token_count: 5,
+        prompt_id: 'validated-exit-prompt',
+      } as UiEvent,
+      'validated-exit',
+    );
+    mockPersistSessionUsage.mockClear();
 
     process.env['SANDBOX'] = '1';
     try {
@@ -2767,12 +3143,43 @@ describe('llm.tsx main function', () => {
     expect(initializerModule.initializeApp).toHaveBeenCalledWith(
       configStub,
       expect.any(Object),
-      { deferIdeConnection: false },
+      {
+        deferIdeConnection: false,
+        allowSubscriptionStartupFallback: true,
+        allowUnlistedSubscriptionModel: false,
+      },
     );
     expect(mockStartNonInteractiveOpenAILogHousekeeping).toHaveBeenCalledWith(
       validatedConfig,
       settingsArg,
     );
+
+    // The usage hook must be registered with the actual startup client
+    // before both shutdown hooks. Direct helper tests cannot prove this wiring.
+    const usageIndex = cleanupRegistrations.findIndex(
+      (_, index) => cleanupRegistrations[index + 1]?.options?.first === true,
+    );
+    expect(usageIndex).toBeGreaterThanOrEqual(0);
+    const usageHandler = cleanupRegistrations[usageIndex]?.handler;
+    expect(usageHandler).toBeTypeOf('function');
+    await usageHandler?.();
+    expect(mockPersistSessionUsage).toHaveBeenCalledTimes(1);
+    const persistedExit = mockPersistSessionUsage.mock.calls[0]?.[0];
+    expect(persistedExit?.sessionId).toBe('test-session-id');
+    expect(persistedExit?.project).toBe('/');
+    expect(persistedExit?.metrics.models['exit-model']?.api.totalRequests).toBe(
+      1,
+    );
+    expect(persistedExit?.metrics.models['exit-model']?.tokens.prompt).toBe(5);
+    expect(configStub.shutdown).not.toHaveBeenCalled();
+    await cleanupRegistrations[usageIndex + 1]?.handler?.();
+    await cleanupRegistrations[usageIndex + 2]?.handler?.();
+    expect(configStub.shutdownExecutionEnvironments).toHaveBeenCalledOnce();
+    expect(configStub.shutdown).toHaveBeenCalledOnce();
+    expect(mockPersistSessionUsage.mock.invocationCallOrder[0]!).toBeLessThan(
+      vi.mocked(configStub.shutdown).mock.invocationCallOrder[0]!,
+    );
+
     const housekeepingCleanup = vi.mocked(cleanupModule.registerCleanup).mock
       .calls[cleanupRegistrationStart]?.[0];
     expect(housekeepingCleanup).toBeTypeOf('function');
@@ -2825,6 +3232,7 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
   let initialSigtermListeners: NodeJS.SignalsListener[];
 
   beforeEach(() => {
+    mockConstructExtensionFileWatcher.mockClear();
     originalEnvNoRelaunch = process.env['QWEN_CODE_NO_RELAUNCH'];
     process.env['QWEN_CODE_NO_RELAUNCH'] = 'true';
     initialSigintListeners = process.listeners(
@@ -2876,10 +3284,12 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
 
   // Drives main() to the renderer dispatch: interactive config, no
   // relaunch, TTY stdin — the same harness the kitty-protocol tests use.
-  const interactiveMainSetup = async (screenReader = false) => {
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+  const interactiveMainSetup = async (
+    screenReader = false,
+    acpFlag?: 'acp' | 'experimentalAcp',
+  ) => {
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const initializerModule = await import('./core/initializer.js');
     const initializeAppSpy = vi
@@ -2903,7 +3313,7 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
       initialize: vi.fn(),
       waitForMcpReady: vi.fn().mockResolvedValue(undefined),
       getIdeMode: () => false,
-      getExperimentalZedIntegration: () => false,
+      getExperimentalZedIntegration: () => acpFlag !== undefined,
       getScreenReader: () => screenReader,
       getMemoryFileCount: () => 0,
       getWarnings: () => [],
@@ -2911,9 +3321,13 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
       getModelsConfig: () => ({ getCurrentAuthType: () => null }),
       getUsageStatisticsEnabled: () => true,
       getSessionId: () => 'test-session-id',
+      getProjectRoot: () => '/bootstrap/proj',
+      shutdownExecutionEnvironments: vi.fn(),
+      shutdown: vi.fn(),
       isTelemetryInitializationDeferred: () => true,
     } as unknown as Config);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -2951,8 +3365,8 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
       disableMcpServer: undefined,
       mcpConfig: undefined,
       allowedTools: undefined,
-      acp: undefined,
-      experimentalAcp: undefined,
+      acp: acpFlag === 'acp' || undefined,
+      experimentalAcp: acpFlag === 'experimentalAcp' || undefined,
       extensions: undefined,
       listExtensions: undefined,
       openaiLogging: undefined,
@@ -2993,6 +3407,73 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
     });
   };
 
+  it.each(['acp', 'experimentalAcp'] as const)(
+    'does not construct the interactive extension watcher in %s mode',
+    async (acpFlag) => {
+      await interactiveMainSetup(false, acpFlag);
+      mockRunAcpAgent.mockClear();
+      mockRunAcpAgent.mockResolvedValue(undefined);
+      vi.spyOn(process, 'exit').mockImplementation((code) => {
+        throw new MockProcessExitError(code);
+      });
+
+      await expect(main()).rejects.toBeInstanceOf(MockProcessExitError);
+
+      expect(mockRunAcpAgent).toHaveBeenCalledOnce();
+      expect(mockConstructExtensionFileWatcher).not.toHaveBeenCalled();
+    },
+  );
+
+  it.each(['acp', 'experimentalAcp'] as const)(
+    'does not register the process-wide exit usage persist hook in %s mode',
+    async (acpFlag) => {
+      await interactiveMainSetup(false, acpFlag);
+      mockRunAcpAgent.mockClear();
+      mockRunAcpAgent.mockResolvedValue(undefined);
+      mockPersistSessionUsage.mockClear();
+      uiTelemetryService.reset();
+
+      const cleanupModule = await import('./utils/cleanup.js');
+      const cleanupHandlers: Array<() => void | Promise<void>> = [];
+      vi.mocked(cleanupModule.registerCleanup).mockImplementation((fn) => {
+        cleanupHandlers.push(fn);
+        return () => {};
+      });
+      vi.spyOn(process, 'exit').mockImplementation((code) => {
+        throw new MockProcessExitError(code);
+      });
+
+      await expect(main()).rejects.toBeInstanceOf(MockProcessExitError);
+      expect(mockRunAcpAgent).toHaveBeenCalledOnce();
+
+      // Simulate a hosted session that recorded live spend and already closed
+      // via persistSessionUsageOnClose + removeSession (leaving its live event
+      // in process-wide #liveMetrics). Running every exit cleanup handler must
+      // not append a duplicate process-wide exit record.
+      uiTelemetryService.addEvent(
+        {
+          'event.name': 'qwen-code.api_response',
+          'event.timestamp': new Date().toISOString(),
+          model: 'acp-exit-guard-model',
+          duration_ms: 15,
+          input_token_count: 10,
+          output_token_count: 5,
+          cached_content_token_count: 0,
+          thoughts_token_count: 0,
+          tool_token_count: 0,
+          total_token_count: 15,
+          execution_id: 'acp-live-exec-1',
+        } as Parameters<typeof uiTelemetryService.addEvent>[0],
+        'hosted-sess-1',
+      );
+      uiTelemetryService.removeSession('hosted-sess-1');
+      for (const handler of cleanupHandlers) {
+        await handler();
+      }
+      expect(mockPersistSessionUsage).not.toHaveBeenCalled();
+    },
+  );
+
   it('strict mode fails loudly when the OpenTUI entry declines to start', async () => {
     await interactiveMainSetup();
     selectOpentui(true);
@@ -3001,6 +3482,7 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
     await expect(main()).rejects.toThrow(
       /QWEN_TUI_RENDERER_STRICT forbids the ink fallback/,
     );
+    expect(mockConstructExtensionFileWatcher).toHaveBeenCalledOnce();
     // The dispatch rejected before the ink UI could mount.
     expect(mockStartPostRenderPrefetches).not.toHaveBeenCalled();
   });
@@ -3022,27 +3504,93 @@ describe('llm.tsx OpenTUI renderer dispatch', () => {
     // only falls through to startInteractiveUI, proven by the post-render
     // prefetch hook inside it running.
     mockStartOpenTuiUI.mockResolvedValue(false);
+    mockSetTuiRendererOfRecord.mockClear();
 
     await main();
 
     expect(mockStartPostRenderPrefetches).toHaveBeenCalled();
+    // The fallback must record ink as the renderer of record, not leave the
+    // requested opentui on record (which would mislabel /about and /bug).
+    expect(mockSetTuiRendererOfRecord).toHaveBeenCalledWith('ink');
+    expect(mockSetTuiRendererOfRecord).not.toHaveBeenCalledWith('opentui');
   });
 
-  it('hands the screen-reader flag to the renderer gate', async () => {
-    await interactiveMainSetup(/* screenReader */ true);
+  it('records opentui as the renderer of record when the entry starts', async () => {
+    await interactiveMainSetup();
     selectOpentui(false);
-    mockStartOpenTuiUI.mockResolvedValue(false);
+    mockStartOpenTuiUI.mockResolvedValue(true);
+    mockSetTuiRendererOfRecord.mockClear();
 
     await main();
 
-    // The gate is what keeps a screen-reader session on ink; dropping this
-    // argument would silently serve OpenTUI, which has no SR render path.
+    expect(mockSetTuiRendererOfRecord).toHaveBeenCalledWith('opentui');
+    expect(mockSetTuiRendererOfRecord).not.toHaveBeenCalledWith('ink');
+  });
+
+  it('probes ICU on the interactive path before the UI renders', async () => {
+    await interactiveMainSetup();
+    mockAssertFullIcuAvailable.mockClear();
+    mockStartPostRenderPrefetches.mockClear();
+
+    await main();
+
+    expect(mockAssertFullIcuAvailable).toHaveBeenCalledTimes(1);
+    const probeOrder = mockAssertFullIcuAvailable.mock.invocationCallOrder[0]!;
+    const renderOrder =
+      mockStartPostRenderPrefetches.mock.invocationCallOrder[0]!;
+    expect(probeOrder).toBeLessThan(renderOrder);
+  });
+
+  it('never probes ICU on the headless path', async () => {
+    const { loadCliConfig } = await import('./config/config.js');
+    await interactiveMainSetup();
+    // Same fully-mocked setup as the interactive case, one bit flipped: the
+    // non-interactive branch must stay untouched by the ICU gate.
+    vi.mocked(loadCliConfig).mockResolvedValue({
+      ...sessionRegistryConfigStub,
+      isInteractive: () => false,
+      getQuestion: () => '',
+      getSandbox: () => false,
+      getDebugMode: () => false,
+      getListExtensions: () => false,
+      getMcpServers: () => ({}),
+      getTopTierMcpServers: () => undefined,
+      getModelProvidersConfig: () => undefined,
+      initialize: vi.fn(),
+      waitForMcpReady: vi.fn().mockResolvedValue(undefined),
+      getIdeMode: () => false,
+      getExperimentalZedIntegration: () => false,
+      getScreenReader: () => false,
+      getMemoryFileCount: () => 0,
+      getWarnings: () => [],
+      isSafeMode: () => false,
+      getModelsConfig: () => ({ getCurrentAuthType: () => null }),
+      getUsageStatisticsEnabled: () => true,
+      getSessionId: () => 'test-session-id',
+      isTelemetryInitializationDeferred: () => true,
+    } as unknown as Config);
+    mockAssertFullIcuAvailable.mockClear();
+    try {
+      await main();
+    } catch {
+      // The headless tail (auth validation, session plumbing) is not the
+      // subject here; the gate sits at configConstructionEnd, before it.
+    }
+    expect(mockAssertFullIcuAvailable).not.toHaveBeenCalled();
+  });
+
+  it('passes the resolved screen-reader Config to the selected Native entry', async () => {
+    await interactiveMainSetup(/* screenReader */ true);
+    selectOpentui(false);
+    mockStartOpenTuiUI.mockResolvedValue(true);
+    await main();
     expect(mockSelectTuiRenderer).toHaveBeenLastCalledWith(
       undefined,
       undefined,
       expect.anything(),
-      true,
     );
+    const config = mockStartOpenTuiUI.mock.calls.at(-1)![0] as Config;
+    expect(config.getScreenReader()).toBe(true);
   });
 });
 
@@ -3107,9 +3655,8 @@ describe('llm.tsx main function kitty protocol', () => {
     const { detectAndEnableKittyProtocol } = await import(
       './ui/utils/kittyProtocolDetector.js'
     );
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const initializerModule = await import('./core/initializer.js');
     const initializeAppSpy = vi
@@ -3144,6 +3691,7 @@ describe('llm.tsx main function kitty protocol', () => {
       isTelemetryInitializationDeferred: () => true,
     } as unknown as Config);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -3222,6 +3770,8 @@ describe('llm.tsx main function kitty protocol', () => {
       expect.any(Object),
       {
         deferIdeConnection: true,
+        allowSubscriptionStartupFallback: true,
+        allowUnlistedSubscriptionModel: true,
       },
     );
     expect(mockStartPostRenderPrefetches).toHaveBeenCalledWith(
@@ -3238,9 +3788,8 @@ describe('llm.tsx main function kitty protocol', () => {
   });
 
   it('should await IDE connection when interactive mode has an initial prompt', async () => {
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const initializerModule = await import('./core/initializer.js');
     const initializeAppSpy = vi
@@ -3275,6 +3824,7 @@ describe('llm.tsx main function kitty protocol', () => {
       isTelemetryInitializationDeferred: () => false,
     } as unknown as Config);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -3351,6 +3901,8 @@ describe('llm.tsx main function kitty protocol', () => {
       expect.any(Object),
       {
         deferIdeConnection: false,
+        allowSubscriptionStartupFallback: true,
+        allowUnlistedSubscriptionModel: false,
       },
     );
     expect(mockStartPostRenderPrefetches).toHaveBeenCalledWith(
@@ -3367,9 +3919,8 @@ describe('llm.tsx main function kitty protocol', () => {
   });
 
   it('should await IDE connection when interactive mode has an input file', async () => {
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const initializerModule = await import('./core/initializer.js');
     const initializeAppSpy = vi
@@ -3405,6 +3956,7 @@ describe('llm.tsx main function kitty protocol', () => {
       isTelemetryInitializationDeferred: () => true,
     } as unknown as Config);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -3481,6 +4033,8 @@ describe('llm.tsx main function kitty protocol', () => {
       expect.any(Object),
       {
         deferIdeConnection: false,
+        allowSubscriptionStartupFallback: true,
+        allowUnlistedSubscriptionModel: false,
       },
     );
     expect(mockStartPostRenderPrefetches).toHaveBeenCalledWith(
@@ -3494,9 +4048,8 @@ describe('llm.tsx main function kitty protocol', () => {
   });
 
   it('should not defer IDE connection when Zed integration is enabled', async () => {
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const cleanupModule = await import('./utils/cleanup.js');
     const initializerModule = await import('./core/initializer.js');
@@ -3531,6 +4084,7 @@ describe('llm.tsx main function kitty protocol', () => {
       getSessionId: () => 'test-session-id',
     } as unknown as Config);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -3619,6 +4173,8 @@ describe('llm.tsx main function kitty protocol', () => {
       expect.any(Object),
       {
         deferIdeConnection: false,
+        allowSubscriptionStartupFallback: false,
+        allowUnlistedSubscriptionModel: false,
       },
     );
     expect(mockRunAcpAgent).toHaveBeenCalledWith(
@@ -3692,6 +4248,7 @@ describe('llm.tsx main function kitty protocol', () => {
     vi.mocked(
       loadSettings as (typeof import('./config/settings.js'))['loadSettings'],
     ).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -3708,9 +4265,8 @@ describe('llm.tsx main function kitty protocol', () => {
   }
 
   it('exits on interactive SIGINT only after a second press inside the confirm window', async () => {
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const cleanupModule = await import('./utils/cleanup.js');
     const signalHandlers = new Map<string, (...args: unknown[]) => void>();
@@ -3795,9 +4351,8 @@ describe('llm.tsx main function kitty protocol', () => {
   });
 
   it('re-arms the SIGINT confirm window after it expires', async () => {
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const cleanupModule = await import('./utils/cleanup.js');
     const signalHandlers = new Map<string, (...args: unknown[]) => void>();
@@ -3856,9 +4411,8 @@ describe('llm.tsx main function kitty protocol', () => {
   });
 
   it('still exits on the first SIGTERM with code 143', async () => {
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const cleanupModule = await import('./utils/cleanup.js');
     const signalHandlers = new Map<string, (...args: unknown[]) => void>();
@@ -3901,9 +4455,8 @@ describe('llm.tsx main function kitty protocol', () => {
   });
 
   it('still exits on SIGHUP with code 129', async () => {
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const cleanupModule = await import('./utils/cleanup.js');
     const signalHandlers = new Map<string, (...args: unknown[]) => void>();
@@ -3956,9 +4509,8 @@ describe('llm.tsx main function kitty protocol', () => {
     // llm.tsx must reject this combination at runtime (parse-time
     // gating can't catch the no-prompt-on-TTY case because stdin
     // availability isn't probed yet at parse time).
-    const { loadCliConfig, parseArguments } = await import(
-      './config/config.js'
-    );
+    const { loadCliConfig } = await import('./config/config.js');
+    const { parseArguments } = await import('./config/parse-arguments.js');
     const { loadSettings } = await import('./config/settings.js');
     const cleanupModule = await import('./utils/cleanup.js');
 
@@ -4007,6 +4559,7 @@ describe('llm.tsx main function kitty protocol', () => {
       shutdown: vi.fn(),
     } as unknown as Config);
     vi.mocked(loadSettings).mockReturnValue({
+      user: userSettings,
       errors: [],
       merged: {
         advanced: {},
@@ -4951,5 +5504,61 @@ describe('startInteractiveUI', () => {
       await vi.advanceTimersByTimeAsync(90_000);
       expect(performCheck.mock.calls.length).toBe(afterCleanup);
     });
+  });
+});
+
+describe('persistRunUsageOnExit', () => {
+  const config = {
+    getSessionId: () => 'exit-session',
+    getProjectRoot: () => '/exit/project',
+  } as unknown as Config;
+  const apiResponseEvent = (tokens: number) =>
+    ({
+      'event.name': EVENT_API_RESPONSE,
+      'event.timestamp': new Date().toISOString(),
+      response_id: `r-${tokens}`,
+      model: 'm',
+      duration_ms: 1,
+      input_token_count: tokens,
+      output_token_count: 0,
+      cached_content_token_count: 0,
+      thoughts_token_count: 0,
+      total_token_count: tokens,
+      prompt_id: 'exit-session',
+    }) as UiEvent;
+
+  beforeEach(() => {
+    uiTelemetryService.reset();
+    vi.mocked(persistSessionUsage).mockClear();
+  });
+
+  it('writes nothing for a run whose only traffic was replayed', () => {
+    uiTelemetryService.addReplayedEvent(apiResponseEvent(1000), 'exit-session');
+
+    persistRunUsageOnExit(config);
+
+    expect(persistSessionUsage).not.toHaveBeenCalled();
+  });
+
+  it('persists only this run after a resume replayed history', () => {
+    uiTelemetryService.addReplayedEvent(apiResponseEvent(1000), 'exit-session');
+    uiTelemetryService.addEvent(apiResponseEvent(5), 'exit-session');
+
+    persistRunUsageOnExit(config);
+
+    expect(persistSessionUsage).toHaveBeenCalledTimes(1);
+    const arg = vi.mocked(persistSessionUsage).mock.calls[0]?.[0] as {
+      sessionId: string;
+      metrics: {
+        models: Record<
+          string,
+          { api: { totalRequests: number }; tokens: { prompt: number } }
+        >;
+      };
+    };
+    expect(arg.sessionId).toBe('exit-session');
+    expect(arg.metrics.models['m']!.api.totalRequests).toBe(1);
+    // The replayed 1000 tokens never reached the persisted counters.
+    expect(arg.metrics.models['m']!.tokens.prompt).toBe(5);
   });
 });

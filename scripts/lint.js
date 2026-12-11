@@ -6,18 +6,35 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { execSync } from 'node:child_process';
+import { execSync, spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { mkdirSync, rmSync } from 'node:fs';
-import { homedir, tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import {
+  appendFileSync,
+  existsSync,
+  mkdirSync,
+  readdirSync,
+  readFileSync,
+  rmSync,
+} from 'node:fs';
+import { availableParallelism, homedir, tmpdir } from 'node:os';
+import { dirname, join, posix } from 'node:path';
+import { pathToFileURL } from 'node:url';
+import { getLintScope } from './lint-scope.js';
 
 const ACTIONLINT_VERSION = '1.7.12';
 const SHELLCHECK_VERSION = '0.11.0';
 const YAMLLINT_VERSION = '1.35.1';
+// shellcheck spends ~0.45s of serial startup+parse per script; 95 of them
+// made the lane the Lint & Static tail (#19159). Bound the fan-out so a
+// high-core runner cannot flood the host with processes.
+export const shellcheckJobs = (cpus = availableParallelism()) =>
+  Math.min(cpus, 8);
+const SHELLCHECK_JOBS = shellcheckJobs();
 const ACTIONLINT_SHA256 = {
   linux_amd64:
     '8aca8db96f1b94770f1b0d72b6dddcb1ebb8123cb3712530b08cc387b349a3d8',
+  linux_arm64:
+    '325e971b6ba9bfa504672e29be93c24981eeb1c07576d730e9f7c8805afff0c6',
   darwin_amd64:
     '5b44c3bc2255115c9b69e30efc0fecdf498fdb63c5d58e17084fd5f16324c644',
   darwin_arm64:
@@ -26,6 +43,8 @@ const ACTIONLINT_SHA256 = {
 const SHELLCHECK_SHA256 = {
   'linux.x86_64':
     '8c3be12b05d5c177a04c29e3c78ce89ac86f1595681cab149b65b97c4e227198',
+  'linux.aarch64':
+    '12b331c1d2db6b9eb13cfca64306b1b157a86eb69db83023e261eaa7e7c14588',
   'darwin.x86_64':
     '3c89db4edcab7cf1c27bff178882e0f6f27f7afdf54e859fa041fca10febe4c6',
   'darwin.aarch64':
@@ -94,8 +113,35 @@ export function getCachedArchiveInstaller({
       if ! cp "${cacheArchive}" "${localArchive}" 2>/dev/null \
         || ! verify_sha256 "${localArchive}" "${expectedSha256}"; then
         rm -f "${localArchive}"
-        curl -fsSL --retry 2 --retry-connrefused --connect-timeout 10 --max-time 90 \
-          -o "${localArchive}" "${downloadUrl}"
+        download_attempt=1
+        download_max_attempts=3
+        # curl --retry discards partial output before retrying, so keep our own
+        # loop and resume at the bytes already received. The rm -f above leaves
+        # no file, so attempt 1 starts at offset 0; the 33/36 branch drops the
+        # partial so a mirror answering a ranged request with 200 resets to
+        # offset 0 instead of re-sending the same offset until the budget is
+        # spent. The budget is per archive (3 x --max-time 90 + 15s backoff), so
+        # a step provisioning both archives inside one 5-minute step can still
+        # cut the second one off, as curl --retry 2 could before this loop.
+        while :; do
+          set -- -fsSL --connect-timeout 10 --max-time 90 --continue-at -
+          if curl "$@" -o "${localArchive}" "${downloadUrl}"; then
+            break
+          else
+            curl_status=$?
+          fi
+          if [ "$curl_status" -eq 33 ] || [ "$curl_status" -eq 36 ]; then
+            rm -f "${localArchive}"
+          fi
+          if [ "$download_attempt" -ge "$download_max_attempts" ]; then
+            echo "Linter download failed after ${'${download_max_attempts}'} attempts (curl exit $curl_status): ${downloadUrl}" >&2
+            exit "$curl_status"
+          fi
+          delay=$((download_attempt * 5))
+          echo "Linter download failed (curl exit $curl_status); retrying in ${'${delay}'}s..." >&2
+          sleep "$delay"
+          download_attempt=$((download_attempt + 1))
+        done
         verify_sha256 "${localArchive}" "${expectedSha256}"
         ${archiveCheck}
         cache_tmp=''
@@ -124,6 +170,12 @@ function getPlatformArch() {
     return {
       actionlint: 'linux_amd64',
       shellcheck: 'linux.x86_64',
+    };
+  }
+  if (platform === 'linux' && arch === 'arm64') {
+    return {
+      actionlint: 'linux_arm64',
+      shellcheck: 'linux.aarch64',
     };
   }
   if (platform === 'darwin' && arch === 'x64') {
@@ -204,6 +256,7 @@ export function getLinters() {
         -ignore 'SC2016:' \
         -ignore 'SC2129:' \
         -ignore 'unexpected key "deployment" for "environment" section' \
+        -ignore 'unexpected key "queue" for "concurrency" section' \
         -ignore 'label ".+" is unknown'
     `,
       },
@@ -221,12 +274,11 @@ export function getLinters() {
         executable: join(TEMP_DIR, 'shellcheck', 'shellcheck'),
       })}
     `,
-        // Stage the list and refuse to pass on an empty one: the final sed
-        // swallows every upstream status, so an empty git ls-files (the
-        // 2026-09-24 dubious-ownership failure, #12647) otherwise passed
-        // the lane having linted nothing.
+        // Refuse an empty list: xargs -n 1 otherwise exits 0 after linting
+        // nothing (the dubious-ownership failure, #12647).
         run: `${stageGitFileList('shellcheck')}
-      candidates="$(printf '%s\\n' "$files" | grep -v '^integration-tests/terminal-bench/' | grep -E '^([^.]+|.*\\.(sh|zsh|bash))')"${refuseEmptyList(
+      # The stock Gradle wrapper is regenerated by Gradle's wrapper task.
+      candidates="$(printf '%s\\n' "$files" | grep -v '^integration-tests/terminal-bench/' | grep -v '^packages/mobile-shell/gradlew$' | grep -E '^([^.]+|.*\\.(sh|zsh|bash))$')"${refuseEmptyList(
         'shellcheck',
         'candidates',
         'git ls-files matched no shell-script candidates',
@@ -236,13 +288,39 @@ export function getLinters() {
         'scripts',
         'file --mime-type detected no shell scripts',
       )}
-      printf '%s\\n' "$scripts" | xargs shellcheck \\
-        --check-sourced \\
-        --enable=all \\
-        --exclude=SC2002,SC2129,SC2310 \\
-        --severity=style \\
-        --format=gcc \\
-        --color=never | sed -e 's/note:/warning:/g' -e 's/style:/warning:/g'
+      # -n 1 is what makes -P effective: without it xargs batches every
+      # script into one serial invocation and the jobs flag never engages.
+      # -x keeps --check-sourced following source into helpers once each
+      # invocation sees a single file; a per-child output file keeps parallel
+      # children from tearing a diagnostic mid-line into the shared pipe.
+      shellcheck_out="${TEMP_DIR}/shellcheck-out-$$"
+      mkdir -p "$shellcheck_out" || {
+        echo "shellcheck: cannot create $shellcheck_out; refusing to pass having linted nothing" >&2
+        exit 1
+      }
+      printf '%s\\n' "$scripts" | xargs -P ${SHELLCHECK_JOBS} -n 1 sh -c 'shellcheck -x --check-sourced --enable=all --exclude=SC2002,SC2129,SC2310 --severity=warning --format=gcc --color=never "$2" > "$1/$$"' sh "$shellcheck_out"
+      status=$?
+      # A child whose redirect fails exits before shellcheck runs and
+      # leaves no capture file; the terminal rm -rf then masks xargs' 123.
+      # The count guard is independent of the findings gate below: a
+      # shellcheck that reports a finding exits non-zero yet still writes
+      # its capture file, so only a missing capture may trip this check.
+      # Emit whatever diagnostics were captured before the guard can fail,
+      # so a transient capture failure stays distinguishable from a
+      # genuinely broken script. No sed severity rewrite: --severity=warning
+      # already suppresses note/style lines.
+      cat "$shellcheck_out"/*
+      # BSD/macOS wc right-aligns its count with leading spaces; strip them
+      # or the message reads "captured        1 of        2 scripts".
+      expected="$(printf '%s\\n' "$scripts" | wc -l | tr -d ' ')"
+      actual="$(ls -1 "$shellcheck_out" | wc -l | tr -d ' ')"
+      [ "$actual" -eq "$expected" ] || {
+        echo "shellcheck: captured $actual of $expected scripts; refusing to pass" >&2
+        rm -rf "$shellcheck_out"
+        exit 1
+      }
+      rm -rf "$shellcheck_out"
+      exit "$status"
     `,
       },
       yamllint: {
@@ -298,13 +376,15 @@ function runCommand(command, stdio = 'inherit') {
   }
 }
 
-export function setupLinters() {
+export function setupLinters(scope = { full: true }) {
   console.log('Setting up linters...');
   rmSync(TEMP_DIR, { recursive: true, force: true });
   mkdirSync(TEMP_DIR, { recursive: true });
 
   const linters = getLinters();
   for (const linter in linters) {
+    if (!scope.full && !scope[linter]?.length && scope[linter] !== true)
+      continue;
     const { check, installer } = linters[linter];
     if (!runCommand(check, 'ignore')) {
       console.log(`Installing ${linter}...`);
@@ -355,44 +435,221 @@ export function runYamllint() {
 // eslint-config-prettier, which turns formatting rules off rather than
 // enforcing them. `npm run format` remains the way to fix what this
 // reports.
+export const PRETTIER_CACHE_LOCATION =
+  'node_modules/.cache/prettier-cli-cache.json';
+
 export function runPrettier() {
   console.log('\nRunning Prettier...');
-  if (!runCommand('prettier --experimental-cli --check .')) {
+  if (
+    !runCommand(
+      `prettier --experimental-cli --check . --cache-location ${PRETTIER_CACHE_LOCATION}`,
+    )
+  ) {
     process.exit(1);
   }
 }
 
-function main() {
-  const args = process.argv.slice(2);
+// Prettier's experimental CLI only discovers a config or ignore file in the
+// directory it starts from, so the lane has to chdir. One spawn per touched
+// directory pays a cold start each (0.24 s measured, against a 37 s whole-repo
+// run), which inverts on a wide diff: this repository holds 655 directories
+// with prettier-eligible files. Group by the nearest ancestor that actually
+// carries one instead, so a diff without nested configuration costs a single
+// spawn.
+const PRETTIER_CONFIG_FILE =
+  /^(?:\.prettierrc(?:\.[^/]+)?|prettier\.config\.(?:js|cjs|mjs|ts)|\.prettierignore|\.gitignore)$/;
 
-  if (args.includes('--setup')) {
-    setupLinters();
-  }
-  if (args.includes('--eslint')) {
-    runESLint();
-  }
-  if (args.includes('--actionlint')) {
-    runActionlint();
-  }
-  if (args.includes('--shellcheck')) {
-    runShellcheck();
-  }
-  if (args.includes('--yamllint')) {
-    runYamllint();
-  }
-  if (args.includes('--prettier')) {
-    runPrettier();
-  }
-
-  if (args.length === 0) {
-    setupLinters();
-    runESLint();
-    runActionlint();
-    runShellcheck();
-    runYamllint();
-    runPrettier();
-    console.log('\nAll linting checks passed!');
+function prettierGroupFor(cwd, file, cache) {
+  for (let directory = dirname(file); ; directory = dirname(directory)) {
+    if (!cache.has(directory)) {
+      let carriesConfig = false;
+      try {
+        carriesConfig = readdirSync(join(cwd, directory)).some((name) =>
+          PRETTIER_CONFIG_FILE.test(name),
+        );
+      } catch {
+        // An unreadable directory carries nothing this lane could load.
+      }
+      cache.set(directory, carriesConfig);
+    }
+    if (cache.get(directory)) return directory;
+    if (directory === '.' || directory === '') return '.';
   }
 }
 
-main();
+function runChangedFiles(command, options, files) {
+  if (files.length === 0) {
+    console.log(`Skipping ${command}: no relevant changed files.`);
+    return;
+  }
+  console.log(`\nRunning ${command} on ${files.length} selected files...`);
+  // Explicit targets do not make the experimental Prettier CLI discover
+  // nested config/ignore files. Start in the nearest directory that carries
+  // one (see prettierGroupFor) and name each target relative to that
+  // directory, so the file Prettier resolves is the file that was selected —
+  // a bare basename would miss every file that sits below its group directory.
+  const root = process.cwd();
+  const configCache = new Map();
+  const groups =
+    command === 'prettier'
+      ? Object.groupBy(files, (file) =>
+          prettierGroupFor(root, file, configCache),
+        )
+      : { '.': files };
+  // Accumulate failures instead of exiting on the first non-zero status:
+  // Prettier runs per directory with directory-relative targets, so its own
+  // output never names the directory, and aborting would leave the remaining
+  // directories unchecked and unreported in the same run.
+  let failed = false;
+  for (const [directory, selected] of Object.entries(groups)) {
+    const targets =
+      command === 'prettier'
+        ? selected.map((file) => posix.relative(directory, file))
+        : selected;
+    if (command === 'prettier') console.log(`\nChecking ${directory}`);
+    // 50 keeps argv far below the OS limit while leaving room for long paths.
+    for (let index = 0; index < targets.length; index += 50) {
+      const result = spawnSync(
+        command,
+        [
+          ...options,
+          // Prettier's experimental CLI escapes paths after `--` as globs.
+          // The ./ prefix already prevents filenames being parsed as options.
+          ...(command === 'prettier' ? [] : ['--']),
+          ...targets.slice(index, index + 50).map((file) => `./${file}`),
+        ],
+        {
+          cwd: join(root, directory),
+          env: { ...process.env, PATH: getLinterPath() },
+          stdio: 'inherit',
+          encoding: 'utf8',
+          maxBuffer: 32 * 1024 * 1024,
+        },
+      );
+      if (result.error) console.error(result.error.message);
+      if (result.status !== 0) failed = true;
+    }
+  }
+  if (failed) process.exit(1);
+}
+
+// A history fallback is the one full scan nobody expects: the lane stays
+// green while every file is checked, so without a signal the optimization can
+// silently stop working — after #15381 a failing history fetch made 3 of 8
+// sampled PR runs fall back to full lint with nothing in the UI showing it.
+// Falling back because a lint config or dependency changed is routine and
+// stays quiet. The summary is deduplicated because every lane invokes this
+// script separately.
+function announceHistoryFallback(scope) {
+  const reason = scope.full ? (scope.reason ?? '') : '';
+  if (!reason.startsWith('Incremental selection unavailable:')) return;
+  if (process.env.GITHUB_ACTIONS !== 'true') return;
+  console.log(`::warning::${reason}; running the full lint`);
+  const summary = process.env.GITHUB_STEP_SUMMARY;
+  if (!summary) return;
+  const line = `- Incremental lint unavailable: ${reason}\n`;
+  try {
+    if (readFileSync(summary, 'utf8').includes(reason)) return;
+  } catch {
+    // Missing summary file is the normal first-write case.
+  }
+  appendFileSync(summary, line);
+}
+
+async function main() {
+  const args = process.argv.slice(2);
+
+  const scope = await getLintScope();
+  if (
+    !scope.full &&
+    scope.prettier.length &&
+    (args.length === 0 || args.includes('--prettier'))
+  ) {
+    const { getFileInfo } = await import('prettier');
+    const supported = await Promise.all(
+      scope.prettier.map(async (file) =>
+        (await getFileInfo(file)).inferredParser ? file : null,
+      ),
+    );
+    scope.prettier = supported.filter(Boolean);
+  }
+  console.log(
+    scope.full ? `Full lint: ${scope.reason}` : 'Incremental PR lint.',
+  );
+  announceHistoryFallback(scope);
+  if (args.length === 0 || args.includes('--setup')) setupLinters(scope);
+  const lanes = {
+    eslint: () => {
+      if (scope.full) {
+        runESLint();
+        return;
+      }
+      if (existsSync(join(process.cwd(), '.oxlintrc.json'))) {
+        runChangedFiles(
+          'oxlint',
+          ['--deny-warnings', '--no-error-on-unmatched-pattern'],
+          scope.eslint,
+        );
+      }
+      runChangedFiles(
+        'eslint',
+        // `lint:ci` in package.json stays the source of truth for the
+        // policy: flat-config `--ext` is additive to the config's own
+        // `files` scope, and `lint-scope.js` selects the same file types.
+        // Keep the three in step — a flag added only there is not applied
+        // to this path, and `--no-warn-ignored` is required because
+        // eslint.config.js globally ignores tracked vendored trees.
+        [
+          '--ext',
+          '.ts,.tsx',
+          '--max-warnings',
+          '0',
+          '--no-warn-ignored',
+          '--concurrency',
+          'auto',
+        ],
+        scope.eslint,
+      );
+    },
+    actionlint: () => {
+      if (scope.full || scope.actionlint) runActionlint();
+      else console.log('Skipping actionlint: no workflow or action changes.');
+    },
+    shellcheck: () => {
+      if (scope.full || scope.shellcheck) runShellcheck();
+      else console.log('Skipping shellcheck: no shell or helper changes.');
+    },
+    yamllint: () =>
+      scope.full
+        ? runYamllint()
+        : runChangedFiles('yamllint', ['--format', 'github'], scope.yamllint),
+    prettier: () =>
+      scope.full
+        ? runPrettier()
+        : runChangedFiles(
+            'prettier',
+            ['--experimental-cli', '--check', '--ignore-unknown'],
+            scope.prettier,
+          ),
+  };
+  for (const [name, run] of Object.entries(lanes)) {
+    if (args.length === 0 || args.includes(`--${name}`)) run();
+  }
+  if (args.length === 0) console.log('\nAll linting checks passed!');
+}
+
+// Run the CLI only when this file IS the entry point. The CI provisioning
+// steps import the installer helpers (`getLinters`, `getLinterTempDir`); an
+// unconditional main() made every such import execute a full lint pass
+// instead of installing anything, silently, under continue-on-error
+// (PR #16001 review, round 4). The argv[1] guard keeps `node -e` imports
+// (no argv[1]) inert too.
+if (
+  process.argv[1] &&
+  import.meta.url === pathToFileURL(process.argv[1]).href
+) {
+  main().catch((error) => {
+    console.error(error);
+    process.exitCode = 1;
+  });
+}

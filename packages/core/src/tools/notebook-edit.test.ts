@@ -4,6 +4,8 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { formatNotebookWithMetadata } from '../utils/notebook.js';
+import { runWithToolCallSource } from '../code-mode/tool-call-runtime.js';
 import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -19,6 +21,15 @@ import { createMockWorkspaceContext } from '../test-utils/mockWorkspaceContext.j
 import { ToolErrorType } from './tool-error.js';
 import type { ToolInvocation, ToolResult } from './tools.js';
 import { applyNotebookEdit, NotebookEditTool } from './notebook-edit.js';
+import {
+  canonicalWorktreePath,
+  grantUnattendedFixes,
+  openBackgroundFix,
+  recordConfirmedWatch,
+  recordWatchTask,
+  resetUnattendedFixGrantsForTests,
+} from './autofix-pr-grants.js';
+import { runWithAgentContext } from '../agents/runtime/agent-context.js';
 
 vi.mock('../telemetry/loggers.js', () => ({
   logFileOperation: vi.fn(),
@@ -169,7 +180,31 @@ describe('NotebookEditTool', () => {
       'writeTextFile',
     );
 
-    const result = await replaceLoadData(filePath);
+    const result = await runWithToolCallSource(
+      { kind: 'code_mode' },
+      async () => {
+        const read = formatNotebookWithMetadata(
+          fs.readFileSync(filePath, 'utf8'),
+        );
+        expect(read.codeModeData).toEqual({
+          fields: {
+            cells: [{ id: 'load-data', type: 'code' }],
+            truncated: false,
+          },
+        });
+        if (!read.codeModeData || !('fields' in read.codeModeData))
+          throw new Error('Missing notebook fields');
+        const [cell] = read.codeModeData.fields['cells'] as Array<{
+          id: string;
+        }>;
+        return edit({
+          notebook_path: filePath,
+          cell_id: cell.id,
+          new_source: 'x = 2\nprint(x)',
+        });
+      },
+    );
+    expect(result.codeModeData).toEqual({ fields: { cellId: 'load-data' } });
 
     expect(result.error).toBeUndefined();
     expectFreshCode(readNotebook(filePath).cells[0], ['x = 2\n', 'print(x)']);
@@ -736,6 +771,64 @@ describe('NotebookEditTool', () => {
     const result = await edit(updatedParams);
 
     expect(result.error?.type).toBe(ToolErrorType.NOTEBOOK_INVALID_JSON);
+  });
+
+  it("asks the user for an edit in a background fix's worktree, but for its own agent", async () => {
+    const worktree = path.join(tempDir, 'wt');
+    fs.mkdirSync(worktree);
+    grantUnattendedFixes('s-nb', {
+      pr: 3,
+      worktree: canonicalWorktreePath(worktree),
+      check: async () => true,
+      open: async () => ({ task: 't' }),
+      close: async () => {},
+    });
+    recordConfirmedWatch('s-nb', {
+      pr: 3,
+      repo: 'o/r',
+      host: null,
+      targetDir: tempDir,
+      preparedAt: null,
+      worktree: canonicalWorktreePath(worktree),
+      authorCanPush: true,
+    });
+    recordWatchTask('s-nb', 3, { task: 't', reply: true, instructions: '' });
+    try {
+      const fix = await openBackgroundFix(
+        's-nb',
+        worktree,
+        new AbortController().signal,
+      );
+      fix.attach(
+        'fix-agent',
+        () => {},
+        (id) => id === 'fix-agent-child',
+      );
+      const inside = writeNotebook(path.join('wt', 'a.ipynb'), nb45([CODE_A]));
+      const outside = writeNotebook('b.ipynb', nb45([CODE_A]));
+      const build = (notebook_path: string) =>
+        buildInvocation({ notebook_path, cell_id: 'a', new_source: 'x = 2' });
+      expect(build(inside).requiresUserInteraction?.()).toBe(true);
+      expect(
+        await runWithAgentContext('fix-agent', async () =>
+          build(inside).requiresUserInteraction?.(),
+        ),
+      ).toBe(false);
+      // An agent the fix agent started is its own; another agent is not.
+      expect(
+        await runWithAgentContext('fix-agent-child', async () =>
+          build(inside).requiresUserInteraction?.(),
+        ),
+      ).toBe(false);
+      expect(
+        await runWithAgentContext('session-agent', async () =>
+          build(inside).requiresUserInteraction?.(),
+        ),
+      ).toBe(true);
+      expect(build(outside).requiresUserInteraction?.()).toBe(false);
+    } finally {
+      resetUnattendedFixGrantsForTests();
+    }
   });
 
   it('rejects direct attempts to set internal modified notebook content params', () => {

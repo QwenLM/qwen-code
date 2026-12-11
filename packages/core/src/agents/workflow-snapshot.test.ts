@@ -912,4 +912,171 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
       fs.access(path.join(dir, 'notarun', 'keep.txt')),
     ).resolves.toBeUndefined();
   });
+
+  // A `.json` that is not a snapshot must not consume the retention cap.
+  // `listWorkflowSnapshots` filters `.json` and then skips whatever
+  // `isWorkflowSnapshot` rejects, so such a file is invisible to the user's
+  // history; counting it here pushes the project over the cap and evicts a
+  // real run in its place. Oldest-mtime-first means the newest malformed file
+  // survives while a legitimate snapshot is silently lost.
+  it('does not count a malformed .json toward the retention cap', async () => {
+    const dir = runsDir();
+    const t0 = 1_000_000;
+    const runIds: string[] = [];
+    for (let i = 0; i < MAX_RETAINED_SNAPSHOTS; i++) {
+      const runId = `wf_${i.toString(16)}`;
+      runIds.push(runId);
+      await write({ runId, startTime: t0 + i });
+      // Distinct, ascending mtimes so the eviction victim is deterministic.
+      await fs.utimes(snapshotPath(runId), new Date(t0 + i), new Date(t0 + i));
+    }
+    // Newest file in the directory, and not a snapshot. The name deliberately
+    // does not match SNAPSHOT_TEMP_FILE, so the temp sweep cannot remove it
+    // before prune runs and hide the behaviour under test.
+    const malformed = path.join(dir, 'notarun.json');
+    await fs.writeFile(malformed, '{ not json', 'utf8');
+    const newest = new Date(t0 + 9_000);
+    await fs.utimes(malformed, newest, newest);
+
+    // Rewriting an existing runId triggers prune without adding a file: 30
+    // well-formed snapshots plus 1 malformed one is 31 `.json` on disk, but
+    // only 30 of them are snapshots, so the cap is reached and not exceeded.
+    const last = runIds[runIds.length - 1];
+    await write({ runId: last, startTime: t0 + 99_000 });
+
+    const files = (await fs.readdir(dir)).filter((f) => f.endsWith('.json'));
+    expect(files.filter((f) => f !== 'notarun.json')).toHaveLength(
+      MAX_RETAINED_SNAPSHOTS,
+    );
+    // The oldest legitimate run survived — it was the pre-fix victim.
+    await expect(fs.access(snapshotPath(runIds[0]))).resolves.toBeUndefined();
+    // Prune only excludes the malformed file from the count; it does not
+    // delete `.json` files this module never wrote.
+    await expect(fs.readFile(malformed, 'utf8')).resolves.toBe('{ not json');
+  });
+
+  // The cap fix must not disable pruning itself: 31 well-formed snapshots
+  // still evict exactly the oldest one.
+  it('still evicts the oldest of 31 well-formed snapshots', async () => {
+    const t0 = 2_000_000;
+    const runIds: string[] = [];
+    for (let i = 0; i < MAX_RETAINED_SNAPSHOTS + 1; i++) {
+      const runId = `wf_c${i.toString(16)}`;
+      runIds.push(runId);
+      await write({ runId, startTime: t0 + i });
+      await fs.utimes(snapshotPath(runId), new Date(t0 + i), new Date(t0 + i));
+    }
+
+    const files = (await fs.readdir(runsDir())).filter((f) =>
+      f.endsWith('.json'),
+    );
+    expect(files).toHaveLength(MAX_RETAINED_SNAPSHOTS);
+    // Exactly one victim, and it is the oldest run.
+    await expect(fs.access(snapshotPath(runIds[0]))).rejects.toThrow();
+    await expect(fs.access(snapshotPath(runIds[1]))).resolves.toBeUndefined();
+  });
+});
+
+const dirLogStub = vi.hoisted(() => ({ warns: [] as string[] }));
+vi.mock('../utils/debugLogger.js', async (importOriginal) => {
+  const actual =
+    await importOriginal<typeof import('../utils/debugLogger.js')>();
+  const real = actual.createDebugLogger('TEST');
+  return {
+    ...actual,
+    createDebugLogger: () => ({
+      ...real,
+      warn: (...args: unknown[]) => {
+        dirLogStub.warns.push(args.map(String).join(' '));
+      },
+    }),
+  };
+});
+
+describe('listWorkflowSnapshotsInDirDetailed failure logging', () => {
+  it('warns for real directory read failures and stays silent for absent dirs', async () => {
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      './workflow-snapshot.js'
+    );
+    const dirPath = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qws-dir-logging-'),
+    );
+    try {
+      dirLogStub.warns.length = 0;
+      // The absent-dir silence assertion needs no filesystem privilege, so
+      // it must run on Windows and as root too; only the chmod arm is gated.
+      const absent = path.join(dirPath, 'does-not-exist');
+      await listWorkflowSnapshotsInDirDetailed(absent);
+      expect(dirLogStub.warns).toEqual([]);
+
+      if (process.platform === 'win32' || process.getuid?.() === 0) return;
+      dirLogStub.warns.length = 0;
+      try {
+        await fs.chmod(dirPath, 0o000);
+        const failed = await listWorkflowSnapshotsInDirDetailed(dirPath);
+        expect(failed.readErrors).toBe(1);
+        expect(dirLogStub.warns.length).toBe(1);
+        expect(dirLogStub.warns[0]).toContain(
+          'skipping unreadable workflow dir',
+        );
+      } finally {
+        await fs.chmod(dirPath, 0o700);
+      }
+    } finally {
+      await fs.rm(dirPath, { recursive: true, force: true });
+    }
+  });
+
+  it('distinguishes permanent non-file and JSON skips from read errors', async () => {
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      './workflow-snapshot.js'
+    );
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qws-skip-taxonomy-'));
+    try {
+      await fs.mkdir(path.join(dir, 'directory.json'));
+      await fs.writeFile(path.join(dir, 'malformed.json'), '{', 'utf8');
+      let invalidExpected = 2;
+      // Windows can require an additional privilege to create symlinks.
+      if (process.platform !== 'win32') {
+        await fs.symlink(
+          'missing-target.json',
+          path.join(dir, 'dangling.json'),
+        );
+        invalidExpected += 1;
+      }
+      expect(await listWorkflowSnapshotsInDirDetailed(dir)).toEqual({
+        snapshots: [],
+        readErrors: 0,
+        invalid: invalidExpected,
+      });
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('keeps vanishing during a regular-file read retryable', async () => {
+    const { listWorkflowSnapshotsInDirDetailed } = await import(
+      './workflow-snapshot.js'
+    );
+    const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'qws-file-vanishes-'));
+    const file = path.join(dir, 'vanished.json');
+    const realLstat = fs.lstat.bind(fs);
+    const lstatSpy = vi.spyOn(fs, 'lstat');
+    try {
+      await fs.writeFile(file, '{}', 'utf8');
+      lstatSpy.mockImplementationOnce(async (filePath) => {
+        const stat = await realLstat(filePath);
+        await fs.unlink(filePath);
+        return stat;
+      });
+      expect(await listWorkflowSnapshotsInDirDetailed(dir)).toEqual({
+        snapshots: [],
+        readErrors: 1,
+        invalid: 0,
+      });
+    } finally {
+      lstatSpy.mockRestore();
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  });
 });

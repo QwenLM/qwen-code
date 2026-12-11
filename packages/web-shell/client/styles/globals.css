@@ -154,3 +154,55 @@
 [data-user-selectable] ::selection {
   background: hsl(210 100% 50% / 30%);
 }
+
+/*
+ * iOS Safari zooms when a text field below 16px receives focus. Apply the
+ * floor in the shared stylesheet: dialogs can portal outside the app root,
+ * including into a ShadowRoot, and embedded shells do not load standalone.css.
+ * Keep this unlayered and more specific than the responsive input utilities
+ * and the CodeMirror editor's generated font rules.
+ */
+@supports (-webkit-touch-callout: none) {
+  @media (hover: none) and (pointer: coarse) {
+    :is(
+        [data-web-shell-root]:where([data-web-shell-shadcn]),
+        [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+      )
+      :is(
+        input:is(
+          :not([type]),
+          [type='text'],
+          [type='search'],
+          [type='password'],
+          [type='email'],
+          [type='url'],
+          [type='tel'],
+          [type='number']
+        ),
+        textarea,
+        [contenteditable='true'],
+        [data-composer] .cm-content,
+        [data-composer] .cm-line
+      ) {
+      font-size: 16px;
+    }
+  }
+}
+
+/*
+ * vaul injects unlayered 500ms slide/fade animations on [data-vaul-drawer] and
+ * [data-vaul-overlay] without a prefers-reduced-motion media query. Honor
+ * reduced motion inside the Web Shell root and portal root so drawers snap
+ * open/closed and Radix Presence unmounts immediately instead of suspending on
+ * animationend.
+ */
+@media (prefers-reduced-motion: reduce) {
+  :is(
+      [data-web-shell-root]:where([data-web-shell-shadcn]),
+      [data-web-shell-portal-root]:where([data-web-shell-shadcn])
+    )
+    :is([data-vaul-drawer], [data-vaul-overlay]) {
+    animation: none !important;
+    transition: none !important;
+  }
+}
