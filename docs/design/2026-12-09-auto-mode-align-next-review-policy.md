@@ -73,6 +73,6 @@ The read-only check evaluates commands and redirections on the heredoc header li
 
 - `packages/core/src/permissions/auto-shell-review.test.ts`: covers Next's full preset, dangerous command (including `git clean -f` under explicit allow), dangerous removal, `risk: true`, `explicitAllow`, `Monitor`, `classifyAllShell`, quote-split, wrapper, `find -exec`/`-delete`, shell heredoc vs data-sink heredoc, interpreter protected-write detection, and inert-text matrix.
 - `packages/core/src/permissions/autoMode.test.ts` verifies the non-shell fast path, review for pending task and media calls, positive read-only checks under default and explicit allows, deterministic guards, protected build and workflow paths, and manual fallback.
-- `packages/core/src/permissions/permission-manager.test.ts`: verifies `hasMatchingAllowRule` distinguishes explicit allow rules from read-only default allow.
+- `packages/core/src/permissions/permission-manager.allow-rules.test.ts` verifies that `hasMatchingAllowRule` distinguishes explicit allow rules from read-only default allow.
 - The MCP tool, Shell commit-tracking, Core scheduler, streaming dispatch, and ACP session tests cover the policy consumers. An eligible read can still start during streaming in Auto Mode.
 - `node scripts/ts-file-size-ratchet.mjs`, `npm run build`, `npm run typecheck`, Prettier, and ESLint succeed cleanly.

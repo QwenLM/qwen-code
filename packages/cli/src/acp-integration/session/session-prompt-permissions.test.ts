@@ -2114,24 +2114,17 @@ describe('Session', () => {
         const { execute, generateJson } = configureAutoModeShellFallback({
           callId: 'auto-review-project-test',
           command: 'npm test',
-          denialState: {
-            consecutiveBlock: 0,
-            consecutiveUnavailable: 0,
-            totalBlock: 0,
-            totalUnavailable: 0,
-          },
+          denialState: core.createDenialState(),
           classifierResults: [{ shouldBlock: false }],
         });
-        if (explicitAllow) {
-          const pm = new core.PermissionManager({
-            getPermissionsAllow: () => ['Bash(npm test)'],
-            getPermissionsAsk: () => [],
-            getPermissionsDeny: () => [],
-            getApprovalMode: () => ApprovalMode.AUTO,
-          });
-          pm.initialize();
-          mockConfig.getPermissionManager = vi.fn().mockReturnValue(pm);
-        }
+        const pm = new core.PermissionManager({
+          getPermissionsAllow: () => (explicitAllow ? ['Bash(npm test)'] : []),
+          getPermissionsAsk: () => [],
+          getPermissionsDeny: () => [],
+          getApprovalMode: () => ApprovalMode.AUTO,
+        });
+        pm.initialize();
+        mockConfig.getPermissionManager = vi.fn().mockReturnValue(pm);
 
         await session.prompt({
           sessionId: 'test-session-id',

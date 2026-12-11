@@ -73,6 +73,6 @@ Web Shell（经由 `qwen serve` daemon 以及 `packages/core` / `packages/cli` �
 
 - `packages/core/src/permissions/auto-shell-review.test.ts`：覆盖 Next 全部预设命令、危险命令（含显式 allow 下的 `git clean -f`）、危险删除、`risk: true`、`explicitAllow`、`Monitor`、`classifyAllShell`、引号拆分、包装命令、`find -exec`/`-delete`、Shell heredoc 与数据汇聚 heredoc、解释器受保护路径写入以及惰性文本场景。
 - `packages/core/src/permissions/autoMode.test.ts` 验证非 Shell 快速路径、待审批任务和媒体调用送审、默认和显式允许规则的只读要求、确定性守卫、构建和工作流路径保护及人工回退。
-- `packages/core/src/permissions/permission-manager.test.ts`：验证 `hasMatchingAllowRule` 正确区分显式 allow 规则与只读默认放行。
+- `packages/core/src/permissions/permission-manager.allow-rules.test.ts` 验证 `hasMatchingAllowRule` 正确区分显式 allow 规则与只读默认放行。
 - MCP 工具、Shell 提交跟踪、Core 调度器、流式工具派发及 ACP 会话测试覆盖权限策略的使用方。符合条件的读取操作在 Auto 模式下仍能在流式响应期间启动。
 - `node scripts/ts-file-size-ratchet.mjs`、`npm run build`、`npm run typecheck`、Prettier 与 ESLint 全部通过。
