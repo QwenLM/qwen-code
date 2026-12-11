@@ -18357,23 +18357,17 @@ export function createSessionControlPlane(
         const teardownFailures = teardownResults.flatMap((result) =>
           result.status === 'rejected' ? [result.reason] : [],
         );
-        if (
-          teardownFailures.length > 0 &&
-          teardownResults
-            .slice(channels.length)
-            .every((result) => result.status === 'fulfilled')
-        ) {
-          // Only channel teardown failed. A retry can check the still-live
-          // channels without losing any failed session cleanup from the snapshot.
+        if (teardownFailures.length === 0) return;
+        const nonChannel = teardownResults.slice(channels.length);
+        // Retry channel teardown only; session cleanup cannot be replayed.
+        if (nonChannel.every((result) => result.status === 'fulfilled')) {
           shutdownPromise = undefined;
         }
         if (teardownFailures.length === 1) throw teardownFailures[0];
-        if (teardownFailures.length > 1) {
-          throw new AggregateError(
-            teardownFailures,
-            'ACP bridge shutdown failed',
-          );
-        }
+        throw new AggregateError(
+          teardownFailures,
+          'ACP bridge shutdown failed',
+        );
       })().then(resolveShutdown, rejectShutdown);
       return shutdownPromise;
     },
