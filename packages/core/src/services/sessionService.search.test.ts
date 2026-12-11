@@ -35,7 +35,9 @@ import {
 } from './session-scanner.js';
 import {
   resetSessionSearchScannerForTesting,
+  resetSessionSearchTextBuildForTesting,
   setSessionSearchSpawnForTesting,
+  setSessionSearchTextBuildForTesting,
   type SessionSearchSpawn,
 } from './session-search-scanner.js';
 
@@ -227,12 +229,16 @@ describe.each(SEARCH_MODES)(
       }
       resetSessionScannerCacheForTesting();
       resetSessionSearchScannerForTesting();
+      // Detached background builds have their own test suite; disable them here
+      // so parity tests never launch unawaited background helpers.
+      setSessionSearchTextBuildForTesting(false);
     });
 
     afterEach(() => {
       vi.unstubAllEnvs();
       resetSessionScannerCacheForTesting();
       resetSessionSearchScannerForTesting();
+      resetSessionSearchTextBuildForTesting();
     });
 
     it('returns no hits for an empty query or a missing chats dir', async () => {
