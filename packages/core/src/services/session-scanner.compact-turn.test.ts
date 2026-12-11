@@ -446,6 +446,18 @@ describe('compact-turn native protocol', () => {
       name: 'entry exceeding snapshotSize',
       frame: `0\t0\t${JSON.stringify([[10, 20, { uuid: 'a' }]])}\n`,
     },
+    {
+      name: 'negative entryLength',
+      frame: `0\t0\t${JSON.stringify([[10, -1, { uuid: 'a' }]])}\n`,
+    },
+    {
+      name: 'tuple is not a 3-element array',
+      frame: `0\t0\t${JSON.stringify([[10, 5]])}\n`,
+    },
+    {
+      name: 'value is neither object nor null',
+      frame: `0\t0\t${JSON.stringify([[10, 5, 'not-an-object']])}\n`,
+    },
   ])(
     'rejects malformed compact-turn batch frame ($name)',
     async ({ frame }) => {

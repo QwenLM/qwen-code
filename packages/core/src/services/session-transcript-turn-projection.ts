@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { open } from 'node:fs/promises';
 import { MANAGED_SESSION_HEADER_SUBTYPE } from '../managed-runtime/managed-session-records.js';
 import {
   mergeHookExecution,
@@ -2014,6 +2015,94 @@ async function tryExtendCompactTurnHookProjection(params: {
   return projection;
 }
 
+// Cheap tail preflight for the cold compact attempt. The cold accumulator only
+// admits a pure linear append (plus the supported metadata re-anchor chain), so
+// a transcript whose tail already breaks that invariant would otherwise pay a
+// full native scan before failing closed and falling back to the dense build.
+// Replay the same leaf bookkeeping over a bounded tail window seeded at the last
+// conversation record; decline only when a tail record provably fails closed.
+const COLD_TAIL_PREFLIGHT_BYTES = 256 * 1024;
+
+async function coldTailSupportsCompact(
+  filePath: string,
+  snapshotSize: number,
+): Promise<boolean> {
+  if (snapshotSize <= 0) return true;
+  const start = Math.max(0, snapshotSize - COLD_TAIL_PREFLIGHT_BYTES);
+  let text: string;
+  try {
+    const handle = await open(filePath, 'r');
+    try {
+      const length = snapshotSize - start;
+      const buffer = Buffer.allocUnsafe(length);
+      const { bytesRead } = await handle.read(buffer, 0, length, start);
+      text = buffer.subarray(0, bytesRead).toString('utf8');
+    } finally {
+      await handle.close();
+    }
+  } catch {
+    return true;
+  }
+  if (start > 0) {
+    const firstNl = text.indexOf('\n');
+    if (firstNl < 0) return true;
+    text = text.slice(firstNl + 1);
+  }
+  const records: Array<Record<string, unknown>> = [];
+  for (const line of text.split('\n')) {
+    const trimmed = line.trim();
+    if (!trimmed) continue;
+    try {
+      const parsed = JSON.parse(trimmed) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        records.push(parsed as Record<string, unknown>);
+      }
+    } catch {
+      return true;
+    }
+  }
+  let seed = -1;
+  for (let i = records.length - 1; i >= 0; i -= 1) {
+    const rec = records[i] as unknown as ChatRecord;
+    if (
+      typeof rec.uuid === 'string' &&
+      isTranscriptConversationRecord(rec) &&
+      !isMetadataReanchorRecord(rec)
+    ) {
+      seed = i;
+      break;
+    }
+  }
+  if (seed < 0) return true;
+  let baseLeaf = records[seed]!['uuid'] as string;
+  let anchorLeaf: string | undefined;
+  for (let i = seed + 1; i < records.length; i += 1) {
+    const rec = records[i] as unknown as ChatRecord;
+    if (typeof rec.uuid !== 'string' || !isTranscriptConversationRecord(rec)) {
+      continue;
+    }
+    const parent = rec.parentUuid;
+    if (isMetadataReanchorRecord(rec)) {
+      if (parent === baseLeaf) {
+        anchorLeaf = rec.uuid;
+      } else if (anchorLeaf !== undefined && parent === anchorLeaf) {
+        anchorLeaf = rec.uuid;
+      } else {
+        return false;
+      }
+    } else if (parent === baseLeaf) {
+      baseLeaf = rec.uuid;
+      anchorLeaf = undefined;
+    } else if (anchorLeaf !== undefined && parent === anchorLeaf) {
+      baseLeaf = rec.uuid;
+      anchorLeaf = undefined;
+    } else {
+      return false;
+    }
+  }
+  return true;
+}
+
 export async function resolveCompactTurnProjectionSnapshot(params: {
   sessionId: string;
   filePath: string;
@@ -2225,7 +2314,11 @@ export async function resolveCompactTurnProjectionSnapshot(params: {
       }
     }
 
-    if (!base && coldNativeEligible) {
+    if (
+      !base &&
+      coldNativeEligible &&
+      (await coldTailSupportsCompact(filePath, snapshotSize))
+    ) {
       const cold = await tryExtendCompactTurnHookProjection({
         sessionId,
         filePath,

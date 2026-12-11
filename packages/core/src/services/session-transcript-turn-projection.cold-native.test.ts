@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
 import * as fs from 'node:fs/promises';
 import * as os from 'node:os';
@@ -31,7 +32,6 @@ import {
   type TurnProjectionModeEvent,
 } from './session-transcript-reader.js';
 import {
-  buildProjectionUuidBloom,
   clearTurnProjectionCache,
   parsePersistedTurnHookProjection,
 } from './session-transcript-turn-projection.js';
@@ -142,24 +142,17 @@ describe('session-transcript-turn-projection cold native construction', () => {
     vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '1073741824');
   }
 
-  it('handles root metadata and rejects only exact duplicate UUIDs', async () => {
+  it('handles root metadata and rejects cross-pass exact duplicate UUIDs', async () => {
     if (!resolveSessionScanner()) return;
     const firstUuid = 'b9cefe20-0a19-415f-948e-cdd8dd712fa8';
     const seedUuids = [
       firstUuid,
       ...Array.from({ length: 6424 }, (_, i) => `bloom-seed-${i}`),
     ];
-    const bloom = buildProjectionUuidBloom(seedUuids, 0)!;
-    let collidingUuid: string | undefined;
-    for (let i = 0; i < 100_000; i += 1) {
-      const candidate = `bloom-candidate-${i}`;
-      if (promptUuidBloomMayContain(bloom, candidate)) {
-        collidingUuid = candidate;
-        break;
-      }
-    }
-    expect(collidingUuid).toBeDefined();
-    expect(seedUuids).not.toContain(collidingUuid);
+    // Cold admission consults the exact deltaSeenUuids set, not a Bloom; any
+    // fresh UUID exercises it. The Bloom false-positive witness lives on the
+    // incremental pass below, against the persisted Bloom.
+    const secondUuid = 'fresh-second-prompt';
 
     const records = [
       makeRecord({
@@ -190,7 +183,7 @@ describe('session-transcript-turn-projection cold native construction', () => {
     }
     records.push(
       makeRecord({
-        uuid: collidingUuid,
+        uuid: secondUuid,
         parentUuid,
         type: 'user',
         message: { role: 'user', parts: [{ text: 'second prompt' }] },
@@ -238,7 +231,7 @@ describe('session-transcript-turn-projection cold native construction', () => {
       filePath,
       `${makeRecord({
         uuid: duplicateUuid,
-        parentUuid: collidingUuid,
+        parentUuid: secondUuid,
         type: 'assistant',
         message: { role: 'model', parts: [{ text: '' }] },
       })}\n`,
@@ -594,5 +587,315 @@ describe('session-transcript-turn-projection cold native construction', () => {
     await expect(
       fs.stat(persistedTranscriptTurnProjectionCachePath(runtimeDir, filePath)),
     ).rejects.toMatchObject({ code: 'ENOENT' });
+  });
+
+  function countCompactSpawns(): { compactSpawns: () => number } {
+    let compact = 0;
+    setSessionScannerSpawnForTesting(((
+      binary: string,
+      args?: readonly string[],
+      options?: Parameters<typeof spawn>[2],
+    ) => {
+      if (args?.includes('--compact-turn-projection')) compact += 1;
+      return spawn(binary, args ?? [], options ?? {});
+    }) as unknown as SessionScannerSpawn);
+    return { compactSpawns: () => compact };
+  }
+
+  it('declines the cold compact attempt without a native scan for sibling metadata re-anchors sharing one parent', async () => {
+    if (!resolveSessionScanner()) return;
+    await fs.writeFile(
+      filePath,
+      `${[
+        makeRecord({
+          uuid: 'u1',
+          parentUuid: null,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'prompt' }] },
+        }),
+        makeRecord({
+          uuid: 'a1',
+          parentUuid: 'u1',
+          type: 'assistant',
+          message: { role: 'model', parts: [{ text: 'reply' }] },
+        }),
+        makeRecord({
+          uuid: 'm1',
+          parentUuid: 'a1',
+          type: 'system',
+          subtype: 'custom_title',
+          systemPayload: { title: 't1' },
+        }),
+        makeRecord({
+          uuid: 'm2',
+          parentUuid: 'm1',
+          type: 'system',
+          subtype: 'custom_title',
+          systemPayload: { title: 't2' },
+        }),
+        makeRecord({
+          uuid: 'm3',
+          parentUuid: 'm1',
+          type: 'system',
+          subtype: 'session_source',
+          systemPayload: { sourceType: 'session' },
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    );
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+    const counter = countCompactSpawns();
+    const events: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+      events.push(event),
+    );
+    const page = await newTrustedReader().readTurnIndexPage(SESSION_ID);
+    expect(events.map((event) => event.mode)).toEqual(['fallback']);
+    expect(counter.compactSpawns()).toBe(0);
+    expect(getSessionTranscriptIndexCacheStatsForTest().entries).toBe(1);
+    await forceDenseOracle();
+    expect(page).toEqual(
+      await newDenseOracleReader().readTurnIndexPage(SESSION_ID),
+    );
+  });
+
+  it('declines the cold compact attempt without a native scan for a re-anchor whose parent is a non-conversation record', async () => {
+    if (!resolveSessionScanner()) return;
+    await fs.writeFile(
+      filePath,
+      `${[
+        makeRecord({
+          uuid: 'u1',
+          parentUuid: null,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'prompt' }] },
+        }),
+        makeRecord({
+          uuid: 'a1',
+          parentUuid: 'u1',
+          type: 'assistant',
+          message: { role: 'model', parts: [{ text: 'reply' }] },
+        }),
+        makeRecord({
+          uuid: 'art1',
+          parentUuid: 'a1',
+          type: 'system',
+          subtype: 'session_artifact_event',
+        }),
+        makeRecord({
+          uuid: 'art2',
+          parentUuid: 'art1',
+          type: 'system',
+          subtype: 'session_artifact_event',
+        }),
+        makeRecord({
+          uuid: 'm1',
+          parentUuid: 'art2',
+          type: 'system',
+          subtype: 'custom_title',
+          systemPayload: { title: 't1' },
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    );
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+    const counter = countCompactSpawns();
+    const events: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+      events.push(event),
+    );
+    const page = await newTrustedReader().readTurnIndexPage(SESSION_ID);
+    expect(events.map((event) => event.mode)).toEqual(['fallback']);
+    expect(counter.compactSpawns()).toBe(0);
+    await forceDenseOracle();
+    expect(page).toEqual(
+      await newDenseOracleReader().readTurnIndexPage(SESSION_ID),
+    );
+  });
+
+  it('fails closed on a cold metadata root followed by a null-parent conversation root', async () => {
+    if (!resolveSessionScanner()) return;
+    await fs.writeFile(
+      filePath,
+      `${[
+        makeRecord({
+          uuid: 'meta-root',
+          parentUuid: null,
+          type: 'system',
+          subtype: 'session_source',
+          systemPayload: { sourceType: 'session' },
+        }),
+        makeRecord({
+          uuid: 'conv-root',
+          parentUuid: null,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: 'second root' }] },
+        }),
+      ].join('\n')}\n`,
+      'utf8',
+    );
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+    const events: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+      events.push(event),
+    );
+    const page = await newTrustedReader().readTurnIndexPage(SESSION_ID);
+    expect(events.map((event) => event.mode)).toEqual(['fallback']);
+    await forceDenseOracle();
+    expect(page).toEqual(
+      await newDenseOracleReader().readTurnIndexPage(SESSION_ID),
+    );
+  });
+
+  it('rejects a cold projection whose estimate exceeds the index-build ceiling even when heap growth is zero', async () => {
+    if (!resolveSessionScanner()) return;
+    await fs.writeFile(
+      filePath,
+      `${makeRecord({
+        uuid: 'u1',
+        parentUuid: null,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'estimate ceiling' }] },
+      })}\n`,
+      'utf8',
+    );
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+    const memorySpy = vi.spyOn(process, 'memoryUsage').mockReturnValue({
+      rss: 0,
+      heapTotal: 0,
+      heapUsed: 1_000_000,
+      external: 0,
+      arrayBuffers: 0,
+    });
+    try {
+      setSessionTranscriptAvailableHeapBudgetForTest(1024);
+      await expect(
+        newTrustedReader().readTurnIndexPage(SESSION_ID),
+      ).rejects.toBeInstanceOf(SessionTranscriptTooLargeError);
+    } finally {
+      memorySpy.mockRestore();
+    }
+  });
+
+  it.each([
+    {
+      name: 'system session_source side_task',
+      record: {
+        uuid: 'side-task-root',
+        parentUuid: null,
+        type: 'system',
+        subtype: 'session_source',
+        systemPayload: { sourceType: 'side_task' },
+      },
+    },
+    {
+      name: 'system deletedTelemetryPromptIds',
+      record: {
+        uuid: 'deletion-root',
+        parentUuid: null,
+        type: 'system',
+        subtype: 'custom_title',
+        deletedTelemetryPromptIds: ['prompt-1'],
+      },
+    },
+  ])('fails closed on cold $name', async ({ record }) => {
+    if (!resolveSessionScanner()) return;
+    await fs.writeFile(filePath, `${makeRecord(record)}\n`, 'utf8');
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+    const events: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+      events.push(event),
+    );
+    await newTrustedReader().readTurnIndexPage(SESSION_ID);
+    expect(events.map((event) => event.mode)).toEqual(['fallback']);
+  });
+
+  it('rejects an incremental append whose fresh UUID is a persisted-Bloom false positive', async () => {
+    if (!resolveSessionScanner()) return;
+    const firstUuid = 'b9cefe20-0a19-415f-948e-cdd8dd712fa8';
+    const seedUuids = [
+      firstUuid,
+      ...Array.from({ length: 6424 }, (_, i) => `bloom-seed-${i}`),
+    ];
+    const secondUuid = 'fresh-second-prompt';
+    const records = [
+      makeRecord({
+        uuid: 'cold-root-metadata',
+        parentUuid: null,
+        type: 'system',
+        subtype: 'session_source',
+        systemPayload: { sourceType: 'session' },
+      }),
+      makeRecord({
+        uuid: firstUuid,
+        parentUuid: 'cold-root-metadata',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'first prompt' }] },
+      }),
+    ];
+    let parentUuid = firstUuid;
+    for (const uuid of seedUuids.slice(1)) {
+      records.push(
+        makeRecord({
+          uuid,
+          parentUuid,
+          type: 'assistant',
+          message: { role: 'model', parts: [{ text: '' }] },
+        }),
+      );
+      parentUuid = uuid;
+    }
+    records.push(
+      makeRecord({
+        uuid: secondUuid,
+        parentUuid,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'second prompt' }] },
+      }),
+    );
+    await fs.writeFile(filePath, `${records.join('\n')}\n`, 'utf8');
+    vi.stubEnv('QWEN_TRANSCRIPT_INDEX_MIN_BYTES', '0');
+    const events: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+      events.push(event),
+    );
+    await newTrustedReader().readTurnIndexPage(SESSION_ID);
+    expect(events.map((event) => event.mode)).toEqual(['compact_cold']);
+
+    const persistedRaw = await fs.readFile(
+      persistedTranscriptTurnProjectionCachePath(runtimeDir, filePath),
+      'utf8',
+    );
+    const persisted = parsePersistedTurnHookProjection(persistedRaw, filePath);
+    const persistedBloom = persisted?.appendState?.uuidBloom;
+    expect(persistedBloom).toBeDefined();
+    // Deterministic persisted-Bloom false positive for this exact seed set
+    // (32 KiB / k=7); verified offline against the production Bloom builder.
+    const falsePositiveUuid = 'bloom-false-positive-1158230';
+    expect(seedUuids).not.toContain(falsePositiveUuid);
+    expect(falsePositiveUuid).not.toBe(secondUuid);
+    expect(promptUuidBloomMayContain(persistedBloom!, falsePositiveUuid)).toBe(
+      true,
+    );
+
+    clearTurnProjectionCache();
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    await fs.appendFile(
+      filePath,
+      `${makeRecord({
+        uuid: falsePositiveUuid,
+        parentUuid: secondUuid,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'false positive append' }] },
+      })}\n`,
+      'utf8',
+    );
+    events.length = 0;
+    const page = await newTrustedReader().readTurnIndexPage(SESSION_ID);
+    expect(events.map((event) => event.mode)).toEqual(['fallback']);
+    await forceDenseOracle();
+    expect(page).toEqual(
+      await newDenseOracleReader().readTurnIndexPage(SESSION_ID),
+    );
   });
 });

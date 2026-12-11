@@ -81,7 +81,9 @@ Cold native construction runs under the existing build semaphore only when the n
 - `packages/core/vendor/session-scan/src/prune.rs`: optional linear hashing and compact batch emission, with Rust tests.
 - `packages/core/src/services/session-scanner.ts`: explicit hash/trailer and batch framing.
 - `packages/core/src/services/session-transcript-prefix-hash.ts`: chunk-only result handling and direct-record callback.
-- `packages/core/src/services/session-transcript-turn-projection.ts`: shared direct-record and cold-linear construction.
+- `packages/core/src/services/session-transcript-turn-projection.ts`: shared direct-record and cold-linear construction, plus the bounded cold-tail preflight that declines unsupported tail shapes before spawning.
+- `packages/core/src/services/session-transcript-reader.ts`: cold/incremental projection-build wiring and max-bytes plumbing.
+- `scripts/bench-transcript-index.mjs` (+ `scripts/tests/bench-transcript-index.test.js`): the A/B measurement harness behind the tables below.
 - Focused collocated TypeScript tests, vendored native binaries, and these bilingual design documents.
 
 `sha256.rs` is deliberately not rewritten: profiling showed an existing AVX2 implementation already in use. The load-bearing fix is to stop requiring its inherently serial linear path when chunk-only verification is sufficient, rather than adding an unmeasured second hash implementation.
@@ -91,7 +93,7 @@ Cold native construction runs under the existing build semaphore only when the n
 1. `cargo test` plus release-build warning denial and binary source-digest checks.
 2. Rust parity across scalar/AVX2 paths, sequential/parallel scans, chunk sizes, LF/CRLF, exact/over-limit lines, malformed records, and compact tuples.
 3. TypeScript dual-track tests proving actual helper engagement and semantic equality for cold builds, multi-step extension, managed/fork/rewind fixtures, hooks, damaged input, oversized lines, and mid-stream failure.
-4. Real-file A/B against isolated copies of the 417.0 MiB and 1,028.6 MiB transcripts: cold `readTurnIndexPage`, prefix extension, all-page parity, pipe bytes, batch/`JSON.parse` counts, and interleaved 1/4/8-thread timings.
+4. Real-file A/B against isolated copies of the 417.0 MiB and 980.7 MiB transcripts: cold `readTurnIndexPage`, prefix extension, all-page parity, pipe bytes, batch/`JSON.parse` counts, and interleaved 1/4/8-thread timings.
 5. Full build, typecheck, focused Vitest, formatting, lint, file-size ratchets, and two open-ended self-audits.
 
 ## Measured real-input results

@@ -270,7 +270,7 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
       { encoding: 'utf8', timeout: 120_000 },
     );
     expect(res.stdout).toMatch(
-      /\| 100%( \(incr: (skipped-oversized|compact-cold)\))? \|/,
+      /\| 100% \(incr: (skipped-oversized|compact-cold)\) \|/,
     );
   }, 120_000);
 
@@ -447,7 +447,7 @@ describe.runIf(hasHelper)('scripts/bench-transcript-index.mjs', () => {
       { encoding: 'utf8', timeout: 180_000 },
     );
     expect(res.stdout).toMatch(
-      /\| 100%( \(incr: (skipped-oversized|compact-cold)\))? \|/,
+      /\| 100% \(incr: (skipped-oversized|compact-cold)\) \|/,
     );
   }, 180_000);
 

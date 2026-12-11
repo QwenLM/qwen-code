@@ -81,7 +81,9 @@ snapshot header 显式声明所选投影模式。模式不匹配、batch 畸形�
 - `packages/core/vendor/session-scan/src/prune.rs`：可选线性哈希与紧凑批量输出，并补 Rust 测试。
 - `packages/core/src/services/session-scanner.ts`：显式 hash/trailer 与 batch 组帧。
 - `packages/core/src/services/session-transcript-prefix-hash.ts`：chunk-only 结果与直接 record 回调。
-- `packages/core/src/services/session-transcript-turn-projection.ts`：共用直接 record 与冷线性构造。
+- `packages/core/src/services/session-transcript-turn-projection.ts`：共用直接 record 与冷线性构造，以及在 spawn 前拒绝不支持尾部形态的有界冷尾部预检。
+- `packages/core/src/services/session-transcript-reader.ts`：冷/增量投影构建接线与 max-bytes 透传。
+- `scripts/bench-transcript-index.mjs`（及 `scripts/tests/bench-transcript-index.test.js`）：下文各测量表背后的 A/B 测量 harness。
 - 相关 TypeScript 同址测试、vendored 原生二进制及本双语文档。
 
 本切片有意不重写 `sha256.rs`：profiling 证明现有 AVX2 实现已在执行。承重修复是在 chunk-only 校验足够时停止要求它执行天然串行的线性路径，而不是另加一个未经测量的哈希实现。
@@ -91,7 +93,7 @@ snapshot header 显式声明所选投影模式。模式不匹配、batch 畸形�
 1. `cargo test`、release 构建 warnings 拒绝与二进制源码摘要校验。
 2. Rust 覆盖 scalar/AVX2、串并行、chunk size、LF/CRLF、行上限边界、畸形记录与紧凑 tuple parity。
 3. TypeScript 双轨测试证明 helper 真正参与，并验证冷建、多步增量、managed/fork/rewind、hooks、损坏输入、超长行及中途失败的语义相等。
-4. 使用 417.0 MiB 与 1,028.6 MiB 真实转录的隔离副本 A/B：冷 `readTurnIndexPage`、前缀扩展、全分页 parity、管道字节、batch/`JSON.parse` 次数及交错的 1/4/8 线程耗时。
+4. 使用 417.0 MiB 与 980.7 MiB 真实转录的隔离副本 A/B：冷 `readTurnIndexPage`、前缀扩展、全分页 parity、管道字节、batch/`JSON.parse` 次数及交错的 1/4/8 线程耗时。
 5. 全量 build、typecheck、聚焦 Vitest、format、lint、文件行数棘轮与至少两轮开放式自审。
 
 ## 真实输入实测结果
