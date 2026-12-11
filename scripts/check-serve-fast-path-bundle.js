@@ -46,6 +46,21 @@ const ACP_RUNTIME_ROOT = {
   ],
 };
 
+// Shared by every list below that forbids these modules: a stale suffix would
+// match nothing and let the guard pass a closure it no longer checks.
+const GEMINI_RUNTIME_INPUT = {
+  label: 'Gemini runtime',
+  suffixes: ['packages/cli/src/llm.tsx', 'packages/cli/dist/src/llm.js'],
+};
+
+const ACP_STARTUP_PROFILER_INPUT = {
+  label: 'ACP startup profiler',
+  suffixes: [
+    'packages/cli/src/utils/acp-startup-profiler.ts',
+    'packages/cli/dist/src/utils/acp-startup-profiler.js',
+  ],
+};
+
 // The telemetry protocol split (issue #7264) keeps the OTLP exporter chains
 // behind dynamic import()s inside sdk-impl.ts itself. Its static closure may
 // keep NodeSDK and the instrumentations, but must not reach the gRPC cluster
@@ -60,24 +75,9 @@ const SDK_IMPL_ROOT = {
 };
 
 const FORBIDDEN_SOURCE_INPUTS = [
-  {
-    label: 'Gemini runtime',
-    suffixes: ['packages/cli/src/llm.tsx', 'packages/cli/dist/src/llm.js'],
-  },
-  {
-    label: 'ACP agent runtime',
-    suffixes: [
-      'packages/cli/src/acp-integration/acpAgent.ts',
-      'packages/cli/dist/src/acp-integration/acpAgent.js',
-    ],
-  },
-  {
-    label: 'ACP startup profiler',
-    suffixes: [
-      'packages/cli/src/utils/acp-startup-profiler.ts',
-      'packages/cli/dist/src/utils/acp-startup-profiler.js',
-    ],
-  },
+  GEMINI_RUNTIME_INPUT,
+  ACP_RUNTIME_ROOT,
+  ACP_STARTUP_PROFILER_INPUT,
   {
     label: 'Serve ACP compatibility shim',
     suffixes: [
@@ -140,9 +140,12 @@ const FORBIDDEN_VENDOR_PACKAGES = [
   { label: 'fzf vendor package', packageName: 'fzf' },
 ];
 
+const INK_UI_PACKAGE = { label: 'Ink TUI runtime', packageName: 'ink' };
+const REACT_UI_PACKAGE = { label: 'React runtime', packageName: 'react' };
+
 const FORBIDDEN_ACP_UI_PACKAGES = [
-  { label: 'Ink TUI runtime', packageName: 'ink' },
-  { label: 'React runtime', packageName: 'react' },
+  INK_UI_PACKAGE,
+  REACT_UI_PACKAGE,
   { label: 'React reconciler runtime', packageName: 'react-reconciler' },
   { label: 'Yoga layout runtime', packageName: 'yoga-layout' },
 ];
@@ -253,30 +256,15 @@ const FORBIDDEN_ENTRY_BOOTSTRAP_SOURCE_INPUTS = [
       'packages/core/dist/src/config/config.js',
     ],
   },
-  {
-    label: 'Gemini runtime',
-    suffixes: ['packages/cli/src/llm.tsx', 'packages/cli/dist/src/llm.js'],
-  },
-  {
-    label: 'ACP agent runtime',
-    suffixes: [
-      'packages/cli/src/acp-integration/acpAgent.ts',
-      'packages/cli/dist/src/acp-integration/acpAgent.js',
-    ],
-  },
-  {
-    label: 'ACP startup profiler',
-    suffixes: [
-      'packages/cli/src/utils/acp-startup-profiler.ts',
-      'packages/cli/dist/src/utils/acp-startup-profiler.js',
-    ],
-  },
+  GEMINI_RUNTIME_INPUT,
+  ACP_RUNTIME_ROOT,
+  ACP_STARTUP_PROFILER_INPUT,
 ];
 
 const FORBIDDEN_ENTRY_BOOTSTRAP_PACKAGES = [
   { label: 'yargs CLI parser', packageName: 'yargs' },
-  { label: 'Ink TUI runtime', packageName: 'ink' },
-  { label: 'React runtime', packageName: 'react' },
+  INK_UI_PACKAGE,
+  REACT_UI_PACKAGE,
 ];
 
 export function normalizeMetafilePath(filePath) {
