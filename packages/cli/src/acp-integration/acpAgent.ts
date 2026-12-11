@@ -14865,8 +14865,7 @@ class QwenAgent implements Agent {
         debugLogger.info(
           `sessionTaskCancel requested sessionId=${sessionId} taskId=${taskId} taskKind=${taskKind}`,
         );
-        const session = this.sessionOrThrow(sessionId);
-        const config = session.getConfig();
+        const config = this.sessionOrThrow(sessionId).getConfig();
         switch (taskKind) {
           case 'agent': {
             const task = config.getBackgroundTaskRegistry().get(taskId);
