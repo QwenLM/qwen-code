@@ -197,6 +197,9 @@ const withChooser = (options, body) => {
         .split('\n')
         .map((line) => line.split('=')),
     );
+    // The chooser creates its holder directory at load. Pointing the child's
+    // temp directory here is what lets the removal below reach it.
+    expect(chosen.RMQ_HOLDER_DIR?.startsWith(dir)).toBe(true);
     body({
       chosen,
       reservation: JSON.parse(readFileSync(observed, 'utf8')),
@@ -450,13 +453,39 @@ describe('EventTransport broker gates CI', () => {
   });
 
   it('falls back to kernel picks when the preferred range is too small', () => {
-    // A kernel range of 1024..65535 leaves an inverted span below it; only
-    // the chooser's size guard turns that into the kernel-pick fallback.
+    // A kernel range of 1032..65535 leaves five ports below it (1026..1030),
+    // too few for four roles and the broker's two companions. Only the
+    // chooser's size guard turns that into the kernel-pick fallback.
     const candidates = [41000, 42000, 43000, 44000];
     withChooser(
-      { portRange: '1024\t65535\n', candidates },
+      { portRange: '1032\t65535\n', candidates },
       ({ reservation }) => {
         expect(reservation.allocated).toEqual(candidates);
+      },
+    );
+  });
+
+  it('draws from the smallest preferred range that fits', () => {
+    // One port more below the kernel range (1033..65535 leaves 1026..1031)
+    // is exactly enough for the four roles and both companions, so the
+    // chooser draws inside it rather than falling back.
+    const min = 1026;
+    const draw = (port) => (port - min + 0.5) / (1031 - min + 1);
+    withChooser(
+      {
+        portRange: '1033\t65535\n',
+        randoms: [1026, 1027, 1028, 1031].map(draw),
+      },
+      ({ chosen, reservation }) => {
+        expect(reservation.attempts).toEqual([
+          1026, 1027, 1028, 1031, 1029, 1032,
+        ]);
+        expect(chosen).toMatchObject({
+          RMQ_NAMESRV_PORT: '1026',
+          RMQ_PROXY_GRPC_PORT: '1027',
+          RMQ_PROXY_REMOTING_PORT: '1028',
+          RMQ_BROKER_PORT: '1031',
+        });
       },
     );
   });
