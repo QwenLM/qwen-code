@@ -12,6 +12,7 @@ import org.apache.commons.lang3.StringUtils;
 import org.springframework.jdbc.core.JdbcTemplate;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.util.List;
 import java.util.Locale;
 
@@ -65,8 +66,11 @@ final class ManagedStoreAssembly {
                             + " characters");
         }
 
+        Duration deltaMaterializeDelay = properties.getEvents().getDeltaMaterializeDelay();
+        long deltaMaterializeDelayMs = deltaMaterializeDelay == null
+                ? 0L : Math.max(0L, deltaMaterializeDelay.toMillis());
         AgentStoreRows storeRows = new AgentStoreRows(harnessRules, jdbc, objectMapper, tracer);
-        this.eventJournal = new AgentEventJournal(storeRows, jdbc, clock, eventPublisher);
+        this.eventJournal = new AgentEventJournal(storeRows, jdbc, clock, eventPublisher, deltaMaterializeDelayMs);
         this.sessionQueries = new AgentSessionQueries(storeRows, worktreeFiles, jdbc, modelCatalog);
         this.messageProjection = new AgentMessageProjection(eventJournal, storeRows, jdbc, objectMapper, clock);
         this.sessionPolicies = new AgentSessionPolicies(eventJournal, sessionQueries, storeRows, worktreeFiles, harnessRules, configRecords, jdbc, objectMapper, clock, approvalMode, workspaces, agentRevision, definitionToolProfiles, definitionModels, modelCatalog, definitions, creationSkills, workspaceFilesEnabled, workspaceShellEnabled);

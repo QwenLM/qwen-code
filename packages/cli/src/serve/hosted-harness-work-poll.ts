@@ -11,11 +11,11 @@ import {
   HOSTED_HARNESS_PROTOCOL_HEADER,
   HOSTED_HARNESS_PROTOCOL_VERSION,
   HOSTED_HARNESS_WORK_URL_ENV,
+  HOSTED_TURN_RECEIVED_HEADER,
   type HostedHarnessContract,
 } from './hosted-harness-contract.js';
 import type { HostedHarnessHealthReporter } from './hosted-harness-health.js';
 import type { HostedHarnessLocalDispatch } from './hosted-harness-local-dispatch.js';
-import { HOSTED_TURN_RECEIVED_HEADER } from './hosted-turn-timing.js';
 import { isServeDebugMode } from './debug-mode.js';
 import { isLoopbackBind } from './loopback-binds.js';
 
