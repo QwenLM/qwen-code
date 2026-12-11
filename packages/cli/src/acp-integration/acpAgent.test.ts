@@ -25618,6 +25618,47 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     }
   });
 
+  it('qwen/settings keeps onFailure through a hook edit', async () => {
+    const settings = makeCoreSettings();
+    const hooks = [
+      { type: 'command', command: 'check', onFailure: 'block' },
+      {
+        type: 'http',
+        url: 'https://audit.example/hook',
+        onFailure: 'continue',
+      },
+    ];
+    (settings.user.settings as Record<string, unknown>)['hooks'] = {
+      PreToolUse: [{ hooks }],
+    };
+    const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
+    try {
+      const result = (await agent.extMethod('qwen/settings/getCore', {})) as {
+        user: {
+          hooks: Array<{ hook: { hooks: Array<Record<string, unknown>> } }>;
+        };
+      };
+      const definition = result.user.hooks[0]!.hook;
+      expect(definition.hooks).toMatchObject(hooks);
+
+      await agent.extMethod('qwen/settings/setHook', {
+        scope: 'user',
+        event: 'PreToolUse',
+        index: 0,
+        hook: definition,
+      });
+      const persisted = vi
+        .mocked(settings.setValue)
+        .mock.calls.find((call) => call[1] === 'hooks')?.[2] as {
+        PreToolUse: Array<{ hooks: Array<Record<string, unknown>> }>;
+      };
+      expect(persisted.PreToolUse[0]!.hooks).toMatchObject(hooks);
+    } finally {
+      mockConnectionState.resolve();
+      await agentPromise;
+    }
+  });
+
   it('qwen/settings/setHook rejects a blank exec command', async () => {
     const settings = makeCoreSettings();
     const { agent, agentPromise } = await bootCoreSettingsAgent(settings);
