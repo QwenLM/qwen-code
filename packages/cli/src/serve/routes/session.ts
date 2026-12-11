@@ -12204,7 +12204,11 @@ export function registerSessionRoutes(
               : await search();
           controller.signal.throwIfAborted();
           if (res.destroyed) return;
-          res.status(200).json({ results: result.results });
+          res.status(200).json({
+            results: result.results,
+            ...(result.timedOut ? { timedOut: true } : {}),
+            ...(result.truncated ? { truncated: true } : {}),
+          });
         } catch (err) {
           if (controller.signal.aborted || res.destroyed) {
             return;

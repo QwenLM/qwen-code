@@ -586,6 +586,7 @@ describe('useSessionSearch', () => {
               v: 1,
               workspaceCwd: '/b',
               timedOut: true,
+              truncated: true,
             },
             { type: 'done', v: 1 },
           ]) as ReturnType<DaemonClient['searchSessionsStream']>,
@@ -606,6 +607,7 @@ describe('useSessionSearch', () => {
       expect(result.progress?.completedWorkspaces).toBe(1);
       expect(result.progress?.scannedFiles).toBe(40);
       expect(result.progress?.timedOutWorkspaces).toEqual(['/b']);
+      expect(result.progress?.truncatedWorkspaces).toEqual(['/b']);
     });
 
     it('stop aborts the stream signal and keeps the hits already received', async () => {
@@ -656,6 +658,140 @@ describe('useSessionSearch', () => {
         'legacy-row',
       ]);
       expect(result.failed).toBe(false);
+    });
+
+    it('degrades to the legacy path when the daemon refuses the workspace batch size with 400', async () => {
+      const many = Array.from({ length: 65 }, (_, i) => ({ cwd: `/w/${i}` }));
+      searchSessionsStream.mockImplementation(() => {
+        throw new DaemonHttpError(
+          400,
+          { code: 'invalid_search_workspaces', error: 'too many workspaces' },
+          'POST /sessions/search/stream failed (400)',
+        );
+      });
+      listWorkspaceSessionsPage.mockResolvedValue({
+        sessions: [session('fallback-hit')],
+      });
+      await render({
+        query: 'needle',
+        workspaces: many,
+        primaryWorkspaceCwd: '/w/0',
+        streamingSupported: true,
+      });
+      await advance();
+      expect(searchSessionsStream).toHaveBeenCalledOnce();
+      expect(listWorkspaceSessionsPage).toHaveBeenCalled();
+      expect(result.failed).toBe(false);
+    });
+
+    it('does not call the streaming route on an empty query and does not cache an incomplete first page', async () => {
+      let calls = 0;
+      listWorkspaceSessionsPage.mockImplementation(
+        async (_cwd: string, options?: { cursor?: string }) => {
+          calls++;
+          if (!options?.cursor) {
+            return {
+              sessions: [session('page1-recent')],
+              nextCursor: 'p2',
+            };
+          }
+          return {
+            sessions: [
+              { ...session('page2-match'), displayName: 'needle match' },
+            ],
+          };
+        },
+      );
+      await render({ query: '', streamingSupported: true });
+      await advance();
+      expect(searchSessionsStream).not.toHaveBeenCalled();
+      expect(result.failed).toBe(false);
+      // Opening with an empty query only fetched page 1; when later falling
+      // back to legacy with a typed query, page 2 must still be crawled.
+      await render({ query: 'needle', streamingSupported: false });
+      await advance();
+      expect(calls).toBeGreaterThan(2);
+      expect(
+        result.entries.some(
+          (entry) => entry.session.sessionId === 'page2-match',
+        ),
+      ).toBe(true);
+    });
+
+    it('never omits workspaces in current scope when primary is untrusted or unresolved', async () => {
+      await render({
+        query: 'needle',
+        workspaces: [{ cwd: '/a', trusted: false }, { cwd: '/b' }],
+        primaryWorkspaceCwd: '/a',
+        scope: 'current',
+        streamingSupported: true,
+      });
+      await advance();
+      expect(searchSessionsStream).not.toHaveBeenCalled();
+      expect(result.entries).toEqual([]);
+      expect(result.failed).toBe(false);
+
+      await render({
+        query: 'needle',
+        workspaces: [{ cwd: '/a' }, { cwd: '/b' }],
+        primaryWorkspaceCwd: undefined,
+        scope: 'current',
+        streamingSupported: true,
+      });
+      await advance();
+      expect(searchSessionsStream).not.toHaveBeenCalled();
+      expect(result.entries).toEqual([]);
+      expect(result.failed).toBe(false);
+    });
+
+    it('still searches standalone sessions in all scope when streaming is enabled', async () => {
+      searchSessionsStream.mockImplementation(
+        () =>
+          streamOf([
+            { type: 'start', v: 1, totalWorkspaces: 2, workspaces: [] },
+            { type: 'done', v: 1 },
+          ]) as ReturnType<DaemonClient['searchSessionsStream']>,
+      );
+      listStandaloneSessionsPage.mockResolvedValue({
+        sessions: [
+          {
+            ...session('standalone-needle'),
+            workspaceCwd: undefined,
+            displayName: 'needle standalone',
+          },
+        ],
+      });
+      await render({
+        query: 'needle',
+        includeStandalone: true,
+        streamingSupported: true,
+      });
+      await advance();
+      expect(listStandaloneSessionsPage).toHaveBeenCalledOnce();
+      expect(result.entries.map((entry) => entry.session.sessionId)).toEqual([
+        'standalone-needle',
+      ]);
+    });
+
+    it('preserves standalone liveMergeFailed when streaming degrades to legacy', async () => {
+      searchSessionsStream.mockImplementation(() => {
+        throw new DaemonHttpError(404, { code: 'route_not_found' }, '404');
+      });
+      listStandaloneSessionsPage.mockResolvedValue({
+        sessions: [],
+        liveMergeFailed: true,
+      });
+      listWorkspaceSessionsPage.mockResolvedValue({
+        sessions: [session('ws-hit')],
+      });
+      await render({
+        query: 'needle',
+        includeStandalone: true,
+        streamingSupported: true,
+      });
+      await advance();
+      expect(listStandaloneSessionsPage).toHaveBeenCalledOnce();
+      expect(result.failed).toBe(true);
     });
   });
 });

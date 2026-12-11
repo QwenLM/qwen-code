@@ -65,6 +65,11 @@ export interface SessionContentSearchResult {
    * JavaScript rescan of the directory was attempted.
    */
   timedOut: boolean;
+  /**
+   * True when the directory held more session files than `maxFiles` allowed
+   * the scan to inspect, leaving older sessions unsearched. Omitted otherwise.
+   */
+  truncated?: boolean;
 }
 
 export const RUST_SESSION_SEARCH_DEFAULT_MIN_FILES = 16;
@@ -706,7 +711,10 @@ async function runSearchSessionsAttempt(
   };
 
   const stopForDeadline = (detail: string, reason: string) => {
+    if (timedOut) return;
     timedOut = true;
+    clearInactivityTimer();
+    clearTotalTimer();
     recordSessionScannerOutcome(binary, 'healthy');
     debugLogger.warn(
       `Rust session-search helper ${binary} ${reason}; keeping partial hits.`,
@@ -1037,10 +1045,21 @@ export async function searchSessionsWithRust(
       attempt.release();
       return;
     }
-    // A deadline still returns partial hits, but it is a transient failure for
-    // the shared gate: the next caller must not inherit a pinned native slot.
+    if (result !== undefined && result.timedOut) {
+      // A foreground deadline reflects a large/slow directory rather than a
+      // broken helper: releasing the slot keeps later searches on the native
+      // path instead of arming the 60s cooldown and falling back to a
+      // single-threaded JS directory walk. A detached recovery probe still
+      // settles transient so it backs off up the cooldown ladder.
+      if (attempt.background) {
+        attempt.settle('transient', verdict.detail);
+      } else {
+        attempt.release();
+      }
+      return;
+    }
     attempt.settle(
-      result !== undefined && !result.timedOut ? 'healthy' : verdict.outcome,
+      result !== undefined ? 'healthy' : verdict.outcome,
       verdict.detail,
     );
   };
@@ -1193,7 +1212,10 @@ export async function searchSessionContentInDir(options: {
       ...(onHit ? { onHit } : {}),
     });
     if (rustResult !== undefined) {
-      return rustResult;
+      return {
+        ...rustResult,
+        ...(sessionFileCount > effectiveMaxFiles ? { truncated: true } : {}),
+      };
     }
     signal?.throwIfAborted();
   }
@@ -1230,6 +1252,7 @@ export async function searchSessionContentInDir(options: {
     (a, b) =>
       b.mtime - a.mtime || (a.name < b.name ? -1 : a.name > b.name ? 1 : 0),
   );
+  const truncated = files.length > effectiveMaxFiles;
   files = files.slice(0, effectiveMaxFiles);
   signal?.throwIfAborted();
 
@@ -1252,5 +1275,5 @@ export async function searchSessionContentInDir(options: {
       onHit?.(hit);
     }
   }
-  return { hits, timedOut: false };
+  return { hits, timedOut: false, ...(truncated ? { truncated: true } : {}) };
 }

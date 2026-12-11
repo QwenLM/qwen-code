@@ -165,9 +165,11 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
 
   // `search-sessions` stdout is metadata-only (match events carry offsets and
   // lengths, fallback events a name), so the default maxBuffer is the right
-  // fail-fast ceiling even for oversized-line fixtures.
+  // fail-fast ceiling even for oversized-line fixtures. Strip wall-clock
+  // throttled `progress` heartbeats so `--threads 1` vs `--threads 4` parity
+  // assertions stay deterministic under host load.
   function runSearchCli(query: string, threads: number): string {
-    return execFileSync(
+    const raw = execFileSync(
       resolveSessionScanner()!,
       [
         'search-sessions',
@@ -180,6 +182,17 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       ],
       { input: query, encoding: 'utf8' },
     );
+    return raw
+      .split('\n')
+      .filter((line) => {
+        if (!line) return true;
+        try {
+          return (JSON.parse(line) as { type?: unknown }).type !== 'progress';
+        } catch {
+          return true;
+        }
+      })
+      .join('\n');
   }
 
   async function runParity(
@@ -2210,6 +2223,56 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
       expect(budgetKillCalled).toBe(true);
       expect(budgetResult).toEqual({ hits: [], timedOut: true });
       setSearchTotalTimeoutForTesting(undefined);
+
+      // 7. A single progress heartbeat must RE-ARM the 30s inactivity watchdog
+      // (not leave it permanently disarmed): stalling 30s after a progress
+      // event must kill the helper well before the 120s total budget.
+      let postProgressKillCalled = false;
+      let stdoutPostProgress!: PassThrough;
+      let childPostProgress!: EventEmitter;
+      const postProgressSpawn = (() => {
+        childPostProgress = new EventEmitter();
+        stdoutPostProgress = new PassThrough();
+        Object.assign(childPostProgress, {
+          stdout: stdoutPostProgress,
+          stdin: new PassThrough(),
+          killed: false,
+          exitCode: null,
+          signalCode: null,
+          kill: () => {
+            postProgressKillCalled = true;
+            Object.assign(childPostProgress, { killed: true });
+            stdoutPostProgress.end();
+            childPostProgress.emit('close', null, 'SIGTERM');
+            return true;
+          },
+        });
+        return childPostProgress;
+      }) as unknown as SessionSearchSpawn;
+
+      setSessionSearchSpawnForTesting(postProgressSpawn);
+      const postProgressPromise = searchSessionContentInDir({
+        chatsDir: chatsDir(),
+        query: 'progress-needle',
+        belongsToProject: async () => true,
+        binaryPath: fakeBin,
+      });
+      stdoutPostProgress.write('{"version":1,"type":"header"}\n');
+      await flushIo();
+      await vi.advanceTimersByTimeAsync(20_000);
+      stdoutPostProgress.write(
+        '{"type":"progress","scannedFiles":2,"totalFiles":16}\n',
+      );
+      await flushIo();
+      // 29,999 ms after the progress frame the helper is still within its
+      // re-armed 30s window; 1 ms later the inactivity timer must fire (50s
+      // elapsed, well below the 120s total budget).
+      await vi.advanceTimersByTimeAsync(29_999);
+      expect(postProgressKillCalled).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      const postProgressResult = await postProgressPromise;
+      expect(postProgressKillCalled).toBe(true);
+      expect(postProgressResult).toEqual({ hits: [], timedOut: true });
     } finally {
       vi.useRealTimers();
       setSearchTotalTimeoutForTesting(undefined);
@@ -2869,4 +2932,228 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     },
     300_000,
   );
+
+  it('forwards bounded --threads to the native helper and ignores invalid thread counts', async () => {
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+    vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
+    const fakeBin = path.join(runtimeBaseDir, 'fake-threads-helper');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    writeRawSession(
+      SESSION_1,
+      `${JSON.stringify(
+        makeRecord(SESSION_1, {
+          uuid: 'u1',
+          message: { role: 'user', parts: [{ text: 'threads-needle' }] },
+        }),
+      )}\n`,
+    );
+
+    const seenArgs: string[][] = [];
+    setSessionSearchSpawnForTesting(((
+      _bin: string,
+      args: readonly string[],
+    ) => {
+      seenArgs.push([...args]);
+      const child = new EventEmitter();
+      const stdout = new PassThrough();
+      Object.assign(child, {
+        stdout,
+        stdin: new PassThrough(),
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        kill: () => true,
+      });
+      queueMicrotask(() => {
+        stdout.write('{"version":1,"type":"header"}\n{"type":"done"}\n');
+        stdout.end();
+        Object.assign(child, { exitCode: 0 });
+        child.emit('close', 0, null);
+      });
+      return child;
+    }) as unknown as SessionSearchSpawn);
+
+    await searchSessionContentInDir({
+      chatsDir: chatsDir(),
+      query: 'threads-needle',
+      belongsToProject: async () => true,
+      binaryPath: fakeBin,
+      searchOptions: { threads: 6 },
+    });
+    await searchSessionContentInDir({
+      chatsDir: chatsDir(),
+      query: 'threads-needle',
+      belongsToProject: async () => true,
+      binaryPath: fakeBin,
+      searchOptions: { threads: 99 },
+    });
+    await searchSessionContentInDir({
+      chatsDir: chatsDir(),
+      query: 'threads-needle',
+      belongsToProject: async () => true,
+      binaryPath: fakeBin,
+      searchOptions: { threads: 0 },
+    });
+
+    expect(seenArgs[0]).toContain('--threads');
+    expect(seenArgs[0]![seenArgs[0]!.indexOf('--threads') + 1]).toBe('6');
+    expect(seenArgs[1]![seenArgs[1]!.indexOf('--threads') + 1]).toBe('32');
+    expect(seenArgs[2]).not.toContain('--threads');
+  });
+
+  it('does not arm the shared cooldown after repeated foreground deadlines, keeping later searches off JS fallback', async () => {
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+    vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
+    const fakeBin = path.join(runtimeBaseDir, 'fake-deadline-repeat');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    writeRawSession(
+      SESSION_1,
+      `${JSON.stringify(
+        makeRecord(SESSION_1, {
+          uuid: 'u1',
+          message: { role: 'user', parts: [{ text: 'repeat-deadline' }] },
+        }),
+      )}\n`,
+    );
+    writeRawSession(
+      SESSION_2,
+      `${JSON.stringify(
+        makeRecord(SESSION_2, {
+          uuid: 'u2',
+          message: { role: 'user', parts: [{ text: 'repeat-deadline' }] },
+        }),
+      )}\n`,
+    );
+
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    setSearchTotalTimeoutForTesting(5_000);
+    const openSpy = vi.spyOn(fs.promises, 'open');
+    let spawns = 0;
+    try {
+      setSessionSearchSpawnForTesting((() => {
+        spawns++;
+        const child = new EventEmitter();
+        const stdout = new PassThrough();
+        Object.assign(child, {
+          stdout,
+          stdin: new PassThrough(),
+          killed: false,
+          exitCode: null,
+          signalCode: null,
+          kill: () => {
+            Object.assign(child, { killed: true });
+            stdout.end();
+            child.emit('close', null, 'SIGTERM');
+            return true;
+          },
+        });
+        queueMicrotask(() => {
+          stdout.write('{"version":1,"type":"header"}\n');
+        });
+        return child;
+      }) as unknown as SessionSearchSpawn);
+
+      for (let call = 1; call <= 3; call++) {
+        const p = searchSessionContentInDir({
+          chatsDir: chatsDir(),
+          query: 'repeat-deadline',
+          belongsToProject: async () => true,
+          binaryPath: fakeBin,
+        });
+        await vi.advanceTimersByTimeAsync(5_000);
+        const res = await p;
+        expect(res).toEqual({ hits: [], timedOut: true });
+        expect(spawns).toBe(call);
+      }
+      // Every call stayed on the native helper; zero JS directory rescans.
+      expect(openSpy).not.toHaveBeenCalled();
+    } finally {
+      openSpy.mockRestore();
+      vi.useRealTimers();
+      setSearchTotalTimeoutForTesting(undefined);
+    }
+  });
+
+  it('reports truncated only when session files exceed maxFiles on both native and JS paths', async () => {
+    const baseTime = new Date('2026-12-04T00:00:00.000Z').getTime();
+    for (const [idx, sid] of [SESSION_1, SESSION_2, SESSION_3].entries()) {
+      writeRawSession(
+        sid,
+        `${JSON.stringify(
+          makeRecord(sid, {
+            uuid: `u-${idx}`,
+            message: { role: 'user', parts: [{ text: 'cap-needle' }] },
+          }),
+        )}\n`,
+        new Date(baseTime + idx * 1000),
+      );
+    }
+
+    // JS path (Rust disabled): 3 files with maxFiles=2 -> truncated: true; maxFiles=3 -> omitted.
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '1');
+    const jsCapped = await searchSessionContentInDir({
+      chatsDir: chatsDir(),
+      query: 'cap-needle',
+      belongsToProject: async () => true,
+      searchOptions: { maxFiles: 2 },
+    });
+    expect(jsCapped.hits).toHaveLength(2);
+    expect(jsCapped.truncated).toBe(true);
+    const jsUncapped = await searchSessionContentInDir({
+      chatsDir: chatsDir(),
+      query: 'cap-needle',
+      belongsToProject: async () => true,
+      searchOptions: { maxFiles: 3 },
+    });
+    expect(jsUncapped.hits).toHaveLength(3);
+    expect(jsUncapped.truncated).toBeUndefined();
+
+    // Native path: same truncation semantics.
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+    vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
+    const fakeBin = path.join(runtimeBaseDir, 'fake-trunc-helper');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    let rustSpawns = 0;
+    setSessionSearchSpawnForTesting((() => {
+      rustSpawns++;
+      const child = new EventEmitter();
+      const stdout = new PassThrough();
+      Object.assign(child, {
+        stdout,
+        stdin: new PassThrough(),
+        killed: false,
+        exitCode: null,
+        signalCode: null,
+        kill: () => true,
+      });
+      queueMicrotask(() => {
+        stdout.write('{"version":1,"type":"header"}\n{"type":"done"}\n');
+        stdout.end();
+        Object.assign(child, { exitCode: 0 });
+        child.emit('close', 0, null);
+      });
+      return child;
+    }) as unknown as SessionSearchSpawn);
+
+    const rustCapped = await searchSessionContentInDir({
+      chatsDir: chatsDir(),
+      query: 'cap-needle',
+      belongsToProject: async () => true,
+      binaryPath: fakeBin,
+      searchOptions: { maxFiles: 2 },
+    });
+    expect(rustCapped.truncated).toBe(true);
+    const rustUncapped = await searchSessionContentInDir({
+      chatsDir: chatsDir(),
+      query: 'cap-needle',
+      belongsToProject: async () => true,
+      binaryPath: fakeBin,
+      searchOptions: { maxFiles: 3 },
+    });
+    expect(rustUncapped.truncated).toBeUndefined();
+    expect(rustSpawns).toBe(2);
+  });
 });

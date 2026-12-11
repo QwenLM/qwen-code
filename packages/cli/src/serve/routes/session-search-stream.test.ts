@@ -79,6 +79,7 @@ function makeEntry(
 
 function makeRegistry(entries: WorkspaceEntry[]): WorkspaceRegistry {
   return {
+    listEntries: () => entries.filter((entry) => !entry.internal),
     listAllEntries: () => entries,
     getEntryByWorkspaceId: (id: string) =>
       entries.find((entry) => entry.workspaceId === id),
@@ -131,23 +132,36 @@ afterEach(() => {
 });
 
 describe('sessionMatchesMetadata', () => {
-  it('matches title, id, branch, worktree slug, PR number and closing issue number', () => {
-    const row = session('abc', {
-      displayName: 'Fix the parser',
-      branch: { name: 'feat/parser' },
-      worktree: { slug: 'bold-pine', branch: 'feat/parser' },
-      prs: [{ number: 42, issues: [{ number: 7 }] }],
+  it('matches title, id, branch, worktree branch/slug, stacked PR numbers, and closing issue numbers', () => {
+    const row = session('Abc-1', {
+      displayName: 'Fix the Parser',
+      branch: { name: 'Feat/Parser' },
+      worktree: { slug: 'bold-pine', branch: 'wt/fix-ci' },
+      prs: [
+        { number: 9500, url: 'https://github.com/o/r/pull/9500' },
+        {
+          number: 9517,
+          url: 'https://github.com/o/r/pull/9517',
+          issues: [{ number: 7, url: 'https://github.com/o/r/issues/7' }],
+        },
+      ],
     } as Partial<DaemonSessionSummary>);
     expect(sessionMatchesMetadata(row, 'parser')).toBe(true);
-    expect(sessionMatchesMetadata(row, 'abc')).toBe(true);
+    expect(sessionMatchesMetadata(row, 'abc-1')).toBe(true);
     expect(sessionMatchesMetadata(row, 'feat/parser')).toBe(true);
+    expect(sessionMatchesMetadata(row, 'wt/fix-ci')).toBe(true);
     expect(sessionMatchesMetadata(row, 'bold-pine')).toBe(true);
-    expect(sessionMatchesMetadata(row, '42')).toBe(true);
-    expect(sessionMatchesMetadata(row, '#42')).toBe(true);
+    expect(sessionMatchesMetadata(row, '9500')).toBe(true);
+    expect(sessionMatchesMetadata(row, '#9500')).toBe(true);
+    expect(sessionMatchesMetadata(row, '9517')).toBe(true);
+    expect(sessionMatchesMetadata(row, '#9517')).toBe(true);
     expect(sessionMatchesMetadata(row, '7')).toBe(true);
     expect(sessionMatchesMetadata(row, '#7')).toBe(true);
-    expect(sessionMatchesMetadata(row, '420')).toBe(false);
+    // Partial PR/issue numbers must not match (mirrors sessionMatchesGitQuery).
+    expect(sessionMatchesMetadata(row, '951')).toBe(false);
+    expect(sessionMatchesMetadata(row, '70')).toBe(false);
     expect(sessionMatchesMetadata(row, 'nothing')).toBe(false);
+    expect(sessionMatchesMetadata(session('plain'), 'anything')).toBe(false);
   });
 });
 
@@ -157,7 +171,19 @@ describe('POST /sessions/search/stream', () => {
     [{ q: '   ' }, 'invalid_search_query'],
     [{ q: 'a'.repeat(201) }, 'invalid_search_query'],
     [{ q: 'x', workspaces: [] }, 'invalid_search_workspaces'],
+    [{ q: 'x', workspaces: [''] }, 'invalid_search_workspaces'],
+    [
+      { q: 'x', workspaces: ['/' + 'a'.repeat(4097)] },
+      'invalid_search_workspaces',
+    ],
     [{ q: 'x', workspaces: [1] }, 'invalid_search_workspaces'],
+    [
+      {
+        q: 'x',
+        workspaces: Array.from({ length: 257 }, (_, i) => `/w/${i}`),
+      },
+      'invalid_search_workspaces',
+    ],
     [{ q: 'x', maxResults: 0 }, 'invalid_search_max_results'],
     [{ q: 'x', maxResults: 51 }, 'invalid_search_max_results'],
   ])('rejects %j with %s', async (body, code) => {
@@ -168,7 +194,7 @@ describe('POST /sessions/search/stream', () => {
     expect(res.body.code).toBe(code);
   });
 
-  it('streams metadata hits before content hits and reports per-workspace progress', async () => {
+  it('streams metadata hits before content hits and reports per-workspace progress, timedOut, and truncated', async () => {
     const entries = [makeEntry('/a'), makeEntry('/b')];
     listWorkspaceSessionsForResponse.mockImplementation(
       async (_bridge: unknown, cwd: string) => ({
@@ -179,17 +205,16 @@ describe('POST /sessions/search/stream', () => {
       }),
     );
     searchWorkspaceSessionsForResponse.mockImplementation(
-      async (
-        cwd: string,
-        _q: string,
-        options: { onResult?: (r: unknown) => void },
-      ) => {
-        options.onResult?.({
-          session: session(`${cwd}-content`),
-          snippet: 'a needle excerpt',
-        });
-        return { results: [], timedOut: cwd === '/b' };
-      },
+      async (cwd: string) => ({
+        results: [
+          {
+            session: session(`${cwd}-content`),
+            snippet: 'a needle excerpt',
+          },
+        ],
+        ...(cwd === '/b' ? { timedOut: true } : {}),
+        ...(cwd === '/a' ? { truncated: true } : {}),
+      }),
     );
     const res = await request(makeApp(entries))
       .post('/sessions/search/stream')
@@ -215,11 +240,18 @@ describe('POST /sessions/search/stream', () => {
     const firstContent = frames.indexOf(content[0]!);
     expect(lastMetadata).toBeLessThan(firstContent);
     const done = frames.filter((frame) => frame.event === 'workspace_done');
+    expect(done).toHaveLength(2);
     expect(
       done.find((f) => f.data['workspaceCwd'] === '/b')?.data['timedOut'],
     ).toBe(true);
     expect(
       done.find((f) => f.data['workspaceCwd'] === '/a')?.data['timedOut'],
+    ).toBe(undefined);
+    expect(
+      done.find((f) => f.data['workspaceCwd'] === '/a')?.data['truncated'],
+    ).toBe(true);
+    expect(
+      done.find((f) => f.data['workspaceCwd'] === '/b')?.data['truncated'],
     ).toBe(undefined);
     expect(frames.at(-1)?.event).toBe('done');
     const progress = frames.filter((frame) => frame.event === 'progress');
@@ -396,5 +428,76 @@ describe('POST /sessions/search/stream', () => {
       )['code'],
     ).toBe('session_search_failed');
     expect(frames.at(-1)?.event).toBe('done');
+  });
+
+  it('emits strictly one workspace_done frame when metadata paging fails before content search', async () => {
+    const entries = [makeEntry('/a'), makeEntry('/b')];
+    listWorkspaceSessionsForResponse.mockImplementation(
+      async (_bridge: unknown, cwd: string) => {
+        if (cwd === '/a') throw new Error('catalog locked');
+        return { sessions: [] };
+      },
+    );
+    searchWorkspaceSessionsForResponse.mockImplementation(
+      async (cwd: string) => ({
+        results:
+          cwd === '/a'
+            ? [{ session: session('a-hit'), snippet: 'needle in a' }]
+            : [],
+      }),
+    );
+    const res = await request(makeApp(entries))
+      .post('/sessions/search/stream')
+      .send({ q: 'needle' });
+    const frames = parseSse(res.text);
+    const doneA = frames.filter(
+      (frame) =>
+        frame.event === 'workspace_done' && frame.data['workspaceCwd'] === '/a',
+    );
+    expect(doneA).toHaveLength(1);
+    expect((doneA[0]!.data['error'] as Record<string, unknown>)['code']).toBe(
+      'session_search_failed',
+    );
+    expect(
+      frames.filter(
+        (frame) =>
+          frame.event === 'content_hit' && frame.data['workspaceCwd'] === '/a',
+      ),
+    ).toHaveLength(1);
+    const progress = frames.filter((frame) => frame.event === 'progress');
+    expect(progress.at(-1)?.data['completedWorkspaces']).toBe(2);
+  });
+
+  it('deduplicates selectors that resolve to the same workspace', async () => {
+    const entries = [makeEntry('/a')];
+    const res = await request(makeApp(entries))
+      .post('/sessions/search/stream')
+      .send({ q: 'needle', workspaces: ['/a', 'id-/a', '/a/'] });
+    const frames = parseSse(res.text);
+    expect(
+      frames.find((f) => f.event === 'start')?.data['totalWorkspaces'],
+    ).toBe(1);
+    expect(frames.filter((f) => f.event === 'workspace_done')).toHaveLength(1);
+    expect(searchWorkspaceSessionsForResponse).toHaveBeenCalledTimes(1);
+  });
+
+  it('fails closed when a workspace leaves active state mid-search', async () => {
+    const entryA = makeEntry('/a');
+    searchWorkspaceSessionsForResponse.mockImplementation(async () => {
+      entryA.state = 'draining';
+      return {
+        results: [{ session: session('stale-hit'), snippet: 'must not leak' }],
+      };
+    });
+    const res = await request(makeApp([entryA]))
+      .post('/sessions/search/stream')
+      .send({ q: 'needle', workspaces: ['/a'] });
+    const frames = parseSse(res.text);
+    expect(frames.filter((f) => f.event === 'content_hit')).toHaveLength(0);
+    const done = frames.filter((f) => f.event === 'workspace_done');
+    expect(done).toHaveLength(1);
+    expect((done[0]!.data['error'] as Record<string, unknown>)['code']).toBe(
+      'workspace_unavailable',
+    );
   });
 });

@@ -2560,7 +2560,7 @@ describe('session-scanner helper resolution', () => {
           maxResults: 10,
           belongsToProject: async () => true,
         }),
-      ).toEqual([]);
+      ).toEqual({ hits: [], timedOut: false });
       // Healthy search reset the streak, so 1st SIGKILL does not retire yet.
       expect(
         await searchSessionsWithRust({
@@ -3184,7 +3184,7 @@ describe('session-scanner helper resolution', () => {
       await vi.advanceTimersByTimeAsync(1);
 
       // The probe settled healthy, so the next search uses the native path.
-      expect(await search()).toEqual([]);
+      expect(await search()).toEqual({ hits: [], timedOut: false });
       expect(spawns).toBe(4);
     } finally {
       vi.useRealTimers();

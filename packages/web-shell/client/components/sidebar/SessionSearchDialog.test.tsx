@@ -394,6 +394,7 @@ it('keeps the progress row visible after hits arrive and offers Stop', async () 
       scannedFiles: 40,
       totalFiles: 200,
       timedOutWorkspaces: [],
+      truncatedWorkspaces: [],
       erroredWorkspaces: [],
     },
   };
@@ -413,7 +414,7 @@ it('keeps the progress row visible after hits arrive and offers Stop', async () 
   expect(search.stop).toHaveBeenCalledOnce();
 });
 
-it('shows a partial-result notice with retry when a workspace timed out', async () => {
+it('shows a partial-result notice with retry when a workspace timed out, and hides the 200-file notice when uncapped', async () => {
   search = {
     ...search,
     progress: {
@@ -421,6 +422,7 @@ it('shows a partial-result notice with retry when a workspace timed out', async 
       completedWorkspaces: 2,
       totalWorkspaces: 2,
       timedOutWorkspaces: ['/b'],
+      truncatedWorkspaces: [],
       erroredWorkspaces: [],
     },
   };
@@ -430,6 +432,26 @@ it('shows a partial-result notice with retry when a workspace timed out', async 
   expect(portal.textContent).toContain(
     'Some workspaces timed out, so their results are partial.',
   );
+  expect(portal.textContent).not.toContain(
+    'Only the 200 most recent sessions per workspace are searched.',
+  );
+});
+
+it('shows the 200-file cap notice only when at least one workspace was truncated', async () => {
+  search = {
+    ...search,
+    progress: {
+      stage: 'content',
+      completedWorkspaces: 2,
+      totalWorkspaces: 2,
+      timedOutWorkspaces: [],
+      truncatedWorkspaces: ['/a'],
+      erroredWorkspaces: [],
+    },
+  };
+  vi.mocked(useSessionSearch).mockImplementation(() => search);
+  await render({ client: fakeClient });
+  await type('needle');
   expect(portal.textContent).toContain(
     'Only the 200 most recent sessions per workspace are searched.',
   );

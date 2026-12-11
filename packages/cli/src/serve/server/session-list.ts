@@ -3111,6 +3111,11 @@ export interface SearchWorkspaceSessionsResult {
    * the scan completed, so existing clients see the previous shape.
    */
   timedOut?: boolean;
+  /**
+   * More persisted session files existed than the scan cap allowed, leaving
+   * older sessions unsearched. Omitted when every session file was inspected.
+   */
+  truncated?: boolean;
 }
 
 export interface SearchWorkspaceSessionsOptions {
@@ -3118,11 +3123,6 @@ export interface SearchWorkspaceSessionsOptions {
   /** Native helper worker threads, bounded by the caller. */
   threads?: number;
   onProgress?: (progress: { scannedFiles: number; totalFiles: number }) => void;
-  /** Each enriched hit, emitted as soon as its summary is ready. */
-  onResult?: (result: {
-    session: BridgeSessionSummary;
-    snippet: string;
-  }) => void;
 }
 
 /**
@@ -3201,11 +3201,13 @@ export async function searchWorkspaceSessionsForResponse(
     for (const hit of hits) {
       const session = bySessionId.get(hit.sessionId);
       if (!session) continue;
-      const result = { session, snippet: hit.snippet };
-      results.push(result);
-      options.onResult?.(result);
+      results.push({ session, snippet: hit.snippet });
     }
-    return { results, ...(search.timedOut ? { timedOut: true } : {}) };
+    return {
+      results,
+      ...(search.timedOut ? { timedOut: true } : {}),
+      ...(search.truncated ? { truncated: true } : {}),
+    };
   });
 }
 

@@ -304,7 +304,7 @@ export function SessionSearchDialog({
                   ))}
                 </div>
               </div>
-              {(progress?.timedOutWorkspaces.length || stopped) && (
+              {Boolean(progress?.timedOutWorkspaces.length || stopped) && (
                 <div
                   role="status"
                   className="flex items-center justify-between gap-3 px-3 pb-3 text-xs text-muted-foreground"
@@ -323,7 +323,7 @@ export function SessionSearchDialog({
                   </button>
                 </div>
               )}
-              {trimmed && (
+              {Boolean(progress?.truncatedWorkspaces.length) && (
                 <div className="px-3 pb-2 text-[11px] text-muted-foreground">
                   {t('sidebar.searchTruncated')}
                 </div>

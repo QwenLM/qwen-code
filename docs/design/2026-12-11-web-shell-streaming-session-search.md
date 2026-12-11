@@ -70,15 +70,19 @@ older binary simply sees no progress and behaves as before.
   cases where the native path is genuinely unusable: a retired or unsupported
   binary, spawn errors, exit codes 2/126/127, malformed protocol, and per-file
   `fallback` events.
-- The shared transient gate still sees a deadline as `transient`, so a killed
-  helper arms its cooldown exactly as before even though the caller now gets
-  hits.
+- Foreground deadlines release their shared-gate slot rather than settling
+  `transient`, so repeated slow-directory timeouts do not arm the 60 s cooldown
+  and re-introduce the single-threaded JavaScript walk. Detached recovery probes
+  still settle `transient` so a broken helper keeps backing off up the cooldown
+  ladder.
 - `SessionContentSearchOptions` gains `threads` (forwarded as `--threads`,
   clamped to the helper's own 1–32 range), `onProgress`, and `onHit`.
 - `searchSessionContentInDir` and `SessionService.searchSessionContent` now
-  return `SessionContentSearchResult` (`{ hits, timedOut }`). The search types
-  moved into `session-search-scanner.ts` and are re-exported from
-  `sessionService.ts`, which keeps that file under its size-ratchet ceiling.
+  return `SessionContentSearchResult` (`{ hits, timedOut, truncated? }`), where
+  `truncated: true` is set only when the directory holds more session files than
+  `maxFiles`. The search types moved into `session-search-scanner.ts` and are
+  re-exported from `sessionService.ts`, which keeps that file under its
+  size-ratchet ceiling.
 
 ### Daemon: one streaming route, per-workspace authorization
 
@@ -86,15 +90,19 @@ New module `packages/cli/src/serve/routes/session-search-stream.ts` registers
 `POST /sessions/search/stream` and advertises `session_search_stream`.
 
 **Ownership.** The route itself is process-global (no `:workspace` param), but
-every workspace it touches is resolved to its own registered runtime and
-authorized there — the same contract as the per-workspace search route. Each
-requested selector is looked up by workspace id, then by absolute cwd. Unknown
-and internal workspaces report `workspace_not_found`; `draining`,
-`transitioning`, `blocked`, and `removed` report `workspace_unavailable`; an
-untrusted non-primary workspace reports `untrusted_workspace`. None of these
-ever falls back to the primary runtime. Sidecar writes follow
-`allowSidecarWrite: runtime.trusted`, and reads run against the runtime's own
-`sessionRuntimeBaseDir` and worktree root.
+every workspace it touches is resolved through the shared
+`resolveWorkspaceEntryBySelectorAsync` resolver (supporting workspace id,
+absolute path, canonical path, and duplicate-selector deduplication up to 256
+selectors), currency-checked via `captureWorkspaceEntryCurrency` before and
+after each phase so a mid-search drain, reload, or removal fails closed without
+serving stale results, and executed inside `runWithWorkspaceRuntimeStorage`
+(plus `runWithoutDebugLogSession` on non-trusted inspection, matching the
+existing catalog/search routes). Unknown and internal workspaces report
+`workspace_not_found`; `draining`, `transitioning`, `blocked`, and `removed`
+report `workspace_unavailable`; every untrusted workspace (primary and secondary
+alike) reports `untrusted_workspace`. None of these ever falls back to the
+primary runtime. Sidecar writes follow `allowSidecarWrite: runtime.trusted`, and
+reads run against the runtime's own `sessionRuntimeBaseDir` and worktree root.
 
 **Phase A — server-side metadata matching.** For each target in priority order
 the route pages the workspace catalog internally (`size=100`, `recencyAt`) and
@@ -105,20 +113,21 @@ title/id matching, so the server finds exactly what the client used to find by
 crawling every page itself. Matches stream as `metadata_hits` immediately.
 Targets start in priority order but overlap (concurrency 6): catalog paging is
 cheap cached I/O, and serialising it dominated the warm-cache latency in the
-first measurement round.
+first measurement round. Metadata-phase errors are recorded and merged into
+Phase B's single terminal `workspace_done` frame so each target emits strictly
+one terminal frame.
 
 **Phase B — bounded content search.** `runWithConcurrency` scans at most 3
 workspaces at a time, each helper capped at `--threads 6`, so the worst case is
 18 native workers instead of 96. A workspace's hits stream as `content_hit`
-frames as soon as that workspace's enrichment finishes, so results arrive
-incrementally across workspaces rather than after the slowest one; the per-hit
-`getSessionListItem` lookups now run with the existing
-`PAGE_SIDECAR_CONCURRENCY` instead of serially. Sidecar and recency enrichment
-stay bulk per workspace, so a single workspace's hits arrive as one batch.
-`progress` frames carry
-`stage`, `completedWorkspaces`, `totalWorkspaces`, `activeWorkspace`,
-`scannedFiles`, and `totalFiles`; `workspace_done` carries per-workspace
-`timedOut` and `error`.
+frames as soon as that workspace's enrichment finishes and its generation is
+still current, so results arrive incrementally across workspaces rather than
+after the slowest one; the per-hit `getSessionListItem` lookups now run with the
+existing `PAGE_SIDECAR_CONCURRENCY` instead of serially. Sidecar and recency
+enrichment stay bulk per workspace, so a single workspace's hits arrive as one
+batch. `progress` frames carry `stage`, `completedWorkspaces`,
+`totalWorkspaces`, `activeWorkspace`, `scannedFiles`, and `totalFiles`;
+`workspace_done` carries per-workspace `timedOut`, `truncated`, and `error`.
 
 **Cancellation.** `req` abort and `res` close both abort one controller that is
 threaded through every read and every helper spawn, so closing the tab kills
@@ -128,8 +137,8 @@ so a saturated daemon refuses the stream with the same 503 + `Retry-After` as
 every other stream surface.
 
 `GET /workspace/:id/sessions/search` and
-`GET /workspaces/:workspace/sessions/search` are unchanged; the only addition to
-their response is an optional `timedOut` flag, omitted when the scan completed.
+`GET /workspaces/:workspace/sessions/search` are unchanged apart from optional
+`timedOut` and `truncated` flags, both omitted when false.
 
 ### SDK
 
@@ -151,27 +160,37 @@ this keeps `DaemonClient.ts` under its size-ratchet ceiling.
 
 `use-session-search.ts`:
 
-- Uses the streaming route when the daemon advertises the capability, and
-  degrades to the legacy path when the method is absent or the route answers
-  404/501.
+- Uses the streaming route when the daemon advertises the capability and a
+  non-empty query is present (empty queries still fetch only the first recent
+  page via the legacy path and never populate the full-crawl cache). Degrades
+  to the legacy path when the method is absent or the route answers 404/501 or
+  400 `invalid_search_workspaces`.
+- Never omits `workspaces` when the allowed set is empty (e.g. `Current
+workspace` while the primary workspace is untrusted or unresolved), so the
+  toggle cannot widen to all trusted workspaces.
+- Keeps standalone session pagination running alongside the stream in `all`
+  scope when `includeStandalone` is enabled.
 - `catalogKey` is no longer part of the search key. A background catalog poll
   merges fresh rows in place and clears the metadata page cache instead of
   aborting and re-crawling an active search.
-- The legacy path passes `AbortSignal` to every page fetch and caches fetched
-  metadata pages per workspace and list options for the dialog's lifetime, so
+- The legacy path passes `AbortSignal` to every page fetch and caches completed
+  metadata crawls per workspace and list options for the dialog's lifetime, so
   typing a longer query does not re-crawl 38 pages.
-- Exposes `progress`, `stopped`, `stop()`, and `retry()`.
+- Exposes `progress` (including `truncatedWorkspaces`), `stopped`, `stop()`,
+  and `retry()`.
 
 `SessionSearchDialog.tsx` adds a persistent compact status row between the
 header and the results: stage label, `completed / total` workspaces, the active
 workspace with its `scanned / total` files, a progress bar, and a Stop button.
 The row stays visible after the first hits arrive. A partial/timeout notice with
-Retry, and the 200-file-per-workspace cap notice, render above the results. A
-two-button scope group (`All workspaces` / `Current workspace`) sits in the
-results header row; it is a plain `role="group"` of `aria-pressed` buttons, so it
-needs no portal and behaves identically on desktop and mobile viewports.
-`Current workspace` restricts the search to the primary workspace, and the
-primary workspace is always ordered first.
+Retry renders when a workspace timed out or the user stopped, and the
+200-file-per-workspace cap notice renders only when at least one workspace
+reported `truncated: true`. A two-button scope group (`All workspaces` /
+`Current workspace`) sits in the results header row; it is a plain
+`role="group"` of `aria-pressed` buttons, so it needs no portal and behaves
+identically on desktop and mobile viewports. `Current workspace` restricts the
+search to the primary workspace, and the primary workspace is always ordered
+first.
 
 New strings are added to the English catalog and the zh-CN, zh-TW, ru, and ar
 catalogs alongside the existing `sidebar.search*` keys.

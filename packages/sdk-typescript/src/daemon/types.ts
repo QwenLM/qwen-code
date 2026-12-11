@@ -2304,6 +2304,10 @@ export interface DaemonSessionSearchMatch {
 
 export interface DaemonSessionSearchResult {
   results: DaemonSessionSearchMatch[];
+  /** Present when the native scanner hit its deadline and returned partial hits. */
+  timedOut?: boolean;
+  /** Present when older sessions were skipped by the per-workspace file cap. */
+  truncated?: boolean;
 }
 
 export interface DaemonSessionSearchOptions {

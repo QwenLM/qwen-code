@@ -57,12 +57,14 @@
   劣于给出部分结果。JavaScript 回退仍保留给原生路径确实不可用的情形：已退役或不
   受支持的二进制、spawn 错误、退出码 2/126/127、协议畸形，以及逐文件的 `fallback`
   事件。
-- 共享瞬态门仍把超时视为 `transient`，因此被杀的 helper 照旧进入冷却，尽管调用方
-  现在拿到了命中。
+- 前台超时直接释放共享门槽位而不是结算 `transient`，避免重复大目录超时触发 60 秒
+  冷却并重新落回单线程 JavaScript 遍历；后台恢复探针超时仍结算 `transient`，保持
+  冷却阶梯退避。
 - `SessionContentSearchOptions` 新增 `threads`（转发为 `--threads`，按 helper 自身
   的 1–32 范围钳制）、`onProgress`、`onHit`。
 - `searchSessionContentInDir` 与 `SessionService.searchSessionContent` 现在返回
-  `SessionContentSearchResult`（`{ hits, timedOut }`）。搜索类型移入
+  `SessionContentSearchResult`（`{ hits, timedOut, truncated? }`），仅当目录内
+  会话文件数超过 `maxFiles` 时置 `truncated: true`。搜索类型移入
   `session-search-scanner.ts` 并由 `sessionService.ts` 再导出，使后者保持在其
   行数棘轮上限之下。
 
@@ -72,13 +74,16 @@
 `POST /sessions/search/stream`，并公告 `session_search_stream`。
 
 **归属。** 路由本身是进程全局的（没有 `:workspace` 参数），但它触及的每个工作区
-都解析到各自注册的运行时并在那里鉴权——与逐工作区搜索路由同一契约。每个请求的
-选择器先按 workspace id 查，再按绝对 cwd 查。未知与 internal 工作区报
-`workspace_not_found`；`draining`、`transitioning`、`blocked`、`removed` 报
-`workspace_unavailable`；非 primary 且不受信任的工作区报 `untrusted_workspace`。
-以上任何一种都绝不回退到 primary 运行时。sidecar 写入遵循
-`allowSidecarWrite: runtime.trusted`，读取使用该运行时自己的
-`sessionRuntimeBaseDir` 与 worktree 根。
+都经由共享 `resolveWorkspaceEntryBySelectorAsync` 解析到各自注册的运行时（支持
+workspace id、绝对路径、规范路径及重复选择器去重，最多 256 个选择器），并在每阶段
+前后经 `captureWorkspaceEntryCurrency` 做代次校验（中途 drain、reload 或 remove
+立即 fail-closed，不泄漏陈旧结果），读取均在 `runWithWorkspaceRuntimeStorage`（及
+非受信任检视下的 `runWithoutDebugLogSession`）内执行，与既有目录/搜索路由结构一致。
+未知与 internal 工作区报 `workspace_not_found`；`draining`、`transitioning`、
+`blocked`、`removed` 报 `workspace_unavailable`；所有不受信任的工作区（含 primary
+与 secondary）一律报 `untrusted_workspace`。以上任何一种都绝不回退到 primary
+运行时。sidecar 写入遵循 `allowSidecarWrite: runtime.trusted`，读取使用该运行时
+自己的 `sessionRuntimeBaseDir` 与 worktree 根。
 
 **阶段 A——服务端元数据匹配。** 对每个按优先级排序的目标，路由在内部翻页工作区
 目录（`size=100`、`recencyAt`），匹配 `displayName`、`sessionId`、绑定的 PR 号及
@@ -86,16 +91,17 @@
 这与浏览器的 `sessionMatchesGitQuery` 加标题/id 匹配一致，因此服务端找到的正是
 客户端过去靠自己爬完每一页才找到的东西。命中立即以 `metadata_hits` 流式发出。
 各目标按优先级顺序启动但相互重叠（并发 6）：目录翻页是廉价的缓存 I/O，第一轮实测
-中串行翻页是暖缓存延迟的主因。
+中串行翻页是暖缓存延迟的主因。元数据阶段错误暂存并在阶段 B 的唯一一条
+`workspace_done` 终止帧中合并上报，确保每个工作区严格只发 1 条终止帧。
 
 **阶段 B——有界内容搜索。** `runWithConcurrency` 同时最多扫 3 个工作区，每个
 helper 限 `--threads 6`，最坏情况是 18 个原生 worker 而不是 96。某个工作区的命中在
-该工作区富化完成后立即以 `content_hit` 帧发出，因此结果是跨工作区增量到达，而不是
-等最慢的那个；逐命中的 `getSessionListItem` 查询改为用既有的
+该工作区富化完成且代次仍有效后立即以 `content_hit` 帧发出，因此结果是跨工作区增量
+到达，而不是等最慢的那个；逐命中的 `getSessionListItem` 查询改为用既有的
 `PAGE_SIDECAR_CONCURRENCY` 并发，不再串行。sidecar 与 recency 富化仍是每工作区批量
 进行，因此单个工作区的命中作为一批到达。`progress` 帧携带 `stage`、
 `completedWorkspaces`、`totalWorkspaces`、`activeWorkspace`、`scannedFiles`、
-`totalFiles`；`workspace_done` 携带逐工作区的 `timedOut` 与 `error`。
+`totalFiles`；`workspace_done` 携带逐工作区的 `timedOut`、`truncated` 与 `error`。
 
 **取消。** `req` abort 与 `res` close 都中止同一个 controller，它贯穿每次读取与
 每次 helper spawn，因此关闭标签页会杀掉在跑的原生进程。路由复用共享的 SSE 准入
@@ -103,8 +109,8 @@ helper 限 `--threads 6`，最坏情况是 18 个原生 worker 而不是 96。�
 会以与其他流式面相同的 503 + `Retry-After` 拒绝该流。
 
 `GET /workspace/:id/sessions/search` 与
-`GET /workspaces/:workspace/sessions/search` 不变；其响应唯一的新增是一个可选的
-`timedOut` 标志，扫描完成时省略。
+`GET /workspaces/:workspace/sessions/search` 除可选的 `timedOut` 与 `truncated`
+标志（为 false 时省略）外保持不变。
 
 ### SDK
 
@@ -123,20 +129,26 @@ helper 限 `--threads 6`，最坏情况是 18 个原生 worker 而不是 96。�
 
 `use-session-search.ts`：
 
-- daemon 公告该能力时走流式路由；方法缺失或路由回 404/501 时干净地回退到旧路径。
+- daemon 公告该能力且查询非空时走流式路由（空查询仍仅拉首页最近会话，且不写入
+  完整爬取缓存）；方法缺失或路由回 404/501 或 400 `invalid_search_workspaces` 时
+  干净地回退到旧路径。
+- 当允许搜索的工作区集合为空（例如 `当前工作区` 下 primary 不受信任或未解析）时，
+  绝不省略 `workspaces` 字段发请求，避免扩大到全部受信任工作区。
+- `all` 作用域且启用 `includeStandalone` 时，在流式路径下仍并行分页 standalone
+  会话。
 - `catalogKey` 不再属于搜索 key。后台目录轮询就地合并新行并清空元数据页缓存，
   而不是中止并重爬一个进行中的搜索。
-- 旧路径给每次翻页传 `AbortSignal`，并按工作区与列表选项缓存已取的元数据页，
-  缓存生存期等于对话框打开期间，因此输入更长的查询不会重爬 38 页。
-- 暴露 `progress`、`stopped`、`stop()`、`retry()`。
+- 旧路径给每次翻页传 `AbortSignal`，仅在完整翻完所有页后按工作区与列表选项缓存
+  元数据页，缓存生存期等于对话框打开期间，因此输入更长的查询不会重爬 38 页。
+- 暴露 `progress`（含 `truncatedWorkspaces`）、`stopped`、`stop()`、`retry()`。
 
 `SessionSearchDialog.tsx` 在头部与结果之间新增一个常驻的紧凑状态行：阶段标签、
 `completed / total` 工作区、当前活动工作区及其 `scanned / total` 文件、进度条、
-停止按钮。首批命中出现后该行仍然可见。部分/超时提示带重试，以及每工作区 200 文件
-上限提示，渲染在结果上方。结果头部行放一个两按钮的作用域组
-（`全部工作区` / `当前工作区`）；它是普通的 `role="group"` 加 `aria-pressed` 按钮，
-不需要 portal，在桌面与移动视口下行为一致。`当前工作区` 把搜索限制在 primary
-工作区，且 primary 工作区始终排在最前。
+停止按钮。首批命中出现后该行仍然可见。部分/超时提示带重试在超时或停止时显示，
+每工作区 200 文件上限提示仅在至少一个工作区上报 `truncated: true` 时渲染。结果头部行
+放一个两按钮的作用域组（`全部工作区` / `当前工作区`）；它是普通的 `role="group"`
+加 `aria-pressed` 按钮，不需要 portal，在桌面与移动视口下行为一致。`当前工作区` 把
+搜索限制在 primary 工作区，且 primary 工作区始终排在最前。
 
 新字符串加入英文目录以及 zh-CN、zh-TW、ru、ar 目录，与既有 `sidebar.search*` 键
 并列。

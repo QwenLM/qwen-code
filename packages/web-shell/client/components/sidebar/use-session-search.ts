@@ -29,6 +29,8 @@ export interface SessionSearchProgress {
   totalFiles?: number;
   /** Workspaces whose native scan hit its deadline; their results are partial. */
   timedOutWorkspaces: string[];
+  /** Workspaces with more session files than the per-workspace scan cap. */
+  truncatedWorkspaces: string[];
   erroredWorkspaces: string[];
 }
 
@@ -67,6 +69,24 @@ function matchesSource(entry: SessionSearchEntry, source: string | undefined) {
 
 const entryId = (entry: SessionSearchEntry) =>
   JSON.stringify([entry.workspaceCwd, entry.session.sessionId]);
+
+function pushUnique(list: string[], value: string) {
+  if (!list.includes(value)) list.push(value);
+}
+
+function isWorkspaceBatchRefused(error: DaemonHttpError): boolean {
+  if (error.status !== 400) return false;
+  if (
+    typeof error.body === 'object' &&
+    error.body !== null &&
+    'code' in error.body
+  ) {
+    return (
+      (error.body as { code?: unknown }).code === 'invalid_search_workspaces'
+    );
+  }
+  return error.message.includes('invalid_search_workspaces');
+}
 
 export function useSessionSearch({
   client,
@@ -123,9 +143,9 @@ export function useSessionSearch({
   }>();
   const stopRef = useRef<(() => void) | undefined>(undefined);
   /**
-   * Metadata pages already fetched for this dialog, keyed by workspace and
-   * list options. Typing a longer query reuses them instead of re-crawling
-   * every page of every workspace.
+   * Complete metadata crawls already fetched for this dialog, keyed by
+   * workspace and list options. Typing a longer query reuses them instead of
+   * re-crawling every page of every workspace.
    */
   const pageCacheRef = useRef(
     new Map<string, { sessions: DaemonSessionSummary[]; failed: boolean }>(),
@@ -153,11 +173,13 @@ export function useSessionSearch({
         : ordered;
     const entries = new Map<string, SessionSearchEntry>();
     let failed = false;
+    let standaloneFailed = false;
     const progress: SessionSearchProgress = {
       stage: 'metadata',
       completedWorkspaces: 0,
       totalWorkspaces: cwds.length,
       timedOutWorkspaces: [],
+      truncatedWorkspaces: [],
       erroredWorkspaces: [],
     };
     const publish = (loading: boolean) => {
@@ -168,11 +190,14 @@ export function useSessionSearch({
           entries: [...entries.values()],
           loading,
           failed,
-          progress: {
-            ...progress,
-            timedOutWorkspaces: [...progress.timedOutWorkspaces],
-            erroredWorkspaces: [...progress.erroredWorkspaces],
-          },
+          progress: normalizedQuery
+            ? {
+                ...progress,
+                timedOutWorkspaces: [...progress.timedOutWorkspaces],
+                truncatedWorkspaces: [...progress.truncatedWorkspaces],
+                erroredWorkspaces: [...progress.erroredWorkspaces],
+              }
+            : undefined,
         });
       }
     };
@@ -200,7 +225,41 @@ export function useSessionSearch({
         : {}),
     };
 
-    const runLegacy = async () => {
+    const runStandalone = async () => {
+      if (
+        !client ||
+        scope !== 'all' ||
+        !includeStandalone ||
+        typeof client.listStandaloneSessionsPage !== 'function'
+      ) {
+        return;
+      }
+      let cursor: string | undefined;
+      const cursors = new Set<string>();
+      do {
+        const page = await client.listStandaloneSessionsPage(
+          {
+            pageSize: 50,
+            ...(recencySortSupported ? { sortBy: 'recencyAt' as const } : {}),
+            ...(organizationEnabled ? { archiveState: 'active' as const } : {}),
+            ...(cursor ? { cursor } : {}),
+          },
+          { signal: controller.signal },
+        );
+        if (controller.signal.aborted) return;
+        for (const session of page.sessions) add({ session });
+        if (page.liveMergeFailed || page.truncated) {
+          standaloneFailed = true;
+          failed = true;
+        }
+        publish(true);
+        cursor = page.nextCursor;
+        if (!normalizedQuery || !cursor || cursors.has(cursor)) break;
+        cursors.add(cursor);
+      } while (!controller.signal.aborted);
+    };
+
+    const runLegacy = async (withStandalone = true) => {
       if (!client) return;
       const tasks = cwds.map(async (cwd) => {
         if (typeof client.listWorkspaceSessionsPage !== 'function') return;
@@ -217,6 +276,7 @@ export function useSessionSearch({
         const collected: DaemonSessionSummary[] = [];
         let workspaceFailed = false;
         let cursor: string | undefined;
+        let reachedEnd = false;
         const cursors = new Set<string>();
         do {
           const options = { ...listOptions, ...(cursor ? { cursor } : {}) };
@@ -235,49 +295,32 @@ export function useSessionSearch({
           if (page.liveMergeFailed || page.truncated) workspaceFailed = true;
           publish(true);
           cursor = page.nextCursor;
-          if (!normalizedQuery || !cursor || cursors.has(cursor)) break;
+          if (!cursor || cursors.has(cursor)) {
+            reachedEnd = true;
+            break;
+          }
+          if (!normalizedQuery) break;
           cursors.add(cursor);
         } while (!controller.signal.aborted);
-        pageCacheRef.current.set(cacheKey, {
-          sessions: collected,
-          failed: workspaceFailed,
-        });
+        // Only cache a complete crawl: an empty-query first-page fetch stops
+        // before nextCursor and must not shadow later pages once the user types.
+        if (reachedEnd && !controller.signal.aborted) {
+          pageCacheRef.current.set(cacheKey, {
+            sessions: collected,
+            failed: workspaceFailed,
+          });
+        }
         if (workspaceFailed) failed = true;
         progress.completedWorkspaces++;
         publish(true);
       });
       if (
+        withStandalone &&
+        scope === 'all' &&
         includeStandalone &&
         typeof client.listStandaloneSessionsPage === 'function'
       ) {
-        tasks.push(
-          (async () => {
-            let cursor: string | undefined;
-            const cursors = new Set<string>();
-            do {
-              const page = await client.listStandaloneSessionsPage(
-                {
-                  pageSize: 50,
-                  ...(recencySortSupported
-                    ? { sortBy: 'recencyAt' as const }
-                    : {}),
-                  ...(organizationEnabled
-                    ? { archiveState: 'active' as const }
-                    : {}),
-                  ...(cursor ? { cursor } : {}),
-                },
-                { signal: controller.signal },
-              );
-              if (controller.signal.aborted) return;
-              for (const session of page.sessions) add({ session });
-              if (page.liveMergeFailed || page.truncated) failed = true;
-              publish(true);
-              cursor = page.nextCursor;
-              if (!normalizedQuery || !cursor || cursors.has(cursor)) break;
-              cursors.add(cursor);
-            } while (!controller.signal.aborted);
-          })(),
-        );
+        tasks.push(runStandalone());
       }
       if (
         normalizedQuery.length >= 2 &&
@@ -296,6 +339,9 @@ export function useSessionSearch({
               if (controller.signal.aborted) return;
               for (const hit of result.results)
                 add({ ...hit, workspaceCwd: cwd });
+              if (result.timedOut) pushUnique(progress.timedOutWorkspaces, cwd);
+              if (result.truncated)
+                pushUnique(progress.truncatedWorkspaces, cwd);
               publish(true);
             } catch (error) {
               // A daemon too old for the content-search route answers 404
@@ -328,11 +374,32 @@ export function useSessionSearch({
         await runLegacy();
         return;
       }
+      // Never omit `workspaces` when the allowed set is empty (for example,
+      // "Current workspace" while the primary is untrusted or unresolved):
+      // omitting the field tells the daemon to search every registered workspace.
+      if (cwds.length === 0) {
+        try {
+          await runStandalone();
+        } catch {
+          failed = true;
+        }
+        publish(false);
+        return;
+      }
+      const standaloneTask =
+        scope === 'all' &&
+        includeStandalone &&
+        typeof client.listStandaloneSessionsPage === 'function'
+          ? runStandalone().catch(() => {
+              standaloneFailed = true;
+              failed = true;
+            })
+          : undefined;
       try {
         for await (const event of client.searchSessionsStream(
           {
             q: normalizedQuery,
-            ...(cwds.length > 0 ? { workspaces: cwds } : {}),
+            workspaces: cwds,
           },
           { signal: controller.signal },
         )) {
@@ -361,9 +428,11 @@ export function useSessionSearch({
               break;
             case 'workspace_done':
               if (event.timedOut)
-                progress.timedOutWorkspaces.push(event.workspaceCwd);
+                pushUnique(progress.timedOutWorkspaces, event.workspaceCwd);
+              if (event.truncated)
+                pushUnique(progress.truncatedWorkspaces, event.workspaceCwd);
               if (event.error) {
-                progress.erroredWorkspaces.push(event.workspaceCwd);
+                pushUnique(progress.erroredWorkspaces, event.workspaceCwd);
                 failed = true;
               }
               break;
@@ -377,25 +446,43 @@ export function useSessionSearch({
         }
       } catch (error) {
         if (controller.signal.aborted) return;
-        // A daemon that advertises the tag but cannot serve it (proxy strips
-        // SSE, route removed) degrades to the legacy path rather than showing
-        // an empty dialog.
+        // Degrade to the legacy path when the route is missing (404/501) or
+        // refuses the workspace batch size (400 invalid_search_workspaces).
         if (
           error instanceof DaemonHttpError &&
-          (error.status === 404 || error.status === 501)
+          (error.status === 404 ||
+            error.status === 501 ||
+            isWorkspaceBatchRefused(error))
         ) {
-          await runLegacy();
+          await standaloneTask;
+          failed = standaloneFailed;
+          progress.stage = 'metadata';
+          progress.completedWorkspaces = 0;
+          progress.totalWorkspaces = cwds.length;
+          progress.activeWorkspace = undefined;
+          progress.scannedFiles = undefined;
+          progress.totalFiles = undefined;
+          progress.timedOutWorkspaces = [];
+          progress.truncatedWorkspaces = [];
+          progress.erroredWorkspaces = [];
+          await runLegacy(!standaloneTask);
           return;
         }
         failed = true;
       }
+      await standaloneTask;
       publish(false);
     };
 
+    const useStreaming = streamingSupported && normalizedQuery.length > 0;
     const timer = setTimeout(
-      () => void (streamingSupported ? runStreaming() : runLegacy()),
+      () => void (useStreaming ? runStreaming() : runLegacy()),
       normalizedQuery ? 300 : 0,
     );
+    stopRef.current = () => {
+      clearTimeout(timer);
+      controller.abort();
+    };
     return () => {
       clearTimeout(timer);
       stopRef.current = undefined;
