@@ -10,6 +10,10 @@ import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { resetSessionTranscriptIndexCacheForTest } from '@qwen-code/qwen-code-core/services/session-transcript-reader.js';
+import {
+  sessionArtifactSummarySidecarPath,
+  writeSessionArtifactSummarySidecar,
+} from '@qwen-code/qwen-code-core/services/session-artifact-summary-sidecar.js';
 import { SessionService } from '@qwen-code/qwen-code-core/services/sessionService.js';
 import type { BridgeSessionSummary } from '../acp-session-bridge.js';
 import {
@@ -77,6 +81,20 @@ describe('searchWorkspaceSessionsForResponse streaming hits', () => {
    * the shape a slow native helper produces. `lookupsAt` records how many
    * summary reads had run when each hit reached the caller.
    */
+  async function writeArtifactSidecar(
+    session: BridgeSessionSummary,
+    artifactCount: number,
+  ): Promise<void> {
+    const chats = path.join(
+      new Storage(workspaceCwd, runtimeBaseDir).getProjectDir(),
+      'chats',
+    );
+    writeSessionArtifactSummarySidecar(
+      sessionArtifactSummarySidecarPath(chats, session.sessionId),
+      artifactCount,
+    );
+  }
+
   /**
    * Drives the scanner contract directly. `confirmedAt` records how many hits
    * the scanner had confirmed when each row reached the caller: 1,2,3 means
@@ -202,5 +220,20 @@ describe('searchWorkspaceSessionsForResponse streaming hits', () => {
     );
     expect(result.timedOut).toBe(true);
     expect(result.results).toHaveLength(2);
+  });
+  it('carries sidecar enrichment into the rows emitted per hit', async () => {
+    const row = summary(0);
+    await persist(row);
+    await writeArtifactSidecar(row, 7);
+
+    const { result } = await drive(
+      [{ sessionId: row.sessionId, snippet: 'stored prompt' }],
+      false,
+      true,
+    );
+
+    // Enrichment writes back to the emitted object, so streaming cannot drop
+    // artifact counts / PR badges / recency timestamps the batch path carries.
+    expect(result.results[0]?.session.artifactCount).toBe(7);
   });
 });

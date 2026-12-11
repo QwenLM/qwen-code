@@ -3217,6 +3217,11 @@ export async function searchWorkspaceSessionsForResponse(
         'active',
         readOptions,
       );
+      // Enrichment may replace or merge entries, so publish the enriched
+      // objects back before emitting: artifact counts, PR badges and recency
+      // timestamps must be the ones the results carry.
+      for (const [sessionId, summary] of added)
+        bySessionId.set(sessionId, summary);
       for (const hit of batch) {
         const session = bySessionId.get(hit.sessionId);
         if (!session) continue;
