@@ -5399,9 +5399,7 @@ describe('GithubChannel', () => {
           read: true,
         });
         expect(stderrWrite).toHaveBeenCalledWith(
-          expect.stringContaining(
-            'skipping notification (reason=comment not in reasonFilter, subject=https://api.github.com/repos/owner/repo/issues/42)',
-          ),
+          '[Channel:test-github] skipped 1 notification(s) by filters (repoFilter=0, reasonFilter=1)\n',
         );
       } finally {
         stderrWrite.mockRestore();
@@ -5513,9 +5511,7 @@ describe('GithubChannel', () => {
         expect(channel.inboundEnvelopes).toHaveLength(1);
         expect(channel.inboundEnvelopes[0]!.chatId).toBe('owner/repo');
         expect(stderrWrite).toHaveBeenCalledWith(
-          expect.stringContaining(
-            'skipping notification (repository=noise/archive excluded by repoFilter allowlist',
-          ),
+          '[Channel:test-github] skipped 1 notification(s) by filters (repoFilter=1, reasonFilter=0)\n',
         );
         expect(
           readChannelEvents().filter(
@@ -5656,27 +5652,61 @@ describe('GithubChannel', () => {
       expect(channel.cursor.lastProcessedAt).toBe('2026-07-02T10:00:00.000Z');
     });
 
-    it('journals at most 20 individual skips plus one counted row', async () => {
+    it('collapses a mixed filter flood without losing observability', async () => {
       await initWithoutLoop({
         repoFilterMode: 'allowlist',
         repoFilter: ['owner/repo'],
+        reasonFilter: ['mention'],
       });
-      const flood = Array.from({ length: 25 }, (_, index) =>
+      const flood = Array.from({ length: 100 }, (_, index) =>
         notificationFor(`noise/repo-${index}`, 100 + index),
       );
-      mockOctokit.paginate.mockResolvedValueOnce(flood);
+      const reasonFlood = Array.from({ length: 100 }, (_, index) => ({
+        ...notificationFor('owner/repo', 300 + index),
+        reason: 'comment',
+      }));
+      mockOctokit.paginate
+        .mockResolvedValueOnce([
+          ...flood,
+          ...reasonFlood,
+          notificationFor('owner/repo', 42),
+        ])
+        .mockResolvedValueOnce([makeComment()]);
+      const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+      vi.stubEnv('QWEN_CHANNEL_DEBUG_PAYLOAD', 'test-github');
+      let stderrLines: string[] = [];
+      try {
+        await pollOnce();
+        stderrLines = stderr.mock.calls.map((call) => String(call[0]));
+      } finally {
+        stderr.mockRestore();
+      }
 
-      await pollOnce();
+      const filterLines = stderrLines.filter(
+        (line) =>
+          line.includes('skipping notification (') ||
+          line.includes('notification(s) by filters'),
+      );
+      expect(filterLines).toEqual([
+        '[Channel:test-github] skipped 200 notification(s) by filters (repoFilter=100, reasonFilter=100)\n',
+      ]);
+      expect(
+        ['repoFilter', 'reasonFilter'].map(
+          (kind) =>
+            stderrLines.filter((line) => line.includes(`"${kind}.skip"`))
+              .length,
+        ),
+      ).toEqual([100, 100]);
+      expect(channel.inboundEnvelopes).toHaveLength(1);
 
       const events = readChannelEvents().filter(
         (event) => event['reason'] === 'repo_filter',
       );
       expect(events).toHaveLength(21);
-      const individual = events.filter(
-        (event) => event['detail'] === undefined,
-      );
-      expect(individual).toHaveLength(20);
-      expect(individual[0]).toMatchObject({
+      expect(
+        events.filter((event) => event['detail'] === undefined),
+      ).toHaveLength(20);
+      expect(events[0]).toMatchObject({
         repository: 'noise/repo-0',
         thread: 'issue:100',
         number: 100,
@@ -5686,7 +5716,7 @@ describe('GithubChannel', () => {
           type: 'inbound',
           outcome: 'skipped',
           reason: 'repo_filter',
-          detail: { filtered: 5 },
+          detail: { filtered: 80 },
         }),
       );
       expect(events.at(-1)).not.toHaveProperty('repository');

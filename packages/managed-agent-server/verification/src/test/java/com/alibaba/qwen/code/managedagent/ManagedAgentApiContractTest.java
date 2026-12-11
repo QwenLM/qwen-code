@@ -1692,6 +1692,18 @@ class ManagedAgentApiContractTest {
         exchange(drift, "getWorkspace", 200,
                 get("/v1/agents/workspaces/ws-default")
                         .header(TENANT, workspaceTenant).principal(actor), null);
+        exchange(drift, "getWorkspaceInstructions", 200,
+                get("/v1/agents/workspaces/ws-default/instructions")
+                        .header(TENANT, workspaceTenant).principal(actor), null);
+        exchange(drift, "setWorkspaceInstructions", 200,
+                post("/v1/agents/workspaces/ws-default/instructions")
+                        .header(TENANT, workspaceTenant).principal(actor),
+                "{\"expectedRevision\":null,\"text\":\"Use the project conventions.\"}");
+        exchange(drift, "getUserInstructions", 200,
+                get("/v1/agents/me/instructions").header(TENANT, workspaceTenant).principal(actor), null);
+        exchange(drift, "setUserInstructions", 200,
+                post("/v1/agents/me/instructions").header(TENANT, workspaceTenant).principal(actor),
+                "{\"expectedRevision\":null,\"text\":\"Answer briefly.\"}");
         exchange(drift, "webShellQueryWorkspaces", 200,
                 post(WEB_SHELL + "/workspaces/query")
                         .header(TENANT, workspaceTenant).principal(actor),
