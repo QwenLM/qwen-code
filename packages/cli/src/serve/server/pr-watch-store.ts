@@ -25,12 +25,12 @@ import {
   readPidfileProcessToken,
 } from '../../commands/channel/pidfile.js';
 import { withChannelPidfileLockAsync } from '../../commands/channel/pidfile-lock.js';
+import {
+  PR_TRANSITION_TYPES,
+  type PrTransitionType,
+} from './pr-watch-config.js';
 
-export type PrTransitionType =
-  | 'ci_failure'
-  | 'merge_conflict'
-  | 'head_change'
-  | 'state_change';
+export { PR_TRANSITION_TYPES, type PrTransitionType };
 
 export type PrWatchRoleGroup = 'review' | 'verify' | 'fix' | 'untyped';
 
@@ -72,6 +72,8 @@ export interface PrWatchState {
   checks?: 'passing' | 'failing' | 'pending' | 'none';
   failingChecks?: string[];
   failingChecksTotal?: number;
+  pendingChecks?: string[];
+  pendingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecision;
   mergeable?: 'mergeable' | 'conflicting';
   mergeableObserved?: 'mergeable' | 'conflicting' | 'unknown';
@@ -88,17 +90,6 @@ export const PR_WATCH_CI_FIRED_CAP = 16;
 export const PR_WATCH_DELIVERED_CAP = 64;
 export const PR_WATCH_PENDING_CAP = 16;
 
-/**
- * The closed transition vocabulary. Exported so the operator setting's
- * validation and the persisted-entry check cannot drift apart.
- */
-export const PR_TRANSITION_TYPES: ReadonlySet<PrTransitionType> =
-  new Set<PrTransitionType>([
-    'ci_failure',
-    'merge_conflict',
-    'head_change',
-    'state_change',
-  ]);
 const ROLE_GROUPS = new Set<PrWatchRoleGroup>([
   'review',
   'verify',
@@ -372,6 +363,25 @@ export function parsePrWatchState(
     return null;
   }
   if (
+    state.pendingChecks !== undefined &&
+    (!Array.isArray(state.pendingChecks) ||
+      state.pendingChecks.length > SESSION_PR_ACTIVITY_FAILING_CHECKS_LIMIT ||
+      !state.pendingChecks.every((name) =>
+        isSafeText(name, SESSION_PR_ACTIVITY_FAILING_CHECK_NAME_MAX_LENGTH),
+      ))
+  ) {
+    return null;
+  }
+  if (
+    state.pendingChecksTotal !== undefined &&
+    (typeof state.pendingChecksTotal !== 'number' ||
+      !Number.isInteger(state.pendingChecksTotal) ||
+      state.pendingChecksTotal <= 0 ||
+      state.pendingChecksTotal > 10_000)
+  ) {
+    return null;
+  }
+  if (
     state.reviewDecision !== undefined &&
     state.reviewDecision !== 'approved' &&
     state.reviewDecision !== 'changes_requested' &&
@@ -454,6 +464,12 @@ export function parsePrWatchState(
       : {}),
     ...(state.failingChecksTotal !== undefined
       ? { failingChecksTotal: state.failingChecksTotal }
+      : {}),
+    ...(state.pendingChecks !== undefined
+      ? { pendingChecks: [...state.pendingChecks] }
+      : {}),
+    ...(state.pendingChecksTotal !== undefined
+      ? { pendingChecksTotal: state.pendingChecksTotal }
       : {}),
     ...(state.reviewDecision !== undefined
       ? { reviewDecision: state.reviewDecision }

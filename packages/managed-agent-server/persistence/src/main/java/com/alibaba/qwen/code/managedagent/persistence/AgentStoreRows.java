@@ -279,11 +279,46 @@ final class AgentStoreRows {
         }
     }
 
+    record ProjectionStream(long coveredSequence, boolean retired) {
+    }
+
+    // Locks only the Session's stream row so message projection stays off the
+    // ma_session hot lock; the subsequent plain read checks existence and
+    // skips permanently retired Sessions without locking ma_session.
+    ProjectionStream lockSessionStreamForProjection(String tenantId, String sessionId) {
+        List<Long> covered = jdbc.query(
+                "SELECT covered_sequence FROM ma_event_stream"
+                        + " WHERE tenant_id = ? AND session_id = ? AND stream_kind = 'SESSION'"
+                        + " AND stream_id = '' FOR UPDATE",
+                (row, index) -> row.getLong("covered_sequence"),
+                tenantId,
+                sessionId);
+        List<Boolean> retired = jdbc.query(
+                "SELECT retired_at FROM ma_session"
+                        + " WHERE session_kind = 'PUBLIC' AND tenant_id = ? AND session_id = ?",
+                (row, index) -> row.getObject("retired_at") != null,
+                tenantId,
+                sessionId);
+        if (retired.isEmpty()) {
+            throw new ManagedAgentException(404,
+                    "session_not_found", "The Session was not found.");
+        }
+        if (covered.isEmpty()) {
+            throw new IllegalStateException("Session stream is unavailable.");
+        }
+        return new ProjectionStream(covered.getFirst(), retired.getFirst());
+    }
+
     record LockedSessionTurn(SessionRecord session, TurnRecord turn) {
     }
 
     LockedSessionTurn requireSessionTurnForUpdate(String tenantId, String sessionId, String turnId) {
-        return new LockedSessionTurn(requireSessionWithStreamForUpdate(tenantId, sessionId),
+        return requireSessionTurnForUpdate(tenantId, sessionId, turnId, false);
+    }
+
+    LockedSessionTurn requireSessionTurnForUpdate(String tenantId, String sessionId,
+            String turnId, boolean lockStream) {
+        return new LockedSessionTurn(requireSessionForUpdate(tenantId, sessionId, lockStream),
                 requireTurnForUpdate(tenantId, sessionId, turnId));
     }
 

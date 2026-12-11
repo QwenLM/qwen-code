@@ -752,11 +752,14 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
         description:
           'Whether the daemon derives a memory-pressure level from its own ' +
           'RSS and V8 heap. `observe` (default) reports the level in daemon ' +
-          'status and raises a status issue when it leaves normal. `off` ' +
-          'still reports the underlying figures but raises no issue, so the ' +
-          'overall status rollup is unchanged — use it while calibrating, or ' +
-          'if you alert on the top-level status. Nothing remediates in ' +
-          'either mode.',
+          'status, raises a status issue when it leaves normal, and at ' +
+          'hard/critical pressure releases eligible detached-retention ' +
+          'entries through the conditional-close guard (attached sessions ' +
+          'and reported background work remain protected; there is no ' +
+          'general heap reduction). `off` still reports the underlying ' +
+          'figures but suppresses both the issue and targeted detached-' +
+          'retention reclamation, leaving the overall status rollup ' +
+          'unchanged.',
       })
       .option('child-heap-mode', {
         choices: ['off', 'observe', 'admit', 'enforce'] as const,
@@ -907,10 +910,13 @@ export const serveCommand: CommandModule<unknown, ServeArgs> = {
       .option('session-prompt-settled-close-grace-ms', {
         type: 'number',
         description:
-          'Grace period after a prompt settles before an otherwise-idle ' +
-          'session may be auto-closed (ms). Poll-based SSE clients use this ' +
-          'window to reconnect without triggering a session rebuild. ' +
-          '0 = disabled (immediate close). Default: 0.',
+          'Grace period after a prompt settles or the last client detaches ' +
+          'before an otherwise-idle session may be auto-closed (ms). Clients ' +
+          'use this window to reconnect without triggering a session rebuild, ' +
+          'unless released early by hard/critical memory pressure, ' +
+          'maxSessions admission eviction, worktree reset, condemned-channel ' +
+          'drain, or explicit teardown. 0 = disabled (immediate close). ' +
+          'Default: 90000.',
       })
       .option('permission-response-timeout-ms', {
         type: 'number',

@@ -91,7 +91,7 @@ import {
   readSessionPromptTimeSidecarAsync,
   removeSessionPromptTimeSidecar,
   sessionPromptTimeSidecarPath,
-  writeSessionPromptTimeSidecarAsync,
+  writeSessionPromptTimeSidecarIfFreshAsync,
   type PromptUuidBloomState,
   type SessionPromptTimeChunkDigest,
 } from './session-prompt-time-sidecar.js';
@@ -2312,8 +2312,10 @@ export class ChatRecordingService {
           }
         }
       }
-      if (
-        !(await writeSessionPromptTimeSidecarAsync(sidecarPath, {
+      const outcome = await writeSessionPromptTimeSidecarIfFreshAsync(
+        sidecarPath,
+        transcriptPath,
+        {
           fileIdentity: { dev: stats.dev, ino: stats.ino },
           snapshotSize: stats.size,
           lastUpdated: new Date(stats.mtimeMs).toISOString(),
@@ -2323,8 +2325,9 @@ export class ChatRecordingService {
           ...(prefixSha256 !== undefined ? { prefixSha256 } : {}),
           ...(prefixChunkDigest !== undefined ? { prefixChunkDigest } : {}),
           ...(prefixUuidBloom !== undefined ? { prefixUuidBloom } : {}),
-        }))
-      ) {
+        },
+      );
+      if (outcome !== 'written') {
         debugLogger.debug(
           `prompt-time sidecar write skipped session=${record.sessionId} path=${sidecarPath}`,
         );
@@ -5381,17 +5384,10 @@ export class ChatRecordingService {
   }
 
   /**
-   * Records the session that spawned this one (a `create_sub_session` caller).
-   * Appended as a system record near the start of the transcript so the parent
-   * lineage persists with the session and survives a daemon restart (the
-   * session list rehydrates it by scanning the transcript). Immutable — written
-   * once when the sub-session is created.
-   *
-   * @param parentSessionId Id of the spawning session.
-   * @returns true once the record is durably written, false on I/O error.
-   *   AWAITS the write (via the strict append path) rather than the
-   *   fire-and-forget `appendRecord`, whose failure is only observable through
-   *   a later `flush()` and cannot determine this call's return value.
+   * Records the spawning parent session (`create_sub_session` caller) once as
+   * an immutable `parent_session` system record so lineage survives daemon
+   * restarts. Awaits `appendRecordStrict` (not fire-and-forget `appendRecord`)
+   * so the boolean return reflects durable write completion.
    */
   async recordParentSession(
     parentSessionId: string,
@@ -5400,15 +5396,14 @@ export class ChatRecordingService {
     // A bridge retry must not append a second immutable lineage record.
     if (this.currentParentSessionId === parentSessionId) return true;
     try {
-      const record: ChatRecord = {
+      await this.appendRecordStrict({
         ...this.createBaseRecord('system'),
         type: 'system',
         subtype: 'parent_session',
         systemPayload: personInitiated
           ? { parentSessionId, personInitiated: true }
           : { parentSessionId },
-      };
-      await this.appendRecordStrict(record);
+      });
       this.currentParentSessionId = parentSessionId;
       return true;
     } catch (error) {
