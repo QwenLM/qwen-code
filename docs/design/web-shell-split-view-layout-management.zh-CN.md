@@ -111,6 +111,19 @@
 - **复制分屏链接**：调用 `buildShareableSplitUrl(paneIds, window.location.href)`，该函数在复用 `buildSplitUrl` 且不传 token 的基础上显式清除 query 与 hash 中的任意 `token` 参数，保证写入剪贴板的分享 URL 绝不泄露 daemon bearer token（即使当前地址栏曾带 token）。
 - **在新标签页打开分屏**：沿用 `SessionOverviewPanel` 既有受控方式 `buildSplitUrl(paneIds, window.location.href, getDaemonToken())`，以 `window.open(url, '_blank', 'noopener,noreferrer')` 打开，仅将 token 放入本地新标签页的 URL fragment（`#token=...`）。
 
+### 3.7 工具栏 live region 与 Escape 分层
+
+分屏工具栏承载两个相互独立、常驻挂载的 `role="status"` live region，各自带专属 test id，使断言明确指向哪一个区域，而不依赖 DOM 顺序：
+
+| 区域       | Test id                     | 播报内容                                                |
+| ---------- | --------------------------- | ------------------------------------------------------- |
+| 待输入计数 | `split-view-pending-status` | 有多少窗格在等待用户输入（无则为空）。                  |
+| 分享确认   | `split-share-status`        | 复制后 2 秒窗口内播报「已复制分屏链接」，随后回落为空。 |
+
+因此在分屏头部使用未限定作用域的 `role="status"` 定位器在 Playwright strict mode 下是二义的；smoke 用例与单测均按各自 test id 显式限定。
+
+Escape 采用分层语义：单窗格最大化时，第一次 Escape 只关闭打开的工作区菜单（或会话选择器）并保持最大化，后续 Escape 才恢复平铺。工作区菜单是 Radix dismissable layer，会在 `SplitView` 的冒泡阶段监听器之前消费 Escape，因此无需为它额外维护打开态；`SplitView` 只对自建的会话选择器以及可编辑/对话框目标让位。该分层契约由真实浏览器用例 `web-shell.split-escape-layering.spec.ts`（`@smoke`）钉住。
+
 ## 4. 无障碍、i18n 与 CSS 规范
 
 - 新增文案集中在 `split-view-messages.ts`，覆盖 Web Shell 全部 5 种内置语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`），并在导出文档 transcript 构建中替换为空 stub 以守住字节预算，由 `i18n.test.ts` 验证。

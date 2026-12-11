@@ -111,6 +111,19 @@ To minimize merge conflicts in `SplitView.tsx`, `App.tsx`, and `WebShellSidebar.
 - **Copy link**: calls `buildShareableSplitUrl(paneIds, window.location.href)`, which reuses `buildSplitUrl` without a token and explicitly strips any `token` parameter from both query params and fragment hash, guaranteeing the copied clipboard URL never leaks daemon bearer tokens even if the current URL previously contained one.
 - **Open in new tab**: reuses `SessionOverviewPanel`'s established pattern `buildSplitUrl(paneIds, window.location.href, getDaemonToken())` opened via `window.open(url, '_blank', 'noopener,noreferrer')`, placing any token only in the URL fragment (`#token=...`) for the newly opened local tab.
 
+### 3.7 Toolbar Live Regions And Escape Layering
+
+The split toolbar hosts two independent, always-mounted `role="status"` live regions, each addressable by its own test id so assertions state which region they mean instead of relying on DOM order:
+
+| Region              | Test id                     | Announces                                                             |
+| ------------------- | --------------------------- | --------------------------------------------------------------------- |
+| Pending-input count | `split-view-pending-status` | How many panes await user input (empty when none).                    |
+| Share confirmation  | `split-share-status`        | "Split link copied" for the 2s confirmation window, then empty again. |
+
+An unscoped `role="status"` locator inside the split header is therefore ambiguous under Playwright strict mode; both the smoke spec and the unit tests scope each region explicitly.
+
+Escape is layered: while a pane is maximized, the first Escape dismisses the open workspace menu (or session picker) and must leave the pane maximized; a subsequent Escape restores the tiled layout. The workspace menu is a Radix dismissable layer that consumes Escape before `SplitView`'s bubble-phase listener runs, so no extra open-menu state is tracked for it; `SplitView` only defers to its own custom session picker and to editable/dialog targets. The layering contract is pinned in a real browser by `web-shell.split-escape-layering.spec.ts` (`@smoke`).
+
 ## 4. Accessibility, i18n, and CSS Conventions
 
 - All new UI labels, tooltips, and `aria-label`s live in `split-view-messages.ts` across all 5 shipped Web Shell languages (`en`, `zh-CN`, `zh-TW`, `ru`, `ar`), are stubbed in the document-export transcript build to preserve its byte budget, and are verified by `i18n.test.ts`.

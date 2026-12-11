@@ -73,7 +73,12 @@ export function SplitShareControls({
 
   return (
     <div className={styles.group}>
-      <span className="sr-only" role="status" aria-live="polite">
+      <span
+        className="sr-only"
+        role="status"
+        aria-live="polite"
+        data-testid="split-share-status"
+      >
         {copied ? t('splitView.linkCopied') : ''}
       </span>
       <button

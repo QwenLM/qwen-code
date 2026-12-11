@@ -463,7 +463,6 @@ export function SplitView({
     jumpDividerExtreme,
     resetWeights,
   } = useSplitLayout(paneIds);
-  const [newSessionMenuOpen, setNewSessionMenuOpen] = useState(false);
   const [creatingPane, setCreatingPane] = useState(false);
   const creatingPaneRef = useRef(false);
   const createSeqRef = useRef(0);
@@ -1129,23 +1128,22 @@ export function SplitView({
   }, [paneIds, maximizedPaneId]);
 
   // Escape restores the tiled layout, but only when the key is otherwise unused:
-  // defer to an open picker or workspace menu (their own Escape closes them
-  // first), and never steal Escape from the composer — it cancels the in-flight
-  // turn / closes its menus — or from an open dialog. `isEditableTarget` covers
-  // `.cm-editor` and dialog keyboard scopes, so a maximized pane's composer
-  // keeps its Escape.
+  // defer to the open session picker (its own Escape closes it first), and never
+  // steal Escape from the composer — it cancels the in-flight turn / closes its
+  // menus — or from an open dialog. `isEditableTarget` covers `.cm-editor` and
+  // dialog keyboard scopes, so a maximized pane's composer keeps its Escape.
+  // The workspace menu needs no deferral here: it is a Radix dismissable layer
+  // that already consumes Escape before this bubble-phase listener runs.
   useEffect(() => {
     if (!maximizedPaneId) return;
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.key !== 'Escape' || event.defaultPrevented) return;
-      if (pickerOpen || newSessionMenuOpen || isEditableTarget(event.target)) {
-        return;
-      }
+      if (pickerOpen || isEditableTarget(event.target)) return;
       setMaximizedPaneId(null);
     };
     document.addEventListener('keydown', onKeyDown);
     return () => document.removeEventListener('keydown', onKeyDown);
-  }, [maximizedPaneId, pickerOpen, newSessionMenuOpen]);
+  }, [maximizedPaneId, pickerOpen]);
 
   const available = useMemo(
     () => allSessions.filter((session) => !paneIds.includes(session.sessionId)),
@@ -1194,7 +1192,11 @@ export function SplitView({
         <span className={styles.count}>
           {t('splitView.count', { count: paneIds.length })}
         </span>
-        <span className="sr-only" role="status">
+        <span
+          className="sr-only"
+          role="status"
+          data-testid="split-view-pending-status"
+        >
           {pendingIds.length > 0
             ? t('splitView.pendingCount', { count: pendingIds.length })
             : ''}
@@ -1258,7 +1260,6 @@ export function SplitView({
             }
             creating={creatingPane}
             onCreateSession={createNewPaneSession}
-            onMenuOpenChange={setNewSessionMenuOpen}
           />
           <div className={styles.addWrap} ref={addWrapRef}>
             <button

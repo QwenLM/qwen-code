@@ -81,7 +81,6 @@ describe('SplitNewSessionControl', () => {
 
   it('opens a keyboard-navigable Radix DropdownMenu with disambiguated trusted workspaces and returns focus on Escape', async () => {
     const onCreateSession = vi.fn();
-    const onMenuOpenChange = vi.fn();
     act(() => {
       root.render(
         <I18nProvider language="en">
@@ -93,7 +92,6 @@ describe('SplitNewSessionControl', () => {
             disabled={false}
             creating={false}
             onCreateSession={onCreateSession}
-            onMenuOpenChange={onMenuOpenChange}
           />
         </I18nProvider>,
       );
@@ -105,7 +103,7 @@ describe('SplitNewSessionControl', () => {
     expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
 
     openRadixMenu(trigger);
-    expect(onMenuOpenChange).toHaveBeenLastCalledWith(true);
+    expect(trigger.getAttribute('aria-expanded')).toBe('true');
 
     const menu = document.querySelector<HTMLElement>(
       '[data-testid="split-new-session-menu"]',
@@ -132,7 +130,7 @@ describe('SplitNewSessionControl', () => {
     });
     expect(document.activeElement).toBe(items[1]);
 
-    // Escape closes the menu, notifies parent, and returns focus to trigger.
+    // Escape closes the menu and returns focus to the trigger.
     await act(async () => {
       menu.dispatchEvent(
         new KeyboardEvent('keydown', {
@@ -146,7 +144,7 @@ describe('SplitNewSessionControl', () => {
     expect(
       document.querySelector('[data-testid="split-new-session-menu"]'),
     ).toBeNull();
-    expect(onMenuOpenChange).toHaveBeenLastCalledWith(false);
+    expect(trigger.getAttribute('aria-expanded')).toBe('false');
     expect(document.activeElement).toBe(trigger);
 
     // Reopen and select the second workspace.

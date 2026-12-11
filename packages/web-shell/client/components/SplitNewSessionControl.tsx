@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useState } from 'react';
 import { ChevronDown, SquarePlus } from 'lucide-react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../i18n';
@@ -26,8 +26,6 @@ export interface SplitNewSessionControlProps {
   disabled: boolean;
   creating: boolean;
   onCreateSession: (workspaceCwd?: string) => void;
-  /** Optional open-state notification so SplitView defers Escape while open. */
-  onMenuOpenChange?: (open: boolean) => void;
 }
 
 export function SplitNewSessionControl({
@@ -35,32 +33,16 @@ export function SplitNewSessionControl({
   disabled,
   creating,
   onCreateSession,
-  onMenuOpenChange,
 }: SplitNewSessionControlProps) {
   const { t } = useI18n();
   const [menuOpen, setMenuOpen] = useState(false);
   const multiWorkspace = workspaces.length > 1;
-  const onMenuOpenChangeRef = useRef(onMenuOpenChange);
-  onMenuOpenChangeRef.current = onMenuOpenChange;
-
-  const updateOpen = (next: boolean) => {
-    setMenuOpen(next);
-    onMenuOpenChangeRef.current?.(next);
-  };
 
   useEffect(() => {
     if ((disabled || !multiWorkspace) && menuOpen) {
       setMenuOpen(false);
-      onMenuOpenChangeRef.current?.(false);
     }
   }, [disabled, menuOpen, multiWorkspace]);
-
-  useEffect(
-    () => () => {
-      onMenuOpenChangeRef.current?.(false);
-    },
-    [],
-  );
 
   const label = creating
     ? t('splitView.newSessionCreating')
@@ -87,7 +69,7 @@ export function SplitNewSessionControl({
 
   return (
     <div className={styles.wrap}>
-      <DropdownMenu open={menuOpen && !disabled} onOpenChange={updateOpen}>
+      <DropdownMenu open={menuOpen && !disabled} onOpenChange={setMenuOpen}>
         <DropdownMenuTrigger asChild>
           <button
             type="button"
@@ -122,7 +104,7 @@ export function SplitNewSessionControl({
               className={styles.menuItem}
               title={ws.cwd}
               onSelect={() => {
-                updateOpen(false);
+                setMenuOpen(false);
                 onCreateSession(ws.cwd);
               }}
             >

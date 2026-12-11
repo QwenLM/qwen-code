@@ -511,9 +511,10 @@ describe('SplitView', () => {
     expect(pendingButton.getAttribute('aria-label')).toContain(
       pendingButton.textContent,
     );
-    expect(container!.querySelector('[role="status"]')?.textContent).toBe(
-      '2 awaiting input',
-    );
+    expect(
+      container!.querySelector('[data-testid="split-view-pending-status"]')
+        ?.textContent,
+    ).toBe('2 awaiting input');
     act(() => pendingButton.click());
     expect(panes()[1].getAttribute('data-maximized')).toBe('true');
     expect(document.activeElement).toBe(
@@ -693,7 +694,10 @@ describe('SplitView', () => {
     expect(document.activeElement).toBe(
       panes()[1].closest('[data-pane-session-id]'),
     );
-    expect(container!.querySelector('[role="status"]')?.textContent).toBe('');
+    expect(
+      container!.querySelector('[data-testid="split-view-pending-status"]')
+        ?.textContent,
+    ).toBe('');
   });
 
   it('omits title details when the host disables them', () => {
@@ -717,9 +721,10 @@ describe('SplitView', () => {
         '[title="Go to the next session awaiting input"]',
       )?.textContent,
     ).toBe('1 awaiting input');
-    expect(container!.querySelector('[role="status"]')?.textContent).toBe(
-      '1 awaiting input',
-    );
+    expect(
+      container!.querySelector('[data-testid="split-view-pending-status"]')
+        ?.textContent,
+    ).toBe('1 awaiting input');
     expect(onPendingPanesChange).toHaveBeenLastCalledWith(['s1']);
   });
 

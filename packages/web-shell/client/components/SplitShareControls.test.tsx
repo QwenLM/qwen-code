@@ -84,11 +84,19 @@ describe('SplitShareControls', () => {
     expect(copiedUrl).not.toContain('hash-secret');
     expect(copiedUrl).not.toMatch(/token=/i);
     expect(copyBtn.getAttribute('aria-label')).toBe('Split link copied');
+    // The confirmation live region is a separate, always-mounted status node so
+    // screen readers announce the copy; it must clear again after the reset window.
+    const shareStatus = container.querySelector<HTMLElement>(
+      '[data-testid="split-share-status"]',
+    )!;
+    expect(shareStatus.getAttribute('role')).toBe('status');
+    expect(shareStatus.textContent).toBe('Split link copied');
 
     act(() => {
       vi.advanceTimersByTime(2100);
     });
     expect(copyBtn.getAttribute('aria-label')).toBe('Copy split link');
+    expect(shareStatus.textContent).toBe('');
   });
 
   it('reports clipboard write failures through onError', async () => {
