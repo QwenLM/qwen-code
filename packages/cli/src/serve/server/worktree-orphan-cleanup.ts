@@ -41,6 +41,11 @@ import {
   type ParsedWorktreeRoot,
 } from '@qwen-code/qwen-code-core/utils/worktree-root.js';
 import { acquireWorktreeOwnershipOp } from './worktree-ownership-op.js';
+import {
+  canonicalPath,
+  type WorktreeSidecarIndex,
+} from './worktree-sidecar-index.js';
+import { evaluateRemovedWorkspaceRetentionClaim } from './worktree-retention-claims.js';
 import { writeStderrLine } from '../../utils/stdioHelpers.js';
 import { safeLogValue } from './request-helpers.js';
 
@@ -74,14 +79,6 @@ export interface WorktreeCleanupPlan {
  * `worktree-ownership-op.ts`, which the restore and the reset route follow
  * too.
  */
-function canonicalPath(candidate: string): string {
-  try {
-    return fs.realpathSync(candidate);
-  } catch {
-    return candidate;
-  }
-}
-
 export const canonicalPathForTesting = canonicalPath;
 
 function logWarning(message: string): void {
@@ -392,81 +389,11 @@ export async function worktreeAllowedRoots(
 
 const SIDECAR_SUFFIX = '.worktree.json';
 
-export interface WorktreeSidecarIndexEntry {
-  resolvedPath: string;
-  entry: string;
-  session: WorktreeSession;
-}
-
-export interface WorktreeSidecarIndex {
-  scannedDirs: ReadonlySet<string>;
-  scanErrors: ReadonlyMap<string, string>;
-  invalidFiles: ReadonlyMap<string, { filePath: string; dir: string }>;
-  byLockKey: ReadonlyMap<string, WorktreeSidecarIndexEntry[]>;
-  referencedArchiveKeys: ReadonlySet<string>;
-}
-
-/**
- * Single-pass O(S) sidecar index across active and archived chat directories,
- * allowing retention candidate screening to check sibling ownership in O(1)
- * per candidate instead of re-reading every historical `.worktree.json` O(E*S)
- * times per sweep. Final deletion still runs an unindexed fresh disk scan.
- */
-export async function buildWorktreeSidecarIndex(
-  directories: readonly string[],
-): Promise<WorktreeSidecarIndex> {
-  const scannedDirs = new Set<string>();
-  const scanErrors = new Map<string, string>();
-  const invalidFiles = new Map<string, { filePath: string; dir: string }>();
-  const byLockKey = new Map<string, WorktreeSidecarIndexEntry[]>();
-  const referencedArchiveKeys = new Set<string>();
-
-  for (const rawDir of directories) {
-    const dir = path.resolve(rawDir);
-    if (scannedDirs.has(dir)) continue;
-    scannedDirs.add(dir);
-    let entries: string[];
-    try {
-      entries = await fsp.readdir(dir);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') continue;
-      scanErrors.set(
-        dir,
-        `sidecar scan failed: ${error instanceof Error ? error.message : String(error)}`,
-      );
-      continue;
-    }
-    for (const entry of entries) {
-      if (!entry.endsWith(SIDECAR_SUFFIX)) continue;
-      const filePath = path.join(dir, entry);
-      const resolvedPath = path.resolve(filePath);
-      const other = await readWorktreeSessionStrict(filePath);
-      if (other.state === 'missing') continue;
-      if (other.state === 'invalid') {
-        invalidFiles.set(resolvedPath, { filePath, dir });
-        continue;
-      }
-      if (other.session.worktreeRemoved?.archiveKey) {
-        referencedArchiveKeys.add(other.session.worktreeRemoved.archiveKey);
-      }
-      const lockKey = canonicalPath(other.session.worktreePath);
-      let bucket = byLockKey.get(lockKey);
-      if (!bucket) {
-        bucket = [];
-        byLockKey.set(lockKey, bucket);
-      }
-      bucket.push({ resolvedPath, entry, session: other.session });
-    }
-  }
-
-  return {
-    scannedDirs,
-    scanErrors,
-    invalidFiles,
-    byLockKey,
-    referencedArchiveKeys,
-  };
-}
+export { buildWorktreeSidecarIndex } from './worktree-sidecar-index.js';
+export type {
+  WorktreeSidecarIndex,
+  WorktreeSidecarIndexEntry,
+} from './worktree-sidecar-index.js';
 
 /**
  * Full ownership verification, called under the cleanup lock before the
@@ -656,6 +583,14 @@ export async function verifyWorktreeCleanupOwnership(
         };
       }
     }
+  }
+  const removedWorkspaceClaim = await evaluateRemovedWorkspaceRetentionClaim(
+    plan.lockKey,
+    sessionId,
+    isSessionLive,
+  );
+  if (removedWorkspaceClaim !== undefined) {
+    return { ok: false, reason: removedWorkspaceClaim };
   }
   // Every guard above verified plan.lockKey, but the removal call
   // re-derives its own target from originalCwd + slug. Assert the two

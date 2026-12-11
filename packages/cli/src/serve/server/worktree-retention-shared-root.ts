@@ -138,7 +138,7 @@ export function resolveUniqueSiblingSidecars(
   admitted: readonly RetentionScopeDescriptor[],
   fresh: readonly RetentionScopeDescriptor[],
   runtime: WorkspaceRuntime,
-): { unchanged: boolean; dirs: string[] } {
+): { unchanged: boolean; trusted: boolean; dirs: string[] } {
   const admittedIds = new Set(
     admitted.map((sibling) => sibling.runtime.workspaceId),
   );
@@ -155,7 +155,7 @@ export function resolveUniqueSiblingSidecars(
       ),
     ]),
   ];
-  return { unchanged, dirs };
+  return { unchanged, trusted: repoSiblingsTrusted(fresh), dirs };
 }
 
 /**

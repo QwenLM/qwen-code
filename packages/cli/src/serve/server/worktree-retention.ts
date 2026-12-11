@@ -49,6 +49,7 @@ import { registerWorkspaceRetention } from './worktree-retention-scheduler.js';
 import { selectWorktreeEvictionOrder } from './worktree-retention-priority.js';
 import {
   boundSessionIdsAcrossHolders,
+  collectSiblingSidecarDirs,
   createPinnedAcrossHoldersChecker,
   evaluateSharedRootCoordination,
   formatRetentionScopeLogSignature,
@@ -56,7 +57,6 @@ import {
   isSessionRetirementFencedAcrossHolders,
   refreshSiblingRetentionSettings,
   repoSiblingsSweepable,
-  repoSiblingsTrusted,
   resolveLiveRepoSiblings,
   resolveUniqueSiblingSidecars,
   rootHoldersSweepable,
@@ -840,7 +840,13 @@ async function removeRetainedCheckout(
   const effectiveHolders: readonly RetentionScopeDescriptor[] = coordinated
     ? coordinated.repoSiblings
     : [scope];
-  let siblingSidecarDirs = coordinated?.siblingSidecarDirs ?? [];
+  let siblingSidecarDirs =
+    coordinated?.siblingSidecarDirs ??
+    collectSiblingSidecarDirs(
+      (scope.repoSiblings ?? [scope]).filter(
+        (sibling) => sibling.runtime !== runtime,
+      ),
+    );
   const isSessionLive = (id: string) =>
     isSessionLiveAcrossHolders(effectiveHolders, id);
   const isSessionPinned = createPinnedAcrossHoldersChecker(effectiveHolders);
@@ -961,6 +967,17 @@ async function removeRetainedCheckout(
               silent: true,
             });
             if (!scopes) return false;
+            const uniqueSiblings =
+              coordinated === undefined && expectedRepoTop !== undefined
+                ? resolveUniqueSiblingSidecars(
+                    scope.repoSiblings ?? [scope],
+                    scopes.filter(
+                      (candidate) => candidate.repoTop === expectedRepoTop,
+                    ),
+                    runtime,
+                  )
+                : undefined;
+            siblingSidecarDirs = uniqueSiblings?.dirs ?? siblingSidecarDirs;
             const current = scopes.find(
               (candidate) => candidate.runtime === runtime,
             );
@@ -1042,20 +1059,8 @@ async function removeRetainedCheckout(
               ) {
                 return false;
               }
-              if (expectedRepoTop !== undefined) {
-                const repoSiblings = scopes.filter(
-                  (candidate) => candidate.repoTop === expectedRepoTop,
-                );
-                // completeDrain removes the registry entry but not its chats.
-                // Reject any admitted-id drift and retain the union of admission
-                // and fresh directories for both ownership and later cleanup.
-                const siblings = resolveUniqueSiblingSidecars(
-                  scope.repoSiblings ?? [scope],
-                  repoSiblings,
-                  runtime,
-                );
-                siblingSidecarDirs = siblings.dirs;
-                if (!siblings.unchanged || !repoSiblingsTrusted(repoSiblings)) {
+              if (uniqueSiblings !== undefined) {
+                if (!uniqueSiblings.unchanged || !uniqueSiblings.trusted) {
                   return false;
                 }
                 const freshOwnership = await verifyWorktreeCleanupOwnership(
