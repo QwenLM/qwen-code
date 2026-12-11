@@ -24,9 +24,7 @@ import {
   getActiveRetentionSchedulerCountForTesting,
   startWorktreeRetention,
   sweepWorktreeRetentionOnce,
-  triggerWorktreeRetentionSweep,
 } from './worktree-retention.js';
-import { registerWorkspaceRetention } from './worktree-retention-scheduler.js';
 import {
   registerWorkspaceRetention,
   triggerWorktreeRetentionSweep,
@@ -617,6 +615,55 @@ describe('worktree retention startup initialDelayMs backoff', () => {
       trusted: true,
     } as never;
   }
+
+  it('unrefs the startup backoff timer so an idle daemon can still exit', () => {
+    // Fake timers make unref a silent no-op, so stub the factory and observe
+    // the call instead of reading ref-ness off the handle.
+    const unref = vi.fn();
+    const handle = { unref } as unknown as NodeJS.Timeout;
+    const st = vi
+      .spyOn(globalThis, 'setTimeout')
+      .mockReturnValue(handle as unknown as ReturnType<typeof setTimeout>);
+    const ct = vi
+      .spyOn(globalThis, 'clearTimeout')
+      .mockImplementation(() => {});
+    const runtime = makeFakeRuntime('/tmp/backoff-unref', true);
+    const registry = createWorkspaceRegistry([runtime]);
+    const controller = registerWorkspaceRetention(
+      registry,
+      {
+        runtime,
+        coordinator: new SessionArchiveCoordinator(),
+        intervalMs: 60_000,
+        failureBackoff: new Map(),
+        stopped: false,
+        activePromise: undefined,
+        lastSnapshotPruneAt: 0,
+        isEnabled: () => true,
+        runSweep: vi.fn(async () => ({
+          skipped: [],
+          issues: [],
+          prunedSnapshots: false,
+        })),
+      },
+      {
+        discoverScopes: vi.fn(async () => ({
+          scopes: [],
+          logSignature: 'empty',
+        })),
+        snapshotPruneIntervalMs: 60_000,
+      },
+      { initialDelayMs: 30_000 },
+    );
+    try {
+      expect(st).toHaveBeenCalledTimes(1);
+      expect(unref).toHaveBeenCalledTimes(1);
+    } finally {
+      void controller.stop();
+      st.mockRestore();
+      ct.mockRestore();
+    }
+  });
 
   it('defers both initial sweep and shorter recurring interval until initialDelayMs elapses', async () => {
     vi.useFakeTimers();

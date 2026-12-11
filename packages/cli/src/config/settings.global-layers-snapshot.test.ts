@@ -276,9 +276,17 @@ describe('Settings global layers snapshot', () => {
       );
 
       try {
+        // Count all three global scopes, not just the user file: reuse must
+        // skip the operator-controlled system files too, and a user-only
+        // counter would let a per-workspace system re-read ship green.
+        const globalPaths = new Set([userPath, systemPath, systemDefaultsPath]);
         const countUserReads = () =>
           (fs.readFileSync as Mock).mock.calls.filter(
             ([p]) => String(p) === userPath,
+          ).length;
+        const countGlobalReads = () =>
+          (fs.readFileSync as Mock).mock.calls.filter(([p]) =>
+            globalPaths.has(String(p)),
           ).length;
 
         // Baseline without snapshot reads userPath for every workspace.
@@ -290,12 +298,15 @@ describe('Settings global layers snapshot', () => {
           }),
         );
         const readsWithoutSnapshot = countUserReads();
+        const globalReadsWithoutSnapshot = countGlobalReads();
         expect(readsWithoutSnapshot).toBeGreaterThanOrEqual(3);
+        expect(globalReadsWithoutSnapshot).toBeGreaterThanOrEqual(9);
 
         // With snapshot: userPath is read only inside readGlobalSettingsLayersSnapshot().
         (fs.readFileSync as Mock).mockClear();
         const globalLayersSnapshot = readGlobalSettingsLayersSnapshot();
         const readsAfterSnapshot = countUserReads();
+        const globalReadsAfterSnapshot = countGlobalReads();
         const reused = [wsA, wsB, wsC].map((ws) =>
           loadSettings(ws, {
             skipLoadEnvironment: true,
@@ -305,6 +316,10 @@ describe('Settings global layers snapshot', () => {
         );
         expect(countUserReads()).toBe(readsAfterSnapshot);
         expect(countUserReads()).toBeLessThan(readsWithoutSnapshot);
+        // Before/after, not an absolute count: the capture itself reads each
+        // operator scope once.
+        expect(countGlobalReads()).toBe(globalReadsAfterSnapshot);
+        expect(countGlobalReads()).toBeLessThan(globalReadsWithoutSnapshot);
 
         for (let i = 0; i < baseline.length; i++) {
           expect(reused[i]!.merged).toEqual(baseline[i]!.merged);

@@ -14,6 +14,7 @@ import type { AcpSessionBridge } from '../acp-session-bridge.js';
 import { gzipJsonResponses } from '../gzip-response.js';
 import { resetHomeEnvBootstrapForTesting } from '../../config/environment.js';
 import { loadSettings, SETTINGS_VERSION } from '../../config/settings.js';
+import { getOperatorSettingsPaths } from '../../config/execution-sandbox-settings.js';
 import { createAgentCollaborationSettingsReader } from '../server/agent-collaboration-settings.js';
 import {
   createWorkspaceRegistry,
@@ -433,6 +434,82 @@ describe('GET /capabilities caching and ETag / 304', () => {
     } finally {
       if (prevQwenHome === undefined) delete process.env['QWEN_HOME'];
       else process.env['QWEN_HOME'] = prevQwenHome;
+      fs.rmSync(tmp, { recursive: true, force: true });
+    }
+  });
+
+  it('invalidates the cached global layers when any operator policy file changes', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'qws-collab-operator-'));
+    const home = path.join(tmp, 'home');
+    const ws = path.join(tmp, 'ws');
+    const sysDir = path.join(tmp, 'system');
+    fs.mkdirSync(home, { recursive: true });
+    fs.mkdirSync(path.join(ws, '.qwen'), { recursive: true });
+    fs.mkdirSync(sysDir, { recursive: true });
+    const wsSettings = path.join(ws, '.qwen', 'settings.json');
+    fs.writeFileSync(
+      wsSettings,
+      JSON.stringify({
+        $version: SETTINGS_VERSION,
+        experimental: { agentCollaboration: true },
+      }),
+    );
+
+    const saved = {
+      qwenHome: process.env['QWEN_HOME'],
+      system: process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'],
+      defaults: process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH'],
+    };
+    process.env['QWEN_HOME'] = home;
+    process.env['QWEN_CODE_SYSTEM_SETTINGS_PATH'] = path.join(
+      sysDir,
+      'settings.json',
+    );
+    process.env['QWEN_CODE_SYSTEM_DEFAULTS_PATH'] = path.join(
+      sysDir,
+      'system-defaults.json',
+    );
+    resetHomeEnvBootstrapForTesting();
+
+    try {
+      const loaderSpy = vi.fn(loadSettings);
+      const readCollab = createAgentCollaborationSettingsReader(loaderSpy);
+      expect(readCollab(ws)).toBe(true);
+      expect(loaderSpy).toHaveBeenCalledTimes(1);
+      expect(readCollab(ws)).toBe(true);
+      expect(loaderSpy).toHaveBeenCalledTimes(1);
+
+      // The reusable snapshot freezes operatorSandboxSettings, so every file
+      // the operator reader consults must invalidate the global cache — even
+      // when the edit touches only sandbox policy and no collaboration flag.
+      const operatorPaths = getOperatorSettingsPaths();
+      expect(operatorPaths.length).toBe(3);
+      let expectedCalls = 1;
+      for (const file of operatorPaths) {
+        fs.mkdirSync(path.dirname(file), { recursive: true });
+        fs.writeFileSync(
+          file,
+          JSON.stringify({
+            $version: SETTINGS_VERSION,
+            security: { executionSandbox: { enabled: true } },
+          }),
+        );
+        const future = new Date(Date.now() + 2_000 + expectedCalls * 1_000);
+        fs.utimesSync(file, future, future);
+        expectedCalls += 1;
+        expect(readCollab(ws)).toBe(true);
+        expect(loaderSpy).toHaveBeenCalledTimes(expectedCalls);
+      }
+    } finally {
+      for (const [key, value] of [
+        ['QWEN_HOME', saved.qwenHome],
+        ['QWEN_CODE_SYSTEM_SETTINGS_PATH', saved.system],
+        ['QWEN_CODE_SYSTEM_DEFAULTS_PATH', saved.defaults],
+      ] as const) {
+        if (value === undefined) delete process.env[key];
+        else process.env[key] = value;
+      }
+      resetHomeEnvBootstrapForTesting();
       fs.rmSync(tmp, { recursive: true, force: true });
     }
   });

@@ -369,6 +369,28 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
         expect.anything(),
         { initialDelayMs: 250 },
       );
+
+      // A workspace added AFTER boot must sweep immediately: the dynamic call
+      // site omits the delay argument, so the wrapper's `= 0` default is what
+      // delivers that. Boot here uses 250ms, so a dynamic registration that
+      // inherited the startup delay would be visibly non-zero.
+      const dynamicWs = path.join(tmpRoot, 'ws-retention-dynamic');
+      fs.mkdirSync(dynamicWs, { recursive: true });
+      startRetentionSpy.mockClear();
+      const added = await fetch(`${hCustom.url}/workspaces`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ cwd: dynamicWs, persist: false }),
+      });
+      expect(added.status).toBeLessThan(300);
+      await vi.waitFor(() =>
+        expect(startRetentionSpy).toHaveBeenCalledWith(
+          expect.objectContaining({ workspaceCwd: dynamicWs }),
+          expect.anything(),
+          expect.anything(),
+          { initialDelayMs: 0 },
+        ),
+      );
     } finally {
       await hCustom.close();
     }
@@ -496,9 +518,11 @@ describe('multi-workspace daemon startup scalability (P1-5)', () => {
 
     // With channels present both the pre-listen grouping and the runtime
     // channel-grouping loop must reuse one snapshot instead of re-reading per
-    // workspace. Bound the extra reads BELOW one-read-per-workspace so a
-    // per-workspace regression (which scales with the workspace count) is
-    // caught, while ordinary boot-path variance is tolerated.
-    expect(readsMany - readsOne).toBeLessThan(many.length);
+    // workspace. The bound is a CONSTANT, not `many.length`: a regression in
+    // either loop alone adds one read per extra workspace (3 here), which a
+    // scaling bound of `< many.length` would absorb. Measured overhead is 3
+    // and stays 3 when the fixture grows to 6 workspaces, so it is boot-path
+    // constant; a single-loop regression would make it 6 at this size.
+    expect(readsMany - readsOne).toBeLessThanOrEqual(3);
   });
 });

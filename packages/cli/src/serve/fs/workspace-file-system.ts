@@ -545,9 +545,6 @@ export function createWorkspaceFileSystemFactory(
   }
   assertNoNestedWorkspaces(boundWorkspaces);
   const primaryWorkspace = boundWorkspaces[0]!;
-  if (deps.ignore) {
-    Object.freeze(deps.ignore);
-  }
   let cachedWorkspaces: readonly WorkspaceRoot[] | undefined;
   const getWorkspaces = (): readonly WorkspaceRoot[] => {
     if (cachedWorkspaces) return cachedWorkspaces;
@@ -564,14 +561,11 @@ export function createWorkspaceFileSystemFactory(
               : {}),
             ignoreDirs: [],
           });
-        // Freeze each per-root `Ignore` instance so it cannot be mutated
-        // after the factory builds it. The `Ignore` class exposes a public
-        // `add(patterns): this` method that mutates state in-place; every
-        // `forRequest()` returns a `WorkspaceFileSystemImpl` sharing these
-        // same instances, so a future "ignore this pattern for this
-        // session" feature calling `.add()` would silently corrupt
-        // concurrent requests for that root.
-        Object.freeze(ignore);
+        // Every `forRequest()` shares these per-root instances, so they are
+        // read-only after construction by contract. `Object.freeze` cannot
+        // enforce that: it is shallow, while `Ignore.add()` pushes into the
+        // instance's own arrays. A per-session pattern therefore needs its
+        // own instance rather than `.add()` on the shared one.
         return { path: workspace, ignore };
       },
     );

@@ -10,6 +10,7 @@ import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { ideContextStore } from '@qwen-code/qwen-code-core/ide/ideContext.js';
 import { runWithoutDebugLogSession } from '@qwen-code/qwen-code-core/utils/debugLogger.js';
 import { preResolveHomeEnvOverrides } from '../../config/environment.js';
+import { getOperatorSettingsPaths } from '../../config/execution-sandbox-settings.js';
 import {
   getSystemDefaultsPath,
   getSystemSettingsPath,
@@ -42,12 +43,20 @@ function globalSettingsFingerprint(): string | null {
   try {
     const homeDir = os.homedir();
     const userSettingsPath = getUserSettingsPath();
+    // The reusable snapshot also freezes operatorSandboxSettings, which
+    // resolves its user scope through the lite storage helper rather than
+    // getUserSettingsPath(); validate the reader's own paths so an operator
+    // policy edit cannot slip past a global-cache hit. Deduplicated because
+    // statSig is an uncached statSync and this runs per workspace per request.
     const paths = [
-      getSystemSettingsPath(),
-      getSystemDefaultsPath(),
-      userSettingsPath,
-      path.join(homeDir, '.env'),
-      path.join(path.dirname(userSettingsPath), '.env'),
+      ...new Set([
+        getSystemSettingsPath(),
+        getSystemDefaultsPath(),
+        userSettingsPath,
+        path.join(homeDir, '.env'),
+        path.join(path.dirname(userSettingsPath), '.env'),
+        ...getOperatorSettingsPaths(),
+      ]),
     ];
     return `${realpathOr(homeDir)}\0${paths
       .map((p) => `${p}=${statSig(p)}`)

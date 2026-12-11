@@ -186,8 +186,13 @@ describe('createBranchWorktreeRecoveryTracker', () => {
     const guardA = createWorkspaceGenerationGuard();
     const guardB = createWorkspaceGenerationGuard();
     const gateA = createDeferred<void>();
+    const gateB = createDeferred<void>();
     const cwd = '/ws/shared-cwd';
-    let bRan = false;
+    let bSettled = false;
+    const runB = vi.fn(async () => {
+      await gateB.promise;
+      bSettled = true;
+    });
 
     tracker.schedule({
       workspaceCwd: cwd,
@@ -199,20 +204,27 @@ describe('createBranchWorktreeRecoveryTracker', () => {
     tracker.schedule({
       workspaceCwd: cwd,
       generationGuard: guardB,
-      run: async () => {
-        bRan = true;
-      },
+      run: runB,
     });
     tracker.startPending();
 
-    // Draining generation A must not cancel or wait on generation B.
+    // B is genuinely IN FLIGHT: its body has started but not settled. A
+    // synchronous body is already done before the drain, which would leave
+    // the "must not wait on B" half of the claim untested.
+    await vi.waitFor(() => expect(runB).toHaveBeenCalledTimes(1));
+    expect(bSettled).toBe(false);
+
+    // Draining A must settle without waiting on or cancelling B.
     guardA.close();
     gateA.resolve();
     await tracker.drainWorkspace(cwd, guardA);
-    expect(bRan).toBe(true);
+    expect(bSettled).toBe(false);
+    expect(guardB.closed).toBe(false);
 
     // B is still tracked and settles on its own drain.
+    gateB.resolve();
     await tracker.drainWorkspace(cwd, guardB);
+    expect(bSettled).toBe(true);
   });
 
   it('cancels a pending entry of the named generation without touching the sibling', async () => {

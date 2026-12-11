@@ -131,7 +131,10 @@ describe('waitForBranchWorktreeRecovery consumer barriers', () => {
     generationGuard.close();
     gate.resolve();
     const closedRes = await reqPromise;
-    expect(closedRes.status).toBeGreaterThanOrEqual(400);
+    // The declared fail-closed pair clients retry on, not merely "some error":
+    // a generic rethrow falls back to 500 and would still satisfy >= 400.
+    expect(closedRes.status).toBe(503);
+    expect(closedRes.body?.code).toBe('workspace_runtime_unavailable');
     expect(getSessionSummary).not.toHaveBeenCalled();
 
     // Open generation: releasing barrier proceeds immediately into getSessionSummary.
@@ -192,7 +195,10 @@ describe('waitForBranchWorktreeRecovery consumer barriers', () => {
     await vi.waitFor(() => expect(waitSpy2).toHaveBeenCalledTimes(1));
     gate2.resolve();
     const openRes = await req2;
-    expect(openRes.status).not.toBe(503);
+    // Pin the session's OWN outcome, like the sibling branch arm: a broken
+    // post-barrier path returning 500 would satisfy a mere `not.toBe(503)`.
+    expect(open.getSessionSummary).toHaveBeenCalledWith(sessionId);
+    expect(openRes.status).toBe(404);
     expect(openRes.body?.code).not.toBe('workspace_runtime_unavailable');
     expect(openRes.body?.code).not.toBe('workspace_generation_closed');
   });

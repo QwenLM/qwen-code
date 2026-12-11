@@ -237,6 +237,10 @@ describe('createSharedSessionReaper', () => {
     });
 
     const handles = Array.from({ length: 5 }, () => makeChannel());
+    // Capture BEFORE construction: a baseline taken afterwards would absorb
+    // any per-bridge timer that construction arms, which is exactly the
+    // behaviour this PR removes.
+    const timersBeforeConstruction = vi.getTimerCount();
     const bridges = handles.map((h, idx) =>
       createAcpSessionBridge({
         boundWorkspace: `/tmp/reaper-ws-${idx}`,
@@ -249,7 +253,9 @@ describe('createSharedSessionReaper', () => {
 
     try {
       // Zero sessions across all 5 bridges -> zero reaper timers, zero startup logs.
-      const baselineTimers = vi.getTimerCount();
+      // Absolute: constructing the bridges must not arm any timer at all.
+      expect(vi.getTimerCount()).toBe(timersBeforeConstruction);
+      const baselineTimers = timersBeforeConstruction;
       expect(sharedSessionReaper.activeCount).toBe(0);
       expect(sharedSessionReaper.timerActive).toBe(false);
       expect(logs).toEqual([]);
