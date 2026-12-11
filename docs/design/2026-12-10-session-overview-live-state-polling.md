@@ -39,7 +39,7 @@ In `packages/web-shell/client/session-catalog/session-catalog-store.ts`:
 - Add `getWorkspaceLiveStateUserCount(workspaceCwd: string): number` returning the current retain count from `liveStateWorkspaceUsers`.
 - Add `subscribeWorkspaceLiveState(listener: () => void): () => void` and `getWorkspaceLiveStateVersion(): number`.
   - Notify listeners when `retainWorkspaceLiveState` adds a retainer (including `0 -> 1` and `1 -> 2` so gap-fillers release immediately when another owner takes over).
-  - On `retainWorkspaceLiveState` `0 -> 1`, clear any armed poll timers and `nextPollAt` on catalog entries for that `workspaceCwd`.
+  - On `retainWorkspaceLiveState` `0 -> 1`, clear any armed poll timers and `nextPollAt` on catalog entries for that `workspaceCwd`, and remove any queued background poll job (`PRIORITY.poll`) without waiters (updating `loading` to `entry.runningRevision !== undefined`) while preserving queued initial loads (`PRIORITY.initial`) so newly mounted subscribers are never stranded empty.
   - On release, defer the coverage notification into `queueMicrotask` so same-commit React handoffs do not flicker; notify when count drops to `0` (after existing cleanup and `resetPollSchedule`) or when a multi-owner release settles.
   - Notify and increment version inside `dispose()`.
 - Guard `schedulePollFromNow(entry)` at entry: if `isWorkspaceLiveStateEnabled(entry.query.workspaceCwd)` is `true`, clear `nextPollAt` and return without arming a timer.
@@ -93,7 +93,7 @@ In `packages/web-shell/client/components/SessionOverviewPanel.tsx`:
 
 - **Mocked live-state hooks in unit tests:** `SessionOverviewPanel.test.tsx` mocks `useWorkspaceSessionLiveState` (so `ownLiveStateActive` does not call `catalogStore.retainWorkspaceLiveState` in unit tests). Checking `ownLiveStateActive && pollableSet.has(cwd)` alongside `catalogStore` ensures both unit-mocked and real runtime paths behave identically.
 - **No silent freeze when `manageLiveState={false}` without an active host poller:** If an embedder passes `manageLiveState={false}` without running any live-state poller (neither `WebShellSidebar` nor `hostLiveStateWorkspaceCwds`), `isWorkspaceCoveredByLiveState` returns `false` and the panel safely falls back to catalog and full-status polling.
-- **File-size ratchets:** `App.tsx` stays well under its 31,414-line ceiling; `WebShellSidebar.tsx` is untouched.
+- **File-size ratchets:** `App.tsx` is at 31,406 lines against its 31,414-line ceiling (8 lines of headroom); future work on `App.tsx` should extract helpers into dedicated modules. `WebShellSidebar.tsx` is intentionally untouched to preserve its ratchet ceiling, so filtered-sidebar gap-filling is handled at the `App.tsx` coordinator layer rather than by changing sidebar retention.
 
 ## Validation Plan & Acceptance Criteria
 
@@ -117,3 +117,14 @@ In `packages/web-shell/client/components/SessionOverviewPanel.tsx`:
   - Browser `pageerror`: **0 → 0**
 - **Static & build gates:** Full monorepo `npm run build` and `npm run typecheck`, `oxlint`, `eslint --max-warnings=0`, `prettier --check`, and `scripts/ts-file-size-ratchet.mjs` (0 violations on all touched files; `App.tsx` at 31,404 / 31,414 lines; 2 unrelated violations on `origin/main` in `sessionService.ts` and `run-qwen-serve.ts` are untouched).
 - **Playwright smoke E2E (Chromium):** `compact overview distinguishes states and filters checkbox selection @smoke` and `details button supports keyboard and Escape restores focus without navigating @smoke` passed in isolated runs (full 14-test serial spec hit host load ~137 Vite cold-start timeouts and was not completed in full locally).
+
+### Review Follow-Up Verification (Merged `origin/main` `7bdee4b1cb`)
+
+- **Unit tests (Node 22):** 9 test files, **653/653** passed (adding coverage for queued `PRIORITY.poll` drop vs `PRIORITY.initial` preservation on retain, cross-workspace retain timer isolation, `DaemonUnavailableError` and mid-disconnect warning suppression, `isWaitingForPermission` and `isWaitingForUserQuestion` fast-cadence triggers, active-to-idle 15s decay, `hostLiveStateWorkspaceCwds` withdrawal to `undefined` and per-workspace isolation without store retainers, and synchronous `availability.getSnapshot()` gating).
+- **Mutation verification:** **12/12** single-point mutants KILLED across all 8 review items, Verify M5/M8, and the `PRIORITY.initial` safeguard, with byte-identical SHA-256 restore checks.
+- **Real isolated multi-workspace `qwen serve` + Chromium (4 live scenarios, 0 `pageerror`, 0 `console.error`):**
+  - All workspaces (20s steady): `detail=full` = **0**, `size=1000` catalog polls = **0**, idle standalone = **1**, consolidated live-state = **4**, total steady requests = **16**.
+  - Sidebar filtered to `ws-a` with Session Overview open (12s steady): `detail=full` = **0**, `size=1000` catalog polls = **0**, `ws-a` live-state = **3** (sidebar), `ws-b` live-state = **2** (`App.tsx` gap-filler, zero duplicate `ws-a`).
+  - Sidebar switched back to All workspaces (10s steady): `detail=full` = **0**, live-state = **2** (clean handback to single consolidated batch channel).
+  - Manual Refresh and tab visibility return: `detail=full` = **0** in both, immediate standalone refresh observed in both.
+- **Static & build gates:** Full monorepo `npm run build` and `npm run typecheck`, `oxlint`, `eslint --max-warnings=0`, `prettier --check`, and `scripts/ts-file-size-ratchet.mjs` (4,105 production files, 0 violations; `App.tsx` at 31,406 / 31,414 lines) all passed.

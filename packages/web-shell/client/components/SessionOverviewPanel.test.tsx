@@ -19,9 +19,10 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import type { DaemonProductSessionContext } from '../daemon/session/types';
 import { DaemonAvailabilityContext } from '../daemon/availability-context.js';
-import type {
-  DaemonAvailability,
-  DaemonAvailabilityState,
+import {
+  DaemonUnavailableError,
+  type DaemonAvailability,
+  type DaemonAvailabilityState,
 } from '../daemon/availability.js';
 import { getSessionCatalogStore } from '../session-catalog/session-catalog-store';
 import { I18nProvider } from '../i18n';
@@ -4367,7 +4368,7 @@ describe('SessionOverviewPanel polling', () => {
     }
   });
 
-  it('suppresses first-frame full-status fallback when hostLiveStateWorkspaceCwds covers the workspace', () => {
+  it('suppresses first-frame full-status fallback when hostLiveStateWorkspaceCwds covers the workspace and restores fallback when withdrawn', () => {
     connectionState.capabilities = {
       features: ['workspace_session_live_state'],
       workspaceCwd: '/w',
@@ -4381,6 +4382,68 @@ describe('SessionOverviewPanel polling', () => {
     expect(workspaceLiveStateOptions.enabled).toBe(false);
     expect(scopedSessionsOptions.pollIntervalMs).toBeUndefined();
     expect(statusReportOptions).toEqual({ autoLoad: false, detail: 'full' });
+
+    // Host withdraws coverage with `undefined` (matching App.tsx when its poller disables).
+    rerender({
+      manageLiveState: false,
+      hostLiveStateWorkspaceCwds: undefined,
+    });
+    expect(scopedSessionsOptions.pollIntervalMs).toBe(3000);
+    expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+  });
+
+  it('isolates hostLiveStateWorkspaceCwds per workspace without store retainers', async () => {
+    connectionState.capabilities = {
+      features: ['workspace_session_live_state'],
+      workspaceCwd: '/w',
+      workspaces: [
+        { id: 'w0', cwd: '/w', primary: true, trusted: true },
+        { id: 'w1', cwd: '/wsB', primary: false, trusted: true },
+      ],
+    };
+    sessionsState.sessions = [session('s')];
+    otherWorkspaceSessions['/wsB'] = [session('b1', { workspaceCwd: '/wsB' })];
+    vi.useFakeTimers();
+    try {
+      // Partial host coverage: /w is covered, /wsB is uncovered and keeps polling.
+      render({
+        manageLiveState: false,
+        hostLiveStateWorkspaceCwds: ['/w'],
+      });
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(10);
+      });
+      expect(scopedSessionsOptions.pollIntervalMs).toBeUndefined();
+      expect(statusReportOptions).toEqual({ autoLoad: true, detail: 'full' });
+
+      workspaceClient.listWorkspaceSessionsPage.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(3100);
+      });
+      expect(
+        workspaceClient.listWorkspaceSessionsPage.mock.calls.map(
+          (call) => call[0],
+        ),
+      ).toEqual(['/wsB']);
+
+      // Expanding host coverage to both workspaces (still zero store retainers)
+      // stops both /wsB catalog polling (pinning shouldPollOtherWorkspace) and full-status.
+      rerender({
+        manageLiveState: false,
+        hostLiveStateWorkspaceCwds: ['/w', '/wsB'],
+      });
+      expect(statusReportOptions).toEqual({ autoLoad: false, detail: 'full' });
+      workspaceClient.listWorkspaceSessionsPage.mockClear();
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(6200);
+      });
+      expect(workspaceClient.listWorkspaceSessionsPage).not.toHaveBeenCalled();
+    } finally {
+      getSessionCatalogStore(
+        workspaceClient as unknown as DaemonClient,
+      ).dispose();
+      vi.useRealTimers();
+    }
   });
 
   it('keeps its own catalog poll when it does not own the live-state channel', () => {
@@ -4847,6 +4910,39 @@ describe('SessionOverviewPanel standalone sessions', () => {
     }
   });
 
+  it('suppresses console warnings when standalone polling fails during a disconnect', async () => {
+    useStandaloneCapabilities();
+    standaloneListPage.mockRejectedValueOnce(new DaemonUnavailableError());
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      render();
+      await flushAsync();
+      expect(warn).not.toHaveBeenCalled();
+
+      // Also silence plain errors if availability flipped unavailable while the walk was in flight.
+      let rejectMidFlight!: (err: Error) => void;
+      standaloneListPage.mockImplementationOnce(
+        () =>
+          new Promise((_, reject) => {
+            rejectMidFlight = reject;
+          }),
+      );
+      let state: DaemonAvailabilityState = 'available';
+      const availability = {
+        getSnapshot: () => state,
+        subscribe: () => () => undefined,
+      } as unknown as DaemonAvailability;
+      rerender({ availability });
+      act(() => click(footerButton('Refresh')!));
+      state = 'unavailable';
+      rejectMidFlight(new Error('mid-flight disconnect'));
+      await flushAsync();
+      expect(warn).not.toHaveBeenCalled();
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
   it('opens a standalone row with the standalone context', async () => {
     useStandaloneCapabilities();
     standalonePages = [
@@ -4965,14 +5061,18 @@ describe('SessionOverviewPanel standalone sessions', () => {
     }
   });
 
-  it('uses 15s idle backoff for standalone polling and switches to 3s while active without refiring', async () => {
+  it('uses 15s idle backoff for standalone polling, switches to 3s for active or waiting sessions, and decays back to 15s when idle', async () => {
     useStandaloneCapabilities();
     let active = false;
+    let waitingPermission = false;
+    let waitingQuestion = false;
     standaloneListPage.mockImplementation(async () => ({
       sessions: [
         standaloneSession('st1', {
           displayName: 'Solo',
           hasActivePrompt: active,
+          isWaitingForPermission: waitingPermission,
+          isWaitingForUserQuestion: waitingQuestion,
         }),
       ],
     }));
@@ -4988,19 +5088,53 @@ describe('SessionOverviewPanel standalone sessions', () => {
       await vi.advanceTimersByTimeAsync(14_000);
       expect(standaloneListPage).toHaveBeenCalledTimes(1);
 
+      // Transition idle -> active (hasActivePrompt): next poll lands at 3s without refiring.
       active = true;
-      await vi.advanceTimersByTimeAsync(1100);
+      await vi.advanceTimersByTimeAsync(1000);
       expect(standaloneListPage).toHaveBeenCalledTimes(2);
-      // Switching from idle (15s) to active (3s) must not trigger an immediate
-      // duplicate fetch; the next poll lands at 3s.
       await act(async () => {
         await Promise.resolve();
       });
       expect(standaloneListPage).toHaveBeenCalledTimes(2);
       await vi.advanceTimersByTimeAsync(2900);
       expect(standaloneListPage).toHaveBeenCalledTimes(2);
-      await vi.advanceTimersByTimeAsync(200);
+      await vi.advanceTimersByTimeAsync(100);
       expect(standaloneListPage).toHaveBeenCalledTimes(3);
+
+      // Transition active -> idle: decays back to 15s idle cadence.
+      active = false;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(4);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(4);
+
+      // Permission-waiting standalone session (hasActivePrompt=false) switches to 3s.
+      waitingPermission = true;
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(2900);
+      expect(standaloneListPage).toHaveBeenCalledTimes(5);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(standaloneListPage).toHaveBeenCalledTimes(6);
+
+      // User-question-waiting standalone session (hasActivePrompt=false, permission=false) keeps 3s.
+      waitingPermission = false;
+      waitingQuestion = true;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(7);
+      await vi.advanceTimersByTimeAsync(2900);
+      expect(standaloneListPage).toHaveBeenCalledTimes(7);
+      await vi.advanceTimersByTimeAsync(100);
+      expect(standaloneListPage).toHaveBeenCalledTimes(8);
+
+      // Clearing waitingQuestion decays back to 15s.
+      waitingQuestion = false;
+      await vi.advanceTimersByTimeAsync(3000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(9);
+      await vi.advanceTimersByTimeAsync(14_000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(9);
+      await vi.advanceTimersByTimeAsync(1000);
+      expect(standaloneListPage).toHaveBeenCalledTimes(10);
     } finally {
       vi.useRealTimers();
     }
@@ -5051,6 +5185,17 @@ describe('SessionOverviewPanel standalone sessions', () => {
       expect(standaloneListPage).toHaveBeenCalledTimes(1);
 
       hidden = false;
+      act(() => {
+        document.dispatchEvent(new Event('visibilitychange'));
+      });
+      await act(async () => {
+        await Promise.resolve();
+      });
+      expect(standaloneListPage).toHaveBeenCalledTimes(2);
+
+      // If the availability snapshot flips to unavailable before React re-renders,
+      // the controller check inside reloadStandalone must still block the walk.
+      state = 'unavailable';
       act(() => {
         document.dispatchEvent(new Event('visibilitychange'));
       });

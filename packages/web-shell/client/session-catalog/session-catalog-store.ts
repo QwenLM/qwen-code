@@ -339,6 +339,17 @@ export class SessionCatalogStore {
         if (entry.query.workspaceCwd !== workspaceCwd) continue;
         this.clearPollTimer(entry);
         entry.nextPollAt = undefined;
+        if (
+          entry.queuedJob?.background &&
+          entry.queuedJob.priority === PRIORITY.poll &&
+          entry.waiters.length === 0
+        ) {
+          this.removeQueuedJob(entry);
+          this.setSnapshot(entry, {
+            ...entry.snapshot,
+            loading: entry.runningRevision !== undefined,
+          });
+        }
       }
     }
     this.notifyWorkspaceLiveStateListeners();

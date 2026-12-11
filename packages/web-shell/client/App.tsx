@@ -4806,9 +4806,11 @@ export function App({
     workspaceCwds: appLiveStateWorkspaceCwds,
     groupWorkspaceCwds: [],
   });
-  const appLiveStateWorkspaceCwdsKey = appLiveStateWorkspaceCwds.join('\n');
+  const appLiveStateWorkspaceCwdsKey = JSON.stringify(
+    appLiveStateWorkspaceCwds,
+  );
   useEffect(() => {
-    if (!appLiveStateEnabled || !appLiveStateWorkspaceCwdsKey) {
+    if (!appLiveStateEnabled || appLiveStateWorkspaceCwdsKey === '[]') {
       appRetainedLiveStateRef.current = {
         client: workspace.client,
         cwds: new Set(),
@@ -4817,7 +4819,7 @@ export function App({
     }
     appRetainedLiveStateRef.current = {
       client: workspace.client,
-      cwds: new Set(appLiveStateWorkspaceCwdsKey.split('\n')),
+      cwds: new Set(JSON.parse(appLiveStateWorkspaceCwdsKey) as string[]),
     };
     return () => {
       appRetainedLiveStateRef.current = {

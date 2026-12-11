@@ -39,7 +39,7 @@
 - 新增 `getWorkspaceLiveStateUserCount(workspaceCwd: string): number`，返回 `liveStateWorkspaceUsers` 中的当前引用计数。
 - 新增 `subscribeWorkspaceLiveState(listener: () => void): () => void` 与 `getWorkspaceLiveStateVersion(): number`：
   - 当 `retainWorkspaceLiveState` 增加引用（包含 `0 -> 1` 与 `1 -> 2`，以便另一 owner 接管时补洞方立即放手）时递增版本号并通知监听器。
-  - 在 `retainWorkspaceLiveState` `0 -> 1` 时，立即清理该 `workspaceCwd` 下所有目录条目的 `pollTimer` 与 `nextPollAt`。
+  - 在 `retainWorkspaceLiveState` `0 -> 1` 时，立即清理该 `workspaceCwd` 下所有目录条目的 `pollTimer` 与 `nextPollAt`，并移除已排队且无 waiter 的后台轮询任务（`PRIORITY.poll`，同步将 `loading` 更新为 `entry.runningRevision !== undefined`），同时保留首次加载任务（`PRIORITY.initial`）避免新挂载订阅方陷入空列表。
   - 在释放时，将覆盖变化通知放入 `queueMicrotask`，避免 React 同一次 commit 内的视图交接产生闪烁；在计数归零（完成既有清理与 `resetPollSchedule` 之后）或多 owner 释放落定时递增版本号并通知监听器。
   - 在 `dispose()` 时同步清空、递增版本号并通知监听器。
 - 在 `schedulePollFromNow(entry)` 入口守卫：当 `isWorkspaceLiveStateEnabled(entry.query.workspaceCwd)` 为 `true` 时，清空 `nextPollAt` 并直接返回，不再挂起空转定时器。
@@ -59,7 +59,7 @@
 - 订阅 `useWorkspaceLiveStateCoverage(workspace.client)`。
 - 用紧跟 `useWorkspaceSessionLiveState` 的配对 `useEffect` 将 `App.tsx` 自身当前已 retain 的 cwd 集合同步记录在 `appRetainedLiveStateRef` 中。
 - 通过 `resolveAppLiveStateWorkspaceCwds` 计算 `appLiveStateWorkspaceCwds`：
-  - `!sidebarOptions.enabled` 时：保持既有无侧栏集合并集（`splitPaneWorkspaces ∪ overviewLiveStateWorkspaceCwds ∪ activeSessionWorkspace`），并在无 `capabilities.workspaces` 数组的旧式单工作区 daemon 上支持绝对路径 `connection.workspaceCwd`。
+  - `!sidebarOptions.enabled` 时：保持既有无侧栏集合并集（`splitPaneWorkspaces ∪ overviewLiveStateWorkspaceCwds ∪ activeSessionWorkspace`），并在无 `capabilities.workspaces` 数组的旧式单工作区 daemon 上支持位于 `targets` 中且为绝对路径的 `connection.workspaceCwd`。
   - `sidebarOptions.enabled` 时：仅纳入 `overviewLiveStateWorkspaceCwds` 中属于受信任非 `live` 绝对路径工作区（或无 `workspaces` 数组时的旧式绝对路径 `connection.workspaceCwd`）、**且**未被其他 live-state owner 覆盖的项（`liveStateCoverage.getUserCount(cwd) <= selfCount`，其中 `selfCount` 在 `appRetainedLiveStateRef` 针对同一 client 持有该 `cwd` 时为 `1`，否则为 `0`）。
 - 始终向 `<SessionOverviewPanel />` 传入 `onLiveStateWorkspaceCwdsChange={reportOverviewLiveStateWorkspaceCwds}` 与 `hostLiveStateWorkspaceCwds={appLiveStateEnabled ? appLiveStateWorkspaceCwds : undefined}`。
 
@@ -93,7 +93,7 @@
 
 - **单测中 mock 了 live-state hook：** `SessionOverviewPanel.test.tsx` mock 了 `useWorkspaceSessionLiveState`（不会真实调用 `catalogStore.retainWorkspaceLiveState`），因此 `isWorkspaceCoveredByLiveState` 同时检查 `ownLiveStateActive && pollableSet.has(cwd)` 与 `catalogStore`，确保单测与真实运行时行为一致。
 - **`manageLiveState={false}` 且宿主未跑 live-state 时绝不静默冻结：** 若外部嵌入方传入 `manageLiveState={false}` 但既无侧栏也无 `hostLiveStateWorkspaceCwds`，`isWorkspaceCoveredByLiveState` 返回 `false`，总览页安全回退到目录与全量状态轮询。
-- **文件行数棘轮：** `App.tsx` 保持在 31,414 行上限以内；`WebShellSidebar.tsx` 零改动。
+- **文件行数棘轮：** `App.tsx` 当前为 31,406 行，距 31,414 行上限余量 8 行；后续对 `App.tsx` 的迭代应优先抽离独立模块。`WebShellSidebar.tsx` 为保护其行数棘轮上限有意保持零改动，因此侧栏筛选时的补洞协同由 `App.tsx` 协调层承接，而不改变侧栏自身的 retain 范围。
 
 ## 验证计划与验收标准
 
@@ -117,3 +117,14 @@
   - 浏览器 `pageerror`：**0 → 0**
 - **构建与静态门禁：** 全仓 `npm run build`、`npm run typecheck`、`oxlint`、`eslint --max-warnings=0`、`prettier --check` 及 `scripts/ts-file-size-ratchet.mjs`（本分支触碰的所有文件 0 违规，`App.tsx` 31,404 / 31,414 行；`origin/main` 在 `sessionService.ts` 与 `run-qwen-serve.ts` 上的 2 处既有超限未触碰）。
 - **Playwright smoke E2E（Chromium）：** `compact overview distinguishes states and filters checkbox selection @smoke` 与 `details button supports keyboard and Escape restores focus without navigating @smoke` 在隔离重跑下均通过（全套 14 条串行跑批受当时宿主机 ~137 并发负载下 Vite 冷编译超时影响，未在本地跑满 14/14）。
+
+### 评审跟进验证（已合并 `origin/main` `7bdee4b1cb`）
+
+- **单元测试（Node 22）：** 9 个测试文件共 **653/653** 全部通过（补齐 retain 时清理排队 `PRIORITY.poll` 同时保留 `PRIORITY.initial`、跨工作区 retain 定时器隔离、`DaemonUnavailableError` 及在途断连静默告警、`isWaitingForPermission` 与 `isWaitingForUserQuestion` 独立 3 秒快轮询、活跃回落 15 秒空闲衰减、`hostLiveStateWorkspaceCwds` 撤回为 `undefined` 及无 store retainer 时的按工作区隔离，以及 `availability.getSnapshot()` 同步守卫）。
+- **变异验证：** **12/12** 单点变异体全部 KILLED（覆盖全部 8 条评审意见、Verify M5/M8 与 `PRIORITY.initial` 首次加载保护，逐文件通过 SHA-256 逐字节还原校验）。
+- **真实隔离多工作区 `qwen serve` + Chromium（4 个端到端场景，0 `pageerror`、0 `console.error`）：**
+  - 全工作区模式（20 秒稳态）：`detail=full` = **0**、`size=1000` 目录轮询 = **0**、空闲 standalone = **1**、批量 live-state = **4**、总稳态请求 = **16**。
+  - 侧栏筛选为 `ws-a` 且打开会话总览（12 秒稳态）：`detail=full` = **0**、`size=1000` 目录轮询 = **0**、`ws-a` live-state = **3**（侧栏）、`ws-b` live-state = **2**（`App.tsx` 自动补洞，零重复 `ws-a`）。
+  - 侧栏切回全部工作区（10 秒稳态）：`detail=full` = **0**、live-state = **2**（平滑交回单一批量通道）。
+  - 手动点刷新与标签页重回可见：两者均 **0 次** `detail=full` 且立即刷新 standalone。
+- **构建与静态门禁：** 全仓 `npm run build`、`npm run typecheck`、`oxlint`、`eslint --max-warnings=0`、`prettier --check` 与 `scripts/ts-file-size-ratchet.mjs`（4,105 个生产文件 0 违规，`App.tsx` 31,406 / 31,414 行）全部通过。
