@@ -136,8 +136,8 @@ import { maxChildHeap } from './child-heap-report.js';
 import {
   countActiveSessionSlots,
   createCapacityEvictionController,
+  createFreshSessionAdmissionReserver,
   createIdleSessionReaper,
-  createLazyAdmissionReservation,
   hasInFlightPromptActivity,
   hasLocalIdleEvictionBlocker,
   parseMaxSessions,
@@ -321,8 +321,6 @@ import {
 import type {
   BridgeExecutionEngine,
   BridgeExecutionSelection,
-  BridgeFreshSessionAdmissionContext,
-  BridgeFreshSessionReservation,
   BridgeOptions,
   BridgeSessionLifecycleEvent,
   BridgeTelemetry,
@@ -2704,36 +2702,11 @@ export function createSessionControlPlane(
     if (executionEngines) assertRuntimeNotStopping();
     else assertFreshSessionsAvailable(undefined);
   };
-  const reserveFreshSession = (
-    context: BridgeFreshSessionAdmissionContext,
-  ): BridgeFreshSessionReservation | undefined => {
-    assertFreshSessionAdmissionOpen();
-    return opts.freshSessionAdmission?.(context);
-  };
-  const releaseFreshSessionReservation = (
-    reservation: BridgeFreshSessionReservation | undefined,
-  ): void => {
-    if (!reservation) return;
-    try {
-      reservation.release();
-    } catch (err) {
-      opts.onDiagnosticLine?.(
-        `qwen serve: fresh session admission release failed: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-        'warn',
-      );
-    }
-  };
-  const createLazyFreshSessionAdmission = (
-    context: BridgeFreshSessionAdmissionContext,
-    skip = false,
-  ) =>
-    createLazyAdmissionReservation(
-      () => reserveFreshSession(context),
-      releaseFreshSessionReservation,
-      skip,
-    );
+  const createLazyFreshSessionAdmission = createFreshSessionAdmissionReserver({
+    assertOpen: assertFreshSessionAdmissionOpen,
+    reserve: (context) => opts.freshSessionAdmission?.(context),
+    onReleaseError: (message) => opts.onDiagnosticLine?.(message, 'warn'),
+  });
   // In-memory session-catalog clock for the workspace live-state protocol.
   // The generation changes only with this bridge instance; the revision
   // advances on daemon-observed catalog membership and static-metadata
@@ -4410,7 +4383,9 @@ export function createSessionControlPlane(
     getEntries: () => byId,
     isAutoCloseCandidate: (entry) =>
       entryIsAutoCloseCandidate(entry, { allowChannelSubscribers: true }) &&
-      !hasLocalIdleEvictionBlocker(entry, retiringSessions),
+      !hasLocalIdleEvictionBlocker(entry, retiringSessions, {
+        ignoreParkedDeferredRestore: true,
+      }),
     onReap: (entry) => void closeUnheldForReason(entry, 'idle_timeout'),
     writeLog: writeStderrLine,
   });
@@ -13213,16 +13188,18 @@ export function createSessionControlPlane(
               }
               admission.ensure();
             } else if (req.persistOnly) {
-              const probeSlots = () =>
-                activeSessionSlots() + capacityEviction.reservedSlots;
-              if (probeSlots() >= maxSessions) {
+              // A persist-only branch consumes live slots, not another
+              // caller's reservation: counting reservations here would make
+              // the reclaim's stop condition unsatisfiable and close every
+              // detached-retained session before rejecting anyway.
+              if (activeSessionSlots() >= maxSessions) {
                 await promptSettledClose.reclaimForCapacity(
                   sessionId,
-                  () => probeSlots() < maxSessions,
+                  () => activeSessionSlots() < maxSessions,
                   (e) => !hasLocalIdleEvictionBlocker(e, retiringSessions),
                 );
                 sourceCi = assertBranchReady();
-                if (probeSlots() >= maxSessions) {
+                if (activeSessionSlots() >= maxSessions) {
                   throw new SessionLimitExceededError(maxSessions);
                 }
               }

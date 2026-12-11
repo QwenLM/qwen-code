@@ -71,8 +71,10 @@ describe('non-interactive OpenAI log housekeeping', () => {
 
   beforeEach(async () => {
     await _resetNonInteractiveForTesting();
-    qwenHome = fs.mkdtempSync(
-      path.join(os.tmpdir(), 'qwen-noninteractive-housekeeping-'),
+    qwenHome = fs.realpathSync.native(
+      fs.mkdtempSync(
+        path.join(os.tmpdir(), 'qwen-noninteractive-housekeeping-'),
+      ),
     );
     vi.stubEnv('QWEN_HOME', qwenHome);
     mocks.cleanupOldOpenAILogs.mockReset();

@@ -381,8 +381,9 @@ async function runHousekeeping(
         excludeSessionIds: new Set([currentSessionId]),
       });
       debugLogger.debug(
-        `file-history: removed=${r.removed} errors=${r.errors}`,
+        `file-history: removed=${r.removed} errors=${r.errors} completed=${r.completed}`,
       );
+      return r.completed ? undefined : false;
     },
   );
 
@@ -413,7 +414,10 @@ async function runHousekeeping(
         excludeSessionIds: new Set([currentSessionId]),
         isValidSessionId: isHousekeepingDebugLogSessionStem,
       });
-      debugLogger.debug(`debug-logs: removed=${r.removed} errors=${r.errors}`);
+      debugLogger.debug(
+        `debug-logs: removed=${r.removed} errors=${r.errors} completed=${r.completed}`,
+      );
+      return r.completed ? undefined : false;
     },
   );
 
@@ -436,7 +440,10 @@ async function runHousekeeping(
           excludeSessionIds: new Set([currentSessionId]),
           subagentsRoot: getSubagentsRootDir(projectDir),
         });
-        debugLogger.debug(`subagents: removed=${r.removed} errors=${r.errors}`);
+        debugLogger.debug(
+          `subagents: removed=${r.removed} errors=${r.errors} completed=${r.completed}`,
+        );
+        return r.completed ? undefined : false;
       },
     );
   }

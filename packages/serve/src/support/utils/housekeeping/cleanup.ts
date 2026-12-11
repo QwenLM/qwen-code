@@ -34,6 +34,12 @@ const SWEEP_CONCURRENCY = 20;
 export interface CleanupResult {
   removed: number;
   errors: number;
+  /**
+   * False when the sweep did not run to completion (unreadable root, or an
+   * abort). Callers throttle on this: advancing the daily marker after a
+   * permission error would starve the sweep for a full cadence.
+   */
+  completed: boolean;
 }
 
 export interface CleanupOptions {
@@ -95,8 +101,8 @@ async function sweepOldSessionDirs(
   root: string,
   opts: CleanupOptions,
 ): Promise<CleanupResult> {
-  const result: CleanupResult = { removed: 0, errors: 0 };
-  if (opts.signal?.aborted) return result;
+  const result: CleanupResult = { removed: 0, errors: 0, completed: true };
+  if (opts.signal?.aborted) return { ...result, completed: false };
   const excludes = opts.excludeSessionIds ?? new Set<string>();
 
   let entries;
@@ -105,7 +111,7 @@ async function sweepOldSessionDirs(
   } catch (e) {
     if (isENOENT(e)) return result;
     debugLogger.error('readdir failed', e);
-    return result;
+    return { ...result, completed: false };
   }
 
   const sessionDirs = entries
@@ -114,7 +120,10 @@ async function sweepOldSessionDirs(
 
   // Bounded concurrency: fd ulimit-safe for users with thousands of dirs.
   for (let i = 0; i < sessionDirs.length; i += SWEEP_CONCURRENCY) {
-    if (opts.signal?.aborted) break;
+    if (opts.signal?.aborted) {
+      result.completed = false;
+      break;
+    }
     const batch = sessionDirs.slice(i, i + SWEEP_CONCURRENCY);
     await Promise.all(
       batch.map(async (dir) => {
@@ -337,8 +346,8 @@ function isENOENT(e: unknown): boolean {
 export async function cleanupOldDebugLogs(
   opts: DebugLogCleanupOptions,
 ): Promise<CleanupResult> {
-  const result: CleanupResult = { removed: 0, errors: 0 };
-  if (opts.signal?.aborted) return result;
+  const result: CleanupResult = { removed: 0, errors: 0, completed: true };
+  if (opts.signal?.aborted) return { ...result, completed: false };
   const root = Storage.getGlobalDebugDir();
   const excludes = opts.excludeSessionIds ?? new Set<string>();
 
@@ -348,7 +357,7 @@ export async function cleanupOldDebugLogs(
   } catch (e) {
     if (isENOENT(e)) return result;
     debugLogger.error('readdir failed', e);
-    return result;
+    return { ...result, completed: false };
   }
 
   const logFiles = entries.flatMap((entry) => {
@@ -363,7 +372,10 @@ export async function cleanupOldDebugLogs(
   });
 
   for (let i = 0; i < logFiles.length; i += SWEEP_CONCURRENCY) {
-    if (opts.signal?.aborted) break;
+    if (opts.signal?.aborted) {
+      result.completed = false;
+      break;
+    }
     const batch = logFiles.slice(i, i + SWEEP_CONCURRENCY);
     await Promise.all(
       batch.map(async (filePath) => {

@@ -107,13 +107,13 @@ describe('cleanupOldFileHistoryBackups', () => {
 
   it('returns zero result when root does not exist', async () => {
     const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 0, errors: 0 });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: true });
   });
 
   it('removes empty root after sweeping nothing', async () => {
     fs.mkdirSync(fileHistoryRoot);
     const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 0, errors: 0 });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: true });
     expect(fs.existsSync(fileHistoryRoot)).toBe(false);
   });
 
@@ -124,7 +124,7 @@ describe('cleanupOldFileHistoryBackups', () => {
     mkSessionDir(fileHistoryRoot, 's3', recent);
 
     const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 0, errors: 0 });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: true });
     expect(fs.readdirSync(fileHistoryRoot).sort()).toEqual(['s1', 's2', 's3']);
   });
 
@@ -135,7 +135,7 @@ describe('cleanupOldFileHistoryBackups', () => {
     mkSessionDir(fileHistoryRoot, 's3', old);
 
     const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 3, errors: 0 });
+    expect(r).toEqual({ removed: 3, errors: 0, completed: true });
     // Root is rmdir'd because it became empty.
     expect(fs.existsSync(fileHistoryRoot)).toBe(false);
   });
@@ -148,7 +148,7 @@ describe('cleanupOldFileHistoryBackups', () => {
     mkSessionDir(fileHistoryRoot, 'new-1', recent);
 
     const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 2, errors: 0 });
+    expect(r).toEqual({ removed: 2, errors: 0, completed: true });
     expect(fs.readdirSync(fileHistoryRoot)).toEqual(['new-1']);
   });
 
@@ -161,7 +161,7 @@ describe('cleanupOldFileHistoryBackups', () => {
       cutoffDate: cutoff,
       excludeSessionIds: new Set(['current']),
     });
-    expect(r).toEqual({ removed: 1, errors: 0 });
+    expect(r).toEqual({ removed: 1, errors: 0, completed: true });
     expect(fs.readdirSync(fileHistoryRoot)).toEqual(['current']);
   });
 
@@ -172,7 +172,7 @@ describe('cleanupOldFileHistoryBackups', () => {
     mkSessionDir(fileHistoryRoot, 's1', old);
 
     const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 1, errors: 0 });
+    expect(r).toEqual({ removed: 1, errors: 0, completed: true });
     // The stray file survives (and so does the root dir, since not empty).
     expect(fs.readdirSync(fileHistoryRoot)).toEqual(['README.md']);
   });
@@ -184,7 +184,7 @@ describe('cleanupOldFileHistoryBackups', () => {
     }
 
     const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 100, errors: 0 });
+    expect(r).toEqual({ removed: 100, errors: 0, completed: true });
     expect(fs.existsSync(fileHistoryRoot)).toBe(false);
   });
 
@@ -211,7 +211,7 @@ describe('cleanupOldFileHistoryBackups', () => {
 
       try {
         const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
-        expect(r).toEqual({ removed: 2, errors: 1 });
+        expect(r).toEqual({ removed: 2, errors: 1, completed: true });
         // 'bad' survives; the two good ones are gone.
         expect(fs.readdirSync(fileHistoryRoot)).toEqual(['bad']);
       } finally {
@@ -220,6 +220,24 @@ describe('cleanupOldFileHistoryBackups', () => {
       }
     },
   );
+
+  it('reports an incomplete sweep when the root cannot be read for a non-ENOENT reason', async () => {
+    vi.spyOn(fsPromises, 'readdir').mockRejectedValueOnce(
+      Object.assign(new Error('permission denied'), { code: 'EACCES' }),
+    );
+    const r = await cleanupOldFileHistoryBackups({ cutoffDate: cutoff });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: false });
+  });
+
+  it('reports an incomplete sweep when aborted before reading the root', async () => {
+    const controller = new AbortController();
+    controller.abort();
+    const r = await cleanupOldFileHistoryBackups({
+      cutoffDate: cutoff,
+      signal: controller.signal,
+    });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: false });
+  });
 });
 
 describe('cleanupOldSubagentTranscripts', () => {
@@ -244,7 +262,7 @@ describe('cleanupOldSubagentTranscripts', () => {
       cutoffDate: cutoff,
       subagentsRoot,
     });
-    expect(r).toEqual({ removed: 0, errors: 0 });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: true });
   });
 
   it('removes session dirs older than cutoff, preserving recent and excluded ones', async () => {
@@ -260,7 +278,7 @@ describe('cleanupOldSubagentTranscripts', () => {
       subagentsRoot,
     });
 
-    expect(r).toEqual({ removed: 1, errors: 0 });
+    expect(r).toEqual({ removed: 1, errors: 0, completed: true });
     expect(fs.readdirSync(subagentsRoot).sort()).toEqual(['current', 'recent']);
   });
 
@@ -273,9 +291,20 @@ describe('cleanupOldSubagentTranscripts', () => {
       subagentsRoot,
     });
 
-    expect(r).toEqual({ removed: 1, errors: 0 });
+    expect(r).toEqual({ removed: 1, errors: 0, completed: true });
     expect(fs.existsSync(subagentsRoot)).toBe(true);
     expect(fs.readdirSync(subagentsRoot)).toEqual([]);
+  });
+
+  it('reports an incomplete sweep when the root cannot be read for a non-ENOENT reason', async () => {
+    vi.spyOn(fsPromises, 'readdir').mockRejectedValueOnce(
+      Object.assign(new Error('too many open files'), { code: 'EMFILE' }),
+    );
+    const r = await cleanupOldSubagentTranscripts({
+      cutoffDate: cutoff,
+      subagentsRoot,
+    });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: false });
   });
 });
 
@@ -555,7 +584,7 @@ describe('cleanupOldDebugLogs', () => {
 
   it('returns zero result when the debug dir does not exist', async () => {
     const r = await cleanupDebugLogs({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 0, errors: 0 });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: true });
   });
 
   it('removes session logs older than the cutoff, keeping recent ones', async () => {
@@ -567,7 +596,7 @@ describe('cleanupOldDebugLogs', () => {
     const fresh = mkSessionLog(UUID_B, new Date(Date.now() - 1 * MS_PER_DAY));
 
     const r = await cleanupDebugLogs({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 2, errors: 0 });
+    expect(r).toEqual({ removed: 2, errors: 0, completed: true });
     expect(fs.existsSync(old)).toBe(false);
     expect(fs.existsSync(agent)).toBe(false);
     expect(fs.existsSync(fresh)).toBe(true);
@@ -586,7 +615,7 @@ describe('cleanupOldDebugLogs', () => {
       cutoffDate: cutoff,
       excludeSessionIds: new Set([UUID_A]),
     });
-    expect(r).toEqual({ removed: 1, errors: 0 });
+    expect(r).toEqual({ removed: 1, errors: 0, completed: true });
     expect(fs.existsSync(current)).toBe(true);
     expect(fs.existsSync(other)).toBe(false);
   });
@@ -607,7 +636,7 @@ describe('cleanupOldDebugLogs', () => {
       cutoffDate: cutoff,
       isValidSessionId: (sessionId) => ids.has(sessionId),
     });
-    expect(r).toEqual({ removed: 25, errors: 0 });
+    expect(r).toEqual({ removed: 25, errors: 0, completed: true });
     // The debug root itself must survive even when the sweep empties it —
     // debugLogger memoizes its ensure-dir step per path and would silently
     // drop the rest of a session's debug output after an rmdir.
@@ -632,7 +661,7 @@ describe('cleanupOldDebugLogs', () => {
     fs.utimesSync(daemonLog, old2, old2);
 
     const r = await cleanupDebugLogs({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 1, errors: 0 });
+    expect(r).toEqual({ removed: 1, errors: 0, completed: true });
     expect(fs.existsSync(old)).toBe(false);
     expect(fs.lstatSync(latest).isSymbolicLink()).toBe(true);
     expect(fs.existsSync(daemonLog)).toBe(true);
@@ -649,7 +678,7 @@ describe('cleanupOldDebugLogs', () => {
     );
 
     const r = await cleanupDebugLogs({ cutoffDate: cutoff });
-    expect(r).toEqual({ removed: 0, errors: 0 });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: true });
     expect(fs.existsSync(stray)).toBe(true);
     expect(fs.existsSync(alsoStray)).toBe(true);
   });
@@ -666,13 +695,21 @@ describe('cleanupOldDebugLogs', () => {
       fs.chmodSync(debugRoot, 0o500);
       try {
         const r = await cleanupDebugLogs({ cutoffDate: cutoff });
-        expect(r).toEqual({ removed: 0, errors: 3 });
+        expect(r).toEqual({ removed: 0, errors: 3, completed: true });
         expect(fs.existsSync(good)).toBe(true);
       } finally {
         fs.chmodSync(debugRoot, 0o700);
       }
     },
   );
+
+  it('reports an incomplete sweep when the root cannot be read for a non-ENOENT reason', async () => {
+    vi.spyOn(fsPromises, 'readdir').mockRejectedValueOnce(
+      Object.assign(new Error('permission denied'), { code: 'EACCES' }),
+    );
+    const r = await cleanupDebugLogs({ cutoffDate: cutoff });
+    expect(r).toEqual({ removed: 0, errors: 0, completed: false });
+  });
 });
 
 describe('cleanupOldOpenAILogs confinedToDir symlink TOCTOU guards', () => {

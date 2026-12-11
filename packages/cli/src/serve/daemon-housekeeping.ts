@@ -244,9 +244,9 @@ export async function runDaemonHousekeepingPass(
           signal,
         });
         debugLogger.debug(
-          `daemon file-history: removed=${r.removed} errors=${r.errors}`,
+          `daemon file-history: removed=${r.removed} errors=${r.errors} completed=${r.completed}`,
         );
-        return signal.aborted ? false : undefined;
+        return !r.completed || signal.aborted ? false : undefined;
       },
     );
   });
@@ -274,9 +274,9 @@ export async function runDaemonHousekeepingPass(
                 signal,
               });
               debugLogger.debug(
-                `daemon debug-logs (${debugDir}): removed=${r.removed} errors=${r.errors}`,
+                `daemon debug-logs (${debugDir}): removed=${r.removed} errors=${r.errors} completed=${r.completed}`,
               );
-              return signal.aborted ? false : undefined;
+              return !r.completed || signal.aborted ? false : undefined;
             },
           );
         });
@@ -398,9 +398,9 @@ export async function runDaemonHousekeepingPass(
             signal,
           });
           debugLogger.debug(
-            `daemon subagents (${target.projectDir}): removed=${r.removed} errors=${r.errors}`,
+            `daemon subagents (${target.projectDir}): removed=${r.removed} errors=${r.errors} completed=${r.completed}`,
           );
-          return signal.aborted ? false : undefined;
+          return !r.completed || signal.aborted ? false : undefined;
         },
       );
     });

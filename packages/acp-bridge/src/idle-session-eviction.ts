@@ -5,6 +5,10 @@
  */
 
 import { SessionLimitExceededError } from './bridgeErrors.js';
+import type {
+  BridgeFreshSessionAdmissionContext,
+  BridgeFreshSessionReservation,
+} from './bridgeOptions.js';
 
 export const DEFAULT_IDLE_EVICTION_MIN_IDLE_MS = 60_000;
 const DEFAULT_SESSION_REAP_INTERVAL_MS = 60_000;
@@ -91,13 +95,23 @@ export function hasInFlightPromptActivity(
   );
 }
 
+/**
+ * `ignoreParkedDeferredRestore` is for the idle-TTL reaper only. A parked
+ * deferred-restore question is cleared exclusively by an explicit
+ * fire/discard call and claims no detached retention without a detach, so
+ * counting it here would make a crashed client's session immortal and pin
+ * its `maxSessions` slot for the process lifetime. Capacity/LRU eviction
+ * keeps the term: it must not destroy a session a restore is still working on.
+ */
 export function hasLocalIdleEvictionBlocker(
   entry: IdleEvictionLocalState,
   retiringSessions: ReadonlyMap<string, unknown>,
+  opts?: { readonly ignoreParkedDeferredRestore?: boolean },
 ): boolean {
   return (
     (entry.branchSourceCapacityHoldCount ?? 0) > 0 ||
-    (entry.deferredRestoreAskUserQuestionPrompts?.size ?? 0) > 0 ||
+    (opts?.ignoreParkedDeferredRestore !== true &&
+      (entry.deferredRestoreAskUserQuestionPrompts?.size ?? 0) > 0) ||
     entry.promptActive ||
     entry.goalTurnActive === true ||
     entry.hasRunningBackgroundTasks === true ||
@@ -159,8 +173,8 @@ export function createIdleSessionReaper<
         for (const [id, entry] of deps.getEntries()) {
           if (deps.sessionIdleTimeoutMs <= 0) break;
           if (!deps.isAutoCloseCandidate(entry)) continue;
-          const lastActive =
-            entry.sessionLastSeenAt ?? Date.parse(entry.createdAt);
+          const lastActive = getIdleEvictionLastActiveAt(entry);
+          if (lastActive === undefined) continue;
           const idle = now - lastActive;
           if (idle < deps.sessionIdleTimeoutMs) continue;
           deps.writeLog(
@@ -367,6 +381,41 @@ export function createLazyAdmissionReservation<T>(
   };
 }
 
+export function createFreshSessionAdmissionReserver(deps: {
+  readonly assertOpen: () => void;
+  readonly reserve: (
+    context: BridgeFreshSessionAdmissionContext,
+  ) => BridgeFreshSessionReservation | undefined;
+  readonly onReleaseError: (message: string) => void;
+}): (
+  context: BridgeFreshSessionAdmissionContext,
+  skip?: boolean,
+) => { ensure: () => void; releaseOnce: () => void } {
+  const release = (
+    reservation: BridgeFreshSessionReservation | undefined,
+  ): void => {
+    if (!reservation) return;
+    try {
+      reservation.release();
+    } catch (err) {
+      deps.onReleaseError(
+        `qwen serve: fresh session admission release failed: ${
+          err instanceof Error ? err.message : String(err)
+        }`,
+      );
+    }
+  };
+  return (context, skip = false) =>
+    createLazyAdmissionReservation(
+      () => {
+        deps.assertOpen();
+        return deps.reserve(context);
+      },
+      release,
+      skip,
+    );
+}
+
 export function createCapacityEvictionController<
   T extends IdleEvictionCandidateSnapshot,
 >(deps: CapacityEvictionDeps<T>): CapacityEvictionController {
@@ -417,6 +466,10 @@ export function createCapacityEvictionController<
         return { bypassed: true, release: () => {} };
       }
       if (deps.reclaimDetachedForCapacity) {
+        // Admission precedes every destructive close: an overload, drain, or
+        // total-limit rejection must leave the detached-retained sessions
+        // alive. `beforeEvict` is idempotent and each caller releases it.
+        opts.beforeEvict?.();
         await deps.reclaimDetachedForCapacity(
           opts.excludeSessionId,
           () => deps.getUsedSlots() < deps.maxSessions,

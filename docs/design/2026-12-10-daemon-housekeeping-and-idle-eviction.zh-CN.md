@@ -34,6 +34,7 @@
 - **优雅停止（`stop(): Promise<void>`）：**
   - 幂等可重入；将 `stopped = true`、清除已武装的定时器、触发内部 `AbortController.abort()`，并给首轮延迟探测与正在运行的 pass 最多 250ms（与同类调度器一致）的停止宽限来落定。若协作式文件 I/O 超过该宽限仍在执行，则记录警告并继续关停，不声称底层 I/O 已被取消；竞速失败的定时器会被清理或 `.unref()`，不会产生未处理拒绝。
   - `cleanupOldFileHistoryBackups`、`cleanupOldDebugLogs`、`cleanupEmptyProjectDirs`、`cleanupOldSubagentTranscripts` 与 `cleanupOldOpenAILogs` 在批次间检查 `AbortSignal`；被中止的任务向 `runThrottledOnce` 返回 `false`，避免在未完成清扫时提前写入 24 小时节流标记，包括停止宽限先耗尽的情况。
+  - 每个 `CleanupResult` 都带 `completed`。根目录因非 `ENOENT` 原因（`EACCES`、`EMFILE`、`ENOTDIR`）不可读时返回 `completed: false`，而不是「空成功」；daemon pass 与交互式 scheduler 中的 file-history、debug 日志、subagent 三类任务据此返回 `false`，使持续性权限错误在下一轮重试，而不是让该类清扫被饿死一整天。根目录不存在（`ENOENT`）视为已完成的空操作。
 - **生命周期挂载：**
   - `packages/cli/src/serve/run-qwen-serve.ts` 在 `loadServeRuntimeModules()` 中通过动态 `import()` 加载 `daemon-housekeeping.ts`（守住 `fast-path.test.ts` 验证的 serve fast-path 静态导入边界）。
   - 在 `opts.profile !== 'hosted-harness'` 时调用 `attachServeDaemonHousekeeping` 启动控制器、向 `serveAppLifecycle.addAppDrain(() => controller.stop())` 注册优雅停止钩子，并把 `stopDaemonHousekeeping` 挂到 `app.locals`，确保创建 app 后启动失败走 `disposeRuntimeAppResources` 时也能立即停机零泄漏。
@@ -63,7 +64,7 @@
 
 ### 4.1 候选资格契约
 
-新增独立辅助模块 `packages/acp-bridge/src/idle-session-eviction.ts` 封装候选筛选与串行化容量驱逐控制器，确保 `packages/acp-bridge/src/session-control-plane.ts` 不超过 `18396` 行棘轮上限。
+新增独立辅助模块 `packages/acp-bridge/src/idle-session-eviction.ts` 封装候选筛选、串行化容量驱逐控制器、空闲 TTL 回收器与新会话准入预留，确保 `packages/acp-bridge/src/session-control-plane.ts` 不超过 `18383` 行棘轮上限。
 
 在抛出 `SessionLimitExceededError` 之前，bridge 在 `byId` 活跃会话中查找可驱逐候选。会话**必须同时满足以下全部条件**才具备资格：
 
@@ -78,7 +79,7 @@
    - 子进程未上报有效活跃 hold（`!childReportsHeldWork(entry)`）。
 3. 显式本地状态守卫：
    - `!entry.promptActive`、`!entry.goalTurnActive` 且 `entry.hasRunningBackgroundTasks !== true`；
-   - 没有已 dispatch 的分支源容量保护持有，也没有挂起的延迟恢复 ask-user 问题；
+   - 没有已 dispatch 的分支源容量保护持有，也没有挂起的延迟恢复 ask-user 问题。其中「挂起问题」这一项只作用于容量/LRU 驱逐：空闲 TTL 回收器传入 `ignoreParkedDeferredRestore`，因为该 map 只有显式 fire/discard 才会清除，且未 detach 时不会进入 detached-retention，若回收器也计入它，客户端崩溃后的会话将永生并永久占住一个 `maxSessions` 槽位。其余阻断项对回收器仍然生效。
    - `entry.pendingPermissionIds.size === 0` 且 `entry.pendingInteractions.size === 0`；
    - `entry.midTurnMessageQueue.length === 0`；
    - `!entry.attachments.hasInFlightWork()` 且 `!retiringSessions.has(entry.sessionId)`。
@@ -86,15 +87,17 @@
    - `lastActiveAt = max(createdMs, entry.sessionLastSeenAt ?? createdMs, entry.lastSubscriberLeftAt ?? 0, entry.lastTurnEndedAtMs ?? 0, entry.lastClientAttachedAt ?? 0)`，其中 `createdMs = Date.parse(entry.createdAt)`（若 `createdAt` 无法解析则 fail-closed 绝不驱逐）。
    - `now - lastActiveAt >= effectiveMinIdleMs`，其中 `DEFAULT_IDLE_EVICTION_MIN_IDLE_MS = 60_000` ms（Web Shell 30 秒心跳间隔的 2 倍）；当 `0 < sessionIdleTimeoutMs < 60_000` 时取 `sessionIdleTimeoutMs`。
    - **取舍依据：** 刚创建/加载的会话在 `POST /session` 与 `GET /session/:id/events` 之间天然有短暂 `subscriberCount === 0` 窗口，移动端重连也会出现瞬断。60 秒最小空闲门槛既能保护刚创建与刚断线的会话、守住 `#4175` 突发创建回压防线，又能在 30 分钟空闲回收器之前 29 分钟及时释放闲置槽位。
+   - 空闲 TTL 回收器复用同一个 `getIdleEvictionLastActiveAt`，两条路径共用一份「最近活跃」定义与一份 NaN 策略：`createdAt` 无法解析且无心跳时跳过该会话，绝不立即回收。
 
 ### 4.2 LRU 选择与子进程后台任务原子校验
 
 - 合格候选按 `lastActiveAt` 升序排列（最久未活跃优先），相同时按 `createdAt`、`sessionId` 确定性决胜。
 - 选中最旧候选后调用 `closeIfChildUnheld(candidate, { trigger: 'max_sessions_eviction', closeReason: 'max_sessions_eviction', allowCondemnedOwnerClose: true })`：
-  - 完全复用 idle reaper 的子进程关闭门控契约（`_qwencode/session_close` 携带 `closeIfUnheld: true`），若子进程存在运行中的后台 shell、subagent、cron 或 goal 任务，子进程原子拒绝关闭，绝不误杀运行中任务。
+  - 完全复用 idle reaper 的子进程关闭门控契约（`qwen/control/session/close` 携带 `onlyIfUnheld: true`），若子进程存在运行中的后台 shell、subagent、cron 或 goal 任务，子进程原子拒绝关闭，绝不误杀运行中任务。
   - 仅关闭内存活跃会话，**保留磁盘 `.jsonl` 转录**，后续可随时通过 `loadSession` / `resumeSession` 恢复。
   - 若首条候选因存在子进程后台任务拒绝关闭或关闭失败，将其加入 `attemptedIds` 并顺延尝试下一条最旧合格候选。
   - 一旦有 1 条会话关闭且占用槽位降到 `maxSessions` 以下即立即停止（每次准入至多关闭 1 条）；若无合格候选可释放槽位，仍按原契约抛出 `SessionLimitExceededError(maxSessions)`（HTTP 503）。
+- **detached-retention 回收位于准入之后、LRU 之前：** 末位客户端 detach 后被 `sessionPromptSettledCloseGraceMs` 保留的会话对 LRU 选择器不可见（宽限持有使其不合格），但在触顶时可被回收。因此 `acquireSlotWithEviction` 在 `reclaimDetachedForCapacity` **之前**先调用 `beforeEvict`（调用方的惰性新会话准入），使过载、排空或总量超限拒绝时所有 detached-retained 会话保持存活。回收按 settle 时间最旧优先，跳过被排除的源会话与任何带本地空闲驱逐阻断项的会话，并在 `usedSlots < maxSessions` 时立即停止。
 
 ### 4.3 并发控制与准入计数一致性
 
@@ -103,7 +106,7 @@
 - **未满额零 `await` 同步快路径：** 当 `queueDepth === 0 && usedSlots < maxSessions` 时，`tryReserveSlotSync()` 同步预留槽位，零 `await` 开销，完整保留正常流量的同 tick 合并语义。
 - **触顶串行化驱逐 + 槽位预留：** `usedSlots` 计入 `capacityEviction.reservedSlots`。一旦存在排队或进行中的驱逐（`queueDepth > 0`），新到达请求进入串行队列，避免在关闭中途 `byId.delete` 刚执行完时插队突破上限。
 - **并发合并免重复驱逐：** `restoreSession` 与 `spawnOrAttach` 将驱逐互斥锁保持到同步注册 `inFlightRestores` / `inFlightSpawns` 之后的 `finally` 才释放；排队等待者唤醒后先复查 `shouldBypass()`（命中已有 `byId`、`inFlightRestores`、`inFlightSpawns` 或 `inFlightSessionIdReservations`），因此同 `sessionId` 并发恢复或 `single` 作用域并发新建会自动合并，不会多驱逐第二条空闲会话。
-- **先准入后驱逐与分支/侧任务预留交接：** `restoreSession`、`spawnOrAttach` 以及会恢复会话的 `branchSession` 均先申请 `freshSessionAdmission` 预留再触发破坏性容量驱逐（在 bypass 或异常时对称释放），避免过载、排空或总量超限拒绝时先销毁一条活跃空闲会话。会恢复会话的 `branchSession` / `createSideTaskSession` 排除源 `sessionId`，在异步 `extMethod` 前释放互斥锁同时保持槽位预留（`pendingReservations`），随后把预留句柄直接交接给 `restoreSession`（或在异常时释放），避免并发请求抢占已腾出的槽位；`persistOnly` 分支仅在派发前做非破坏性容量探测，不跨 fork RPC 持有被计数槽位。已 dispatch 的分支在其 Promise 落定前（含失败清理路径）持有容量驱逐专用的 `branchSourceCapacityHoldCount`，既防止源会话被容量 LRU 误逐，又不扩大既有条件关闭对排队分支的阻塞语义。
+- **先准入后驱逐与分支/侧任务预留交接：** `restoreSession`、`spawnOrAttach` 以及会恢复会话的 `branchSession` 均先申请 `freshSessionAdmission` 预留再触发破坏性容量驱逐（在 bypass 或异常时对称释放），避免过载、排空或总量超限拒绝时先销毁一条活跃空闲会话。会恢复会话的 `branchSession` / `createSideTaskSession` 排除源 `sessionId`，在异步 `extMethod` 前释放互斥锁同时保持槽位预留（`pendingReservations`），随后把预留句柄直接交接给 `restoreSession`（或在异常时释放），避免并发请求抢占已腾出的槽位；`persistOnly` 分支仅在派发前做非破坏性容量探测，不跨 fork RPC 持有被计数槽位。该探测只统计在线槽位（`activeSessionSlots()`），绝不计入其他调用方的 `reservedSlots`：关闭会话无法减少并发预留，计入预留会让回收的停止条件永远无法满足，从而先销毁全部 detached-retained 会话再拒绝。已 dispatch 的分支在其 Promise 落定前（含失败清理路径）持有容量驱逐专用的 `branchSourceCapacityHoldCount`，既防止源会话被容量 LRU 误逐，又不扩大既有条件关闭对排队分支的阻塞语义。
 
 ## 5. 约束、风险与缓解措施
 
@@ -113,7 +116,7 @@
 | 误杀带有静默后台任务的 ACP 子进程                      | 复用 `closeIfChildUnheld`（`confirmChildUnheld`），子进程报 hold 或无法确认时 fail-closed 保留                                           |
 | 并发新建/加载在异步驱逐期间突破 `maxSessions`          | 串行化驱逐互斥锁 + `reservedSlots` 计入 `usedSlots` + 全错误路径 `finally` 释放                                                          |
 | 静态导入污染 `qwen serve` fast-path                    | 在 `loadServeRuntimeModules()` 中动态导入 `daemon-housekeeping.ts`                                                                       |
-| 触碰 `server.ts` / `session-control-plane.ts` 行数棘轮 | 零修改 `server.ts`；新逻辑独立落于 `daemon-housekeeping.ts` 与 `idle-session-eviction.ts`；`session-control-plane.ts` 保持 `<= 18396` 行 |
+| 触碰 `server.ts` / `session-control-plane.ts` 行数棘轮 | 零修改 `server.ts`；新逻辑独立落于 `daemon-housekeeping.ts` 与 `idle-session-eviction.ts`；`session-control-plane.ts` 保持 `<= 18383` 行 |
 | 与切片 1 PR #19834 产生合并冲突                        | 与 PR #19834 零文件重叠（可通过 `gh pr view 19834 --json files` 核验）                                                                   |
 
 ## 6. 验证计划与验收标准
@@ -124,11 +127,13 @@
    - 首轮延迟（60 秒 catch-up vs 10 分钟常规）、24 小时周期调度及定时器 `.unref()`。
    - 优雅停止 `stop()`：首轮触发前取消、pass 执行中通过 `AbortSignal` 立即中断且不提前写标记、以及幂等重复调用。
    - 多工作区按 `runtimeBaseDir` 去重（共享与独立目录）、排除在线会话、保留用户 `.jsonl` 主转录、非受信任工作区配置隔离、`cleanupPeriodDays` 保留期截断（默认 30 天及 `0` 钳位 1 小时）、与 `startNonInteractiveOpenAILogHousekeeping` 共享标记/锁免重复清扫，以及 `attachServeDaemonHousekeeping` 生命周期接入。
+   - 清扫根不可读（在 `file-history` 位置放一个普通文件，使 `readdir` 抛 `ENOTDIR`）时当日标记保持缺失以便重试，同时兄弟 debug 日志清扫仍完成并写入自己的标记。
 2. **能力 B 单元测试与 bridge 集成测试（`packages/acp-bridge/src/idle-session-eviction.test.ts`）：**
    - 纯 LRU 排序（`createdAt`、`sessionLastSeenAt`、`lastSubscriberLeftAt`、`lastTurnEndedAtMs`）及最小空闲宽限校验。
    - 基于真实 `createAcpSessionBridge` 验证 `spawnOrAttach`、`loadSession`/`resumeSession` 与 `branchSession`/`createSideTaskSession`（不驱逐源会话）的触顶驱逐。
    - 保护守卫：活跃 SSE 订阅、活跃/排队 prompt、goal/后台 turn、挂起权限/交互、子进程上报后台 hold（`confirmChildUnheld` 顺延下一候选或返回 503）以及全忙仍抛 `SessionLimitExceededError`。
    - 保留磁盘转录（被逐会话可重新加载）及高并发创建/同 ID 恢复合并/关闭竞态/总会话上限回滚压测，断言在线 + in-flight 计数始终不突破 `maxSessions`。
+   - 「先准入后破坏」见证：总量准入拒绝时 detached-retained 幸存会话保持存活且无关闭 RPC；存在无关的暂停分支预留时 `persistOnly` 分支不回收该 detached 幸存会话；无容量压力时空闲 TTL 回收器能回收挂起延迟恢复问题的会话，而容量驱逐仍拒绝动它；回收器跳过无法解析的 `createdAt`，并在心跳过期但 turn 刚结束时以 turn 为准；注册后暂停的 spawn 在触顶时不被重复计数（与 restore 尾部用例对称）；子进程拒绝关闭时使用 bridge 会采纳的 hold 类别，因此心跳新鲜窗内不会重复探测该会话。
 3. **回归与静态门禁：**
    - 运行既有 housekeeping（`cleanup.test.ts`、`scheduler.test.ts`、`non-interactive-scheduler.test.ts`）、serve（`fast-path.test.ts`、`process-env-guard.test.ts`、`run-qwen-serve.test.ts`）与 acp-bridge（`bridge.test.ts`、`execution-engines.test.ts`）套件。
    - 运行 `npm run build`、`npm run typecheck`、ESLint、Prettier 及 `node scripts/ts-file-size-ratchet.mjs`。

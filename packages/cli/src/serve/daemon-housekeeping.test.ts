@@ -373,7 +373,11 @@ describe('daemon-housekeeping', () => {
       cutoffDate: getCutoffDate(30),
       signal: preAborted.signal,
     });
-    expect(abortedSweep).toEqual({ removed: 0, errors: 0 });
+    expect(abortedSweep).toEqual({
+      removed: 0,
+      errors: 0,
+      completed: false,
+    });
     expect(fs.readdirSync(fhRoot)).toHaveLength(25);
 
     const staleDebug = path.join(fakeQwenDir, 'debug', `${UUID_STALE}.txt`);
@@ -1207,7 +1211,7 @@ describe('daemon-housekeeping', () => {
       capturedSignal = options.signal;
       sweepStarted.resolve();
       await finishSweep.promise;
-      return { removed: 0, errors: 0 };
+      return { removed: 0, errors: 0, completed: true };
     });
     const timerSpy = vi.spyOn(globalThis, 'setTimeout');
     const controller = startDaemonHousekeeping({
@@ -1263,6 +1267,39 @@ describe('daemon-housekeeping', () => {
     expect(fs.existsSync(oldHistory)).toBe(true);
     expect(fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER))).toBe(
       false,
+    );
+  });
+
+  it('keeps the daily marker for retry when a sweep root cannot be read, while sibling sweeps still complete', async () => {
+    // A regular file where the file-history root belongs makes readdir fail
+    // with ENOTDIR. The sweep never ran, so advancing the 24h marker would
+    // starve this class for a full day; the sibling debug-logs sweep must
+    // still complete and write its own marker.
+    fs.writeFileSync(path.join(fakeQwenDir, 'file-history'), 'not-a-dir');
+    const staleDebug = path.join(fakeQwenDir, 'debug', `${UUID_STALE}.txt`);
+    seedFileWithAge(staleDebug, 45 * MS_PER_DAY, 'debug');
+    const debugDir = path.join(fakeQwenDir, 'debug');
+
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () => [
+          {
+            workspaceCwd: wsA,
+            trusted: true,
+            sessionRuntimeBaseDir: fakeQwenDir,
+          },
+        ],
+        loadSettings: () => makeSettings({}),
+      },
+      new AbortController().signal,
+    );
+
+    expect(fs.existsSync(path.join(fakeQwenDir, FILE_HISTORY_MARKER))).toBe(
+      false,
+    );
+    expect(fs.existsSync(staleDebug)).toBe(false);
+    expect(fs.existsSync(getDebugLogsMarkerPath(fakeQwenDir, debugDir))).toBe(
+      true,
     );
   });
 
