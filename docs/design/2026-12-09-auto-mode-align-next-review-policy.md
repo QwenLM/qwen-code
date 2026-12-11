@@ -46,7 +46,7 @@ Apply Qwen Code Next's risk checks and routine non-shell fast path in Core and W
 
 The read-only check evaluates commands and redirections on the heredoc header line. The risk check inspects the body when a pipeline sends it to an interpreter. Path checks preserve decoded names with spaces or Unicode characters and include file operands of `git diff --no-index`.
 
-Reads of known application credential files under the default profile or `QWEN_HOME` require review. The risk checks resolve `$HOME` and `${HOME}` for recognized file operands. Pipelines feeding interpreters can carry program text outside the parsed command heads. The deterministic guards retain the existing text checks for those pipelines and opaque interpreter payloads.
+Reads of known application credential files under the default profile or `QWEN_HOME` require review. The risk checks resolve `$HOME` and `${HOME}` for recognized file operands, check both literal and resolved local paths, and send unresolved file expansions to review. Ordinary text arguments and search patterns are handled according to their argument roles.
 
 ### 2. Explicit Allow Provenance
 
@@ -56,7 +56,7 @@ Reads of known application credential files under the default profile or `QWEN_H
 
 - In `evaluateAutoMode`:
   1. Non-shell tools with `pmForcedAsk` use `ask_rule` fallback, and edit/write/notebook calls outside the workspace use `external_write` fallback. Allowlisted tools and edits to ordinary workspace files or notebooks can take `fast-path:non-shell`. Pending MCP, delegation, task changes, web requests, media processing, and other tools outside the allowlist continue through review.
-  2. Pending Shell calls (`run_shell_command`, `monitor`) run the deterministic destructive-command and amend guards on executable command heads. The guards ignore inert text in quotes, comments, and data heredocs. Explicit `ask` rules and a working directory outside the workspace use manual confirmation.
+  2. Pending Shell calls (`run_shell_command`, `monitor`) run the deterministic destructive-command and amend guards on executable command heads. The existing text guards also apply when the parser cannot establish that arguments and input are only data, including opaque interpreter input and unresolved launchers. Explicit `ask` rules and a working directory outside the workspace use manual confirmation.
   3. Otherwise check `skipClassifierReason` and invoke `classifyAction`.
 - Protected write paths (`isAutoModeProtectedWritePath`):
   - Keeps Next's `DANGEROUS_FILES` (`.gitconfig`, `.gitmodules`, `.bashrc`, `.bash_profile`, `.zshrc`, `.zprofile`, `.profile`, `.ripgreprc`, `.mcp.json`) plus `.npmrc`, and `DANGEROUS_DIRECTORIES` (`.git`, `.vscode`, `.idea`, `.husky`, `.qwen`).

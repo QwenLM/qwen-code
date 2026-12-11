@@ -456,6 +456,29 @@ describe('shouldRequireAutoModeReviewForAllow', () => {
   });
 
   it.each([
+    ['cat ./notes*.txt', true],
+    ['cat "$DOCUMENT"', true],
+    ['cat ./notes.txt', false],
+  ])(
+    'checks allowed read targets in AUTO mode: %s',
+    async (command, shouldReview) => {
+      const ctx = { toolName: ToolNames.SHELL, command, cwd: PROJECT };
+      const cfg = makeConfig([PROJECT]);
+      for (const explicitAllow of [false, true]) {
+        expect(
+          await shouldRequireAutoModeReviewForAllow(
+            noOptIn,
+            ctx,
+            ToolNames.SHELL,
+            cfg,
+            explicitAllow,
+          ),
+        ).toBe(shouldReview);
+      }
+    },
+  );
+
+  it.each([
     ['echo ok && npm test', true, true],
     ['echo ok && echo ready', true, false],
     ['cat ./notes.txt', false, true],

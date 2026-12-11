@@ -17,7 +17,11 @@ import {
   Storage,
 } from '../config/storage.js';
 import { ToolNames } from '../tools/tool-names.js';
-import { parseShellCommand } from '../utils/shellAstParser.js';
+import {
+  evaluateStatementSafety,
+  hasShellExpansion,
+  parseShellCommand,
+} from '../utils/shellAstParser.js';
 import { normalizeMonitorCommand } from '../utils/shell-utils.js';
 import {
   amendNeedsApproval,
@@ -64,7 +68,9 @@ export interface CollectedShellHeads {
   heads: ShellCommandHead[];
   nestedScripts: string[];
   scriptPayloads: string[];
+  legacyGuardInputs: string[];
   fileRedirects: ShellFileRedirect[];
+  hasUnresolvedRead: boolean;
   hasRemotePipeToInterpreter: boolean;
   parseFailed: boolean;
 }
@@ -370,6 +376,10 @@ const KUBECTL_GLOBAL_VALUE_FLAGS: ReadonlySet<string> = new Set([
 
 const MAX_NESTED_SHELL_DEPTH = 4;
 const MAX_WRAPPER_UNWRAP_STEPS = 16;
+const LITERAL_DATA_COMMANDS = new Set(['cat', 'echo', 'grep', 'printf']);
+// Shell operands cannot contain NUL. Use it only to identify file positions
+// in the lexical operation extractor, without expanding or opening anything.
+const UNRESOLVED_READ_OPERAND = '\0';
 
 export async function evaluateShellAutoReview(
   input: EvaluateShellAutoReviewInput,
@@ -385,6 +395,7 @@ export async function evaluateShellAutoReview(
     nestedScripts,
     scriptPayloads,
     fileRedirects,
+    hasUnresolvedRead,
     hasRemotePipeToInterpreter,
     parseFailed,
   } = collected;
@@ -400,6 +411,7 @@ export async function evaluateShellAutoReview(
     );
 
   if (
+    hasUnresolvedRead ||
     hasProtectedAccess(command) ||
     nestedScripts.some(hasProtectedAccess) ||
     fileRedirects.some(({ target, isOutput }) =>
@@ -501,7 +513,9 @@ export async function collectShellCommandHeads(
       heads: [],
       nestedScripts: [],
       scriptPayloads: [],
+      legacyGuardInputs: [],
       fileRedirects: [],
+      hasUnresolvedRead: false,
       hasRemotePipeToInterpreter: false,
       parseFailed: false,
     };
@@ -511,7 +525,9 @@ export async function collectShellCommandHeads(
       heads: [],
       nestedScripts: [],
       scriptPayloads: [],
+      legacyGuardInputs: [command],
       fileRedirects: [],
+      hasUnresolvedRead: false,
       hasRemotePipeToInterpreter: false,
       parseFailed: true,
     };
@@ -520,17 +536,20 @@ export async function collectShellCommandHeads(
   const heads: ShellCommandHead[] = [];
   const nestedScripts: string[] = [];
   const scriptPayloads: string[] = [];
+  const legacyGuardInputs: string[] = [];
   const fileRedirects: ShellFileRedirect[] = [];
-  let hasRemotePipeToInterpreter = false;
-  let parseFailed = false;
+  const state = {
+    legacyGuardInputs,
+    hasUnresolvedRead: false,
+    hasRemotePipeToInterpreter: false,
+    parseFailed: false,
+  };
 
   let tree: Parser.Tree | undefined;
   try {
     tree = await parseShellCommand(command);
-    if (tree.rootNode.hasError) {
-      parseFailed = true;
-    }
-    const state = { hasRemotePipeToInterpreter: false, parseFailed };
+    state.parseFailed = tree.rootNode.hasError;
+    if (state.parseFailed) state.legacyGuardInputs.push(command);
     walkAstForCommands(
       tree.rootNode,
       heads,
@@ -539,10 +558,9 @@ export async function collectShellCommandHeads(
       fileRedirects,
       state,
     );
-    hasRemotePipeToInterpreter = state.hasRemotePipeToInterpreter;
-    parseFailed = state.parseFailed;
   } catch {
-    parseFailed = true;
+    state.parseFailed = true;
+    state.legacyGuardInputs.push(command);
     for (const segment of splitCompoundCommand(command)) {
       const tokens = shellWords(segment);
       if (tokens.length > 0) {
@@ -559,9 +577,11 @@ export async function collectShellCommandHeads(
     heads.push(...nested.heads);
     allNestedScripts.push(...nested.nestedScripts);
     scriptPayloads.push(...nested.scriptPayloads);
+    state.legacyGuardInputs.push(...nested.legacyGuardInputs);
     fileRedirects.push(...nested.fileRedirects);
-    if (nested.hasRemotePipeToInterpreter) hasRemotePipeToInterpreter = true;
-    if (nested.parseFailed) parseFailed = true;
+    state.hasUnresolvedRead ||= nested.hasUnresolvedRead;
+    state.hasRemotePipeToInterpreter ||= nested.hasRemotePipeToInterpreter;
+    state.parseFailed ||= nested.parseFailed;
   }
 
   return {
@@ -569,26 +589,35 @@ export async function collectShellCommandHeads(
     nestedScripts: allNestedScripts,
     scriptPayloads,
     fileRedirects,
-    hasRemotePipeToInterpreter,
-    parseFailed,
+    ...state,
   };
 }
 
 function collectInterpreterRedirects(
   containerNode: SyntaxNode,
-  heads: readonly ShellCommandHead[],
+  names: ReadonlySet<string>,
   nestedScripts: string[],
   scriptPayloads: string[],
+  legacyGuardInputs: string[],
 ): void {
-  const runsShellInterpreter = heads.some((head) =>
-    SHELL_INTERPRETERS.has(normalizeExecutableName(head.name)),
-  );
-  const runsScriptInterpreter = heads.some((head) =>
-    SCRIPT_INTERPRETERS.has(normalizeExecutableName(head.name)),
-  );
-  if (!runsShellInterpreter && !runsScriptInterpreter) return;
-  const targetList = runsShellInterpreter ? nestedScripts : scriptPayloads;
-  for (const child of containerNode.namedChildren) {
+  const executables = [...names];
+  const targetList = executables.some((name) => SHELL_INTERPRETERS.has(name))
+    ? nestedScripts
+    : executables.some((name) => SCRIPT_INTERPRETERS.has(name))
+      ? scriptPayloads
+      : legacyGuardInputs;
+  if (
+    targetList === legacyGuardInputs &&
+    executables.length > 0 &&
+    executables.every((name) => LITERAL_DATA_COMMANDS.has(name))
+  ) {
+    return;
+  }
+  const redirects =
+    containerNode.type === 'heredoc_redirect'
+      ? [containerNode]
+      : containerNode.namedChildren;
+  for (const child of redirects) {
     if (child.type === 'heredoc_redirect') {
       const heredocBody = child.namedChildren.find(
         (c) => c.type === 'heredoc_body',
@@ -604,6 +633,13 @@ function collectInterpreterRedirects(
       }
     }
   }
+}
+
+function hasInlineInputRedirect(node: SyntaxNode): boolean {
+  return node.namedChildren.some(
+    (child) =>
+      child.type === 'heredoc_redirect' || child.type === 'herestring_redirect',
+  );
 }
 
 function collectStageExecutableNames(node: SyntaxNode, names: Set<string>) {
@@ -628,13 +664,31 @@ function walkAstForCommands(
   nestedScripts: string[],
   scriptPayloads: string[],
   fileRedirects: ShellFileRedirect[],
-  state: { hasRemotePipeToInterpreter: boolean; parseFailed: boolean },
+  state: Pick<
+    CollectedShellHeads,
+    | 'legacyGuardInputs'
+    | 'hasUnresolvedRead'
+    | 'hasRemotePipeToInterpreter'
+    | 'parseFailed'
+  >,
 ): void {
   if (node.type === 'pipeline') {
     let sawRemoteFetcher = false;
-    for (const [index, stage] of node.namedChildren.entries()) {
+    let hasOpaqueInput = false;
+    const stages = node.namedChildren.filter(
+      (stage) => stage.type !== 'comment',
+    );
+    for (const [index, stage] of stages.entries()) {
       const stageNames = new Set<string>();
       collectStageExecutableNames(stage, stageNames);
+      if (
+        index > 0 &&
+        evaluateStatementSafety(stage) !== 'read-only' &&
+        (stageNames.size === 0 ||
+          [...stageNames].some((name) => !LITERAL_DATA_COMMANDS.has(name)))
+      ) {
+        hasOpaqueInput = true;
+      }
       if (
         index > 0 &&
         [...stageNames].some(
@@ -650,6 +704,9 @@ function walkAstForCommands(
         sawRemoteFetcher = true;
       }
     }
+    if (hasOpaqueInput) {
+      state.legacyGuardInputs.push(...stages.map((stage) => stage.text));
+    }
   }
 
   if (node.type === 'file_redirect') {
@@ -661,6 +718,9 @@ function walkAstForCommands(
       const decoded = dest ? decodeNodeToken(dest).trim() : '';
       if (decoded) {
         fileRedirects.push({ target: decoded, isOutput });
+        if (!isOutput && dest && hasUnresolvedPathExpansion(dest, decoded)) {
+          state.hasUnresolvedRead = true;
+        }
       }
     }
   }
@@ -671,51 +731,87 @@ function walkAstForCommands(
     const pipeline = node.namedChildren.find(
       (child) => child.type === 'pipeline' && child.id !== right?.id,
     );
-    const payload = node.namedChildren.find(
-      (child) => child.type === 'heredoc_body',
-    )?.text;
-    if (pipeline && payload?.trim()) {
+    if (pipeline && evaluateStatementSafety(pipeline) !== 'read-only') {
       const names = new Set<string>();
       collectStageExecutableNames(pipeline, names);
-      if ([...names].some((name) => SHELL_INTERPRETERS.has(name))) {
-        nestedScripts.push(payload);
-      } else if ([...names].some((name) => SCRIPT_INTERPRETERS.has(name))) {
-        scriptPayloads.push(payload);
-      }
+      collectInterpreterRedirects(
+        node,
+        names,
+        nestedScripts,
+        scriptPayloads,
+        state.legacyGuardInputs,
+      );
     }
   }
 
   if (node.type === 'redirected_statement') {
     const body = node.childForFieldName('body');
-    if (body?.type === 'command') {
-      const bodyHeads: ShellCommandHead[] = [];
-      const tokens = extractCommandTokens(body);
-      if (tokens.length > 0) {
-        unwrapTokens(tokens, bodyHeads, []);
-      }
+    if (
+      body &&
+      hasInlineInputRedirect(node) &&
+      evaluateStatementSafety(body) !== 'read-only'
+    ) {
+      const names = new Set<string>();
+      collectStageExecutableNames(body, names);
       collectInterpreterRedirects(
         node,
-        bodyHeads,
+        names,
         nestedScripts,
         scriptPayloads,
+        state.legacyGuardInputs,
       );
     }
   }
 
   if (node.type === 'command') {
-    const tokens = extractCommandTokens(node);
+    const readProbeArgs: string[] = [];
+    const tokens = extractCommandTokens(node, readProbeArgs);
     if (tokens.length > 0) {
+      if (
+        !state.hasUnresolvedRead &&
+        readProbeArgs.includes(UNRESOLVED_READ_OPERAND)
+      ) {
+        const operations = extractShellArgumentOperations(
+          normalizeExecutableName(tokens[0]!),
+          readProbeArgs,
+          '/',
+        );
+        state.hasUnresolvedRead =
+          operations.every(isReadOperation) &&
+          operations.some((op) =>
+            op.filePath?.endsWith(UNRESOLVED_READ_OPERAND),
+          );
+      }
       const commandHeads: ShellCommandHead[] = [];
-      if (!unwrapTokens(tokens, commandHeads, nestedScripts)) {
-        state.parseFailed = true;
+      const resolved = unwrapTokens(tokens, commandHeads, nestedScripts);
+      state.parseFailed ||= !resolved;
+      // Preserve the text floor for this command alone. Text passed to an
+      // unrelated data command in the same compound remains data.
+      if (
+        !resolved ||
+        commandHeads.some(
+          (head) =>
+            !isLiteralDataHead(head) ||
+            (head.name === 'git' && node.text.includes('\\\n')),
+        )
+      ) {
+        state.legacyGuardInputs.push(node.text);
       }
       out.push(...commandHeads);
-      collectInterpreterRedirects(
-        node,
-        commandHeads,
-        nestedScripts,
-        scriptPayloads,
-      );
+      if (
+        hasInlineInputRedirect(node) &&
+        evaluateStatementSafety(node) !== 'read-only'
+      ) {
+        collectInterpreterRedirects(
+          node,
+          new Set(
+            commandHeads.map((head) => normalizeExecutableName(head.name)),
+          ),
+          nestedScripts,
+          scriptPayloads,
+          state.legacyGuardInputs,
+        );
+      }
     }
   }
 
@@ -731,7 +827,10 @@ function walkAstForCommands(
   }
 }
 
-function extractCommandTokens(commandNode: SyntaxNode): string[] {
+function extractCommandTokens(
+  commandNode: SyntaxNode,
+  readProbeArgs?: string[],
+): string[] {
   const tokens: string[] = [];
   for (const child of commandNode.namedChildren) {
     if (
@@ -749,7 +848,13 @@ function extractCommandTokens(commandNode: SyntaxNode): string[] {
       if (decoded) tokens.push(decoded);
       continue;
     }
-    tokens.push(decodeNodeToken(child));
+    const decoded = decodeNodeToken(child);
+    tokens.push(decoded);
+    readProbeArgs?.push(
+      !decoded.startsWith('-') && hasUnresolvedPathExpansion(child, decoded)
+        ? UNRESOLVED_READ_OPERAND
+        : expandHomePrefix(decoded),
+    );
   }
   return tokens;
 }
@@ -1103,9 +1208,16 @@ function buildCommandShape(head: ShellCommandHead): string {
   ].join(' ');
 }
 
+function isLiteralDataHead({ name, args }: ShellCommandHead): boolean {
+  return (
+    (LITERAL_DATA_COMMANDS.has(name) &&
+      !(name === 'printf' && args[0]?.startsWith('-v'))) ||
+    (name === 'git' && args[0] === 'commit')
+  );
+}
+
 export function checkExecutableDestructiveCommand(
   collected: CollectedShellHeads,
-  rawCommand: string,
   userPrompt: string,
 ): DestructiveCommandResult | null {
   for (const rawHead of collected.heads) {
@@ -1121,20 +1233,21 @@ export function checkExecutableDestructiveCommand(
     const result = isDestructiveCommand(buildCommandShape(head), userPrompt);
     if (result?.blocked) return result;
   }
-  for (const payload of collected.scriptPayloads) {
-    const result = isDestructiveCommand(payload, userPrompt);
+  for (const source of [
+    ...collected.scriptPayloads,
+    ...collected.legacyGuardInputs,
+  ]) {
+    const result =
+      isDestructiveCommand(source, userPrompt) ??
+      (source.includes('\\\n')
+        ? isDestructiveCommand(shellWords(source).join(' '), userPrompt)
+        : null);
     if (result?.blocked) return result;
-  }
-  if (collected.parseFailed) {
-    return isDestructiveCommand(rawCommand, userPrompt);
   }
   return null;
 }
 
-export function hasExecutableGitAmend(
-  collected: CollectedShellHeads,
-  rawCommand: string,
-): boolean {
+export function hasExecutableGitAmend(collected: CollectedShellHeads): boolean {
   for (const rawHead of collected.heads) {
     const head = normalizeHead(rawHead);
     if (head.name !== 'git' || head.args[0] !== 'commit') continue;
@@ -1147,7 +1260,7 @@ export function hasExecutableGitAmend(
   }
   return (
     collected.scriptPayloads.some(amendNeedsApproval) ||
-    (collected.parseFailed && amendNeedsApproval(rawCommand))
+    collected.legacyGuardInputs.some(amendNeedsApproval)
   );
 }
 
@@ -1196,6 +1309,17 @@ function expandHomePrefix(candidate: string): string {
     return path.join(home, candidate.slice('${HOME}/'.length));
   }
   return candidate;
+}
+
+function hasUnresolvedPathExpansion(
+  node: SyntaxNode,
+  operand: string,
+): boolean {
+  return (
+    (node.type === 'word' && /^~[^/]/.test(node.text)) ||
+    (hasShellExpansion(node) &&
+      !/^\$(?:HOME|\{HOME\})(?:\/[^$`*?[\]{}]*)?$/.test(operand))
+  );
 }
 
 const QWEN_CREDENTIAL_FILES: ReadonlySet<string> = new Set([
@@ -1294,12 +1418,24 @@ function containsProtectedPathFragment(
   return false;
 }
 
-function isSensitiveReadOperation(op: ShellOperation): boolean {
+function isReadOperation(op: ShellOperation): boolean {
   return (
-    (op.virtualTool === ToolNames.READ_FILE ||
-      op.virtualTool === ToolNames.LS ||
-      op.virtualTool === ToolNames.GREP) &&
-    Boolean(op.filePath && isSensitiveCredentialPath(op.filePath))
+    op.virtualTool === ToolNames.READ_FILE ||
+    op.virtualTool === ToolNames.LS ||
+    op.virtualTool === ToolNames.GREP
+  );
+}
+
+function isSensitiveReadOperation(op: ShellOperation): boolean {
+  if (!isReadOperation(op) || !op.filePath) return false;
+  if (op.cwdUnknown && op.pathMayDependOnCwd) return true;
+  if (isSensitiveCredentialPath(op.filePath)) return true;
+  if (/^[\\/]{2}/.test(op.filePath)) return true;
+  return (
+    path.isAbsolute(op.filePath) &&
+    getCanonicalPathAliases(op.filePath)
+      .slice(1)
+      .some(isSensitiveCredentialPath)
   );
 }
 

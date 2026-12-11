@@ -46,7 +46,7 @@ Web Shell（经由 `qwen serve` daemon 以及 `packages/core` / `packages/cli` �
 
 只读检查会评估 heredoc 首行的命令和重定向。当管道将 heredoc 正文送入解释器时，风险检查会检查正文。路径检查保留含空格或 Unicode 字符的已解码路径，并覆盖 `git diff --no-index` 的文件参数。
 
-读取默认配置目录或 `QWEN_HOME` 中的已知应用凭据文件时需要送审。风险检查会解析已识别文件参数中的 `$HOME` 和 `${HOME}`。送入解释器的管道可能包含命令头解析无法获得的程序文本。确定性守卫对这类管道和无法进一步解析的解释器输入沿用现有的文本检查。
+读取默认配置目录或 `QWEN_HOME` 中的已知应用凭据文件时需要送审。风险检查会解析已识别文件参数中的 `$HOME` 和 `${HOME}`，检查字面路径和解析后的本地路径，并将无法确定展开结果的文件参数送审。普通文本参数和搜索模式按各自的参数用途处理。
 
 ### 2. 显式 Allow 来源区分
 
@@ -56,7 +56,7 @@ Web Shell（经由 `qwen serve` daemon 以及 `packages/core` / `packages/cli` �
 
 - `evaluateAutoMode` 判定顺序：
   1. 非 Shell 工具命中 `pmForcedAsk` 时使用 `ask_rule` 回退，工作区外编辑、写入及 Notebook 调用使用 `external_write` 回退。白名单中的工具和工作区内普通文件或 Notebook 的编辑可走 `fast-path:non-shell`。待审批的 MCP、委派、任务修改、网络请求、媒体处理及其他白名单之外的工具继续送审。
-  2. 待审批的 Shell 调用（`run_shell_command`、`monitor`）先按可执行命令头检查破坏性命令和 amend。守卫会忽略引号、注释和纯数据 heredoc 中的惰性文本。显式 `ask` 规则和工作区外工作目录进入人工确认。
+  2. 待审批的 Shell 调用（`run_shell_command`、`monitor`）先按可执行命令头检查破坏性命令和 amend。解析器无法确认参数和输入是纯数据时，仍执行原有文本守卫，包括无法解析的解释器输入和启动器。显式 `ask` 规则和工作区外工作目录进入人工确认。
   3. 其余需要送审的调用检查 `skipClassifierReason` 后调用 `classifyAction`。
 - 受保护写入路径（`isAutoModeProtectedWritePath`）：
   - 保留 Next 的 `DANGEROUS_FILES`（`.gitconfig`、`.gitmodules`、`.bashrc`、`.bash_profile`、`.zshrc`、`.zprofile`、`.profile`、`.ripgreprc`、`.mcp.json`）加 `.npmrc`，以及 `DANGEROUS_DIRECTORIES`（`.git`、`.vscode`、`.idea`、`.husky`、`.qwen`）。

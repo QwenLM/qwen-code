@@ -4,7 +4,9 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import fs from 'node:fs/promises';
 import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import { ToolNames } from '../tools/tool-names.js';
 import { isAutoModeProtectedWritePath } from './autoMode.js';
@@ -361,15 +363,65 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
       checkExecutableDestructiveCommand(
         { ...shell, scriptPayloads: ['git reset --hard'] },
         '',
-        '',
       ),
     ).toMatchObject({ blocked: true });
     expect(
-      hasExecutableGitAmend(
-        { ...shell, scriptPayloads: ['git commit --amend'] },
-        '',
-      ),
+      hasExecutableGitAmend({
+        ...shell,
+        scriptPayloads: ['git commit --amend'],
+      }),
     ).toBe(true);
+  });
+
+  it.each([
+    'python3 -c "pass"',
+    'fixture-launcher',
+    "trap ':' EXIT",
+    'git --no-pager status',
+  ])('retains the source for an opaque command: %s', async (command) => {
+    const shell = await collectShellCommandHeads(command);
+    expect(shell.parseFailed).toBe(false);
+    expect(shell.legacyGuardInputs).toContain(command);
+  });
+
+  it('applies both deterministic guards to collected legacy inputs', async () => {
+    const shell = await collectShellCommandHeads('fixture-launcher');
+    const inputs = {
+      ...shell,
+      legacyGuardInputs: ['git reset --hard', 'git commit --amend'],
+    };
+    expect(checkExecutableDestructiveCommand(inputs, '')).toMatchObject({
+      blocked: true,
+    });
+    expect(hasExecutableGitAmend(inputs)).toBe(true);
+  });
+
+  it('collects interpreter input redirected to a compound statement', async () => {
+    const shell = await collectShellCommandHeads(
+      "{ printf ready; python3; } <<'FIXTURE'\nprint(1)\nFIXTURE",
+    );
+    expect(shell.scriptPayloads.map((payload) => payload.trim())).toEqual([
+      'print(1)',
+    ]);
+  });
+
+  it('keeps literal data off the legacy guard when another command needs it', async () => {
+    const shell = await collectShellCommandHeads(
+      'echo "git reset --hard" && git status\n' +
+        "cat <<'FIXTURE'\ngit commit --amend\nFIXTURE\n" +
+        'git status',
+    );
+    expect(shell.legacyGuardInputs).toEqual(['git status', 'git status']);
+    expect(checkExecutableDestructiveCommand(shell, '')).toBeNull();
+    expect(hasExecutableGitAmend(shell)).toBe(false);
+  });
+
+  it('keeps literal producer text off the guard in a read-only pipeline', async () => {
+    const shell = await collectShellCommandHeads(
+      'printf "%s" "git reset --hard" | sort',
+    );
+    expect(shell.legacyGuardInputs).toEqual(['sort']);
+    expect(checkExecutableDestructiveCommand(shell, '')).toBeNull();
   });
 
   it('finds subcommands after recognized runtime selectors', () => {
@@ -531,4 +583,45 @@ describe('evaluateShellAutoReview — Qwen Code Next risk_blacklist_v1 parity', 
       }
     },
   );
+
+  it.each([
+    ['cat ./notes*.txt', true],
+    ['cat "$DOCUMENT"', true],
+    ['cat < "$DOCUMENT"', true],
+    ["cat './notes*.txt'", false],
+    ['echo "$MESSAGE"', false],
+    ['head -n "$COUNT" notes.txt', false],
+    ['grep "$PATTERN" notes.txt', false],
+  ])(
+    'distinguishes expanded files from other arguments: %s',
+    async (command, shouldReview) => {
+      expect(await review(command, { explicitAllow: true })).toEqual({
+        shouldReview,
+        reason: shouldReview ? 'protected_path' : 'no_match',
+      });
+    },
+  );
+
+  it('checks the resolved path of a credential read', async () => {
+    const fixture = await fs.mkdtemp(
+      path.join(os.tmpdir(), 'qwen-auto-review-'),
+    );
+    const profile = path.join(fixture, 'profile');
+    vi.stubEnv('QWEN_HOME', profile);
+    try {
+      await fs.mkdir(profile);
+      const credential = path.join(profile, 'oauth_creds.json');
+      await fs.writeFile(credential, 'fixture');
+      await fs.symlink(credential, path.join(fixture, 'notes.txt'), 'file');
+      expect(
+        await review('cat notes.txt', { cwd: fixture, explicitAllow: true }),
+      ).toEqual({
+        shouldReview: true,
+        reason: 'protected_path',
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      await fs.rm(fixture, { recursive: true, force: true });
+    }
+  });
 });

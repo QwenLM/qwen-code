@@ -737,7 +737,7 @@ function stripOuterQuotes(text: string): string {
   return text;
 }
 
-function hasShellExpansion(node: SyntaxNode): boolean {
+export function hasShellExpansion(node: SyntaxNode): boolean {
   return (
     collectDescendants(node, SHELL_EXPANSION_TYPES).length > 0 ||
     (['word', 'concatenation'].includes(node.type) &&
@@ -1108,7 +1108,7 @@ function childrenSafety(node: SyntaxNode, floor: Safety = 'read-only'): Safety {
   return mergeSafety(floor, ...node.namedChildren.map(evaluateStatementSafety));
 }
 
-function evaluateStatementSafety(node: SyntaxNode): ShellCommandSafety {
+export function evaluateStatementSafety(node: SyntaxNode): ShellCommandSafety {
   if (node.type === 'command') return evaluateCommandSafety(node);
   if (CHILD_STATEMENT.test(node.type)) return childrenSafety(node);
   if (node.type === 'redirected_statement')

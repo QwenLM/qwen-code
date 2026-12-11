@@ -851,7 +851,6 @@ export async function evaluateAutoMode(
     const userPrompt = extractLastUserPrompt(input.messages) ?? '';
     const destructiveResult = checkExecutableDestructiveCommand(
       collected,
-      command,
       userPrompt,
     );
     if (destructiveResult?.blocked) {
@@ -860,7 +859,7 @@ export async function evaluateAutoMode(
         reason: destructiveResult.reason,
       };
     }
-    if (hasExecutableGitAmend(collected, command)) {
+    if (hasExecutableGitAmend(collected)) {
       return {
         via: 'fallback',
         reason: 'safety_check',
