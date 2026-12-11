@@ -40853,19 +40853,31 @@ describe('sessionLanguage multi-session propagation', () => {
         return mergedSettings;
       },
       reloadScopeFromDisk: vi.fn(() => {
-        mergedSettings = { modelProviders: providerConfig };
+        mergedSettings = { ...mergedSettings, modelProviders: providerConfig };
       }),
       getSystemHooks: vi.fn().mockReturnValue(undefined),
       getUserHooks: vi.fn().mockReturnValue({}),
       getProjectHooks: vi.fn().mockReturnValue({}),
     } as unknown as LoadedSettings;
+    let hooksDisabled = false;
+    const setDisableAllHooks = vi.fn(async (value: boolean) => {
+      hooksDisabled = value;
+    });
     const cfg = makeConfig({
       getSessionId: vi.fn().mockReturnValue('s-reload'),
       getAuthType: vi.fn().mockReturnValue('openai'),
+      getDisableAllHooks: vi.fn(() => hooksDisabled),
+      setDisableAllHooks,
+      setProjectHooksApproval: vi.fn(),
       // The reload re-derivation applies the Session Workflow gate to live
       // sessions unconditionally; report the (unchanged) effective gate so
       // the per-session no-op check skips this session.
       isSessionWorkflowEnabled: vi.fn().mockReturnValue(false),
+      setApprovalMode: vi.fn(),
+      applyGeneratedUiSetting: vi.fn().mockResolvedValue({
+        changed: false,
+        restartRequired: false,
+      }),
     });
     const reloadReasoningSelection = vi.fn();
     const getSessionReasoningSelection = vi.fn().mockReturnValue('default');
@@ -40909,7 +40921,6 @@ describe('sessionLanguage multi-session propagation', () => {
     await agent.newSession({ cwd: '/reload', mcpServers: [] });
     mergedSettings = {
       modelProviders: providerConfig,
-      providerProtocol: { idealab: 'openai' },
     };
     vi.mocked(cfg.refreshAuth).mockClear();
     vi.mocked(cfg.reloadModelProvidersConfig).mockClear();
@@ -40923,13 +40934,6 @@ describe('sessionLanguage multi-session propagation', () => {
     expect(getSessionReasoningSelection).toHaveBeenCalledOnce();
     expect(reloadReasoningSelection).toHaveBeenCalledOnce();
 
-    let hooksDisabled = false;
-    cfg.getDisableAllHooks = vi.fn(() => hooksDisabled);
-    const setDisableAllHooks = vi.fn(async (value: boolean) => {
-      hooksDisabled = value;
-    });
-    cfg.setDisableAllHooks = setDisableAllHooks;
-    cfg.setProjectHooksApproval = vi.fn();
     mergedSettings = { disableAllHooks: true };
     await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {});
     expect(setDisableAllHooks).toHaveBeenCalledWith(true);

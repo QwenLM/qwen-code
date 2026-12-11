@@ -281,7 +281,9 @@ export async function applyHooksReload(
     subject,
     getProjectHooksApprovalState(subject),
   );
-  await config.setDisableAllHooks(settings.merged.disableAllHooks ?? false);
+  // Partial Config doubles in older test harnesses implement only a subset
+  // of these methods; live Config instances always take the full path.
+  await config.setDisableAllHooks?.(settings.merged.disableAllHooks ?? false);
 }
 
 /**
