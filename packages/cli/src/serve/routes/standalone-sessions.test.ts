@@ -50,6 +50,10 @@ function createHarness({
     list: vi.fn(async (_options: ListStandaloneSessionsOptions = {}) => ({
       sessions: [],
     })),
+    listConditional: vi.fn(async () => ({
+      etag: 'W/"standalone-list"',
+      result: { sessions: [] },
+    })),
     get: vi.fn(async () => ({
       sessionId,
       workspaceCwd: '/conversations',
@@ -342,18 +346,19 @@ describe('standalone session routes', () => {
     );
 
     expect(response.status).toBe(200);
-    expect(service.list).toHaveBeenCalledWith(
+    expect(service.listConditional).toHaveBeenCalledWith(
       expect.objectContaining({
         cursor: 'next',
         size: 25,
         archiveState: 'archived',
         signal: expect.any(AbortSignal),
       }),
+      undefined,
     );
 
     const invalid = await request(app).get('/standalone/sessions?cwd=/tmp');
     expect(invalid.status).toBe(400);
-    expect(service.list).toHaveBeenCalledOnce();
+    expect(service.listConditional).toHaveBeenCalledOnce();
   });
 
   it('returns invalid_cursor for an invalid standalone list cursor', async () => {
@@ -361,7 +366,7 @@ describe('standalone session routes', () => {
     // The standalone list passes `conversationKind: 'standalone-top-level'`,
     // so its cursor parser reports the metadata kind (see
     // listWorkspaceSessionsByMetadataForResponse).
-    service.list.mockRejectedValueOnce(
+    service.listConditional.mockRejectedValueOnce(
       new InvalidCursorError('invalid', 'metadata'),
     );
 
@@ -394,8 +399,23 @@ describe('standalone session routes', () => {
     expect(revalidated.status).toBe(304);
     expect(revalidated.text).toBe('');
     expect(revalidated.headers['cache-control']).toBe('private, no-cache');
-    // Revalidation recomputes the listing; it is not a cached replay.
-    expect(service.list).toHaveBeenCalledTimes(2);
+    expect(service.listConditional).toHaveBeenCalledTimes(2);
+
+    service.listConditional.mockResolvedValueOnce({
+      etag: 'W/"standalone-list"',
+    } as never);
+    service.list.mockClear();
+    const fast = await request(app)
+      .get('/standalone/sessions')
+      .set('If-None-Match', 'W/"standalone-list"')
+      .expect(304);
+    expect(fast.text).toBe('');
+    expect(fast.headers['cache-control']).toBe('private, no-cache');
+    expect(service.listConditional).toHaveBeenLastCalledWith(
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+      'W/"standalone-list"',
+    );
+    expect(service.list).not.toHaveBeenCalled();
   });
 
   // The case above mounts a bare app, so it pins the identity path only.
@@ -414,7 +434,10 @@ describe('standalone session routes', () => {
       approvalMode: 'default',
       state: 'idle',
     }));
-    service.list.mockResolvedValue({ sessions } as never);
+    service.listConditional.mockResolvedValue({
+      etag: 'W/"standalone-list"',
+      result: { sessions },
+    } as never);
 
     const app = express();
     app.use(express.json());
@@ -445,7 +468,7 @@ describe('standalone session routes', () => {
   it('aborts a standalone catalog scan when the request disconnects', async () => {
     const { app, service } = createHarness();
     let listSignal: AbortSignal | undefined;
-    service.list.mockImplementationOnce(
+    service.listConditional.mockImplementationOnce(
       async (options: ListStandaloneSessionsOptions = {}) => {
         listSignal = options.signal;
         await new Promise<void>((resolve) =>
@@ -453,7 +476,7 @@ describe('standalone session routes', () => {
             once: true,
           }),
         );
-        return { sessions: [] };
+        return { etag: 'W/"standalone-list"', result: { sessions: [] } };
       },
     );
     const server = app.listen(0);
@@ -467,7 +490,9 @@ describe('standalone session routes', () => {
     });
     operation.on('error', () => undefined);
     operation.end();
-    await vi.waitFor(() => expect(service.list).toHaveBeenCalledOnce());
+    await vi.waitFor(() =>
+      expect(service.listConditional).toHaveBeenCalledOnce(),
+    );
 
     operation.destroy();
 

@@ -1,0 +1,571 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import type {
+  AcpSessionBridge,
+  BridgeSessionSummary,
+} from '@qwen-code/acp-bridge/bridgeTypes';
+import {
+  SessionIdCaseConflictError,
+  SessionService,
+} from '@qwen-code/qwen-code-core';
+import { promises as fs } from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { SessionArchiveCoordinator } from '../server/session-archive.js';
+import { computeSessionListBodyEtag } from '../server/session-list-etag.js';
+import type { PersistedSessionListFreshVersion } from '../server/persisted-session-list-cache.js';
+import type { WorkspaceRuntime } from '../workspace-registry.js';
+import {
+  StandaloneSessionService,
+  type StandaloneSessionServiceOptions,
+} from './standalone-session-service.js';
+
+const { listPage, versions, freshVersions, clearEpoch } = vi.hoisted(() => ({
+  listPage: vi.fn(),
+  versions: vi.fn<
+    (...args: unknown[]) => PersistedSessionListFreshVersion | undefined
+  >(() => undefined),
+  freshVersions: vi.fn<
+    (
+      ...args: unknown[]
+    ) => Promise<PersistedSessionListFreshVersion | undefined>
+  >(async () => undefined),
+  clearEpoch: vi.fn(() => 0),
+}));
+
+vi.mock('../server/session-list.js', () => ({
+  listWorkspaceSessionsForResponse: listPage,
+  getPersistedSessionListCacheVersions: versions,
+  getSessionListCacheClearEpoch: clearEpoch,
+  peekFreshPersistedSessionListVersions: freshVersions,
+}));
+
+const sessionId = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
+const workspaceCwd = '/conversations';
+
+function summary(id = sessionId, isArchived = false): BridgeSessionSummary {
+  return {
+    sessionId: id,
+    workspaceCwd,
+    createdAt: '2026-08-24T00:00:00.000Z',
+    sourceType: 'standalone',
+    clientCount: 0,
+    hasActivePrompt: false,
+    isArchived,
+  };
+}
+
+function createHarness(pageItems = [summary()]) {
+  let page = pageItems;
+  let live: readonly BridgeSessionSummary[] = [];
+  let journalIds: string[] = [];
+  let revision = { active: 1, archived: 2 };
+  const bridge = {
+    listWorkspaceSessions: vi.fn(() => live),
+    markSessionCatalogChanged: vi.fn(),
+  } as unknown as AcpSessionBridge;
+  const runtime = {
+    workspaceCwd,
+    sessionRuntimeBaseDir: '/standalone-list-perf-runtime',
+    primary: false,
+    trusted: true,
+    bridge,
+    env: {
+      mode: 'parent-process',
+      overlayKeys: [],
+      effectiveEnv: process.env,
+    },
+  } as unknown as WorkspaceRuntime;
+  const readVersions = (scope: unknown): PersistedSessionListFreshVersion => {
+    const archiveState = (scope as { archiveState: 'active' | 'archived' })
+      .archiveState;
+    return {
+      contentVersion: revision[archiveState],
+      sidecarVersion: 1,
+      hasHealthyWatcher: true,
+      recordedAt: Date.now(),
+    };
+  };
+  listPage.mockImplementation(
+    async (
+      _bridge: unknown,
+      _cwd: unknown,
+      options: { archiveState?: 'active' | 'archived' },
+      observers: {
+        onLiveSessionsObserved?: (
+          sessions: readonly BridgeSessionSummary[],
+        ) => void;
+        onCatalogVersionsObserved: (value: {
+          contentVersion: number;
+          sidecarVersion: number;
+        }) => void;
+      },
+    ) => {
+      if (options.archiveState !== 'archived') {
+        observers.onLiveSessionsObserved?.(
+          bridge.listWorkspaceSessions(workspaceCwd),
+        );
+      }
+      observers.onCatalogVersionsObserved({
+        contentVersion: revision[options.archiveState ?? 'active'],
+        sidecarVersion: 1,
+      });
+      return { sessions: page };
+    },
+  );
+  versions.mockImplementation(readVersions);
+  freshVersions.mockImplementation(async (scope) => readVersions(scope));
+  const deletionJournal = {
+    listSessionIds: vi.fn(async () => journalIds),
+    hasRecord: vi.fn(async (id: string) => journalIds.includes(id)),
+  };
+  const options: StandaloneSessionServiceOptions = {
+    ensureRuntime: vi.fn(async () => runtime),
+    assertRuntimeCurrent: vi.fn(),
+    quarantineRuntime: vi.fn(),
+    runRuntimeActivity: async (_runtime, operation) => operation(),
+    workspace: {
+      assertExactRoot: vi.fn(async () => ({
+        configuredRoot: workspaceCwd,
+        canonicalRoot: workspaceCwd,
+        device: 1,
+        inode: 1,
+        inodeVerifiable: true,
+      })),
+    } as unknown as StandaloneSessionServiceOptions['workspace'],
+    deletionJournal:
+      deletionJournal as unknown as StandaloneSessionServiceOptions['deletionJournal'],
+    lifecycle: new SessionArchiveCoordinator(),
+    requestedSessionIdAdmission:
+      {} as unknown as StandaloneSessionServiceOptions['requestedSessionIdAdmission'],
+    hasForeignSessionOwner: vi.fn(async () => false),
+    invalidateSessionListCache: vi.fn(),
+  };
+  return {
+    service: new StandaloneSessionService(options),
+    bridge,
+    revision,
+    deletionJournal,
+    setPage: (items: BridgeSessionSummary[]) => {
+      page = items;
+    },
+    setLive: (items: readonly BridgeSessionSummary[]) => {
+      live = items;
+    },
+    setJournal: (items: string[]) => {
+      journalIds = items;
+    },
+    setRevision: (active: number, archived: number) => {
+      revision = { active, archived };
+    },
+  };
+}
+
+function mockDurableCandidates(): void {
+  vi.spyOn(
+    SessionService.prototype,
+    'findSessionIdIgnoringCase',
+  ).mockImplementation(async (candidate) => candidate);
+  vi.spyOn(SessionService.prototype, 'getSessionLocation').mockResolvedValue(
+    'active',
+  );
+  vi.spyOn(
+    SessionService.prototype,
+    'readCreationMetadataIfReadable',
+  ).mockResolvedValue({ sourceType: 'standalone' });
+}
+
+async function exists(filePath: string): Promise<boolean> {
+  try {
+    await fs.lstat(filePath);
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+    throw error;
+  }
+}
+
+async function createFileFixture() {
+  const directory = await fs.mkdtemp(
+    path.join(os.tmpdir(), 'standalone-list-perf-'),
+  );
+  const activeDirectory = path.join(directory, 'chats');
+  const archivedDirectory = path.join(activeDirectory, 'archive');
+  await fs.mkdir(archivedDirectory, { recursive: true });
+  const activeFile = path.join(activeDirectory, `${sessionId}.jsonl`);
+  const archivedFile = path.join(archivedDirectory, `${sessionId}.jsonl`);
+  await fs.writeFile(activeFile, '{}\n');
+  vi.spyOn(
+    SessionService.prototype,
+    'getChatsDirForArchiveState',
+  ).mockImplementation((state) =>
+    state === 'active' ? activeDirectory : archivedDirectory,
+  );
+  vi.spyOn(
+    SessionService.prototype,
+    'findSessionIdIgnoringCase',
+  ).mockImplementation(async () => {
+    for (const dir of [activeDirectory, archivedDirectory]) {
+      for (const filename of await fs.readdir(dir)) {
+        const candidate = filename.slice(0, -'.jsonl'.length);
+        if (
+          filename.toLowerCase() === `${sessionId}.jsonl`.toLowerCase() &&
+          candidate !== sessionId
+        ) {
+          throw new SessionIdCaseConflictError(sessionId, candidate);
+        }
+      }
+    }
+    return (await exists(activeFile)) || (await exists(archivedFile))
+      ? sessionId
+      : undefined;
+  });
+  vi.spyOn(SessionService.prototype, 'getSessionLocation').mockImplementation(
+    async () => {
+      const active = await exists(activeFile);
+      const archived = await exists(archivedFile);
+      if (active && archived) return 'conflict';
+      if (active) return 'active';
+      if (archived) return 'archived';
+      return undefined;
+    },
+  );
+  vi.spyOn(
+    SessionService.prototype,
+    'readCreationMetadataIfReadable',
+  ).mockResolvedValue({ sourceType: 'standalone' });
+  return { directory, activeDirectory, activeFile, archivedFile };
+}
+
+async function removeFixture(fixture: { directory: string }): Promise<void> {
+  await fs.rm(fixture.directory, { recursive: true, force: true });
+}
+
+afterEach(() => vi.restoreAllMocks());
+
+describe('standalone list performance', () => {
+  it('bounds concurrency while retaining original order and error behavior', async () => {
+    const ids = Array.from(
+      { length: 12 },
+      (_, index) =>
+        `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`,
+    );
+    const harness = createHarness(ids.map((id) => summary(id)));
+    mockDurableCandidates();
+    const gates = new Map<string, () => void>();
+    const completed: string[] = [];
+    let started = 0;
+    let peak = 0;
+    harness.deletionJournal.hasRecord.mockImplementation(
+      (id) =>
+        new Promise<boolean>((resolve) => {
+          started += 1;
+          peak = Math.max(peak, gates.size + 1);
+          gates.set(id, () => {
+            completed.push(id);
+            gates.delete(id);
+            resolve(false);
+          });
+        }),
+    );
+
+    const listing = harness.service.list();
+    await vi.waitFor(() => expect(started).toBe(8));
+    for (const id of [...ids.slice(0, 8)].reverse()) {
+      const nextStarted = Math.min(started + 1, ids.length);
+      gates.get(id)!();
+      await vi.waitFor(() => expect(started).toBe(nextStarted));
+    }
+    for (const id of [...ids.slice(8)].reverse()) gates.get(id)!();
+
+    await expect(listing).resolves.toMatchObject({
+      sessions: ids.map((id) => expect.objectContaining({ sessionId: id })),
+    });
+    expect(peak).toBe(8);
+    expect(completed).toEqual([
+      ...ids.slice(0, 8).reverse(),
+      ...ids.slice(8).reverse(),
+    ]);
+    const failure = new Error('durable failure');
+    harness.deletionJournal.hasRecord.mockRejectedValue(failure);
+    await expect(harness.service.list()).rejects.toBe(failure);
+  });
+
+  it('reuses durable metadata and skips full inspection on a fast 304', async () => {
+    const fixture = await createFileFixture();
+    try {
+      const harness = createHarness();
+      const lookup = vi.spyOn(
+        SessionService.prototype,
+        'findSessionIdIgnoringCase',
+      );
+      const first = await harness.service.listConditional();
+      expect(first.etag).toBe(
+        computeSessionListBodyEtag(JSON.stringify(first.result)),
+      );
+      expect(first.result?.sessions).toHaveLength(1);
+      const lookupCalls = lookup.mock.calls.length;
+      expect(lookupCalls).toBeGreaterThan(0);
+
+      expect(
+        (await harness.service.listConditional({}, first.etag)).result,
+      ).toBeUndefined();
+      expect(lookup).toHaveBeenCalledTimes(lookupCalls);
+      expect((await harness.service.list()).sessions).toHaveLength(1);
+      expect(lookup).toHaveBeenCalledTimes(lookupCalls);
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+
+  it('does not arm an active response without its live observation', async () => {
+    const harness = createHarness([]);
+    const list = listPage.getMockImplementation()!;
+    listPage.mockImplementation(async (...args: unknown[]) =>
+      list(args[0], args[1], args[2], {
+        ...(args[3] as object),
+        onLiveSessionsObserved: undefined,
+      }),
+    );
+    const first = await harness.service.listConditional();
+    expect(
+      (await harness.service.listConditional({}, first.etag)).result,
+    ).toBeDefined();
+  });
+
+  it('primes an absent reverse archive snapshot before issuing a fast 304', async () => {
+    const fixture = await createFileFixture();
+    try {
+      const harness = createHarness();
+      let primed = false;
+      const list = listPage.getMockImplementation()!;
+      listPage.mockImplementation(async (...args: unknown[]) => {
+        if (
+          (args[2] as { archiveState?: string }).archiveState === 'archived'
+        ) {
+          primed = true;
+        }
+        return list(...args);
+      });
+      freshVersions.mockImplementation(async (scope) => {
+        const state = (scope as { archiveState: 'active' | 'archived' })
+          .archiveState;
+        if (state === 'archived' && !primed) return undefined;
+        return {
+          contentVersion: state === 'active' ? 1 : 2,
+          sidecarVersion: 1,
+          hasHealthyWatcher: true,
+          recordedAt: Date.now(),
+        };
+      });
+
+      const first = await harness.service.listConditional();
+      expect(primed).toBe(true);
+      expect(listPage).toHaveBeenCalledTimes(2);
+      expect(
+        (await harness.service.listConditional({}, first.etag)).result,
+      ).toBeUndefined();
+      expect(listPage).toHaveBeenCalledTimes(2);
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+
+  it.each(['mtime', 'replace', 'archive', 'delete', 'case-conflict'] as const)(
+    'rebuilds after a durable %s change',
+    async (mutation) => {
+      const fixture = await createFileFixture();
+      try {
+        const harness = createHarness();
+        const lookup = vi.spyOn(
+          SessionService.prototype,
+          'findSessionIdIgnoringCase',
+        );
+        const first = await harness.service.listConditional();
+        const lookupCalls = lookup.mock.calls.length;
+        if (mutation === 'mtime') {
+          const future = new Date(Date.now() + 60_000);
+          await fs.utimes(fixture.activeFile, future, future);
+        } else if (mutation === 'replace') {
+          const replacement = `${fixture.activeFile}.replacement`;
+          await fs.writeFile(replacement, '{"replacement":true}\n');
+          await fs.rename(replacement, fixture.activeFile);
+        } else if (mutation === 'archive') {
+          await fs.rename(fixture.activeFile, fixture.archivedFile);
+        } else if (mutation === 'delete') {
+          await fs.unlink(fixture.activeFile);
+        } else {
+          await fs.writeFile(
+            path.join(
+              fixture.activeDirectory,
+              `${sessionId.toUpperCase()}.jsonl`,
+            ),
+            '',
+          );
+        }
+
+        const changed = await harness.service.listConditional({}, first.etag);
+        expect(changed.result?.sessions).toHaveLength(
+          ['archive', 'delete', 'case-conflict'].includes(mutation) ? 0 : 1,
+        );
+        expect(lookup).toHaveBeenCalledTimes(lookupCalls + 1);
+      } finally {
+        await removeFixture(fixture);
+      }
+    },
+  );
+
+  it('invalidates revalidation on journal, live and reverse-scope changes', async () => {
+    const fixture = await createFileFixture();
+    try {
+      const harness = createHarness();
+      const first = await harness.service.listConditional();
+      harness.setJournal([sessionId]);
+      const deleted = await harness.service.listConditional({}, first.etag);
+      expect(deleted.result?.sessions).toEqual([]);
+      harness.setJournal([]);
+      const restored = await harness.service.listConditional({}, deleted.etag);
+      expect(restored.result?.sessions).toHaveLength(1);
+      expect(restored.etag).toBe(first.etag);
+      expect(
+        (await harness.service.listConditional({}, restored.etag)).result,
+      ).toBeUndefined();
+
+      harness.setLive([summary()]);
+      const liveChanged = await harness.service.listConditional({}, first.etag);
+      expect(liveChanged.result).toBeDefined();
+      expect(
+        (await harness.service.listConditional({}, liveChanged.etag)).result,
+      ).toBeUndefined();
+
+      harness.setRevision(1, 3);
+      expect(
+        (await harness.service.listConditional({}, liveChanged.etag)).result,
+      ).toBeDefined();
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+
+  it('keeps archive query validators independent and uses the requested scope', async () => {
+    const fixture = await createFileFixture();
+    try {
+      await fs.rename(fixture.activeFile, fixture.archivedFile);
+      const harness = createHarness([summary(sessionId, true)]);
+      const archived = await harness.service.listConditional({
+        archiveState: 'archived',
+      });
+      expect(archived.result?.sessions).toHaveLength(1);
+      expect(
+        (
+          await harness.service.listConditional(
+            { archiveState: 'archived' },
+            archived.etag,
+          )
+        ).result,
+      ).toBeUndefined();
+      expect(harness.bridge.listWorkspaceSessions).not.toHaveBeenCalled();
+      harness.setPage([summary()]);
+      expect(
+        (await harness.service.listConditional({}, archived.etag)).result
+          ?.sessions,
+      ).toEqual([]);
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+
+  it.each(['foreign', 'child'] as const)(
+    'does not tie a permanent 304 to a %s durable record',
+    async (kind) => {
+      const fixture = await createFileFixture();
+      try {
+        vi.spyOn(
+          SessionService.prototype,
+          'readCreationMetadataIfReadable',
+        ).mockResolvedValue(
+          kind === 'foreign'
+            ? { sourceType: 'live' }
+            : {
+                sourceType: 'standalone',
+                parentSessionId: 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb',
+              },
+        );
+        const harness = createHarness();
+        const first = await harness.service.listConditional();
+        expect(first.result?.sessions).toEqual([]);
+        expect(
+          (await harness.service.listConditional({}, first.etag)).result,
+        ).toBeDefined();
+        expect(listPage).toHaveBeenCalledTimes(2);
+      } finally {
+        await removeFixture(fixture);
+      }
+    },
+  );
+
+  it('aborts concurrent workers without starting the remainder', async () => {
+    const ids = Array.from(
+      { length: 12 },
+      (_, index) =>
+        `11111111-1111-4111-8111-${String(index).padStart(12, '0')}`,
+    );
+    const harness = createHarness(ids.map((id) => summary(id)));
+    mockDurableCandidates();
+    let started = 0;
+    const controller = new AbortController();
+    harness.deletionJournal.hasRecord.mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          started += 1;
+          controller.signal.addEventListener('abort', () => resolve(false), {
+            once: true,
+          });
+        }),
+    );
+    const listing = harness.service.list({ signal: controller.signal });
+    await vi.waitFor(() => expect(started).toBe(8));
+    controller.abort(new DOMException('Request aborted', 'AbortError'));
+
+    await expect(listing).rejects.toMatchObject({ name: 'AbortError' });
+    expect(started).toBe(8);
+  });
+
+  it('disables unsafe memoization and bounds conditional records by LRU', async () => {
+    const harness = createHarness([]);
+    harness.setJournal(
+      Array.from({ length: 101 }, (_, index) => `deletion-${index}`),
+    );
+    const unguarded = await harness.service.listConditional();
+    expect(
+      (await harness.service.listConditional({}, unguarded.etag)).result,
+    ).toBeDefined();
+
+    harness.setJournal([]);
+    const tags: string[] = [];
+    for (let index = 0; index < 32; index++) {
+      tags.push(
+        (await harness.service.listConditional({ cursor: `cursor-${index}` }))
+          .etag,
+      );
+    }
+    expect(
+      (await harness.service.listConditional({ cursor: 'cursor-0' }, tags[0]))
+        .result,
+    ).toBeUndefined();
+    await harness.service.listConditional({ cursor: 'cursor-32' });
+    expect(
+      (await harness.service.listConditional({ cursor: 'cursor-1' }, tags[1]))
+        .result,
+    ).toBeDefined();
+    expect(
+      (await harness.service.listConditional({ cursor: 'cursor-0' }, tags[0]))
+        .result,
+    ).toBeUndefined();
+  });
+});

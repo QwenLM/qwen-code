@@ -402,13 +402,18 @@ export function registerStandaloneSessionRoutes(
       const options = parseListOptions(req, res);
       if (!options) return;
       try {
-        const result = await deps.service.list(options);
+        const { result, etag } = await deps.service.listConditional(
+          options,
+          req.header('if-none-match'),
+        );
         options.signal.throwIfAborted();
         if (res.destroyed || !res.writable) return;
-        // Express already emits a weak ETag and answers a matching
-        // If-None-Match with 304. Without this header a poller may reuse a
-        // stored list heuristically instead of revalidating it.
         res.setHeader('Cache-Control', 'private, no-cache');
+        res.setHeader('ETag', etag);
+        if (result === undefined) {
+          res.status(304).end();
+          return;
+        }
         res.status(200).json(result);
       } catch (error) {
         if (options.signal.aborted || res.destroyed) return;
