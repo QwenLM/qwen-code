@@ -149,11 +149,8 @@ import { useFanoutOrigins } from '../../config/host-fanout';
 import { WorkspaceRemovalDialog } from '../workspaces/WorkspaceRemovalDialog';
 import { WorkspaceSection, isAbsolutePath } from './WorkspaceSection';
 import { WorkspaceSessionsSkeleton } from './WorkspaceSessionsSkeleton';
-import {
-  hasLoadedSidebarActivityAttention,
-  shouldLoadPrimaryPinnedFallback,
-  shouldShowWorkspaceSessionsSkeleton,
-} from './sidebar-workspace-priority';
+import * as priority from './sidebar-workspace-priority';
+import { usePrimaryPinnedCatalog } from './use-primary-pinned-catalog';
 import {
   ACTIVE_SESSION_POLL_INTERVAL_MS,
   IDLE_SESSION_POLL_INTERVAL_MS,
@@ -2226,23 +2223,16 @@ export function WebShellSidebar({
   }, [sessionsPage, sessionSource]);
   const loadPinnedSessions =
     organizationEnabled && selectedSessionSource !== 'channel';
-  const loadPrimaryPinnedFallback = shouldLoadPrimaryPinnedFallback({
-    loadPinnedSessions,
-    includePrimaryWorkspaceSessions,
-    liveStateEnabled: primaryWorkspaceSessionLiveStateEnabled,
-    nextCursor: sessionsNextCursor,
-    truncated: sessionsTruncated,
-    error: Boolean(error),
-  });
   const { sessions: primaryPinnedSessions, data: primaryPinnedSessionsPage } =
-    useWebShellSessions({
-      autoLoad: sessionCatalogRequestsEnabled && loadPrimaryPinnedFallback,
-      enabled: loadPrimaryPinnedFallback,
-      pageSize: SESSION_LIST_PAGE_SIZE,
-      archiveState: 'active',
-      ...(selectedSessionSource ? { sourceType: selectedSessionSource } : {}),
-      view: 'organized',
-      group: 'pinned',
+    usePrimaryPinnedCatalog({
+      loadPinnedSessions,
+      includePrimaryWorkspaceSessions,
+      sessionCatalogRequestsEnabled,
+      liveStateEnabled: primaryWorkspaceSessionLiveStateEnabled,
+      nextCursor: sessionsNextCursor,
+      truncated: sessionsTruncated,
+      error: Boolean(error),
+      sourceType: selectedSessionSource,
     });
   const archivedExpanded = Boolean(archivedSessionsTarget);
   const [standaloneRefreshKey, setStandaloneRefreshKey] = useState(0);
@@ -8138,7 +8128,7 @@ export function WebShellSidebar({
     // refreshes set loading/error while retaining the settled page, so a
     // filter-empty or empty-but-settled view must not flash or swap to retry.
     if (
-      shouldShowWorkspaceSessionsSkeleton({
+      priority.shouldShowWorkspaceSessionsSkeleton({
         hasPage: sessionsPage !== undefined,
         error: Boolean(error),
         loading,
@@ -10685,7 +10675,7 @@ export function WebShellSidebar({
                                   activityPreferences,
                                 ) && activityNeedsAttention(entry),
                             )
-                          : hasLoadedSidebarActivityAttention({
+                          : priority.hasLoadedSidebarActivityAttention({
                               sessions,
                               secondaryActiveSessions,
                               preferences: activityPreferences,
