@@ -26667,9 +26667,8 @@ export function App({
     client: workspace.client,
     lockedWorkspaceCwd,
     ordinaryWorkspaces,
-    onOpen: (sessionId, workspaceCwd, artifactCount) =>
-      loadSidebarSession(sessionId, workspaceCwd, undefined, artifactCount),
-    onError: (error) => reportError(error, 'Failed to open session'),
+    onOpen: (id, cwd, n) => loadSidebarSession(id, cwd, undefined, n),
+    onError: (err) => reportError(err, 'Failed to open session'),
   });
   const dismissEnvironmentPanel = useCallback(() => {
     preserveEnvironmentPanelOnArtifactOpenRef.current = false;
