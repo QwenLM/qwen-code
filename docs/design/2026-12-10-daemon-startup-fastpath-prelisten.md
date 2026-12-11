@@ -354,6 +354,33 @@ the pin) and `server.ts` 4,988.
   resolves, so awaiting or moving the prime before `listen()` hangs the boot
   instead of passing.
 
+**Re-measured after round 2.** The tables above are the round-1 measurement at
+their own base (`0ab0c3743e0`) and are kept as that round's record. Round 2 was
+re-measured against the current merge-base `635a76be0bb`, same toolchain, same
+7-round interleaving, baseline arm verified to contain none of this change:
+
+| Scenario      | Pre-listen base          | Pre-listen new          | Delta                            |
+| ------------- | ------------------------ | ----------------------- | -------------------------------- |
+| 1 workspace   | 314 files / 14,637,450 B | 149 files / 4,500,132 B | -165 files / -9.67 MiB (-69.3%)  |
+| 23 workspaces | 345 files / 15,118,946 B | 149 files / 4,500,132 B | -196 files / -10.13 MiB (-70.2%) |
+
+Process-to-listen medians: 1 ws cold 887→438 ms (-50.6%), 1 ws warm direct
+1,297→432 ms (-66.7%), 1 ws warm explicit cache 769→453 ms (-41.1%), 1 ws warm
+probed 1,204→413 ms (-65.7%), 23 ws cold 1,436→578 ms (-59.7%), 23 ws warm probed
+853→433 ms (-49.2%). First `/health` with 23 workspaces: 308.7→23.1 ms (-92.5%).
+Spawn-to-ready improved in every scenario.
+
+Three regressions are disclosed rather than smoothed over: with 23 workspaces
+the baseline was not deferred and started runtime work at listen, so its
+listen-to-ready is shorter (cold 1,027→1,738.6 ms, warm probed 655.4→984.8 ms)
+while its process-to-listen is 2–3x slower; serve-entry-to-listen rises for 23
+workspaces because the baseline's figure excludes the full-parser work paid
+before that measurement began; and in the 1 ws probed case listen-to-ready rose
+831.8→928 ms with first `/health` 11.5→20.9 ms. On a direct single-workspace
+launch the baseline created no compile cache and this change does; with 23
+workspaces both created one because the baseline fell back to the slow path,
+which enables it.
+
 **Documented correction:** the first round reported 12,340 lines for
 `run-qwen-serve.ts`; the measured value at that head was 12,343 — at the pin,
 not below it. Both language versions are corrected above.
