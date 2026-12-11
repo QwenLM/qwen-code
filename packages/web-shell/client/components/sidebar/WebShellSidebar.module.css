@@ -1,4 +1,7 @@
-.sidebar {
+/* Sidebar and the portal root host the sheet share one pair of touch
+   sizes; sheets portal out of .sidebar, so scope both hosts. */
+.sidebar,
+[data-web-shell-portal-root] {
   --sidebar-touch-target: 40px;
   --sidebar-touch-target-lg: 44px;
 
@@ -3438,8 +3441,8 @@ button.livePendingSession:hover {
   .sessionDetailsRow
   button:not(.sessionDetailsCopyButtonSheet),
 .sessionDetailsSheet .sessionDetailsRowActions button {
-  min-width: var(--sidebar-touch-target-lg);
-  min-height: var(--sidebar-touch-target-lg);
+  min-width: var(--sidebar-touch-target-lg, 44px);
+  min-height: var(--sidebar-touch-target-lg, 44px);
   padding: 6px 12px;
   border-radius: 8px;
   font-size: 13px;
