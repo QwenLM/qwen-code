@@ -167,8 +167,6 @@ import { LocalControlQrButton } from './components/LocalControlQrButton';
 import {
   SESSION_ARCHIVE_BATCH_SIZE,
   SESSION_LIST_PAGE_SIZE,
-  SESSION_LIVE_STATE_BATCH_FEATURE,
-  SESSION_LIVE_STATE_FEATURE,
   SESSION_MONITOR_TOOL_CORRELATION_FEATURE,
   SESSION_SIDE_TASK_FEATURE,
   SESSION_SUB_SESSION_SEND_FEATURE,
@@ -230,7 +228,6 @@ import {
   useSessionCatalogController,
   useDaemonSessionActivityBridge,
   useSessionCatalogQuery,
-  useWorkspaceLiveStateCoverage,
 } from './session-catalog/session-catalog-hooks';
 import {
   loadSessionCatalogOnce,
@@ -247,8 +244,7 @@ import {
   runBackendCompressSlashCommand,
   useAppContextUsageRegistry,
 } from './hooks/useBackendContextUsageSync';
-import { useWorkspaceSessionLiveState } from './session-catalog/workspace-session-live-state';
-import { resolveAppLiveStateWorkspaceCwds } from './session-catalog/app-live-state-workspaces';
+import { useAppWorkspaceLiveState } from './session-catalog/use-app-workspace-live-state';
 import { isAbsolutePath } from './components/sidebar/WorkspaceSection';
 import { useLiveVoiceSetup } from './live/useLiveVoiceSetup';
 import { LiveVoiceSettingsCard } from './live/LiveVoiceSettingsCard';
@@ -4781,84 +4777,18 @@ export function App({
   const [activePanel, setActivePanel] = useState<
     BuiltinActivePanel | CustomSidebarPageKey | null
   >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
-  const liveStateCoverage = useWorkspaceLiveStateCoverage(workspace.client);
-  const appRetainedLiveStateRef = useRef<{
-    client: typeof workspace.client;
-    cwds: ReadonlySet<string>;
-  }>({ client: workspace.client, cwds: new Set() });
-  const appLiveStateWorkspaceCwds = useMemo(
-    () =>
-      resolveAppLiveStateWorkspaceCwds({
-        sidebarEnabled: sidebarOptions.enabled,
-        workspaces,
-        trustedLiveWorkspaces,
-        splitPaneWorkspaces,
-        overviewLiveStateWorkspaceCwds,
-        connectionSessionId: connection.sessionId,
-        connectionSessionContextKind: connection.sessionContext?.kind,
-        connectionWorkspaceCwd: connection.workspaceCwd,
-        overviewOpen: activePanel === 'sessions',
-        lockedWorkspaceCwd,
-        getLiveStateUserCount: liveStateCoverage.getUserCount,
-        selfRetainedCwds:
-          appRetainedLiveStateRef.current.client === workspace.client
-            ? appRetainedLiveStateRef.current.cwds
-            : undefined,
-        isAbsolutePath,
-      }),
-    [
-      sidebarOptions.enabled,
+  const { appLiveStateEnabled, appLiveStateWorkspaceCwds } =
+    useAppWorkspaceLiveState(workspace.client, {
+      connection,
+      sidebarEnabled: sidebarOptions.enabled,
+      workspaces,
+      trustedLiveWorkspaces,
       splitPaneWorkspaces,
       overviewLiveStateWorkspaceCwds,
-      connection.sessionId,
-      connection.sessionContext?.kind,
-      connection.workspaceCwd,
       activePanel,
       lockedWorkspaceCwd,
-      trustedLiveWorkspaces,
-      workspaces,
-      workspace.client,
-      liveStateCoverage,
-    ],
-  );
-  const appLiveStateEnabled = Boolean(
-    appLiveStateWorkspaceCwds.length > 0 &&
-      connection.capabilities?.features?.includes(SESSION_LIVE_STATE_FEATURE) &&
-      typeof workspace.client.getWorkspaceSessionLiveState === 'function',
-  );
-  useWorkspaceSessionLiveState(workspace.client, {
-    pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
-    enabled: appLiveStateEnabled,
-    batchEnabled: Boolean(
-      connection.capabilities?.features?.includes(
-        SESSION_LIVE_STATE_BATCH_FEATURE,
-      ) && typeof workspace.client.getSessionsLiveState === 'function',
-    ),
-    workspaceCwds: appLiveStateWorkspaceCwds,
-    groupWorkspaceCwds: [],
-  });
-  const appLiveStateWorkspaceCwdsKey = JSON.stringify(
-    appLiveStateWorkspaceCwds,
-  );
-  useEffect(() => {
-    if (!appLiveStateEnabled || appLiveStateWorkspaceCwdsKey === '[]') {
-      appRetainedLiveStateRef.current = {
-        client: workspace.client,
-        cwds: new Set(),
-      };
-      return;
-    }
-    appRetainedLiveStateRef.current = {
-      client: workspace.client,
-      cwds: new Set(JSON.parse(appLiveStateWorkspaceCwdsKey) as string[]),
-    };
-    return () => {
-      appRetainedLiveStateRef.current = {
-        client: workspace.client,
-        cwds: new Set(),
-      };
-    };
-  }, [appLiveStateEnabled, appLiveStateWorkspaceCwdsKey, workspace.client]);
+      pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
+    });
   const {
     hasActivePrompt: daemonHasActivePrompt,
     activeWorkState: sessionActiveWorkState,
