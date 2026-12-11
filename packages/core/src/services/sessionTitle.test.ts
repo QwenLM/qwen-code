@@ -36,6 +36,15 @@ import {
 } from './sessionTitle.js';
 import { content, modelText, userText } from '../test-utils/model-fixtures.js';
 
+const titleLogMocks = vi.hoisted(() => ({ warn: vi.fn() }));
+vi.mock('../utils/debugLogger.js', () => ({
+  createDebugLogger: () => ({
+    debug: vi.fn(),
+    warn: titleLogMocks.warn,
+    error: vi.fn(),
+  }),
+}));
+
 interface MockOptions {
   fastModel?: string | undefined;
   history?: Content[];
@@ -1644,6 +1653,7 @@ describe('tryGenerateSessionTitleFromHistory', () => {
       },
     );
 
+    titleLogMocks.warn.mockClear();
     const outcome = await tryGenerateSessionTitleFromHistory(
       config,
       DIALOG_HISTORY,
@@ -1652,6 +1662,31 @@ describe('tryGenerateSessionTitleFromHistory', () => {
     );
 
     expect(outcome).toEqual({ ok: false, reason: 'no_client' });
+    // The swallowed throw must leave a trace for oncall, not vanish silently.
+    expect(titleLogMocks.warn).toHaveBeenCalledWith(
+      expect.stringContaining('BaseLlmClient not initialized'),
+    );
+  });
+
+  it('keeps empty_history precedence over no_client for thin history', async () => {
+    const { config } = makeConfig({
+      fastModel: 'qwen-turbo',
+      generateJsonResult: { title: 'Should not generate' },
+    });
+    (config.getBaseLlmClient as ReturnType<typeof vi.fn>).mockImplementation(
+      () => {
+        throw new Error('BaseLlmClient not initialized.');
+      },
+    );
+
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      [{ role: 'user', parts: [{ text: 'only one entry' }] }],
+      new AbortController().signal,
+      { allowMainModelFallback: true },
+    );
+
+    expect(outcome).toEqual({ ok: false, reason: 'empty_history' });
   });
 
   it('prefers the fast model when configured even with allowMainModelFallback', async () => {

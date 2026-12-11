@@ -32,7 +32,7 @@
 
 ### 1. Core 层（`packages/core/src/services/sessionTitle.ts`）
 
-- 新增导出 `extractSessionTitleInputs(records: readonly ChatRecord[])`，先将大转录按有界尾窗切片，再复用 `buildApiHistoryFromConversation` 与 `ChatRecordingService` 相同的展示文本 / Mod 提示词提取规则，从持久化 JSONL 记录构造 `{ history, userDisplayTexts, modPromptKeys }`。尾窗按最近 20 条**用户提示**计数（而非全部对话记录，因此一个产生多条 assistant 记录的回合仍会保留每条提示），并跨越压缩边界以对齐 live 记录器的 `titleText` 缓冲；`MAX_TITLE_TAIL_RECORDS = 400` 是硬性记录上限，当 20 条提示跨越的记录数超过该上限时用于约束瞬时堆占用。
+- 新增导出 `extractSessionTitleInputs(records: readonly ChatRecord[])`，先将大转录按有界尾窗切片，再复用 `buildApiHistoryFromConversation` 与 `ChatRecordingService` 相同的展示文本 / Mod 提示词提取规则，从持久化 JSONL 记录构造 `{ history, userDisplayTexts, modPromptKeys }`。尾窗按最近若干条**用户提示**计数（而非全部对话记录，因此一个产生多条 assistant 记录的回合仍会保留每条提示），并跨越压缩边界以对齐 live 记录器的 `titleText` 缓冲；窗口目标与投影上限均派生自记录器导出的 `MAX_TITLE_USER_DISPLAY_TEXTS`，使冷侧与 live 侧不会分叉。`MAX_TITLE_TAIL_RECORDS = 400` 是硬性记录上限，当这些提示跨越的记录数超过该上限时用于约束瞬时堆占用；若有界扫描会使尾窗完全不含提示（单个极长的 agentic 回合），切片器会回溯到最近的提示，使尾窗不会从回合中间开始，标题生成也不会以 `empty_history` 失败闭合。
 - 新增导出 `tryGenerateSessionTitleFromHistory(config, history, abortSignal, options)`，支持 `{ preferOpening?, userDisplayTexts?, modPromptKeys?, allowMainModelFallback? }`：
   - 当 `allowMainModelFallback` 为 `true` 时，模型解析优先使用 `config.getFastModel()`，未配置时回退到 `config.getModel()`。
   - 在允许回退的情况下若两者均为空，返回 `{ ok: false, reason: 'no_model' }`。

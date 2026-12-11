@@ -13,6 +13,7 @@ import {
 } from './bridgeErrors.js';
 import {
   runSuggestSessionTitle,
+  SESSION_TITLE_SUGGESTION_TIMEOUT_MS,
   type SessionTitleSuggestionDeps,
   type TitleSuggestionChannelInfo,
   type TitleSuggestionSessionEntry,
@@ -32,6 +33,7 @@ function createDeps(overrides?: {
   const endSideRequest = vi.fn();
   const beginSideRequest = vi.fn(() => endSideRequest);
   const resolveTrustedClientId = overrides?.resolveTrustedClientId ?? vi.fn();
+  const withTimeoutCalls: Array<{ timeoutMs: number; label: string }> = [];
   const withEnsuredWorkspaceControlSpy = vi.fn();
   const withEnsuredWorkspaceControl = async <T>(
     fn: (info: TitleSuggestionChannelInfo) => Promise<T>,
@@ -53,7 +55,10 @@ function createDeps(overrides?: {
     getChannelClosedReject: () => new Promise<never>(() => {}),
     withEnsuredWorkspaceControl,
     raceLongLived: async (primary) => primary,
-    withTimeout: async (promise) => promise,
+    withTimeout: async (promise, timeoutMs, label) => {
+      withTimeoutCalls.push({ timeoutMs, label });
+      return promise;
+    },
     recapTimeoutMs: 60_000,
   };
 
@@ -63,6 +68,7 @@ function createDeps(overrides?: {
     beginSideRequest,
     endSideRequest,
     resolveTrustedClientId,
+    withTimeoutCalls,
     withEnsuredWorkspaceControl: withEnsuredWorkspaceControlSpy,
   };
 }
@@ -82,6 +88,7 @@ describe('runSuggestSessionTitle', () => {
       beginSideRequest,
       endSideRequest,
       resolveTrustedClientId,
+      withTimeoutCalls,
       withEnsuredWorkspaceControl,
     } = createDeps({
       liveEntry,
@@ -110,6 +117,37 @@ describe('runSuggestSessionTitle', () => {
         requestId: expect.any(String),
       }),
     );
+    // The 30s bridge backstop must wrap the RPC with the real timeout and
+    // method label, not be a silently-removed identity wrapper.
+    expect(withTimeoutCalls).toContainEqual({
+      timeoutMs: SESSION_TITLE_SUGGESTION_TIMEOUT_MS,
+      label: SERVE_CONTROL_EXT_METHODS.sessionTitleSuggest,
+    });
+  });
+
+  it('releases the side request when the live title RPC rejects', async () => {
+    const extMethod = vi.fn(async () => {
+      throw Object.assign(new Error('boom'), { code: -32000 });
+    });
+    const liveEntry: TitleSuggestionSessionEntry = {
+      sessionId: 'sess-live',
+      connection: { extMethod } as unknown as ClientSideConnection,
+    };
+    const { deps, endSideRequest } = createDeps({
+      liveEntry,
+      liveInfo: {
+        connection: liveEntry.connection,
+        harness: { isDying: false },
+      },
+    });
+
+    await expect(
+      runSuggestSessionTitle(deps, 'sess-live', undefined, {
+        clientId: 'client-1',
+      }),
+    ).rejects.toThrow();
+    // A live rejection must not leak sideRequestCount (session busy forever).
+    expect(endSideRequest).toHaveBeenCalledOnce();
   });
 
   it('rejects an unattached client even when the live channel is missing or dying', async () => {

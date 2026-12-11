@@ -21,7 +21,9 @@ import { SessionService } from '@qwen-code/qwen-code-core/services/sessionServic
 import { SessionArchiveCoordinator } from '../server/session-archive.js';
 import { sendBridgeError } from '../server/error-response.js';
 import {
+  createWorkspaceGenerationGuard,
   createWorkspaceRegistry,
+  type WorkspaceGenerationGuard,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
 import { registerSessionTitleSuggestionRoutes } from './session-title-suggestion.js';
@@ -81,6 +83,7 @@ function makeRuntime(opts: {
   liveSessionIds?: string[];
   suggestImpl?: AcpSessionBridge['suggestSessionTitle'];
   omitSuggest?: boolean;
+  generationGuard?: WorkspaceGenerationGuard;
 }): WorkspaceRuntime {
   const liveSet = new Set(opts.liveSessionIds ?? []);
   const bridge = {
@@ -108,6 +111,7 @@ function makeRuntime(opts: {
     primary: opts.primary,
     trusted: opts.trusted,
     bridge,
+    generationGuard: opts.generationGuard,
     dispose: vi.fn(async () => undefined),
   } as unknown as WorkspaceRuntime;
 }
@@ -408,6 +412,7 @@ describe('session-title-suggestion routes', () => {
       .send({});
 
     expect(res.status).toBe(409);
+    expect(res.body.code).toBe('session_conflict');
     expect(suggestPrimary).not.toHaveBeenCalled();
   });
 
@@ -451,6 +456,96 @@ describe('session-title-suggestion routes', () => {
       expect.objectContaining({ archiveState: 'active' }),
       undefined,
     );
+  });
+
+  it('fails closed with 503 when the runtime generation guard is closed', async () => {
+    const guard = createWorkspaceGenerationGuard();
+    guard.close();
+    const suggest = vi.fn();
+    const rtA = makeRuntime({
+      workspaceId: 'ws-a',
+      workspaceCwd: wsA,
+      runtimeBaseDir,
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+      suggestImpl: suggest,
+      generationGuard: guard,
+    });
+    const { app } = buildApp([rtA]);
+
+    const res = await request(app)
+      .post(`/session/${SESSION_A}/title/suggest`)
+      .send({});
+
+    expect(res.status).toBe(503);
+    expect(res.body.code).toBe('workspace_runtime_unavailable');
+    expect(suggest).not.toHaveBeenCalled();
+  });
+
+  it('rejects a malformed X-Qwen-Client-Id with 400 and never invokes the bridge', async () => {
+    const suggest = vi.fn();
+    const rtA = makeRuntime({
+      workspaceId: 'ws-a',
+      workspaceCwd: wsA,
+      runtimeBaseDir,
+      primary: true,
+      trusted: true,
+      liveSessionIds: [SESSION_A],
+      suggestImpl: suggest,
+    });
+    const { app } = buildApp([rtA]);
+
+    const legacyRes = await request(app)
+      .post(`/session/${SESSION_A}/title/suggest`)
+      .set('X-Qwen-Client-Id', 'bad client id')
+      .send({});
+    expect(legacyRes.status).toBe(400);
+    expect(legacyRes.body.code).toBe('invalid_client_id');
+
+    const wsRes = await request(app)
+      .post(
+        `/workspaces/${encodeURIComponent(wsA)}/session/${SESSION_A}/title/suggest`,
+      )
+      .set('X-Qwen-Client-Id', 'bad client id')
+      .send({});
+    expect(wsRes.status).toBe(400);
+    expect(wsRes.body.code).toBe('invalid_client_id');
+    expect(suggest).not.toHaveBeenCalled();
+  });
+
+  it('returns 404 for a workspace-qualified cold session absent in that workspace, never falling back to primary', async () => {
+    // The transcript exists only in the primary workspace's storage.
+    await writePersistedSession(runtimeBaseDir, wsA, SESSION_A, false);
+    const suggestPrimary = vi.fn();
+    const suggestSecondary = vi.fn();
+    const rtA = makeRuntime({
+      workspaceId: 'ws-a',
+      workspaceCwd: wsA,
+      runtimeBaseDir,
+      primary: true,
+      trusted: true,
+      suggestImpl: suggestPrimary,
+    });
+    const rtB = makeRuntime({
+      workspaceId: 'ws-b',
+      workspaceCwd: wsB,
+      runtimeBaseDir,
+      primary: false,
+      trusted: true,
+      suggestImpl: suggestSecondary,
+    });
+    const { app } = buildApp([rtA, rtB]);
+
+    const res = await request(app)
+      .post(
+        `/workspaces/${encodeURIComponent(wsB)}/session/${SESSION_A}/title/suggest`,
+      )
+      .send({});
+
+    expect(res.status).toBe(404);
+    expect(suggestPrimary).not.toHaveBeenCalled();
+    expect(suggestSecondary).not.toHaveBeenCalled();
   });
 
   it('aborts the bridge signal when the HTTP client disconnects mid-flight', async () => {

@@ -206,21 +206,25 @@ export async function tryGenerateSessionTitleFromHistory(
       };
     }
 
+    const fullHistory = withoutAutoMemorySnapshots([...history]);
+    if (fullHistory.length < 2) return { ok: false, reason: 'empty_history' };
+
     // getBaseLlmClient() throws when the client is not initialized rather than
-    // returning a falsy value, so map that throw to the structured no_client
-    // outcome the callers and web-shell mapping are built around.
+    // returning a falsy value; log the cause and map it to the structured
+    // no_client outcome. Kept below the thin-history check so empty_history
+    // keeps precedence for sessions that simply have no conversation yet.
     let hasBaseClient = false;
     try {
       hasBaseClient = Boolean(config.getBaseLlmClient?.());
-    } catch {
+    } catch (err) {
+      debugLogger.warn(
+        `Session title generation failed: ${err instanceof Error ? err.message : String(err)}`,
+      );
       hasBaseClient = false;
     }
     if (!hasBaseClient) {
       return { ok: false, reason: 'no_client' };
     }
-
-    const fullHistory = withoutAutoMemorySnapshots([...history]);
-    if (fullHistory.length < 2) return { ok: false, reason: 'empty_history' };
 
     const userDisplayTexts = options?.userDisplayTexts ?? [];
     const modPromptKeys = options?.modPromptKeys ?? new Set<string>();

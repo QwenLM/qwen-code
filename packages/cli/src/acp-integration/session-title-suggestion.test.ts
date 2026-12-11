@@ -4,6 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import path from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { Content } from '@google/genai';
 import type { Config, ResumedSessionData } from '@qwen-code/qwen-code-core';
@@ -215,6 +216,139 @@ describe('handleSessionTitleSuggest', () => {
     );
   });
 
+  it('returns empty_history for a thin-history live session on a managed host without reading local storage', async () => {
+    const { config: liveConfig } = makeConfig({
+      history: [{ role: 'user', parts: [{ text: 'only one' }] }],
+    });
+    const createSessionService = vi.fn();
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig: liveConfig,
+      hostExecutionEngine: 'managed',
+      controllers: new Map(),
+      getLiveSession: (id) =>
+        id === VALID_ID ? { getConfig: () => liveConfig } : undefined,
+      runWithPinnedRuntimeBaseDir: vi.fn(),
+      createSessionService,
+    };
+
+    const result = await handleSessionTitleSuggest(host, {
+      sessionId: VALID_ID,
+    });
+
+    expect(result).toEqual({
+      sessionId: VALID_ID,
+      title: null,
+      reason: 'empty_history',
+    });
+    expect(createSessionService).not.toHaveBeenCalled();
+  });
+
+  it('rejects a cold session on a managed host without reading local storage', async () => {
+    const { config: workspaceConfig } = makeConfig();
+    const createSessionService = vi.fn(() => ({
+      getSessionLocation: vi.fn(async () => undefined),
+      loadSession: vi.fn(),
+      loadArchivedSession: vi.fn(),
+    }));
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig,
+      hostExecutionEngine: 'managed',
+      controllers: new Map(),
+      getLiveSession: () => undefined,
+      runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
+      createSessionService,
+    };
+
+    await expect(
+      handleSessionTitleSuggest(host, { sessionId: VALID_ID }),
+    ).rejects.toThrow();
+    expect(createSessionService).not.toHaveBeenCalled();
+  });
+
+  it('returns empty_history when a thin-history live session has no persisted transcript', async () => {
+    const { config: liveConfig } = makeConfig({
+      history: [{ role: 'user', parts: [{ text: 'only one' }] }],
+    });
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig: liveConfig,
+      hostExecutionEngine: 'local',
+      controllers: new Map(),
+      getLiveSession: (id) =>
+        id === VALID_ID ? { getConfig: () => liveConfig } : undefined,
+      runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
+      createSessionService: () => ({
+        getSessionLocation: vi.fn(async () => undefined),
+        loadSession: vi.fn(),
+        loadArchivedSession: vi.fn(),
+      }),
+    };
+
+    const result = await handleSessionTitleSuggest(host, {
+      sessionId: VALID_ID,
+    });
+
+    expect(result).toEqual({
+      sessionId: VALID_ID,
+      title: null,
+      reason: 'empty_history',
+    });
+  });
+
+  it('returns transcript_too_large when a thin-history live session persisted transcript is oversized', async () => {
+    const { config: liveConfig } = makeConfig({
+      history: [{ role: 'user', parts: [{ text: 'only one' }] }],
+    });
+    const loadSession = vi.fn();
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig: liveConfig,
+      hostExecutionEngine: 'local',
+      controllers: new Map(),
+      getLiveSession: (id) =>
+        id === VALID_ID ? { getConfig: () => liveConfig } : undefined,
+      runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
+      createSessionService: () => ({
+        getSessionLocation: vi.fn(async () => 'active' as const),
+        getChatsDirForArchiveState: () => '/tmp/workspace/chats',
+        loadSession,
+        loadArchivedSession: vi.fn(),
+      }),
+      statFile: vi.fn(async () => ({
+        size: COLD_TITLE_SUGGESTION_MAX_BYTES + 1,
+      })),
+    };
+
+    const result = await handleSessionTitleSuggest(host, {
+      sessionId: VALID_ID,
+    });
+
+    expect(result).toEqual({
+      sessionId: VALID_ID,
+      title: null,
+      reason: 'transcript_too_large',
+    });
+    expect(loadSession).not.toHaveBeenCalled();
+  });
+
+  it('rejects a duplicate in-flight requestId', async () => {
+    const { config: workspaceConfig } = makeConfig();
+    const controllers = new Map<string, AbortController>();
+    controllers.set('title-suggest:dup-req', new AbortController());
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig,
+      hostExecutionEngine: 'local',
+      controllers,
+      getLiveSession: () => undefined,
+      runWithPinnedRuntimeBaseDir: vi.fn(),
+    };
+
+    await expect(
+      handleSessionTitleSuggest(host, {
+        sessionId: VALID_ID,
+        requestId: 'dup-req',
+      }),
+    ).rejects.toThrow('Duplicate title suggestion requestId');
+  });
+
   it('loads cold active sessions read-only via SessionService using workspaceConfig', async () => {
     const { config: workspaceConfig, generateJson } = makeConfig({
       fastModel: 'qwen-turbo',
@@ -321,6 +455,44 @@ describe('handleSessionTitleSuggest', () => {
       title: null,
       reason: 'transcript_too_large',
     });
+    expect(loadSession).not.toHaveBeenCalled();
+    // The cap must stat the real active transcript path, not a detached one.
+    expect(host.statFile).toHaveBeenCalledWith(
+      path.join('/tmp/workspace/chats', `${VALID_ID}.jsonl`),
+    );
+  });
+
+  it('stats the storage id active transcript when storageSessionId differs', async () => {
+    const { config: workspaceConfig } = makeConfig();
+    const loadSession = vi.fn();
+    const statFile = vi.fn(async () => ({
+      size: COLD_TITLE_SUGGESTION_MAX_BYTES + 1,
+    }));
+    const host: SessionTitleSuggestionHost = {
+      workspaceConfig,
+      hostExecutionEngine: 'local',
+      controllers: new Map(),
+      getLiveSession: () => undefined,
+      runWithPinnedRuntimeBaseDir: async (_cwd, fn) => fn(null),
+      createSessionService: () => ({
+        getSessionLocation: vi.fn(async () => 'active' as const),
+        getChatsDirForArchiveState: () => '/tmp/workspace/chats',
+        loadSession,
+        loadArchivedSession: vi.fn(),
+      }),
+      statFile,
+    };
+
+    const result = await handleSessionTitleSuggest(host, {
+      sessionId: VALID_ID,
+      storageSessionId: STORAGE_ID,
+      archiveState: 'active',
+    });
+
+    expect(result.reason).toBe('transcript_too_large');
+    expect(statFile).toHaveBeenCalledWith(
+      path.join('/tmp/workspace/chats', `${STORAGE_ID}.jsonl`),
+    );
     expect(loadSession).not.toHaveBeenCalled();
   });
 

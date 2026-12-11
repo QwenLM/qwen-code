@@ -5,22 +5,25 @@
  */
 
 import type { Content } from '@google/genai';
-import type {
-  ChatRecord,
-  UserPromptRecordPayload,
+import {
+  MAX_TITLE_USER_DISPLAY_TEXTS,
+  type ChatRecord,
+  type UserPromptRecordPayload,
 } from './chatRecordingService.js';
 import { buildApiHistoryFromConversation } from './session-api-history.js';
 import { modPromptTitleKey } from './sessionTitle.js';
 
-const MAX_TITLE_USER_DISPLAY_TEXTS = 20;
-// The live recorder's titleText buffer keeps the last RECENT_MESSAGE_WINDOW
-// (20) user prompts regardless of compaction, so the cold tail window counts
-// user prompts — not all dialog records — to reach the same projection. A turn
+// The live recorder's titleText buffer keeps the last
+// MAX_TITLE_USER_DISPLAY_TEXTS user prompts regardless of compaction, so the
+// cold tail window counts user prompts — not all dialog records — to reach the
+// same projection. Both the window target and the projection cap derive from
+// the recorder's exported constant so the two sides cannot diverge. A turn
 // that emits many assistant records per prompt must not exhaust the budget
 // before its prompts are covered, and a compaction boundary must not truncate
 // the projection. MAX_TITLE_TAIL_RECORDS bounds transient heap on long
-// transcripts when 20 prompts span more records than the cap allows.
-const TARGET_TITLE_USER_PROMPTS = 20;
+// transcripts; the slicer still walks back to the nearest prompt when the cap
+// would otherwise leave the tail with no prompt at all.
+const TARGET_TITLE_USER_PROMPTS = MAX_TITLE_USER_DISPLAY_TEXTS;
 export const MAX_TITLE_TAIL_RECORDS = 400;
 
 export interface SessionTitleInputs {
@@ -45,6 +48,20 @@ function sliceTailRecordsForTitle(
     if (record.type === 'user' && record.subtype === undefined) {
       userPrompts += 1;
       if (userPrompts >= TARGET_TITLE_USER_PROMPTS) {
+        break;
+      }
+    }
+  }
+
+  // A single long agentic turn can push every prompt before the cap, leaving
+  // the bounded scan with zero prompts and an assistant-only tail that fails
+  // closed as empty_history. Walk back to the nearest prompt so the tail never
+  // begins mid-turn and always holds at least one prompt when one exists.
+  if (userPrompts === 0) {
+    for (let i = minStart - 1; i >= 0; i--) {
+      const record = records[i];
+      if (record.type === 'user' && record.subtype === undefined) {
+        start = i;
         break;
       }
     }

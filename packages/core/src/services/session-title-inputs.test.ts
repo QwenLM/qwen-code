@@ -5,11 +5,16 @@
  */
 
 import { describe, expect, it } from 'vitest';
-import type { ChatRecord } from './chatRecordingService.js';
+import type { Config } from '../config/config.js';
+import {
+  MAX_TITLE_USER_DISPLAY_TEXTS,
+  type ChatRecord,
+} from './chatRecordingService.js';
 import {
   MAX_TITLE_TAIL_RECORDS,
   extractSessionTitleInputs,
 } from './session-title-inputs.js';
+import { tryGenerateSessionTitleFromHistory } from './sessionTitle.js';
 
 function makeRecord(overrides: Partial<ChatRecord>): ChatRecord {
   return {
@@ -273,5 +278,82 @@ describe('extractSessionTitleInputs', () => {
       'prompt-2',
     ]);
     expect(inputs.history.some((entry) => entry.role === 'user')).toBe(true);
+  });
+
+  it('keeps the only prompt when a single long turn exceeds the record cap', async () => {
+    const records: ChatRecord[] = [
+      makeRecord({
+        uuid: 'u-0',
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'Long single turn' }] },
+        systemPayload: { displayText: 'Long single turn', hookContext: '' },
+      }),
+    ];
+    for (let i = 0; i < 600; i++) {
+      records.push(
+        makeRecord({
+          uuid: `a-${i}`,
+          parentUuid: i === 0 ? 'u-0' : `a-${i - 1}`,
+          type: 'assistant',
+          message: { role: 'model', parts: [{ text: `step-${i}` }] },
+        }),
+      );
+    }
+
+    const inputs = extractSessionTitleInputs(records);
+
+    // The bounded scan finds no prompt inside the cap; the slicer must walk
+    // back to the only prompt instead of returning an assistant-only tail.
+    expect(inputs.userDisplayTexts).toEqual(['Long single turn']);
+    expect(inputs.history[0]?.role).toBe('user');
+
+    const config = {
+      getFastModel: () => 'fast',
+      getModel: () => 'main',
+      getBaseLlmClient: () => ({
+        generateJson: async () => ({ title: 'Long single turn' }),
+      }),
+      getOutputLanguageFilePath: () => undefined,
+    } as unknown as Config;
+    const outcome = await tryGenerateSessionTitleFromHistory(
+      config,
+      inputs.history,
+      new AbortController().signal,
+      {
+        allowMainModelFallback: true,
+        userDisplayTexts: inputs.userDisplayTexts,
+        modPromptKeys: inputs.modPromptKeys,
+      },
+    );
+    expect(outcome.ok).toBe(true);
+  });
+
+  it('caps the cold projection at the recorder’s shared window constant', () => {
+    const records: ChatRecord[] = [];
+    const total = MAX_TITLE_USER_DISPLAY_TEXTS + 5;
+    for (let i = 0; i < total; i++) {
+      records.push(
+        makeRecord({
+          uuid: `u-${i}`,
+          parentUuid: i === 0 ? null : `a-${i - 1}`,
+          type: 'user',
+          message: { role: 'user', parts: [{ text: `q-${i}` }] },
+          systemPayload: { displayText: `q-${i}`, hookContext: '' },
+        }),
+        makeRecord({
+          uuid: `a-${i}`,
+          parentUuid: `u-${i}`,
+          type: 'assistant',
+          message: { role: 'model', parts: [{ text: `a-${i}` }] },
+        }),
+      );
+    }
+
+    const inputs = extractSessionTitleInputs(records);
+
+    // Derives from the recorder's exported constant, so a private cold literal
+    // that diverges from the live buffer reds this assertion.
+    expect(inputs.userDisplayTexts).toHaveLength(MAX_TITLE_USER_DISPLAY_TEXTS);
+    expect(inputs.userDisplayTexts[0]).toBe('q-5');
   });
 });
