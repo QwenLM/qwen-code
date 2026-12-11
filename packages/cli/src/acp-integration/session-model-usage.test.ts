@@ -13,6 +13,7 @@ import {
   type UiEvent,
 } from '@qwen-code/qwen-code-core/telemetry/uiTelemetry.js';
 import {
+  handleSessionModelUsage,
   parseSessionModelUsage,
   recordSessionModelUsage,
 } from './session-model-usage.js';
@@ -102,5 +103,32 @@ describe('recordSessionModelUsage', () => {
       metrics.statsModels?.['qwen3.5-omni-plus-realtime']?.generation
         ?.timedRequests ?? 0,
     ).toBe(0);
+  });
+});
+
+describe('handleSessionModelUsage', () => {
+  beforeEach(() => {
+    logApiResponse.mockReset();
+  });
+
+  it('records the usage with the config of the session it names', () => {
+    const config = {} as Config;
+    const getSession = vi.fn(() => ({ getConfig: () => config }));
+
+    expect(handleSessionModelUsage(valid, getSession)).toEqual({
+      sessionId: 'session-1',
+    });
+
+    expect(getSession).toHaveBeenCalledWith('session-1');
+    expect(logApiResponse).toHaveBeenCalledWith(config, expect.anything());
+  });
+
+  it('rejects invalid usage without looking up a session', () => {
+    const getSession = vi.fn();
+
+    expect(() =>
+      handleSessionModelUsage({ ...valid, inputTokens: -1 }, getSession),
+    ).toThrow('Invalid model usage');
+    expect(getSession).not.toHaveBeenCalled();
   });
 });
