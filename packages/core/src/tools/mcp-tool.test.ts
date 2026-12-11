@@ -3012,6 +3012,29 @@ describe('DiscoveredMCPTool', () => {
       );
     });
 
+    it('should not reconnect on a plain tool error from a server that never published status', async () => {
+      // An agent-scoped client keeps out of the process-global status map, so
+      // `getMCPServerStatus` answers DISCONNECTED for a server it never saw
+      // and an ordinary `-32602` becomes a reconnect plus a replaced error.
+      removeMCPServerStatus(serverName);
+      const error = coded('Invalid params', -32602);
+      const { config, discoverToolsForServer, ensureTool } = registry({
+        ensured: safeTool({ client: okClient() }),
+      });
+      const client: McpDirectClient = {
+        callTool: vi.fn().mockRejectedValue(error),
+        toolFacingStatus: MCPServerStatus.CONNECTED,
+      };
+
+      await expect(exec(mkTool({ config, client }))).rejects.toThrow(
+        error.message,
+      );
+
+      expect(client.callTool).toHaveBeenCalledTimes(1);
+      expect(discoverToolsForServer).not.toHaveBeenCalled();
+      expect(ensureTool).not.toHaveBeenCalled();
+    });
+
     it('should not retry aborted calls even when the server is disconnected', async () => {
       const abortError = new Error('The operation was aborted');
       abortError.name = 'AbortError';
