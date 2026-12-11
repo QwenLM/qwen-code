@@ -5,11 +5,15 @@
  */
 
 import {
+  BridgeChannelClosedError,
+  BridgeTimeoutError,
   SERVE_CONTROL_EXT_METHODS,
   type ServeWorkspaceSkillsRefreshResult,
 } from './status.js';
 import type { HarnessChannel } from './channel-lifecycle.js';
 import { WorkspaceChangePartiallyAppliedError } from './bridgeErrors.js';
+import { raceLongLived } from './race-long-lived.js';
+import { withTimeout } from './with-timeout.js';
 
 export interface ShardBroadcastTarget {
   readonly id: string;
@@ -289,4 +293,86 @@ export async function fanOutExtMethodToSiblingShards<
       );
     }
   });
+}
+
+/**
+ * Build the per-workspace broadcast context. Kept here so the control plane
+ * only supplies the closures it owns (channel lookup, closed-channel rejection,
+ * approval-mode reload tracking, retirement) rather than the wire mechanics.
+ */
+export function createShardBroadcastContext<
+  T extends ShardBroadcastTarget,
+>(deps: {
+  boundWorkspace: string;
+  liveChannels: () => T[];
+  withWorkspaceControl: ShardBroadcastContext<T>['withWorkspaceControl'];
+  closedReject: (target: T) => Promise<never>;
+  trackReload: (
+    target: T,
+    pending: Promise<Record<string, unknown>>,
+  ) => Promise<Record<string, unknown>>;
+  onWarning: (message: string) => void;
+  retire: (target: T) => Promise<unknown>;
+}): ShardBroadcastContext<T> {
+  return {
+    boundWorkspace: deps.boundWorkspace,
+    liveChannels: deps.liveChannels,
+    withWorkspaceControl: deps.withWorkspaceControl,
+    invokeChannel: async (target, method, params, timeoutMs) => {
+      const pending = raceLongLived(
+        target.connection.extMethod(method, params),
+        deps.closedReject(target),
+      );
+      return await withTimeout(
+        method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+          params['generatedUiOnly'] !== true
+          ? deps.trackReload(target, pending)
+          : pending,
+        timeoutMs,
+        method,
+      );
+    },
+    onWarning: deps.onWarning,
+    retireUnacknowledged: deps.retire,
+  };
+}
+
+/**
+ * A wedged shard must not fail the whole create. A failed `newSession` marks
+ * the shard `emptyReapPending`, which excludes it from selection, so retry once
+ * on a healthy sibling (or a new child). Called only after the caller released
+ * admission and the requested-sessionId reservation, which the retry re-takes;
+ * an abandoned attempt defers that release, so it is not retried here.
+ */
+export function planWedgedShardRetry<T extends object>(
+  error: unknown,
+  opts: {
+    shardingEnabled: boolean;
+    shuttingDown: boolean;
+    /** An abandoned attempt defers release to settlement; retrying now spins. */
+    abandoned: boolean;
+    retried: WeakSet<T>;
+    request: T;
+    /** The entry consumed the trust token; the retry must restore it. */
+    trustRequests: WeakMap<T, { dispatched: boolean }>;
+    trustToken: { dispatched: boolean } | undefined;
+  },
+): boolean {
+  if (
+    !opts.shardingEnabled ||
+    opts.shuttingDown ||
+    opts.abandoned ||
+    opts.retried.has(opts.request) ||
+    !(
+      error instanceof BridgeChannelClosedError ||
+      error instanceof BridgeTimeoutError
+    )
+  ) {
+    return false;
+  }
+  opts.retried.add(opts.request);
+  if (opts.trustToken) {
+    opts.trustRequests.set(opts.request, opts.trustToken);
+  }
+  return true;
 }

@@ -37,6 +37,8 @@ import {
 } from './channel-transport.js';
 import {
   startChannelLivenessMonitor,
+  SHARD_CHANNEL_LIVENESS_INTERVAL_MS,
+  SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
   type ChannelLivenessFailure,
 } from './channel-liveness.js';
 import {
@@ -530,6 +532,12 @@ export function createChannelStartup({
           );
         },
         onFailure: failChannelLiveness,
+        ...(shardingEnabled
+          ? {
+              intervalMs: SHARD_CHANNEL_LIVENESS_INTERVAL_MS,
+              probeTimeoutMs: SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS,
+            }
+          : {}),
         isActive: () =>
           (shardingEnabled
             ? channelLifecycle.has(info)

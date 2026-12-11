@@ -301,3 +301,45 @@ export class ShardStartupCoordinator<T> {
     };
   }
 }
+
+/**
+ * Project a live channel into the selector's candidate view. When the RSS
+ * cache is empty the daemon's metrics sampler is not running (it only samples
+ * while a client observes), so kick a refresh from the selection path. It is
+ * fire-and-forget: it warms the cache for *subsequent* selections (bursts), not
+ * this one. With no watcher and creates spaced beyond the cache's freshness
+ * window the session-count cap remains the effective bound. The tracker's
+ * per-channel in-flight guard keeps the refresh idempotent.
+ */
+export function describeShardCandidateFor(
+  channel: { retireWhenSessionsDrain: boolean; emptyReapPending: boolean },
+  info: {
+    sessionIds: { size: number };
+    sessionSpawnsInFlight: number;
+    pendingRestoreIds: { size: number };
+    unsettledAbandonedRestores: { size: number };
+    unsettledAbandonedNewSessions: { size: number };
+  },
+  opts: {
+    unavailable: boolean;
+    rssBytes: number | undefined;
+    highWaterEnabled: boolean;
+    refreshRss: () => Promise<void>;
+  },
+): { load: number; healthy: boolean; retiring: boolean; rssBytes?: number } {
+  if (opts.rssBytes === undefined && opts.highWaterEnabled) {
+    void opts.refreshRss().catch(() => {});
+  }
+  return {
+    load:
+      info.sessionIds.size +
+      info.sessionSpawnsInFlight +
+      info.pendingRestoreIds.size,
+    healthy:
+      !opts.unavailable &&
+      info.unsettledAbandonedRestores.size === 0 &&
+      info.unsettledAbandonedNewSessions.size === 0,
+    retiring: channel.retireWhenSessionsDrain || channel.emptyReapPending,
+    ...(opts.rssBytes !== undefined ? { rssBytes: opts.rssBytes } : {}),
+  };
+}

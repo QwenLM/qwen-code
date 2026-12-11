@@ -13,6 +13,7 @@ import {
 } from './bridgeErrors.js';
 import type { AcpSessionBridge } from './bridgeTypes.js';
 import {
+  BridgeChannelClosedError,
   SERVE_CONTROL_EXT_METHODS,
   SERVE_STATUS_EXT_METHODS,
   SessionRestoreTimeoutError,
@@ -1395,5 +1396,152 @@ describe('ACP child session sharding (single-factory)', () => {
           call.params['name'] === 'server-a',
       ),
     ).toHaveLength(1);
+  });
+
+  it('retries a fresh create on another shard when the chosen shard closes mid-newSession', async () => {
+    const ch1 = makeShardChannel('wedge-ok-one');
+    // Faithful wedge: the child never answers and its transport closes, which
+    // is what `raceChannelUnavailable` turns into BridgeChannelClosedError.
+    const ch2 = makeShardChannel('wedge-bad', {
+      newSessionImpl: () => new Promise<never>(() => {}),
+    });
+    const ch3 = makeShardChannel('wedge-ok-two');
+    const { bridge, factory } = makeShardedBridge([ch1, ch2, ch3], {
+      maxSessionsPerChild: 1,
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const second = bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await vi.waitFor(() => expect(ch2.agent.newSessionCalls).toHaveLength(1));
+    ch2.crash();
+    const created = await second;
+    expect(created.sessionId).toBeTruthy();
+    expect(factory).toHaveBeenCalledTimes(3);
+    expect(ch3.agent.newSessionCalls).toHaveLength(1);
+  });
+
+  it('retries a wedged-shard create at most once', async () => {
+    const hang = () => new Promise<never>(() => {});
+    const ch1 = makeShardChannel('wedge-once-ok');
+    const ch2 = makeShardChannel('wedge-once-bad', { newSessionImpl: hang });
+    const ch3 = makeShardChannel('wedge-once-bad-2', { newSessionImpl: hang });
+    const { bridge, factory } = makeShardedBridge([ch1, ch2, ch3], {
+      maxSessionsPerChild: 1,
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const second = bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const outcome = second.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await vi.waitFor(() => expect(ch2.agent.newSessionCalls).toHaveLength(1));
+    ch2.crash();
+    await vi.waitFor(() => expect(ch3.agent.newSessionCalls).toHaveLength(1));
+    ch3.crash();
+    expect(await outcome).toBeInstanceOf(BridgeChannelClosedError);
+    expect(factory).toHaveBeenCalledTimes(3);
+  });
+
+  it('does not retry a closed-channel create when sharding is disabled', async () => {
+    const ch1 = makeShardChannel('legacy-closed', {
+      newSessionImpl: () => new Promise<never>(() => {}),
+    });
+    let spawns = 0;
+    const bridge = makeBridge({
+      sessionScope: 'thread',
+      channelFactory: async () => {
+        spawns++;
+        return ch1.channel;
+      },
+    });
+    bridges.push(bridge);
+    const first = bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const outcome = first.then(
+      () => undefined,
+      (error: unknown) => error,
+    );
+    await vi.waitFor(() => expect(ch1.agent.newSessionCalls).toHaveLength(1));
+    ch1.crash();
+    expect(await outcome).toBeInstanceOf(BridgeChannelClosedError);
+    expect(spawns).toBe(1);
+  });
+
+  it('restores the standalone trust token when retrying a wedged-shard create', async () => {
+    const ch1 = makeShardChannel('standalone-ok-one');
+    const ch2 = makeShardChannel('standalone-wedge', {
+      newSessionImpl: () => new Promise<never>(() => {}),
+    });
+    const ch3 = makeShardChannel('standalone-ok-two');
+    const { bridge, factory } = makeShardedBridge([ch1, ch2, ch3], {
+      maxSessionsPerChild: 1,
+    });
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const pending = bridge.spawnStandaloneSession({
+      workspaceCwd: WS_A,
+      sessionId: 'standalone-wedge-retry',
+    });
+    await vi.waitFor(() => expect(ch2.agent.newSessionCalls).toHaveLength(1));
+    ch2.crash();
+    const created = await pending;
+    // The reserved `standalone` source must still be admitted on the retry.
+    // Without the trust-token refill the bridge rejects it as a reserved
+    // source, which the standalone service escalates to a terminal quarantine.
+    expect(created.sessionId).toBeTruthy();
+    expect(factory).toHaveBeenCalledTimes(3);
+    expect(ch3.agent.newSessionCalls).toHaveLength(1);
+  });
+
+  it('does not retry an abandoned newSession attempt whose release is deferred', async () => {
+    vi.useFakeTimers();
+    try {
+      const ch1 = makeShardChannel('abandon-ok');
+      const ch2 = makeShardChannel('abandon-hang', {
+        newSessionImpl: () => new Promise<never>(() => {}),
+      });
+      const { bridge, factory } = makeShardedBridge([ch1, ch2], {
+        maxSessionsPerChild: 1,
+        initializeTimeoutMs: 50,
+      });
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const pending = bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const outcome = pending.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(80);
+      expect(await outcome).toBeInstanceOf(Error);
+      expect(factory).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('does not retry an abandoned attempt that carries a requested sessionId', async () => {
+    vi.useFakeTimers();
+    try {
+      const ch1 = makeShardChannel('abandon-id-ok');
+      const ch2 = makeShardChannel('abandon-id-hang', {
+        newSessionImpl: () => new Promise<never>(() => {}),
+      });
+      const { bridge, factory } = makeShardedBridge([ch1, ch2], {
+        maxSessionsPerChild: 1,
+        initializeTimeoutMs: 50,
+      });
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      // The requested-id reservation is released only at settlement, so an
+      // in-bridge retry would just hit RestoreInProgressError.
+      const pending = bridge.spawnOrAttach({
+        workspaceCwd: WS_A,
+        sessionId: 'abandon-requested-id',
+      });
+      const outcome = pending.then(
+        () => undefined,
+        (error: unknown) => error,
+      );
+      await vi.advanceTimersByTimeAsync(80);
+      expect(await outcome).toBeInstanceOf(Error);
+      expect(factory).toHaveBeenCalledTimes(2);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

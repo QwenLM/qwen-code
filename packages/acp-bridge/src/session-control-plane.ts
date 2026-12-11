@@ -241,11 +241,14 @@ import type {
   createChannelHarness,
 } from './channel-harness.js';
 import {
+  describeShardCandidateFor,
   resolveMaxSessionsPerChild,
   resolveShardMemoryHighWaterBytes,
   selectIdleChannelCandidate,
 } from './channel-sharding.js';
 import {
+  createShardBroadcastContext,
+  planWedgedShardRetry,
   fanOutExtMethodToSiblingShards,
   fanOutWorkspaceCommandToShards,
 } from './channel-broadcast.js';
@@ -3293,6 +3296,7 @@ export function createSessionControlPlane(
   }
 
   const reclaimedSpawnRequests = new WeakSet<BridgeSpawnRequest>();
+  const wedgedShardRetriedRequests = new WeakSet<BridgeSpawnRequest>();
   const activeSessionSlots = (): number =>
     byId.size +
     inFlightSpawns.size +
@@ -5462,23 +5466,14 @@ export function createSessionControlPlane(
     getChannelIdleTimeoutMs: () => opts.channelIdleTimeoutMs,
     maxSessionsPerChild,
     shardMemoryHighWaterBytes,
-    describeShardCandidate: (channel) => {
-      const info = getChannelInfo(channel);
-      const healthy =
-        channelUnavailableReason(info) === undefined &&
-        info.unsettledAbandonedRestores.size === 0 &&
-        info.unsettledAbandonedNewSessions.size === 0;
-      const rssBytes = getFreshChildRssBytes(channel);
-      return {
-        load:
-          info.sessionIds.size +
-          info.sessionSpawnsInFlight +
-          info.pendingRestoreIds.size,
-        healthy,
-        retiring: channel.retireWhenSessionsDrain || channel.emptyReapPending,
-        ...(rssBytes !== undefined ? { rssBytes } : {}),
-      };
-    },
+    describeShardCandidate: (channel) =>
+      describeShardCandidateFor(channel, getChannelInfo(channel), {
+        unavailable:
+          channelUnavailableReason(getChannelInfo(channel)) !== undefined,
+        rssBytes: getFreshChildRssBytes(channel),
+        highWaterEnabled: shardMemoryHighWaterBytes !== undefined,
+        refreshRss: refreshChildResource,
+      }),
   });
 
   function recordNewSessionPublicTimeout(
@@ -6687,33 +6682,17 @@ export function createSessionControlPlane(
     info.unsettledAbandonedRestores.size === 0 &&
     info.unsettledAbandonedNewSessions.size === 0;
 
-  const shardBroadcastContext = () => ({
-    boundWorkspace,
-    liveChannels: liveChannelInfos,
-    withWorkspaceControl: harness.withWorkspaceControl,
-    invokeChannel: async (
-      target: ChannelInfo,
-      method: string,
-      params: Record<string, unknown>,
-      timeoutMs: number,
-    ) => {
-      const pending = raceLongLived(
-        target.connection.extMethod(method, params),
-        getChannelClosedReject(target),
-      );
-      return await withTimeout(
-        method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
-          params['generatedUiOnly'] !== true
-          ? trackApprovalModeReload(target, pending)
-          : pending,
-        timeoutMs,
-        method,
-      );
-    },
-    onWarning: writeStderrLine,
-    retireUnacknowledged: (info: ChannelInfo) =>
-      harness.killChannelWithLog(info.harness, 'change not acknowledged'),
-  });
+  const shardBroadcastContext = () =>
+    createShardBroadcastContext<ChannelInfo>({
+      boundWorkspace,
+      liveChannels: liveChannelInfos,
+      withWorkspaceControl: harness.withWorkspaceControl,
+      closedReject: getChannelClosedReject,
+      trackReload: trackApprovalModeReload,
+      onWarning: writeStderrLine,
+      retire: (info) =>
+        harness.killChannelWithLog(info.harness, 'change not acknowledged'),
+    });
 
   const liveChannelInfo = (): ChannelInfo | undefined => {
     const current = currentChannelInfo();
@@ -11697,8 +11676,12 @@ export function createSessionControlPlane(
           ? workspaceKey
           : `${workspaceKey}#${randomUUID()}`;
       inFlightSpawns.set(tracker, promise);
+      let spawnFailure: unknown;
+      let spawned: Awaited<typeof promise> | undefined;
       try {
-        return await promise;
+        spawned = await promise;
+      } catch (error) {
+        spawnFailure = error;
       } finally {
         if (abandonedSettlement) {
           void abandonedSettlement.then(
@@ -11721,6 +11704,20 @@ export function createSessionControlPlane(
         // workspace (single-scope) or grow unbounded (thread-scope).
         inFlightSpawns.delete(tracker);
       }
+      if (spawnFailure === undefined) return spawned!;
+      if (
+        planWedgedShardRetry(spawnFailure, {
+          shardingEnabled,
+          shuttingDown,
+          abandoned: abandonedSettlement !== undefined,
+          retried: wedgedShardRetriedRequests,
+          request: originalReq,
+          trustRequests: trustedStandaloneSpawnRequests,
+          trustToken: trustedStandaloneSpawn,
+        })
+      )
+        return bridgeApi.spawnOrAttach(originalReq);
+      throw spawnFailure;
     },
 
     // Keep this method non-async: admission failures must throw before
@@ -17565,11 +17562,13 @@ export function createSessionControlPlane(
             }
             invalidateWorkspaceMcpDetailCache(serverName);
             // Update desired state before fan-out (partial-failure safe).
-            if (shardingEnabled && action === 'disable') {
-              runtimeMcpServerDisabled.add(serverName);
-              runtimeMcpServerConfigRevision++;
-            } else if (shardingEnabled && action === 'enable') {
-              runtimeMcpServerDisabled.delete(serverName);
+            if (
+              shardingEnabled &&
+              (action === 'disable' || action === 'enable')
+            ) {
+              if (action === 'disable')
+                runtimeMcpServerDisabled.add(serverName);
+              else runtimeMcpServerDisabled.delete(serverName);
               runtimeMcpServerConfigRevision++;
             }
             if (shardingEnabled) {

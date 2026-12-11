@@ -73,6 +73,10 @@
 - 单工厂分片模式下，`assertFreshSessionsAvailable` **不再**因单个槽位被 quarantine 而一刀切拒绝整个工作区的新会话请求，新请求自动落入健康槽位或新拉起的槽位。
 - `inFlightRestores` 与 `byId` 仍为全 bridge 共享，因此对**同一个**卡死 `sessionId` 的重试仍会被 `RestoreInProgressError(awaiting_abandoned_cleanup)` 拦截，绝不会在 2 号槽位重复加载。
 - 1 号槽位上已存在的会话继续沿既有路径运行并在可见会话排空后由 `channelShouldReapWhenIdle` 自动回收。
+- **尚未被检测到的卡死**：在任何探测触发前被冻结的子进程没有 `channelUnavailableReason`，仍可能赢得「负载最低」选择。用两个机制界定该窗口，而不是承诺零延迟：
+  - 分片 bridge 以更快节奏运行 liveness 监控（`SHARD_CHANNEL_LIVENESS_INTERVAL_MS` / `SHARD_CHANNEL_LIVENESS_PROBE_TIMEOUT_MS`，各 5s），快于单通道默认（15s / 10s）——否则一个卡死子进程会拖住健康兄弟本可服务的工作。busy-extension 记账仍宽免只是忙碌且在推进 CPU 的子进程，但该宽限有界（6 次）且其 CPU 证据仅在 Linux（`/proc`）可得；其他平台上健康但两次探测内无 CPU 进展的子进程会更早被判失败。
+  - 若新会话被路由到这样的子进程且其 `newSession` 以通道关闭或超时失败，该次失败会把槽位标记 `emptyReapPending`（从选择中排除），随后 `planWedgedShardRetry` 在释放 admission 与 requested-sessionId 预约之后，在健康兄弟或新子进程上**重试一次**创建。因此创建会成功而非返回 500；其延迟由失败那次的 init/liveness 超时界定，而非零。该重试适用于 admission 与 requested-sessionId 预约被同步释放的通道关闭/超时形；**abandoned** 形把释放推迟到 settlement，因此不在桥内重试（调用方拿到可重试的 in-progress 错误并在 settlement 后重试）。重试门刻意宽于排除保证：在 `newSession` 之前抛出的失败（如 runtime MCP 重放阶段）不会标记该槽位，因此那一次重试可能再次选中同一槽位并再次失败——有界，绝不成环。
+- 工作区级命令仍扇出到每个存活槽位，因此卡死的兄弟槽位会延迟它们直到被检测并退役；更快的分片节奏界定该延迟。安全相关扇出仍为失败闭合。从槽位选择触发的 RSS 高水位刷新是 fire-and-forget：它只为后续选择预热缓存，因此在无观察者且创建间隔超出缓存新鲜窗时，会话数上限仍是有效约束。
 
 ### 5. 内存预算与全局容量约束
 
@@ -99,7 +103,7 @@
 - `runtime.memory.activeAcpChildren` 汇总所有受管工作区的 `bridge.liveChannelCount`，准确反映单工作区多槽位子进程数。
 - `runtime.memory.children`（`rssBytes`、`sampled`、`heap`）通过 `getChildResourceSnapshot()` 汇总全部活跃槽位。
 - `limits.maxSessionsPerChild` 上报当前生效的单子进程会话分片上限（`number | null`）。
-- `BridgeDaemonStatusSnapshot` 同步暴露 `liveChannelCount` 与 `limits.maxSessionsPerChild`；`full.acpMounts` 保持每工作区 HTTP ACP 挂载统计兼容，同时 `runtime.memory.activeAcpChildren` 与 `runtime.channel` 如实反映多槽位。
+- `BridgeDaemonStatusSnapshot` 同步暴露 `liveChannelCount` 与 `limits.maxSessionsPerChild`。`full.acpMounts` 保留既有的每工作区 HTTP ACP 挂载字段，并为每个 mount **新增** `activeAcpChildren` 计数（附加字段：base 构建无、本 PR 有）；`runtime.memory.activeAcpChildren` 与 `runtime.channel` 同样如实反映多槽位。
 
 ## 风险与缓解
 
