@@ -531,11 +531,16 @@ export function getProjectHooksApprovalState(
 export function applyProjectHooksApproval(
   config: {
     setProjectHooksPendingApproval(pending: boolean, rejected?: boolean): void;
+    setProjectHooksApproval?(
+      approval: ProjectHooksApproval | undefined,
+      state: HookApprovalState | undefined,
+    ): void;
     isExplicitlyTrustedFolder?(): boolean;
   },
   approval: ProjectHooksApproval | undefined,
 ): HookApprovalState | undefined {
   const state = getProjectHooksApprovalState(approval);
+  config.setProjectHooksApproval?.(approval, state);
   // Explicit folder trust is the co-equal authority (same rule as the
   // startup gate): re-applying the store must not re-pend a trusted
   // folder's hooks on a `/hooks` reload or a YOLO exit. Only an explicit

@@ -69,7 +69,8 @@ const ENV_ASSIGNMENT_RE = /^[A-Za-z_][A-Za-z0-9_]*=/;
  * (`https://example.com/Users/me`) or POSIX-slash Windows drive paths
  * (`C:/Users/alice/...`).
  */
-const MACOS_USERS_PATH_RE = /(?:^|[\s"'=(;|&])\/Users\//;
+const MACOS_USERS_PATH_RE = /(?:^|[\s"'(;|&])\/Users\//;
+const MACOS_APP_CONTENTS_PATH_RE = /(?:^|[\s"'(;|&])\/[^\s]*\.app\/Contents\//;
 
 const OK: HookHealthStatus = { status: 'ok' };
 
@@ -115,7 +116,7 @@ function inspectCommandPaths(
   // existence probes, which would only see the symptom (missing file).
   if (
     process.platform !== 'darwin' &&
-    (MACOS_USERS_PATH_RE.test(text) || text.includes('.app/Contents/'))
+    (MACOS_USERS_PATH_RE.test(text) || MACOS_APP_CONTENTS_PATH_RE.test(text))
   ) {
     return {
       status: 'broken',

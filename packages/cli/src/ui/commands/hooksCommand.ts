@@ -26,6 +26,7 @@ import { MessageType } from '../types.js';
 import { resolveHookSettingsForConfig } from '../../config/hook-settings.js';
 import {
   applyProjectHooksApproval,
+  getProjectHooksApprovalState,
   getProjectHooksForApproval,
 } from '../../config/hook-approvals.js';
 import { appEvents, AppEvent } from '../../utils/events.js';
@@ -80,8 +81,13 @@ async function reloadHooksFromSettings(
   // An edited project hooks block has a new hash and so no approval: keep it
   // out of the registry and let the approval dialog ask again. Keyed like
   // startup, by the project the settings came from, not the live cwd.
+  const approval = getProjectHooksForApproval(settings);
+  config.setProjectHooksApproval?.(
+    approval,
+    getProjectHooksApprovalState(approval),
+  );
   const state = config.isProjectHooksApprovalGated()
-    ? applyProjectHooksApproval(config, getProjectHooksForApproval(settings))
+    ? applyProjectHooksApproval(config, approval)
     : undefined;
   await hookSystem.reload();
   if (state === 'pending') {

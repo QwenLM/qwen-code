@@ -13556,6 +13556,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           sequential: true,
           enabled: false,
           disabledReason: 'registryDisabled',
+          hookKey: expect.stringMatching(
+            /^v1:PreToolUse:run_shell_command:[0-9a-f]{16}$/,
+          ),
+          health: { status: 'ok' },
         },
         {
           kind: 'hook',
@@ -13568,6 +13572,8 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
           },
           source: 'project',
           enabled: true,
+          hookKey: expect.stringMatching(/^v1:Stop:\*:[0-9a-f]{16}$/),
+          health: { status: 'ok' },
         },
       ],
       events: IDLE_HOOK_EVENTS,
@@ -20344,8 +20350,6 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
       expect.objectContaining({
         toolInvocationGuard: expect.any(Function),
       }),
-      expect.any(Function),
-      // projectHooksApprovalProvider: live settings for the YOLO-exit re-gate
       expect.any(Function),
       userSettingsPath,
     );
@@ -27540,6 +27544,10 @@ describe('QwenAgent MCP SSE/HTTP support', () => {
     mockConnectionState.resolve();
     await agentPromise;
     expect(newToolRegistry.stop).toHaveBeenCalledOnce();
+    expect(
+      (agent as unknown as { initializingHookConfigs: Set<Config> })
+        .initializingHookConfigs.size,
+    ).toBe(0);
   });
 
   it('coalesces concurrent transcript config creation for the same settings', async () => {
@@ -40835,7 +40843,7 @@ describe('sessionLanguage multi-session propagation', () => {
   );
 
   it('clears removed providerProtocol mappings and refreshes auth on workspace reload', async () => {
-    const providerConfig = {
+    let providerConfig = {
       idealab: [
         {
           id: 'qwen3',
@@ -40868,10 +40876,6 @@ describe('sessionLanguage multi-session propagation', () => {
       getAuthType: vi.fn().mockReturnValue('openai'),
       getDisableAllHooks: vi.fn(() => hooksDisabled),
       setDisableAllHooks,
-      setProjectHooksApproval: vi.fn(),
-      // The reload re-derivation applies the Session Workflow gate to live
-      // sessions unconditionally; report the (unchanged) effective gate so
-      // the per-session no-op check skips this session.
       isSessionWorkflowEnabled: vi.fn().mockReturnValue(false),
       setApprovalMode: vi.fn(),
       applyGeneratedUiSetting: vi.fn().mockResolvedValue({
@@ -40906,8 +40910,12 @@ describe('sessionLanguage multi-session propagation', () => {
       availableSkills: [],
     });
 
+    const setBootstrapDisableAllHooks = vi.fn();
+    const bootstrapConfig = makeConfig({
+      setDisableAllHooks: setBootstrapDisableAllHooks,
+    });
     const agentPromise = runAcpAgent(
-      makeConfig() as unknown as Config,
+      bootstrapConfig as unknown as Config,
       settings,
       mockArgv,
     );
@@ -40919,11 +40927,19 @@ describe('sessionLanguage multi-session propagation', () => {
     });
 
     await agent.newSession({ cwd: '/reload', mcpServers: [] });
-    mergedSettings = {
-      modelProviders: providerConfig,
+    mergedSettings = { disableAllHooks: true };
+    await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {});
+    expect(setDisableAllHooks).toHaveBeenCalledWith(true);
+    expect(setBootstrapDisableAllHooks).toHaveBeenCalledWith(true);
+
+    providerConfig = {
+      idealab: [{ ...providerConfig.idealab[0]!, id: 'qwen-next' }],
     };
+    mergedSettings = { modelProviders: providerConfig, disableAllHooks: false };
     vi.mocked(cfg.refreshAuth).mockClear();
     vi.mocked(cfg.reloadModelProvidersConfig).mockClear();
+    vi.mocked(getSessionReasoningSelection).mockClear();
+    vi.mocked(reloadReasoningSelection).mockClear();
     await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {});
 
     expect(cfg.reloadModelProvidersConfig).toHaveBeenCalledWith(
@@ -40933,13 +40949,6 @@ describe('sessionLanguage multi-session propagation', () => {
     expect(cfg.refreshAuth).toHaveBeenCalledWith('openai', undefined);
     expect(getSessionReasoningSelection).toHaveBeenCalledOnce();
     expect(reloadReasoningSelection).toHaveBeenCalledOnce();
-
-    mergedSettings = { disableAllHooks: true };
-    await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {});
-    expect(setDisableAllHooks).toHaveBeenCalledWith(true);
-    expect(cfg.getDisableAllHooks()).toBe(true);
-    mergedSettings = { disableAllHooks: false };
-    await agent.extMethod(SERVE_CONTROL_EXT_METHODS.workspaceReload, {});
     expect(cfg.getDisableAllHooks()).toBe(false);
     mockConnectionState.resolve();
     await agentPromise;

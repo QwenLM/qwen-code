@@ -33,7 +33,7 @@ export function buildSessionHooksStatus(
   }
   const sessionHooks = hookSystem
     .getSessionHooksManager()
-    .getAllSessionHooks(sessionId);
+    .getAllSessionHooks(config.getSessionId());
   const rowsByHookId = new Map(
     buildHooksListing(config)
       .rows.filter((row) => row.hookId)

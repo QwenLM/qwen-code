@@ -10,6 +10,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { Config, type ConfigParameters } from './config.js';
 import { HookSystem } from '../hooks/hookSystem.js';
+import { HookRunner } from '../hooks/hookRunner.js';
 import { Storage } from './storage.js';
 import { getCircuitBreakerKey } from '../hooks/hook-circuit-breaker.js';
 import {
@@ -187,11 +188,107 @@ describe('Config.setDisableAllHooks hot toggle', () => {
     expect(config.getHookSystem()).toBeUndefined();
   });
 
-  it('ignores toggles before initialization', async () => {
+  it('defers a pre-initialization enable until startup completes', async () => {
     const config = createConfig({ disableAllHooks: true });
+    const initializing = config.initialize({
+      ...INIT_OPTIONS,
+      skipFileWatching: true,
+    });
     await config.setDisableAllHooks(false);
     expect(config.getHookSystem()).toBeUndefined();
+    await initializing;
+    expect(config.getDisableAllHooks()).toBe(false);
+    expect(config.getHookSystem()).toBeDefined();
+  });
+
+  it('gates execution immediately when disabled during initialization', async () => {
+    const config = createConfig({ disableAllHooks: false });
+    const original = HookSystem.prototype.initialize;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const initializeSpy = vi
+      .spyOn(HookSystem.prototype, 'initialize')
+      .mockImplementation(async function (this: HookSystem, options) {
+        await gate;
+        return original.call(this, options);
+      });
+    const initializing = config.initialize({
+      ...INIT_OPTIONS,
+      skipFileWatching: true,
+    });
+    await vi.waitFor(() => expect(initializeSpy).toHaveBeenCalled());
+    expect(config.isHookSystemInitializing()).toBe(true);
+    const readiness = config.waitForHookSystemInitialization();
+
+    await config.setDisableAllHooks(true);
     expect(config.getDisableAllHooks()).toBe(true);
+    release();
+    await readiness;
+    await initializing;
+    expect(config.isHookSystemInitializing()).toBe(false);
+    expect(config.getDisableAllHooks()).toBe(true);
+    expect(config.hasHooksForEvent(HookEventName.PreToolUse)).toBe(false);
+  });
+
+  it('keeps the latest request when initialization finishes between queued toggles', async () => {
+    const config = createConfig({ disableAllHooks: true });
+    const initializing = config.initialize({
+      ...INIT_OPTIONS,
+      skipFileWatching: true,
+    });
+    const enable = config.setDisableAllHooks(false);
+    const disable = config.setDisableAllHooks(true);
+    await Promise.all([initializing, enable, disable]);
+    expect(config.getDisableAllHooks()).toBe(true);
+    expect(config.getHookSystem()).toBeUndefined();
+  });
+
+  it('serializes later toggles behind the deferred startup enable', async () => {
+    const config = createConfig({ disableAllHooks: true });
+    const original = HookSystem.prototype.initialize;
+    let release!: () => void;
+    let started!: () => void;
+    const firstStarted = new Promise<void>((resolve) => {
+      started = resolve;
+    });
+    const gate = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const initializeSpy = vi
+      .spyOn(HookSystem.prototype, 'initialize')
+      .mockImplementation(async function (this: HookSystem, options) {
+        started();
+        await gate;
+        return original.call(this, options);
+      });
+    const initializing = config.initialize({
+      ...INIT_OPTIONS,
+      skipFileWatching: true,
+    });
+    await config.setDisableAllHooks(false);
+    await firstStarted;
+
+    let joined = false;
+    const joining = config
+      .initialize({ ...INIT_OPTIONS, skipFileWatching: true })
+      .then(() => {
+        joined = true;
+      });
+    await new Promise(setImmediate);
+    expect(joined).toBe(false);
+    const enable = config.setDisableAllHooks(false);
+    await Promise.resolve();
+    expect(initializeSpy).toHaveBeenCalledTimes(1);
+    const disable = config.setDisableAllHooks(true);
+    release();
+    await Promise.all([initializing, joining]);
+
+    expect(initializeSpy).toHaveBeenCalledTimes(1);
+    expect(config.getDisableAllHooks()).toBe(true);
+    expect(config.hasHooksForEvent(HookEventName.PreToolUse)).toBe(false);
+    await Promise.all([enable, disable]);
   });
 
   it('serializes concurrent toggles without racing hook-system initialization', async () => {
@@ -238,12 +335,15 @@ describe('Config.setDisableAllHooks hot toggle', () => {
   });
 
   it('re-applies approval rather than letting enable manufacture it', async () => {
+    const hooks = {
+      [HookEventName.PreToolUse]: [
+        { hooks: [{ type: 'command', command: 'echo approved-project' }] },
+      ],
+    };
     const subject = {
-      hooks: {
-        [HookEventName.PreToolUse]: [
-          { hooks: [{ type: 'command', command: 'echo approved-project' }] },
-        ],
-      },
+      root: '/tmp',
+      hooks,
+      resolved: hooks,
       env: { files: {}, settings: null },
     };
     const approved = createConfig({
@@ -257,12 +357,15 @@ describe('Config.setDisableAllHooks hot toggle', () => {
   });
 
   it('keeps the current pending subject withheld after enable', async () => {
+    const hooks = {
+      [HookEventName.PreToolUse]: [
+        { hooks: [{ type: 'command', command: 'echo unapproved-project' }] },
+      ],
+    };
     const subject = {
-      hooks: {
-        [HookEventName.PreToolUse]: [
-          { hooks: [{ type: 'command', command: 'echo unapproved-project' }] },
-        ],
-      },
+      root: '/tmp',
+      hooks,
+      resolved: hooks,
       env: { files: {}, settings: null },
     };
     const pending = createConfig({
@@ -285,6 +388,7 @@ describe('Config.setDisableAllHooks hot toggle', () => {
     await config.initialize({ ...INIT_OPTIONS, skipFileWatching: true });
     await config.setDisableAllHooks(false);
     const system = config.getHookSystem()!;
+    const onceReset = vi.spyOn(HookRunner.prototype, 'resetOnceHooks');
     const hook: CommandHookConfig = {
       type: HookType.Command,
       command: 'exit 127',
@@ -322,9 +426,11 @@ describe('Config.setDisableAllHooks hot toggle', () => {
 
     config.startNewSession('first-session');
     expect(system.getHookCircuitBreaker().isMuted(key, hook)).toBe(true);
+    expect(onceReset).not.toHaveBeenCalled();
 
     config.startNewSession('second-session');
     expect(system.getHookCircuitBreaker().isMuted(key, hook)).toBe(false);
+    expect(onceReset).toHaveBeenCalledOnce();
     // A hook still broken after /clear must notify once again rather than
     // staying silent behind the prior session's identical-error dedup.
     await registerAndFail();

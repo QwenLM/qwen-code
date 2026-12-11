@@ -157,15 +157,16 @@ keeps three invariants:
 
 - The in-memory enabled snapshot never re-enables a persistently disabled
   entry (the settings outrank the snapshot). Persistent-disable membership is
-  tracked per entry object (`WeakSet`) and unnamed entries are keyed by their
-  stable `hookKey` in `getHookStateKey`, so sibling entries sharing a name or
+  tracked per entry object (`WeakSet`), so sibling entries sharing a name or
   lacking a name never collide across reloads.
 - A disable that came from the settings is not snapshotted as an in-memory
   toggle, so removing the list entry re-enables the hook on the next reload.
   Follow-up UIs (PR 2 / PR 3) therefore edit settings (`hooks.disabled` or
   per-hook `enabled`) and reload to persist changes across reloads.
 - A failed reload rolls back entries, the disabled list, and the persistent
-  disable tracking together.
+  disable tracking together. Unnamed entries use the full invocation identity
+  (`getHookKey`) for their in-memory reload snapshot, so `if` variants do not
+  alias even though they deliberately share the persistent v1 key.
 
 For session hooks, `SessionHooksManager.getAllSessionHooks(sessionId)` stays
 unfiltered so listings and skill-hook dedup see `enabled: false` entries, while
@@ -175,7 +176,7 @@ uses the same `isSessionHookDisabledBySettings` predicate. HookSystem forwards
 the lists on initialize and every reload. `HookSystem.setHookEnabled(nameOrKey,
 true)` clears their auto-mute by name or stable key too, and `Config.startNewSession`
 clears the breaker and dedup signatures on a real session transition (not for a
-same-id resume).
+same-id resume), and resets HTTP `once` tracking on that same boundary.
 
 ### Execution resilience
 
@@ -221,11 +222,23 @@ stderr line with ANSI/control codes stripped, truncated to 200 chars>`.
   and the `hasHooks*` fast paths consult `getDisableAllHooks()` on every event,
   so disabling stops execution immediately and re-enabling resumes it;
   FileChanged watch paths are refreshed for the new state.
-- Before a lazy enable, both the interactive CLI's settings watcher and the
-  daemon's `workspaceReload` rebuild the approval subject from the current raw
-  file and re-apply its saved hash-bound decision via
-  `Config.setProjectHooksApproval()`; an unapproved/pending subject therefore
-  stays withheld after enabling. Then,
+- Before a lazy enable (when no HookSystem exists and none is initializing),
+  both the interactive CLI's settings watcher and the daemon's `workspaceReload` replace the Config's
+  captured hook maps with the current settings, then rebuild the approval
+  subject from that same block and re-apply its saved hash-bound decision via
+  `Config.setProjectHooksApproval()`. Approval of a new block can never
+  authorize the stale startup block. An existing or initializing registry
+  instead retains its reviewed definitions until the approval-aware `/hooks`
+  reload; a global switch must not point new approval at an older running
+  registry. `/hooks` itself records the current subject even during YOLO, so
+  leaving YOLO cannot apply an older approval to the replacement block. An
+  unapproved/pending subject stays withheld after enabling. The daemon applies
+  this to its bootstrap Config, every in-progress session Config and published
+  sessions, reading each session's own workspace settings rather than leaking
+  the primary workspace's switch across workspaces. A final apply of freshly
+  re-read workspace settings immediately before publication covers a reload
+  that raced session creation; approval decisions also join an initializing
+  HookSystem before reloading it. Then,
 - When startup skipped the hook system (`disableAllHooks: true`), enabling
   builds it through the same wiring as startup, preserving the startup
   `skipFileWatching` option and rolling back cleanly on initialization error or
@@ -233,10 +246,12 @@ stderr line with ANSI/control codes stripped, truncated to 200 chars>`.
   extracted to `packages/core/src/config/hook-execution-bus.ts` so both paths
   share it verbatim (this also shrinks `config.ts` under the line-count
   ratchet).
-- Fail-closed: the setter is a no-op under shell execution sandbox, bare mode,
+- Restricted-mode requests are ignored under shell execution sandbox, bare mode,
   safe mode, the new `disableAllHooksLocked` policy flag (set by the CLI for
   read-only agent hosts and SSH workspaces), managed dispatchers, hook-skipping
-  replay helpers, before initialization completes, and during/after shutdown.
+  replay helpers, and during/after shutdown. Before initialization completes,
+  the latest requested value already gates execution and is reconciled when
+  startup succeeds, so a settings edit in that window is never dropped.
 - The schema marks `disableAllHooks` `requiresRestart: false`;
   `registerDisableAllHooksHotReload` (CLI `hot-reload.ts`, wired in `llm.tsx`
   next to the MCP/modelProviders listeners) forwards the merged value on
@@ -340,8 +355,9 @@ fall back to English.
   - `config-disable-all-hooks.test.ts`: live toggle both directions, lazy
     build, idempotence, and every fail-closed arm (bare, safe, sandbox, policy
     lock, skipHooks, pre-init).
-  - CLI: `hot-reload.test.ts` (forwarding, default, error surfacing),
-    `hook-settings.test.ts` (disabled passthrough).
+  - CLI: `hot-reload-hooks.test.ts` (forwarding, default, error surfacing, and
+    current-block replacement before approval), `hook-settings.test.ts`
+    (disabled passthrough).
 - Existing suites re-run: the whole `packages/core/src/hooks` directory,
   `hookSystem.test.ts` (runner double updated for the new accessor).
 - Gates: `npm run build`, `npm run typecheck`, `npm run lint`, format check,

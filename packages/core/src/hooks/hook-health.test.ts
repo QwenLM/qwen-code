@@ -264,13 +264,19 @@ describe('inspectHookHealth', () => {
   });
 
   it('does not false-positive platform_path_mismatch on URLs or Windows drive paths', () => {
-    expect(
-      withPlatform('linux', () =>
-        inspectHookHealth(
-          command({ command: 'curl -s https://api.example.com/Users/me/hook' }),
+    for (const commandText of [
+      'curl -s https://api.example.com/Users/me/hook',
+      'curl -s https://example.invalid/releases/Foo.app/Contents/MacOS/tool',
+      'curl -s "https://example.invalid/download?path=/Foo.app/Contents/MacOS/tool"',
+      'curl -s "https://example.invalid/download?path=/Users/alice/hook.sh"',
+      'curl -s "https://example.invalid/download#path=/Foo.app/Contents/MacOS/tool"',
+    ]) {
+      expect(
+        withPlatform('linux', () =>
+          inspectHookHealth(command({ command: commandText })),
         ),
-      ),
-    ).toEqual({ status: 'ok' });
+      ).toEqual({ status: 'ok' });
+    }
     expect(
       withPlatform('win32', () =>
         inspectHookHealth(command({ command: 'node C:/Users/alice/hook.js' })),

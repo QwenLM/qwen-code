@@ -1549,7 +1549,9 @@ export interface ConfigParameters {
    * core) instead of trusting a block re-read later.
    */
   projectHooksApprovalSubject?: {
+    root: string;
     hooks: Record<string, unknown>;
+    resolved: Record<string, unknown>;
     env: { files: Record<string, unknown>; settings: unknown };
   };
   /** Started with `--yolo`: the gate is off only while the mode stays YOLO. */
@@ -3343,6 +3345,9 @@ export class Config {
   private visionBridgeTimeoutMs: number | undefined;
   private readonly modelFallbacks: string[];
   private disableAllHooks: boolean;
+  private pendingDisableAllHooks: boolean | undefined;
+  private hookSystemInitializing = false;
+  private hookSystemInitializationPromise: Promise<void> | undefined;
   private readonly disableAllHooksLocked: boolean;
   /** Replay helpers that skipped hook loading must not gain hooks later. */
   private hooksInitializationSkipped = false;
@@ -4095,11 +4100,23 @@ export class Config {
     }
     options?.signal?.throwIfAborted();
     this.initialized = true;
-    const initialization = this.initializeOnce(options);
+    const initialization = (async () => {
+      await this.initializeOnce(options);
+      this.initializationSucceeded = true;
+      const pendingDisableAllHooks = this.pendingDisableAllHooks;
+      this.pendingDisableAllHooks = undefined;
+      if (pendingDisableAllHooks !== undefined) {
+        await this.setDisableAllHooks(pendingDisableAllHooks);
+        let toggleChain: Promise<void>;
+        do {
+          toggleChain = this.disableAllHooksToggleChain;
+          await toggleChain;
+        } while (toggleChain !== this.disableAllHooksToggleChain);
+      }
+    })();
     this.initializationPromise = initialization;
     try {
       await initialization;
-      this.initializationSucceeded = true;
     } finally {
       this.initializationSettled = true;
     }
@@ -6423,6 +6440,7 @@ export class Config {
       // reload has this same clearing semantics only when the user asks.
       this.hookSystem?.getHookCircuitBreaker?.().reset();
       this.hookSystem?.clearAsyncFailureNotices?.();
+      this.hookSystem?.resetHttpOnceHooks?.();
       logSessionEnd(this);
     }
     this.sessionId = nextSessionId;
@@ -9342,9 +9360,9 @@ export class Config {
   }
 
   /**
-   * The hooks block this session's approval gate covers, as loaded at
-   * startup. An approval decision carrying a hash must match this exact
-   * subject; a different hash names a block nobody here reviewed.
+   * The hooks block this session's approval gate currently covers. An approval
+   * decision carrying a hash must match this exact subject; a different hash
+   * names a block nobody here reviewed.
    */
   getProjectHooksApprovalSubject():
     | ConfigParameters['projectHooksApprovalSubject']
@@ -12075,6 +12093,10 @@ export class Config {
     return this.hookSystem;
   }
 
+  isHookSystemInitializing(): boolean {
+    return this.hookSystemInitializing;
+  }
+
   /**
    * Fast-path check: returns true only when hooks are enabled AND there are
    * registered hooks for the given event name. Callers can use this to skip
@@ -12095,7 +12117,11 @@ export class Config {
   getDisableAllHooks(): boolean {
     if (this.shellExecutionSandbox) return true;
     if (this.hookSystem?.isManaged()) return false;
-    return this.disableAllHooks || this.getBareMode() || this.isSafeMode();
+    return (
+      (this.pendingDisableAllHooks ?? this.disableAllHooks) ||
+      this.getBareMode() ||
+      this.isSafeMode()
+    );
   }
 
   /**
@@ -12107,39 +12133,62 @@ export class Config {
     managedHookDispatcher?: ManagedHookDispatcher,
     skipFileWatching?: boolean,
   ): Promise<void> {
-    const hookSystem = new HookSystem(this, managedHookDispatcher);
-    await hookSystem.initialize({ skipFileWatching });
-    if (this.shutdownRequested) {
-      await hookSystem.close();
-      return;
+    const initialization = (async () => {
+      this.hookSystemInitializing = true;
+      try {
+        const hookSystem = new HookSystem(this, managedHookDispatcher);
+        await hookSystem.initialize({ skipFileWatching });
+        if (this.shutdownRequested) {
+          await hookSystem.close();
+          return;
+        }
+        this.hookSystem = hookSystem;
+        this.debugLogger.debug('Hook system initialized');
+
+        this.messageBus = new MessageBus();
+        subscribeHookExecutionRequests(
+          this,
+          this.messageBus,
+          () => this.hookSystem,
+          this.debugLogger,
+        );
+
+        // Announce only after the HOOK_EXECUTION_REQUEST subscription exists.
+        this.announceMessageBus(this.messageBus);
+        this.debugLogger.debug('MessageBus initialized with hook subscription');
+      } finally {
+        this.hookSystemInitializing = false;
+      }
+    })();
+    this.hookSystemInitializationPromise = initialization;
+    try {
+      await initialization;
+    } finally {
+      if (this.hookSystemInitializationPromise === initialization) {
+        this.hookSystemInitializationPromise = undefined;
+      }
     }
-    this.hookSystem = hookSystem;
-    this.debugLogger.debug('Hook system initialized');
+  }
 
-    // Initialize MessageBus for hook execution
-    this.messageBus = new MessageBus();
-
-    subscribeHookExecutionRequests(
-      this,
-      this.messageBus,
-      () => this.hookSystem,
-      this.debugLogger,
-    );
-
-    // Announce only now that the HOOK_EXECUTION_REQUEST subscription is in
-    // place: an observer that receives a bus must be able to run hooks on it.
-    this.announceMessageBus(this.messageBus);
-    this.debugLogger.debug('MessageBus initialized with hook subscription');
+  async waitForHookSystemInitialization(): Promise<void> {
+    await this.hookSystemInitializationPromise;
   }
 
   /**
    * Hot-toggle `disableAllHooks` without a process restart. Fail-closed:
    * sandbox, bare and safe mode, policy-locked sessions (read-only agent
    * hosts, remote workspaces), managed dispatchers, hook-skipping replay
-   * helpers, uninitialized configs, and shutting-down configs can never
-   * enable hooks through this setter. Concurrent calls serialize in order.
+   * helpers ignore it. Before initialization finishes the latest requested
+   * value gates execution immediately and is reconciled once startup completes.
+   * Concurrent calls serialize in order.
    */
   setDisableAllHooks(disabled: boolean): Promise<void> {
+    if (!this.initializationSucceeded) {
+      if (this.canToggleDisableAllHooks()) {
+        this.pendingDisableAllHooks = disabled;
+      }
+      return Promise.resolve();
+    }
     const run = this.disableAllHooksToggleChain.then(() =>
       this.applyDisableAllHooks(disabled),
     );
@@ -12147,17 +12196,20 @@ export class Config {
     return run;
   }
 
-  private async applyDisableAllHooks(disabled: boolean): Promise<void> {
-    if (
+  private canToggleDisableAllHooks(): boolean {
+    return !(
       this.shellExecutionSandbox ||
       this.getBareMode() ||
       this.isSafeMode() ||
       this.disableAllHooksLocked ||
       this.hooksInitializationSkipped ||
-      !this.initializationSucceeded ||
       this.shutdownRequested ||
       this.hookSystem?.isManaged()
-    ) {
+    );
+  }
+
+  private async applyDisableAllHooks(disabled: boolean): Promise<void> {
+    if (!this.canToggleDisableAllHooks()) {
       return;
     }
     if (this.disableAllHooks === disabled) return;

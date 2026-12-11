@@ -305,6 +305,36 @@ describe.skipIf(process.platform === 'win32')(
       expect(system.getHookCircuitBreaker().isMuted(key, config)).toBe(false);
     });
 
+    it('clears a recovered session hook async failure notice', async () => {
+      const { system } = await makeSystem();
+      const config: CommandHookConfig = {
+        type: HookType.Command,
+        command: 'exit 127',
+        async: true,
+        name: 'async-skill-guard',
+      };
+      system
+        .getSessionHooksManager()
+        .addSessionHook('session-1', HookEventName.PreToolUse, 'Bash', config);
+      const fire = async (toolUseId: string) => {
+        await system.firePreToolUseEvent(
+          'Bash',
+          {},
+          toolUseId,
+          PermissionMode.Default,
+        );
+        await vi.waitFor(
+          () => expect(system.getPendingAsyncHooks()).toHaveLength(0),
+          { timeout: 15000, interval: 25 },
+        );
+        expect(system.getPendingAsyncOutput().messages).toHaveLength(1);
+      };
+      await fire('before-session-recovery');
+
+      system.setHookEnabled('async-skill-guard', true);
+      await fire('after-session-recovery');
+    });
+
     it('auto-muted hooks emit no progress events or outputs on subsequent fires', async () => {
       const progressEvents: unknown[] = [];
       const stub = {

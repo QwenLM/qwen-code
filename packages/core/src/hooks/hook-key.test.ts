@@ -118,6 +118,24 @@ describe('computeHookKey', () => {
     expect(computeHookKey(first, HookEventName.PreToolUse, 'Bash')).toBe(
       computeHookKey(second, HookEventName.PreToolUse, 'Bash'),
     );
+
+    const resolveShellHook = (home: string): HookConfig =>
+      resolveEnvVarsInObject(
+        {
+          type: HookType.Command,
+          command: '${HOME}/scripts/lint.sh --flag',
+        },
+        { HOME: home },
+        { resolveCommandHooks: true },
+      );
+    const shellA = resolveShellHook('/home/a') as CommandHookConfig;
+    const shellB = resolveShellHook('/home/b') as CommandHookConfig;
+    expect(shellA.command).toBe('/home/a/scripts/lint.sh --flag');
+    expect(shellB.command).toBe('/home/b/scripts/lint.sh --flag');
+    expect(shellA.commandForDisplay).toBe('${HOME}/scripts/lint.sh --flag');
+    expect(computeHookKey(shellA, HookEventName.PreToolUse)).toBe(
+      computeHookKey(shellB, HookEventName.PreToolUse),
+    );
   });
 
   it('hashes url for http, prompt for prompt', () => {

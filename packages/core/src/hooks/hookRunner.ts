@@ -777,6 +777,10 @@ export class HookRunner {
     );
   }
 
+  resetOnceHooks(): void {
+    this.httpRunner.resetOnceHooks();
+  }
+
   /**
    * Execute a single hook
    * @param hookConfig Hook configuration

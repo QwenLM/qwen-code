@@ -164,6 +164,10 @@ export class HookSystem {
     this.hookRunner.getAsyncRegistry().clearFailureSignatures();
   }
 
+  resetHttpOnceHooks(): void {
+    this.hookRunner.resetOnceHooks();
+  }
+
   /** Session-scoped auto-mute state for non-blocking command/http hooks. */
   getHookCircuitBreaker(): HookCircuitBreaker {
     return this.hookRunner.getCircuitBreaker();
@@ -252,7 +256,12 @@ export class HookSystem {
             hookNameOrKey,
           )
         ) {
-          breaker.reset(getCircuitBreakerKey(entry.config, entry.eventName));
+          const breakerKey = getCircuitBreakerKey(
+            entry.config,
+            entry.eventName,
+          );
+          breaker.reset(breakerKey);
+          asyncRegistry?.clearFailureSignaturesForHook(breakerKey);
           const hookName =
             entry.config.name ||
             (entry.config.type === HookType.Command

@@ -558,7 +558,7 @@ describe('llm.tsx main function', () => {
             true,
           );
         } else {
-          expect(vi.mocked(loadCliConfig).mock.calls[0]?.[12]).toBe(
+          expect(vi.mocked(loadCliConfig).mock.calls[0]?.[11]).toBe(
             userSettings.path,
           );
         }
@@ -2016,8 +2016,6 @@ describe('llm.tsx main function', () => {
       undefined,
       undefined,
       { workflowAncestorTrustProvider: expect.any(Function) },
-      expect.any(Function),
-      // projectHooksApprovalProvider: live settings for the YOLO-exit re-gate
       expect.any(Function),
       minimalSettings.user.path,
     );

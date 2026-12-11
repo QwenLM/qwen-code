@@ -144,7 +144,9 @@ hook，绝不跨作用域关掉用户或系统 hook；扩展也不能提供禁�
 - 来自设置的禁用不会被当作内存切换记入快照，因此移除列表条目后下次 reload
   会重新启用该 hook。后续 UI（PR 2 / PR 3）需写设置（`hooks.disabled` 或
   单条 `enabled`）再 reload 以跨重启生效。
-- reload 抛错时，条目列表、禁用列表与持久禁用追踪三者一并回滚。
+- reload 抛错时，条目列表、禁用列表与持久禁用追踪三者一并回滚。无名条目的
+  内存 reload 快照使用完整调用身份（`getHookKey`），因此 `if` 变体不会混淆，
+  尽管它们按共享契约仍共用持久 v1 key。
 
 对于 session hook，`SessionHooksManager.getAllSessionHooks(sessionId)` 保持
 不过滤，listing 与技能 hook 去重仍能看到 `enabled: false` 条目；执行期访问器
@@ -153,7 +155,7 @@ project 作用域）。listing/session status 同样通过
 `isSessionHookDisabledBySettings` 判定，HookSystem 在初始化与每次 reload 时
 同步这些列表。`HookSystem.setHookEnabled(nameOrKey, true)` 也能按 name 或稳定
 key 清除 session hook 的静音；`Config.startNewSession` 仅在真实会话切换时清零
-熔断与去重签名（同 id resume 不会误清除）。
+熔断、去重签名与 HTTP `once` 记录（同 id resume 不会误清除）。
 
 ### 执行期容错
 
@@ -187,9 +189,19 @@ key 清除 session hook 的静音；`Config.startNewSession` 仅在真实会话�
   hook system 时，`HookEventHandler.executeHooks` 与 `hasHooks*` 快路径在每
   个事件上消费 `getDisableAllHooks()`，因此禁用立即停止执行、重新启用即恢复；
   FileChanged 监视路径按新状态刷新。
-- 懒启用之前，交互 CLI 的 SettingsWatcher 与 daemon 的 `workspaceReload` 都从
-  当前原始 settings 重建 approval subject，并复用已存的哈希绑定审批决定
-  （`Config.setProjectHooksApproval()`），未批准/待批准块在启用后仍然 withheld。
+- 懒启用（尚未构建 HookSystem，且没有正在构造的实例）之前，交互 CLI 的
+  SettingsWatcher 与 daemon 的 `workspaceReload` 都先把 Config 捕获的 hook 定义替换为当前 settings，再从同一
+  块重建 approval subject 并复用已存的哈希绑定审批决定
+  （`Config.setProjectHooksApproval()`）。批准新块绝不会让启动时的旧块获得执行权。
+  已有或正在构造的注册表保留已审核定义，直到经过审批门的 `/hooks` reload；
+  全局开关绝不能把新块的审批错配给旧注册表。`/hooks` 在 YOLO 下也记录当前
+  subject，因此退出 YOLO 不会把旧审批套到替换后的块。未批准/待批准块在启用后
+  仍然 withheld。daemon 对 bootstrap Config、每个在建会话 Config 与已发布会话
+  都执行这一流程，并读取各会话自己的 workspace 设置，避免主工作区开关串到
+  其他工作区；发布前重新读取该 workspace 并再应用一次，覆盖创建时的旧快照。
+  审批路由也会 join 正在构造的 HookSystem 后再 reload。
+- 初始化尚未完成时，setter 记住最新请求值：它立即参与执行门控，并在启动成功后
+  收敛到该值，因此 watcher 已启动而 Config 尚在初始化时的编辑不会丢失。
 - 启动时跳过了 hook system（`disableAllHooks: true`）的情况下，启用会通过与
   启动完全相同的接线构建它，保留启动时的 `skipFileWatching` 选项，并在初始化
   失败或中途 shutdown 时干净回滚。MessageBus 的 `HOOK_EXECUTION_REQUEST` 订阅
@@ -197,8 +209,8 @@ key 清除 session hook 的静音；`Config.startNewSession` 仅在真实会话�
   （这也让 `config.ts` 缩到行数棘轮之下）。
 - Fail-closed：setter 在 shell 执行沙箱、bare 模式、safe 模式、新的
   `disableAllHooksLocked` 策略标志（CLI 为只读 agent 主机与 SSH 工作区设置）、
-  托管分发器、跳过 hook 的重放助手、初始化完成之前、以及 shutdown 期间/之后
-  一律 no-op。
+  托管分发器、跳过 hook 的重放助手、以及 shutdown 期间/之后忽略切换请求。
+  初始化完成前则按上一条保留最新请求，绝不直接构建未初始化的 hook system。
 - schema 将 `disableAllHooks` 标记为 `requiresRestart: false`；
   `registerDisableAllHooksHotReload`（CLI `hot-reload.ts`，在 `llm.tsx` 中与
   MCP/modelProviders 监听器并列接线）在设置变更时转发合并值。单条
@@ -280,8 +292,8 @@ i18n 键已加 en、zh、zh-TW、ar、ru（后两者有键对齐测试），其�
     消息、原因优先级、session enabled:false、纯设置路径。
   - `config-disable-all-hooks.test.ts`：双向实时切换、懒构建、幂等、以及每个
     fail-closed 臂（bare、safe、沙箱、策略锁、skipHooks、初始化前）。
-  - CLI：`hot-reload.test.ts`（转发、默认值、错误 surfaced）、
-    `hook-settings.test.ts`（disabled 透传）。
+  - CLI：`hot-reload-hooks.test.ts`（转发、默认值、错误 surfaced、审批前替换为
+    当前块）、`hook-settings.test.ts`（disabled 透传）。
 - 既有套件复跑：整个 `packages/core/src/hooks` 目录、`hookSystem.test.ts`
   （runner double 为新访问器更新）。
 - 门禁：`npm run build`、`npm run typecheck`、`npm run lint`、格式检查、

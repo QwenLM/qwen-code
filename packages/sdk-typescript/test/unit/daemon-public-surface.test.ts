@@ -219,6 +219,9 @@ import type {
 } from '../../src/daemon/index.js';
 
 it('exports hook page contracts from the root and daemon entry points', () => {
+  expectTypeOf<DaemonPublic.DaemonHookEntry['health']>().toEqualTypeOf<
+    DaemonPublic.DaemonHookHealthStatus | undefined
+  >();
   expectTypeOf<
     Public.DaemonSessionTurnIndexEntry['historyPromptId']
   >().toEqualTypeOf<string | undefined>();

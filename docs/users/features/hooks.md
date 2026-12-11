@@ -168,18 +168,18 @@ HTTP hooks send hook input as POST requests to specified URLs. They support URL 
 
 **Configuration:**
 
-| Field            | Type                     | Required | Description                                               |
-| :--------------- | :----------------------- | :------- | :-------------------------------------------------------- |
-| `type`           | `"http"`                 | Yes      | Hook type                                                 |
-| `url`            | `string`                 | Yes      | Target URL                                                |
-| `headers`        | `Record<string, string>` | No       | Request headers (supports env var interpolation)          |
-| `allowedEnvVars` | `string[]`               | No       | Whitelist of environment variables allowed in URL/headers |
-| `timeout`        | `number`                 | No       | Timeout in seconds, default 600                           |
-| `name`           | `string`                 | No       | Hook name (for logging)                                   |
-| `statusMessage`  | `string`                 | No       | Status message displayed during execution                 |
-| `once`           | `boolean`                | No       | Execute only once per event per session (HTTP hooks only) |
-| `onFailure`      | `"continue" \| "block"`  | No       | Use the event's blocking behavior                         |
-| `if`             | `string`                 | No       | Run only for matching tool calls                          |
+| Field            | Type                     | Required | Description                                                                               |
+| :--------------- | :----------------------- | :------- | :---------------------------------------------------------------------------------------- |
+| `type`           | `"http"`                 | Yes      | Hook type                                                                                 |
+| `url`            | `string`                 | Yes      | Target URL                                                                                |
+| `headers`        | `Record<string, string>` | No       | Request headers (supports env var interpolation)                                          |
+| `allowedEnvVars` | `string[]`               | No       | Whitelist of environment variables allowed in URL/headers                                 |
+| `timeout`        | `number`                 | No       | Timeout in seconds, default 600                                                           |
+| `name`           | `string`                 | No       | Hook name (for logging)                                                                   |
+| `statusMessage`  | `string`                 | No       | Status message displayed during execution                                                 |
+| `once`           | `boolean`                | No       | Execute only once per event per session; a real `/clear` or new session resets this state |
+| `onFailure`      | `"continue" \| "block"`  | No       | Use the event's blocking behavior                                                         |
+| `if`             | `string`                 | No       | Run only for matching tool calls                                                          |
 
 **Security Features:**
 

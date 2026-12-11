@@ -910,6 +910,7 @@ export type {
   DaemonHookEntry,
   DaemonHookEventMeta,
   DaemonHookEventName,
+  DaemonHookHealthStatus,
   DaemonHookMatcherKind,
   DaemonHookSource,
   DaemonHttpHookConfig,

@@ -21,6 +21,7 @@ import {
   getProjectHooksForApproval,
   getProjectHooksApprovalState,
 } from './hook-approvals.js';
+import { resolveHookSettingsForConfig } from './hook-settings.js';
 
 const debugLogger = createDebugLogger('MCP_HOT_RELOAD');
 const modelProvidersDebugLogger = createDebugLogger(
@@ -276,11 +277,30 @@ export async function applyHooksReload(
   config: Config,
   settings: LoadedSettings,
 ): Promise<void> {
-  const subject = getProjectHooksForApproval(settings);
-  config.setProjectHooksApproval?.(
-    subject,
-    getProjectHooksApprovalState(subject),
-  );
+  // An existing or initializing registry keeps its reviewed definitions until
+  // the approval-aware `/hooks` reload. Only a lazy build consumes current files.
+  if (
+    !config.getHookSystem?.() &&
+    config.isHookSystemInitializing?.() !== true
+  ) {
+    config.setHooksFromSettings?.(
+      resolveHookSettingsForConfig(
+        settings.merged.hooks,
+        {
+          systemHooks: settings.getSystemHooks(),
+          userHooks: settings.getUserHooks(),
+          projectHooks: settings.getProjectHooks(),
+        },
+        (config.getBareMode?.() ?? false) || (config.isSafeMode?.() ?? false),
+        config.getTopTierMcpServers?.()?.['external-context'],
+      ),
+    );
+    const subject = getProjectHooksForApproval(settings);
+    config.setProjectHooksApproval?.(
+      subject,
+      getProjectHooksApprovalState(subject),
+    );
+  }
   // Partial Config doubles in older test harnesses implement only a subset
   // of these methods; live Config instances always take the full path.
   await config.setDisableAllHooks?.(settings.merged.disableAllHooks ?? false);

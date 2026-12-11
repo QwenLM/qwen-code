@@ -40,7 +40,10 @@ import {
   isWorkspaceTrusted,
 } from './trustedFolders.js';
 import { resetMcpApprovalsForTesting } from './mcpApprovals.js';
-import { getProjectHooksApprovalState } from './hook-approvals.js';
+import {
+  applyProjectHooksApproval,
+  getProjectHooksApprovalState,
+} from './hook-approvals.js';
 import { addCommand } from '../commands/mcp/add.js';
 import * as Mem0Settings from './mem0-settings.js';
 import {
@@ -62,6 +65,7 @@ vi.mock('./hook-approvals.js', async (importOriginal) => {
       approval: Parameters<typeof actual.applyProjectHooksApproval>[1],
     ) => {
       const state = getProjectHooksApprovalState(approval);
+      config.setProjectHooksApproval?.(approval, state);
       config.setProjectHooksPendingApproval(
         state !== undefined && state !== 'approved',
         state === 'rejected',
@@ -6809,7 +6813,6 @@ describe('loadCliConfig with includeDirectories', () => {
       vi.mocked(getProjectHooksApprovalState).mockImplementation((a) =>
         a === approval ? 'approved' : 'pending',
       );
-      let live = approval;
       const config = await loadCliConfig(
         {},
         argv,
@@ -6820,16 +6823,14 @@ describe('loadCliConfig with includeDirectories', () => {
         undefined,
         undefined,
         false,
-        undefined,
-        undefined,
-        () => live,
       );
       expect(config.isProjectHooksPendingApproval()).toBe(false);
 
       // A /hooks reload while YOLO-exempt replaced the block without
       // re-gating; leaving YOLO must gate the replacement, not approve it
       // through the stale startup hash.
-      live = liveApproval;
+      config.setHooksFromSettings({ projectHooks: replacedHooks });
+      applyProjectHooksApproval(config, liveApproval);
       config.setApprovalMode(ServerConfig.ApprovalMode.DEFAULT);
 
       expect(getProjectHooksApprovalState).toHaveBeenLastCalledWith(
@@ -6853,7 +6854,6 @@ describe('loadCliConfig with includeDirectories', () => {
       const argv = await parseArguments();
       // No approval object means nothing to gate, as in the real store.
       vi.mocked(getProjectHooksApprovalState).mockReturnValue(undefined);
-      let live: typeof approval | undefined = approval;
       const config = await loadCliConfig(
         {},
         argv,
@@ -6864,12 +6864,10 @@ describe('loadCliConfig with includeDirectories', () => {
         undefined,
         undefined,
         false,
-        undefined,
-        undefined,
-        () => live,
       );
 
-      live = undefined;
+      config.setHooksFromSettings({ projectHooks: undefined });
+      applyProjectHooksApproval(config, undefined);
       config.setApprovalMode(ServerConfig.ApprovalMode.DEFAULT);
 
       expect(config.isProjectHooksPendingApproval()).toBe(false);

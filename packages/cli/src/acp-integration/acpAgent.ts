@@ -4212,6 +4212,7 @@ class QwenAgent implements Agent {
   >();
   private readonly pendingConfigCleanup = new Map<string, Set<Config>>();
   private readonly initializingConfigs = new Set<Config>();
+  private readonly initializingHookConfigs = new Set<Config>();
   private sessionWorkflowEnabledOverride: boolean | undefined;
   /**
    * The last file-derived approval mode each live session actually
@@ -4525,6 +4526,7 @@ class QwenAgent implements Agent {
       if (result.status === 'rejected') failures.push(result.reason);
     }
     this.initializingConfigs.clear();
+    this.initializingHookConfigs.clear();
     this.pendingConfigCleanup.clear();
     this.disposeTranscriptReplayConfigs();
     if (failures.length > 0) {
@@ -5109,12 +5111,14 @@ class QwenAgent implements Agent {
       await shutdownSessionConfig(config);
     } catch (error) {
       this.initializingConfigs.delete(config);
+      this.initializingHookConfigs.delete(config);
       const pending = this.pendingConfigCleanup.get(cleanupKey) ?? new Set();
       pending.add(config);
       this.pendingConfigCleanup.set(cleanupKey, pending);
       throw mapSessionWriterRequestError(error);
     }
     this.initializingConfigs.delete(config);
+    this.initializingHookConfigs.delete(config);
     const pending = this.pendingConfigCleanup.get(cleanupKey);
     pending?.delete(config);
     if (pending?.size === 0) {
@@ -10528,6 +10532,9 @@ class QwenAgent implements Agent {
             ...(row.disabledReason
               ? { disabledReason: row.disabledReason }
               : {}),
+            hookKey: row.hookKey,
+            ...(row.health ? { health: row.health } : {}),
+            ...(row.muteMessage ? { muteMessage: row.muteMessage } : {}),
           }),
         );
       return {
@@ -11863,6 +11870,7 @@ class QwenAgent implements Agent {
         const configs = new Set(
           [
             this.config,
+            ...this.initializingHookConfigs,
             ...this.getActiveSessions().map((session) => session.getConfig()),
           ].filter(
             (config) =>
@@ -11890,6 +11898,7 @@ class QwenAgent implements Agent {
             decision !== 'approve',
             decision === 'reject',
           );
+          await config.waitForHookSystemInitialization?.();
           await config.getHookSystem()?.reload();
         }
         return { decision, reloaded: true } as unknown as Record<
@@ -16865,11 +16874,36 @@ class QwenAgent implements Agent {
         const sessions = [...this.sessions.entries()];
         const refreshed: string[] = [];
         const skipped: string[] = [];
+        const hookConfigs = new Set<Config>([
+          this.config,
+          ...this.initializingHookConfigs,
+          ...sessions.map(([, session]) => session.getConfig()),
+        ]);
+        const hookFailures = new Set<Config>();
+        await Promise.all(
+          [...hookConfigs].map(async (config) => {
+            try {
+              const settings =
+                config === this.config
+                  ? this.settings
+                  : loadRequestSettings(sessionWorkspaceRoot(config));
+              await applyHooksReload(config, settings);
+            } catch (error) {
+              hookFailures.add(config);
+              debugLogger.warn(
+                `reload: hooks failed for ${config.getSessionId()}: ${error}`,
+              );
+            }
+          }),
+        );
 
         const results = await Promise.allSettled(
           sessions.map(async ([id, session]) => {
             const config = session.getConfig();
-            await applyHooksReload(config, this.settings);
+            if (hookFailures.has(config)) {
+              skipped.push(id);
+              return;
+            }
             // Workflow admission and controls follow the live flag even
             // while a turn or a detached workflow is running.
             const workflowsWereEnabled = config.isWorkflowsEnabled();
@@ -17513,6 +17547,7 @@ class QwenAgent implements Agent {
   }
 
   private disposeTranscriptReplayConfig(config: Config): void {
+    this.initializingHookConfigs.delete(config);
     try {
       void Promise.resolve(config.getToolRegistry()?.stop()).catch((err) => {
         debugLogger.debug(
@@ -17950,11 +17985,6 @@ class QwenAgent implements Agent {
           }
         : undefined,
       agentHostReadOnly ? undefined : buildEnabledSkillNamesProvider(settings),
-      // Live per-request settings, for the same reason as the skill provider
-      // above: the YOLO-exit re-gate reads the block the session holds now.
-      agentHostReadOnly
-        ? undefined
-        : () => getProjectHooksForApproval(settings),
       settings.user.path,
     );
     if (
@@ -17989,6 +18019,7 @@ class QwenAgent implements Agent {
     if (mcpAppHostSupported) {
       config.setMcpAppHostSupported(true);
     }
+    this.initializingHookConfigs.add(config);
     if (chatRecording !== false) {
       this.initializingConfigs.add(config);
     }
@@ -19049,6 +19080,10 @@ class QwenAgent implements Agent {
           break;
         }
       }
+      await applyHooksReload(
+        config,
+        loadRequestSettings(sessionWorkspaceRoot(config)),
+      );
       options.beforeSessionPublish?.();
       options.primeSession?.(session);
       if (options.deferWorkspaceActivation !== true) {
@@ -19091,6 +19126,7 @@ class QwenAgent implements Agent {
       // learns about this Session from a report rather than inferring it.
       this.activeWorkReporter?.notifyChanged();
       this.initializingConfigs.delete(config);
+      this.initializingHookConfigs.delete(config);
       if (options.enableLiveScreenContext) {
         await session.enableLiveScreenContext();
       }

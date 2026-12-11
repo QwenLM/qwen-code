@@ -19,6 +19,7 @@ import { appEvents, AppEvent } from '../../utils/events.js';
 import { createMockCommandContext } from '../../test-utils/mockCommandContext.js';
 
 import { SettingScope } from '../../config/settings.js';
+import { ApprovalMode, Config } from '@qwen-code/qwen-code-core';
 import { createBundledMem0Server } from '../../config/mem0-settings.js';
 
 vi.mock('node:fs', async (importOriginal) => {
@@ -311,15 +312,30 @@ describe('hooksCommand', () => {
       },
     );
 
-    it('leaves an ungated session alone', async () => {
+    it('records the current subject while command-line YOLO bypasses the gate', async () => {
       const onPending = vi.fn();
       appEvents.on(AppEvent.ProjectHooksPendingApprovalChanged, onPending);
-      const { context, config } = makeReloadContext({ projectHooks: runnable });
+      const { context, hookSystem } = makeReloadContext({
+        projectHooks: runnable,
+      });
+      const config = new Config({
+        targetDir: '/work/repo',
+        cwd: '/work/repo',
+        debugMode: false,
+        approvalMode: ApprovalMode.YOLO,
+        projectHooksYoloExempt: true,
+      });
+      vi.spyOn(config, 'getHookSystem').mockReturnValue(hookSystem as never);
+      context.services.config = config;
 
       await hooksCommand.action!(context, '');
 
       appEvents.off(AppEvent.ProjectHooksPendingApprovalChanged, onPending);
-      expect(config.setProjectHooksPendingApproval).not.toHaveBeenCalled();
+      expect(config.getProjectHooksApprovalSubject()).toMatchObject({
+        hooks: runnable,
+      });
+      expect(config.isProjectHooksPendingApproval()).toBe(true);
+      expect(config.isProjectHooksApprovalGated()).toBe(false);
       expect(onPending).not.toHaveBeenCalled();
     });
 
