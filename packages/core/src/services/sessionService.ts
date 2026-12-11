@@ -5,6 +5,12 @@
  */
 
 import {
+  initializeSessionRecency,
+  readSessionRecency,
+  sessionRecencyPath,
+} from './session-recency.js';
+
+import {
   createBorrowedHandleReadStream,
   openRegularTranscriptFileWithStat,
 } from './session-transcript-prefix-hash.js';
@@ -32,10 +38,7 @@ import {
   restoreSessionSources,
   type SessionSourcesRestoreState,
 } from './session-sources.js';
-import {
-  restoreGeneratedUiStates,
-  type GeneratedUiStateRestore,
-} from './generated-ui-state.js';
+import type { GeneratedUiStateRestore } from './generated-ui-state.js';
 import {
   SessionArtifactLibraryError,
   SessionIdCaseConflictError,
@@ -55,6 +58,7 @@ export {
 };
 
 import { Storage } from '../config/storage.js';
+import { removeWorktreeSnapshotsForSessionSync } from './worktree-snapshot-prune.js';
 import {
   commitUsageBeforeTranscriptDeletion,
   prepareUsageBeforeTranscriptDeletion,
@@ -84,8 +88,6 @@ import {
 import type {
   ChatRecord,
   CustomTitleRecordPayload,
-  FileHistorySnapshotRecordPayload,
-  MicrocompactionRecordPayload,
   TitleSource,
   UiTelemetryRecordPayload,
 } from './chatRecordingService.js';
@@ -128,10 +130,14 @@ import {
   isRestorablePersistedArtifact,
   type PersistedSessionArtifact,
   rebuildSessionArtifactSnapshot,
-  remapSessionArtifactPayloadForFork,
   selectActiveSideArtifactRecordUuids,
   type RebuiltSessionArtifactSnapshot,
 } from './session-artifact-persistence.js';
+import {
+  remapForkPromptId,
+  remapSnapshotPromptId,
+  remapSystemPayloadForFork,
+} from './session-fork-record-remap.js';
 import { SessionOrganizationService } from './session-organization-service.js';
 import {
   readDeletedTelemetryIds,
@@ -140,6 +146,7 @@ import {
 } from '../utils/message-group-deletion.js';
 import {
   acquireSessionArchiveWriteLock,
+  withSessionArchiveWriteLockSync,
   advanceSessionArchiveGeneration,
   assertSessionArchiveReadIdentity,
   readSessionArchiveReadIdentity,
@@ -2031,6 +2038,7 @@ export class SessionService {
           );
         }
       }
+      removeWorktreeSnapshotsForSessionSync(path.dirname(sidecar), sessionId);
     }
   }
 
@@ -2056,6 +2064,14 @@ export class SessionService {
     for (const state of ['active', 'archived'] as const) {
       removeSessionTitleSidecar(
         this.getSessionTitleSidecarPathForState(sessionId, state),
+      );
+    }
+  }
+
+  private removeSessionRecencySidecars(sessionId: string): void {
+    for (const state of ['active', 'archived'] as const) {
+      removeSessionBranchSidecar(
+        sessionRecencyPath(this.getChatsDirForState(state), sessionId),
       );
     }
   }
@@ -2262,6 +2278,10 @@ export class SessionService {
     keptState: SessionArchiveState,
     droppedState: SessionArchiveState,
   ): void {
+    // Recency belongs to the surviving transcript, not the discarded lineage.
+    removeSessionBranchSidecar(
+      sessionRecencyPath(this.getChatsDirForState(droppedState), sessionId),
+    );
     const kept = this.getSessionBranchSidecarPathForState(sessionId, keptState);
     const dropped = this.getSessionBranchSidecarPathForState(
       sessionId,
@@ -2378,6 +2398,18 @@ export class SessionService {
       assertCleanupOwned?.();
       this.warn(
         `${action}Sessions: failed to move title sidecar for ${sessionId}: ${error}`,
+      );
+    }
+    try {
+      assertCleanupOwned?.();
+      moveSessionBranchSidecar(
+        sessionRecencyPath(from.getChatsDirForState(sourceState), sessionId),
+        sessionRecencyPath(to.getChatsDirForState(destinationState), sessionId),
+      );
+    } catch (error) {
+      assertCleanupOwned?.();
+      this.warn(
+        `${action}Sessions: failed to move recency for ${sessionId}: ${error}`,
       );
     }
     try {
@@ -3668,6 +3700,78 @@ export class SessionService {
     };
   }
 
+  initializeSessionRecencyAt(
+    sessionId: string,
+    timestamp: string,
+    state: SessionArchiveState = 'active',
+  ): string | undefined {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
+    try {
+      return withSessionArchiveWriteLockSync(
+        this.getSessionFilePath(sessionId, 'active'),
+        () => {
+          const transcript = fs.lstatSync(
+            this.getSessionFilePath(sessionId, state),
+            {
+              throwIfNoEntry: false,
+            },
+          );
+          // Memory-only sessions have nothing to own or clean up on disk yet.
+          if (!transcript?.isFile() || transcript.size === 0) return undefined;
+          return initializeSessionRecency(
+            sessionRecencyPath(this.getChatsDirForState(state), sessionId),
+            timestamp,
+          );
+        },
+      );
+    } catch {
+      return undefined;
+    }
+  }
+
+  readSessionRecencyAt(
+    sessionId: string,
+    state: SessionArchiveState = 'active',
+  ): string | undefined {
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
+    return readSessionRecency(
+      sessionRecencyPath(this.getChatsDirForState(state), sessionId),
+    );
+  }
+
+  async getSessionRecencyAt(
+    sessionId: string,
+    archiveState: SessionArchiveState = 'active',
+    options: { signal?: AbortSignal; allowSidecarWrite?: boolean } = {},
+  ): Promise<string | undefined> {
+    options.signal?.throwIfAborted();
+    if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`)) return undefined;
+    const existing = this.readSessionRecencyAt(sessionId, archiveState);
+    if (existing !== undefined) return existing;
+    const item = await this.getSessionListItem(sessionId, archiveState);
+    options.signal?.throwIfAborted();
+    if (!item) return undefined;
+    const prompt = await this.getLastUserPromptAt(
+      sessionId,
+      archiveState,
+      options,
+    );
+    options.signal?.throwIfAborted();
+    const created = Date.parse(item.startTime);
+    const lastPrompt = Date.parse(prompt ?? '');
+    const time = Math.max(
+      Number.isFinite(created) ? created : 0,
+      Number.isFinite(lastPrompt) ? lastPrompt : 0,
+    );
+    if (time <= 0) return undefined;
+    const fallback = new Date(time).toISOString();
+    if (options.allowSidecarWrite === false) return fallback;
+    return (
+      this.initializeSessionRecencyAt(sessionId, fallback, archiveState) ??
+      fallback
+    );
+  }
+
   getPromptTimeScanLimits(): PromptTimeScanLimits {
     return this.transcriptReader.getPromptTimeScanLimits();
   }
@@ -4345,25 +4449,9 @@ export class SessionService {
   ): Promise<SessionSourcesRestoreState> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`))
       throw new Error('Invalid source session ID');
-    const filePath = this.getSessionFilePath(sessionId, 'active');
-    try {
-      await fs.promises.stat(filePath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return {};
-      return { sourcesUnavailable: true };
-    }
-    const { records, complete } =
-      await jsonl.readLinesWithIntegrity<ChatRecord>(filePath, Infinity);
-    if (!complete) return { sourcesUnavailable: true };
-    if (
-      records[0] &&
-      !(await this.sessionBelongsToCurrentProject(
-        records[0].sessionId,
-        records[0].cwd,
-      ))
-    )
-      throw new Error('Source session workspace does not match');
-    return restoreSessionSources(records, sessionId);
+    return this.transcriptReader.readSessionSources(sessionId, (record) =>
+      this.sessionBelongsToCurrentProject(record.sessionId, record.cwd),
+    );
   }
 
   /** The latest saved view state per Generated UI card on the active branch. */
@@ -4372,40 +4460,9 @@ export class SessionService {
   ): Promise<GeneratedUiStateRestore> {
     if (!SESSION_FILE_PATTERN.test(`${sessionId}.jsonl`))
       throw new Error('Invalid session ID');
-    const filePath = this.getSessionFilePath(sessionId, 'active');
-    try {
-      await fs.promises.stat(filePath);
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT')
-        return { states: new Map(), maxRevision: 0 };
-      return { unavailable: true };
-    }
-    const { records, complete } =
-      await jsonl.readLinesWithIntegrity<ChatRecord>(filePath, Infinity);
-    if (!complete) return { unavailable: true };
-    if (
-      records[0] &&
-      !(await this.sessionBelongsToCurrentProject(
-        records[0].sessionId,
-        records[0].cwd,
-      ))
-    )
-      throw new Error('Session workspace does not match');
-    const prepared = prepareTranscriptRecords(records);
-    const activeUuids = prepared.records.map((record) => record.uuid);
-    if (
-      prepared.diagnostics.some(
-        ({ code, recordId }) =>
-          code === 'history_gap' ||
-          code === 'parent_cycle' ||
-          (code === 'conflicting_parent_uuid' &&
-            recordId !== undefined &&
-            activeUuids.includes(recordId)),
-      )
-    ) {
-      return { unavailable: true };
-    }
-    return restoreGeneratedUiStates(records, activeUuids);
+    return this.transcriptReader.readGeneratedUiStates(sessionId, (record) =>
+      this.sessionBelongsToCurrentProject(record.sessionId, record.cwd),
+    );
   }
 
   async readRestoreProjection(
@@ -5258,6 +5315,7 @@ export class SessionService {
     this.removeSessionTitleSidecars(sessionId);
     assertCleanupOwned?.();
     this.removeSessionBranchSidecars(sessionId);
+    this.removeSessionRecencySidecars(sessionId);
     assertCleanupOwned?.();
     this.removeArtifactSummarySidecars(sessionId);
     assertCleanupOwned?.();
@@ -6513,6 +6571,10 @@ export class SessionService {
         await fs.promises.rename(stagedTranscriptPath, targetPath);
       }
       committed = true;
+      initializeSessionRecency(
+        sessionRecencyPath(chatsDir, newSessionId),
+        new Date().toISOString(),
+      );
       if (options.title !== undefined) {
         if (
           !writeSessionTitleSidecar(
@@ -6930,169 +6992,6 @@ export class SessionService {
       return true;
     }
   }
-}
-
-function remapForkPromptId(
-  promptId: string,
-  sourceSessionId: string,
-  newSessionId: string,
-): string {
-  const sourcePrefix = `${sourceSessionId}########`;
-  if (!promptId.startsWith(sourcePrefix)) {
-    return promptId;
-  }
-  return `${newSessionId}########${promptId.slice(sourcePrefix.length)}`;
-}
-
-function remapSnapshotPromptId(
-  snapshot: FileHistorySnapshot,
-  sourceSessionId: string,
-  newSessionId: string,
-): FileHistorySnapshot {
-  return {
-    ...snapshot,
-    promptId: remapForkPromptId(
-      snapshot.promptId,
-      sourceSessionId,
-      newSessionId,
-    ),
-  };
-}
-
-function remapFileHistorySnapshotPayload(
-  payload: ChatRecord['systemPayload'],
-  sourceSessionId: string,
-  newSessionId: string,
-): ChatRecord['systemPayload'] {
-  const filePayload = payload as FileHistorySnapshotRecordPayload | undefined;
-  if (!Array.isArray(filePayload?.snapshots)) return payload;
-
-  try {
-    const snapshots = deserializeSnapshots(filePayload.snapshots).map(
-      (snapshot) =>
-        serializeSnapshot(
-          remapSnapshotPromptId(snapshot, sourceSessionId, newSessionId),
-        ),
-    );
-    return { snapshots };
-  } catch {
-    return payload;
-  }
-}
-
-function remapSystemPayloadForFork(
-  record: ChatRecord,
-  sourceSessionId: string,
-  newSessionId: string,
-  remappedArtifactIds: Map<string, string>,
-): ChatRecord['systemPayload'] {
-  if (record.type !== 'system') return record.systemPayload;
-  const remapPromptId = (promptId: string) =>
-    remapForkPromptId(promptId, sourceSessionId, newSessionId);
-  if (record.subtype === 'chat_compression') {
-    const payload = record.systemPayload as
-      | { promptIds?: Array<string | null> }
-      | undefined;
-    if (!Array.isArray(payload?.promptIds)) return record.systemPayload;
-    return {
-      ...(payload ?? {}),
-      promptIds: payload.promptIds.map((promptId) =>
-        typeof promptId === 'string' ? remapPromptId(promptId) : promptId,
-      ),
-    } as ChatRecord['systemPayload'];
-  }
-  if (record.subtype === 'microcompaction') {
-    const payload = record.systemPayload as
-      | MicrocompactionRecordPayload
-      | undefined;
-    if (!Array.isArray(payload?.edits)) return record.systemPayload;
-    return {
-      edits: payload.edits.map((edit) =>
-        typeof edit?.promptId === 'string'
-          ? { ...edit, promptId: remapPromptId(edit.promptId) }
-          : edit,
-      ),
-    };
-  }
-  if (record.subtype === 'file_history_snapshot') {
-    return remapFileHistorySnapshotPayload(
-      record.systemPayload,
-      sourceSessionId,
-      newSessionId,
-    );
-  }
-  if (record.subtype === 'ui_telemetry') {
-    let payload = record.systemPayload as
-      | { uiEvent?: Record<string, unknown>; rootAgentPromptId?: string }
-      | undefined;
-    if (typeof payload?.rootAgentPromptId === 'string') {
-      payload = {
-        ...payload,
-        rootAgentPromptId: remapPromptId(payload.rootAgentPromptId),
-      };
-    }
-    if (isLifecycleUiTelemetryEvent(payload?.uiEvent)) {
-      const event = payload!.uiEvent!;
-      return {
-        ...payload,
-        uiEvent: {
-          ...event,
-          sessionId: newSessionId,
-          ...(event['event.name'] === 'request_lifecycle' ||
-          event['event.name'] === 'hook_lifecycle'
-            ? {
-                promptId:
-                  typeof event['promptId'] === 'string' &&
-                  event['promptId'].startsWith(`${sourceSessionId}#`)
-                    ? `${newSessionId}${event['promptId'].slice(sourceSessionId.length)}`
-                    : event['promptId'],
-              }
-            : {}),
-        },
-      } as unknown as ChatRecord['systemPayload'];
-    }
-    const promptId = payload?.uiEvent?.['prompt_id'];
-    const sourcePrefix = `${sourceSessionId}#`;
-    const remapEventPrompt =
-      typeof promptId === 'string' && promptId.startsWith(sourcePrefix);
-    const adjustment = payload?.uiEvent?.['tool_api_overlap_adjustment'] as
-      | { promptId?: unknown }
-      | undefined;
-    if (remapEventPrompt || typeof adjustment?.promptId === 'string') {
-      return {
-        ...(payload ?? {}),
-        uiEvent: {
-          ...payload?.uiEvent,
-          ...(remapEventPrompt
-            ? {
-                prompt_id: `${newSessionId}${promptId.slice(sourceSessionId.length)}`,
-              }
-            : {}),
-          ...(typeof adjustment?.promptId === 'string'
-            ? {
-                tool_api_overlap_adjustment: {
-                  ...adjustment,
-                  promptId: remapPromptId(adjustment.promptId),
-                },
-              }
-            : {}),
-        },
-      } as unknown as ChatRecord['systemPayload'];
-    }
-    return payload as ChatRecord['systemPayload'];
-  }
-  if (
-    record.subtype === 'session_artifact_event' ||
-    record.subtype === 'session_artifact_snapshot'
-  ) {
-    return remapSessionArtifactPayloadForFork(
-      record.systemPayload,
-      sourceSessionId,
-      newSessionId,
-      remappedArtifactIds,
-    ) as ChatRecord['systemPayload'];
-  }
-  return record.systemPayload;
 }
 
 /**

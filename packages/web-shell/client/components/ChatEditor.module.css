@@ -3184,106 +3184,6 @@
   pointer-events: auto;
 }
 
-.searchPanel {
-  display: flex;
-  flex-direction: column;
-  position: absolute;
-  right: 0;
-  bottom: calc(100% + 8px - var(--chat-editor-search-shift, 0px));
-  left: 0;
-  z-index: 20;
-  max-height: min(320px, 50vh, var(--chat-editor-search-room, 320px));
-  padding: 8px;
-  border: 1px solid var(--chat-editor-border-color);
-  border-radius: 12px;
-  background: var(--background);
-  box-shadow: 0 8px 24px color-mix(in srgb, #000 12%, transparent);
-  cursor: default;
-}
-
-.searchBar {
-  display: flex;
-  align-items: center;
-  gap: 6px;
-  padding: 2px 2px 6px;
-  font-size: 12px;
-}
-
-.searchLabel {
-  color: var(--chat-editor-text-dimmed);
-  flex-shrink: 0;
-}
-
-.searchInput {
-  flex: 1;
-  background: transparent;
-  border: none;
-  outline: none;
-  color: var(--chat-editor-text-primary);
-  font-family: var(--font-mono);
-  font-size: 12px;
-}
-
-.searchInput::placeholder {
-  color: var(--chat-editor-text-dimmed);
-}
-
-.searchResults {
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-  min-height: 0;
-  padding: 2px 0 0;
-  overflow-y: auto;
-  overscroll-behavior: contain;
-}
-
-.searchResult {
-  display: grid;
-  grid-template-columns: 12px minmax(0, 1fr);
-  align-items: center;
-  gap: 8px;
-  width: 100%;
-  flex: none;
-  height: 30px;
-  padding: 5px 8px;
-  overflow: hidden;
-  border: 0;
-  border-radius: 6px;
-  background: transparent;
-  color: var(--chat-editor-text-secondary);
-  font-family: var(--font-mono);
-  font-size: 12px;
-  line-height: 1.4;
-  text-align: start;
-  white-space: nowrap;
-  cursor: pointer;
-}
-
-.searchResult:hover,
-.searchResultActive {
-  background: var(--chat-editor-bg-tertiary);
-  color: var(--chat-editor-accent-color);
-}
-
-.searchResultMarker {
-  color: var(--chat-editor-accent-color);
-  line-height: 1.45;
-}
-
-.searchResultText {
-  min-width: 0;
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.searchEmpty {
-  padding: 4px 2px 0;
-  color: var(--chat-editor-text-dimmed);
-  font-size: 12px;
-}
-
 /* File upload ----------------------------------------------------------- */
 
 .hiddenUploadInput {
@@ -3475,6 +3375,20 @@
   );
 }
 
+/* Keep the capped attachments strip + controls row within the same vertical
+   budget above an iOS software keyboard as the single-row toolbar. */
+.editorShell[data-web-shell-mobile-composer]
+  .container:has(.mobileControlsRow) {
+  --chat-editor-attachments-max-height: 96px;
+}
+
+/* The pinned controls row must not squeeze the strip below one readable card. */
+.editorShell[data-web-shell-mobile-composer]
+  .container:has(.mobileControlsRow)
+  .attachments {
+  min-height: 56px;
+}
+
 .editorShell[data-web-shell-mobile-composer] .uploadRowAction,
 .editorShell[data-web-shell-mobile-composer] .toolBtn,
 .editorShell[data-web-shell-mobile-composer] .sendBtn,
@@ -3504,6 +3418,83 @@
   min-width: 0;
   max-width: 100%;
   flex: 0 1 auto;
+}
+
+.mobileControlsRow {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  flex-wrap: nowrap;
+  /* The composer height cap must never squeeze this row: overflow-x:auto also
+     makes overflow-y auto, which zeroes its automatic minimum block size. */
+  flex: 0 0 auto;
+  min-height: 44px;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.mobileControlsRow::-webkit-scrollbar {
+  display: none;
+}
+
+.mobileControlsRow + .toolbar {
+  padding-top: 0;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  .dropdownWrapper {
+  flex: 0 1 auto;
+  min-width: 44px;
+  max-width: 100%;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  .dropdownWrapper:has(.modeToolBtn):not(:last-child) {
+  flex-shrink: 0;
+  max-width: 48%;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  :is(.modeToolBtn, .modelToolBtn):not(.toolBtnCompact) {
+  width: auto;
+  min-width: 44px;
+  max-width: 100%;
+  padding: 0 6px;
+  justify-content: flex-start;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  :is(.toolBtnModeIcon, .toolBtnModelIcon, .toolBtnArrow) {
+  flex-shrink: 0;
+}
+
+.editorShell[data-web-shell-mobile-composer] .mobileControlsRow .toolBtnText {
+  display: block;
+  min-width: 0;
+  flex: 1 1 auto;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  :is(.planChip, .planControl) {
+  flex: 0 1 auto;
+  min-width: 44px;
+  padding: 0 6px;
+}
+
+.editorShell[data-web-shell-mobile-composer]
+  .mobileControlsRow
+  :is(.planChip, .planControl):not(:only-child) {
+  max-width: 34%;
 }
 
 .editorShell[data-web-shell-mobile-composer] .toolbarRight {
@@ -3815,14 +3806,5 @@
 }
 
 .editorShell[data-web-shell-mobile-composer] .uploadRowPreview {
-  min-height: 44px;
-}
-
-.editorShell[data-web-shell-mobile-composer] .searchInput {
-  min-height: 44px;
-  font-size: 16px;
-}
-
-.editorShell[data-web-shell-mobile-composer] .searchResult {
   min-height: 44px;
 }
