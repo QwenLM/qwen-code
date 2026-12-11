@@ -2683,6 +2683,62 @@ class HttpRuntimeTransportTest {
         return (RuntimeBrokerException) cause;
     }
 
+    @Test
+    void acceptsBoundedResultArtifactsAndRejectsMalformedOrOversizedLists() throws Exception {
+        RuntimeLease lease = toolLease(server.getAddress().getPort());
+        RuntimeSession session = toolSession();
+        Map<String, Object> reference = toolReference();
+        reference.put("toolName", "write_file");
+        reference.put("input", Map.of("file_path", "report.md", "content", "# ok"));
+
+        Map<String, Object> validResult = Map.of(
+                "executionStatus", "success",
+                "responseParts", List.of(Map.of("type", "text", "text", "ok")),
+                "artifacts", List.of(Map.of(
+                        "title", "report.md",
+                        "kind", "file",
+                        "storage", "workspace",
+                        "workspacePath", "report.md",
+                        "sizeBytes", 4,
+                        "metadata", Map.of("derived", true))));
+        reply.set(json(200, JSON.writeValueAsBytes(Map.of(
+                "protocolVersion", 2,
+                "state", "settled",
+                "result", validResult))));
+        Map<String, Object> resultMap = transport.execute(lease, session, reference)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS);
+        assertEquals("success", resultMap.get("executionStatus"));
+        @SuppressWarnings("unchecked")
+        List<Map<String, Object>> artifacts = (List<Map<String, Object>>) resultMap.get("artifacts");
+        assertEquals(1, artifacts.size());
+        assertEquals("report.md", artifacts.getFirst().get("workspacePath"));
+
+        // Unknown key on an artifact item is rejected.
+        reply.set(json(200, JSON.writeValueAsBytes(Map.of(
+                "protocolVersion", 2,
+                "state", "settled",
+                "result", Map.of(
+                        "executionStatus", "success",
+                        "responseParts", List.of(),
+                        "artifacts", List.of(Map.of("title", "bad", "extraKey", "nope")))))));
+        assertThrows(ExecutionException.class, () -> transport.execute(lease, session, reference)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+
+        // More than 20 artifacts on a single result is rejected.
+        List<Map<String, Object>> tooMany = java.util.stream.IntStream.range(0, 21)
+                .mapToObj(i -> Map.<String, Object>of("title", "item-" + i))
+                .toList();
+        reply.set(json(200, JSON.writeValueAsBytes(Map.of(
+                "protocolVersion", 2,
+                "state", "settled",
+                "result", Map.of(
+                        "executionStatus", "success",
+                        "responseParts", List.of(),
+                        "artifacts", tooMany)))));
+        assertThrows(ExecutionException.class, () -> transport.execute(lease, session, reference)
+                .toCompletableFuture().get(2, TimeUnit.SECONDS));
+    }
+
     private ObjectNode successBody() {
         return (ObjectNode) find("success").required("expected")
                 .required("body").deepCopy();

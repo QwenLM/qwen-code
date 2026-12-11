@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.runtimebroker.protocol;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
 
+import java.math.BigDecimal;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -36,6 +37,8 @@ public final class ProviderRuntimeProtocol {
     private static final Set<String> PAYLOAD_TEXT_FIELDS = Set.of("newContent", "cancelMessage");
     private static final Set<String> HISTORY_KINDS = Set.of("bind-history", "checkpoint",
             "history");
+    private static final long MAX_DELIVERABLE_CHUNK_BYTES = 512L * 1024;
+    private static final long MAX_DELIVERABLE_TOTAL_BYTES = 128L * 1024 * 1024;
 
     private ProviderRuntimeProtocol() {
     }
@@ -85,6 +88,29 @@ public final class ProviderRuntimeProtocol {
                 }
             }
             case "manifest", "history", "workspace-context" -> required = Set.of("kind");
+            case "deliverable-file-chunk" -> {
+                required = Set.of("kind", "path", "offset", "maxBytes", "maxTotalBytes");
+                optional = Set.of("expectedFingerprint");
+                String relativePath = string(operation, "path");
+                if (relativePath.length() > 500) {
+                    throw invalid();
+                }
+                BigDecimal offset = BrokerValues.exactInteger(operation.get("offset"));
+                BigDecimal maxBytes = BrokerValues.exactInteger(operation.get("maxBytes"));
+                BigDecimal maxTotalBytes = BrokerValues.exactInteger(operation.get("maxTotalBytes"));
+                if (offset == null || offset.signum() < 0
+                        || offset.compareTo(BigDecimal.valueOf(MAX_DELIVERABLE_TOTAL_BYTES)) > 0
+                        || maxBytes == null || maxBytes.compareTo(BigDecimal.ONE) < 0
+                        || maxBytes.compareTo(BigDecimal.valueOf(MAX_DELIVERABLE_CHUNK_BYTES)) > 0
+                        || maxTotalBytes == null || maxTotalBytes.compareTo(BigDecimal.ONE) < 0
+                        || maxTotalBytes.compareTo(BigDecimal.valueOf(MAX_DELIVERABLE_TOTAL_BYTES)) > 0) {
+                    throw invalid();
+                }
+                if (operation.containsKey("expectedFingerprint")
+                        && string(operation, "expectedFingerprint").length() > 256) {
+                    throw invalid();
+                }
+            }
             case "begin-turn" -> required = Set.of("kind", "identity");
             case "prepare" -> {
                 required = Set.of("kind", "identity", "toolName", "input");

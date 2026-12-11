@@ -130,7 +130,16 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
             "sessionId", "promptId", "callId", "argsDigest", "toolName",
             "input", "payloadDigest", "publicationId");
     private static final Set<String> RESULT_FIELDS = Set.of(
-            "executionStatus", "responseParts", "error");
+            "executionStatus", "responseParts", "error", "artifacts");
+    private static final Set<String> ARTIFACT_FIELDS = Set.of(
+            "title", "kind", "storage", "description", "workspacePath",
+            "managedId", "url", "mimeType", "sizeBytes", "metadata",
+            "updateOnly");
+    private static final Set<String> ARTIFACT_STRING_FIELDS = Set.of(
+            "kind", "storage", "description", "workspacePath",
+            "managedId", "url", "mimeType");
+    private static final int MAX_RESULT_ARTIFACTS = 20;
+    private static final int MAX_ARTIFACT_METADATA_ENTRIES = 64;
     private static final Set<String> ERROR_FIELDS = Set.of("message", "type");
     private static final Set<String> V3_RESPONSE_FIELDS = Set.of(
             "protocolVersion", "toolResult", "state", "result", "lastSequence");
@@ -1824,9 +1833,11 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                     .thenApply(bytes -> ManagedTerminalProtocol.response(bytes, session, immutable));
         }
         ProviderRuntimeProtocol.control(immutable, session.getHarnessSessionId(), session.getRuntimeSessionId());
-        // Workspace context reads the Session's files directly, as file history
-        // does: neither needs a provider Session acquired first.
-        if (Set.of("history", "raw-file-history", "workspace-context").contains(immutable.get("kind"))) {
+        // Workspace context and deliverable file reads inspect the Session's
+        // files directly, as file history does: none need a provider Session
+        // acquired first.
+        if (Set.of("history", "raw-file-history", "workspace-context",
+                "deliverable-file-chunk").contains(immutable.get("kind"))) {
             return provider(lease, session, immutable);
         }
         return provider(lease, session, Map.of("kind", "acquire"))
@@ -2109,6 +2120,70 @@ public final class HttpRuntimeTransport implements WorkspacePhysicalTransport {
                     || text.isEmpty())) {
                 throw protocol("Managed Runtime " + operation
                         + " response is invalid.");
+            }
+        }
+        if (resultMap.containsKey("artifacts")) {
+            requireArtifacts(resultMap.get("artifacts"), operation);
+        }
+    }
+
+    private static void requireArtifacts(Object rawArtifacts, String operation) {
+        if (!(rawArtifacts instanceof List<?> list)
+                || list.size() > MAX_RESULT_ARTIFACTS) {
+            throw protocol("Managed Runtime " + operation
+                    + " response is invalid.");
+        }
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> artifact)
+                    || !ARTIFACT_FIELDS.containsAll(artifact.keySet())
+                    || !(artifact.get("title") instanceof String title)
+                    || title.isEmpty()) {
+                throw protocol("Managed Runtime " + operation
+                        + " response is invalid.");
+            }
+            for (String key : ARTIFACT_STRING_FIELDS) {
+                if (artifact.containsKey(key)
+                        && !(artifact.get(key) instanceof String)) {
+                    throw protocol("Managed Runtime " + operation
+                            + " response is invalid.");
+                }
+            }
+            if (artifact.containsKey("sizeBytes")) {
+                BigDecimal size = BrokerValues.exactInteger(
+                        artifact.get("sizeBytes"));
+                if (size == null || size.signum() < 0) {
+                    throw protocol("Managed Runtime " + operation
+                            + " response is invalid.");
+                }
+            }
+            if (artifact.containsKey("updateOnly")
+                    && !(artifact.get("updateOnly") instanceof Boolean)) {
+                throw protocol("Managed Runtime " + operation
+                        + " response is invalid.");
+            }
+            if (artifact.containsKey("metadata")) {
+                Object rawMetadata = artifact.get("metadata");
+                if (!(rawMetadata instanceof Map<?, ?> metadata)
+                        || metadata.size() > MAX_ARTIFACT_METADATA_ENTRIES) {
+                    throw protocol("Managed Runtime " + operation
+                            + " response is invalid.");
+                }
+                for (Map.Entry<?, ?> entry : metadata.entrySet()) {
+                    Object value = entry.getValue();
+                    if (!(entry.getKey() instanceof String)
+                            || (value != null
+                                && !(value instanceof String)
+                                && !(value instanceof Boolean)
+                                && !(value instanceof Number))) {
+                        throw protocol("Managed Runtime " + operation
+                                + " response is invalid.");
+                    }
+                    if (value instanceof Double d && !Double.isFinite(d)
+                            || value instanceof Float f && !Float.isFinite(f)) {
+                        throw protocol("Managed Runtime " + operation
+                                + " response is invalid.");
+                    }
+                }
             }
         }
     }

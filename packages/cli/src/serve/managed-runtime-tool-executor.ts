@@ -7,7 +7,7 @@
 import { ManagedExtensionExecutionUnknownError } from './managed-extension-error.js';
 import path from 'node:path';
 import type { RetainedFileHistoryStorage } from '@qwen-code/qwen-code-core/services/fileHistoryService.js';
-import { promises as fs } from 'node:fs';
+import { constants as fsConstants, promises as fs } from 'node:fs';
 import type { ShellRawCaptureSink } from '@qwen-code/qwen-code-core/services/shellExecutionService.js';
 import { lstat, readlink, realpath } from 'node:fs/promises';
 import { isDeepStrictEqual } from 'node:util';
@@ -18,10 +18,17 @@ import {
 import { ManagedRuntimeFileHistory } from './managed-runtime-file-history.js';
 import type { RawFileHistoryOperation } from './hosted-file-history-protocol.js';
 import {
+  MANAGED_DELIVERABLE_MAX_CHUNK_BYTES,
   MANAGED_WORKSPACE_CONTEXT_FILES,
   MANAGED_WORKSPACE_CONTEXT_FILE_CHARS,
+  type DeliverableFileChunkOperation,
+  type DeliverableFileChunkResult,
   type ManagedWorkspaceContextFile,
 } from './managed-runtime-provider-protocol.js';
+import { getSpecificMimeType } from '@qwen-code/qwen-code-core/utils/fileUtils.js';
+import { isToolArtifactLike } from '@qwen-code/qwen-code-core/hooks/types.js';
+import { RecordArtifactTool } from '@qwen-code/qwen-code-core/tools/record-artifact.js';
+import { buildWorkspaceArtifactCandidateForDir } from '@qwen-code/qwen-code-core/tools/artifact/workspace-auto-record.js';
 import { Config } from '@qwen-code/qwen-code-core/config/config.js';
 import { Storage } from '@qwen-code/qwen-code-core/config/storage.js';
 import { ApprovalMode } from '@qwen-code/qwen-code-core/config/approval-mode.js';
@@ -71,6 +78,7 @@ import { getShellContextEnvVars } from '@qwen-code/qwen-code-core/services/shell
 import type {
   AnyDeclarativeTool,
   AnyToolInvocation,
+  ToolArtifact,
   ToolResult,
 } from '@qwen-code/qwen-code-core/tools/tools.js';
 import { MANAGED_RUNTIME_TOOL_RESULT_BODY_LIMIT_BYTES } from './managed-runtime-attestation-contract.js';
@@ -193,6 +201,7 @@ export interface ManagedToolResultPayload {
   readonly executionStatus: 'not_started' | 'success' | 'error' | 'cancelled';
   readonly responseParts: unknown[];
   readonly error?: { readonly message: string; readonly type?: string };
+  readonly artifacts?: readonly ToolArtifact[];
 }
 
 export interface ManagedToolInvocationView {
@@ -281,6 +290,10 @@ const ADMITTED_TOOL_NAMES: ReadonlySet<string> = new Set([
   // Workspace file: the task list is the Worker's own bookkeeping.
   TodoWriteTool.Name,
   WebFetchTool.Name,
+  // `record_artifact` is opt-in and gated by the Hosted Harness configuration;
+  // keeping it registered here lets opted-in Sessions execute it without
+  // mutating frozen profile declarations or enabling Worker-side reminders.
+  RecordArtifactTool.Name,
   // The managed automation gate probe: the Harness's own execution, never
   // a model's (docs/design/2026-10-22-managed-automation-gate.md).
   ManagedAutomationGateTool.Name,
@@ -920,6 +933,227 @@ export class ManagedToolExecutor {
       files.push({ name, text });
     }
     return { files };
+  }
+
+  /**
+   * Reads a single bounded chunk of a regular file inside the Session's
+   * Workspace directory for streaming deliverable uploads to the Session Store.
+   * Intentionally rejects symlinked ancestor directories and targets
+   * (`O_NOFOLLOW` on POSIX; pre-open `lstat` on platforms without `O_NOFOLLOW`,
+   * stricter than the write path) and never blocks on special files.
+   */
+  async readDeliverableFileChunk(
+    sessionId: string,
+    request: DeliverableFileChunkOperation,
+  ): Promise<DeliverableFileChunkResult> {
+    if (this.closedSessions.has(sessionId)) {
+      throw new ManagedToolUnavailableError(
+        'Deliverable file access is unavailable.',
+      );
+    }
+    const tools = await this.toolsFor({
+      sessionId,
+      promptId: sessionId,
+      callId: 'deliverable-file-chunk',
+      argsDigest: '',
+    });
+    if (
+      !this.isAdmissionOpen ||
+      !tools?.directory ||
+      tools.isActive?.() === false
+    ) {
+      throw new ManagedToolUnavailableError(
+        'Deliverable file access is unavailable.',
+      );
+    }
+    let boundary: string;
+    try {
+      boundary = await fs.realpath(tools.directory);
+    } catch {
+      throw new ManagedToolUnavailableError(
+        'Deliverable file access is unavailable.',
+      );
+    }
+    const normalized = request.path.trim().replaceAll('\\', '/');
+    if (
+      !normalized ||
+      normalized.startsWith('/') ||
+      normalized.includes('\0') ||
+      /^[A-Za-z]:/u.test(normalized)
+    ) {
+      return { status: 'outside_workspace' };
+    }
+    const segments = normalized.split('/');
+    if (
+      segments.some((part) => {
+        const lower = part.toLowerCase();
+        return (
+          !part ||
+          part === '.' ||
+          part === '..' ||
+          lower === '.git' ||
+          lower === '.qwen-child-workspaces' ||
+          lower.startsWith('.qwen-managed-')
+        );
+      })
+    ) {
+      return { status: 'outside_workspace' };
+    }
+    // Walk every ancestor directory without following symlinks outside the
+    // Session boundary or into a sibling Session's directory.
+    let current = boundary;
+    for (let i = 0; i < segments.length - 1; i++) {
+      current = path.join(current, segments[i]!);
+      let stat: Awaited<ReturnType<typeof fs.lstat>>;
+      try {
+        stat = await fs.lstat(current);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          return { status: 'not_found' };
+        }
+        return { status: 'outside_workspace' };
+      }
+      if (!stat.isDirectory()) {
+        return stat.isSymbolicLink()
+          ? { status: 'outside_workspace' }
+          : { status: 'not_regular_file' };
+      }
+      let resolvedDir: string;
+      try {
+        resolvedDir = await fs.realpath(current);
+      } catch {
+        return { status: 'outside_workspace' };
+      }
+      const samePath =
+        process.platform === 'darwin' || process.platform === 'win32'
+          ? resolvedDir.toLowerCase() === current.toLowerCase()
+          : resolvedDir === current;
+      if (
+        !samePath ||
+        escapesSession(path.relative(boundary, resolvedDir)) ||
+        (await this.ownsAnotherSessionDir?.(
+          tools.sessionId,
+          resolvedDir,
+          boundary,
+        ))
+      ) {
+        return { status: 'outside_workspace' };
+      }
+    }
+    const target = path.join(current, segments.at(-1)!);
+    if (!fsConstants.O_NOFOLLOW) {
+      let targetStat: Awaited<ReturnType<typeof fs.lstat>>;
+      try {
+        targetStat = await fs.lstat(target);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException)?.code === 'ENOENT') {
+          return { status: 'not_found' };
+        }
+        return { status: 'outside_workspace' };
+      }
+      if (targetStat.isSymbolicLink()) {
+        return { status: 'outside_workspace' };
+      }
+      if (!targetStat.isFile()) {
+        return { status: 'not_regular_file' };
+      }
+    }
+    let handle: Awaited<ReturnType<typeof fs.open>>;
+    try {
+      const flags =
+        fsConstants.O_RDONLY |
+        (fsConstants.O_NOFOLLOW ?? 0) |
+        (fsConstants.O_NONBLOCK ?? 0);
+      handle = await fs.open(target, flags);
+    } catch (error) {
+      const code = (error as NodeJS.ErrnoException)?.code;
+      if (code === 'ENOENT') return { status: 'not_found' };
+      if (code === 'ELOOP') return { status: 'outside_workspace' };
+      if (code === 'EISDIR' || code === 'ENXIO') {
+        return { status: 'not_regular_file' };
+      }
+      return { status: 'not_regular_file' };
+    }
+    try {
+      const before = await handle.stat({ bigint: true });
+      if (!before.isFile()) {
+        return { status: 'not_regular_file' };
+      }
+      const workspacePath = segments.join('/');
+      if (before.size > BigInt(request.maxTotalBytes)) {
+        return {
+          status: 'oversized',
+          workspacePath,
+          sizeBytes:
+            before.size > BigInt(Number.MAX_SAFE_INTEGER)
+              ? Number.MAX_SAFE_INTEGER
+              : Number(before.size),
+        };
+      }
+      const fingerprint = [
+        before.dev,
+        before.ino,
+        before.size,
+        before.mtimeNs,
+        before.ctimeNs,
+      ].join(':');
+      if (
+        request.expectedFingerprint !== undefined &&
+        request.expectedFingerprint !== fingerprint
+      ) {
+        return { status: 'changed' };
+      }
+      const totalSize = Number(before.size);
+      if (request.offset > totalSize) {
+        return { status: 'changed' };
+      }
+      const remaining = totalSize - request.offset;
+      const toRead = Math.min(
+        remaining,
+        request.maxBytes,
+        MANAGED_DELIVERABLE_MAX_CHUNK_BYTES,
+      );
+      const buffer = Buffer.alloc(toRead);
+      let bytesRead = 0;
+      while (bytesRead < toRead) {
+        const chunk = await handle.read(
+          buffer,
+          bytesRead,
+          toRead - bytesRead,
+          request.offset + bytesRead,
+        );
+        if (chunk.bytesRead === 0) break;
+        bytesRead += chunk.bytesRead;
+      }
+      const after = await handle.stat({ bigint: true });
+      const afterFingerprint = [
+        after.dev,
+        after.ino,
+        after.size,
+        after.mtimeNs,
+        after.ctimeNs,
+      ].join(':');
+      if (afterFingerprint !== fingerprint || bytesRead !== toRead) {
+        return { status: 'changed' };
+      }
+      const mimeType =
+        getSpecificMimeType(target) ??
+        (target.toLowerCase().endsWith('.ipynb')
+          ? 'application/x-ipynb+json'
+          : undefined);
+      return {
+        status: 'ok',
+        workspacePath,
+        sizeBytes: totalSize,
+        offset: request.offset,
+        bytesBase64: buffer.subarray(0, bytesRead).toString('base64'),
+        eof: request.offset + bytesRead >= totalSize,
+        fingerprint,
+        ...(mimeType ? { mimeType } : {}),
+      };
+    } finally {
+      await handle.close();
+    }
   }
 
   constructor(
@@ -2536,6 +2770,31 @@ export class ManagedToolExecutor {
       let fileInvocation: AnyToolInvocation | undefined;
       if (
         directory &&
+        entry.toolName === RecordArtifactTool.Name &&
+        typeof params['workspacePath'] === 'string' &&
+        params['workspacePath'].trim().length > 0
+      ) {
+        const candidatePath = path.resolve(
+          directory,
+          params['workspacePath'].trim(),
+        );
+        const realTarget = await realpathDeepestExisting(candidatePath);
+        const realDirectory = await realpathDeepestExisting(directory);
+        if (
+          escapesSession(path.relative(realDirectory, realTarget)) ||
+          (await this.ownsAnotherSessionDir?.(
+            tools.sessionId,
+            realTarget,
+            realDirectory,
+          ))
+        ) {
+          throw new Error(
+            'Recorded artifact path must stay within the Session working directory.',
+          );
+        }
+      }
+      if (
+        directory &&
         entry.toolName !== ShellTool.Name &&
         // Glob declares no `file_path`, so a stray one — schema confusion with
         // the file tools that share the turn, or a hook that stamps the key on
@@ -2952,6 +3211,59 @@ export class ManagedToolExecutor {
       if (entry.toolName === TodoWriteTool.Name) {
         result = relativizeRuntimeResult(result);
       }
+      if (entry.toolName === RecordArtifactTool.Name && directory) {
+        const realRoot = await realpathDeepestExisting(directory);
+        if (Array.isArray(result.artifacts) && result.artifacts.length > 0) {
+          for (const artifact of result.artifacts) {
+            if (artifact.storage === 'workspace' && artifact.workspacePath) {
+              const resolvedArtifact = await realpathDeepestExisting(
+                path.resolve(directory, artifact.workspacePath),
+              );
+              if (
+                escapesSession(path.relative(realRoot, resolvedArtifact)) ||
+                (await this.ownsAnotherSessionDir?.(
+                  tools.sessionId,
+                  resolvedArtifact,
+                  realRoot,
+                ))
+              ) {
+                throw new Error(
+                  'Recorded artifact path must stay within the Session working directory.',
+                );
+              }
+            }
+          }
+        }
+        result = relativizeGlobResult(
+          relativizeGlobResult(result, realRoot),
+          directory,
+        );
+      }
+      if (
+        (entry.toolName === WriteFileTool.Name ||
+          entry.toolName === EditTool.Name) &&
+        !result.error &&
+        !ManagedToolExecutor.isCancelRequested(entry) &&
+        directory &&
+        typeof params['file_path'] === 'string' &&
+        (!result.artifacts || result.artifacts.length === 0)
+      ) {
+        let sizeBytes: number | undefined;
+        try {
+          const stat = await fs.stat(params['file_path']);
+          if (stat.isFile()) sizeBytes = stat.size;
+        } catch {
+          // Keep candidate without sizeBytes if stat races with a deletion.
+        }
+        const candidate = buildWorkspaceArtifactCandidateForDir(
+          directory,
+          params['file_path'],
+          { sizeBytes },
+        );
+        if (candidate) {
+          result = { ...result, artifacts: [candidate] };
+        }
+      }
       payload = toPayload(result, ManagedToolExecutor.isCancelRequested(entry));
     } catch (error) {
       if (error instanceof ManagedExtensionExecutionUnknownError) {
@@ -2975,8 +3287,18 @@ export class ManagedToolExecutor {
           // the same way its results do, so it is rewritten the same way. A
           // `todo_write` that throws carries the same runtime-root text.
           message:
-            entry.toolName === GlobTool.Name && tools.directory !== undefined
-              ? relativizeGlobText(message, tools.directory)
+            (entry.toolName === GlobTool.Name ||
+              entry.toolName === RecordArtifactTool.Name) &&
+            tools.directory !== undefined
+              ? relativizeGlobText(
+                  relativizeGlobText(
+                    message,
+                    await realpathDeepestExisting(tools.directory).catch(
+                      () => tools.directory!,
+                    ),
+                  ),
+                  tools.directory,
+                )
               : entry.toolName === TodoWriteTool.Name
                 ? relativizeRuntimeText(message)
                 : message,
@@ -3253,6 +3575,7 @@ export function createManagedToolSet(
         }),
         new ShellTool(config),
         new TodoWriteTool(config),
+        new RecordArtifactTool(config),
         new ManagedAutomationGateTool(config),
       ].map((tool): [string, AnyDeclarativeTool] => [tool.name, tool]),
     ),
@@ -3455,6 +3778,68 @@ export async function realpathDeepestExisting(
   }
 }
 
+const MANAGED_TOOL_RESULT_MAX_ARTIFACTS = 20;
+const MANAGED_TOOL_RESULT_MAX_METADATA_KEYS = 64;
+
+function sanitizeManagedToolArtifactMetadata(
+  raw: ToolArtifact['metadata'],
+): ToolArtifact['metadata'] {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) {
+    return undefined;
+  }
+  const entries = Object.entries(raw);
+  if (entries.length === 0) return undefined;
+  const bounded: Record<string, string | number | boolean | null> = {};
+  let count = 0;
+  for (const [key, value] of entries) {
+    if (count >= MANAGED_TOOL_RESULT_MAX_METADATA_KEYS) break;
+    if (
+      value !== null &&
+      typeof value !== 'string' &&
+      typeof value !== 'boolean' &&
+      !(typeof value === 'number' && Number.isFinite(value))
+    ) {
+      continue;
+    }
+    bounded[key] = value;
+    count++;
+  }
+  return count > 0 ? bounded : undefined;
+}
+
+function sanitizeManagedToolArtifacts(
+  raw: readonly ToolArtifact[] | undefined,
+): ToolArtifact[] | undefined {
+  if (!Array.isArray(raw) || raw.length === 0) return undefined;
+  const result: ToolArtifact[] = [];
+  for (const item of raw) {
+    if (result.length >= MANAGED_TOOL_RESULT_MAX_ARTIFACTS) break;
+    if (!isToolArtifactLike(item) || !item.title.trim()) continue;
+    const metadata = sanitizeManagedToolArtifactMetadata(item.metadata);
+    const sanitized: ToolArtifact = {
+      title: item.title,
+      ...(item.kind !== undefined ? { kind: item.kind } : {}),
+      ...(item.storage !== undefined ? { storage: item.storage } : {}),
+      ...(item.description !== undefined
+        ? { description: item.description }
+        : {}),
+      ...(item.workspacePath !== undefined
+        ? { workspacePath: item.workspacePath }
+        : {}),
+      ...(item.managedId !== undefined ? { managedId: item.managedId } : {}),
+      ...(item.url !== undefined ? { url: item.url } : {}),
+      ...(item.mimeType !== undefined ? { mimeType: item.mimeType } : {}),
+      ...(item.sizeBytes !== undefined ? { sizeBytes: item.sizeBytes } : {}),
+      ...(metadata !== undefined ? { metadata } : {}),
+      ...(typeof item.updateOnly === 'boolean'
+        ? { updateOnly: item.updateOnly }
+        : {}),
+    };
+    result.push(sanitized);
+  }
+  return result.length > 0 ? result : undefined;
+}
+
 function toPayload(
   result: ToolResult,
   cancelRequested: boolean,
@@ -3493,5 +3878,10 @@ function toPayload(
       },
     };
   }
-  return { executionStatus: 'success', responseParts };
+  const artifacts = sanitizeManagedToolArtifacts(result.artifacts);
+  return {
+    executionStatus: 'success',
+    responseParts,
+    ...(artifacts ? { artifacts } : {}),
+  };
 }

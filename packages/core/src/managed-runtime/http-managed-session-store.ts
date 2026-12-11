@@ -230,6 +230,55 @@ export interface ManagedEventIngestReceipt {
   readonly terminal: boolean;
 }
 
+export interface ManagedDeliverableRecordItem {
+  readonly title: string;
+  readonly kind?: string;
+  readonly storage?: string;
+  readonly source?: 'tool' | 'hook' | 'client';
+  readonly contentStatus?: 'none' | 'available' | 'oversized' | 'unavailable';
+  readonly description?: string;
+  readonly workspacePath?: string;
+  readonly managedId?: string;
+  readonly url?: string;
+  readonly mimeType?: string;
+  readonly sizeBytes?: number;
+  readonly metadata?: Record<string, string | number | boolean | null>;
+  readonly toolName?: string;
+  readonly toolCallId?: string;
+  readonly hookEventName?: string;
+  readonly updateOnly?: boolean;
+}
+
+export interface ManagedDeliverableRecord {
+  readonly id: string;
+  readonly revision: number;
+  readonly storage: string;
+  readonly content_status: string;
+  readonly workspace_path?: string;
+  readonly sha256?: string;
+  readonly size_bytes?: number;
+  readonly mime_type?: string;
+}
+
+export interface ManagedDeliverableStoreClient {
+  recordDeliverables(request: {
+    readonly promptId?: string;
+    readonly turnId?: string;
+    readonly deliverables: readonly ManagedDeliverableRecordItem[];
+  }): Promise<{
+    readonly turnId?: string;
+    readonly deliverables: readonly ManagedDeliverableRecord[];
+  }>;
+  uploadDeliverableContent(request: {
+    readonly deliverableId: string;
+    readonly body: Uint8Array | ReadableStream<Uint8Array>;
+    readonly expectedRevision?: number;
+    readonly sha256?: string;
+    readonly mimeType?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<ManagedDeliverableRecord>;
+}
+
 export interface HttpManagedSessionStores {
   supportsModelDiagnostics(): boolean;
   supportsExecutionDiagnostics(): boolean;
@@ -248,6 +297,7 @@ export interface HttpManagedSessionStores {
   readonly resourceStore: ManagedSessionResourceStore;
   readonly publication: HttpToolPublicationOwner;
   readonly toolResultResources: DurableToolResultResourceStore;
+  readonly deliverables?: ManagedDeliverableStoreClient;
   readonly csiRetirement: {
     joinWriter(): Promise<void>;
     prepare(records: readonly unknown[]): Promise<{
@@ -519,6 +569,11 @@ export function createHttpManagedSessionStores(
       publish: (kind, bytes, resourceId) =>
         client.publishToolResult(kind, bytes, resourceId),
       read: (ref) => client.readResource(ref),
+    },
+    deliverables: {
+      recordDeliverables: (request) => client.recordDeliverables(request),
+      uploadDeliverableContent: (request) =>
+        client.uploadDeliverableContent(request),
     },
     csiRetirement: {
       joinWriter: () => client.joinOriginalCsiWriter(),
@@ -3354,6 +3409,143 @@ class ManagedSessionStoreHttpClient {
     return ref;
   }
 
+  async recordDeliverables(request: {
+    readonly promptId?: string;
+    readonly turnId?: string;
+    readonly deliverables: readonly ManagedDeliverableRecordItem[];
+  }): Promise<{
+    readonly turnId?: string;
+    readonly deliverables: readonly ManagedDeliverableRecord[];
+  }> {
+    if (request.deliverables.length === 0) {
+      return { deliverables: [] };
+    }
+    await this.ensureWriter();
+    const grant = this.requireGrant();
+    const payload = asRecord(
+      await this.json('/deliverables:record', 'POST', {
+        workspaceId: this.sessionKey.workspaceId,
+        writerId: this.writerId,
+        writerGeneration: grant.writerGeneration,
+        ...(request.promptId ? { promptId: request.promptId } : {}),
+        ...(request.turnId ? { turnId: request.turnId } : {}),
+        deliverables: request.deliverables,
+      }),
+      'deliverable record response',
+    );
+    const items = asArray(payload['deliverables'], 'deliverables');
+    const deliverables = items.map((entry) => parseDeliverableRecord(entry));
+    const turnId =
+      typeof payload['turnId'] === 'string' && payload['turnId'].length > 0
+        ? payload['turnId']
+        : undefined;
+    return { ...(turnId ? { turnId } : {}), deliverables };
+  }
+
+  async uploadDeliverableContent(request: {
+    readonly deliverableId: string;
+    readonly body: Uint8Array | ReadableStream<Uint8Array>;
+    readonly expectedRevision?: number;
+    readonly sha256?: string;
+    readonly mimeType?: string;
+    readonly signal?: AbortSignal;
+  }): Promise<ManagedDeliverableRecord> {
+    if (this.ownershipRelease) {
+      throw corrupt('ownership release has fenced this writer.');
+    }
+    if (this.locallyStopped) {
+      throw new ManagedSessionRecordError(
+        'the HTTP Managed Session writer is locally stopped.',
+      );
+    }
+    await this.ensureWriter();
+    const grant = this.requireGrant();
+    const query = new URLSearchParams({
+      workspaceId: this.sessionKey.workspaceId,
+      writerId: this.writerId,
+      writerGeneration: String(grant.writerGeneration),
+    });
+    if (request.expectedRevision !== undefined) {
+      query.set('expectedRevision', String(request.expectedRevision));
+    }
+    if (request.sha256) {
+      query.set('sha256', request.sha256);
+    }
+    if (request.mimeType) {
+      query.set('mimeType', request.mimeType);
+    }
+    const routePath = `/deliverables/${encodeURIComponent(request.deliverableId)}/content:upload`;
+    const timeoutSignal = AbortSignal.timeout(
+      Math.max(this.requestTimeoutMs, 120_000),
+    );
+    const signal = request.signal
+      ? AbortSignal.any([request.signal, timeoutSignal])
+      : timeoutSignal;
+    const isStream = !(request.body instanceof Uint8Array);
+    let response: Response;
+    try {
+      const init: RequestInit & { duplex?: 'half' } = {
+        method: 'POST',
+        redirect: 'error',
+        headers: {
+          Accept: 'application/json',
+          'Content-Type': 'application/octet-stream',
+          [HTTP_MANAGED_SESSION_STORE_CONTRACT.tenantHeader]:
+            this.sessionKey.tenantId,
+          [HTTP_MANAGED_SESSION_STORE_CONTRACT.writerTokenHeader]:
+            this.writerToken,
+          ...(this.lifecycleAuthority
+            ? {
+                'X-Qwen-Lifecycle-Operation-Id':
+                  this.lifecycleAuthority.operationId,
+                'X-Qwen-Lifecycle-Claim-Generation': String(
+                  this.lifecycleAuthority.claimGeneration,
+                ),
+              }
+            : {}),
+          ...getInternalTracePropagationHeaders(),
+        },
+        body: request.body as BodyInit,
+        signal,
+        ...(isStream ? { duplex: 'half' } : {}),
+      };
+      response = await this.fetchFn(
+        `${this.sessionUrl()}${routePath}?${query.toString()}`,
+        init,
+      );
+    } catch (error) {
+      throw new ManagedSessionStoreTransportError(
+        `Managed Session Store request failed: ${error instanceof Error ? error.message : String(error)}.`,
+      );
+    }
+    if (!response.ok) {
+      const error = await readHttpError(response);
+      throw new ManagedSessionStoreHttpError(
+        response.status,
+        error.code,
+        error.message,
+        undefined,
+        error.details,
+        `POST ${routePath}`,
+      );
+    }
+    if (response.headers.get('Cache-Control') !== 'no-store') {
+      throw corrupt(
+        'Managed Session Store response is missing Cache-Control: no-store.',
+      );
+    }
+    let json: unknown;
+    try {
+      json = await response.json();
+    } catch (error) {
+      throw corrupt(
+        `Managed Session Store returned invalid JSON: ${error instanceof Error ? error.message : String(error)}.`,
+      );
+    }
+    const envelope = asRecord(json, 'deliverable upload response');
+    return parseDeliverableRecord(envelope['deliverable']);
+  }
+
   async blockRecovery(request: {
     readonly status:
       | 'BLOCKED_RESOURCE'
@@ -4842,6 +5034,37 @@ function decodeBase64(value: string, label: string): Buffer {
 
 function sha256(value: Buffer): string {
   return createHash('sha256').update(value).digest('hex');
+}
+
+function parseDeliverableRecord(value: unknown): ManagedDeliverableRecord {
+  const record = asRecord(value, 'deliverable');
+  const id = string(record['id'], 'deliverable.id');
+  const revision = safeCounter(record['revision'], 'deliverable.revision');
+  const storage = string(record['storage'], 'deliverable.storage');
+  const contentStatus = string(
+    record['content_status'],
+    'deliverable.content_status',
+  );
+  const workspacePath = nullableString(
+    record['workspace_path'],
+    'deliverable.workspace_path',
+  );
+  const sha = nullableDigest(record['sha256'], 'deliverable.sha256');
+  const sizeBytes =
+    record['size_bytes'] === null || record['size_bytes'] === undefined
+      ? null
+      : safeCounter(record['size_bytes'], 'deliverable.size_bytes');
+  const mimeType = nullableString(record['mime_type'], 'deliverable.mime_type');
+  return {
+    id,
+    revision,
+    storage,
+    content_status: contentStatus,
+    ...(workspacePath !== null ? { workspace_path: workspacePath } : {}),
+    ...(sha !== null ? { sha256: sha } : {}),
+    ...(sizeBytes !== null ? { size_bytes: sizeBytes } : {}),
+    ...(mimeType !== null ? { mime_type: mimeType } : {}),
+  };
 }
 
 function corrupt(message: string): ManagedSessionRecordError {

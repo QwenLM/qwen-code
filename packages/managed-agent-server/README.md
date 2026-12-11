@@ -283,6 +283,13 @@ Design: [English](../../docs/design/2026-09-29-managed-tool-result-public-projec
 revalidation window: [English](../../docs/design/2026-10-02-managed-agent-query-amplification.md) |
 [简体中文](../../docs/design/2026-10-02-managed-agent-query-amplification.zh-CN.md).
 
+## Hosted session deliverable artifacts
+
+The Hosted Harness automatically publishes `PostToolUse` / `PostToolUseFailure` hook `artifacts[]` and `write_file` / `edit` workspace deliverables to the Session Store without interrupting tool execution or touching legacy stdout/stderr captures (`ma_artifact`). Two process environment variables control Hosted Harness deliverable publication:
+
+- `QWEN_MANAGED_AGENT_RECORD_ARTIFACT_ENABLED` (default `false`): set to `true` to expose the opt-in `record_artifact` tool on mutable workspace profiles while keeping frozen default profiles and read-only `hosted-workspace-read/1` unchanged.
+- `QWEN_MANAGED_AGENT_DELIVERABLE_MAX_CONTENT_BYTES` (default `33554432`, i.e., 32 MiB; clamped to the 128 MiB chunk protocol ceiling `134217728`): maximum regular-file size streamed from the Managed Runtime Worker to the Session Store; larger files remain recorded as metadata rows with `content_status: "oversized"`.
+
 ## Asynchronous tool publication verification
 
 Every producer operation (segment, resource, seal, prefix and finish) is

@@ -514,6 +514,7 @@ export function registerHostedTakeoverRoutes({
               profile: session.toolProfile,
               foregroundOnly: session.foregroundOnly,
               context: workspaceContext,
+              deliverables: session.stores?.deliverables,
               childRuns: session.childRuns,
               monitors: session.monitors,
               loops: session.loops,

@@ -318,6 +318,11 @@ export class ManagedRuntimeProviderWorker {
   ): Promise<unknown> {
     if (operation.kind === 'workspace-context')
       return this.executor.readWorkspaceContext(identity.runtimeSessionId);
+    if (operation.kind === 'deliverable-file-chunk')
+      return this.executor.readDeliverableFileChunk(
+        identity.runtimeSessionId,
+        operation,
+      );
     if (operation.kind === 'raw-file-history')
       return this.executor.controlFileHistory(
         identity.harnessSessionId,
