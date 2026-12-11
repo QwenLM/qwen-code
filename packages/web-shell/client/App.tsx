@@ -16975,22 +16975,23 @@ export function App({
     if (!modelSettingWorkspaceCwd) {
       return [];
     }
-    const catalog = pickerProvidersState.providers.flatMap((provider) =>
-      provider.models
-        .filter(
-          (model) =>
-            !model.isRuntime && isVisibleComposerModel({ id: model.modelId }),
-        )
-        .map((model) => ({
-          id: model.modelId,
-          baseModelId: model.baseModelId,
-          label: model.name,
-          authType: provider.authType,
-          baseUrl: model.baseUrl,
-          envKey: model.envKey,
-          contextWindow: model.contextLimit,
-          modalities: model.modalities,
-        })),
+    const catalog: ModelDialogModel[] = pickerProvidersState.providers.flatMap(
+      (provider) =>
+        provider.models
+          .filter(
+            (model) =>
+              !model.isRuntime && isVisibleComposerModel({ id: model.modelId }),
+          )
+          .map((model) => ({
+            id: model.modelId,
+            baseModelId: model.baseModelId,
+            label: model.name,
+            authType: provider.authType,
+            baseUrl: model.baseUrl,
+            envKey: model.envKey,
+            contextWindow: model.contextLimit,
+            modalities: model.modalities,
+          })),
     );
     const appendMissing = (current: string | undefined) => {
       if (
@@ -17003,7 +17004,7 @@ export function App({
           baseModelId: extractBareModelId(current),
           label: current.split('\0')[0],
           disabled: true,
-        } as ModelDialogModel);
+        });
       }
     };
     appendMissing(currentVisionModel);
