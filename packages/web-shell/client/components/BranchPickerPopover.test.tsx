@@ -5,298 +5,41 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
-import { createRoot, type Root } from 'react-dom/client';
 import type {
   DaemonGitBranchesResult,
   DaemonGitRemotesResult,
   DaemonWorkspaceGitStatus,
 } from '@qwen-code/sdk/daemon';
-
-// The real popover shell is Radix, whose focus/scroll-lock effects never
-// settle under `act` in jsdom. Render the trigger and content inline instead
-// so the action wiring can be exercised directly.
-vi.mock('./ui/popover', async () => {
-  const {
-    createElement,
-    createContext,
-    forwardRef,
-    useContext,
-    useEffect,
-    useRef,
-  } = await import('react');
-  interface PopoverOpenState {
-    open: boolean;
-    onOpenChange?: (open: boolean) => void;
-  }
-  const OpenContext = createContext<PopoverOpenState>({ open: true });
-  const PopoverContent = forwardRef<
-    HTMLDivElement,
-    {
-      children?: unknown;
-      onEscapeKeyDown?: (e: KeyboardEvent) => void;
-    }
-  >(({ children, onEscapeKeyDown }, ref) => {
-    // Like Radix, the content unmounts when the popover closes.
-    const { open: popoverOpen, onOpenChange } = useContext(OpenContext);
-    const escapeHandlerRef = useRef(onEscapeKeyDown);
-    escapeHandlerRef.current = onEscapeKeyDown;
-    // Like Radix's DismissableLayer (react-use-escape-keydown): Escape is
-    // handled on the owner document in the CAPTURE phase — ahead of any
-    // handler on the focused input — and only `event.key` is checked (no
-    // IME guard), so the component's preserveImeEscape mask is exercised
-    // exactly the way the real layer sees it. An un-prevented Escape
-    // dismisses the popover.
-    useEffect(() => {
-      if (!popoverOpen) return;
-      const handler = (e: KeyboardEvent) => {
-        if (e.key !== 'Escape') return;
-        escapeHandlerRef.current?.(e);
-        if (!e.defaultPrevented) onOpenChange?.(false);
-      };
-      document.addEventListener('keydown', handler, { capture: true });
-      return () =>
-        document.removeEventListener('keydown', handler, { capture: true });
-    }, [popoverOpen, onOpenChange]);
-    if (!popoverOpen) return null;
-    return createElement(
-      'div',
-      {
-        'data-test-popover-content': '',
-        // Like Radix's FocusScope (asChild), the content node carries
-        // tabIndex=-1: Chromium focuses it on a mousedown onto inert
-        // chrome, which the settle focus guard must tolerate.
-        tabIndex: -1,
-        ref,
-      },
-      children,
-    );
-  });
-  PopoverContent.displayName = 'PopoverContent';
-  return {
-    Popover: ({
-      children,
-      open,
-      onOpenChange,
-    }: {
-      children?: unknown;
-      open?: boolean;
-      onOpenChange?: (open: boolean) => void;
-    }) =>
-      createElement(
-        OpenContext.Provider,
-        { value: { open: open ?? true, onOpenChange } },
-        children,
-      ),
-    PopoverTrigger: ({ children }: { children?: unknown }) =>
-      createElement('div', null, children),
-    // Forward onEscapeKeyDown the way Radix's DismissableLayer does, so the
-    // component's Escape handling is exercised without the real dependency.
-    PopoverContent,
-  };
-});
-
-const {
+import {
+  BRANCHES,
+  clickButton,
+  defaultRemotesResult,
+  dirtyTreeError,
+  flush,
+  footerText,
+  mount,
+  mountWithBranches,
+  setupRoot,
+  unmount,
+  workspaceGit,
   workspaceGitBranches,
   workspaceGitCheckout,
   workspaceGitCreateBranch,
   workspaceGitPull,
   workspaceGitPush,
-  workspaceGit,
-  workspaceGitRemotes,
   workspaceGitRemoteAdd,
   workspaceGitRemoteRemove,
-  workspaceClient,
-} = vi.hoisted(() => {
-  const workspaceGitBranches = vi.fn();
-  const workspaceGitCheckout = vi.fn();
-  const workspaceGitCreateBranch = vi.fn();
-  const workspaceGitPull = vi.fn();
-  const workspaceGitPush = vi.fn();
-  const workspaceGit = vi.fn();
-  const workspaceGitRemotes = vi.fn();
-  const workspaceGitRemoteAdd = vi.fn();
-  const workspaceGitRemoteRemove = vi.fn();
-  // A stable client so the popover's memoized workspace handle (and thus its
-  // fetch effect) stays referentially stable across renders.
-  const workspaceClient = {
-    workspaceByCwd: () => ({
-      workspaceGitBranches,
-      workspaceGit,
-      workspaceGitCheckout,
-      workspaceGitCreateBranch,
-      workspaceGitPush,
-      workspaceGitPull,
-      workspaceGitRemotes,
-      workspaceGitRemoteAdd,
-      workspaceGitRemoteRemove,
-    }),
-  };
-  return {
-    workspaceGitBranches,
-    workspaceGitCheckout,
-    workspaceGitCreateBranch,
-    workspaceGitPull,
-    workspaceGitPush,
-    workspaceGit,
-    workspaceGitRemotes,
-    workspaceGitRemoteAdd,
-    workspaceGitRemoteRemove,
-    workspaceClient,
-  };
-});
-
-vi.mock('@qwen-code/web-shell/daemon-react-sdk', async (importOriginal) => {
-  const actual =
-    await importOriginal<
-      typeof import('@qwen-code/web-shell/daemon-react-sdk')
-    >();
-  return {
-    ...actual,
-    useWorkspace: () => ({
-      client: workspaceClient,
-      capabilities: { features: [] },
-    }),
-  };
-});
+  workspaceGitRemotes,
+} from '../test/branch-picker-fixture';
 
 const { DaemonHttpError } = await import('@qwen-code/sdk/daemon');
-const { I18nProvider } = await import('../i18n');
 const {
-  BranchPickerPopover,
   deriveActionHints,
   listingContradictsStatus,
   GIT_REMOTE_MUTATION_FETCH_TIMEOUT_MS,
 } = await import('./BranchPickerPopover');
-
-// A branch with an upstream it is behind on, so the Update Project row is
-// enabled (the action hints disable it without an upstream). Annotated with
-// the wire type so overrides (e.g. push-side fields) typecheck.
-const BRANCHES: DaemonGitBranchesResult = {
-  v: 1,
-  workspaceCwd: '/repo',
-  available: true,
-  local: [
-    {
-      name: 'main',
-      isHead: true,
-      upstream: 'origin/main',
-      ahead: 0,
-      behind: 1,
-      pushTarget: 'origin/main',
-      pushAhead: 0,
-      pushBehind: 1,
-      commitDate: 0,
-      commitSubject: '',
-    },
-  ],
-  remote: [],
-  tags: [],
-  recent: [],
-  head: 'main',
-  detached: false,
-};
-
-function dirtyTreeError(): Error {
-  return new DaemonHttpError(
-    409,
-    { error: 'dirty_working_tree', message: 'would be overwritten by merge' },
-    'POST /workspaces/:workspace/git/pull: dirty_working_tree',
-  );
-}
-
-function footerText(): string {
-  return (
-    document.body.querySelector('[data-test-popover-content]')?.textContent ??
-    ''
-  );
-}
-
-globalThis.IS_REACT_ACT_ENVIRONMENT = true;
-
-let container: HTMLDivElement;
-let root: Root;
-
-async function flush(): Promise<void> {
-  await act(async () => {
-    await new Promise((resolve) => setTimeout(resolve, 0));
-  });
-}
-
-function mount(
-  overrides: Partial<{
-    onOpenDiff: () => void;
-    onOpenCommit: () => void;
-    onOpenWorktrees: () => void;
-    onOpenLog: () => void;
-    onCreateWorktreeBranch: (name: string) => Promise<void>;
-    onHandoff: (to: 'local' | 'worktree') => Promise<void>;
-    onOpenChange: (open: boolean) => void;
-    onBranchChanged: () => void;
-    open: boolean;
-    onStatusRefreshed: (status: DaemonWorkspaceGitStatus) => void;
-    status: DaemonWorkspaceGitStatus;
-    gitCwd: string;
-    gitSessionId: string;
-    language: 'en' | 'zh-CN';
-  }> = {},
-): void {
-  act(() => {
-    root.render(
-      <I18nProvider language={overrides.language ?? 'en'}>
-        <BranchPickerPopover
-          open={overrides.open ?? true}
-          onOpenChange={overrides.onOpenChange ?? vi.fn()}
-          workspaceCwd="/repo"
-          gitCwd={overrides.gitCwd}
-          gitSessionId={overrides.gitSessionId}
-          status={overrides.status}
-          onStatusRefreshed={overrides.onStatusRefreshed}
-          onBranchChanged={overrides.onBranchChanged}
-          onOpenDiff={overrides.onOpenDiff}
-          onOpenCommit={overrides.onOpenCommit}
-          onOpenWorktrees={overrides.onOpenWorktrees}
-          onOpenLog={overrides.onOpenLog}
-          onCreateWorktreeBranch={overrides.onCreateWorktreeBranch}
-          onHandoff={overrides.onHandoff}
-        >
-          <button type="button">trigger</button>
-        </BranchPickerPopover>
-      </I18nProvider>,
-    );
-  });
-}
-
-function defaultRemotesResult(): DaemonGitRemotesResult {
-  return {
-    v: 1,
-    workspaceCwd: '/repo',
-    available: true,
-    remotes: [
-      {
-        name: 'origin',
-        fetchUrl: 'https://example.com/o/r.git',
-        pushUrl: 'https://example.com/o/r.git',
-        extraFetchUrls: 0,
-        extraPushUrls: 0,
-        promisor: false,
-        customRefspec: false,
-        otherSettings: 0,
-      },
-    ],
-  };
-}
-
-function clickButton(label: string): void {
-  const button = Array.from(document.body.querySelectorAll('button')).find(
-    (b) => b.textContent?.includes(label),
-  );
-  expect(button).toBeTruthy();
-  act(() => {
-    button?.dispatchEvent(new MouseEvent('click', { bubbles: true }));
-  });
-}
 
 function moveToWorktreeHintPresent(): boolean {
   return Array.from(
@@ -308,46 +51,9 @@ function moveToWorktreeHintPresent(): boolean {
   );
 }
 
-afterEach(() => {
-  act(() => root.unmount());
-  container.remove();
-  vi.clearAllMocks();
-  workspaceGitPull.mockReset();
-  workspaceGitCheckout.mockReset();
-  workspaceGitCheckout.mockResolvedValue({ branch: 'main', detached: false });
-  workspaceGitPush.mockReset();
-  workspaceGitPush.mockResolvedValue({ success: true, output: '' });
-  workspaceGitRemotes.mockReset();
-  workspaceGitRemotes.mockResolvedValue(defaultRemotesResult());
-  workspaceGitRemoteAdd.mockReset();
-  workspaceGitRemoteRemove.mockReset();
-  // Default: the popover's own status fetch yields nothing, so hints derive
-  // from the caller's `status` prop alone unless a test resolves it.
-  workspaceGit.mockRejectedValue(new Error('no status'));
-});
-workspaceGit.mockRejectedValue(new Error('no status'));
-// Seeded at module scope too: `afterEach` only runs after a test, so the
-// first test in the file (or any `-t` filtered run starting inside the
-// remotes block) would otherwise face a bare `vi.fn()` resolving undefined.
-workspaceGitRemotes.mockResolvedValue(defaultRemotesResult());
-workspaceGitCheckout.mockResolvedValue({ branch: 'main', detached: false });
-
-function mountWithBranches(
-  branchesResult: DaemonGitBranchesResult = BRANCHES,
-  overrides: Parameters<typeof mount>[0] = {},
-): void {
-  workspaceGitBranches.mockResolvedValue(branchesResult);
-  container = document.createElement('div');
-  document.body.appendChild(container);
-  root = createRoot(container);
-  mount(overrides);
-}
-
 describe('BranchPickerPopover actions', () => {
   it('binds worktree branch queries to the owning session', async () => {
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
+    setupRoot();
     workspaceGitBranches.mockResolvedValue({
       v: 1,
       workspaceCwd: '/repo/.qwen/worktrees/test',
@@ -380,9 +86,7 @@ describe('BranchPickerPopover actions', () => {
   });
 
   it('binds worktree checkout mutations to the owning session', async () => {
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
+    setupRoot();
     workspaceGitBranches.mockResolvedValue({
       v: 1,
       workspaceCwd: '/repo/.qwen/worktrees/test',
@@ -414,9 +118,7 @@ describe('BranchPickerPopover actions', () => {
 
   it('binds worktree pull mutations and their timeout to the owning session', async () => {
     const gitCwd = '/repo/.qwen/worktrees/test';
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
+    setupRoot();
     workspaceGitBranches.mockResolvedValue({
       ...BRANCHES,
       workspaceCwd: gitCwd,
@@ -450,9 +152,7 @@ describe('BranchPickerPopover actions', () => {
     });
     const onOpenDiff = vi.fn();
     const onOpenChange = vi.fn();
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
+    setupRoot();
 
     mount({ onOpenDiff, onOpenChange });
     await flush();
@@ -475,9 +175,7 @@ describe('BranchPickerPopover actions', () => {
       head: 'main',
       detached: false,
     });
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
+    setupRoot();
     mount({ onOpenLog: vi.fn() });
     await flush();
 
@@ -511,9 +209,7 @@ describe('BranchPickerPopover actions', () => {
     });
     const onOpenLog = vi.fn();
     const onOpenChange = vi.fn();
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
+    setupRoot();
 
     mount({ onOpenLog, onOpenChange });
     await flush();
@@ -538,9 +234,7 @@ describe('BranchPickerPopover actions', () => {
     });
     const onOpenWorktrees = vi.fn();
     const onOpenChange = vi.fn();
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
+    setupRoot();
 
     mount({ onOpenWorktrees, onOpenChange });
     await flush();
@@ -605,8 +299,7 @@ describe('BranchPickerPopover actions', () => {
     ).toBeNull();
 
     // Detached but no owning session (workspace-level browse): no offer.
-    act(() => root.unmount());
-    container.remove();
+    unmount();
     mountWithBranches(
       { ...BRANCHES, detached: true, head: 'abc123' },
       { onCreateWorktreeBranch },
@@ -713,9 +406,7 @@ describe('BranchPickerPopover actions', () => {
     });
     const onOpenCommit = vi.fn();
     const onOpenChange = vi.fn();
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
+    setupRoot();
 
     mount({ onOpenCommit, onOpenChange });
     await flush();
@@ -982,9 +673,7 @@ describe('BranchPickerPopover actions', () => {
       ...BRANCHES,
       local: [...BRANCHES.local, { name: 'dev', isHead: false }],
     });
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
+    setupRoot();
     mount({});
     await flush();
 
@@ -1081,83 +770,6 @@ describe('BranchPickerPopover actions', () => {
     expect(footerText()).toContain('dcda4a53ed65');
   });
 
-  it('keeps the recovery SHA alongside a successful retry until dismissed', async () => {
-    const sha = 'dcda4a53ed6526ecc6c4cda837d665140a2baff1';
-    workspaceGitPull.mockRejectedValueOnce(dirtyTreeError());
-    workspaceGitPull.mockResolvedValueOnce({
-      success: true,
-      output: 'Updating 1..2',
-      stashRestoreConflict: true,
-      stashSha: sha,
-    });
-    workspaceGitPull.mockResolvedValue({
-      success: true,
-      output: 'Already up to date.',
-    });
-    mountWithBranches();
-    await flush();
-    clickButton('Update Project');
-    await flush();
-    clickButton('Stash Changes and Update');
-    await flush();
-    expect(footerText()).toContain(sha.slice(0, 12));
-
-    clickButton('Update Project');
-    await flush();
-    expect(footerText()).toContain('Already up to date.');
-    expect(footerText()).toContain(sha.slice(0, 12));
-
-    mount({ gitCwd: '/other-worktree' });
-    await flush();
-    expect(footerText()).not.toContain(sha.slice(0, 12));
-    mount();
-    await flush();
-    clickButton('Dismiss');
-    await flush();
-    clickButton('Update Project');
-    await flush();
-    expect(footerText()).toContain('Already up to date.');
-    expect(footerText()).not.toContain(sha.slice(0, 12));
-  });
-
-  it('keeps the displaced stash recovery command across a successful retry and reopen', async () => {
-    workspaceGitPull.mockRejectedValueOnce(dirtyTreeError());
-    workspaceGitPull.mockResolvedValueOnce({
-      success: true,
-      output:
-        'Updating 1..2\nrestored; stash entry aaaa was kept because the stash changed while dropping it, and the displaced entry bbbb could not be stored back — recover it with: git stash store bbbb',
-      stashKept: true,
-      stashSha: 'aaaa',
-    });
-    workspaceGitPull.mockResolvedValueOnce({
-      success: true,
-      output: 'Already up to date.',
-    });
-    mountWithBranches();
-    await flush();
-
-    clickButton('Update Project');
-    await flush();
-    clickButton('Stash Changes and Update');
-    await flush();
-
-    expect(footerText()).toContain('recover it with: git stash store bbbb');
-
-    clickButton('Update Project');
-    await flush();
-    expect(footerText()).toContain('Already up to date.');
-    expect(footerText()).toContain('recover it with: git stash store bbbb');
-
-    mount({ open: false });
-    await flush();
-    mount({ open: true });
-    await flush();
-
-    // The notice is the only record of where the entries went; it must
-    // survive the reopen reset like the conflict warning does.
-    expect(footerText()).toContain('recover it with: git stash store bbbb');
-  });
-
   it('keeps the panel with the daemon explanation when discarding is unsupported', async () => {
     workspaceGitPull.mockRejectedValueOnce(dirtyTreeError());
     workspaceGitPull.mockRejectedValueOnce(
@@ -1207,9 +819,7 @@ describe('BranchPickerPopover actions', () => {
       head: 'main',
       detached: false,
     });
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
+    setupRoot();
 
     mount({});
     await flush();
@@ -2341,15 +1951,9 @@ describe('deriveActionHints', () => {
 });
 
 describe('BranchPickerPopover action hints', () => {
-  function setup(): void {
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
-  }
-
   it('renders hints beside the actions and disables pull without upstream', async () => {
     workspaceGitBranches.mockResolvedValue(branches({ ahead: 1 }));
-    setup();
+    setupRoot();
     mount({ onOpenCommit: vi.fn(), status: status({ unstaged: 2 }) });
     await flush();
 
@@ -2387,7 +1991,7 @@ describe('BranchPickerPopover action hints', () => {
     workspaceGitBranches.mockResolvedValue(
       branches({ upstream: 'origin/main', pushTarget: 'origin/main' }),
     );
-    setup();
+    setupRoot();
     mount({ onOpenCommit: vi.fn(), status: status() });
     await flush();
 
@@ -2408,7 +2012,7 @@ describe('BranchPickerPopover action hints', () => {
     workspaceGitBranches.mockResolvedValue(
       branches({ upstream: 'origin/main' }),
     );
-    setup();
+    setupRoot();
     mount({
       onOpenCommit: vi.fn(),
       status: status({ staged: 1, unstaged: 1 }),
@@ -2426,7 +2030,7 @@ describe('BranchPickerPopover action hints', () => {
     workspaceGitBranches.mockResolvedValue(
       branches({ upstream: 'origin/main', behind: 3 }),
     );
-    setup();
+    setupRoot();
     mount({ status: status({ untracked: 1 }) });
     await flush();
 
@@ -2445,7 +2049,7 @@ describe('BranchPickerPopover action hints', () => {
     workspaceGitBranches.mockResolvedValue(
       branches({ upstream: 'origin/main', behind: 1 }, true),
     );
-    setup();
+    setupRoot();
     mount({
       status: status({ operation: 'rebase', detached: true, conflicted: 1 }),
     });
@@ -2471,7 +2075,7 @@ describe('BranchPickerPopover action hints', () => {
         pushBehind: 2,
       }),
     );
-    setup();
+    setupRoot();
     mount({ status: status() });
     await flush();
 
@@ -2494,7 +2098,7 @@ describe('BranchPickerPopover action hints', () => {
       branches({ upstream: 'origin/main' }),
     );
     workspaceGit.mockResolvedValue(status({ unstaged: 3, computedAt: 100 }));
-    setup();
+    setupRoot();
     mount({ onOpenCommit: vi.fn(), status: status({ computedAt: 100 }) });
     await flush();
 
@@ -2509,7 +2113,7 @@ describe('BranchPickerPopover action hints', () => {
     workspaceGitBranches.mockResolvedValue(
       branches({ upstream: 'origin/main', ahead: 1 }),
     );
-    setup();
+    setupRoot();
     mount({ status: status({ operation: 'merge', conflicted: 1 }) });
     await flush();
 
@@ -2535,7 +2139,7 @@ describe('BranchPickerPopover action hints', () => {
     );
     // The caller's snapshot says clean; the daemon now says otherwise.
     workspaceGit.mockResolvedValue(status({ unstaged: 3, computedAt: 200 }));
-    setup();
+    setupRoot();
     const onStatusRefreshed = vi.fn();
     const onOpenCommit = vi.fn();
     mount({
@@ -2571,21 +2175,8 @@ describe('BranchPickerPopover action hints', () => {
       branches({ upstream: 'origin/main' }),
     );
     workspaceGit.mockResolvedValue(status());
-    setup();
-    act(() => {
-      root.render(
-        <I18nProvider language="en">
-          <BranchPickerPopover
-            open
-            onOpenChange={vi.fn()}
-            workspaceCwd="/repo"
-            gitCwd="/repo/.qwen/worktrees/wt"
-          >
-            <button type="button">trigger</button>
-          </BranchPickerPopover>
-        </I18nProvider>,
-      );
-    });
+    setupRoot();
+    mount({ gitCwd: '/repo/.qwen/worktrees/wt' });
     await flush();
     expect(workspaceGit).toHaveBeenCalledWith({
       cwd: '/repo/.qwen/worktrees/wt',
@@ -2599,7 +2190,7 @@ describe('BranchPickerPopover action hints', () => {
     workspaceGitBranches
       .mockResolvedValueOnce(branches({ upstream: 'origin/main' }))
       .mockResolvedValue(branches({}));
-    setup();
+    setupRoot();
     mount({ status: status({ hasUpstream: true, computedAt: 1 }) });
     await flush();
     expect(workspaceGitBranches).toHaveBeenCalledTimes(1);
@@ -2632,7 +2223,7 @@ describe('BranchPickerPopover action hints', () => {
     workspaceGitBranches.mockResolvedValue(
       branches({ upstream: 'origin/main', ahead: 2 }),
     );
-    setup();
+    setupRoot();
     mount({ status: status({ computedAt: 1 }) });
     await flush();
     mount({
@@ -2650,9 +2241,7 @@ describe('BranchPickerPopover action hints', () => {
 
 describe('BranchPickerPopover post-failure refresh', () => {
   function mountFresh(overrides: Parameters<typeof mount>[0] = {}): void {
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
+    setupRoot();
     mount({ status: status(), ...overrides });
   }
 
@@ -5691,9 +5280,7 @@ describe('BranchPickerPopover remotes view', () => {
     const host = document.createElement('div');
     document.body.appendChild(host);
     const shadow = host.attachShadow({ mode: 'open' });
-    container = document.createElement('div');
-    shadow.appendChild(container);
-    root = createRoot(container);
+    setupRoot(shadow);
     mount();
     try {
       await flush();

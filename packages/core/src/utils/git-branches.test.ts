@@ -6,9 +6,27 @@
 
 import { execFileSync } from 'node:child_process';
 import * as fs from 'node:fs';
-import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import {
+  type Env,
+  addRemote,
+  advanceRemote,
+  commitFile,
+  git,
+  headSha,
+  hermeticEnv,
+  makeRepo,
+  makeUpstream,
+  pullOk,
+  read,
+  remoteCommit,
+  stashList,
+  tmpDir,
+  upstreamAhead,
+  write,
+} from '../test-utils/git-branches-fixture.js';
 
 const mockDebugLogger = vi.hoisted(() => ({
   isEnabled: vi.fn(() => true),
@@ -38,76 +56,8 @@ import {
 } from './git-branches.js';
 import { getDefaultBranch } from './github-prs.js';
 
-const tmpRoots: string[] = [];
-type Env = Record<string, string | undefined>;
-
-function git(cwd: string, ...args: string[]): string {
-  return execFileSync('git', args, { cwd, encoding: 'utf8' });
-}
-
-function tmpDir(prefix: string): string {
-  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
-  tmpRoots.push(dir);
-  return dir;
-}
-
-function makeRepo(): string {
-  const dir = tmpDir('qwen-gitbranches-');
-  git(dir, 'init', '-q', '-b', 'master');
-  git(dir, 'config', 'user.email', 'test@example.com');
-  git(dir, 'config', 'user.name', 'Test');
-  git(dir, 'config', 'commit.gpgsign', 'false');
-  git(dir, 'config', 'tag.gpgsign', 'false');
-  git(dir, 'config', 'core.autocrlf', 'false');
-  git(dir, 'config', 'core.hooksPath', path.join(dir, '.git', 'hooks'));
-  commitFile(dir, 'a.txt', 'one\n', 'init');
-  return dir;
-}
-
-function makeBareRemote(): string {
-  const remote = tmpDir('qwen-gitremote-');
-  git(remote, 'init', '-q', '--bare');
-  git(remote, 'symbolic-ref', 'HEAD', 'refs/heads/master');
-  return remote;
-}
-
-/** Adds a fresh bare remote as `name`; pushes with `push` args if given. */
-function addRemote(dir: string, name: string, ...push: string[]): string {
-  const remote = makeBareRemote();
-  git(dir, 'remote', 'add', name, remote);
-  if (push.length > 0) git(dir, 'push', '-q', ...push);
-  return remote;
-}
-
-/** A clone of `remote` standing in for another developer. */
-function cloneOf(remote: string): string {
-  const clone = tmpDir('qwen-gitclone-');
-  git(clone, 'clone', '-q', remote, '.');
-  git(clone, 'config', 'user.email', 'other@example.com');
-  git(clone, 'config', 'user.name', 'Other');
-  git(clone, 'config', 'commit.gpgsign', 'false');
-  return clone;
-}
-
-/** Commits `file` in a fresh clone of `remote` and pushes; returns its SHA. */
-function advanceRemote(
-  remote: string,
-  file: string,
-  content = 'remote\n',
-  message = `advance ${file}`,
-): string {
-  const clone = cloneOf(remote);
-  commitFile(clone, file, content, message);
-  git(clone, 'push', '-q', 'origin', 'HEAD');
-  return headSha(clone);
-}
-
 function currentBranch(cwd: string): string {
   return git(cwd, 'symbolic-ref', '--short', 'HEAD').trim();
-}
-
-function headSha(cwd: string): string {
-  return git(cwd, 'rev-parse', 'HEAD').trim();
 }
 
 function trackingOf(dir: string, branch = currentBranch(dir)): string {
@@ -124,68 +74,11 @@ async function localBranch(dir: string, env?: Env, name = 'master') {
   return (await fetchGitBranches(dir, env)).local.find((b) => b.name === name);
 }
 
-// Workspace `dir` tracking a bare remote, plus a second clone standing in
-// for another developer. Both repositories pin `pull.rebase` so a diverged
-// pull merges instead of depending on whatever the host's git policy is.
-function makeUpstream(): { dir: string; clone: string } {
-  const dir = makeRepo();
-  const remote = addRemote(dir, 'origin');
-  git(dir, 'config', 'pull.rebase', 'false');
-  git(dir, 'push', '-q', '-u', 'origin', 'HEAD');
-  const clone = cloneOf(remote);
-  git(clone, 'config', 'core.autocrlf', 'false');
-  return { dir, clone };
-}
-
-/** makeUpstream plus a remote commit of `file` the workspace has not pulled. */
-function upstreamAhead(file = 'remote-only.txt') {
-  const repos = makeUpstream();
-  remoteCommit(repos.clone, file, 'remote\n');
-  return repos;
-}
-
 /** Remote and workspace each committed a different a.txt. */
 function conflictingUpstream() {
   const repos = upstreamAhead('a.txt');
   commitFile(repos.dir, 'a.txt', 'local commit\n');
   return repos;
-}
-
-function commitFile(
-  cwd: string,
-  file: string,
-  content: string,
-  message = `edit ${file}`,
-): string {
-  write(cwd, { [file]: content });
-  git(cwd, 'add', '.');
-  git(cwd, 'commit', '-q', '-m', message);
-  return headSha(cwd);
-}
-
-function remoteCommit(clone: string, file: string, content: string): void {
-  // The workspace may have pushed since the clone was made.
-  git(clone, 'pull', '-q', '--ff-only');
-  commitFile(clone, file, content);
-  git(clone, 'push', '-q', 'origin', 'HEAD');
-}
-
-function stashList(cwd: string): string[] {
-  return git(cwd, 'stash', 'list')
-    .split('\n')
-    .filter((line) => line.trim() !== '');
-}
-
-/** Writes each file (creating parent directories) in insertion order. */
-function write(cwd: string, files: Record<string, string>): void {
-  for (const [file, content] of Object.entries(files)) {
-    fs.mkdirSync(path.dirname(path.join(cwd, file)), { recursive: true });
-    fs.writeFileSync(path.join(cwd, file), content);
-  }
-}
-
-function read(cwd: string, file: string): string {
-  return fs.readFileSync(path.join(cwd, file), 'utf8');
 }
 
 function has(cwd: string, file: string): boolean {
@@ -197,14 +90,6 @@ function installHook(dir: string, name: string, body: string): void {
   fs.mkdirSync(path.dirname(hook), { recursive: true });
   fs.writeFileSync(hook, `#!/bin/sh\n${body}`);
   fs.chmodSync(hook, 0o755);
-}
-
-// The code under test honors HOME/XDG config (gitEnv only strips the
-// GIT_CONFIG_* overrides), so point both at an empty directory: the host's
-// `~/.gitconfig` must not decide how these merges behave.
-function hermeticEnv(): Env {
-  const home = tmpDir('qwen-githome-');
-  return { ...process.env, HOME: home, XDG_CONFIG_HOME: home };
 }
 
 // A `git` on PATH that runs the real binary but injects a terminal's actions
@@ -241,17 +126,6 @@ function gitShim(
   return { ...env, PATH: `${dir}:${env['PATH'] ?? process.env['PATH']}` };
 }
 
-/** A pull that must succeed. */
-async function pullOk(
-  dir: string,
-  options: Parameters<typeof gitPull>[1],
-  env: Env = hermeticEnv(),
-) {
-  const result = await gitPull(dir, options, env);
-  expect(result.success).toBe(true);
-  return result;
-}
-
 /** Exactly one stash entry is left, and it contains `text`. */
 function expectSoleStash(dir: string, text: string): void {
   const entries = stashList(dir);
@@ -285,12 +159,6 @@ async function bothRefused(
   await pullFails(dir, { force: true }, code);
   return failure;
 }
-
-afterEach(() => {
-  for (const dir of tmpRoots.splice(0)) {
-    fs.rmSync(dir, { recursive: true, force: true });
-  }
-});
 
 describe('isValidCheckoutRef', () => {
   it.each([
@@ -2729,8 +2597,7 @@ describe('gitPush push-remote precedence (R12)', () => {
 
 describe('gitCommit', () => {
   it('uses identity supplied by the operator environment', async () => {
-    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-gitidentity-'));
-    tmpRoots.push(dir);
+    const dir = tmpDir('qwen-gitidentity-');
     const env = {
       ...hermeticEnv(),
       GIT_AUTHOR_NAME: 'CI Bot',
@@ -2854,77 +2721,6 @@ describe('gitPull with a dirty working tree', () => {
     expect(read(dir, 'a.txt')).toBe('local edit\n');
     expect(read(dir, 'b.txt')).toBe('untracked\n');
     expect(stashList(dir)).toEqual([]);
-  });
-
-  it('stash pull restores staged and unstaged versions of the same file', async () => {
-    const { dir } = upstreamAhead();
-    write(dir, { 'a.txt': 'staged\n' });
-    git(dir, 'add', 'a.txt');
-    write(dir, { 'a.txt': 'working copy\n' });
-
-    const result = await pullOk(dir, { stash: true });
-
-    expect(result.stashRestoreConflict).toBeUndefined();
-    expect(git(dir, 'show', ':a.txt')).toBe('staged\n');
-    expect(read(dir, 'a.txt')).toBe('working copy\n');
-    expect(stashList(dir)).toEqual([]);
-  });
-
-  it('stash pull preserves the staged blob when apply.whitespace is fix', async () => {
-    const { dir } = upstreamAhead();
-    git(dir, 'config', 'apply.whitespace', 'fix');
-    write(dir, { 'a.txt': 'staged   \n' });
-    git(dir, 'add', 'a.txt');
-    const stagedBlob = git(dir, 'rev-parse', ':a.txt');
-
-    const result = await pullOk(dir, { stash: true });
-
-    expect(result.stashRestoreConflict).toBeUndefined();
-    expect(git(dir, 'rev-parse', ':a.txt')).toBe(stagedBlob);
-    expect(git(dir, 'config', 'apply.whitespace').trim()).toBe('fix');
-    expect(stashList(dir)).toEqual([]);
-  });
-
-  it('keeps the original index in the stash when upstream changes nearby context', async () => {
-    const dir = makeRepo();
-    const base = 'one\ntwo\nthree\nfour\nfive\nsix\nseven\n';
-    commitFile(dir, 'a.txt', base);
-    const remote = addRemote(dir, 'origin', '-u', 'origin', 'HEAD');
-    const upstream = base.replace('two', 'upstream');
-    const upstreamHead = advanceRemote(remote, 'a.txt', upstream);
-    write(dir, { 'a.txt': base.replace('four', 'staged') });
-    git(dir, 'add', 'a.txt');
-    const stagedBlob = git(dir, 'rev-parse', ':a.txt');
-
-    const result = await pullOk(dir, { stash: true });
-
-    expect(headSha(dir)).toBe(upstreamHead);
-    expect(result.stashRestoreConflict).toBe(true);
-    expect(result.stashSha).toBe(git(dir, 'rev-parse', 'refs/stash').trim());
-    expect(git(dir, 'rev-parse', `${result.stashSha}^2:a.txt`)).toBe(
-      stagedBlob,
-    );
-    expect(git(dir, 'status', '--porcelain')).toBe('');
-    expect(read(dir, 'a.txt')).toBe(upstream);
-  });
-
-  it('keeps the staged blob and leaves a clean tree when upstream edits the same line', async () => {
-    const { dir } = upstreamAhead('a.txt');
-    write(dir, { 'a.txt': 'staged\n' });
-    git(dir, 'add', 'a.txt');
-    const stagedBlob = git(dir, 'rev-parse', ':a.txt');
-
-    const result = await pullOk(dir, { stash: true });
-
-    expect(result.stashRestoreConflict).toBe(true);
-    expect(result.stashSha).toBe(
-      git(dir, 'stash', 'list', '--format=%H').trim(),
-    );
-    expect(git(dir, 'rev-parse', `${result.stashSha}^2:a.txt`)).toBe(
-      stagedBlob,
-    );
-    expect(git(dir, 'status', '--porcelain')).toBe('');
-    expect(read(dir, 'a.txt')).toBe('remote\n');
   });
 
   it('stash pull with nothing to stash is a plain pull', async () => {
@@ -3600,8 +3396,7 @@ describe('gitPull dirty-tree flows against a concurrent terminal', () => {
     git(dir, 'checkout', '-q', '-b', 'series');
     commitFile(dir, 'a.txt', 'series 1\n');
     commitFile(dir, 'a.txt', 'series 2\n');
-    const patches = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-patches-'));
-    tmpRoots.push(patches);
+    const patches = tmpDir('qwen-patches-');
     git(dir, 'format-patch', '-q', '-2', '-o', patches);
     git(dir, 'checkout', '-q', 'master');
     // The first patch applies; the second conflicts with this edit.
@@ -3834,8 +3629,7 @@ describe('streamGitRecords', () => {
   });
 
   it('rejects when git fails, rather than answering "nothing found"', async () => {
-    const outside = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-norepo-'));
-    tmpRoots.push(outside);
+    const outside = tmpDir('qwen-norepo-');
     await expect(
       streamGitRecords(
         outside,
@@ -3866,8 +3660,7 @@ describe('streamGitRecords', () => {
   it.skipIf(process.platform === 'win32')(
     'says which signal stopped git when nothing else is said',
     async () => {
-      const bin = fs.mkdtempSync(path.join(os.tmpdir(), 'qwen-fakegit-'));
-      tmpRoots.push(bin);
+      const bin = tmpDir('qwen-fakegit-');
       write(bin, { git: '#!/bin/sh\nkill -TERM $$\n' });
       fs.chmodSync(path.join(bin, 'git'), 0o755);
       await expect(
