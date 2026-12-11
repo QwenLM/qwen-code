@@ -83,41 +83,44 @@ function parseDocument(): ExportTranscriptDocument {
     throw new Error('Transcript document envelope is missing.');
   }
   const serialized = envelope.textContent ?? '';
-  if (serialized.length > __EXPORT_TRANSCRIPT_MAX_ENVELOPE_BYTES__) {
-    throw new Error('Transcript document exceeds the envelope budget.');
-  }
   if (
+    serialized.length > __EXPORT_TRANSCRIPT_MAX_ENVELOPE_BYTES__ ||
     new TextEncoder().encode(serialized).byteLength >
-    __EXPORT_TRANSCRIPT_MAX_ENVELOPE_BYTES__
+      __EXPORT_TRANSCRIPT_MAX_ENVELOPE_BYTES__
   ) {
     throw new Error('Transcript document exceeds the envelope budget.');
   }
   const value = JSON.parse(serialized) as Partial<ExportTranscriptDocument>;
+  const { metadata } = value;
   if (
     (value.schemaVersion !== 1 && value.schemaVersion !== 2) ||
     value.rendererVersion !== __EXPORT_TRANSCRIPT_RENDERER_VERSION__ ||
     !Array.isArray(value.blocks) ||
     value.blocks.length > __EXPORT_TRANSCRIPT_MAX_BLOCKS__ ||
-    !value.metadata ||
-    typeof value.metadata !== 'object' ||
-    Array.isArray(value.metadata) ||
-    !isOptionalString(value.metadata.title) ||
-    !isOptionalString(value.metadata.startedAt) ||
-    !isOptionalString(value.metadata.projectName) ||
-    !isOptionalString(value.metadata.repository) ||
-    !isOptionalString(value.metadata.gitBranch) ||
-    !isOptionalString(value.metadata.model) ||
-    !isOptionalString(value.metadata.channel) ||
-    !isOptionalNonNegativeNumber(value.metadata.promptCount) ||
-    !isOptionalNonNegativeNumber(value.metadata.contextUsagePercent) ||
-    !isOptionalNonNegativeNumber(value.metadata.contextWindowSize) ||
-    !isOptionalNonNegativeNumber(value.metadata.totalTokens) ||
-    !isOptionalNonNegativeNumber(value.metadata.filesWritten) ||
-    !isOptionalNonNegativeNumber(value.metadata.linesAdded) ||
-    !isOptionalNonNegativeNumber(value.metadata.linesRemoved) ||
-    typeof value.metadata.exportedAt !== 'string' ||
-    typeof value.metadata.complete !== 'boolean' ||
-    typeof value.metadata.truncated !== 'boolean'
+    !metadata ||
+    typeof metadata !== 'object' ||
+    Array.isArray(metadata) ||
+    ![
+      metadata.title,
+      metadata.startedAt,
+      metadata.projectName,
+      metadata.repository,
+      metadata.gitBranch,
+      metadata.model,
+      metadata.channel,
+    ].every(isOptionalString) ||
+    ![
+      metadata.promptCount,
+      metadata.contextUsagePercent,
+      metadata.contextWindowSize,
+      metadata.totalTokens,
+      metadata.filesWritten,
+      metadata.linesAdded,
+      metadata.linesRemoved,
+    ].every(isOptionalNonNegativeNumber) ||
+    typeof metadata.exportedAt !== 'string' ||
+    typeof metadata.complete !== 'boolean' ||
+    typeof metadata.truncated !== 'boolean'
   ) {
     throw new Error('Transcript document is incompatible with this renderer.');
   }
