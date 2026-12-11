@@ -1036,6 +1036,9 @@ fn run_search_sessions_text(
     tick: &(dyn Fn() + Sync),
     stop: &AtomicBool,
 ) {
+    // The callback is only useful inside the unix chunk loop, so explicitly
+    // mark the parameter consumed rather than dropping it on other targets.
+    let _ = tick;
     let total = candidates.len();
     if total == 0 {
         return;
@@ -1141,7 +1144,6 @@ fn run_search_sessions_text(
             let queue_mu_ref = &queue_mu;
             let queue_cv_ref = &queue_cv;
             let stop_ref = stop;
-            let tick_ref = tick;
             s.spawn(move || {
                 let mut scratch = SearchWorkerScratch::new();
                 loop {
@@ -1266,7 +1268,7 @@ fn run_search_sessions_text(
                                 // Mirror search.rs: a multi-GB transcript
                                 // consuming tail chunks while every other
                                 // candidate completed still has to heartbeat.
-                                tick_ref();
+                                tick();
                             }
                         }
                     }
@@ -1339,7 +1341,10 @@ pub(crate) fn cmd_search_sessions_text(
         threads,
         &cache,
         &|idx, res| emit_search_file_result(&out_state, &stop, &write_error, idx, res),
-        &|| tick_search_progress(&out_state, &stop, &write_error),
+        &|| {
+            #[cfg(unix)]
+            tick_search_progress(&out_state, &stop, &write_error);
+        },
         &stop,
     );
 
