@@ -354,7 +354,11 @@ export async function openNoFollow(
   return handle;
 }
 
-/** Also reject a direct parent replaced between its check and the file open. */
+/**
+ * Bounded parent consistency check, not protection against ABA restoration
+ * or a parent replaced after this helper returns. Replacements observed here
+ * are retryable, unlike a leaf no-follow refusal or an unverifiable inode.
+ */
 export async function openNoFollowWithParentIdentity(
   filePath: string,
   { nonBlocking = false }: { nonBlocking?: boolean } = {},
@@ -364,13 +368,23 @@ export async function openNoFollowWithParentIdentity(
   if (!before.isDirectory()) {
     throw noFollowRejection(parent, 'the parent is not a directory');
   }
+  if (!hasVerifiableInode(before.ino)) {
+    throw noFollowRejection(
+      parent,
+      'the parent inode is unverifiable',
+      UNVERIFIABLE_IDENTITY_CODE,
+    );
+  }
   const handle = await openNoFollow(filePath, { nonBlocking });
   try {
     const after = await fs.promises.lstat(parent, { bigint: true });
-    if (!after.isDirectory()) {
-      throw noFollowRejection(parent, 'the parent is not a directory');
+    if (!after.isDirectory() || !isSameFileIdentity(before, after)) {
+      throw noFollowRejection(
+        parent,
+        'the parent changed while opening the entry',
+        'EAGAIN',
+      );
     }
-    assertSameIdentity(parent, before, after);
     return handle;
   } catch (error) {
     await handle.close().catch(() => {

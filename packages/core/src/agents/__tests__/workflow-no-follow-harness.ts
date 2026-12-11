@@ -6,28 +6,16 @@
 
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
-import * as nodeModule from 'node:module';
+import { createRequire, register } from 'node:module';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
-import ts from 'typescript';
 import type { Config } from '../../config/config.js';
 import type { WorkflowTask } from '../workflow-run-registry.js';
 
-const { registerHooks } = nodeModule as unknown as {
-  registerHooks(options: {
-    resolve: (
-      specifier: string,
-      context: unknown,
-      nextResolve: (specifier: string, context: unknown) => unknown,
-    ) => unknown | Promise<unknown>;
-    load: (
-      url: string,
-      context: { importAttributes: Record<string, string> },
-      nextLoad: (url: string, context: unknown) => unknown,
-    ) => unknown | Promise<unknown>;
-  }): void;
-};
+const typescriptUrl = pathToFileURL(
+  createRequire(import.meta.url).resolve('typescript'),
+).href;
 
 export type FallbackInput = {
   kind: 'checkpoint' | 'snapshot' | 'prune' | 'list' | 'journal';
@@ -98,40 +86,42 @@ async function execute({
   inodeZero,
   swapAfterLstat,
 }: FallbackInput): Promise<void> {
-  let flagOverrides = 0;
   const sourceFile = fileURLToPath(
     new URL('../../utils/no-follow-open.ts', import.meta.url),
   );
   const virtualUrl = pathToFileURL(
     `${sourceFile}.fallback-${process.pid}.mjs`,
   ).href;
-  registerHooks({
-    resolve(specifier, context, nextResolve) {
-      if (!specifier.endsWith('/utils/no-follow-open.js')) {
-        return nextResolve(specifier, context);
-      }
-      flagOverrides += 1;
-      return { url: virtualUrl, shortCircuit: true };
-    },
-    load(url, context, nextLoad) {
-      if (url !== virtualUrl) return nextLoad(url, context);
-      const source = ts.transpileModule(fs.readFileSync(sourceFile, 'utf8'), {
-        compilerOptions: {
-          target: ts.ScriptTarget.ES2022,
-          module: ts.ModuleKind.ESNext,
-        },
-      }).outputText;
-      const marker = 'return fs.constants?.O_NOFOLLOW;';
-      const index = source.indexOf(marker);
-      if (index < 0 || index !== source.lastIndexOf(marker)) {
-        throw new Error('no-follow flag lookup has an unexpected shape');
-      }
-      return {
-        format: 'module',
-        shortCircuit: true,
-        source: source.replace(marker, 'return undefined;'),
-      };
-    },
+  const hookWitness = path.join(storageDir, 'fallback-hook-hit');
+  const loader = `
+import fs from 'node:fs';
+import ts from ${JSON.stringify(typescriptUrl)};
+export async function resolve(specifier, context, nextResolve) {
+  if (!specifier.endsWith('/utils/no-follow-open.js')) {
+    return nextResolve(specifier, context);
+  }
+  fs.writeFileSync(${JSON.stringify(hookWitness)}, 'hit');
+  return { url: ${JSON.stringify(virtualUrl)}, shortCircuit: true };
+}
+export async function load(url, context, nextLoad) {
+  if (url !== ${JSON.stringify(virtualUrl)}) return nextLoad(url, context);
+  const source = ts.transpileModule(fs.readFileSync(${JSON.stringify(sourceFile)}, 'utf8'), {
+    compilerOptions: { target: ts.ScriptTarget.ES2022, module: ts.ModuleKind.ESNext },
+  }).outputText;
+  const marker = 'return fs.constants?.O_NOFOLLOW;';
+  const index = source.indexOf(marker);
+  if (index < 0 || index !== source.lastIndexOf(marker)) {
+    throw new Error('no-follow flag lookup has an unexpected shape');
+  }
+  return {
+    format: 'module',
+    shortCircuit: true,
+    source: source.replace(marker, 'return undefined;'),
+  };
+}
+`;
+  await register(`data:text/javascript,${encodeURIComponent(loader)}`, {
+    parentURL: import.meta.url,
   });
   const fsPromises = fs.promises;
   const originalLstat = fsPromises.lstat.bind(fsPromises);
@@ -259,8 +249,8 @@ async function execute({
               perPhaseTokens: new Map(newTask!.perPhaseTokens),
             });
   }
-  if (flagOverrides < 1) {
-    throw new Error(`expected one helper override, got ${flagOverrides}`);
+  if (!fs.existsSync(hookWitness)) {
+    throw new Error('expected the production no-follow helper override');
   }
   if (lstatCount < 1) throw new Error('fallback identity check not reached');
   if (swapAfterLstat && (!swapped || beforeInode === openedInode)) {

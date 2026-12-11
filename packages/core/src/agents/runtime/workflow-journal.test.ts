@@ -290,7 +290,7 @@ describe('WorkflowJournal', () => {
   });
 
   it('classifies permanent identity failures separately from transient storage errors', () => {
-    for (const code of ['EUNVERIFIABLE', 'ELOOP']) {
+    for (const code of ['EUNVERIFIABLE', 'ELOOP', 'ENXIO']) {
       const cause = Object.assign(new Error(`identity refusal: ${code}`), {
         code,
       });

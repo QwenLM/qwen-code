@@ -32,12 +32,15 @@ import {
   openNoFollow,
   openNoFollowWithParentIdentity,
 } from '../utils/no-follow-open.js';
-import { deleteInlineWorkflowScript } from './runtime/workflow-saved.js';
+import { canDeleteWorkflowRunArtifacts } from './workflow-artifact-liveness.js';
+import { deleteInlineWorkflowScriptAtPath } from './runtime/workflow-saved.js';
 import type { WorkflowMeta } from './runtime/workflow-sandbox.js';
 import {
+  getWorkflowTaskMutationKey,
   isActiveWorkflowStatus,
   isWorkflowRunPersistenceActive,
   isTerminalWorkflowStatus,
+  tryWithWorkflowTaskMutation,
   type WorkflowDispatchTrace,
   type WorkflowEvent,
   type WorkflowPhaseVisit,
@@ -490,25 +493,69 @@ export async function deleteWorkflowSnapshot(
 ): Promise<boolean> {
   const storage = config.storage;
   if (!storage || !/^wf_[0-9a-f]+$/.test(runId)) return false;
+  if (!(await canDeleteWorkflowRunArtifacts(config, runId))) return false;
   try {
-    await fs.rm(path.dirname(storage.getWorkflowRunJournalPath(runId)), {
-      recursive: true,
-      force: true,
-    });
+    let directory: WorkflowDeletionDirectory;
+    try {
+      directory = await openWorkflowDeletionDirectory(
+        storage.getWorkflowRunsDir(),
+      );
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+      throw error;
+    }
+    try {
+      const snapshotPath = directory.resolve(`${runId}.json`);
+      let handle: FileHandle | undefined;
+      try {
+        try {
+          handle = await directory.open(`${runId}.json`);
+          if (!(await handle.stat()).isFile()) return false;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+        } finally {
+          try {
+            await handle?.close();
+          } catch (closeError) {
+            debugLogger.warn(
+              `delete snapshot close failed for ${runId}: ${closeError}`,
+            );
+          }
+        }
+        const inline = await directory.prepareInline(runId);
+        try {
+          await fs.rm(directory.resolve(runId), {
+            recursive: true,
+            force: true,
+          });
+          if (!(await inline.delete())) return false;
+          try {
+            await fs.unlink(snapshotPath);
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+              debugLogger.warn(
+                `deleteWorkflowSnapshot failed for ${runId}: ${error}`,
+              );
+              return false;
+            }
+          }
+          return true;
+        } finally {
+          await inline.close();
+        }
+      } catch (error) {
+        debugLogger.warn(
+          `deleteWorkflowSnapshot failed for ${runId}: ${error}`,
+        );
+        return false;
+      }
+    } finally {
+      await directory.close();
+    }
   } catch (error) {
-    debugLogger.warn(`delete workflow journal failed for ${runId}: ${error}`);
+    debugLogger.warn(`deleteWorkflowSnapshot failed for ${runId}: ${error}`);
     return false;
   }
-  if (!(await deleteInlineWorkflowScript(config, runId))) return false;
-  try {
-    await fs.unlink(storage.getWorkflowRunSnapshotPath(runId));
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
-      debugLogger.warn(`deleteWorkflowSnapshot failed for ${runId}: ${error}`);
-      return false;
-    }
-  }
-  return true;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -750,23 +797,182 @@ function isWorkflowSnapshot(value: unknown): value is WorkflowSnapshot {
  * the pruning below can mistake one for the other; this only keeps them from
  * accumulating.
  */
+interface InlineDeletion {
+  delete(): Promise<boolean>;
+  close(): Promise<void>;
+}
+
+interface WorkflowDeletionDirectory {
+  open(entry: string): Promise<FileHandle>;
+  resolve(...entries: string[]): string;
+  prepareInline(runId: string): Promise<InlineDeletion>;
+  close(): Promise<void>;
+}
+
+async function openWorkflowDeletionDirectory(
+  dir: string,
+  expectedIdentity?: { dev: number | bigint; ino: number | bigint },
+): Promise<WorkflowDeletionDirectory> {
+  const named = await fs.lstat(dir, { bigint: true });
+  if (
+    !named.isDirectory() ||
+    (expectedIdentity && !isSameFileIdentity(expectedIdentity, named))
+  ) {
+    throw new Error('workflow deletion directory identity is unverifiable');
+  }
+  let directory: FileHandle | undefined;
+  if (process.platform === 'linux') {
+    directory = await fs.open(
+      dir,
+      fsConstants.O_RDONLY | fsConstants.O_DIRECTORY | fsConstants.O_NOFOLLOW,
+    );
+    try {
+      if (!isSameFileIdentity(named, await directory.stat({ bigint: true }))) {
+        throw new Error('opened workflow deletion directory identity changed');
+      }
+    } catch (error) {
+      await directory.close().catch(() => {
+        // The identity or stat refusal is the primary error.
+      });
+      throw error;
+    }
+  }
+  const resolve = (...entries: string[]) =>
+    directory
+      ? `/proc/self/fd/${directory.fd}/${entries.join('/')}`
+      : path.join(dir, ...entries);
+  return {
+    open: (entry) =>
+      directory
+        ? openNoFollow(resolve(entry), { nonBlocking: true })
+        : openNoFollowWithParentIdentity(resolve(entry), {
+            nonBlocking: true,
+          }),
+    resolve,
+    prepareInline: async (runId) => {
+      const noop: InlineDeletion = {
+        delete: async () => true,
+        close: async () => {},
+      };
+      if (!directory) {
+        for (const components of [['generated'], ['generated', 'inline']]) {
+          try {
+            const stat = await fs.lstat(resolve(...components));
+            if (stat.isSymbolicLink() || !stat.isDirectory()) {
+              throw new Error(
+                `inline workflow parent is not a directory: ${components.join('/')}`,
+              );
+            }
+          } catch (error) {
+            if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+          }
+        }
+        return {
+          delete: () =>
+            deleteInlineWorkflowScriptAtPath(
+              resolve('generated', 'inline', `${runId}.js`),
+              runId,
+            ),
+          close: async () => {},
+        };
+      }
+      let generated: FileHandle | undefined;
+      let inline: FileHandle | undefined;
+      const closeOpened = async () => {
+        try {
+          await inline?.close();
+        } catch (error) {
+          debugLogger.warn(
+            `closing inline workflow directory for ${runId} failed: ${error}`,
+          );
+        }
+        try {
+          await generated?.close();
+        } catch (error) {
+          debugLogger.warn(
+            `closing generated workflow directory for ${runId} failed: ${error}`,
+          );
+        }
+      };
+      try {
+        generated = await fs.open(
+          resolve('generated'),
+          fsConstants.O_RDONLY |
+            fsConstants.O_DIRECTORY |
+            fsConstants.O_NOFOLLOW,
+        );
+        inline = await fs.open(
+          `/proc/self/fd/${generated.fd}/inline`,
+          fsConstants.O_RDONLY |
+            fsConstants.O_DIRECTORY |
+            fsConstants.O_NOFOLLOW,
+        );
+        const inlineHandle = inline;
+        return {
+          delete: () =>
+            deleteInlineWorkflowScriptAtPath(
+              `/proc/self/fd/${inlineHandle.fd}/${runId}.js`,
+              runId,
+            ),
+          close: closeOpened,
+        };
+      } catch (error) {
+        await closeOpened();
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') return noop;
+        throw error;
+      }
+    },
+    close: async () => {
+      try {
+        await directory?.close();
+      } catch (error) {
+        debugLogger.warn(`closing workflow directory ${dir} failed: ${error}`);
+      }
+    },
+  };
+}
+
 async function sweepSnapshotTempFiles(
   dir: string,
   entries: readonly string[],
+  directoryIdentity: BigIntStats,
 ): Promise<void> {
+  const temps = entries.filter((entry) => SNAPSHOT_TEMP_FILE.test(entry));
+  if (temps.length === 0) return;
   const cutoff = Date.now() - SNAPSHOT_TEMP_GRACE_MS;
-  await Promise.all(
-    entries
-      .filter((entry) => SNAPSHOT_TEMP_FILE.test(entry))
-      .map(async (entry) => {
-        try {
-          if ((await fs.stat(`${dir}/${entry}`)).mtimeMs >= cutoff) return;
-          await fs.unlink(`${dir}/${entry}`);
-        } catch (e) {
-          debugLogger.warn(`snapshot temp sweep failed for ${entry}: ${e}`);
-        }
-      }),
-  );
+  try {
+    const directory = await openWorkflowDeletionDirectory(
+      dir,
+      directoryIdentity,
+    );
+    try {
+      await Promise.all(
+        temps.map(async (entry) => {
+          let handle: FileHandle | undefined;
+          try {
+            handle = await directory.open(entry);
+            const stat = await handle.stat();
+            if (!stat.isFile() || stat.mtimeMs >= cutoff) return;
+            await fs.unlink(directory.resolve(entry));
+          } catch (e) {
+            debugLogger.warn(`snapshot temp sweep failed for ${entry}: ${e}`);
+          } finally {
+            try {
+              await handle?.close();
+            } catch (closeError) {
+              debugLogger.warn(
+                `snapshot temp close failed for ${entry}: ${closeError}`,
+              );
+            }
+          }
+        }),
+      );
+    } finally {
+      await directory.close();
+    }
+  } catch (error) {
+    debugLogger.warn(`snapshot temp directory refused: ${error}`);
+  }
 }
 
 /** Remove the oldest snapshots beyond the retention cap. */
@@ -782,7 +988,7 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
   }
   // Before the retention check, not after it: a project under the cap would
   // otherwise keep every temp file a crash ever left in this directory.
-  await sweepSnapshotTempFiles(dir, entries);
+  await sweepSnapshotTempFiles(dir, entries, directoryIdentity);
   const candidates = entries.filter((f) => f.endsWith('.json'));
   if (candidates.length <= MAX_RETAINED_SNAPSHOTS) return;
   // Only well-formed snapshots count toward the cap. `listWorkflowSnapshots`
@@ -802,7 +1008,7 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
           nonBlocking: true,
         });
         try {
-          const stat = await handle.stat();
+          const stat = await handle.stat({ bigint: true });
           if (!stat.isFile()) {
             debugLogger.warn(`prune skipped non-file snapshot ${f}`);
             return undefined;
@@ -812,7 +1018,7 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
             parsed.runId === f.slice(0, -'.json'.length)
             ? {
                 f,
-                mtime: stat.mtimeMs,
+                mtime: Number(stat.mtimeMs),
                 dev: stat.dev,
                 ino: stat.ino,
               }
@@ -836,8 +1042,8 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
     ): f is {
       f: string;
       mtime: number;
-      dev: number;
-      ino: number;
+      dev: bigint;
+      ino: bigint;
     } => f !== undefined,
   );
   if (files.length <= MAX_RETAINED_SNAPSHOTS) return;
@@ -845,14 +1051,8 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
   files.sort((a, b) => a.mtime - b.mtime);
   const toPrune = files.slice(0, files.length - MAX_RETAINED_SNAPSHOTS);
   const registry = config.getWorkflowRunRegistry?.();
-  const protectedRunIds = new Set([
-    ...(registry?.list() ?? [])
-      .filter((entry) => isActiveWorkflowStatus(entry.status))
-      .map((entry) => entry.runId),
-    ...(registry?.listStartingRunIds() ?? []),
-  ]);
   await Promise.all(
-    toPrune.map((s) => {
+    toPrune.map(async (s) => {
       // Each run also has a sibling `<runId>/journal.jsonl` directory (the
       // resume journal). Removing only the `<runId>.json` snapshot would leave
       // those journal dirs to grow without bound, so prune both together.
@@ -866,89 +1066,77 @@ async function pruneSnapshots(config: Config, dir: string): Promise<void> {
       // may drive `fs.rm`. The `.json` unlink stays unconditional — it removes
       // exactly that one file, never a directory.
       const isRunDir = /^wf_[0-9a-f]+$/.test(runId);
-      const deleteArtifacts =
-        isRunDir &&
-        !protectedRunIds.has(runId) &&
-        !isWorkflowRunPersistenceActive(config, runId);
-      return (async () => {
-        let directory: FileHandle | undefined;
-        let entryPath = `${dir}/${s.f}`;
-        let journalDir = path.dirname(
-          config.storage.getWorkflowRunJournalPath(runId),
-        );
-        try {
-          if (process.platform === 'linux') {
-            const namedDirectory = await fs.lstat(dir, { bigint: true });
-            if (
-              !namedDirectory.isDirectory() ||
-              !isSameFileIdentity(directoryIdentity, namedDirectory)
-            ) {
-              throw new Error('prune directory identity changed');
-            }
-            directory = await fs.open(
-              dir,
-              fsConstants.O_RDONLY |
-                fsConstants.O_DIRECTORY |
-                fsConstants.O_NOFOLLOW,
-            );
-            if (
-              !isSameFileIdentity(
-                directoryIdentity,
-                await directory.stat({ bigint: true }),
-              )
-            ) {
-              throw new Error('opened prune directory identity changed');
-            }
-            entryPath = `/proc/self/fd/${directory.fd}/${s.f}`;
-            journalDir = `/proc/self/fd/${directory.fd}/${runId}`;
-          }
-          const handle = directory
-            ? await openNoFollow(entryPath, { nonBlocking: true })
-            : await openNoFollowWithParentIdentity(entryPath, {
-                nonBlocking: true,
-              });
+      const removeFiles = (deleteArtifacts: boolean) =>
+        (async () => {
+          const directory = await openWorkflowDeletionDirectory(
+            dir,
+            directoryIdentity,
+          );
           try {
-            if (!isSameFileIdentity(s, await handle.stat({ bigint: true }))) {
-              throw new Error('candidate identity changed before unlink');
-            }
-            await Promise.all([
-              fs
-                .unlink(entryPath)
-                .catch((e) =>
-                  debugLogger.warn(`prune unlink failed for ${s.f}: ${e}`),
-                ),
-              ...(deleteArtifacts
-                ? [
-                    fs
-                      .rm(journalDir, { recursive: true, force: true })
-                      .catch((e) =>
-                        debugLogger.warn(
-                          `prune journal dir failed for ${runId}: ${e}`,
-                        ),
-                      ),
-                    deleteInlineWorkflowScript(config, runId),
-                  ]
-                : []),
-            ]);
-          } finally {
+            const handle = await directory.open(s.f);
+            let inline: InlineDeletion | undefined;
             try {
-              await handle.close();
-            } catch (closeError) {
-              debugLogger.warn(`prune close failed for ${s.f}: ${closeError}`);
+              if (!isSameFileIdentity(s, await handle.stat({ bigint: true }))) {
+                throw new Error('candidate identity changed before unlink');
+              }
+              if (deleteArtifacts) {
+                inline = await directory.prepareInline(runId);
+              }
+              await Promise.all([
+                fs
+                  .unlink(directory.resolve(s.f))
+                  .catch((e) =>
+                    debugLogger.warn(`prune unlink failed for ${s.f}: ${e}`),
+                  ),
+                ...(deleteArtifacts && inline
+                  ? [
+                      fs
+                        .rm(directory.resolve(runId), {
+                          recursive: true,
+                          force: true,
+                        })
+                        .catch((e) =>
+                          debugLogger.warn(
+                            `prune journal dir failed for ${runId}: ${e}`,
+                          ),
+                        ),
+                      inline.delete(),
+                    ]
+                  : []),
+              ]);
+            } finally {
+              await inline?.close();
+              try {
+                await handle.close();
+              } catch (closeError) {
+                debugLogger.warn(
+                  `prune close failed for ${s.f}: ${closeError}`,
+                );
+              }
             }
+          } finally {
+            await directory.close();
           }
-        } finally {
-          try {
-            await directory?.close();
-          } catch (closeError) {
-            debugLogger.warn(
-              `prune directory close failed for ${s.f}: ${closeError}`,
-            );
-          }
-        }
-      })().catch((e) =>
-        debugLogger.warn(`prune identity check failed for ${s.f}: ${e}`),
+        })().catch((e) =>
+          debugLogger.warn(`prune identity check failed for ${s.f}: ${e}`),
+        );
+      if (!isRunDir || isWorkflowRunPersistenceActive(config, runId)) {
+        return removeFiles(false);
+      }
+      // Inside the claim, the active predicate would include the claim itself.
+      const attempt = await tryWithWorkflowTaskMutation(
+        getWorkflowTaskMutationKey(config, runId),
+        async () =>
+          removeFiles(
+            !(registry?.list() ?? []).some(
+              (entry) =>
+                entry.runId === runId && isActiveWorkflowStatus(entry.status),
+            ) &&
+              !(registry?.listStartingRunIds() ?? []).includes(runId) &&
+              (await canDeleteWorkflowRunArtifacts(config, runId)),
+          ),
       );
+      return attempt.acquired ? attempt.value : removeFiles(false);
     }),
   );
 }

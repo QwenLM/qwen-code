@@ -321,7 +321,8 @@ export class WorkflowJournalWriteError extends Error {
     const permanent =
       cause instanceof WorkflowJournalEntryTypeError ||
       isUnverifiableIdentityError(cause) ||
-      code === 'ELOOP';
+      code === 'ELOOP' ||
+      code === 'ENXIO';
     super(
       permanent
         ? 'The journal cannot be read safely for replay because its type or identity cannot be verified. Do not retry.'

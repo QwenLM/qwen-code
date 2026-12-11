@@ -368,6 +368,7 @@ import {
   MANAGED_RUNTIME_OUTCOME_UNKNOWN,
   ManagedRuntimeOutcomeUnknownError,
 } from '@qwen-code/qwen-code-core/services/execution-environment.js';
+import { canDeleteWorkflowRunArtifacts } from '@qwen-code/qwen-code-core/agents/workflow-artifact-liveness.js';
 import { applyPermissionRequestHookUpdates } from '@qwen-code/qwen-code-core/core/permission-helpers.js';
 import {
   getToolApprovalMode,
@@ -4568,6 +4569,8 @@ export class Session implements SessionContext {
     }
     await this.refreshWorkflowHistory();
     if (!isDeletable()) return false;
+    if (!(await canDeleteWorkflowRunArtifacts(this.config, runId)))
+      return false;
     // R7-4: membership must be tested against everything the client can
     // SEE, not against the capped window. `buildSessionTasksStatus`
     // serializes every registry entry unconditionally, while

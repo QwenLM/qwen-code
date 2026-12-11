@@ -25,10 +25,13 @@ import {
   MAX_SNAPSHOT_ARGS_CHARS,
 } from './workflow-snapshot.js';
 import {
+  getWorkflowTaskMutationKey,
   markWorkflowRunPersistenceActive,
+  tryWithWorkflowTaskMutation,
   type WorkflowTask,
 } from './workflow-run-registry.js';
 import { runFallbackReader } from './__tests__/workflow-no-follow-harness.js';
+import { writeWorkflowCheckpoint } from './workflow-checkpoint.js';
 import type { WorkflowSnapshotListing } from './workflow-snapshot.js';
 
 /**
@@ -770,6 +773,52 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
     }
   });
 
+  it.skipIf(process.platform !== 'linux')(
+    'sweeps a stale temp through the original parent after a later swap',
+    async () => {
+      const dir = runsDir();
+      const backupDir = `${dir}.temp-original`;
+      const tempName = 'wf_abcd.json.deadbeef.tmp';
+      await fs.mkdir(dir, { recursive: true });
+      await fs.writeFile(path.join(dir, tempName), 'LOCAL_STALE');
+      await fs.utimes(path.join(dir, tempName), new Date(0), new Date(0));
+      const foreignRoot = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'wf-temp-foreign-parent-'),
+      );
+      const foreignRuns = path.join(foreignRoot, 'runs');
+      await fs.mkdir(foreignRuns);
+      await fs.writeFile(path.join(foreignRuns, tempName), 'FOREIGN_TEMP');
+      const originalOpen = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, 'open');
+      let directory: FileHandle | undefined;
+      let swapped = false;
+      try {
+        openSpy.mockImplementation(async (...args) => {
+          const handle = await originalOpen(...args);
+          if (args[0] !== dir || swapped) return handle;
+          vi.spyOn(handle, 'close');
+          directory = handle;
+          await fs.rename(dir, backupDir);
+          await fs.symlink(foreignRuns, dir, 'dir');
+          swapped = true;
+          return handle;
+        });
+        await expect(write({ runId: 'wf_new' })).resolves.toBe(true);
+        expect(swapped).toBe(true);
+        await expect(
+          fs.readFile(path.join(dir, tempName), 'utf8'),
+        ).resolves.toBe('FOREIGN_TEMP');
+        await expect(
+          fs.access(path.join(backupDir, tempName)),
+        ).rejects.toThrow();
+        expect(directory?.close).toHaveBeenCalledOnce();
+      } finally {
+        openSpy.mockRestore();
+        await fs.rm(foreignRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
   it('neither lists nor prunes a temp file from an unfinished write', async () => {
     await write({ runId: 'wf_keep' });
     // Named exactly as an interrupted write would leave it, and young
@@ -906,6 +955,246 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
     await expect(fs.access(snapshotPath(runId))).resolves.toBeUndefined();
     await expect(fs.access(inlinePath)).resolves.toBeUndefined();
   });
+
+  it.skipIf(process.platform !== 'linux')(
+    'deletes all run artifacts through the pinned parent after its name changes',
+    async () => {
+      const runId = 'wf_abcd';
+      await write({ runId });
+      await writeJournal(runId);
+      const inline = config.storage.getInlineWorkflowScriptPath(runId);
+      await fs.mkdir(path.dirname(inline), { recursive: true });
+      await fs.writeFile(inline, 'LOCAL_INLINE');
+      const dir = runsDir();
+      const backupDir = `${dir}.deletion-original`;
+      const foreignRoot = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'wf-explicit-delete-foreign-'),
+      );
+      const foreignRuns = path.join(foreignRoot, 'runs');
+      await fs.mkdir(path.join(foreignRuns, runId), { recursive: true });
+      await fs.mkdir(path.join(foreignRuns, 'generated', 'inline'), {
+        recursive: true,
+      });
+      await fs.writeFile(path.join(foreignRuns, `${runId}.json`), 'FOREIGN');
+      await fs.writeFile(
+        path.join(foreignRuns, runId, 'journal.jsonl'),
+        'FOREIGN',
+      );
+      await fs.writeFile(
+        path.join(foreignRuns, 'generated', 'inline', `${runId}.js`),
+        'FOREIGN',
+      );
+      const originalOpen = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, 'open');
+      let directory: FileHandle | undefined;
+      let swapped = false;
+      try {
+        openSpy.mockImplementation(async (...args) => {
+          const handle = await originalOpen(...args);
+          if (args[0] !== dir || swapped) return handle;
+          vi.spyOn(handle, 'close');
+          directory = handle;
+          await fs.rename(dir, backupDir);
+          await fs.symlink(foreignRuns, dir, 'dir');
+          swapped = true;
+          return handle;
+        });
+        await expect(deleteWorkflowSnapshot(config, runId)).resolves.toBe(true);
+        expect(swapped).toBe(true);
+        for (const relative of [
+          `${runId}.json`,
+          path.join(runId, 'journal.jsonl'),
+          path.join('generated', 'inline', `${runId}.js`),
+        ]) {
+          await expect(
+            fs.readFile(path.join(dir, relative), 'utf8'),
+          ).resolves.toBe('FOREIGN');
+          await expect(
+            fs.access(path.join(backupDir, relative)),
+          ).rejects.toThrow();
+        }
+        expect(directory?.close).toHaveBeenCalledOnce();
+      } finally {
+        openSpy.mockRestore();
+        await fs.rm(foreignRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it.skipIf(process.platform !== 'linux')(
+    'closes the directory handle when its stat rejects',
+    async () => {
+      const dir = runsDir();
+      await fs.mkdir(dir, { recursive: true });
+      const originalOpen = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, 'open');
+      let directory: FileHandle | undefined;
+      try {
+        openSpy.mockImplementation(async (...args) => {
+          const handle = await originalOpen(...args);
+          if (args[0] !== dir) return handle;
+          vi.spyOn(handle, 'stat').mockRejectedValue(
+            Object.assign(new Error('simulated directory stat failure'), {
+              code: 'EIO',
+            }),
+          );
+          vi.spyOn(handle, 'close');
+          directory = handle;
+          return handle;
+        });
+        await expect(deleteWorkflowSnapshot(config, 'wf_abcd')).resolves.toBe(
+          false,
+        );
+        expect(directory).toBeDefined();
+        expect(directory?.close).toHaveBeenCalledOnce();
+      } finally {
+        openSpy.mockRestore();
+      }
+    },
+  );
+
+  it('reports success when the entire runs directory is already absent', async () => {
+    await fs.rm(runsDir(), { recursive: true, force: true });
+    await expect(deleteWorkflowSnapshot(config, 'wf_abcd')).resolves.toBe(true);
+  });
+
+  it.skipIf(process.platform !== 'linux').each(['generated', 'inline'])(
+    'does not delete through a linked %s parent',
+    async (component) => {
+      const runId = 'wf_abcd';
+      await write({ runId });
+      await writeJournal(runId);
+      const dir = runsDir();
+      const foreignRoot = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'wf-inline-parent-foreign-'),
+      );
+      await fs.writeFile(path.join(foreignRoot, `${runId}.js`), 'FOREIGN');
+      const linkPath =
+        component === 'generated'
+          ? path.join(dir, 'generated')
+          : path.join(dir, 'generated', 'inline');
+      await fs.mkdir(path.dirname(linkPath), { recursive: true });
+      await fs.rm(linkPath, { recursive: true, force: true });
+      await fs.symlink(foreignRoot, linkPath, 'dir');
+      const originalOpen = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, 'open');
+      const opened: FileHandle[] = [];
+      try {
+        openSpy.mockImplementation(async (...args) => {
+          const handle = await originalOpen(...args);
+          vi.spyOn(handle, 'close');
+          opened.push(handle);
+          return handle;
+        });
+        await expect(deleteWorkflowSnapshot(config, runId)).resolves.toBe(
+          false,
+        );
+        expect(
+          await fs.readFile(path.join(foreignRoot, `${runId}.js`), 'utf8'),
+        ).toBe('FOREIGN');
+        await expect(fs.access(snapshotPath(runId))).resolves.toBeUndefined();
+        await expect(
+          fs.access(config.storage.getWorkflowRunJournalPath(runId)),
+        ).resolves.toBeUndefined();
+        expect(opened).toHaveLength(component === 'inline' ? 3 : 2);
+        for (const handle of opened)
+          expect(handle.close).toHaveBeenCalledOnce();
+      } finally {
+        openSpy.mockRestore();
+        await fs.rm(foreignRoot, { recursive: true, force: true });
+      }
+    },
+  );
+
+  it('refuses explicit deletion while a foreign checkpoint writer is alive', async () => {
+    const runId = 'wf_abcd';
+    await write({ runId });
+    await writeJournal(runId);
+    const inline = config.storage.getInlineWorkflowScriptPath(runId);
+    await fs.mkdir(path.dirname(inline), { recursive: true });
+    await fs.writeFile(inline, 'LOCAL_INLINE');
+    await writeWorkflowCheckpoint(config, {
+      v: 1,
+      runId,
+      sessionId: 'session',
+      pid: 1,
+      hostname: os.hostname(),
+      startTime: 1,
+      script: 'return 1;',
+      meta: null,
+      description: 'live foreign writer',
+      tokenBudgetTotal: null,
+    });
+    await expect(deleteWorkflowSnapshot(config, runId)).resolves.toBe(false);
+    await expect(fs.access(snapshotPath(runId))).resolves.toBeUndefined();
+    await expect(
+      fs.access(config.storage.getWorkflowRunJournalPath(runId)),
+    ).resolves.toBeUndefined();
+    await expect(fs.access(inline)).resolves.toBeUndefined();
+  });
+
+  it('prunes a stale snapshot but keeps artifacts of a live foreign writer', async () => {
+    await writeCapOfRuns('c', 2_000);
+    await fs.unlink(snapshotPath('wf_c1d'));
+    const runId = 'wf_a0';
+    await write({ runId, startTime: 1 });
+    await writeJournal(runId);
+    const inline = config.storage.getInlineWorkflowScriptPath(runId);
+    await fs.mkdir(path.dirname(inline), { recursive: true });
+    await fs.writeFile(inline, 'LOCAL_INLINE');
+    await writeWorkflowCheckpoint(config, {
+      v: 1,
+      runId,
+      sessionId: 'session',
+      pid: 1,
+      hostname: os.hostname(),
+      startTime: 1,
+      script: 'return 1;',
+      meta: null,
+      description: 'live foreign writer',
+      tokenBudgetTotal: null,
+    });
+    await fs.utimes(snapshotPath(runId), new Date(0), new Date(0));
+    await write({ runId: 'wf_commit' });
+    await expect(fs.access(snapshotPath(runId))).rejects.toThrow();
+    await expect(
+      fs.access(config.storage.getWorkflowRunJournalPath(runId)),
+    ).resolves.toBeUndefined();
+    await expect(fs.access(inline)).resolves.toBeUndefined();
+  });
+
+  it.skipIf(process.platform === 'win32')(
+    'keeps snapshot and journal when inline preflight refuses a linked parent',
+    async () => {
+      await writeCapOfRuns('c', 2_000);
+      await fs.unlink(snapshotPath('wf_c1d'));
+      const runId = 'wf_a0';
+      await write({ runId, startTime: 1 });
+      await writeJournal(runId);
+      await fs.utimes(snapshotPath(runId), new Date(0), new Date(0));
+      const dir = runsDir();
+      const foreignRoot = await fs.mkdtemp(
+        path.join(os.tmpdir(), 'wf-prune-inline-preflight-'),
+      );
+      await fs.writeFile(path.join(foreignRoot, `${runId}.js`), 'FOREIGN');
+      const inlineDir = path.join(dir, 'generated', 'inline');
+      await fs.mkdir(path.dirname(inlineDir), { recursive: true });
+      await fs.rm(inlineDir, { recursive: true, force: true });
+      await fs.symlink(foreignRoot, inlineDir, 'dir');
+      try {
+        await expect(write({ runId: 'wf_commit' })).resolves.toBe(true);
+        await expect(fs.access(snapshotPath(runId))).resolves.toBeUndefined();
+        await expect(
+          fs.access(config.storage.getWorkflowRunJournalPath(runId)),
+        ).resolves.toBeUndefined();
+        expect(
+          await fs.readFile(path.join(foreignRoot, `${runId}.js`), 'utf8'),
+        ).toBe('FOREIGN');
+      } finally {
+        await fs.rm(foreignRoot, { recursive: true, force: true });
+      }
+    },
+  );
 
   it('rejects traversal-shaped run ids without touching project files', async () => {
     // Extensionless on purpose: for input '../CANARY' an unguarded recursive
@@ -1102,6 +1391,9 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
     async () => {
       await writeCapOfRuns('a', 1_000);
       await writeJournal('wf_a0');
+      const inline = config.storage.getInlineWorkflowScriptPath('wf_a0');
+      await fs.mkdir(path.dirname(inline), { recursive: true });
+      await fs.writeFile(inline, 'LOCAL_INLINE');
       const dir = runsDir();
       const backupDir = `${dir}.original`;
       const foreignRoot = await fs.mkdtemp(
@@ -1109,6 +1401,9 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
       );
       const foreignRuns = path.join(foreignRoot, 'runs');
       await fs.mkdir(path.join(foreignRuns, 'wf_a0'), { recursive: true });
+      await fs.mkdir(path.join(foreignRuns, 'generated', 'inline'), {
+        recursive: true,
+      });
       await fs.writeFile(
         path.join(foreignRuns, 'wf_a0.json'),
         'FOREIGN_PRUNE_SENTINEL',
@@ -1116,6 +1411,10 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
       await fs.writeFile(
         path.join(foreignRuns, 'wf_a0', 'journal.jsonl'),
         'FOREIGN_JOURNAL_SENTINEL',
+      );
+      await fs.writeFile(
+        path.join(foreignRuns, 'generated', 'inline', 'wf_a0.js'),
+        'FOREIGN_INLINE_SENTINEL',
       );
       const originalOpen = fs.open.bind(fs);
       const openSpy = vi.spyOn(fs, 'open');
@@ -1153,10 +1452,19 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
           fs.readFile(path.join(dir, 'wf_a0', 'journal.jsonl'), 'utf8'),
         ).resolves.toBe('FOREIGN_JOURNAL_SENTINEL');
         await expect(
+          fs.readFile(
+            path.join(dir, 'generated', 'inline', 'wf_a0.js'),
+            'utf8',
+          ),
+        ).resolves.toBe('FOREIGN_INLINE_SENTINEL');
+        await expect(
           fs.access(path.join(backupDir, 'wf_a0.json')),
         ).rejects.toThrow();
         await expect(
           fs.access(path.join(backupDir, 'wf_a0')),
+        ).rejects.toThrow();
+        await expect(
+          fs.access(path.join(backupDir, 'generated', 'inline', 'wf_a0.js')),
         ).rejects.toThrow();
         expect(
           (await fs.readdir(backupDir)).filter((file) =>
@@ -1216,18 +1524,63 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
     const originalOpen = fs.open.bind(fs);
     const openSpy = vi.spyOn(fs, 'open');
     try {
-      openSpy.mockImplementation(async (...args) =>
-        args[0] === candidate
-          ? (handle as unknown as FileHandle)
-          : originalOpen(...args),
-      );
+      let substituted = false;
+      openSpy.mockImplementation(async (...args) => {
+        if (args[0] === candidate && !substituted) {
+          substituted = true;
+          return handle as unknown as FileHandle;
+        }
+        return originalOpen(...args);
+      });
       await write({ runId: 'wf_commit' });
+      expect(substituted).toBe(true);
       const remaining = (await fs.readdir(runsDir())).filter((file) =>
         file.endsWith('.json'),
       );
       expect(remaining).toHaveLength(MAX_RETAINED_SNAPSHOTS);
       await expect(fs.access(candidate)).resolves.toBeUndefined();
       expect(handle.close).toHaveBeenCalledOnce();
+    } finally {
+      openSpy.mockRestore();
+    }
+  });
+
+  it('does not confuse a large inode with its rounded number projection', async () => {
+    await writeCapOfRuns('c', 2_000);
+    const candidate = snapshotPath('wf_ffee');
+    await fs.writeFile(
+      candidate,
+      JSON.stringify(toSnapshot(task({ runId: 'wf_ffee' }))),
+      'utf8',
+    );
+    const originalOpen = fs.open.bind(fs);
+    const openSpy = vi.spyOn(fs, 'open');
+    const largeInode = 2n ** 60n + 1n;
+    let statCalls = 0;
+    try {
+      openSpy.mockImplementation(async (...args) => {
+        const handle = await originalOpen(...args);
+        if (path.basename(String(args[0])) !== 'wf_ffee.json') return handle;
+        vi.spyOn(handle, 'stat').mockImplementation((async (options?: {
+          bigint?: boolean;
+        }) => {
+          statCalls += 1;
+          const exact = options?.bigint === true;
+          return {
+            dev: exact ? 0n : 0,
+            ino: exact ? largeInode : Number(largeInode),
+            mtimeMs: exact ? 0n : 0,
+            isFile: () => true,
+          };
+        }) as typeof handle.stat);
+        return handle;
+      });
+      await write({ runId: 'wf_commit' });
+      expect(statCalls).toBe(2);
+      await expect(fs.access(candidate)).rejects.toThrow();
+      expect(
+        (await fs.readdir(runsDir())).filter((f) => f.endsWith('.json')),
+      ).toHaveLength(MAX_RETAINED_SNAPSHOTS);
     } finally {
       openSpy.mockRestore();
     }
@@ -1285,6 +1638,84 @@ describe('writeWorkflowSnapshot + listWorkflowSnapshots', () => {
     expect(scripts).not.toContain('wf_1.js');
     await expect(fs.readFile(stranger, 'utf8')).resolves.toBe('keep');
   });
+
+  it.skipIf(process.platform !== 'linux')(
+    'rejects a competing resume claim while its artifacts are deleted',
+    async () => {
+      await writeCapOfRuns('c', 2_000);
+      await fs.unlink(snapshotPath('wf_c1d'));
+      const runId = 'wf_a0';
+      await write({ runId, startTime: 1 });
+      await writeJournal(runId);
+      const inline = config.storage.getInlineWorkflowScriptPath(runId);
+      await fs.mkdir(path.dirname(inline), { recursive: true });
+      await fs.writeFile(inline, 'LOCAL_INLINE');
+      await fs.utimes(snapshotPath(runId), new Date(0), new Date(0));
+      const dir = runsDir();
+      const originalOpen = fs.open.bind(fs);
+      const openSpy = vi.spyOn(fs, 'open');
+      let entered = false;
+      let release: () => void = () => {};
+      const onDirectoryStat = new Promise<void>((resolve) => {
+        entered = true;
+        release = resolve;
+      });
+      let enteredResolve: () => void = () => {};
+      const inDirectoryStat = new Promise<void>((resolve) => {
+        enteredResolve = resolve;
+      });
+      try {
+        openSpy.mockImplementation(async (...args) => {
+          const handle = await originalOpen(...args);
+          if (args[0] !== dir || !entered) return handle;
+          entered = false;
+          const stat = handle.stat.bind(handle);
+          vi.spyOn(handle, 'stat').mockImplementationOnce(async (...args) => {
+            const value = await stat(...args);
+            enteredResolve();
+            await onDirectoryStat;
+            return value;
+          });
+          return handle;
+        });
+        const persist = write({ runId: 'wf_commit' });
+        let started = false;
+        try {
+          await inDirectoryStat;
+          const claim = tryWithWorkflowTaskMutation(
+            getWorkflowTaskMutationKey(config, runId),
+            async () => {
+              started = true;
+            },
+          );
+          await new Promise<void>((resolve) => setImmediate(resolve));
+          expect(started).toBe(false);
+          release();
+          await expect(persist).resolves.toBe(true);
+          await expect(claim).resolves.toMatchObject({ acquired: false });
+          expect(started).toBe(false);
+          await expect(
+            fs.access(config.storage.getWorkflowRunJournalPath(runId)),
+          ).rejects.toThrow();
+          await expect(fs.access(inline)).rejects.toThrow();
+          await expect(
+            tryWithWorkflowTaskMutation(
+              getWorkflowTaskMutationKey(config, runId),
+              async () => {
+                started = true;
+              },
+            ),
+          ).resolves.toMatchObject({ acquired: true });
+          expect(started).toBe(true);
+        } finally {
+          release();
+          await persist;
+        }
+      } finally {
+        openSpy.mockRestore();
+      }
+    },
+  );
 
   it('keeps live run artifacts while pruning its stale snapshot', async () => {
     const liveRunId = 'wf_a0';

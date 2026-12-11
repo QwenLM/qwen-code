@@ -17,13 +17,15 @@ import {
 } from 'node:fs';
 import type { BigIntStats, Stats } from 'node:fs';
 import type { FileHandle } from 'node:fs/promises';
+import { promises as fsPromises } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import {
   isUnverifiableIdentityError,
   openNoFollow,
+  openNoFollowWithParentIdentity,
   openSyncNoFollow,
   openSyncNoFollowWrite,
   readRangeAsync,
@@ -673,5 +675,29 @@ describe('readRangeAsync', () => {
       readRangeAsync(handle, Buffer.alloc(8), 8, 0, midController.signal),
     ).rejects.toBe(midReason);
     expect(readSpy).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('openNoFollowWithParentIdentity', () => {
+  it('refuses an inode-0 parent as permanent, not retryable', async () => {
+    const file = writeTempFile('payload');
+    const parent = dirname(file);
+    const original = fsPromises.lstat.bind(fsPromises);
+    const spy = vi.spyOn(fsPromises, 'lstat').mockImplementation((async (
+      p: string,
+      opts?: { bigint?: boolean },
+    ) => {
+      if (p === parent) {
+        return { isDirectory: () => true, ino: 0n, dev: 0n } as BigIntStats;
+      }
+      return original(p, opts);
+    }) as typeof fsPromises.lstat);
+    try {
+      await expect(openNoFollowWithParentIdentity(file)).rejects.toMatchObject({
+        code: UNVERIFIABLE_IDENTITY_CODE,
+      });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

@@ -211,7 +211,10 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   regular file, and reads that same handle. Closing is best effort and cannot
   replace the already-decided read result. `ELOOP` and `EUNVERIFIABLE`
   refusals are permanent skips; deleting a regular file before its open is
-  retryable. Where the helper must compensate for no native `O_NOFOLLOW`,
+  retryable. An observed parent-directory identity change is also a retryable
+  `EAGAIN`, not a permanent invalid entry, so its short listing is not cached
+  after the original parent and files recover with unchanged entry signatures.
+  Where the helper must compensate for no native `O_NOFOLLOW`,
   inode-0 filesystems therefore refuse rather than trust an unverifiable
   identity: history can omit those snapshots instead of retaining content it
   could not safely attribute. The parsed `runId` must also equal the filename
@@ -240,14 +243,38 @@ opt-in enabled only via `AcpBridgeOptions.stageLargeSameHostWrites?: boolean`
   example an inode-0 volume), pruning can retain more than the cap: those
   candidates stay on disk rather than weakening no-follow or deleting files
   whose identity cannot be established. Before unlinking, the original
-  candidate's dev/inode identity must still match that verified read. On
-  Linux, the final candidate and sibling journal directory are opened and
-  removed through `/proc/self/fd/<fd>/...` for a verified parent-directory
+  candidate's BigInt dev/inode identity must still match that verified read;
+  a large filesystem file index cannot change merely through number rounding
+  between the two stats. On Linux, the final candidate, sibling journal
+  directory, and generated inline script are opened and removed through
+  `/proc/self/fd/<fd>/...` for a verified parent-directory
   descriptor, so replacing the directory name after it was opened cannot
   redirect deletion to a foreign parent. Other platforms use the compensating
   parent/candidate identity re-check; this is not a claim that Node supplies a
   portable atomic `unlinkat(dirfd)` operation. In either case a refusal skips
-  the destructive cleanup and retains the file safely over the cap.
+  the destructive cleanup and retains the file safely over the cap. Stale
+  snapshot-temp checks/removals and explicit single-run history deletion use
+  the same verified-directory scope for the snapshot, journal, and inline
+  script; the existing well-formed-run-ID guard still controls recursive
+  journal deletion. Linux inline deletion separately opens `generated` and
+  `inline` through their pinned parents with directory/no-follow flags rather
+  than traversing an intervening symlink. Prune's journal/inline cleanup runs
+  under the same fail-fast workflow mutation claim as resume startup: an
+  already-active run refuses the cleanup, and a competing start is refused
+  before it runs, while ordinary stale-snapshot eviction remains best effort.
+  The shared active predicate includes the current claim itself, so the claim
+  re-evaluates only registry/starting state after the outer active-marker
+  check. A later start refused by that fail-fast acquisition has not begun
+  and does not block this expiration. Before journal/inline cleanup, both
+  prune and explicit deletion also require the run's checkpoint writer to be
+  provably exited (or absent); an unreadable checkpoint, a live foreign
+  writer, or a writer on another host blocks destructive cleanup. Inline
+  parents are preflighted before any journal or snapshot removal, so a
+  refused inline path cannot leave a half-deleted run. An already absent runs
+  directory still makes explicit single-run deletion succeed. Reader parent
+  checks are bounded observations, not an
+  ABA-resistant ancestor walk. Pinning a directory on Linux does not make the
+  verification and final filename rename/unlink one atomic operation either.
 - Interrupted-run checkpoint loading keeps the existing run-directory and
   schema/run-ID checks, and also uses non-blocking no-follow for its actual
   file read. It validates and reads the same opened handle, returning

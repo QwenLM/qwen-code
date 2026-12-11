@@ -5,6 +5,7 @@
  */
 
 import * as fs from 'node:fs/promises';
+import nodeFs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1157,6 +1158,80 @@ describe('local workflow history failure paths', () => {
       listingGate.failFile = '';
       await fs.rm(workspaceCwd, { recursive: true, force: true });
       await fs.rm(runtimeBaseDir, { recursive: true, force: true });
+    }
+  });
+
+  it('does not cache a transient parent refusal after the same directory recovers', async () => {
+    const workspaceCwd = await makeFailureDir('qws-wf-parent-recovery-ws-');
+    const runtimeBaseDir = await makeFailureDir('qws-wf-parent-recovery-rt-');
+    const workflowDir = new Storage(
+      workspaceCwd,
+      runtimeBaseDir,
+    ).getWorkflowRunsDir();
+    const backupDir = `${workflowDir}.local`;
+    const foreignRoot = await makeFailureDir('qws-wf-parent-foreign-');
+    const foreignRuns = path.join(foreignRoot, 'runs');
+    const runId = 'wf_ca000003';
+    const file = path.join(workflowDir, `${runId}.json`);
+    await fs.mkdir(workflowDir, { recursive: true });
+    await fs.mkdir(foreignRuns, { recursive: true });
+    await fs.writeFile(file, wfSnapshotFixture(runId), 'utf8');
+    await fs.writeFile(
+      path.join(foreignRuns, `${runId}.json`),
+      wfSnapshotFixture(runId),
+      'utf8',
+    );
+    const opts = makeWorkflowOptions(workspaceCwd, runtimeBaseDir);
+    const read = () =>
+      opts.readLocalWorkflowHistory!({
+        workspaceCwd,
+        effectiveCwd: workspaceCwd,
+        anchor: 'workspace',
+      });
+    const originalOpen = nodeFs.promises.open.bind(nodeFs.promises);
+    const openSpy = vi.spyOn(nodeFs.promises, 'open');
+    let fired = false;
+    let restored = false;
+    try {
+      openSpy.mockImplementation(async (...args) => {
+        if (args[0] !== file || fired) return originalOpen(...args);
+        fired = true;
+        await fs.rename(workflowDir, backupDir);
+        await fs.symlink(foreignRuns, workflowDir, 'dir');
+        const handle = await originalOpen(...args);
+        const close = handle.close.bind(handle);
+        handle.close = async () => {
+          try {
+            await close();
+          } finally {
+            await fs.unlink(workflowDir);
+            await fs.rename(backupDir, workflowDir);
+            restored = true;
+          }
+        };
+        return handle;
+      });
+      expect(fired).toBe(false);
+      expect(await read()).toEqual([]);
+      expect(fired).toBe(true);
+      expect(restored).toBe(true);
+      const recovered = await read();
+      expect(recovered.map((task) => task.id)).toEqual([runId]);
+      expect(await read()).toBe(recovered);
+      expect(
+        openSpy.mock.calls.filter(([filePath]) => filePath === file),
+      ).toHaveLength(2);
+      expect(await fs.readFile(file, 'utf8')).toBe(wfSnapshotFixture(runId));
+    } finally {
+      openSpy.mockRestore();
+      if (
+        fired &&
+        !restored &&
+        (await fs.lstat(workflowDir)).isSymbolicLink()
+      ) {
+        await fs.unlink(workflowDir);
+        await fs.rename(backupDir, workflowDir);
+      }
     }
   });
 

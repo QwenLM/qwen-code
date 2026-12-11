@@ -174,7 +174,9 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   文件永久分类，再以 `openNoFollow(..., { nonBlocking: true })` 打开可能的
   常规文件，验证同一已打开句柄是常规文件并读取它。关闭是尽力而为，不能覆盖
   已经确定的读取结果。`ELOOP` 与 `EUNVERIFIABLE` 拒绝均永久跳过；普通文件
-  在 open 之前被删除仍可重试。helper 必须补偿缺失的原生 `O_NOFOLLOW` 时，
+  在 open 之前被删除仍可重试。观察到父目录身份变化时同样以 `EAGAIN` 允许
+  重试，而不是把条目永久判为 invalid；恢复原父目录及条目后，即使签名未变，
+  也不会把这份短列表缓存成空历史。helper 必须补偿缺失的原生 `O_NOFOLLOW` 时，
   inode-0 文件系统拒绝信任无法验证的身份：历史宁可略过这些快照，也不保留
   无法安全归因的内容。解析结果的 `runId` 必须等于文件名去掉 `.json` 的部分：
   另一 run 的合法 JSON 不能混入该目录历史，也不能占用其保留预算。
@@ -192,12 +194,27 @@ ACP 管道帧跨越 Daemon 与子进程 `qwen --acp` 之间的单线程 stdio ND
   不合法的候选仍逐个跳过，不中止尽力而为的淘汰。补偿 fallback 无法验证
   身份（例如 inode-0 卷）时，prune 可能保留超过上限的文件：这些候选留在
   磁盘上，不能为强行淘汰而削弱 no-follow 或删除无法确认身份的文件。unlink
-  之前还会核对候选是否仍保持已验证读取的 dev/inode 身份。在 Linux 上，最终
-  候选及其兄弟 journal 目录通过已验证父目录 descriptor 的
+  之前还会核对候选是否仍保持以 bigint 验证读取的 dev/inode 身份，避免较大
+  文件索引仅因 number 舍入而在两次 stat 间表现为不同身份。在 Linux 上，最终
+  候选、其兄弟 journal 目录和生成的 inline script 通过已验证父目录 descriptor 的
   `/proc/self/fd/<fd>/...` 路径打开和删除，目录名在 descriptor 打开后被替换
   也不会把删除重定向到 foreign 父目录。其他平台使用补偿性的父目录／候选身份
   复核，不声称 Node 提供可移植的原子 `unlinkat(dirfd)`。任一侧拒绝验证都跳过
-  破坏性清理，安全地超过上限保留。
+  破坏性清理，安全地超过上限保留。过期 snapshot 临时文件的检查／删除和显式
+  单 run 历史删除，对 snapshot、journal 与 inline script 使用同一个受信目录
+  范围；递归删除 journal 仍受合法 run ID 判据约束。Linux 删除 inline 时会分别
+  通过固定父目录以 directory/no-follow 标志打开 `generated` 和 `inline`，不穿过
+  中间软链。journal/inline 淘汰与 resume 启动共用 fail-fast workflow mutation
+  claim：已经活跃的 run 会拒绝清理，竞争启动也会被拒入；普通过期 snapshot 淘汰
+  仍为 best-effort。该共享 active 谓词包含当前 claim 自身，因此 claim 内只复核
+  registry/starting 状态，外层读取持久化活跃标记。被 fail-fast 拒入的启动尚未
+  运行，不会反过来阻止该次过期清理。journal/inline 清理前，prune 与显式删除还
+  要求该 run 的 checkpoint writer 已可证明退出（或不存在）；checkpoint 不可读、
+  同机 foreign writer 仍存活、或 writer 位于另一台主机，都会阻止破坏性清理。
+  inline 父目录在任何 journal/snapshot 删除之前先 preflight，因此 inline 路径
+  被拒不会留下半删除的 run。整个 runs 目录已缺失时显式删除仍成功。
+  读取端的父目录检查只是有界观察，不是抵抗 ABA 恢复的祖先遍历。Linux 固定目录
+  也不会把身份验证和最终文件名的 rename/unlink 变成同一个原子操作。
   只有真实读取错误才会绕过短列表缓存。
 - 中断重启的 checkpoint 读取保留原有 runDir 与 schema/run ID 检查，实际
   读取也改用非阻塞 no-follow，在同一句柄上验证并读取文件。文件缺失、
