@@ -1056,27 +1056,30 @@ export function reconcileContextUsageSnapshot(
 export function getReplayContextUsage(
   events: readonly DaemonEvent[],
 ): { tokenCount?: number; contextWindow?: number } | undefined {
+  let tokenCount: number | undefined;
+  let contextWindow: number | undefined;
   for (let i = events.length - 1; i >= 0; i--) {
     try {
       const event = events[i];
-      if (event.type !== 'session_update') continue;
-      const update = getSessionUpdatePayload(event.data);
-      const usageUpdate = getUsageUpdateContext(update);
-      if (usageUpdate) {
-        return {
-          ...(usageUpdate.used !== undefined
-            ? { tokenCount: usageUpdate.used }
-            : {}),
-          ...(usageUpdate.size !== undefined
-            ? { contextWindow: usageUpdate.size }
-            : {}),
-        };
-      }
+      const usageUpdate =
+        event.type === 'session_update'
+          ? getUsageUpdateContext(getSessionUpdatePayload(event.data))
+          : event.type === 'turn_complete'
+            ? getTurnCompleteUsageUpdate(getRecord(event.data))
+            : undefined;
+      if (!usageUpdate) continue;
+      tokenCount ??= usageUpdate.used;
+      contextWindow ??= usageUpdate.size;
+      if (tokenCount !== undefined && contextWindow !== undefined) break;
     } catch {
       // Skip malformed historical events so session reload stays resilient.
     }
   }
-  return undefined;
+  if (tokenCount === undefined && contextWindow === undefined) return undefined;
+  return {
+    ...(tokenCount !== undefined ? { tokenCount } : {}),
+    ...(contextWindow !== undefined ? { contextWindow } : {}),
+  };
 }
 
 function getTurnCompleteUsageUpdate(

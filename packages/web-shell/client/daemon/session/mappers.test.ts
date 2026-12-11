@@ -711,6 +711,32 @@ describe('usage_update context window mapping', () => {
     ).toEqual({ tokenCount: 12_932, contextWindow: 1_000_000 });
   });
 
+  it('restores context usage across turn_complete and partial replay updates', () => {
+    const usageUpdate = usageUpdateEvent(1, { used: 12_000, size: 64_000 });
+    const turnComplete = {
+      id: 2,
+      v: 1,
+      type: 'turn_complete',
+      promptId: 'turn_1',
+      data: {
+        stopReason: 'end_turn',
+        _meta: { usageUpdate: { used: 16_000, size: 80_000 } },
+      },
+    } as unknown as DaemonEvent;
+
+    expect(getReplayContextUsage([usageUpdate, turnComplete])).toEqual({
+      tokenCount: 16_000,
+      contextWindow: 80_000,
+    });
+    expect(
+      getReplayContextUsage([
+        usageUpdate,
+        turnComplete,
+        usageUpdateEvent(3, { used: 18_000 }),
+      ]),
+    ).toEqual({ tokenCount: 18_000, contextWindow: 80_000 });
+  });
+
   it('updates connection tokenCount and contextWindow on live usage_update', () => {
     const next = applyEvent(
       { status: 'connected', workspaceCwd: '/workspace' },
