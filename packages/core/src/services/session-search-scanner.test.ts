@@ -758,6 +758,179 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     },
   );
 
+  it.each(['removed', 'disabled', 'available'] as const)(
+    'refreshes the helper after an unavailable cache lookup: %s',
+    async (state) => {
+      const needle = 'cache-lookup-race-needle';
+      writeRawSession(
+        SESSION_1,
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'cache-race',
+            message: { role: 'user', parts: [{ text: needle }] },
+          }),
+        ) + '\n',
+      );
+      const fakeBin = path.join(runtimeBaseDir, 'cache-race-helper');
+      fs.writeFileSync(fakeBin, '', { mode: 0o755 });
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+      vi.stubEnv('QWEN_DISABLE_SESSION_SEARCH_TEXT_CACHE', '');
+      vi.stubEnv('QWEN_SESSION_SCAN_BIN', fakeBin);
+      vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '1');
+      vi.resetModules();
+      vi.doMock('./session-search-text-cache.js', async (importOriginal) => {
+        const actual =
+          await importOriginal<
+            typeof import('./session-search-text-cache.js')
+          >();
+        return {
+          ...actual,
+          isSessionSearchTextCacheDisabled: () => false,
+          resolveSessionSearchTextCacheDir: async () => {
+            await new Promise<void>((resolve) => setImmediate(resolve));
+            if (state === 'removed') fs.rmSync(fakeBin);
+            if (state === 'disabled')
+              process.env['QWEN_DISABLE_RUST_SESSION_SCAN'] = '1';
+            return undefined;
+          },
+        };
+      });
+      try {
+        const mod = await import('./session-search-scanner.js');
+        const spawns: string[] = [];
+        mod.setSessionSearchSpawnForTesting(((command: string) => {
+          spawns.push(command);
+          const child = new EventEmitter() as ReturnType<SessionSearchSpawn>;
+          const stdout = new PassThrough();
+          Object.assign(child, {
+            stdout,
+            stdin: new PassThrough(),
+            killed: false,
+            exitCode: null,
+            signalCode: null,
+            kill: () => true,
+          });
+          setImmediate(() => {
+            stdout.write('{"version":1,"type":"header"}\n{"type":"done"}\n');
+            stdout.end();
+            child.emit('close', 0, null);
+          });
+          return child;
+        }) as SessionSearchSpawn);
+        const hits = await mod.searchSessionContentInDir({
+          chatsDir: chatsDir(),
+          query: needle,
+          belongsToProject: async () => true,
+          runtimeBaseDir,
+        });
+        expect(spawns).toEqual(
+          state === 'available' ? [fs.realpathSync(fakeBin)] : [],
+        );
+        expect(hits.map((hit) => hit.sessionId)).toEqual(
+          state === 'available' ? [] : [SESSION_1],
+        );
+      } finally {
+        vi.doUnmock('./session-search-text-cache.js');
+        vi.resetModules();
+      }
+    },
+  );
+
+  it.each([2, 1])(
+    'only retries the legacy helper after cached search exits %s',
+    async (exitCode) => {
+      writeRawSession(
+        SESSION_1,
+        JSON.stringify(
+          makeRecord(SESSION_1, {
+            uuid: 'legacy-fallback',
+            message: {
+              role: 'user',
+              parts: [{ text: 'legacy-fallback-needle' }],
+            },
+          }),
+        ) + '\n',
+      );
+      const fakeBin = path.join(runtimeBaseDir, 'legacy-fallback-helper');
+      fs.writeFileSync(fakeBin, '', { mode: 0o755 });
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+      vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+      vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '1');
+      vi.resetModules();
+      let resolutions = 0;
+      vi.doMock('node:fs', async (importOriginal) => {
+        const actual = await importOriginal<typeof import('node:fs')>();
+        const patched = {
+          ...actual,
+          realpathSync: ((p: fs.PathLike) => {
+            if (String(p) === fakeBin) resolutions++;
+            return actual.realpathSync(p);
+          }) as typeof fs.realpathSync,
+        };
+        return { ...patched, default: patched };
+      });
+      vi.doMock('./session-search-text-cache.js', async (importOriginal) => ({
+        ...(await importOriginal<
+          typeof import('./session-search-text-cache.js')
+        >()),
+        isSessionSearchTextCacheDisabled: () => false,
+        resolveSessionSearchTextCacheDir: async () => runtimeBaseDir,
+      }));
+      try {
+        const mod = await import('./session-search-scanner.js');
+        const calls: string[] = [];
+        mod.setSessionSearchSpawnForTesting(((
+          command: string,
+          args: readonly string[],
+        ) => {
+          calls.push(args[0]);
+          const child = new EventEmitter() as ReturnType<SessionSearchSpawn>;
+          const stdout = new PassThrough();
+          Object.assign(child, {
+            stdout,
+            stdin: new PassThrough(),
+            killed: false,
+            exitCode: null,
+            signalCode: null,
+            kill: () => true,
+          });
+          setImmediate(() => {
+            if (args[0] === 'search-sessions')
+              stdout.write('{"version":1,"type":"header"}\n{"type":"done"}\n');
+            stdout.end();
+            child.emit(
+              'close',
+              args[0] === 'search-sessions' ? 0 : exitCode,
+              null,
+            );
+          });
+          return child;
+        }) as SessionSearchSpawn);
+        const hits = await mod.searchSessionContentInDir({
+          chatsDir: chatsDir(),
+          query: 'legacy-fallback-needle',
+          belongsToProject: async () => true,
+          binaryPath: fakeBin,
+          runtimeBaseDir,
+        });
+        expect(calls).toEqual(
+          exitCode === 2
+            ? ['search-sessions-text', 'search-sessions']
+            : ['search-sessions-text'],
+        );
+        expect(resolutions).toBe(3);
+        expect(hits.map((hit) => hit.sessionId)).toEqual(
+          exitCode === 2 ? [] : [SESSION_1],
+        );
+      } finally {
+        vi.doUnmock('node:fs');
+        vi.doUnmock('./session-search-text-cache.js');
+        vi.resetModules();
+      }
+    },
+  );
+
   it('does not spawn a search helper that a concurrent catalog scan retired after the gate', async () => {
     // 64 transcripts and a signal make the byte-threshold pre-stat pass yield
     // once, which is where a concurrent catalog scan can retire the helper.

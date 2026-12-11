@@ -1281,13 +1281,14 @@ export async function searchSessionContentInDir(options: {
     // With #19908 the request awaits a cache-directory lookup before the
     // cached Rust call, so that branch has no gate result to reuse and
     // searchSessionsWithRust resolves the helper itself.
-    const textCacheDir =
-      runtimeBaseDir !== undefined && !isSessionSearchTextCacheDisabled()
-        ? await resolveSessionSearchTextCacheDir(runtimeBaseDir, chatsDir, {
-            allowWrite: allowSidecarWrite !== false,
-            ...(signal ? { signal } : {}),
-          })
-        : undefined;
+    const lookupTextCache =
+      runtimeBaseDir !== undefined && !isSessionSearchTextCacheDisabled();
+    const textCacheDir = lookupTextCache
+      ? await resolveSessionSearchTextCacheDir(runtimeBaseDir, chatsDir, {
+          allowWrite: allowSidecarWrite !== false,
+          ...(signal ? { signal } : {}),
+        })
+      : undefined;
     if (textCacheDir !== undefined) {
       const cachedHits = await searchSessionsWithRust({
         chatsDir,
@@ -1332,6 +1333,7 @@ export async function searchSessionContentInDir(options: {
           belongsToProject,
           signal,
           binaryPath,
+          resolvedBinaryPath: resolvedBinary,
         });
         if (rustHits !== undefined) {
           return rustHits;
@@ -1347,13 +1349,10 @@ export async function searchSessionContentInDir(options: {
         belongsToProject,
         signal,
         binaryPath,
-        // Reuse the gate's resolution only when nothing could have run in
-        // between. After a yield the helper path, the scanner's disable switch
-        // (`QWEN_DISABLE_RUST_SESSION_SCAN`) and the scanner's retired set may
-        // all have changed, so the Rust step resolves again itself, as it did
-        // before the gate started passing its result. The search switch
-        // (`QWEN_DISABLE_RUST_SESSION_SEARCH`) is read once, at the gate.
-        resolvedBinaryPath: preStatYielded ? undefined : resolvedBinaryPath,
+        // Reuse only if neither the pre-stat pass nor the cache lookup yielded.
+        // Either await can let the configured helper or scanner state change.
+        resolvedBinaryPath:
+          preStatYielded || lookupTextCache ? undefined : resolvedBinaryPath,
       });
       if (rustHits !== undefined) {
         return rustHits;
