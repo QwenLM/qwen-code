@@ -1262,12 +1262,13 @@ describe('DaemonStatusDialog', () => {
     for (const h of container!.querySelectorAll('h3')) {
       expect(h.querySelector('button')).toBeNull();
     }
-    // The two highest-value disambiguations render in the DOM: the model-health
-    // errors-vs-retries explanation, and that the HTTP "Requests" chart is NOT
-    // model calls (resolving the "two errors charts" confusion).
-    const text = container!.textContent ?? '';
-    expect(text).toContain('Each failed attempt = 1 error');
-    expect(text).toContain('NOT model calls');
+    // The two highest-value disambiguations ride on the triggers' aria-labels;
+    // the bubble is portaled and only mounts when opened.
+    const labels = helpButtons
+      .map((b) => b.getAttribute('aria-label') ?? '')
+      .join(' ');
+    expect(labels).toContain('Each failed attempt = 1 error');
+    expect(labels).toContain('NOT model calls');
     expect(
       container!.querySelector(
         'button[aria-label*="Provider-side LLM failures"]',
@@ -3523,50 +3524,59 @@ describe('DaemonStatusDialog', () => {
     expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
   });
 
-  it('clears a stale native_scanner_unavailable full warning once a fresher summary recovers', () => {
-    fullState = {
-      report: {
-        ...summaryReport,
-        detail: 'full',
-        generatedAt: '2026-12-01T09:10:00.000Z',
-        status: 'warning',
-        issues: [
-          {
-            code: 'native_scanner_unavailable',
-            severity: 'warning',
-            message:
-              'Native session-scan helper (@qwen-code/native-linux-x64) is unavailable; falling back to JavaScript scanners.',
-          },
-        ],
-      },
-      loading: false,
-      error: undefined,
-    };
-    summaryState = {
-      report: {
-        ...summaryReport,
-        generatedAt: '2026-12-01T09:20:00.000Z',
-        status: 'ok',
-        issues: [],
-      },
-      loading: false,
-      error: undefined,
-    };
-    container = document.createElement('div');
-    document.body.appendChild(container);
-    root = createRoot(container);
-    act(() => {
-      root!.render(
-        <StandaloneContext.Provider value>
-          <I18nProvider language="en">
-            <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
-          </I18nProvider>
-        </StandaloneContext.Provider>,
+  it.each([
+    [
+      'native_scanner_unavailable',
+      'Native session-scan helper (@qwen-code/native-linux-x64) is unavailable; falling back to JavaScript scanners.',
+      'Native session-scan helper',
+    ],
+    [
+      'acp_channel_quarantined',
+      'ACP channel for /work/app is quarantined (restore_settlement_overdue); new sessions are refused until it settles or drains.',
+      'restore_settlement_overdue',
+    ],
+  ])(
+    'clears a stale %s full warning once a fresher summary recovers',
+    (code, message, needle) => {
+      fullState = {
+        report: {
+          ...summaryReport,
+          detail: 'full',
+          generatedAt: '2026-12-01T09:10:00.000Z',
+          status: 'warning',
+          issues: [{ code, severity: 'warning', message }],
+        },
+        loading: false,
+        error: undefined,
+      };
+      summaryState = {
+        report: {
+          ...summaryReport,
+          generatedAt: '2026-12-01T09:20:00.000Z',
+          status: 'ok',
+          issues: [],
+        },
+        loading: false,
+        error: undefined,
+      };
+      container = document.createElement('div');
+      document.body.appendChild(container);
+      root = createRoot(container);
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog initialTab="overview" tabRequestKey={1} />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+      expect(container.textContent).not.toContain(needle);
+      expect(container.querySelector('[role="status"]')?.textContent).toBe(
+        'OK',
       );
-    });
-    expect(container.textContent).not.toContain('Native session-scan helper');
-    expect(container.querySelector('[role="status"]')?.textContent).toBe('OK');
-  });
+    },
+  );
 
   it('drops the error badge once its only cause recovers, but keeps a retained full-only error (R9-2)', () => {
     const acpDown = {

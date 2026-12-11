@@ -1407,6 +1407,12 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'daemon.charts.tokensIn': 'الإدخال',
   'daemon.charts.tokensOut': 'الإخراج',
   'daemon.charts.peak': 'الذروة',
+  'daemon.charts.syncBarLabel': 'الخط الزمني المتزامن',
+  'daemon.charts.syncLive': 'مباشر',
+  'daemon.charts.syncComparing': 'مقارنة',
+  'daemon.charts.syncPinned': 'مثبّت',
+  'daemon.charts.syncHint': 'مرّر أو انقر على أي مخطط لمحاذاة الخطوط الزمنية',
+  'daemon.charts.syncClear': 'مسح',
   'daemon.charts.concurrency.help':
     'الحمل الحي عند كل عينة: الموجهات الجارية الآن، الموجهات في قائمة الانتظار (مقبولة ولم تُرسَل بعد)، والجلسات النشطة. ارتفاع الطابور فوق النشط يشير إلى ضغط خلفي.',
   'daemon.charts.requests.help':
@@ -2358,6 +2364,9 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
       `${v?.['count']} جلسة فرعية`,
       `${v?.['count']} جلسة فرعية`,
     ),
+  'sidebar.parentSession': 'الجلسة الأصلية',
+  'sidebar.parentSessionNamed': (v) => `الأصلية: ${v?.['name'] ?? ''}`,
+  'sidebar.subSessionStatusError': 'خطأ',
   'sidebar.collapseProject': 'طي مساحة العمل',
   'sidebar.expandProject': 'توسيع مساحة العمل',
   'sidebar.search': 'البحث في الجلسات',
@@ -3795,6 +3804,8 @@ export const AR_INTERACTIVE_MESSAGES: Record<string, ArMessageValue> = {
   'status.mode': 'وضع الموافقة',
   'chat.scrollToBottom': 'التمرير إلى الأسفل',
   'chatHeader.toggleEnvironment': 'تبديل معلومات البيئة',
+  'chatHeader.backToParentSession': (v) =>
+    `العودة إلى الجلسة الأصلية: ${v?.['name'] ?? ''}`,
   'chatHeader.toggleRightPanel': 'تبديل اللوحة الجانبية',
   'environment.title': 'البيئة',
   'environment.changes': 'التغييرات',

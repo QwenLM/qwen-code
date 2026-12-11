@@ -186,3 +186,72 @@
 3. **回归与全仓门禁：**
    - 既有保留、调度器、恢复、孤儿清理、自定义 root、工作区服务及会话归档全部测试套件保持全绿，零安全契约削弱。
    - `npm run build && npm run typecheck`、ESLint、Prettier 及 `node scripts/ts-file-size-ratchet.mjs`（所有改动/新增文件 0 违规）全部通过。
+
+## 6. 合入后的回归加固
+
+已合入 `#19834` 的跟进修复补齐新增的修剪、恢复和锚点生命周期边界，不
+改变既有保留配置或快照格式：
+
+1. **修剪记账：** `freedBytes` 报告实际成功的 unlink 字节数，容量计算同时
+   计入因 `ENOENT` 已不存在的文件字节。部分删除失败的组仍保留锚点，只有
+   文件已全部消失的组才可撤锚。两个 400 字节组、500 字节上限及一次注入消失
+   的用例必须保留后续被引用的活跃快照对，而不是把它当作超额文件淘汰。
+2. **旧快照校验：** 旧版 v3 归档中已经记录、而现在因可再生目录抑制而消失的
+   空祖先目录，在幸存原 checkout 上允许匹配。豁免仅限实际观测到的这些被抑制
+   目录；其他空目录漂移、额外文件、非普通文件及保护路径大小写变体仍然
+   fail-closed。新创建的 detached restore 作为正对照仍须校验通过。
+3. **删除与锚点：** 会话记录删除与 worktree 清理之后，仅当 active/archive
+   目录还留有 core 解析器认可的普通快照文件，或扫描无法证明文件已全部
+   消失时，才保留 detached 锚点。即使 ownership 被拒绝，记录删除也会移除
+   可删的快照文件；该拒绝本身不能让已无消费者的 ref 永久钉住 Git 对象树。
+   真实抢救快照或无法读取的快照目录仍须保留对应锚点。cleanup-plan 分支仅由
+   显式 runtime 提供工作区上下文，沿用原有 preclassification containment
+   对 `originalCwd` 的约束后撤锚。省略 runtime 时，该分支不从 sidecar 坐标演绎
+   仓库身份，也不撤锚，不引入第二套仓库身份规则。已拥有、干净且显式提供 runtime
+   的会话仍可释放锚点。缺失或损坏 sidecar 的快速 fallback 保持既有行为，不在此
+   泛化宣称已修复。
+4. **调度器与索引契约：** 同步注册突发仍须合并，发现过程中新增的工作区须在
+   新鲜发现轮中清扫，不能先用不含它的旧 scopes 执行；全部注册禁用后清空 scope
+   日志签名，重新启用时只新增一次观测。即使归档目录尚不存在，也必须继续使用
+   sidecar 所有权索引。
+5. **本轮实测：** 500 字节独立竞态探针从修复前误删被引用活跃快照对，变为修复
+   后保留它并报告实际释放 200 字节；无注入对照始终为 400 字节。旧归档在幸存
+   原 checkout 与新 restore 上的校验均通过。两个真实裸仓库的双空根校验以及
+   同仓 marker 缺失的 ownership 拒绝，也分别有独立用例和变异见证。真实双
+   工作区 daemon 还验证激进 GC
+   后恢复（先 `load` 409、再恢复 200）、脏内容逐字一致、仅含 `./` 的 74 字节
+   干净归档、显式删除后快照文件为 0、ownership 失败时保守保留锚点、干净已拥有
+   会话删除时撤锚，以及仅一条共享 scope 日志。直接平台验证仅覆盖 Linux，不声称
+   Windows 或 macOS 行为已有变化。
+6. **评审驱动的锚点回收修正：** 后续评审区分了无消费者的 ref 与实际抢救
+   文件仍依赖的锚点。真实归档会话、orphan base 和清理生成的快照对证实：
+   ownership 拒绝且两份快照文件均被删除后，应释放锚点。另一条真实抓包在
+   锚定之后注入异常，证明幸存文件仍使 ref 保留。独立目录读取故障注入证明：
+   快照状态未知不能作为撤锚依据。后续范围复核删除了省略 runtime 的可选仓库
+   探测分支：缺失 runtime 时不能授权 cleanup-plan 撤锚，即使 linked-worktree 坐标
+   看似同仓也保守保留。显式运行 cwd 沿用原有 preclassification containment，
+   仍断言真实撤锚及清理完成后没有额外根探测。首个加固 head（`94a2c415`）的两个
+   重点套件通过 **178/178**，其中锚点生命周期为 **8/8**，调度器另为 **7/7**。
+   GC 与逐字恢复
+   断言均保留，最终显式删除还要求第二次抢救快照对与 ref 同时消失。旧的
+   ownership 失败即保留分支在两条真实文件场景中都失败；六组定向回退也全部被
+   杀死。目录故障明确属于测试注入，不混称为无 mock 的 daemon 验证。此前披露的
+   legacy fallback 与非 Linux 平台仍不泛化宣称已经修复或验证。
+7. **评审第二轮的快照归属与调用边界统一：** 存活快照扫描改用 core 的
+   `isWorktreeSnapshotFileForSessionSync`，CLI 与修剪共享同一文件名解析和普通
+   文件判定。名为 `<sessionId>.notes.worktree-snapshot.json` 的普通文件以及形状像
+   快照归档的目录仍留在磁盘，却不能钉住无消费者 ref。core 的定向用例核实精确
+   会话匹配、错误 stem、缺失文件、目录及非 ENOENT 错误传播。真实 archived 抓包在
+   `chats/archive` 生成快照对，抓包后失败的注入同时保留该文件对与实际 orphan ref，
+   而不是只验证 unanchor spy 未被调用。真实 ownership 拒绝的用例现在断言所有权判定
+   本身确实为 false，而不只检查 mock 收到的坐标。原先省略 runtime 的仓库探测分支
+   已删除，不再形成另一套身份规则；cleanup-plan 在缺失 runtime 时不撤锚，两个真实
+   daemon 调用入口的显式 runtime 则保持原有 containment。此前披露的 sidecar 缺失或
+   损坏快速路径仍是独立的 legacy 边界，不冒充本修订已覆盖该路径。CLI 重点
+   套件通过 **188/188**（170 条 session-archive、11 条锚点生命周期及 7 条调度器），
+   两个完整 core 快照套件共通过 **105/105**。真实 production daemon 在激进 GC 后逐字恢复，在 archived 快照对删除后释放 orphan 锚点，并在误导性命名文件和目录形状仍留在磁盘时释放 owned-clean ref。删除 archived 目录扫描、恢复前缀后缀
+   匹配、去掉显式 runtime 要求，均产生预期的真实断言失败。完整构建、bundle 以及
+   含 integration 的根类型检查均通过。
+8. **旧式归档保留、诊断与删除成本的边界：** 剪枝语法仍只识别数字 generation stem，但恢复选择器同时接受 `older` 这类合法的非数字 stem。删除会话锚点前，异步检查 active 与 archive 两个目录。保留由既有剪枝谓词识别的 regular 成员、不能被当成无意义 metadata 的实际 regular archive、以及未知快照状态对应的 ref。单独的误导性 notes JSON、快照形状目录或 symlink 不单独钉住 ref；仅有名字前缀相同并不构成可恢复性证明。未知目录状态现在通过既有 preserve 通道并明确以 snapshot anchor 为 subject，记录 session ID、经过现有长度限制的 directory 表示与错误；目录和错误分别有界，避免合并到单个通用 reason 后截掉实际错误。形成 cleanup plan 时若省略 runtime，也记录 runtime 不可用而保锚的决定。原 checkout 保留日志不变，也不扩大全局日志长度。一份删除前实际存在且可被选择的 legacy 快照对，在删除后仍可选择，并在激进 Git GC 后逐字恢复。移除新的保锚判断会让同一个真实 ref 断言重新失败，而非只观察 mock 调用。
+
+   新增 cleanup 后扫描先按 sessionId 精确前缀缩小候选，再异步读取目录和 archive。干净删除回归发现 cleanup 后新增的 `readdirSync` 调用为零。既有 core sidecar 删除路径自己的同步目录读取仍然存在，不能宣称一并消除；也不使用 cleanup 前的旧缓存证明 cleanup 未产生新的归档。普通 archive 归属和 symlink 拒绝均由独立的真实文件系统夹具验证。重点 CLI 套件通过 **189/189**，两个 core 快照套件通过 **106/106**；新增判断落地前，legacy 用例确实产生了真实 ref 缺失。保锚测试在删除前用真实 capture API 创建快照对，并在激进 GC 后验证 tracked 修改、tracked 删除和 untracked 二进制内容。目录读取失败是往异步 fs 边界注入的故障，不冒充操作系统权限故障实测。平台执行仅覆盖 Linux；文件系统 symlink 用例在 Windows 上跳过。

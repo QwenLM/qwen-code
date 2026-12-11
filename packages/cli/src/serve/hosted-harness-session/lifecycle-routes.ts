@@ -31,6 +31,7 @@ import {
   HostedCompressionRefusal,
   HostedContextCompression,
 } from '../hosted-context-compression.js';
+import { clearHostedEphemeralDeltas } from '../hosted-ephemeral-deltas.js';
 import {
   assertHostedFileHistoryCapacity,
   commitHostedFileHistory,
@@ -1149,6 +1150,7 @@ export function registerHostedCloseRoutes({
       // usable for a retry.
       if (closeSettled || session.managed.authority.writerSealed) {
         for (const stop of session.streams) stop();
+        clearHostedEphemeralDeltas(session);
         sessions.delete(req.params['id']);
         dropSuspension(req.params['id']);
       }
