@@ -355,6 +355,56 @@ describe('qwen-asr-realtime-session', () => {
     await expect(session.finish()).resolves.toBe('server finished first');
   });
 
+  it('reports the usage of a completed transcription with its model', async () => {
+    const socket = new FakeSocket();
+    const onUsage = vi.fn();
+    const sessionPromise = openQwenAsrRealtimeStream(
+      {
+        baseUrl: 'https://dashscope.example/v1',
+        model: 'qwen3-asr-flash-realtime',
+      },
+      { onUsage },
+      { createWebSocket: () => socket },
+    );
+    socket.emit(
+      'message',
+      JSON.stringify({ type: 'session.updated', event_id: 'updated' }),
+      false,
+    );
+    await sessionPromise;
+
+    socket.emit(
+      'message',
+      JSON.stringify({
+        type: 'conversation.item.input_audio_transcription.completed',
+        transcript: 'no usage here',
+      }),
+      false,
+    );
+    socket.emit(
+      'message',
+      JSON.stringify({
+        type: 'conversation.item.input_audio_transcription.completed',
+        transcript: 'Hello. This is a short voice test.',
+        usage: {
+          duration: 2,
+          total_tokens: 60,
+          input_tokens: 44,
+          output_tokens: 16,
+          input_tokens_details: { text_tokens: 3, audio_tokens: 41 },
+          output_tokens_details: { text_tokens: 16 },
+        },
+      }),
+      false,
+    );
+
+    expect(onUsage).toHaveBeenCalledOnce();
+    expect(onUsage).toHaveBeenCalledWith(
+      { inputTokens: 44, outputTokens: 16, cachedTokens: 0, totalTokens: 60 },
+      'qwen3-asr-flash-realtime',
+    );
+  });
+
   it('preserves transcription failures that arrive before finish', async () => {
     const socket = new FakeSocket();
     const sessionPromise = openQwenAsrRealtimeStream(

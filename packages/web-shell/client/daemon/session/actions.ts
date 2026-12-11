@@ -66,6 +66,7 @@ import {
   mapReasoningControls,
   mapSessionContextReasoning,
   mapSupportedCommands,
+  reconcileContextUsageSnapshot,
   selectGoalState,
   selectGoalStateFromRead,
 } from './mappers.js';
@@ -3614,16 +3615,15 @@ export function createDaemonSessionActions({
       if (!session) throw new Error('Daemon session is not connected');
       const before = getConnection();
       const modelGeneration = modelMutationGeneration;
-      const { syncCounters, ...requestOptions } = opts ?? {};
+      const { syncCounters, syncContextWindow, ...requestOptions } = opts ?? {};
       try {
         const snapshot = await withActionTimeout(
           session.contextUsage(opts ? requestOptions : undefined),
           'Load context usage timed out',
         );
         if (
-          syncCounters &&
+          (syncCounters || syncContextWindow === true) &&
           snapshot.sessionId === session.sessionId &&
-          snapshot.usage.totalTokens > 0 &&
           snapshot.usage.contextWindowSize > 0
         ) {
           setConnection((current) =>
@@ -3638,10 +3638,12 @@ export function createDaemonSessionActions({
             current.tokenCount === before.tokenCount &&
             current.contextWindow === before.contextWindow &&
             current.tokenUsage === before.tokenUsage
-              ? {
-                  ...current,
-                  tokenCount: snapshot.usage.totalTokens,
-                }
+              ? reconcileContextUsageSnapshot(
+                  current,
+                  snapshot,
+                  syncCounters,
+                  syncContextWindow,
+                )
               : current,
           );
         }

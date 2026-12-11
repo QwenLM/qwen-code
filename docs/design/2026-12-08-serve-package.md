@@ -8,7 +8,9 @@ the split of the argument parser out of `packages/cli/src/config/config.ts`
 (#19477); the package with its first module (#19498); nine modules of
 `runtime/` (#19537); the settings layer's references to the terminal UI cut
 (#19774). In progress: block L, moving leaf modules in batches, and block T,
-whose package exists with its first module. The rest is proposed.
+whose package (#19822) holds fourteen modules of the settings layer, moved
+leaves first, with the layer's defaults and file bytes pinned by tests
+(#19932). The rest is proposed.
 
 ## Problem
 
@@ -241,7 +243,9 @@ cut along that line:
   mock of a module on the allowlist, none of them of the `runtime/` modules
   that move first; `utils/stdioHelpers.ts` (3) and `config/settings.ts` (2)
   belong to block T, whose plan has to allow for it. The fix is to mock the new
-  path.
+  path. Block T leaves `utils/stdioHelpers.ts` in the CLI: the settings layer
+  writes through its own copies of the two writers it took from it, so the
+  module's mocks stay valid, and serve's imports of it are block L's.
 
 ## Validation and acceptance
 
