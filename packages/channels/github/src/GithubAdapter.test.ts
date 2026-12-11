@@ -24790,6 +24790,14 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         await recovery.refreshBoundSessions();
         await recovery.recoverInboundTasks();
 
+        // Positive half: the comment must be delivered, not dropped. A
+        // retire-instead-of-skip over-filter still lets a sibling reach
+        // reviewer-R, so the discriminating assertion is that the carrier was
+        // NOT retired to the dead-letter file.
+        expect(existsSync(boundDeadLetterPath())).toBe(false);
+        expect(
+          boundSessions.deliverPrompt.mock.calls.map((call) => call[0]),
+        ).toContain('reviewer-R');
         expect(
           boundSessions.deliverPrompt.mock.calls.map((call) => call[0]),
         ).not.toContain('fixer-F');
@@ -24870,17 +24878,39 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
         expect(kept.find((s) => s['role'] === 'fix')?.['completed']).toBe(true);
 
         // Pass 2: the fix binding returns while the carrier is still parked.
-        // The carried mark must stop both a sibling claim and a delivery.
+        // The queue-full rollback keeps `delivery`, and the retarget branch is
+        // gated on `!task.delivery`, so clear it the way the gone-fallback
+        // deferral does — otherwise pass 2 only re-attempts reviewer-R and
+        // never reaches mergeFanoutSlots at all.
+        const parked = readInboundTasks().find(
+          (record) => record['id'] === 'bp-carried-mark',
+        )!;
+        writeInboundTasks([
+          { ...parked, delivery: undefined, backpressure: true },
+        ]);
         boundSessions.deliverPrompt.mockClear();
+        // Enumerate the finished role FIRST: binding order is arbitrary, so a
+        // retarget that consults targets[0] instead of the pending list would
+        // retire the carrier here rather than skip to the unfinished slot.
         boundSessions.listPrBindings.mockResolvedValue({
           bindings: [
-            makeBinding({ sessionId: 'reviewer-R', prs: [makePr('review')] }),
             makeBinding({ sessionId: 'fixer-F', prs: [makePr('fix')] }),
+            makeBinding({ sessionId: 'reviewer-R', prs: [makePr('review')] }),
           ],
           partial: false,
         });
         await recovery.refreshBoundSessions();
         await recovery.recoverInboundTasks();
+        // Positive half: the retarget ran and the comment was not dropped.
+        // The dead-letter check is what distinguishes skip-to-next-pending
+        // from retire-instead-of-skip.
+        expect(existsSync(boundDeadLetterPath())).toBe(false);
+        expect(
+          readInboundTasks().find((r) => r['id'] === 'bp-carried-mark'),
+        ).toBeDefined();
+        expect(
+          boundSessions.deliverPrompt.mock.calls.map((call) => call[0]),
+        ).toContain('reviewer-R');
         expect(
           boundSessions.deliverPrompt.mock.calls.map((call) => call[0]),
         ).not.toContain('fixer-F');
@@ -24891,6 +24921,74 @@ describe('GithubChannel bound-session delivery and PR watch', () => {
               'fix',
           ),
         ).toHaveLength(0);
+      });
+
+      it('retires a carrier whose resolved slots are all settled (R2-4)', async () => {
+        await initChannel(
+          {
+            ...commentWatchConfig,
+            boundSessionActions: { 'fix:comment': 'Fix it.' },
+          },
+          { boundSessions },
+        );
+        writeInboundTasks([
+          makeInboundTaskRecord({
+            id: 'bp-all-settled',
+            issueNumber: 42,
+            state: 'failed',
+            attempts: 0,
+            deferCount: 1,
+            backpressure: true,
+            privateOnly: true,
+            fanout: [{ sessionId: 'old-fixer', role: 'fix', completed: true }],
+            source: {
+              chatId: 'owner/repo',
+              threadId: 'pr:42',
+              messageId: 'IC_680',
+            },
+            envelope: {
+              ...makeInboundTaskRecord().envelope,
+              threadId: 'pr:42',
+              messageId: 'IC_680',
+              metadata: 'Trigger: comment.',
+            },
+            dedupe: { dispatchedComments: ['IC_680'] },
+          }),
+        ]);
+        boundSessions.listPrBindings.mockResolvedValue({
+          bindings: [
+            makeBinding({
+              sessionId: 'fixer-F',
+              prs: [
+                {
+                  number: 42,
+                  url: 'https://github.com/owner/repo/pull/42',
+                  state: 'open',
+                  role: 'fix',
+                },
+              ],
+            }),
+          ],
+          partial: false,
+        });
+        const recovery = channel as unknown as {
+          refreshBoundSessions: () => Promise<void>;
+          recoverInboundTasks: () => Promise<void>;
+        };
+        await recovery.refreshBoundSessions();
+        await recovery.recoverInboundTasks();
+        await channel.whenPublicTasksIdle();
+
+        // Every resolved slot is settled: retire privately, never publish.
+        expect(boundSessions.deliverPrompt).not.toHaveBeenCalled();
+        // Retiring the only task removes the store file entirely.
+        expect(existsSync(inboundTaskPath())).toBe(false);
+        const lines = readFileSync(boundDeadLetterPath(), 'utf-8')
+          .trim()
+          .split('\n');
+        expect(JSON.parse(lines.at(-1)!)['reason']).toBe(
+          'all resolved bound fan-out slots are already settled',
+        );
       });
 
       it('clears a stale multi-target fanout when a retarget resolves a single winner', async () => {
