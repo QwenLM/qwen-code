@@ -13,7 +13,7 @@ import type {
 import type { SessionCatalogQuery } from '../../session-catalog/session-catalog-store';
 import { useSessionCatalogQueries } from '../../session-catalog/session-catalog-hooks';
 import { useWorkspaceSessionLiveState } from '../../session-catalog/workspace-session-live-state';
-import type { SessionSort } from './SessionSortMenu';
+import type { SessionSort } from './session-display-options';
 import {
   buildSecondaryActiveQueries,
   buildSecondaryPinnedQueries,

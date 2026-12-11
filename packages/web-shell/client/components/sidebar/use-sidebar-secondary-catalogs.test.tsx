@@ -15,6 +15,7 @@ import type {
   DaemonWorkspaceCapability,
 } from '@qwen-code/sdk/daemon';
 import { useSidebarSecondaryCatalogs } from './use-sidebar-secondary-catalogs';
+import { selectSecondaryPinnedWorkspaceCwds } from './sidebar-workspace-priority';
 
 globalThis.IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -45,6 +46,7 @@ function makeSession(
  */
 function createHarness({
   truncatedCwds = [] as string[],
+  failingCwds = [] as string[],
   pinnedByCwd = {} as Record<string, DaemonSessionSummary[]>,
 }) {
   const calls: Recorded[] = [];
@@ -54,6 +56,9 @@ function createHarness({
         options: DaemonSessionListPageOptions,
       ) => {
         calls.push({ cwd, options });
+        if (failingCwds.includes(cwd) && options.group !== 'pinned') {
+          throw new Error('active page unavailable');
+        }
         if (options.group === 'pinned') {
           return { sessions: pinnedByCwd[cwd] ?? [] };
         }
@@ -262,6 +267,21 @@ describe('useSidebarSecondaryCatalogs pinned subscription attribution', () => {
         .map((call) => call.cwd)
         .sort(),
     ).toEqual(['/conversations', '/work/mid']);
+  });
+
+  it('selects only the failed covered workspace for pinned recovery, without implying delivery while its refresh is failing', async () => {
+    const { client } = createHarness({ failingCwds: ['/work/mid'] });
+    await renderHook(client);
+
+    const selected = selectSecondaryPinnedWorkspaceCwds(
+      latest!.secondaryActiveQueries,
+      latest!.secondaryActiveSnapshots,
+      new Set(CWDS),
+    );
+    expect(selected).toEqual(['/work/mid']);
+    expect(latest?.secondaryActiveSnapshots[1]?.error).toBeDefined();
+    expect(latest?.secondaryActiveSnapshots[0]?.error).toBeUndefined();
+    expect(latest?.secondaryActiveSnapshots[2]?.error).toBeUndefined();
   });
 
   it('keeps the legacy pinned subscription for every workspace when live-state is unavailable', async () => {

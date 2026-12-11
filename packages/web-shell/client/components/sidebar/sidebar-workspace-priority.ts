@@ -13,7 +13,7 @@ import type {
   SessionCatalogSnapshot,
 } from '../../session-catalog/session-catalog-store';
 import { SESSION_LIST_PAGE_SIZE } from '../../constants/sessions';
-import type { SessionSort } from './SessionSortMenu';
+import type { SessionSort } from './session-display-options';
 import {
   activityNeedsAttention,
   isActivityEligible,

@@ -18,12 +18,12 @@ import { useI18n } from '../../i18n';
 import { workspaceLabel } from '../../utils/workspace';
 import { Button } from '../ui/button';
 import { Drawer, DrawerContent, DrawerTitle } from '../ui/drawer';
-import { restoreSessionDisplayDefaults } from './SessionSortMenu';
+import { restoreSessionDisplayDefaults } from './session-display-options';
 import type {
   SessionGroupBy,
   SessionSort,
   WorkspaceFilter,
-} from './SessionSortMenu';
+} from './session-display-options';
 
 const SHEET_Z_CLASS =
   'z-[calc(var(--web-shell-dialog-backdrop-z-index,50)+2)] data-[state=closed]:z-[calc(var(--web-shell-dialog-backdrop-z-index,50)-1)] data-[state=closed]:pointer-events-none';

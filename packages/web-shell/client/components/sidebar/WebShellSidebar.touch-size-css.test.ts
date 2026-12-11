@@ -41,6 +41,8 @@ describe('WebShellSidebar shared touch-size scope', () => {
   });
 
   it('still gives the sidebar itself its layout box', () => {
-    expect(css).toMatch(/\n\.sidebar\s*\{[\s\S]*?position:\s*relative;/);
+    const layout = css.match(/\n\.sidebar\s*\{([^}]*)\}/);
+    expect(layout).not.toBeNull();
+    expect(layout![1]).toContain('position: relative;');
   });
 });

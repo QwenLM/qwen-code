@@ -299,13 +299,22 @@ describe('sidebar-workspace-priority', () => {
         includePrimaryWorkspaceSessions: false,
       }),
     ).toBe(false);
-    expect(
-      shouldLoadPrimaryPinnedFallback({
-        ...base,
-        liveStateEnabled: true,
-        loadPinnedSessions: false,
-      }),
-    ).toBe(false);
+    // An untruncated/failing/legacy page must not resurrect the fallback when
+    // the Pinned section itself is hidden. The feature flag wins every arm.
+    for (const override of [
+      { liveStateEnabled: true, nextCursor: 'more' },
+      { liveStateEnabled: true, truncated: true },
+      { liveStateEnabled: true, error: true },
+      { liveStateEnabled: false },
+    ]) {
+      expect(
+        shouldLoadPrimaryPinnedFallback({
+          ...base,
+          ...override,
+          loadPinnedSessions: false,
+        }),
+      ).toBe(false);
+    }
   });
 
   it('shows the loading skeleton only while loading or awaiting a reachable live-state sync', () => {

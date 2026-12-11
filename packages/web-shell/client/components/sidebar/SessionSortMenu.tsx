@@ -2,6 +2,18 @@ import { ListFilterIcon } from 'lucide-react';
 import type { DaemonWorkspaceCapability } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
 import { workspaceLabel } from '../../utils/workspace';
+
+export type {
+  SessionGroupBy,
+  SessionSort,
+  WorkspaceFilter,
+} from './session-display-options';
+import { restoreSessionDisplayDefaults } from './session-display-options';
+import type {
+  SessionGroupBy,
+  SessionSort,
+  WorkspaceFilter,
+} from './session-display-options';
 import { SessionSortSheet } from './SessionSortSheet';
 import {
   DropdownMenu,
@@ -15,10 +27,6 @@ import {
   DropdownMenuSubTrigger,
   DropdownMenuTrigger,
 } from '../ui/dropdown-menu';
-
-export type SessionSort = 'updatedAt' | 'lastUserPromptAt' | 'recencyAt';
-export type SessionGroupBy = 'workspace' | 'activityDate';
-export type WorkspaceFilter = 'all' | 'standalone' | `workspace:${string}`;
 
 export function readSessionSort(
   host: string,
@@ -103,22 +111,6 @@ export function writeWorkspaceFilter(
   } catch {
     // Storage may be disabled by an embedding host.
   }
-}
-
-export function restoreSessionDisplayDefaults({
-  onGroupChange,
-  onWorkspaceChange,
-  onChange,
-  recencyEnabled,
-}: {
-  onGroupChange: (value: SessionGroupBy) => void;
-  onWorkspaceChange: (value: WorkspaceFilter) => void;
-  onChange: (value: SessionSort) => void;
-  recencyEnabled: boolean;
-}): void {
-  onGroupChange('workspace');
-  onWorkspaceChange('all');
-  onChange(recencyEnabled ? 'recencyAt' : 'updatedAt');
 }
 
 export function SessionSortMenu({
