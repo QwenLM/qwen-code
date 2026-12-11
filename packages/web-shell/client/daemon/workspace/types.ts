@@ -5,7 +5,7 @@
  */
 
 import type { ReactNode } from 'react';
-import type { InputHistoryItem } from '@qwen-code/qwen-code-core/utils/input-history.js';
+import type { InputHistoryItem } from '../../utils/inputHistoryTypes.js';
 import type {
   DaemonAgentMutationResult,
   DaemonAuthProviderId,
@@ -809,6 +809,10 @@ export interface DaemonWorkspaceActions
     options?: {
       mcpServerMutation?: { operation: 'set' | 'remove'; name: string };
     },
+  ): Promise<DaemonSettingUpdateResult>;
+  unsetWorkspaceSetting(
+    scope: 'workspace' | 'user',
+    key: string,
   ): Promise<DaemonSettingUpdateResult>;
 
   // Memory
