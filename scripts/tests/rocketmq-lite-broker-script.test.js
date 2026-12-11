@@ -335,6 +335,20 @@ describe.skipIf(!portLookup)('rocketmq-lite-broker.sh process handling', () => {
     const parked = parkedPorts(chosen);
     expect(existsSync(chosen.RMQ_HOLDER_DIR)).toBe(true);
 
+    const linuxPortRange = '/proc/sys/net/ipv4/ip_local_port_range';
+    if (process.platform === 'linux' && existsSync(linuxPortRange)) {
+      const [first, last] = readFileSync(linuxPortRange, 'utf8')
+        .trim()
+        .split(/\s+/)
+        .map(Number);
+      if (first - 2 - 1026 >= 5 || 65534 - (last + 3) >= 5) {
+        const broker = Number(chosen.RMQ_BROKER_PORT);
+        for (const port of [...parked, broker - 2, broker + 1]) {
+          expect(port < first || port > last).toBe(true);
+        }
+      }
+    }
+
     // start consumes the chooser's holder records exactly as the workflow
     // lane does; a record its `read` cannot parse aborts the start here.
     const started = run('start', chosen);
