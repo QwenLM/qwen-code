@@ -736,6 +736,79 @@ describe('standalone list performance', () => {
     }
   });
 
+  it('invalidates when the selected persisted scope version drifts without directory changes', async () => {
+    const fixture = await createFileFixture();
+    try {
+      const harness = createHarness();
+      const first = await harness.service.listConditional();
+      expect(
+        (await harness.service.listConditional({}, first.etag)).result,
+      ).toBeUndefined();
+
+      harness.setRevision(2, 2);
+      const changed = await harness.service.listConditional({}, first.etag);
+      expect(changed.result).toBeDefined();
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+
+  it('does not tie a permanent 304 to a hardlinked transcript', async () => {
+    const fixture = await createFileFixture();
+    try {
+      await fs.link(
+        fixture.activeFile,
+        path.join(fixture.activeDirectory, 'hardlinked-twin.jsonl'),
+      );
+      const harness = createHarness();
+      const first = await harness.service.listConditional();
+      expect(first.result?.sessions).toHaveLength(1);
+      expect(
+        (await harness.service.listConditional({}, first.etag)).result,
+      ).toBeDefined();
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+
+  it('expires an unwatched conditional record after two seconds', async () => {
+    const fixture = await createFileFixture();
+    try {
+      const harness = createHarness();
+      freshVersions.mockImplementation(async (scope) => {
+        const state = (scope as { archiveState: 'active' | 'archived' })
+          .archiveState;
+        if (state === 'archived') {
+          try {
+            await fs.stat(fixture.archivedDirectory);
+          } catch {
+            return undefined;
+          }
+        }
+        return {
+          contentVersion: state === 'active' ? 1 : 2,
+          sidecarVersion: 1,
+          hasHealthyWatcher: false,
+          recordedAt: Date.now(),
+        };
+      });
+      let now = Date.now();
+      const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
+      const first = await harness.service.listConditional();
+      expect(
+        (await harness.service.listConditional({}, first.etag)).result,
+      ).toBeUndefined();
+
+      now += 2001;
+      expect(
+        (await harness.service.listConditional({}, first.etag)).result,
+      ).toBeDefined();
+      nowSpy.mockRestore();
+    } finally {
+      await removeFixture(fixture);
+    }
+  });
+
   it('disables unsafe memoization and bounds conditional records by LRU', async () => {
     const harness = createHarness([]);
     harness.setJournal(
