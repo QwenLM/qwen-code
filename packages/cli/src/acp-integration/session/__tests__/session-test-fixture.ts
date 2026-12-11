@@ -652,10 +652,16 @@ function makeExtension(overrides: Partial<Extension> = {}): Extension {
   } as Extension;
 }
 
+/**
+ * The first message sent to the model, without the date reminder the
+ * LlmClient adds because the mocked history has no startup context.
+ */
 function firstSentMessage(): Part[] {
   const call = vi.mocked(mockChat.sendMessageStream).mock.calls[0];
   const request = call?.[1] as { message?: Part[] } | undefined;
-  return request?.message ?? [];
+  return (request?.message ?? []).filter(
+    (part) => part.partMetadata?.[core.DATE_REMINDER_METADATA] === undefined,
+  );
 }
 
 function textParts(parts: Part[]): string[] {
@@ -1186,6 +1192,9 @@ export function setupSessionTests() {
         terminalHeight: 24,
         showColor: false,
       }),
+      getTruncateToolOutputThreshold: vi
+        .fn()
+        .mockReturnValue(Number.POSITIVE_INFINITY),
       onApprovalModeChange: vi.fn(
         (
           listener: (

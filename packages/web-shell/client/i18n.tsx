@@ -1488,6 +1488,8 @@ const EN: Messages = {
   'session.unarchiveFailed': 'Failed to unarchive this conversation.',
   'session.workspaceActionUnavailable':
     'This action is available only in project conversations.',
+  'session.backendActionUnavailable':
+    'This action is not supported by the current session backend.',
   'common.save': 'save',
   'common.navigate': '↑↓ to navigate',
   'common.next': 'next',
@@ -5076,6 +5078,16 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'splitView.noOtherSessions': 'No other sessions',
   'splitView.empty': 'No sessions in the split. Add one to get started.',
   'splitView.composerPlaceholder': 'Message this session…',
+  'splitView.openInChat': 'Open in chat',
+  'splitView.paneReconnect': 'Reconnect',
+  'splitView.paneReconnecting': 'Reconnecting…',
+  'splitView.paneStatusRunning': 'Running',
+  'splitView.paneStatusApproval': 'Awaiting input',
+  'splitView.paneStatusError': 'Connection error',
+  'splitView.paneTabs': 'Split view panes',
+  'splitView.pickerSearchPlaceholder': 'Search sessions…',
+  'splitView.pickerSearchLabel': 'Filter sessions to add',
+  'splitView.pickerNoMatches': 'No matching sessions',
   'channels.title': 'Channels',
   'channels.description':
     'Connect Qwen Code to the places where your team already works.',

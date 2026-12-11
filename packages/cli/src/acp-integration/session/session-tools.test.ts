@@ -8,6 +8,7 @@ import {
   setupSessionTests,
   debugLoggerDebugSpy,
   bridgeToolResultImagesSpy,
+  runAcpToolBatchSpy,
   refreshMemoryAfterManagedWriteSpy,
   refreshMemoryInstructionSpy,
   startToolSpanSpy,
@@ -30,7 +31,6 @@ import {
   type ToolCallInternals,
   agentMessageChunks,
   setTestSession,
-  pinLegacyLoop,
 } from './__tests__/session-test-fixture.js';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
@@ -3601,8 +3601,12 @@ describe('Session', () => {
     });
 
     it('keeps a full-turn model selected across parallel tool images', async () => {
-      pinLegacyLoop();
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
+      mockConfig.getEffectiveInputModalities = vi.fn().mockReturnValue({});
+      mockConfig.getDefaultVisionBridgeModel = vi.fn().mockReturnValue({
+        id: 'qwen3-vl-plus',
+        agentCapable: true,
+      });
       const execute = vi.fn().mockResolvedValue({
         llmContent: [
           { text: 'captured screen' },
@@ -3612,19 +3616,6 @@ describe('Session', () => {
       });
       mockToolRegistry.getTool.mockReturnValue(
         mockAllowedTool('screenshot_tool', execute),
-      );
-      const selections: boolean[] = [];
-      bridgeToolResultImagesSpy.mockImplementation(
-        async ({
-          responseParts,
-          onFullTurnModel: selectFullTurnModel,
-        }: {
-          responseParts: Part[];
-          onFullTurnModel?: (model: string) => boolean;
-        }) => {
-          selections.push(selectFullTurnModel?.('qwen3-vl-plus\0') ?? false);
-          return responseParts;
-        },
       );
       mockChat.sendMessageStream = vi
         .fn()
@@ -3649,12 +3640,20 @@ describe('Session', () => {
       });
 
       expect(execute).toHaveBeenCalledTimes(2);
-      expect(selections).toHaveLength(2);
-      expect(selections.every((accepted) => accepted)).toBe(true);
+      // Both images stay in the follow-up, sent on the full-turn route.
+      const [model, request] = vi.mocked(mockChat.sendMessageStream).mock
+        .calls[1]!;
+      expect(model).toBe('qwen3-vl-plus\0');
+      expect(
+        (request.message as Part[]).map(
+          (part) =>
+            part.functionResponse?.parts?.filter((nested) => nested.inlineData)
+              .length,
+        ),
+      ).toEqual([1, 1]);
     });
 
     it('keeps a full-turn model selected in a Stop hook continuation', async () => {
-      pinLegacyLoop();
       mockConfig.getApprovalMode = vi.fn().mockReturnValue(ApprovalMode.YOLO);
       const runtimeView = {
         contentGenerator: {},
@@ -3678,17 +3677,19 @@ describe('Session', () => {
       mockToolRegistry.getTool.mockReturnValue(
         mockAllowedTool('screenshot_tool', execute),
       );
+      // Each round's image result asks the batch's selector for the full-turn
+      // model, as the scheduler's vision bridge does.
       const selections: boolean[] = [];
-      bridgeToolResultImagesSpy.mockImplementation(
-        async ({
-          responseParts,
-          onFullTurnModel: selectFullTurnModel,
-        }: {
-          responseParts: Part[];
-          onFullTurnModel?: (model: string) => boolean;
-        }) => {
-          selections.push(selectFullTurnModel?.('qwen3-vl-plus\0') ?? false);
-          return responseParts;
+      const runBatch = runAcpToolBatchSpy.getMockImplementation()!;
+      runAcpToolBatchSpy.mockImplementation(
+        (
+          host: unknown,
+          options: { onFullTurnModel?: (model: string) => boolean },
+        ) => {
+          selections.push(
+            options.onFullTurnModel?.('qwen3-vl-plus\0') ?? false,
+          );
+          return runBatch(host, options);
         },
       );
       let stopHookRequestCount = 0;
