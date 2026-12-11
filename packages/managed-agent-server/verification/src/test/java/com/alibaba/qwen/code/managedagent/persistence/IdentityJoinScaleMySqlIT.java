@@ -198,6 +198,9 @@ class IdentityJoinScaleMySqlIT {
                     + " status, gmt_create, gmt_modified) VALUES ('tenant', 'session', ?, ?, '[]', 'digest',"
                     + " 'COMPLETED', ?, 1)", turns);
             jdbc.execute("ANALYZE TABLE ma_turn");
+            // A claim with nothing queued answers before it reads any Turn.
+            jdbc.update("INSERT INTO ma_user_message (tenant_id, session_id, message_id, sequence_number, revision,"
+                    + " actor_id, input_json, state) VALUES ('tenant', 'session', 'umsg_queued', 1, 1, 'actor', '[]', 'queued')");
 
             var messages = new JdbcManagedUserMessageStore(jdbc, new ObjectMapper(), null, mock(UserMessagePolicy.class));
             assertThat(messages.claim("tenant", "session", "prompt-1999", true)).isEmpty();
