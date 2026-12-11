@@ -5003,7 +5003,7 @@ describe('overload pause guards in App', () => {
     expect(dialog!.getAttribute('data-initial-tab')).toBe('overview');
   });
 
-  it('forwards daemon health summary to WebShellSidebar and suspends outer health polling while DaemonStatusDialog is open', async () => {
+  it('forwards daemon health summary to WebShellSidebar, wires syncSummary, and suspends outer polling only while DaemonStatusDialog is actively polling', async () => {
     overloadPauseStub.healthStatus = 'warning';
     overloadPauseStub.issueCount = 2;
     const { container } = renderApp();
@@ -5027,7 +5027,42 @@ describe('overload pause guards in App', () => {
       '[data-testid="daemon-status-dialog"]',
     );
     expect(dialog).not.toBeNull();
-    expect(dialog!.getAttribute('data-has-summary-sync')).toBe('true');
+    expect(dialog!.getAttribute('data-summary-sync-wired')).toBe('true');
+
+    // Invoking the dialog's onSummarySync prop reaches the exact syncSummary hook callback.
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="mock-dialog-sync-summary"]',
+        )!
+        .click();
+    });
+    expect(overloadPauseStub.syncSummary).toHaveBeenCalledWith({
+      report: { status: 'error', issues: [] },
+      error: undefined,
+    });
+
+    // Pausing dialog auto-refresh (or ErrorBoundary cleanup) resumes outer lightweight polling.
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="mock-dialog-pause-poll"]',
+        )!
+        .click();
+    });
+    await flush();
+    expect(overloadPauseStub.lastSuspended).toBe(false);
+
+    // Resuming dialog auto-refresh re-suspends outer polling.
+    act(() => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="mock-dialog-resume-poll"]',
+        )!
+        .click();
+    });
+    await flush();
+    expect(overloadPauseStub.lastSuspended).toBe(true);
 
     // Closing DaemonStatusDialog by opening another panel resumes outer polling.
     const channelsButton = container.querySelector<HTMLButtonElement>(
@@ -5039,6 +5074,44 @@ describe('overload pause guards in App', () => {
     });
     await flush();
     expect(overloadPauseStub.lastSuspended).toBe(false);
+  });
+
+  it('suppresses local daemon health indicator props on WebShellSidebar in managed mode', async () => {
+    overloadPauseStub.healthStatus = 'warning';
+    overloadPauseStub.issueCount = 2;
+    const { container } = renderApp({
+      managedAgentProvider: {
+        storageKey: 'managed-health-gate-test',
+        canCancel: true,
+        listSessions: vi.fn(),
+        getSession: vi.fn(),
+        getTranscript: vi.fn(),
+        createSession: vi.fn(),
+        submitPrompt: vi.fn(),
+        cancel: vi.fn(),
+        queryCancelOperation: vi.fn(),
+        async *subscribeEvents() {
+          yield* [];
+        },
+      },
+      language: 'en',
+    });
+    await flush();
+    const managedBtn = [
+      ...container.querySelectorAll<HTMLButtonElement>('button'),
+    ].find((node) => node.textContent === 'Managed history');
+    expect(managedBtn).toBeTruthy();
+    act(() => {
+      managedBtn!.click();
+    });
+    await flush();
+
+    const statusButton = container.querySelector<HTMLButtonElement>(
+      '[data-testid="open-daemon-status"]',
+    );
+    expect(statusButton).not.toBeNull();
+    expect(statusButton!.getAttribute('data-daemon-health')).toBe('');
+    expect(statusButton!.getAttribute('data-daemon-issue-count')).toBe('0');
   });
 });
 

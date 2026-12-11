@@ -3985,6 +3985,7 @@ describe('DaemonStatusDialog', () => {
       await Promise.resolve();
     });
     expect(summaryReload).not.toHaveBeenCalled();
+    expect(fullReload).not.toHaveBeenCalled();
 
     // Manual Refresh still reloads both summary and full while paused.
     const refreshButton = Array.from(
@@ -3996,8 +3997,10 @@ describe('DaemonStatusDialog', () => {
     expect(summaryReload).toHaveBeenCalledTimes(1);
     expect(fullReload).toHaveBeenCalledTimes(1);
     summaryReload.mockClear();
+    fullReload.mockClear();
 
-    // Resume auto-refresh: triggers an immediate catch-up reload and resumes 5s polling.
+    // Resume auto-refresh: triggers an immediate summary-only catch-up reload
+    // and resumes 5s polling without re-fetching the expensive full report.
     await act(async () => {
       pauseBtn!.click();
       await Promise.resolve();
@@ -4008,12 +4011,14 @@ describe('DaemonStatusDialog', () => {
       container!.querySelector('[data-daemon-auto-refresh-paused]'),
     ).toBeNull();
     expect(summaryReload).toHaveBeenCalledTimes(1);
+    expect(fullReload).not.toHaveBeenCalled();
 
     await act(async () => {
       vi.advanceTimersByTime(5_000);
       await Promise.resolve();
     });
     expect(summaryReload).toHaveBeenCalledTimes(2);
+    expect(fullReload).not.toHaveBeenCalled();
   });
 
   it('copies a redacted full diagnostics summary from the persistent toolbar button even when not overloaded', async () => {
@@ -4063,7 +4068,25 @@ describe('DaemonStatusDialog', () => {
       expect(copyBtn!.textContent).toBe('Copied');
 
       // Active overload issue is suppressed from the inline Issues card (since
-      // OverloadDiagnosticsCard renders it) but still retained in the toolbar export.
+      // OverloadDiagnosticsCard renders it) but still retained — exactly once,
+      // never duplicated when both full rollup and fresher summary carry it —
+      // in the toolbar export.
+      fullState = {
+        report: {
+          ...fullReport,
+          generatedAt: '2026-12-10T08:00:00.000Z',
+          status: 'warning',
+          issues: [
+            {
+              code: 'system_overloaded',
+              severity: 'warning',
+              message: 'System load high (2.5x)',
+            },
+          ],
+        },
+        loading: false,
+        error: undefined,
+      };
       summaryState = {
         report: {
           ...summaryReport,
@@ -4112,6 +4135,7 @@ describe('DaemonStatusDialog', () => {
       expect(overloadExport).toContain(
         '[warning] system_overloaded: System load high (2.8x)',
       );
+      expect(overloadExport.match(/system_overloaded/g)).toHaveLength(1);
     } finally {
       Object.defineProperty(navigator, 'clipboard', {
         configurable: true,
@@ -4218,5 +4242,121 @@ describe('DaemonStatusDialog', () => {
       report: summaryReport,
       error: pollError,
     });
+  });
+
+  it('defers usage prefetch on a cold open until the first report arrives and skips if that report is overloaded', () => {
+    summaryState = { report: undefined, loading: true, error: undefined };
+    fullState = { report: undefined, loading: true, error: undefined };
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const renderDialog = () => {
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+    };
+
+    // Cold mount before first report arrives: must not mark origin decided yet.
+    renderDialog();
+    expect(usagePrefetch).not.toHaveBeenCalled();
+
+    // First healthy summary lands -> prefetches exactly once.
+    summaryState = { report: summaryReport, loading: false, error: undefined };
+    renderDialog();
+    expect(usagePrefetch).toHaveBeenCalledTimes(1);
+    expect(usagePrefetch).toHaveBeenCalledWith({ range: 'today' });
+
+    // Subsequent summary updates do not re-prefetch.
+    summaryState = {
+      report: { ...summaryReport, generatedAt: '2026-12-10T08:05:00.000Z' },
+      loading: false,
+      error: undefined,
+    };
+    renderDialog();
+    expect(usagePrefetch).toHaveBeenCalledTimes(1);
+
+    // Cold open where the first arriving report is overloaded -> never prefetches.
+    act(() => root!.unmount());
+    root = createRoot(container);
+    usagePrefetch.mockClear();
+    summaryState = { report: undefined, loading: true, error: undefined };
+    fullState = { report: undefined, loading: true, error: undefined };
+    renderDialog();
+    expect(usagePrefetch).not.toHaveBeenCalled();
+
+    summaryState = {
+      report: {
+        ...summaryReport,
+        runtime: {
+          ...summaryReport.runtime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'cpu_load',
+            loadRatio: 2.9,
+            eventLoopLagP99Ms: 300,
+            sampledAtMs: 2_000,
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    renderDialog();
+    expect(usagePrefetch).not.toHaveBeenCalled();
+  });
+
+  it('reports polling active state on pause, resume, and ErrorBoundary fallback so App never leaves zero pollers', () => {
+    const onPollingActiveChange = vi.fn();
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+    const renderDialog = () => {
+      act(() => {
+        root!.render(
+          <StandaloneContext.Provider value>
+            <I18nProvider language="en">
+              <DaemonStatusDialog
+                onPollingActiveChange={onPollingActiveChange}
+              />
+            </I18nProvider>
+          </StandaloneContext.Provider>,
+        );
+      });
+    };
+
+    renderDialog();
+    expect(onPollingActiveChange).toHaveBeenLastCalledWith(true);
+
+    const pauseBtn = container.querySelector<HTMLButtonElement>(
+      '[data-daemon-toggle-auto-refresh]',
+    )!;
+    act(() => pauseBtn.click());
+    expect(onPollingActiveChange).toHaveBeenLastCalledWith(false);
+
+    act(() => pauseBtn.click());
+    expect(onPollingActiveChange).toHaveBeenLastCalledWith(true);
+
+    // Render throw drops DaemonStatusDialogInner behind ErrorBoundary -> cleanup reports false.
+    const consoleError = vi
+      .spyOn(console, 'error')
+      .mockImplementation(() => {});
+    try {
+      summaryState = {
+        report: { ...summaryReport, runtime: undefined as never },
+        loading: false,
+        error: undefined,
+      };
+      renderDialog();
+      expect(onPollingActiveChange).toHaveBeenLastCalledWith(false);
+    } finally {
+      consoleError.mockRestore();
+    }
   });
 });

@@ -2903,17 +2903,43 @@ vi.doMock('../components/dialogs/DaemonStatusDialog', async () => {
       overloadHint?: string;
       overloadHintSource?: 'poll' | 'refusal';
       onSummarySync?: (update: unknown) => void;
+      onPollingActiveChange?: (active: boolean) => void;
     }) =>
-      React.createElement('div', {
-        'data-testid': 'daemon-status-dialog',
-        'data-initial-tab': props.initialTab ?? '',
-        'data-tab-request-key': String(props.tabRequestKey ?? 0),
-        'data-overload-hint': props.overloadHint ?? '',
-        'data-overload-hint-source': props.overloadHintSource ?? '',
-        'data-has-summary-sync': String(
-          typeof props.onSummarySync === 'function',
-        ),
-      }),
+      React.createElement(
+        'div',
+        {
+          'data-testid': 'daemon-status-dialog',
+          'data-initial-tab': props.initialTab ?? '',
+          'data-tab-request-key': String(props.tabRequestKey ?? 0),
+          'data-overload-hint': props.overloadHint ?? '',
+          'data-overload-hint-source': props.overloadHintSource ?? '',
+          'data-has-summary-sync': String(
+            typeof props.onSummarySync === 'function',
+          ),
+          'data-summary-sync-wired': String(
+            props.onSummarySync === overloadPauseStub.syncSummary,
+          ),
+        },
+        React.createElement('button', {
+          'data-testid': 'mock-dialog-sync-summary',
+          type: 'button',
+          onClick: () =>
+            props.onSummarySync?.({
+              report: { status: 'error', issues: [] },
+              error: undefined,
+            }),
+        }),
+        React.createElement('button', {
+          'data-testid': 'mock-dialog-pause-poll',
+          type: 'button',
+          onClick: () => props.onPollingActiveChange?.(false),
+        }),
+        React.createElement('button', {
+          'data-testid': 'mock-dialog-resume-poll',
+          type: 'button',
+          onClick: () => props.onPollingActiveChange?.(true),
+        }),
+      ),
     DaemonConnectionsSettings: () =>
       React.createElement('div', {
         'data-testid': 'daemon-connections-settings',

@@ -11905,6 +11905,12 @@ export function App({
   // Load-admission pause + sidebar health badge share one lightweight poll
   // (`?metrics=0`); suspend it while DaemonStatusDialog is open and feeding
   // back its full-summary poll so we never run duplicate 5 s requests.
+  const [statusDialogPolling, setStatusDialogPolling] = useState(true);
+  // Reset when leaving the status pane so reopening suspends immediately
+  // without a one-render duplicate mount fetch before the dialog's effect runs.
+  useEffect(() => {
+    if (activePanel !== 'status') setStatusDialogPolling(true);
+  }, [activePanel]);
   const [overloadRefusal, setOverloadRefusal] = useState<{
     message: string;
     expiresAt: number;
@@ -11921,7 +11927,7 @@ export function App({
     syncSummary: syncDaemonSummary,
   } = useDaemonOverloadPause({
     enabled: daemonAvailable,
-    suspended: activePanel === 'status',
+    suspended: activePanel === 'status' && statusDialogPolling,
     refusal: overloadRefusal,
     onRefusalExpired: clearOverloadRefusal,
   });
@@ -28966,6 +28972,7 @@ export function App({
                             : undefined
                         }
                         onSummarySync={syncDaemonSummary}
+                        onPollingActiveChange={setStatusDialogPolling}
                       />
                     ) : activePanel === 'extensions' ? (
                       <ExtensionsManagerPage

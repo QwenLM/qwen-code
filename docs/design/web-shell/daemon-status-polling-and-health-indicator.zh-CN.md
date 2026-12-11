@@ -41,7 +41,7 @@ Web Shell 围绕 `GET /daemon/status` 存在三处运维与开销缺口：
 
 - 新增 `packages/web-shell/client/daemon/workspace/hooks/useDaemonHealthSummary.ts`，负责 `App` 层常驻轻量健康轮询（每 5 秒调用 `actions.loadDaemonStatus('summary', { includeMetrics: false })`），保留 `document.hidden` 监听、挂载与定时请求的 in-flight 去重、禁用/出错时的新鲜度清除边界（覆盖 `status`/`issueCount`/`diskSpace`/`pollOverloaded`），并提供 `suspended` 开关和 `syncSummary` 回灌回调。
 - `useDaemonOverloadPause` 将底层轮询委托给 `useDaemonHealthSummary`，透传 `suspended`，并在保留原有过载输出的同时暴露 `healthStatus`、`issueCount`、`diskSpace` 与 `syncSummary`。
-- `App.tsx` 向 `useDaemonOverloadPause` 传入 `suspended: activePanel === 'status'`，在 `managedMode` 下与其他本地 Daemon 告警保持一致地门控侧栏健康状态，并将 `syncDaemonSummary` 作为 `onSummarySync` 传入 `DaemonStatusDialog`。弹窗打开时外层轻量轮询立即暂停，弹窗自身的 5 秒完整 `summary` 轮询结果（含失败错误）实时回灌外层，使侧栏健康角标、磁盘告警与过载状态保持同步且全场只有一条 5 秒轮询；弹窗关闭后 `suspended` 恢复为 `false`，外层轻量轮询自动恢复。
+- `App.tsx` 通过 `onPollingActiveChange` 跟踪 `DaemonStatusDialog` 是否处于实际轮询态（仅当 `activePanel === 'status'` 且弹窗内部轮询未暂停、未被 ErrorBoundary 卸载时挂起外层轮询），在 `managedMode` 下与其他本地 Daemon 告警保持一致地门控侧栏健康状态，并将 `syncDaemonSummary` 作为 `onSummarySync` 传入 `DaemonStatusDialog`。弹窗自身轮询运行时，外层轻量轮询完全停止，弹窗的 5 秒完整 `summary` 轮询结果（含失败错误）实时回灌外层，使侧栏健康角标、磁盘告警与过载状态保持同步且全场只有一条 5 秒轮询；关闭弹窗、在弹窗内点击暂停刷新，或弹窗渲染异常进入 ErrorBoundary 后，外层轻量轮询自动恢复，避免健康与过载监测冻结。
 - `DaemonStatusDialog` 内的后台 `loadUsageDashboard({ range: 'today' })` 预热按目标 Daemon 源至多决策一次：当存在 `overloadHint`、`initialTab === 'metrics'`、`liveLoadAdmission?.overloaded === true` 或 `report.status === 'error'` 时跳过自动预热；用户主动切换到 Usage 标签页时仍由 `UsageDashboardTab` 按需加载。
 
 ### 3. 侧栏健康指示器
@@ -66,7 +66,7 @@ Web Shell 围绕 `GET /daemon/status` 存在三处运维与开销缺口：
 
 ## 约束与风险
 
-- **TS 行数棘轮限制：** `DaemonClient.ts`（`11149` 行）、`WebShellSidebar.tsx`（`12124`）、`types.ts`（`6991`）与 `run-qwen-serve.ts`（`12435`）余量很小或为零，因此将查询拼接与新增 UI/逻辑独立成模块，使本 PR 触及的文件均保持在上限之内。
+- **TS 行数棘轮限制：** `DaemonClient.ts`（`11149` 行）、`WebShellSidebar.tsx`（`12124`）、`types.ts`（`6991`）与 `run-qwen-serve.ts`（`12343`）余量很小或为零，因此将查询拼接与新增 UI/逻辑独立成模块，使本 PR 触及的文件均保持在上限之内。
 - **旧版 Daemon 兼容：** 不支持 `?metrics=0` 的旧版 Daemon 会忽略该参数并返回常规 `summary`；由于 `runtime.metrics` 在类型上为可选字段，前端轻量调用方完全兼容。
 - **正则脱敏边界：** 脱敏逻辑覆盖常见请求头、查询串、键值对、URL 凭据、JWT 与常见服务商令牌，且绝不读取前端存储的令牌（`getDaemonToken` / `connectionToken`），但对于无特征标记的任意自由文本密钥无法启发式识别。
 

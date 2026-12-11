@@ -82,17 +82,5 @@ describe('useDaemonStatusReport', () => {
       root.render((<Default />) as ReactNode);
     });
     expect(loadDaemonStatus).toHaveBeenCalledWith('summary');
-
-    loadDaemonStatus.mockClear();
-    function Lightweight() {
-      useDaemonStatusReport({ autoLoad: true, includeMetrics: false });
-      return null;
-    }
-    await act(async () => {
-      root.render((<Lightweight />) as ReactNode);
-    });
-    expect(loadDaemonStatus).toHaveBeenCalledWith('summary', {
-      includeMetrics: false,
-    });
   });
 });

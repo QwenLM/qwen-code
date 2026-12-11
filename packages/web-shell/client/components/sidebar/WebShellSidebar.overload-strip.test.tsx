@@ -811,4 +811,31 @@ describe('WebShellSidebar overload strip', () => {
     });
     expect(onOpenDaemonStatus).toHaveBeenCalledTimes(1);
   });
+
+  it('forwards daemonHealthStatus and daemonIssueCount to the footer DaemonStatusFooterButton', async () => {
+    renderSidebar({
+      daemonHealthStatus: 'warning',
+      daemonIssueCount: 2,
+      footer: { items: ['daemonStatus'] },
+    });
+    await flushSidebar();
+    const button = container.querySelector<HTMLButtonElement>(
+      'button[data-daemon-health="warning"]',
+    );
+    expect(button).not.toBeNull();
+    expect(button!.getAttribute('aria-label')).toBe(
+      'Daemon Status — Warning (2 issues)',
+    );
+    const badge = button!.querySelector('[data-daemon-health-badge="warning"]');
+    expect(badge?.textContent).toBe('2');
+
+    renderSidebar({
+      daemonHealthStatus: 'ok',
+      daemonIssueCount: 0,
+      footer: { items: ['daemonStatus'] },
+    });
+    await flushSidebar();
+    expect(container.querySelector('[data-daemon-health]')).toBeNull();
+    expect(container.querySelector('[data-daemon-health-badge]')).toBeNull();
+  });
 });

@@ -444,4 +444,41 @@ describe('useDaemonOverloadPause', () => {
     });
     expect(view.result.current.diskSpace).toBeUndefined();
   });
+
+  it('does not let an in-flight outer poll clear a dialog-synced error after suspension', async () => {
+    let resolveOuter!: (report: DaemonStatusReport) => void;
+    loadDaemonStatus.mockImplementationOnce(
+      () =>
+        new Promise<DaemonStatusReport>((resolve) => {
+          resolveOuter = resolve;
+        }),
+    );
+    let suspended = false;
+    const view = renderHook(() =>
+      useDaemonOverloadPause({
+        enabled: true,
+        suspended,
+        refusal: null,
+        onRefusalExpired: vi.fn(),
+      }),
+    );
+
+    // Suspend while the mount lightweight poll is still in flight, then sync a dialog error.
+    suspended = true;
+    view.rerender();
+    act(() => {
+      view.result.current.syncSummary({
+        error: new Error('dialog summary failed'),
+      });
+    });
+
+    // Late resolution of the pre-suspension outer poll must not wipe syncedError.
+    await act(async () => {
+      resolveOuter(reportWith(true, 'warning', 2));
+      await Promise.resolve();
+    });
+    expect(view.result.current.healthStatus).toBeUndefined();
+    expect(view.result.current.issueCount).toBe(0);
+    expect(view.result.current.pollOverloaded).toBe(false);
+  });
 });

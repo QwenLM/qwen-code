@@ -34,27 +34,55 @@ const SENSITIVE_SUMMARY_KEY_RE =
  * summaries can be shared safely in bug reports.
  */
 export function redactDiagnosticText(value: string): string {
-  return value
-    .replace(/(https?:\/\/)([^:@/\s]+):([^@/\s]+)@/gi, `$1${REDACTED}@`)
-    .replace(/\b(cookie|set-cookie)\s*:\s*[^\r\n]+/gi, `$1: ${REDACTED}`)
-    .replace(
-      /\b(authorization|proxy-authorization|x-api-key|x-auth-token)\s*:\s*(?:(bearer|basic|token)\s+)?[^\s,;'"}\]]+/gi,
-      (_match, header: string, scheme: string | undefined) =>
-        scheme ? `${header}: ${scheme} ${REDACTED}` : `${header}: ${REDACTED}`,
-    )
-    .replace(/\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{6,}/gi, `$1 ${REDACTED}`)
-    .replace(
-      /([?&](?:access_token|refresh_token|id_token|api[_-]?key|api_secret|client_secret|client_token|signing_secret|auth_token|session_token|session_id|token|secret|password|passwd|auth|key)=)([^&\s'"#]+)/gi,
-      `$1${REDACTED}`,
-    )
-    .replace(
-      /((?:["']?)\b(?:access_token|refresh_token|id_token|api[_-]?key|api_secret|client_secret|client_token|signing_secret|private_key|auth_token|session_token|session_id|qwen_server_token|bearer_token|token|secret|password|passwd|credential)\b(?:["']?)\s*[:=]\s*)(?:(["'])[^"']*\2|[^\s,;'"}\]]+)/gi,
-      `$1${REDACTED}`,
-    )
-    .replace(
-      /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g,
-      REDACTED,
-    );
+  return (
+    value
+      .replace(/(https?:\/\/)(?:[^/\s@]+@)+/gi, `$1${REDACTED}@`)
+      .replace(
+        /https?:\/\/hooks\.slack\.com\/services\/[A-Za-z0-9/_-]+/gi,
+        `https://hooks.slack.com/services/${REDACTED}`,
+      )
+      .replace(/\b(cookie|set-cookie)\s*:\s*[^\r\n]+/gi, `$1: ${REDACTED}`)
+      // Any auth scheme, not an enumerated list: `QQBot`, `Bot`, `ApiKey`,
+      // `SSWS`, `Negotiate` all carry a live credential after the scheme word.
+      // Redacting the scheme instead of the credential would emit text that
+      // reads as sanitized while still carrying the token. The credential is
+      // either a bare token or the first `param=value` of a structured scheme.
+      .replace(
+        /\b(authorization|proxy-authorization|x-api-key|x-auth-token)\s*:\s*(?:([A-Za-z][A-Za-z0-9._+-]*)\s+)?(?:[A-Za-z0-9._-]+=(?:"[^"]*"|'[^']*'|[^\s,;'"}\]]+)|[^\s,;'"}\]]+)/gi,
+        (_match, header: string, scheme: string | undefined) =>
+          scheme
+            ? `${header}: ${scheme} ${REDACTED}`
+            : `${header}: ${REDACTED}`,
+      )
+      // Multi-parameter schemes (Digest, AWS4, OAuth) keep further credentials
+      // in trailing named params that the single-credential header rule does not reach.
+      .replace(
+        /\b(username|response|cnonce|opaque|password|passwd|signature)\s*=\s*(?!\[REDACTED\])(?:"[^"]*"|'[^']*'|[^\s,;'"}\]]+)/gi,
+        `$1=${REDACTED}`,
+      )
+      .replace(
+        /\b(bearer|basic)\s+(?!\[REDACTED\])[A-Za-z0-9._~+/=-]{6,}/gi,
+        `$1 ${REDACTED}`,
+      )
+      .replace(
+        /([?&](?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|api[_-]?secret|client[_-]?secret|client[_-]?token|signing[_-]?secret|auth[_-]?token|session[_-]?token|session[_-]?id|token|secret|password|passwd|auth|key|sig|signature|x-amz-signature|x-goog-signature|x-amz-security-token)=)(?!\[REDACTED\])([^&\s'"#]+)/gi,
+        `$1${REDACTED}`,
+      )
+      .replace(
+        /((?:["']?)\b(?:access[_-]?token|refresh[_-]?token|id[_-]?token|api[_-]?key|api[_-]?secret|aws[_-]?(?:secret[_-]?)?access[_-]?key(?:[_-]?id)?|aws[_-]?session[_-]?token|_authToken|client[_-]?secret|client[_-]?token|signing[_-]?secret|private[_-]?key|auth[_-]?token|session[_-]?token|session[_-]?id|bearer[_-]?token|token|secret|password|passwd|credential)\b(?:["']?)\s*[:=]\s*)(?!\[REDACTED\])(?:(["'])[^"']*\2|[^\s,;'"}\]]+)/gi,
+        `$1${REDACTED}`,
+      )
+      // Compound env-var and structured names ending in _KEY/_TOKEN/_SECRET/_PASSWORD/_SIGNATURE
+      // (bounded segment counts mirror acp-bridge/logRedaction.ts to avoid backtracking).
+      .replace(
+        /((?:["']?)\b[A-Za-z][A-Za-z0-9]{0,40}(?:[_-][A-Za-z0-9]{1,40}){0,8}[_-](?:key|token|secret|password|passwd|signature)\b(?:["']?)\s*[:=]\s*)(?!\[REDACTED\])(?:(["'])[^"']*\2|[^\s,;'"}\]]+)/gi,
+        `$1${REDACTED}`,
+      )
+      .replace(
+        /\b(?:gh[pousr]_[A-Za-z0-9_]{20,}|github_pat_[A-Za-z0-9_]{20,}|glpat-[A-Za-z0-9_-]{20,}|npm_[A-Za-z0-9]{20,}|(?:AKIA|ASIA)[0-9A-Z]{16}|sk-(?:proj-|ant-)?[A-Za-z0-9_-]{16,}|xox[baprs]-[A-Za-z0-9-]{10,}|eyJ[A-Za-z0-9_-]{10,}\.eyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,})\b/g,
+        REDACTED,
+      )
+  );
 }
 
 function formatDurationMs(ms: number): string {
@@ -123,10 +151,16 @@ export function formatDaemonDiagnosticsSummary({
     lines.push(`Full report at: ${fullReport.generatedAt}`);
   }
 
+  // `report` is the full-report fallback when no summary payload ever arrived;
+  // labelling that status `summary=` would assert a reading never fetched.
+  const summaryLabel =
+    report.detail === 'summary'
+      ? `summary=${report.status}`
+      : 'summary unavailable';
   const rawStatusNote =
     report.status !== effectiveStatus ||
     (fullReport && fullReport.status !== effectiveStatus)
-      ? ` (summary=${report.status}${fullReport ? `, full=${fullReport.status}` : ''})`
+      ? ` (${summaryLabel}${fullReport ? `, full=${fullReport.status}` : ''})`
       : '';
   lines.push(
     `Status: ${effectiveStatus}${rawStatusNote}`,
@@ -234,13 +268,19 @@ export function formatDaemonDiagnosticsSummary({
     lines.push(
       `  State: ${state} | reason=${la.reason ?? 'none'} | loadRatio=${la.loadRatio.toFixed(2)} | eventLoopLagP99Ms=${Math.round(la.eventLoopLagP99Ms)} ms`,
     );
-    if (la.sampledAtMs > 0) {
-      lines.push(`  Sampled at: ${new Date(la.sampledAtMs).toISOString()}`);
-    }
+    // sampledAtMs === 0 is the "no tick yet" sentinel, not epoch-0: printing
+    // the zeros as measured readings would read as a healthy idle daemon.
+    lines.push(
+      la.sampledAtMs > 0
+        ? `  Sampled at: ${new Date(la.sampledAtMs).toISOString()}`
+        : '  Sampled at: not yet sampled',
+    );
     if (la.thresholds) {
       const th = la.thresholds;
+      // `cpu_load` fires on the corroboration lag gate, which is distinct from
+      // (and far below) the standalone event-loop-lag gate.
       lines.push(
-        `  Thresholds: loadEnter=${th.loadRatioEnter}, loadExit=${th.loadRatioExit}, lagEnter=${th.eventLoopLagEnterMs} ms, lagExit=${th.eventLoopLagExitMs} ms, sustain=${th.sustainSamples}x${Math.round(th.sampleIntervalMs / 1000)}s`,
+        `  Thresholds: loadEnter=${th.loadRatioEnter}, loadExit=${th.loadRatioExit}, loadCorroborationLagEnter=${th.loadCorroborationEnterMs} ms, loadCorroborationLagExit=${th.loadCorroborationExitMs} ms, lagEnter=${th.eventLoopLagEnterMs} ms, lagExit=${th.eventLoopLagExitMs} ms, sustain=${th.sustainSamples}x${Math.round(th.sampleIntervalMs / 1000)}s`,
       );
     }
   } else {
@@ -291,8 +331,16 @@ export function formatDaemonDiagnosticsSummary({
           mount.freeBytes !== null && mount.totalBytes !== null
             ? `${formatBytes(mount.freeBytes)} / ${formatBytes(mount.totalBytes)}`
             : 'n/a';
+        // A mount flagged `inodes` / `both` trips on inode exhaustion, so the
+        // byte figures alone do not explain the warning.
+        const inodeText =
+          mount.freeInodes !== null &&
+          mount.totalInodes !== null &&
+          mount.freeInodeRatio !== null
+            ? `, inodes=${mount.freeInodes}/${mount.totalInodes} (${(mount.freeInodeRatio * 100).toFixed(1)}%)`
+            : '';
         lines.push(
-          `  - ${redactDiagnosticText(mount.probePath)} [${mount.level}]: free=${freeText}${mount.reason ? ` (${mount.reason})` : ''}`,
+          `  - ${redactDiagnosticText(mount.probePath)} [${mount.level}]: free=${freeText}${inodeText}${mount.reason ? ` (${mount.reason})` : ''}`,
         );
       }
     }

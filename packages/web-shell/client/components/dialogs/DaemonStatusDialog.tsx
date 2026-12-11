@@ -920,6 +920,7 @@ function DaemonStatusDialogInner({
   overloadHint,
   overloadHintSource,
   onSummarySync,
+  onPollingActiveChange,
 }: {
   onChangeTarget: (daemonOrigin: string, token?: string) => boolean | void;
   onAddConnection?: (daemonOrigin: string, token?: string) => boolean | void;
@@ -929,6 +930,7 @@ function DaemonStatusDialogInner({
   overloadHint?: string;
   overloadHintSource?: 'poll' | 'refusal';
   onSummarySync?: (update: DaemonHealthSyncUpdate) => void;
+  onPollingActiveChange?: (active: boolean) => void;
 }) {
   const { t, language, isRtl } = useI18n();
   const workspace = useWorkspace();
@@ -1069,6 +1071,22 @@ function DaemonStatusDialogInner({
       error: summary.error,
     });
   }, [connectionsOnly, summary.report, summary.error]);
+
+  // Report whether this dialog's own 5 s summary poller is actively running.
+  // Cleanup runs both on pause and when ErrorBoundary unmounts the inner tree,
+  // so App resumes its lightweight background poll instead of leaving zero
+  // pollers active while the status pane stays open.
+  const onPollingActiveChangeRef = useRef(onPollingActiveChange);
+  onPollingActiveChangeRef.current = onPollingActiveChange;
+  useEffect(() => {
+    if (connectionsOnly) return;
+    const active = !autoRefreshPaused;
+    onPollingActiveChangeRef.current?.(active);
+    if (!active) return;
+    return () => {
+      onPollingActiveChangeRef.current?.(false);
+    };
+  }, [connectionsOnly, autoRefreshPaused]);
 
   const refreshAll = useCallback(() => {
     void summaryReload();
@@ -1489,7 +1507,9 @@ function DaemonStatusDialogInner({
   })();
   // Preserve active overload/disk issues in the clipboard export (which omits
   // the interactive diagnostic cards) while still stripping genuinely stale
-  // recovered issues and deduplicating summary-rederived rows.
+  // recovered issues and deduplicating summary-rederived rows (including
+  // `system_overloaded` and `daemon_disk_*` when both rollup and fresher
+  // summary carry them).
   const exportIssues = (() => {
     const baseExportIssues = rollupReport.issues.filter((issue) => {
       if (hadStaleOverloadIssue && issue.code === 'system_overloaded') {
@@ -1503,9 +1523,18 @@ function DaemonStatusDialogInner({
     if (resolvedOverloadReport === rollupReport) {
       return baseExportIssues;
     }
+    const summaryIssueKeys = new Set(
+      resolvedOverloadReport.issues.map(
+        (issue) => `${issue.code}\0${issue.section ?? ''}`,
+      ),
+    );
     return [
       ...baseExportIssues.filter(
-        (issue) => !SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code),
+        (issue) =>
+          !SUMMARY_REDERIVED_ISSUE_CODES.has(issue.code) &&
+          issue.code !== 'system_overloaded' &&
+          !isDiskIssueCode(issue.code) &&
+          !summaryIssueKeys.has(`${issue.code}\0${issue.section ?? ''}`),
       ),
       ...resolvedOverloadReport.issues,
     ];
@@ -2081,6 +2110,7 @@ export function DaemonStatusDialog({
   overloadHint,
   overloadHintSource,
   onSummarySync,
+  onPollingActiveChange,
 }: {
   onChangeTarget?: (daemonOrigin: string, token?: string) => boolean | void;
   initialTab?: DaemonTab;
@@ -2088,6 +2118,7 @@ export function DaemonStatusDialog({
   overloadHint?: string;
   overloadHintSource?: 'poll' | 'refusal';
   onSummarySync?: (update: DaemonHealthSyncUpdate) => void;
+  onPollingActiveChange?: (active: boolean) => void;
 } = {}) {
   const { t } = useI18n();
   return (
@@ -2108,6 +2139,7 @@ export function DaemonStatusDialog({
         overloadHint={overloadHint}
         overloadHintSource={overloadHintSource}
         onSummarySync={onSummarySync}
+        onPollingActiveChange={onPollingActiveChange}
       />
     </ErrorBoundary>
   );

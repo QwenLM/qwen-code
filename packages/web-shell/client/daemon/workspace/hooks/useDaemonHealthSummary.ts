@@ -76,6 +76,11 @@ export function useDaemonHealthSummary(options: {
     if (!enabled) setSyncedError(undefined);
   }, [enabled]);
 
+  // Guard in-flight outer polls against clearing a dialog-synced error after
+  // suspension takes effect.
+  const suspendedRef = useRef(suspended);
+  suspendedRef.current = suspended;
+
   // Track the mount/autoLoad request too: the interval guard alone would
   // stack a second summary on top of a mount request the daemon holds for
   // the full 30 s client timeout.
@@ -85,7 +90,7 @@ export function useDaemonHealthSummary(options: {
     return actions!
       .loadDaemonStatus('summary', { includeMetrics: false })
       .then((next) => {
-        setSyncedError(undefined);
+        if (!suspendedRef.current) setSyncedError(undefined);
         return next;
       })
       .finally(() => {
