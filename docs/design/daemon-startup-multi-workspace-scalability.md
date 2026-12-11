@@ -308,43 +308,60 @@ construction + lazy heavy subcomponents + shared on-demand reaper** instead:
 ## Measured A/B Results
 
 Re-measured on Linux x86_64 against the current merge-base of `origin/main`
-(`639ca792b13`, after merging `#19893`, `#19875`, `#19885`, and the `v0.29.9`
-release) using compiled single-file bundles (`npm run build && npm run bundle`)
-in an isolated temporary `HOME` / `QWEN_HOME` with default `qwen serve` CLI
-startup, comparing 1 vs 23 persisted git workspaces (each with
-`.qwen/settings.json`, `.gitignore`, `worktree.maxRetained: 15`, and folder trust
-enabled). Timing rows report the median of 5 interleaved rounds (alternating
-base/after order after 1 discarded warmup per arm); deterministic syscall/log
-counters and post-boot 5s CPU deltas were collected over 5 seconds after
-readiness.
+(`c255f2fdefe`, after merging `#19895`, `#19921`, `#19932`, `#19939` and the
+rest of the current main line) using compiled bundles
+(`npm run build && npm run bundle`) in an isolated temporary `HOME` with
+default `qwen serve` CLI startup, comparing 1 vs 23 persisted git workspaces
+(each with `.qwen/settings.json`, `.gitignore`, `worktree.maxRetained: 15`,
+and folder trust enabled). Timing rows report the median of 5 interleaved
+rounds (alternating base/after order after 1 discarded warmup per arm).
 
-| Metric                                                | 1 Workspace (Base → After) | 23 Workspaces (Base → After) | 23-Workspace Delta                   |
-| ----------------------------------------------------- | -------------------------- | ---------------------------- | ------------------------------------ |
-| Global `user/settings.json` reads (startup + 5s)      | 18 → 14                    | 238 → 15                     | **-93.7%** (-223 reads; O(1) vs N=1) |
-| Workspace `.qwen/settings.json` reads (startup + 5s)  | 9 → 5                      | 141 → 71                     | **-49.6%** (-70 reads)               |
-| Total `settings.json` reads                           | 27 → 19                    | 379 → 86                     | **-77.3%** (-293 reads)              |
-| `.gitignore` reads (startup + 5s)                     | 2 → 0                      | 24 → 0                       | **-100%**                            |
-| Started session reapers / startup reaper log lines    | 1 → 0                      | 23 → 0                       | **-100%**                            |
-| Post-boot 5s worktree retention scope sweeps          | 1 → 0                      | 1 (all 23 repos) → 0         | **-100%** (30s backoff)              |
-| Post-boot 5s `git` subprocess spawns                  | 2 → 1                      | 24 → 1                       | **-95.8%** (-23 spawns)              |
-| Post-boot 5s daemon CPU time delta (`/proc/pid/stat`) | 60 ms → 70 ms              | 320 ms → 80 ms               | **-75.0%** (-240 ms)                 |
-| `processToListenMs` (5-round median)                  | 834 ms → 736 ms            | 793 ms → 996 ms              | +203 ms (within host variance)       |
-| `runQwenServeToListenMs` (5-round median)             | 218 ms → 183 ms            | 201 ms → 215 ms              | +14 ms (within host variance)        |
-| `listenToReadyMs` (5-round median)                    | 1851 ms → 1637 ms          | 2164 ms → 2127 ms            | -37 ms (within host variance)        |
-| Total start → ready (5-round median)                  | 2627 ms → 2615 ms          | 2965 ms → 3093 ms            | +128 ms (within host variance)       |
-| Process CPU at ready (5-round median)                 | 2220 ms → 2140 ms          | 2490 ms → 2420 ms            | -70 ms (within host variance)        |
+**Counter definition.** `qwen serve` re-execs itself with the same argv, so the
+daemon's work spans a process tree. An `--import` hook wraps
+`readFileSync` / `openSync` / `createReadStream` / `promises.readFile` /
+`promises.open` (and `syncBuiltinESMExports()` so the bundled ESM namespace
+bindings see the wrappers), counts every call whose basename is
+`settings.json` — split into global (under `HOME/.qwen`) and workspace — plus
+`.gitignore` reads and `git` spawns, and writes one file per pid; the rig sums
+them across the tree. CPU is the summed `utime+stime` of the same tree. Every
+deterministic counter below was **identical in all 5 rounds** for every arm.
 
-**Measurement caveats:** On a shared host with warm OS page cache and small
-local JSON files, cold Node/V8 startup wall-clock variance (~100–400 ms)
-dominates `processToListenMs` / `listenToReadyMs` across runs, so the timing
-rows are not a speed claim. The deterministic reductions — global
-`settings.json` reads scaling as `O(1)` (`238 → 15`, -93.7%), total settings
-reads (`379 → 86`, -77.3%), zero idle session reapers (`23 → 0`), zero
-`.gitignore` reads before first FS request (`24 → 0`), zero worktree retention
-sweeps / `git` storms during the first 30s (`24 → 1` spawns), and the `-75.0%`
-post-boot 5s CPU delta (`320 ms → 80 ms`) — hold across deployments and grow
-linearly with `N`. The deterministic counters are unchanged from the previous
-merge-base run, confirming the upstream merges did not alter this PR's savings.
+| Metric                                     | 1 Workspace (Base → After) | 23 Workspaces (Base → After) | 23-Workspace Delta                                      |
+| ------------------------------------------ | -------------------------- | ---------------------------- | ------------------------------------------------------- |
+| Global `user/settings.json` reads          | 37 → 33                    | 257 → 34                     | **-86.8%** (-223 reads; 33 at N=1 vs 34 at N=23 → O(1)) |
+| Workspace `.qwen/settings.json` reads      | 25 → 21                    | 267 → 109                    | **-59.2%** (-158 reads)                                 |
+| Total `settings.json` reads                | 62 → 54                    | 524 → 143                    | **-72.7%** (-381 reads)                                 |
+| `.gitignore` reads                         | 2 → 0                      | 24 → 0                       | **-100%**                                               |
+| Startup `session reaper started` log lines | 1 → 0                      | 23 → 0                       | **-100%**                                               |
+| Worktree retention scope sweeps (first 5s) | 1 → 0                      | 1 (all 23 repos) → 0         | **-100%** (30s backoff)                                 |
+| `git` subprocess spawns (first 5s)         | 2 → 1                      | 24 → 1                       | **-95.8%** (-23 spawns)                                 |
+| Post-ready 5s process-tree CPU             | 80 ms → 360 ms             | 80 ms → 90 ms                | +10 ms (no saving claimed)                              |
+| `processToListenMs` (5-round median)       | 425 ms → 684 ms            | 468 ms → 580 ms              | +112 ms (within host variance)                          |
+| `runQwenServeToListenMs` (5-round median)  | 63 ms → 127 ms             | 114 ms → 136 ms              | +22 ms (within host variance)                           |
+| `listenToReadyMs` (5-round median)         | 1374 ms → 1719 ms          | 1424 ms → 1789 ms            | +365 ms (within host variance)                          |
+| Total start → ready (5-round median)       | 1748 ms → 2425 ms          | 2131 ms → 2386 ms            | +255 ms (within host variance)                          |
+| Process-tree CPU at ready (5-round median) | 4930 ms → 5200 ms          | 5270 ms → 5640 ms            | +370 ms (within host variance)                          |
+
+**Measurement caveats.** On a shared host with warm OS page cache and small
+local JSON files, cold Node/V8 startup wall-clock variance dominates the timing
+rows (base `processToListenMs` alone ranged 362–1429 ms across rounds), so the
+timing rows are **not a speed claim** and this branch is not claimed to boot
+faster. The load-bearing result is the deterministic counters: global settings
+reads stop scaling with the workspace count (`257 → 34`, and 34 at N=23 is the
+same constant as 33 at N=1), total settings reads `524 → 143`, idle session
+reapers `23 → 0`, `.gitignore` reads before the first FS request `24 → 0`, and
+retention sweeps / `git` storms in the first 30s `24 → 1` spawns. These hold
+across deployments and grow linearly with `N`.
+
+**Withdrawn claim.** An earlier revision of this document reported a -75.0%
+post-boot 5s CPU reduction (`320 ms → 80 ms`). That number is **not reproduced**
+by the measurement above and has been withdrawn. With the tree-wide counter and
+a 3s stabilization window after readiness, post-ready CPU is at parity at N=23
+(`80 ms → 90 ms`) and _higher_ at N=1 (`80 ms → 360 ms`). This is the expected
+consequence of the design, not a regression to hide: background branch-worktree
+recovery and lazy provider activation move work to _after_ readiness instead of
+eliminating it, so a post-ready window can legitimately show more CPU than the
+baseline that did the same work before readiness.
 
 ### Real-Environment Bundle E2E Verification
 
@@ -353,17 +370,50 @@ temporary `HOME` / `QWEN_HOME` environments (zero mocks):
 
 1. **23-workspace boot + lazy secondary providers:** 23 persisted git
    workspaces booted with 0 session reaper startup logs and 0 early retention
-   sweeps; requesting `/workspaces/<id>/skills` and `/workspaces/<id>/providers`
-   on secondary workspace #15 activated its lazy providers and returned HTTP 200.
+   sweeps; all 23 registrations were active, and requesting
+   `/workspaces/<id>/runtime/skills` and `/workspaces/<id>/providers` on
+   secondary workspace #15 activated its lazy providers and returned HTTP 200.
 2. **Dynamic `POST /workspaces` per-registration backoff isolation:** Two
    startup workspaces (`maxRetained: 1`, 2 real git worktrees each) stayed
-   untouched during the 30s startup backoff; dynamically adding a third repo
-   via `POST /workspaces` immediately evicted only the third repo's oldest
-   worktree while both startup repos kept all worktrees intact.
+   untouched during the 30s startup backoff. Dynamically adding a third repo
+   via `POST /workspaces` (HTTP 201) ran a retention sweep immediately and
+   **only for that new registration** — the daemon logged
+   `retention candidates workspace=<dynamic>` and no sweep line for either
+   startup repo, whose worktrees all remained intact. The probe deliberately
+   does not assert the eviction count: the planted checkouts were preserved by
+   an upstream ownership gate (`session archive location is not unique`), so
+   the cap itself is witnessed by `worktree-retention-scheduler.test.ts`
+   instead of by this probe.
 3. **Background crash-recovery of branch-worktree journal:** A pre-planted
    stale crashed branch-worktree preparation journal and orphan git worktree in
    the primary repo were automatically cleaned up in the background after
    daemon readiness.
+
+### Mutation Verification
+
+Every load-bearing predicate was witnessed by deleting or neutralising it and
+re-running its own suite, restoring the file byte-exactly (sha256-checked)
+after each run. The current matrix is **14/14 killed**: snapshot reuse ignored,
+home `.env` fallback frozen, trust seed not recomputed, each of the three
+channel/boot snapshot spreads dropped, shared reaper ignored, idle participant
+not evicted on tick, retention backoff ignored, manual trigger keeping the
+backoff, restore barrier removed, branch-route generation re-check removed,
+eager `.gitignore` load, and eager daemon-status provider construction.
+
+Three of those mutants initially **survived**, and each was a real coverage gap
+rather than an equivalent mutant; all three were closed with new witnesses
+before the matrix was re-run:
+
+- The trust-check seed recomputation had no witness, because the existing trust
+  test used only literal values, so the captured and recomputed seeds were
+  identical. A post-capture home `.env` edit now makes them differ.
+- The boot read-count assertion was a _difference_ between the 1-workspace and
+  6-workspace arms. Dropping the snapshot at a single boot-time call site adds
+  one read to both arms and leaves the difference untouched, so the mutant slid
+  through. An absolute boot budget now pins it.
+- The shared reaper's tick-side eviction was masked by `notifyIdle`, which
+  already removes the participant on every path the tests exercised. A
+  participant that goes idle **without** any notify call now pins the tick.
 
 ## Acceptance Criteria
 

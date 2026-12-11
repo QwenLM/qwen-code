@@ -134,33 +134,47 @@
 
 ## A/B 实测性能数据
 
-在 Linux x86_64 环境下，于隔离临时 `HOME` / `QWEN_HOME` 中以默认 `qwen serve` CLI 参数启动，对比当前精确 merge-base `origin/main`（`639ca792b13`，已合入 `#19893`、`#19875`、`#19885` 与 `v0.29.9` 发布）与本分支的打包产物（`npm run build && npm run bundle`）重测，测试 1 个 vs 23 个持久化注册 git 工作区（均含 `.qwen/settings.json`、`.gitignore`、`worktree.maxRetained: 15` 且已信任）。耗时取 5 轮交替顺序（每臂先跑 1 轮丢弃预热）的中位数；读盘/子进程/日志计数与启动后前 5 秒 CPU 增量在就绪后保持 5 秒实测得到。
+在 Linux x86_64 环境下，于隔离临时 `HOME` 中以默认 `qwen serve` CLI 参数启动，对比当前精确 merge-base `origin/main`（`c255f2fdefe`，已合入 `#19895`、`#19921`、`#19932`、`#19939` 及当前 main 线其余提交）与本分支的打包产物（`npm run build && npm run bundle`）重测，测试 1 个 vs 23 个持久化注册 git 工作区（均含 `.qwen/settings.json`、`.gitignore`、`worktree.maxRetained: 15` 且已信任）。耗时取 5 轮交替顺序（每臂先跑 1 轮丢弃预热）的中位数。
 
-| 指标                                           | 1 工作区（基线 → 本分支） | 23 工作区（基线 → 本分支） | 23 工作区变化                               |
-| ---------------------------------------------- | ------------------------- | -------------------------- | ------------------------------------------- |
-| 全局 `user/settings.json` 读盘（启动 + 5s）    | 18 → 14                   | 238 → 15                   | **-93.7%**（-223 次；与 N=1 相比近似 O(1)） |
-| 工作区 `.qwen/settings.json` 读盘（启动 + 5s） | 9 → 5                     | 141 → 71                   | **-49.6%**（-70 次）                        |
-| `settings.json` 总读盘次数                     | 27 → 19                   | 379 → 86                   | **-77.3%**（-293 次）                       |
-| `.gitignore` 读盘（启动 + 5s）                 | 2 → 0                     | 24 → 0                     | **-100%**                                   |
-| 启动的 session reaper 数 / 启动日志行数        | 1 → 0                     | 23 → 0                     | **-100%**                                   |
-| 启动后 5s 内 worktree retention 全仓扫描次数   | 1 → 0                     | 1（扫全部 23 仓）→ 0       | **-100%**（30s 启动退避）                   |
-| 启动后 5s 内 `git` 子进程派生次数              | 2 → 1                     | 24 → 1                     | **-95.8%**（-23 次）                        |
-| 启动后 5s 进程 CPU 增量（`/proc/pid/stat`）    | 60 ms → 70 ms             | 320 ms → 80 ms             | **-75.0%**（-240 ms）                       |
-| `processToListenMs`（5 轮中位数）              | 834 ms → 736 ms           | 793 ms → 996 ms            | +203 ms（宿主机噪声范围内）                 |
-| `runQwenServeToListenMs`（5 轮中位数）         | 218 ms → 183 ms           | 201 ms → 215 ms            | +14 ms（宿主机噪声范围内）                  |
-| `listenToReadyMs`（5 轮中位数）                | 1851 ms → 1637 ms         | 2164 ms → 2127 ms          | -37 ms（宿主机噪声范围内）                  |
-| 进程启动 → 就绪总耗时（5 轮中位数）            | 2627 ms → 2615 ms         | 2965 ms → 3093 ms          | +128 ms（宿主机噪声范围内）                 |
-| 就绪时刻累计 CPU（5 轮中位数）                 | 2220 ms → 2140 ms         | 2490 ms → 2420 ms          | -70 ms（宿主机噪声范围内）                  |
+**计数口径。** `qwen serve` 会带同样 argv 重新 exec 自身，因此 daemon 的工作分布在一棵进程树上。 rig 用 `--import` 钩子包装 `readFileSync` / `openSync` / `createReadStream` / `promises.readFile` / `promises.open`（并调用 `syncBuiltinESMExports()`，否则打包产物的 ESM 命名空间绑定看不到包装），统计 basename 为 `settings.json` 的每次调用（按是否位于 `HOME/.qwen` 下区分全局与工作区），外加 `.gitignore` 读盘与 `git` 派生；每个 pid 各写一份，rig 按进程树求和。CPU 取同一进程树的 `utime+stime` 之和。下表所有确定性计数在 **5 轮中完全一致**。
 
-**口径说明：** 在共享宿主机暖页缓存且本地 JSON 文件较小的条件下，冷启动 Node/V8 的墙钟波动（~100–400 ms）主导单次 `processToListenMs` / `listenToReadyMs` 读数，故耗时行不作为提速声称。确定性收益——全局 `settings.json` 读盘降为 `O(1)`（`238 → 15`，-93.7%）、总设置读盘（`379 → 86`，-77.3%）、空载 session reaper 归零（`23 → 0`）、启动期 `.gitignore` 读盘归零（`24 → 0`）、前 30 秒 worktree retention / `git` 扫描风暴消除（`24 → 1` 次派生）以及启动后 5 秒 CPU 增量下降 **75.0%**（`320 ms → 80 ms`）——在所有部署中恒成立且随工作区数 `N` 线性放大。确定性计数与上一 merge-base 轮次完全一致，说明上游合并未改变本 PR 的收益。
+| 指标                                     | 1 工作区（基线 → 本分支） | 23 工作区（基线 → 本分支） | 23 工作区变化                                         |
+| ---------------------------------------- | ------------------------- | -------------------------- | ----------------------------------------------------- |
+| 全局 `user/settings.json` 读盘           | 37 → 33                   | 257 → 34                   | **-86.8%**（-223 次；N=1 为 33、N=23 为 34，即 O(1)） |
+| 工作区 `.qwen/settings.json` 读盘        | 25 → 21                   | 267 → 109                  | **-59.2%**（-158 次）                                 |
+| `settings.json` 总读盘次数               | 62 → 54                   | 524 → 143                  | **-72.7%**（-381 次）                                 |
+| `.gitignore` 读盘                        | 2 → 0                     | 24 → 0                     | **-100%**                                             |
+| 启动期 `session reaper started` 日志行数 | 1 → 0                     | 23 → 0                     | **-100%**                                             |
+| 启动后 5s 内 worktree retention 全仓扫描 | 1 → 0                     | 1（扫全部 23 仓）→ 0       | **-100%**（30s 启动退避）                             |
+| 启动后 5s 内 `git` 子进程派生            | 2 → 1                     | 24 → 1                     | **-95.8%**（-23 次）                                  |
+| 就绪后 5s 进程树 CPU 增量                | 80 ms → 360 ms            | 80 ms → 90 ms              | +10 ms（不作为收益声称）                              |
+| `processToListenMs`（5 轮中位数）        | 425 ms → 684 ms           | 468 ms → 580 ms            | +112 ms（宿主机噪声范围内）                           |
+| `runQwenServeToListenMs`（5 轮中位数）   | 63 ms → 127 ms            | 114 ms → 136 ms            | +22 ms（宿主机噪声范围内）                            |
+| `listenToReadyMs`（5 轮中位数）          | 1374 ms → 1719 ms         | 1424 ms → 1789 ms          | +365 ms（宿主机噪声范围内）                           |
+| 进程启动 → 就绪总耗时（5 轮中位数）      | 1748 ms → 2425 ms         | 2131 ms → 2386 ms          | +255 ms（宿主机噪声范围内）                           |
+| 就绪时刻进程树累计 CPU（5 轮中位数）     | 4930 ms → 5200 ms         | 5270 ms → 5640 ms          | +370 ms（宿主机噪声范围内）                           |
+
+**口径说明：** 在共享宿主机暖页缓存且本地 JSON 文件较小的条件下，冷启动 Node/V8 的墙钟波动主导耗时行（仅基线 `processToListenMs` 在各轮间就在 362–1429 ms 之间摆动），故耗时行**不作为提速声称**，本分支也不声称启动更快。承重结论是确定性计数：全局设置读盘不再随工作区数增长（`257 → 34`，且 N=23 的 34 与 N=1 的 33 是同一常量级）、总设置读盘 `524 → 143`、空载 session reaper `23 → 0`、首个 FS 请求前 `.gitignore` 读盘 `24 → 0`、前 30 秒 retention / `git` 扫描风暴 `24 → 1` 次派生。这些结论在所有部署中恒成立且随 `N` 线性放大。
+
+**撤回的声称。** 本文档早前版本写有启动后 5 秒 CPU 下降 75.0%（`320 ms → 80 ms`）。该数字在上述口径下**未能复现**，现予撤回。改用进程树计数并在就绪后加 3 秒稳定窗口后，N=23 的就绪后 CPU 为持平（`80 ms → 90 ms`），N=1 反而更高（`80 ms → 360 ms`）。这是设计的预期结果而非需要掩盖的回归：后台 branch-worktree 恢复与懒 provider 激活是把工作挪到就绪**之后**，而不是消除工作，因此就绪后窗口比「同样工作发生在就绪之前」的基线更忙是合理的。
 
 ### 真实打包产物端到端环境验证（零 mock）
 
 在隔离临时 `HOME` / `QWEN_HOME` 中直接驱动编译打包后的 `dist/cli.js` 验证以下 3 项真实端到端场景：
 
-1. **23 工作区启动 + 副工作区懒 providers 激活：** 23 个持久化 git 工作区启动后 0 条 session reaper 日志、0 次提前 retention 扫描；向 15 号副工作区请求 `/workspaces/<id>/skills` 与 `/workspaces/<id>/providers` 正常触发懒初始化并返回 HTTP 200。
-2. **动态 `POST /workspaces` 的 per-registration 退避隔离：** 2 个启动工作区（各配 `maxRetained: 1` 且各有 2 个真实 git worktree）在 30s 启动退避期内保持不动；通过 `POST /workspaces` 动态注册第 3 个仓库后，仅第 3 个仓库最旧的 worktree 被立即淘汰，前 2 个启动工作区的全部 worktree 均完好保留。
+1. **23 工作区启动 + 副工作区懒 providers 激活：** 23 个持久化 git 工作区启动后 0 条 session reaper 日志、0 次提前 retention 扫描，23 个注册全部 active；向 15 号副工作区请求 `/workspaces/<id>/runtime/skills` 与 `/workspaces/<id>/providers` 正常触发懒初始化并返回 HTTP 200。
+2. **动态 `POST /workspaces` 的 per-registration 退避隔离：** 2 个启动工作区（各配 `maxRetained: 1` 且各有 2 个真实 git worktree）在 30s 启动退避期内保持不动。通过 `POST /workspaces` 动态注册第 3 个仓库（HTTP 201）后，retention 扫描立即触发且**只针对该新注册**——daemon 打出 `retention candidates workspace=<dynamic>`，两个启动仓库均无扫描日志行，其 worktree 全部完好。本探针刻意不断言淘汰数量：预埋的 checkout 被上游归属门禁（`session archive location is not unique`）保留，因此上限本身由 `worktree-retention-scheduler.test.ts` 见证，而非本探针。
 3. **后台分支 worktree 崩溃恢复：** 在主工作区预埋真实陈旧未完成 branch-worktree journal 及孤立 git worktree，Daemon 就绪后后台恢复任务自动清理了 journal 与孤立 worktree。
+
+### 变异验证
+
+每条承重谓词都通过「删除或中和它并重跑其所属套件」来见证，每次运行后按 sha256 校验逐字节还原源文件。当前矩阵为 **14/14 击杀**：忽略快照复用、冻结 home `.env` 兜底、不重算 trust seed、分别丢弃三处 channel/boot 快照展开、忽略共享 reaper、tick 不淘汰空载 participant、忽略 retention 退避、手动触发仍保留退避、移除 restore 屏障、移除分支路由的 generation 复检、急切加载 `.gitignore`、急切构造 daemon-status provider。
+
+其中 3 条变异最初**存活**，且每条都是真实覆盖缺口而非等价变异；三条都先补上见证再重跑矩阵：
+
+- trust-check seed 的重算此前没有见证——既有 trust 用例只用字面量，捕获值与重算值恒等。现在用「捕获之后再改 home `.env`」让两者分叉。
+- 启动读盘断言取的是 1 工作区与 6 工作区两臂的**差值**。在单个 boot 期调用点丢弃快照会给两臂各加一次读盘、差值不变，变异因此溜过。现改用绝对启动预算钉住。
+- 共享 reaper 的 tick 侧淘汰被 `notifyIdle` 掩盖——用例走过的每条路径都已由它移除 participant。现在用「不调用任何 notify 就转为空载」的 participant 钉住 tick 本身。
 
 ## 验收标准
 
