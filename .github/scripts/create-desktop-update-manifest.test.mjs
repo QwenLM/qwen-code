@@ -27,6 +27,8 @@ const APP_IMAGE = `Qwen-Code-Desktop_${VERSION}_amd64.AppImage`;
 const APP_IMAGE_ARM = `Qwen-Code-Desktop_${VERSION}_aarch64.AppImage`;
 const DEB = `Qwen-Code-Desktop_${VERSION}_amd64.deb`;
 const DEB_ARM = `Qwen-Code-Desktop_${VERSION}_arm64.deb`;
+const RPM_FEDORA44 = `Qwen-Code-Desktop-${VERSION}-1.x86_64-linux-x64-rpm-fedora44.rpm`;
+const RPM_RHEL10 = `Qwen-Code-Desktop-${VERSION}-1.x86_64-linux-x64-rpm-rhel10.rpm`;
 
 const FULL_RELEASE = [
   'Qwen-Code-Desktop-aarch64-apple-darwin.app.tar.gz',
@@ -36,12 +38,19 @@ const FULL_RELEASE = [
   APP_IMAGE_ARM,
   DEB,
   DEB_ARM,
+  RPM_FEDORA44,
+  RPM_RHEL10,
 ];
 
-// Both arm64 Linux legs first shipped in desktop-v0.24.7 (#12806); this is the
-// asset set a re-mirror of an older release has to reproduce a feed from.
+// Both arm64 Linux legs first shipped in desktop-v0.24.7 (#12806) and the RPM
+// legs shipped later; this is the asset set a re-mirror of an older release
+// has to reproduce a feed from.
 const PRE_ARM64_RELEASE = FULL_RELEASE.filter(
-  (asset) => asset !== APP_IMAGE_ARM && asset !== DEB_ARM,
+  (asset) =>
+    asset !== APP_IMAGE_ARM &&
+    asset !== DEB_ARM &&
+    asset !== RPM_FEDORA44 &&
+    asset !== RPM_RHEL10,
 );
 
 function signed(artifacts) {
@@ -106,8 +115,35 @@ describe('desktop updater manifest platforms', () => {
       'linux-aarch64-deb',
       'linux-x86_64',
       'linux-x86_64-deb',
+      'linux-x86_64-rpm-fedora44',
+      'linux-x86_64-rpm-rhel10',
       'windows-x86_64',
     ]);
+  });
+
+  // #19585: RPM installs link against a root-specific glibc/WebKitGTK, so each
+  // RPM root has its own updater target instead of sharing `linux-x86_64-rpm`
+  // or falling back to the AppImage.
+  it('points each rpm target at its root-specific rpm package', () => {
+    const { manifest } = runManifest(signed(FULL_RELEASE));
+
+    assert.equal(
+      manifest.platforms['linux-x86_64-rpm-fedora44'].url,
+      `${DOWNLOAD_BASE}/${RPM_FEDORA44}`,
+    );
+    assert.equal(
+      manifest.platforms['linux-x86_64-rpm-fedora44'].signature,
+      `sig:${RPM_FEDORA44}`,
+    );
+    assert.equal(
+      manifest.platforms['linux-x86_64-rpm-rhel10'].url,
+      `${DOWNLOAD_BASE}/${RPM_RHEL10}`,
+    );
+    assert.equal(
+      manifest.platforms['linux-x86_64-rpm-rhel10'].signature,
+      `sig:${RPM_RHEL10}`,
+    );
+    assert.equal(manifest.platforms['linux-x86_64-rpm'], undefined);
   });
 
   // #19551: a .deb install looks up `linux-x86_64-deb` and only then falls back
@@ -170,17 +206,49 @@ describe('desktop updater manifest platforms', () => {
     );
   });
 
-  it('lets a re-mirror of a pre-arm64 release publish without the arm64 legs', () => {
+  it('refuses to publish an rpm target whose updater signature is missing', () => {
+    const { code, stderr } = runManifest(
+      signed(FULL_RELEASE).filter((file) => file !== `${RPM_FEDORA44}.sig`),
+    );
+
+    assert.notEqual(code, 0);
+    assert.match(
+      stderr,
+      new RegExp(`Missing updater signature for ${RPM_FEDORA44}`),
+    );
+  });
+
+  it('fails a build whose rpm leg did not upload', () => {
+    const { code, stderr } = runManifest(
+      signed(FULL_RELEASE).filter(
+        (file) => file !== RPM_RHEL10 && file !== `${RPM_RHEL10}.sig`,
+      ),
+    );
+
+    assert.notEqual(code, 0);
+    assert.match(
+      stderr,
+      /Expected one updater artifact for linux-x86_64-rpm-rhel10, found 0/,
+    );
+  });
+
+  it('lets a re-mirror of a pre-arm64 release publish without the arm64 and rpm legs', () => {
     const { code, stdout, manifest } = runManifest(signed(PRE_ARM64_RELEASE), [
       '--allow-missing-platform',
       'linux-aarch64',
       '--allow-missing-platform',
       'linux-aarch64-deb',
+      '--allow-missing-platform',
+      'linux-x86_64-rpm-fedora44',
+      '--allow-missing-platform',
+      'linux-x86_64-rpm-rhel10',
     ]);
 
     assert.equal(code, 0);
     assert.equal(manifest.platforms['linux-aarch64'], undefined);
     assert.equal(manifest.platforms['linux-aarch64-deb'], undefined);
+    assert.equal(manifest.platforms['linux-x86_64-rpm-fedora44'], undefined);
+    assert.equal(manifest.platforms['linux-x86_64-rpm-rhel10'], undefined);
     assert.equal(
       manifest.platforms['linux-x86_64-deb'].url,
       `${DOWNLOAD_BASE}/${DEB}`,
@@ -190,5 +258,80 @@ describe('desktop updater manifest platforms', () => {
       stdout,
       /::warning::no updater artifact for linux-aarch64-deb;/,
     );
+    assert.match(
+      stdout,
+      /::warning::no updater artifact for linux-x86_64-rpm-fedora44;/,
+    );
+    assert.match(
+      stdout,
+      /::warning::no updater artifact for linux-x86_64-rpm-rhel10;/,
+    );
+  });
+
+  it('lets a re-mirror of a pre-signature rpm release publish without the unsigned rpm legs', () => {
+    const unsignedRpmRelease = signed(FULL_RELEASE).filter(
+      (file) => file !== `${RPM_FEDORA44}.sig` && file !== `${RPM_RHEL10}.sig`,
+    );
+    const { code, stdout, manifest } = runManifest(unsignedRpmRelease, [
+      '--allow-missing-platform',
+      'linux-x86_64-rpm-fedora44',
+      '--allow-missing-platform',
+      'linux-x86_64-rpm-rhel10',
+    ]);
+
+    assert.equal(code, 0);
+    assert.equal(manifest.platforms['linux-x86_64-rpm-fedora44'], undefined);
+    assert.equal(manifest.platforms['linux-x86_64-rpm-rhel10'], undefined);
+    assert.equal(
+      manifest.platforms['linux-x86_64-deb'].url,
+      `${DOWNLOAD_BASE}/${DEB}`,
+    );
+    assert.match(
+      stdout,
+      /::warning::no updater signature for linux-x86_64-rpm-fedora44;/,
+    );
+    assert.match(
+      stdout,
+      /::warning::no updater signature for linux-x86_64-rpm-rhel10;/,
+    );
+  });
+
+  // The rpm signature tolerance must not leak onto the arm64 legs, which the
+  // OSS re-mirror names in the same --allow-missing-platform set: an arm64
+  // installer without its .sig is a broken release, not an older one.
+  it('refuses a re-mirror whose arm64 artifact uploaded without its signature', () => {
+    const { code, stderr } = runManifest(
+      signed(FULL_RELEASE).filter((file) => file !== `${APP_IMAGE_ARM}.sig`),
+      [
+        '--allow-missing-platform',
+        'linux-aarch64',
+        '--allow-missing-platform',
+        'linux-aarch64-deb',
+        '--allow-missing-platform',
+        'linux-x86_64-rpm-fedora44',
+        '--allow-missing-platform',
+        'linux-x86_64-rpm-rhel10',
+      ],
+    );
+
+    assert.notEqual(code, 0);
+    assert.match(
+      stderr,
+      new RegExp(`Missing updater signature for ${APP_IMAGE_ARM}`),
+    );
+  });
+
+  it('emits no warning when a tolerated unsigned rpm leg fails alongside a non-tolerated leg', () => {
+    const files = signed(FULL_RELEASE).filter(
+      (file) => file !== `${RPM_FEDORA44}.sig` && file !== `${DEB}.sig`,
+    );
+    const { code, stdout, stderr } = runManifest(files, [
+      '--allow-missing-platform',
+      'linux-x86_64-rpm-fedora44',
+    ]);
+
+    assert.notEqual(code, 0);
+    assert.match(stderr, new RegExp(`Missing updater signature for ${DEB}`));
+    assert.doesNotMatch(stdout, /::warning::/);
   });
 });
