@@ -48,8 +48,11 @@ import {
   parseManagedSessionEvent,
   parseManagedSessionHeader,
   parseManagedSessionRecordJson,
+  type ManagedSessionCommitMarker,
   type ManagedSessionDurableRef,
   type ManagedSessionEvent,
+  type ManagedSessionEventInterner,
+  type ManagedSessionHeader,
   type ManagedSessionKey,
 } from './managed-session-records.js';
 import type { ManagedSessionJsonValue } from './managed-session-inbox.js';
@@ -67,6 +70,7 @@ import {
   parseHostedRecoveryResource,
 } from './hosted-recovery-records.js';
 import { MANAGED_EXTENSION_RECORD_BODIES } from './managed-extension-projection.js';
+import { managedSessionStoreFetch } from './managed-session-store-fetch.js';
 import {
   MANAGED_MODEL_STATISTICS_RESOURCE_KINDS,
   parseManagedStatisticsEnvelope,
@@ -94,6 +98,7 @@ import {
 import {
   ManagedSessionCommitRejectedError,
   ManagedSessionIdempotencyConflictError,
+  decodeManagedSessionJournalLine,
   scanManagedSessionJournal,
   scanManagedSessionJournalLines,
   type ManagedSessionActivationLease,
@@ -1757,7 +1762,7 @@ class ManagedSessionStoreHttpClient {
       );
     }
     this.baseUrl = parsed.toString().replace(/\/$/, '');
-    this.fetchFn = options.fetchFn ?? globalThis.fetch;
+    this.fetchFn = options.fetchFn ?? managedSessionStoreFetch;
   }
 
   async acquireWriter(): Promise<void> {
@@ -1816,6 +1821,7 @@ class ManagedSessionStoreHttpClient {
     let committedSequence = 0;
     let lastCommitDigest: string | null = null;
     let latestCheckpointResourceId: string | null = null;
+    const intern = createManagedSessionEventInterner(this.sessionKey);
     const append = (value: unknown): TransactionDescriptor => {
       const transaction = parseStoredTransaction(value);
       if (
@@ -1834,9 +1840,9 @@ class ManagedSessionStoreHttpClient {
       ) {
         throw corrupt('transaction bytes do not match their metadata.');
       }
-      const decoded = decodeLines(bytes);
-      const descriptor = describeTransaction(
-        decoded.map((line) => line.record),
+      const decoded = decodeLines(bytes, intern);
+      const descriptor = describeDecodedTransaction(
+        decoded,
         bytes,
         activationEpoch,
         this.sessionKey,
@@ -4114,24 +4120,90 @@ class ManagedSessionStoreHttpClient {
   }
 }
 
+/** How the transaction check reads its records' envelopes and bodies. */
+interface TransactionRecords<T> {
+  envelope(record: T, label: string): Record<string, unknown>;
+  header(record: T, envelope: Record<string, unknown>): ManagedSessionHeader;
+  event(record: T, envelope: Record<string, unknown>): ManagedSessionEvent;
+  marker(
+    record: T,
+    envelope: Record<string, unknown>,
+  ): ManagedSessionCommitMarker;
+  commitDigest(record: T, marker: ManagedSessionCommitMarker): string;
+}
+
+// Caller objects, which may not be plain JSON: each is copied through JSON
+// and its body parsed here.
+const RAW_TRANSACTION_RECORDS: TransactionRecords<unknown> = {
+  envelope,
+  header: (_, record) => parseManagedSessionHeader(record['managedSession']),
+  event: (_, record) => parseManagedSessionEvent(record['managedSession']),
+  marker: (_, record) =>
+    parseManagedSessionCommitMarker(record['managedSession']),
+  commitDigest: (_, marker) =>
+    managedToolDigest(marker, MANAGED_SESSION_LIMITS.maxCommitMarkerBytes),
+};
+
+// Lines the journal reader decoded once: their bodies are already parsed.
+const DECODED_TRANSACTION_RECORDS: TransactionRecords<ManagedSessionJournalLine> =
+  {
+    envelope: (line, label) => asRecord(line.record, label),
+    header: (line) => line.header!,
+    event: (line) => line.event!,
+    marker: (line) => line.marker!,
+    commitDigest: (line) => line.commitDigest!,
+  };
+
 export function describeTransaction(
   records: readonly unknown[],
   bytes: Buffer,
   currentActivationEpoch: number,
   expectedSessionKey: ManagedSessionKey,
 ): TransactionDescriptor {
+  return describeRecords(
+    records,
+    RAW_TRANSACTION_RECORDS,
+    bytes,
+    currentActivationEpoch,
+    expectedSessionKey,
+  );
+}
+
+/** `describeTransaction` over lines the journal reader decoded. */
+export function describeDecodedTransaction(
+  lines: readonly ManagedSessionJournalLine[],
+  bytes: Buffer,
+  currentActivationEpoch: number,
+  expectedSessionKey: ManagedSessionKey,
+): TransactionDescriptor {
+  return describeRecords(
+    lines,
+    DECODED_TRANSACTION_RECORDS,
+    bytes,
+    currentActivationEpoch,
+    expectedSessionKey,
+  );
+}
+
+function describeRecords<T>(
+  records: readonly T[],
+  read: TransactionRecords<T>,
+  bytes: Buffer,
+  currentActivationEpoch: number,
+  expectedSessionKey: ManagedSessionKey,
+): TransactionDescriptor {
   const possibleHeader =
     records.length === 2
-      ? envelope(records[1], 'possible genesis header record')
+      ? read.envelope(records[1], 'possible genesis header record')
       : undefined;
   if (possibleHeader?.['subtype'] === MANAGED_SESSION_HEADER_SUBTYPE) {
-    const first = envelope(records[0], 'genesis engine record');
+    const first = read.envelope(records[0], 'genesis engine record');
     if (first['subtype'] !== 'session_execution_engine') {
       throw new ManagedSessionRecordError(
         'the genesis transaction must contain the engine and Managed header.',
       );
     }
-    const header = parseManagedSessionHeader(possibleHeader['managedSession']);
+    const header = read.header(records[1], possibleHeader);
     if (
       !managedSessionKeysEqual(header.sessionKey, expectedSessionKey) ||
       first['sessionId'] !== expectedSessionKey.sessionId ||
@@ -4170,13 +4242,13 @@ export function describeTransaction(
     );
   }
   const eventRecords = records.slice(0, -1).map((record, index) => {
-    const parsed = envelope(record, `event record ${index + 1}`);
+    const parsed = read.envelope(record, `event record ${index + 1}`);
     if (parsed['subtype'] !== MANAGED_SESSION_EVENT_SUBTYPE) {
       throw new ManagedSessionRecordError(
         'a Managed Session transaction contains a non-event record.',
       );
     }
-    const event = parseManagedSessionEvent(parsed['managedSession']);
+    const event = read.event(record, parsed);
     if (
       !managedSessionKeysEqual(event.sessionKey, expectedSessionKey) ||
       parsed['sessionId'] !== expectedSessionKey.sessionId
@@ -4187,7 +4259,8 @@ export function describeTransaction(
     }
     return event;
   });
-  const markerRecord = envelope(records[records.length - 1], 'commit record');
+  const last = records[records.length - 1];
+  const markerRecord = read.envelope(last, 'commit record');
   if (markerRecord['subtype'] !== MANAGED_SESSION_COMMIT_SUBTYPE) {
     throw new ManagedSessionRecordError(
       'a Managed Session transaction must end with a commit marker.',
@@ -4198,9 +4271,7 @@ export function describeTransaction(
       'the commit marker belongs to a different session.',
     );
   }
-  const marker = parseManagedSessionCommitMarker(
-    markerRecord['managedSession'],
-  );
+  const marker = read.marker(last, markerRecord);
   let activationEpoch = currentActivationEpoch;
   let latestCheckpointResourceId: string | null = null;
   for (const event of eventRecords) {
@@ -4227,10 +4298,7 @@ export function describeTransaction(
     eventCount: marker.eventCount,
     eventsDigest: marker.eventsDigest,
     previousCommitDigest: marker.previousCommitDigest,
-    commitDigest: managedToolDigest(
-      marker,
-      MANAGED_SESSION_LIMITS.maxCommitMarkerBytes,
-    ),
+    commitDigest: read.commitDigest(last, marker),
     activationEpoch,
     latestCheckpointResourceId,
     refs: dedupeRefs(
@@ -4302,22 +4370,24 @@ function encodeRecords(records: readonly unknown[]): Buffer {
 }
 
 function decodeRecords(bytes: Buffer): unknown[] {
-  return decodeLines(bytes).map((line) => line.record);
+  return transactionLines(bytes).map((line) =>
+    parseManagedSessionRecordJson(line, MANAGED_SESSION_LIMITS.maxEventBytes),
+  );
 }
 
-function decodeLines(bytes: Buffer): ManagedSessionJournalLine[] {
+function decodeLines(
+  bytes: Buffer,
+  intern: ManagedSessionEventInterner,
+): ManagedSessionJournalLine[] {
+  return transactionLines(bytes).map((line) =>
+    decodeManagedSessionJournalLine(line, intern),
+  );
+}
+
+function transactionLines(bytes: Buffer): string[] {
   const text = bytes.toString('utf8');
   if (!text.endsWith('\n')) throw corrupt('transaction is not complete JSONL.');
-  return text
-    .slice(0, -1)
-    .split('\n')
-    .map((line) => ({
-      record: parseManagedSessionRecordJson(
-        line,
-        MANAGED_SESSION_LIMITS.maxEventBytes,
-      ),
-      byteLength: Buffer.byteLength(line, 'utf8'),
-    }));
+  return text.slice(0, -1).split('\n');
 }
 
 function envelope(value: unknown, label: string): Record<string, unknown> {

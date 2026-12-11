@@ -29,18 +29,18 @@
 
 每个工作区在 `Storage(workspaceCwd).getProjectTempDir()` 下按类型最多保存 `100` 条去重历史，该调用在 `runWithWorkspaceRuntimeStorage(runtime, ...)` 中求值。这样项目哈希对应的是所选 runtime 的 `sessionRuntimeBaseDir`：legacy-primary 路由在每次请求时重新解析当前 primary runtime，不在运行时替换后沿用旧引用；限定工作区的路由绑定明确解析且可信的 runtime。没有该上下文的裸 `new Storage(workspaceCwd)` 不得把数据写到进程默认临时根目录。
 
-- `kind = 'prompt'`：`<project-temp>/input_history.json`，JSON `string[]`，按**从旧到新**排列（与 Web Shell `useInputHistory` 一致）。
+- `kind = 'prompt'`：`<project-temp>/input_history.json`，已升级为 v2 JSON（`{ "version": 2, "items": InputHistoryItem[] }`），按**从旧到新**排列并向下兼容读取旧版 v1 `string[]`；v2 Prompt 磁盘格式、置顶/Frecency 淘汰规则（`100` 条常规 + 最多 `30` 条置顶 + 最近 `30` 条保护）与 `PATCH`/`DELETE` 路由以 [Web Shell 输入框高频消息排序与置顶](./web-shell-input-history-frecency.zh-CN.md) 为准。
 - `kind = 'shell'`：复用 `Storage(workspaceCwd).getHistoryFilePath()`（`<project-temp>/shell_history`），磁盘上保持**从旧到新**（TUI 加载后按上键需要再反转）。共享的读取/追加辅助函数保留 JSON 与旧式行式格式，并在跨进程锁内合并 TUI 与 daemon 写入；HTTP 接口统一返回从旧到新的 `entries`。
 
 持久化约束：
 
 - 对输入做 `trim`，忽略空字符串及超过 `32_768` 字符的超大条目。
-- 去重时将已有相同条目移至最新位置，并截断至最近 `100` 条。
+- 去重时将已有相同条目移至最新位置；Shell 历史截断至最近 `100` 条，Prompt 历史遵循 [web-shell-input-history-frecency.zh-CN.md](./web-shell-input-history-frecency.zh-CN.md) 中的置顶 + Frecency 淘汰策略。
 - Prompt 按文件路径使用进程内异步队列串行追加，错误会传播且无游离 rejection。TUI 另以按文件的 Promise FIFO 保证快速连续提交在异步加锁前的先后顺序；一次追加异常会记录日志，不阻断后续命令，其他文件路径不受该队列阻塞。TUI 与 daemon 的 Shell 追加共享 `proper-lockfile` 跨进程锁，支持异步等待和陈旧锁回收；争用时让出事件循环，不阻塞线程。两者均在锁内重读后再写入。
 - 锁失效通过 append 的 Promise rejection 告知调用方，而不是在异步回调中抛出未捕获异常。若在原子写入前已经观察到失效，则不再写入，并处理失效锁释放时的预期错误；其他释放异常仍正常传播。模块级 pending-write 集合使 hook 卸载后仍可排空写入。当前 drain 正在等待时，后续加入的写入也纳入这一轮，而不是只等待启动时的快照；集合清空后结束本轮等待；超出时限时仍遵循原有有界退出语义，不无限等待。既有每个清理函数 2 秒、整体 5 秒的上限保持不变，超过上限时不无限等待。
 - 通过同目录临时文件 + `rename` 原子替换，执行 `fsync`；平台支持 POSIX 模式位时使用 `0o600`。Shell 历史的最后一次锁失效检查与原子替换在同一个同步回合里完成；锁获取、重试和读取仍是异步的，检查与最终替换之间不让出事件循环。
 - 仅在文件不存在（`ENOENT`）时返回 `[]`。保留旧式行式 Shell 历史；对损坏的 Prompt 历史拒绝覆盖。TUI 与 daemon 的磁盘 Shell 历史均按从旧到新排列，TUI 仅在内存中为导航反转。
-- 基于规范化结果计算轻量 `revision`（短 SHA-256 摘要），支持 `ETag` / `If-None-Match`（`304 Not Modified`）。携带 `If-None-Match` 的条件读取会在读盘前等待同路径已入队的写入结算（若写入失败则静默回退读取磁盘快照，不传播为 `500`）；无条件读取保持即时返回。
+- 基于规范化结果（`prompt` 基于完整 `items`，`shell` 基于 `entries`）计算轻量 `revision`（短 SHA-256 摘要），支持 `ETag` / `If-None-Match`（`304 Not Modified`）。携带 `If-None-Match` 的条件读取会在读盘前等待同路径已入队的写入结算（若写入失败则静默回退读取磁盘快照，不传播为 `500`）；无条件读取保持即时返回。
 
 ### 2. 服务端自动记录
 

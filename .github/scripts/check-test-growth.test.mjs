@@ -49,9 +49,10 @@ test('classifies test, production and other files', () => {
   }
 });
 
-test('counts only core, cli, serve and web-shell', () => {
+test('counts only core, cli, serve, settings and web-shell', () => {
   assert.equal(packageOf('packages/core/src/a.ts'), 'core');
   assert.equal(packageOf('packages/serve/src/a.ts'), 'serve');
+  assert.equal(packageOf('packages/settings/src/a.ts'), 'settings');
   assert.equal(packageOf('packages/web-shell/client/src/a.ts'), 'web-shell');
   assert.equal(packageOf('packages/sdk-typescript/src/a.ts'), null);
   assert.equal(packageOf('scripts/build.js'), null);
@@ -83,6 +84,10 @@ test('tallies numstat per package, skipping binary and other files', () => {
         test: { added: 0, deleted: 0 },
         production: { added: 0, deleted: 0 },
       },
+      settings: {
+        test: { added: 0, deleted: 0 },
+        production: { added: 0, deleted: 0 },
+      },
       'web-shell': {
         test: { added: 0, deleted: 0 },
         production: { added: 0, deleted: 0 },
@@ -109,7 +114,7 @@ test('flags at the threshold of net test lines, not below', () => {
   const at = withNet(FLAG_THRESHOLD);
   assert.equal(
     renderAnnotation(at),
-    '::warning title=Test growth::This PR adds 2,000 net test lines in core, cli, serve and web-shell (flag at 2,000). Consider shared fixtures or parameterized tables; see the job summary.',
+    '::warning title=Test growth::This PR adds 2,000 net test lines in core, cli, serve, settings and web-shell (flag at 2,000). Consider shared fixtures or parameterized tables; see the job summary.',
   );
   assert.match(renderSummary(at), /\| core \| \+2,100 \/ −100 \(net \+2,000\)/);
   assert.match(
@@ -149,7 +154,7 @@ test('measures from the merge base, fetching it only when missing', async () => 
   };
   const PARTIAL =
     '-c extensions.partialClone=origin -c remote.origin.promisor=true';
-  const DIFF = `diff --numstat --no-renames ${mergeBase} ${head} -- packages/core packages/cli packages/serve packages/web-shell`;
+  const DIFF = `diff --numstat --no-renames ${mergeBase} ${head} -- packages/core packages/cli packages/serve packages/settings packages/web-shell`;
 
   assert.deepEqual(await run({ present: true }), [
     `cat-file -e ${mergeBase}^{commit}`,
