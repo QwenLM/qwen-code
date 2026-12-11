@@ -207,8 +207,11 @@ describe('EventTransport broker gates CI', () => {
         preload,
         `import net from 'node:net';
 import childProcess from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import fs, { writeFileSync } from 'node:fs';
 import { syncBuiltinESMExports } from 'node:module';
+const procPortRange = '/proc/sys/net/ipv4/ip_local_port_range';
+const existsSync = fs.existsSync;
+fs.existsSync = (path) => path === procPortRange ? false : existsSync(path);
 const createServer = net.createServer;
 const candidates = [41000, 42000, 43000, 65535, 44000];
 const allocated = [];
