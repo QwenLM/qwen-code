@@ -629,11 +629,13 @@ import {
 import {
   buildPermissionCancellation,
   buildPermissionRequestContent,
+  describeToolCancellation,
   interactionMetaFields,
   type PermissionCancellationOptions,
   type PermissionPersistencePolicy,
   requestPermissionWithAbort,
   resolvePermissionOutcome,
+  TOOL_POST_EXECUTION_CANCELLED_MESSAGE,
   toPermissionOptions,
 } from './permissionUtils.js';
 import {
@@ -1071,12 +1073,6 @@ const LOOP_DETECTED_CONTEXT_MESSAGE =
 export const LOOP_DETECTED_TURN_ERROR_MESSAGE =
   'Tool-call loop protection stopped this turn. The session is still available; send a more specific instruction to continue.';
 const TOOL_EXECUTION_CANCELLED_MESSAGE = 'Tool execution was cancelled.';
-const TOOL_POST_EXECUTION_CANCELLED_MESSAGE =
-  'The tool had already completed; its output was discarded.';
-// Mirrors the scheduler's wording for a producer that reports interruption by
-// returning (the shell tool on user cancel) instead of throwing.
-const TOOL_CANCELLED_BEFORE_COMPLETION_MESSAGE =
-  'User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.';
 type ManagedConversationBinding = {
   expectation: BridgeConversationDirectoryExpectation;
   assertIdentity: () => Promise<void>;
@@ -20776,18 +20772,11 @@ export class Session implements SessionContext {
           const interrupted = toolResult.interruptedBeforeCompletion === true;
           const forUserMessage =
             activeToolAbortSignal.reason === MID_TURN_SEND_NOW_ABORT_REASON;
-          const cancellationNotice =
-            !interrupted && !nestedPermissionCancelled
-              ? forUserMessage
-                ? TOOL_DISCARDED_FOR_USER_MESSAGE
-                : TOOL_POST_EXECUTION_CANCELLED_MESSAGE
-              : forUserMessage
-                ? TOOL_INTERRUPTED_FOR_USER_MESSAGE
-                : TOOL_CANCELLED_BEFORE_COMPLETION_MESSAGE;
-          const cancelReason =
-            nestedPermissionRejectionReason === undefined
-              ? cancellationNotice
-              : `${cancellationNotice}\nRejection reason: ${nestedPermissionRejectionReason}`;
+          const cancelReason = describeToolCancellation(
+            interrupted || nestedPermissionCancelled,
+            forUserMessage,
+            nestedPermissionRejectionReason,
+          );
           if (
             activeToolAbortSignal.aborted &&
             !(isExecutionTimeout && parentAbortedAtExecutionSettle)

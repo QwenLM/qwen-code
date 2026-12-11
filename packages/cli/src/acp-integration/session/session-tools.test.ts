@@ -25,6 +25,9 @@ import {
   mockLlmClient,
   mockToolRegistry,
   mockConfirmingTool,
+  mockAllowedTool,
+  emitNestedInfoPermission,
+  type ToolCallInternals,
   agentMessageChunks,
   setTestSession,
   pinLegacyLoop,
@@ -389,20 +392,6 @@ describe('Session', () => {
         output: 'executed',
       });
     });
-
-    type ToolCallInternals = {
-      runToolCalls: (
-        abortSignal: AbortSignal,
-        promptId: string,
-        functionCalls: FunctionCall[],
-        toolLoopState?: DaemonToolLoopState,
-        onFullTurnModel?: (model: string) => boolean,
-      ) => Promise<{
-        parts: Part[];
-        stopAfterPermissionCancel: boolean;
-        loopDetected?: boolean;
-      }>;
-    };
 
     it('delivers nested PreToolUse context with the exec result, not the script value', async () => {
       mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
@@ -1795,27 +1784,6 @@ describe('Session', () => {
       });
     }
 
-    function emitNestedInfoPermission(
-      eventEmitter: EventEmitter,
-      respond: ReturnType<typeof vi.fn>,
-    ) {
-      eventEmitter.emit(core.AgentEventType.TOOL_WAITING_APPROVAL, {
-        subagentId: 'subagent-1',
-        round: 1,
-        callId: 'nested_shell',
-        name: core.ToolNames.SHELL,
-        description: 'Shell permission',
-        args: {},
-        confirmationDetails: {
-          type: 'info',
-          title: 'Shell permission',
-          prompt: 'Allow shell?',
-        },
-        respond,
-        timestamp: Date.now(),
-      });
-    }
-
     function waitForAbortOrTick(signal: AbortSignal): Promise<void> {
       return new Promise<void>((resolve) => {
         if (signal.aborted) {
@@ -1832,24 +1800,6 @@ describe('Session', () => {
           { once: true },
         );
       });
-    }
-
-    function mockAllowedTool(name: string, execute: ReturnType<typeof vi.fn>) {
-      return {
-        name,
-        kind: core.Kind.Read,
-        displayName: name,
-        description: name,
-        build: vi.fn().mockReturnValue({
-          params: {},
-          execute,
-          getDefaultPermission: vi.fn().mockResolvedValue('allow'),
-          getDescription: vi.fn().mockReturnValue(name),
-          toolLocations: vi.fn().mockReturnValue([]),
-        }),
-        canUpdateOutput: false,
-        isOutputMarkdown: true,
-      };
     }
 
     function recreateStandaloneSession() {
@@ -4856,92 +4806,6 @@ describe('Session', () => {
       }
     });
 
-    it.each([
-      { label: 'without a reason', meta: undefined, reason: undefined },
-      {
-        label: 'with a reason',
-        meta: { rejectionReason: '  Use a read-only command instead.  ' },
-        reason: 'Use a read-only command instead.',
-      },
-      {
-        label: 'with a blank reason',
-        meta: { rejectionReason: '  ' },
-        reason: undefined,
-      },
-      {
-        label: 'with a non-string reason',
-        meta: { rejectionReason: 42 },
-        reason: undefined,
-      },
-    ])(
-      'skips later tools after permission cancellation $label',
-      async ({ meta, reason }) => {
-        const cancelledExecute = vi.fn();
-        const laterExecute = vi.fn().mockResolvedValue({
-          llmContent: 'should not execute',
-          returnDisplay: 'should not execute',
-        });
-        mockToolRegistry.getTool.mockImplementation((name: string) =>
-          name === core.ToolNames.SHELL
-            ? mockConfirmingTool(name, cancelledExecute, 'exec')
-            : mockAllowedTool(name, laterExecute),
-        );
-        vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
-          outcome: { outcome: 'cancelled' },
-          ...(meta ? { _meta: meta } : {}),
-        });
-
-        const result = await (
-          session as unknown as ToolCallInternals
-        ).runToolCalls(new AbortController().signal, 'prompt-shell-cancel', [
-          {
-            id: 'shell_call',
-            name: core.ToolNames.SHELL,
-            args: { command: 'echo denied' },
-          },
-          {
-            id: 'read_call',
-            name: core.ToolNames.READ_FILE,
-            args: { file_path: '/tmp/should-not-run' },
-          },
-        ]);
-
-        expect(result.stopAfterPermissionCancel).toBe(true);
-        expect(result.parts.map((part) => part.functionResponse?.id)).toEqual([
-          'shell_call',
-          'read_call',
-        ]);
-        expect(result.parts[0]?.functionResponse?.response).toEqual({
-          error:
-            `Tool "${core.ToolNames.SHELL}" was canceled by the user.` +
-            (reason ? ` Reason: ${reason}` : ''),
-        });
-        expect(result.parts[1]?.functionResponse?.response).toEqual({
-          error:
-            'Skipped because a permission request was cancelled before the user answered; user input is required before continuing.',
-        });
-        expect(cancelledExecute).not.toHaveBeenCalled();
-        expect(laterExecute).not.toHaveBeenCalled();
-        expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
-          [result.parts[0]],
-          expect.objectContaining({
-            callId: 'shell_call',
-            status: 'cancelled',
-            executionStatus: 'not_started',
-            error: undefined,
-            errorType: undefined,
-          }),
-        );
-        expect(mockChatRecordingService.recordToolResult).toHaveBeenCalledWith(
-          [result.parts[1]],
-          expect.objectContaining({
-            callId: 'read_call',
-            executionStatus: 'not_started',
-          }),
-        );
-      },
-    );
-
     it('skips later pre-loop tools after non-question permission cancellation', async () => {
       const cancelledExecute = vi.fn();
       const laterExecute = vi.fn().mockResolvedValue({
@@ -5459,89 +5323,6 @@ describe('Session', () => {
       );
       expect(result.parts[0]?.functionResponse?.id).toBe('agent_call');
     });
-
-    it.each([undefined, 'Leave the workspace as is.'])(
-      'stops and aborts Agent tool execution after nested non-question permission cancellation (reason: %s)',
-      async (rejectionReason) => {
-        const eventEmitter = new EventEmitter();
-        let executeSignal: AbortSignal | undefined;
-        const respond = vi.fn().mockResolvedValue(undefined);
-        const execute = vi
-          .fn()
-          .mockImplementation(async (signal: AbortSignal) => {
-            executeSignal = signal;
-            emitNestedInfoPermission(eventEmitter, respond);
-            await vi.waitFor(() => {
-              expect(signal.aborted).toBe(true);
-            });
-            return {
-              llmContent: 'agent stopped',
-              returnDisplay: 'agent stopped',
-            };
-          });
-        mockToolRegistry.getTool.mockReturnValue({
-          name: core.ToolNames.AGENT,
-          kind: core.Kind.Think,
-          displayName: 'Agent',
-          description: 'Agent',
-          build: vi.fn().mockReturnValue({
-            params: { subagent_type: 'explore' },
-            eventEmitter,
-            execute,
-            getDefaultPermission: vi.fn().mockResolvedValue('allow'),
-            getDescription: vi.fn().mockReturnValue('Agent'),
-            toolLocations: vi.fn().mockReturnValue([]),
-          }),
-          canUpdateOutput: false,
-          isOutputMarkdown: true,
-        });
-        vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
-          outcome: { outcome: 'cancelled' },
-          ...(rejectionReason === undefined
-            ? {}
-            : { _meta: { 'qwen-code/rejectionReason': rejectionReason } }),
-        });
-
-        const result = await (
-          session as unknown as ToolCallInternals
-        ).runToolCalls(
-          new AbortController().signal,
-          'prompt-agent-nested-shell-cancel',
-          [
-            {
-              id: 'agent_call',
-              name: core.ToolNames.AGENT,
-              args: { subagent_type: 'explore' },
-            },
-          ],
-        );
-
-        expect(result.stopAfterPermissionCancel).toBe(true);
-        expect(executeSignal?.aborted).toBe(true);
-        expect(respond).toHaveBeenCalledWith(
-          core.ToolConfirmationOutcome.Cancel,
-          {
-            answers: undefined,
-            cancelMessage: rejectionReason,
-          },
-        );
-        expect(result.parts[0]?.functionResponse).toMatchObject({
-          id: 'agent_call',
-          response: {
-            error:
-              'User intentionally cancelled this tool call. Stop and await further instructions; do not retry or work around it.' +
-              (rejectionReason === undefined
-                ? ''
-                : '\nRejection reason: ' + rejectionReason),
-          },
-        });
-        expect(
-          mockChatRecordingService.recordToolResult.mock.calls
-            .map(([parts]) => parts)
-            .flat(),
-        ).toContainEqual(result.parts[0]);
-      },
-    );
 
     it('ignores later subagent tool events after nested ask_user_question cancellation', async () => {
       const eventEmitter = new EventEmitter();
