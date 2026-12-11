@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, expect, vi } from 'vitest';
-import { act, useEffect, type ReactNode } from 'react';
+import { StrictMode, act, useEffect, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 import { DAEMON_APPROVAL_MODES } from '../test/sidebarHarness';
@@ -1247,6 +1247,11 @@ const {
         onPendingPanesChange?: (ids: string[]) => void;
         onPaneWorkspacesChange?: (cwds: readonly string[]) => void;
         onOpenGoals?: () => void;
+        onOpenSessionInChat?: (
+          sessionId: string,
+          workspaceCwd?: string,
+        ) => void;
+        toolbarActions?: unknown;
         showSessionDetails?: boolean;
         includeOtherWorkspaces?: boolean;
         workspaceCwd?: string;
@@ -1254,6 +1259,17 @@ const {
         modelManagement?: WebShellModelManagementOptions;
       } | null,
       latestSettingsInitialCategory: undefined as string | undefined,
+      latestSettingsInitialScope: undefined as 'workspace' | 'user' | undefined,
+      latestSettingsOnNavigationChange: undefined as
+        | ((next: { category?: string; scope?: 'workspace' | 'user' }) => void)
+        | undefined,
+      latestSettingsOnOpenDaemonStatus: undefined as (() => void) | undefined,
+      latestDaemonStatusOnOpenDaemonSettings: undefined as
+        | (() => void)
+        | undefined,
+      latestDaemonConnectionsOnOpenDaemonSettings: undefined as
+        | (() => void)
+        | undefined,
       latestSettingsPresentation: undefined as
         | WebShellSettingsOptions
         | undefined,
@@ -2008,6 +2024,13 @@ vi.mock('../components/messages/SettingsMessage', async () => {
       workspaceDirectoriesSection?: ReactNode;
       desktopConversationsSection?: ReactNode;
       onSubDialog?: (key: string, scope: 'user' | 'workspace') => void;
+      connections?: React.ReactNode;
+      initialScope?: 'workspace' | 'user';
+      onNavigationChange?: (next: {
+        category?: string;
+        scope?: 'workspace' | 'user';
+      }) => void;
+      onOpenDaemonStatus?: () => void;
       onLanguageChange?: (
         language: string,
         scope: 'user' | 'workspace',
@@ -2027,6 +2050,9 @@ vi.mock('../components/messages/SettingsMessage', async () => {
     }) => {
       testState.latestSettingsState = props.settingsState;
       testState.latestSettingsInitialCategory = props.initialCategory;
+      testState.latestSettingsInitialScope = props.initialScope;
+      testState.latestSettingsOnNavigationChange = props.onNavigationChange;
+      testState.latestSettingsOnOpenDaemonStatus = props.onOpenDaemonStatus;
       testState.latestSettingsPresentation = props.presentation;
       testState.latestSettingsWorkspaceControl = props.workspaceControl ?? null;
       testState.latestSettingsWorkspaceDirectoriesSection =
@@ -2038,6 +2064,7 @@ vi.mock('../components/messages/SettingsMessage', async () => {
       return React.createElement(
         'div',
         { 'data-testid': 'settings-message' },
+        props.connections ?? null,
         React.createElement(
           'button',
           {
@@ -2903,18 +2930,30 @@ vi.doMock('../components/dialogs/DaemonStatusDialog', async () => {
       tabRequestKey?: number;
       overloadHint?: string;
       overloadHintSource?: 'poll' | 'refusal';
-    }) =>
-      React.createElement('div', {
+      onOpenDaemonSettings?: () => void;
+    }) => {
+      testState.latestDaemonStatusOnOpenDaemonSettings =
+        props.onOpenDaemonSettings;
+      return React.createElement('div', {
         'data-testid': 'daemon-status-dialog',
         'data-initial-tab': props.initialTab ?? '',
         'data-tab-request-key': String(props.tabRequestKey ?? 0),
         'data-overload-hint': props.overloadHint ?? '',
         'data-overload-hint-source': props.overloadHintSource ?? '',
-      }),
-    DaemonConnectionsSettings: () =>
-      React.createElement('div', {
+      });
+    },
+    DaemonConnectionsSettings: (props?: {
+      onOpenDaemonSettings?: () => void;
+    }) => {
+      testState.latestDaemonConnectionsOnOpenDaemonSettings =
+        props?.onOpenDaemonSettings;
+      return React.createElement('div', {
         'data-testid': 'daemon-connections-settings',
-      }),
+        'data-has-daemon-settings-link': String(
+          Boolean(props?.onOpenDaemonSettings),
+        ),
+      });
+    },
   };
 });
 vi.doMock('../components/SessionOverviewPanel', async () => {
@@ -2984,6 +3023,8 @@ vi.doMock('../components/SplitView', async () => {
   return {
     SplitView: (props: {
       onExit?: () => void;
+      onOpenSessionInChat?: (sessionId: string, workspaceCwd?: string) => void;
+      toolbarActions?: unknown;
       sessionIds?: string[];
       onPanesChange?: (ids: string[]) => void;
       onPendingPanesChange?: (ids: string[]) => void;
@@ -3286,6 +3327,13 @@ vi.doMock('../components/SplitView', async () => {
           { 'data-testid': 'split-has-header-actions' },
           props.renderPaneHeaderActions ? 'yes' : 'no',
         ),
+        props.toolbarActions
+          ? React.createElement(
+              'div',
+              { 'data-testid': 'split-toolbar-actions' },
+              props.toolbarActions,
+            )
+          : null,
         // Surface the pane header actions so tests can drive them like a real
         // pane header would (the default action opens the token usage panel).
         props.renderPaneHeaderActions
@@ -3726,6 +3774,7 @@ function renderApp(
   standalone = false,
   urlNavigation = false,
   availability?: ReturnType<typeof offlineDaemon>['availability'],
+  strictMode = false,
 ): {
   container: HTMLElement;
   rerender: (nextProps?: React.ComponentProps<typeof App>) => void;
@@ -3759,15 +3808,14 @@ function renderApp(
           </TurnNotificationNavigationContext.Provider>
         </StandaloneContext.Provider>
       );
-      root.render(
-        availability ? (
-          <DaemonAvailabilityContext.Provider value={availability}>
-            {content}
-          </DaemonAvailabilityContext.Provider>
-        ) : (
-          content
-        ),
+      const tree = availability ? (
+        <DaemonAvailabilityContext.Provider value={availability}>
+          {content}
+        </DaemonAvailabilityContext.Provider>
+      ) : (
+        content
       );
+      root.render(strictMode ? <StrictMode>{tree}</StrictMode> : tree);
     });
   };
   doRender(props);
@@ -4319,6 +4367,11 @@ beforeEach(() => {
   testState.latestSettingsWorkspaceDirectoriesSection = null;
   testState.latestSettingsDesktopConversationsSection = null;
   testState.latestSettingsInitialCategory = undefined;
+  testState.latestSettingsInitialScope = undefined;
+  testState.latestSettingsOnNavigationChange = undefined;
+  testState.latestSettingsOnOpenDaemonStatus = undefined;
+  testState.latestDaemonStatusOnOpenDaemonSettings = undefined;
+  testState.latestDaemonConnectionsOnOpenDaemonSettings = undefined;
   testState.latestSettingsPresentation = undefined;
   testState.latestModelManagement = null;
   testState.latestScheduledTasksProps = null;
