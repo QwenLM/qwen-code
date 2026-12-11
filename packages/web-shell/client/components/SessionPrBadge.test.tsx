@@ -1658,4 +1658,58 @@ describe('SessionPrBadge', () => {
       vi.useRealTimers();
     }
   });
+
+  it('renders a button trigger when onActivate is supplied and prevents external navigation', () => {
+    const { container, root } = mountRoot();
+    const onActivate = vi.fn();
+    const onRowClick = vi.fn();
+    const onRowKeyDown = vi.fn();
+    openerState.calls = [];
+    try {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <div onClick={onRowClick} onKeyDown={onRowKeyDown}>
+              <SessionPrBadge
+                prs={[pr(19867, 'open')]}
+                sessionId="sess-mobile-badge"
+                compact
+                onActivate={onActivate}
+              />
+            </div>
+          </I18nProvider>,
+        );
+      });
+
+      expect(container.querySelector('a[data-web-shell-pr-badge]')).toBeNull();
+      const button = container.querySelector<HTMLButtonElement>(
+        'button[data-web-shell-pr-badge]',
+      );
+      expect(button).not.toBeNull();
+      expect(button?.getAttribute('aria-haspopup')).toBe('dialog');
+      expect(button?.textContent).toContain('#19867');
+
+      act(() => {
+        button!.dispatchEvent(
+          new MouseEvent('click', { bubbles: true, cancelable: true }),
+        );
+      });
+      expect(onActivate).toHaveBeenCalledTimes(1);
+      expect(onActivate).toHaveBeenCalledWith(button);
+      expect(onRowClick).not.toHaveBeenCalled();
+      expect(openerState.calls).toHaveLength(0);
+
+      act(() => {
+        button!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+        button!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: ' ', bubbles: true }),
+        );
+      });
+      expect(onRowKeyDown).not.toHaveBeenCalled();
+    } finally {
+      act(() => root.unmount());
+    }
+  });
 });

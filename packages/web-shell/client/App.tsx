@@ -566,6 +566,11 @@ import { ErrorBoundary } from './components/ErrorBoundary';
 import { RootErrorFallback } from './components/RootErrorFallback';
 import { isSidebarToggleShortcut } from './components/sidebar/sidebarToggleShortcut';
 import {
+  MOBILE_DRAWER_ESCAPE_OVERLAY_SELECTOR,
+  MOBILE_DRAWER_OPEN_SUBMENU_SELECTOR,
+  MOBILE_DRAWER_SCROLL_OVERLAY_SELECTOR,
+} from './components/sidebar/sidebar-drawer-overlays';
+import {
   isAgentCollaborationEnabledForWorkspace,
   workspaceLabel,
   disambiguateWorkspaceLabels,
@@ -4241,21 +4246,18 @@ export function App({
       // [data-sidebar-shell] and may leave focus on the underlying trigger, so
       // let Escape dismiss the overlay first instead of closing the drawer.
       const sidebarRoot = sidebarLayoutRef.current?.getRootNode();
-      const openOverlaySelector =
-        '[data-web-shell-session-action-sheet][data-state="open"], [data-slot="dropdown-menu-content"][data-state="open"]';
       if (
-        document.querySelector(openOverlaySelector) !== null ||
+        document.querySelector(MOBILE_DRAWER_OPEN_SUBMENU_SELECTOR) !== null ||
         (sidebarRoot instanceof ShadowRoot &&
-          sidebarRoot.querySelector(openOverlaySelector) !== null)
+          sidebarRoot.querySelector(MOBILE_DRAWER_OPEN_SUBMENU_SELECTOR) !==
+            null)
       ) {
         return;
       }
       const target = (e.composedPath()[0] ?? e.target) as HTMLElement | null;
       if (
         target instanceof Element &&
-        target.closest(
-          '[data-web-shell-session-action-sheet], [data-web-shell-sidebar-more], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual], [data-slot="dropdown-menu-content"], [data-web-shell-session-group-menu]',
-        )
+        target.closest(MOBILE_DRAWER_ESCAPE_OVERLAY_SELECTOR)
       ) {
         return;
       }
@@ -4284,9 +4286,7 @@ export function App({
       // above it. They must keep native touch scrolling over the drawer.
       if (
         el instanceof Element &&
-        el.closest(
-          '[data-web-shell-dialog], [data-web-shell-session-action-sheet], [data-web-shell-sidebar-more], [data-web-shell-local-files-panel], [data-web-shell-desktop-relay-panel], [data-web-shell-update-manual], [data-slot="dropdown-menu-content"], [data-web-shell-session-group-menu]',
-        )
+        el.closest(MOBILE_DRAWER_SCROLL_OVERLAY_SELECTOR)
       ) {
         return;
       }

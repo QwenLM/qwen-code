@@ -1,0 +1,358 @@
+import { devices, expect, test } from '@playwright/test';
+import {
+  createWebShellDaemonScenario,
+  installMockDaemon,
+  replayCompleteEvent,
+} from './utils/mockDaemon';
+
+const WORKSPACE_CWD = '/tmp/mobile-sidebar-readability/qwen-code';
+const NOW = '2026-12-11T08:00:00.000Z';
+
+function createReadabilityScenario() {
+  return createWebShellDaemonScenario({
+    workspaceCwd: WORKSPACE_CWD,
+    sessionId: 'sess-plain-idle',
+    displayName:
+      'Audit Web Shell mobile sidebar typography truncation and touch hit targets',
+    capabilities: {
+      qwenCodeVersion: '0.29.9',
+      features: [
+        'session_events',
+        'session_organization',
+        'session_archive',
+        'session_archive_idle_guard',
+        'session_delete_idle_guard',
+        'session_export',
+        'session_source_metadata',
+        'workspace_session_live_state',
+        'workspace_session_metadata',
+        'workspace_qualified_rest_core',
+        'session_pr_refresh',
+      ],
+      workspaces: [
+        { id: 'ws-primary', cwd: WORKSPACE_CWD, primary: true, trusted: true },
+      ],
+    },
+    sessions: [
+      {
+        sessionId: 'sess-pr-running',
+        workspaceCwd: WORKSPACE_CWD,
+        displayName:
+          'Fix native scanner unavailable reason & bootstrap projection',
+        createdAt: '2026-12-11T07:00:00.000Z',
+        updatedAt: '2026-12-11T07:59:00.000Z',
+        recencyAt: '2026-12-11T07:59:00.000Z',
+        clientCount: 1,
+        hasActivePrompt: true,
+        branch: { name: 'fix/native-scanner-warning', baseBranch: 'main' },
+        prs: [
+          {
+            number: 19867,
+            url: 'https://github.com/QwenLM/qwen-code/pull/19867',
+            state: 'open',
+            activity: {
+              observedAt: NOW,
+              commentsObservedAt: NOW,
+              headSha: 'a'.repeat(40),
+              mergeable: 'mergeable',
+              checks: 'failing',
+              failingChecks: ['CI / unit', 'CI / lint'],
+              failingChecksTotal: 2,
+              pendingChecks: ['CI / e2e'],
+              pendingChecksTotal: 1,
+              unresolvedReviewThreads: 3,
+              reviewDecision: 'changes_requested',
+            },
+          },
+          {
+            number: 19804,
+            url: 'https://github.com/QwenLM/qwen-code/pull/19804',
+            state: 'merged',
+          },
+          {
+            number: 19591,
+            url: 'https://github.com/QwenLM/qwen-code/pull/19591',
+            state: 'merged',
+          },
+        ],
+      },
+      {
+        sessionId: 'sess-pr-idle',
+        workspaceCwd: WORKSPACE_CWD,
+        displayName:
+          'Harden workflow-history retention & symlink realpath guards',
+        createdAt: '2026-12-11T06:30:00.000Z',
+        updatedAt: '2026-12-11T07:50:00.000Z',
+        recencyAt: '2026-12-11T07:50:00.000Z',
+        clientCount: 0,
+        hasActivePrompt: false,
+        branch: { name: 'fix/workflow-history-hardening', baseBranch: 'main' },
+        prs: [
+          {
+            number: 19802,
+            url: 'https://github.com/QwenLM/qwen-code/pull/19802',
+            state: 'open',
+            activity: {
+              observedAt: NOW,
+              commentsObservedAt: NOW,
+              headSha: 'b'.repeat(40),
+              mergeable: 'mergeable',
+              checks: 'passing',
+              unresolvedReviewThreads: 3,
+            },
+          },
+          {
+            number: 19599,
+            url: 'https://github.com/QwenLM/qwen-code/pull/19599',
+            state: 'merged',
+          },
+        ],
+      },
+      {
+        sessionId: 'sess-plain-idle',
+        workspaceCwd: WORKSPACE_CWD,
+        displayName:
+          'Audit Web Shell mobile sidebar typography truncation and touch hit targets',
+        createdAt: '2026-12-11T05:30:00.000Z',
+        updatedAt: '2026-12-11T07:30:00.000Z',
+        recencyAt: '2026-12-11T07:30:00.000Z',
+        clientCount: 0,
+        hasActivePrompt: false,
+      },
+      {
+        sessionId: 'sess-worktree-attention',
+        workspaceCwd: WORKSPACE_CWD,
+        displayName: 'Worktree session awaiting approval for integration check',
+        createdAt: '2026-12-11T05:00:00.000Z',
+        updatedAt: '2026-12-11T07:20:00.000Z',
+        recencyAt: '2026-12-11T07:20:00.000Z',
+        clientCount: 1,
+        hasActivePrompt: true,
+        isWaitingForPermission: true,
+        worktree: {
+          slug: 'wt-mobile-sidebar',
+          branch: 'feat/mobile-sidebar-fix',
+          path: '/tmp/mobile-sidebar-readability/wt-mobile-sidebar',
+        },
+      },
+    ],
+  });
+}
+
+async function verifyViewportReadability(
+  browser: import('@playwright/test').Browser,
+  browserName: string,
+  baseURL: string,
+  label: 'iphone13-390' | 'iphonese-320',
+  viewport: { width: number; height: number },
+  minTitleWidth: number,
+) {
+  const baseDevice =
+    browserName === 'webkit' ? devices['iPhone 13'] : devices['Pixel 7'];
+  const context = await browser.newContext({
+    ...baseDevice,
+    viewport,
+    reducedMotion: 'reduce',
+    baseURL,
+  });
+  const page = await context.newPage();
+  try {
+    const scenario = createReadabilityScenario();
+    const daemon = await installMockDaemon(page, scenario, { baseURL });
+    await page.goto(`/session/${scenario.sessionId}?lang=en`);
+    await daemon.sse.waitForConnection(scenario.sessionId);
+    await daemon.sendEvent(
+      replayCompleteEvent({
+        sessionId: scenario.sessionId,
+        replayedCount: scenario.events.length,
+      }),
+    );
+
+    await page.getByRole('button', { name: 'Toggle menu', exact: true }).tap();
+    const aside = page.locator('aside[aria-label="Workspace sidebar"]');
+    await expect(aside).toBeVisible();
+    await expect(aside).toHaveAttribute('data-narrow', '');
+    await expect(aside).not.toHaveAttribute('data-ultra-narrow');
+
+    const firstRow = aside.locator('[class*="sessionRow"]').first();
+    await expect(firstRow).toBeVisible();
+
+    // Focusing the rail Home trigger in mobileOpen must not stick a tooltip over Qwen Code.
+    await aside.locator('[data-web-shell-home-trigger]').focus();
+    await expect(page.locator('[role="tooltip"]')).toHaveCount(0);
+
+    // Synthetic mouse pointerover on a row inside the mobile drawer must not pop a desktop tooltip.
+    await firstRow.dispatchEvent('pointerover', {
+      bubbles: true,
+      pointerType: 'mouse',
+    });
+    await page.waitForTimeout(300);
+    await expect(
+      page.locator('[data-web-shell-session-details-content]'),
+    ).toHaveCount(0);
+
+    // Verify row geometry, ellipsis truncation, merged running indicator, and aligned More actions.
+    const geometry = await page.evaluate(() => {
+      const asideEl = document.querySelector(
+        'aside[aria-label="Workspace sidebar"]',
+      )!;
+      const rows = Array.from(
+        asideEl.querySelectorAll('[class*="sessionRow"]'),
+      );
+      return rows.map((row) => {
+        const title = row.querySelector<HTMLElement>(
+          '[data-web-shell-session-title]',
+        )!;
+        const inner = row.querySelector<HTMLElement>(
+          '[class*="sessionTextInner"]',
+        )!;
+        const more = row.querySelector<HTMLButtonElement>(
+          'button[aria-label="More actions"]',
+        )!;
+        const badge = row.querySelector<HTMLElement>(
+          '[data-web-shell-pr-badge]',
+        );
+        const loading = row.querySelector<HTMLElement>(
+          '[class*="sessionLoading"]',
+        );
+        const tRect = title.getBoundingClientRect();
+        const iRect = inner.getBoundingClientRect();
+        const mRect = more.getBoundingClientRect();
+        return {
+          titleText: title.textContent?.trim() ?? '',
+          rowOverflow: row.scrollWidth - row.clientWidth,
+          titleWidth: tRect.width,
+          innerWidth: iRect.width,
+          innerOverflow: inner.scrollWidth - inner.clientWidth,
+          innerTextOverflow: getComputedStyle(inner).textOverflow,
+          badgeTag: badge?.tagName ?? null,
+          badgeBelowTitle:
+            badge !== null
+              ? badge.getBoundingClientRect().top >= tRect.bottom - 1
+              : null,
+          moreRight: mRect.right,
+          moreWidth: mRect.width,
+          hasLoadingSpinner: Boolean(loading),
+        };
+      });
+    });
+
+    expect(geometry.length, label).toBeGreaterThanOrEqual(4);
+    const moreRights = geometry.map((g) => g.moreRight);
+    expect(
+      Math.max(...moreRights) - Math.min(...moreRights),
+      `${label}: More actions buttons must align vertically`,
+    ).toBeLessThanOrEqual(0.5);
+
+    for (const row of geometry) {
+      expect(row.rowOverflow, `${label}: ${row.titleText}`).toBeLessThanOrEqual(
+        0,
+      );
+      expect(
+        row.titleWidth,
+        `${label}: ${row.titleText}`,
+      ).toBeGreaterThanOrEqual(minTitleWidth);
+      expect(
+        row.innerWidth,
+        `${label}: inner span must shrink to title width for ellipsis`,
+      ).toBeLessThanOrEqual(row.titleWidth + 0.5);
+      expect(row.innerTextOverflow, `${label}: ${row.titleText}`).toBe(
+        'ellipsis',
+      );
+      expect(
+        row.moreWidth,
+        `${label}: ${row.titleText}`,
+      ).toBeGreaterThanOrEqual(36);
+      expect(row.hasLoadingSpinner, `${label}: ${row.titleText}`).toBe(false);
+      if (row.badgeTag !== null) {
+        expect(row.badgeTag, `${label}: ${row.titleText}`).toBe('BUTTON');
+        expect(row.badgeBelowTitle, `${label}: ${row.titleText}`).toBe(true);
+      }
+    }
+
+    if (label === 'iphone13-390') {
+      // Multiselect checkboxes must keep clear spacing from the first title character.
+      const selectBtn = aside.getByRole('button', {
+        name: 'Select sessions',
+        exact: true,
+      });
+      await selectBtn.tap();
+      const selectionGaps = await page.evaluate(() => {
+        const rows = Array.from(
+          document.querySelectorAll('[class*="selectionRow"]'),
+        );
+        return rows.map((row) => {
+          const circle = row
+            .querySelector('[class*="selectionCircle"]')!
+            .getBoundingClientRect();
+          const title = row
+            .querySelector('[data-web-shell-session-title]')!
+            .getBoundingClientRect();
+          return title.left - circle.right;
+        });
+      });
+      expect(selectionGaps.length).toBeGreaterThanOrEqual(4);
+      for (const gap of selectionGaps) {
+        expect(gap).toBeGreaterThanOrEqual(8);
+      }
+      await selectBtn.tap();
+
+      // Tapping a sidebar PR badge opens SessionActionSheet with deduplicated primaryItem.
+      const prRow = aside
+        .locator('[class*="sessionRow"]')
+        .filter({ hasText: 'Harden workflow-history' })
+        .first();
+      const prBadge = prRow.locator('button[data-web-shell-pr-badge]').first();
+      await prBadge.tap();
+      const sheet = page.locator('[data-web-shell-session-action-sheet]');
+      await expect(sheet).toBeVisible();
+      await expect(
+        sheet.locator(
+          '[data-web-shell-session-pr-primary="unresolved_threads"]',
+        ),
+      ).toContainText('3 unresolved review threads');
+      const details = sheet.locator('[data-web-shell-pr-attention-details]');
+      await expect(
+        details.locator('[data-pr-signal="unresolved_threads"]'),
+      ).toHaveCount(0);
+      await expect(details.locator('[data-pr-meta]')).toContainText(
+        'Remote head bbbbbbb',
+      );
+      await expect(
+        sheet.locator(
+          'a[href="https://github.com/QwenLM/qwen-code/pull/19802"]',
+        ),
+      ).toBeVisible();
+    }
+  } finally {
+    await context.close();
+  }
+}
+
+test('iPhone 13 (390px) mobile sidebar keeps two-line PR readability, ellipsis, aligned More triggers, multiselect spacing, and deduplicated PR ActionSheet @smoke', async ({
+  browser,
+  browserName,
+}, testInfo) => {
+  await verifyViewportReadability(
+    browser,
+    browserName,
+    String(testInfo.project.use.baseURL),
+    'iphone13-390',
+    { width: 390, height: 844 },
+    170,
+  );
+});
+
+test('iPhone SE (320px) mobile sidebar keeps readable ellipsis titles and zero horizontal overflow @smoke', async ({
+  browser,
+  browserName,
+}, testInfo) => {
+  await verifyViewportReadability(
+    browser,
+    browserName,
+    String(testInfo.project.use.baseURL),
+    'iphonese-320',
+    { width: 320, height: 568 },
+    115,
+  );
+});

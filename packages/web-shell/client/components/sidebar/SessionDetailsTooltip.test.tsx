@@ -3193,4 +3193,129 @@ describe('SessionDetailsTooltip', () => {
       container.remove();
     }
   });
+
+  it('deduplicates the primary PR attention item from PrAttentionDetailList in sheet variant', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const renderVariant = (
+      variant: 'sheet' | 'tooltip',
+      sessionId: string,
+      activity: NonNullable<DaemonSessionPrInfo['activity']>,
+    ) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId,
+                workspaceCwd: '/tmp/project',
+                prs: [
+                  {
+                    number: 19802,
+                    url: 'https://github.com/o/r/pull/19802',
+                    state: 'open',
+                    activity,
+                  },
+                ],
+              }}
+              label="Dedup PR sheet"
+              time="08:00"
+              completedUnread={false}
+              variant={variant}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+
+    try {
+      // 1. Multiple signals + metaLines: primary goes into callout only, secondary remains in detail list with metaLines.
+      renderVariant('sheet', 'sess-dedup-multi', {
+        observedAt: '2026-12-11T10:00:00Z',
+        headSha: 'b'.repeat(40),
+        mergeable: 'mergeable',
+        checks: 'failing',
+        failingChecks: ['CI / unit'],
+        failingChecksTotal: 1,
+        pendingChecks: ['CI / e2e'],
+        pendingChecksTotal: 1,
+      });
+      const primary = container.querySelector(
+        '[data-web-shell-session-pr-primary="ci"]',
+      );
+      expect(primary?.textContent).toContain('CI failing (1)');
+      const details = container.querySelector(
+        '[data-web-shell-pr-attention-details]',
+      );
+      expect(details).not.toBeNull();
+      expect(details!.querySelector('[data-pr-signal="ci"]')).toBeNull();
+      expect(
+        details!.querySelector('[data-pr-signal="ci_pending"]')?.textContent,
+      ).toContain('Checks pending (1)');
+      expect(details!.querySelector('[data-pr-meta]')?.textContent).toContain(
+        'Remote head bbbbbbb',
+      );
+
+      // 2. Single signal + metaLines: primary callout only, detail list has 0 signal rows but retains metaLines.
+      renderVariant('sheet', 'sess-dedup-meta-only', {
+        observedAt: '2026-12-11T10:00:00Z',
+        headSha: 'c'.repeat(40),
+        mergeable: 'mergeable',
+        checks: 'passing',
+        unresolvedReviewThreads: 3,
+      });
+      expect(
+        container.querySelector(
+          '[data-web-shell-session-pr-primary="unresolved_threads"]',
+        )?.textContent,
+      ).toContain('3 unresolved review threads');
+      const metaOnlyDetails = container.querySelector(
+        '[data-web-shell-pr-attention-details]',
+      );
+      expect(metaOnlyDetails).not.toBeNull();
+      expect(
+        metaOnlyDetails!.querySelectorAll('[data-pr-signal]'),
+      ).toHaveLength(0);
+      expect(
+        metaOnlyDetails!.querySelector('[data-pr-meta]')?.textContent,
+      ).toContain('Remote head ccccccc');
+
+      // 3. Single signal without metaLines: detail list container is omitted completely.
+      renderVariant('sheet', 'sess-dedup-no-meta', {
+        observedAt: '',
+        mergeable: 'mergeable',
+        checks: 'passing',
+        unresolvedReviewThreads: 2,
+      });
+      expect(
+        container.querySelector(
+          '[data-web-shell-session-pr-primary="unresolved_threads"]',
+        ),
+      ).not.toBeNull();
+      expect(
+        container.querySelector('[data-web-shell-pr-attention-details]'),
+      ).toBeNull();
+
+      // 4. Desktop tooltip variant keeps all signals inside PrAttentionDetailList with no primary callout.
+      renderVariant('tooltip', 'sess-dedup-tooltip', {
+        observedAt: '2026-12-11T10:00:00Z',
+        headSha: 'c'.repeat(40),
+        mergeable: 'mergeable',
+        checks: 'passing',
+        unresolvedReviewThreads: 3,
+      });
+      expect(
+        container.querySelector('[data-web-shell-session-pr-primary]'),
+      ).toBeNull();
+      expect(
+        container.querySelector(
+          '[data-web-shell-pr-attention-details] [data-pr-signal="unresolved_threads"]',
+        )?.textContent,
+      ).toContain('3 unresolved review threads');
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
 });

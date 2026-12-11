@@ -1074,4 +1074,210 @@ describe('WebShellSidebar touch actions (P0 + P1)', () => {
     });
     expect(startInNewSession).not.toHaveBeenCalled();
   });
+
+  it('activates data-narrow on 390px/320px rail drawers with 36px actions, merges running indicators, and puts PR/worktree in a second line', async () => {
+    setTouchMedia(true);
+    active.sessions = [
+      makeSession('pr-running', {
+        displayName: 'Multi PR running session',
+        hasActivePrompt: true,
+        prs: [
+          {
+            number: 19867,
+            url: 'https://github.com/o/r/pull/19867',
+            state: 'open',
+          },
+        ],
+      }),
+      makeSession('wt-idle', {
+        displayName: 'Worktree session',
+        worktree: {
+          slug: 'wt-1',
+          branch: 'feat/mobile-fix',
+          path: '/tmp/project/.qwen/worktrees/wt-1',
+        },
+      }),
+      makeSession('plain-idle', {
+        displayName: 'Plain idle session',
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar({
+      mobileOpen: true,
+      layout: 'rail',
+      containerWidth: 390,
+    });
+    await flushSidebar();
+
+    const aside = container.querySelector('aside')!;
+    expect(aside.hasAttribute('data-narrow')).toBe(true);
+    expect(aside.hasAttribute('data-ultra-narrow')).toBe(false);
+
+    const rows = Array.from(
+      container.querySelectorAll<HTMLElement>('[role="button"][tabindex="0"]'),
+    );
+    const prRow = rows.find((r) =>
+      r.textContent?.includes('Multi PR running session'),
+    )!;
+    const wtRow = rows.find((r) =>
+      r.textContent?.includes('Worktree session'),
+    )!;
+    const plainRow = rows.find((r) =>
+      r.textContent?.includes('Plain idle session'),
+    )!;
+
+    // 390px drawer keeps 36px touch action slot (not ultra-narrow 26px).
+    const metaSlot = prRow.querySelector<HTMLElement>(
+      '[class*="sessionMetaSlot"]',
+    )!;
+    expect(metaSlot.style.getPropertyValue('--session-actions-width')).toBe(
+      '36px',
+    );
+
+    // Running state is merged onto the left pulsing dot with aria-label, omitting duplicate right spinner.
+    const runningDot = prRow.querySelector<HTMLElement>(
+      '[data-web-shell-session-running]',
+    )!;
+    expect(runningDot).not.toBeNull();
+    expect(runningDot.getAttribute('role')).toBe('img');
+    expect(runningDot.getAttribute('aria-label')).toBe('Running');
+    expect(prRow.querySelector('[class*="sessionLoading"]')).toBeNull();
+
+    // PR and worktree rows render the secondary metadata row; plain rows stay single-line.
+    expect(
+      prRow.querySelector('[data-web-shell-session-secondary-meta]'),
+    ).not.toBeNull();
+    expect(
+      wtRow.querySelector(
+        '[data-web-shell-session-secondary-meta] [data-web-shell-session-worktree]',
+      )?.textContent,
+    ).toContain('feat/mobile-fix');
+    expect(
+      plainRow.querySelector('[data-web-shell-session-secondary-meta]'),
+    ).toBeNull();
+  });
+
+  it('opens SessionActionSheet when tapping a mobile sidebar PR badge without switching sessions', async () => {
+    setTouchMedia(true);
+    active.sessions = [
+      makeSession('alpha', {
+        displayName: 'Alpha with PR',
+        prs: [
+          {
+            number: 19802,
+            url: 'https://github.com/o/r/pull/19802',
+            state: 'open',
+          },
+        ],
+      }),
+    ];
+    active.data = active.sessions;
+    renderSidebar({
+      mobileOpen: true,
+      layout: 'rail',
+      containerWidth: 390,
+    });
+    await flushSidebar();
+
+    const badgeButton = container.querySelector<HTMLButtonElement>(
+      'button[data-web-shell-pr-badge]',
+    );
+    expect(badgeButton).not.toBeNull();
+    expect(container.querySelector('a[data-web-shell-pr-badge]')).toBeNull();
+
+    act(() => {
+      click(badgeButton!);
+    });
+    await flushSidebar();
+
+    expect(loadSession).not.toHaveBeenCalled();
+    const sheet = portalRoot.querySelector<HTMLElement>(
+      '[data-web-shell-session-action-sheet]',
+    );
+    expect(sheet).not.toBeNull();
+    expect(sheet?.textContent).toContain('#19802');
+    // Inside the Action Sheet, the GitHub external link remains available.
+    expect(
+      sheet?.querySelector('a[href="https://github.com/o/r/pull/19802"]'),
+    ).not.toBeNull();
+  });
+
+  it('suppresses rail Home tooltip and desktop SessionDetailsTooltip hover popovers in mobile/touch drawers', async () => {
+    setTouchMedia(true);
+    active.sessions = [makeSession('alpha', { displayName: 'Alpha session' })];
+    active.data = active.sessions;
+    renderSidebar({
+      mobileOpen: true,
+      layout: 'rail',
+      containerWidth: 390,
+    });
+    await flushSidebar();
+
+    // Focusing or hovering the Home rail button in mobileOpen must never show the tooltip.
+    const homeButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-home-trigger]',
+    )!;
+    expect(homeButton).not.toBeNull();
+    act(() => {
+      homeButton.focus();
+    });
+    const pointerHover = new PointerEvent('pointerover', { bubbles: true });
+    Object.defineProperty(pointerHover, 'pointerType', { value: 'mouse' });
+    act(() => {
+      homeButton.dispatchEvent(pointerHover);
+    });
+    await flushSidebar();
+    expect(document.querySelector('[role="tooltip"]')).toBeNull();
+
+    // Pointer-hovering a session row in mobileOpen/touch must not open the desktop details popover.
+    const row = container.querySelector<HTMLElement>(
+      '[role="button"][tabindex="0"]',
+    )!;
+    await act(async () => {
+      const rowHover = new Event('pointerover', { bubbles: true });
+      row.dispatchEvent(rowHover);
+      await new Promise((resolve) => setTimeout(resolve, 350));
+    });
+    expect(
+      document.querySelector('[data-web-shell-session-details-content]'),
+    ).toBeNull();
+  });
+
+  it('requires :focus-visible for desktop rail navigation hints', async () => {
+    setTouchMedia(false);
+    active.sessions = [makeSession('alpha', { displayName: 'Alpha session' })];
+    active.data = active.sessions;
+    renderSidebar({
+      mobileOpen: false,
+      layout: 'rail',
+      containerWidth: 1280,
+    });
+    await flushSidebar();
+
+    const homeButton = container.querySelector<HTMLButtonElement>(
+      '[data-web-shell-home-trigger]',
+    )!;
+    const matchesSpy = vi.spyOn(homeButton, 'matches').mockReturnValue(false);
+    try {
+      act(() => {
+        homeButton.focus();
+      });
+      await flushSidebar();
+      expect(document.querySelector('[role="tooltip"]')).toBeNull();
+
+      act(() => {
+        homeButton.blur();
+      });
+      matchesSpy.mockReturnValue(true);
+      act(() => {
+        homeButton.focus();
+      });
+      await flushSidebar();
+      expect(document.querySelector('[role="tooltip"]')?.textContent).toBe(
+        'Home',
+      );
+    } finally {
+      matchesSpy.mockRestore();
+    }
+  });
 });

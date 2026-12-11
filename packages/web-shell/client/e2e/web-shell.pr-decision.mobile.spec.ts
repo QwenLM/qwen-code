@@ -178,9 +178,7 @@ test('makes a self-contained mobile PR decision and refreshes through daemon @sm
   await expect(primary).toContainText('CI failing (2)');
   await expect(primary.locator('a')).toHaveCount(0);
   const details = sheet.locator('[data-web-shell-pr-attention-details]');
-  await expect(details.locator('[data-pr-signal="ci"]')).toContainText(
-    'CI failing (2)',
-  );
+  await expect(details.locator('[data-pr-signal="ci"]')).toHaveCount(0);
   await expect(details.locator('[data-pr-signal="ci_pending"]')).toContainText(
     'Checks pending (3)',
   );
@@ -345,17 +343,18 @@ test('promotes remaining open PR when latest PRs are merged and collapses termin
     .first();
   await expect(targetRow).toBeVisible();
 
-  // Sidebar badge promotes #17417 over the later merged/closed PRs (#44, #43).
-  const badge = targetRow.locator('a[data-web-shell-pr-badge]').first();
-  await expect(badge).toHaveAttribute('href', prUrl);
+  // Sidebar badge promotes #17417 over the later merged/closed PRs (#44, #43)
+  // and opens the Action Sheet directly instead of navigating away to GitHub.
+  const badge = targetRow.locator('button[data-web-shell-pr-badge]').first();
+  await expect(badge).toBeVisible();
+  await expect(targetRow.locator('a[data-web-shell-pr-badge]')).toHaveCount(0);
   await expect(badge).toContainText('#17417 +2');
   await expect(badge.locator('[data-pr-signal="ci"]')).toBeVisible();
 
-  await targetRow
-    .getByRole('button', { name: 'More actions', exact: true })
-    .tap();
+  await badge.tap();
   const sheet = page.locator('[data-web-shell-session-action-sheet]');
   await expect(sheet).toBeVisible();
+  await expect(sheet.locator(`a[href="${prUrl}"]`)).toBeVisible();
 
   // Active PR #17417 is immediately visible at the top; 2 terminal PRs collapse.
   const groups = sheet.locator('[data-web-shell-session-pr-group]');

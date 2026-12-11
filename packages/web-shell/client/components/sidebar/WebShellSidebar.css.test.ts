@@ -115,43 +115,52 @@ describe('WebShellSidebar session row actions stylesheet', () => {
   });
 
   it('holds the overlay width at rest on rows that show a PR badge', () => {
-    // The badge sits right before the slot; growing the slot on hover slid it
-    // left and put Pin under the pointer. Narrow touch rows anchor only the
-    // action slot so intrinsic badge widths cannot move it outside the row.
+    // The badge sits right before the slot on desktop; growing the slot on
+    // hover slid it left and put Pin under the pointer. On mobile/touch rows,
+    // secondary metadata wraps into its own .sessionSecondaryMeta line and the
+    // trailing meta slot stays in-flow with zero end padding.
     expect(hoverMedia).toMatch(
       /\.sessionMetaSlotReserved\s*\{[^}]*min-width:\s*var\(--session-actions-width/,
     );
     expect(nonHoverCss).not.toMatch(/^[ \t]*\.sessionMetaSlotReserved\s*\{/m);
-    expect(touchMedia).toMatch(
-      /\.sessionMetaSlotReserved:has\(\.sessionActions\)\s*\{[^}]*display:\s*contents;/,
+    expect(sidebarCss).toMatch(
+      /\.sessionSecondaryMeta\s*\{[^}]*flex:\s*1 0 100%;[^}]*display:\s*flex;[^}]*flex-wrap:\s*wrap;/,
     );
-    expect(touchMedia).toMatch(
-      /\.sidebar\.mobileOpen\[data-narrow\]\s+\.sessionRow\s+\.sessionMetaSlotReserved\s+\.sessionActions\s*\{[^}]*position:\s*absolute;[^}]*inset-block:\s*2px;[^}]*inset-inline-end:\s*0;[^}]*inset-inline-start:\s*auto;[^}]*width:\s*var\(--session-actions-width, 26px\)/,
+    expect(sidebarCss).toMatch(
+      /\.sessionRow\.sessionRowTwoLine\s*\{[^}]*flex-wrap:\s*wrap;/,
     );
   });
 
-  it('wraps auxiliary metadata rather than overlapping narrow-row actions', () => {
-    const wrappedNarrowRow = String.raw`\.sidebar\.mobileOpen\[data-narrow\]\s+\.sessionRow:not\(\.archivedRow\):has\(\s*\.sessionMetaSlotReserved \.sessionAttention,\s*\.sessionMetaSlotReserved \.sessionContinuation,\s*\.sessionMetaSlotReserved \.sessionLoading\s*\)`;
-    expect(touchMedia).toMatch(
-      new RegExp(
-        `${wrappedNarrowRow}\\s*\\{[^}]*row-gap:\\s*6px;[^}]*flex-wrap:\\s*wrap;`,
-      ),
+  it('wraps auxiliary metadata into a second line and keeps ellipsis, multiselect spacing, and right-aligned actions on mobile/touch', () => {
+    expect(sidebarCss).toMatch(
+      /\.sessionRow\.sessionRowTwoLine\s+\.sessionStatusSlot,\s*\.sessionRow\.sessionRowTwoLine\s+\.sessionTreeToggle\s*\{\s*top:\s*20px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.mobileOpen\[data-ultra-narrow\]\s+\.sessionRow\.sessionRowTwoLine\s+\.sessionStatusSlot,\s*\.sidebar\.mobileOpen\[data-ultra-narrow\]\s+\.sessionRow\.sessionRowTwoLine\s+\.sessionTreeToggle\s*\{\s*top:\s*15px;/,
+    );
+    // Ellipsis on mobile/touch overrides desktop min-width: max-content so the
+    // inner title span actually shrinks and paints an ellipsis glyph.
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.mobileOpen\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionTextInner\s*\{[^}]*display:\s*block;[^}]*min-width:\s*0;[^}]*width:\s*100%;[^}]*text-overflow:\s*ellipsis;/,
     );
     expect(touchMedia).toMatch(
-      new RegExp(
-        `${wrappedNarrowRow}\\s*\\.sessionMetaSlotReserved\\s*\\.sessionActions\\s*\\{\\s*inset-block-start:\\s*2px;\\s*inset-inline-end:\\s*0;\\s*inset-block-end:\\s*auto;\\s*inset-inline-start:\\s*auto;[^}]*max-height:\\s*calc\\(100% - 4px\\);`,
-      ),
+      /\.sidebar\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionTextInner\s*\{[^}]*display:\s*block;[^}]*min-width:\s*0;[^}]*width:\s*100%;[^}]*text-overflow:\s*ellipsis;/,
+    );
+    // Selection rows keep >=30px start padding so the 4..22px checkbox never
+    // overlaps the first title character.
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.mobileOpen\s+\.sessionRow\.selectionRow\s*\{[^}]*padding-inline-start:\s*32px;/,
     );
     expect(touchMedia).toMatch(
-      /\.sidebar\.mobileOpen\[data-narrow\][^}]*\.sessionMetaSlot:not\(\.sessionMetaSlotReserved\)\s+\.sessionActions\s*\{[^}]*align-self:\s*stretch;/s,
+      /\.sidebar\s+\.sessionRow\.selectionRow\s*\{[^}]*padding-inline-start:\s*32px;/,
+    );
+    // Zeroing end padding on mobile/touch meta slots prevents the desktop 10px
+    // offset from staggering More actions between idle and running rows.
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.mobileOpen:not\(\[data-ultra-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionMetaSlot[\s\S]*?padding-inline-end:\s*0;/,
     );
     expect(touchMedia).toMatch(
-      new RegExp(
-        `${wrappedNarrowRow}\\s*\\.sessionStatusSlot,\\s*${wrappedNarrowRow}\\s*\\.sessionTreeToggle\\s*\\{\\s*top:\\s*12px;`,
-      ),
-    );
-    expect(touchMedia).toMatch(
-      /\.sidebar\.mobileOpen\[data-narrow\]\s+\.sessionSourceIcon\s*\{\s*height:\s*20px;/,
+      /\.sidebar:not\(\[data-ultra-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionMetaSlot[\s\S]*?padding-inline-end:\s*0;/,
     );
   });
 
@@ -224,10 +233,10 @@ describe('WebShellSidebar session row actions stylesheet', () => {
     expect(touchMedia).toMatch(/@media\s+\(pointer:\s*coarse\)/);
     expect(mediaText(/hover:\s*none\)\s*,/)).toBe('');
     expect(touchMedia).toMatch(
-      /\.sidebar:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s*\{[^}]*min-height:\s*40px;[^}]*-webkit-touch-callout:\s*none;/,
+      /\.sidebar:not\(\[data-ultra-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s*\{[^}]*min-height:\s*40px;[^}]*-webkit-touch-callout:\s*none;/,
     );
     expect(touchMedia).toMatch(
-      /\.sidebar:not\(\[data-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionActionButton\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/,
+      /\.sidebar:not\(\[data-ultra-narrow\]\)\s+\.sessionRow:not\(\.archivedRow\)\s+\.sessionActionButton\s*\{[^}]*width:\s*36px;[^}]*height:\s*36px;/,
     );
     expect(touchMedia).toMatch(
       /\.workspaceHeaderActions\[data-workspace-actions\]\s*\{[^}]*position:\s*static;[^}]*visibility:\s*visible;/,
