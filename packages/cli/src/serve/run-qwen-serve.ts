@@ -70,6 +70,7 @@ import type {
   NdJsonQueueSaturationInfo,
 } from '@qwen-code/acp-bridge/ndJsonStream';
 import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
+import { getDeviceFlowRegistry } from './auth/device-flow-locals.js';
 import { getEnvironmentBeforeLoad } from '@qwen-code/settings/config/environment-snapshot.js';
 import {
   consumeServeFastPathRejectedLoaderKeys,
@@ -5387,9 +5388,7 @@ async function runQwenServeImpl(
 
     // Cancel IdP polling before disposing transports that may share its HTTP
     // agents.
-    const deviceFlowRegistry = app.locals?.['deviceFlowRegistry'] as
-      | { dispose(): void }
-      | undefined;
+    const deviceFlowRegistry = getDeviceFlowRegistry(app);
     if (deviceFlowRegistry) {
       try {
         deviceFlowRegistry.dispose();
@@ -7883,6 +7882,32 @@ async function runQwenServeImpl(
       },
     };
 
+    const restartForUpdate = deps.updateRestartArgv
+      ? (
+          await import('./daemon-update-restart.js')
+        ).createDaemonUpdateRestarter({
+          argv: deps.updateRestartArgv,
+          env: {
+            ...daemonRuntimeBaseEnv,
+            QWEN_CONVERSATIONS_DIR: liveConversationWorkspace.rootPath,
+          },
+          token,
+          externalToolGuardToken: optsIn.externalToolGuard?.token,
+          managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
+          managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
+          getPort: () => actualPort,
+          close: () => serveAppLifecycle.close(),
+        })
+      : undefined;
+
+    // Gate PR-refresh locals installation on `appReady` so an early microtask
+    // resolution can never touch `app` in its temporal dead zone.
+    const appRefForPrRefresh: { current?: Application } = {};
+    let resolveAppForPrRefresh!: (readyApp: Application) => void;
+    const appReadyForPrRefresh = new Promise<Application>((resolve) => {
+      resolveAppForPrRefresh = resolve;
+    });
+
     // Same lifecycle as the metrics sampler above: retire any prior timer
     // before starting a new one (buildRuntime re-entry), unref'd inside.
     // Dynamic import on purpose: session-pr-refresh statically pulls the
@@ -8186,12 +8211,14 @@ async function runQwenServeImpl(
               );
             }
           })();
+          const readyApp = await appReadyForPrRefresh;
+          if (gen !== sessionPrRefreshGeneration) return;
           sessionPrRefreshTimer = mod.startSessionPrRefreshTimer({
             workspaceRegistry,
             daemonLog,
             trackBackgroundTask: (name) => inFlightTracker.trackTask(name),
             getArchiveCoordinator: () =>
-              app.locals['sessionArchiveCoordinator'] as
+              readyApp.locals['sessionArchiveCoordinator'] as
                 | SessionArchiveCoordinator
                 | undefined,
             getPrWatchDeps: () => resolvePrWatchDeps()?.watch,
@@ -8202,7 +8229,7 @@ async function runQwenServeImpl(
           });
           const handle = sessionPrRefreshTimer;
           stopPrWatchOnShutdown = handle ? () => handle.stopWatch() : undefined;
-          await mod.installSessionPrRefreshLocals(app.locals, {
+          await mod.installSessionPrRefreshLocals(readyApp.locals, {
             getTimer: () => sessionPrRefreshTimer,
             handle,
             daemonLog,
@@ -8211,9 +8238,14 @@ async function runQwenServeImpl(
           });
         })
         .catch((error) => {
-          if (gen === sessionPrRefreshGeneration) {
-            app.locals['sessionPrRefreshBoot'] = undefined;
-            app.locals['sessionPrRefreshBound'] = undefined;
+          if (
+            appRefForPrRefresh.current &&
+            gen === sessionPrRefreshGeneration
+          ) {
+            appRefForPrRefresh.current.locals['sessionPrRefreshBoot'] =
+              undefined;
+            appRefForPrRefresh.current.locals['sessionPrRefreshBound'] =
+              undefined;
           }
           // Degrade to "no PR-state sweep" instead of leaking an unhandled
           // rejection: the serve fast path installs no process-level
@@ -9345,24 +9377,6 @@ async function runQwenServeImpl(
       throw new Error('Workspace runtime publication validation failed.');
     };
 
-    const restartForUpdate = deps.updateRestartArgv
-      ? (
-          await import('./daemon-update-restart.js')
-        ).createDaemonUpdateRestarter({
-          argv: deps.updateRestartArgv,
-          env: {
-            ...daemonRuntimeBaseEnv,
-            QWEN_CONVERSATIONS_DIR: liveConversationWorkspace.rootPath,
-          },
-          token,
-          externalToolGuardToken: optsIn.externalToolGuard?.token,
-          managedRuntimeBrokerUrl: opts.managedRuntimeBrokerUrl,
-          managedRuntimeBrokerToken: opts.managedRuntimeBrokerToken,
-          getPort: () => actualPort,
-          close: () => serveAppLifecycle.close(),
-        })
-      : undefined;
-
     const app = runtime.createServeApp(opts, () => actualPort, {
       managedLocalWeb: deps.managedLocalWeb,
       ...(runtime.mountHostedHarnessSubsystem
@@ -9571,6 +9585,8 @@ async function runQwenServeImpl(
       | IdleAcpReclaimer
       | undefined;
     serveAppForRuntimeLifecycle.current = app;
+    appRefForPrRefresh.current = app;
+    resolveAppForPrRefresh(app);
     if (prRefreshBoot) app.locals['sessionPrRefreshBoot'] = prRefreshBoot;
     invalidatePrimaryServeFeaturesCache =
       (

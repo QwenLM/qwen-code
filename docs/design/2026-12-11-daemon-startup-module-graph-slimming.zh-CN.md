@@ -71,22 +71,23 @@
 
 ### 预监听推迟
 
-在 `run-qwen-serve.ts` 中，把 worktree 恢复、更新重启器、原生扫描器探针与语音协调器改到调用点 `import()`。设备流注册表改为从 `app.locals` 读取，不再导入设备流模块。provider 安装移到 `core-runtime.ts` 的 `loadProviderInstallRuntime()` 之后，该函数同时构造 provider setup inputs，使请求整形助手离开预监听闭包。`loadServeRuntimeModules()` 改用懒加载的技能状态 provider，并且只在 `profile === 'hosted-harness'` 时加载 hosted-harness 挂载器。
+在 `run-qwen-serve.ts` 中，把 worktree 恢复、更新重启器、原生扫描器探针与语音协调器移出预监听静态闭包，改到监听后的调用点 `import()`（注意 `server.js` 在监听后 `loadServeRuntimeModules()` 阶段仍会求值 worktree 恢复与语音协调器，因此这两处缩减的是预监听闭包而非监听后的 `server` 闭包）。更新重启器提前到 `prRefreshBoot` 启动之前加载，同时 `prRefreshBoot` 用显式 `appReady` promise 门控其对 `app.locals` 的写入，使打包产物里微任务提前落定时绝不会命中 `app` 的 TDZ。设备流注册表的类型化读写器抽到零依赖叶子模块（`auth/device-flow-locals.ts`，由 `auth/device-flow.ts` 原样重导出），预监听关闭路径继续使用类型化的 `getDeviceFlowRegistry(app)` 而不拉入 `auth/device-flow.ts`。provider 安装移到 `core-runtime.ts` 的 `loadProviderInstallRuntime()` 之后，该函数同时构造 provider setup inputs，使请求整形助手离开预监听闭包。`loadServeRuntimeModules()` 改用懒加载的技能状态 provider，并且只在 `profile === 'hosted-harness'` 时加载 hosted-harness 挂载器。
 
 ### 路由级懒挂载
 
 `server/lazy-route.ts` 提供 `mountLazyRoutes(app, { match, register })`。它在路由原本的位置安装一条同步中间件。路径不匹配的请求立即 `next()`，因此顺序与穿透行为不变。首个匹配的请求等待一个被缓存的模块 promise，把处理器注册到一个 `express.Router()` 上，再经它分发。该 router 把 `app.locals` 转发给父应用，使读写 locals 的注册器行为与之前一致。加载失败会清空缓存，让后续请求可以重试。
 
-句柄暴露 `stop()` 与 `stopSync()`。`stop()` 会先等待进行中的加载再拆除，因此在关闭期间才完成加载的子系统不会泄漏定时器；`stopSync()` 服务于既有的同步 `app.locals.stop*` 钩子。模块从未加载时两者都是 no-op。
+句柄暴露 `stop()` 与 `stopSync()`。`stop()` 会先等待进行中的加载再拆除，因此在关闭期间才完成加载的子系统不会泄漏定时器；`stopSync()` 服务于既有的同步 `app.locals.stop*` 钩子。模块从未加载时两者都是 no-op。`mountLazyRemoteAccessRoutes()` 以 fire-and-forget 方式调用 `RemoteAccessService.dispose()`，避免卡住的清理阻塞应用排空。`createLazyVoiceWsConnectionHandler()` 会缓冲在 `voice-ws.ts` 加载期间到达的 WebSocket 帧，若 socket 在导入期间关闭则清空缓冲并跳过挂载（防止泄漏语音租约），且每个挂载点只记忆化一份处理器实例。
 
-已应用于：hosted harness、A2A、A2UI action、工作区扩展、工作区技能、通道管理、daemon link、品牌、用量统计、微信鉴权、订阅鉴权、记忆导入、工作区生成、工作区 agents、远程访问、MCP app 沙箱、GitHub PR 与 git remote 助手、setup GitHub，以及语音（HTTP 路由与 WebSocket 连接处理器）。`session-export.ts` 按需加载导出渲染器。
+已应用于：hosted harness、A2A（大小写不敏感且容忍尾部斜杠）、A2UI action、工作区扩展、工作区技能、通道管理（含 `channel-qr-logins`）、daemon link、品牌、用量统计、微信鉴权、订阅鉴权、记忆导入、工作区生成、工作区 agents、远程访问、MCP app 沙箱、GitHub PR 与 git remote 助手、setup GitHub，以及语音（HTTP 路由与 WebSocket 连接处理器）。`session-export.ts` 按需加载导出渲染器。
 
-有两处需要显式照顾：
+有三处需要显式照顾：
 
-- **扩展代际对账器。** 30 秒的外部代际轮询必须在没有任何 HTTP 流量时照常运行。`server.ts` 保留一个轻量的 30 秒引导定时器，由它触发首次加载并要求注册器立即对账一次；`app.locals.stopExtensionGenerationReconciler` 同时清理引导定时器与已加载的轮询器。
+- **扩展代际对账器。** 30 秒的外部代际轮询必须在没有任何 HTTP 流量时照常运行，且即使在 30 秒前已有 HTTP 请求提前加载了扩展路由，也仍需在 30 秒时刻执行首次对账。`server.ts` 保留一个轻量的 30 秒引导定时器：若尚未加载则以 `runInitialReconcile: true` 触发首次加载，若已加载则调用其 `reconcileNow()` 回调；`app.locals.stopExtensionGenerationReconciler` 同时清理引导定时器与已加载的轮询器。
+- **记忆导入启动恢复。** `createServeApp()` 在启动时异步触发 `memoryImportHandle.ensureLoaded()`，使排队或运行中的记忆导入批次在 Daemon 重启后仍能恢复，同时保持 `memory-import.ts` 不进入 `server.ts` 的静态闭包。
 - **能力广告。** `workspaceGenerationAvailable` 与 `workspaceGenerationOptionsAvailable` 直接读取活跃 runtime，而不再导入 `workspace-generation.ts`，使 `/capabilities` 在任何生成请求到达之前都保持同步且准确。
 
-hosted-harness 挂载器位于 `hosted-harness-mount.ts`。`runQwenServe` 只在 hosted profile 下预加载并注入它；直接调用 `createServeApp({ profile: 'hosted-harness' })` 的一方走懒加载，且 pull 模式会及早启动，使工作轮询不必等待 HTTP 命中。
+hosted-harness 挂载器位于 `hosted-harness-mount.ts`。`runQwenServe` 只在 hosted profile 下预加载并注入它；直接调用 `createServeApp({ profile: 'hosted-harness' })` 的一方会先通过 `resolveHostedHarnessWorkUrl` 同步校验 `configuredWorkUrl`，再以单份记忆化 promise 懒加载挂载器，且 pull 模式会及早启动，使工作轮询不必等待 HTTP 命中。
 
 ## 设计决策与理由
 
@@ -97,31 +98,30 @@ hosted-harness 挂载器位于 `hosted-harness-mount.ts`。`runQwenServe` 只在
 
 ## 约束
 
-- 必须守住 `scripts/tests/ts-file-size-ratchet.test.js` 的上限。`run-qwen-serve.ts` 与 `server.ts` 在 `origin/main` 上就已超限；本次改动把两者都压回上限以内。
-- 分支起点上存在的 `packages/core/src/services/sessionService.ts` 超限问题，已由合并 `origin/main` 解决；本次改动未触碰该文件。
+- 必须守住 `scripts/tests/ts-file-size-ratchet.test.js` 的上限。在 merge base（`f6db90d2ba0`）上，`run-qwen-serve.ts` 为 12,329 行（上限 12,343），`server.ts` 为 4,986 行（上限 5,001）；本分支把两者继续保持在上限以内（`run-qwen-serve.ts` 12,323 行，`server.ts` 4,998 行）。
 - `process-env-guard` 仍然通过：没有向受守卫模块新增直接的 `process.env` 读取。
 
 ## 风险
 
-- 谓词漏掉某条路径的懒路由会静默 404。缓解办法是在写谓词前枚举每个候选模块注册的全部路径，并依靠既有路由套件。
-- 在注册时启动定时器的子系统，若在关闭期间加载可能泄漏。由 `stop()` 等待进行中的加载来缓解。
-- 推迟一个模块，会把它在 Vitest 中的首次转译从 collect 阶段挪进测试体，而测试体受 `testTimeout` 约束。hosted-harness 无监听器套件与 Live 发现套件都在模块顶层预热它们驱动的模块，把该转译留在 collect 阶段。
+- 谓词漏掉某条路径的懒路由会静默 404。缓解办法是通过 AST 枚举每个懒挂载模块注册的全部路径（含字符串字面量、数组字面量与模板字符串），校验大小写与尾部斜杠，并在 `lazy-route-wiring.test.ts` 与既有路由套件中覆盖回归。
+- 在注册时启动定时器的子系统，若在关闭期间加载可能泄漏。由 `stop()` 等待进行中的加载，以及 `createLazyVoiceWsConnectionHandler()` 在导入期间 socket 关闭时跳过挂载来缓解。
+- 推迟一个模块，会把它在 Vitest 中的首次转译从 collect 阶段挪进测试体，而测试体受 `testTimeout` 约束。hosted-harness 无监听器、Live 发现、load-admission 与 skill-snapshot 回归套件都在模块顶层预热它们驱动的模块，把该转译留在 collect 阶段。
 
 ## 验证计划
 
 - `npm run build && npm run bundle && npm run typecheck`。
-- 单测套件：`packages/cli` 的快路径、`server`、`run-qwen-serve` 及其兄弟套件、被懒挂载的路由套件、`process-env-guard`；`packages/core` 的 config、telemetry、agent transcript、chat recording、cron gate、monitor、record artifact、web search；`packages/acp-bridge` 与 `packages/channels/base` 全量套件；SDK daemon 公共接口套件。
-- `scripts/tests/ts-file-size-ratchet`。
-- `npm run lint` 与 `npm run format:check`。
-- 与 merge base 做 A/B，两臂都经 `npm run build && npm run bundle`：静态闭包字节数与 chunk 文件数取自 esbuild metafile；在独立进程中测冷/暖 `NODE_COMPILE_CACHE` 下的 `import()` 耗时；在临时 `HOME` 下跑真实 `dist/cli.js serve --port 0 --no-web`，报告 `processToListenMs`、`runQwenServeToListenMs` 与 `listenToReadyMs`，两臂交错取样并对多轮取中位数。
+- 单测套件：`packages/cli` 的快路径、`server`、`run-qwen-serve` 及其兄弟套件、`lazy-route.test.ts` 与 `lazy-route-wiring.test.ts`、被懒挂载的路由套件、全部迁离根 barrel 的非 serve CLI 套件与 `process-env-guard`；`packages/core` 的 config、telemetry、agent transcript、chat recording、cron gate、monitor、record artifact、web search；`packages/acp-bridge` 与 `packages/channels/base` 全量套件；SDK daemon 公共接口套件。
+- `node scripts/ts-file-size-ratchet.mjs` 与 `npm run test:scripts:unit -- scripts/tests/ts-file-size-ratchet.test.js`。
+- `npm run lint` 与 `npx prettier --check <changed-files>`。
+- 与 merge base 做 A/B，两臂都经 `npm run build && npm run bundle`：静态闭包字节数与 chunk 文件数取自 esbuild metafile；在独立进程中测冷/暖 `NODE_COMPILE_CACHE` 下的 `import()` 耗时；在临时 `HOME` 下跑真实 `dist/cli.js serve --port 0 --no-web`，其中 `processToListenMs` 与 `runQwenServeToListenMs` 取自 CLI 的 stderr 计时行，`listenToReadyMs` 由测试夹具按墙钟测量（从 stdout 出现 `listening on` 到顺序请求 `GET /health` 与 `GET /workspace/acp/status` 返回 HTTP 200），两臂交错取样并对多轮取中位数。
 
 ## 验收标准
 
 - `core-runtime` 与 `server` 静态闭包内不再残留任何非 type-only 的 `@qwen-code/qwen-code-core` 根 barrel 导入。
 - 两个闭包都不再包含 `openai`、`@google/genai`、`@modelcontextprotocol/client`、工具注册表、LSP、`chokidar`、`katex`、`ChannelBase` 或 `DaemonClient`。
 - 三个闭包在字节数与文件数上都显著下降。
-- 路由行为、中间件顺序、能力广告与关闭语义保持不变，由既有套件提供证据。
-- 两个被改动的棘轮文件都回到上限以内。
+- 路由行为、中间件顺序、能力广告、PR 刷新启动与关闭语义保持不变，由单测套件与真实打包 `dist/cli.js serve` 验证提供证据。
+- 两个被改动的棘轮文件均保持在上限以内。
 
 ## 实测结果
 
@@ -131,9 +131,9 @@ hosted-harness 挂载器位于 `hosted-harness-mount.ts`。`runQwenServe` 只在
 
 | 入口 chunk       | 改动前                 | 改动后                 | 变化                   |
 | ---------------- | ---------------------- | ---------------------- | ---------------------- |
-| `run-qwen-serve` | 4,152.2 KB / 130 文件  | 1,916.8 KB / 108 文件  | 字节 −53.8%，−22 文件  |
+| `run-qwen-serve` | 4,152.2 KB / 130 文件  | 1,918.4 KB / 110 文件  | 字节 −53.8%，−20 文件  |
 | `core-runtime`   | 10,906.9 KB / 206 文件 | 353.9 KB / 28 文件     | 字节 −96.8%，−178 文件 |
-| `server`         | 21,526.9 KB / 421 文件 | 10,973.1 KB / 378 文件 | 字节 −49.0%，−43 文件  |
+| `server`         | 21,526.9 KB / 421 文件 | 10,977.0 KB / 380 文件 | 字节 −49.0%，−41 文件  |
 
 各入口 chunk 的 `import()` 耗时（毫秒）。「暖」指 `NODE_COMPILE_CACHE` 已填充，「冷」指未启用。
 

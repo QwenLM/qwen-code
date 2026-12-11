@@ -2674,11 +2674,12 @@ export function createServeApp(
     });
 
   if (anyAgentCollaborationEnabled()) {
+    const a2aPathRe = new RegExp(
+      `^\\/(?:${A2A_AGENT_CARD_PATH.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}|a2a\\/v1)(?:\\/|$)`,
+      'i',
+    );
     mountLazyRoutes(app, {
-      match: (req) =>
-        req.path === `/${A2A_AGENT_CARD_PATH}` ||
-        req.path === '/a2a/v1' ||
-        req.path.startsWith('/a2a/v1/'),
+      match: (req) => a2aPathRe.test(req.path),
       register: async (r) =>
         (await import('./routes/a2a.js')).registerA2ATransportRoutes(
           r,
@@ -3287,7 +3288,7 @@ export function createServeApp(
   });
 
   // Workspace memory + agents CRUD routes.
-  mountLazyRoutes(app, {
+  const memoryImportHandle = mountLazyRoutes(app, {
     match: (req) =>
       /^\/workspaces\/[^/]+\/memory\/import(?:\/|$)/i.test(req.path),
     register: async (r) =>
@@ -3296,6 +3297,7 @@ export function createServeApp(
         mutate,
       }),
   });
+  void memoryImportHandle.ensureLoaded().catch(() => {});
   mountWorkspaceMemoryRoutes(app, {
     bridge: primaryBridge,
     boundWorkspace: primaryBoundWorkspace,
@@ -4061,7 +4063,7 @@ export function createServeApp(
     const resolveService = deps.channelManagementService;
     mountLazyRoutes(app, {
       match: (req) =>
-        /^\/(?:workspace|workspaces\/[^/]+)\/(?:channel-types\/?$|channels(?:\/|$))/i.test(
+        /^\/(?:workspace|workspaces\/[^/]+)\/(?:channel-types\/?$|channel-qr-logins(?:\/|$)|channels(?:\/|$))/i.test(
           req.path,
         ),
       register: async (r) =>

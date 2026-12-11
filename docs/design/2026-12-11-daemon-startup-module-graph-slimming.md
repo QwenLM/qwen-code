@@ -131,13 +131,23 @@ convention:
 ### Pre-listen deferral
 
 In `run-qwen-serve.ts`, move worktree recovery, the update restarter, the native
-scanner probe, and the voice coordinator to `import()` at their call sites.
-The device-flow registry is read from `app.locals` instead of importing the
-device-flow module. Provider installation moves behind
-`loadProviderInstallRuntime()` in `core-runtime.ts`, which also builds the
-provider setup inputs so the request-shaping helpers leave the pre-listen
-closure. `loadServeRuntimeModules()` takes the lazy skills-status provider
-instead of the eager one, and only loads the hosted-harness mount when
+scanner probe, and the voice coordinator out of the pre-listen static closure to
+`import()` at their post-listen call sites (note that `server.js` still
+evaluates worktree recovery and the voice coordinator post-listen when
+`loadServeRuntimeModules()` runs, so those two changes shrink the pre-listen
+closure rather than the post-listen server closure). The update restarter loads
+before `prRefreshBoot` starts, and `prRefreshBoot` gates its `app.locals`
+installation on an explicit `appReady` promise resolved after `createServeApp()`
+so an early microtask resolution cannot hit `app`'s temporal dead zone in
+bundled output. The device-flow registry accessor moves into a zero-dependency
+leaf module (`auth/device-flow-locals.ts`, re-exported from
+`auth/device-flow.ts`) so pre-listen shutdown keeps using the typed
+`getDeviceFlowRegistry(app)` helper without pulling `auth/device-flow.ts`.
+Provider installation moves behind `loadProviderInstallRuntime()` in
+`core-runtime.ts`, which also builds the provider setup inputs so the
+request-shaping helpers leave the pre-listen closure.
+`loadServeRuntimeModules()` takes the lazy skills-status provider instead of the
+eager one, and only loads the hosted-harness mount when
 `profile === 'hosted-harness'`.
 
 ### Route-level lazy mounting
@@ -155,21 +165,34 @@ The handle exposes `stop()` and `stopSync()`. `stop()` awaits an in-flight load
 before tearing down, so a subsystem that finishes loading during shutdown does
 not leak timers; `stopSync()` serves the existing synchronous
 `app.locals.stop*` hooks. Both are no-ops when the module was never loaded.
+`mountLazyRemoteAccessRoutes()` tears down `RemoteAccessService.dispose()`
+fire-and-forget so a wedged dispose cannot hang app drain.
+`createLazyVoiceWsConnectionHandler()` buffers WebSocket frames received while
+`voice-ws.ts` is loading, drops buffered frames and skips attachment (preventing
+voice lease leaks) if the socket closes during the import, and memoizes one
+handler per mount.
 
-Applied to: hosted harness, A2A, A2UI action, workspace extensions, workspace
-skills, channel management, daemon link, brand, usage stats, Weixin auth,
-subscription auth, memory import, workspace generation, workspace agents,
-remote access, the MCP app sandbox, GitHub PR and git remote helpers, setup
-GitHub, and voice (HTTP routes plus the WebSocket connection handler).
-`session-export.ts` loads the export renderers on demand.
+Applied to: hosted harness, A2A (case-insensitive with optional trailing slash),
+A2UI action, workspace extensions, workspace skills, channel management
+(including `channel-qr-logins`), daemon link, brand, usage stats, Weixin auth,
+subscription auth, memory import, workspace generation, workspace agents, remote
+access, the MCP app sandbox, GitHub PR and git remote helpers, setup GitHub, and
+voice (HTTP routes plus the WebSocket connection handler). `session-export.ts`
+loads the export renderers on demand.
 
-Two cases need explicit care:
+Three cases need explicit care:
 
 - **Extension generation reconciler.** The 30-second external-generation poller
-  must still run without any HTTP traffic. `server.ts` keeps a lightweight
-  30-second bootstrap timer that triggers the first load and asks the registrar
-  to reconcile immediately; `app.locals.stopExtensionGenerationReconciler`
+  must still run without any HTTP traffic and must still reconcile at the first
+  30-second mark even if an HTTP request loaded the routes earlier. `server.ts`
+  keeps a lightweight 30-second bootstrap timer that either triggers the first
+  load with `runInitialReconcile: true` or invokes the loaded reconciler's
+  `reconcileNow()` callback; `app.locals.stopExtensionGenerationReconciler`
   clears both the bootstrap timer and the loaded poller.
+- **Memory-import startup recovery.** `createServeApp()` kicks off
+  `memoryImportHandle.ensureLoaded()` asynchronously at boot so queued/running
+  import batches recover across daemon restarts while keeping `memory-import.ts`
+  out of `server.ts`'s static closure.
 - **Capability advertisement.** `workspaceGenerationAvailable` and
   `workspaceGenerationOptionsAvailable` read the active runtime directly instead
   of importing `workspace-generation.ts`, so `/capabilities` stays synchronous
@@ -177,8 +200,10 @@ Two cases need explicit care:
 
 The hosted-harness mount lives in `hosted-harness-mount.ts`. `runQwenServe`
 preloads it only for the hosted profile and injects it; a direct
-`createServeApp({ profile: 'hosted-harness' })` caller loads it lazily, and pull
-mode starts eagerly so work polling does not wait for an HTTP hit.
+`createServeApp({ profile: 'hosted-harness' })` caller validates
+`configuredWorkUrl` synchronously via `resolveHostedHarnessWorkUrl`, loads the
+mount lazily with one memoized promise, and starts pull mode eagerly so work
+polling does not wait for an HTTP hit.
 
 ## Design decisions and rationale
 
@@ -195,43 +220,52 @@ mode starts eagerly so work polling does not wait for an HTTP hit.
 
 ## Constraints
 
-- `scripts/tests/ts-file-size-ratchet.test.js` ceilings must hold. Both
-  `run-qwen-serve.ts` and `server.ts` were already above their ceilings on
-  `origin/main`; this change brings both back under.
-- The `packages/core/src/services/sessionService.ts` ceiling violation that
-  existed at the original branch point is resolved by merging `origin/main`;
-  this change does not touch that file.
+- `scripts/tests/ts-file-size-ratchet.test.js` ceilings must hold. At the merge
+  base (`f6db90d2ba0`), `run-qwen-serve.ts` stood at 12,329 lines (ceiling
+  12,343) and `server.ts` stood at 4,986 lines (ceiling 5,001); this branch
+  keeps both under their ceilings (`run-qwen-serve.ts` at 12,323 lines,
+  `server.ts` at 4,998 lines).
 - `process-env-guard` still passes: no new direct `process.env` reads were added
   to guarded modules.
 
 ## Risks
 
 - A lazy route whose predicate misses a path would silently 404. Mitigated by
-  enumerating every registered path of each candidate module before writing the
-  predicate, and by the existing route suites.
+  AST-enumerating every registered path (string literals, array literals, and
+  template literals) of every lazily mounted module, checking case and trailing
+  slashes, and covering regressions in `lazy-route-wiring.test.ts` plus the
+  existing route suites.
 - A subsystem that starts timers at registration could leak if it loads during
-  shutdown. Mitigated by `stop()` awaiting the in-flight load.
+  shutdown. Mitigated by `stop()` awaiting the in-flight load and by
+  `createLazyVoiceWsConnectionHandler()` aborting attachment if the socket
+  closes during import.
 - Deferring a module moves its first Vitest transform from collection into the
-  test body, where `testTimeout` applies. The hosted-harness listener-less and
-  Live discovery suites preload the modules they drive at module scope to keep
-  that transform in collection.
+  test body, where `testTimeout` applies. The hosted-harness listener-less,
+  Live discovery, load-admission, and skill-snapshot regression suites preload
+  the modules they drive at module scope to keep that transform in collection.
 
 ## Validation plan
 
 - `npm run build && npm run bundle && npm run typecheck`.
 - Unit suites: `packages/cli` fast path, `server`, `run-qwen-serve` and its
-  sibling suites, the lazily mounted route suites, `process-env-guard`;
-  `packages/core` config, telemetry, agent transcript, chat recording, cron gate,
-  monitor, record artifact, web search; the whole `packages/acp-bridge` and
-  `packages/channels/base` suites; the SDK daemon public-surface suite.
-- `scripts/tests/ts-file-size-ratchet`.
-- `npm run lint` and `npm run format:check`.
+  sibling suites, `lazy-route.test.ts` and `lazy-route-wiring.test.ts`, the
+  lazily mounted route suites, all barrel-migrated non-serve CLI suites, and
+  `process-env-guard`; `packages/core` config, telemetry, agent transcript, chat
+  recording, cron gate, monitor, record artifact, web search; the whole
+  `packages/acp-bridge` and `packages/channels/base` suites; the SDK daemon
+  public-surface suite.
+- `node scripts/ts-file-size-ratchet.mjs` and
+  `npm run test:scripts:unit -- scripts/tests/ts-file-size-ratchet.test.js`.
+- `npm run lint` and `npx prettier --check <changed-files>`.
 - A/B against the merge base, both arms built with `npm run build && npm run
 bundle`: static closure bytes and chunk counts from the esbuild metafile;
   cold and warm `NODE_COMPILE_CACHE` `import()` latency in isolated processes;
   real `dist/cli.js serve --port 0 --no-web` under a temporary `HOME`, reporting
-  `processToListenMs`, `runQwenServeToListenMs`, and `listenToReadyMs`, interleaved
-  across arms with medians over repeated rounds.
+  `processToListenMs` and `runQwenServeToListenMs` from the CLI's stderr timing
+  line plus harness-measured `listenToReadyMs` (wall-clock interval from the
+  `listening on` stdout line until `GET /health` followed by
+  `GET /workspace/acp/status` returns HTTP 200), interleaved across arms with
+  medians over repeated rounds.
 
 ## Acceptance criteria
 
@@ -241,9 +275,10 @@ bundle`: static closure bytes and chunk counts from the esbuild metafile;
   `@modelcontextprotocol/client`, the tool registry, LSP, `chokidar`, `katex`,
   `ChannelBase`, or `DaemonClient`.
 - All three closures shrink materially in both bytes and file count.
-- Route behavior, middleware order, capability advertisement, and shutdown
-  semantics are unchanged, evidenced by the existing suites.
-- Both touched ratchet files are back under their ceilings.
+- Route behavior, middleware order, capability advertisement, PR-refresh boot,
+  and shutdown semantics are unchanged, evidenced by unit suites and real
+  bundled `dist/cli.js serve` verification.
+- Both touched ratchet files stay under their ceilings.
 
 ## Measured results
 
@@ -256,9 +291,9 @@ Static closures:
 
 | Entry chunk      | Before                  | After                   | Change                   |
 | ---------------- | ----------------------- | ----------------------- | ------------------------ |
-| `run-qwen-serve` | 4,152.2 KB / 130 files  | 1,916.8 KB / 108 files  | −53.8% bytes, −22 files  |
+| `run-qwen-serve` | 4,152.2 KB / 130 files  | 1,918.4 KB / 110 files  | −53.8% bytes, −20 files  |
 | `core-runtime`   | 10,906.9 KB / 206 files | 353.9 KB / 28 files     | −96.8% bytes, −178 files |
-| `server`         | 21,526.9 KB / 421 files | 10,973.1 KB / 378 files | −49.0% bytes, −43 files  |
+| `server`         | 21,526.9 KB / 421 files | 10,977.0 KB / 380 files | −49.0% bytes, −41 files  |
 
 `import()` latency of each entry chunk, in milliseconds. "Warm" means a
 populated `NODE_COMPILE_CACHE`; "cold" means none.

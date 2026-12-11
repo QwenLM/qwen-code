@@ -39,26 +39,31 @@ const buildRealtimeStartupContext = vi.hoisted(() =>
   vi.fn(async () => '<startup_context>test context</startup_context>'),
 );
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    ...actual,
-    SessionService: class {
-      async listSessions() {
-        return { items: [], hasMore: false };
-      }
+vi.mock(
+  '@qwen-code/qwen-code-core/services/sessionService.js',
+  async (importOriginal) => {
+    const actual =
+      await importOriginal<
+        typeof import('@qwen-code/qwen-code-core/services/sessionService.js')
+      >();
+    return {
+      ...actual,
+      SessionService: class {
+        async listSessions() {
+          return { items: [], hasMore: false };
+        }
 
-      async removeSession() {
-        return true;
-      }
+        async removeSession() {
+          return true;
+        }
 
-      readParentSessionId(sessionId: string) {
-        return readPersistedParentSessionId(sessionId);
-      }
-    },
-  };
-});
+        readParentSessionId(sessionId: string) {
+          return readPersistedParentSessionId(sessionId);
+        }
+      },
+    };
+  },
+);
 
 vi.mock('./realtime-startup-context.js', () => ({
   buildRealtimeStartupContext,

@@ -15,17 +15,13 @@ import {
   sessionsPath,
 } from './runtime.js';
 
-vi.mock('@qwen-code/qwen-code-core', async (importOriginal) => {
-  const actual =
-    await importOriginal<typeof import('@qwen-code/qwen-code-core')>();
-  return {
-    APPROVAL_MODES: actual.APPROVAL_MODES,
-    isInternalSecretEnvVar: actual.isInternalSecretEnvVar,
-    Storage: { getGlobalQwenDir: () => '/tmp/qwen' },
-    hashDaemonWorkspace: (workspace: string) =>
-      workspace === '/workspace' ? 'workspace-hash' : 'other-hash',
-  };
-});
+vi.mock('@qwen-code/qwen-code-core/config/storage.js', () => ({
+  Storage: { getGlobalQwenDir: () => '/tmp/qwen' },
+}));
+vi.mock('@qwen-code/qwen-code-core/telemetry/daemon-tracing.js', () => ({
+  hashDaemonWorkspace: (workspace: string) =>
+    workspace === '/workspace' ? 'workspace-hash' : 'other-hash',
+}));
 
 vi.mock('../../config/settings.js', () => ({
   loadSettings: () => ({ merged: {} }),

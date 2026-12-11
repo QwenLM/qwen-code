@@ -6,6 +6,8 @@
 
 import express from 'express';
 import type { Application, Request, Router } from 'express';
+import type { RawData } from 'ws';
+import { resolveHostedHarnessWorkUrl } from '../hosted-harness-work-poll.js';
 import type {
   createWorkspaceSkillsStatusProvider,
   WorkspaceSkillsStatusProviderOptions,
@@ -223,6 +225,15 @@ export function mountHostedHarnessRoutes(
     return mounted;
   }
 
+  // Validate work URL synchronously so direct `createServeApp` callers observe
+  // the same immediate error as eager mounting rather than a swallowed rejection.
+  const eagerPullMode =
+    input.configuredWorkUrl !== undefined &&
+    input.hostedHarness.instanceId !== undefined;
+  if (eagerPullMode) {
+    resolveHostedHarnessWorkUrl(input.configuredWorkUrl!);
+  }
+
   let mountedPromise:
     | Promise<{
         router: Router;
@@ -230,8 +241,8 @@ export function mountHostedHarnessRoutes(
       }>
     | undefined;
   const ensureMounted = () => {
-    mountedPromise ??= import('../hosted-harness-mount.js').then(
-      ({ mountHostedHarnessSubsystem }) => {
+    mountedPromise ??= import('../hosted-harness-mount.js')
+      .then(({ mountHostedHarnessSubsystem }) => {
         const router = express.Router();
         Object.defineProperty(router, 'locals', {
           get: () => app.locals,
@@ -243,24 +254,35 @@ export function mountHostedHarnessRoutes(
           parentApp: app,
         });
         return { router, mounted };
-      },
-    );
+      })
+      .catch((err) => {
+        mountedPromise = undefined;
+        throw err;
+      });
     return mountedPromise;
   };
-  if (
-    input.configuredWorkUrl !== undefined &&
-    input.hostedHarness.instanceId !== undefined
-  ) {
+  if (eagerPullMode) {
     void ensureMounted().catch(() => {});
   }
+  const stopHostedPackagePreparation = async (): Promise<void> => {
+    if (!mountedPromise) return;
+    const resolved = await mountedPromise.catch(() => undefined);
+    await resolved?.mounted.stopHostedPackagePreparation?.();
+  };
+  const stopHostedWorkPoll = async (): Promise<void> => {
+    if (!mountedPromise) return;
+    const resolved = await mountedPromise.catch(() => undefined);
+    await resolved?.mounted.stopHostedWorkPoll?.();
+  };
   const drainHostedHarness = async (): Promise<void> => {
     if (!mountedPromise) return;
-    const { mounted } = await mountedPromise;
-    if (mounted.drainHostedHarness) {
-      await mounted.drainHostedHarness();
+    const resolved = await mountedPromise.catch(() => undefined);
+    if (!resolved) return;
+    if (resolved.mounted.drainHostedHarness) {
+      await resolved.mounted.drainHostedHarness();
     } else {
-      await mounted.stopHostedPackagePreparation?.();
-      await mounted.stopHostedWorkPoll?.();
+      await resolved.mounted.stopHostedPackagePreparation?.();
+      await resolved.mounted.stopHostedWorkPoll?.();
     }
   };
   app.use((req, res, next) => {
@@ -277,7 +299,11 @@ export function mountHostedHarnessRoutes(
       })
       .catch(next);
   });
-  return { drainHostedHarness };
+  return {
+    stopHostedPackagePreparation,
+    stopHostedWorkPoll,
+    drainHostedHarness,
+  };
 }
 
 /**
@@ -293,29 +319,33 @@ export function mountLazyWorkspaceExtensionRoutes(
 ): () => Promise<void> {
   let reconcilerStopped = false;
   let stopLoadedReconciler: (() => void) | undefined;
+  let triggerLoadedReconcile: (() => void) | undefined;
   let bootstrapTimer: ReturnType<typeof setTimeout> | undefined;
   let runInitialReconcile = false;
+  let reconcileDue = false;
   const handle = mountLazyRoutes(app, {
     match: (req) =>
       /^\/(?:workspace\/extensions|extensions|workspaces\/[^/]+\/extensions)(?:\/|$)/i.test(
         req.path,
       ),
     register: async (router) => {
-      if (bootstrapTimer) {
-        clearTimeout(bootstrapTimer);
-        bootstrapTimer = undefined;
-      }
+      const startedWithInitialReconcile = runInitialReconcile;
       const { registerWorkspaceExtensionRoutes } = await import(
         '../routes/workspace-extensions.js'
       );
       return registerWorkspaceExtensionRoutes(router, {
         ...deps,
-        runInitialReconcile,
-        onReconcilerStop: (stop) => {
+        runInitialReconcile: startedWithInitialReconcile,
+        onReconcilerStop: (stop, reconcileNow) => {
           if (reconcilerStopped) {
             stop();
           } else {
             stopLoadedReconciler = stop;
+            triggerLoadedReconcile = reconcileNow;
+            if (reconcileDue && !startedWithInitialReconcile) {
+              reconcileDue = false;
+              reconcileNow();
+            }
           }
         },
       });
@@ -324,6 +354,11 @@ export function mountLazyWorkspaceExtensionRoutes(
   bootstrapTimer = setTimeout(() => {
     bootstrapTimer = undefined;
     if (reconcilerStopped) return;
+    if (triggerLoadedReconcile) {
+      triggerLoadedReconcile();
+      return;
+    }
+    reconcileDue = true;
     runInitialReconcile = true;
     void handle.ensureLoaded().catch(() => {});
   }, 30_000);
@@ -332,31 +367,115 @@ export function mountLazyWorkspaceExtensionRoutes(
     app.locals as { stopExtensionGenerationReconciler?: () => void }
   ).stopExtensionGenerationReconciler = () => {
     reconcilerStopped = true;
+    reconcileDue = false;
     if (bootstrapTimer) {
       clearTimeout(bootstrapTimer);
       bootstrapTimer = undefined;
     }
     stopLoadedReconciler?.();
     stopLoadedReconciler = undefined;
+    triggerLoadedReconcile = undefined;
   };
   return handle.stop;
 }
 
-/** Lazily loads `voice-ws.ts` on the first WebSocket voice connection. */
+const MAX_VOICE_COLD_BUFFER_BYTES = 1024 * 1024;
+
+function rawDataByteLength(data: RawData): number {
+  if (Buffer.isBuffer(data) || data instanceof ArrayBuffer) {
+    return data.byteLength;
+  }
+  if (Array.isArray(data)) {
+    let total = 0;
+    for (const chunk of data) total += chunk.byteLength;
+    return total;
+  }
+  return Buffer.byteLength(String(data));
+}
+
+/**
+ * Lazily loads `voice-ws.ts` on the first WebSocket voice connection.
+ * Buffers frames received while the dynamic import is in flight and aborts
+ * attachment if the socket closes before the module resolves so neither early
+ * `start` frames nor voice leases are lost.
+ */
 export function createLazyVoiceWsConnectionHandler(
   workspaceCwd: string,
   options: VoiceWsHandlerOptions,
 ): VoiceWsConnectionFn {
+  let handlerPromise: Promise<VoiceWsConnectionFn> | undefined;
+  const loadHandler = (): Promise<VoiceWsConnectionFn> => {
+    if (!handlerPromise) {
+      handlerPromise = import('../voice/voice-ws.js')
+        .then(({ createVoiceWsConnectionHandler }) =>
+          createVoiceWsConnectionHandler(workspaceCwd, options),
+        )
+        .catch((err) => {
+          handlerPromise = undefined;
+          throw err;
+        });
+    }
+    return handlerPromise;
+  };
+
   return (ws, req) => {
-    void import('../voice/voice-ws.js')
-      .then(({ createVoiceWsConnectionHandler }) =>
-        createVoiceWsConnectionHandler(workspaceCwd, options)(ws, req),
-      )
+    const openState = ws.OPEN ?? 1;
+    if (ws.readyState !== openState) return;
+    const buffered: Array<[RawData, boolean]> = [];
+    let bufferedBytes = 0;
+    let closedBeforeAttach = false;
+    const onMessage = (data: RawData, isBinary: boolean) => {
+      if (closedBeforeAttach) return;
+      bufferedBytes += rawDataByteLength(data);
+      if (bufferedBytes > MAX_VOICE_COLD_BUFFER_BYTES) {
+        closedBeforeAttach = true;
+        buffered.length = 0;
+        if (ws.readyState === openState) {
+          try {
+            ws.close(1009, 'Message too big.');
+          } catch {
+            // Socket already closed.
+          }
+        }
+        return;
+      }
+      buffered.push([data, isBinary]);
+    };
+    const onClosed = () => {
+      closedBeforeAttach = true;
+      buffered.length = 0;
+    };
+    ws.on('message', onMessage);
+    ws.once('close', onClosed);
+    ws.once('error', onClosed);
+
+    void loadHandler()
+      .then((handler) => {
+        ws.off('message', onMessage);
+        ws.off('close', onClosed);
+        ws.off('error', onClosed);
+        if (closedBeforeAttach || ws.readyState !== openState) {
+          buffered.length = 0;
+          return;
+        }
+        handler(ws, req);
+        const queued = buffered.splice(0);
+        for (const [data, isBinary] of queued) {
+          if (ws.readyState !== openState) break;
+          ws.emit('message', data, isBinary);
+        }
+      })
       .catch(() => {
-        try {
-          ws.close(1011, 'Voice handler unavailable.');
-        } catch {
-          // Socket already closed.
+        ws.off('message', onMessage);
+        ws.off('close', onClosed);
+        ws.off('error', onClosed);
+        buffered.length = 0;
+        if (ws.readyState === openState) {
+          try {
+            ws.close(1011, 'Voice handler unavailable.');
+          } catch {
+            // Socket already closed.
+          }
         }
       });
   };
@@ -379,8 +498,10 @@ export function mountLazyRemoteAccessRoutes(
       const service = new RemoteAccessService({ app, ...serviceOptions });
       app.locals['remoteAccessService'] = service;
       registerRemoteAccessRoutes(router, { ...routeDeps, service });
-      return async () => {
-        await service.dispose();
+      // Fire-and-forget per the shutdown drain contract in run-qwen-serve.ts:
+      // awaiting dispose() inside an app drain lets a wedged disable hang close.
+      return () => {
+        void service.dispose().catch(() => {});
       };
     },
   });

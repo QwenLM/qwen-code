@@ -580,8 +580,8 @@ interface RegisterWorkspaceExtensionRoutesDeps {
   conversationRuntimeActivity?: ConversationRuntimeActivityGate;
   /** Run one reconciliation pass immediately (used when the 30s lazy timer triggers first load). */
   runInitialReconcile?: boolean;
-  /** Register the reconciler stop hook with the caller instead of overwriting `app.locals`. */
-  onReconcilerStop?: (stop: () => void) => void;
+  /** Register the reconciler stop hook (and optional manual trigger) with the caller instead of overwriting `app.locals`. */
+  onReconcilerStop?: (stop: () => void, reconcileNow: () => void) => void;
 }
 
 /**
@@ -973,7 +973,9 @@ export function registerWorkspaceExtensionRoutes(
     generationPoller.unref();
     const stopReconciler = () => clearInterval(generationPoller);
     if (deps.onReconcilerStop) {
-      deps.onReconcilerStop(stopReconciler);
+      deps.onReconcilerStop(stopReconciler, () => {
+        void reconcileExternalGeneration();
+      });
     } else {
       (
         app.locals as { stopExtensionGenerationReconciler?: () => void }

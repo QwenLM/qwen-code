@@ -34,7 +34,7 @@ const sleepInhibitorMock = vi.hoisted(() => ({
 }));
 const writeStderrLineSafeMock = vi.hoisted(() => vi.fn());
 
-vi.mock('@qwen-code/qwen-code-core', () => ({
+vi.mock('@qwen-code/qwen-code-core/services/sleepInhibitor.js', () => ({
   sleepInhibitor: sleepInhibitorMock,
 }));
 

@@ -29,8 +29,20 @@ const coreMocks = vi.hoisted(() => ({
 // the test stays a pure unit on the `recordRequest` seam.
 // `withDaemonRequestSpan` just runs the wrapped fn (which registers the res
 // listeners and calls next()).
-vi.mock('@qwen-code/qwen-code-core', () => ({
-  ...coreMocks,
+vi.mock('@qwen-code/qwen-code-core/telemetry/daemon-metrics.js', () => ({
+  recordDaemonHttpRequest: coreMocks.recordDaemonHttpRequest,
+}));
+vi.mock('@qwen-code/qwen-code-core/telemetry/daemon-tracing.js', () => ({
+  emitDaemonLog: coreMocks.emitDaemonLog,
+  extractDaemonHttpTraceContext: coreMocks.extractDaemonHttpTraceContext,
+  extractInboundTraceId: coreMocks.extractInboundTraceId,
+  hashDaemonWorkspace: coreMocks.hashDaemonWorkspace,
+  recordDaemonError: coreMocks.recordDaemonError,
+  recordDaemonHttpResponse: coreMocks.recordDaemonHttpResponse,
+  withDaemonRequestSpan: coreMocks.withDaemonRequestSpan,
+}));
+vi.mock('@qwen-code/qwen-code-core/telemetry/sdk.js', () => ({
+  isTelemetrySdkInitialized: coreMocks.isTelemetrySdkInitialized,
 }));
 
 import {
