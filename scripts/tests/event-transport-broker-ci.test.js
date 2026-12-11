@@ -57,6 +57,100 @@ const propertyDefault = (field) =>
 const gateConstant = (name) =>
   new RegExp(`static final String ${name} = "([^"]+)";`).exec(gate)?.[1];
 
+// The chooser parks every port behind a holder process and, on Linux, draws
+// its candidates outside the kernel's ephemeral range (#20029). The preload
+// replaces the child's network with a scripted table. `candidates` is what a
+// kernel pick (port 0) hands out in order. `portRange` is what the kernel's
+// range file reads and `randoms` scripts the preferred-range draw that
+// follows; `null` hides the file, which is how a platform without it reaches
+// the kernel-pick fallback.
+const writeChooserPreload = (
+  dir,
+  { candidates = [], portRange = null, randoms = [] },
+) => {
+  const preload = join(dir, 'chooser-preload.mjs');
+  const observed = join(dir, 'observed');
+  writeFileSync(
+    preload,
+    `import net from 'node:net';
+import childProcess from 'node:child_process';
+import fs from 'node:fs';
+import { writeFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+const createServer = net.createServer;
+const candidates = ${JSON.stringify(candidates)};
+const allocated = [];
+const held = new Set();
+const holders = new Map();
+const attempts = [];
+const rangePath = '/proc/sys/net/ipv4/ip_local_port_range';
+const portRange = ${JSON.stringify(portRange)};
+const randoms = ${JSON.stringify(randoms)};
+if (portRange === null) {
+  const existsSync = fs.existsSync;
+  fs.existsSync = (target) =>
+    target === rangePath ? false : existsSync(target);
+} else {
+  Object.defineProperty(process, 'platform', { value: 'linux' });
+  const readFileSync = fs.readFileSync;
+  fs.readFileSync = (target, ...rest) => {
+    if (target !== rangePath) return readFileSync(target, ...rest);
+    Math.random = () => {
+      if (randoms.length === 0) throw new Error('Random sequence exhausted');
+      return randoms.shift();
+    };
+    return portRange;
+  };
+}
+let nextPid = 1_000_000;
+childProcess.spawn = (executable, args) => {
+  const port = Number(args[2]);
+  const pid = ++nextPid;
+  attempts.push(port);
+  if (port >= 1 && port <= 65535 && !held.has(port)) {
+    held.add(port);
+    holders.set(pid, port);
+    writeFileSync(args[3], String(pid) + '\\n');
+  }
+  return { pid, unref() {} };
+};
+process.kill = (pid) => {
+  if (!holders.has(pid)) throw new Error('Unknown fixture holder');
+  held.delete(holders.get(pid));
+  holders.delete(pid);
+  return true;
+};
+syncBuiltinESMExports();
+net.createServer = (...args) => {
+  const server = createServer(...args);
+  const listen = server.listen;
+  let selected;
+  server.listen = function (port, host, callback) {
+    if (port < 0 || port > 65535) return listen.call(this, port, host, callback);
+    selected = port === 0 ? candidates.shift() : port;
+    if (selected === undefined) throw new Error('Candidate sequence exhausted');
+    if (port === 0) allocated.push(selected);
+    if (held.has(selected)) {
+      queueMicrotask(() => server.emit('error', new Error('Port in use')));
+    } else {
+      held.add(selected);
+      queueMicrotask(callback);
+    }
+    return server;
+  };
+  server.address = () => ({ port: selected });
+  server.close = () => {
+    held.delete(selected);
+    return server;
+  };
+  return server;
+};
+process.on('exit', () => writeFileSync(${JSON.stringify(observed)}, JSON.stringify({ allocated, attempts, held: [...held] })));
+`,
+  );
+  return { preload, observed };
+};
+
 describe('EventTransport broker gates CI', () => {
   it('runs the gate profile and checks that the gate class ran', () => {
     const run = step('Verify the EventTransport broker gates').run;
@@ -201,66 +295,11 @@ describe('EventTransport broker gates CI', () => {
     const dir = mkdtempSync(join(tmpdir(), 'rmq-port-boundary-'));
     let holderDir;
     try {
-      const preload = join(dir, 'boundary.mjs');
-      const observed = join(dir, 'observed');
-      writeFileSync(
-        preload,
-        `import net from 'node:net';
-import childProcess from 'node:child_process';
-import { writeFileSync } from 'node:fs';
-import { syncBuiltinESMExports } from 'node:module';
-const createServer = net.createServer;
-const candidates = [41000, 42000, 43000, 65535, 44000];
-const allocated = [];
-const held = new Set();
-const holders = new Map();
-const attempts = [];
-let nextPid = 1_000_000;
-childProcess.spawn = (executable, args) => {
-  const port = Number(args[2]);
-  const pid = ++nextPid;
-  attempts.push(port);
-  if (port >= 1 && port <= 65535 && !held.has(port)) {
-    held.add(port);
-    holders.set(pid, port);
-    writeFileSync(args[3], String(pid) + '\\n');
-  }
-  return { pid, unref() {} };
-};
-process.kill = (pid) => {
-  if (!holders.has(pid)) throw new Error('Unknown fixture holder');
-  held.delete(holders.get(pid));
-  holders.delete(pid);
-  return true;
-};
-syncBuiltinESMExports();
-net.createServer = (...args) => {
-  const server = createServer(...args);
-  const listen = server.listen;
-  let selected;
-  server.listen = function (port, host, callback) {
-    if (port < 0 || port > 65535) return listen.call(this, port, host, callback);
-    selected = port === 0 ? candidates.shift() : port;
-    if (selected === undefined) throw new Error('Candidate sequence exhausted');
-    if (port === 0) allocated.push(selected);
-    if (held.has(selected)) {
-      queueMicrotask(() => server.emit('error', new Error('Port in use')));
-    } else {
-      held.add(selected);
-      queueMicrotask(callback);
-    }
-    return server;
-  };
-  server.address = () => ({ port: selected });
-  server.close = () => {
-    held.delete(selected);
-    return server;
-  };
-  return server;
-};
-process.on('exit', () => writeFileSync(${JSON.stringify(observed)}, JSON.stringify({ allocated, attempts, held: [...held] })));
-`,
-      );
+      // Only the kernel-pick fallback can reach the top of the range: the
+      // Linux preferred range stops short of it for the HA companion.
+      const { preload, observed } = writeChooserPreload(dir, {
+        candidates: [41000, 42000, 43000, 65535, 44000],
+      });
       const result = spawnSync(
         process.execPath,
         [
@@ -313,6 +352,58 @@ process.on('exit', () => writeFileSync(${JSON.stringify(observed)}, JSON.stringi
       expect(broker + 1).toBeLessThanOrEqual(65535);
       expect(ports).not.toContain(broker - 2);
       expect(ports).not.toContain(broker + 1);
+    } finally {
+      if (holderDir) rmSync(holderDir, { recursive: true, force: true });
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('draws Linux ports from outside the kernel ephemeral range', () => {
+    const dir = mkdtempSync(join(tmpdir(), 'rmq-port-range-'));
+    let holderDir;
+    // 32768..60999 is the usual Linux range. Below it the chooser prefers
+    // 1026..32766, which leaves both broker companions outside the range.
+    const draw = (port) => (port - 1026 + 0.5) / (32766 - 1026 + 1);
+    try {
+      const { preload, observed } = writeChooserPreload(dir, {
+        portRange: '32768 60999',
+        // The first broker candidate's fast channel repeats the namesrv
+        // port, so the chooser releases it and draws again.
+        randoms: [20000, 30000, 31000, 20002, 25000].map(draw),
+      });
+      const result = spawnSync(
+        process.execPath,
+        [
+          '--import',
+          pathToFileURL(preload).href,
+          '.github/scripts/choose-rocketmq-ports.mjs',
+        ],
+        { encoding: 'utf8', timeout: 10_000 },
+      );
+      const chosen = Object.fromEntries(
+        result.stdout
+          .trim()
+          .split('\n')
+          .map((line) => line.split('=')),
+      );
+      holderDir = chosen.RMQ_HOLDER_DIR;
+      expect(result.status, result.stderr).toBe(0);
+      const reservation = JSON.parse(readFileSync(observed, 'utf8'));
+      // A kernel-picked port could be claimed by an outbound connection
+      // between the holder's exit and the JVM's bind.
+      expect(reservation.allocated).toEqual([]);
+      expect(reservation.attempts).toEqual([
+        20000, 30000, 31000, 20002, 25000, 24998, 25001,
+      ]);
+      expect(reservation.held.sort((a, b) => a - b)).toEqual([
+        20000, 24998, 25000, 25001, 30000, 31000,
+      ]);
+      expect(chosen).toMatchObject({
+        RMQ_NAMESRV_PORT: '20000',
+        RMQ_PROXY_GRPC_PORT: '30000',
+        RMQ_PROXY_REMOTING_PORT: '31000',
+        RMQ_BROKER_PORT: '25000',
+      });
     } finally {
       if (holderDir) rmSync(holderDir, { recursive: true, force: true });
       rmSync(dir, { recursive: true, force: true });
