@@ -15126,6 +15126,23 @@ Other open files:
         );
       });
 
+      it('re-reads config.getModel() before turn.run if the session model switches during pre-turn awaits', async () => {
+        let activeModel = 'gemini-4-neon-xhigh';
+        vi.mocked(mockConfig.getModel).mockImplementation(() => activeModel);
+        installArenaClient({
+          checkControlSignal: vi.fn().mockImplementation(async () => {
+            activeModel = 'qwen4-max';
+            return null;
+          }),
+        });
+        mockTurnRunFn.mockImplementation(() => textTurn('switched-ok'));
+
+        await run([{ text: 'hello' }], 'prompt-preturn-model-switch');
+
+        expect(mockTurnRunFn).toHaveBeenCalledTimes(1);
+        expect(mockTurnRunFn.mock.calls[0]?.[0]).toBe('qwen4-max');
+      });
+
       /** getSteerInput that yields nothing, then one steer, then nothing. */
       const steerSecond = (text: string) =>
         vi
@@ -16357,9 +16374,11 @@ Other open files:
         expect.any(String),
         'fast-model',
       );
+      // Falling back to the main generator must send the main model id instead
+      // of sending a foreign-endpoint model id to the main generator's baseUrl.
       expect(mockContentGenerator.generateContent).toHaveBeenCalledWith(
         expect.objectContaining({
-          model: 'fast-model',
+          model: 'test-model',
         }),
         expect.any(String),
       );
