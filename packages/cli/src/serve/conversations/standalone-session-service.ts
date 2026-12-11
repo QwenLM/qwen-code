@@ -416,6 +416,8 @@ interface ConditionalListRecord {
   etag: string;
   archiveState: SessionArchiveState;
   liveFingerprint: string;
+  pageSessionIds: readonly string[];
+  directoryFingerprint: string;
   persistedVersions: Partial<
     Record<SessionArchiveState, PersistedListVersions>
   >;
@@ -431,6 +433,8 @@ interface ConditionalListRecord {
 interface StandaloneListObservation {
   liveSessions?: readonly BridgeSessionSummary[];
   persistedVersions?: PersistedListVersions;
+  directoryFingerprint?: string;
+  pageSessionIds: readonly string[];
   hasConflictedIds: boolean;
   validations: ReadonlyArray<DurableValidation | undefined>;
 }
@@ -904,6 +908,7 @@ export class StandaloneSessionService {
     observation: StandaloneListObservation;
   }> {
     const observation: StandaloneListObservation = {
+      pageSessionIds: [],
       hasConflictedIds: false,
       validations: [],
     };
@@ -931,6 +936,9 @@ export class StandaloneSessionService {
       },
     );
     this.options.assertRuntimeCurrent(runtime);
+    observation.pageSessionIds = result.sessions.map(
+      (session) => session.sessionId,
+    );
     const byCanonicalId = new Map<string, StandaloneSessionSummary>();
     const conflictedIds = new Set<string>();
     for (const raw of result.sessions) {
@@ -972,9 +980,10 @@ export class StandaloneSessionService {
       length: candidates.length,
     });
     const dirSnapshots =
-      candidates.length > 0
-        ? ((await this.readChatsDirectorySnapshots(runtime)) ?? null)
-        : undefined;
+      (await this.readChatsDirectorySnapshots(runtime)) ?? null;
+    observation.directoryFingerprint = dirSnapshots
+      ? this.fingerprintChatsDirectorySnapshots(dirSnapshots)
+      : undefined;
     await runWithConcurrency(
       candidates,
       STANDALONE_VALIDATION_CONCURRENCY,
@@ -1069,7 +1078,7 @@ export class StandaloneSessionService {
         runtime.bridge,
         record.archiveState,
         currentLive,
-        record.durableValidations.map((entry) => entry.sessionId),
+        record.pageSessionIds,
       );
       if (
         liveFingerprint === undefined ||
@@ -1127,10 +1136,16 @@ export class StandaloneSessionService {
         return undefined;
       }
 
+      const dirSnapshots = await this.readChatsDirectorySnapshots(runtime);
+      if (
+        !dirSnapshots ||
+        this.fingerprintChatsDirectorySnapshots(dirSnapshots) !==
+          record.directoryFingerprint
+      ) {
+        return undefined;
+      }
       let changed = false;
       if (record.durableValidations.length > 0) {
-        const dirSnapshots = await this.readChatsDirectorySnapshots(runtime);
-        if (!dirSnapshots) return undefined;
         await runWithConcurrency(
           record.durableValidations,
           STANDALONE_VALIDATION_CONCURRENCY,
@@ -1178,12 +1193,14 @@ export class StandaloneSessionService {
     signal?: AbortSignal,
   ): Promise<void> {
     try {
+      const directoryFingerprint = observation.directoryFingerprint;
       if (
         result.liveMergeFailed ||
         result.truncated ||
         observation.hasConflictedIds ||
         (archiveState === 'active' && observation.liveSessions === undefined) ||
         observation.persistedVersions === undefined ||
+        directoryFingerprint === undefined ||
         journalBefore === undefined ||
         journalBefore !== journalAfter ||
         observation.validations.some((validation) => validation === undefined)
@@ -1224,13 +1241,15 @@ export class StandaloneSessionService {
         runtime.bridge,
         archiveState,
         observation.liveSessions,
-        durableValidations.map((entry) => entry.sessionId),
+        observation.pageSessionIds,
       );
       if (liveFingerprint === undefined) return;
       const record: ConditionalListRecord = {
         etag,
         archiveState,
         liveFingerprint,
+        pageSessionIds: observation.pageSessionIds,
+        directoryFingerprint,
         persistedVersions: {
           active:
             archiveState === 'active'
@@ -2173,6 +2192,30 @@ export class StandaloneSessionService {
       const archived = entries[1]?.[1];
       return active && archived ? { active, archived } : undefined;
     });
+  }
+
+  private fingerprintChatsDirectorySnapshots(
+    snapshots: ChatsDirectorySnapshots,
+  ): string {
+    const hash = createHash('sha256');
+    for (const state of ['active', 'archived'] as const) {
+      const dir = snapshots[state];
+      hash.update(`${state}:`);
+      if (dir.kind === 'missing') {
+        hash.update('missing');
+        continue;
+      }
+      hash.update(`${dir.dev}:${dir.ino}:`);
+      const keys = [...dir.byLowerName.keys()].sort();
+      hash.update(`${keys.length}`);
+      for (const key of keys) {
+        hash.update(`\0${key}`);
+        const names = dir.byLowerName.get(key) ?? [];
+        hash.update(`\0${names.length}`);
+        for (const name of names) hash.update(`\0${name}`);
+      }
+    }
+    return hash.digest('hex').slice(0, 24);
   }
 
   private readStoredStandaloneFingerprint(

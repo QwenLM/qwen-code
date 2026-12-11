@@ -40,7 +40,7 @@
 
 每个 runtime 各持有一个插入序 LRU，最多记录 512 个单会话校验结果。只有可读取的顶级 standalone 记录能入缓存；缺失、foreign、conflict、子会话、依赖父级 lineage、命中删除日志或不可验证的条目都不缓存。
 
-在创建元数据读取前后各取一次快照。快照包含两个候选转录路径的 `lstat` 身份、常规文件/硬链接约束、size、`mtimeNs` 与 `ctimeNs`，现存 chats 目录的 `dev`/`ino` 身份，以及每个现存目录中该候选的大小写等价文件名集。为避免逐会话重复 `readdir`，每次列表或条件重验证对每个现存 chats 目录只建立一次大小写文件名索引并在整页复用，同时仍在逐会话 shared 锁内对每个转录路径执行实时 `lstat`。单会话 durable 键不绑定目录 `mtimeNs`/`ctimeNs`，从而在无关会话或 sidecar 写入目录时保留未改动会话的 durable 缓存，而条件 304 的目录/sidecar 失效仍由 persisted 列表 freshness 守卫负责。当前 durable 转录所在目录必须存在，但对侧目录可以缺失；缺失用稳定的哨兵状态表示，而不是主动创建目录。复用要求读取后快照相同，并且文件名严格位于预期位置。这样覆盖追加、重命名、active/archive 移动、删除、替换及大小写 twin 引发的目录变化，而不削弱存储归属规则，也不只依赖文件系统时钟粒度。缓存项必须具有读取期间不变的快照，且只认可一个正常转录位置。
+在创建元数据读取前后各取一次快照。快照包含两个候选转录路径的 `lstat` 身份、常规文件/硬链接约束、size、`mtimeNs` 与 `ctimeNs`，现存 chats 目录的 `dev`/`ino` 身份，以及每个现存目录中该候选的大小写等价文件名集。为避免逐会话重复 `readdir`，每次列表或条件重验证对每个现存 chats 目录只建立一次大小写文件名索引并在整页复用，同时仍在逐会话 shared 锁内对每个转录路径执行实时 `lstat`。单会话 durable 键不绑定目录 `mtimeNs`/`ctimeNs`，从而在无关会话或 sidecar 写入目录时保留未改动会话的 durable 缓存。条件 304 记录额外携带双归档视图完整大小写折叠目录文件名集指纹，因此即使目录时间戳或 persisted content/sidecar 版本尚未漂移，外部新建、改名或删除文件也会使 memo 失效。当前 durable 转录所在目录必须存在，但对侧目录可以缺失；缺失用稳定的哨兵状态表示，而不是主动创建目录。复用要求读取后快照相同，并且文件名严格位于预期位置。这样覆盖追加、重命名、active/archive 移动、删除、替换及大小写 twin 引发的目录变化，而不削弱存储归属规则，也不只依赖文件系统时钟粒度。缓存项必须具有读取期间不变的快照，且只认可一个正常转录位置。
 
 成功的 standalone 写操作会清除该 runtime 的 memo 响应记录，保证下一次请求不复用变更前的判断。物理快照仍负责外部写操作与清理待完成等路径的 fail-closed 检查。逐会话删除日志检查仍位于缓存复用之前。
 
@@ -52,11 +52,12 @@
 
 只有完整列表捕获了自己的 live summaries 和所选 persisted 快照、最终页没有合并失败、截断或被抑制的大小写冲突、完整 deletion journal ID 集合有界且构建期间不变、且每个 durable 候选均与请求归档状态一致并产生被接受的指纹，记录才可启用。若反向归档视图存在但尚无 fresh 版本，memo 构造阶段通过现有只读列表 API 读取它，并禁止 sidecar 写入；这一初始化仅发生一次，不会出现在后续快路径 304 中。每次快路径验证：
 
-1. 规范化后的 live summaries 以及当前页的 bridge retirement-fence 状态（`isBridgeSessionRetirementFenced`）均未变化。Archived 页对 live summaries 使用显式 `no-live` 标记，同时仍校验 retirement-fence 状态；active 页仍必须取得真实的 live 观察值。
+1. 规范化后的 live summaries，以及原始页全部 session id（含被 standalone 过滤排除的行）的 bridge retirement-fence 状态（`isBridgeSessionRetirementFenced`）均未变化。Archived 页对 live summaries 使用显式 `no-live` 标记，同时仍校验 retirement-fence 状态；active 页仍必须取得真实的 live 观察值。
 2. 每个现存的归档视图，其 persisted 列表快照必须 fresh 且内容/sidecar 版本与记录相同。若对侧目录原先缺失，`missingArchiveState` 替代版本推断，并且必须重新确认目录仍缺失；出现新建、替换或其它错误均强制 miss。此负向状态既不伪造版本号，也不要求原本不存在的目录必须存在。
-3. 已实际建立的 persisted 视图没有健康 watcher 时，记录年龄小于 2 秒，与现有工作区列表策略一致。
-4. 完整 journal ID 集合未变化。超过 100 条时禁用响应 memo，而不接受被截断的集合。
-5. 每个记录的 durable 候选在各自 shared 生命周期锁内仍拥有已接受的文件/目录指纹。之后再次检查 journal 集合。
+3. 双归档视图的完整大小写折叠目录文件名集指纹未变化。即使目录时间戳与 persisted 版本尚未漂移，外部新建、改名或删除转录也会被抓出。
+4. 已实际建立的 persisted 视图没有健康 watcher 时，记录年龄小于 2 秒，与现有工作区列表策略一致。
+5. 完整 journal ID 集合未变化。超过 100 条时禁用响应 memo，而不接受被截断的集合。
+6. 每个记录的 durable 候选在各自 shared 生命周期锁内仍拥有已接受的文件/目录指纹。之后再次检查 journal 集合。
 
 缺少观察值、版本过期、live/journal 变化、文件指纹异常或缺失、以及任何不确定状态均为 miss，绝不重放缓存正文。miss 执行完整列表，并对当前结果计算 ETag。
 
