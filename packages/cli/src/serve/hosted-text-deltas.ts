@@ -34,6 +34,7 @@ export class HostedTextDeltaStream {
   private timer: NodeJS.Timeout | undefined;
   private committing: Promise<void> = Promise.resolve();
   private failed = false;
+  private ephemeralMessageActive = false;
 
   constructor(
     private readonly session: ManagedSession,
@@ -47,6 +48,7 @@ export class HostedTextDeltaStream {
       throw new Error('Stream message still owns published deltas.');
     this.messageId = messageId;
     this.ordinal = 0;
+    this.ephemeralMessageActive = false;
   }
 
   async retractOriginal(
@@ -160,6 +162,7 @@ export class HostedTextDeltaStream {
     const id = this.messageId;
     this.messageId = undefined;
     this.firstSequence = undefined;
+    this.ephemeralMessageActive = false;
     return id;
   }
 
@@ -180,6 +183,7 @@ export class HostedTextDeltaStream {
     this.messageId = undefined;
     this.ordinal = 0;
     this.firstSequence = undefined;
+    this.ephemeralMessageActive = false;
     if (messageId === undefined || fromSequence === undefined) return;
     this.ephemeralBuffer?.dropUnsentForMessage(messageId);
     const authority = this.session.authority;
@@ -287,18 +291,31 @@ export class HostedTextDeltaStream {
     const messageId = this.messageId;
     if (messageId === undefined) return;
     const authority = this.session.authority;
-    if (this.ephemeralBuffer !== undefined) {
-      const anchorSequence = authority.committedSequence;
-      this.ordinal += 1;
+    if (
+      this.ephemeralBuffer !== undefined &&
+      !this.ephemeralBuffer.isAbandoned
+    ) {
+      let anchorSequence = authority.committedSequence;
       const deltaSeq = await this.ephemeralBuffer.append(
-        anchorSequence,
+        () => {
+          anchorSequence = authority.committedSequence;
+          return anchorSequence;
+        },
         messageId,
         text,
       );
-      if (deltaSeq === 0) return;
-      const isFirst = this.firstSequence === undefined;
-      this.firstSequence ??= Math.max(1, anchorSequence);
-      if (isFirst) this.onFirstDelta?.();
+      if (deltaSeq > 0) {
+        this.ordinal += 1;
+        this.ephemeralMessageActive = true;
+        const isFirst = this.firstSequence === undefined;
+        this.firstSequence ??= Math.max(1, anchorSequence);
+        if (isFirst) this.onFirstDelta?.();
+        return;
+      }
+      if (!this.ephemeralBuffer.isAbandoned || this.ephemeralMessageActive) {
+        return;
+      }
+    } else if (this.ephemeralMessageActive) {
       return;
     }
     const activation = this.session.activation;

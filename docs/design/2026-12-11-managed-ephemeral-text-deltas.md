@@ -78,14 +78,21 @@ keyed by `promptId` (rather than inside `HostedEventIngest` alone), so deltas
 produced before `POST /session/:id/events/push` attaches — or across a restarted
 pusher — are retained in order:
 
-- Each coalesced chunk appends
-  `{ anchorSequence: authority.committedSequence, deltaSeq: ++nextDeltaSeq, messageId, text, byteLength }`
+- Each coalesced chunk resolves its `anchorSequence` from
+  `authority.committedSequence` (re-read after any backpressure wait and clamped
+  at or above the last acknowledged journal cursor), appends
+  `{ anchorSequence, deltaSeq: ++nextDeltaSeq, messageId, text, byteLength }`,
   and records `messageId` in `streamedMessageIds`.
 - First chunk of each message invokes `onFirstDelta` (`wake()` from `#19963`);
   continuing chunks wait for the `250ms` periodic ingest tick.
 - Unacknowledged bytes are capped at `64 KiB` (`EPHEMERAL_DELTA_BUFFER_MAX_BYTES`,
   aligned with `qwen.managed-agent.events.batch-max-bytes = 65536`); exceeding
-  the cap awaits buffer acknowledgement before reading more model chunks.
+  the cap awaits buffer acknowledgement up to `30s`
+  (`EPHEMERAL_DELTA_BACKPRESSURE_TIMEOUT_MS`). On fatal non-retryable ingest
+  termination or backpressure timeout, the buffer transitions to `abandoned`,
+  wakes parked producers, clears `streamedMessageIds` (so any interrupted
+  message reconciles via `_meta.reconcileAssistantText` on `message.committed`),
+  and routes subsequent messages back to durable journal `message.delta` commits.
 - Buffer entries are pruned as `IngestReceipt.deltaCursor` (or `cursor`)
   advances, and the per-prompt buffer is deleted once a terminal receipt lands,
   `afterSequence` passes `turn.settled`, or the `HostedSession` closes.
@@ -125,9 +132,10 @@ execution order, anchored to the current private journal sequence
   Starting from `previous = request.afterSequence()` and `previousDelta = 0`:
   - Durable envelopes (no `deltaSeq`) require `id > previous && id <= throughSequence`
     and set `previous = id`.
-  - Ephemeral delta envelopes (`deltaSeq` + `messageId`) require
+  - Ephemeral delta envelopes (`deltaSeq` + non-colon `messageId`) require
     `id == previous && id <= throughSequence` and `deltaSeq > previousDelta`,
-    setting `previousDelta = deltaSeq`.
+    setting `previousDelta = deltaSeq`. `message_retracted` and
+    `_meta.reconcileAssistantText` similarly reject `:` in `messageId`.
 - **Durable Turn cursor (`ma_turn.harness_last_delta_id`)**:
   - Edit `V1__managed_schema.sql` in place to add
     `harness_last_delta_id BIGINT UNSIGNED NOT NULL DEFAULT 0` to `ma_turn`
@@ -156,12 +164,12 @@ execution order, anchored to the current private journal sequence
   `fromSequence = started.sequence` and `throughSequence = authority.committedSequence`
   (satisfying `1 <= fromSequence <= throughSequence < retractionSequence`).
 - **Control-plane handling (`AgentTurnExecution.retractHarnessTurnOutput`)**:
-  matches ephemeral delta rows by `sourcePrefix + "d:" + messageId + ":"` when
-  `messageId` is provided (protecting earlier committed rounds even if two
-  messages shared an anchor sequence) while retaining legacy `harnessSourceId`
-  range matching for journaled `message.delta` rows. When zero public delta rows
-  match (the old attempt crashed before pushing any delta), skips unnecessary
-  projection rebuilds while still advancing the Turn cursor.
+  parses the structured `messageId` component from ephemeral delta `source_key`s
+  for exact equality when `messageId` is provided (protecting earlier committed
+  rounds even if two messages shared an anchor sequence) while retaining legacy
+  `harnessSourceId` range matching for journaled `message.delta` rows. When zero
+  public delta rows match (the old attempt crashed before pushing any delta),
+  skips unnecessary projection rebuilds while still advancing the Turn cursor.
 
 ### 5. Crash-Tail Reconciliation (`_meta.reconcileAssistantText`)
 
@@ -179,9 +187,10 @@ before pushing its final buffered ephemeral deltas, replacement `boot_B` replays
     hook** (`!streamedMessageIds.has(uuid)` and `!hasMessageDeltaBefore`):
     attaches `_meta.reconcileAssistantText = { messageId: uuid, text }`.
 - In Java (`TurnDeltaReconciliation`), only when `_meta.reconcileAssistantText`
-  is present, queries `ma_public_event` on `idx_ma_event_turn` for already
-  projected `:d:<messageId>:` text inside the same `recordHarnessEvents`
-  transaction (ahead of any `tool_call_update` on that message):
+  is present, runs one Turn-scoped `ma_public_event` query per batch on
+  `idx_ma_event_turn` and groups projected ephemeral deltas by parsed
+  `messageId` inside the same `recordHarnessEvents` transaction (ahead of any
+  `tool_call_update` on that message):
   - Equal prefix: no-op.
   - Proper prefix: synthesizes one `item.output_text.delta` carrying the missing
     suffix `text.substring(projected.length())`.

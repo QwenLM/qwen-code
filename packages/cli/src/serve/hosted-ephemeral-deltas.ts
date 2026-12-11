@@ -5,6 +5,7 @@
  */
 
 export const EPHEMERAL_DELTA_BUFFER_MAX_BYTES = 65_536;
+export const EPHEMERAL_DELTA_BACKPRESSURE_TIMEOUT_MS = 30_000;
 
 export interface HostedEphemeralDelta {
   readonly anchorSequence: number;
@@ -26,31 +27,64 @@ export class HostedPromptDeltaBuffer {
   private readonly waiters: Array<() => void> = [];
   private nextDeltaSeq = 0;
   private sentThroughDeltaSeq = 0;
+  private ackedJournalCursor = 0;
   private queuedBytes = 0;
   private closed = false;
+  private abandoned = false;
 
-  constructor(private readonly maxBytes = EPHEMERAL_DELTA_BUFFER_MAX_BYTES) {}
+  constructor(
+    private readonly maxBytes = EPHEMERAL_DELTA_BUFFER_MAX_BYTES,
+    private readonly backpressureTimeoutMs = EPHEMERAL_DELTA_BACKPRESSURE_TIMEOUT_MS,
+  ) {}
 
   async append(
-    anchorSequence: number,
+    anchorSequence: number | (() => number),
     messageId: string,
     text: string,
   ): Promise<number> {
     const byteLength = Buffer.byteLength(text, 'utf8');
+    const deadline =
+      this.backpressureTimeoutMs > 0
+        ? Date.now() + this.backpressureTimeoutMs
+        : undefined;
     while (
       !this.closed &&
+      !this.abandoned &&
       this.queuedBytes > 0 &&
       this.queuedBytes + byteLength > this.maxBytes
     ) {
+      const remainingMs =
+        deadline === undefined ? undefined : deadline - Date.now();
+      if (remainingMs !== undefined && remainingMs <= 0) {
+        this.abandon();
+        return 0;
+      }
       await new Promise<void>((resolve) => {
-        this.waiters.push(resolve);
+        let timer: ReturnType<typeof setTimeout> | undefined;
+        const wake = () => {
+          if (timer !== undefined) clearTimeout(timer);
+          resolve();
+        };
+        this.waiters.push(wake);
+        if (remainingMs !== undefined) {
+          timer = setTimeout(() => {
+            const idx = this.waiters.indexOf(wake);
+            if (idx >= 0) this.waiters.splice(idx, 1);
+            this.abandon();
+            resolve();
+          }, remainingMs);
+          timer.unref();
+        }
       });
     }
-    if (this.closed) return 0;
+    if (this.closed || this.abandoned) return 0;
+    const rawAnchor =
+      typeof anchorSequence === 'function' ? anchorSequence() : anchorSequence;
+    const resolvedAnchor = Math.max(rawAnchor, this.ackedJournalCursor);
     const deltaSeq = ++this.nextDeltaSeq;
     this.streamedMessages.add(messageId);
     this.items.push({
-      anchorSequence,
+      anchorSequence: resolvedAnchor,
       deltaSeq,
       messageId,
       text,
@@ -84,6 +118,9 @@ export class HostedPromptDeltaBuffer {
   }
 
   ack(deltaCursor: number, journalCursor: number): void {
+    if (journalCursor > this.ackedJournalCursor) {
+      this.ackedJournalCursor = journalCursor;
+    }
     let write = 0;
     let freed = false;
     for (const item of this.items) {
@@ -128,6 +165,18 @@ export class HostedPromptDeltaBuffer {
 
   get bufferedBytes(): number {
     return this.queuedBytes;
+  }
+
+  get isAbandoned(): boolean {
+    return this.abandoned;
+  }
+
+  abandon(): void {
+    this.abandoned = true;
+    this.items.length = 0;
+    this.streamedMessages.clear();
+    this.queuedBytes = 0;
+    this.notifyWaiters();
   }
 
   close(): void {

@@ -552,8 +552,9 @@ describe('HostedTextDeltaStream ephemeral buffer mode', () => {
         await stream.flush();
         unblocked = true;
       })();
-      await Promise.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 25));
       expect(unblocked).toBe(false);
+      expect(buffer.bufferedBytes).toBe(EPHEMERAL_DELTA_BUFFER_MAX_BYTES);
 
       const lastFilledSeq = buffer.unacknowledged(2, 0).at(-1)!.deltaSeq;
       buffer.ack(lastFilledSeq, session.authority.committedSequence);
@@ -562,6 +563,173 @@ describe('HostedTextDeltaStream ephemeral buffer mode', () => {
       expect(
         buffer.unacknowledged(lastFilledSeq, 0).map((i) => i.text),
       ).toEqual(['tail-after-cap']);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('re-anchors a parked delta when committedSequence and ack advance during backpressure', async () => {
+    const session = await openSession(root);
+    try {
+      const buffer = new HostedPromptDeltaBuffer(5);
+      const stream = new HostedTextDeltaStream(
+        session,
+        'turn-1',
+        undefined,
+        buffer,
+      );
+      const beforeSeq = session.authority.committedSequence;
+
+      await stream.delta('aaaa');
+      await stream.flush();
+      expect(buffer.bufferedBytes).toBe(4);
+
+      let unblocked = false;
+      const parked = (async () => {
+        await stream.delta('bb');
+        await stream.flush();
+        unblocked = true;
+      })();
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      expect(unblocked).toBe(false);
+
+      // A durable journal event commits while append() is parked at the cap.
+      await session.sink.write({
+        uuid: 'umsg_steer_1',
+        parentUuid: null,
+        sessionId: SESSION_ID,
+        timestamp: new Date().toISOString(),
+        cwd: root,
+        version: 'test',
+        type: 'user',
+        subtype: 'mid_turn_user_message',
+        daemonPromptId: 'turn-1',
+        message: { role: 'user', parts: [{ text: 'steer' }] },
+      });
+      const advancedSeq = session.authority.committedSequence;
+      expect(advancedSeq).toBeGreaterThan(beforeSeq);
+
+      // Ingest delivers delta 1 + the new durable event and acks past beforeSeq.
+      buffer.ack(1, advancedSeq);
+      await parked;
+      expect(unblocked).toBe(true);
+
+      // Delta 2 must be anchored at advancedSeq so it stays eligible and is not pruned unsent.
+      const remaining = buffer.unacknowledged(1, advancedSeq);
+      expect(remaining).toHaveLength(1);
+      expect(remaining[0]).toMatchObject({
+        deltaSeq: 2,
+        anchorSequence: advancedSeq,
+        text: 'bb',
+      });
+      buffer.ack(1, advancedSeq);
+      expect(buffer.unacknowledged(1, advancedSeq)).toHaveLength(1);
+      buffer.ack(2, advancedSeq);
+      expect(buffer.bufferedBytes).toBe(0);
+
+      // Direct static-anchor callers are also clamped to ackedJournalCursor.
+      const direct = new HostedPromptDeltaBuffer(5);
+      expect(await direct.append(5, 'm1', 'aaaa')).toBe(1);
+      const directParked = direct.append(5, 'm1', 'bb');
+      await new Promise((resolve) => setTimeout(resolve, 15));
+      direct.ack(1, 6);
+      expect(await directParked).toBe(2);
+      expect(direct.unacknowledged(1, 6)).toMatchObject([
+        { deltaSeq: 2, anchorSequence: 6, text: 'bb' },
+      ]);
+    } finally {
+      await session.close();
+    }
+  });
+
+  it('wakes parked append on close() and falls back to journal after backpressure timeout or abandon()', async () => {
+    const session = await openSession(root);
+    try {
+      // close() immediately unblocks a waiter parked at the 64 KiB cap.
+      const closingBuffer = new HostedPromptDeltaBuffer(4);
+      expect(await closingBuffer.append(1, 'm-close', 'aaaa')).toBe(1);
+      let closeResolved = false;
+      const parkedOnClose = closingBuffer
+        .append(1, 'm-close', 'bb')
+        .then((seq) => {
+          closeResolved = true;
+          return seq;
+        });
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      expect(closeResolved).toBe(false);
+      closingBuffer.close();
+      expect(await parkedOnClose).toBe(0);
+      expect(closeResolved).toBe(true);
+
+      // Bounded backpressure timeout abandons the buffer, clears streamedMessages so the
+      // interrupted message reconciles on message.committed, and routes subsequent messages
+      // to durable journal message.delta commits.
+      const buffer = new HostedPromptDeltaBuffer(8, 30);
+      const stream = new HostedTextDeltaStream(
+        session,
+        'turn-1',
+        undefined,
+        buffer,
+      );
+      await stream.delta('12345678');
+      await stream.flush();
+      const firstId = buffer.unacknowledged(0, 0)[0]!.messageId;
+      expect(buffer.hasStreamedMessage(firstId)).toBe(true);
+
+      // Over-cap append times out instead of hanging forever.
+      await stream.delta('tail-unacked');
+      await stream.flush();
+      expect(buffer.isAbandoned).toBe(true);
+      expect(buffer.bufferedBytes).toBe(0);
+      expect(buffer.hasStreamedMessage(firstId)).toBe(false);
+
+      // Interrupted message does not write partial journal deltas (reconcileAssistantText repairs it).
+      await stream.delta('more-of-interrupted');
+      expect(await stream.takeMessageId()).toBe(firstId);
+      const deltasAfterFirst = session.authority
+        .eventsInSequenceRange(1, session.authority.committedSequence)
+        .filter((event) => event.kind === 'message.delta');
+      expect(deltasAfterFirst).toHaveLength(0);
+
+      // New messages after abandon() fall back cleanly to durable journal message.delta events.
+      await stream.delta('fallback-round-2 ');
+      await stream.delta('chunk-2');
+      const secondId = await stream.takeMessageId();
+      const journalDeltas = session.authority
+        .eventsInSequenceRange(1, session.authority.committedSequence)
+        .filter((event) => event.kind === 'message.delta');
+      expect(journalDeltas).toHaveLength(2);
+      expect(journalDeltas.map((event) => event.payload['text'])).toEqual([
+        'fallback-round-2 ',
+        'chunk-2',
+      ]);
+      expect(
+        journalDeltas.every((event) => event.payload['messageId'] === secondId),
+      ).toBe(true);
+
+      // If a brand-new message parks on its very first chunk behind an earlier message's
+      // unacked bytes and times out, that first chunk falls through directly to the journal.
+      const firstChunkBuffer = new HostedPromptDeltaBuffer(4, 30);
+      expect(await firstChunkBuffer.append(1, 'm-prev', '1234')).toBe(1);
+      const freshStream = new HostedTextDeltaStream(
+        session,
+        'turn-2',
+        undefined,
+        firstChunkBuffer,
+      );
+      await freshStream.delta('fresh-first-chunk');
+      const freshId = await freshStream.takeMessageId();
+      expect(firstChunkBuffer.isAbandoned).toBe(true);
+      const freshDeltas = session.authority
+        .eventsInSequenceRange(1, session.authority.committedSequence)
+        .filter(
+          (event) =>
+            event.kind === 'message.delta' &&
+            event.payload['messageId'] === freshId,
+        );
+      expect(freshDeltas.map((event) => event.payload['text'])).toEqual([
+        'fresh-first-chunk',
+      ]);
     } finally {
       await session.close();
     }

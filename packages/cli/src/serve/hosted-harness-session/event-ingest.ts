@@ -232,6 +232,7 @@ export function startHostedEventIngest(options: {
       writeStderrLineSafe(
         `qwen serve: Hosted Session ${sessionId} stopped event ingest for ${promptId}: ${String(cause)}${details ? ` (${JSON.stringify(details)})` : ''}`,
       );
+      deltaBuffer()?.abandon();
       finish();
       return false;
     }

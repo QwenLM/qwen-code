@@ -20,7 +20,10 @@ import {
 import express from 'express';
 import request from 'supertest';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { ensureHostedPromptDeltaBuffer } from '../hosted-ephemeral-deltas.js';
+import {
+  EPHEMERAL_DELTA_BUFFER_MAX_BYTES,
+  ensureHostedPromptDeltaBuffer,
+} from '../hosted-ephemeral-deltas.js';
 import { HostedTextDeltaStream } from '../hosted-text-deltas.js';
 import {
   registerHostedEventPushRoute,
@@ -336,6 +339,106 @@ describe('startHostedEventIngest with ephemeral text deltas', () => {
       throughSequence: 1,
       end: 'parked',
     });
+  });
+
+  it('drains >64 KiB streams via ingest ack() so backpressured appends complete without stalling', async () => {
+    const durableEvents: Array<{
+      sequence: number;
+      kind: string;
+      payload: Record<string, unknown>;
+    }> = [
+      {
+        sequence: 1,
+        kind: 'input.accepted',
+        payload: { promptId: PROMPT_ID },
+      },
+    ];
+    const { buffer, requests, start } = ephemeralFixture(durableEvents);
+    const handle = start(1);
+
+    const chunkSize = 3072;
+    const chunkCount =
+      Math.ceil(EPHEMERAL_DELTA_BUFFER_MAX_BYTES / chunkSize) + 8;
+    const expectedText = Array.from({ length: chunkCount }, (_, i) =>
+      String(i % 10).repeat(chunkSize),
+    );
+    for (const chunk of expectedText) {
+      await buffer.append(1, 'msg-long-stream', chunk);
+      handle.wake();
+    }
+
+    await vi.waitFor(() => expect(buffer.bufferedBytes).toBe(0));
+    expect(buffer.isAbandoned).toBe(false);
+
+    durableEvents.push({
+      sequence: 2,
+      kind: 'turn.settled',
+      payload: {
+        turnId: PROMPT_ID,
+        outcome: 'completed',
+        stopReason: 'end_turn',
+      },
+    });
+    handle.wake();
+    await vi.waitFor(() => {
+      const types = requests.flatMap((req) =>
+        (req.events as Array<{ type?: string }>).map((e) => e.type),
+      );
+      expect(types).toContain('turn_complete');
+    });
+
+    const deliveredText = requests
+      .flatMap(
+        (req) =>
+          req.events as Array<{
+            deltaSeq?: number;
+            data?: { update?: { content?: { text?: string } } };
+          }>,
+      )
+      .filter((event) => typeof event.deltaSeq === 'number')
+      .map((event) => event.data?.update?.content?.text ?? '')
+      .join('');
+    expect(deliveredText).toBe(expectedText.join(''));
+  });
+
+  it('abandons the delta buffer on fatal non-retryable ingest error so a parked producer never hangs', async () => {
+    const durableEvents = [
+      {
+        sequence: 1,
+        kind: 'input.accepted',
+        payload: { promptId: PROMPT_ID },
+      },
+    ];
+    const { buffer, start } = ephemeralFixture(durableEvents, [
+      async () => {
+        throw new ManagedSessionStoreHttpError(
+          400,
+          'invalid_request',
+          'bad envelope',
+        );
+      },
+    ]);
+
+    // Fill buffer to 64 KiB cap and park a second append before ingest fails fatally.
+    await buffer.append(
+      1,
+      'msg-fatal',
+      'x'.repeat(EPHEMERAL_DELTA_BUFFER_MAX_BYTES),
+    );
+    expect(buffer.hasStreamedMessage('msg-fatal')).toBe(true);
+    let parkedSettled = false;
+    const parked = buffer.append(1, 'msg-fatal', 'blocked-tail').then((seq) => {
+      parkedSettled = true;
+      return seq;
+    });
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(parkedSettled).toBe(false);
+
+    start(1);
+    expect(await parked).toBe(0);
+    expect(buffer.isAbandoned).toBe(true);
+    expect(buffer.bufferedBytes).toBe(0);
+    expect(buffer.hasStreamedMessage('msg-fatal')).toBe(false);
   });
 });
 

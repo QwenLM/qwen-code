@@ -71,14 +71,19 @@
 `HostedEventIngest` 实例内），从而保证早于 `POST /session/:id/events/push` 产生
 的增量或推送器重建期间的未确认增量均按序保留：
 
-- 每次合并后的文本块写入
-  `{ anchorSequence: authority.committedSequence, deltaSeq: ++nextDeltaSeq, messageId, text, byteLength }`，
+- 每次合并后的文本块在背压等待结束后读取最新 `authority.committedSequence`
+  （且不低于已确认的 `journalCursor`）作为锚点，写入
+  `{ anchorSequence, deltaSeq: ++nextDeltaSeq, messageId, text, byteLength }`，
   并将 `messageId` 记入 `streamedMessageIds`。
 - 每条消息的首个文本块触发 `onFirstDelta`（调用 `#19963` 的 `wake()` 立即推送）；
   后续续写块沿用 `250ms` 周期批量推送。
 - 未确认字节数上限为 `64 KiB`（`EPHEMERAL_DELTA_BUFFER_MAX_BYTES`，对齐
   `qwen.managed-agent.events.batch-max-bytes = 65536`）；达到上限时 `append()`
-  等待确认释放空间，对模型读取流施加背压。
+  最多等待 `30s`（`EPHEMERAL_DELTA_BACKPRESSURE_TIMEOUT_MS`）。当推送器因不可重
+  试错误终止或背压等待超时时，缓冲进入 `abandoned` 状态、立即唤醒挂起的生产者、
+  清空 `streamedMessageIds`（使中断消息在 `message.committed` 时走
+  `_meta.reconcileAssistantText` 无损补齐），并将后续新消息回退至私有日志
+  `message.delta`。
 - 随 `IngestReceipt.deltaCursor`（或 `cursor`）推进裁剪已确认帧；当收到终态回执、
   `afterSequence` 越过 `turn.settled` 或 `HostedSession` 关闭时清理对应缓冲。
 
@@ -116,9 +121,10 @@
   从 `previous = request.afterSequence()`、`previousDelta = 0` 开始：
   - 持久化事件信封（无 `deltaSeq`）：要求
     `id > previous && id <= throughSequence`，并令 `previous = id`。
-  - 临时增量信封（带 `deltaSeq` 与 `messageId`）：要求
+  - 临时增量信封（带 `deltaSeq` 与不含 `:` 的 `messageId`）：要求
     `id == previous && id <= throughSequence` 且 `deltaSeq > previousDelta`，并
-    令 `previousDelta = deltaSeq`。
+    令 `previousDelta = deltaSeq`。`message_retracted` 与
+    `_meta.reconcileAssistantText` 同样拒绝含 `:` 的 `messageId`。
 - **Turn 持久化增量游标（`ma_turn.harness_last_delta_id`）**：
   - 原地修改 `V1__managed_schema.sql`，在 `ma_turn` 新增
     `harness_last_delta_id BIGINT UNSIGNED NOT NULL DEFAULT 0`（在
@@ -146,8 +152,8 @@
   写入 1 条 `message.retracted`（满足
   `1 <= fromSequence <= throughSequence < retractionSequence`）。
 - **控制面处理（`AgentTurnExecution.retractHarnessTurnOutput`）**：当携带
-  `messageId` 时，对临时增量行按 `sourcePrefix + "d:" + messageId + ":"` 精确匹
-  配（即便两条消息共享同一锚点序号也绝不误伤前序已完成轮次），同时对持久化
+  `messageId` 时，从临时增量行的 `source_key` 结构化解析 `messageId` 分段做精确
+  相等匹配（即便两条消息共享同一锚点序号也绝不误伤前序已完成轮次），同时对持久化
   `message.delta` 保留原 `harnessSourceId` 区间匹配。当匹配 0 行（旧进程在推出任
   何增量前即崩溃）时跳过无意义的投影重建并正常推进游标。
 
@@ -167,8 +173,8 @@
     `_meta.reconcileAssistantText = { messageId: uuid, text }`。
 - Java 侧（`TurnDeltaReconciliation`）仅在存在 `_meta.reconcileAssistantText` 时，
   在同一个 `recordHarnessEvents` 事务内（且在该消息可能携带的 `tool_call_update`
-  投影之前）走 `idx_ma_event_turn` 索引查询该 Turn 下已落库的 `:d:<messageId>:`
-  文本前缀：
+  投影之前）按批次执行单次 `idx_ma_event_turn` 查询，并按解析后的 `messageId`
+  分组计算该消息已落库的文本前缀：
   - 前缀完全一致：无操作；
   - 已落库文本为真前缀：仅合成并追加 1 条包含缺失后缀
     `text.substring(projected.length())` 的 `item.output_text.delta`；

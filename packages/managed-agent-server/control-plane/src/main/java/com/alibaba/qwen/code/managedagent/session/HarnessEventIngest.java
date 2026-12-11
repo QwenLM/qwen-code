@@ -256,7 +256,7 @@ public class HarnessEventIngest {
                 }
                 if (!(envelope.get("messageId") instanceof String messageId)
                         || messageId.isEmpty() || messageId.length() > 128
-                        || messageId.endsWith(" ")) {
+                        || messageId.endsWith(" ") || messageId.indexOf(':') >= 0) {
                     throw invalid("Ephemeral delta must carry a valid messageId.");
                 }
                 if (!"session_update".equals(type)
@@ -272,6 +272,17 @@ public class HarnessEventIngest {
             } else {
                 if (envelope.containsKey("messageId")) {
                     throw invalid("Only ephemeral delta envelopes may carry top-level messageId.");
+                }
+                if ("message_retracted".equals(type)
+                        && envelope.get("data") instanceof Map<?, ?> retractionData
+                        && retractionData.containsKey("messageId")
+                        && retractionData.get("messageId") != null) {
+                    if (!(retractionData.get("messageId") instanceof String retractionMsgId)
+                            || retractionMsgId.isEmpty() || retractionMsgId.length() > 128
+                            || retractionMsgId.endsWith(" ")
+                            || retractionMsgId.indexOf(':') >= 0) {
+                        throw invalid("Retraction messageId must be a valid non-colon identifier.");
+                    }
                 }
                 if (id <= previous || id > request.throughSequence()) {
                     throw invalid("Event sequences must increase within the batch range.");

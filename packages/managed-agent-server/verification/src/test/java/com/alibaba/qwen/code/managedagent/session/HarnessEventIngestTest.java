@@ -723,25 +723,36 @@ class HarnessEventIngestTest {
 
     @Test
     void retractsCrossProcessEphemeralDeltasAndZeroDeltaTakeoverCleanly() {
+        acceptTurn();
         String originalBoot = "22222222-2222-4222-8222-222222222222";
         String originalEpoch = "epoch_0";
         String orphanMsg = "msg-crashed-1";
         String zeroDeltaMsg = "msg-crashed-empty";
-        jdbc.update("UPDATE ma_session SET harness_boot_id = ? WHERE session_id = ?", originalBoot, sessionId);
-        jdbc.update("UPDATE ma_turn SET harness_event_epoch = ? WHERE turn_id = ?", originalEpoch, turn.turnId());
+        assertThat(store.claimTurn(TENANT, sessionId, turn.turnId(), OWNER, Duration.ofMinutes(1)))
+                .isPresent();
+        assertThat(store.bindHarness(TENANT, sessionId, turn.turnId(), OWNER, originalBoot))
+                .isTrue();
+        store.markSubmissionAttempted(TENANT, sessionId, turn.turnId(), OWNER);
+        store.recordAdmission(TENANT, sessionId, turn.turnId(), OWNER, originalEpoch, 0);
         var crashedProjection = new HarnessEventProjector().project(
-                new HarnessConnector.SourceEvent(1L, 1L, orphanMsg, "session_update",
+                new HarnessConnector.SourceEvent(1L, 5L, orphanMsg, "session_update",
                         Map.of("update", Map.of(
                                 "sessionUpdate", "agent_message_chunk",
                                 "content", Map.of("type", "text", "text", "stale partial"))),
                         turn.promptId(), Map.of()),
                 turn.turnId());
         store.recordHarnessEvents(TENANT, sessionId, turn.turnId(), OWNER, originalEpoch, List.of(
-                new HarnessEvent(0, 1, originalBoot + ":" + originalEpoch + ":d:" + orphanMsg + ":1:1",
+                new HarnessEvent(0, 5, originalBoot + ":" + originalEpoch + ":d:" + orphanMsg + ":5:0",
                         crashedProjection)));
-        jdbc.update("UPDATE ma_session SET harness_boot_id = ? WHERE session_id = ?", WRITER, sessionId);
-        jdbc.update("UPDATE ma_turn SET harness_event_epoch = ?, harness_last_delta_id = 0 WHERE turn_id = ?",
-                EPOCH, turn.turnId());
+        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow()
+                .harnessLastDeltaId()).isEqualTo(5L);
+
+        assertThat(store.bindRecoveredHarness(TENANT, sessionId, turn.turnId(), OWNER,
+                originalBoot, WRITER)).isTrue();
+        store.recordRecoveryAdmission(TENANT, sessionId, turn.turnId(), OWNER,
+                originalEpoch, originalEpoch, EPOCH, 0);
+        assertThat(store.findTurn(TENANT, sessionId, turn.turnId()).orElseThrow()
+                .harnessLastDeltaId()).isZero();
 
         Map<String, Object> boundedRetract = envelope(2, "message_retracted",
                 turn.promptId(), Map.of(
@@ -823,6 +834,20 @@ class HarnessEventIngestTest {
         assertThatThrownBy(() -> ingest(0, 1, null, durableWithMessageId))
                 .isInstanceOfSatisfying(ManagedAgentException.class,
                         error -> assertThat(error.getStatus()).isEqualTo(400));
+        assertThatThrownBy(() -> ingest(0, 0, null, ephemeralText(0, 1, "msg:3", "colon-id")))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(400));
+        ingest(0, 0, null,
+                ephemeralText(0, 1, "M", "keep-1"),
+                ephemeralText(0, 2, "M", "keep-2"),
+                ephemeralText(0, 3, "M", "keep-3"));
+        Map<String, Object> colonRetract = envelope(1, "message_retracted",
+                turn.promptId(), Map.of("fromSequence", 1, "messageId", "M:3"));
+        assertThatThrownBy(() -> ingest(0, 1, null, colonRetract))
+                .isInstanceOfSatisfying(ManagedAgentException.class,
+                        error -> assertThat(error.getStatus()).isEqualTo(400));
+        ingest(0, 1, null, journalCommitWithReconcile(1, "M:3", "forged-reconcile"));
+        assertThat(deltaTexts()).containsExactly("keep-1", "keep-2", "keep-3");
     }
 
     private void acceptTurn() {

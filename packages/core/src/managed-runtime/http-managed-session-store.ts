@@ -24,7 +24,7 @@ import {
 import type { ManagedExtensionPin } from './managed-extension-package.js';
 import { getInternalTracePropagationHeaders } from '../telemetry/trace-context.js';
 
-import { createHash, randomBytes, randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { isIPv4 } from 'node:net';
 import { isDeepStrictEqual } from 'node:util';
 import { managedToolDigest } from '../tools/managed-tool-protocol.js';
@@ -112,6 +112,25 @@ import {
   type ManagedSessionResourceStore,
   type ManagedSessionWakeStamp,
 } from './managed-session-storage.js';
+import {
+  asArray,
+  asRecord,
+  boolean,
+  corrupt,
+  decodeBase64,
+  digest,
+  nullableDigest,
+  nullableString,
+  parseRestoreHead,
+  parseWriterGrant,
+  readBoundedStoreJson,
+  readHttpError,
+  safeCounter,
+  sha256,
+  string,
+  type RestoreHead,
+  type WriterGrant,
+} from './http-managed-session-store-wire.js';
 
 export const HTTP_MANAGED_SESSION_STORE_CONTRACT = {
   tenantHeader: 'X-Qwen-Tenant-Id',
@@ -1152,38 +1171,6 @@ class HttpManagedSessionResourceStore implements ManagedSessionResourceStore {
     if (this.known.size > KNOWN_RESOURCE_LIMIT)
       this.known.delete(this.known.keys().next().value!);
   }
-}
-
-interface WriterGrant {
-  readonly activationLeaseRenewal: boolean;
-  readonly wakeDispatch: boolean;
-  readonly runtimeObservation: boolean;
-  readonly actionParking: boolean;
-  readonly backgroundActionParking: boolean;
-  readonly wakeActionParking: boolean;
-  readonly suspensionPlacementRelease: boolean;
-  readonly ephemeralTextDeltas: boolean;
-  readonly activationLease?: ManagedSessionActivationLease;
-  readonly writerGeneration: number;
-  readonly leaseUntil: number;
-  readonly journalRevision: number;
-  readonly committedSequence: number;
-  readonly lastCommitDigest: string | null;
-  readonly activationEpoch: number;
-}
-
-interface RestoreHead {
-  readonly activationLease?: ManagedSessionActivationLease;
-  readonly state: string;
-  readonly writerGeneration: number;
-  readonly journalRevision: number;
-  readonly committedSequence: number;
-  readonly lastCommitDigest: string | null;
-  readonly activationEpoch: number;
-  readonly latestCheckpointResourceId: string | null;
-  readonly compactedThroughRevision: number;
-  readonly recoveryStatus: string;
-  readonly recoveryDetailCode: string | null;
 }
 
 interface NativeSnapshotManifest {
@@ -4573,88 +4560,6 @@ export function requireStoredTransactionMatches(
   }
 }
 
-function parseWriterGrant(value: unknown): WriterGrant {
-  const record = asRecord(value, 'writer grant');
-  return {
-    activationLeaseRenewal: record['activationLeaseRenewal'] === true,
-    wakeDispatch: record['wakeDispatch'] === true,
-    runtimeObservation: record['runtimeObservation'] === true,
-    actionParking: record['actionParking'] === true,
-    backgroundActionParking: record['backgroundActionParking'] === true,
-    wakeActionParking: record['wakeActionParking'] === true,
-    suspensionPlacementRelease: record['suspensionPlacementRelease'] === true,
-    ephemeralTextDeltas: record['ephemeralTextDeltas'] === true,
-    ...(record['activationLease'] == null
-      ? {}
-      : { activationLease: parseActivationLease(record['activationLease']) }),
-    writerGeneration: safeCounter(
-      record['writerGeneration'],
-      'writerGeneration',
-    ),
-    leaseUntil: safeCounter(record['leaseUntil'], 'leaseUntil'),
-    journalRevision: safeCounter(record['journalRevision'], 'journalRevision'),
-    committedSequence: safeCounter(
-      record['committedSequence'],
-      'committedSequence',
-    ),
-    lastCommitDigest: nullableDigest(
-      record['lastCommitDigest'],
-      'lastCommitDigest',
-    ),
-    activationEpoch: safeCounter(record['activationEpoch'], 'activationEpoch'),
-  };
-}
-
-function parseRestoreHead(value: unknown): RestoreHead {
-  const record = asRecord(value, 'restore head');
-  return {
-    ...(record['activationLease'] == null
-      ? {}
-      : { activationLease: parseActivationLease(record['activationLease']) }),
-    state: string(record['state'], 'state'),
-    writerGeneration: safeCounter(
-      record['writerGeneration'],
-      'writerGeneration',
-    ),
-    journalRevision: safeCounter(record['journalRevision'], 'journalRevision'),
-    committedSequence: safeCounter(
-      record['committedSequence'],
-      'committedSequence',
-    ),
-    lastCommitDigest: nullableDigest(
-      record['lastCommitDigest'],
-      'lastCommitDigest',
-    ),
-    activationEpoch: safeCounter(record['activationEpoch'], 'activationEpoch'),
-    latestCheckpointResourceId: nullableString(
-      record['latestCheckpointResourceId'],
-      'latestCheckpointResourceId',
-    ),
-    compactedThroughRevision: safeCounter(
-      record['compactedThroughRevision'],
-      'compactedThroughRevision',
-    ),
-    recoveryStatus: string(record['recoveryStatus'], 'recoveryStatus'),
-    recoveryDetailCode: nullableString(
-      record['recoveryDetailCode'],
-      'recoveryDetailCode',
-    ),
-  };
-}
-
-function parseActivationLease(value: unknown): ManagedSessionActivationLease {
-  const lease = asRecord(value, 'activation lease');
-  return {
-    activationId: assertManagedSessionStableId(
-      string(lease['activationId'], 'activationId'),
-      'activationId',
-    ),
-    epoch: safeCounter(lease['epoch'], 'activation epoch'),
-    renewalSeq: safeCounter(lease['renewalSeq'], 'activation renewalSeq'),
-    expiresAt: safeCounter(lease['expiresAt'], 'activation expiresAt'),
-  };
-}
-
 function applyActivationLease(
   scan: ManagedSessionJournalScan,
   lease?: ManagedSessionActivationLease,
@@ -4879,125 +4784,4 @@ function requireSameRef(
       `resource ${right.resourceId} was reused with different metadata.`,
     );
   }
-}
-
-async function readHttpError(response: Response): Promise<{
-  code: string;
-  message: string;
-  details?: Record<string, string | number | boolean>;
-}> {
-  try {
-    const body = asRecord((await response.json()) as unknown, 'error response');
-    const error = asRecord(body['error'], 'error');
-    const details: Record<string, string | number | boolean> = {};
-    for (const [key, value] of Object.entries(error))
-      if (
-        key !== 'code' &&
-        key !== 'message' &&
-        (typeof value === 'string' ||
-          typeof value === 'number' ||
-          typeof value === 'boolean')
-      )
-        details[key] = value;
-    return {
-      code: string(error['code'], 'error.code'),
-      message: string(error['message'], 'error.message'),
-      ...(Object.keys(details).length > 0 ? { details } : {}),
-    };
-  } catch {
-    return {
-      code: 'managed_session_store_http_error',
-      message: `Managed Session Store returned HTTP ${response.status}.`,
-    };
-  }
-}
-
-async function readBoundedStoreJson(
-  response: Response,
-  label: string,
-): Promise<unknown> {
-  const reader = response.body?.getReader();
-  if (!reader) throw corrupt(`${label} response has no body.`);
-  const chunks: Uint8Array[] = [];
-  let length = 0;
-  try {
-    while (true) {
-      const item = await reader.read();
-      if (item.done) break;
-      length += item.value.byteLength;
-      if (length > 4 * 1024 * 1024) {
-        throw corrupt(`${label} response exceeds its byte limit.`);
-      }
-      chunks.push(item.value);
-    }
-  } finally {
-    reader.releaseLock();
-  }
-  return JSON.parse(Buffer.concat(chunks).toString('utf8')) as unknown;
-}
-
-function asRecord(value: unknown, label: string): Record<string, unknown> {
-  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
-    throw corrupt(`${label} must be an object.`);
-  }
-  return value as Record<string, unknown>;
-}
-
-function asArray(value: unknown, label: string): unknown[] {
-  if (!Array.isArray(value)) throw corrupt(`${label} must be an array.`);
-  return value;
-}
-
-function string(value: unknown, label: string): string {
-  if (typeof value !== 'string' || value.length === 0) {
-    throw corrupt(`${label} must be a non-empty string.`);
-  }
-  return value;
-}
-
-function nullableString(value: unknown, label: string): string | null {
-  return value === null || value === undefined ? null : string(value, label);
-}
-
-function boolean(value: unknown, label: string): boolean {
-  if (typeof value !== 'boolean') throw corrupt(`${label} must be boolean.`);
-  return value;
-}
-
-function safeCounter(value: unknown, label: string): number {
-  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
-    throw corrupt(`${label} must be a non-negative safe integer.`);
-  }
-  return value;
-}
-
-function digest(value: unknown, label: string): string {
-  const result = string(value, label);
-  if (!/^[0-9a-f]{64}$/.test(result)) {
-    throw corrupt(`${label} must be a lowercase SHA-256 digest.`);
-  }
-  return result;
-}
-
-function nullableDigest(value: unknown, label: string): string | null {
-  return value === null || value === undefined ? null : digest(value, label);
-}
-
-function decodeBase64(value: string, label: string): Buffer {
-  if (
-    !/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(
-      value,
-    )
-  ) {
-    throw corrupt(`${label} must be canonical Base64.`);
-  }
-  return Buffer.from(value, 'base64');
-}
-
-function sha256(value: Buffer): string {
-  return createHash('sha256').update(value).digest('hex');
-}
-
-function corrupt(message: string): ManagedSessionRecordError {
-  return new ManagedSessionRecordError(`Managed Session Store: ${message}`);
 }

@@ -65,8 +65,15 @@ final class HarnessEventRecorder {
             // read but has not recorded yet.
             flush();
             Map<?, ?> retraction = source.data() instanceof Map<?, ?> data ? data : Map.of();
-            String messageId = retraction.get("messageId") instanceof String id
-                    && !id.isEmpty() && id.length() <= 128 ? id : null;
+            Object rawMessageId = retraction.get("messageId");
+            String messageId = null;
+            if (rawMessageId != null) {
+                if (!(rawMessageId instanceof String id) || id.isEmpty() || id.length() > 128
+                        || id.endsWith(" ") || id.indexOf(':') >= 0) {
+                    throw new IllegalStateException("Invalid Hosted retraction messageId");
+                }
+                messageId = id;
+            }
             if (retraction.containsKey("throughSequence")) {
                 Object through = retraction.get("throughSequence");
                 Object sourceBoot = retraction.get("sourceBootId");
@@ -164,7 +171,8 @@ final class HarnessEventRecorder {
         Object messageId = raw.get("messageId");
         Object text = raw.get("text");
         if (!(messageId instanceof String id) || id.isEmpty() || id.length() > 128
-                || id.endsWith(" ") || !(text instanceof String body) || body.isEmpty()) {
+                || id.endsWith(" ") || id.indexOf(':') >= 0
+                || !(text instanceof String body) || body.isEmpty()) {
             return null;
         }
         return new AssistantTextReconciliation(id, body);
