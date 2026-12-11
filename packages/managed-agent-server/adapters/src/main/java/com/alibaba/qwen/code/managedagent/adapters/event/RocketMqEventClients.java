@@ -66,14 +66,6 @@ public final class RocketMqEventClients {
     public EventSubscriptions owner(
             ManagedAgentSettings properties,
             EventMessageListener listener,
-            Consumer<EventSubscriptions> bind)
-            throws ClientException {
-        return owner(properties, listener, bind, ManagedTracer.NOOP);
-    }
-
-    public EventSubscriptions owner(
-            ManagedAgentSettings properties,
-            EventMessageListener listener,
             Consumer<EventSubscriptions> bind,
             ManagedTracer tracer)
             throws ClientException {
@@ -87,11 +79,6 @@ public final class RocketMqEventClients {
                 .build();
         bind.accept(RocketMqMessages.subscriptions(consumer));
         return RocketMqMessages.subscriptions(consumer);
-    }
-
-    public EventSubscriptions wake(ManagedAgentSettings properties, EventMessageListener listener)
-            throws ClientException {
-        return wake(properties, listener, ManagedTracer.NOOP);
     }
 
     public EventSubscriptions wake(ManagedAgentSettings properties, EventMessageListener listener,
