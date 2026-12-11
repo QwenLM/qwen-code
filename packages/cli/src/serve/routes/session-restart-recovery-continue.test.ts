@@ -1523,40 +1523,58 @@ describe('POST /sessions/recovery/continue', () => {
     );
   });
 
-  it('retries with a bounded page only after the unpaged load rejects the full replay', async () => {
-    const fixture = makeFixture();
-    fixture.seed([inFlight('p1', Date.now())]);
-    restoreMocks.restoreSessionCore.mockRejectedValueOnce({
-      code: -32011,
-      message: 'Transcript replay exceeds limit',
-      data: {
-        errorKind: 'transcript_too_large',
-        dimension: 'replay',
-        sessionId: fixture.sessionId,
+  it('retries with a bounded page after any rejection the unpaged envelope can raise', async () => {
+    for (const rejection of [
+      // The 256 MiB all-replay ceiling.
+      {
+        code: -32011,
+        data: { errorKind: 'transcript_too_large', dimension: 'replay' },
       },
-    });
+      // The unpaged envelope's own byte budget: reported as a page-cap
+      // rejection with a reason and no dimension.
+      {
+        code: -32012,
+        data: { errorKind: 'transcript_page_too_large', reason: 'bytes' },
+      },
+      // The unpaged envelope's update-count budget.
+      {
+        code: -32012,
+        data: { errorKind: 'transcript_page_too_large', reason: 'updates' },
+      },
+    ]) {
+      const fixture = makeFixture();
+      fixture.seed([inFlight('p1', Date.now())]);
+      restoreMocks.restoreSessionCore.mockReset();
+      restoreMocks.restoreSessionCore.mockResolvedValue({
+        kind: 'restored',
+        session: { sessionId: 'restored', clientId: 'batch-client' },
+      });
+      restoreMocks.restoreSessionCore.mockRejectedValueOnce({
+        code: rejection.code,
+        message: 'Transcript replay exceeds limit',
+        data: { ...rejection.data, sessionId: fixture.sessionId },
+      });
 
-    const response = await request(fixture.app)
-      .post('/sessions/recovery/continue')
-      .send(requestBody(fixture));
+      const response = await request(fixture.app)
+        .post('/sessions/recovery/continue')
+        .send(requestBody(fixture));
 
-    expect(response.body.results[0]).toMatchObject({
-      status: 'accepted',
-      kind: 'interrupted_prompt',
-    });
-    expect(restoreMocks.restoreSessionCore).toHaveBeenCalledTimes(2);
-    expect(restoreMocks.restoreSessionCore.mock.calls[0]![0]).toMatchObject({
-      historyPageSize: undefined,
-    });
-    expect(restoreMocks.restoreSessionCore.mock.calls[1]![0]).toMatchObject({
-      historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
-    });
+      expect(response.body.results[0]).toMatchObject({
+        status: 'accepted',
+        kind: 'interrupted_prompt',
+      });
+      expect(restoreMocks.restoreSessionCore).toHaveBeenCalledTimes(2);
+      expect(restoreMocks.restoreSessionCore.mock.calls[0]![0]).toMatchObject({
+        historyPageSize: undefined,
+      });
+      expect(restoreMocks.restoreSessionCore.mock.calls[1]![0]).toMatchObject({
+        historyPageSize: SESSION_TRANSCRIPT_DEFAULT_LIMIT,
+      });
+    }
   });
 
   it('does not retry a rejection the bounded page cannot clear', async () => {
     for (const data of [
-      // The page itself is too big: another page cannot clear it.
-      { errorKind: 'transcript_page_too_large', dimension: 'replay' },
       // A snapshot-dimension rejection is not the all-replay ceiling.
       { errorKind: 'transcript_too_large', dimension: 'snapshot' },
       { errorKind: 'session_not_found' },

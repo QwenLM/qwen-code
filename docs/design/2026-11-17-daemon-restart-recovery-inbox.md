@@ -351,10 +351,15 @@ Draining, archiving, and `restore_in_progress` are transient conflict codes rath
 than a permanent continuation failure; `restore_in_progress` carries
 `retryAfterSeconds`, mirroring the single-session `409 restore_in_progress`.
 
-A cold entry is loaded unpaged first, so an ordinary session keeps the complete
-in-memory snapshot that an unpaged attach and rewind both read. Only a rejection
-at the all-replay ceiling retries once with a bounded recent page, which seeds
-recent history plus a pagination anchor for clients attaching during the
+A cold entry is loaded unpaged first, so an ordinary session seeds its whole
+replay into the in-memory replay window that an unpaged attach and rewind both
+read, rather than a 100-record page. The window stays byte-capped by
+`--compacted-replay-max-bytes` and carries a `compactedReplay[0]`
+`history_truncated` marker when the replay does not fit, so this is not a
+completeness guarantee. Only a transcript the unpaged envelope refuses — the
+all-replay ceiling, or the envelope's own byte/update budget reported as
+`transcript_page_too_large` — retries once with a bounded recent page, which
+seeds recent history plus a pagination anchor for clients attaching during the
 continued turn.
 
 One failure does not stop the remaining entries. No client remains attached

@@ -728,9 +728,12 @@ function isSessionNotFoundError(error: unknown): boolean {
 }
 
 /**
- * Only the all-replay ceiling is worth retrying with a bounded page. A paged
- * byte-cap rejection (`transcript_page_too_large`) means the page itself is too
- * big, so asking for another page cannot clear it, and every other failure must
+ * Both ceilings the unpaged attempt can hit are clearable by one bounded page:
+ * the all-replay cap (`transcript_too_large`, dimension `replay`) and the unpaged
+ * envelope's own byte/update budget, which the agent reports as
+ * `transcript_page_too_large` carrying `reason` and no dimension. This predicate
+ * is only consulted for that first attempt, so a page-cap rejection here is the
+ * envelope rather than a page that is itself too big. Every other failure must
  * surface unchanged.
  */
 function isOversizedReplayRejection(error: unknown): boolean {
@@ -740,6 +743,7 @@ function isOversizedReplayRejection(error: unknown): boolean {
     errorKind?: unknown;
     dimension?: unknown;
   };
+  if (errorKind === 'transcript_page_too_large') return true;
   return errorKind === 'transcript_too_large' && dimension === 'replay';
 }
 
@@ -12870,12 +12874,13 @@ export function registerSessionRoutes(
                 restoreSource: {},
                 isCancelled: () => false,
               });
-            // Unpaged first: ordinary sessions keep the complete in-memory
-            // snapshot that an unpaged attach and rewind both read, and the
-            // unpaged envelope budget is the wider one. Only a transcript whose
-            // full replay exceeds the all-replay cap retries with a bounded
-            // recent page, which still seeds recent history and a pagination
-            // anchor for clients attaching during continuation.
+            // Unpaged first: ordinary sessions seed their whole replay into the
+            // window an unpaged attach and rewind both read, instead of a
+            // 100-record page. Only a transcript the unpaged envelope refuses —
+            // the all-replay cap or the envelope's own byte/update budget —
+            // retries with a bounded recent page, which still seeds recent
+            // history and a pagination anchor for clients attaching during
+            // continuation.
             const outcome = await restoreFor(undefined).catch(
               (error: unknown) => {
                 if (!isOversizedReplayRejection(error)) throw error;
