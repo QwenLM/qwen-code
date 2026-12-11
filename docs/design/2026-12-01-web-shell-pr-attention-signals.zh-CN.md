@@ -48,6 +48,7 @@ Web Shell 会话列表目前展示绑定 PR 的编号和生命周期状态（`op
 - `mergeStateStatus`：GitHub 服务端权威合并门禁状态（`behind`、`blocked`、`clean`、`dirty`、`draft`、`has_hooks`、`unknown`、`unstable`）；当视图未返回该字段时显式清除，确保旧的 `clean` 绝不跨提交滞留。
 - `failingChecks`（最多 5 条经控制字符清洗的检查名）与 `failingChecksTotal`（超过上限时的去重总失败数）。
 - `reviewDecision`：`approved`、`changes_requested` 或 `review_required`。
+- `approvedBy`（最多 5 个经清洗的去重批准人登录名，按批准时间倒序）与 `approvedByTotal`（超过 5 人上限时的去重总批准人数），复用既有 GraphQL 评论查询中的 `latestOpinionatedReviews(last: 20)` 读取。评论查询失败或载荷省略 `latestOpinionatedReviews` 时保留旧值；成功读取且无有效 `APPROVED` 评审时清除。
 - `latestComment`：最新可见评论摘要（`id`、`createdAt`、可选 `author`）。评论读取失败保留旧摘要与旧 `commentsObservedAt`；成功读取推进 `commentsObservedAt` 并在无可见评论时清空 `latestComment`。
 - `unresolvedReviewThreads` 与可选 `unresolvedReviewThreadsTruncated`：有界窗口（`reviewThreads(last: 100)`）内未解决的已提交行内评审线程数（过滤 `PENDING` 草稿评审线程）；当计数大于 0 且存在更早分页（`pageInfo.hasPreviousPage`）时标记 `unresolvedReviewThreadsTruncated: true`。评论查询成功且全部已解决（0 条）时清除；查询失败时与 `commentsObservedAt` 一并保留旧值。当 `hasPreviousPage === true` 且 `count === 0` 时刻意清零而不保留旧计数或永久阻断 `ready_to_merge`：GitHub 无法删除历史评审线程，若保留旧值或持续阻断，超过 100 条且已全部解决的长 PR 将永久挂警或永远无法显示可合并。在开启会话解决门禁的仓库中，若 100 条窗口之外仍有未解决线程，GitHub 自身的 `mergeStateStatus` 仍会保持 `blocked`；在**未开启该 ruleset** 的仓库中，早于最近 100 条的未解决线程属于有界窗口的已知提示级残余权衡，窗口读数会归零。
 
@@ -69,6 +70,7 @@ Web Shell 会话列表目前展示绑定 PR 的编号和生命周期状态（`op
 - 可选有界 `failingChecks`（最多 5 条经清洗检查名）
 - 可选 `failingChecksTotal`（超过 5 条上限时的去重总失败数）
 - 可选 `reviewDecision`（`approved`、`changes_requested` 或 `review_required`）
+- 可选有界 `approvedBy`（最多 5 个经清洗的去重批准人登录名，按批准时间倒序）与可选 `approvedByTotal`（超过 5 人上限时的去重总批准人数）
 - 可选 `latestComment { id, createdAt, author? }`
 - 可选 `unresolvedReviewThreads`（正整数 `1..10_000`）与可选 `unresolvedReviewThreadsTruncated`（仅在同时存在 `unresolvedReviewThreads` 时可为 `true`）
 
@@ -155,3 +157,4 @@ mock daemon 提供绑定 GitHub PR 的会话和可变 activity。桌面场景验
 - **2026-12-08：** 零额外 GitHub API 请求地补齐未解决行内评审线程计数（在现有 GraphQL 评论查询内并入 `reviewThreads(last: 100)`，跳过 `PENDING` 草稿评审线程并支持 `N+` 截断提示）以及结构化可合并/草稿状态（在现有 `gh pr view` 中并入 `mergeStateStatus` 与 `isDraft`）。刻意不通过扫描评论正文关键词（如 "Merge Ready"）驱动状态灯，以避免过期评论造成虚假绿灯及单仓规则耦合；改由 GitHub 权威 `clean`/`has_hooks` 门禁状态叠加本地阻断项守卫派生 `ready_to_merge`，紧凑徽章上自动收敛替代 `approved`、详情清单保留完整信息，无其他明确阻断原因的 `blocked` 与 `behind` 仅展示于详情清单，草稿 PR 复原为灰色 `GitPullRequestDraft` 状态图标。
 - **2026-12-09：** 随 #19564（`b35b1253282`）合入 `main`。跟进 #19564 评审与验证发现：为 `isMergeReady` 与无其他明确阻断原因的 `isMergeBlocked` 补齐新鲜评论/线程观测门控（存在 `commentsObservedAt` 且 `>= observedAt`），使从未观测或评论滞后的快照保持保守而不当作 0 条未解决线程；从派生状态 `PrAttentionState` 移除无人读取的 `mergeStateStatus`；将持久化与协议层的 `unresolvedReviewThreadsTruncated` 类型声明收窄为字面量 `true` 以与全部运行时校验保持一致；并在单测中固定未截断正整数计数形态（不带截断标记的未解决线程数）、`isDraft` bridge 往返与截断标记清除。
 - **2026-12-09（合入后跟进）：** 闭合 #19564 遗留的非阻塞 P3 评审注记：`detectPrTransitions` 现要求具备有限的 `unresolvedReviewThreads` 观测后才推进 `commentsObservedAt`，使携带 `latestComment` 却省略 `reviewThreads` 的部分或 schema 漂移载荷保留既有新鲜度时间戳与未解决线程数，避免在未读到线程数据时对 `CLEAN` PR 误亮「可合并」。
+- **2026-12-11：** 零额外 GitHub API 请求地在既有 GraphQL 评论查询中并入 `latestOpinionatedReviews(last: 20)`，采集当前有效批准人登录名（`approvedBy`，最多 5 个按批准时间倒序的去重登录名，超过上限时附带 `approvedByTotal`）。刻意不靠脆弱的跨仓启发式规则猜测机器人与真人（例如 `qwen-code-review-bot` 这类 machine user 的 GraphQL `__typename` 仍是 `"User"`），而是保持紧凑徽章图标不变，在共享详情清单（徽章 Tooltip、桌面详情浮卡、移动端底部抽屉及无障碍标签）中直接列出 `@login` 批准人名单，让开发者一眼看清是谁批准了 PR。

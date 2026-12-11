@@ -642,6 +642,8 @@ describe('prAttention', () => {
         isMergeBlocked: false,
         unresolvedReviewThreadsCount: 0,
         unresolvedReviewThreadsTruncated: false,
+        approvedByCount: 0,
+        approvedBy: [],
         hasNewComment: false,
         hasRemoteUpdate: false,
         commentsStale: false,
@@ -1473,5 +1475,51 @@ describe('prAttention', () => {
     expect(threaded.unresolvedReviewThreadsCount).toBe(5);
     expect(threaded.unresolvedReviewThreadsTruncated).toBe(true);
     expect(threaded.isMergeReady).toBe(false);
+  });
+
+  it('derives approvedBy logins and count while clearing them on terminal or legacy PRs', () => {
+    const withApprovers = derivePrAttention(
+      's-approvers',
+      pr({
+        activity: {
+          observedAt: '2026-12-11T02:41:50Z',
+          commentsObservedAt: '2026-12-11T02:41:50Z',
+          reviewDecision: 'approved',
+          approvedBy: ['yiliang114', 'qwen-code-review-bot'],
+          approvedByTotal: 6,
+        },
+      }),
+    );
+    expect(withApprovers.approvedBy).toEqual([
+      'yiliang114',
+      'qwen-code-review-bot',
+    ]);
+    expect(withApprovers.approvedByCount).toBe(6);
+
+    const legacy = derivePrAttention(
+      's-approvers',
+      pr({
+        activity: {
+          observedAt: '2026-12-11T02:41:50Z',
+          reviewDecision: 'approved',
+        },
+      }),
+    );
+    expect(legacy.approvedBy).toEqual([]);
+    expect(legacy.approvedByCount).toBe(0);
+
+    const merged = derivePrAttention(
+      's-approvers',
+      pr({
+        state: 'merged',
+        activity: {
+          observedAt: '2026-12-11T02:41:50Z',
+          reviewDecision: 'approved',
+          approvedBy: ['yiliang114'],
+        },
+      }),
+    );
+    expect(merged.approvedBy).toEqual([]);
+    expect(merged.approvedByCount).toBe(0);
   });
 });

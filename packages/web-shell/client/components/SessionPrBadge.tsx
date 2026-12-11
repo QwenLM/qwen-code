@@ -174,13 +174,11 @@ export function describePrAttention(
   t: Translate,
 ): DescribedPrAttention {
   const reviewLabel =
-    attention.reviewDecision === 'approved'
-      ? t('sidebar.sessionPrApproved')
-      : attention.reviewDecision === 'changes_requested'
-        ? t('sidebar.sessionPrChangesRequested')
-        : attention.reviewDecision === 'review_required'
-          ? t('sidebar.sessionPrReviewRequired')
-          : undefined;
+    attention.reviewDecision === 'changes_requested'
+      ? t('sidebar.sessionPrChangesRequested')
+      : attention.reviewDecision === 'review_required'
+        ? t('sidebar.sessionPrReviewRequired')
+        : undefined;
   const ariaLabels: string[] = [];
   const detailLines: string[] = [];
   const items: PrAttentionDetailItem[] = [];
@@ -270,15 +268,39 @@ export function describePrAttention(
     detailLines.push(readyLabel);
     items.push({ kind: 'ready_to_merge', tone: 'success', label: readyLabel });
   }
-  if (attention.reviewDecision === 'approved' && reviewLabel) {
-    if (!attention.isMergeReady) {
-      ariaLabels.push(reviewLabel);
+  if (
+    attention.reviewDecision === 'approved' ||
+    attention.approvedBy.length > 0
+  ) {
+    const approvedTitle =
+      attention.approvedByCount > 1
+        ? t('sidebar.sessionPrApprovedCount', {
+            count: attention.approvedByCount,
+          })
+        : t('sidebar.sessionPrApproved');
+    const omittedApprovers =
+      attention.approvedByCount - attention.approvedBy.length;
+    const formattedApprovers = attention.approvedBy
+      .map((login) => `@${login}`)
+      .join(', ');
+    const approversSummary =
+      formattedApprovers.length > 0
+        ? omittedApprovers > 0
+          ? `${formattedApprovers} (${t('sidebar.sessionPrApprovedMore', { count: omittedApprovers })})`
+          : formattedApprovers
+        : '';
+    const approvedLine = approversSummary
+      ? `${approvedTitle}: ${approversSummary}`
+      : approvedTitle;
+    if (attention.reviewDecision === 'approved' && !attention.isMergeReady) {
+      ariaLabels.push(approvedLine);
     }
-    detailLines.push(reviewLabel);
+    detailLines.push(approvedLine);
     items.push({
       kind: 'approved',
       tone: 'success',
-      label: reviewLabel,
+      label: approvedTitle,
+      ...(approversSummary ? { detail: approversSummary } : {}),
     });
   }
   if (attention.reviewDecision === 'review_required' && reviewLabel) {

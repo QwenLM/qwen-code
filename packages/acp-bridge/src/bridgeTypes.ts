@@ -1491,6 +1491,8 @@ export interface SessionPrActivityInfo {
   pendingChecks?: string[];
   pendingChecksTotal?: number;
   reviewDecision?: SessionPrReviewDecisionInfo;
+  approvedBy?: string[];
+  approvedByTotal?: number;
   latestComment?: SessionPrCommentActivityInfo;
   unresolvedReviewThreads?: number;
   unresolvedReviewThreadsTruncated?: true;

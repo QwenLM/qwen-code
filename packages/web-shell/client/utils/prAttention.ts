@@ -46,6 +46,8 @@ export interface PrAttentionState {
   unresolvedReviewThreadsCount: number;
   unresolvedReviewThreadsTruncated: boolean;
   reviewDecision?: DaemonSessionPrReviewDecision;
+  approvedByCount: number;
+  approvedBy: string[];
   hasNewComment: boolean;
   latestComment?: DaemonSessionPrCommentActivity;
   hasRemoteUpdate: boolean;
@@ -549,6 +551,8 @@ export function derivePrAttention(
       isMergeBlocked: false,
       unresolvedReviewThreadsCount: 0,
       unresolvedReviewThreadsTruncated: false,
+      approvedByCount: 0,
+      approvedBy: [],
       hasNewComment: false,
       hasRemoteUpdate: false,
       commentsStale: false,
@@ -609,6 +613,11 @@ export function derivePrAttention(
     activity.pendingChecksTotal ?? 0,
     pendingChecks.length,
   );
+  const approvedBy = activity.approvedBy ?? [];
+  const approvedByCount = Math.max(
+    activity.approvedByTotal ?? 0,
+    approvedBy.length,
+  );
   const commentsStale = !isCommentActivityFresh(activity);
   // Require a fresh comment/thread observation before assuming zero unresolved
   // inline review threads (never-observed or failed-read snapshots stay
@@ -665,6 +674,8 @@ export function derivePrAttention(
     ...(activity.reviewDecision
       ? { reviewDecision: activity.reviewDecision }
       : {}),
+    approvedByCount,
+    approvedBy,
     hasNewComment: commentIsNew,
     ...(latestComment ? { latestComment } : {}),
     hasRemoteUpdate,

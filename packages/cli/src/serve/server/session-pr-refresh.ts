@@ -486,6 +486,12 @@ function activityFromWatchState(
     ...(state.reviewDecision !== undefined
       ? { reviewDecision: state.reviewDecision }
       : {}),
+    ...(state.approvedBy !== undefined
+      ? { approvedBy: [...state.approvedBy] }
+      : {}),
+    ...(state.approvedByTotal !== undefined
+      ? { approvedByTotal: state.approvedByTotal }
+      : {}),
     ...(state.latestComment !== undefined
       ? { latestComment: { ...state.latestComment } }
       : {}),
@@ -549,6 +555,17 @@ async function watchProjectionForBinding(
         if (activity.unresolvedReviewThreadsTruncated === undefined) {
           activity.unresolvedReviewThreadsTruncated =
             previousActivity.unresolvedReviewThreadsTruncated;
+        }
+        if (activity.approvedBy === undefined) {
+          if (previousActivity.approvedBy !== undefined) {
+            activity.approvedBy = [...previousActivity.approvedBy];
+          }
+          if (
+            activity.approvedByTotal === undefined &&
+            previousActivity.approvedByTotal !== undefined
+          ) {
+            activity.approvedByTotal = previousActivity.approvedByTotal;
+          }
         }
       }
       return {
