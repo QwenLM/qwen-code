@@ -432,4 +432,98 @@ describe('session-scan gate', () => {
     // A recent key is still cooling down.
     expect(admit(BIN, 'scan-catalog', '/work/chats-256')).toBeUndefined();
   });
+
+  it('enforces the 256-entry hard cap even when every slot is held by an in-flight probe', () => {
+    const probes: Array<ReturnType<typeof admit>> = [];
+    for (let i = 0; i < 256; i++) {
+      failTransient(2, `/work/probe-${i}`);
+    }
+    vi.advanceTimersByTime(60_000);
+    for (let i = 0; i < 256; i++) {
+      const p = admit(BIN, 'scan-catalog', `/work/probe-${i}`);
+      expect(p).toBeDefined();
+      expect(p!.background).toBe(true);
+      probes.push(p);
+    }
+    // All 256 slots are probe-owned.
+    expect(admit(BIN, 'scan-catalog', '/work/probe-0')).toBeUndefined();
+
+    // Inserting a 257th key must evict the oldest probe-owned entry (probe-0).
+    failTransient(2, '/work/overflow-256');
+    expect(admit(BIN, 'scan-catalog', '/work/overflow-256')).toBeUndefined();
+
+    // probe-0 was evicted, so a fresh foreground attempt is admitted.
+    const afterEvict = admit(BIN, 'scan-catalog', '/work/probe-0');
+    expect(afterEvict).toBeDefined();
+    expect(afterEvict!.background).toBe(false);
+    // probe-1 still holds its live probe slot.
+    expect(admit(BIN, 'scan-catalog', '/work/probe-1')).toBeUndefined();
+
+    // The evicted probe's stale settle calls must safely no-op without
+    // resurrecting a cooldown on probe-0.
+    probes[0]!.settle('transient');
+    probes[0]!.settle('unclassified');
+    const stillForeground = admit(BIN, 'scan-catalog', '/work/probe-0');
+    expect(stillForeground).toBeDefined();
+    expect(stillForeground!.background).toBe(false);
+  });
+
+  it('keeps empty-output SIGKILL at the 60s base cooldown without advancing or erasing exponential ladder credit', () => {
+    // Climb to rung 4 (480s, consecutiveFailures === 5):
+    // 2 foreground failures -> 60s; 3 probe failures -> 120s -> 240s -> 480s.
+    failTransient(2);
+    for (const windowMs of [60_000, 120_000, 240_000]) {
+      vi.advanceTimersByTime(windowMs);
+      const p = admit();
+      expect(p!.background).toBe(true);
+      p!.settle('transient');
+    }
+    vi.advanceTimersByTime(479_999);
+    expect(admit()).toBeUndefined();
+    vi.advanceTimersByTime(1);
+
+    // A probe ending in empty-output SIGKILL must arm only the 60s base
+    // cooldown (inside the 5-minute retirement window), not 900s.
+    const sigkillProbe = admit();
+    expect(sigkillProbe!.background).toBe(true);
+    sigkillProbe!.settle('sigkill-empty', 'SIGKILL');
+
+    vi.advanceTimersByTime(59_999);
+    expect(admit()).toBeUndefined();
+    vi.advanceTimersByTime(1);
+
+    // If the next probe fails with an ordinary transient error instead of
+    // retiring, prior ladder credit (5) is preserved and advances to rung 5 (900s).
+    const nextProbe = admit();
+    expect(nextProbe!.background).toBe(true);
+    nextProbe!.settle('transient', 'SIGTERM');
+
+    vi.advanceTimersByTime(899_999);
+    expect(admit()).toBeUndefined();
+    vi.advanceTimersByTime(1);
+    const afterCeiling = admit();
+    expect(afterCeiling).toBeDefined();
+    expect(afterCeiling!.background).toBe(true);
+    afterCeiling!.settle('healthy');
+
+    // Foreground cold-key semantics: 1st sigkill-empty stays unarmed (so an
+    // immediate 2nd kill retires promptly); 2nd arms 60s; cleared probe no-ops.
+    const fg1 = admit();
+    expect(fg1!.background).toBe(false);
+    fg1!.settle('sigkill-empty', 'SIGKILL');
+    const fg2 = admit();
+    expect(fg2).toBeDefined();
+    expect(fg2!.background).toBe(false);
+    fg2!.settle('sigkill-empty', 'SIGKILL');
+    vi.advanceTimersByTime(59_999);
+    expect(admit()).toBeUndefined();
+    vi.advanceTimersByTime(1);
+    const clearedProbe = admit();
+    expect(clearedProbe!.background).toBe(true);
+    clearSessionScanGateForBinary(BIN);
+    clearedProbe!.settle('sigkill-empty', 'SIGKILL');
+    const freshAfterClear = admit();
+    expect(freshAfterClear).toBeDefined();
+    expect(freshAfterClear!.background).toBe(false);
+  });
 });

@@ -90,6 +90,25 @@ function extractIndentedMap(yaml, keyRegex) {
   return entries;
 }
 
+function extractStepEnv(yaml, stepName) {
+  const lines = yaml.split('\n');
+  const nameIdx = lines.findIndex((line) =>
+    line.includes(`name: '${stepName}'`),
+  );
+  assert.notEqual(nameIdx, -1, `missing step '${stepName}'`);
+  let endIdx = lines.length;
+  for (let i = nameIdx + 1; i < lines.length; i += 1) {
+    if (/^ {6}- /.test(lines[i])) {
+      endIdx = i;
+      break;
+    }
+  }
+  return extractIndentedMap(
+    lines.slice(nameIdx, endIdx).join('\n'),
+    /^ {8}env:\s*$/,
+  );
+}
+
 describe('isExcludedBot', () => {
   it('excludes qwen-*-bot accounts and GitHub Bots', () => {
     for (const user of [
@@ -1034,6 +1053,7 @@ describe('workflow wiring', () => {
     join(repoRoot, '.github/workflows/ci.yml'),
     'utf8',
   );
+  const runsOnExpression = (yml) => /^\s*runs-on:\s*'(.*)'$/m.exec(yml)?.[1];
 
   it('pins the signal run-name, permissions, and whole job if expression', () => {
     const runName = /^run-name:\s*'([^']+)'$/m.exec(signalYml)?.[1];
@@ -1048,11 +1068,78 @@ describe('workflow wiring', () => {
       '18864',
     );
     assert.match(signalYml, /^permissions:\s*\{\}$/m);
-    assert.match(signalYml, /^\s*runs-on:\s*'ubuntu-latest'$/m);
+    assert.equal(
+      runsOnExpression(signalYml),
+      "${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'' && (github.event.pull_request.head.repo.full_name == github.repository || (github.event.pull_request.head.repo.full_name != null && contains(fromJSON(''[\"OWNER\",\"MEMBER\",\"COLLABORATOR\"]''), github.event.pull_request.author_association)))) && fromJSON(''[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]'') || fromJSON(''[\"ubuntu-latest\"]'') }}",
+    );
     assert.equal(
       extractFoldedScalar(signalYml, /^ {4}if:\s*>-\s*$/),
       `\${{ github.event.action == 'dismissed' || ((github.event.review.state == 'approved' || github.event.review.state == 'changes_requested') && contains(fromJSON('["OWNER", "MEMBER", "COLLABORATOR"]'), github.event.review.author_association)) }}`,
     );
+  });
+
+  it('pins the signal job step list to the single echo step', () => {
+    // The signal runs on the reused pool workspace with no fleet preamble, so
+    // its step list is the whole safety surface: any added checkout or gh call
+    // would run there unprotected. Pin the exact single-echo step list.
+    const stepNames = [
+      ...signalYml.matchAll(/^ {6}-\s*name:\s*'([^']+)'$/gm),
+    ].map((m) => m[1]);
+    assert.deepEqual(stepNames, ['Signal reviewed PR']);
+    assert.doesNotMatch(signalYml, /^ {6}-\s*uses:\s*/m);
+  });
+
+  it('keeps a deleted collaborator-authored fork on hosted runners', () => {
+    // The comment above runs-on promises "a deleted fork (head.repo absent)
+    // stays hosted". Evaluate the real expression with the routing terms
+    // substituted, so removing the `head.repo.full_name != null` guard reddens
+    // this test instead of silently re-admitting deleted forks to the pool.
+    const expr = runsOnExpression(signalYml);
+    const route = (headRepoFullName, authorAssociation) => {
+      let skeleton = expr.replace(/^\$\{\{\s*/, '').replace(/\s*\}\}$/, '');
+      skeleton = skeleton.replace(
+        "github.repository == ''QwenLM/qwen-code''",
+        'true',
+      );
+      skeleton = skeleton.replace(
+        "vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true''",
+        'true',
+      );
+      skeleton = skeleton.replace(
+        'github.event.pull_request.head.repo.full_name == github.repository',
+        String(headRepoFullName === 'QwenLM/qwen-code'),
+      );
+      skeleton = skeleton.replace(
+        'github.event.pull_request.head.repo.full_name != null',
+        String(headRepoFullName !== null),
+      );
+      skeleton = skeleton.replace(
+        'contains(fromJSON(\'\'["OWNER","MEMBER","COLLABORATOR"]\'\'), github.event.pull_request.author_association)',
+        String(['OWNER', 'MEMBER', 'COLLABORATOR'].includes(authorAssociation)),
+      );
+      skeleton = skeleton.replace(/fromJSON\(''(\[[^\]]*\])''\)/g, '$1');
+      assert.doesNotMatch(
+        skeleton,
+        /github\.|vars\.|contains\(|fromJSON\(/,
+        `signal routing expression carries an unmodeled term: ${skeleton}`,
+      );
+      return new Function(`return (${skeleton});`)();
+    };
+    assert.deepEqual(route('QwenLM/qwen-code', 'NONE'), [
+      'self-hosted',
+      'linux',
+      'x64',
+      'ecs-qwen',
+    ]);
+    assert.deepEqual(route('alice/qwen-code', 'MEMBER'), [
+      'self-hosted',
+      'linux',
+      'x64',
+      'ecs-qwen',
+    ]);
+    // The regression the comment documents: a deleted fork (head.repo absent)
+    // must stay hosted even when its author is a collaborator.
+    assert.deepEqual(route(null, 'MEMBER'), ['ubuntu-latest']);
   });
 
   it('pins approval-gate.yml permissions, concurrency structure, job if, checkout, and env contract', () => {
@@ -1072,7 +1159,37 @@ describe('workflow wiring', () => {
     );
     assert.match(gateYml, /sparse-checkout: '\.github\/scripts'/);
     assert.match(gateYml, /persist-credentials: false/);
-    assert.match(gateYml, /runs-on: 'ubuntu-latest'/);
+    assert.match(gateYml, /set-safe-directory: false/);
+
+    // The checkout that fetches the trusted gate script now runs on the reused
+    // pool workspace. The reset above deletes .git, but a re-planted
+    // .git/config or a global ~/.gitconfig survives it, so the checkout itself
+    // must pin the same git/HOME hardening as the other credential-bearing
+    // pool lanes (qwen-pr-safety-precheck.yml).
+    const checkoutEnv = extractStepEnv(gateYml, 'Checkout trusted scripts');
+    assert.equal(
+      checkoutEnv.PATH,
+      "'/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin'",
+    );
+    assert.equal(checkoutEnv.HOME, "'/dev/null'");
+    assert.equal(checkoutEnv.GIT_CONFIG_GLOBAL, "'/dev/null'");
+    assert.equal(checkoutEnv.GIT_CONFIG_SYSTEM, "'/dev/null'");
+    assert.equal(checkoutEnv.GIT_CONFIG_COUNT, "'3'");
+    assert.equal(checkoutEnv.GIT_CONFIG_KEY_0, "'core.hooksPath'");
+    assert.equal(checkoutEnv.GIT_CONFIG_VALUE_0, "'/dev/null'");
+    assert.equal(checkoutEnv.GIT_CONFIG_KEY_1, "'core.fsmonitor'");
+    assert.equal(checkoutEnv.GIT_CONFIG_VALUE_1, "'false'");
+    assert.equal(checkoutEnv.GIT_CONFIG_KEY_2, "'safe.directory'");
+    assert.equal(checkoutEnv.GIT_CONFIG_VALUE_2, "'${{ github.workspace }}'");
+    assert.equal(checkoutEnv.GIT_CONFIG_PARAMETERS, "''");
+    assert.equal(checkoutEnv.GIT_EXEC_PATH, "''");
+    assert.equal(checkoutEnv.GIT_TEMPLATE_DIR, "'/dev/null'");
+    assert.equal(checkoutEnv.GIT_DIR, "'${{ github.workspace }}/.git'");
+    assert.equal(checkoutEnv.GIT_WORK_TREE, "'${{ github.workspace }}'");
+    assert.equal(
+      runsOnExpression(gateYml),
+      "${{ (github.repository == ''QwenLM/qwen-code'' && vars.MAINTAINER_ECS_RUNNER_DISABLED != ''true'') && fromJSON(''[\"self-hosted\", \"linux\", \"x64\", \"ecs-qwen\"]'') || fromJSON(''[\"ubuntu-latest\"]'') }}",
+    );
     assert.match(gateYml, /cancel-in-progress: false/);
 
     assert.equal(
@@ -1084,7 +1201,7 @@ describe('workflow wiring', () => {
       `\${{ github.event_name != 'workflow_run' || (github.event.workflow_run.conclusion != 'skipped' && github.event.workflow_run.conclusion != 'action_required' && (startsWith(github.event.workflow_run.display_title, 'Approval gate #') || github.event.workflow_run.pull_requests[0].number != null)) }}`,
     );
 
-    const stepEnv = extractIndentedMap(gateYml, /^ {8}env:\s*$/);
+    const stepEnv = extractStepEnv(gateYml, 'Post approval status');
     const scriptEnvReads = [
       ...new Set(
         [...scriptSrc.matchAll(/\bprocess\.env\.([A-Z0-9_]+)\b/g)].map(
@@ -1109,6 +1226,43 @@ describe('workflow wiring', () => {
     assert.equal(
       stepEnv.SIGNAL_TITLE,
       "'${{ github.event.workflow_run.display_title }}'",
+    );
+
+    // This job now runs on the persistent ecs-qwen pool, so its gh call must
+    // not read the pool's shared, writable ~/.config/gh: a planted
+    // `http_unix_socket` there would receive PERMISSION_TOKEN and could forge
+    // the collaborator permission this gate counts approvals with. Same
+    // preamble as qwen-code-pr-review.yml's authorize gate.
+    //
+    // The gate job now leads with the workspace-heal and git-reset steps (both
+    // `run: |-`), so the Post approval status run is no longer the unique
+    // `run: |-`. Locate it by its gate-script anchor instead.
+    const postRun = (() => {
+      const lines = gateYml.split('\n');
+      for (let i = 0; i < lines.length; i += 1) {
+        if (!/^ {8}run:\s*\|-\s*$/.test(lines[i])) continue;
+        const body = [];
+        for (let j = i + 1; j < lines.length; j += 1) {
+          const line = lines[j];
+          if (line.trim() === '') break;
+          if (line.match(/^ */)[0].length <= 8) break;
+          body.push(line.trim());
+        }
+        if (body.join(' ').includes('node .github/scripts/approval-gate.mjs')) {
+          return body.join(' ').replace(/\s+/g, ' ').trim();
+        }
+      }
+      assert.fail('no gate run body invokes the gate script');
+    })();
+    assert.match(postRun, /export GH_HOST=github\.com/);
+    assert.match(postRun, /if ! GH_CONFIG_DIR="\$\(mktemp -d/);
+    assert.match(postRun, /could not create gh config dir/);
+    assert.match(postRun, /export GH_CONFIG_DIR/);
+    assert.match(postRun, /trap 'rm -rf "\$GH_CONFIG_DIR"' EXIT/);
+    assert.ok(
+      postRun.indexOf('export GH_HOST=github.com') <
+        postRun.indexOf('node .github/scripts/approval-gate.mjs'),
+      'gh has to be hardened before the gate script runs',
     );
   });
 

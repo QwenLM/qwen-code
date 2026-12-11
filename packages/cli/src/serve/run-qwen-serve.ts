@@ -10,12 +10,7 @@ import {
   InvalidExecutionSandboxConfigError,
 } from '../config/execution-sandbox-settings.js';
 import { QWEN_CODE_MANAGED_RUNTIME_ENV } from '../config/acp-channel-fallback.js';
-import {
-  X509Certificate,
-  createHash,
-  randomUUID,
-  timingSafeEqual,
-} from 'node:crypto';
+import { X509Certificate, randomUUID } from 'node:crypto';
 import { execFile } from 'node:child_process';
 import { lookup } from 'node:dns/promises';
 import * as fs from 'node:fs';
@@ -76,7 +71,7 @@ import type {
 } from '@qwen-code/acp-bridge/ndJsonStream';
 import { redactLogCredentials } from '@qwen-code/acp-bridge/logRedaction';
 import { getDeviceFlowRegistry } from './auth/device-flow.js';
-import { getEnvironmentBeforeLoad } from '../config/environment-snapshot.js';
+import { getEnvironmentBeforeLoad } from '@qwen-code/settings/config/environment-snapshot.js';
 import {
   consumeServeFastPathRejectedLoaderKeys,
   loadServeFastPathSettings,
@@ -161,6 +156,11 @@ import {
   type DaemonLogger,
 } from './daemon-logger.js';
 import {
+  createDeferredChannelWebhookAuth,
+  isChannelWebhookRequest,
+  type ChannelWebhookConfigRuntime,
+} from './deferred-channel-webhook-auth.js';
+import {
   applyDiskSpaceToIssues,
   createManagedDiskSpaceSource,
   type DiskSpaceSnapshot,
@@ -168,6 +168,7 @@ import {
 import {
   getAdvertisedServeFeatures,
   getServeProtocolVersions,
+  isSessionPrRefreshEnabledByEnv,
   SERVE_CAPABILITY_REGISTRY,
 } from './capabilities.js';
 import { reclaimDetachedSessionsUnderMemoryPressure } from './daemon-memory-pressure.js';
@@ -600,10 +601,6 @@ type PersistUserSkillsActivationResult =
   import('./workspace-service/types.js').PersistUserSkillsActivationResult;
 type ServeWorkspaceSkillStatus =
   import('@qwen-code/acp-bridge/status').ServeWorkspaceSkillStatus;
-type ChannelWebhookConfigRuntime = {
-  loadChannelsConfig: typeof import('../commands/channel/runtime.js').loadChannelsConfig;
-  parseChannelWebhookConfig: typeof import('../commands/channel/config-utils.js').parseChannelWebhookConfig;
-};
 
 function isPositiveIntegerMs(value: number): boolean {
   return Number.isFinite(value) && Number.isInteger(value) && value > 0;
@@ -2572,6 +2569,8 @@ function currentServeFeaturesForRunQwenServe(
     scratchWorkspaceRegistrationAvailable: true,
     gitWorkspaceCloneAvailable: isGitAvailable(),
     standaloneSessionsAvailable: true,
+    sessionPrRefreshAvailable:
+      opts.profile !== 'hosted-harness' && isSessionPrRefreshEnabledByEnv(env),
     workspaceTrustHotReloadAvailable: true,
     acpHttpEnabled:
       opts.profile !== 'hosted-harness' &&
@@ -3235,108 +3234,6 @@ function isBootstrapServeRoute(req: Request): boolean {
       ? req.path.slice(0, -1)
       : req.path;
   return BOOTSTRAP_SERVE_PATHS.has(path);
-}
-
-function isChannelWebhookRequest(req: Request): boolean {
-  return (
-    req.method === 'POST' &&
-    /^\/channels\/[^/]+\/webhooks\/[^/]+\/?$/u.test(req.path)
-  );
-}
-
-function createDeferredChannelWebhookAuth(
-  resolveSource: (channelName: string) => ChannelWebhookConfigSource,
-  runtime: ChannelWebhookConfigRuntime,
-  daemonLog: Pick<DaemonLogger, 'warn'>,
-): RequestHandler {
-  return (req, res, next) => {
-    const match = /^\/channels\/([^/]+)\/webhooks\/([^/]+)\/?$/u.exec(req.path);
-    const channelName = decodeDeferredWebhookPathSegment(match?.[1]);
-    const source = decodeDeferredWebhookPathSegment(match?.[2]);
-    if (!channelName || !source) {
-      daemonLog.warn('deferred webhook auth failed', {
-        channelName: channelName ?? 'unknown',
-        source: source ?? 'unknown',
-        reason: 'invalid webhook path',
-      });
-      res.status(401).json({ error: 'Invalid webhook secret' });
-      return;
-    }
-
-    const configSource = resolveSource(channelName);
-    const secret = readDeferredWebhookSecret(
-      runtime,
-      configSource.workspaceCwd,
-      channelName,
-      source,
-      configSource.env,
-    );
-    if (!matchesWebhookSecret(req.get('x-qwen-webhook-secret'), secret)) {
-      daemonLog.warn('deferred webhook auth failed', {
-        channelName,
-        source,
-        reason: secret ? 'secret mismatch' : 'source not configured',
-      });
-      res.status(401).json({ error: 'Invalid webhook secret' });
-      return;
-    }
-
-    next();
-  };
-}
-
-function decodeDeferredWebhookPathSegment(
-  segment: string | undefined,
-): string | undefined {
-  if (segment === undefined) return undefined;
-  try {
-    return decodeURIComponent(segment);
-  } catch {
-    return undefined;
-  }
-}
-
-function readDeferredWebhookSecret(
-  runtime: ChannelWebhookConfigRuntime,
-  workspace: string,
-  channelName: string,
-  source: string,
-  env?: Readonly<Record<string, string | undefined>>,
-): string | undefined {
-  try {
-    const rawConfig = runtime.loadChannelsConfig(workspace)[channelName];
-    if (typeof rawConfig !== 'object' || rawConfig === null) {
-      return undefined;
-    }
-    return runtime.parseChannelWebhookConfig(
-      channelName,
-      rawConfig as Record<string, unknown>,
-      env,
-    )?.sources[source]?.secret;
-  } catch (err) {
-    const reason = err instanceof Error ? err.message : String(err);
-    writeStderrLine(
-      `[webhook-secret] failed to read deferred webhook secret for ${sanitizeLogText(channelName, 128)}/${sanitizeLogText(source, 128)}: ${sanitizeLogText(reason, 512)}`,
-    );
-    return undefined;
-  }
-}
-
-function matchesWebhookSecret(
-  candidate: string | undefined,
-  expected: string | undefined,
-): boolean {
-  if (
-    typeof candidate !== 'string' ||
-    typeof expected !== 'string' ||
-    expected.length === 0
-  ) {
-    return false;
-  }
-
-  const expectedDigest = createHash('sha256').update(expected).digest();
-  const candidateDigest = createHash('sha256').update(candidate).digest();
-  return timingSafeEqual(expectedDigest, candidateDigest);
 }
 
 function isCorsPreflightRequest(req: Request): boolean {
@@ -5103,13 +5000,9 @@ async function runQwenServeImpl(
   // The refresh module loads via dynamic import (see start site) because it
   // pulls the SessionService chain, which must stay out of the pre-listen
   // static closure; the generation guards dispose-vs-async-start races.
-  let sessionPrRefreshTimer:
-    | {
-        dispose(): void;
-        stopWatch(): Promise<void>;
-        drainNow(workspaceCwd: string, sessionId?: string): Promise<void>;
-      }
-    | undefined;
+  let sessionPrRefreshTimer: ReturnType<
+    typeof import('./server/session-pr-refresh.js').startSessionPrRefreshTimer
+  >;
   let sessionPrRefreshGeneration = 0;
   // Deferred until the timer handle exists AND the hosted channels committed:
   // the timer is created before listen and the alias needs the channel groups,
@@ -8013,11 +7906,12 @@ async function runQwenServeImpl(
     // SessionService chain (glob et al.), which the serve fast-path bundle
     // closure check forbids in this pre-listen root's static closure.
     sessionPrRefreshTimer?.dispose();
-    const refreshGeneration = ++sessionPrRefreshGeneration;
+    const gen = ++sessionPrRefreshGeneration;
+    let prRefreshBoot: Promise<void> | undefined;
     if (opts.profile !== 'hosted-harness') {
-      void import('./server/session-pr-refresh.js')
+      prRefreshBoot = import('./server/session-pr-refresh.js')
         .then(async (mod) => {
-          if (refreshGeneration !== sessionPrRefreshGeneration) return;
+          if (gen !== sessionPrRefreshGeneration) return;
           // The module and the channel-config loader are async and loaded
           // once; the deps are rebuilt whenever the hosted channels change.
           // Building them only once would freeze the allowed set before the
@@ -8109,7 +8003,7 @@ async function runQwenServeImpl(
             }
             return prWatchDeps;
           };
-          void (async () => {
+          const prWatchDepsReady = (async () => {
             try {
               const [
                 depsMod,
@@ -8124,7 +8018,7 @@ async function runQwenServeImpl(
                 loadSettingsRuntimeModules(),
                 import('./server/pr-watch-config.js'),
               ]);
-              if (refreshGeneration !== sessionPrRefreshGeneration) return;
+              if (gen !== sessionPrRefreshGeneration) return;
               createPrWatchDeps = depsMod.createPrWatchDeps;
               releaseOwnedPrWatch = storeMod.releaseOwnedPrWatch;
               resolvePrWatchSubscription = configMod.resolvePrWatchSubscription;
@@ -8305,9 +8199,7 @@ async function runQwenServeImpl(
               warnPrWatchWithoutTimer();
             } catch (error) {
               daemonLog.warn(
-                `PR watch deps unavailable: ${
-                  error instanceof Error ? error.message : String(error)
-                }`,
+                `PR watch deps unavailable: ${error instanceof Error ? error.message : String(error)}`,
               );
             }
           })();
@@ -8315,42 +8207,31 @@ async function runQwenServeImpl(
             workspaceRegistry,
             daemonLog,
             trackBackgroundTask: (name) => inFlightTracker.trackTask(name),
-            // Coordinator lives on the serve app built below; read per tick.
             getArchiveCoordinator: () =>
-              (
-                app.locals as {
-                  sessionArchiveCoordinator?: SessionArchiveCoordinator;
-                }
-              ).sessionArchiveCoordinator,
+              app.locals['sessionArchiveCoordinator'] as
+                | SessionArchiveCoordinator
+                | undefined,
             getPrWatchDeps: () => resolvePrWatchDeps()?.watch,
             getPrDrainDeps: () => {
-              const watchDeps = resolvePrWatchDeps();
-              return watchDeps?.drainEnabled ? watchDeps.drain : undefined;
+              const w = resolvePrWatchDeps();
+              return w?.drainEnabled ? w.drain : undefined;
             },
           });
           const handle = sessionPrRefreshTimer;
           stopPrWatchOnShutdown = handle ? () => handle.stopWatch() : undefined;
-          // Design §2: a user's resume delivers the session's pending
-          // transitions now instead of at the next tick. Read the timer at call
-          // time so a re-entry that replaced it is honoured, and never await —
-          // the watch's per-PR lock is not re-entrant.
-          (
-            app.locals as {
-              prWatchDrainNow?: (cwd: string, sessionId?: string) => void;
-            }
-          ).prWatchDrainNow = (workspaceCwd, sessionId) => {
-            void sessionPrRefreshTimer
-              ?.drainNow(workspaceCwd, sessionId)
-              .catch((error: unknown) => {
-                daemonLog.warn(
-                  `PR watch resume drain failed: ${
-                    error instanceof Error ? error.message : String(error)
-                  }`,
-                );
-              });
-          };
+          await mod.installSessionPrRefreshLocals(app.locals, {
+            getTimer: () => sessionPrRefreshTimer,
+            handle,
+            daemonLog,
+            depsReady: prWatchDepsReady,
+            isCurrentGeneration: () => gen === sessionPrRefreshGeneration,
+          });
         })
         .catch((error) => {
+          if (gen === sessionPrRefreshGeneration) {
+            app.locals['sessionPrRefreshBoot'] = undefined;
+            app.locals['sessionPrRefreshBound'] = undefined;
+          }
           // Degrade to "no PR-state sweep" instead of leaking an unhandled
           // rejection: the serve fast path installs no process-level
           // unhandledRejection handler before this runs, and Node's default
@@ -8358,9 +8239,7 @@ async function runQwenServeImpl(
           // upgrade replacing dist/ under the running daemon) would take
           // down every runtime, session, and connection the daemon serves.
           daemonLog.warn(
-            `session-pr-refresh load failed: ${
-              error instanceof Error ? error.message : String(error)
-            }`,
+            `session-pr-refresh load failed: ${error instanceof Error ? error.message : String(error)}`,
           );
         });
     }
@@ -9690,6 +9569,7 @@ async function runQwenServeImpl(
       | IdleAcpReclaimer
       | undefined;
     serveAppForRuntimeLifecycle.current = app;
+    if (prRefreshBoot) app.locals['sessionPrRefreshBoot'] = prRefreshBoot;
     invalidatePrimaryServeFeaturesCache =
       (
         app.locals as {
