@@ -26,7 +26,7 @@ function uaData(nav: Navigator | undefined): NavigatorUAData | undefined {
 }
 
 function platformString(nav: Navigator | undefined): string {
-  return uaData(nav)?.platform ?? nav?.platform ?? '';
+  return uaData(nav)?.platform || nav?.platform || '';
 }
 
 /** True on iOS/iPadOS (including desktop-mode iPad/iPhone) and Android. */
@@ -36,11 +36,16 @@ export function isMobilePlatform(): boolean {
   const ua = nav.userAgent ?? '';
   if (/iPhone|iPad|iPod/.test(ua) || /Android/.test(ua)) return true;
   if (uaData(nav)?.mobile === true) return true;
-  if (/iPhone|iPad|iPod|Android/i.test(platformString(nav))) return true;
+  const platform = platformString(nav);
+  if (/iPhone|iPad|iPod|Android/i.test(platform)) return true;
   // Desktop-site Safari/Chrome can present a desktop UA while retaining touch
   // evidence. Only mac-like evidence can use this branch without classifying
   // an ordinary Windows touch-screen laptop as a phone.
-  return /Macintosh|Mac OS X/.test(ua) && (nav.maxTouchPoints ?? 0) > 1;
+  return (
+    (!platform || /mac/i.test(platform)) &&
+    /Macintosh|Mac OS X/.test(ua) &&
+    (nav.maxTouchPoints ?? 0) > 1
+  );
 }
 
 /**

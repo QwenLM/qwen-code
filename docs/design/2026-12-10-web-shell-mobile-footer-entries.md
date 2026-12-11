@@ -299,3 +299,27 @@ deliberately injected into the real browser, so that case verifies the
 resulting UI branch rather than a physical LAN/HTTP pairing. Neither synthetic
 Firefox UA inputs nor other simulated profiles amount to testing physical
 Firefox, phone hardware, or a real picker prompt.
+
+## 11. Follow-up: explicit platform precedence and empty UA-CH platforms
+
+Adversarial review produced two distinct, reproducible classification defects
+outside the disclosed anonymous ARM boundary. A Macintosh UA plus multi-touch
+could override an explicitly non-Mac `platform`, hiding Local files on desktop;
+the Mac-touch heuristic now applies only when the selected platform is empty or
+mac-like. In addition, UA-CH permits `platform: ''` for values the agent
+declines to provide. That empty string no longer masks a valid legacy
+`navigator.platform`: the classifier falls back to it. Explicit Android
+platforms therefore hide Local files, an explicitly non-Mac platform cannot
+retain Desktop Relay or start a loopback probe, and desktop-mode iPad behavior
+is preserved.
+
+Four classifier cases were added: three regression cases failed before the
+fix, while the desktop-mode iPad case is a positive control for preserved
+behavior. The real relay-control case and the Windows startup-command case
+also failed before the fix. Removing either classifier guard independently
+reproduces its own target failure(s), including the real no-loopback-probe
+control. The startup-command path now applies the same empty-UA-CH fallback,
+so Windows still copies PowerShell rather than the unparseable POSIX prefix.
+All nine PR suites now pass **396 tests**; the independent local-files
+capability suite adds 6 passing checks, for **402** across the ten affected
+suites. R1-1's disclosed anonymous-ARM boundary is unchanged.

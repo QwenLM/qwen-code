@@ -514,16 +514,21 @@ it('keeps insecure-context guidance actionable on a mac without probing on non-m
   const scenarios = [
     { mac: true, probeExpected: true },
     { mac: false, probeExpected: false },
+    { mac: false, probeExpected: false, emptyUaData: true },
   ] as const;
   for (const scenario of scenarios) {
     vi.stubGlobal('isSecureContext', false);
     if (scenario.mac) stubMacDesktop();
     else {
       vi.stubGlobal('navigator', {
-        userAgent:
-          'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
+        userAgent: scenario.emptyUaData
+          ? 'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.0 Safari/605.1.15'
+          : 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36',
         platform: 'Linux x86_64',
         maxTouchPoints: 0,
+        ...(scenario.emptyUaData
+          ? { userAgentData: { platform: '', mobile: false } }
+          : {}),
       });
     }
     const probe = vi

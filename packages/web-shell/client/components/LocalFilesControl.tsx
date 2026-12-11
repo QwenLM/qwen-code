@@ -367,7 +367,7 @@ export function LocalFilesControl({
       userAgentData?: { platform?: string };
     };
     return deriveLocalFilesDaemonCommand(
-      nav.userAgentData?.platform ?? nav.platform,
+      nav.userAgentData?.platform || nav.platform,
     );
   }, []);
 

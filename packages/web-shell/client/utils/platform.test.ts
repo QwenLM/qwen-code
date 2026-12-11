@@ -101,6 +101,23 @@ const LINUX = {
 
 const LINUX_WITH_MAC_UA = { ...MAC_SAFARI, platform: 'Linux x86_64' };
 
+const EMPTY_UACH_LINUX_WITH_MAC_UA = {
+  ...LINUX_WITH_MAC_UA,
+  userAgentData: { platform: '', mobile: false },
+};
+
+const EMPTY_UACH_ANDROID = {
+  ...ANDROID_DESKTOP_SITE,
+  platform: 'Android',
+  maxTouchPoints: 0,
+  userAgentData: { platform: '', mobile: false },
+};
+
+const EMPTY_UACH_IPAD = {
+  ...IPAD_DESKTOP_MODE,
+  userAgentData: { platform: '', mobile: false },
+};
+
 const ARM_WITHOUT_UA_CH = {
   userAgent:
     'Mozilla/5.0 (X11; Linux x86_64; rv:131.0) Gecko/20100101 Firefox/131.0',
@@ -148,6 +165,27 @@ describe('isMobilePlatform', () => {
     expect(isMobilePlatform()).toBe(expected);
   });
 
+  it('does not let Mac-like touch signals override an explicit Linux platform', () => {
+    stubNavigator({ ...LINUX_WITH_MAC_UA, maxTouchPoints: 5 });
+    expect(isMobilePlatform()).toBe(false);
+    expect(
+      resolveDefaultFooterItems(['localFiles', 'desktopRelay', 'collapse']),
+    ).toEqual(['localFiles', 'collapse']);
+  });
+
+  it('falls back to an explicit Android platform when UA-CH platform is empty', () => {
+    stubNavigator(EMPTY_UACH_ANDROID);
+    expect(isMobilePlatform()).toBe(true);
+    expect(
+      resolveDefaultFooterItems(['localFiles', 'desktopRelay', 'collapse']),
+    ).toEqual(['collapse']);
+  });
+
+  it('retains desktop-mode iPad behavior when UA-CH platform is empty', () => {
+    stubNavigator(EMPTY_UACH_IPAD);
+    expect(isMobilePlatform()).toBe(true);
+  });
+
   it('is false when navigator is absent', () => {
     vi.stubGlobal('navigator', undefined);
     expect(isMobilePlatform()).toBe(false);
@@ -180,6 +218,14 @@ describe('isDesktopMacPlatform', () => {
   ] as const)('%s → %s', (_label, nav, expected) => {
     stubNavigator(nav);
     expect(isDesktopMacPlatform()).toBe(expected);
+  });
+
+  it('uses the explicit Linux platform when UA-CH platform is empty', () => {
+    stubNavigator(EMPTY_UACH_LINUX_WITH_MAC_UA);
+    expect(isDesktopMacPlatform()).toBe(false);
+    expect(
+      resolveDefaultFooterItems(['localFiles', 'desktopRelay', 'collapse']),
+    ).toEqual(['localFiles', 'collapse']);
   });
 
   it('is false when navigator is absent', () => {

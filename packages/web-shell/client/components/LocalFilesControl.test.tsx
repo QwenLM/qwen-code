@@ -1073,6 +1073,36 @@ describe('LocalFilesControl trigger and notices', () => {
     }
   });
 
+  it('keeps the PowerShell command when UA-CH platform is empty', async () => {
+    const writeText = stubClipboard();
+    Object.defineProperty(navigator, 'platform', {
+      value: 'Win32',
+      configurable: true,
+    });
+    Object.defineProperty(navigator, 'userAgentData', {
+      value: { platform: '', mobile: false },
+      configurable: true,
+    });
+    try {
+      bridgeStatusOverride.current = {
+        phase: 'unavailable',
+        blocker: 'unsupported-daemon',
+      };
+      const { container } = await renderControl();
+      openPopover(container);
+      await act(async () => {
+        panelButton('Copy startup command').click();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      });
+      expect(writeText).toHaveBeenCalledWith(
+        '$env:QWEN_SERVE_CLIENT_MCP_OVER_WS=1; qwen serve',
+      );
+    } finally {
+      delete (navigator as { platform?: string }).platform;
+      delete (navigator as { userAgentData?: object }).userAgentData;
+    }
+  });
+
   it('reports a clipboard rejection instead of claiming success (R1-13)', async () => {
     const writeText = vi.fn(async () => {
       throw new Error('denied');
