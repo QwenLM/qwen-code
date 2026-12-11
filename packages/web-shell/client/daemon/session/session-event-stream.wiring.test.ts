@@ -154,15 +154,23 @@ function findCalls(root: ts.Node, callee: string): ts.CallExpression[] {
   return matches;
 }
 
-function containsDirectSuspension(root: ts.Node): boolean {
+function containsDirectSuspension(
+  root: ts.Node,
+  before?: ts.CallExpression,
+): boolean {
   let found = false;
   const visit = (node: ts.Node): void => {
     if (found || ts.isFunctionLike(node)) {
       return;
     }
+    if (before && node.getStart(providerAst) >= before.end) {
+      return;
+    }
     if (
       ts.isAwaitExpression(node) ||
-      (ts.isForOfStatement(node) && node.awaitModifier !== undefined)
+      (ts.isForOfStatement(node) &&
+        node.awaitModifier !== undefined &&
+        (!before || unwrapParens(node.expression) !== before))
     ) {
       found = true;
       return;
@@ -193,33 +201,6 @@ function containsDirectContinue(root: ts.Node): boolean {
     ts.forEachChild(node, (child) => visit(child, nextInLoop));
   };
   visit(root, false);
-  return found;
-}
-
-function containsDirectSuspensionBefore(
-  root: ts.Node,
-  target: ts.CallExpression,
-): boolean {
-  let found = false;
-  const visit = (node: ts.Node): void => {
-    if (found || ts.isFunctionLike(node)) {
-      return;
-    }
-    if (node.getStart(providerAst) >= target.end) {
-      return;
-    }
-    if (
-      ts.isAwaitExpression(node) ||
-      (ts.isForOfStatement(node) &&
-        node.awaitModifier !== undefined &&
-        unwrapParens(node.expression) !== target)
-    ) {
-      found = true;
-      return;
-    }
-    ts.forEachChild(node, visit);
-  };
-  visit(root);
   return found;
 }
 
@@ -381,12 +362,7 @@ function findReconnectRunner(): {
   }
 
   expect(candidates.length).toBe(1);
-  const resolved = candidates[0];
-  if (!resolved) {
-    throw new Error(
-      'reconnect runner (while loop with activeSession.events and waitForSessionEventStreamReconnect) not found or ambiguous',
-    );
-  }
+  const resolved = candidates[0]!;
   expect(findCalls(resolved.runnerFn, 'activeSession.events').length).toBe(1);
   expect(
     enclosingWhileInFunction(resolved.waitCall, resolved.runnerFn) ===
@@ -504,7 +480,7 @@ describe('reconnect superseded wiring', () => {
           if (intervening.some((s) => containsDirectSuspension(s))) {
             return false;
           }
-          return !containsDirectSuspensionBefore(targetStmt, eventsCall);
+          return !containsDirectSuspension(targetStmt, eventsCall);
         });
     });
 
