@@ -3,7 +3,7 @@
 [English](2026-12-10-session-overview-live-state-polling.md) | [简体中文](2026-12-10-session-overview-live-state-polling.zh-CN.md)
 
 - **日期：** 2026-12-10
-- **状态：** 已实现（本地已验证）
+- **状态：** 已实现 —— 于 2026-12-11 随 [#19877](https://github.com/QwenLM/qwen-code/pull/19877)（`bb4f5395556`）合入
 
 ## 问题陈述
 
