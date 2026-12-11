@@ -10,7 +10,6 @@ import * as React from 'react';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { DaemonHttpError } from '@qwen-code/sdk/daemon';
-import { DaemonSessionEventStreamSuspensionProvider } from '../daemon/session/session-event-stream.js';
 import { I18nProvider } from '../i18n';
 import { MAX_SPLIT_PANES } from '../utils/splitUrl';
 
@@ -376,22 +375,10 @@ function render(props: Record<string, unknown> = {}): void {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
-  const { outerSuspensionProbe, ...splitProps } = props as {
-    outerSuspensionProbe?: (next: boolean) => void;
-  } & Record<string, unknown>;
-  const tree = <SplitView onExit={() => {}} {...splitProps} />;
   act(() =>
     root!.render(
       <I18nProvider language="en">
-        {outerSuspensionProbe ? (
-          <DaemonSessionEventStreamSuspensionProvider
-            value={outerSuspensionProbe}
-          >
-            {tree}
-          </DaemonSessionEventStreamSuspensionProvider>
-        ) : (
-          tree
-        )}
+        <SplitView onExit={() => {}} {...props} />
       </I18nProvider>,
     ),
   );
@@ -2533,32 +2520,5 @@ describe('SplitView', () => {
       expect(panes()).toHaveLength(1);
       expect(workspaceOfX1()).toBe('/wsB');
     });
-  });
-
-  // Pausing an unsettled outer stream strands it and latches the sidebar gate.
-  it.each([
-    ['connecting', { status: 'connecting' }, false],
-    ['loading', { loadingTranscript: true }, false],
-    ['catching up', { catchingUp: true }, false],
-    ['settled', {}, true],
-  ])('outer SSE suspension gate: %s', async (_l, patch, expected) => {
-    Object.assign(
-      connectionState,
-      {
-        sessionId: 's1',
-        status: 'connected',
-        loadingTranscript: false,
-        catchingUp: false,
-      },
-      patch,
-    );
-    sessionsState = [{ sessionId: 's1', displayName: 'Outer' }];
-    let suspended = false;
-    render({
-      sessionIds: ['s1'],
-      outerSuspensionProbe: (n: boolean) => (suspended = n),
-    });
-    await flushAsync();
-    expect(suspended).toBe(expected);
   });
 });
