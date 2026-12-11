@@ -25,6 +25,7 @@ import { ManagedAgentWebShell } from '../../ManagedAgentWebShell';
 import { WebShellCustomizationProvider } from '../../customization';
 import type { ManagedAgentProvider } from './managed-agent-provider';
 import { useManagedDeliverables } from './use-managed-deliverables';
+import { useManagedSession } from './use-managed-session';
 import type {
   ManagedDeliverableArtifact,
   ManagedDeliverablesProvider,
@@ -629,6 +630,212 @@ describe('useManagedDeliverables & JavaManagedAgentClient deliverables API', () 
       2,
       'https://ma.example.com/v1/agents/sessions/sess-1/deliverables/deliv-1/content?revision=2',
       expect.objectContaining({ method: 'GET', redirect: 'error' }),
+    );
+  });
+
+  it('enforces clickable:false in ManagedDeliverablePanel list rows and detail external links', () => {
+    const onSelectArtifact = vi.fn();
+    const onHostClick = vi.fn().mockReturnValue(true);
+    const external = toWebShellDeliverableArtifact(
+      makeRawDeliverable({
+        id: 'd-ext',
+        storage: 'external_url',
+        url: 'https://example.com/report',
+        can_read_content: false,
+        content_status: 'none',
+      }),
+    );
+
+    const { rerender } = render(
+      <I18nProvider initialLanguage="en">
+        <WebShellCustomizationProvider
+          value={{
+            artifact: {
+              resolveMeta: () => ({ clickable: false }),
+              onClick: onHostClick,
+            },
+          }}
+        >
+          <ManagedDeliverablePanel
+            artifacts={[external]}
+            onSelectArtifact={onSelectArtifact}
+            onClose={vi.fn()}
+          />
+        </WebShellCustomizationProvider>
+      </I18nProvider>,
+    );
+
+    const rowButton = screen.getByRole('button', { name: /report\.md/i });
+    expect((rowButton as HTMLButtonElement).disabled).toBe(true);
+    fireEvent.click(rowButton);
+    expect(onHostClick).not.toHaveBeenCalled();
+    expect(onSelectArtifact).not.toHaveBeenCalled();
+
+    rerender(
+      <I18nProvider initialLanguage="en">
+        <WebShellCustomizationProvider
+          value={{
+            artifact: {
+              resolveMeta: () => ({ clickable: false }),
+              onClick: onHostClick,
+            },
+          }}
+        >
+          <ManagedDeliverablePanel
+            artifacts={[external]}
+            selectedArtifactId={external.id}
+            onSelectArtifact={onSelectArtifact}
+            onClose={vi.fn()}
+          />
+        </WebShellCustomizationProvider>
+      </I18nProvider>,
+    );
+
+    expect(screen.queryByRole('link', { name: /open/i })).toBeNull();
+  });
+
+  it('rejects oversized blobs at runtime in ManagedDeliverablePanel preview even when sizeBytes is omitted', async () => {
+    const artifact = toWebShellDeliverableArtifact(
+      makeRawDeliverable({
+        id: 'd-unbounded',
+        size_bytes: undefined,
+      }),
+    );
+    const oversizedBlob = new Blob(['x'.repeat(256 * 1024 + 1)], {
+      type: 'text/markdown',
+    });
+    const onReadContent = vi.fn().mockResolvedValue(oversizedBlob);
+
+    render(
+      <I18nProvider initialLanguage="en">
+        <ManagedDeliverablePanel
+          artifacts={[artifact]}
+          selectedArtifactId={artifact.id}
+          onSelectArtifact={vi.fn()}
+          onReadContent={onReadContent}
+          onClose={vi.fn()}
+        />
+      </I18nProvider>,
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /preview/i }));
+    await waitFor(() =>
+      expect(screen.getByRole('alert').textContent).toMatch(/size limit/i),
+    );
+    expect(screen.queryByTestId('managed-deliverable-preview-text')).toBeNull();
+  });
+
+  it('omits content reader handlers when an injected artifactsProvider lacks readArtifactContent', async () => {
+    const downloadContent = vi.fn();
+    const deliverables: ManagedDeliverablesProvider = {
+      query: vi.fn(),
+      get: vi.fn(),
+      downloadContent,
+    };
+    const hostOnlyProvider = {
+      listArtifacts: vi.fn().mockResolvedValue({
+        artifacts: [toWebShellDeliverableArtifact(makeRawDeliverable())],
+      }),
+    };
+
+    let latestState: ReturnType<typeof useManagedDeliverables> | undefined;
+    function Harness() {
+      latestState = useManagedDeliverables({
+        sessionId: 'sess-1',
+        clientId: 'client-1',
+        deliverables,
+        artifactsProvider: hostOnlyProvider,
+        version: 0,
+      });
+      return <span data-testid="count">{latestState.artifacts.length}</span>;
+    }
+
+    render(<Harness />);
+    await waitFor(() =>
+      expect(screen.getByTestId('count').textContent).toBe('1'),
+    );
+    expect(latestState?.readArtifactContent).toBeUndefined();
+    expect(latestState?.downloadArtifact).toBeUndefined();
+    expect(downloadContent).not.toHaveBeenCalled();
+  });
+
+  it('surfaces truncated:true when deliverable pagination hits the page cap', async () => {
+    const mockProvider: ManagedDeliverablesProvider = {
+      query: vi.fn().mockImplementation(async (_sessionId, options) => ({
+        data: [makeRawDeliverable({ id: `d-${options?.cursor ?? '0'}` })],
+        nextCursor: `next-${options?.cursor ?? '0'}`,
+        hasMore: true,
+      })),
+      get: vi.fn(),
+      downloadContent: vi.fn(),
+    };
+
+    const adapter = createManagedDeliverablesArtifactsProvider(
+      mockProvider,
+      'client-1',
+    );
+    const listed = await adapter.listArtifacts({ sessionId: 'sess-1' });
+    expect(listed.artifacts).toHaveLength(10);
+    expect(listed.truncated).toBe(true);
+  });
+
+  it('bumps deliverablesVersion in useManagedSession on artifact_changed events and gap resyncs', async () => {
+    let emitSecond!: () => void;
+    const secondGate = new Promise<void>((resolve) => {
+      emitSecond = resolve;
+    });
+    let subscribeCount = 0;
+    const provider = {
+      storageKey: 'test-producer',
+      getSession: vi.fn().mockResolvedValue({
+        sessionId: 'sess-1',
+        phase: 'idle',
+        capabilities: { canSend: true },
+      }),
+      getTranscript: vi.fn().mockResolvedValue({
+        events: [],
+        lastEventId: 1,
+      }),
+      async *subscribeEvents(_id: string, options: { signal: AbortSignal }) {
+        subscribeCount += 1;
+        if (subscribeCount === 1) {
+          yield {
+            id: 2,
+            at: 2,
+            type: 'artifact_changed' as const,
+            sessionId: 'sess-1',
+            turnId: 'turn-1',
+            data: { artifactId: 'deliv-1', action: 'created' },
+          };
+          await secondGate;
+          if (options.signal.aborted) return;
+          yield {
+            id: 3,
+            at: 3,
+            type: 'stream_gap' as const,
+            sessionId: 'sess-1',
+            data: {},
+          };
+          return;
+        }
+        await new Promise((resolve) =>
+          options.signal.addEventListener('abort', resolve),
+        );
+      },
+    } as unknown as ManagedAgentProvider;
+
+    function ProducerHarness() {
+      const state = useManagedSession(provider, 'client-1', 'sess-1');
+      return <span data-testid="ver">{state.deliverablesVersion}</span>;
+    }
+
+    render(<ProducerHarness />);
+    await waitFor(() =>
+      expect(Number(screen.getByTestId('ver').textContent)).toBe(1),
+    );
+    emitSecond();
+    await waitFor(() =>
+      expect(Number(screen.getByTestId('ver').textContent)).toBe(2),
     );
   });
 });

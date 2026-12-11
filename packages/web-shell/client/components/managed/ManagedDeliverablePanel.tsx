@@ -75,6 +75,7 @@ export interface ManagedDeliverablePanelProps {
   selectedArtifactId?: string;
   loading?: boolean;
   error?: string | null;
+  truncated?: boolean;
   onSelectArtifact: (artifactId: string | undefined) => void;
   onDownload?: (artifact: WebShellSessionArtifact) => Promise<void>;
   onReadContent?: (
@@ -94,6 +95,7 @@ export function ManagedDeliverablePanel({
   selectedArtifactId,
   loading = false,
   error,
+  truncated = false,
   onSelectArtifact,
   onDownload,
   onReadContent,
@@ -148,23 +150,21 @@ export function ManagedDeliverablePanel({
   const renderListItems = (items: readonly WebShellSessionArtifact[]) => (
     <ul className="space-y-1.5" data-testid="managed-deliverable-list">
       {items.map((artifact) => {
-        const meta = resolveMeta?.(artifact, {
+        const hookContext = {
           turnId: artifact.turnId,
           sourceSessionId: artifact.sessionId,
-        });
+        };
+        const meta = resolveMeta?.(artifact, hookContext);
+        const clickable = meta?.clickable !== false;
         return (
           <li key={artifact.id}>
             <button
               type="button"
-              className="flex w-full flex-col items-start gap-1 rounded-md border px-2.5 py-2 text-left hover:bg-accent"
+              disabled={!clickable}
+              className="flex w-full flex-col items-start gap-1 rounded-md border px-2.5 py-2 text-left hover:bg-accent disabled:cursor-default disabled:opacity-60 disabled:hover:bg-transparent"
               onClick={() => {
-                if (
-                  meta?.clickable !== false &&
-                  onHostArtifactClick?.(artifact, {
-                    turnId: artifact.turnId,
-                    sourceSessionId: artifact.sessionId,
-                  }) === true
-                ) {
+                if (!clickable) return;
+                if (onHostArtifactClick?.(artifact, hookContext) === true) {
                   return;
                 }
                 onSelectArtifact(artifact.id);
@@ -279,6 +279,15 @@ export function ManagedDeliverablePanel({
         ) : (
           renderListItems(artifacts)
         )}
+        {!selected && truncated && (
+          <p
+            className="rounded-md border bg-muted/40 px-2.5 py-1.5 text-xs text-muted-foreground"
+            data-testid="managed-deliverable-truncated-notice"
+          >
+            Showing the first {artifacts.length} artifacts; older items are
+            omitted.
+          </p>
+        )}
       </div>
     </aside>
   );
@@ -347,6 +356,16 @@ function DeliverableDetail({
     try {
       const blob = await onReadContent(artifact, controller.signal);
       if (controller.signal.aborted) return;
+      if (
+        typeof blob.size === 'number' &&
+        blob.size > MAX_INLINE_PREVIEW_BYTES
+      ) {
+        setPreviewState({
+          kind: 'error',
+          message: 'File content exceeds inline preview size limit.',
+        });
+        return;
+      }
       if (previewMode === 'image') {
         if (imageUrlRef.current) {
           URL.revokeObjectURL(imageUrlRef.current);
@@ -413,14 +432,13 @@ function DeliverableDetail({
             {t(downloading ? 'common.downloading' : 'common.download')}
           </Button>
         )}
-        {safeExternalUrl && (
+        {safeExternalUrl && resolvedMeta?.clickable !== false && (
           <a
             href={safeExternalUrl}
             target="_blank"
             rel="noopener noreferrer"
             onClick={(event) => {
               if (
-                resolvedMeta?.clickable !== false &&
                 onHostArtifactClick?.(artifact, {
                   turnId: artifact.turnId,
                   sourceSessionId: artifact.sessionId,

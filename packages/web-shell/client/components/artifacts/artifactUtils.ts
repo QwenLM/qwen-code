@@ -864,3 +864,22 @@ export async function runArtifactLibrarySessionJump(
     reportError(error, 'Failed to open session');
   }
 }
+
+export function fileExtensionLabel(value: string): string {
+  const name = normalizePath(value).split('/').filter(Boolean).at(-1) ?? value;
+  const extension = name.includes('.')
+    ? name.split('.').pop()?.toLowerCase()
+    : '';
+  if (!extension) return 'FILE';
+  const labels: Record<string, string> = {
+    css: 'CSS',
+    html: 'HTML',
+    js: 'JS',
+    json: 'JSON',
+    jsx: 'JSX',
+    md: 'MD',
+    ts: 'TS',
+    tsx: 'TSX',
+  };
+  return labels[extension] ?? extension.slice(0, 3).toUpperCase();
+}

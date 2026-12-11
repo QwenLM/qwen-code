@@ -104,6 +104,7 @@ import {
   artifactKindLabel,
   canPreviewWorkspaceArtifact,
   downloadWorkspaceFile,
+  fileExtensionLabel,
   formatArtifactSize,
   getArtifactFreshnessKey,
   getArtifactLocation,
@@ -137,6 +138,7 @@ import { LineStats, sumLineStats } from './LineStats';
 import styles from './ArtifactPanel.module.css';
 import { CodeReviewArtifactDetail } from './CodeReviewArtifactDetail';
 import {
+  getDeliverableDetailFields,
   isArtifactContentReadBlocked,
   type WebShellSessionArtifact,
 } from './session-artifact-contract';
@@ -4090,25 +4092,6 @@ function fileName(value: string) {
   return parts.at(-1) ?? value;
 }
 
-function fileExtensionLabel(value: string) {
-  const name = fileName(value);
-  const extension = name.includes('.')
-    ? name.split('.').pop()?.toLowerCase()
-    : '';
-  if (!extension) return 'FILE';
-  const labels: Record<string, string> = {
-    css: 'CSS',
-    html: 'HTML',
-    js: 'JS',
-    json: 'JSON',
-    jsx: 'JSX',
-    md: 'MD',
-    ts: 'TS',
-    tsx: 'TSX',
-  };
-  return labels[extension] ?? extension.slice(0, 3).toUpperCase();
-}
-
 export function ArtifactDetail({
   artifact,
   sourceSessionId,
@@ -4251,17 +4234,15 @@ export function ArtifactDetail({
               value={artifact.toolCallId}
             />
           )}
-          {'turnId' in artifact &&
-            typeof artifact.turnId === 'string' &&
-            artifact.turnId && <Field label="Turn" value={artifact.turnId} />}
-          {'revision' in artifact && typeof artifact.revision === 'number' && (
-            <Field label="Revision" value={`v${artifact.revision}`} />
+          {getDeliverableDetailFields(artifact as WebShellSessionArtifact).map(
+            (field) => (
+              <Field
+                key={field.label}
+                label={field.label}
+                value={field.value}
+              />
+            ),
           )}
-          {'contentStatus' in artifact &&
-            (artifact.contentStatus === 'oversized' ||
-              artifact.contentStatus === 'unavailable') && (
-              <Field label="Content" value={artifact.contentStatus} />
-            )}
         </div>
       </div>
 

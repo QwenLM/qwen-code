@@ -52,6 +52,7 @@ export interface WebShellArtifactsListParams {
 
 export interface WebShellArtifactsListResult {
   artifacts: readonly WebShellSessionArtifact[];
+  truncated?: boolean;
 }
 
 /**
@@ -140,4 +141,23 @@ export function isArtifactContentReadBlocked(
     return true;
   }
   return false;
+}
+
+export function getDeliverableDetailFields(
+  artifact: WebShellSessionArtifact,
+): ReadonlyArray<{ label: string; value: string }> {
+  const fields: Array<{ label: string; value: string }> = [];
+  if (typeof artifact.turnId === 'string' && artifact.turnId) {
+    fields.push({ label: 'Turn', value: artifact.turnId });
+  }
+  if (typeof artifact.revision === 'number') {
+    fields.push({ label: 'Revision', value: `v${artifact.revision}` });
+  }
+  if (
+    artifact.contentStatus === 'oversized' ||
+    artifact.contentStatus === 'unavailable'
+  ) {
+    fields.push({ label: 'Content', value: artifact.contentStatus });
+  }
+  return fields;
 }

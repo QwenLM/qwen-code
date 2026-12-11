@@ -82,11 +82,17 @@ export function toWebShellDeliverableArtifact(
   };
 }
 
+export interface ManagedDeliverablesFetchResult {
+  artifacts: WebShellSessionArtifact[];
+  truncated: boolean;
+}
+
 /**
- * Fetches all active deliverable pages for a Managed Agent session (bounded
- * for safety) and projects them onto `WebShellSessionArtifact[]`.
+ * Fetches active deliverable pages for a Managed Agent session (bounded for
+ * safety) and reports whether pagination hit the page cap before exhausting
+ * server results.
  */
-export async function listManagedDeliverables(
+export async function fetchManagedDeliverables(
   deliverables: ManagedDeliverablesProvider,
   sessionId: string,
   options: {
@@ -95,10 +101,11 @@ export async function listManagedDeliverables(
     turnIds?: readonly string[];
     signal?: AbortSignal;
   },
-): Promise<WebShellSessionArtifact[]> {
+): Promise<ManagedDeliverablesFetchResult> {
   const collected: WebShellSessionArtifact[] = [];
   const seenIds = new Set<string>();
   let cursor: string | undefined;
+  let truncated = false;
   for (let page = 0; page < MAX_DELIVERABLE_PAGES; page += 1) {
     const response = await deliverables.query(sessionId, {
       clientId: options.clientId,
@@ -114,9 +121,35 @@ export async function listManagedDeliverables(
       collected.push(toWebShellDeliverableArtifact(item));
     }
     if (!response.hasMore || !response.nextCursor) break;
+    if (page === MAX_DELIVERABLE_PAGES - 1) {
+      truncated = true;
+      break;
+    }
     cursor = response.nextCursor;
   }
-  return collected;
+  return { artifacts: collected, truncated };
+}
+
+/**
+ * Fetches all active deliverable pages for a Managed Agent session (bounded
+ * for safety) and projects them onto `WebShellSessionArtifact[]`.
+ */
+export async function listManagedDeliverables(
+  deliverables: ManagedDeliverablesProvider,
+  sessionId: string,
+  options: {
+    clientId: string;
+    turnId?: string;
+    turnIds?: readonly string[];
+    signal?: AbortSignal;
+  },
+): Promise<WebShellSessionArtifact[]> {
+  const { artifacts } = await fetchManagedDeliverables(
+    deliverables,
+    sessionId,
+    options,
+  );
+  return artifacts;
 }
 
 /**
@@ -130,13 +163,17 @@ export function createManagedDeliverablesArtifactsProvider(
 ): WebShellArtifactsProvider {
   return {
     async listArtifacts({ sessionId, turnId, turnIds, signal }) {
-      const artifacts = await listManagedDeliverables(deliverables, sessionId, {
-        clientId,
-        turnId,
-        turnIds,
-        signal,
-      });
-      return { artifacts };
+      const { artifacts, truncated } = await fetchManagedDeliverables(
+        deliverables,
+        sessionId,
+        {
+          clientId,
+          turnId,
+          turnIds,
+          signal,
+        },
+      );
+      return truncated ? { artifacts, truncated } : { artifacts };
     },
     readArtifactContent(artifact, options) {
       const sessionId = artifact.sessionId ?? options?.sessionId;

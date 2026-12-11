@@ -3776,6 +3776,7 @@ function ManagedSessionsContent({
             selectedArtifactId={deliverablePanelState?.selectedArtifactId}
             loading={deliverablesState.loading}
             error={deliverablesState.error}
+            truncated={deliverablesState.truncated}
             onSelectArtifact={(artifactId) =>
               setDeliverablePanelState({
                 sessionId,
