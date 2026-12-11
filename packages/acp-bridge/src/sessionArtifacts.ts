@@ -133,6 +133,12 @@ export interface SessionArtifactInput extends ToolArtifactLike {
   retention?: DaemonSessionArtifactRetention;
   clientRetained?: boolean;
   turnId?: string;
+  /**
+   * Internal session-scoped monotonic ordering sequence captured when the turn
+   * or deferred batch arrived, used to prevent out-of-order replays from
+   * regressing latest `turnId`. Never exposed on public wire payloads.
+   */
+  turnOrder?: number;
   toolCallId?: string;
   toolName?: string;
   hookEventName?: string;
@@ -284,6 +290,7 @@ interface NormalizedArtifact extends DaemonSessionArtifact {
   retentionExplicit: boolean;
   retentionSource: DaemonSessionArtifactSource;
   trustedPublisher: boolean;
+  latestTurnOrder?: number;
   lastStatAt?: number;
 }
 
@@ -318,6 +325,8 @@ export class SessionArtifactStore {
   private persistenceSeq = 0;
   private durableEventsSinceSnapshot = 0;
   private consecutiveSnapshotFailures = 0;
+  private readonly turnOrderByTurnId = new Map<string, number>();
+  private nextTurnOrder = 0;
   private realWorkspaceCwdPromise?: Promise<string>;
   private operationQueue: Promise<void> = Promise.resolve();
   private readonly tombstonedIds = new Set<string>();
@@ -357,6 +366,84 @@ export class SessionArtifactStore {
 
   inputBatchLimit(): number {
     return this.maxArtifacts * 2;
+  }
+
+  resolveTurnOrder(turnId: string): number {
+    const existing = this.turnOrderByTurnId.get(turnId);
+    if (existing !== undefined) {
+      return existing;
+    }
+    const assigned = ++this.nextTurnOrder;
+    this.turnOrderByTurnId.set(turnId, assigned);
+    return assigned;
+  }
+
+  private recordTurnOrder(turnId: string, explicitOrder?: number): number {
+    if (explicitOrder !== undefined) {
+      if (!this.turnOrderByTurnId.has(turnId)) {
+        this.turnOrderByTurnId.set(turnId, explicitOrder);
+      }
+      if (explicitOrder > this.nextTurnOrder) {
+        this.nextTurnOrder = explicitOrder;
+      }
+      return explicitOrder;
+    }
+    return this.resolveTurnOrder(turnId);
+  }
+
+  private seedRestoredTurnOrders(): void {
+    const observations: Array<{
+      turnId: string;
+      updatedAt: string;
+      tieBreaker: number;
+    }> = [];
+    let tieBreaker = 0;
+    const orderedArtifacts = Array.from(this.artifacts.values()).sort(
+      (a, b) => a.insertSeq - b.insertSeq,
+    );
+    for (const artifact of orderedArtifacts) {
+      for (const entry of artifact.turnAttributions ?? []) {
+        observations.push({
+          turnId: entry.turnId,
+          updatedAt: entry.updatedAt,
+          tieBreaker: tieBreaker++,
+        });
+      }
+      if (artifact.turnId) {
+        observations.push({
+          turnId: artifact.turnId,
+          updatedAt: artifact.updatedAt,
+          tieBreaker: tieBreaker++,
+        });
+      }
+    }
+    observations.sort(
+      (a, b) =>
+        a.updatedAt.localeCompare(b.updatedAt) || a.tieBreaker - b.tieBreaker,
+    );
+    // Assign restored historical turns non-positive orders so they stay strictly
+    // behind any live or pre-restore deferred turn orders (>= 1) while keeping
+    // chronological order among themselves.
+    const historicalTurnIds: string[] = [];
+    const seenHistorical = new Set<string>();
+    for (const observation of observations) {
+      if (
+        !this.turnOrderByTurnId.has(observation.turnId) &&
+        !seenHistorical.has(observation.turnId)
+      ) {
+        seenHistorical.add(observation.turnId);
+        historicalTurnIds.push(observation.turnId);
+      }
+    }
+    const startOrder = -historicalTurnIds.length;
+    for (let i = 0; i < historicalTurnIds.length; i++) {
+      this.turnOrderByTurnId.set(historicalTurnIds[i]!, startOrder + i);
+    }
+    for (const artifact of orderedArtifacts) {
+      if (artifact.turnId) {
+        artifact.latestTurnOrder = this.turnOrderByTurnId.get(artifact.turnId);
+      }
+    }
   }
 
   resetWorkspaceResolutionCache(): void {
@@ -984,6 +1071,11 @@ export class SessionArtifactStore {
       let expectedExpiredDrops = 0;
       const droppedLegacyIds: string[] = [];
       this.artifacts.clear();
+      for (const [turnId, order] of this.turnOrderByTurnId) {
+        if (order <= 0) {
+          this.turnOrderByTurnId.delete(turnId);
+        }
+      }
       this.tombstonedIds.clear();
       this.tombstonedClientIds.clear();
       this.stickyEphemeralIds.clear();
@@ -1152,6 +1244,7 @@ export class SessionArtifactStore {
           insertSeq: ++this.insertSeq,
         });
       }
+      this.seedRestoredTurnOrders();
       this.legacyOnlyRestore = restoredCount === 0 && expectedExpiredDrops > 0;
       this.logLegacyLocalPublishedDrops(
         droppedLegacyIds.filter((id) => !this.artifacts.has(id)),
@@ -1330,6 +1423,8 @@ export class SessionArtifactStore {
     persistenceSeq: number;
     durableEventsSinceSnapshot: number;
     consecutiveSnapshotFailures: number;
+    turnOrderByTurnId: Map<string, number>;
+    nextTurnOrder: number;
     tombstonedIds: Set<string>;
     tombstonedClientIds: Map<string, string | undefined>;
     stickyEphemeralIds: Set<string>;
@@ -1350,6 +1445,8 @@ export class SessionArtifactStore {
       persistenceSeq: this.persistenceSeq,
       durableEventsSinceSnapshot: this.durableEventsSinceSnapshot,
       consecutiveSnapshotFailures: this.consecutiveSnapshotFailures,
+      turnOrderByTurnId: new Map(this.turnOrderByTurnId),
+      nextTurnOrder: this.nextTurnOrder,
       tombstonedIds: new Set(this.tombstonedIds),
       tombstonedClientIds: new Map(this.tombstonedClientIds),
       stickyEphemeralIds: new Set(this.stickyEphemeralIds),
@@ -1367,6 +1464,8 @@ export class SessionArtifactStore {
     persistenceSeq: number;
     durableEventsSinceSnapshot: number;
     consecutiveSnapshotFailures: number;
+    turnOrderByTurnId: Map<string, number>;
+    nextTurnOrder: number;
     tombstonedIds: Set<string>;
     tombstonedClientIds: Map<string, string | undefined>;
     stickyEphemeralIds: Set<string>;
@@ -1384,6 +1483,11 @@ export class SessionArtifactStore {
     this.persistenceSeq = state.persistenceSeq;
     this.durableEventsSinceSnapshot = state.durableEventsSinceSnapshot;
     this.consecutiveSnapshotFailures = state.consecutiveSnapshotFailures;
+    this.turnOrderByTurnId.clear();
+    for (const [turnId, order] of state.turnOrderByTurnId) {
+      this.turnOrderByTurnId.set(turnId, order);
+    }
+    this.nextTurnOrder = state.nextTurnOrder;
     this.tombstonedIds.clear();
     for (const id of state.tombstonedIds) {
       this.tombstonedIds.add(id);
@@ -2046,6 +2150,11 @@ export class SessionArtifactStore {
     // back to ambient promptIdContext (which spans background continuations in
     // `qwen serve` and can diverge from the session's active turn).
     const turnId = normalizeString(input.turnId, 'turnId', 200, false);
+    const explicitTurnOrder = normalizeTurnOrder(input.turnOrder);
+    const latestTurnOrder =
+      turnId && !options.fromRestore
+        ? this.recordTurnOrder(turnId, explicitTurnOrder)
+        : undefined;
     const revision = options.fromRestore ? input.revision : 1;
     const turnAttributions = options.fromRestore
       ? cloneTurnAttributions(input.turnAttributions)
@@ -2067,6 +2176,7 @@ export class SessionArtifactStore {
       retentionExplicit,
       retentionSource: source,
       trustedPublisher,
+      ...(latestTurnOrder !== undefined ? { latestTurnOrder } : {}),
       kind,
       storage,
       source,
@@ -2475,6 +2585,15 @@ function mergeBatchArtifact(
     existing.storage !== 'published' &&
     next.storage === 'published' &&
     next.trustedPublisher;
+  const hasExistingTurn =
+    existing.turnId !== undefined ||
+    (existing.turnAttributions !== undefined &&
+      existing.turnAttributions.length > 0);
+  const advanceTurn = shouldAdvanceLatestTurnId(
+    existing,
+    next.turnId,
+    next.latestTurnOrder,
+  );
   if (publishedUpgrade) {
     const merged: NormalizedArtifact = {
       ...existing,
@@ -2501,15 +2620,16 @@ function mergeBatchArtifact(
         existing.persistenceWarning ?? next.persistenceWarning,
       persistedAt: existing.persistedAt ?? next.persistedAt,
       clientRetained: existing.clientRetained || next.clientRetained,
-      turnId: shouldAdvanceLatestTurnId(existing, next.turnId)
-        ? next.turnId
-        : existing.turnId,
+      turnId: advanceTurn ? next.turnId : existing.turnId,
+      latestTurnOrder: advanceTurn
+        ? (next.latestTurnOrder ?? existing.latestTurnOrder)
+        : existing.latestTurnOrder,
       revision: existing.revision ?? next.revision,
       turnAttributions: next.turnId
         ? mergeTurnAttributions(
             existing,
             next,
-            'created',
+            hasExistingTurn ? 'updated' : 'created',
             existing.revision ?? next.revision ?? 1,
             next.updatedAt,
           )
@@ -2538,19 +2658,11 @@ function mergeBatchArtifact(
       refreshDisplay || isLatestWorkspaceWrite(existing, next)
         ? next.toolCallId
         : existing.toolCallId,
-    turnId: shouldAdvanceLatestTurnId(existing, next.turnId)
-      ? next.turnId
-      : existing.turnId,
+    turnId: advanceTurn ? next.turnId : existing.turnId,
+    latestTurnOrder: advanceTurn
+      ? (next.latestTurnOrder ?? existing.latestTurnOrder)
+      : existing.latestTurnOrder,
     revision: existing.revision ?? next.revision,
-    turnAttributions: next.turnId
-      ? mergeTurnAttributions(
-          existing,
-          next,
-          'created',
-          existing.revision ?? next.revision ?? 1,
-          next.updatedAt,
-        )
-      : cloneTurnAttributions(existing.turnAttributions),
     status: next.status,
     sizeBytes: mergeSizeBytes(existing, next),
     metadata: stripDerivedFromTitleMarker(
@@ -2563,6 +2675,24 @@ function mergeBatchArtifact(
     lastStatAt: next.lastStatAt ?? existing.lastStatAt,
   };
   coerceNonSnapshotPublishedFile(merged);
+  const coreChanged = !publicArtifactCoreFieldsEqual(
+    toPublicArtifact(existing),
+    toPublicArtifact(merged),
+  );
+  const batchAction: DaemonSessionArtifactTurnAction = !hasExistingTurn
+    ? 'created'
+    : coreChanged
+      ? 'updated'
+      : 'referenced';
+  merged.turnAttributions = next.turnId
+    ? mergeTurnAttributions(
+        existing,
+        next,
+        batchAction,
+        existing.revision ?? next.revision ?? 1,
+        next.updatedAt,
+      )
+    : cloneTurnAttributions(existing.turnAttributions);
   return merged;
 }
 
@@ -2681,8 +2811,16 @@ function mergeArtifact(
     const nextRevision = (existing.revision ?? 1) + 1;
     next.revision = nextRevision;
     if (incoming.turnId) {
-      if (shouldAdvanceLatestTurnId(existing, incoming.turnId)) {
+      if (
+        shouldAdvanceLatestTurnId(
+          existing,
+          incoming.turnId,
+          incoming.latestTurnOrder,
+        )
+      ) {
         next.turnId = incoming.turnId;
+        next.latestTurnOrder =
+          incoming.latestTurnOrder ?? existing.latestTurnOrder;
       }
       next.turnAttributions = mergeTurnAttributions(
         existing,
@@ -2700,7 +2838,17 @@ function mergeArtifact(
   ) {
     const currentRevision = existing.revision ?? 1;
     next.revision = currentRevision;
-    next.turnId = incoming.turnId;
+    if (
+      shouldAdvanceLatestTurnId(
+        existing,
+        incoming.turnId,
+        incoming.latestTurnOrder,
+      )
+    ) {
+      next.turnId = incoming.turnId;
+      next.latestTurnOrder =
+        incoming.latestTurnOrder ?? existing.latestTurnOrder;
+    }
     next.turnAttributions = mergeTurnAttributions(
       existing,
       incoming,
@@ -2897,14 +3045,37 @@ function hasTurnAttribution(
   return artifact.turnId === turnId;
 }
 
-// A delayed upsert from an earlier turn that was already attributed must not
-// regress latest `turnId` backward from a newer turn that owns the artifact.
+function normalizeTurnOrder(raw: unknown): number | undefined {
+  if (raw === undefined || raw === null) return undefined;
+  if (typeof raw !== 'number' || !Number.isFinite(raw) || raw < 0) {
+    throw new SessionArtifactValidationError(
+      'turnOrder must be a non-negative finite number',
+      'turnOrder',
+    );
+  }
+  return raw;
+}
+
+// A delayed upsert from an earlier turn must not regress latest `turnId`
+// backward from a newer turn that owns the artifact. Prefer the monotonic
+// session turn order over membership in the bounded attribution list so
+// unattributed delayed replays also keep the newer latest `turnId`.
 function shouldAdvanceLatestTurnId(
-  existing: Pick<DaemonSessionArtifact, 'turnId' | 'turnAttributions'>,
+  existing: Pick<
+    NormalizedArtifact,
+    'turnId' | 'latestTurnOrder' | 'turnAttributions'
+  >,
   incomingTurnId: string | undefined,
+  incomingTurnOrder: number | undefined,
 ): incomingTurnId is string {
   if (!incomingTurnId) return false;
   if (!existing.turnId || existing.turnId === incomingTurnId) return true;
+  if (
+    existing.latestTurnOrder !== undefined &&
+    incomingTurnOrder !== undefined
+  ) {
+    return incomingTurnOrder >= existing.latestTurnOrder;
+  }
   return !hasTurnAttribution(existing, incomingTurnId);
 }
 

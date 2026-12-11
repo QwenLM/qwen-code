@@ -52,7 +52,30 @@ describe('SessionArtifactStore', () => {
     const persisted = {
       ...persistedWorkspaceFile(sessionId, 'report.md'),
       clientId: 'private-client',
+      turnId: 'turn-5',
+      revision: 5,
+      turnAttributions: [
+        {
+          turnId: 'turn-1',
+          action: 'created' as const,
+          revision: 1,
+          updatedAt: '2026-04-12T00:00:00.000Z',
+          toolCallId: 'call-1',
+          toolName: 'write_file',
+          source: 'tool' as const,
+        },
+        {
+          turnId: 'turn-5',
+          action: 'updated' as const,
+          revision: 5,
+          updatedAt: '2026-04-12T00:05:00.000Z',
+          toolCallId: 'call-5',
+          toolName: 'record_artifact',
+          source: 'tool' as const,
+        },
+      ],
     };
+    const legacy = persistedWorkspaceFile(sessionId, 'legacy.md');
     const store = new SessionArtifactStore({
       sessionId,
       workspaceCwd: workspace,
@@ -62,12 +85,12 @@ describe('SessionArtifactStore', () => {
       v: 2,
       sessionId,
       sequence: 1,
-      artifacts: [persisted],
+      artifacts: [persisted, legacy],
       tombstonedIds: [],
       stickyEphemeralIds: [],
       warnings: [],
     });
-    expect(result.artifacts).toHaveLength(1);
+    expect(result.artifacts).toHaveLength(2);
     expect(result.artifacts[0]).toMatchObject({
       id: persisted.id,
       workspacePath: 'report.md',
@@ -76,9 +99,21 @@ describe('SessionArtifactStore', () => {
       createdAt: persisted.createdAt,
       updatedAt: persisted.updatedAt,
       persistedAt: persisted.persistedAt,
+      turnId: 'turn-5',
+      revision: 5,
+      turnAttributions: persisted.turnAttributions,
     });
     expect(result.artifacts[0]).not.toHaveProperty('persistenceWarning');
     expect(result.artifacts[0]).not.toHaveProperty('clientId');
+    expect(result.artifacts[1]).toMatchObject({
+      id: legacy.id,
+      workspacePath: 'legacy.md',
+      restoreState: 'restored',
+      retention: 'restorable',
+    });
+    expect(result.artifacts[1]?.turnId).toBeUndefined();
+    expect(result.artifacts[1]?.revision).toBeUndefined();
+    expect(result.artifacts[1]?.turnAttributions).toBeUndefined();
     expect(await fs.readdir(workspace)).toEqual(before);
     expect((await store.list()).artifacts).toEqual([]);
   });
@@ -10195,6 +10230,7 @@ describe('SessionArtifactStore workspace auto-record lifecycle', () => {
     const removedUnattributed = await promptIdContext.run('fg-prompt-1', () =>
       store.remove(unattributed.changes[0]!.artifactId),
     );
+    expect(removedUnattributed.changes).toHaveLength(1);
     expect(removedUnattributed.changes[0]?.artifact?.turnId).toBeUndefined();
 
     // Explicit background turnId takes effect even while foreground promptIdContext is active.
@@ -10247,7 +10283,9 @@ describe('SessionArtifactStore workspace auto-record lifecycle', () => {
       ]),
     );
 
-    // Same-batch merge where a later item repeats an earlier turn must keep the newer turnId.
+    // Same-batch merge where a later item repeats an earlier turn must keep the
+    // newer turnId, preserve the creator as 'created', and mark non-mutating
+    // subsequent turns as 'referenced'.
     const batch = await store.upsertMany([
       {
         title: 'Batch Link',
@@ -10271,7 +10309,56 @@ describe('SessionArtifactStore workspace auto-record lifecycle', () => {
         turnId: 'turn-a',
       },
     ]);
+    expect(batch.changes).toHaveLength(1);
     expect(batch.changes[0]?.artifact?.turnId).toBe('turn-b');
+    expect(batch.changes[0]?.artifact?.revision).toBe(1);
+    expect(batch.changes[0]?.artifact?.turnAttributions).toEqual([
+      expect.objectContaining({
+        turnId: 'turn-a',
+        action: 'created',
+        revision: 1,
+      }),
+      expect.objectContaining({
+        turnId: 'turn-b',
+        action: 'referenced',
+        revision: 1,
+      }),
+    ]);
+    expect(
+      (await store.list({ turnId: 'turn-a' })).artifacts.map((a) => a.title),
+    ).toContain('Batch Link');
+
+    // Same-batch merge with a core field change marks the subsequent turn 'updated'.
+    await fs.writeFile(path.join(workspace, 'batch-doc.md'), 'content\n');
+    const mutatingBatch = await store.upsertMany([
+      {
+        title: 'Batch Doc v1',
+        workspacePath: 'batch-doc.md',
+        source: 'tool',
+        toolName: 'record_artifact',
+        toolCallId: 'call-c',
+        turnId: 'turn-c',
+      },
+      {
+        title: 'Batch Doc v2',
+        workspacePath: 'batch-doc.md',
+        source: 'tool',
+        toolName: 'record_artifact',
+        toolCallId: 'call-d',
+        turnId: 'turn-d',
+      },
+    ]);
+    expect(mutatingBatch.changes[0]?.artifact?.turnId).toBe('turn-d');
+    expect(mutatingBatch.changes[0]?.artifact?.turnAttributions).toEqual([
+      expect.objectContaining({
+        turnId: 'turn-c',
+        action: 'created',
+      }),
+      expect.objectContaining({
+        turnId: 'turn-d',
+        action: 'updated',
+      }),
+    ]);
 
     // Strict client validation rejects invalid turnId explicitly (never silently drops).
     await expect(
@@ -10363,8 +10450,104 @@ describe('SessionArtifactStore workspace auto-record lifecycle', () => {
         }),
       ],
     });
+    expect(restoredLegacy).toBeDefined();
     expect(restoredLegacy?.turnId).toBeUndefined();
     expect(restoredLegacy?.revision).toBeUndefined();
     expect(restoredLegacy?.turnAttributions).toBeUndefined();
+  });
+
+  it('keeps newer latest turnId when a delayed unattributed older turn references an unchanged artifact', async () => {
+    const store = new SessionArtifactStore({
+      sessionId: 'sess-turn-order',
+      workspaceCwd: workspace,
+    });
+
+    // Explicit monotonic turnOrder: turn-2 creates, then delayed turn-1
+    // (never previously attributed on this artifact) references identical content.
+    const created = await store.upsertMany([
+      {
+        title: 'Ordered Report',
+        storage: 'external_url',
+        url: 'https://example.com/ordered-report',
+        source: 'hook',
+        hookEventName: 'PostToolUse',
+        turnId: 'turn-2',
+        turnOrder: 2,
+      },
+    ]);
+    expect(created.changes[0]?.artifact?.turnId).toBe('turn-2');
+    expect(created.changes[0]?.artifact?.revision).toBe(1);
+
+    const delayedRef = await store.upsertMany([
+      {
+        title: 'Ordered Report',
+        storage: 'external_url',
+        url: 'https://example.com/ordered-report',
+        source: 'hook',
+        hookEventName: 'PostToolUse',
+        turnId: 'turn-1',
+        turnOrder: 1,
+      },
+    ]);
+    expect(delayedRef.changes).toHaveLength(1);
+    expect(delayedRef.changes[0]?.artifact?.turnId).toBe('turn-2');
+    expect(delayedRef.changes[0]?.artifact?.revision).toBe(1);
+    expect(delayedRef.changes[0]?.artifact?.turnAttributions).toEqual([
+      expect.objectContaining({
+        turnId: 'turn-2',
+        action: 'created',
+        revision: 1,
+      }),
+      expect.objectContaining({
+        turnId: 'turn-1',
+        action: 'referenced',
+        revision: 1,
+      }),
+    ]);
+    expect(
+      (await store.list({ turnId: 'turn-1' })).artifacts.map((a) => a.title),
+    ).toEqual(['Ordered Report']);
+
+    // Session-wide turn ordering without explicit turnOrder on the delayed upsert.
+    const earlyOrder = store.resolveTurnOrder('turn-early');
+    const laterOrder = store.resolveTurnOrder('turn-later');
+    expect(earlyOrder).toBeLessThan(laterOrder);
+
+    await store.upsertMany([
+      {
+        title: 'Session Ordered Link',
+        storage: 'external_url',
+        url: 'https://example.com/session-ordered',
+        source: 'tool',
+        turnId: 'turn-later',
+      },
+    ]);
+    const delayedBySessionOrder = await store.upsertMany([
+      {
+        title: 'Session Ordered Link',
+        storage: 'external_url',
+        url: 'https://example.com/session-ordered',
+        source: 'tool',
+        turnId: 'turn-early',
+      },
+    ]);
+    expect(delayedBySessionOrder.changes[0]?.artifact?.turnId).toBe(
+      'turn-later',
+    );
+    expect(delayedBySessionOrder.changes[0]?.artifact?.revision).toBe(1);
+    expect(
+      delayedBySessionOrder.changes[0]?.artifact?.turnAttributions,
+    ).toEqual([
+      expect.objectContaining({
+        turnId: 'turn-later',
+        action: 'created',
+        revision: 1,
+      }),
+      expect.objectContaining({
+        turnId: 'turn-early',
+        action: 'referenced',
+        revision: 1,
+      }),
+    ]);
   });
 });

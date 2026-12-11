@@ -540,6 +540,7 @@ function extractSessionUpdateArtifacts(
   limit: number,
   sessionId: string,
   turnId?: string,
+  turnOrder?: number,
 ): SessionArtifactInput[] {
   const rawArtifacts = updateMeta?.['artifacts'];
   if (!Array.isArray(rawArtifacts)) {
@@ -573,6 +574,7 @@ function extractSessionUpdateArtifacts(
       ...artifactPayloadFields(artifact),
       source: 'tool' as const,
       ...(turnId ? { turnId } : {}),
+      ...(turnOrder !== undefined ? { turnOrder } : {}),
       toolCallId,
       toolName,
     }),
@@ -1479,6 +1481,10 @@ export class BridgeClient implements Client {
       typeof originalTs === 'number' && Number.isFinite(originalTs)
         ? originalTs
         : undefined;
+    const turnOrder =
+      turn.promptId && entry?.artifacts
+        ? entry.artifacts.resolveTurnOrder?.(turn.promptId)
+        : undefined;
     const artifacts = entry?.artifacts
       ? extractSessionUpdateArtifacts(
           params,
@@ -1486,6 +1492,7 @@ export class BridgeClient implements Client {
           entry.artifacts.inputBatchLimit(),
           entry.sessionId,
           turn.promptId,
+          turnOrder,
         )
       : [];
     const publishParams = sanitizeSessionUpdateArtifacts(params, updateMeta);
@@ -3502,6 +3509,9 @@ export class BridgeClient implements Client {
     // envelope's `promptId` correlation field.
     const envelopePromptId = daemonPromptId ?? baseTurn.promptId;
     const turnId = envelopePromptId ?? fallbackPromptId;
+    const turnOrder = turnId
+      ? entry.artifacts.resolveTurnOrder?.(turnId)
+      : undefined;
     const turn = {
       ...baseTurn,
       ...(envelopePromptId ? { promptId: envelopePromptId } : {}),
@@ -3515,6 +3525,7 @@ export class BridgeClient implements Client {
         ...artifactPayloadFields(artifact),
         source: 'hook' as const,
         ...(turnId ? { turnId } : {}),
+        ...(turnOrder !== undefined ? { turnOrder } : {}),
         hookEventName,
         toolName,
         toolCallId,
