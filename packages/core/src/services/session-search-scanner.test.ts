@@ -29,6 +29,10 @@ import {
   resolveSessionScanner,
 } from './session-scanner.js';
 import {
+  admitSessionScan,
+  clearSessionScanGateForBinary,
+} from './session-scan-gate.js';
+import {
   getRustSessionSearchMinBytes,
   getRustSessionSearchMinFiles,
   isRustSessionSearchDisabled,
@@ -36,6 +40,7 @@ import {
   resetSessionSearchTextBuildForTesting,
   searchSessionContentInDir,
   searchSessionsWithRust,
+  setSearchTotalTimeoutForTesting,
   setSessionSearchSpawnForTesting,
   setSessionSearchTextBuildForTesting,
   type SessionSearchSpawn,
@@ -2391,4 +2396,68 @@ describe('session-search-scanner dual-track parity & fail-closed behavior', () =
     },
     300_000,
   );
+  it('settles a detached recovery probe to transient and re-arms the cooldown on deadline', async () => {
+    const fakeBin = path.join(runtimeBaseDir, 'fake-probe-helper');
+    fs.writeFileSync(fakeBin, '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+    writeRawSession(
+      SESSION_1,
+      `${JSON.stringify(
+        makeRecord(SESSION_1, {
+          uuid: 'u-probe',
+          message: { role: 'user', parts: [{ text: 'repeat-deadline' }] },
+        }),
+      )}\n`,
+    );
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SCAN', '');
+    vi.stubEnv('QWEN_DISABLE_RUST_SESSION_SEARCH', '');
+    vi.stubEnv('QWEN_SESSION_SEARCH_MIN_FILES', '0');
+    clearSessionScanGateForBinary(fakeBin);
+    for (let i = 0; i < 2; i++) {
+      const seed = admitSessionScan(fakeBin, 'search-sessions', chatsDir());
+      seed?.settle('transient', 'seed');
+    }
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] });
+    try {
+      // Cooldown lapses, so the next attempt is a detached recovery probe.
+      await vi.advanceTimersByTimeAsync(61_000);
+      setSearchTotalTimeoutForTesting(5_000);
+      let spawns = 0;
+      setSessionSearchSpawnForTesting((() => {
+        spawns++;
+        const child = new EventEmitter();
+        const stdout = new PassThrough();
+        Object.assign(child, {
+          stdout,
+          stdin: new PassThrough(),
+          killed: false,
+          exitCode: null,
+          signalCode: null,
+          kill: () => {
+            Object.assign(child, { killed: true });
+            stdout.end();
+            child.emit('close', null, 'SIGTERM');
+            return true;
+          },
+        });
+        return child;
+      }) as unknown as SessionSearchSpawn);
+      void searchSessionContentInDir({
+        chatsDir: chatsDir(),
+        query: 'repeat-deadline',
+        belongsToProject: async () => true,
+        binaryPath: fakeBin,
+      });
+      await vi.advanceTimersByTimeAsync(5_000);
+      // A background deadline must settle transient, climbing the ladder. A
+      // foreground-style release here would erase it and hand the slot back.
+      expect(
+        admitSessionScan(fakeBin, 'search-sessions', chatsDir()),
+      ).toBeUndefined();
+      expect(spawns).toBe(1);
+    } finally {
+      vi.useRealTimers();
+      setSearchTotalTimeoutForTesting(undefined);
+      clearSessionScanGateForBinary(fakeBin);
+    }
+  });
 });
