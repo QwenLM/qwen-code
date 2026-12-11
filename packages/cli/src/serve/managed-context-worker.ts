@@ -6,6 +6,7 @@
 
 import { createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { isContainedRelative } from '@qwen-code/settings/utils/path-containment.js';
 import { preflightManagedExtensionPackage } from './managed-extension-preflight.js';
 import { managedExtensionEnvironment } from './managed-extension-environment.js';
 import { isCsiFilesCapability } from './managed-csi-file-profile.js';
@@ -72,6 +73,7 @@ import type { ManagedShellPublisherRegistry } from './managed-shell-publisher.js
 import { ManagedRuntimeLedger } from './managed-runtime-ledger.js';
 import { registerManagedRuntimeToolRoutes } from './managed-runtime-tool-routes.js';
 import { registerManagedRuntimeToolV3Routes } from './managed-runtime-tool-v3-routes.js';
+import { registerManagedRuntimeToolV4Routes } from './managed-runtime-tool-v4-routes.js';
 import {
   MANAGED_RUNTIME_PROVIDER_ROUTE,
   ManagedRuntimeProviderProtocolError,
@@ -80,9 +82,8 @@ import { registerManagedRuntimeProviderRoute } from './managed-runtime-provider-
 import {
   WorkspaceActivations,
   WORKSPACE_ACTIVATION_ROUTE,
-  WORKSPACE_CAPABILITY_DIGEST,
   WORKSPACE_CONTEXT_CONFIG_REF,
-  RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
+  resolveManagedShellPublisherMode,
 } from './managed-workspace-activation.js';
 import {
   ManagedHookRuntime,
@@ -99,6 +100,7 @@ import {
 import {
   MANAGED_MCP_WORKER_ROUTE,
   MANAGED_MCP_DEFINITIONS_WORKER_ROUTE,
+  MANAGED_MCP_RECLAIM_WORKER_ROUTE,
   registerManagedMcpRoutes,
 } from './managed-mcp-routes.js';
 import { ManagedBackgroundShellRegistry } from './managed-background-shell-registry.js';
@@ -113,6 +115,18 @@ import {
   MANAGED_MONITOR_WORKER_ROUTE,
   registerManagedMonitorRoutes,
 } from './managed-monitor-routes.js';
+import {
+  CONFINEMENT_DENIED,
+  CONFINEMENT_UNAVAILABLE,
+  runPrivateRootShell,
+} from './managed-private-root.js';
+
+/** Routes registered for a confined foreground-Shell worker. */
+export const CONFINED_CONTEXT_WORKER_ROUTES = Object.freeze([
+  ...MANAGED_CONTEXT_ROUTES,
+  WORKSPACE_ACTIVATION_ROUTE,
+  ...OWNED_MANAGED_RUNTIME_ROUTES.filter((route) => route.key !== 'attest'),
+]);
 
 /**
  * The routes of a worker booted with v2. Attestation v2 is not among them,
@@ -123,6 +137,7 @@ export const MANAGED_CONTEXT_WORKER_ROUTES = Object.freeze([
   WORKSPACE_ACTIVATION_ROUTE,
   MANAGED_MCP_WORKER_ROUTE,
   MANAGED_MCP_DEFINITIONS_WORKER_ROUTE,
+  MANAGED_MCP_RECLAIM_WORKER_ROUTE,
   MANAGED_HOOK_WORKER_ROUTE,
   MANAGED_SHELL_WORKER_ROUTE,
   MANAGED_MONITOR_WORKER_ROUTE,
@@ -324,7 +339,8 @@ export function registerManagedContextRoutes(
   remotePublishers?: ManagedShellPublisherRegistry,
   mount = new ManagedContextMount(bootDocument.mountRoot),
   ledger?: ManagedRuntimeLedger,
-  sshForegroundOnly = false,
+  transport?: 'ssh' | 'external',
+  confinementQualified = false,
 ): ManagedToolExecutor {
   const boot = parseManagedContextBoot(bootDocument);
   if (isCsiFilesCapability(boot.capabilityDigest))
@@ -378,21 +394,24 @@ export function registerManagedContextRoutes(
         directory: processDirectory,
       })
     : undefined;
-  const foregroundOnly = sshForegroundOnly && !extensionConfiguration;
+  const foregroundOnly = transport !== undefined && !extensionConfiguration;
+  const shellForegroundOnly = transport === 'ssh' || foregroundOnly;
   const activations = new WorkspaceActivations();
-  const resident =
-    boot.capabilityDigest === RESIDENT_WORKSPACE_CAPABILITY_DIGEST;
+  const publisherMode = resolveManagedShellPublisherMode({
+    capabilityDigest: boot.capabilityDigest,
+    managedExtensions: extensionConfiguration !== undefined,
+    capturePublisher: capturePublisher !== undefined,
+    remotePublishers: remotePublishers !== undefined,
+  });
+  const resident = publisherMode.resident;
   if (resident && boot.isolationClass !== 'workspace')
     throw new Error('Resident Workspace requires Workspace isolation.');
-  const requiresActivation =
-    boot.capabilityDigest === WORKSPACE_CAPABILITY_DIGEST ||
-    resident ||
-    extensionConfiguration !== undefined;
+  const requiresActivation = publisherMode.requiresActivation;
+  let executor: ManagedToolExecutor;
   const admissionOpen = (): boolean => executor.isAdmissionOpen;
-  const remotePublisher =
-    !capturePublisher && requiresActivation && !resident
-      ? new RemoteShellResultPublisher()
-      : undefined;
+  const remotePublisher = publisherMode.remotePublisher
+    ? new RemoteShellResultPublisher()
+    : undefined;
   const publisher: ManagedShellCapturePublisher | undefined =
     capturePublisher ??
     (remotePublishers && remotePublisher
@@ -407,7 +426,12 @@ export function registerManagedContextRoutes(
     authorizeManagedRuntime(boot),
     managedRuntimeJsonBody(attestRoute.requestBodyLimitBytes),
     (req: express.Request, res: express.Response) => {
-      send(res, checkManagedContextAttestation(req.body, boot));
+      const outcome = checkManagedContextAttestation(req.body, boot);
+      if (outcome.status === 200 && boot.privateRoot && !confinementQualified) {
+        res.status(409).json({ code: CONFINEMENT_UNAVAILABLE });
+        return;
+      }
+      send(res, outcome);
     },
     handleManagedRuntimeJsonError,
   );
@@ -417,6 +441,17 @@ export function registerManagedContextRoutes(
     authorizeManagedRuntime(boot),
     managedRuntimeJsonBody(contextRoute.requestBodyLimitBytes),
     async (req: express.Request, res: express.Response) => {
+      if (
+        boot.privateRoot &&
+        (!confinementQualified || req.body?.binding?.cwdRelative !== '.')
+      ) {
+        res.status(409).json({
+          code: confinementQualified
+            ? CONFINEMENT_DENIED
+            : CONFINEMENT_UNAVAILABLE,
+        });
+        return;
+      }
       send(
         res,
         await installations.install(
@@ -429,6 +464,47 @@ export function registerManagedContextRoutes(
     },
     handleManagedRuntimeJsonError,
   );
+
+  if (boot.privateRoot) {
+    const recipe = boot.privateRoot;
+    executor = new ManagedToolExecutor(
+      async (reference) => {
+        const isActive = () =>
+          confinementQualified && activations.isActive(reference.sessionId);
+        if (
+          !isActive() ||
+          installations.installed(reference.sessionId)?.cwdRelative !== '.'
+        )
+          return undefined;
+        const directory = await mount.resolve('.');
+        if (directory === undefined || directory !== boot.mountRoot)
+          return undefined;
+        return {
+          sessionId: reference.sessionId,
+          directory,
+          isActive,
+          admitsDirectory: () => false,
+          tools: new Map(),
+        };
+      },
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      undefined,
+      {
+        confinedShell: (directory, command, signal) =>
+          runPrivateRootShell(recipe, directory, command, signal),
+      },
+    );
+    if (confinementQualified) {
+      activations.register(app, boot, installations, executor);
+      registerManagedRuntimeToolRoutes(app, boot, executor);
+    }
+    return executor;
+  }
 
   const mcp = foregroundOnly
     ? undefined
@@ -502,7 +578,7 @@ export function registerManagedContextRoutes(
   // One monitor registry shared by executor and maintenance routes: a
   // private second instance could only ever answer unknown.
   const monitorRegistry = new ManagedMonitorRegistry();
-  const executor: ManagedToolExecutor = new ManagedToolExecutor(
+  executor = new ManagedToolExecutor(
     async (reference, invocation) => {
       const isActive = () =>
         extensionRuntime?.isChanging(reference.sessionId) !== true &&
@@ -611,9 +687,9 @@ export function registerManagedContextRoutes(
     backgroundSupervisor,
     backgroundRegistry,
     monitorRegistry,
-    { ledger, sshForegroundOnly },
+    { ledger, sshForegroundOnly: shellForegroundOnly },
   );
-  if (!sshForegroundOnly) {
+  if (!shellForegroundOnly) {
     registerManagedShellRoutes(
       app,
       boot,
@@ -628,6 +704,7 @@ export function registerManagedContextRoutes(
     for (const route of [
       MANAGED_MCP_WORKER_ROUTE,
       MANAGED_MCP_DEFINITIONS_WORKER_ROUTE,
+      MANAGED_MCP_RECLAIM_WORKER_ROUTE,
       MANAGED_HOOK_WORKER_ROUTE,
       MANAGED_SHELL_WORKER_ROUTE,
       MANAGED_MONITOR_WORKER_ROUTE,
@@ -676,7 +753,7 @@ export function registerManagedContextRoutes(
             isActive,
           };
     },
-    sshForegroundOnly,
+    shellForegroundOnly,
   );
 
   if (extensionConfiguration && mcp && hooks && extensionProcesses) {
@@ -692,7 +769,7 @@ export function registerManagedContextRoutes(
       path.resolve(boot.mountRoot),
       configurationDirectory,
     );
-    if (!relativeCache.startsWith('..') && !path.isAbsolute(relativeCache))
+    if (isContainedRelative(relativeCache))
       throw new Error('Extension cache must stay outside the Workspace.');
     const contexts = new Map<string, ManagedContextBinding>();
     const hydrated = new Map<
@@ -707,6 +784,9 @@ export function registerManagedContextRoutes(
       ReturnType<typeof stageManagedExtensionManifests>
     >();
     extensionRuntime = new ManagedExtensionRuntime({
+      agentsEnabled:
+        transport !== 'external' ||
+        extensionConfiguration.mode !== 'developer-process-group',
       directory: configurationDirectory,
       executionMode: extensionConfiguration.mode,
       ownerJournalId: extensionProcesses.journalId,
@@ -815,6 +895,7 @@ export function registerManagedContextRoutes(
             process.env,
             workspaceDirectory,
             environment,
+            { preserveHome: transport === 'external' },
           ),
         );
         hydrated.set(directory, {
@@ -1004,6 +1085,7 @@ export function registerManagedContextRoutes(
               process.env,
               original.directory!,
               selected.environment,
+              { preserveHome: transport === 'external' },
             ),
             signal,
             capture,
@@ -1098,6 +1180,7 @@ export function registerManagedContextRoutes(
 
   activations.register(app, boot, installations, executor);
   registerManagedRuntimeToolRoutes(app, boot, executor);
+  registerManagedRuntimeToolV4Routes(app, boot, executor);
   if (publisher) {
     registerManagedRuntimeToolV3Routes(app, boot, executor);
   }

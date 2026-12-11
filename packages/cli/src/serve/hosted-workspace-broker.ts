@@ -4,15 +4,18 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
+import { PRIVATE_ROOT_CAPABILITY_DIGEST } from './managed-private-root.js';
 import {
-  parseManagedRuntimeProviderResult,
-  type ManagedWorkspaceContextFile,
-} from './managed-runtime-provider-protocol.js';
+  parseManagedDeliveryEntry,
+  type ManagedDeliveryEntry,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-delivery-entry.js';
+import { parseManagedRuntimeProviderResult } from './managed-runtime-provider-protocol.js';
 import type {
   RawFileHistoryOperation,
   HostedFileHistoryState,
 } from './hosted-file-history-protocol.js';
 import { createHash, randomUUID } from 'node:crypto';
+import { getInternalTracePropagationHeaders } from '@qwen-code/qwen-code-core/telemetry/trace-context.js';
 import { setTimeout as delay } from 'node:timers/promises';
 import type { ManagedSessionKey } from '@qwen-code/qwen-code-core/managed-runtime/managed-session-records.js';
 import type {
@@ -22,10 +25,18 @@ import type {
 import { parseToolResultEnvelope } from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-result.js';
 import type { LocalShellReceipt } from '@qwen-code/qwen-code-core/managed-runtime/local-shell-result-session.js';
 import type { ManagedToolResultPayload } from './managed-runtime-tool-executor.js';
+import {
+  parseManagedToolMeasurements,
+  type ManagedToolMeasurements,
+} from '@qwen-code/qwen-code-core/managed-runtime/managed-tool-measurements.js';
 import { resolveManagedRuntimeBrokerBaseUrl } from './managed-runtime-broker-url.js';
 import {
   WORKSPACE_CAPABILITY_DIGEST,
+  EXTERNAL_SHELL_CAPABILITY_DIGEST,
+  MEASURED_WORKSPACE_CAPABILITY_DIGEST,
+  MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST,
   RESIDENT_WORKSPACE_CAPABILITY_DIGEST,
+  isMeasuredWorkspaceCapability,
 } from './managed-workspace-activation.js';
 import type {
   ManagedMcpControl,
@@ -79,6 +90,21 @@ export class HostedWorkspaceBrokerRejection extends Error {
   ) {
     super(`Runtime Broker returned HTTP ${status} (${String(code)}).`);
   }
+}
+
+export class HostedWorkspaceBrokerTransportError extends Error {
+  constructor(cause: TypeError | DOMException) {
+    super(`Runtime Broker execution poll failed: ${cause.message}`, { cause });
+  }
+}
+
+function isBrokerTransportFailure(
+  cause: unknown,
+): cause is TypeError | DOMException {
+  return (
+    cause instanceof TypeError ||
+    (cause instanceof DOMException && cause.name === 'TimeoutError')
+  );
 }
 
 export function isHostedFileHistoryRefusal(
@@ -167,8 +193,46 @@ export class HostedWorkspaceBroker {
   private readonly baseUrl: URL;
   private leaseAcquired = false;
   private capability?: string;
+  private readonly measuredResults = new Map<
+    string,
+    { measurements: ManagedToolMeasurements | null; resultDigest: string }
+  >();
+
+  releaseToolMeasurements(id: string): void {
+    this.measuredResults.delete(id);
+  }
+
+  toolMeasurements(id: string) {
+    return this.measuredResults.get(id);
+  }
+
+  private readToolResult(id: string, value: unknown): Record<string, unknown> {
+    const result = object(value);
+    const { diagnostics, ...base } = result;
+    if (diagnostics !== undefined) {
+      const metadata = object(diagnostics);
+      if (
+        metadata['protocolVersion'] !== 4 ||
+        ![2, 3].includes(metadata['executionProtocol'] as number) ||
+        Object.keys(metadata).sort().join(',') !==
+          'executionProtocol,measurements,protocolVersion,resultDigest' ||
+        typeof metadata['resultDigest'] !== 'string' ||
+        !/^[0-9a-f]{64}$/.test(metadata['resultDigest'])
+      )
+        throw new Error('Invalid measured tool result.');
+      this.measuredResults.set(id, {
+        measurements:
+          metadata['measurements'] === null
+            ? null
+            : parseManagedToolMeasurements(metadata['measurements']),
+        resultDigest: metadata['resultDigest'],
+      });
+    }
+    return base;
+  }
   private capabilityResolution?: Promise<void>;
   provisionerKind?: string;
+  mcpParkable = false;
   private readonly identity: {
     harnessSessionId: string;
     runtimeSessionId: string;
@@ -235,19 +299,6 @@ export class HostedWorkspaceBroker {
       ...this.identity,
       turnKind: 'bootstrap',
     });
-  }
-
-  /** The Session's project instruction files, read outside the execution ledger. */
-  async workspaceContext(): Promise<ManagedWorkspaceContextFile[]> {
-    const operation = { kind: 'workspace-context' } as const;
-    const response = await this.request(
-      `/tool-sessions/${encodeURIComponent(this.identity.runtimeSessionId)}/control`,
-      { operation },
-    );
-    return parseManagedRuntimeProviderResult(operation, response['result'], {
-      ...this.identity,
-      turnKind: 'bootstrap',
-    }) as ManagedWorkspaceContextFile[];
   }
 
   async warm(): Promise<void> {
@@ -358,6 +409,7 @@ export class HostedWorkspaceBroker {
     if (response['acquired'] !== true)
       throw new Error('Runtime did not acquire the Session.');
     this.readRuntime(response);
+    this.mcpParkable = response['mcpParkable'] === true;
     this.leaseAcquired = true;
   }
 
@@ -367,10 +419,18 @@ export class HostedWorkspaceBroker {
       scope['tenantId'] !== this.key.tenantId ||
       scope['workspaceId'] !== this.key.workspaceId ||
       (scope['capabilityDigest'] !== WORKSPACE_CAPABILITY_DIGEST &&
+        scope['capabilityDigest'] !== MEASURED_WORKSPACE_CAPABILITY_DIGEST &&
+        scope['capabilityDigest'] !==
+          MEASURED_WORKSPACE_TERMINAL_CAPABILITY_DIGEST &&
         scope['capabilityDigest'] !==
           MANAGED_EXTENSION_LINUX_CAPABILITY_DIGEST &&
         scope['capabilityDigest'] !==
           MANAGED_EXTENSION_DEVELOPER_CAPABILITY_DIGEST &&
+        !(
+          (scope['capabilityDigest'] === PRIVATE_ROOT_CAPABILITY_DIGEST ||
+            scope['capabilityDigest'] === EXTERNAL_SHELL_CAPABILITY_DIGEST) &&
+          scope['isolationClass'] === 'session'
+        ) &&
         !(
           scope['capabilityDigest'] === RESIDENT_WORKSPACE_CAPABILITY_DIGEST &&
           scope['isolationClass'] === 'workspace'
@@ -408,13 +468,24 @@ export class HostedWorkspaceBroker {
     }
   }
 
-  async registerPublisher(publisher: {
-    url: string;
-    token: string;
-  }): Promise<string> {
+  /** Phase 3b: set by the latest registerPublisher when the worker signals
+   * it owns the background capture and Monitor policy. */
+  observationOwned = false;
+  observedRuns: Readonly<Record<string, number>> = {};
+
+  async registerPublisher(
+    publisher: {
+      url: string;
+      token: string;
+    },
+    writerGeneration?: number,
+  ): Promise<string> {
     const response = await this.request(
       `/tool-sessions/${encodeURIComponent(this.identity.runtimeSessionId)}:publisher`,
-      { publisher },
+      {
+        publisher,
+        ...(writerGeneration !== undefined ? { writerGeneration } : {}),
+      },
     );
     const generation = response['bindingGeneration'];
     if (
@@ -425,7 +496,81 @@ export class HostedWorkspaceBroker {
     ) {
       throw new Error('Runtime did not install the original Shell publisher.');
     }
+    this.observationOwned = response['observation'] === true;
+    const rawRuns = response['observedRuns'];
+    if (rawRuns && typeof rawRuns === 'object' && !Array.isArray(rawRuns)) {
+      const parsed: Record<string, number> = {};
+      for (const [id, seq] of Object.entries(
+        rawRuns as Record<string, unknown>,
+      )) {
+        const value = Number(seq);
+        if (Number.isSafeInteger(value) && value >= 0) {
+          parsed[id] = value;
+        }
+      }
+      this.observedRuns = parsed;
+    } else {
+      this.observedRuns = {};
+    }
     return generation;
+  }
+
+  async detachPublisher(
+    writerGeneration: number,
+    appliedThrough?: Readonly<Record<string, number>>,
+  ): Promise<void> {
+    const response = await this.request(
+      `/tool-sessions/${encodeURIComponent(this.identity.runtimeSessionId)}/publisher/detach`,
+      {
+        writerGeneration,
+        ...(appliedThrough ? { appliedThrough } : {}),
+      },
+    );
+    if (response['detached'] !== true) {
+      throw new Error('Runtime did not detach the Shell publisher.');
+    }
+  }
+
+  async listStagedDeliveries(writer: {
+    readonly writerId: string;
+    readonly writerGeneration: number;
+  }): Promise<ManagedDeliveryEntry[]> {
+    const response = await this.request(
+      `/harness-sessions/${encodeURIComponent(this.key.sessionId)}/staged-deliveries/list`,
+      {
+        writerId: writer.writerId,
+        writerGeneration: writer.writerGeneration,
+      },
+      true,
+      16 * 1024 * 1024,
+    );
+    const entries = response['entries'];
+    if (!Array.isArray(entries)) {
+      throw new Error('Runtime Broker staged deliveries response is invalid.');
+    }
+    return entries.map(parseManagedDeliveryEntry);
+  }
+
+  async acknowledgeStagedDeliveries(
+    writer: {
+      readonly writerId: string;
+      readonly writerGeneration: number;
+    },
+    executionCallId: string,
+    throughSeq: number,
+  ): Promise<void> {
+    const response = await this.harnessRequest(
+      `/harness-sessions/${encodeURIComponent(this.key.sessionId)}/staged-deliveries/acknowledge`,
+      {
+        writerId: writer.writerId,
+        writerGeneration: writer.writerGeneration,
+        executionCallId,
+        throughSeq,
+      },
+    );
+    if (response['acknowledged'] !== true) {
+      throw new Error('Runtime Broker did not acknowledge staged deliveries.');
+    }
   }
 
   async prepare(
@@ -444,6 +589,9 @@ export class HostedWorkspaceBroker {
         promptId: turnId,
         callId,
         argsDigest: digest,
+        ...(isMeasuredWorkspaceCapability(this.capability ?? '')
+          ? { resultProtocol: 4 }
+          : {}),
         ...(inputDigest ? { runtimeProtocol: 3, inputDigest } : {}),
       },
     };
@@ -513,7 +661,13 @@ export class HostedWorkspaceBroker {
     const status = object(response['status']);
     if (status['state'] === 'prepared') return { executionCallId: id };
     if (status['state'] === 'settled') {
-      return { executionCallId: id, settled: settledResult(status) };
+      return {
+        executionCallId: id,
+        settled: settledResult({
+          ...status,
+          result: this.readToolResult(id, status['result']),
+        }),
+      };
     }
     throw new Error(
       'Hosted Workspace Broker answered a reservation that is neither fresh nor settled.',
@@ -548,6 +702,9 @@ export class HostedWorkspaceBroker {
         promptId: turnId,
         callId,
         argsDigest,
+        ...(isMeasuredWorkspaceCapability(this.capability ?? '')
+          ? { resultProtocol: 4 }
+          : {}),
       },
     });
     const executionCallId = response['executionCallId'];
@@ -603,12 +760,12 @@ export class HostedWorkspaceBroker {
         cancellationSent = true;
         response = await this.request(`${path}:cancel`, {});
       }
-      response ??= await this.request(path);
+      response ??= await this.pollExecution(path);
       if (response['executionCallId'] !== id)
         throw new Error('Tool v3 execution identity changed.');
       const status = object(response['status']);
       if (status['state'] === 'settled') {
-        const result = object(status['result']);
+        const result = this.readToolResult(id, status['result']);
         if (
           !['success', 'error', 'cancelled', 'not_started'].includes(
             String(result['executionStatus']),
@@ -690,13 +847,13 @@ export class HostedWorkspaceBroker {
           cancellationSent = true;
           response = await this.request(`${path}:cancel`, {});
         }
-        response ??= await this.request(
+        response ??= await this.pollExecution(
           waitForUnknown ? `${path}?reconcile=true` : path,
         );
       } catch (cause) {
         const transportFailed =
-          cause instanceof TypeError ||
-          (cause instanceof DOMException && cause.name === 'TimeoutError');
+          cause instanceof HostedWorkspaceBrokerTransportError ||
+          isBrokerTransportFailure(cause);
         if (cancelling && transportFailed) cancellationSent = false;
         const stillUnknown =
           cause instanceof HostedWorkspaceBrokerRejection &&
@@ -711,7 +868,7 @@ export class HostedWorkspaceBroker {
           // again.
           reconciledUnknown = true;
           try {
-            response = await this.request(`${path}?reconcile=true`);
+            response = await this.pollExecution(`${path}?reconcile=true`);
           } catch (asked) {
             if (
               asked instanceof HostedWorkspaceBrokerRejection &&
@@ -736,7 +893,7 @@ export class HostedWorkspaceBroker {
         throw new Error('Runtime execution identity changed.');
       const status = object(response['status']);
       if (status['state'] === 'settled') {
-        const result = object(status['result']);
+        const result = this.readToolResult(id, status['result']);
         if (
           !['success', 'error', 'cancelled', 'not_started'].includes(
             String(result['executionStatus']),
@@ -786,7 +943,13 @@ export class HostedWorkspaceBroker {
     const status = object(response['status']);
     const state = String(status['state']);
     return state === 'settled'
-      ? { state, settled: settledResult(status) }
+      ? {
+          state,
+          settled: settledResult({
+            ...status,
+            result: this.readToolResult(id, status['result']),
+          }),
+        }
       : { state };
   }
 
@@ -954,11 +1117,12 @@ export class HostedWorkspaceBroker {
    */
   async status(
     id: string,
-    options: { reconcile?: boolean } = {},
+    options: { reconcile?: boolean; includeResult?: boolean } = {},
   ): Promise<
     | {
         state: HostedBrokerExecutionState;
         executionStatus?: string;
+        settled?: ManagedToolResultPayload;
       }
     | undefined
   > {
@@ -997,6 +1161,20 @@ export class HostedWorkspaceBroker {
     )
       throw new Error('Runtime execution outcome is unknown.');
     const result = status['result'];
+    if (state === 'settled' && options.includeResult) {
+      const settled = settledResult({
+        result: this.readToolResult(id, result),
+      });
+      return { state, executionStatus: settled.executionStatus, settled };
+    }
+    if (
+      state === 'settled' &&
+      result &&
+      typeof result === 'object' &&
+      !Array.isArray(result)
+    ) {
+      this.readToolResult(id, result);
+    }
     const executionStatus =
       state === 'settled' &&
       typeof result === 'object' &&
@@ -1046,7 +1224,7 @@ export class HostedWorkspaceBroker {
         'Original Shell result is not settled under its binding.',
       );
     }
-    const result = object(status['result']);
+    const result = this.readToolResult(id, status['result']);
     if (!('capture' in result)) {
       const error = 'error' in result ? object(result['error']) : undefined;
       if (
@@ -1197,6 +1375,16 @@ export class HostedWorkspaceBroker {
     return this.request(path, body, true);
   }
 
+  private async pollExecution(path: string): Promise<Record<string, unknown>> {
+    try {
+      return await this.request(path);
+    } catch (cause) {
+      if (isBrokerTransportFailure(cause))
+        throw new HostedWorkspaceBrokerTransportError(cause);
+      throw cause;
+    }
+  }
+
   private async request(
     path: string,
     body?: Record<string, unknown>,
@@ -1221,6 +1409,7 @@ export class HostedWorkspaceBroker {
       headers: {
         Authorization: `Bearer ${this.options.token}`,
         'Content-Type': 'application/json',
+        ...getInternalTracePropagationHeaders(),
         ...(authority
           ? {
               'X-Qwen-Lifecycle-Operation-Id': authority.operationId,

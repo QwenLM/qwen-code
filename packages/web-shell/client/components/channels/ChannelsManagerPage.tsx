@@ -32,6 +32,7 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import {
   useChannels,
+  useConnection,
   useStatusReport,
   useWorkspace,
 } from '@qwen-code/web-shell/daemon-react-sdk';
@@ -49,6 +50,13 @@ import {
 } from '../ui/alert-dialog';
 import { Badge } from '../ui/badge';
 import { Button } from '../ui/button';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '../ui/dialog';
 import {
   Card,
   CardAction,
@@ -84,16 +92,28 @@ import {
 import { Switch } from '../ui/switch';
 import { workspaceLabel } from '../../utils/workspace';
 import { ChannelEditorDialog } from './ChannelEditorDialog';
+import type { WeixinLoginApi } from './WeixinLoginPanel';
+import {
+  cancelWeixinLoginFlow,
+  getWeixinAccountStatus,
+  getWeixinLoginFlow,
+  revokeWeixinLogin,
+  startWeixinLogin,
+} from './weixin-auth-api';
 import styles from './ChannelsManagerPage.module.css';
 import {
+  CHANNEL_METHOD_PLATFORMS,
   isChannelPlatformAvailable,
   isSupportedChannelType,
   PLATFORM_MARKS,
 } from './channel-platform';
 
 interface ChannelsManagerPageProps {
+  channelSetupTypes?: readonly string[];
   onClose?: () => void;
   initialFocusRef?: Ref<HTMLHeadingElement>;
+  initialWorkspaceCwd?: string;
+  navigationRequest?: number;
 }
 
 type ChannelAction = 'start' | 'stop' | 'restart' | 'startup';
@@ -130,11 +150,31 @@ function badgeVariant(
 }
 
 export function ChannelsManagerPage({
+  channelSetupTypes,
   onClose,
   initialFocusRef,
+  initialWorkspaceCwd,
+  navigationRequest,
 }: ChannelsManagerPageProps) {
   const { t } = useI18n();
+  const connection = useConnection();
   const workspace = useWorkspace();
+  // WeChat login is process-global, so it uses the root client rather than the
+  // workspace-scoped one the channel management calls go through.
+  const weixinLogin = useMemo<WeixinLoginApi>(() => {
+    const target = {
+      baseUrl: workspace.baseUrl,
+      token: workspace.token,
+      client: workspace.client,
+    };
+    return {
+      status: () => getWeixinAccountStatus(target),
+      start: () => startWeixinLogin(target),
+      poll: (id) => getWeixinLoginFlow(target, id),
+      cancel: (id) => cancelWeixinLoginFlow(target, id),
+      revoke: () => revokeWeixinLogin(target),
+    };
+  }, [workspace.baseUrl, workspace.token, workspace.client]);
   const supportsManagement =
     workspace.capabilities?.features.includes('channel_management') === true;
   const bearerConfigured = Boolean(workspace.token);
@@ -168,7 +208,7 @@ export function ChannelsManagerPage({
     registeredWorkspaces[0];
   const [managementWorkspaceCwd, setManagementWorkspaceCwd] = useState<
     string | undefined
-  >();
+  >(() => initialWorkspaceCwd);
   const selectedManagementWorkspace =
     registeredWorkspaces.find(
       (entry) => entry.cwd === managementWorkspaceCwd,
@@ -178,6 +218,12 @@ export function ChannelsManagerPage({
     descriptor: DaemonChannelTypeDescriptor;
     instance?: DaemonChannelInstanceSnapshot;
   }>();
+  const [methodPlatformType, setMethodPlatformType] = useState<string>();
+  const getPlatformName = (platform: { type: string; displayName: string }) => {
+    const key = `channels.platform.name.${platform.type}`;
+    const name = t(key);
+    return name === key ? platform.displayName : name;
+  };
   const editorRef = useRef(editor);
   useEffect(() => {
     editorRef.current = editor;
@@ -201,10 +247,19 @@ export function ChannelsManagerPage({
     stop,
     restart,
     pairing,
+    qrLogin,
   } = useChannels({
     autoLoad: supportsManagement,
     enabled: supportsManagement,
     workspaceCwd: activeWorkspaceCwd,
+    // A cleared session can retain its client ID. Only its live workspace
+    // bridge can attribute a QR login to this tab.
+    clientId:
+      connection.sessionId &&
+      activeWorkspaceCwd !== undefined &&
+      activeWorkspaceCwd === connection.workspaceCwd
+        ? connection.clientId
+        : undefined,
   });
   const canManage =
     supportsManagement &&
@@ -233,10 +288,21 @@ export function ChannelsManagerPage({
   const [deleting, setDeleting] = useState(false);
 
   useEffect(() => {
+    setMethodPlatformType(undefined);
     setDeleteTarget(undefined);
     setDeleteError(undefined);
     setDeleting(false);
   }, [activeWorkspaceCwd]);
+
+  useEffect(() => {
+    if (navigationRequest === undefined) return;
+    if (initialWorkspaceCwd !== undefined) {
+      setManagementWorkspaceCwd(initialWorkspaceCwd);
+    }
+    setEditor(undefined);
+    setDeleteTarget(undefined);
+    setDeleteError(undefined);
+  }, [initialWorkspaceCwd, navigationRequest]);
 
   useEffect(() => {
     if (
@@ -255,10 +321,47 @@ export function ChannelsManagerPage({
     }
   }, [editor, managementWorkspaceCwd, registeredWorkspaces]);
 
-  const availablePlatforms = useMemo(
+  const manageableTypes = useMemo(
     () => catalog.filter(isChannelPlatformAvailable),
     [catalog],
   );
+  const platformGroups = useMemo(() => {
+    const groups = new Map<
+      string,
+      {
+        type: string;
+        displayName: string;
+        methods: DaemonChannelTypeDescriptor[];
+      }
+    >();
+    for (const descriptor of manageableTypes) {
+      if (channelSetupTypes && !channelSetupTypes.includes(descriptor.type)) {
+        continue;
+      }
+      const { type, displayName } =
+        CHANNEL_METHOD_PLATFORMS[descriptor.type] ?? descriptor;
+      const group = groups.get(type);
+      if (group) {
+        group.methods.push(descriptor);
+      } else {
+        groups.set(type, {
+          type,
+          displayName,
+          methods: [descriptor],
+        });
+      }
+    }
+    return [...groups.values()];
+  }, [manageableTypes, channelSetupTypes]);
+  const methodChoices = platformGroups.find(
+    (platform) => platform.type === methodPlatformType,
+  );
+  const methodPlatformVariables = methodChoices && {
+    platform: getPlatformName(methodChoices),
+  };
+  useEffect(() => {
+    if (!methodChoices) setMethodPlatformType(undefined);
+  }, [methodChoices]);
   const instances = useMemo(
     () =>
       Object.values(channels)
@@ -269,17 +372,20 @@ export function ChannelsManagerPage({
   const channelTypeLabel = useCallback(
     (channel: DaemonChannelInstanceSnapshot) => {
       const type = String(channel.config.type);
+      if (type === 'generic-webhook') {
+        return t('channels.platform.name.generic-webhook');
+      }
       return catalog.find((item) => item.type === type)?.displayName ?? type;
     },
-    [catalog],
+    [catalog, t],
   );
 
   const descriptorFor = useCallback(
     (channel: DaemonChannelInstanceSnapshot) =>
-      availablePlatforms.find(
+      manageableTypes.find(
         (descriptor) => descriptor.type === channel.config.type,
       ),
-    [availablePlatforms],
+    [manageableTypes],
   );
 
   const saveChannel = useCallback(
@@ -435,7 +541,7 @@ export function ChannelsManagerPage({
             onClick={onClose}
             aria-label={t('channels.action.back')}
           >
-            <ArrowLeftIcon />
+            <ArrowLeftIcon className="rtl:-scale-x-100" />
           </Button>
         )}
         <h1 ref={initialFocusRef} tabIndex={-1} className={styles.title}>
@@ -613,7 +719,12 @@ export function ChannelsManagerPage({
                               className={styles.runtimeBadge}
                               data-runtime-state={channel.runtime.state}
                             >
-                              {t(STATUS_KEYS[channel.runtime.state])}
+                              {t(
+                                descriptor?.outboundOnly &&
+                                  channel.runtime.state === 'connected'
+                                  ? 'channels.status.readyToSend'
+                                  : STATUS_KEYS[channel.runtime.state],
+                              )}
                             </Badge>
                           </CardTitle>
                           <CardDescription className={styles.channelMeta}>
@@ -621,7 +732,13 @@ export function ChannelsManagerPage({
                             <span aria-hidden="true">·</span>
                             <span>
                               {t(
-                                STATUS_DESCRIPTION_KEYS[channel.runtime.state],
+                                descriptor?.outboundOnly
+                                  ? channel.runtime.state === 'connected'
+                                    ? 'channels.statusDescription.readyToSend'
+                                    : 'channels.statusDescription.notReadyToSend'
+                                  : STATUS_DESCRIPTION_KEYS[
+                                      channel.runtime.state
+                                    ],
                               )}
                             </span>
                           </CardDescription>
@@ -753,7 +870,7 @@ export function ChannelsManagerPage({
           ) : null}
         </section>
 
-        {availablePlatforms.length > 0 ? (
+        {platformGroups.length > 0 ? (
           <section
             className={`${styles.section} ${styles.platformSection}`}
             aria-labelledby="channel-platforms"
@@ -767,7 +884,7 @@ export function ChannelsManagerPage({
               </p>
             </div>
             <div className={styles.platformGrid}>
-              {availablePlatforms.map((platform) => (
+              {platformGroups.map((platform) => (
                 <button
                   key={platform.type}
                   type="button"
@@ -775,14 +892,18 @@ export function ChannelsManagerPage({
                   data-testid={`channel-platform-${platform.type}`}
                   disabled={!canManage || !snapshot}
                   aria-label={t('channels.platform.configureNamed', {
-                    platform: platform.displayName,
+                    platform: getPlatformName(platform),
                   })}
-                  onClick={() =>
-                    setEditor({
-                      workspaceCwd: activeWorkspaceCwd!,
-                      descriptor: platform,
-                    })
-                  }
+                  onClick={() => {
+                    if (platform.methods.length > 1) {
+                      setMethodPlatformType(platform.type);
+                    } else {
+                      setEditor({
+                        workspaceCwd: activeWorkspaceCwd!,
+                        descriptor: platform.methods[0],
+                      });
+                    }
+                  }}
                 >
                   <span className={styles.platformMark} aria-hidden="true">
                     {PLATFORM_MARKS[platform.type] ??
@@ -791,7 +912,7 @@ export function ChannelsManagerPage({
                   </span>
                   <span className={styles.platformCopy}>
                     <span className={styles.platformName}>
-                      {platform.displayName}
+                      {getPlatformName(platform)}
                     </span>
                     <span className={styles.platformHint}>
                       {t('channels.platform.add')}
@@ -806,6 +927,56 @@ export function ChannelsManagerPage({
           </section>
         ) : null}
       </div>
+
+      <Dialog
+        open={Boolean(methodChoices)}
+        onOpenChange={(open) => {
+          if (!open) setMethodPlatformType(undefined);
+        }}
+      >
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>
+              {t('channels.method.title', methodPlatformVariables)}
+            </DialogTitle>
+            <DialogDescription>
+              {t('channels.method.description', methodPlatformVariables)}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="flex flex-col gap-3">
+            {methodChoices?.methods.map((descriptor) => (
+              <Button
+                key={descriptor.type}
+                variant="outline"
+                className="h-auto flex-col items-start gap-1 whitespace-normal py-3 text-start"
+                onClick={() => {
+                  setEditor({ workspaceCwd: activeWorkspaceCwd!, descriptor });
+                  setMethodPlatformType(undefined);
+                }}
+              >
+                <span>
+                  {t(
+                    descriptor.outboundOnly
+                      ? 'channels.method.webhook'
+                      : descriptor.type === 'wecom'
+                        ? 'channels.method.intelligentBot'
+                        : 'channels.method.applicationBot',
+                  )}
+                </span>
+                <span className="text-xs font-normal text-muted-foreground">
+                  {t(
+                    descriptor.outboundOnly
+                      ? 'channels.method.webhook.description'
+                      : descriptor.type === 'wecom'
+                        ? 'channels.method.intelligentBot.description'
+                        : 'channels.method.applicationBot.description',
+                  )}
+                </span>
+              </Button>
+            ))}
+          </div>
+        </DialogContent>
+      </Dialog>
 
       {editor ? (
         <ChannelEditorDialog
@@ -829,10 +1000,12 @@ export function ChannelsManagerPage({
           }}
           onSave={saveChannel}
           onReload={reload}
+          qrLoginActions={qrLogin}
           listPairingRequests={pairing.list}
           approvePairingRequest={pairing.approve}
           listPairingApprovals={pairing.approvals}
           revokePairingApproval={pairing.revoke}
+          weixinLogin={weixinLogin}
         />
       ) : null}
 

@@ -10,6 +10,7 @@ import com.alibaba.qwen.code.managedagent.harness.contracts.HarnessTransportFail
 import com.alibaba.qwen.code.managedagent.repository.HostedCleanupDebtStore;
 import com.alibaba.qwen.code.managedagent.repository.HostedCleanupDebtStore.CleanupDebt;
 import com.alibaba.qwen.code.managedagent.repository.HostedCleanupDebtStore.ScanPage;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.Arguments;
@@ -23,6 +24,7 @@ import java.util.List;
 import java.util.concurrent.atomic.AtomicLong;
 import java.util.stream.Stream;
 
+import static org.mockito.ArgumentMatchers.any;
 import static org.mockito.ArgumentMatchers.anyInt;
 import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -53,6 +55,11 @@ class HostedCleanupRetryCoordinatorTest {
     private final HostedCleanupRetryCoordinator coordinator =
             new HostedCleanupRetryCoordinator(store, harness,
                     CoordinatorTestSupport.directExecutor(), clock());
+
+    @BeforeEach
+    void allowClaimsByDefault() {
+        when(store.claim(any(), anyLong())).thenReturn(true);
+    }
 
     @Test
     void retriesAnOwedDebtThroughTheCleanupLoad() {
@@ -109,6 +116,7 @@ class HostedCleanupRetryCoordinatorTest {
         HarnessConnector localHarness = mock(HarnessConnector.class);
         when(localStore.findOwed(eq(20), anyLong(), anyString()))
                 .thenReturn(page(debt(SESSION, OWNER, PROMPT)));
+        when(localStore.claim(any(), anyLong())).thenReturn(true);
         when(localHarness.isAvailable()).thenReturn(true);
         when(localHarness.recheckRecoveryCleanup(TENANT, SESSION, PROMPT)).thenThrow(error);
         var local = new HostedCleanupRetryCoordinator(localStore, localHarness,
@@ -225,6 +233,52 @@ class HostedCleanupRetryCoordinatorTest {
         coordinator.retryOwedCleanup();
 
         verify(store, never()).findOwed(anyInt(), anyLong(), anyString());
+    }
+
+    @Test
+    void skipsExecutionWhenAnotherReplicaOwnsTheClaimOrClaimFails() {
+        CleanupDebt owed = debt(SESSION, OWNER, PROMPT);
+        when(store.findOwed(eq(20), anyLong(), anyString())).thenReturn(page(owed));
+        when(harness.isAvailable()).thenReturn(true);
+        when(store.claim(owed, HostedCleanupRetryCoordinator.CLAIM_LEASE.toMillis()))
+                .thenReturn(false)
+                .thenThrow(new IllegalStateException("db timeout"));
+
+        coordinator.retryOwedCleanup();
+        coordinator.retryOwedCleanup();
+
+        verify(harness, never()).recheckRecoveryCleanup(anyString(), anyString(), anyString());
+        verify(store, never()).recordAccepted(any(), anyLong());
+        verify(store, never()).recordFailure(any(), anyLong(), anyLong());
+    }
+
+    @Test
+    void delegatesAcceptedAndFailurePacingToSharedStore() {
+        CleanupDebt owed = debt(SESSION, OWNER, PROMPT);
+        when(store.findOwed(eq(20), anyLong(), anyString())).thenReturn(page(owed));
+        when(harness.isAvailable()).thenReturn(true);
+        when(harness.recheckRecoveryCleanup(TENANT, SESSION, PROMPT))
+                .thenReturn(true)
+                .thenReturn(false);
+        when(store.recordFailure(owed, HostedCleanupRetryCoordinator.INITIAL_DELAY.toMillis(),
+                HostedCleanupRetryCoordinator.MAX_DELAY.toMillis())).thenReturn(3);
+
+        coordinator.retryOwedCleanup();
+        verify(store).recordAccepted(owed, HostedCleanupRetryCoordinator.INITIAL_DELAY.toMillis());
+
+        // After initial delay, failure inherits the store's shared failure count (3 -> 40s).
+        now.addAndGet(HostedCleanupRetryCoordinator.INITIAL_DELAY.toMillis());
+        coordinator.retryOwedCleanup();
+        verify(store).recordFailure(owed, HostedCleanupRetryCoordinator.INITIAL_DELAY.toMillis(),
+                HostedCleanupRetryCoordinator.MAX_DELAY.toMillis());
+
+        now.addAndGet(30_000);
+        coordinator.retryOwedCleanup();
+        verify(harness, times(2)).recheckRecoveryCleanup(TENANT, SESSION, PROMPT);
+
+        now.addAndGet(10_000);
+        coordinator.retryOwedCleanup();
+        verify(harness, times(3)).recheckRecoveryCleanup(TENANT, SESSION, PROMPT);
     }
 
     private static ScanPage page(CleanupDebt... debts) {

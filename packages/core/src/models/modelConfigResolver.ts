@@ -22,6 +22,7 @@ import { AuthType } from '../core/contentGenerator.js';
 import type { ContentGeneratorConfig } from '../core/contentGenerator.js';
 import { DEFAULT_QWEN_MODEL } from '../config/models.js';
 import {
+  QWEN_OAUTH_TOKEN_PLACEHOLDER,
   QWEN_SUBSCRIPTION_BASE_URL,
   QWEN_SUBSCRIPTION_MODEL,
   QWEN_SUBSCRIPTION_TOKEN_PLACEHOLDER,
@@ -160,12 +161,7 @@ export function resolveModelConfig(
   const sources: ConfigSources = {};
 
   if (authType === AuthType.QWEN_SUBSCRIPTION) {
-    if (
-      (cli?.baseUrl && cli.baseUrl !== QWEN_SUBSCRIPTION_BASE_URL) ||
-      (modelProvider &&
-        modelProvider.baseUrl &&
-        modelProvider.baseUrl !== QWEN_SUBSCRIPTION_BASE_URL)
-    ) {
+    if (cli?.baseUrl && cli.baseUrl !== QWEN_SUBSCRIPTION_BASE_URL) {
       throw new Error('Qwen Subscription does not support gateway overrides.');
     }
     const model =
@@ -420,7 +416,7 @@ function resolveQwenOAuthConfig(
   const config: ContentGeneratorConfig = {
     authType: AuthType.QWEN_OAUTH,
     model: resolvedModel,
-    apiKey: 'QWEN_OAUTH_DYNAMIC_TOKEN',
+    apiKey: QWEN_OAUTH_TOKEN_PLACEHOLDER,
     proxy,
     ...generationConfig,
   };

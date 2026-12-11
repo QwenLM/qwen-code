@@ -19,6 +19,7 @@ import {
   spawnDaemon,
   type SpawnedDaemon,
 } from './_daemon-harness.js';
+import { sharedLoopRoundCount } from '../test-helper.js';
 
 function currentTurnText(
   body: Record<string, unknown>,
@@ -42,9 +43,9 @@ function currentTurnText(
         .join('\n');
 }
 
-describe.skipIf(process.platform === 'win32').each([false, true])(
-  'DW04: daemon owner Workflow mode (shared=%s)',
-  (shared) => {
+describe.skipIf(process.platform === 'win32')(
+  'DW04: daemon owner Workflow mode',
+  () => {
     let root: string;
     let server: FakeOpenAIServer;
     let daemon: SpawnedDaemon;
@@ -64,7 +65,6 @@ describe.skipIf(process.platform === 'win32').each([false, true])(
         path.join(home, 'settings.json'),
         JSON.stringify({
           tools: { workflowsEnabled: true },
-          experimental: { unifiedAgentLoop: shared },
           security: {
             auth: { selectedType: 'openai' },
             folderTrust: { enabled: true },
@@ -109,7 +109,7 @@ describe.skipIf(process.platform === 'win32').each([false, true])(
             'trustedFolders.json',
           ),
           QWEN_CODE_DISABLE_WORKFLOWS: '0',
-          QWEN_CODE_ENABLE_UNIFIED_AGENT_LOOP: '0',
+          QWEN_DEBUG_LOG_FILE: '1',
           QWEN_CODE_DISABLE_CRON: '1',
           OPENAI_API_KEY: 'fake-key',
           OPENAI_BASE_URL: server.baseUrl,
@@ -266,6 +266,9 @@ describe.skipIf(process.platform === 'win32').each([false, true])(
         expect(current).not.toContain(
           'Workflow mode is enabled for this session.',
         );
+        expect(
+          sharedLoopRoundCount(path.join(root, 'runtime')),
+        ).toBeGreaterThan(0);
       } finally {
         transport.dispose();
       }

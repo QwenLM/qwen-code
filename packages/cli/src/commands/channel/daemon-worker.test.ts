@@ -248,17 +248,32 @@ vi.mock('@qwen-code/qwen-code-core', () => ({
   getChannelMemoryRevision: mockGetChannelMemoryRevision,
   listChannelMemoryEntries: mockListChannelMemoryEntries,
   nextFireTime: mockNextFireTime,
-  parseCron: mockParseCron,
   readChannelMemory: mockReadChannelMemory,
   recordChannelMemoryRecallMetrics: mockRecordChannelMemoryRecallMetrics,
   removeChannelMemoryEntries: mockRemoveChannelMemoryEntries,
   updateChannelMemoryEntry: mockUpdateChannelMemoryEntry,
 }));
 
+vi.mock(
+  '@qwen-code/qwen-code-core/utils/cronParser.js',
+  async (importOriginal) => ({
+    ...(await importOriginal<
+      typeof import('@qwen-code/qwen-code-core/utils/cronParser.js')
+    >()),
+    nextFireTime: mockNextFireTime,
+    parseCron: mockParseCron,
+  }),
+);
+
 vi.mock('../../utils/stdioHelpers.js', () => ({
   writeStderrLine: mockWriteStderrLine,
   writeStderrLineSafe: mockWriteStderrLineSafe,
   writeStdoutLine: mockWriteStdoutLine,
+}));
+
+vi.mock('@qwen-code/settings/utils/stderr-line.js', () => ({
+  writeStderrLine: mockWriteStderrLine,
+  writeStderrLineSafe: mockWriteStderrLineSafe,
 }));
 
 vi.mock('../../config/settings.js', () => ({
@@ -1234,7 +1249,7 @@ describe('runChannelDaemonWorker', () => {
         createForTarget: unknown;
         listForTarget: unknown;
         disable: unknown;
-        validateCron: unknown;
+        validateCron: (cron: string) => void;
         nextFireTime: unknown;
       };
     };
@@ -1247,6 +1262,13 @@ describe('runChannelDaemonWorker', () => {
       validateCron: expect.any(Function),
       nextFireTime: expect.any(Function),
     });
+    const cronExpression = '0 0 * * *';
+    channelOptions.loopController?.validateCron(cronExpression);
+    expect(mockParseCron).toHaveBeenCalledWith(cronExpression);
+    expect(mockNextFireTime).toHaveBeenCalledWith(
+      cronExpression,
+      expect.any(Date),
+    );
     const schedulerOptions = mockChannelLoopScheduler.mock.calls[0]![0] as {
       store: unknown;
       channels: Map<string, unknown>;
@@ -2388,13 +2410,14 @@ describe('runChannelDaemonWorker', () => {
     }
   });
 
-  it('waits for each startup failure report before connecting the next channel', async () => {
+  it('waits for startup failure report acknowledgements before becoming ready while connecting concurrently', async () => {
     const sdk = createSdk();
     let acknowledge!: () => void;
     const reportPending = new Promise<void>((resolve) => {
       acknowledge = resolve;
     });
     const reportStartup = vi.fn(() => reportPending);
+    const sendReady = vi.fn();
     const secondConnect = vi.fn().mockResolvedValue(undefined);
     mockParseConfiguredChannels.mockResolvedValueOnce([
       parsedTelegram,
@@ -2416,15 +2439,21 @@ describe('runChannelDaemonWorker', () => {
         name: 'feishu',
       });
 
+    let settled = false;
     const started = runChannelDaemonWorker({
       daemonUrl: 'http://127.0.0.1:4170',
       workspace: '/workspace',
       selection: { mode: 'names', names: ['telegram', 'feishu'] },
       loadDaemonSdk: async () => sdk,
       reportStartup,
+      sendReady,
+    }).finally(() => {
+      settled = true;
     });
     await vi.waitFor(() => expect(reportStartup).toHaveBeenCalledOnce());
-    expect(secondConnect).not.toHaveBeenCalled();
+    expect(secondConnect).toHaveBeenCalledOnce();
+    expect(sendReady).not.toHaveBeenCalled();
+    expect(settled).toBe(false);
     expect(reportStartup).toHaveBeenCalledWith({
       type: 'channel_startup_failure',
       failure: {
@@ -2437,7 +2466,12 @@ describe('runChannelDaemonWorker', () => {
 
     acknowledge();
     const handle = await started;
-    expect(secondConnect).toHaveBeenCalledOnce();
+    expect(sendReady).toHaveBeenCalledWith(
+      expect.objectContaining({
+        channels: ['feishu'],
+        requestedChannels: ['telegram', 'feishu'],
+      }),
+    );
     await handle.close();
   });
 
@@ -2509,15 +2543,16 @@ describe('runChannelDaemonWorker', () => {
       reportStartup,
       startupSignal: controller.signal,
     });
-    await vi.waitFor(() => expect(secondConnect).toHaveBeenCalledOnce());
-
-    expect(reportStartup).toHaveBeenCalledWith({
-      type: 'channel_startup_failure',
-      failure: {
-        channel: 'telegram',
-        phase: 'connect',
-        message: 'telegram failed',
-      },
+    await vi.waitFor(() => {
+      expect(secondConnect).toHaveBeenCalledOnce();
+      expect(reportStartup).toHaveBeenCalledWith({
+        type: 'channel_startup_failure',
+        failure: {
+          channel: 'telegram',
+          phase: 'connect',
+          message: 'telegram failed',
+        },
+      });
     });
 
     controller.abort();
@@ -2569,39 +2604,6 @@ describe('runChannelDaemonWorker', () => {
         message: 'Channel connection failed.',
       },
     });
-  });
-
-  it('stops startup when a failure report cannot be acknowledged', async () => {
-    const sdk = createSdk();
-    const secondConnect = vi.fn().mockResolvedValue(undefined);
-    mockParseConfiguredChannels.mockResolvedValueOnce([
-      parsedTelegram,
-      parsedFeishu,
-    ]);
-    mockCreateChannel
-      .mockResolvedValueOnce({
-        connect: vi.fn().mockRejectedValue(new Error('first failed')),
-        disconnect: vi.fn(),
-        name: 'telegram',
-      })
-      .mockResolvedValueOnce({
-        connect: secondConnect,
-        disconnect: vi.fn(),
-        name: 'feishu',
-      });
-
-    await expect(
-      runChannelDaemonWorker({
-        daemonUrl: 'http://127.0.0.1:4170',
-        workspace: '/workspace',
-        selection: { mode: 'names', names: ['telegram', 'feishu'] },
-        loadDaemonSdk: async () => sdk,
-        reportStartup: vi
-          .fn()
-          .mockRejectedValue(new Error('startup report failed')),
-      }),
-    ).rejects.toThrow('startup report failed');
-    expect(secondConnect).not.toHaveBeenCalled();
   });
 
   it('reports at most 64 failures and acknowledges one truncation marker', async () => {
@@ -4826,6 +4828,51 @@ describe('createBoundSessionsAccessor', () => {
     expect(snapshot.partial).toBe(true);
     expect(snapshot.bindings[0]!.prs).toEqual([
       { number: 1, url: 'https://github.com/o/r/pull/1', role: 'review' },
+    ]);
+  });
+
+  it('projects watching booleans and drops non-boolean values field-only', async () => {
+    const requestRest = vi.fn().mockResolvedValue(
+      jsonResponse(200, {
+        bindings: [
+          {
+            sessionId: 'session-1',
+            workspaceCwd: '/ws/a',
+            prs: [
+              {
+                number: 1,
+                url: 'https://github.com/o/r/pull/1',
+                watching: true,
+              },
+              {
+                number: 2,
+                url: 'https://github.com/o/r/pull/2',
+                watching: false,
+              },
+              {
+                number: 3,
+                url: 'https://github.com/o/r/pull/3',
+                watching: 'yes',
+              },
+              { number: 4, url: 'https://github.com/o/r/pull/4' },
+            ],
+          },
+        ],
+      }),
+    );
+    const accessor = createBoundSessionsAccessor(makeClient(requestRest));
+
+    const snapshot = await accessor.listPrBindings();
+
+    // A malformed watching is unknown, not an absence: the FIELD drops,
+    // the entry stays, and the answer is not degraded — unknown remains
+    // eligible under the gate (fail-open).
+    expect(snapshot.partial).toBe(false);
+    expect(snapshot.bindings[0]!.prs).toEqual([
+      { number: 1, url: 'https://github.com/o/r/pull/1', watching: true },
+      { number: 2, url: 'https://github.com/o/r/pull/2', watching: false },
+      { number: 3, url: 'https://github.com/o/r/pull/3' },
+      { number: 4, url: 'https://github.com/o/r/pull/4' },
     ]);
   });
 

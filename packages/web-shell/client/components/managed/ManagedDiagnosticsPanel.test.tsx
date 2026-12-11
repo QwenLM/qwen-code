@@ -41,7 +41,7 @@ describe('ManagedDiagnosticsPanel', () => {
     vi.restoreAllMocks();
     vi.useRealTimers();
   });
-  async function render(language: 'en' | 'zh-CN' = 'en') {
+  async function render(language: 'en' | 'zh-CN' | 'zh-TW' = 'en') {
     await act(async () =>
       root.render(
         <I18nProvider language={language}>
@@ -119,6 +119,14 @@ describe('ManagedDiagnosticsPanel', () => {
     expect(document.body.textContent).toContain('历史发现结果');
     expect(document.body.textContent).toContain('不代表服务器当前在线');
     expect(provider.getResources).toHaveBeenCalledTimes(1);
+  });
+
+  it('reads the zh-TW diagnostics cells, not the Simplified ones', async () => {
+    await render('zh-TW');
+    expect(document.body.textContent).toContain('系統提示詞');
+    await selectTab('資源');
+    expect(document.body.textContent).toContain('提示詞');
+    expect(document.body.textContent).not.toContain('提示模板');
   });
 
   it('labels token totals that cover only some model calls', async () => {
@@ -259,6 +267,60 @@ describe('ManagedDiagnosticsPanel', () => {
       ),
     ).toHaveLength(1);
     expect(document.body.textContent).toContain('assistant-1');
+  });
+
+  it('shows measured zero, independent model/applied lines and a sample-based duration mean', async () => {
+    const statistics = structuredClone(activityStatistics);
+    statistics.statistics!.tools.requested = 4;
+    statistics.statistics!.tools.measurements = {
+      availability: 'partial',
+      recorded: '2',
+      unsupported: '0',
+      partial: '0',
+      executionDurationMs: '6',
+      executionDurationSamples: '2',
+      fileSamples: '2',
+      modelDiffSamples: '1',
+      appliedDiffSamples: '1',
+      modelLinesAdded: '3',
+      modelLinesRemoved: '1',
+      appliedLinesAdded: '0',
+      appliedLinesRemoved: '0',
+    };
+    statistics.statistics!.measurementStartSequence = '9';
+    vi.mocked(provider.getActivityStatistics!).mockResolvedValue(statistics);
+    const page = structuredClone(activityPage);
+    page.items[0].delivery = 'unavailable';
+    page.items[0].measurements = {
+      availability: 'available',
+      sourceSequence: '9',
+      executionDurationMs: '0',
+      file: {
+        operation: 'edit',
+        status: 'unchanged',
+        modelLinesAdded: '3',
+        modelLinesRemoved: '1',
+        appliedLinesAdded: '0',
+        appliedLinesRemoved: '0',
+      },
+    };
+    vi.mocked(provider.listActivity!).mockResolvedValue(page);
+    await render();
+    await selectTab('Statistics');
+    await act(async () =>
+      [...document.querySelectorAll('button')]
+        .find((button) => button.textContent === 'Tools')!
+        .click(),
+    );
+    const text = document.body.textContent!;
+    expect(text).toContain('3.0 ms');
+    expect(text).not.toContain('1.5 ms');
+    expect(text).toContain('0 ms');
+    expect(text).toContain('+3 / −1');
+    expect(text).toContain('+0 / −0');
+    expect(text).toContain('Unchanged');
+    expect(text).toContain('First measurement sequence');
+    expect(text).toContain('DeliveryUnavailable');
   });
 
   it.each(['statistics-session', 'page-session', 'page-kind'])(
@@ -404,5 +466,48 @@ describe('ManagedDiagnosticsPanel', () => {
     );
     expect(document.body.textContent).toContain('Nested invocation');
     expect(document.querySelectorAll('[role="treeitem"]')).toHaveLength(2);
+  });
+
+  it('opens directly on initialTab="statistics" without reading context usage first', async () => {
+    await act(async () =>
+      root.render(
+        <I18nProvider language="en">
+          <ManagedDiagnosticsPanel
+            provider={provider}
+            sessionId="s1"
+            clientId="actor"
+            running={false}
+            initialTab="statistics"
+            onClose={vi.fn()}
+            restoreFocus={vi.fn()}
+            onOpenChild={onOpenChild}
+          />
+        </I18nProvider>,
+      ),
+    );
+    expect(provider.getStatistics).toHaveBeenCalledTimes(1);
+    expect(provider.getContextUsage).not.toHaveBeenCalled();
+    const statsTab = [
+      ...document.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+    ].find((tab) => tab.textContent === 'Statistics');
+    expect(statsTab?.getAttribute('aria-selected')).toBe('true');
+    expect(document.body.textContent).toContain('110');
+  });
+
+  it('renders optional MCP server description metadata in the Resources tab', async () => {
+    vi.mocked(provider.getResources).mockResolvedValue({
+      ...diagnosticResources,
+      servers: [
+        {
+          ...diagnosticResources.servers[0],
+          description: 'Browser automation MCP server',
+        },
+      ],
+    });
+    await render('en');
+    await selectTab('Resources');
+    expect(document.body.textContent).toContain(
+      'Browser automation MCP server',
+    );
   });
 });

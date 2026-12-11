@@ -97,8 +97,10 @@ for i in $(seq 1 30); do
 done
 ```
 
-Use `node dist/cli.js` instead of `npm run dev` only when verifying a built
-bundle. Use the globally installed `qwen` only when reproducing a user-reported
+Run `npm run bundle` first, then use `node dist/cli.js` instead of
+`npm run dev` only when verifying a built bundle (the CI prepare step sets
+`QWEN_SKIP_PREPARE=1` and runs `npm run build` without bundling). Use the
+globally installed `qwen` only when reproducing a user-reported
 installed-version bug.
 
 ### 2. Append labeled readable snapshots

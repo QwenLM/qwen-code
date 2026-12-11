@@ -88,7 +88,11 @@ for (const width of [1280, 390]) {
     const trigger = page.getByRole('button', { name: 'Session diagnostics' });
     await expect(trigger).toBeVisible();
     await expect(page.getByRole('alert')).toHaveCount(0);
-    expect(diagnosticRequests).toEqual([]);
+    // The composer's usage chip reads session-stats in the background on
+    // mount; the dialog itself must not read any snapshot until it opens.
+    expect(
+      diagnosticRequests.filter((name) => name !== 'session-stats'),
+    ).toEqual([]);
     await trigger.click();
     const dialog = page.getByRole('dialog');
     if (width === 390) {
@@ -155,12 +159,20 @@ for (const width of [1280, 390]) {
     await page.keyboard.press('Escape');
     await expect(dialog).toHaveCount(0);
     await expect(trigger).toBeFocused();
-    expect(diagnosticRequests).toEqual([
+    // The usage chip's background reads and the Statistics tab read all land
+    // on session-stats, so pin the lazy snapshots separately: each is read
+    // exactly once, in tab order, while stats is read by both the chip and
+    // the tab (the chip may refresh again mid-tour).
+    expect(
+      diagnosticRequests.filter((name) => name !== 'session-stats'),
+    ).toEqual([
       'session-context-usage',
-      'session-stats',
       'session-resources',
       'session-agent-trace',
     ]);
+    expect(
+      diagnosticRequests.filter((name) => name === 'session-stats').length,
+    ).toBeGreaterThanOrEqual(2);
     expect(unexpected).toEqual([]);
     expect(errors).toEqual([]);
   });
@@ -169,6 +181,15 @@ for (const width of [1280, 390]) {
     page,
   }, testInfo) => {
     type Schemas = components['schemas'];
+    const measuredItem: Schemas['ManagedActivityInvocation'] = {
+      ...activityItem,
+      measurements: {
+        availability: 'available',
+        sourceSequence: '9',
+        executionDurationMs: '0',
+        file: null,
+      },
+    };
     const errors: string[] = [];
     const unexpected: string[] = [];
     const activityRequests: Array<{ kind: string; cursor?: string }> = [];
@@ -183,7 +204,13 @@ for (const width of [1280, 390]) {
       createdAt: 1,
       updatedAt: 1,
       lastSequence: 20,
-      capabilities: { diagnostics: true, workspaceTurns: false },
+      capabilities: {
+        actions: false,
+        tasks: false,
+        artifacts: false,
+        diagnostics: true,
+        workspaceTurns: false,
+      },
     };
     const skill: Schemas['ManagedActivitySkill'] = {
       resourceKind: 'skill',
@@ -219,6 +246,25 @@ for (const width of [1280, 390]) {
       ...activityStatistics,
       statistics: {
         ...activityStatistics.statistics!,
+        measurementStartSequence: '9',
+        tools: {
+          ...activityStatistics.statistics!.tools,
+          measurements: {
+            availability: 'available',
+            recorded: '1',
+            unsupported: '0',
+            partial: '0',
+            executionDurationMs: '0',
+            executionDurationSamples: '1',
+            fileSamples: '0',
+            modelDiffSamples: '0',
+            appliedDiffSamples: '0',
+            modelLinesAdded: '0',
+            modelLinesRemoved: '0',
+            appliedLinesAdded: '0',
+            appliedLinesRemoved: '0',
+          },
+        },
         skills: activityStatistics.statistics!.tools,
         skillLoads: activityStatistics.statistics!.tools,
         skillBuckets: [
@@ -304,7 +350,7 @@ for (const width of [1280, 390]) {
             ? [skillItem]
             : body.cursor
               ? [deniedItem]
-              : [activityItem];
+              : [measuredItem];
         return route.fulfill({
           json: {
             ...header,
@@ -366,6 +412,9 @@ for (const width of [1280, 390]) {
     await dialog.getByRole('tab', { name: 'Statistics', exact: true }).click();
     await dialog.getByRole('button', { name: 'Tools', exact: true }).click();
     await expect(dialog).toContainText('Observed since');
+    await expect(dialog).toContainText('Mean measured duration');
+    await expect(dialog).toContainText('0.0 ms');
+    await expect(dialog).toContainText('First measurement sequence');
     await expect(dialog).toContainText(
       'Some observations are unavailable or incomplete.',
     );
@@ -382,6 +431,9 @@ for (const width of [1280, 390]) {
     await expect(
       readCall.locator('dt:has-text("Output capture") + dd'),
     ).toHaveText('Complete');
+    await expect(
+      readCall.locator('dt:has-text("Executor duration") + dd'),
+    ).toHaveText('0 ms');
     await page.screenshot({
       path: testInfo.outputPath('activity-tools.png'),
       animations: 'disabled',

@@ -1,0 +1,278 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { expect, test } from '@playwright/test';
+import {
+  createWebShellDaemonScenario,
+  installMockDaemon,
+} from './utils/mockDaemon';
+
+// Real-browser surface for recovery arbitration between the cached full
+// rollup and the fresher summary: a resolving runtime issue must clear its row
+// and the badge, while a full-only issue the summary cannot report is retained.
+
+const CWD = '/tmp/qwen-daemon-recovery-e2e';
+
+function baseReport() {
+  return {
+    v: 1,
+    detail: 'summary',
+    generatedAt: '2026-12-01T09:20:00.000Z',
+    status: 'ok',
+    issues: [] as Array<Record<string, unknown>>,
+    daemon: {
+      pid: 1,
+      uptimeMs: 1000,
+      mode: 'http-bridge',
+      workspaceCwd: CWD,
+      qwenCodeVersion: '0.0.0-e2e',
+    },
+    security: {
+      tokenConfigured: false,
+      requireAuth: false,
+      loopbackBind: true,
+      allowOriginConfigured: false,
+      allowOriginMode: 'loopback',
+      sessionShellCommandEnabled: true,
+    },
+    limits: {
+      maxSessions: null,
+      maxTotalSessions: null,
+      maxPendingPromptsPerSession: null,
+      listenerMaxConnections: null,
+      eventRingSize: 1000,
+      promptDeadlineMs: null,
+      writerIdleTimeoutMs: null,
+      channelIdleTimeoutMs: 60000,
+      sessionIdleTimeoutMs: 60000,
+      acpConnectionCap: null,
+      compactedReplayMaxBytes: 1000000,
+      maxJournalEvents: 1000,
+      maxJournalBytes: 1000000,
+    },
+    capabilities: {
+      features: [],
+      workspaces: [{ id: 'project', cwd: CWD, primary: true, trusted: true }],
+    },
+    runtime: {
+      process: { rss: 1000000, heapTotal: 500000, heapUsed: 300000 },
+      sessions: { active: 0 },
+      permissions: { pending: 0, policy: 'default' },
+      channel: { live: false },
+      channelWorker: { state: 'idle', enabled: false },
+      transport: {
+        restSseActive: 0,
+        acp: {
+          enabled: true,
+          connections: 1,
+          connectionStreams: 1,
+          sessionStreams: 0,
+          sseStreams: 0,
+          wsStreams: 0,
+          pendingClientRequests: 0,
+        },
+      },
+      rateLimit: { enabled: false, rejectedSinceStart: {} },
+      loadAdmission: {
+        enabled: true,
+        overloaded: false,
+        reason: null,
+        loadRatio: 0.2,
+        eventLoopLagP99Ms: 10,
+        sampledAtMs: 1000,
+      },
+    },
+  };
+}
+
+// Only `detail=full` carries the detail sections; a summary never does.
+function fullSections() {
+  return {
+    full: {
+      sessions: [],
+      acpConnections: [],
+      auth: { supportedDeviceFlowProviders: [], pendingDeviceFlowCount: 0 },
+      workspace: {},
+    },
+  };
+}
+
+const permission = (n: number) => ({
+  code: 'pending_permissions',
+  severity: 'warning',
+  message: `${n} permission request(s) are pending.`,
+});
+
+async function openStatusPanel(page: import('@playwright/test').Page) {
+  await page.setViewportSize({ width: 1440, height: 900 });
+  await page.goto('/?language=en');
+  await expect(
+    page.locator('[data-web-shell-root]:not([data-web-shell-gate])'),
+  ).toBeVisible();
+  await page.getByRole('button', { name: 'More', exact: true }).click();
+  const statusButton = page.getByRole('button', { name: 'Daemon Status' });
+  await expect(statusButton).toBeVisible({ timeout: 15_000 });
+  await statusButton.click();
+  const panel = page.getByRole('region', { name: 'Daemon Status' });
+  await expect(panel).toBeVisible({ timeout: 20_000 });
+  return panel;
+}
+
+test('a resolving runtime issue clears its row and the badge @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    capabilities: {
+      workspaces: [{ id: 'project', cwd: CWD, primary: true, trusted: true }],
+    },
+  });
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+
+  // The cached full rollup stays overloaded with two pending permissions; the
+  // summary advances 1 -> 0 while the host is healthy.
+  let summaryPhase = 1;
+  await page.route('**/daemon/status*', async (route) => {
+    const detail =
+      new URL(route.request().url()).searchParams.get('detail') ?? 'summary';
+    if (detail === 'full') {
+      const full = baseReport();
+      await route.fulfill({
+        json: {
+          ...full,
+          ...fullSections(),
+          detail: 'full',
+          generatedAt: '2026-12-01T09:10:00.000Z',
+          status: 'warning',
+          issues: [
+            {
+              code: 'system_overloaded',
+              severity: 'warning',
+              message: 'System overloaded (cpu_load)',
+            },
+            permission(2),
+          ],
+        },
+      });
+      return;
+    }
+    const summary = baseReport();
+    await route.fulfill({
+      json: {
+        ...summary,
+        generatedAt:
+          summaryPhase === 1
+            ? '2026-12-01T09:20:00.000Z'
+            : '2026-12-01T09:30:00.000Z',
+        status: summaryPhase === 1 ? 'warning' : 'ok',
+        issues: summaryPhase === 1 ? [permission(1)] : [],
+      },
+    });
+  });
+
+  const panel = await openStatusPanel(page);
+  await expect(
+    panel.getByText('1 permission request(s) are pending.'),
+  ).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(
+    panel.getByText('2 permission request(s) are pending.'),
+  ).toHaveCount(0);
+
+  summaryPhase = 2;
+  // The panel refreshes on its own poll; the stale count must not come back.
+  await expect(
+    panel.getByText('permission request(s)', { exact: false }),
+  ).toHaveCount(0, { timeout: 20_000 });
+  await expect(panel.getByRole('status')).toHaveText('OK', { timeout: 20_000 });
+  await page.screenshot({
+    path: testInfo.outputPath('daemon-status-recovered.png'),
+    fullPage: false,
+  });
+});
+
+test('a recovered error drops the badge but a full-only error holds it @smoke', async ({
+  page,
+}, testInfo) => {
+  const scenario = createWebShellDaemonScenario({
+    capabilities: {
+      workspaces: [{ id: 'project', cwd: CWD, primary: true, trusted: true }],
+    },
+  });
+  await installMockDaemon(page, scenario, {
+    baseURL: String(testInfo.project.use.baseURL),
+  });
+
+  let retainFullOnlyError = false;
+  await page.route('**/daemon/status*', async (route) => {
+    const detail =
+      new URL(route.request().url()).searchParams.get('detail') ?? 'summary';
+    if (detail === 'full') {
+      const full = baseReport();
+      await route.fulfill({
+        json: {
+          ...full,
+          ...fullSections(),
+          detail: 'full',
+          generatedAt: '2026-12-01T09:10:00.000Z',
+          status: 'error',
+          issues: [
+            {
+              code: 'acp_channel_down',
+              severity: 'error',
+              message: 'ACP channel down',
+            },
+            ...(retainFullOnlyError
+              ? [
+                  {
+                    code: 'preflight_error',
+                    severity: 'error',
+                    section: 'preflight',
+                    message: 'preflight checks failed.',
+                  },
+                ]
+              : []),
+          ],
+        },
+      });
+      return;
+    }
+    const summary = baseReport();
+    await route.fulfill({
+      json: {
+        ...summary,
+        generatedAt: '2026-12-01T09:20:00.000Z',
+        status: 'warning',
+        issues: [permission(1)],
+      },
+    });
+  });
+
+  const panel = await openStatusPanel(page);
+  await expect(panel.getByText('ACP channel down')).toHaveCount(0, {
+    timeout: 20_000,
+  });
+  await expect(panel.getByRole('status')).toHaveText('Warning', {
+    timeout: 20_000,
+  });
+
+  retainFullOnlyError = true;
+  // The full report is only pulled on open and on manual refresh, so the
+  // retained full-only error arrives via Refresh rather than the summary poll.
+  await panel.getByRole('button', { name: 'Refresh' }).click();
+  await expect(panel.getByText('preflight checks failed.')).toBeVisible({
+    timeout: 20_000,
+  });
+  await expect(panel.getByRole('status')).toHaveText('Error', {
+    timeout: 20_000,
+  });
+  await page.screenshot({
+    path: testInfo.outputPath('daemon-status-retained-error.png'),
+    fullPage: false,
+  });
+});

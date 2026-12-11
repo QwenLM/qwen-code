@@ -30,6 +30,10 @@ let workspaceClient: {
 // which depend on `reload`'s identity, don't re-fire on every render.
 let reloadMock: ReturnType<typeof vi.fn>;
 let waitingSessions: Set<string>;
+// Live pane status the mocked ChatPane reports through onStatusChange. Lets a
+// test drive states the catalog summary cannot express (connection error, or a
+// streaming pane whose summary still says hasActivePrompt: false).
+let reportedPaneStatus: Map<string, string>;
 // Session ids whose pane provider is parked on the terminal session_archived
 // answer (409) — drives the mocked `useSession` per pane.
 let terminalArchived: Set<string>;
@@ -220,12 +224,23 @@ vi.mock('./ChatPane', () => ({
   ChatPane: (props: any) => {
     const sessionId = React.useContext(PaneSessionContext);
     const pending = !!sessionId && waitingSessions.has(sessionId);
-    const { onApprovalChange } = props;
+    const { onApprovalChange, onStatusChange } = props;
     React.useEffect(() => {
       if (!sessionId) return;
       onApprovalChange?.(sessionId, pending);
       return () => onApprovalChange?.(sessionId, false);
     }, [sessionId, pending, onApprovalChange]);
+    // Mirror the real pane when a test supplies a live status: report it and
+    // clear on unmount so SplitView's live-status precedence and prune paths
+    // are both exercised (leaving unconfigured panes to test summary fallback).
+    const liveStatus = sessionId
+      ? reportedPaneStatus.get(sessionId)
+      : undefined;
+    React.useEffect(() => {
+      if (!sessionId || liveStatus === undefined) return;
+      onStatusChange?.(sessionId, liveStatus);
+      return () => onStatusChange?.(sessionId, 'idle');
+    }, [sessionId, liveStatus, onStatusChange]);
     // Let a test force a render crash to exercise the per-pane ErrorBoundary.
     if (props.title === 'BOOM') throw new Error('pane exploded');
     return (
@@ -251,6 +266,7 @@ vi.mock('./ChatPane', () => ({
           props.onBeforeContextCompress ? 'true' : 'false'
         }
         data-hidden={props.hidden ? 'true' : 'false'}
+        data-open-goals={props.onOpenGoals ? 'true' : 'false'}
         data-report-catalog-turn-completion={
           props.reportCatalogTurnCompletion ? 'true' : 'false'
         }
@@ -274,6 +290,16 @@ vi.mock('./ChatPane', () => ({
             })}
           </span>
         )}
+        {props.onOpenGoals && (
+          <button data-testid="pane-open-goals" onClick={props.onOpenGoals}>
+            goals
+          </button>
+        )}
+        {props.onOpenInChat && (
+          <button data-testid="pane-open-in-chat" onClick={props.onOpenInChat}>
+            chat
+          </button>
+        )}
         {props.onToggleMaximize && (
           <button data-testid="pane-maximize" onClick={props.onToggleMaximize}>
             max
@@ -296,6 +322,7 @@ let container: HTMLDivElement | null = null;
 
 beforeEach(() => {
   waitingSessions = new Set();
+  reportedPaneStatus = new Map();
   confirmApproval.mockClear();
   scrollPaneIntoView.mockClear();
   Element.prototype.scrollIntoView = scrollPaneIntoView;
@@ -402,8 +429,8 @@ function sessionDetails(): string[] {
   ).map((el) => el.getAttribute('data-session-details') ?? '(none)');
 }
 function pickerOptions(): string[] {
-  return Array.from(container!.querySelectorAll('[role="option"] button')).map(
-    (el) => (el.textContent ?? '').trim(),
+  return Array.from(container!.querySelectorAll('[role="option"]')).map((el) =>
+    (el.textContent ?? '').trim(),
   );
 }
 function openPicker(): void {
@@ -462,8 +489,8 @@ describe('SplitView', () => {
     );
     openPicker();
     const third = Array.from(
-      container!.querySelectorAll<HTMLButtonElement>('[role="option"] button'),
-    ).find((button) => button.textContent === 'Three')!;
+      container!.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((option) => option.textContent === 'Three')!;
     act(() => third.click());
     expect(titles()).toEqual(['One', 'Two', 'Three']);
     expect(panes()[2].hasAttribute('data-pane-active')).toBe(true);
@@ -827,7 +854,7 @@ describe('SplitView', () => {
     render({ sessionIds: ['s1'], onPanesChange });
 
     openPicker();
-    const options = container!.querySelectorAll('[role="option"] button');
+    const options = container!.querySelectorAll('[role="option"]');
     act(() =>
       options[0].dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
@@ -863,7 +890,7 @@ describe('SplitView', () => {
       addButton.dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
     // Picker lists sessions not already shown (s1, s2, s4).
-    const options = container!.querySelectorAll('[role="option"] button');
+    const options = container!.querySelectorAll('[role="option"]');
     expect(options).toHaveLength(3);
     act(() =>
       options[0].dispatchEvent(new MouseEvent('click', { bubbles: true })),
@@ -929,7 +956,7 @@ describe('SplitView', () => {
   it('removes a pane via its close button', () => {
     render();
     openPicker();
-    const options = container!.querySelectorAll('[role="option"] button');
+    const options = container!.querySelectorAll('[role="option"]');
     act(() =>
       options[0].dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
@@ -1022,7 +1049,7 @@ describe('SplitView', () => {
     expect(maximizeButtons()).toHaveLength(0);
     // Adding a second pane makes the toggle available on both.
     openPicker();
-    const options = container!.querySelectorAll('[role="option"] button');
+    const options = container!.querySelectorAll('[role="option"]');
     act(() =>
       options[0].dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
@@ -1190,7 +1217,7 @@ describe('SplitView', () => {
     // split only reports removals up via onPanesChange).
     render();
     openPicker();
-    const options = container!.querySelectorAll('[role="option"] button');
+    const options = container!.querySelectorAll('[role="option"]');
     act(() =>
       options[0].dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
@@ -1264,7 +1291,7 @@ describe('SplitView', () => {
     // Uncontrolled so the picker mounts the new pane locally.
     render();
     openPicker();
-    let options = container!.querySelectorAll('[role="option"] button');
+    let options = container!.querySelectorAll('[role="option"]');
     act(() =>
       options[0].dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
@@ -1278,7 +1305,7 @@ describe('SplitView', () => {
     // Adding another session drops the maximize so the new pane isn't hidden
     // behind a still-maximized one.
     openPicker();
-    options = container!.querySelectorAll('[role="option"] button');
+    options = container!.querySelectorAll('[role="option"]');
     act(() =>
       options[0].dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
@@ -1404,7 +1431,7 @@ describe('SplitView', () => {
     act(() =>
       addButton.dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
-    const options = container!.querySelectorAll('[role="option"] button');
+    const options = container!.querySelectorAll('[role="option"]');
     act(() =>
       options[0].dispatchEvent(new MouseEvent('click', { bubbles: true })),
     );
@@ -1475,7 +1502,7 @@ describe('SplitView', () => {
     openPicker();
     await flushAsync(); // opening the picker re-fires reload()/reloadOther()
     const betaButton = Array.from(
-      container!.querySelectorAll('[role="option"] button'),
+      container!.querySelectorAll('[role="option"]'),
     ).find((el) =>
       (el.textContent ?? '').includes('Beta'),
     ) as HTMLButtonElement;
@@ -1630,15 +1657,42 @@ describe('SplitView', () => {
     ).toHaveLength(2);
   });
 
+  it('forwards onOpenGoals to every ChatPane, and only when wired', () => {
+    // ChatPane.test pins the pane-to-strip hop; this pins the SplitView hop
+    // so deleting `onOpenGoals={onOpenGoals}` in SplitView reds a case.
+    const onOpenGoals = vi.fn();
+    render({ sessionIds: ['s1', 's2'], onOpenGoals });
+    const wired = panes();
+    expect(wired).toHaveLength(2);
+    for (const pane of wired) {
+      expect(pane.getAttribute('data-open-goals')).toBe('true');
+    }
+    const buttons = container!.querySelectorAll<HTMLButtonElement>(
+      '[data-testid="pane-open-goals"]',
+    );
+    expect(buttons).toHaveLength(2);
+    act(() => {
+      buttons[0].click();
+      buttons[1].click();
+    });
+    expect(onOpenGoals).toHaveBeenCalledTimes(2);
+
+    rerender({ sessionIds: ['s1', 's2'] });
+    for (const pane of panes()) {
+      expect(pane.getAttribute('data-open-goals')).toBe('false');
+    }
+    expect(
+      container!.querySelector('[data-testid="pane-open-goals"]'),
+    ).toBeNull();
+  });
+
   describe('prunes panes whose session left the active catalog', () => {
     it('prunes the archived pane and keeps the rest (uncontrolled)', async () => {
       render(); // seeds the current session (s3)
       await flushAsync();
       openPicker();
       const option = Array.from(
-        container!.querySelectorAll<HTMLButtonElement>(
-          '[role="option"] button',
-        ),
+        container!.querySelectorAll<HTMLButtonElement>('[role="option"]'),
       ).find((button) => button.textContent === 'One')!;
       act(() => option.click());
       expect(titles()).toEqual(['Three', 'One']);
@@ -1667,9 +1721,7 @@ describe('SplitView', () => {
       await flushAsync();
       openPicker();
       const option = Array.from(
-        container!.querySelectorAll<HTMLButtonElement>(
-          '[role="option"] button',
-        ),
+        container!.querySelectorAll<HTMLButtonElement>('[role="option"]'),
       ).find((button) => button.textContent === 'One')!;
       act(() => option.click());
       // Close the seed (current) pane: one pane remains, so no exit yet.
@@ -2059,9 +2111,7 @@ describe('SplitView', () => {
       await flushAsync();
       openPicker();
       const option = Array.from(
-        container!.querySelectorAll<HTMLButtonElement>(
-          '[role="option"] button',
-        ),
+        container!.querySelectorAll<HTMLButtonElement>('[role="option"]'),
       ).find((button) => button.textContent === 'One')!;
       act(() => option.click());
       expect(titles()).toEqual(['Three', 'One']);

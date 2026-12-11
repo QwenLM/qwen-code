@@ -39,8 +39,10 @@ import {
   getSettingsSchema,
 } from './settingsSchema.js';
 import { applyVerifyPrCoordinateEnv } from './verify-pr-coordinates.js';
-import { resolveEnvVarsInObject } from '@qwen-code/qwen-code-core/envVarResolver';
+import { resolveEnvVarsInObjectWithHooks } from '@qwen-code/qwen-code-core/envVarResolver';
 import {
+  deleteNestedPropertySafe,
+  getNestedProperty,
   setNestedPropertySafe,
   WORKSPACE_NON_OVERRIDING_SETTINGS,
   WORKSPACE_RESTRICTED_ROOT_SETTINGS,
@@ -258,6 +260,8 @@ export interface SettingsFile {
   rawJson?: string;
 }
 
+const REMOVED_MODEL_SETTINGS = ['loopProtection', 'skipLoopDetection'];
+
 function getSettingsFileKeyWarnings(
   settings: Record<string, unknown>,
   settingsFilePath: string,
@@ -294,8 +298,19 @@ function getSettingsFileKeyWarnings(
 
     ignoredLegacyKeys.add(oldKey);
     warnings.push(
-      `Warning: Legacy setting '${oldKey}' will be ignored in ${settingsFilePath}. Please use '${newPath}' instead.`,
+      REMOVED_MODEL_SETTINGS.some((key) => newPath === `model.${key}`)
+        ? `Warning: Legacy setting '${oldKey}' was removed (loop detection no longer exists) and will be ignored in ${settingsFilePath}.`
+        : `Warning: Legacy setting '${oldKey}' will be ignored in ${settingsFilePath}. Please use '${newPath}' instead.`,
     );
+  }
+
+  const model = settings['model'];
+  for (const key of REMOVED_MODEL_SETTINGS) {
+    if (isPlainObject(model) && model[key] !== undefined) {
+      warnings.push(
+        `Warning: Setting 'model.${key}' was removed (loop detection no longer exists) and will be ignored in ${settingsFilePath}.`,
+      );
+    }
   }
 
   // Unknown top-level keys — log silently to debug output.
@@ -649,6 +664,28 @@ function stripWorkspaceLoosenings(
   );
 }
 
+type ToolSettings = NonNullable<Settings['tools']>;
+
+export function resolveToolMode(tools: ToolSettings | undefined) {
+  if (tools?.mode !== undefined) return tools.mode;
+  if (typeof tools?.codeModeOnly !== 'boolean') return undefined;
+  return tools.codeModeOnly ? 'code_mode' : 'direct';
+}
+
+function normalizeLegacyToolMode(settings: Settings): Settings {
+  const tools: ToolSettings | undefined = settings.tools;
+  if (
+    tools &&
+    typeof tools === 'object' &&
+    Object.hasOwn(tools, 'codeModeOnly')
+  ) {
+    const mode = resolveToolMode(tools);
+    if (mode !== undefined) tools.mode = mode;
+    delete tools.codeModeOnly;
+  }
+  return settings;
+}
+
 function mergeSettings(
   system: Settings,
   systemDefaults: Settings,
@@ -843,7 +880,7 @@ export class LoadedSettings {
 
   setValue(
     scope: SettingScope,
-    key: string,
+    key: string | readonly string[],
     value: unknown,
     assertCanCommit?: () => void,
     opts: { throwOnWriteFailure?: boolean } = {},
@@ -865,12 +902,31 @@ export class LoadedSettings {
         },
       );
     }
-    setNestedPropertySafe(settingsFile.settings, key, value);
-    setNestedPropertySafe(settingsFile.originalSettings, key, value);
+    if (value === undefined) {
+      deleteNestedPropertySafe(settingsFile.settings, key, {
+        pruneEmptyParents: true,
+      });
+      deleteNestedPropertySafe(settingsFile.originalSettings, key, {
+        pruneEmptyParents: true,
+      });
+    } else {
+      setNestedPropertySafe(settingsFile.settings, key, value);
+      setNestedPropertySafe(settingsFile.originalSettings, key, value);
+    }
     this._merged = this.computeMergedSettings();
     if (!opts.throwOnWriteFailure) {
       saveSettings(settingsFile, createSettingsUpdate(key, value), replacePath);
     }
+  }
+
+  setTopLevelValues(scope: SettingScope, values: Partial<Settings>): void {
+    const settingsFile = this.forScope(scope);
+    saveSettings(settingsFile, values, [], { throwOnWriteFailure: true });
+    for (const [key, value] of Object.entries(values)) {
+      setNestedPropertySafe(settingsFile.settings, key, value);
+      setNestedPropertySafe(settingsFile.originalSettings, key, value);
+    }
+    this._merged = this.computeMergedSettings();
   }
 
   setValues(
@@ -882,24 +938,55 @@ export class LoadedSettings {
     onScopeCommitted?: (scope: SettingScope) => void,
     assertCanCommit?: () => void,
   ): void {
-    const scopes = new Set<SettingScope>();
+    const dirtyScopes = new Set<SettingScope>();
+    const prunedWrites = new Set<string>();
     for (const write of writes) {
       const value =
         write.key === 'model.name' && typeof write.value === 'string'
           ? stripRuntimeSnapshotPrefix(write.value)
           : write.value;
       const settingsFile = this.forScope(write.scope);
-      setNestedPropertySafe(settingsFile.settings, write.key, value);
-      setNestedPropertySafe(settingsFile.originalSettings, write.key, value);
-      scopes.add(write.scope);
+      if (value === undefined) {
+        deleteNestedPropertySafe(settingsFile.settings, write.key, {
+          pruneEmptyParents: true,
+        });
+        if (
+          getNestedProperty(
+            settingsFile.originalSettings as Record<string, unknown>,
+            write.key,
+          ) !== undefined
+        ) {
+          // The batched disk update needs the explicit undefined to remove the key.
+          setNestedPropertySafe(
+            settingsFile.originalSettings,
+            write.key,
+            undefined,
+          );
+          prunedWrites.add(`${write.scope}\0${write.key}`);
+          dirtyScopes.add(write.scope);
+        }
+      } else {
+        setNestedPropertySafe(settingsFile.settings, write.key, value);
+        setNestedPropertySafe(settingsFile.originalSettings, write.key, value);
+        dirtyScopes.add(write.scope);
+      }
     }
     this._merged = this.computeMergedSettings();
-    const scopeList = Array.from(scopes);
+    const scopeList = Array.from(dirtyScopes);
+    if (scopeList.length === 0) {
+      assertCanCommit?.();
+      return;
+    }
     for (let i = 0; i < scopeList.length; i++) {
       const scope = scopeList[i]!;
       try {
         assertCanCommit?.();
-        saveSettings(this.forScope(scope), undefined, undefined, {
+        const replacePath = writes.some(
+          (write) => write.scope === scope && write.key === 'model.preferences',
+        )
+          ? ['model', 'preferences']
+          : undefined;
+        saveSettings(this.forScope(scope), undefined, replacePath, {
           throwOnWriteFailure: true,
         });
       } catch (err) {
@@ -907,6 +994,18 @@ export class LoadedSettings {
           this.reloadScopeFromDisk(uncommittedScope);
         }
         throw err;
+      }
+      const committedFile = this.forScope(scope);
+      for (const write of writes) {
+        if (
+          write.scope === scope &&
+          write.value === undefined &&
+          prunedWrites.has(`${scope}\0${write.key}`)
+        ) {
+          deleteNestedPropertySafe(committedFile.originalSettings, write.key, {
+            pruneEmptyParents: true,
+          });
+        }
       }
       onScopeCommitted?.(scope);
     }
@@ -941,8 +1040,9 @@ export class LoadedSettings {
         if (scope !== SettingScope.Workspace) {
           parseExecutionSandboxSettings(parsed.tools?.executionSandbox);
         }
-        const resolved = resolveEnvVarsInObject(
-          parsed as Settings,
+        const normalized = normalizeLegacyToolMode(parsed as Settings);
+        const resolved = resolveEnvVarsInObjectWithHooks(
+          normalized,
           getHomeEnvFallbackVars((message) => debugLogger.warn(message)),
         );
         file.settings = resolved;
@@ -1232,8 +1332,15 @@ function readSettingsLayers(
     // This is okay. The path might not exist yet, and that's a valid state.
   }
 
-  // We expect homedir to always exist and be resolvable.
-  const realHomeDir = resolveHomeDirectory();
+  // The home directory may not exist (e.g. a container user created without
+  // `-m`); like the workspace path above, that's a valid state. Fall back to
+  // the unresolved path so the home-vs-workspace comparison still works.
+  let realHomeDir = path.resolve(homedir());
+  try {
+    realHomeDir = resolveHomeDirectory();
+  } catch (_e) {
+    // This is okay. The path might not exist yet, and that's a valid state.
+  }
 
   const workspaceSettingsPath = new Storage(
     workspaceDir,
@@ -1503,7 +1610,7 @@ function readSettingsLayers(
 
         // Attach corruption state propagated from the parent via env vars.
         const result: ReturnType<typeof loadAndMigrate> = {
-          settings: settingsObject as Settings,
+          settings: normalizeLegacyToolMode(settingsObject as Settings),
           rawJson: content,
           migrationWarnings: migrationWarnings ?? [],
         };
@@ -1561,22 +1668,22 @@ function readSettingsLayers(
     ? spawnedEnvironmentView(snapshotOf.environment)
     : getHomeEnvFallbackVars((message) => debugLogger.warn(message));
   const resolveOptions = { processEnvFallback: !snapshot };
-  systemSettings = resolveEnvVarsInObject(
+  systemSettings = resolveEnvVarsInObjectWithHooks(
     systemResult.settings,
     homeEnvFallback,
     resolveOptions,
   );
-  systemDefaultSettings = resolveEnvVarsInObject(
+  systemDefaultSettings = resolveEnvVarsInObjectWithHooks(
     systemDefaultsResult.settings,
     homeEnvFallback,
     resolveOptions,
   );
-  userSettings = resolveEnvVarsInObject(
+  userSettings = resolveEnvVarsInObjectWithHooks(
     userResult.settings,
     homeEnvFallback,
     resolveOptions,
   );
-  workspaceSettings = resolveEnvVarsInObject(
+  workspaceSettings = resolveEnvVarsInObjectWithHooks(
     workspaceResult.settings,
     homeEnvFallback,
     resolveOptions,
@@ -1684,7 +1791,7 @@ function readSettingsLayers(
 }
 
 function createSettingsUpdate(
-  key: string,
+  key: string | readonly string[],
   value: unknown,
 ): Record<string, unknown> {
   const root: Record<string, unknown> = {};
@@ -1708,6 +1815,21 @@ export function saveSettings(
       fs.mkdirSync(dirPath, { recursive: true });
     }
 
+    // Retire the on-disk alias when writing or clearing the canonical key.
+    const tools = updates['tools'];
+    if (
+      typeof tools === 'object' &&
+      tools !== null &&
+      Object.hasOwn(tools, 'mode')
+    ) {
+      updates = {
+        ...updates,
+        tools: {
+          ...tools,
+          codeModeOnly: undefined,
+        },
+      };
+    }
     // Use the format-preserving update function
     const written = updateSettingsFilePreservingFormat(
       settingsFile.path,

@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.runtimebroker.transport;
 
+import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedExtensionRecords;
 import com.alibaba.qwen.code.runtimebroker.BrokerValues;
 import com.alibaba.qwen.code.runtimebroker.ManagedExtensionExecutionProfile;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBrokerException;
@@ -8,6 +9,7 @@ import com.alibaba.qwen.code.runtimebroker.RuntimeSession;
 import com.alibaba.qwen.code.runtimebroker.protocol.ManagedContextProtocol;
 
 import java.util.Arrays;
+import java.util.Base64;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Map;
@@ -221,13 +223,13 @@ public final class ManagedExtensionProtocol {
             }
         } else if (!result.keySet().equals(Set.of("operationId", "preparationId", "offset", "totalBytes", "base64"))
                 || !request.get("preparationId").equals(result.get("preparationId"))
-                || !java.util.Objects.equals(BrokerValues.exactLong(request.get("offset")), BrokerValues.exactLong(result.get("offset")))
+                || !Objects.equals(BrokerValues.exactLong(request.get("offset")), BrokerValues.exactLong(result.get("offset")))
                 || !counter(result.get("totalBytes"), 1) || BrokerValues.exactLong(result.get("totalBytes")) > 100L * 1024 * 1024
                 || !(result.get("base64") instanceof String encoded) || encoded.length() > 349528) {
             throw invalidResponse();
         } else {
             try {
-                int length = java.util.Base64.getDecoder().decode(encoded).length;
+                int length = Base64.getDecoder().decode(encoded).length;
                 if (length > 256 * 1024 || length < 1
                         || BrokerValues.exactLong(result.get("offset")) + length > BrokerValues.exactLong(result.get("totalBytes"))) {
                     throw invalidResponse();
@@ -249,7 +251,7 @@ public final class ManagedExtensionProtocol {
     private static boolean skillPath(Object value) {
         return value instanceof String path && path.length() <= 4096 && path.indexOf('\0') < 0
                 && (path.startsWith(".qwen/skills/") || path.startsWith(".agents/skills/"))
-                && !path.contains("\\") && java.util.Arrays.stream(path.split("/", -1))
+                && !path.contains("\\") && Arrays.stream(path.split("/", -1))
                         .noneMatch(segment -> segment.isEmpty() || segment.equals(".") || segment.equals(".."));
     }
 
@@ -263,7 +265,7 @@ public final class ManagedExtensionProtocol {
                 || !change.keySet().equals(Set.of("action", "serverId", "expectedRevision", "servers"))
                 || !Set.of("add", "edit", "remove", "enable", "disable", "reload", "restart").contains(String.valueOf(change.get("action")))
                 || !identity(change.get("serverId")) || !counter(change.get("expectedRevision"), 0)
-                || !(change.get("servers") instanceof List<?> servers) || servers.size() > 32) {
+                || !(change.get("servers") instanceof List<?> servers)) {
             throw invalid();
         }
         mcpPins(servers, true);
@@ -273,8 +275,12 @@ public final class ManagedExtensionProtocol {
     }
 
     private static void mcpPins(List<?> servers, boolean selection) {
+        if (selection && servers.size() > ManagedExtensionRecords.MAX_MCP_SELECTION_ENTRIES) {
+            throw invalid();
+        }
         Set<String> ids = new HashSet<>();
         int enabled = 0;
+        int selected = 0;
         for (Object item : servers) {
             if (!(item instanceof Map<?, ?> pin)
                     || !pin.keySet().equals(selection ? Set.of("serverId", "serverRevision", "definitionDigest", "state")
@@ -282,6 +288,11 @@ public final class ManagedExtensionProtocol {
                     || !identity(pin.get("serverId")) || !ids.add((String) pin.get("serverId"))
                     || !counter(pin.get("serverRevision"), 1) || !digest(pin.get("definitionDigest"))
                     || selection && !Set.of("enabled", "disabled", "removed").contains(String.valueOf(pin.get("state")))) {
+                throw invalid();
+            }
+            // The selection capacity counts live entries only: retained removed
+            // entries stay in the snapshot without consuming it.
+            if (selection && !"removed".equals(pin.get("state")) && ++selected > 32) {
                 throw invalid();
             }
             if ("enabled".equals(pin.get("state")) && ++enabled > 16) {

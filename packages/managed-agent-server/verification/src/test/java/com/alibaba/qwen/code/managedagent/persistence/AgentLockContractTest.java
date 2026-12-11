@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.HarnessEvent;
+import com.alibaba.qwen.code.managedagent.model.StoreModels.ProjectedEvent;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
@@ -15,6 +17,7 @@ import javax.sql.DataSource;
 
 import java.time.Duration;
 import java.util.List;
+import java.util.Map;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -58,9 +61,14 @@ class AgentLockContractTest extends RecoverySettlementStoreTest {
         trace.assertSessionBeforeTurn(TENANT, sessionId);
         trace.assertOneTransaction(TENANT, sessionId);
         var locks = trace.successful(TENANT, sessionId).stream()
-                .filter(event -> event.sql().contains("for update") && !event.sql().contains("is_csi_guard = true"))
+                .filter(event -> event.sql().contains("for update"))
                 .map(event -> event.root() ? "root" : event.turn() ? "turn" : "stream").toList();
-        assertThat(locks.subList(0, 3)).containsExactly("root", "stream", "turn");
+        boolean locksStream = List.of("continuation", "retract", "events").contains(route);
+        assertThat(locks.subList(0, locksStream ? 3 : 2))
+                .containsExactlyElementsOf(locksStream ? List.of("root", "stream", "turn") : List.of("root", "turn"));
+        if (!locksStream) {
+            assertThat(locks).doesNotContain("stream");
+        }
         assertThat(trace.events()).anyMatch(event -> event.phase() == StoreLockTrace.Phase.COMMIT);
     }
 
@@ -91,15 +99,27 @@ class AgentLockContractTest extends RecoverySettlementStoreTest {
         }
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {true, false})
+    void adoptionTakesTheSessionBeforeTheTurnInOneTransaction(boolean leaseLapsed) {
+        jdbc.update("UPDATE ma_session SET harness_boot_id = 'boot' WHERE tenant_id = ? AND session_id = ?",
+                TENANT, sessionId);
+        jdbc.update("UPDATE ma_turn SET status = 'ACCEPTED', harness_event_epoch = NULL"
+                + (leaseLapsed ? ", dispatch_owner = NULL, dispatch_lease_until = NULL" : "")
+                + " WHERE tenant_id = ? AND session_id = ? AND turn_id = ?", TENANT, sessionId, turnId);
+        String promptId = turn().promptId();
+        trace.clear();
+
+        assertThat(proxy.adoptIngestAdmission(TENANT, sessionId, turnId, promptId, "boot", "epoch-adopted", 1,
+                Duration.ofMinutes(1))).isEqualTo(leaseLapsed);
+        trace.assertSessionBeforeTurn(TENANT, sessionId);
+        trace.assertOneTransaction(TENANT, sessionId);
+    }
+
     @Test
-    void emptyBatchNeverReachesThePairAndCsiRefusesBeforeIt() {
+    void emptyBatchNeverReachesThePair() {
         proxy.recordHarnessEvents(TENANT, sessionId, "missing", OWNER, "epoch-original", List.of());
         assertThat(trace.successful(TENANT, sessionId)).noneMatch(event -> event.turn() || event.root());
-        jdbc.update("UPDATE ma_session SET tool_profile = 'csi-files-retirement/1' WHERE tenant_id = ? AND session_id = ?", TENANT, sessionId);
-        trace.clear();
-        assertThatThrownBy(() -> proxy.recordHarnessEvents(TENANT, sessionId, turnId, OWNER, "epoch-original", List.of()))
-                .isInstanceOf(RuntimeException.class);
-        assertThat(trace.successful(TENANT, sessionId)).noneMatch(StoreLockTrace.Event::turn);
     }
 
     @ParameterizedTest
@@ -149,10 +169,6 @@ class AgentLockContractTest extends RecoverySettlementStoreTest {
         assertThatThrownBy(() -> proxy.bindHarness(TENANT, sessionId, "missing", OWNER, "boot"))
                 .isInstanceOf(IllegalStateException.class).hasMessage("Session stream is unavailable.");
         assertThat(trace.successful(TENANT, sessionId)).noneMatch(StoreLockTrace.Event::turn);
-        jdbc.update("UPDATE ma_session SET tool_profile = 'csi-files-retirement/1' WHERE tenant_id = ? AND session_id = ?", TENANT, sessionId);
-        assertThatThrownBy(() -> proxy.bindHarness(TENANT, sessionId, "missing", OWNER, "boot"))
-                .isInstanceOfSatisfying(com.alibaba.qwen.code.managedagent.exception.ManagedAgentException.class,
-                        error -> assertThat(error.getCode()).isEqualTo("csi_managed_mutation_unavailable"));
     }
 
     @Test
@@ -166,5 +182,39 @@ class AgentLockContractTest extends RecoverySettlementStoreTest {
         trace.assertOneTransaction(TENANT, sessionId);
         assertThat(trace.events()).anyMatch(event -> event.phase() == StoreLockTrace.Phase.ROLLBACK);
         assertThat(store.findSession(TENANT, sessionId).orElseThrow().harnessBootId()).isNull();
+    }
+
+    @Test
+    void recordHarnessEventsSkipsStandaloneClockReadWhilePreservingLeaseRefusalOrder() {
+        long nextSource = (turn().harnessLastEventId() == null ? 0L : turn().harnessLastEventId()) + 1L;
+        var delta = new HarnessEvent(nextSource, "src-" + nextSource,
+                new ProjectedEvent("item.output_text.delta", Map.of("text", "hi"), false, null, null, null));
+        trace.clear();
+        proxy.recordHarnessEvents(TENANT, sessionId, turnId, OWNER, "epoch-original", List.of(delta));
+        var executed = trace.events().stream()
+                .filter(event -> event.phase() == StoreLockTrace.Phase.SUCCEEDED)
+                .map(StoreLockTrace.Event::sql).toList();
+        assertThat(executed).anyMatch(sql -> sql.startsWith("update ma_turn "));
+        assertThat(executed).noneMatch(sql -> sql.startsWith("select unix_timestamp"));
+
+        // Live lease with wrong epoch reports epoch change.
+        assertThatThrownBy(() -> proxy.recordHarnessEvents(TENANT, sessionId, turnId, OWNER, "epoch-wrong", List.of(delta)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Hosted Harness event epoch changed");
+
+        // Expired lease takes precedence over wrong epoch and over duplicate-only batches.
+        jdbc.update("UPDATE ma_turn SET dispatch_lease_until = 1 WHERE tenant_id = ? AND session_id = ? AND turn_id = ?",
+                TENANT, sessionId, turnId);
+        assertThatThrownBy(() -> proxy.recordHarnessEvents(TENANT, sessionId, turnId, OWNER, "epoch-wrong", List.of(delta)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Turn dispatch lease was lost");
+        assertThatThrownBy(() -> proxy.recordHarnessEvents(TENANT, sessionId, turnId, OWNER, "epoch-original", List.of(delta)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Turn dispatch lease was lost");
+        var nextDelta = new HarnessEvent(nextSource + 1L, "src-" + (nextSource + 1L),
+                new ProjectedEvent("item.output_text.delta", Map.of("text", "next"), false, null, null, null));
+        assertThatThrownBy(() -> proxy.recordHarnessEvents(TENANT, sessionId, turnId, OWNER, "epoch-original", List.of(nextDelta)))
+                .isInstanceOf(IllegalStateException.class)
+                .hasMessage("Turn dispatch lease was lost");
     }
 }

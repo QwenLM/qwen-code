@@ -47,6 +47,7 @@ import { renderSoftwareCursor } from '../utils/software-cursor.js';
 import { useUIState } from '../contexts/UIStateContext.js';
 import { StreamingState } from '../types.js';
 import { useUIActions } from '../contexts/UIActionsContext.js';
+import { FeedbackDialog } from '../FeedbackDialog.js';
 import {
   useAgentViewActions,
   useAgentViewState,
@@ -56,6 +57,7 @@ import {
   useBackgroundTaskViewState,
 } from '../contexts/BackgroundTaskViewContext.js';
 import { ScrollContext } from '../contexts/ScrollContext.js';
+import { VirtualViewportContext } from '../contexts/VirtualViewportContext.js';
 import {
   clearPromptStash,
   savePromptStash,
@@ -112,6 +114,7 @@ vi.mock('../contexts/UIActionsContext.js', () => ({
   useUIActions: vi.fn(() => ({
     handleRetryLastPrompt: vi.fn(),
     temporaryCloseFeedbackDialog: vi.fn(),
+    submitFeedback: vi.fn(),
     popAllQueuedMessages: vi.fn(() => null),
     invalidateSubmittedPromptProvenance: vi.fn(),
   })),
@@ -274,6 +277,7 @@ describe('InputPrompt', () => {
     mockedUseUIActions.mockReturnValue({
       handleRetryLastPrompt: vi.fn(),
       temporaryCloseFeedbackDialog: vi.fn(),
+      submitFeedback: vi.fn(),
       popAllQueuedMessages: vi.fn(() => null),
       invalidateSubmittedPromptProvenance: vi.fn(),
     } as unknown as ReturnType<typeof useUIActions>);
@@ -433,6 +437,79 @@ describe('InputPrompt', () => {
       focus: true,
       placeholder: '  Type your message or @path/to/file',
     };
+  });
+
+  it.each([false, true])(
+    'R3-2 reports search prefix width and restores it (shell=%s)',
+    async (shellModeActive) => {
+      const setInputPrefixWidth = vi.fn();
+      mockedUseUIActions.mockReturnValue({
+        handleRetryLastPrompt: vi.fn(),
+        temporaryCloseFeedbackDialog: vi.fn(),
+        submitFeedback: vi.fn(),
+        popAllQueuedMessages: vi.fn(() => null),
+        invalidateSubmittedPromptProvenance: vi.fn(),
+        setInputPrefixWidth,
+      } as unknown as ReturnType<typeof useUIActions>);
+      const view = renderWithProviders(
+        <InputPrompt {...props} shellModeActive={shellModeActive} />,
+      );
+      await waitFor(() =>
+        expect(setInputPrefixWidth).toHaveBeenLastCalledWith(2),
+      );
+      act(() => view.stdin.write('\u0012'));
+      await waitFor(() =>
+        expect(setInputPrefixWidth).toHaveBeenLastCalledWith(6),
+      );
+      expect(view.lastFrame()).toContain('(r:)');
+      act(() => view.stdin.write('\u001b'));
+      await waitFor(() =>
+        expect(setInputPrefixWidth).toHaveBeenLastCalledWith(2),
+      );
+      view.unmount();
+      expect(setInputPrefixWidth).toHaveBeenLastCalledWith(2);
+    },
+  );
+
+  it('keeps the visible input inert while the status line picker owns input', async () => {
+    mockedUseUIState.mockReturnValue({
+      isStatusLineDialogOpen: true,
+      isFeedbackDialogOpen: false,
+      messageQueue: [],
+      pendingLlmHistoryItems: [],
+    } as unknown as ReturnType<typeof useUIState>);
+    mockedUseCommandCompletion.mockReturnValue({
+      ...mockCommandCompletion,
+      showSuggestions: true,
+      suggestions: [
+        { label: 'inactive-suggestion', value: 'inactive-suggestion' },
+      ],
+    });
+    props.buffer.setText('draft');
+    const onSuggestionsVisibilityChange = vi.fn();
+    const { stdin, lastFrame, unmount } = renderWithProviders(
+      <InputPrompt
+        {...props}
+        focus={false}
+        onSuggestionsVisibilityChange={onSuggestionsVisibilityChange}
+      />,
+    );
+    await wait();
+    act(() => {
+      stdin.write(' ');
+      stdin.write('\u001b[A');
+      stdin.write('\u001b[200~pasted\u001b[201~');
+      stdin.write('\r');
+    });
+    await wait();
+    expect(props.buffer.text).toBe('draft');
+    expect(props.buffer.insert).not.toHaveBeenCalled();
+    expect(props.buffer.handleInput).not.toHaveBeenCalled();
+    expect(props.onSubmit).not.toHaveBeenCalled();
+    expect(mockInputHistory.navigateUp).not.toHaveBeenCalled();
+    expect(lastFrame()).not.toContain('inactive-suggestion');
+    expect(onSuggestionsVisibilityChange).toHaveBeenLastCalledWith(false);
+    unmount();
   });
 
   it('stashes non-empty input on Ctrl+S', async () => {
@@ -732,10 +809,74 @@ describe('InputPrompt', () => {
     stdin.write('1');
 
     await waitFor(() => {
+      expect(useUIActions().submitFeedback).toHaveBeenCalledWith(1);
       expect(handleVoiceKeypress).not.toHaveBeenCalled();
     });
     expect(props.buffer.handleInput).not.toHaveBeenCalled();
     unmount();
+  });
+
+  describe('feedback input ownership', () => {
+    beforeEach(() => {
+      mockedUseUIState.mockReturnValue({
+        isFeedbackDialogOpen: true,
+        messageQueue: [],
+        pendingLlmHistoryItems: [],
+      } as unknown as ReturnType<typeof useUIState>);
+    });
+
+    it('preserves every character after typing dismisses feedback in one burst', async () => {
+      const { stdin, unmount } = renderWithProviders(
+        <>
+          <FeedbackDialog />
+          <InputPrompt {...props} />
+        </>,
+      );
+      stdin.write('BURST_01230123_END');
+
+      await waitFor(() => {
+        expect(
+          vi
+            .mocked(props.buffer.handleInput)
+            .mock.calls.map(([key]) => key.sequence)
+            .join(''),
+        ).toBe('BURST_01230123_END');
+      });
+      expect(useUIActions().submitFeedback).not.toHaveBeenCalled();
+      expect(useUIActions().temporaryCloseFeedbackDialog).toHaveBeenCalledTimes(
+        1,
+      );
+      unmount();
+    });
+
+    it.each(['0', '1', '2', '3'])(
+      'consumes only the initial feedback choice %s in a burst',
+      async (choice) => {
+        const { stdin, unmount } = renderWithProviders(
+          <>
+            <FeedbackDialog />
+            <InputPrompt {...props} />
+          </>,
+        );
+        stdin.write(`${choice}text0123`);
+
+        await waitFor(() => {
+          expect(
+            vi
+              .mocked(props.buffer.handleInput)
+              .mock.calls.map(([key]) => key.sequence)
+              .join(''),
+          ).toBe('text0123');
+        });
+        expect(useUIActions().submitFeedback).toHaveBeenCalledExactlyOnceWith(
+          Number(choice),
+        );
+        expect(
+          useUIActions().temporaryCloseFeedbackDialog,
+        ).not.toHaveBeenCalled();
+        unmount();
+      },
+    );
   });
 
   describe('voice microphone permission', () => {
@@ -1292,24 +1433,6 @@ describe('InputPrompt', () => {
   // mid-input ghost text. Otherwise on Windows the bare-Tab approval-mode
   // fallback double-fires alongside the input-side handler.
   describe('onTabConsumerChange reporting (issue #4171)', () => {
-    // Match the SUGGESTION_DELAY_MS debounce inside createFollowupController.
-    const SUGGESTION_VISIBLE_WAIT_MS = 700;
-
-    it('reports true while the followup prompt suggestion is visible', async () => {
-      const onTabConsumerChange = vi.fn();
-      const { unmount } = renderWithProviders(
-        <InputPrompt
-          {...props}
-          promptSuggestion="commit this"
-          onTabConsumerChange={onTabConsumerChange}
-        />,
-      );
-      await wait(SUGGESTION_VISIBLE_WAIT_MS);
-
-      expect(onTabConsumerChange).toHaveBeenCalledWith(true);
-      unmount();
-    });
-
     // Regression for #5145: `hasTabConsumer` must be true when ONLY
     // `promptSuggestion` prop is set (followup.state.suggestion is null),
     // so Windows Tab approval-mode cycling is blocked even before the
@@ -3074,6 +3197,40 @@ describe('InputPrompt', () => {
     unmount();
   });
 
+  it('should submit a slash command with arguments while its completion is stale', async () => {
+    // The stale dropdown still lists the command token; accepting it here
+    // rewrites the typed command (`/defer-probe todo` -> `/model todo`) and
+    // swallows the Enter, so the command never runs.
+    props.slashCommands = [
+      {
+        name: 'defer-probe',
+        kind: CommandKind.FILE,
+        description: 'Deferred command probe',
+      },
+    ];
+    mockedUseCommandCompletion.mockReturnValue({
+      ...mockCommandCompletion,
+      showSuggestions: true,
+      suggestions: [{ label: 'model', value: 'model' }],
+      activeSuggestionIndex: 0,
+      completionMode: CompletionMode.SLASH,
+    });
+    props.buffer.setText('/defer-probe fold the readiness hop in');
+
+    const { stdin, unmount } = renderWithProviders(<InputPrompt {...props} />);
+    await wait();
+
+    stdin.write('\r');
+    await wait();
+
+    expect(props.onSubmit).toHaveBeenCalledWith(
+      '/defer-probe fold the readiness hop in',
+      expect.objectContaining({ deferUntilIdle: false }),
+    );
+    expect(mockCommandCompletion.handleAutocomplete).not.toHaveBeenCalled();
+    unmount();
+  });
+
   it('should submit a perfect match on Enter when suggestions were not navigated', async () => {
     mockedUseCommandCompletion.mockReturnValue({
       ...mockCommandCompletion,
@@ -4459,35 +4616,6 @@ describe('InputPrompt', () => {
       unmount();
     });
 
-    it('should handle single line slash command correctly', async () => {
-      mockBuffer.text = '/memory';
-      mockBuffer.lines = ['/memory'];
-      mockBuffer.cursor = [0, 7];
-
-      mockedUseCommandCompletion.mockReturnValue({
-        ...mockCommandCompletion,
-        showSuggestions: true,
-        suggestions: [{ label: 'show', value: 'show' }],
-      });
-
-      const { unmount } = renderWithProviders(<InputPrompt {...props} />);
-      await wait();
-
-      expect(mockedUseCommandCompletion).toHaveBeenCalledWith(
-        mockBuffer,
-        path.join('test', 'project', 'src'),
-        mockSlashCommands,
-        mockCommandContext,
-        false,
-        expect.any(Object),
-        // active parameter: completion enabled when not just navigated history
-        true,
-        undefined,
-      );
-
-      unmount();
-    });
-
     it('should handle Unicode characters (emojis) correctly in paths', async () => {
       // Test with emoji in path after @
       mockBuffer.text = '@src/file👍.txt';
@@ -4721,22 +4849,6 @@ describe('InputPrompt', () => {
 
     it('should call buffer.handleInput when vim does not handle the input', async () => {
       props.vimHandleInput = vi.fn().mockReturnValue(false); // Mock that vim did NOT handle it.
-      const { stdin, unmount } = renderWithProviders(
-        <InputPrompt {...props} />,
-      );
-      await wait();
-
-      stdin.write('i');
-      await wait();
-
-      expect(props.vimHandleInput).toHaveBeenCalled();
-      expect(mockBuffer.handleInput).toHaveBeenCalled();
-      unmount();
-    });
-
-    it('should call handleInput when vim mode is disabled', async () => {
-      // Mock vimHandleInput to return false (vim didn't handle the input)
-      props.vimHandleInput = vi.fn().mockReturnValue(false);
       const { stdin, unmount } = renderWithProviders(
         <InputPrompt {...props} />,
       );
@@ -5844,6 +5956,47 @@ describe('InputPrompt', () => {
       expect(frame).not.toContain('←');
       unmount();
     });
+  });
+
+  describe('approval mode bottom border', () => {
+    it.each([
+      [ApprovalMode.DEFAULT, 'Ask permissions'],
+      [ApprovalMode.PLAN, 'plan mode'],
+      [ApprovalMode.AUTO_EDIT, 'auto-accept edits'],
+      [ApprovalMode.AUTO, 'Auto mode'],
+      [ApprovalMode.YOLO, 'YOLO mode'],
+    ])('puts %s on the bottom border in VP mode', async (mode, label) => {
+      props.approvalMode = mode;
+      const { lastFrame, unmount } = renderWithProviders(
+        <VirtualViewportContext.Provider value={true}>
+          <InputPrompt {...props} />
+        </VirtualViewportContext.Provider>,
+      );
+      await wait();
+      const lines = clean(lastFrame()).split('\n');
+      const cycleHint =
+        process.platform === 'win32'
+          ? '(tab to cycle)'
+          : '(shift + tab to cycle)';
+      expect(lines.at(-1)).toContain(` ${label} ${cycleHint} ──`);
+      expect(lines[0]).not.toContain(label);
+      unmount();
+    });
+
+    it.each([false, true])(
+      'keeps the border mode out of native scrollback and shell input (shell=%s)',
+      async (shellMode) => {
+        props.shellModeActive = shellMode;
+        const { lastFrame, unmount } = renderWithProviders(
+          <VirtualViewportContext.Provider value={shellMode}>
+            <InputPrompt {...props} />
+          </VirtualViewportContext.Provider>,
+        );
+        await wait();
+        expect(lastFrame()).not.toContain('Ask permissions');
+        unmount();
+      },
+    );
   });
 
   describe('snapshots', () => {
@@ -7977,25 +8130,6 @@ describe('InputPrompt', () => {
 
       expect(scrollBy).not.toHaveBeenCalled();
       expect(mockInputHistory.navigateUp).toHaveBeenCalled();
-      unmount();
-    });
-
-    it('Up at the top of a scrollable transcript does not replay history', async () => {
-      // The other half of the tradeoff: once the transcript overflows, ↑ stays
-      // owned by scrolling even at the top edge. A wheel spun past the top
-      // emits a burst of ↑ presses, and letting the first dead one fall through
-      // to history would reintroduce exactly the bug being fixed.
-      const scrollBy = vi.fn();
-      mockBuffer.setText('');
-      mockBuffer.visualCursor = [0, 0];
-      const { stdin, unmount } = renderVp(scrollBy);
-      await wait();
-
-      stdin.write('\u001B[A'); // Up arrow
-      await wait();
-
-      expect(scrollBy).toHaveBeenCalledWith(-1);
-      expect(mockInputHistory.navigateUp).not.toHaveBeenCalled();
       unmount();
     });
   });

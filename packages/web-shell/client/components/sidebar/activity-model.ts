@@ -1,4 +1,5 @@
 import type { DaemonSessionSummary } from '@qwen-code/sdk/daemon';
+import { hasLiveWork } from '../../session-catalog/session-live-work';
 import { getScheduledTaskSessionGroup } from './scheduled-task-session-groups';
 import { comparePinnedSectionSessions } from './pinned-session-order';
 
@@ -36,7 +37,7 @@ export interface ActivitySnapshot {
 
 export function activityRecency({ session }: ActivityEntry): number {
   return Math.max(
-    Date.parse(session.updatedAt ?? '') || 0,
+    Date.parse(session.recencyAt ?? session.updatedAt ?? '') || 0,
     Date.parse(session.createdAt ?? '') || 0,
   );
 }
@@ -51,12 +52,7 @@ export function activityState(entry: ActivityEntry): ActivityState {
   if (session.isWaitingForPermission) return 'approval';
   if (session.hasTurnError) return 'error';
   if (isActivityUnread(entry)) return 'unread';
-  if (
-    session.hasActivePrompt ||
-    session.activeWorkState === 'active' ||
-    session.hasRunningBackgroundTasks
-  )
-    return 'active';
+  if (hasLiveWork(session)) return 'active';
   return 'idle';
 }
 
@@ -69,13 +65,24 @@ export function activityNeedsAttention(entry: ActivityEntry): boolean {
 export function isActivityEligible(
   entry: ActivityEntry,
   preferences: ActivityPreferences,
+  includeChildren = false,
 ): boolean {
   const { session } = entry;
+  // Unpinned child sessions stay out of routine Activity noise, except when
+  // blocked on user intervention or a turn error — otherwise a collapsed
+  // parent can hide an approval/question prompt indefinitely.
+  const childNeedsIntervention =
+    session.isWaitingForPermission === true ||
+    session.isWaitingForUserQuestion === true ||
+    session.hasTurnError === true;
   return (
     !session.isArchived &&
     session.sourceType !== 'qwen-live' &&
     !session.sourceId?.startsWith('realtime_voice:') &&
-    (!session.parentSessionId || session.isPinned === true) &&
+    (includeChildren ||
+      !session.parentSessionId ||
+      session.isPinned === true ||
+      childNeedsIntervention) &&
     (preferences.scheduled ||
       (session.sourceType !== 'scheduled_task' &&
         !getScheduledTaskSessionGroup(session)))

@@ -457,7 +457,10 @@ export function createBoundSessionsAccessor(
       const entries: PrBindingSummary['prs'] = [];
       for (const pr of prs) {
         if (pr === null || typeof pr !== 'object') continue;
-        const { number, url, state, role } = pr as Record<string, unknown>;
+        const { number, url, state, role, watching } = pr as Record<
+          string,
+          unknown
+        >;
         if (
           typeof number !== 'number' ||
           !Number.isSafeInteger(number) ||
@@ -483,6 +486,10 @@ export function createBoundSessionsAccessor(
           // The vocabulary check above proved the value; includes() does
           // not narrow unknown, so assert the validated type here.
           ...(role !== undefined ? { role: role as PrBindingRole } : {}),
+          // Only a strict boolean is knowledge; any other value is unknown
+          // and drops the FIELD, not the entry — a malformed watching must
+          // not fabricate the binding's absence. Unknown stays eligible.
+          ...(typeof watching === 'boolean' ? { watching } : {}),
         });
       }
       if (entries.length < prs.length) {
@@ -1247,29 +1254,31 @@ export async function runChannelDaemonWorker(
     registerPermissionRelay(bridgeFacade, createdRouter, channels);
     registerSessionCleanup(bridgeFacade, createdRouter, channels);
 
-    for (const [name, channel] of channels) {
-      throwIfStartupAborted(startupSignal);
-      const safeName = sanitizeLogText(name, 128);
-      writeStdoutLine(`[Channel] Connecting "${safeName}"...`);
-      try {
-        await abortableStartup(channel.connect(), startupSignal);
-        connected.push(name);
-        writeStdoutLine(`[Channel] "${safeName}" connected.`);
-      } catch (err) {
-        if (startupSignal?.aborted) {
-          throw err;
-        }
-        const message = readConnectErrorMessage(err);
-        const code = readConnectErrorCode(err);
-        const safeMessage = sanitizeLogText(message, 512);
-        writeStderrLine(
-          `[Channel] Failed to connect "${safeName}": ${safeMessage}`,
-        );
-        try {
-          await channel.disconnect();
-        } catch {
-          // best-effort
-        }
+    throwIfStartupAborted(startupSignal);
+    const channelEntries = [...channels.entries()];
+    const connectedNames = new Set<string>();
+    const connectAbortController = new AbortController();
+    const connectSignal = connectAbortController.signal;
+    const onStartupAbort = () => connectAbortController.abort();
+    if (startupSignal) {
+      if (startupSignal.aborted) {
+        connectAbortController.abort();
+      } else {
+        startupSignal.addEventListener('abort', onStartupAbort, { once: true });
+      }
+    }
+    let reportFatalError: unknown;
+    // Serialize IPC startup-failure reports one ack at a time while channels
+    // connect concurrently: ack messages carry no correlation id, and the
+    // supervisor requires the truncation marker strictly after the 64th failure.
+    let reportLane: Promise<void> = Promise.resolve();
+    const enqueueStartupFailureReport = (
+      name: string,
+      message: string,
+      code: string | undefined,
+    ): Promise<void> => {
+      const next = reportLane.then(async () => {
+        if (connectSignal.aborted || reportFatalError !== undefined) return;
         connectFailureCount += 1;
         if (connectFailureCount <= MAX_CHANNEL_STARTUP_FAILURES) {
           const reportMessage =
@@ -1300,16 +1309,68 @@ export async function runChannelDaemonWorker(
                 message: reportMessage,
               },
             }),
-            startupSignal,
+            connectSignal,
           );
         } else if (connectFailureCount === MAX_CHANNEL_STARTUP_FAILURES + 1) {
           await abortableStartup(
             opts.reportStartup?.({
               type: 'channel_startup_failures_truncated',
             }),
-            startupSignal,
+            connectSignal,
           );
         }
+      });
+      reportLane = next.catch((err) => {
+        if (!startupSignal?.aborted && reportFatalError === undefined) {
+          reportFatalError = err;
+          connectAbortController.abort();
+        }
+      });
+      return reportLane;
+    };
+    try {
+      await Promise.allSettled(
+        channelEntries.map(async ([name, channel]) => {
+          throwIfStartupAborted(connectSignal);
+          const safeName = sanitizeLogText(name, 128);
+          writeStdoutLine(`[Channel] Connecting "${safeName}"...`);
+          try {
+            await abortableStartup(channel.connect(), connectSignal);
+            if (connectSignal.aborted) return;
+            connectedNames.add(name);
+            writeStdoutLine(`[Channel] "${safeName}" connected.`);
+          } catch (err) {
+            if (connectSignal.aborted) {
+              return;
+            }
+            const message = readConnectErrorMessage(err);
+            const code = readConnectErrorCode(err);
+            const safeMessage = sanitizeLogText(message, 512);
+            writeStderrLine(
+              `[Channel] Failed to connect "${safeName}": ${safeMessage}`,
+            );
+            try {
+              await channel.disconnect();
+            } catch {
+              // best-effort
+            }
+            // The report lane re-checks the abort before it counts or sends, so
+            // an attempt that fails after the abort is never reported.
+            await enqueueStartupFailureReport(name, message, code);
+          }
+        }),
+      );
+      await reportLane;
+    } finally {
+      startupSignal?.removeEventListener('abort', onStartupAbort);
+    }
+    throwIfStartupAborted(startupSignal);
+    if (reportFatalError !== undefined) {
+      throw reportFatalError;
+    }
+    for (const [name] of channelEntries) {
+      if (connectedNames.has(name)) {
+        connected.push(name);
       }
     }
 

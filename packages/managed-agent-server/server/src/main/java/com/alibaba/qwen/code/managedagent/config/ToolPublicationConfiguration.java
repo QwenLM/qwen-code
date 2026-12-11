@@ -3,6 +3,7 @@ package com.alibaba.qwen.code.managedagent.config;
 import com.alibaba.qwen.code.managedagent.artifact.ToolPublicationRetentionObserver;
 import com.alibaba.qwen.code.managedagent.contracts.artifact.ToolPublicationObjectStore;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ToolPublicationContract;
+import com.alibaba.qwen.code.managedagent.contracts.telemetry.ManagedTracer;
 import com.alibaba.qwen.code.managedagent.persistence.JdbcManagedSessionStore;
 import com.alibaba.qwen.code.managedagent.persistence.SessionResourceCollectionCollector;
 import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationAdmissionStore;
@@ -14,6 +15,7 @@ import com.alibaba.qwen.code.managedagent.persistence.ToolPublicationVerifier;
 import com.alibaba.qwen.code.runtimebroker.RuntimeBindingRepository;
 import com.alibaba.qwen.code.runtimebroker.ToolExecutionRepository;
 import org.apache.commons.lang3.StringUtils;
+import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.beans.factory.annotation.Qualifier;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnProperty;
 import org.springframework.boot.task.ThreadPoolTaskSchedulerBuilder;
@@ -50,7 +52,7 @@ public class ToolPublicationConfiguration {
     public ToolPublicationDataStore toolPublicationDataStore(@Qualifier("managedJdbcTemplate") JdbcTemplate jdbc,
             @Qualifier("managedAgentTransactionManager") PlatformTransactionManager manager, ToolPublicationStore grants,
             JdbcManagedSessionStore sessions, ToolPublicationObjectStore objects,
-            ManagedAgentProperties properties) {
+            ManagedAgentProperties properties, ObjectProvider<ManagedTracer> tracer) {
         var settings = properties.getToolPublication();
         if (settings.getOperationTimeout() == null || settings.getClaimTimeout() == null
                 || settings.getMaxVerificationTimeout() == null) {
@@ -61,8 +63,10 @@ public class ToolPublicationConfiguration {
                 settings.getMaxVerificationTimeout());
         budget.timeout(settings.getOperationTimeout(), Math.addExact(
                 required(settings.getExecutionBytes(), "execution byte capacity"), ToolPublicationContract.PRODUCER_BYTES));
-        return new ToolPublicationDataStore(jdbc, manager, grants, sessions, objects,
+        var store = new ToolPublicationDataStore(jdbc, manager, grants, sessions, objects,
                 settings.getOperationTimeout(), settings.getClaimTimeout(), budget);
+        store.configureTracer(tracer.getIfAvailable(() -> ManagedTracer.NOOP));
+        return store;
     }
 
     @Bean
@@ -98,7 +102,6 @@ public class ToolPublicationConfiguration {
         return builder.poolSize(1).threadNamePrefix("managed-tool-verification-scan-").build();
     }
 
-    // Rollback disables new async admission; accepted operations must still drain.
     @Bean(destroyMethod = "close")
     public ToolPublicationVerifier toolPublicationVerifier(ToolPublicationDataStore data,
             ManagedAgentProperties properties) {

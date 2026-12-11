@@ -2,17 +2,21 @@ import { randomUUID } from 'node:crypto';
 import { spawn } from 'node:child_process';
 import { realpathSync } from 'node:fs';
 import {
+  link,
   lstat,
   mkdir,
   readFile,
   readdir,
   rename,
   rm,
+  rmdir,
   statfs,
   writeFile,
 } from 'node:fs/promises';
 import { isAbsolute, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+const DOCKER_CONTAINER_ID = /^[0-9a-f]{64}$/;
 
 const sleep = (ms) =>
   new Promise((resolveSleep) => setTimeout(resolveSleep, ms));
@@ -20,17 +24,21 @@ const sleep = (ms) =>
 export function command(
   program,
   args,
-  { env = process.env, input, timeout = 30000, binary = false } = {},
+  { env = process.env, input, timeout = 30000, binary = false, signal } = {},
 ) {
   return new Promise((resolveCommand, reject) => {
     const child = spawn(program, args, {
       env,
       stdio: ['pipe', 'pipe', 'pipe'],
+      signal,
     });
     const output = [];
     let outputSize = 0;
     let stderr = '';
-    const timer = setTimeout(() => child.kill('SIGKILL'), timeout);
+    const timer =
+      timeout > 0
+        ? setTimeout(() => child.kill('SIGKILL'), timeout)
+        : undefined;
     child.stdout.on('data', (chunk) => {
       outputSize += chunk.length;
       if (outputSize > 4 * 1024 * 1024) child.kill('SIGKILL');
@@ -66,6 +74,41 @@ export function command(
   });
 }
 
+function parseSshDockerHost(value) {
+  if (typeof value !== 'string' || !value || /\s/.test(value)) return null;
+  let url;
+  try {
+    url = new URL(value);
+  } catch {
+    return null;
+  }
+  if (
+    url.protocol !== 'ssh:' ||
+    url.password ||
+    url.pathname ||
+    url.search ||
+    url.hash ||
+    !url.hostname
+  )
+    return null;
+  const hostname = url.hostname;
+  const isIpv6 = hostname.startsWith('[') && hostname.endsWith(']');
+  if (!isIpv6 && !/^[a-zA-Z0-9][a-zA-Z0-9._-]*$/.test(hostname)) return null;
+  const username = url.username;
+  if (username && !/^[a-zA-Z0-9._][a-zA-Z0-9._-]*$/.test(username)) return null;
+  if (url.port) {
+    const portNumber = Number(url.port);
+    if (!Number.isInteger(portNumber) || portNumber < 1 || portNumber > 65535)
+      return null;
+  }
+  const bareHost = isIpv6 ? hostname.slice(1, -1) : hostname;
+  return {
+    uri: value,
+    target: username ? `${username}@${bareHost}` : bareHost,
+    port: url.port || undefined,
+  };
+}
+
 function validate(c) {
   if (
     !/^[\w.-]+\/[\w.-]+$/.test(c.repo || '') ||
@@ -88,10 +131,12 @@ function validate(c) {
     !isAbsolute(c.stateDir) ||
     typeof c.logDir !== 'string' ||
     !isAbsolute(c.logDir) ||
+    (c.dockerSocket !== undefined && c.dockerHost !== undefined) ||
     (c.dockerSocket !== undefined &&
       (typeof c.dockerSocket !== 'string' ||
         !isAbsolute(c.dockerSocket) ||
         c.dockerSocket.includes('\n'))) ||
+    (c.dockerHost !== undefined && !parseSshDockerHost(c.dockerHost)) ||
     !Number.isFinite(c.cpus) ||
     !(c.cpus > 0) ||
     !/^[1-9]\d*[mMgG]$/.test(c.memory || '') ||
@@ -101,6 +146,8 @@ function validate(c) {
     !(c.ttlSeconds > 0) ||
     !Number.isFinite(c.shutdownGraceSeconds) ||
     !(c.shutdownGraceSeconds >= 0) ||
+    (c.drainTimeoutSeconds !== undefined &&
+      (!Number.isFinite(c.drainTimeoutSeconds) || c.drainTimeoutSeconds < 0)) ||
     !Number.isSafeInteger(c.minDiskBytes) ||
     c.minDiskBytes < 0 ||
     (c.stallAlertSeconds !== undefined &&
@@ -156,14 +203,30 @@ export function createManager(config, dependencies = {}) {
   const uniqueRunnerName = (slot) =>
     `${runnerName(slot)}-${randomUUID().slice(0, 8)}`;
   const execute = dependencies.command || command;
+  const remoteSsh = config.dockerHost
+    ? parseSshDockerHost(config.dockerHost)
+    : null;
   const run = (program, args, options = {}) => {
+    if (program === 'ssh') {
+      const source = options.env || process.env;
+      const env = {};
+      for (const key of ['PATH', 'HOME', 'SSH_AUTH_SOCK', 'XDG_RUNTIME_DIR']) {
+        if (source[key] !== undefined) env[key] = source[key];
+      }
+      return execute(program, args, { ...options, env });
+    }
     if (program !== 'docker') return execute(program, args, options);
     const source = options.env || process.env;
     const env = {};
-    for (const key of ['PATH', 'HOME', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR']) {
+    const allowlist = remoteSsh
+      ? ['PATH', 'HOME', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR', 'SSH_AUTH_SOCK']
+      : ['PATH', 'HOME', 'DOCKER_CONFIG', 'XDG_RUNTIME_DIR'];
+    for (const key of allowlist) {
       if (source[key] !== undefined) env[key] = source[key];
     }
-    env.DOCKER_HOST = `unix://${config.dockerSocket || '/var/run/docker.sock'}`;
+    env.DOCKER_HOST = remoteSsh
+      ? remoteSsh.uri
+      : `unix://${config.dockerSocket || '/var/run/docker.sock'}`;
     if (args[0] === 'create' && options.env?.RUNNER_JIT_CONFIG)
       env.RUNNER_JIT_CONFIG = options.env.RUNNER_JIT_CONFIG;
     if (args[0] === 'create' && config.proxy) {
@@ -174,14 +237,79 @@ export function createManager(config, dependencies = {}) {
     return execute(program, args, { ...options, env });
   };
   const wait = dependencies.sleep || sleep;
-  const diskStats = dependencies.statfs || statfs;
+  const remoteDiskStats = async (remotePath) => {
+    const escaped = `'${remotePath.replace(/'/g, "'\\''")}'`;
+    let output;
+    try {
+      output = await run('ssh', [
+        '-o',
+        'BatchMode=yes',
+        '-o',
+        'ConnectTimeout=10',
+        ...(remoteSsh.port ? ['-p', remoteSsh.port] : []),
+        '--',
+        remoteSsh.target,
+        `df -Pk -- ${escaped}`,
+      ]);
+    } catch (error) {
+      // A bare "ssh failed (exit 255)" hides whether it was an unknown host
+      // key, a wrong user, or an unreachable host. Keep the message stable per
+      // failure mode (no timestamps/attempts) so the stall detector still
+      // groups identical failures.
+      throw new Error(
+        `ssh disk check failed for ${remoteSsh.target}: ${error.message}${
+          error.stderr ? ` — ${error.stderr.trim().slice(0, 200)}` : ''
+        }`,
+      );
+    }
+    const lines = output
+      .trim()
+      .split('\n')
+      .map((line) => line.trim())
+      .filter(Boolean);
+    const dataLine = lines[lines.length - 1] || '';
+    const match = dataLine.match(/\s(\d+)\s+(\d+)\s+(\d+)\s+\d+%\s/);
+    if (!match)
+      throw new Error(
+        `Invalid remote disk capacity output from ${remoteSsh.target} for ${remotePath}: ${dataLine.slice(0, 200)}`,
+      );
+    return { bavail: Number(match[3]), bsize: 1024 };
+  };
+  const diskStats =
+    dependencies.statfs || (remoteSsh ? remoteDiskStats : statfs);
+  const remotePollMs = 5000;
   let stopping = false;
   let stopAt = Infinity;
+  let lockToken = null;
+  let lostOwnership = false;
   const stateDir = resolve(config.stateDir);
   const logDir = resolve(config.logDir);
   const lockPath = join(stateDir, 'manager.lock');
+  // flock holds its advisory lock on a dedicated file, never on the token file
+  // itself: flock creates its target as a zero-byte file before any token
+  // exists, which a flock-absent manager would read as stale residue.
+  const flockPath = join(stateDir, 'manager.lock.flock');
   const slotPath = (slot) => join(stateDir, `slot-${slot}.json`);
   const log = (message) => console.log(`[${config.poolId}] ${message}`);
+  // Check again at provisioning and monitoring boundaries: an external change
+  // to the lock can happen long after the initial acquisition check.
+  const assertStillOwner = async () => {
+    if (lockToken === null) return;
+    let current = null;
+    try {
+      current = (await readFile(lockPath, 'utf8')).trim();
+    } catch {
+      current = null;
+    }
+    if (lostOwnership || current !== lockToken.trim()) {
+      lostOwnership = true;
+      stopping = true;
+      stopAt = Date.now();
+      const error = new Error('Manager lock ownership lost');
+      error.ownershipLost = true;
+      throw error;
+    }
+  };
   // Time-based, not retry-count-based: with jittered exponential backoff a
   // retry count no longer maps to a fixed wall-clock delay. Half an hour is
   // long enough that a pool-wide rate-limit storm — every slot backing off on
@@ -201,6 +329,20 @@ export function createManager(config, dependencies = {}) {
       const chunk = Math.min(1000, remaining);
       await wait(chunk);
       remaining -= chunk;
+    }
+  };
+  // Draining is a shutdown-only cost, so a five-second poll per slot is
+  // cheap. Two consecutive idle observations keep a runner that is about to
+  // receive a queued job from being killed in the gap between the check and
+  // the stop.
+  const drainPollMs = 5000;
+  const containerHasWorker = async (id) => {
+    try {
+      return /\bRunner\.Worker\b/.test(await run('docker', ['top', id]));
+    } catch {
+      // An unreadable process table is not proof of an idle runner. Keep
+      // waiting and let the drain deadline decide.
+      return true;
     }
   };
   function parseJson(text) {
@@ -281,7 +423,10 @@ export function createManager(config, dependencies = {}) {
       '--filter',
       `label=qwen.slot=${slot}`,
     ]);
-    return output.trim().split('\n').filter(Boolean);
+    const ids = output.trim().split('\n').filter(Boolean);
+    if (remoteSsh && ids.some((id) => !DOCKER_CONTAINER_ID.test(id)))
+      throw new Error('Invalid container ID from remote Docker');
+    return ids;
   }
 
   async function listNetworks(slot) {
@@ -301,6 +446,7 @@ export function createManager(config, dependencies = {}) {
   // provisioning and the refusal-path retry anchor must create identical
   // networks.
   async function createNetwork(slot, name) {
+    await assertStillOwner();
     return (
       await run('docker', [
         'network',
@@ -488,6 +634,7 @@ export function createManager(config, dependencies = {}) {
             throw new Error(
               'Ambiguous runner identity; manual reconciliation required',
             );
+          await assertStillOwner();
           try {
             await gh([
               '-X',
@@ -568,6 +715,7 @@ export function createManager(config, dependencies = {}) {
           throw new Error(
             `Runner ${runner.id} is not reported offline; keeping the recovered resources to retry`,
           );
+        await assertStillOwner();
         try {
           await gh([
             '-X',
@@ -652,6 +800,7 @@ export function createManager(config, dependencies = {}) {
       }
     };
     const removeContainer = async (id) => {
+      await assertStillOwner();
       try {
         await run('docker', ['rm', '-f', '-v', id]);
       } catch (error) {
@@ -711,7 +860,10 @@ export function createManager(config, dependencies = {}) {
     }
     if ((await listContainers(slot)).length)
       throw new Error('Container cleanup failed');
-    for (const id of networks) await run('docker', ['network', 'rm', id]);
+    for (const id of networks) {
+      await assertStillOwner();
+      await run('docker', ['network', 'rm', id]);
+    }
     if ((await listNetworks(slot)).length)
       throw new Error('Network cleanup failed');
     if (orphanSweepBlocked)
@@ -719,19 +871,23 @@ export function createManager(config, dependencies = {}) {
         'Orphaned resources carry no unambiguous slot identity; manual reconciliation required',
       );
     if (state?.name && !resourceAnchoredIdentity) await reconcileRegistration();
+    await assertStillOwner();
     await rm(slotPath(slot), { force: true });
     log(`slot ${slot}: cleaned`);
   }
 
   async function cycle(slot) {
     let earlyExit = false;
+    await assertStillOwner();
     let state = await load(slot);
     if (
       state ||
       (await listContainers(slot)).length ||
       (await listNetworks(slot)).length
-    )
+    ) {
+      await assertStillOwner();
       await cleanup(slot, state);
+    }
     if (stopping) return;
     const dockerRoot = (
       await run('docker', ['info', '--format', '{{.DockerRootDir}}'])
@@ -743,6 +899,7 @@ export function createManager(config, dependencies = {}) {
       throw new Error(
         `Insufficient disk capacity on Docker Root Dir ${dockerRoot}`,
       );
+    await assertStillOwner();
     state = {
       name: `ecs-qwen-${config.poolId}-${slot}-${randomUUID()}`,
       runnerName: uniqueRunnerName(slot),
@@ -750,6 +907,7 @@ export function createManager(config, dependencies = {}) {
       uncertain: true,
     };
     await save(slot, state);
+    await assertStillOwner();
     let result;
     try {
       result = parseJson(
@@ -768,6 +926,7 @@ export function createManager(config, dependencies = {}) {
         ),
       );
     } catch (error) {
+      await assertStillOwner();
       // A rejected JIT request ends the cycle, but cleanup can fail as well —
       // during a rate-limit storm that is the expected second failure. The
       // escaped error is what the retry loop reads its backoff ladder from, so
@@ -793,6 +952,7 @@ export function createManager(config, dependencies = {}) {
       throw error;
     }
     try {
+      await assertStillOwner();
       if (
         result?.runner?.name !== state.runnerName ||
         !Number.isSafeInteger(result.runner.id) ||
@@ -806,8 +966,10 @@ export function createManager(config, dependencies = {}) {
         throw new Error('GitHub returned no JIT configuration');
       const networkId = await createNetwork(slot, state.name);
       if (!networkId) throw new Error('Docker returned no network ID');
+      await assertStillOwner();
       state.networkId = networkId;
       await save(slot, state);
+      await assertStillOwner();
       const env = {
         ...process.env,
         RUNNER_JIT_CONFIG: result.encoded_jit_config,
@@ -850,36 +1012,232 @@ export function createManager(config, dependencies = {}) {
           { env },
         )
       ).trim();
+      await assertStillOwner();
+      if (!id) throw new Error('Docker returned no container ID');
+      if (remoteSsh && !DOCKER_CONTAINER_ID.test(id))
+        throw new Error('Invalid container ID from remote Docker');
       state.containerId = id;
       await save(slot, state);
-      if (!id) throw new Error('Docker returned no container ID');
       if (!stopping) {
+        await assertStillOwner();
         await run('docker', ['start', id]);
         log(
           `slot ${slot}: started runner ${state.runnerName}, id ${state.runnerId}, container ${id}`,
         );
-        const deadline = Date.now() + config.ttlSeconds * 1000;
+        let nextHealthCheck = Date.now() + config.ttlSeconds * 1000;
+        let nextDrainCheck = 0;
+        let idleSince;
+        let retireRefusalLogged;
+        let stoppedIdle = false;
+        let stoppedByExit = false;
         let exitCode;
-        const watching = run('docker', ['wait', id], {
-          timeout: (config.ttlSeconds + 10) * 1000,
-        }).then(
-          (output) => {
-            const status = output.trim();
-            exitCode =
-              /^\d+$/.test(status) && Number(status) <= 255
-                ? Number(status)
-                : null;
-            return true;
-          },
-          () => {
-            exitCode = null;
-            return true;
-          },
-        );
-        while (Date.now() < Math.min(deadline, stopAt)) {
-          if (await Promise.race([watching, wait(1000).then(() => false)]))
-            break;
+        let waitWarningLogged = false;
+        // `docker top` observes processes, not the assignment queue, so an
+        // idle probe alone cannot prove GitHub will not hand this online
+        // runner a job in the gap before the container is removed. Deleting
+        // the registration is the server-side gate: only an accepted DELETE
+        // proves the runner is no longer assignable, and only then may the
+        // container stop. Busy (422) means a job may have just been
+        // assigned; 403/429 mean the answer is unknown. So does 404: GitHub
+        // hides resources the credential cannot see, so a revoked repo
+        // access looks exactly like a registration that is gone, and the
+        // registration may still be online taking jobs. Unconfirmed answers
+        // keep the container draining and retry, and the deadline still
+        // forces the shutdown. Cleanup keeps tolerating 404 after the
+        // container is stopped — that is a retry of a resource already given
+        // up, not this gate. Returns the refusal error, or undefined when
+        // GitHub accepted the deletion.
+        const retireRegistration = async () => {
+          await assertStillOwner();
+          try {
+            await gh([
+              '-X',
+              'DELETE',
+              `/repos/${config.repo}/actions/runners/${state.runnerId}`,
+            ]);
+            return undefined;
+          } catch (error) {
+            return error;
+          }
+        };
+        const controller = new AbortController();
+        // Over remote SSH Docker, holding one long-lived `docker wait` per slot
+        // exhausts sshd MaxSessions/MaxStartups and breaks on transient drops.
+        // Poll container state on a 5 s cadence instead; local unix sockets
+        // keep the zero-cost blocking `docker wait`.
+        const inspectContainerExit = async () => {
+          try {
+            const status = parseJson(
+              await run('docker', [
+                'inspect',
+                '--format',
+                '{{json .State}}',
+                id,
+              ]),
+            );
+            if (status.Status === 'exited' || status.Status === 'dead') {
+              return {
+                exited: true,
+                code: Number.isInteger(status.ExitCode)
+                  ? status.ExitCode
+                  : null,
+              };
+            }
+            return { exited: false };
+          } catch (error) {
+            if (/No such container/i.test(error?.stderr || '')) {
+              return { exited: true, code: null };
+            }
+            try {
+              if (!(await listContainers(slot)).includes(id)) {
+                return { exited: true, code: null };
+              }
+            } catch {
+              // Docker being unavailable is not proof of container exit.
+            }
+            return { unconfirmed: true };
+          }
+        };
+        const watch = () =>
+          run('docker', ['wait', id], {
+            timeout: 0,
+            signal: controller.signal,
+          }).then(
+            (output) => {
+              const status = output.trim();
+              return /^\d+$/.test(status) && Number(status) <= 255
+                ? { code: Number(status) }
+                : {};
+            },
+            () => ({}),
+          );
+        let watching = remoteSsh ? null : watch();
+        let nextStateCheck = 0;
+        try {
+          while (Date.now() < stopAt) {
+            await assertStillOwner();
+            if (remoteSsh) {
+              if (Date.now() >= nextStateCheck) {
+                nextStateCheck = Date.now() + remotePollMs;
+                const inspected = await inspectContainerExit();
+                if (inspected.exited) {
+                  exitCode = inspected.code;
+                  stoppedByExit = true;
+                  break;
+                }
+                if (inspected.unconfirmed) {
+                  if (!waitWarningLogged) {
+                    log(
+                      `WATCHDOG ALERT slot ${slot}: container exit unconfirmed; keeping it and retrying`,
+                    );
+                    waitWarningLogged = true;
+                  }
+                } else {
+                  waitWarningLogged = false;
+                }
+              }
+            } else {
+              const result = await Promise.race([
+                watching,
+                wait(1000).then(() => null),
+              ]);
+              if (result) {
+                if (result.code !== undefined) {
+                  exitCode = result.code;
+                  stoppedByExit = true;
+                  break;
+                }
+                // A failed wait client is not proof that the container exited.
+                const inspected = await inspectContainerExit();
+                if (inspected.exited) {
+                  exitCode = inspected.code;
+                  stoppedByExit = true;
+                  break;
+                }
+                if (!waitWarningLogged) {
+                  log(
+                    `WATCHDOG ALERT slot ${slot}: container exit unconfirmed; keeping it and retrying`,
+                  );
+                  waitWarningLogged = true;
+                }
+                await wait(1000);
+                watching = watch();
+              }
+            }
+            if (Date.now() >= nextHealthCheck) {
+              nextHealthCheck = Date.now() + 300000;
+              try {
+                const runner = parseJson(
+                  await gh([
+                    `/repos/${config.repo}/actions/runners/${state.runnerId}`,
+                  ]),
+                );
+                if (
+                  runner.id !== state.runnerId ||
+                  runner.name !== state.runnerName ||
+                  runner.status !== 'online'
+                )
+                  throw new Error(
+                    'runner identity or online status unconfirmed',
+                  );
+              } catch {
+                log(
+                  `WATCHDOG ALERT slot ${slot}: runner health unconfirmed; container retained for inspection`,
+                );
+              }
+            }
+            if (
+              stopping &&
+              config.drainTimeoutSeconds > 0 &&
+              Date.now() >= nextDrainCheck
+            ) {
+              nextDrainCheck = Date.now() + drainPollMs;
+              if (await containerHasWorker(id)) idleSince = undefined;
+              else if (idleSince === undefined) idleSince = Date.now();
+              else if (Date.now() - idleSince >= drainPollMs) {
+                const refusal = await retireRegistration();
+                if (!refusal) {
+                  stoppedIdle = true;
+                  log(`slot ${slot}: idle; stopping the runner for shutdown`);
+                  break;
+                }
+                // A refused retirement is not proof the slot is free: a job
+                // could have been assigned after the probe. Start the idle
+                // window over so the next decision needs a fresh two-poll
+                // observation, and keep draining until the deadline.
+                idleSince = undefined;
+                const refusalKey = refusal.status ?? 'unknown';
+                if (refusalKey !== retireRefusalLogged) {
+                  retireRefusalLogged = refusalKey;
+                  log(
+                    `slot ${slot}: runner registration not retired${
+                      refusal.status ? ` (HTTP ${refusal.status})` : ''
+                    }; keeping the container and draining`,
+                  );
+                }
+                // Do not hammer the API at the poll cadence when GitHub is
+                // already rate-limiting this credential; reuse the same
+                // backoff ladder as the rest of the manager.
+                if (refusal.status === 403 || refusal.status === 429)
+                  nextDrainCheck = Date.now() + backoffDelay(1, true);
+              }
+            }
+            if (remoteSsh && Date.now() < stopAt) {
+              await wait(1000);
+            }
+          }
+        } finally {
+          controller.abort();
         }
+        if (
+          stopping &&
+          config.drainTimeoutSeconds > 0 &&
+          !stoppedIdle &&
+          !stoppedByExit
+        )
+          log(
+            `slot ${slot}: drain window elapsed; stopping a runner with a job in flight`,
+          );
         if (exitCode !== undefined && exitCode !== 0) {
           earlyExit = true;
           log(
@@ -888,32 +1246,159 @@ export function createManager(config, dependencies = {}) {
         }
       }
     } finally {
-      await cleanup(slot, state);
+      // A displaced manager must not clean up: the new owner takes over the
+      // slot, so removing containers, networks or the registration here would
+      // race the owner. Normal shutdown and error paths still clean up.
+      if (!lostOwnership) {
+        await assertStillOwner();
+        await cleanup(slot, state);
+      }
     }
     return { earlyExit };
+  }
+
+  function isProcessAlive(pid) {
+    if (!Number.isInteger(pid) || pid < 1) return false;
+    try {
+      process.kill(pid, 0);
+      return true;
+    } catch (error) {
+      return error.code === 'EPERM';
+    }
+  }
+
+  // A lock token is "pid:uuid"; only a live process can own the lock. Empty
+  // or unparseable residue is stale and reclaimable.
+  const isLiveToken = (text) => {
+    const pid = Number(text.split(':')[0]);
+    return Number.isInteger(pid) && pid >= 1 && isProcessAlive(pid);
+  };
+
+  // Serialize the stale-token check and removal. A regular claimant can only
+  // link into an empty path, so it can't replace a token being checked here.
+  async function reclaimManagerLock() {
+    const reclaimPath = `${lockPath}.reclaim`;
+    try {
+      await mkdir(reclaimPath, { mode: 0o700 });
+    } catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      throw new Error(
+        `Could not acquire manager lock: reclaim guard exists at ${reclaimPath}`,
+      );
+    }
+    try {
+      let owner;
+      try {
+        owner = await readFile(lockPath, 'utf8');
+      } catch (error) {
+        if (error.code === 'ENOENT') return;
+        throw error;
+      }
+      if (isLiveToken(owner.trim())) {
+        throw new Error('Could not acquire manager lock');
+      }
+      await rm(lockPath);
+    } finally {
+      await rmdir(reclaimPath);
+    }
+  }
+
+  async function claimManagerLock() {
+    const token = `${process.pid}:${randomUUID()}\n`;
+    const tempPath = `${lockPath}.${process.pid}.${randomUUID()}`;
+    await writeFile(tempPath, token, { flag: 'wx', mode: 0o600 });
+    try {
+      try {
+        await link(tempPath, lockPath);
+      } catch (error) {
+        if (error.code !== 'EEXIST') throw error;
+        await reclaimManagerLock();
+        try {
+          await link(tempPath, lockPath);
+        } catch (error) {
+          if (error.code !== 'EEXIST') throw error;
+          throw new Error('Could not acquire manager lock');
+        }
+      }
+      return token;
+    } finally {
+      await rm(tempPath, { force: true });
+    }
+  }
+
+  async function releaseToken(token) {
+    try {
+      const current = await readFile(lockPath, 'utf8');
+      if (current === token) await rm(lockPath, { force: true });
+    } catch {
+      // Lock file already gone.
+    }
+  }
+
+  async function acquirePidLock() {
+    const token = await claimManagerLock();
+    return { token, release: () => releaseToken(token) };
   }
 
   async function acquireLock() {
     await mkdir(stateDir, { recursive: true, mode: 0o700 });
     await mkdir(logDir, { recursive: true, mode: 0o700 });
-    const child = spawn('flock', ['-n', lockPath, 'cat'], {
+    const child = spawn('flock', ['-n', flockPath, 'cat'], {
       stdio: ['pipe', 'pipe', 'ignore'],
     });
-    await new Promise((resolveLock, reject) => {
-      child.once('error', reject);
-      child.once('exit', () =>
-        reject(new Error('Could not acquire manager lock')),
-      );
-      child.stdout.once('data', resolveLock);
-      child.stdin.on('error', () => {});
-      child.stdin.write('locked\n');
-    });
-    return child;
+    try {
+      await new Promise((resolveLock, reject) => {
+        child.once('error', reject);
+        child.once('exit', () =>
+          reject(new Error('Could not acquire manager lock')),
+        );
+        child.stdout.once('data', resolveLock);
+        child.stdin.on('error', () => {});
+        child.stdin.write('locked\n');
+      });
+    } catch (error) {
+      if (error.code === 'ENOENT') return acquirePidLock();
+      throw error;
+    }
+
+    // Publish the ownership token through the same atomic link() as the PID
+    // fallback, so both protocols exclude each other through manager.lock.
+    let token;
+    try {
+      token = await claimManagerLock();
+    } catch (error) {
+      child.stdin.end();
+      throw error;
+    }
+
+    return {
+      token,
+      release: async () => {
+        await releaseToken(token);
+        child.stdin.end();
+        await new Promise((resolveExit) => {
+          if (child.exitCode !== null || child.signalCode !== null)
+            resolveExit();
+          else child.once('exit', resolveExit);
+        });
+      },
+    };
   }
 
   async function start() {
     const lock = await acquireLock();
+    lockToken = lock.token;
     try {
+      // Confirm the published token before scanning or recovering the pool.
+      let held = null;
+      try {
+        held = (await readFile(lockPath, 'utf8')).trim();
+      } catch {
+        held = null;
+      }
+      if (held !== lock.token.trim()) {
+        throw new Error('Could not acquire manager lock');
+      }
       const slots = (
         await run('docker', [
           'ps',
@@ -955,7 +1440,9 @@ export function createManager(config, dependencies = {}) {
           'Pool contains resources outside configured slots; reconcile before starting',
         );
       }
-      await Promise.all(
+      // A failed slot must not clear the ownership check while sibling slots
+      // are still returning from GitHub or Docker.
+      const results = await Promise.allSettled(
         Array.from({ length: config.slots }, async (_, i) => {
           const slot = i + 1;
           let failures = 0;
@@ -964,6 +1451,7 @@ export function createManager(config, dependencies = {}) {
           let stalledSince;
           let stallAlerted = false;
           while (!stopping) {
+            await assertStillOwner();
             try {
               const result = await cycle(slot);
               failures = 0;
@@ -976,6 +1464,9 @@ export function createManager(config, dependencies = {}) {
                 await interruptibleWait(60000);
               }
             } catch (error) {
+              // Ownership loss is fatal, not a retryable slot failure: let it
+              // escape so start() rejects and the supervisor sees it.
+              if (error.ownershipLost) throw error;
               failures = error.message === lastMessage ? failures + 1 : 1;
               if (failures === 1) {
                 stalledSince = Date.now();
@@ -1006,13 +1497,24 @@ export function createManager(config, dependencies = {}) {
           }
         }),
       );
+      const failure = results.find((result) => result.status === 'rejected');
+      if (failure) throw failure.reason;
     } finally {
-      lock.stdin.end();
+      await lock.release();
+      lockToken = null;
     }
   }
   function stop() {
     stopping = true;
-    stopAt = Math.min(stopAt, Date.now() + config.shutdownGraceSeconds * 1000);
+    const drainMs = (config.drainTimeoutSeconds ?? 0) * 1000;
+    if (drainMs > 0)
+      log(
+        `draining up to ${Math.round((drainMs + config.shutdownGraceSeconds * 1000) / 1000)}s for in-flight jobs`,
+      );
+    stopAt = Math.min(
+      stopAt,
+      Date.now() + drainMs + config.shutdownGraceSeconds * 1000,
+    );
   }
   return { start, stop, cycle, cleanup };
 }

@@ -144,7 +144,12 @@ for (const target of ['draft', 'session'] as const) {
         expect.objectContaining({
           method: 'POST',
           path: `/session/${sessionId}/model`,
-          body: { modelId },
+          // #16738 made desktop subscription activation opt out of
+          // persisting the activated model as the workspace default.
+          body: {
+            modelId,
+            _meta: { 'qwen.session.modelPersistDefault': false },
+          },
         }),
       ]);
       expect(scenario.currentModel).toBe(modelId);
@@ -263,8 +268,11 @@ for (const entry of ['composer', 'sidebar'] as const) {
       (request) => request.path === `/session/${sessionId}/prompt`,
     );
     await expect(
-      page.getByRole('button', { name: 'esc to cancel' }),
+      page.locator('[data-web-shell-composer-submit]'),
     ).toBeVisible();
+    await expect(
+      page.locator('[data-web-shell-composer-submit]'),
+    ).toHaveAccessibleName('esc to cancel');
     await expect(
       group.locator('[data-web-shell-session-title]', {
         hasText: 'Standalone 2',
@@ -366,9 +374,10 @@ test('the sidebar New session keeps the primary workspace route on a capable dae
     daemon,
     (request) => request.path === `/session/${sessionId}/prompt`,
   );
+  await expect(page.locator('[data-web-shell-composer-submit]')).toBeVisible();
   await expect(
-    page.getByRole('button', { name: 'esc to cancel' }),
-  ).toBeVisible();
+    page.locator('[data-web-shell-composer-submit]'),
+  ).toHaveAccessibleName('esc to cancel');
   expect(
     daemon.requests.filter(
       (request) =>
@@ -541,7 +550,7 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   await installScenario(page, scenario, testInfo);
   await page.goto('/');
 
-  const sidebar = page.getByRole('complementary');
+  const sidebar = page.getByRole('complementary', { includeHidden: true });
   const projects = sidebar
     .getByRole('button', {
       name: 'Workspaces',
@@ -553,6 +562,7 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   const toggle = group.getByRole('button', {
     name: 'No-workspace sessions',
     exact: true,
+    includeHidden: true,
   });
   const row = group.getByText('Independent conversation', { exact: true });
   await expect(row).toBeVisible();
@@ -578,10 +588,18 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
   await sidebar
     .getByRole('button', { name: 'Search sessions', exact: true })
     .click();
-  await sidebar
+  const searchDialog = page.getByRole('dialog', {
+    name: 'Search sessions',
+    exact: true,
+  });
+  await searchDialog
     .getByRole('textbox', { name: 'Search sessions', exact: true })
     .fill('Independent');
-  await expect(row).toBeVisible();
+  const searchResult = searchDialog
+    .getByRole('option')
+    .filter({ hasText: 'Independent' });
+  await expect(searchResult).toBeVisible();
+  await expect(row).toHaveCount(0);
   await expect(toggle).toHaveAttribute('aria-expanded', 'false');
   expect(
     await page.evaluate(() =>
@@ -590,7 +608,7 @@ test('no-workspace sessions remain visible beside collapsed Workspaces and persi
       ),
     ),
   ).toBe('false');
-  await row.click();
+  await searchResult.click();
   await expect(page).toHaveURL(
     new URL(
       `/session/${sessionId}?context=standalone`,
@@ -733,7 +751,6 @@ test('standalone Recents keeps lifecycle actions on exact standalone routes @smo
   await expect(
     page.getByText('Renamed conversation', { exact: true }),
   ).toHaveCount(0);
-  await page.getByRole('button', { name: 'More', exact: true }).click();
   await page.getByRole('button', { name: 'Settings', exact: true }).click();
   await page
     .getByRole('navigation', { name: 'Settings' })

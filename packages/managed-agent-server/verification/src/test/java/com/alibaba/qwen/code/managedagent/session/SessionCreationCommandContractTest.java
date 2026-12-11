@@ -1,5 +1,6 @@
 package com.alibaba.qwen.code.managedagent.session;
 
+import com.alibaba.qwen.code.managedagent.contracts.extensions.ExtensionPackages;
 import com.alibaba.qwen.code.managedagent.contracts.session.AgentStateStore;
 import com.alibaba.qwen.code.managedagent.contracts.session.SessionCreationCommand;
 import com.alibaba.qwen.code.managedagent.contracts.workspace.WorkspaceSelection;
@@ -55,15 +56,23 @@ class SessionCreationCommandContractTest {
         assertThat(command.planModeSupported()).isFalse();
         assertThat(command.skills()).isEmpty();
         assertThat(command.publicChildrenSupported()).isFalse();
+        assertThat(command.sessionSkillsSupported()).isFalse();
         assertThat(command.modelId()).isNull();
         assertThat(command.extensionPins()).isNull();
+        assertThat(command.extensionSelection()).isNull();
         assertThat(command.extensionLifecycleProfiles()).isEqualTo(Set.of());
         assertThat(command.worktree()).isNull();
         assertThat(command.modelConfig()).isNull();
         assertThat(command.memoryStoreId()).isNull();
+        assertThat(command.requestedToolProfile()).isNull();
+        assertThat(command.sessionId()).isNull();
         assertThat(SessionCreationCommand.builder().memoryStoreId("memory-store").build().memoryStoreId())
                 .isEqualTo("memory-store");
-        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(22);
+        assertThat(SessionCreationCommand.builder().sessionId("session").build().sessionId()).isEqualTo("session");
+        var extensionSelection = new ExtensionPackages.Selection() { };
+        assertThat(SessionCreationCommand.builder().extensionSelection(extensionSelection).build().extensionSelection())
+                .isSameAs(extensionSelection);
+        assertThat(SessionCreationCommand.class.getRecordComponents()).hasSize(26);
     }
 
     @Test

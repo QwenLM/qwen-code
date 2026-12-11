@@ -15,7 +15,6 @@ import {
   MAX_PROVIDER_MEDIA_RESULT_BYTES,
   ManagedRuntimeProviderProtocolError,
   MANAGED_RUNTIME_PROVIDER_ROUTE,
-  MANAGED_WORKSPACE_CONTEXT_FILE_CHARS,
   fitManagedRuntimeProviderResult,
   managedRuntimeProviderLimit,
   parseManagedRuntimeProviderOperation,
@@ -100,6 +99,27 @@ describe('managed-runtime-provider/1', () => {
         envelope('x'.repeat(limit - base + 1)),
       ),
     ).toThrow('Managed Tool JSON exceeds size limit.');
+  });
+
+  it('admits the terminal turn kind so the Session-close drain can release it', () => {
+    // The web terminal's derived Runtime Session carries turnKind 'terminal'
+    // and holds no provider runtime. The Session-close drain still releases
+    // it through this envelope; rejecting the turn kind here would fail the
+    // release and wedge the Harness Session close permanently (D9-2).
+    const envelope = (turnKind: string) => ({
+      protocolVersion: 1,
+      providerProtocol: MANAGED_RUNTIME_PROVIDER_PROTOCOL,
+      session: { ...session, turnKind },
+      operation: { kind: 'release' },
+    });
+    for (const turnKind of ['bootstrap', 'continuation', 'terminal']) {
+      expect(parseManagedRuntimeProviderRequest(envelope(turnKind))).toEqual(
+        envelope(turnKind),
+      );
+    }
+    expect(() =>
+      parseManagedRuntimeProviderRequest(envelope('other')),
+    ).toThrow();
   });
 
   it('admits only path-safe ASCII envelope Session ids', () => {
@@ -283,39 +303,11 @@ describe('managed-runtime-provider/1', () => {
     ).toThrow('digest changed');
   });
 
-  it('admits only the known context files, in order and within the cap', () => {
-    const operation = { kind: 'workspace-context' } as const;
-    const parse = (files: unknown) =>
-      parseManagedRuntimeProviderResult(operation, { files }, session);
-    const files = [
-      { name: 'QWEN.md', text: 'rules' },
-      { name: 'AGENTS.md', text: '' },
-    ];
-    expect(parse(files)).toEqual(files);
-    expect(parse([])).toEqual([]);
-    expect(
-      parseManagedRuntimeProviderOperation(
-        { kind: 'workspace-context' },
-        session,
-      ),
-    ).toEqual(operation);
-    for (const invalid of [
-      [{ name: '../etc/passwd', text: 'x' }],
-      [files[1], files[0]],
-      [files[0], files[0]],
-      [{ name: 'QWEN.md', text: 1 }],
-      [{ name: 'QWEN.md', text: 'x', path: '/etc' }],
-      [
-        {
-          name: 'QWEN.md',
-          text: 'x'.repeat(MANAGED_WORKSPACE_CONTEXT_FILE_CHARS + 1),
-        },
-      ],
-    ])
-      expect(() => parse(invalid)).toThrow();
+  it('refuses the retired workspace-context control', () => {
+    // Instructions are pinned in the Managed store; no turn reads them here.
     expect(() =>
       parseManagedRuntimeProviderOperation(
-        { kind: 'workspace-context', path: '/' },
+        { kind: 'workspace-context' },
         session,
       ),
     ).toThrow();
