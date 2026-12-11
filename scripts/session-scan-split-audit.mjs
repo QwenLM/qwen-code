@@ -105,14 +105,118 @@ const VIS_RE = '(?:pub(?:\\([^)]*\\))?\\s+)?';
 const MOD_RE =
   '(?:default\\s+)?(?:const\\s+)?(?:async\\s+)?(?:unsafe\\s+)?(?:extern(?:\\s+"[^"]*")?\\s+)?';
 const ITEM_RE = new RegExp(
-  `^(\\s*)${VIS_RE}${MOD_RE}(fn|const|static|struct|enum|type|mod|trait|impl|union|macro_rules!)(?:<[^>]*>)?\\s+([A-Za-z0-9_]+)`,
+  `^(\\s*)${VIS_RE}${MOD_RE}(fn|const|static|struct|enum|type|mod|trait|impl|union|macro_rules!)\\s+((?:r#)?[A-Za-z0-9_]+)`,
 );
 const FN_RE = new RegExp(
-  `^(\\s*)${VIS_RE}${MOD_RE}fn\\s+([A-Za-z0-9_]+)\\s*(<[^>]*>)?\\(`,
+  `^(\\s*)${VIS_RE}${MOD_RE}fn\\s+((?:r#)?[A-Za-z0-9_]+)\\s*(<[^>]*>)?\\(`,
 );
 const FIELD_RE = new RegExp(`^\\s*${VIS_RE}((?:r#)?[A-Za-z0-9_]+)\\s*:(?!:)`);
 const VARIANT_RE = /^\s*((?:r#)?[A-Za-z0-9_]+)\s*(?:[,({=]|$)/;
 const TUPLE_FIELD_RE = new RegExp(`^\\s*${VIS_RE}[A-Za-z0-9_:<>, &\\[\\]()]`);
+
+// Blank out comment spans in place so every column index still addresses the
+// original line. Rust block comments nest and span lines; a `}` inside one is
+// not a delimiter, and an unbalanced one must not pop or pin a container.
+// `///` doc lines are kept verbatim because the attribute-stack comparator
+// compares them; only non-doc `//` tails are blanked.
+function maskComments(lines) {
+  let depth = 0;
+  return lines.map((line) => {
+    if (depth === 0 && line.trimStart().startsWith('///')) return line;
+    const out = [...line];
+    let inStr = false;
+    let esc = false;
+    let rawHashes = -1;
+    for (let i = 0; i < line.length; i++) {
+      const ch = line[i];
+      if (depth > 0) {
+        if (ch === '/' && line[i + 1] === '*') {
+          depth++;
+          out[i] = ' ';
+          out[i + 1] = ' ';
+          i++;
+        } else if (ch === '*' && line[i + 1] === '/') {
+          depth--;
+          out[i] = ' ';
+          out[i + 1] = ' ';
+          i++;
+        } else out[i] = ' ';
+        continue;
+      }
+      if (rawHashes >= 0) {
+        out[i] = ' ';
+        if (
+          ch === '"' &&
+          line.slice(i + 1, i + 1 + rawHashes) === '#'.repeat(rawHashes)
+        ) {
+          for (let k = 1; k <= rawHashes; k++) out[i + k] = ' ';
+          i += rawHashes;
+          rawHashes = -1;
+        }
+        continue;
+      }
+      if (inStr) {
+        if (esc) esc = false;
+        else if (ch === '\\') esc = true;
+        else if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === 'r' && /^r#*"/.test(line.slice(i))) {
+        const m = line.slice(i).match(/^r(#*)"/);
+        rawHashes = m[1].length;
+        for (let k = 0; k <= rawHashes; k++) out[i + k] = ' ';
+        i += rawHashes;
+        continue;
+      }
+      if (ch === '"') {
+        inStr = true;
+        continue;
+      }
+      if (ch === "'") {
+        if (line[i + 1] === '\\' && line[i + 3] === "'") i += 3;
+        else if (line[i + 2] === "'") i += 2;
+        continue;
+      }
+      if (ch === '/' && line[i + 1] === '*') {
+        depth++;
+        out[i] = ' ';
+        out[i + 1] = ' ';
+        i++;
+        continue;
+      }
+      if (ch === '/' && line[i + 1] === '/') {
+        for (let k = i; k < line.length; k++) out[k] = ' ';
+        break;
+      }
+    }
+    return out.join('');
+  });
+}
+
+// Blank a balanced generic group so `impl<T: AsRef<[u8]>> Foo for T` reaches
+// its name; a non-nesting `<[^>]*>` stops at the inner `>` and loses the item.
+function maskGenerics(line) {
+  const out = [...line];
+  for (let i = 0; i < line.length; i++) {
+    if (line[i] !== '<' || !/[A-Za-z0-9_]/.test(line[i - 1] ?? '')) continue;
+    let depth = 0;
+    let end = -1;
+    for (let j = i; j < line.length; j++) {
+      if (line[j] === '<') depth++;
+      else if (line[j] === '>' && line[j - 1] !== '-') {
+        depth--;
+        if (depth === 0) {
+          end = j;
+          break;
+        }
+      }
+    }
+    if (end === -1) continue;
+    for (let k = i; k <= end; k++) out[k] = ' ';
+    i = end;
+  }
+  return out.join('');
+}
 
 // `base` is the depth already accumulated by a declaration header on earlier
 // lines. `top` reports the first delimiter that sits at the header's own top
@@ -204,6 +308,8 @@ function scanCodeLine(line, base) {
 // their attached attribute AND doc-comment stack. Dropping or swapping a `///`
 // contract comment is as much a port slip as dropping a `#[cfg]` gate.
 function items(lines) {
+  const code = maskComments(lines);
+  const decl = code.map(maskGenerics);
   const out = new Map();
   let stack = [];
   let pending = null;
@@ -251,16 +357,50 @@ function items(lines) {
     angleBrackets: s.angleBrackets,
     squareBrackets: s.squareBrackets,
   });
+  // Balance the attribute's own brackets rather than looking for a trailing
+  // `]`: `#[cfg(unix)] // guard` and `#[cfg(test)] mod tests {` both carry code
+  // after the close, and swallowing it would unindex everything that follows.
+  const attrClose = (text, start) => {
+    let bal = start;
+    for (let k = 0; k < text.length; k++) {
+      if (text[k] === '[') bal++;
+      else if (text[k] === ']') {
+        bal--;
+        if (bal === 0) return { bal, close: k };
+      }
+    }
+    return { bal, close: -1 };
+  };
   for (let i = 0; i < lines.length; i++) {
-    const l = lines[i].trim();
+    let cur = lines[i];
+    let curCode = code[i];
+    let curDecl = decl[i];
+    let l = cur.trim();
     if (l.startsWith('#[')) {
       let text = l;
       let j = i;
-      while (!text.endsWith(']') && j + 1 < lines.length)
-        text += ' ' + lines[++j].trim();
+      let bal = 0;
+      let close = -1;
+      for (;;) {
+        const r = attrClose(code[j], bal);
+        bal = r.bal;
+        close = r.close;
+        if (close !== -1 || j + 1 >= lines.length) break;
+        j++;
+        text += ' ' + lines[j].trim();
+      }
       stack.push(text.replace(/\s+/g, ' '));
       i = j;
-      continue;
+      if (close === -1)
+        throw new Error(
+          `attribute ${text.slice(0, 40)} never closes its bracket`,
+        );
+      const rem = code[j].slice(close + 1);
+      if (!rem.trim()) continue;
+      cur = lines[j].slice(close + 1);
+      curCode = rem;
+      curDecl = maskGenerics(rem);
+      l = cur.trim();
     }
     if (l.startsWith('///')) {
       stack.push(l);
@@ -274,16 +414,16 @@ function items(lines) {
     // the enclosing container is examined: an enum variant's `{` or `(` may sit
     // on a later line, and those lines still belong to the variant's header.
     if (pending) {
-      const s = scanCodeLine(lines[i], pending.depth);
+      const s = scanCodeLine(curCode, pending.depth);
       const pIdx = parenOpener(s.top, pending.sawWhere);
       if (s.top.brace !== null) {
-        openBody(pending.kind, pending.name, 'brace', lines[i], s.top.brace);
+        openBody(pending.kind, pending.name, 'brace', curCode, s.top.brace);
         pending = null;
         stack = [];
         continue;
       }
       if (pIdx !== null) {
-        openBody(pending.kind, pending.name, 'paren', lines[i], pIdx);
+        openBody(pending.kind, pending.name, 'paren', curCode, pIdx);
         pending = null;
         stack = [];
         continue;
@@ -303,7 +443,7 @@ function items(lines) {
       };
       if (
         pending.inEnum &&
-        (s.top.comma !== null || depth.braces < 0 || VARIANT_RE.test(lines[i]))
+        (s.top.comma !== null || depth.braces < 0 || VARIANT_RE.test(curDecl))
       ) {
         // A unit variant ends at its comma or at the enum's own closing brace;
         // let the container pass below see that line.
@@ -321,26 +461,25 @@ function items(lines) {
 
     if (containers.length > 0) {
       const container = containers.at(-1);
-      const { braces, parens, angleBrackets, squareBrackets } = scanCodeLine(
-        lines[i],
-      );
+      const { braces, parens, angleBrackets, squareBrackets } =
+        scanCodeLine(curCode);
       const inBody =
         (container.braces === 1 && container.parens === 0) ||
         (container.braces === 0 && container.parens === 1);
       if (inBody && !l.startsWith('}') && !l.startsWith(')')) {
         if (container.kind === 'enum') {
-          const vm = lines[i].match(VARIANT_RE);
+          const vm = curDecl.match(VARIANT_RE);
           if (vm) {
             const name = `${container.name}::${vm[1]}`;
             record(`variant ${name}`, i + 1, '');
-            const s = scanCodeLine(lines[i]);
+            const s = scanCodeLine(curCode);
             const pIdx = parenOpener(s.top, false);
             if (s.top.brace !== null) {
-              openBody('struct', name, 'brace', lines[i], s.top.brace);
+              openBody('struct', name, 'brace', curCode, s.top.brace);
               continue;
             }
             if (pIdx !== null) {
-              openBody('struct', name, 'paren', lines[i], pIdx);
+              openBody('struct', name, 'paren', curCode, pIdx);
               continue;
             }
             if (s.top.comma === null) {
@@ -357,15 +496,17 @@ function items(lines) {
             stack = [];
           }
         } else {
-          const fm = lines[i].match(FIELD_RE);
+          const fm = curDecl.match(FIELD_RE);
           if (fm) {
             record(`field ${container.name}::${fm[1]}`, i + 1, '');
           } else if (
             container.delim === 'paren' &&
             container.payloadDepth === 0 &&
             !/^[>)\],]/.test(l) &&
-            (l.endsWith(',') || /[<([]\s*$/.test(l)) &&
-            TUPLE_FIELD_RE.test(lines[i])
+            (l.endsWith(',') ||
+              /[<([]\s*$/.test(l) ||
+              (scanCodeLine(curCode).squareBrackets > 0 && l.endsWith(';'))) &&
+            TUPLE_FIELD_RE.test(curCode)
           ) {
             record(`field ${container.name}::${tupleIdx++}`, i + 1, '');
           } else if (l !== '') {
@@ -389,13 +530,13 @@ function items(lines) {
       continue;
     }
 
-    const m = lines[i].match(ITEM_RE);
+    const m = curDecl.match(ITEM_RE);
     if (m) {
       record(`${m[2]} ${m[3]}`, i + 1, m[1]);
       if (m[2] === 'struct' || m[2] === 'enum' || m[2] === 'union') {
         // Scan only what follows the item name: parentheses in a `pub(...)`
         // visibility group are not the tuple-struct body.
-        const rest = lines[i].slice(m.index + m[0].length);
+        const rest = curCode.slice(m.index + m[0].length);
         const s = scanCodeLine(rest);
         const pIdx = parenOpener(s.top, false);
         if (s.top.brace !== null) {
@@ -422,22 +563,49 @@ function items(lines) {
     throw new Error(
       `declaration ${pending.kind} ${pending.name} ends without a body opener`,
     );
+  if (containers.length > 0)
+    throw new Error(
+      `declaration ${containers[0].kind} ${containers[0].name} is still open at end of file`,
+    );
   return out;
 }
 
 // Ordered function bodies, bounded by the closing brace at the signature's own
 // indentation so braces inside string literals cannot move the boundary.
 function fnBodies(lines) {
+  const code = maskComments(lines);
+  const decl = code.map(maskGenerics);
   const out = new Map();
   for (let i = 0; i < lines.length; i++) {
-    const m = lines[i].match(FN_RE);
+    const m = decl[i].match(FN_RE);
     if (!m) continue;
-    if (!lines[i].includes('{') && lines[i].trimEnd().endsWith(';')) continue;
+    // Body-vs-declaration is a lexical property, not a textual one: a trailing
+    // comment must not turn a one-liner into a multi-line body, and a wrapped
+    // bodyless signature must not swallow the next function.
     let j = i;
-    if (!(lines[i].includes('{') && lines[i].trimEnd().endsWith('}'))) {
+    let bal = scanCodeLine(code[i]).braces;
+    const opensHere = code[i].includes('{');
+    if (!opensHere) {
+      let k = i;
+      let sawSemi = scanCodeLine(code[i]).top.semi !== null;
+      while (!sawSemi && k + 1 < lines.length) {
+        k++;
+        const s = scanCodeLine(code[k]);
+        if (s.braces > 0) break;
+        if (s.top.semi !== null) sawSemi = true;
+      }
+      if (sawSemi && (k === i || scanCodeLine(code[k]).braces <= 0)) {
+        i = k;
+        continue;
+      }
+      if (k >= lines.length) continue;
+      j = k;
+      bal = scanCodeLine(code[j]).braces;
+    }
+    if (bal > 0) {
       const close = m[1] + '}';
-      j = i + 1;
-      while (j < lines.length && lines[j] !== close) j++;
+      j = (opensHere ? i : j) + 1;
+      while (j < lines.length && code[j] !== close) j++;
       if (j >= lines.length) continue;
     }
     const body = lines.slice(i, j + 1).map(norm);

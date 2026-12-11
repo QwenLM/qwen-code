@@ -1,0 +1,247 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Code
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { describe, expect, it } from 'vitest';
+import { audit } from '../session-scan-split-audit.mjs';
+
+// R7-1: every legal Rust construct the lexer does not recognise either hides a
+// real drift or accuses a faithful port of dropping an upstream item. Each case
+// below pins one entrance, with the control that proves the fixture can fail.
+describe('session-scan split audit lexing', () => {
+  const keys = (baseline, port) => {
+    const stats = {};
+    audit({
+      monolithLines: baseline,
+      moduleMap: new Map([['s.rs', port]]),
+      stats,
+    });
+    return stats.records
+      .filter((r) => r.kind === 'attribute-stack')
+      .map((r) => r.key)
+      .sort();
+  };
+  const findings = (baseline, port) => {
+    const stats = {};
+    const f = audit({
+      monolithLines: baseline,
+      moduleMap: new Map([['s.rs', port]]),
+      stats,
+    });
+    return f;
+  };
+  const swapLastDocPair = (lines) => {
+    const idx = [];
+    lines.forEach((l, i) => {
+      if (l.trim() === '/// First.' || l.trim() === '/// Second.') idx.push(i);
+    });
+    const [a, b] = idx.slice(-2);
+    const out = [...lines];
+    out[a] = lines[b];
+    out[b] = lines[a];
+    return out;
+  };
+
+  it('does not let a block comment move the container boundary', () => {
+    for (const comment of ['    /* } */', '    /* { */']) {
+      const baseline = [
+        'struct S {',
+        '    /// First.',
+        '    a: u32,',
+        comment,
+        '    /// Second.',
+        '    b: u32,',
+        '}',
+        'fn later() -> u32 {',
+        '    1',
+        '}',
+      ];
+      expect(keys(baseline, swapLastDocPair(baseline))).toEqual([
+        'field S::a',
+        'field S::b',
+      ]);
+      expect(keys(baseline, baseline)).toEqual([]);
+    }
+    // A nested block comment must not close early either.
+    const nested = [
+      'struct S {',
+      '    /// First.',
+      '    a: u32,',
+      '    /* outer /* } */ still comment */',
+      '    /// Second.',
+      '    b: u32,',
+      '}',
+    ];
+    expect(keys(nested, swapLastDocPair(nested))).toEqual([
+      'field S::a',
+      'field S::b',
+    ]);
+  });
+
+  it('ends an attribute at its bracket close and replays the rest as code', () => {
+    const baseline = [
+      'struct S {',
+      '    a: u32,',
+      '}',
+      '#[cfg(test)] mod tests {',
+      '    /// First.',
+      '    fn t1() {}',
+      '    /// Second.',
+      '    fn t2() {}',
+      '}',
+    ];
+    expect(keys(baseline, swapLastDocPair(baseline))).toEqual([
+      'fn t1',
+      'fn t2',
+    ]);
+    expect(keys(baseline, baseline)).toEqual([]);
+
+    // A trailing comment after the close is not a reason to swallow the file.
+    const guarded = [
+      'struct S {',
+      '    #[cfg(unix)] // guard',
+      '    /// First.',
+      '    a: u32,',
+      '    /// Second.',
+      '    b: u32,',
+      '}',
+      'fn f() -> u32 {',
+      '    1',
+      '}',
+    ];
+    expect(keys(guarded, swapLastDocPair(guarded))).toEqual([
+      'field S::a',
+      'field S::b',
+    ]);
+    const plain = guarded.map((l) =>
+      l === '    #[cfg(unix)] // guard' ? '    #[cfg(unix)]' : l,
+    );
+    expect(findings(plain, guarded).some((f) => /absent/.test(f))).toBe(false);
+  });
+
+  it('keys raw-identifier items by their full name', () => {
+    const baseline = [
+      '/// First.',
+      'struct r#foo {',
+      '    a: u32,',
+      '}',
+      '',
+      '/// Second.',
+      'struct r#bar {',
+      '    b: u32,',
+      '}',
+    ];
+    const swapped = [
+      '/// Second.',
+      'struct r#foo {',
+      '    a: u32,',
+      '}',
+      '',
+      '/// First.',
+      'struct r#bar {',
+      '    b: u32,',
+      '}',
+    ];
+    expect(keys(baseline, swapped)).toEqual(['struct r#bar', 'struct r#foo']);
+    expect(keys(baseline, baseline)).toEqual([]);
+  });
+
+  it('indexes items whose generic list nests bounds', () => {
+    const baseline = [
+      '/// First.',
+      '#[cfg(unix)]',
+      'impl<T: AsRef<[u8]>> Foo for T {',
+      '    fn f() {}',
+      '}',
+      '/// Second.',
+      '#[cfg(windows)]',
+      'impl<T: AsRef<[u8]>> Bar for T {',
+      '    fn g() {}',
+      '}',
+    ];
+    expect(keys(baseline, swapLastDocPair(baseline))).toEqual([
+      'impl Bar',
+      'impl Foo',
+    ]);
+    expect(keys(baseline, baseline)).toEqual([]);
+  });
+
+  it('keys a positional field whose array type wraps across lines', () => {
+    const baseline = [
+      'struct S(',
+      '    /// First.',
+      '    [u8;',
+      '        32],',
+      '    /// Second.',
+      '    u64,',
+      ');',
+    ];
+    expect(keys(baseline, swapLastDocPair(baseline))).toEqual([
+      'field S::0',
+      'field S::1',
+    ]);
+    expect(keys(baseline, baseline)).toEqual([]);
+  });
+
+  it('decides body-vs-declaration lexically, not by trailing text', () => {
+    const plain = ['fn a() -> u32 { 1 }', 'fn b() -> u32 {', '    2', '}'];
+    const commented = [
+      'fn a() -> u32 { 1 } // note',
+      'fn b() -> u32 {',
+      '    2',
+      '}',
+    ];
+    expect(
+      findings(plain, commented).some((f) => /fn-body: b absent/.test(f)),
+    ).toBe(false);
+    expect(
+      findings(commented, plain).some((f) => /fn-body: b absent/.test(f)),
+    ).toBe(false);
+
+    // A brace inside a *block* comment must not open a body. `scanCodeLine`
+    // skips `//` tails itself, so only a block comment separates the masking
+    // step from the per-line lexer.
+    const braceComment = [
+      'fn a() -> u32 { 1 } /* { */',
+      'fn b() -> u32 {',
+      '    2',
+      '}',
+    ];
+    expect(
+      findings(plain, braceComment).some((f) => /fn-body: b absent/.test(f)),
+    ).toBe(false);
+
+    const flat = [
+      'trait T {',
+      '    fn a(&self);',
+      '}',
+      'fn c() -> u32 {',
+      '    3',
+      '}',
+    ];
+    const wrapped = [
+      'trait T {',
+      '    fn a(',
+      '        &self,',
+      '    );',
+      '}',
+      'fn c() -> u32 {',
+      '    3',
+      '}',
+    ];
+    expect(
+      findings(flat, wrapped).some((f) => /fn-body: c absent/.test(f)),
+    ).toBe(false);
+    expect(
+      findings(wrapped, flat).some((f) => /fn-body: c absent/.test(f)),
+    ).toBe(false);
+  });
+
+  it('fails closed on a container left open at end of file', () => {
+    expect(() => keys(['struct S {', '    a: u32,'], [])).toThrow(
+      /declaration struct S is still open at end of file/,
+    );
+  });
+});
