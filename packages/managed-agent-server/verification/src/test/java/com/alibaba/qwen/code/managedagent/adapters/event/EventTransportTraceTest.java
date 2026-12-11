@@ -12,8 +12,11 @@ import com.alibaba.qwen.code.managedagent.event.EventTransportConsumer;
 import com.alibaba.qwen.code.managedagent.event.MessageMaterializer;
 import com.alibaba.qwen.code.managedagent.event.TransportWakeActivator;
 import com.alibaba.qwen.code.managedagent.model.StoreModels.EventRecord;
+import com.alibaba.qwen.code.managedagent.persistence.ManagedSchemaJdbcTemplate;
 import com.alibaba.qwen.code.managedagent.repository.TransportConsumerStore;
 import com.alibaba.qwen.code.managedagent.repository.TransportConsumerStore.WakeFence;
+import com.alibaba.qwen.code.runtimebroker.WorkspaceExecutionProfile;
+import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import io.opentelemetry.api.trace.SpanKind;
 import io.opentelemetry.api.trace.StatusCode;
@@ -29,6 +32,7 @@ import org.apache.rocketmq.client.apis.message.MessageView;
 import org.apache.rocketmq.client.apis.producer.Producer;
 import org.apache.rocketmq.client.apis.producer.ProducerBuilder;
 import org.apache.rocketmq.client.apis.producer.SendReceipt;
+import org.h2.jdbcx.JdbcDataSource;
 import org.junit.jupiter.api.Test;
 import org.mockito.ArgumentCaptor;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
@@ -44,6 +48,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.OptionalLong;
+import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.CountDownLatch;
@@ -107,7 +112,7 @@ class EventTransportTraceTest {
             assertThat(publish.getParentSpanId()).isEqualTo(commitSpanId);
             assertThat(SpanRecorder.attribute(publish, "messaging.system")).isEqualTo("rocketmq");
             assertThat(SpanRecorder.attribute(publish, "messaging.destination.name")).isEqualTo(TOPIC);
-            assertThat(SpanRecorder.attribute(publish, "messaging.operation.type")).isEqualTo("publish");
+            assertThat(SpanRecorder.attribute(publish, "messaging.operation.type")).isEqualTo("send");
             assertThat(SpanRecorder.attribute(publish, "managed_agent.event_transport.stream"))
                     .isEqualTo(ManagedEventEnvelopes.STREAM_AUTHORITATIVE_JOURNAL);
             assertThat(SpanRecorder.attribute(publish, "managed_agent.tenant_id")).isEqualTo(TENANT);
@@ -261,11 +266,21 @@ class EventTransportTraceTest {
                 eventRecord(2, "evt-2", "input.accepted"),
                 eventRecord(3, "evt-3", "input.accepted")));
 
+        Producer nullFutureProducer = mock(Producer.class);
+        when(nullFutureProducer.sendAsync(any())).thenReturn(null);
+        AtomicReference<Throwable> nullFutureDrop = new AtomicReference<>();
+        var publicEnvelope = ManagedEventEnvelopes.fromPublicEventRow(
+                ManagedEventEnvelopes.publicEventRow(eventRecordRow(SESSION, 4), JSON), WORKSPACE);
+        RocketMqMessages.publishAsync(nullFutureProducer, ClientServiceProvider.loadService(),
+                TOPIC, SESSION, publicEnvelope, spans.tracer, ignored -> {}, nullFutureDrop::set);
+        assertThat(nullFutureDrop.get()).isInstanceOf(NullPointerException.class);
+
         List<SpanData> publishes = spans.spans("managed_agent.event_transport.publish");
-        assertThat(publishes).hasSize(3);
+        assertThat(publishes).hasSize(4);
         assertErrorSpan(publishes.get(0), "IllegalArgumentException");
         assertErrorSpan(publishes.get(1), "IllegalStateException");
         assertErrorSpan(publishes.get(2), "IllegalArgumentException");
+        assertErrorSpan(publishes.get(3), "NullPointerException");
 
         // Missing or malformed traceparent starts a detached root consumer span even if a stale span is active.
         MessageView untraced = mock(MessageView.class);
@@ -302,14 +317,55 @@ class EventTransportTraceTest {
         assertThat(noopSent.getValue().getProperties())
                 .doesNotContainKeys(TraceContext.TRACEPARENT, TraceContext.TRACESTATE);
 
-        // Verify EventTransportConfiguration wires ManagedTracer into both producers and both consumer lanes.
+        // Verify EventTransportConfiguration wires ManagedTracer into all six beans: both producers,
+        // both consumer lanes, and the background wake/materialization executors.
         SpanRecorder spans = new SpanRecorder();
+        JdbcDataSource dataSource = new JdbcDataSource();
+        dataSource.setURL("jdbc:h2:mem:event-transport-trace-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE");
+        ManagedSchema.initialize(dataSource);
+        JdbcTemplate jdbc = new ManagedSchemaJdbcTemplate(dataSource);
+        jdbc.update("INSERT INTO ma_session (tenant_id, session_id, agent_id, status, gmt_create, gmt_modified,"
+                        + " workspace_storage_id, workspace_id, workspace_generation, cwd_relative,"
+                        + " context_config_ref, context_revision, workspace_config_ref, workspace_policy_ref)"
+                        + " VALUES (?, ?, 'qwen-code', 'ACTIVE', 1, 1, 'storage-1', ?, 1, '.', ?, 1, ?, ?)",
+                TENANT, SESSION, WORKSPACE,
+                WorkspaceExecutionProfile.CONTEXT_CONFIG_REF,
+                WorkspaceExecutionProfile.CONFIG_REF,
+                WorkspaceExecutionProfile.POLICY_REF);
+        jdbc.update("INSERT INTO ma_session_head (tenant_id, workspace_id, session_id, state, writer_generation,"
+                        + " writer_id, writer_lease_until, journal_revision, committed_sequence, activation_epoch,"
+                        + " compacted_through_revision, recovery_status, gmt_create, gmt_modified,"
+                        + " harness_session_id, head_kind)"
+                        + " VALUES (?, ?, ?, 'SEALED', 1, 'prior', NULL, 1, 2, 0, 0, 'READY', 1, 1, ?,"
+                        + " 'MANAGED_SESSION')",
+                TENANT, WORKSPACE, SESSION, SESSION);
+        jdbc.update("INSERT INTO ma_event_stream (tenant_id, session_id, stream_kind, stream_id,"
+                        + " last_sequence, covered_sequence, gmt_modified) VALUES (?, ?, 'SESSION', '', 7, 6, 1)",
+                TENANT, SESSION);
+
         ClientServiceProvider provider = mock(ClientServiceProvider.class);
         ClientServiceProvider real = ClientServiceProvider.loadService();
         when(provider.newMessageBuilder()).thenAnswer(invocation -> real.newMessageBuilder());
         Producer wiredProducer = mock(Producer.class);
         SendReceipt wiredReceipt = receipt("msg-wired");
-        when(wiredProducer.sendAsync(any())).thenReturn(CompletableFuture.completedFuture(wiredReceipt));
+        CountDownLatch publicPublished = new CountDownLatch(1);
+        AtomicReference<Message> publicMessage = new AtomicReference<>();
+        AtomicReference<Message> wakeMessage = new AtomicReference<>();
+        when(wiredProducer.sendAsync(any())).thenAnswer(invocation -> {
+            Message sent = invocation.getArgument(0);
+            var bodyBuffer = sent.getBody().duplicate();
+            byte[] bodyBytes = new byte[bodyBuffer.remaining()];
+            bodyBuffer.get(bodyBytes);
+            String payload = new String(bodyBytes, StandardCharsets.UTF_8);
+            if (payload.contains(ManagedEventEnvelopes.STREAM_PUBLIC_EVENT)) {
+                publicMessage.set(sent);
+                publicPublished.countDown();
+            } else if (payload.contains(ManagedEventEnvelopes.KIND_WAKE_REQUESTED)) {
+                wakeMessage.set(sent);
+            }
+            return CompletableFuture.completedFuture(wiredReceipt);
+        });
         ProducerBuilder producerBuilder = mock(ProducerBuilder.class, RETURNS_SELF);
         when(producerBuilder.build()).thenReturn(wiredProducer);
         when(provider.newProducerBuilder()).thenReturn(producerBuilder);
@@ -322,6 +378,25 @@ class EventTransportTraceTest {
         when(wakeBuilder.build()).thenReturn(mock(LitePushConsumer.class));
         when(provider.newLitePushConsumerBuilder()).thenReturn(probeBuilder, ownerBuilder, wakeBuilder);
 
+        HarnessConnector harness = mock(HarnessConnector.class);
+        when(harness.isAvailable()).thenReturn(true);
+        CountDownLatch wakeLoaded = new CountDownLatch(1);
+        AtomicReference<TraceContext> wakeContext = new AtomicReference<>();
+        doAnswer(invocation -> {
+            wakeContext.set(spans.tracer.currentContext().orElse(null));
+            wakeLoaded.countDown();
+            return null;
+        }).when(harness).recoverForWake(TENANT, SESSION);
+
+        MessageMaterializer materializer = mock(MessageMaterializer.class);
+        CountDownLatch materialized = new CountDownLatch(1);
+        AtomicReference<TraceContext> materializerContext = new AtomicReference<>();
+        doAnswer(invocation -> {
+            materializerContext.set(spans.tracer.currentContext().orElse(null));
+            materialized.countDown();
+            return null;
+        }).when(materializer).materializeNotified(TENANT, SESSION);
+
         ArgumentCaptor<MessageListener> ownerListener = ArgumentCaptor.forClass(MessageListener.class);
         ArgumentCaptor<MessageListener> wakeListener = ArgumentCaptor.forClass(MessageListener.class);
 
@@ -333,11 +408,11 @@ class EventTransportTraceTest {
                         "qwen.managed-agent.event-transport.topic=" + TOPIC)
                 .withBean(RocketMqEventClients.class, () -> new RocketMqEventClients(provider))
                 .withBean(ManagedTracer.class, () -> spans.tracer)
-                .withBean("managedJdbcTemplate", JdbcTemplate.class, () -> mock(JdbcTemplate.class))
+                .withBean("managedJdbcTemplate", JdbcTemplate.class, () -> jdbc)
                 .withBean("managedAgentClock", Clock.class, Clock::systemUTC)
                 .withBean("managedAgentObjectMapper", ObjectMapper.class, ObjectMapper::new)
-                .withBean(HarnessConnector.class, () -> mock(HarnessConnector.class))
-                .withBean(MessageMaterializer.class, () -> mock(MessageMaterializer.class))
+                .withBean(HarnessConnector.class, () -> harness)
+                .withBean(MessageMaterializer.class, () -> materializer)
                 .withBean(ThreadPoolTaskSchedulerBuilder.class, ThreadPoolTaskSchedulerBuilder::new)
                 .run(context -> {
                     assertThat(context).hasNotFailed();
@@ -345,19 +420,57 @@ class EventTransportTraceTest {
                     assertThat(spans.spans("managed_agent.event_transport.publish")).isEmpty();
 
                     context.getBean(LiteTopicEventTransport.class)
-                            .publishCommitted(journalRecord(eventRecord(1, "evt-wired", "input.accepted")));
-                    assertThat(spans.spans("managed_agent.event_transport.publish")).hasSize(1);
+                            .publishCommitted(journalRecord(
+                                    eventRecord(1, "evt-wired-1", "input.accepted"),
+                                    eventRecord(2, "evt-wired-2", ManagedEventEnvelopes.KIND_WAKE_REQUESTED)));
+                    assertThat(wakeMessage.get()).isNotNull();
+
+                    String publicCallerSpanId = spans.tracer.spanBuilder("wired-public-commit").root().call(span -> {
+                        context.getBean(LiteTopicPublicEventTransport.class)
+                                .publish(List.of(eventRecordRow(SESSION, 7)));
+                        return span.traceContext().orElseThrow().spanId();
+                    });
+                    assertThat(publicPublished.await(5, TimeUnit.SECONDS)).isTrue();
+                    context.getBean(LiteTopicPublicEventTransport.class).close();
+                    assertThat(publicMessage.get()).isNotNull();
+
+                    List<SpanData> wiredPublishes = spans.spans("managed_agent.event_transport.publish");
+                    assertThat(wiredPublishes).hasSize(4);
+                    SpanData wakePublish = wiredPublishes.get(2);
+                    SpanData publicPublish = wiredPublishes.stream()
+                            .filter(s -> ManagedEventEnvelopes.STREAM_PUBLIC_EVENT.equals(
+                                    SpanRecorder.attribute(s, "managed_agent.event_transport.stream")))
+                            .findFirst().orElseThrow();
+                    assertThat(publicPublish.getParentSpanId()).isEqualTo(publicCallerSpanId);
 
                     verify(ownerBuilder).setMessageListener(ownerListener.capture());
                     verify(wakeBuilder).setMessageListener(wakeListener.capture());
-                    MessageView incoming = mock(MessageView.class);
-                    when(incoming.getTopic()).thenReturn(TOPIC);
-                    when(incoming.getProperties()).thenReturn(Map.of());
-                    when(incoming.getMessageId()).thenReturn(messageId("msg-in-1"));
-                    when(incoming.getBody()).thenReturn(ByteBuffer.wrap("{}".getBytes(StandardCharsets.UTF_8)));
-                    assertThat(ownerListener.getValue().consume(incoming)).isEqualTo(ConsumeResult.SUCCESS);
-                    assertThat(wakeListener.getValue().consume(incoming)).isEqualTo(ConsumeResult.SUCCESS);
-                    assertThat(spans.spans("managed_agent.event_transport.consume")).hasSize(2);
+                    assertThat(ownerListener.getValue()
+                            .consume(messageView(publicMessage.get(), "msg-in-pub")))
+                            .isEqualTo(ConsumeResult.SUCCESS);
+                    assertThat(materialized.await(5, TimeUnit.SECONDS)).isTrue();
+
+                    assertThat(wakeListener.getValue()
+                            .consume(messageView(wakeMessage.get(), "msg-in-wake")))
+                            .isEqualTo(ConsumeResult.SUCCESS);
+                    assertThat(wakeLoaded.await(5, TimeUnit.SECONDS)).isTrue();
+
+                    List<SpanData> wiredConsumes = spans.spans("managed_agent.event_transport.consume");
+                    assertThat(wiredConsumes).hasSize(2);
+                    SpanData ownerConsume = wiredConsumes.get(0);
+                    SpanData wakeConsume = wiredConsumes.get(1);
+                    assertThat(ownerConsume.getParentSpanId()).isEqualTo(publicPublish.getSpanId());
+                    assertThat(SpanRecorder.attribute(ownerConsume, "messaging.consumer.group.name"))
+                            .isNotBlank();
+                    assertThat(wakeConsume.getParentSpanId()).isEqualTo(wakePublish.getSpanId());
+                    assertThat(SpanRecorder.attribute(wakeConsume, "messaging.consumer.group.name"))
+                            .isNotBlank();
+                    assertThat(materializerContext.get()).isNotNull();
+                    assertThat(materializerContext.get().traceId()).isEqualTo(ownerConsume.getTraceId());
+                    assertThat(materializerContext.get().spanId()).isEqualTo(ownerConsume.getSpanId());
+                    assertThat(wakeContext.get()).isNotNull();
+                    assertThat(wakeContext.get().traceId()).isEqualTo(wakeConsume.getTraceId());
+                    assertThat(wakeContext.get().spanId()).isEqualTo(wakeConsume.getSpanId());
                 });
     }
 
