@@ -272,6 +272,10 @@ export function createDiskSpaceMonitor(
   const statfsFn = options.statfs ?? ((p: string) => fs.statfs(p));
   const now = options.now ?? (() => Date.now());
   const deviceStates = new Map<string, DeviceHysteresisState>();
+  // Last device each targeted path resolved to. Resolution itself can fail
+  // transiently (EIO/EPERM on a network mount), and without this memory such a
+  // path would look departed and its hysteresis would be pruned.
+  const lastDeviceByPath = new Map<string, string>();
 
   let latest: DiskSpaceSnapshot = {
     enabled: true,
@@ -294,13 +298,22 @@ export function createDiskSpaceMonitor(
       }
     >();
 
+    const attemptedDevices = new Set<string>();
+    const targetedPaths = new Set<string>();
+
     for (const target of rawTargets) {
       if (disposed) return latest;
       const trimmed = target.path.trim();
       if (!trimmed) continue;
       const normalized = path.resolve(trimmed);
+      targetedPaths.add(normalized);
       const resolved = await resolveStatTarget(normalized, statFn);
-      if (!resolved) continue;
+      if (!resolved) {
+        const remembered = lastDeviceByPath.get(normalized);
+        if (remembered !== undefined) attemptedDevices.add(remembered);
+        continue;
+      }
+      lastDeviceByPath.set(normalized, resolved.deviceKey);
       let group = groups.get(resolved.deviceKey);
       if (!group) {
         group = {
@@ -318,7 +331,6 @@ export function createDiskSpaceMonitor(
       group.roles.add(target.role);
     }
 
-    const attemptedDevices = new Set<string>();
     const mounts: DiskSpaceMountSnapshot[] = [];
 
     for (const [deviceKey, group] of groups) {
@@ -327,6 +339,9 @@ export function createDiskSpaceMonitor(
       // hysteresis when this tick's probe rejects the read, so a transient EIO
       // or malformed reading cannot silently clear established warning/
       // critical state on the next successful tick. Prune only departed targets.
+      // This preserves STATE, not continuous visibility: the failing tick still
+      // omits this mount from `mounts`, so the alert can be absent for one
+      // sample interval and reappears at its preserved level afterwards.
       attemptedDevices.add(deviceKey);
       let reading: DiskSpaceStatFsReading;
       try {
@@ -423,6 +438,11 @@ export function createDiskSpaceMonitor(
     for (const key of deviceStates.keys()) {
       if (!attemptedDevices.has(key)) {
         deviceStates.delete(key);
+      }
+    }
+    for (const key of lastDeviceByPath.keys()) {
+      if (!targetedPaths.has(key)) {
+        lastDeviceByPath.delete(key);
       }
     }
 

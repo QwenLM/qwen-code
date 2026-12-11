@@ -44,7 +44,7 @@ Web Shell currently alerts the user in the top-left sidebar when the daemon is C
 
 ### Thresholds & Hysteresis
 
-Each mount independently tracks byte state and inode state (`ok` | `warning` | `critical`) using per-mount hysteresis stored by `deviceKey`. After each tick, only devices that left the current target set are pruned; a device whose probe throws or returns a rejected reading keeps its prior state, so transient IO failures cannot silently clear or downgrade established alerts:
+Each mount independently tracks byte state and inode state (`ok` | `warning` | `critical`) using per-mount hysteresis stored by `deviceKey`. After each tick, only devices that left the current target set are pruned; a device whose path resolution fails, whose probe throws, or whose reading is rejected keeps its prior state, so transient IO failures cannot silently clear or downgrade established alerts (the failing tick still omits that mount — see the round-2 limitation note):
 
 - **Bytes** (`freeBytes = bavail * bsize`, `totalBytes = blocks * bsize`; skipped if `totalBytes <= 0` or non-finite):
   - `warnEnterBytes = Math.min(5 GiB, totalBytes * 0.10)`
@@ -152,6 +152,23 @@ The original implementation landed in #19842. Its six approved non-blocking revi
 - `daemon-disk-copy.test.ts`: 4 tests, including a shared-formatter consistency assertion across the strip, runtime value, and copied diagnostics.
 - `DaemonStatusDialog.test.tsx`: 81 tests, including the never-sampled snapshot discriminator and a fresher, genuinely sampled recovery arm.
 - Production mutation witnesses: restoring successful-sample-only pruning kills both hysteresis tests with `warning -> ok` and `critical -> warning`; collapsing bootstrap severity to runtime-failure alone kills the critical promotion test; removing the never-sampled protections produces the false all-clear; dropping the internal-provenance disjunct exposes the scratch workspace candidate.
+
+## Verification Follow-up Hardening (2026-12-11, round 2)
+
+Independent sandbox verification of the first follow-up head, plus a self-run drift matrix, produced three items addressed here:
+
+- **Resolution-stage failures now preserve hysteresis too.** `stat()` errors other than `ENOENT`/`ENOTDIR` abort path resolution before any device group exists, so the `statfs`-stage guard alone still let such a tick prune the device. The monitor now remembers the last device each targeted path resolved to and marks it attempted when resolution fails, so a transient `EIO`/`EPERM` on a still-monitored path no longer clears its warning/critical state. Paths that leave the target set drop both their state and their remembered device.
+- **The identity-fallback recovery path is now pinned.** With no full report loaded the summary _is_ the rollup, so `hadStaleDiskIssue` alone decides whether a stale disk row clears; a completed sample must clear it even when neither timestamp parses. Two arms (completed sample vs never-sampled, both with unparseable timestamps) isolate exactly that predicate — the round-1 fixtures always loaded a full report and therefore exercised the summary-row filter instead.
+- **Disk freshness tests moved to a focused sibling file** `DaemonStatusDialog.disk-freshness.test.tsx`, leaving the large dialog suite at its upstream size under the diff-scoped test-size gate.
+
+Known limitation, identical before and after this change: a tick whose probe fails omits that filesystem from `mounts`, so the strip and card can be absent for one 30 s interval and return at the preserved level on the next successful sample. Preserving hysteresis is not continuous alert visibility; carrying stale readings forward would require a per-mount staleness contract and is deliberately out of scope.
+
+### Round-2 validation counts
+
+- `disk-space-monitor.test.ts`: 14 tests (adds `EIO`-warning and `EPERM`-critical resolution-stage arms).
+- `DaemonStatusDialog.disk-freshness.test.tsx`: 4 tests (new sibling file).
+- `DaemonStatusDialog.test.tsx`: no net growth from this PR; the follow-up's dialog assertions live in the sibling file.
+- Mutation witnesses: dropping the remembered-device marking fails both resolution arms (`ok` vs `warning`, `warning` vs `critical`); requiring parseable timestamps inside `hadStaleDiskIssue` fails exactly the identity-fallback completed-sample arm and no other.
 
 ## Open Questions
 

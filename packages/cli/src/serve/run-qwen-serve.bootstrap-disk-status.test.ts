@@ -38,6 +38,12 @@ function makeInput(diskSpaceSnapshot?: DiskSpaceSnapshot): BootstrapInput {
     },
     getPort: () => 0,
     boundWorkspace: '/work/bootstrap',
+    // Fixed flags keep this unit test off the host probes (/dev/console, PATH).
+    hostCapabilities: {
+      nativeDirectoryPickerAvailable: false,
+      localPathOpenAvailable: false,
+      localTerminalOpenAvailable: false,
+    },
     startup: {
       processStartedAt: '2026-12-10T08:00:00.000Z',
       preheat: { status: 'not_scheduled' },

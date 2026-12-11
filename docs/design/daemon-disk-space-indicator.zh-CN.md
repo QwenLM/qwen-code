@@ -44,7 +44,7 @@
 
 ### 阈值与滞回
 
-每个挂载点按 `deviceKey` 独立维护字节与 inode 两套三态滞回状态机（`ok` | `warning` | `critical`）。每次采样结束后只清理已离开当前目标集合的设备键；探测抛错或返回被拒绝读数的设备保留先前状态，避免瞬态 IO 失败静默清除或降低既有告警：
+每个挂载点按 `deviceKey` 独立维护字节与 inode 两套三态滞回状态机（`ok` | `warning` | `critical`）。每次采样结束后只清理已离开当前目标集合的设备键；路径解析失败、探测抛错或读数被拒绝的设备保留先前状态，避免瞬态 IO 失败静默清除或降低既有告警（失败那一轮仍会省略该挂载点，见第 2 轮的已知限制说明）：
 
 - **字节空间**（`freeBytes = bavail * bsize`，`totalBytes = blocks * bsize`；`totalBytes <= 0` 或非有限数时跳过该挂载点）：
   - `warnEnterBytes = Math.min(5 GiB, totalBytes * 0.10)`
@@ -152,6 +152,23 @@
 - `daemon-disk-copy.test.ts`：4 个用例，包括提示条、Runtime 值与复制诊断共用格式化器的一致性断言。
 - `DaemonStatusDialog.test.tsx`：81 个用例，包括未采样快照判别用例与更晚且真正完成采样的恢复对照臂。
 - 生产变异见证：恢复为仅成功采样记录 attempted 后，两条滞回用例分别以 `warning -> ok` 和 `critical -> warning` 失败；把 bootstrap 严重度退化为仅 runtime 失败后，危急升级用例失败；移除未采样保护后出现假恢复；移除 internal provenance 析取后暂存工作区候选被错误采入。
+
+## 独立验证后的跟进加固（2026-12-11，第 2 轮）
+
+对首个跟进 head 的独立沙箱验证，加上自跑的漂移矩阵，共产生三项，均在本轮处理：
+
+- **解析阶段失败现在同样保留滞回。** 非 `ENOENT`/`ENOTDIR` 的 `stat()` 错误会在建立任何设备分组之前中止路径解析，因此仅靠 `statfs` 阶段守卫，这一轮仍会把该设备清掉。监测器现在记住每个目标路径上次解析到的设备，解析失败时将其标记为 attempted，因此仍在监测中的路径遇到瞬态 `EIO`/`EPERM` 不再清除其 warning/critical 状态。离开目标集合的路径会同时丢弃其状态与记忆设备。
+- **identity fallback 恢复路径现已被钉住。** 未加载 full 报告时 summary _就是_ rollup，因此陈旧磁盘行是否清除完全由 `hadStaleDiskIssue` 决定；即使两份时间戳都不可解析，已完成采样也必须算作恢复。两条臂（已完成采样 vs 从未采样，时间戳均不可解析）恰好隔离该谓词——第 1 轮夹具总是加载 full 报告，实际走的是 summary 行过滤而非该谓词。
+- **磁盘新鲜度用例移入聚焦的 sibling 文件** `DaemonStatusDialog.disk-freshness.test.tsx`，使大型对话框套件在 diff-scoped 测试体积门禁下保持上游规模。
+
+已知限制，改动前后完全一致：探测失败的那一轮仍会把该文件系统从 `mounts` 中省略，因此提示条与卡片可能在一个 30 秒采样间隔内缺席，并在下一次成功采样时以保留的级别回归。保留滞回不等于告警连续可见；把陈旧读数顺延展示需要逐挂载点的过期契约，本次有意不做。
+
+### 第 2 轮验证计数
+
+- `disk-space-monitor.test.ts`：14 个用例（新增 `EIO`-warning 与 `EPERM`-critical 两条解析阶段臂）。
+- `DaemonStatusDialog.disk-freshness.test.tsx`：4 个用例（新建 sibling 文件）。
+- `DaemonStatusDialog.test.tsx`：本 PR 无净增长；跟进的对话框断言都在 sibling 文件中。
+- 变异见证：撤掉记忆设备标记后两条解析臂分别以 `ok`≠`warning`、`warning`≠`critical` 失败；在 `hadStaleDiskIssue` 内要求时间戳可解析后，恰好只有 identity-fallback 已采样那条失败。
 
 ## 开放问题
 

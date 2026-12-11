@@ -393,6 +393,63 @@ describe('createDiskSpaceMonitor', () => {
     expect(afterRecovery.mounts[0]?.level).toBe('critical');
     monitor.dispose();
   });
+
+  it('preserves warning when the path resolution stage itself fails transiently', async () => {
+    const GIB = 1024 ** 3;
+    let freeBytes = 2 * GIB;
+    let statFailure: Error | undefined;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [{ path: '/work', role: 'workspace' }],
+      stat: async () => {
+        if (statFailure) throw statFailure;
+        return { dev: 1 };
+      },
+      statfs: async () => statFsBytes(freeBytes, 200 * GIB),
+    });
+
+    expect((await monitor.refresh()).level).toBe('warning');
+
+    // EIO on stat() aborts resolution before any device group exists, so the
+    // remembered device key is what keeps this still-targeted path from being
+    // treated as departed.
+    statFailure = Object.assign(new Error('EIO'), { code: 'EIO' });
+    await monitor.refresh();
+    statFailure = undefined;
+
+    freeBytes = 5.5 * GIB;
+    const afterRecovery = await monitor.refresh();
+    expect(afterRecovery.level).toBe('warning');
+    expect(afterRecovery.mounts[0]?.level).toBe('warning');
+    monitor.dispose();
+  });
+
+  it('preserves critical across an EPERM resolution failure on a still-targeted path', async () => {
+    const GIB = 1024 ** 3;
+    let freeBytes = 500 * 1024 ** 2;
+    let statFailure: Error | undefined;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [{ path: '/work', role: 'workspace' }],
+      stat: async () => {
+        if (statFailure) throw statFailure;
+        return { dev: 1 };
+      },
+      statfs: async () => statFsBytes(freeBytes, 200 * GIB),
+    });
+
+    expect((await monitor.refresh()).level).toBe('critical');
+
+    statFailure = Object.assign(new Error('EPERM'), { code: 'EPERM' });
+    await monitor.refresh();
+    statFailure = undefined;
+
+    freeBytes = 1.2 * GIB;
+    const afterRecovery = await monitor.refresh();
+    expect(afterRecovery.level).toBe('critical');
+    expect(afterRecovery.mounts[0]?.level).toBe('critical');
+    monitor.dispose();
+  });
 });
 
 describe('collectDaemonDiskSpaceTargets and buildDiskSpaceIssue', () => {
