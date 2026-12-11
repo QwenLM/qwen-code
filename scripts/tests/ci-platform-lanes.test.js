@@ -359,13 +359,50 @@ const runnerOn = (job, runner) => {
 it('gives the shared Linux test lane one ceiling on both pools', () => {
   // The unsharded suite outgrew 60 minutes on hosted runners: on 2026-10-17,
   // 17 of the 30 hosted runs that ended on their own were cancelled at 60.
-  // Each shard runs half of it, beside one build of the tree.
+  // Each shard runs half of it, beside one build of the tree. 75 is the
+  // backstop for the raised test step below, not a return to the unsharded
+  // ceiling: on a warm entry the shard's own step cap still fires first.
   for (const runner of [ECS_RUNNER, HOSTED_RUNNER, '']) {
     expect(timeoutMinutesOn('test_build', runner)).toBe(45);
     expect(timeoutMinutesOn('test', runner)).toBe(75);
   }
   expect(ci.jobs.test.strategy['fail-fast']).toBe(false);
   expect(ci.jobs.test.strategy.matrix.shard).toEqual([1, 2]);
+});
+
+it('prices the test step above the measured lane cost on either event', () => {
+  // The measurements behind these numbers are recorded in
+  // docs/developers/development/ci-variables.md. The step blocks on BOTH lanes
+  // (`wait "$side_pid"`), so its clock is max(main lane, side lane) plus the
+  // step's own setup, inter-leg and teardown overhead; the main lane runs CLI,
+  // serve and core in sequence. The 34.5min / 41.1min samples predate serve
+  // joining that lane, and the four contended runs — three push, one
+  // pull_request — were killed at the old flat 45 with zero assertion failures
+  // (one push run printed 19 teardown ENOENTs on deleted TMPDIR 1.2s before
+  // the runner's timeout error; the other three had zero failed tests). The
+  // +13.0%…+26.3% factors are CLI-leg only and do not compose into a
+  // whole-lane figure; the pull_request tail is priced from its observed
+  // >45min breach, which is why one cap covers both events.
+  const step = ci.jobs.test.steps.find(
+    (s) => s.name === 'Run tests and generate reports',
+  );
+  expect(step['timeout-minutes']).toBe(55);
+  expect(typeof step['timeout-minutes']).toBe('number');
+  // 41.1min measured honest cost, so the cap must leave real headroom over
+  // it rather than the sub-four-minute margin that timed out.
+  expect(step['timeout-minutes']).toBeGreaterThanOrEqual(41 + 10);
+  // The margin keeps the allowance the measured two-minute warm entry plus
+  // the collector window needs. `stepCap < jobCap` alone would let a retune
+  // to 70 under a 75-minute job stay green here with only five minutes left
+  // for everything outside the step. It does not close the cold-install
+  // path: `Install dependencies` in this same job carries its own 30-minute
+  // cap, so no constant margin can guarantee the step cap fires first — the
+  // doc records that residual as open ("The margin's derivation"). The job
+  // cap stays a numeric literal: check-ci-budget.mjs counts an
+  // expression-valued one as unbounded.
+  const jobCap = ci.jobs.test['timeout-minutes'];
+  expect(typeof jobCap).toBe('number');
+  expect(jobCap - step['timeout-minutes']).toBeGreaterThanOrEqual(15);
 });
 
 it('skips every build-consuming shard step when test_build failed', () => {
@@ -1361,6 +1398,7 @@ describe('post-merge push lane', () => {
     for (const refetch of [
       'Check the API contract version advances',
       'Report test growth',
+      'Check test file size',
     ]) {
       expect(
         lintStep('Fetch incremental lint history'),

@@ -161,9 +161,9 @@ public class ManagedSessionStoreController {
     public Object claimUserMessages(TenantContext tenant, @PathVariable String sessionId,
             @RequestHeader(ManagedSessionStoreModels.WRITER_TOKEN_HEADER) String writerToken,
             @RequestBody QueueClaim request) {
-        store.authorizeOrdinary(tenant.tenantId(), sessionId, writerToken,
+        String status = store.authorizeOrdinaryStatus(tenant.tenantId(), sessionId, writerToken,
                 new ManagedSessionStoreModels.AuthorizeLifecycleRequest(request.workspaceId(), request.writerId(), request.writerGeneration(), null));
-        return userMessages.claim(tenant.tenantId(), sessionId, request.promptId(), request.initialOnly());
+        return userMessages.claimWithLockedSession(tenant.tenantId(), sessionId, status, request.promptId(), request.initialOnly());
     }
 
     @PostMapping("/approval:query")
