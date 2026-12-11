@@ -1175,6 +1175,11 @@ function DaemonStatusDialogInner({
       (summaryStrictlyFresher || (!summary.error && summaryTs >= rollupTs)));
   const hadStaleOverloadIssue =
     liveLoadAdmission?.overloaded === false &&
+    // Same rule as disk below: a monitor that has not completed its first tick
+    // yet reports overloaded=false with sampledAtMs 0, which proves nothing
+    // about recovery after a daemon restart. Opted-out daemons still clear.
+    (liveLoadAdmission.enabled === false ||
+      liveLoadAdmission.sampledAtMs > 0) &&
     overloadSourceAtLeastAsFreshAsRollup &&
     rollupReport.issues.some((issue) => issue.code === 'system_overloaded');
   const hadStaleDiskIssue =

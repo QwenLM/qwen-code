@@ -99,15 +99,22 @@ describe('bootstrap /daemon/status disk-space rollup', () => {
   });
 
   it('keeps warning-only bootstrap status when disk sampling is healthy', async () => {
-    const app = createBootstrapServeApp(makeInput());
+    const diskSpace: DiskSpaceSnapshot = {
+      enabled: true,
+      level: 'ok',
+      sampledAtMs: 1_700_000_000_000,
+      mounts: [],
+    };
+    const app = createBootstrapServeApp(makeInput(diskSpace));
     const res = await request(app)
       .get('/daemon/status?detail=summary')
       .set('Host', '127.0.0.1:0');
 
     expect(res.status).toBe(200);
-    // The startup sentinel remains a warning and must not be promoted by a
-    // healthy (or absent) disk snapshot.
+    // Healthy snapshot must be echoed and must NOT promote severity: the rollup
+    // follows issue severity, not the mere presence of diskSpace.
     expect(res.body.status).toBe('warning');
+    expect(res.body.runtime.diskSpace).toEqual(diskSpace);
     expect(
       res.body.issues.some(
         (issue: { code: string }) => issue.code === 'daemon_runtime_starting',
@@ -118,6 +125,28 @@ describe('bootstrap /daemon/status disk-space rollup', () => {
         issue.code.startsWith('daemon_disk_'),
       ),
     ).toBe(false);
+  });
+
+  it('keeps warning-only bootstrap status when no disk snapshot is supplied', async () => {
+    const app = createBootstrapServeApp(makeInput());
+    const res = await request(app)
+      .get('/daemon/status?detail=summary')
+      .set('Host', '127.0.0.1:0');
+
+    expect(res.status).toBe(200);
+    // The absent-snapshot path is a distinct contract: nothing is echoed and
+    // the startup sentinel stays a warning.
+    expect(res.body.status).toBe('warning');
     expect(res.body.runtime.diskSpace).toBeUndefined();
+    expect(
+      res.body.issues.some(
+        (issue: { code: string }) => issue.code === 'daemon_runtime_starting',
+      ),
+    ).toBe(true);
+    expect(
+      res.body.issues.some((issue: { code: string }) =>
+        issue.code.startsWith('daemon_disk_'),
+      ),
+    ).toBe(false);
   });
 });

@@ -158,10 +158,10 @@
 对首个跟进 head 的独立沙箱验证，加上自跑的漂移矩阵，共产生三项，均在本轮处理：
 
 - **解析阶段失败现在同样保留滞回。** 非 `ENOENT`/`ENOTDIR` 的 `stat()` 错误会在建立任何设备分组之前中止路径解析，因此仅靠 `statfs` 阶段守卫，这一轮仍会把该设备清掉。监测器现在记住每个目标路径上次解析到的设备，解析失败时将其标记为 attempted，因此仍在监测中的路径遇到瞬态 `EIO`/`EPERM` 不再清除其 warning/critical 状态。离开目标集合的路径会同时丢弃其状态与记忆设备。
-- **identity fallback 恢复路径现已被钉住。** 未加载 full 报告时 summary _就是_ rollup，因此陈旧磁盘行是否清除完全由 `hadStaleDiskIssue` 决定；即使两份时间戳都不可解析，已完成采样也必须算作恢复。两条臂（已完成采样 vs 从未采样，时间戳均不可解析）恰好隔离该谓词——第 1 轮夹具总是加载 full 报告，实际走的是 summary 行过滤而非该谓词。
+- **磁盘新鲜度覆盖落在其真正触发的位置：缓存的 full 报告与更新的 summary 之间的仲裁。** 所有夹具都保持 issue 与运行时快照可由同一 daemon 载荷产生（同一份报告不可能既带磁盘 issue 又让自己的快照读数为 `ok`，因为生产者由同一份快照生成两者）。第 2 轮的两条 identity-fallback 用例因属于 daemon 不可能发出的合成形状而被移除；此处所述的未采样与已采样两版才是真实覆盖。
 - **磁盘新鲜度用例移入聚焦的 sibling 文件** `DaemonStatusDialog.disk-freshness.test.tsx`，使大型对话框套件在 diff-scoped 测试体积门禁下保持上游规模。
 
-已知限制，改动前后完全一致：探测失败的那一轮仍会把该文件系统从 `mounts` 中省略，因此提示条与卡片可能在一个 30 秒采样间隔内缺席，并在下一次成功采样时以保留的级别回归。保留滞回不等于告警连续可见；把陈旧读数顺延展示需要逐挂载点的过期契约，本次有意不做。
+第 2 轮时的已知限制（第 3 轮已消除）：探测失败的那一轮会把该文件系统从 `mounts` 中省略，因此提示条与卡片可能在一个 30 秒采样间隔内缺席。该缺口已在第 3 轮消除，见下一节。
 
 ### 第 2 轮验证计数
 
@@ -169,6 +169,27 @@
 - `DaemonStatusDialog.disk-freshness.test.tsx`：5 个用例（新建 sibling 文件，含「磁盘恢复不得洗白 full 报告中其它保留错误」一条）。
 - `DaemonStatusDialog.test.tsx`：本 PR 无净增长；跟进的对话框断言都在 sibling 文件中。
 - 变异见证：撤掉记忆设备标记后两条解析臂分别以 `ok`≠`warning`、`warning`≠`critical` 失败；在 `hadStaleDiskIssue` 内要求时间戳可解析后，恰好只有 identity-fallback 已采样那条失败。
+
+## 评审后的第 3 轮加固（2026-12-11）
+
+第 3 轮评审（基于 `98941cc11d`）提出 1 条 Critical 与 6 条 Suggestion，本轮全部处理：
+
+- **Critical 已修：探测失败的 tick 不再发布 `ok` 快照。** `sampledAtMs` 每个 tick 都会更新，而此前 `level` 仅由 `mounts` 推导，探测失败可能在 `/daemon/status` 和对话框中静默降级或抹掉真实危急设备。监测器现在把每个 attempted 设备保留的级别**及其上次 mount 读数**一并带入发布快照（`lastMounts` 与状态一样按 attempted 设备清理）。从未成功采样过的设备没有可顺延的内容。失败那一轮因此仍报告保留级别、仍点名该设备，而 `sampledAtMs === 0` 保留其「首轮采样尚未完成」的既定语义。
+- **负载准入与磁盘遵循相同的未采样规则。** `hadStaleOverloadIssue` 额外要求 `enabled === false || sampledAtMs > 0`，因此 daemon 重启后的首个 summary 不会抹掉保留的 `system_overloaded` 行，而 `DISABLED_LOAD_ADMISSION_SNAPSHOT` 仍可清除（三条臂分别覆盖未采样保留、已采样清除、禁用清除）。
+- **bootstrap 覆盖拆分健康与缺失两种形状**：显式健康快照必须被回显且不得提升严重度，缺失快照独立成臂。
+- **生产侧零阻断用例现在先证明前提。** 同一 app 先请求 `GET /daemon/status?detail=summary`，必须看到 `runtime.diskSpace.level === 'critical'` 与 `daemon_disk_critical` issue（以及由注入的非过载快照带来的 `loadAdmission.enabled === true`），随后 `POST /session` 返回 200。因此删掉快照透传必定让该用例变红。
+- **CLI 字节格式补齐 TB 档**，使 daemon issue 文案与 Web Shell 各展示面在 1 TiB 以上同样一致；`buildDiskSpaceIssue` 新增 20 TiB 总量用例并断言 `20.0 TB`。
+- **离开目标集合的用例现在真正可分**：返回读数改为 5.5 GiB（落在 `[warnEnter, warnExit)`）并断言 `ok`；此前的 2 GiB 低于 warnEnter，无法区分复活与重新告警。
+- **记忆设备清理被明确为内存卫生。** `deviceStates` 与 `lastMounts` 都按 attempted 设备清理，因此 `lastDeviceByPath` 那个循环单独删除在行为上没有影响——由一条在保留和删除两种情况下都通过的用例如实记录，而不是人造一条假失败。
+- **不可达的合成新鲜度载荷已删除**，见上方第 2 轮更正。
+
+### 第 3 轮验证计数
+
+- `disk-space-monitor.test.ts`：20 个用例（新增双设备部分探测失败臂、记忆设备清理臂、20 TiB 文案用例，并断言失败那一轮本身）。
+- `run-qwen-serve.bootstrap-disk-status.test.ts`：3 个用例（危急升级、健康回显、缺失快照）。
+- `server-default-bridge-wiring.test.ts`：21 个用例，其中会话创建前先断言状态上的危急前提，并注入启用但非过载的负载快照。
+- `DaemonStatusDialog.freshness.test.tsx`：6 个用例（sibling 改名；三条磁盘臂加三条负载准入臂）。
+- 生产变异见证：移除保留读数折进后，失败 tick 断言以 `ok`≠`warning`、`ok`≠`critical` 变红；移除负载未采样合取后恰好只有未采样臂失败；移除记忆清理循环为行为惰性（见上文）。
 
 ## 开放问题
 

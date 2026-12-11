@@ -276,6 +276,9 @@ export function createDiskSpaceMonitor(
   // transiently (EIO/EPERM on a network mount), and without this memory such a
   // path would look departed and its hysteresis would be pruned.
   const lastDeviceByPath = new Map<string, string>();
+  // Last mounted reading per device, carried into a tick whose probe fails so a
+  // still-monitored device stays visible at its retained level.
+  const lastMounts = new Map<string, DiskSpaceMountSnapshot>();
 
   let latest: DiskSpaceSnapshot = {
     enabled: true,
@@ -336,12 +339,10 @@ export function createDiskSpaceMonitor(
     for (const [deviceKey, group] of groups) {
       if (disposed) return latest;
       // Attempted, not necessarily sampled: a still-monitored device keeps its
-      // hysteresis when this tick's probe rejects the read, so a transient EIO
-      // or malformed reading cannot silently clear established warning/
-      // critical state on the next successful tick. Prune only departed targets.
-      // This preserves STATE, not continuous visibility: the failing tick still
-      // omits this mount from `mounts`, so the alert can be absent for one
-      // sample interval and reappears at its preserved level afterwards.
+      // hysteresis when this tick's probe rejects the read, and its last reading
+      // is carried into the published snapshot below, so a transient EIO or
+      // malformed reading cannot silently clear or downgrade an established
+      // alert on the failing tick either. Prune only departed targets.
       attemptedDevices.add(deviceKey);
       let reading: DiskSpaceStatFsReading;
       try {
@@ -409,7 +410,7 @@ export function createDiskSpaceMonitor(
         (a, b) => ROLE_ORDER[a] - ROLE_ORDER[b],
       );
 
-      mounts.push({
+      const mount: DiskSpaceMountSnapshot = {
         deviceKey,
         probePath: group.probePath,
         paths: group.paths,
@@ -430,7 +431,9 @@ export function createDiskSpaceMonitor(
         warnExitInodes: inodeThresholds ? inodeThresholds.warnExit : null,
         critEnterInodes: inodeThresholds ? inodeThresholds.critEnter : null,
         critExitInodes: inodeThresholds ? inodeThresholds.critExit : null,
-      });
+      };
+      mounts.push(mount);
+      lastMounts.set(deviceKey, mount);
     }
 
     if (disposed) return latest;
@@ -440,10 +443,29 @@ export function createDiskSpaceMonitor(
         deviceStates.delete(key);
       }
     }
+    // Memory hygiene only: a departed path must not leave a remembered device
+    // key behind forever. This is intentionally not the mechanism that resets
+    // hysteresis — deviceStates and lastMounts are pruned by attemptedDevices,
+    // so removing this loop alone cannot change any published level.
     for (const key of lastDeviceByPath.keys()) {
       if (!targetedPaths.has(key)) {
         lastDeviceByPath.delete(key);
       }
+    }
+    for (const key of lastMounts.keys()) {
+      if (!attemptedDevices.has(key)) {
+        lastMounts.delete(key);
+      }
+    }
+
+    // Fold retained state for attempted devices that produced no mount this
+    // tick: their hysteresis still describes a monitored filesystem, so a
+    // failed probe must neither publish an `ok` aggregate nor hide which device
+    // it concerns. Carried mounts keep last-known readings for this interval.
+    for (const key of attemptedDevices) {
+      if (mounts.some((mount) => mount.deviceKey === key)) continue;
+      const carried = lastMounts.get(key);
+      if (carried) mounts.push(carried);
     }
 
     mounts.sort(compareMounts);
@@ -557,9 +579,11 @@ export function createDaemonDiskSpaceMonitor(input: {
 }
 
 function formatBytesSummary(bytes: number): string {
-  // Compact alert precision matching Web Shell's shared `formatDiskBytes`;
-  // duplicated here because the CLI serve graph cannot import Web Shell code.
+  // Compact alert precision matching Web Shell's shared `formatDiskBytes`
+  // (TB, 1-decimal GB, rounded MB); duplicated here because the CLI serve graph
+  // cannot import Web Shell code.
   const safe = Math.max(0, bytes);
+  if (safe >= 1024 ** 4) return `${(safe / 1024 ** 4).toFixed(1)} TB`;
   if (safe >= 1024 ** 3) return `${(safe / 1024 ** 3).toFixed(1)} GB`;
   if (safe >= 1024 ** 2) return `${Math.round(safe / 1024 ** 2)} MB`;
   if (safe >= 1024) return `${Math.round(safe / 1024)} KB`;

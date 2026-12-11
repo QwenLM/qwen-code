@@ -5,12 +5,14 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-// Disk-space freshness arbitration, split out of DaemonStatusDialog.test.tsx so
-// that file stays under the diff-scoped test-size gate. The three arms below
-// pin both directions of the "is this recovery evidence?" question: an initial
-// never-sampled snapshot must NOT clear a real critical reading, while a
-// completed sample must clear it even when neither report carries a parseable
-// timestamp (the identity fallback path).
+// Freshness arbitration for disk-space AND load-admission, split out of
+// DaemonStatusDialog.test.tsx so that file stays under the diff-scoped
+// test-size gate. Each pair of arms asks the same question: is this snapshot
+// recovery evidence? A monitor that has not completed its first tick
+// (sampledAtMs 0) must never clear a retained critical/overload row, while a
+// completed sample — or an explicitly disabled monitor — must clear it. All
+// fixtures keep the issue and its runtime snapshot reachable from one daemon
+// payload; no arm invents a shape the producer cannot emit.
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react';
@@ -22,6 +24,13 @@ Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const GIB = 1024 ** 3;
 const DISK_ISSUE_MESSAGE =
   'Disk space critically low on /home/dev (420 MB free).';
+const OVERLOAD_ISSUE_MESSAGE =
+  'System overloaded: host load ratio 2.5, event loop p99 400 ms.';
+const overloadIssue = {
+  code: 'system_overloaded',
+  severity: 'warning',
+  message: OVERLOAD_ISSUE_MESSAGE,
+};
 
 const baseRuntime = {
   sessions: { active: 0 },
@@ -319,22 +328,47 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
     expect(topBadgeText()).toBe('Error');
   });
 
-  it('clears on the identity-fallback path with an unparseable timestamp once sampled', () => {
-    // No full report loaded ⇒ the summary IS the rollup, so freshness comes
-    // from report identity rather than timestamp comparison, and the disk row
-    // is governed by hadStaleDiskIssue alone (not the summary-row filter).
-    // A completed sample must count as recovery here even though neither
-    // timestamp parses; demanding a parseable one would strand the row forever.
+  it('keeps a stale overload row while the load monitor has not sampled yet', () => {
+    // After a daemon restart the first summary reports overloaded:false with
+    // sampledAtMs 0; that must not read as recovery against a retained
+    // system_overloaded row from the previous process.
+    fullState = {
+      report: {
+        ...baseReport,
+        detail: 'full',
+        generatedAt: '2026-12-11T08:00:00.000Z',
+        status: 'warning',
+        issues: [overloadIssue],
+        runtime: {
+          ...baseRuntime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'cpu_load',
+            loadRatio: 2.5,
+            eventLoopLagP99Ms: 400,
+            sampledAtMs: Date.parse('2026-12-11T07:00:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
     summaryState = {
       report: {
-        ...summaryWithDisk('not-a-timestamp', {
-          enabled: true,
-          level: 'ok',
-          sampledAtMs: Date.parse('2026-12-11T08:05:00.000Z'),
-          mounts: [{ ...criticalMount, level: 'ok', reason: null }],
-        }),
-        status: 'error',
-        issues: [criticalDiskIssue],
+        ...baseReport,
+        generatedAt: '2026-12-11T08:01:00.000Z',
+        runtime: {
+          ...baseRuntime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0,
+            eventLoopLagP99Ms: 0,
+            sampledAtMs: 0,
+          },
+        },
       },
       loading: false,
       error: undefined,
@@ -342,23 +376,99 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
 
     mountDialog();
 
-    expect(container!.textContent).not.toContain(DISK_ISSUE_MESSAGE);
+    expect(container!.textContent).toContain(OVERLOAD_ISSUE_MESSAGE);
+    expect(topBadgeText()).toBe('Warning');
+  });
+
+  it('clears a stale overload row once the load monitor has sampled', () => {
+    fullState = {
+      report: {
+        ...baseReport,
+        detail: 'full',
+        generatedAt: '2026-12-11T08:00:00.000Z',
+        status: 'warning',
+        issues: [overloadIssue],
+        runtime: {
+          ...baseRuntime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'cpu_load',
+            loadRatio: 2.5,
+            eventLoopLagP99Ms: 400,
+            sampledAtMs: Date.parse('2026-12-11T07:00:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+    summaryState = {
+      report: {
+        ...baseReport,
+        generatedAt: '2026-12-11T08:02:00.000Z',
+        runtime: {
+          ...baseRuntime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.2,
+            eventLoopLagP99Ms: 10,
+            sampledAtMs: Date.parse('2026-12-11T08:02:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
+
+    mountDialog();
+
+    expect(container!.textContent).not.toContain(OVERLOAD_ISSUE_MESSAGE);
     expect(topBadgeText()).toBe('OK');
   });
 
-  it('keeps the row on the identity-fallback path when that report has not sampled yet', () => {
-    // Same shape as above with sampledAtMs 0: the two arms differ only in
-    // sampling evidence, so they isolate that predicate on the identity path.
+  it('still clears a stale overload row when load admission is disabled', () => {
+    fullState = {
+      report: {
+        ...baseReport,
+        detail: 'full',
+        generatedAt: '2026-12-11T08:00:00.000Z',
+        status: 'warning',
+        issues: [overloadIssue],
+        runtime: {
+          ...baseRuntime,
+          loadAdmission: {
+            enabled: true,
+            overloaded: true,
+            reason: 'cpu_load',
+            loadRatio: 2.5,
+            eventLoopLagP99Ms: 400,
+            sampledAtMs: Date.parse('2026-12-11T07:00:00.000Z'),
+          },
+        },
+      },
+      loading: false,
+      error: undefined,
+    };
     summaryState = {
       report: {
-        ...summaryWithDisk('not-a-timestamp', {
-          enabled: true,
-          level: 'ok',
-          sampledAtMs: 0,
-          mounts: [],
-        }),
-        status: 'error',
-        issues: [criticalDiskIssue],
+        ...baseReport,
+        generatedAt: '2026-12-11T08:03:00.000Z',
+        runtime: {
+          ...baseRuntime,
+          // DISABLED_LOAD_ADMISSION_SNAPSHOT also has sampledAtMs 0; the guard
+          // must not require a sample to let this daemon clear its stale row.
+          loadAdmission: {
+            enabled: false,
+            overloaded: false,
+            reason: null,
+            loadRatio: 0,
+            eventLoopLagP99Ms: 0,
+            sampledAtMs: 0,
+          },
+        },
       },
       loading: false,
       error: undefined,
@@ -366,7 +476,7 @@ describe('DaemonStatusDialog disk-space freshness arbitration', () => {
 
     mountDialog();
 
-    expect(container!.textContent).toContain(DISK_ISSUE_MESSAGE);
-    expect(topBadgeText()).toBe('Error');
+    expect(container!.textContent).not.toContain(OVERLOAD_ISSUE_MESSAGE);
+    expect(topBadgeText()).toBe('OK');
   });
 });

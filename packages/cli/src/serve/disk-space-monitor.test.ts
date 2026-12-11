@@ -345,10 +345,12 @@ describe('createDiskSpaceMonitor', () => {
 
     expect((await monitor.refresh()).level).toBe('warning');
 
-    // One transient EIO must not restart hysteresis at ok for a device that is
-    // still part of the target set, even though that tick omits its reading.
+    // One transient EIO must neither restart hysteresis at ok nor publish an ok
+    // tick: the retained reading is carried into the failing tick itself.
     failure = Object.assign(new Error('EIO'), { code: 'EIO' });
-    await monitor.refresh();
+    const failedTick = await monitor.refresh();
+    expect(failedTick.level).toBe('warning');
+    expect(failedTick.mounts[0]?.level).toBe('warning');
     failure = undefined;
 
     // 5.5 GiB is inside [warnEnter, warnExit): only an already-established
@@ -380,17 +382,56 @@ describe('createDiskSpaceMonitor', () => {
 
     expect((await monitor.refresh()).level).toBe('critical');
 
-    // The bsize/blocks guard takes the same skip path as a thrown EIO.
+    // The bsize/blocks guard takes the same skip path as a thrown EIO, and the
+    // failing tick must still publish critical rather than an ok rollup.
     invalidReading = true;
-    await monitor.refresh();
+    const failedTick = await monitor.refresh();
+    expect(failedTick.level).toBe('critical');
+    expect(failedTick.mounts[0]?.level).toBe('critical');
     invalidReading = false;
 
-    // 1.2 GiB is inside [critExit, warnEnter): a preserved critical state stays
-    // critical; wiping it would restart at ok and report warning instead.
+    // 1.2 GiB is BELOW critExit (1.5 GiB), so preserved critical cannot step
+    // down to warning; wiping it would restart at ok and report warning.
     freeBytes = 1.2 * GIB;
     const afterRecovery = await monitor.refresh();
     expect(afterRecovery.level).toBe('critical');
     expect(afterRecovery.mounts[0]?.level).toBe('critical');
+    monitor.dispose();
+  });
+
+  it('keeps a critical device named and reported on a tick where only its probe throws', async () => {
+    const GIB = 1024 ** 3;
+    let failingHome = false;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () => [
+        { path: '/home', role: 'qwen_home' },
+        { path: '/tmp', role: 'tmpdir' },
+      ],
+      stat: async (p) => ({ dev: p === '/home' ? 1 : 2 }),
+      statfs: async (p) => {
+        if (p === '/home' && failingHome) {
+          throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        }
+        return p === '/home'
+          ? statFsBytes(420 * 1024 ** 2, 200 * GIB)
+          : statFsBytes(100 * GIB, 200 * GIB);
+      },
+    });
+
+    expect((await monitor.refresh()).level).toBe('critical');
+
+    failingHome = true;
+    const failedTick = await monitor.refresh();
+    // Only /home failed: /tmp still reads ok, but the retained /home reading
+    // must dominate the aggregate and stay attributable to its device.
+    expect(failedTick.level).toBe('critical');
+    expect(failedTick.mounts.find((m) => m.deviceKey === 'dev:1')?.level).toBe(
+      'critical',
+    );
+    expect(
+      failedTick.mounts.find((m) => m.deviceKey === 'dev:1')?.probePath,
+    ).toBe('/home');
     monitor.dispose();
   });
 
@@ -456,6 +497,7 @@ describe('createDiskSpaceMonitor', () => {
     const GIB = 1024 ** 3;
     let includeSecond = true;
     let failFirst = false;
+    let secondFree = 2 * GIB;
     const monitor = createDiskSpaceMonitor({
       autoStart: false,
       getTargets: () =>
@@ -474,7 +516,7 @@ describe('createDiskSpaceMonitor', () => {
       statfs: async (p) =>
         p === '/a'
           ? statFsBytes(50 * GIB, 200 * GIB)
-          : statFsBytes(2 * GIB, 200 * GIB),
+          : statFsBytes(secondFree, 200 * GIB),
     });
 
     expect((await monitor.refresh()).level).toBe('warning');
@@ -482,11 +524,57 @@ describe('createDiskSpaceMonitor', () => {
     failFirst = true;
     expect((await monitor.refresh()).level).toBe('ok');
 
-    // Preservation applies only to still-targeted paths: the departed device
-    // must not resurrect its old level when it comes back inside the band.
+    // Preservation applies only to still-targeted paths. Re-add inside the
+    // [warnEnter, warnExit) band: a resurrected warning would stay warning,
+    // whereas a correctly pruned device starts fresh at ok. (2 GiB would be
+    // below warnEnter and prove nothing, since both arms warn there.)
     includeSecond = true;
     failFirst = false;
-    expect((await monitor.refresh()).level).toBe('warning');
+    secondFree = 5.5 * GIB;
+    expect((await monitor.refresh()).level).toBe('ok');
+    monitor.dispose();
+  });
+
+  it('drops the remembered device once every path on it has left the target set', async () => {
+    const GIB = 1024 ** 3;
+    let established = true;
+    let failAll = false;
+    let includeDeparted = false;
+    let freeBytes = 500 * 1024 ** 2;
+    const monitor = createDiskSpaceMonitor({
+      autoStart: false,
+      getTargets: () =>
+        established || includeDeparted
+          ? [
+              { path: '/shared-a', role: 'qwen_home' },
+              { path: '/shared-b', role: 'workspace' },
+            ]
+          : [],
+      stat: async () => {
+        if (failAll) throw Object.assign(new Error('EIO'), { code: 'EIO' });
+        return { dev: 7 };
+      },
+      statfs: async () => statFsBytes(freeBytes, 200 * GIB),
+    });
+
+    expect((await monitor.refresh()).level).toBe('critical');
+
+    // Both paths depart: no other targeted path keeps this device attempted,
+    // so its remembered device key must be pruned along with its state.
+    established = false;
+    failAll = true;
+    await monitor.refresh();
+
+    // The departed path returns with a failing stat() and no sibling target.
+    includeDeparted = true;
+    await monitor.refresh();
+
+    failAll = false;
+    freeBytes = 1.2 * GIB;
+    // 1.2 GiB is below critExit: a resurrected critical would stay critical,
+    // but a fresh device only reaches warning at this reading.
+    const afterRecovery = await monitor.refresh();
+    expect(afterRecovery.level).toBe('warning');
     monitor.dispose();
   });
 
@@ -641,5 +729,42 @@ describe('collectDaemonDiskSpaceTargets and buildDiskSpaceIssue', () => {
     });
     monitor.dispose();
     inodeMonitor.dispose();
+  });
+
+  it('formats multi-TiB totals with a TB tier in daemon issues', () => {
+    const tib = 1024 ** 4;
+    const issue = buildDiskSpaceIssue({
+      enabled: true,
+      level: 'critical',
+      sampledAtMs: 1,
+      mounts: [
+        {
+          deviceKey: 'dev:t',
+          probePath: '/big',
+          paths: ['/big'],
+          roles: ['workspace'],
+          level: 'critical',
+          reason: 'bytes',
+          freeBytes: 420 * 1024 ** 2,
+          totalBytes: 20 * tib,
+          freeRatio: 0,
+          freeInodes: null,
+          totalInodes: null,
+          freeInodeRatio: null,
+          warnEnterBytes: 0,
+          warnExitBytes: 0,
+          critEnterBytes: 0,
+          critExitBytes: 0,
+          warnEnterInodes: null,
+          warnExitInodes: null,
+          critEnterInodes: null,
+          critExitInodes: null,
+        },
+      ],
+    });
+    // The CLI copy must match Web Shell's `formatDiskBytes` above 1 TiB too,
+    // rather than printing the total as thousands of GB.
+    expect(issue?.message).toContain('20.0 TB');
+    expect(issue?.message).not.toContain('20480.0 GB');
   });
 });

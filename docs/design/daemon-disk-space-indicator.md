@@ -158,10 +158,10 @@ The original implementation landed in #19842. Its six approved non-blocking revi
 Independent sandbox verification of the first follow-up head, plus a self-run drift matrix, produced three items addressed here:
 
 - **Resolution-stage failures now preserve hysteresis too.** `stat()` errors other than `ENOENT`/`ENOTDIR` abort path resolution before any device group exists, so the `statfs`-stage guard alone still let such a tick prune the device. The monitor now remembers the last device each targeted path resolved to and marks it attempted when resolution fails, so a transient `EIO`/`EPERM` on a still-monitored path no longer clears its warning/critical state. Paths that leave the target set drop both their state and their remembered device.
-- **The identity-fallback recovery path is now pinned.** With no full report loaded the summary _is_ the rollup, so `hadStaleDiskIssue` alone decides whether a stale disk row clears; a completed sample must clear it even when neither timestamp parses. Two arms (completed sample vs never-sampled, both with unparseable timestamps) isolate exactly that predicate — the round-1 fixtures always loaded a full report and therefore exercised the summary-row filter instead.
+- **Disk freshness coverage is exercised where it actually fires: a cached full report arbitrated against a fresher summary.** All fixtures keep the issue and its runtime snapshot reachable from one daemon payload (a report never carries a disk issue while its own snapshot reads `ok`, because the producer builds both from the same snapshot). Two round-2 identity-fallback arms were later removed as synthetic shapes no daemon could emit; the never-sampled and completed-sample arms described here are the real coverage.
 - **Disk freshness tests moved to a focused sibling file** `DaemonStatusDialog.disk-freshness.test.tsx`, leaving the large dialog suite at its upstream size under the diff-scoped test-size gate.
 
-Known limitation, identical before and after this change: a tick whose probe fails omits that filesystem from `mounts`, so the strip and card can be absent for one 30 s interval and return at the preserved level on the next successful sample. Preserving hysteresis is not continuous alert visibility; carrying stale readings forward would require a per-mount staleness contract and is deliberately out of scope.
+Known limitation at round 2 (superseded in round 3): a tick whose probe fails then omitted that filesystem from `mounts`, so the strip and card could be absent for one 30 s interval. Round 3 removes this gap — see the next section.
 
 ### Round-2 validation counts
 
@@ -169,6 +169,27 @@ Known limitation, identical before and after this change: a tick whose probe fai
 - `DaemonStatusDialog.disk-freshness.test.tsx`: 5 tests (new sibling file, including an arm proving disk recovery does not launder an unrelated retained full-report error).
 - `DaemonStatusDialog.test.tsx`: no net growth from this PR; the follow-up's dialog assertions live in the sibling file.
 - Mutation witnesses: dropping the remembered-device marking fails both resolution arms (`ok` vs `warning`, `warning` vs `critical`); requiring parseable timestamps inside `hadStaleDiskIssue` fails exactly the identity-fallback completed-sample arm and no other.
+
+## Reviewer Follow-up Hardening (2026-12-11, round 3)
+
+The third review round (on `98941cc11d`) raised one Critical and six Suggestions; all are addressed here:
+
+- **Critical, fixed: a tick whose probes fail no longer publishes an `ok` snapshot.** `sampledAtMs` is stamped per tick and the level used to be derived from `mounts` alone, so a failed probe could silently downgrade or clear a real critical device both in `/daemon/status` and in the dialog. The monitor now carries each attempted device's retained level AND its last mount reading into the published snapshot (pruning `lastMounts` by attempted devices, same as state). A device that has never been sampled carries nothing. The failing tick therefore still reports its retained level and still names the device, and `sampledAtMs === 0` keeps its documented "first sample not completed yet" meaning.
+- **Load admission now honors the same unsampled rule as disk.** `hadStaleOverloadIssue` additionally requires `enabled === false || sampledAtMs > 0`, so a restarted daemon's first summary cannot erase a retained `system_overloaded` row, while `DISABLED_LOAD_ADMISSION_SNAPSHOT` still clears (three arms cover unsampled-keeps, sampled-clears, disabled-clears).
+- **Bootstrap coverage now separates healthy from absent snapshots**: an explicit healthy snapshot must be echoed and must NOT promote severity, and the absent case is its own arm.
+- **The producer-side advisory test now proves its premise.** The same app is asked for `GET /daemon/status?detail=summary` first and must show `runtime.diskSpace.level === 'critical'` plus a `daemon_disk_critical` issue (and `loadAdmission.enabled === true` from the injected non-overloaded snapshot) before `POST /session` returns 200. Dropping the snapshot passthrough therefore turns the case red.
+- **CLI byte formatting gained the TB tier**, so daemon issue text and Web Shell surfaces agree above 1 TiB too; a `buildDiskSpaceIssue` case with a 20 TiB total asserts `20.0 TB`.
+- **The departed-target arm now discriminates correctly** by re-adding at 5.5 GiB (inside `[warnEnter, warnExit)`) and asserting `ok`: 2 GiB was below warnEnter and proved nothing.
+- **The remembered-device cleanup is documented as memory hygiene.** `deviceStates` and `lastMounts` are pruned by attempted devices, so the `lastDeviceByPath` loop alone is behavior-inert — demonstrated by an arm that passes both with and without it, rather than inventing a false red.
+- **Unreachable synthetic freshness payloads were dropped**; see the round-2 correction above.
+
+### Round-3 validation counts
+
+- `disk-space-monitor.test.ts`: 20 tests (adds the two-device partial-probe-failure arm, the remembered-device cleanup arm, a 20 TiB issue-format case, and asserts the failing tick itself).
+- `run-qwen-serve.bootstrap-disk-status.test.ts`: 3 tests (critical promotion, healthy echo, absent snapshot).
+- `server-default-bridge-wiring.test.ts`: 21 tests, now asserting the critical premise on status before session creation with an enabled, non-overloaded load snapshot.
+- `DaemonStatusDialog.freshness.test.tsx`: 6 tests (renamed sibling; three disk arms plus three load-admission arms).
+- Production mutation witnesses: removing the carry-forward fold turns the failing-tick arms red (`ok` vs `warning`, `ok` vs `critical`); removing the overload unsampled conjunct fails exactly the unsampled arm; removing the hygiene prune is behavior-inert (documented above).
 
 ## Open Questions
 

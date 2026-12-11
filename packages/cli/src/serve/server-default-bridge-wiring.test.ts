@@ -1080,6 +1080,14 @@ describe('createServeApp load admission with injected workspace registry', () =>
       workspaceCwd: workspace,
       attached: false,
     });
+    // Shared by both assertions, so the premise cannot silently go missing:
+    // this snapshot must be visible on /daemon/status before the POST matters.
+    const diskSnapshot = {
+      enabled: true,
+      level: 'critical' as const,
+      sampledAtMs: 1_700_000_000_000,
+      mounts: [],
+    };
     let closeApp: (() => Promise<void>) | undefined;
     try {
       const { createServeApp } = await import('./server.js');
@@ -1092,17 +1100,32 @@ describe('createServeApp load admission with injected workspace registry', () =>
         () => 0,
         {
           bridge,
-          getDiskSpaceSnapshot: () => ({
+          getDiskSpaceSnapshot: () => diskSnapshot,
+          // Enabled, not overloaded: admission's load check executes for real.
+          getLoadAdmissionSnapshot: () => ({
             enabled: true,
-            level: 'critical',
+            overloaded: false,
+            reason: null,
+            loadRatio: 0.2,
+            eventLoopLagP99Ms: 12,
             sampledAtMs: 1_700_000_000_000,
-            mounts: [],
           }),
         },
       );
       const { getServeAppLifecycle } = await import('./serve-app-lifecycle.js');
       const lifecycle = getServeAppLifecycle(app);
       closeApp = () => lifecycle.close();
+
+      const status = await request(app)
+        .get('/daemon/status?detail=summary')
+        .set('Host', '127.0.0.1:0');
+      expect(status.body.runtime.diskSpace.level).toBe('critical');
+      expect(status.body.runtime.loadAdmission.enabled).toBe(true);
+      expect(status.body.issues).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ code: 'daemon_disk_critical' }),
+        ]),
+      );
 
       const created = await request(app)
         .post('/session')
