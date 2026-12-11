@@ -19227,6 +19227,10 @@ describe('runQwenServe channel worker supervisor', () => {
           ),
         }),
       ]);
+      // `waitFor` stops at the first passing poll, so cardinality has to be
+      // re-checked after the deferred restore settles: close() drains it.
+      await handle.close();
+      expect(factory).toHaveBeenCalledTimes(1);
     } finally {
       await handle.close();
     }
@@ -19606,6 +19610,10 @@ describe('runQwenServe channel worker supervisor', () => {
           selection: { mode: 'names', names: ['feishu'] },
         }),
       );
+      // Re-check cardinality once the deferred restore has settled, not at the
+      // first `waitFor` sample: a second group forked later must fail here.
+      await handle.close();
+      expect(factory).toHaveBeenCalledTimes(1);
     } finally {
       await handle.close();
     }
@@ -19686,6 +19694,10 @@ describe('runQwenServe channel worker supervisor', () => {
           selection: { mode: 'names', names: ['feishu'] },
         }),
       );
+      // Exactly the boot restore plus the operator's re-enable — a duplicate
+      // boot fork arriving after the first `waitFor` sample must fail here.
+      await handle.close();
+      expect(factory).toHaveBeenCalledTimes(2);
     } finally {
       await handle.close();
     }
@@ -19753,6 +19765,11 @@ describe('runQwenServe channel worker supervisor', () => {
         `qwen serve: workspace ${JSON.stringify(primary)} serve.channels`,
       );
       expect(written).toContain('code=claimed_by_multiple_workspaces');
+      // Two workspaces listed the name but only one owns it: after the deferred
+      // restore settles there must still be exactly one worker, not one per
+      // listing. `waitFor` alone would accept a later duplicate fork.
+      await handle.close();
+      expect(factory).toHaveBeenCalledTimes(1);
     } finally {
       await handle.close();
     }
@@ -21337,6 +21354,7 @@ describe('runQwenServe channel worker supervisor', () => {
       })
       .mockReturnValueOnce(failedWorker);
     const stderr = vi.spyOn(process.stderr, 'write').mockReturnValue(true);
+    const pidfile = makePidfileDeps();
     const logBaseDir = path.join(tmpDir, 'debug');
     const handle = await runQwenServe(
       {
@@ -21351,7 +21369,7 @@ describe('runQwenServe channel worker supervisor', () => {
         bridge: makeFakeBridge(),
         bootSettings: { serve: { channels: ['telegram'] } },
         channelWorkerSupervisorFactory: workerFactory,
-        channelServicePidfile: makePidfileDeps(),
+        channelServicePidfile: pidfile,
         daemonLogBaseDir: logBaseDir,
       },
     );
@@ -21365,6 +21383,9 @@ describe('runQwenServe channel worker supervisor', () => {
         expect(written).toContain('Bearer <redacted>');
         expect(written).not.toContain(leakedCredential);
       });
+      // Background auto-restore failure must release the boot-reserved lease
+      // inside the control lane without stopping the daemon.
+      expect(pidfile.removeServeServiceInfo).toHaveBeenCalledWith(process.pid);
       const logPath = path.join(logBaseDir, 'daemon', 'daemon.log');
       await vi.waitFor(() => {
         const logContent = fs.readFileSync(logPath, 'utf8');
@@ -21883,6 +21904,73 @@ describe('runQwenServe channel worker supervisor', () => {
     });
     await closing;
     expect(workerFactory).not.toHaveBeenCalled();
+  });
+
+  it('answers 503 daemon_draining when shutdown latches during manager construction', async () => {
+    tmpDir = fs.realpathSync(
+      fs.mkdtempSync(
+        path.join(os.tmpdir(), 'qws-channel-mid-construction-drain-'),
+      ),
+    );
+    fs.mkdirSync(path.join(tmpDir, '.qwen'), { recursive: true });
+    fs.writeFileSync(
+      path.join(tmpDir, '.qwen', 'settings.json'),
+      JSON.stringify({ channels: { telegram: { type: 'telegram' } } }),
+    );
+    // The certifier runs after `await ensureChannelRuntime()`, i.e. once the
+    // request is already past the route's and the constructor's draining
+    // pre-checks. Latching shutdown here is the window the abort guards cover.
+    let certifierCalls = 0;
+    let closing: Promise<void> | undefined;
+    const handle = await runQwenServe(
+      {
+        port: 0,
+        hostname: '127.0.0.1',
+        mode: 'http-bridge',
+        workspace: tmpDir,
+        token: 'secret',
+        serveWebShell: false,
+      },
+      {
+        bridge: makeFakeBridge(),
+        resolveOnListen: true,
+        channelWorkerSupervisorFactory: vi.fn(() =>
+          makeWorker({
+            enabled: true,
+            state: 'running',
+            channels: ['telegram'],
+          }),
+        ),
+        channelServicePidfile: makePidfileDeps(),
+        channelWorkerUrlCertifier: () => {
+          certifierCalls += 1;
+          closing = handle.close();
+          closing.catch(() => undefined);
+        },
+      },
+    );
+
+    try {
+      await handle.runtimeReady;
+      const res = await fetch(`${handle.url}/workspace/channel`, {
+        method: 'PUT',
+        headers: {
+          Authorization: 'Bearer secret',
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          selection: { mode: 'names', names: ['telegram'] },
+        }),
+      });
+      expect(certifierCalls).toBe(1);
+      // A codeless Error here would fall through to sendBridgeError (500) and
+      // tell a retrying client that a correct shutdown was an internal error.
+      expect(res.status).toBe(503);
+      expect(await res.json()).toMatchObject({ code: 'daemon_draining' });
+      await closing;
+    } finally {
+      await handle.close();
+    }
   });
 
   it('rejects an unknown runtime selection before reserving or starting', async () => {
@@ -24205,6 +24293,10 @@ describe('runQwenServe channel worker supervisor', () => {
       expect(
         startingStatus.issues.some((i) => i.code === 'daemon_runtime_starting'),
       ).toBe(false);
+      // `rollupStatus` folds any warning-level issue into `warning`, so the
+      // daemon-level rollup is what an operator sees: pin it, not just the
+      // absence of one issue code.
+      expect(startingStatus.status).toBe('ok');
       expect(startingStatus.runtime.channelWorker).toMatchObject({
         enabled: true,
         state: 'starting',
@@ -24218,8 +24310,10 @@ describe('runQwenServe channel worker supervisor', () => {
         const readyStatus = (await (
           await fetch(`${handle.url}/daemon/status`, { headers })
         ).json()) as {
+          status: string;
           runtime: { channelWorker: ChannelWorkerSnapshot };
         };
+        expect(readyStatus.status).toBe('ok');
         expect(readyStatus.runtime.channelWorker).toMatchObject({
           enabled: true,
           state: 'running',
@@ -24295,7 +24389,7 @@ describe('runQwenServe channel worker supervisor', () => {
     expect(worker.stop).toHaveBeenCalled();
     expect(pidfile.removeServeServiceInfo).toHaveBeenCalledWith(process.pid);
     const written = stderr.mock.calls.map(([chunk]) => String(chunk)).join('');
-    expect(written).not.toContain('configured serve.channels failed to start');
+    expect(written).not.toContain('was not restored');
   });
 
   it('terminates a real spawned channel worker child process without orphans on immediate close', async () => {
@@ -24520,6 +24614,14 @@ describe('runQwenServe channel worker supervisor', () => {
       events.push('stop');
     });
     const pidfile = makePidfileDeps();
+    let capturedDeps:
+      | Parameters<typeof serverModule.createServeApp>[2]
+      | undefined;
+    const originalCreateServeApp = serverModule.createServeApp;
+    vi.spyOn(serverModule, 'createServeApp').mockImplementation((...args) => {
+      capturedDeps = args[2];
+      return originalCreateServeApp(...args);
+    });
     let launchCount = 0;
     const handle = await runQwenServe(
       {
@@ -24558,32 +24660,23 @@ describe('runQwenServe channel worker supervisor', () => {
         resolveOnListen: true,
       },
     );
-    const headers = { Authorization: 'Bearer secret' };
 
     try {
       await handle.runtimeReady;
       await vi.waitFor(() => expect(worker.start).toHaveBeenCalledOnce());
 
-      const reloadPromise = fetch(`${handle.url}/workspace/channel/reload`, {
-        method: 'POST',
-        headers,
-      });
-      await new Promise((resolve) => setTimeout(resolve, 25));
-      const deletePromise = fetch(`${handle.url}/workspace/channel`, {
-        method: 'DELETE',
-        headers,
-      });
-      await new Promise((resolve) => setTimeout(resolve, 25));
-
+      // Dispatch through the captured route deps, not timed HTTP calls: both
+      // reach `manager.reload()` / `manager.stopSelection()` synchronously once
+      // the manager exists, so the lane order is deterministic and the boot
+      // restore is provably still in flight (`releaseStart` is not called yet).
+      const reloading = capturedDeps!.reloadChannelWorker!();
+      const stopping = capturedDeps!.stopChannelWorker!();
       expect(events).toEqual(['start-begin']);
+
       releaseStart();
 
-      const [reloadRes, deleteRes] = await Promise.all([
-        reloadPromise,
-        deletePromise,
-      ]);
-      expect(reloadRes.status).toBe(200);
-      expect(deleteRes.status).toBe(200);
+      await expect(reloading).resolves.toMatchObject({ state: 'running' });
+      await expect(stopping).resolves.toMatchObject({ changed: true });
       expect(events).toEqual([
         'start-begin',
         'start-end',

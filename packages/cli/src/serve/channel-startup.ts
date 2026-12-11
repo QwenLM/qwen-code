@@ -152,7 +152,6 @@ export interface HandleBackgroundChannelStartupFailureOptions {
   selection: ServeChannelSelection;
   error: unknown;
   isDraining: boolean;
-  isSupersededByOperator: boolean;
   managerCreated: boolean;
   bootChannelClaimants: ReadonlyMap<string, readonly string[]>;
   boundWorkspace: string;
@@ -175,18 +174,16 @@ export function handleBackgroundChannelStartupFailure(
     }
     return;
   }
-  if (!options.isSupersededByOperator) {
-    const failures = buildBootChannelRestoreFailures(
-      options.selection,
-      options.error,
-      options.bootChannelClaimants,
-      options.boundWorkspace,
-    );
-    if (failures.length > 0) {
-      options.recordRestoreFailures(failures);
-    }
-    options.clearChannelSelection();
+  const failures = buildBootChannelRestoreFailures(
+    options.selection,
+    options.error,
+    options.bootChannelClaimants,
+    options.boundWorkspace,
+  );
+  if (failures.length > 0) {
+    options.recordRestoreFailures(failures);
   }
+  options.clearChannelSelection();
   options.reportFailure(options.error);
   const rollbackError = (
     options.error as { rollbackError?: unknown } | null | undefined
@@ -207,6 +204,9 @@ export interface ChannelWorkerTlsTrustCheckOptions {
   tlsCert: Buffer;
   tlsCertPath: string;
   workerDaemonUrl: string;
+  /** Read once by the serve entry point, which owns process.env access. */
+  tlsVerificationDisabled: boolean;
+  operatorCaCertPath: string | undefined;
   resolveWorkerCaCertPath: (
     tlsCertPath: string,
     operatorCaCertPath?: string,
@@ -232,7 +232,7 @@ export interface ChannelWorkerTlsTrustCheckOptions {
 export async function runChannelWorkerTlsTrustCheck(
   options: ChannelWorkerTlsTrustCheckOptions,
 ): Promise<void> {
-  if (process.env['NODE_TLS_REJECT_UNAUTHORIZED'] === '0') {
+  if (options.tlsVerificationDisabled) {
     // Workers inherit this variable unscrubbed and dial via fetch, which
     // honors it — whereas the handshake probe hardcodes strict verification.
     options.warn(
@@ -242,7 +242,7 @@ export async function runChannelWorkerTlsTrustCheck(
     );
     return;
   }
-  const operatorCaCertPath = process.env['NODE_EXTRA_CA_CERTS'];
+  const { operatorCaCertPath } = options;
   let operatorCaCert: Buffer | undefined;
   let operatorCaCertReadError: string | undefined;
   if (operatorCaCertPath) {
@@ -282,8 +282,11 @@ export async function runChannelWorkerTlsTrustCheck(
     caCertPath: workerCaCertPath,
   });
   if (options.isAborted()) {
-    throw new Error(
-      'Daemon stopped while the channel worker TLS trust check was running.',
+    throw Object.assign(
+      new Error(
+        'Daemon stopped while the channel worker TLS trust check was running.',
+      ),
+      { code: 'daemon_draining' },
     );
   }
   if (!trustFailure) return;
@@ -299,9 +302,7 @@ export async function runChannelWorkerTlsTrustCheck(
 }
 
 export interface BackgroundChannelStarterOptions {
-  getManager: () => ChannelWorkerManager | undefined;
   ensureManager: () => Promise<ChannelWorkerManager>;
-  getOperatorEpoch: () => number;
   isDraining: () => boolean;
   bootChannelClaimants: ReadonlyMap<string, readonly string[]>;
   boundWorkspace: string;
@@ -324,17 +325,12 @@ export function createBackgroundChannelStarter(
 ): BackgroundChannelStarter {
   let activeSelection: ServeChannelSelection | undefined;
   let pendingStart:
-    | {
-        selection: ServeChannelSelection;
-        startEpoch: number;
-        attached?: Promise<void>;
-      }
+    | { selection: ServeChannelSelection; attached?: Promise<void> }
     | undefined;
   let inFlight: Promise<void> | undefined;
 
   const onFailure = (
     selection: ServeChannelSelection,
-    startEpoch: number,
     managerCreated: boolean,
     error: unknown,
   ): void => {
@@ -343,7 +339,6 @@ export function createBackgroundChannelStarter(
       selection,
       error,
       isDraining: options.isDraining(),
-      isSupersededByOperator: options.getOperatorEpoch() !== startEpoch,
       managerCreated,
       bootChannelClaimants: options.bootChannelClaimants,
       boundWorkspace: options.boundWorkspace,
@@ -357,14 +352,13 @@ export function createBackgroundChannelStarter(
   const attach = (
     manager: ChannelWorkerManager,
     selection: ServeChannelSelection,
-    startEpoch: number,
   ): Promise<void> =>
     manager.startInitial(selection, { releaseLeaseOnFailure: true }).then(
       () => {
         activeSelection = undefined;
         options.onReady();
       },
-      (error: unknown) => onFailure(selection, startEpoch, true, error),
+      (error: unknown) => onFailure(selection, true, error),
     );
 
   return {
@@ -373,31 +367,27 @@ export function createBackgroundChannelStarter(
       if (!pendingStart) return;
       const pending = pendingStart;
       pendingStart = undefined;
-      pending.attached = attach(manager, pending.selection, pending.startEpoch);
+      // Enqueued while the manager is still being constructed, so the boot
+      // restore holds the first slot on the control lane and every operator
+      // mutation accepted afterwards queues behind it.
+      pending.attached = attach(manager, pending.selection);
     },
     launch(selection) {
-      const startEpoch = options.getOperatorEpoch();
       activeSelection = selection;
-      const existing = options.getManager();
-      if (existing) {
-        inFlight = attach(existing, selection, startEpoch);
-        return;
-      }
       const pending: {
         selection: ServeChannelSelection;
-        startEpoch: number;
         attached?: Promise<void>;
-      } = { selection, startEpoch };
+      } = { selection };
       pendingStart = pending;
       inFlight = options.ensureManager().then(
         (manager) => {
           if (pending.attached) return pending.attached;
           if (pendingStart === pending) pendingStart = undefined;
-          return attach(manager, selection, startEpoch);
+          return attach(manager, selection);
         },
         (error: unknown) => {
           if (pendingStart === pending) pendingStart = undefined;
-          onFailure(selection, startEpoch, false, error);
+          onFailure(selection, false, error);
         },
       );
     },

@@ -130,7 +130,7 @@ describe('channel-startup helpers', () => {
     ]);
   });
 
-  it('skips restore failure recording during shutdown or after operator takeover', () => {
+  it('skips restore failure recording during shutdown but reports a live failure with its rollback error', () => {
     const recordRestoreFailures = vi.fn();
     const clearChannelSelection = vi.fn();
     const reportFailure = vi.fn();
@@ -140,7 +140,6 @@ describe('channel-startup helpers', () => {
       selection: { mode: 'names', names: ['telegram'] },
       error: new Error('stopped during shutdown'),
       isDraining: true,
-      isSupersededByOperator: false,
       managerCreated: false,
       bootChannelClaimants: new Map(),
       boundWorkspace: '/work/a',
@@ -150,6 +149,7 @@ describe('channel-startup helpers', () => {
       releaseUnownedLease,
     });
     expect(recordRestoreFailures).not.toHaveBeenCalled();
+    expect(clearChannelSelection).not.toHaveBeenCalled();
     expect(reportFailure).not.toHaveBeenCalled();
     expect(releaseUnownedLease).toHaveBeenCalledTimes(1);
 
@@ -159,7 +159,6 @@ describe('channel-startup helpers', () => {
         rollbackError: 'lease release failed',
       }),
       isDraining: false,
-      isSupersededByOperator: true,
       managerCreated: true,
       bootChannelClaimants: new Map(),
       boundWorkspace: '/work/a',
@@ -168,9 +167,11 @@ describe('channel-startup helpers', () => {
       reportFailure,
       releaseUnownedLease,
     });
-    expect(recordRestoreFailures).not.toHaveBeenCalled();
-    expect(clearChannelSelection).not.toHaveBeenCalled();
+    expect(recordRestoreFailures).toHaveBeenCalledTimes(1);
+    expect(clearChannelSelection).toHaveBeenCalledTimes(1);
+    // The startup error and its rollback error are both surfaced.
     expect(reportFailure).toHaveBeenCalledTimes(2);
+    // The manager owns the lease once created, so no second release here.
     expect(releaseUnownedLease).toHaveBeenCalledTimes(1);
   });
 
@@ -189,12 +190,10 @@ describe('channel-startup helpers', () => {
     } as unknown as ChannelWorkerManager;
     const onReady = vi.fn();
     const starter = createBackgroundChannelStarter({
-      getManager: () => undefined,
       ensureManager: () =>
         new Promise<ChannelWorkerManager>((resolve) => {
           resolveManager = resolve;
         }),
-      getOperatorEpoch: () => 0,
       isDraining: () => false,
       bootChannelClaimants: new Map(),
       boundWorkspace: '/work/a',

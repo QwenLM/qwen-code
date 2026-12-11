@@ -1588,6 +1588,43 @@ describe('createChannelWorkerManager', () => {
     });
   });
 
+  it('keeps the draining code when the in-lane lease release throws', async () => {
+    let rejectOccupying!: (err: Error) => void;
+    const test = setup(undefined, true);
+    test.releaseLease.mockImplementation(() => {
+      throw new Error('Failed to release the channel service lease.');
+    });
+    test.resolveGroups.mockImplementationOnce(
+      () =>
+        new Promise((_, reject) => {
+          rejectOccupying = reject;
+        }),
+    );
+
+    // Occupy the lane so `startInitial` passes its synchronous pre-check but
+    // runs its queued body only after shutdown has latched `draining`.
+    const occupying = test.manager.setSelection({
+      mode: 'names',
+      names: ['telegram'],
+    });
+    await vi.waitFor(() => expect(test.resolveGroups).toHaveBeenCalledTimes(1));
+    const initial = test.manager.startInitial(
+      { mode: 'names', names: ['feishu'] },
+      { releaseLeaseOnFailure: true },
+    );
+    const shutdown = test.manager.shutdown();
+    rejectOccupying(new Error('occupying selection failed'));
+
+    await expect(occupying).rejects.toThrow();
+    // The route maps `daemon_draining` to 503; a bare throwing release() would
+    // replace it with a codeless lease error and answer 500 for a shutdown.
+    await expect(initial).rejects.toMatchObject({ code: 'daemon_draining' });
+    await expect(shutdown).rejects.toThrow(
+      'Failed to release the channel service lease.',
+    );
+    expect(test.createGroup).not.toHaveBeenCalled();
+  });
+
   it('aborts startInitial during resolveGroups once shutdown latches', async () => {
     let releaseGroups!: () => void;
     const test = setup(undefined, true);
@@ -1611,5 +1648,34 @@ describe('createChannelWorkerManager', () => {
     await shutdown;
     expect(test.createGroup).not.toHaveBeenCalled();
     expect(test.releaseLease).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps daemon_draining when resolveGroups aborts on shutdown and lease release throws', async () => {
+    let releaseGroups!: () => void;
+    const test = setup(undefined, true);
+    test.releaseLease.mockImplementation(() => {
+      throw new Error('Failed to release the channel service lease.');
+    });
+    test.resolveGroups.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          releaseGroups = () =>
+            resolve(workspaceGroups({ mode: 'names', names: ['telegram'] }));
+        }),
+    );
+
+    const initial = test.manager.startInitial(
+      { mode: 'names', names: ['telegram'] },
+      { releaseLeaseOnFailure: true },
+    );
+    await vi.waitFor(() => expect(test.resolveGroups).toHaveBeenCalledTimes(1));
+    const shutdown = test.manager.shutdown();
+    releaseGroups();
+
+    await expect(initial).rejects.toMatchObject({ code: 'daemon_draining' });
+    await expect(shutdown).rejects.toThrow(
+      'Failed to release the channel service lease.',
+    );
+    expect(test.createGroup).not.toHaveBeenCalled();
   });
 });

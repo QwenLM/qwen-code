@@ -28,10 +28,9 @@
 ### 2. 并发、串行化与关闭生命周期不变量
 
 - **与并发控制 API 严格 FIFO 串行**：在 `ensureChannelWorkerManager()` 实例化 `channelWorkerManager` 后、向等待该 Promise 的任何并发调用方（`PUT /workspace/channel`、`DELETE /workspace/channel`、`POST /workspace/channel/reload` 或迟注册工作区 `POST /workspaces`）返回之前，同步将 `startInitial(selection, { releaseLeaseOnFailure: true })` 入队为控制 lane 的首个操作，确保后续变更严格排在初始恢复之后。
-- **失败释放 lease 在控制 lane 内原子完成**：通过 `startInitial()` 的 `{ releaseLeaseOnFailure: true }` 选项，在组解析、组构造或 `candidate.start()` 失败时，于同一 lane 槽位内原子完成候选停止与 pidfile lease 释放，再放行队列中后续的运维操作。由此彻底消除失败回调在 lane 外调用 `stopSelection()` 误杀后续 `PUT /workspace/channel` 的竞态。
-- **运维操作代次守卫**：成功的运维控制变更（`PUT /workspace/channel` 及产生状态变化的 `DELETE /workspace/channel`）递增单调代次 `channelControlOperatorEpoch`，防止竞态失败的后台启动写入过期的 `channelRestoreFailures`。
+- **失败释放 lease 在控制 lane 内原子完成**：通过 `startInitial()` 的 `{ releaseLeaseOnFailure: true }` 选项，在组解析、组构造或 `candidate.start()` 失败时，于同一 lane 槽位内原子完成候选停止与 pidfile lease 释放，再放行队列中后续的运维操作。由此彻底消除失败回调在 lane 外调用 `stopSelection()` 误杀后续 `PUT /workspace/channel` 的竞态；因为初始恢复在控制 lane 中先于任何后续运维变更结算，恢复失败写入的 `channelRestoreFailures` 也会在随后排队的运维选择提交时由 `channelRestoreFailures.clearAll()` 清除。
 - **后台启动期关闭无泄漏、不阻塞**：
-  - `ensureChannelWorkerManager()` 在每次 `await` 之后及赋值 `channelWorkerManager` 之前检查 `shuttingDown || channelControlDraining || runtimeStartupError !== undefined`。
+  - `ensureChannelWorkerManager()` 在每次 `await` 之后及赋值 `channelWorkerManager` 之前检查 `shuttingDown || channelControlDraining || runtimeStartupError !== undefined`，以带 `{ code: 'daemon_draining' }` 的错误拒绝，确保并发控制路由返回 503 而非 500。
   - `ChannelWorkerManager.shutdown()` 会立即对正在启动的初始组（`initialStartingGroup`）调用 `stop()`，使 `handle.close()` 在毫秒级终止尚未就绪的子进程而无需等待 30s `startupTimeoutMs`；若 `draining` 在 `resolveGroups()` 或 `candidate.start()` 期间置位，`applySelection` 直接中止而不提交选择。
   - `handle.close()` 依次等待在途的 `channelWorkerManagerStarting`、执行 `channelWorkerManager.shutdown()`（或清理尚未移交的 pidfile），并等待后台启动收尾完成，保证 `close()` 返回后不再有残留回调写入 pidfile 或误报 `channelRestoreFailures`。
   - 非停机场景的工作区移除（`disposeRuntime`）同样会等待在途的 `channelWorkerManagerStarting`，避免竞态跳过工作区渠道清理。
@@ -46,7 +45,7 @@
 
 ### 功能与边界验证
 
-- `packages/cli/src/serve/channel-startup.test.ts` 与 `packages/cli/src/serve/channel-worker-manager.test.ts` 覆盖待就绪快照投影、启动/迟注册失败归因、lane 内原子释放 lease、`resolveGroups()` 与 `candidate.start()` 期间的立即关闭中断以及运维代次抑制。
+- `packages/cli/src/serve/channel-startup.test.ts` 与 `packages/cli/src/serve/channel-worker-manager.test.ts` 覆盖待就绪快照投影、启动/迟注册失败归因、lane 内原子释放 lease（含早退 draining 路径上 `releaseLease` 抛错仍保留 `daemon_draining` 错误码），以及 `resolveGroups()` 与 `candidate.start()` 期间的立即关闭中断。
 - `packages/cli/src/serve/run-qwen-serve.test.ts` 覆盖慢通道 `serve.channels` 下 `runtimeReady` 即时就绪与 `starting` → `running` 状态流转、越过 `runtimeStartupTimeoutMs` 不误杀 HTTP 运行时、失败记录 `channelRestoreFailures` 并释放 lease、启动中立即 `close()`（含真实子进程 `ESRCH` 零孤儿验证）、启动中并发 `PUT`/`DELETE`/`POST reload` 串行安全，以及显式 `--channel` 严格失败与超时语义不变。
 - `packages/cli/src/commands/channel/daemon-worker.test.ts` 覆盖 3 通道并发连接耗时与确定性顺序、65+ 并发失败下单在途串行上报与严格截断协议、部分失败 `disconnect()` 清理、`startupSignal` 并发中止及致命上报失败回滚。
 

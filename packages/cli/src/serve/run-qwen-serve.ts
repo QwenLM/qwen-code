@@ -5110,7 +5110,6 @@ async function runQwenServeImpl(
   let channelWorkerManager: ChannelWorkerManager | undefined;
   let channelWorkerManagerStarting: Promise<ChannelWorkerManager> | undefined;
   let backgroundChannelStarter: BackgroundChannelStarter | undefined;
-  let channelControlOperatorEpoch = 0;
   let channelControlDraining = false;
   let channelWorkspaceGroups: readonly ChannelWorkspaceGroup[] | undefined;
   const channelWebhookEnvByWorkspace = new Map<
@@ -5187,8 +5186,18 @@ async function runQwenServeImpl(
     return [];
   };
   const getChannelWorkerControl = (): ChannelWorkerControlState => {
-    if (channelWorkerManager) return channelWorkerManager.state();
     const pendingSelection = backgroundChannelStarter?.activeSelection();
+    if (channelWorkerManager) {
+      const state = channelWorkerManager.state();
+      if (
+        state.workers.length === 0 &&
+        state.transition === 'starting' &&
+        pendingSelection
+      ) {
+        return { ...state, workers: getChannelWorkerSnapshots() };
+      }
+      return state;
+    }
     if (pendingSelection) {
       return buildPendingChannelWorkerControl(
         pendingSelection,
@@ -5212,7 +5221,6 @@ async function runQwenServeImpl(
       throw daemonDrainingError();
     }
     const result = await manager.setSelection(selection);
-    channelControlOperatorEpoch += 1;
     // Cleared after the commit, not before: a selection that fails leaves
     // hosting exactly as stopped as it was.
     channelHostingStoppedByOperator = false;
@@ -5274,7 +5282,6 @@ async function runQwenServeImpl(
     // operator decision to remember, and not one that supersedes what the
     // restores reported either.
     if (result.changed) {
-      channelControlOperatorEpoch += 1;
       channelHostingStoppedByOperator = true;
       channelRestoreFailures.clearAll();
     }
@@ -10785,9 +10792,7 @@ async function runQwenServeImpl(
             channelControlDraining ||
             runtimeStartupError !== undefined
           ) {
-            throw new Error(
-              'Daemon stopped while initializing the channel worker manager.',
-            );
+            throw daemonDrainingError();
           }
           // TLS needs the operator spelling for SNI/SAN matching; plain HTTP
           // keeps the DNS-pinned bind address so workers do not resolve again.
@@ -10807,6 +10812,9 @@ async function runQwenServeImpl(
               tlsCert: tlsOptions.cert,
               tlsCertPath,
               workerDaemonUrl,
+              tlsVerificationDisabled:
+                process.env['NODE_TLS_REJECT_UNAUTHORIZED'] === '0',
+              operatorCaCertPath: process.env['NODE_EXTRA_CA_CERTS'],
               resolveWorkerCaCertPath: workerRuntime.resolveWorkerCaCertPath,
               describeGaps: describeWorkerTlsTrustGaps,
               verifyTrust: deps.workerTlsTrustVerifier ?? verifyWorkerTlsTrust,
@@ -10876,9 +10884,7 @@ async function runQwenServeImpl(
             channelControlDraining ||
             runtimeStartupError !== undefined
           ) {
-            throw new Error(
-              'Daemon stopped while initializing the channel worker manager.',
-            );
+            throw daemonDrainingError();
           }
           channelWorkerManager = workerRuntime.createChannelWorkerManager({
             resolveGroups: (selection, operation) =>
@@ -10937,9 +10943,7 @@ async function runQwenServeImpl(
         }
       };
       backgroundChannelStarter = createBackgroundChannelStarter({
-        getManager: () => channelWorkerManager,
         ensureManager: () => ensureChannelWorkerManager!(),
-        getOperatorEpoch: () => channelControlOperatorEpoch,
         isDraining: () =>
           shuttingDown ||
           channelControlDraining ||

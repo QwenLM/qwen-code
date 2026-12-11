@@ -384,7 +384,12 @@ export function createChannelWorkerManager(
   ): Promise<ChannelWorkerSetResult> => {
     if ((initial && draining) || hardKilled) {
       if (releaseLeaseOnFailure && !group) {
-        release();
+        try {
+          release();
+        } catch {
+          // shutdown() releases the lease again; a throwing release must not
+          // replace the draining code the control route maps to 503.
+        }
       }
       throw drainingError();
     }
@@ -423,6 +428,12 @@ export function createChannelWorkerManager(
       }
       setTransition('idle');
       if (cleanupError) {
+        if (
+          error instanceof ChannelWorkerControlError &&
+          error.code === 'daemon_draining'
+        ) {
+          throw error;
+        }
         throw new ChannelWorkerControlError(
           'channel_worker_start_failed',
           errorMessage(error),
