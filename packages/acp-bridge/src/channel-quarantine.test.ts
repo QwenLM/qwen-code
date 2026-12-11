@@ -19,6 +19,10 @@ import {
   BridgeChannelQuarantinedError,
   SessionNotFoundError,
 } from './bridgeErrors.js';
+import {
+  canClearWorkspaceChangeQuarantine,
+  type ChannelQuarantineSubject,
+} from './channel-quarantine.js';
 import { SERVE_CONTROL_EXT_METHODS } from './status.js';
 import { makeBridge, makeChannel, WS_A } from './internal/testUtils.js';
 
@@ -685,5 +689,253 @@ describe('single-factory channel quarantine drain and diagnostics', () => {
       activeWork: false,
       workspaceControl: 'cold',
     });
+  });
+
+  it('keeps quarantine and its original drain deadline when one of two overdue restores settles, clearing only once the last settles', async () => {
+    vi.useFakeTimers();
+    const slowA = deferred<LoadSessionResponse>();
+    const slowB = deferred<LoadSessionResponse>();
+    const channel = makeChannel({
+      loadSessionImpl: (req) =>
+        req.sessionId === 'slow-a' ? slowA.promise : slowB.promise,
+      extMethodImpl: () => ({ closed: true }),
+    });
+    const quarantine = makeTelemetryRecorder();
+    const bridge = makeBridge({
+      channelFactory: async () => channel.channel,
+      sessionScope: 'thread',
+      sessionRestoreTimeoutMs: 50,
+      quarantineDrainTimeoutMs: 1_000,
+      channelIdleTimeoutMs: 60_000,
+      telemetry: quarantine.telemetry,
+    });
+    bridges.push(bridge);
+
+    const sibling = await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    const reqA = bridge.loadSession({
+      sessionId: 'slow-a',
+      workspaceCwd: WS_A,
+    });
+    const reqB = bridge.loadSession({
+      sessionId: 'slow-b',
+      workspaceCwd: WS_A,
+    });
+    await Promise.all([
+      expect(reqA).rejects.toThrow('timed out'),
+      expect(reqB).rejects.toThrow('timed out'),
+      vi.advanceTimersByTimeAsync(50),
+    ]);
+
+    // Cross settlement grace: both slow-a and slow-b are overdue under one quarantine episode.
+    await vi.advanceTimersByTimeAsync(50);
+    expect(quarantine.named('started')).toHaveLength(1);
+    const initialSnapshot = bridge.getQuarantinedChannels?.() ?? [];
+    expect(initialSnapshot).toHaveLength(1);
+    const initialDeadlineAt = initialSnapshot[0]!.drainDeadlineAt;
+    expect(initialDeadlineAt).toBe(initialSnapshot[0]!.startedAt! + 1_000);
+
+    // Settling only slow-a must NOT clear quarantine, must NOT extend the deadline,
+    // and must keep refusing fresh sessions while slow-b remains overdue.
+    await vi.advanceTimersByTimeAsync(300);
+    slowA.resolve({});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(quarantine.named('cleared')).toEqual([]);
+    expect(bridge.getQuarantinedChannels?.()).toEqual([
+      expect.objectContaining({
+        reason: 'restore_settlement_overdue',
+        drainDeadlineAt: initialDeadlineAt,
+      }),
+    ]);
+    await expect(
+      bridge.spawnOrAttach({ workspaceCwd: WS_A }),
+    ).rejects.toMatchObject({ reason: 'restore_settlement_overdue' });
+
+    // Once the second overdue restore also settles cleanly, quarantine clears
+    // and the cancelled drain timer never kills the recovered channel.
+    await vi.advanceTimersByTimeAsync(200);
+    slowB.resolve({});
+    await vi.advanceTimersByTimeAsync(0);
+    expect(quarantine.named('cleared')).toHaveLength(1);
+    expect(bridge.getQuarantinedChannels?.()).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(channel.killed).toBe(false);
+    expect(quarantine.named('deadline')).toEqual([]);
+    expect(bridge.getSessionSummary(sibling.sessionId).sessionId).toBe(
+      sibling.sessionId,
+    );
+    await expect(
+      bridge.spawnOrAttach({ workspaceCwd: WS_A }),
+    ).resolves.toMatchObject({ workspaceCwd: WS_A });
+  });
+
+  it('canClearWorkspaceChangeQuarantine handles non-strict, paired strict, mixed-cause, and exit-check states', () => {
+    const subject = (
+      overrides: Partial<{
+        isDying: boolean;
+        strict: boolean;
+        reason:
+          | 'workspace_change_unacknowledged'
+          | 'restore_settlement_overdue';
+        exitTimer: ReturnType<typeof setTimeout>;
+        exitUnverified: boolean;
+      }> = {},
+    ): ChannelQuarantineSubject => ({
+      id: 'chan-wc',
+      harness: { isDying: overrides.isDying ?? false },
+      sessionIds: new Set(),
+      quarantine: {
+        startedAt: 1_000,
+        reason: overrides.reason ?? 'workspace_change_unacknowledged',
+        strict: overrides.strict ?? false,
+        exitTimer: overrides.exitTimer,
+        exitUnverified: overrides.exitUnverified ?? false,
+      },
+    });
+
+    // Non-strict single-factory episode clears iff no other cause remains and it started for workspace_change_unacknowledged.
+    expect(
+      canClearWorkspaceChangeQuarantine(
+        subject({ strict: false }),
+        undefined,
+        false,
+      ),
+    ).toBe(true);
+    expect(
+      canClearWorkspaceChangeQuarantine(
+        subject({ strict: false }),
+        'restore_settlement_overdue',
+        false,
+      ),
+    ).toBe(false);
+    expect(
+      canClearWorkspaceChangeQuarantine(
+        subject({ strict: false, reason: 'restore_settlement_overdue' }),
+        undefined,
+        false,
+      ),
+    ).toBe(false);
+    // Single-factory episode that latched strict (e.g. deadline/termination) never clears.
+    expect(
+      canClearWorkspaceChangeQuarantine(
+        subject({ strict: true }),
+        'workspace_change_unacknowledged',
+        false,
+      ),
+    ).toBe(false);
+
+    // Paired strict episode clears iff no other cause took precedence and exit check has not started.
+    expect(
+      canClearWorkspaceChangeQuarantine(
+        subject({ strict: true }),
+        'workspace_change_unacknowledged',
+        true,
+      ),
+    ).toBe(true);
+    expect(
+      canClearWorkspaceChangeQuarantine(
+        subject({ strict: true }),
+        'restore_cleanup_failed',
+        true,
+      ),
+    ).toBe(false);
+    const fakeTimer = setTimeout(() => undefined, 10_000);
+    fakeTimer.unref();
+    try {
+      expect(
+        canClearWorkspaceChangeQuarantine(
+          subject({ strict: true, exitTimer: fakeTimer }),
+          'workspace_change_unacknowledged',
+          true,
+        ),
+      ).toBe(false);
+    } finally {
+      clearTimeout(fakeTimer);
+    }
+    expect(
+      canClearWorkspaceChangeQuarantine(
+        subject({ strict: true, exitUnverified: true }),
+        'workspace_change_unacknowledged',
+        true,
+      ),
+    ).toBe(false);
+    expect(
+      canClearWorkspaceChangeQuarantine(
+        subject({ strict: true, isDying: true }),
+        'workspace_change_unacknowledged',
+        true,
+      ),
+    ).toBe(false);
+  });
+
+  it('locks strict quarantine, disarms drainTimer, and escalates to channel_exit_unverified if a quarantined single-factory channel loses its transport without exiting', async () => {
+    vi.useFakeTimers();
+    const stuckLoad = deferred<LoadSessionResponse>();
+    const transportFailed = deferred<Error>();
+    const first = makeChannel({
+      loadSessionImpl: () => stuckLoad.promise,
+    });
+    first.channel.transportFailed = transportFailed.promise;
+    const second = makeChannel({
+      newSessionImpl: () => ({ sessionId: 'after-broken-pipe' }),
+    });
+    let spawns = 0;
+    const quarantine = makeTelemetryRecorder();
+    const bridge = makeBridge({
+      channelFactory: async () =>
+        spawns++ === 0 ? first.channel : second.channel,
+      sessionScope: 'thread',
+      sessionRestoreTimeoutMs: 50,
+      quarantineDrainTimeoutMs: 1_000,
+      telemetry: quarantine.telemetry,
+    });
+    bridges.push(bridge);
+
+    await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+    await Promise.all([
+      expect(
+        bridge.loadSession({ sessionId: 'wedged-pipe', workspaceCwd: WS_A }),
+      ).rejects.toThrow('timed out'),
+      vi.advanceTimersByTimeAsync(50),
+    ]);
+    await vi.advanceTimersByTimeAsync(50);
+
+    // Transport breaks while the child process does not exit: armQuarantineExitCheck
+    // locks strict=true, clears drainTimer (so the 1_000ms deadline never fires),
+    // and arms the 15s exit check.
+    transportFailed.resolve(new Error('EPIPE'));
+    await vi.advanceTimersByTimeAsync(0);
+
+    // Rejecting the hung restore over the broken pipe must NOT clear quarantine.
+    stuckLoad.reject(new Error('EPIPE'));
+    await vi.advanceTimersByTimeAsync(2_000);
+    expect(quarantine.named('cleared')).toEqual([]);
+    expect(quarantine.named('deadline')).toEqual([]);
+    await expect(
+      bridge.spawnOrAttach({ workspaceCwd: WS_A }),
+    ).rejects.toMatchObject({ reason: 'restore_settlement_overdue' });
+    expect(bridge.getWorkspaceRuntimeLifecycleSnapshot!().activeWork).toBe(
+      true,
+    );
+
+    // Remaining 13s reaches the 15s exit-check floor -> channel_exit_unverified.
+    await vi.advanceTimersByTimeAsync(13_000);
+    expect(quarantine.named('exit_unverified')).toHaveLength(1);
+    expect(bridge.getQuarantinedChannels?.()).toEqual([
+      expect.objectContaining({
+        reason: 'channel_exit_unverified',
+        drainDeadlineAt: null,
+        exitUnverified: true,
+      }),
+    ]);
+
+    // Once the wedged process finally exits, quarantine ends and replacement succeeds.
+    await first.channel.kill();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(quarantine.named('ended')).toHaveLength(1);
+    expect(bridge.getQuarantinedChannels?.()).toEqual([]);
+    await expect(
+      bridge.spawnOrAttach({ workspaceCwd: WS_A }),
+    ).resolves.toMatchObject({ sessionId: 'after-broken-pipe' });
   });
 });

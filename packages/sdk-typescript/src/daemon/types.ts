@@ -28,8 +28,8 @@ import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
 import type {
   DaemonStatusChannelSnapshot,
   DaemonStatusReportIssue,
-} from './channel-quarantine-types.js';
-export type { DaemonStatusReportIssue } from './channel-quarantine-types.js';
+} from './status-report-types.js';
+export type { DaemonStatusReportIssue } from './status-report-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';

@@ -81,3 +81,31 @@ export function collectQuarantinedChannelSnapshots<
   }
   return snapshots;
 }
+
+/**
+ * Whether a late workspace-change acknowledgement may clear `ci.quarantine`.
+ * Refuses to clear once termination or exit verification has started
+ * (`isDying`, `exitTimer`, `exitUnverified`), when the episode began for
+ * another cause, when another cause is still active, or when a single-factory
+ * episode has already latched strict.
+ */
+export function canClearWorkspaceChangeQuarantine(
+  ci: ChannelQuarantineSubject,
+  remainingReason: BridgeChannelUnavailableReason | undefined,
+  hasExecutionEngines: boolean,
+): boolean {
+  const episode = ci.quarantine;
+  if (
+    !episode ||
+    ci.harness.isDying ||
+    episode.exitTimer !== undefined ||
+    episode.exitUnverified ||
+    episode.reason !== 'workspace_change_unacknowledged'
+  ) {
+    return false;
+  }
+  return episode.strict
+    ? hasExecutionEngines &&
+        remainingReason === 'workspace_change_unacknowledged'
+    : remainingReason === undefined;
+}
