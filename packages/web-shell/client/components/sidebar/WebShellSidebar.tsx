@@ -185,7 +185,7 @@ import { isLocalDaemon, isPageOriginDaemon } from '../../config/daemon';
 import { sessionMatchesSource as matchesSessionSource } from './sessionSearch';
 import { SessionSearchDialog } from './SessionSearchDialog';
 import { useLivePresence } from '../../live/live-presence';
-import { SessionPrBadge, openableSessionPrs } from '../SessionPrBadge';
+import { SessionPrBadge, orderSessionPrsForDisplay } from '../SessionPrBadge';
 import {
   isAutofixWatchStateReady,
   useAutofixPrOptional,
@@ -6831,7 +6831,7 @@ export function WebShellSidebar({
       );
       const canStart = autofixPrCtx.canStartInWorkspace(sessionTargetCwd);
       const targetSessionId = session.sessionId.trim();
-      return [...openableSessionPrs(session.prs ?? [])].reverse().flatMap<{
+      return orderSessionPrsForDisplay(session.prs ?? []).flatMap<{
         key: string;
         label: string;
         kind: 'open' | 'resume' | 'start';
@@ -7002,7 +7002,8 @@ export function WebShellSidebar({
       // its row keeps the slot at the hover actions' width instead of growing
       // it on hover — growing slid `#N` left and put Pin where it had been.
       const reserveActionsWidth =
-        openableSessionPrs(session.prs ?? []).length > 0 || hasGoalMarker;
+        orderSessionPrsForDisplay(session.prs ?? []).length > 0 ||
+        hasGoalMarker;
       const resolvedCwd =
         nonEmptyCwd(getSessionWorkspaceCwd(session)) ?? session.workspaceCwd;
       const detailsReadOnly =

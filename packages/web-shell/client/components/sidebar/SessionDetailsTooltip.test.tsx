@@ -1634,16 +1634,8 @@ describe('SessionDetailsTooltip', () => {
       details?.querySelector(`a[href="https://github.com/o/r/pull/${number}"]`);
     const rowIcon = (number: number) =>
       byNumber(number)?.parentElement?.querySelector('svg');
-    expect(rowIcon(9500)?.classList.contains('lucide-git-merge')).toBe(true);
-    expect(rowIcon(9500)?.classList.contains(styles.sessionPrStateMerged)).toBe(
-      true,
-    );
-    expect(
-      rowIcon(9501)?.classList.contains('lucide-git-pull-request-closed'),
-    ).toBe(true);
-    expect(rowIcon(9501)?.classList.contains(styles.sessionPrStateClosed)).toBe(
-      true,
-    );
+    // Active PRs render immediately at the top (newest-bound active first);
+    // 2+ terminal PRs collapse behind a toggle when active PRs are present.
     expect(rowIcon(9502)?.classList.contains('lucide-git-pull-request')).toBe(
       true,
     );
@@ -1656,6 +1648,29 @@ describe('SessionDetailsTooltip', () => {
       true,
     );
     expect(rowIcon(9503)?.className).not.toContain('sessionPrState');
+    expect(byNumber(9500)).toBeNull();
+    expect(byNumber(9501)).toBeNull();
+
+    const terminalToggle = details?.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-pr-terminal-toggle]',
+    );
+    expect(terminalToggle?.getAttribute('aria-expanded')).toBe('false');
+    expect(terminalToggle?.textContent).toContain('Merged / closed PRs (2)');
+    act(() => {
+      terminalToggle?.click();
+    });
+    expect(terminalToggle?.getAttribute('aria-expanded')).toBe('true');
+
+    expect(rowIcon(9500)?.classList.contains('lucide-git-merge')).toBe(true);
+    expect(rowIcon(9500)?.classList.contains(styles.sessionPrStateMerged)).toBe(
+      true,
+    );
+    expect(
+      rowIcon(9501)?.classList.contains('lucide-git-pull-request-closed'),
+    ).toBe(true);
+    expect(rowIcon(9501)?.classList.contains(styles.sessionPrStateClosed)).toBe(
+      true,
+    );
 
     // State lives in the icon; visible text stays the bare PR label, with an
     // sr-only " · State" suffix so screen readers keep the information.
@@ -1809,11 +1824,12 @@ describe('SessionDetailsTooltip', () => {
     expect(byNumber(9)?.textContent).toBe('Issue #9');
     expect(byNumber(10)?.textContent).toBe('Issue #10');
     expect(byNumber(11)?.textContent).toBe('Issue #11 · Completed');
-    // Issues follow the PR rows.
+    // Active PRs precede terminal PRs, while issue deduplication still takes
+    // the newest bound PR's state (#9500 completed wins over #9517 open).
     const links = [...(details?.querySelectorAll('a[href^="https://"]') ?? [])];
     expect(links.map((link) => link.getAttribute('href'))).toEqual([
-      'https://github.com/o/r/pull/9500',
       'https://github.com/o/r/pull/9517',
+      'https://github.com/o/r/pull/9500',
       'https://github.com/o/r/issues/7',
       'https://github.com/o/r/issues/11',
       'https://github.com/other-org/other-repo/issues/7',
@@ -3000,6 +3016,269 @@ describe('SessionDetailsTooltip', () => {
       expect(
         container.querySelector('[data-web-shell-session-pr-refresh-error]'),
       ).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('orders active PRs ahead of terminal PRs, collapses 2+ terminal PRs only when active PRs exist, and resets expansion on reopen or session switch', () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const renderContent = (
+      sessionId: string,
+      prs: Array<{
+        number: number;
+        url: string;
+        state?: 'open' | 'merged' | 'closed';
+      }>,
+      options?: { variant?: 'popover' | 'sheet'; resetSignal?: boolean },
+    ) => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId,
+                workspaceCwd: '/work/qwen-code',
+                prs,
+              }}
+              label={sessionId}
+              time="1m ago"
+              completedUnread={false}
+              variant={options?.variant ?? 'popover'}
+              resetSignal={options?.resetSignal ?? true}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    const prGroupNumbers = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-web-shell-session-pr-group]',
+        ),
+      ).map((el) => el.getAttribute('data-web-shell-session-pr-group'));
+
+    try {
+      // Lower negative boundary: 2 active + 1 terminal renders all 3 inline
+      // (active newest-first, then the single terminal PR) with no toggle.
+      renderContent('s-one-terminal', [
+        { number: 101, url: 'https://github.com/o/r/pull/101', state: 'open' },
+        { number: 102, url: 'https://github.com/o/r/pull/102', state: 'open' },
+        {
+          number: 103,
+          url: 'https://github.com/o/r/pull/103',
+          state: 'merged',
+        },
+      ]);
+      expect(prGroupNumbers()).toEqual(['102', '101', '103']);
+      expect(
+        container.querySelector('[data-web-shell-session-pr-terminal-toggle]'),
+      ).toBeNull();
+
+      // Boundary positive: 1 active + 2 terminal collapses the terminal PRs.
+      const mixedPrs = [
+        {
+          number: 201,
+          url: 'https://github.com/o/r/pull/201',
+          state: 'open' as const,
+        },
+        {
+          number: 202,
+          url: 'https://github.com/o/r/pull/202',
+          state: 'merged' as const,
+        },
+        {
+          number: 203,
+          url: 'https://github.com/o/r/pull/203',
+          state: 'closed' as const,
+        },
+      ];
+      renderContent('s-collapse', mixedPrs, {
+        variant: 'sheet',
+        resetSignal: true,
+      });
+      expect(prGroupNumbers()).toEqual(['201']);
+      const toggle = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-terminal-toggle]',
+      )!;
+      expect(toggle).not.toBeNull();
+      expect(toggle.getAttribute('aria-expanded')).toBe('false');
+      expect(toggle.textContent).toBe('Merged / closed PRs (2)');
+
+      act(() => {
+        toggle.click();
+      });
+      expect(toggle.getAttribute('aria-expanded')).toBe('true');
+      expect(prGroupNumbers()).toEqual(['201', '203', '202']);
+
+      // Re-opening resets collapsed state.
+      renderContent('s-collapse', mixedPrs, {
+        variant: 'sheet',
+        resetSignal: false,
+      });
+      expect(prGroupNumbers()).toEqual(['201']);
+      expect(
+        container
+          .querySelector('[data-web-shell-session-pr-terminal-toggle]')
+          ?.getAttribute('aria-expanded'),
+      ).toBe('false');
+
+      // Expand again, then switch sessions: expansion resets for the new session.
+      act(() => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-session-pr-terminal-toggle]',
+          )
+          ?.click();
+      });
+      expect(prGroupNumbers()).toEqual(['201', '203', '202']);
+      renderContent('s-collapse-other', mixedPrs, {
+        variant: 'sheet',
+        resetSignal: false,
+      });
+      expect(prGroupNumbers()).toEqual(['201']);
+
+      // All-terminal session with 3 PRs never collapses.
+      renderContent('s-all-terminal', [
+        {
+          number: 301,
+          url: 'https://github.com/o/r/pull/301',
+          state: 'merged',
+        },
+        {
+          number: 302,
+          url: 'https://github.com/o/r/pull/302',
+          state: 'closed',
+        },
+        {
+          number: 303,
+          url: 'https://github.com/o/r/pull/303',
+          state: 'merged',
+        },
+      ]);
+      expect(prGroupNumbers()).toEqual(['303', '302', '301']);
+      expect(
+        container.querySelector('[data-web-shell-session-pr-terminal-toggle]'),
+      ).toBeNull();
+    } finally {
+      act(() => root.unmount());
+      container.remove();
+    }
+  });
+
+  it('keeps catalogPr paired with its reordered active PR during refresh and moves a newly merged PR into the collapsed terminal section', async () => {
+    const container = document.createElement('div');
+    document.body.appendChild(container);
+    const root = createRoot(container);
+    const activeFirst = {
+      number: 401,
+      url: 'https://github.com/o/r/pull/401',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-11T10:00:00Z',
+        headSha: 'a'.repeat(40),
+        checks: 'pending' as const,
+      },
+    };
+    const activeSecond = {
+      number: 402,
+      url: 'https://github.com/o/r/pull/402',
+      state: 'open' as const,
+      activity: {
+        observedAt: '2026-12-11T10:00:00Z',
+        headSha: 'b'.repeat(40),
+        checks: 'passing' as const,
+      },
+    };
+    const mergedTail = {
+      number: 403,
+      url: 'https://github.com/o/r/pull/403',
+      state: 'merged' as const,
+    };
+    const onRefreshPr =
+      vi.fn<(pr: typeof activeFirst) => Promise<typeof activeFirst>>();
+    const renderContent = () => {
+      act(() => {
+        root.render(
+          <I18nProvider language="en">
+            <SessionDetailsContent
+              session={{
+                sessionId: 's-reordered-refresh',
+                workspaceCwd: '/work/qwen-code',
+                prs: [activeFirst, activeSecond, mergedTail],
+              }}
+              label="Reordered refresh"
+              time="1m ago"
+              completedUnread={false}
+              variant="sheet"
+              onRefreshPr={onRefreshPr}
+            />
+          </I18nProvider>,
+        );
+      });
+    };
+    const prGroupNumbers = () =>
+      Array.from(
+        container.querySelectorAll<HTMLElement>(
+          '[data-web-shell-session-pr-group]',
+        ),
+      ).map((el) => el.getAttribute('data-web-shell-session-pr-group'));
+
+    try {
+      renderContent();
+      // Active PRs #402 and #401 precede merged tail #403 (1 terminal = inline).
+      expect(prGroupNumbers()).toEqual(['402', '401', '403']);
+
+      // Refresh #401 (which moved from reverse index 2 to display index 1).
+      // Returning an updated open snapshot must stick immediately (would drop
+      // back to stale catalog if catalogPr were mis-paired with #403).
+      onRefreshPr.mockResolvedValueOnce({
+        ...activeFirst,
+        activity: {
+          observedAt: '2026-12-11T10:05:00Z',
+          headSha: 'c'.repeat(40),
+          checks: 'failing',
+          failingChecks: ['CI / build'],
+        },
+      });
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-session-pr-refresh="https://github.com/o/r/pull/401"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      expect(container.textContent).toContain('Remote head ccccccc');
+      expect(container.textContent).toContain('CI / build');
+
+      // Refresh #402 and observe it merged: now 1 active (#401) + 2 terminal
+      // (#403, #402), so terminal PRs collapse behind the count toggle.
+      onRefreshPr.mockResolvedValueOnce({
+        number: 402,
+        url: activeSecond.url,
+        state: 'merged',
+      } as unknown as typeof activeFirst);
+      await act(async () => {
+        container
+          .querySelector<HTMLButtonElement>(
+            '[data-web-shell-session-pr-refresh="https://github.com/o/r/pull/402"]',
+          )
+          ?.click();
+        await Promise.resolve();
+      });
+      expect(prGroupNumbers()).toEqual(['401']);
+      const toggle = container.querySelector<HTMLButtonElement>(
+        '[data-web-shell-session-pr-terminal-toggle]',
+      );
+      expect(toggle?.textContent).toBe('Merged / closed PRs (2)');
+      act(() => {
+        toggle?.click();
+      });
+      expect(prGroupNumbers()).toEqual(['401', '403', '402']);
     } finally {
       act(() => root.unmount());
       container.remove();

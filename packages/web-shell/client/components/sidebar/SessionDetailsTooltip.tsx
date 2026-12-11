@@ -18,6 +18,8 @@ import type {
 } from '@qwen-code/sdk/daemon';
 import {
   CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
   Clock3Icon,
   CopyIcon,
   CornerUpLeftIcon,
@@ -54,6 +56,7 @@ import {
   PrAttentionDetailList,
   PrAttentionSignalRow,
   describePrAttention,
+  isTerminalSessionPr,
   openableSessionPrs,
   selectPrimaryPrAttentionItem,
 } from '../SessionPrBadge';
@@ -201,6 +204,7 @@ export function SessionDetailsContent({
   const [refreshedPrOverrides, setRefreshedPrOverrides] = useState<
     Readonly<Record<string, RefreshedPrOverride>>
   >({});
+  const [showTerminalPrs, setShowTerminalPrs] = useState(false);
   const sessionGenerationRef = useRef(0);
   useEffect(() => {
     sessionGenerationRef.current += 1;
@@ -267,36 +271,55 @@ export function SessionDetailsContent({
     window.clearTimeout(copyResetTimerRef.current);
     setCopyStatus('idle');
     setRefreshError(undefined);
+    setShowTerminalPrs(false);
   }, [session.sessionId, resetSignal]);
 
   const folderPath = session.workspaceCwd;
   const branch =
     session.worktree?.branch || session.worktree?.slug || session.branch?.name;
-  const rawCatalogPrs = useMemo(
-    () => openableSessionPrs([...(session.prs ?? [])].reverse()),
-    [session.prs],
-  );
-  const prs = useMemo(
+  const newestFirstEntries = useMemo(
     () =>
-      rawCatalogPrs.map((pr) =>
-        resolveDisplayedPr(pr, refreshedPrOverrides[pr.url]),
+      openableSessionPrs([...(session.prs ?? [])].reverse()).map(
+        (catalogPr) => ({
+          catalogPr,
+          pr: resolveDisplayedPr(
+            catalogPr,
+            refreshedPrOverrides[catalogPr.url],
+          ),
+        }),
       ),
-    [rawCatalogPrs, refreshedPrOverrides],
+    [session.prs, refreshedPrOverrides],
   );
+  const { activeEntries, terminalEntries } = useMemo(() => {
+    const active: typeof newestFirstEntries = [];
+    const terminal: typeof newestFirstEntries = [];
+    for (const entry of newestFirstEntries) {
+      if (isTerminalSessionPr(entry.pr)) {
+        terminal.push(entry);
+      } else {
+        active.push(entry);
+      }
+    }
+    return { activeEntries: active, terminalEntries: terminal };
+  }, [newestFirstEntries]);
+  const shouldCollapseTerminalPrs =
+    activeEntries.length > 0 && terminalEntries.length > 1;
   useSyncExternalStore(
     subscribePrAttentionAck,
     getPrAttentionAckVersion,
     getPrAttentionAckVersion,
   );
   useEffect(() => {
-    for (const pr of prs) {
+    for (const { pr } of newestFirstEntries) {
       ensurePrAttentionBaseline(session.sessionId, pr);
     }
-  }, [session.sessionId, prs]);
-  // Stacked PRs can close the same issue; list it once, under its newest PR.
+  }, [session.sessionId, newestFirstEntries]);
+  // Stacked PRs can close the same issue; list it once, under its newest PR
+  // regardless of active-first display grouping so a newer terminal PR's
+  // completed issue state is not shadowed by an older active PR's stale copy.
   const seenIssueUrls = new Set<string>();
-  const issues = prs
-    .flatMap((pr) => pr.issues ?? [])
+  const issues = newestFirstEntries
+    .flatMap(({ pr }) => pr.issues ?? [])
     .filter(
       (issue) =>
         isExternalOpenUrl(issue.url) &&
@@ -339,6 +362,138 @@ export function SessionDetailsContent({
     !waiting && !backgroundOnly && !completedUnread && session.hasActivePrompt;
   const backgroundDot = !waiting && backgroundOnly;
   const isSheet = variant === 'sheet';
+  const renderPrGroup = (
+    {
+      catalogPr,
+      pr,
+    }: { catalogPr: DaemonSessionPrInfo; pr: DaemonSessionPrInfo },
+    keyPrefix: 'active' | 'terminal',
+    index: number,
+  ) => {
+    const attention = derivePrAttention(session.sessionId, pr);
+    const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
+    const described = describePrAttention(attention, t);
+    const primaryItem = isSheet
+      ? selectPrimaryPrAttentionItem(described)
+      : undefined;
+    const refreshing = refreshingPrUrls.has(pr.url);
+    const refreshable = Boolean(onRefreshPr && canRefreshPr(pr));
+    const srSuffix = [stateLabel, ...described.ariaLabels]
+      .filter(Boolean)
+      .join(' · ');
+    return (
+      // Index composite: a hand-edited sidecar can carry duplicate
+      // numbers (the reader validates shape, not uniqueness), and a
+      // duplicate key would reconcile rows against each other. The
+      // list is a stable per-snapshot order, so index keys are safe.
+      <div
+        className={styles.sessionDetailsPrGroup}
+        key={`${keyPrefix}-${index}-${pr.number}`}
+        data-web-shell-session-pr-group={pr.number}
+      >
+        <div className={styles.sessionDetailsRow}>
+          <SessionPrStateIcon state={pr.state} isDraft={attention.isDraft} />
+          <a
+            className="inline-flex items-center gap-1"
+            href={pr.url}
+            target="_blank"
+            rel="noreferrer"
+            title={pr.url}
+            onClick={(event) => {
+              event.stopPropagation();
+              // Same rule as the badge: acknowledge only once the PR really
+              // opened, so a failed desktop open keeps the signal.
+              const openedByShell = openExternalLink(event, pr.url, {
+                onOpened: () => acknowledgePrAttention(session.sessionId, pr),
+              });
+              if (!openedByShell) acknowledgePrAttention(session.sessionId, pr);
+            }}
+            onAuxClick={(event) => {
+              if (event.button !== 1) return;
+              event.stopPropagation();
+              acknowledgePrAttention(session.sessionId, pr);
+            }}
+          >
+            {t('sidebar.sessionPr', { number: pr.number })}
+            {srSuffix ? (
+              <span className="sr-only">{` · ${srSuffix}`}</span>
+            ) : null}
+          </a>
+          {refreshable && (
+            <Button
+              type="button"
+              variant="ghost"
+              size="sm"
+              tabIndex={actionTabIndex}
+              disabled={refreshing}
+              aria-busy={refreshing}
+              aria-label={t(
+                refreshing
+                  ? 'sidebar.sessionPrRefreshingFor'
+                  : 'sidebar.sessionPrRefreshFor',
+                { number: pr.number },
+              )}
+              title={t(
+                refreshing
+                  ? 'sidebar.sessionPrRefreshingFor'
+                  : 'sidebar.sessionPrRefreshFor',
+                { number: pr.number },
+              )}
+              className="shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11"
+              data-web-shell-session-pr-refresh={pr.url}
+              onClick={() => void refreshPr(catalogPr, pr)}
+            >
+              <RefreshCwIcon
+                className={refreshing ? 'animate-spin' : undefined}
+                aria-hidden="true"
+              />
+              {refreshing
+                ? t('sidebar.sessionPrRefreshing')
+                : t('sidebar.sessionPrRefresh')}
+            </Button>
+          )}
+          {!readOnly && (
+            <AutofixPrActionButton
+              prNumber={pr.number}
+              prUrl={pr.url}
+              prState={pr.state}
+              workspaceCwd={session.workspaceCwd}
+              targetSession={{
+                sessionId: session.sessionId,
+                isArchived: session.isArchived === true,
+                worktreeRemoved:
+                  session.worktree?.worktreeRemoved !== undefined,
+              }}
+              compact
+              tabIndex={actionTabIndex}
+              onTriggered={onActionTriggered}
+            />
+          )}
+        </div>
+        {primaryItem && (
+          <div
+            className="rounded-md border border-border/60 bg-background/70 px-2 py-1.5 text-sm text-foreground"
+            data-web-shell-session-pr-primary={primaryItem.kind}
+          >
+            <PrAttentionSignalRow item={primaryItem} />
+          </div>
+        )}
+        <PrAttentionDetailList
+          described={described}
+          className={styles.sessionDetailsPrAttention}
+        />
+        {refreshError?.url === pr.url && (
+          <div
+            role="status"
+            className="text-xs text-destructive [overflow-wrap:anywhere]"
+            data-web-shell-session-pr-refresh-error={pr.url}
+          >
+            {t('sidebar.sessionPrRefreshFailed')} {refreshError.message}
+          </div>
+        )}
+      </div>
+    );
+  };
 
   return (
     <div
@@ -427,137 +582,59 @@ export function SessionDetailsContent({
           <span>{t('sidebar.subSessions', { count: childSessionCount })}</span>
         </div>
       )}
-      {prs.map((pr, index) => {
-        const catalogPr = rawCatalogPrs[index] ?? pr;
-        const attention = derivePrAttention(session.sessionId, pr);
-        const stateLabel = sessionPrStateLabel(t, pr.state, attention.isDraft);
-        const described = describePrAttention(attention, t);
-        const primaryItem = isSheet
-          ? selectPrimaryPrAttentionItem(described)
-          : undefined;
-        const refreshing = refreshingPrUrls.has(pr.url);
-        const refreshable = Boolean(onRefreshPr && canRefreshPr(pr));
-        const srSuffix = [stateLabel, ...described.ariaLabels]
-          .filter(Boolean)
-          .join(' · ');
-        return (
-          // Index composite: a hand-edited sidecar can carry duplicate
-          // numbers (the reader validates shape, not uniqueness), and a
-          // duplicate key would reconcile rows against each other. The
-          // list is a stable per-snapshot order, so index keys are safe.
-          <div
-            className={styles.sessionDetailsPrGroup}
-            key={`${index}-${pr.number}`}
-            data-web-shell-session-pr-group={pr.number}
+      {activeEntries.map((entry, index) =>
+        renderPrGroup(entry, 'active', index),
+      )}
+      {shouldCollapseTerminalPrs ? (
+        <div
+          className={styles.sessionDetailsTerminalPrSection}
+          data-web-shell-session-pr-terminal-section=""
+        >
+          <button
+            type="button"
+            tabIndex={actionTabIndex}
+            aria-expanded={showTerminalPrs}
+            data-web-shell-session-pr-terminal-toggle=""
+            className={
+              isSheet
+                ? `${styles.sessionDetailsTerminalPrToggle} ${styles.sessionDetailsTerminalPrToggleSheet}`
+                : styles.sessionDetailsTerminalPrToggle
+            }
+            onClick={(event) => {
+              event.stopPropagation();
+              setShowTerminalPrs((current) => !current);
+            }}
           >
-            <div className={styles.sessionDetailsRow}>
-              <SessionPrStateIcon
-                state={pr.state}
-                isDraft={attention.isDraft}
+            {showTerminalPrs ? (
+              <ChevronDownIcon aria-hidden="true" />
+            ) : (
+              <ChevronRightIcon
+                className="rtl:-scale-x-100"
+                aria-hidden="true"
               />
-              <a
-                className="inline-flex items-center gap-1"
-                href={pr.url}
-                target="_blank"
-                rel="noreferrer"
-                title={pr.url}
-                onClick={(event) => {
-                  event.stopPropagation();
-                  // Same rule as the badge: acknowledge only once the PR really
-                  // opened, so a failed desktop open keeps the signal.
-                  const openedByShell = openExternalLink(event, pr.url, {
-                    onOpened: () =>
-                      acknowledgePrAttention(session.sessionId, pr),
-                  });
-                  if (!openedByShell)
-                    acknowledgePrAttention(session.sessionId, pr);
-                }}
-                onAuxClick={(event) => {
-                  if (event.button !== 1) return;
-                  event.stopPropagation();
-                  acknowledgePrAttention(session.sessionId, pr);
-                }}
-              >
-                {t('sidebar.sessionPr', { number: pr.number })}
-                {srSuffix ? (
-                  <span className="sr-only">{` · ${srSuffix}`}</span>
-                ) : null}
-              </a>
-              {refreshable && (
-                <Button
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  tabIndex={actionTabIndex}
-                  disabled={refreshing}
-                  aria-busy={refreshing}
-                  aria-label={t(
-                    refreshing
-                      ? 'sidebar.sessionPrRefreshingFor'
-                      : 'sidebar.sessionPrRefreshFor',
-                    { number: pr.number },
-                  )}
-                  title={t(
-                    refreshing
-                      ? 'sidebar.sessionPrRefreshingFor'
-                      : 'sidebar.sessionPrRefreshFor',
-                    { number: pr.number },
-                  )}
-                  className="shrink-0 gap-1.5 px-2 text-xs max-md:min-h-11"
-                  data-web-shell-session-pr-refresh={pr.url}
-                  onClick={() => void refreshPr(catalogPr, pr)}
-                >
-                  <RefreshCwIcon
-                    className={refreshing ? 'animate-spin' : undefined}
-                    aria-hidden="true"
-                  />
-                  {refreshing
-                    ? t('sidebar.sessionPrRefreshing')
-                    : t('sidebar.sessionPrRefresh')}
-                </Button>
-              )}
-              {!readOnly && (
-                <AutofixPrActionButton
-                  prNumber={pr.number}
-                  prUrl={pr.url}
-                  prState={pr.state}
-                  workspaceCwd={session.workspaceCwd}
-                  targetSession={{
-                    sessionId: session.sessionId,
-                    isArchived: session.isArchived === true,
-                    worktreeRemoved:
-                      session.worktree?.worktreeRemoved !== undefined,
-                  }}
-                  compact
-                  tabIndex={actionTabIndex}
-                  onTriggered={onActionTriggered}
-                />
+            )}
+            <span>
+              {t('sidebar.sessionPrCompletedCount', {
+                count: terminalEntries.length,
+              })}
+            </span>
+          </button>
+          {showTerminalPrs && (
+            <div
+              className={styles.sessionDetailsTerminalPrList}
+              data-web-shell-session-pr-terminal-list=""
+            >
+              {terminalEntries.map((entry, index) =>
+                renderPrGroup(entry, 'terminal', index),
               )}
             </div>
-            {primaryItem && (
-              <div
-                className="rounded-md border border-border/60 bg-background/70 px-2 py-1.5 text-sm text-foreground"
-                data-web-shell-session-pr-primary={primaryItem.kind}
-              >
-                <PrAttentionSignalRow item={primaryItem} />
-              </div>
-            )}
-            <PrAttentionDetailList
-              described={described}
-              className={styles.sessionDetailsPrAttention}
-            />
-            {refreshError?.url === pr.url && (
-              <div
-                role="status"
-                className="text-xs text-destructive [overflow-wrap:anywhere]"
-                data-web-shell-session-pr-refresh-error={pr.url}
-              >
-                {t('sidebar.sessionPrRefreshFailed')} {refreshError.message}
-              </div>
-            )}
-          </div>
-        );
-      })}
+          )}
+        </div>
+      ) : (
+        terminalEntries.map((entry, index) =>
+          renderPrGroup(entry, 'terminal', index),
+        )
+      )}
       {issues.map((issue, index) => {
         const stateLabel = sessionIssueStateLabel(t, issue.state);
         return (

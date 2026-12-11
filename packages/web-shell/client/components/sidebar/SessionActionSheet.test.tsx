@@ -114,8 +114,17 @@ describe('SessionActionSheet', () => {
       },
     });
 
-    expect(portalRoot.textContent).toContain('#43');
     expect(portalRoot.textContent).toContain('#99');
+    expect(portalRoot.textContent).not.toContain('#43');
+    expect(portalRoot.textContent).not.toContain('#44');
+    const toggle = portalRoot.querySelector<HTMLButtonElement>(
+      '[data-web-shell-session-pr-terminal-toggle]',
+    );
+    expect(toggle?.textContent).toBe('Merged / closed PRs (2)');
+    act(() => {
+      toggle?.click();
+    });
+    expect(portalRoot.textContent).toContain('#43');
     expect(portalRoot.textContent).toContain('#44');
     for (const number of [43, 99, 44]) {
       expect(
