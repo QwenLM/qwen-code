@@ -68,7 +68,7 @@ Web Shell Split View lets users monitor and interact with up to `MAX_SPLIT_PANES
   - `App.tsx` delegates to `handleOpenSessionFromOverview(sessionId, workspaceCwd, explicitContext)` so exiting Split View clears `sessionStorage` split persistence, notifies controlled hosts, cancels pending shrink-fold restoration, switches to single-chat view, and reuses the outer connection without reloading if already attached to the same `(sessionId, workspaceCwd)`.
 - **Connection error retry (`.connectionError`):**
   - `ChatPane` accepts optional `sessionId?: string` (passed by `SplitView`) so reconnection still knows the target session even when initial load failed before `connection.sessionId` populated.
-  - Clicking "Reconnect" invokes `actions.loadSession(targetSessionId, targetContext ? { sessionContext: targetContext } : undefined)` rather than `actions.reloadSession` (which throws when `sessionRef.current` is null after a failed initial load). A local `reconnecting` flag plus `connection.status === 'connecting'` disables duplicate clicks.
+  - Clicking "Reconnect" invokes `actions.loadSession(targetSessionId, targetContext ? { sessionContext: targetContext } : undefined)` rather than `actions.reloadSession` (which throws when `sessionRef.current` is null after a failed initial load). A synchronous `reconnectingRef` + monotonic attempt counter plus `connection.status === 'connecting'` prevents same-tick double-clicks and stale-attempt cleanup clobbering, and parks focus on the pane root (`tabIndex={-1}`) so disabling the button or dismissing the banner never drops focus to `<body>`.
 
 ### 3.3 Return Navigation Semantics
 
@@ -87,21 +87,21 @@ Web Shell Split View lets users monitor and interact with up to `MAX_SPLIT_PANES
 - New hook `packages/web-shell/client/hooks/useSplitViewShortcuts.ts` handles Split View shortcuts:
   - `Alt+Shift+P` (`e.code === 'KeyP'`): jump to the next pane awaiting input (`goToPendingPane`), calling `preventDefault()` only when `pendingIds.length > 0`. The toolbar pending button exposes `aria-keyshortcuts="Alt+Shift+P"` while preserving its exact existing `title` attribute.
   - `Alt+Shift+]` / `Alt+Shift+[` (`BracketRight` / `BracketLeft`): cycle active pane (and switch maximized pane when maximized), only when `paneIds.length > 1`.
-  - `Escape`: restore tiled layout when `maximizedPaneId !== null`.
+  - `Escape`: restore tiled layout when `maximizedPaneId !== null`, handing focus back to the restored pane so unmounting the maximized tab strip never drops focus to `<body>`.
 - All shortcuts run through a strict guard (`shouldIgnoreSplitShortcut`) that ignores `defaultPrevented`, IME composition (`isComposing` / `keyCode === 229`), open picker (`pickerOpen`), editable targets (`isEditableTarget`, covering inputs, textareas, contenteditable, and `.cm-editor`), Web Terminal (`[data-web-terminal]`), approval/ask overlays (`[data-web-shell-permission-panel]`, `[data-web-shell-ask-panel]`, `[role="alertdialog"]`), open menus/listboxes/popovers, and open modal surfaces in both `document` and `useWebShellPortalRoot()`.
 
 ### 3.5 Maximized Pane Tab Strip
 
 - New component `packages/web-shell/client/components/SplitViewMaximizedTabs.tsx` renders right below `<header className={styles.toolbar}>` only when `maximizedPaneId !== null && paneIds.length > 1`.
 - Placing it outside `<header>` keeps the toolbar's single-row height and first-button (`Back`) structure intact, and avoids crowding narrow toolbars.
-- Displays a compact (~32px) horizontally scrollable `role="tablist"` where each `role="tab"` shows the pane's live status dot (if active/waiting/error) and truncated title. Clicking switches `maximizedPaneId` directly without restoring or unmounting any pane; `ArrowLeft`/`ArrowRight`/`Home`/`End` navigate tabs via roving tabindex.
+- Displays a compact (~32px) horizontally scrollable `role="tablist"` where each `role="tab"` shows the pane's live status dot (if active/waiting/error) and truncated title. Clicking switches `maximizedPaneId` directly without restoring or unmounting any pane; unmodified `ArrowLeft`/`ArrowRight`/`Home`/`End` (with RTL direction awareness) automatically activate the target tab as focus moves so the roving `tabIndex={0}` tab stop always follows focus, while modified combos remain with the browser/OS.
 
 ### 3.6 Upgraded Session Picker (`SplitViewSessionPicker.tsx`)
 
 - Extracted from `SplitView.tsx` into `packages/web-shell/client/components/SplitViewSessionPicker.tsx`, wrapped with `React.forwardRef` for React 18/19 compatibility.
 - Preserves container-scoped `[role="listbox"]` with non-interactive `<li role="option">` rows (carrying `aria-label` and `aria-describedby` directly, matching `dialogs/SessionRow.tsx`) so `aria-activedescendant` resolves to the element carrying status/recency descriptions without interactive descendants stealing tab stops, and shadow-DOM / unit-test containment work seamlessly without portal breakage; sets `container-type: inline-size` only on `.toolbar` (never on `.split`, which wraps `position: fixed` overlays inside `MessageList` and `ChatEditor`) so `.pickerPanel` is bounded by `max-width: min(560px, calc(100cqi - 28px), calc(100vw - 28px))` and aligned via `inset-inline-end: 0` for RTL support.
 - Includes an instant search input (`role="combobox"`, `aria-expanded="true"`, `aria-controls`, `aria-activedescendant`) filtering by title, session ID, workspace label, and git branch while preserving the caller's sort order. Because this picker has no persisted chosen value, option rows omit `aria-selected` and convey the roving cursor solely via `aria-activedescendant` and a single active-row highlight class (fed by both plain keyboard arrows and `onMouseMove`, with no competing `:hover` background rule).
-- Full keyboard navigation: only plain (unmodified) `ArrowDown` / `ArrowUp` drive list navigation so modified shortcuts like `Shift+ArrowDown` or `Cmd+ArrowDown` stay with the search input; typing a non-empty query auto-highlights index `0` so `Enter` confirms the top match immediately (while an empty query with `activeIndex === -1` keeps reflexive `Enter` safe); both `Enter` selection and `Escape` close the picker and return focus to the trigger button (when focus was inside the picker) without un-maximizing a maximized pane.
+- Full keyboard navigation: only plain (unmodified) `ArrowDown` / `ArrowUp` drive list navigation so modified shortcuts like `Shift+ArrowDown` or `Cmd+ArrowDown` stay with the search input; typing a non-empty query auto-highlights index `0` so `Enter` confirms the top match immediately (while an empty query with `activeIndex === -1` keeps reflexive `Enter` safe); both `Enter` selection and `Escape` close the picker and return focus to the trigger button (when focus was inside the picker) without un-maximizing a maximized pane. Tabbing focus out of the picker closes it via `focusout` (skipping pointer presses inside the picker so clicking a non-focusable option row always lands before close) so `pickerOpen` never stays stuck and gates Split View chords.
 - Renders a status dot and lightweight metadata row (`Running` / `Awaiting input` and relative `updatedAt` via `formatRelativeTime`) only when those fields are present, avoiding empty separators or placeholder noise.
 
 ## 4. Constraints & Risks
@@ -121,15 +121,16 @@ Web Shell Split View lets users monitor and interact with up to `MAX_SPLIT_PANES
 - Unit tests in `packages/web-shell`:
   - `client/utils/splitUrl.test.ts`
   - `client/components/PaneHeaderActions.test.tsx`
-  - `client/components/ChatPane.test.tsx`
-  - `client/components/SplitView.test.tsx`
+  - `client/components/ChatPane.test.tsx` and `client/components/ChatPane.split-header.test.tsx`
+  - `client/components/SplitView.test.tsx` and `client/components/SplitView.slice1.test.tsx`
   - `client/components/SplitViewSessionPicker.test.tsx`
   - `client/components/SplitViewMaximizedTabs.test.tsx`
   - `client/hooks/useSplitViewShortcuts.test.tsx`
   - `client/i18n.test.ts`
-  - `client/AppRuntimeAndPanels.test.tsx`
-  - `client/AppPresentation.test.tsx`
-- Playwright split smoke spec (`packages/web-shell/client/e2e/web-shell.split-persist.spec.ts`) if runnable with local Chromium.
+  - `client/AppRuntimeAndPanels.test.tsx` and `client/AppRuntimeAndPanels.split-view.test.tsx`
+  - `client/AppPresentation.test.tsx` and `client/AppPresentation.split-view-toggle.test.tsx`
+- Diff-scoped test file size guard (`.github/scripts/check-test-file-size.mjs`) — 0 red, 0 yellow.
+- Playwright Chromium E2E specs (`packages/web-shell/client/e2e/web-shell.split-persist.spec.ts` and the Split View case in `packages/web-shell/client/e2e/generated-ui.retention.spec.ts`), plus live Chromium verification against an isolated local `qwen serve` daemon.
 
 ### Acceptance Criteria
 

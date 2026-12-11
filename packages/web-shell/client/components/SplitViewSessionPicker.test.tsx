@@ -385,6 +385,70 @@ describe('SplitViewSessionPicker', () => {
     ).toContain('Running');
   });
 
+  it('closes when focus leaves the picker so Split View chords are not left gated', () => {
+    const onOpenChange = vi.fn();
+    renderPicker({ onOpenChange });
+    const search = container!.querySelector<HTMLInputElement>(
+      '[data-testid="split-picker-search"]',
+    )!;
+    const outside = document.createElement('button');
+    document.body.appendChild(outside);
+    try {
+      // Focus moving between the trigger and the search input stays inside.
+      act(() => {
+        search.dispatchEvent(
+          new FocusEvent('focusout', {
+            bubbles: true,
+            relatedTarget: container!.querySelector(
+              'button[aria-haspopup="listbox"]',
+            ),
+          }),
+        );
+      });
+      expect(onOpenChange).not.toHaveBeenCalled();
+
+      // Pressing a non-focusable option row blurs the input with a null
+      // relatedTarget. Closing on that would unmount the row before its click
+      // lands, so it must NOT close (the outside-mousedown path covers exits).
+      act(() => {
+        search.dispatchEvent(
+          new FocusEvent('focusout', { bubbles: true, relatedTarget: null }),
+        );
+      });
+      expect(onOpenChange).not.toHaveBeenCalled();
+
+      // Real browsers can retarget that blur to the nearest focusable ANCESTOR
+      // outside the popover. While the pointer is pressed inside, that must not
+      // close either, or the row unmounts and the click retargets to an ancestor.
+      const row = container!.querySelector('[role="option"]')!;
+      act(() => {
+        row.dispatchEvent(
+          new MouseEvent('mousedown', { bubbles: true, composed: true }),
+        );
+      });
+      act(() => {
+        search.dispatchEvent(
+          new FocusEvent('focusout', { bubbles: true, relatedTarget: outside }),
+        );
+      });
+      expect(onOpenChange).not.toHaveBeenCalled();
+      act(() => {
+        document.dispatchEvent(new MouseEvent('mouseup', { bubbles: true }));
+      });
+
+      // Tab out of the popover: rows are not focusable, so focus lands outside
+      // and the parent must learn the picker closed (it gates every chord).
+      act(() => {
+        search.dispatchEvent(
+          new FocusEvent('focusout', { bubbles: true, relatedTarget: outside }),
+        );
+      });
+      expect(onOpenChange).toHaveBeenCalledWith(false);
+    } finally {
+      outside.remove();
+    }
+  });
+
   it('opens on ArrowDown from the closed trigger button', () => {
     const onOpenChange = vi.fn();
     renderPicker({ open: false, onOpenChange });

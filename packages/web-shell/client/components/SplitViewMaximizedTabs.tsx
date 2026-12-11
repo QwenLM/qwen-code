@@ -41,6 +41,10 @@ export function SplitViewMaximizedTabs({
     event: KeyboardEvent<HTMLButtonElement>,
     index: number,
   ) => {
+    // Modified combos belong to the browser/OS (Ctrl+Home, Alt+Arrow history
+    // navigation) and must not be turned into tab traversal.
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)
+      return;
     const dirAttr = event.currentTarget
       .closest('[dir]')
       ?.getAttribute('dir')
@@ -67,6 +71,10 @@ export function SplitViewMaximizedTabs({
     event.preventDefault();
     const target = items[nextIndex];
     if (!target) return;
+    // Automatic activation: the roving tab stop is the selected tab, so moving
+    // focus without selecting would park DOM focus on a tabIndex={-1} tab and
+    // leave the strip with no reachable tab stop.
+    onSelect(target.id);
     tabRefs.current.get(target.id)?.focus();
   };
 

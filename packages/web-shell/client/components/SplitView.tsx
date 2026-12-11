@@ -787,12 +787,16 @@ export function SplitView({
   const selectMaximizedPane = useCallback((sessionId: string) => {
     setActivePaneId(sessionId);
     setMaximizedPaneId(sessionId);
-    setPaneFocusId(sessionId);
+    // Deliberately no pane focus hand-off: the tab strip is a tablist, so focus
+    // must stay on the tab the user is on for arrow traversal to continue.
   }, []);
 
   const restoreMaximize = useCallback(() => {
+    // The tab strip unmounts with the focused tab inside it, so hand focus back
+    // to the pane that was maximized instead of letting it fall to <body>.
+    if (maximizedPaneId) setPaneFocusId(maximizedPaneId);
     setMaximizedPaneId(null);
-  }, []);
+  }, [maximizedPaneId]);
 
   const goToPendingPane = useCallback(() => {
     const activeIndex = paneIds.indexOf(activeId ?? '');

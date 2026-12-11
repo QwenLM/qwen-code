@@ -66,6 +66,7 @@ export const SplitViewSessionPicker = forwardRef<
   const triggerRef = useRef<HTMLButtonElement | null>(null);
   const searchInputRef = useRef<HTMLInputElement | null>(null);
   const optionRefs = useRef<Map<string, HTMLLIElement>>(new Map());
+  const pointerInsideRef = useRef(false);
   const [query, setQuery] = useState('');
   const [activeIndex, setActiveIndex] = useState(-1);
 
@@ -142,7 +143,12 @@ export const SplitViewSessionPicker = forwardRef<
       const target = (event.composedPath?.()[0] ?? event.target) as Node | null;
       if (wrapRef.current && target && !wrapRef.current.contains(target)) {
         onOpenChange(false);
+        return;
       }
+      pointerInsideRef.current = true;
+    };
+    const onMouseUp = () => {
+      pointerInsideRef.current = false;
     };
     const onKeyDown = (event: globalThis.KeyboardEvent) => {
       if (
@@ -157,11 +163,34 @@ export const SplitViewSessionPicker = forwardRef<
         closeAndRefocus();
       }
     };
+    // Tabbing out must close too: the option rows are not focusable, so focus
+    // leaves the popover while `pickerOpen` would otherwise stay true and gate
+    // every Split View chord (see useSplitViewShortcuts).
+    const onFocusOut = (event: FocusEvent) => {
+      const next = (event.composedPath?.()[0] ?? event.target) as Node | null;
+      const related = event.relatedTarget as Node | null;
+      // Pressing a non-focusable option row blurs the input toward the nearest
+      // focusable ancestor (or nothing at all). Closing on that would unmount
+      // the row before its click lands and retarget the click to an ancestor,
+      // so a pointer press inside the picker never counts as leaving it.
+      if (pointerInsideRef.current) return;
+      if (!related) return;
+      if (wrapRef.current?.contains(related)) return;
+      // Only close when focus actually left this picker, not on unrelated
+      // focus moves elsewhere in the shell.
+      if (!next || !wrapRef.current?.contains(next)) return;
+      onOpenChange(false);
+    };
     document.addEventListener('mousedown', onMouseDown);
+    window.addEventListener('mouseup', onMouseUp);
     document.addEventListener('keydown', onKeyDown);
+    document.addEventListener('focusout', onFocusOut);
     return () => {
+      pointerInsideRef.current = false;
       document.removeEventListener('mousedown', onMouseDown);
+      window.removeEventListener('mouseup', onMouseUp);
       document.removeEventListener('keydown', onKeyDown);
+      document.removeEventListener('focusout', onFocusOut);
     };
   }, [open, onOpenChange, closeAndRefocus]);
 

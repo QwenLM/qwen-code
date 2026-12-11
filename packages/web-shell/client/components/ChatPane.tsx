@@ -2225,6 +2225,7 @@ export function ChatPane({
   const [reconnecting, setReconnecting] = useState(false);
   const reconnectingRef = useRef(false);
   const reconnectAttemptRef = useRef(0);
+  const paneRootRef = useRef<HTMLElement | null>(null);
   useEffect(() => {
     if (!connection.error) {
       reconnectAttemptRef.current += 1;
@@ -2248,6 +2249,10 @@ export function ChatPane({
     const attempt = ++reconnectAttemptRef.current;
     reconnectingRef.current = true;
     setReconnecting(true);
+    // Disabling the button drops its focus, and a successful retry unmounts the
+    // whole banner. Park focus on the pane so the keyboard user keeps their
+    // place instead of falling back to <body>.
+    paneRootRef.current?.focus({ preventScroll: true });
     void actions
       .loadSession(
         reportedSessionId,
@@ -2374,6 +2379,8 @@ export function ChatPane({
 
   return (
     <section
+      ref={paneRootRef}
+      tabIndex={-1}
       className={`${styles.pane} ${embedded ? styles.paneEmbedded : ''}`.trim()}
       data-testid="chat-pane"
       data-pane-active={isActive ? '' : undefined}

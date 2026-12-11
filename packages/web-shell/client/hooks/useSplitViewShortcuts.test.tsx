@@ -268,6 +268,33 @@ describe('useSplitViewShortcuts', () => {
     }
   });
 
+  it('yields to a light-DOM modal when there is no portal root (standalone shell)', () => {
+    // Standalone deployments portal Radix surfaces into document.body and
+    // useWebShellPortalRoot() returns null, so the document clause is the only
+    // thing keeping chords away from an open dialog.
+    const props = mount({}, null);
+    const modal = document.createElement('div');
+    modal.setAttribute('data-slot', 'dialog-content');
+    modal.setAttribute('data-state', 'open');
+    document.body.appendChild(modal);
+    try {
+      expect(
+        fireKey({ altKey: true, shiftKey: true, code: 'KeyP' })
+          .defaultPrevented,
+      ).toBe(false);
+      expect(fireKey({ key: 'Escape' }).defaultPrevented).toBe(false);
+      expect(props.onGoToPendingPane).not.toHaveBeenCalled();
+      expect(props.onRestoreMaximize).not.toHaveBeenCalled();
+    } finally {
+      modal.remove();
+    }
+
+    // With the surface gone the same chord works again (negative control).
+    const pending = fireKey({ altKey: true, shiftKey: true, code: 'KeyP' });
+    expect(pending.defaultPrevented).toBe(true);
+    expect(props.onGoToPendingPane).toHaveBeenCalledTimes(1);
+  });
+
   it('yields while the session picker is open', () => {
     const props = mount({ pickerOpen: true });
     expect(

@@ -792,11 +792,13 @@ describe('PaneHeaderActions', () => {
   });
 
   it('reserves width for the status dot at the exact boundary and re-measures when status changes without a resize', () => {
-    function HeaderWithStatus({
-      status,
-    }: {
-      status: 'idle' | 'running' | 'approval' | 'error';
-    }) {
+    // Status changes through internal state so the subtree is UPDATED, never
+    // remounted: a remount would reset hideMeta and drop the width stubs, which
+    // would let this case pass even with `status` removed from the effect deps.
+    let flipStatus: ((next: 'idle' | 'running') => void) | undefined;
+    function HeaderWithStatus() {
+      const [status, setStatus] = useState<'idle' | 'running'>('running');
+      flipStatus = setStatus;
       return (
         <header>
           {status !== 'idle' && <span data-web-shell-pane-status={status} />}
@@ -814,7 +816,11 @@ describe('PaneHeaderActions', () => {
       );
     }
 
-    render(<HeaderWithStatus status="running" />);
+    render(<HeaderWithStatus />);
+    const headerNode = container!.querySelector('header');
+    const metaNodeBefore = container!.querySelector(
+      '[data-web-shell-pane-meta]',
+    );
     // Exact boundary: header(199) - title(64) - trailing(26) - statusDot(10)
     // = 99 < meta(100), so meta MUST hide only when the status dot is deducted
     // (without the deduction available would be 109 >= 100 and stay visible).
@@ -835,14 +841,15 @@ describe('PaneHeaderActions', () => {
     // ResizeObserver notification. The layout effect must re-measure on status
     // change and bring meta back inline (available becomes 109 >= 100).
     act(() => {
-      root!.render(
-        <I18nProvider language="en">
-          <WebShellPortalRootContext.Provider value={portalRoot}>
-            <HeaderWithStatus status="idle" />
-          </WebShellPortalRootContext.Provider>
-        </I18nProvider>,
-      );
+      flipStatus?.('idle');
     });
+    // Same DOM nodes survived (no remount), the dot is really gone, and the
+    // stubbed widths still apply — so only a status-driven re-measure can pass.
+    expect(container!.querySelector('header')).toBe(headerNode);
+    expect(container!.querySelector('[data-web-shell-pane-meta]')).toBe(
+      metaNodeBefore,
+    );
+    expect(container!.querySelector('[data-web-shell-pane-status]')).toBeNull();
     expect(
       container!.querySelector('[data-testid="pane-header-meta"]'),
     ).not.toBeNull();

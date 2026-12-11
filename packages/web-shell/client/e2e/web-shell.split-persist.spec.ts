@@ -690,19 +690,39 @@ test('supports Cmd/Ctrl+\\ toggle, searchable picker, maximized pane tabs, singl
   expect(pickerBox!.x + pickerBox!.width).toBeLessThanOrEqual(
     splitBox!.x + splitBox!.width + 1,
   );
-  await search.fill('Session A');
+  // Filter to a session that is NOT the first row, so a broken filter (which
+  // would leave Session A on top and make Enter add it) cannot pass.
+  await search.fill('Session B');
+  await expect(split.getByRole('option')).toHaveCount(1);
+  await expect(split.getByRole('option')).toHaveAttribute(
+    'aria-label',
+    'Session B',
+  );
   await page.keyboard.press('Enter');
+  await expect(
+    page.locator(`[data-pane-session-id="${SESSION_B}"]`),
+  ).toBeVisible();
+  await expect(
+    page.locator(`[data-pane-session-id="${SESSION_A}"]`),
+  ).toHaveCount(0);
+
+  // Add Session A through the picker too, for the tab-strip steps below.
+  await split.getByRole('button', { name: 'Add session' }).click();
+  await split.getByRole('option', { name: 'Session A', exact: true }).click();
   await expect(
     page.locator(`[data-pane-session-id="${SESSION_A}"]`),
   ).toBeVisible();
 
-  // Global Mobile access QR renders at most once (in the toolbar), never inside panes.
+  // Global Mobile access QR renders exactly once, in the toolbar, never per pane.
   await expect(
     split.locator('[data-testid="chat-pane"] [aria-label="Mobile access"]'),
   ).toHaveCount(0);
-  expect(
-    await split.locator('[aria-label="Mobile access"]').count(),
-  ).toBeLessThanOrEqual(1);
+  await expect(
+    split.locator(
+      '[data-testid="split-toolbar-actions"] [aria-label="Mobile access"]',
+    ),
+  ).toHaveCount(1);
+  await expect(split.locator('[aria-label="Mobile access"]')).toHaveCount(1);
 
   // Maximize Main Session, draft text, switch directly to Session A via the
   // maximized tab strip, and verify drafts are preserved.

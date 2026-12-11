@@ -124,12 +124,15 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // retain the derived 713 / 1,713 byte warning and ceiling margins below.
 // Split View slice 1 i18n keys (10 `splitView.*` keys in the two eager
 // catalogs statically inlined into `transcript.js`, `en` and `zh-CN` — `zh-TW`,
-// `ru`, and `ar` stay lazy-loaded outside the transcript bundle — plus
-// intervening `origin/main` drift from #19560 through `a3a64292978`; none of
-// the Split View component code reaches the transcript entry, third-party
-// input mix unchanged, FORBIDDEN_DOCUMENT_INPUTS passes) measures 2,193,140
-// injected JS bytes; retain the derived 713 / 1,713 byte warning and ceiling
-// margins below.
+// `ru`, and `ar` stay lazy-loaded outside the transcript bundle; none of the
+// Split View component code reaches the transcript entry, third-party input
+// mix unchanged, FORBIDDEN_DOCUMENT_INPUTS passes) measured 2,193,140 injected
+// JS bytes against its own base 7bdee4b1cb (#19878), the +1,773 over #19560
+// being those keys plus the web-shell drift up to that base. After merging
+// `bf3a00d2331` (#19849) the same tree measures 2,193,666 — the extra 526 bytes
+// are that merge's own catalog keys, absorbed by the existing margin, so the
+// constant below is deliberately left at this change's own measurement.
+// Retain the derived 713 / 1,713 byte warning and ceiling margins below.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_193_140;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes

@@ -144,6 +144,56 @@ describe('SplitViewMaximizedTabs', () => {
     expect(document.activeElement).toBe(tabs[0]);
   });
 
+  it('activates the tab it moves to and leaves modified combos to the browser', () => {
+    const items: SplitViewMaximizedTabItem[] = [
+      { id: 's1', title: 'One', status: 'idle' },
+      { id: 's2', title: 'Two', status: 'running' },
+    ];
+    const { onSelect } = renderTabs(items, 's1');
+    const tabs = () =>
+      Array.from(
+        container!.querySelectorAll<HTMLButtonElement>('[role="tab"]'),
+      );
+    act(() => {
+      tabs()[0]?.focus();
+    });
+
+    // Modified combos are browser/OS shortcuts (Ctrl+Home, Alt+Arrow history).
+    for (const init of [
+      { key: 'ArrowRight', ctrlKey: true },
+      { key: 'ArrowLeft', altKey: true },
+      { key: 'Home', ctrlKey: true },
+      { key: 'End', metaKey: true },
+      { key: 'ArrowRight', shiftKey: true },
+    ]) {
+      const event = new KeyboardEvent('keydown', {
+        ...init,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        tabs()[0]?.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(false);
+    }
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(document.activeElement).toBe(tabs()[0]);
+
+    // Plain ArrowRight selects as it moves, so the roving tab stop follows
+    // focus instead of parking on a tabIndex={-1} tab.
+    act(() => {
+      tabs()[0]?.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          key: 'ArrowRight',
+          bubbles: true,
+          cancelable: true,
+        }),
+      );
+    });
+    expect(onSelect).toHaveBeenCalledExactlyOnceWith('s2');
+    expect(document.activeElement).toBe(tabs()[1]);
+  });
+
   it('reverses ArrowLeft and ArrowRight direction in RTL layouts', () => {
     const items: SplitViewMaximizedTabItem[] = [
       { id: 's1', title: 'One', status: 'idle' },
