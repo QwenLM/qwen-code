@@ -1708,6 +1708,34 @@ describe('createWorkspaceProvidersStatusProvider', () => {
   });
 
   it.each([
+    ['https://service.example:8443 admin@example.com', 'https://<redacted>'],
+    ['https://user : sample@host.example/v1', 'https://host.example/v1'],
+    ['https:// user:sample@host.example/v1', 'https://host.example/v1'],
+    ['https://user: sample@host.example/v1', 'https://<redacted>'],
+    [
+      'https://api.example:8443/v1 admin@example.com',
+      'https://api.example:8443/v1 admin@example.com',
+    ],
+    ['https://user:1234 5678@host.example/v1', 'https://<redacted>'],
+    ['https://vault:8200 placeholder@host.example/v1', 'https://<redacted>'],
+    ['https://user:2024/sample@host.example/v1', 'https://<redacted>'],
+    ['https://user:123?sample@host.example', 'https://<redacted>'],
+    [
+      'https://user:sample@host.example admin@example.com',
+      'https://<redacted>',
+    ],
+    [
+      'https://user:sample@host.example,admin@example.com',
+      'https://<redacted>',
+    ],
+    [
+      'https://api.example : login failed for admin@example.com',
+      'https://api.example : login failed for admin@example.com',
+    ],
+    [
+      'https://api.example:8443/v1 — contact admin@example.com',
+      'https://api.example:8443/v1 — contact admin@example.com',
+    ],
     [
       'https://api.example admin@example.com',
       'https://api.example admin@example.com',

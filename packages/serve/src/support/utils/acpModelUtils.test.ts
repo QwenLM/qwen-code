@@ -384,6 +384,8 @@ describe('acpModelUtils', () => {
   it.each([
     ['not-a-url', 'not-a-url'],
     ['https://api.example/v1', 'https://api.example/v1'],
+    ['https://user:2024/sample@host.example/v1', 'https://<redacted>'],
+    ['https://user:123?sample@host.example', 'https://<redacted>'],
     ['https://api.example/v1/@scope', 'https://api.example/v1/@scope'],
     ['https://host:99999/path@domain', 'https://host:99999/path@domain'],
     ['https://user@api.example/v1', 'https://api.example/v1'],

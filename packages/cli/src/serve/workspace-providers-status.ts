@@ -552,10 +552,9 @@ function sanitizeProviderWarning(warning: string): string {
   while (next) {
     result += warning.slice(index, next.index);
 
-    const segmentEnd = findUrlSegmentEnd(warning, next.index, next.marker);
-    result += sanitizeProviderBaseUrl(warning.slice(next.index, segmentEnd));
-
-    index = segmentEnd;
+    const segment = readWarningUrl(warning, next.index, next.marker);
+    result += segment.display;
+    index = segment.end;
     next = findNextUrlStart(warning, index);
   }
 
@@ -571,11 +570,11 @@ function findNextUrlStart(
   return match ? { index: match.index, marker: match[0] } : undefined;
 }
 
-function findUrlSegmentEnd(
+function readWarningUrl(
   value: string,
   start: number,
   marker: string,
-): number {
+): { end: number; display: string } {
   const afterMarker = start + marker.length;
   const carriageReturn = value.indexOf('\r', afterMarker);
   const lineFeed = value.indexOf('\n', afterMarker);
@@ -586,31 +585,54 @@ function findUrlSegmentEnd(
   const nextUrl = findNextUrlStart(value, afterMarker);
 
   const end = Math.min(lineEnd, nextUrl?.index ?? value.length);
-  const text = value.slice(afterMarker, end);
+  const text = value.slice(afterMarker, end).trimStart();
+  const textStart = end - text.length;
+
+  function render(until: number, ambiguous = false) {
+    const url = value.slice(start, until);
+    // A comma or semicolon between two addresses may be prose or part of
+    // raw userinfo. Neither address is reliable as the endpoint.
+    const authority =
+      value.slice(afterMarker, until).split(/[/?#]/, 1)[0] ?? '';
+    const firstAt = authority.indexOf('@');
+    const lastAt = authority.lastIndexOf('@');
+    const omit =
+      ambiguous ||
+      (lastAt > firstAt && /[,;]/.test(authority.slice(firstAt + 1, lastAt)));
+    return {
+      end: until,
+      display: omit ? marker + '<redacted>' : sanitizeProviderBaseUrl(url),
+    };
+  }
+
   const space = text.search(/\s/);
-  if (space === -1) return end;
-
-  // A complete endpoint can be followed by a contact address in prose.
-  // For a pasted credential, keep its raw spaces up to the userinfo delimiter
-  // so the URL sanitizer receives the whole credential.
-  const at = text.indexOf('@', space);
-  if (at === -1) return afterMarker + space;
-
+  if (space === -1) return render(end);
   const prefix = text.slice(0, space);
-  const tail = text.slice(space + 1, at);
-  const colon = text.indexOf(':');
-  const hasUserInfo =
-    colon >= 0 && colon < at && !/[/?#@]/.test(text.slice(0, colon));
-  // A valid host or host:port before the space is already a complete URL.
-  // An invalid prefix such as "user:pass" still needs its host delimiter.
-  const continuesCredential =
-    hasUserInfo &&
-    (!URL.canParse(marker + prefix) ||
-      tail.startsWith(':') ||
-      (prefix.includes('@') && !/[\s/?#]/.test(tail)));
-  if (!continuesCredential) return afterMarker + space;
-  const nextSpace = text.slice(at + 1).search(/\s/);
-  return nextSpace === -1 ? end : afterMarker + at + 1 + nextSpace;
+  const wordEnd = textStart + space;
+  const complete = URL.canParse(marker + prefix);
+  if (complete && /[/?#]/.test(prefix)) return render(wordEnd);
+
+  // A pasted credential may contain spaces on either side of its colon.
+  // A later colon in a separate sentence is outside the URL.
+  const rest = text.slice(space).trimStart();
+  const at = rest.indexOf('@');
+  if (at === -1) return render(wordEnd);
+  const beforeAt = rest.slice(0, at);
+  const colonAfterSpace =
+    /^[^\s/?#@:'"`<>]+$/.test(prefix) && /^:\s*[^\s/?#@]+$/.test(beforeAt);
+  const startsCredential = /^[^\s/?#@:'"`<>]+:/.test(prefix) || colonAfterSpace;
+  if (
+    !startsCredential ||
+    (complete && !colonAfterSpace && /[\s/?#]/.test(beforeAt))
+  ) {
+    return render(wordEnd);
+  }
+
+  const hostEnd = rest.slice(at + 1).search(/\s/);
+  const until = hostEnd === -1 ? end : end - rest.length + at + 1 + hostEnd;
+  // A complete host:port followed by an address is indistinguishable from
+  // a password split across words. Do not attribute the warning to either.
+  return render(until, complete && !colonAfterSpace);
 }
 
 function buildCurrent(

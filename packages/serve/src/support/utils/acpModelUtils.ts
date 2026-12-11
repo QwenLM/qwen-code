@@ -223,7 +223,15 @@ export function sanitizeProviderBaseUrl(baseUrl: string): string {
     if (parsed.username || parsed.password) {
       return authorityAtIndex >= authorityStart
         ? stripAt(authorityAtIndex)
-        : baseUrl;
+        : scheme[0] + '<redacted>';
+    }
+    // A numeric prefix can be a port or part of an unescaped password.
+    // Do not publish an ambiguous path or query as a known endpoint.
+    if (
+      /:\d+$/.test(baseUrl.slice(authorityStart, authorityEnd)) &&
+      /^[/?#][^/?#@\s]+@/.test(baseUrl.slice(authorityEnd))
+    ) {
+      return scheme[0] + '<redacted>';
     }
     return baseUrl;
   } catch {
