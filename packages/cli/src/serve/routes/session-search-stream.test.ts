@@ -24,8 +24,21 @@ const searchWorkspaceSessionsForResponse = vi.fn();
 vi.mock('../server/session-list.js', () => ({
   listWorkspaceSessionsForResponse: (...args: unknown[]) =>
     listWorkspaceSessionsForResponse(...args),
-  searchWorkspaceSessionsForResponse: (...args: unknown[]) =>
-    searchWorkspaceSessionsForResponse(...args),
+  // Mirrors the production contract: results are streamed through onHit, one
+  // per enriched row, so the route sees them exactly as the real function
+  // would deliver them.
+  searchWorkspaceSessionsForResponse: async (...args: unknown[]) => {
+    const result = await searchWorkspaceSessionsForResponse(...args);
+    const options = args[2] as
+      | { onHit?: (row: unknown) => void | Promise<void> }
+      | undefined;
+    if (options?.onHit) {
+      for (const row of (result as { results: unknown[] }).results ?? []) {
+        await options.onHit(row);
+      }
+    }
+    return result;
+  },
   isBridgeSessionRetirementFenced: () => false,
 }));
 vi.mock('../server/worktree-root.js', () => ({

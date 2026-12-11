@@ -454,25 +454,38 @@ export function registerSessionSearchStreamRoutes(
                       () => undefined,
                     );
                   },
+                  onHit: async (hit) => {
+                    if (controller.signal.aborted || stream.closed) return;
+                    if (!isCurrent()) {
+                      // Do not abort here: finishTarget must still be able to
+                      // emit workspace_unavailable after the scan resolves.
+                      unavailableTargets.add(cwd);
+                      return;
+                    }
+                    await send('content_hit', {
+                      workspaceCwd: cwd,
+                      session: hit.session,
+                      snippet: hit.snippet,
+                    });
+                  },
                 },
                 readOptionsFor(runtime),
               ),
             );
-            if (controller.signal.aborted || stream.closed) return;
+            // Currency first: a generation that changed mid-scan must still
+            // emit workspace_unavailable even when onHit aborted the scan.
             if (!isCurrent()) {
               await finishTarget({ error: WORKSPACE_UNAVAILABLE_ERROR });
               return;
             }
-            for (const hit of result.results) {
-              await send('content_hit', {
-                workspaceCwd: cwd,
-                session: hit.session,
-                snippet: hit.snippet,
-              });
-            }
+            if (controller.signal.aborted || stream.closed) return;
             timedOut = result.timedOut === true;
             truncated = result.truncated === true;
           } catch (error) {
+            if (!isCurrent()) {
+              await finishTarget({ error: WORKSPACE_UNAVAILABLE_ERROR });
+              return;
+            }
             if (controller.signal.aborted || stream.closed) return;
             const errPayload =
               isGenerationClosedError(error) || !isCurrent()

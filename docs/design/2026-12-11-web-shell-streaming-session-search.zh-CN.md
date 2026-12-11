@@ -110,12 +110,15 @@ workspace id、绝对路径、规范路径及重复选择器去重，最多 256 
 helper 限 `--threads 6`，最坏情况是 18 个原生 worker 而不是 96。某个工作区的命中在
 该工作区富化完成且代次仍有效后立即以 `content_hit` 帧发出，因此结果是跨工作区增量
 到达，而不是等最慢的那个；逐命中的 `getSessionListItem` 查询改为用既有的
-`PAGE_SIDECAR_CONCURRENCY` 并发，不再串行。sidecar 与 recency 富化仍是每工作区批量
-进行，因此单个工作区的命中作为一批到达。因此点 Stop 会保留所有已完成工作区的命中，
-只丢弃仍在扫的工作区里「已确认但尚未发出」的命中。要做到 helper 一确认就逐条发出，
-就得把这段批量富化改成流水线——每次 flush 一份 organization 快照加一次
-`git rev-parse --show-toplevel`（runtime-roots loader 是按调用创建的）——本阶段
-刻意不做。`progress` 帧携带 `stage`、
+`PAGE_SIDECAR_CONCURRENCY` 并发，不再串行。sidecar 与 recency 富化改为**按确认命中**
+进行，不再等整次扫描结束成批：`SessionContentSearchOptions.onHit` 把每条扫描命中交给
+同一 flush，在那里完成富化并立刻发出 `content_hit`。organization 快照只读一次，
+runtime-roots loader 在 flush 之间共享，因此流式化不会给每条命中多付一次
+`git rev-parse --show-toplevel`；尾部 flush 只补扫描器从未流过的命中，因此同一命中不会
+发两次。因此 Stop **不再丢弃**在扫工作区已确认的命中，包括触发 deadline 返回
+`timedOut` 之前已确认的那些。不传 `onHit` 的调用方保持原来的成批结果。
+`session-list.streaming.test.ts` 用「发出门控」的驱动钉住逐条形态、去重与超时保留；删
+`onHit` 或删尾部去重都会把它打红。`progress` 帧携带 `stage`、
 `completedWorkspaces`、`totalWorkspaces`、`activeWorkspace`、`scannedFiles`、
 `totalFiles`；`workspace_done` 携带逐工作区的 `timedOut`、`truncated` 与 `error`。
 

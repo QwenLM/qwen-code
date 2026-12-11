@@ -142,12 +142,18 @@ frames as soon as that workspace's enrichment finishes and its generation is
 still current, so results arrive incrementally across workspaces rather than
 after the slowest one; the per-hit `getSessionListItem` lookups now run with the
 existing `PAGE_SIDECAR_CONCURRENCY` instead of serially. Sidecar and recency
-enrichment stay bulk per workspace, so a single workspace's hits arrive as one
-batch. Stopping therefore keeps every completed workspace's hits and drops only
-the in-flight workspaces' confirmed-but-unsent hits. Emitting each hit as the
-helper confirms it would mean pipelining that bulk enrichment — one organization
-snapshot plus a `git rev-parse --show-toplevel` per flush, since the runtime-roots
-loader is per call — so it is deliberately out of scope for this phase.
+enrichment run **per confirmed hit** rather than in one batch at scan end:
+`SessionContentSearchOptions.onHit` hands each scanned hit to the same flush,
+which enriches it and emits its `content_hit` frame there and then. The
+organization snapshot is read once and the runtime-roots loader is shared across
+flushes, so streaming costs no extra `git rev-parse --show-toplevel` per hit, and
+a tail flush covers only hits the scanner never streamed, so nothing is emitted
+twice. Stop therefore no longer discards hits the scanner had already confirmed
+in the in-flight workspace, including hits confirmed before a deadline returned
+`timedOut`. Callers that omit `onHit` keep the previous batch-at-end result.
+`session-list.streaming.test.ts` pins the per-hit shape, the dedupe and the
+timeout flush with an emission-gated driver; dropping `onHit` or removing the
+tail dedupe both kill it.
 `progress` frames carry `stage`, `completedWorkspaces`,
 `totalWorkspaces`, `activeWorkspace`, `scannedFiles`, and `totalFiles`;
 `workspace_done` carries per-workspace `timedOut`, `truncated`, and `error`.
