@@ -12,10 +12,12 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
   checkAcpImportBoundary,
+  checkEntryBootstrapBoundary,
   checkEntryBootstrapIntact,
   checkSdkImplProtocolBoundary,
   checkServeFastPathBundle,
   findAcpImportBoundaryOffenders,
+  findEntryBootstrapOffenders,
   findSdkImplProtocolOffenders,
   findServeFastPathBundleOffenders,
   formatServeFastPathBundleOffenders,
@@ -900,6 +902,154 @@ describe('bundled entry bootstrap check', () => {
           stdio: 'pipe',
         }),
       ).toThrow(/no longer contains packages\/cli\/src\/cli\.ts/);
+    } finally {
+      rmSync(tempDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('CLI bootstrap entry closure check', () => {
+  it('allows leaf core modules and dynamic imports out of the entry', () => {
+    const metafile = makeMetafile({
+      'dist/cli.js': output({
+        inputs: ['packages/cli/src/cli.ts'],
+        imports: [
+          staticImport('dist/chunks/top-level-options.js'),
+          dynamicImport('dist/chunks/llm.js'),
+          dynamicImport('dist/chunks/core-barrel.js'),
+        ],
+      }),
+      'dist/chunks/top-level-options.js': output({
+        inputs: [
+          'packages/cli/src/config/top-level-options.ts',
+          'packages/core/src/config/approval-mode.ts',
+          'packages/core/src/utils/auth-type.ts',
+          'packages/core/src/utils/errors.ts',
+        ],
+      }),
+      'dist/chunks/llm.js': output({
+        inputs: [
+          'packages/cli/src/llm.tsx',
+          'node_modules/yargs/build/index.cjs',
+          'node_modules/ink/build/index.js',
+        ],
+      }),
+      'dist/chunks/core-barrel.js': output({
+        inputs: [
+          'packages/core/src/index.ts',
+          'packages/core/src/config/config.ts',
+        ],
+      }),
+    });
+
+    expect(findEntryBootstrapOffenders(metafile)).toEqual([]);
+  });
+
+  it('catches indirect core barrel imports reached through a shared chunk', () => {
+    const metafile = makeMetafile({
+      'dist/cli.js': output({
+        inputs: ['packages/cli/src/cli.ts'],
+        imports: [staticImport('dist/chunks/top-level-options.js')],
+      }),
+      'dist/chunks/top-level-options.js': output({
+        inputs: ['packages/cli/src/config/top-level-options.ts'],
+        imports: [staticImport('dist/chunks/core-barrel.js')],
+      }),
+      'dist/chunks/core-barrel.js': output({
+        bytes: 518_869,
+        inputs: ['packages/core/src/index.ts'],
+      }),
+    });
+
+    expect(findEntryBootstrapOffenders(metafile)).toEqual([
+      expect.objectContaining({
+        label: 'Core package barrel',
+        matchedInput: 'packages/core/src/index.ts',
+        outputPath: 'dist/chunks/core-barrel.js',
+        bytes: 518_869,
+        importPath: [
+          'dist/cli.js',
+          'dist/chunks/top-level-options.js',
+          'dist/chunks/core-barrel.js',
+        ],
+      }),
+    ]);
+  });
+
+  it('catches built core barrel, core config, and forbidden packages in the entry closure', () => {
+    const metafile = makeMetafile({
+      'dist/cli.js': output({
+        inputs: [
+          'packages/cli/src/cli.ts',
+          'packages/core/dist/index.js',
+          'packages/core/src/config/config.ts',
+          'node_modules/yargs/build/index.cjs',
+        ],
+      }),
+    });
+
+    expect(findEntryBootstrapOffenders(metafile)).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({
+          label: 'Core package barrel',
+          matchedInput: 'packages/core/dist/index.js',
+        }),
+        expect.objectContaining({
+          label: 'Core config runtime',
+          matchedInput: 'packages/core/src/config/config.ts',
+        }),
+        expect.objectContaining({
+          label: 'yargs CLI parser',
+          matchedInput: 'node_modules/yargs/build/index.cjs',
+        }),
+      ]),
+    );
+  });
+
+  it('throws when dist/cli.js is missing from the metafile', () => {
+    const metafile = makeMetafile({});
+    delete metafile.outputs['dist/cli.js'];
+
+    expect(() => findEntryBootstrapOffenders(metafile)).toThrow(
+      /Missing dist\/cli\.js in the esbuild metafile/,
+    );
+  });
+
+  it('reads a metafile path and exits non-zero with diagnostics for entry offenders', () => {
+    const tempDir = mkdtempSync(join(tmpdir(), 'entry-bootstrap-boundary-'));
+    try {
+      const metafilePath = writeMetafile(
+        tempDir,
+        makeMetafile({
+          'dist/cli.js': output({
+            inputs: ['packages/cli/src/cli.ts'],
+            imports: [staticImport('dist/chunks/core-barrel.js')],
+          }),
+          'dist/chunks/core-barrel.js': output({
+            inputs: ['packages/core/src/index.ts'],
+          }),
+        }),
+      );
+
+      expect(checkEntryBootstrapBoundary({ metafilePath })).toEqual({
+        ok: false,
+        offenders: [
+          expect.objectContaining({
+            label: 'Core package barrel',
+            matchedInput: 'packages/core/src/index.ts',
+          }),
+        ],
+      });
+
+      expect(() =>
+        execFileSync(process.execPath, [checkScriptPath], {
+          cwd: tempDir,
+          encoding: 'utf8',
+          stdio: 'pipe',
+        }),
+      ).toThrow(
+        /CLI bootstrap entry static closure includes forbidden runtime modules/,
+      );
     } finally {
       rmSync(tempDir, { recursive: true, force: true });
     }

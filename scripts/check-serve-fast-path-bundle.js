@@ -236,6 +236,49 @@ const FORBIDDEN_ACP_PACKAGES = [
   },
 ];
 
+const FORBIDDEN_ENTRY_BOOTSTRAP_SOURCE_INPUTS = [
+  {
+    label: 'Core package barrel',
+    suffixes: [
+      'packages/core/index.ts',
+      'packages/core/dist/index.js',
+      'packages/core/src/index.ts',
+      'packages/core/dist/src/index.js',
+    ],
+  },
+  {
+    label: 'Core config runtime',
+    suffixes: [
+      'packages/core/src/config/config.ts',
+      'packages/core/dist/src/config/config.js',
+    ],
+  },
+  {
+    label: 'Gemini runtime',
+    suffixes: ['packages/cli/src/llm.tsx', 'packages/cli/dist/src/llm.js'],
+  },
+  {
+    label: 'ACP agent runtime',
+    suffixes: [
+      'packages/cli/src/acp-integration/acpAgent.ts',
+      'packages/cli/dist/src/acp-integration/acpAgent.js',
+    ],
+  },
+  {
+    label: 'ACP startup profiler',
+    suffixes: [
+      'packages/cli/src/utils/acp-startup-profiler.ts',
+      'packages/cli/dist/src/utils/acp-startup-profiler.js',
+    ],
+  },
+];
+
+const FORBIDDEN_ENTRY_BOOTSTRAP_PACKAGES = [
+  { label: 'yargs CLI parser', packageName: 'yargs' },
+  { label: 'Ink TUI runtime', packageName: 'ink' },
+  { label: 'React runtime', packageName: 'react' },
+];
+
 export function normalizeMetafilePath(filePath) {
   return filePath.replace(/\\/g, '/').replace(/^\.\//, '');
 }
@@ -404,9 +447,40 @@ function findRootClosureOffenders(metafile, root, forbiddenPackages) {
   return offenders;
 }
 
+export function findEntryBootstrapOffenders(metafile) {
+  const outputs = normalizeOutputs(metafile);
+  if (!outputs.has(ENTRY_OUTPUT)) {
+    throw new Error(
+      `Missing ${ENTRY_OUTPUT} in the esbuild metafile. ` +
+        `Run \`${METAFILE_BUILD_COMMAND}\` to regenerate it.`,
+    );
+  }
+
+  return collectClosureOffenders(
+    outputs,
+    [ENTRY_OUTPUT],
+    FORBIDDEN_ENTRY_BOOTSTRAP_SOURCE_INPUTS,
+    FORBIDDEN_ENTRY_BOOTSTRAP_PACKAGES,
+  );
+}
+
 export function findServeFastPathBundleOffenders(metafile) {
   const outputs = normalizeOutputs(metafile);
   const entryOutputs = findServePreListenRootOutputs(outputs);
+  return collectClosureOffenders(
+    outputs,
+    entryOutputs,
+    FORBIDDEN_SOURCE_INPUTS,
+    FORBIDDEN_VENDOR_PACKAGES,
+  );
+}
+
+function collectClosureOffenders(
+  outputs,
+  entryOutputs,
+  forbiddenSources,
+  forbiddenPackages,
+) {
   const { closure, parent } = collectStaticClosure(outputs, entryOutputs);
   const offenders = [];
   const seen = new Set();
@@ -416,7 +490,7 @@ export function findServeFastPathBundleOffenders(metafile) {
     const inputs = Object.keys(output?.inputs ?? {});
 
     for (const input of inputs) {
-      const sourceMatch = FORBIDDEN_SOURCE_INPUTS.find(({ suffixes }) =>
+      const sourceMatch = forbiddenSources.find(({ suffixes }) =>
         inputMatchesAnySuffix(input, suffixes),
       );
       if (sourceMatch) {
@@ -427,7 +501,7 @@ export function findServeFastPathBundleOffenders(metafile) {
         );
       }
 
-      const vendorMatch = FORBIDDEN_VENDOR_PACKAGES.find(({ packageName }) =>
+      const vendorMatch = forbiddenPackages.find(({ packageName }) =>
         inputMatchesPackage(input, packageName),
       );
       if (vendorMatch) {
@@ -512,6 +586,13 @@ export function checkSdkImplProtocolBoundary({
   return { ok: offenders.length === 0, offenders };
 }
 
+export function checkEntryBootstrapBoundary({
+  metafilePath = DEFAULT_METAFILE_PATH,
+} = {}) {
+  const offenders = findEntryBootstrapOffenders(readMetafile(metafilePath));
+  return { ok: offenders.length === 0, offenders };
+}
+
 /**
  * `cli.ts` bootstraps only when it is the main module, comparing
  * `import.meta.url` against `process.argv[1]`. The bundle is built with
@@ -582,7 +663,22 @@ function main() {
       process.exitCode = 1;
     }
 
-    if (serveResult.ok && acpResult.ok && sdkImplResult.ok && entryResult.ok) {
+    const entryBoundaryResult = checkEntryBootstrapBoundary();
+    if (!entryBoundaryResult.ok) {
+      console.error(
+        'CLI bootstrap entry static closure includes forbidden runtime modules:\n' +
+          formatServeFastPathBundleOffenders(entryBoundaryResult.offenders),
+      );
+      process.exitCode = 1;
+    }
+
+    if (
+      serveResult.ok &&
+      acpResult.ok &&
+      sdkImplResult.ok &&
+      entryResult.ok &&
+      entryBoundaryResult.ok
+    ) {
       console.log('Startup bundle closure checks passed.');
     }
   } catch (error) {
