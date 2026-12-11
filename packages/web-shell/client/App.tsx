@@ -382,11 +382,12 @@ import {
 } from './config/daemon-target';
 import { useFanoutOrigins, useHostFanout } from './config/host-fanout';
 import { SplitView } from './components/SplitView';
+import { renderSplitPaneUsageActions } from './components/SplitPaneUsageActions';
 import {
   CollapsedComposerBar,
   useCollapsedComposerVoice,
 } from './components/composer/CollapsedComposerBar';
-import { ChevronLeftIcon, GaugeIcon, LayersIcon } from 'lucide-react';
+import { ChevronLeftIcon } from 'lucide-react';
 import type { PaneHeaderActionsRenderer } from './components/ChatPane';
 import type { RemoteSessionTarget } from './components/artifacts/SessionPanel';
 import {
@@ -437,12 +438,11 @@ import { WorkspaceArtifactLibraryPage } from './components/artifacts/WorkspaceAr
 import { WORKSPACE_ARTIFACT_LIBRARY_FEATURE } from './hooks/useWorkspaceArtifactLibrary';
 import { useIsLargeScreen } from './hooks/useIsLargeScreen';
 import { usePrefersReducedMotion } from './hooks/usePrefersReducedMotion';
+import { useSplitViewPersistence } from './hooks/useSplitViewPersistence';
 import {
   clearSplitSessions,
-  loadSplitSessions,
   MAX_SPLIT_PANES,
-  parseSplitSessionIds,
-  saveSplitSessions,
+  type SplitReturnTarget,
 } from './utils/splitUrl';
 import { ScheduledTasksDialog } from './components/dialogs/ScheduledTasksDialog';
 import { GoalsDialog } from './components/dialogs/GoalsDialog';
@@ -12665,16 +12665,30 @@ export function App({
     },
     [isSplitEligibleSession, workspace.capabilities, workspace.client],
   );
+  const splitReturnTargetRef = useRef<SplitReturnTarget>('sessions');
+  const focusComposerAfterSplitCloseRef = useRef(false);
   // Open the in-window split view showing 2+ sessions side by side. `splitSessionIds`
   // is the live pane set — SplitView mirrors add/remove back into it via
   // onPanesChange — so it must be preserved across entries, not blindly reset.
   const openSplitView = useCallback(
-    (sessionIds?: readonly string[]) => {
+    (
+      sessionIds?: readonly string[],
+      explicitReturnTarget?: SplitReturnTarget,
+    ) => {
       if (!projectFeaturesAvailable) {
         // No classification can start past this guard, so the split decision
         // is final here: settle so pane-bound reclaim is not stranded.
         setSplitViewSettled(true);
         return;
+      }
+      if (explicitReturnTarget !== undefined) {
+        splitReturnTargetRef.current = explicitReturnTarget;
+      } else if (
+        mainViewRef.current !== 'split' ||
+        activePanelRef.current !== null
+      ) {
+        splitReturnTargetRef.current =
+          activePanelRef.current === 'sessions' ? 'sessions' : 'chat';
       }
       setActivePanel(null);
       // See openScheduledTasks: leaving the cockpit must strip its deep link.
@@ -13140,8 +13154,8 @@ export function App({
     }
   }, [externalSplitControlled]);
   // Stable so SplitView's onExit-dependent effect (auto-exit on last pane
-  // close) doesn't re-fire on every App re-render. Back from the split returns
-  // to the Session Overview — the hub the split is launched from.
+  // close) doesn't re-fire on every App re-render. Back returns to wherever
+  // Split View was opened from (Session Overview or single-chat view).
   const handleSplitExit = useCallback(() => {
     splitClassificationGenerationRef.current += 1;
     notifyControlledSplitClose();
@@ -13150,57 +13164,35 @@ export function App({
     clearSplitSessions();
     // Explicit exit also cancels any pending shrink-fold restore.
     splitFoldedByShrinkRef.current = false;
-    openPanel('sessions');
-  }, [notifyControlledSplitClose, openPanel]);
+    if (splitReturnTargetRef.current === 'chat') {
+      focusComposerAfterSplitCloseRef.current = true;
+      returnToChat();
+    } else {
+      openPanel('sessions');
+    }
+  }, [notifyControlledSplitClose, openPanel, returnToChat]);
   const handleOpenLocalControlSettings = useCallback(() => {
     setSettingsInitialCategory('Daemon');
     openPanel('settings');
   }, [openPanel]);
-  // Built-in pane actions follow the same opt-ins as the chat header.
+  // Built-in per-pane actions follow the same opt-ins as the chat header.
   // Hosts can override via `renderPaneHeaderActions` to replace or extend it.
   const defaultPaneHeaderActions = useCallback<PaneHeaderActionsRenderer>(
-    ({ sessionId, sessionActions }) => (
-      <>
-        {showMobileAccess && (
-          <LocalControlQrButton
-            onOpenSettings={handleOpenLocalControlSettings}
-          />
-        )}
-        {contextUsageHeaderItemVisible && (
-          <button
-            type="button"
-            className={styles.tokenUsageHeaderButton}
-            aria-label={t('contextUsage.title')}
-            title={t('contextUsage.title')}
-            disabled={!sessionActions}
-            onClick={() =>
-              sessionActions &&
-              openContextUsagePanel(sessionId, sessionActions, true)
-            }
-          >
-            <LayersIcon size={16} aria-hidden="true" />
-          </button>
-        )}
-        {tokenUsageHeaderItemVisible && (
-          <button
-            type="button"
-            className={styles.tokenUsageHeaderButton}
-            aria-label={t('tokenUsage.open')}
-            title={t('tokenUsage.open')}
-            disabled={!sessionActions}
-            onClick={() =>
-              sessionActions &&
-              openTokenUsagePanel(sessionId, sessionActions, true)
-            }
-          >
-            <GaugeIcon size={16} aria-hidden="true" />
-          </button>
-        )}
-      </>
-    ),
+    ({ sessionId, sessionActions }) =>
+      renderSplitPaneUsageActions({
+        sessionId,
+        sessionActions,
+        showContextUsage: contextUsageHeaderItemVisible,
+        showTokenUsage: tokenUsageHeaderItemVisible,
+        buttonClassName: styles.tokenUsageHeaderButton,
+        contextUsageLabel: t('contextUsage.title'),
+        tokenUsageLabel: t('tokenUsage.open'),
+        onOpenContextUsage: (id, actions) =>
+          openContextUsagePanel(id, actions, true),
+        onOpenTokenUsage: (id, actions) =>
+          openTokenUsagePanel(id, actions, true),
+      }),
     [
-      handleOpenLocalControlSettings,
-      showMobileAccess,
       openTokenUsagePanel,
       openContextUsagePanel,
       t,
@@ -13210,51 +13202,20 @@ export function App({
   );
   const resolvedPaneHeaderActions =
     renderPaneHeaderActions ?? defaultPaneHeaderActions;
-  const splitBootstrapHandledRef = useRef(false);
-  // A `?split=a,b` URL (opened in a new tab from the overview) enters the split
-  // view with those sessions on load. Consume the param once so a later reload
-  // or exit doesn't force the split back on.
-  useEffect(() => {
-    if (!workspace.capabilities || splitBootstrapHandledRef.current) return;
-    splitBootstrapHandledRef.current = true;
-    const ids = parseSplitSessionIds(window.location.search);
-    if (ids.length > 0) {
-      const url = new URL(window.location.href);
-      url.searchParams.delete('split');
-      window.history.replaceState(window.history.state, '', url);
-      if (!externalSplitControlled) {
-        openSplitView(ids);
-      }
-      return;
-    }
-    // No `?split=` deep link: restore the in-window split the user had before a
-    // refresh, when one was persisted for this tab. sessionStorage is per-tab,
-    // so a fresh tab (or a controlled host, which owns its own lifecycle)
-    // restores nothing.
-    if (externalSplitControlled) return;
-    const saved = loadSplitSessions();
-    if (saved.length > 0) {
-      openSplitView(saved);
-      return;
-    }
-    setSplitViewSettled(true);
-  }, [externalSplitControlled, openSplitView, workspace.capabilities]);
-  // Mirror the live split session set to per-tab storage while the split is the
-  // active view, so a refresh restores exactly these panes. Not written when the
-  // split is merely folded by a shrink (mainView flips to 'chat' transiently) —
-  // the saved set is kept so growing back, or refreshing mid-fold, still restores.
-  useEffect(() => {
-    if (externalSplitControlled) return;
-    if (mainView === 'split' && splitSessionIds.length > 0) {
-      saveSplitSessions(splitSessionIds);
-    }
-  }, [mainView, splitSessionIds, externalSplitControlled]);
+  useSplitViewPersistence({
+    capabilitiesReady: Boolean(workspace.capabilities),
+    externalSplitControlled,
+    mainView,
+    splitSessionIds,
+    splitReturnTargetRef,
+    openSplitView,
+    setSplitViewSettled,
+  });
   // If the viewport shrinks below the large-screen breakpoint, fold away the
   // split view. It is only folded, not discarded: growing back past the
   // breakpoint restores it, so a transient resize is lossless. When a shrink
   // folds the split, its panes unmount and take keyboard focus with them; flag
   // the composer to be refocused once the chat is shown again.
-  const focusComposerAfterSplitCloseRef = useRef(false);
   // True while the split view is only *temporarily* folded away because the
   // container is narrower than the large-screen breakpoint. Growing back past the
   // breakpoint restores it, so a transient resize doesn't drop the user's panes.
@@ -20472,6 +20433,21 @@ export function App({
       showChat,
     ],
   );
+  const handleOpenSessionFromSplit = useCallback(
+    (sessionId: string, workspaceCwd?: string) => {
+      const cwd = workspaceCwd?.trim() || undefined;
+      handleOpenSessionFromOverview(
+        sessionId,
+        cwd,
+        cwd
+          ? isKnownLiveWorkspaceCwd(cwd)
+            ? { kind: 'live' }
+            : { kind: 'workspace', cwd }
+          : undefined,
+      );
+    },
+    [handleOpenSessionFromOverview, isKnownLiveWorkspaceCwd],
+  );
 
   const notificationNavigationTarget = useContext(
     TurnNotificationNavigationContext,
@@ -24872,7 +24848,12 @@ export function App({
         !e.shiftKey &&
         (e.code === 'Backslash' || e.code === 'IntlBackslash')
       ) {
-        if (splitViewHotkeyAvailable) open = openSplitViewFromSidebar;
+        if (splitViewHotkeyAvailable) {
+          open =
+            mainViewRef.current === 'split' && activePanelRef.current === null
+              ? handleSplitExit
+              : openSplitViewFromSidebar;
+        }
       }
       if (!open) return;
       // Covering surfaces keep the keyboard: a shell modal or a host
@@ -24903,6 +24884,7 @@ export function App({
     return () => window.removeEventListener('keydown', onViewShortcut, true);
   }, [
     artifactPanelFullscreen,
+    handleSplitExit,
     modalDialogOpen,
     openSessionsOverviewFromSidebar,
     openSplitViewFromSidebar,
@@ -29697,9 +29679,15 @@ export function App({
                         onPendingPanesChange={handleSplitPendingPanesChange}
                         includeOtherWorkspaces={!lockedWorkspaceCwd}
                         workspaceCwd={lockedWorkspaceCwd}
-                        // Back returns to the Session Overview (the hub the split
-                        // is launched from), not the single-session chat.
                         onExit={handleSplitExit}
+                        onOpenSessionInChat={handleOpenSessionFromSplit}
+                        toolbarActions={
+                          showMobileAccess ? (
+                            <LocalControlQrButton
+                              onOpenSettings={handleOpenLocalControlSettings}
+                            />
+                          ) : undefined
+                        }
                         onError={reportError}
                         onImageIngestionNotice={pushToast}
                         onSlashCommand={onSlashCommand}
