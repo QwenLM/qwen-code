@@ -165,6 +165,14 @@ describe('TUI product evidence', () => {
       ['component', 'render'],
     ],
     ['packages/core/src/telemetry/uiTelemetry.ts', ['component', 'render']],
+    [
+      'packages/serve/src/support/utils/escape-ansi-ctrl-codes.ts',
+      ['component', 'render'],
+    ],
+    [
+      'packages/serve/src/support/utils/escape-ansi-ctrl-codes.test.ts',
+      ['component', 'render'],
+    ],
     ['packages/cli/src/ui/opentui/clipboard.ts', ['component', 'input']],
     [
       'packages/cli/src/ui/components/shared/text-buffer.ts',
