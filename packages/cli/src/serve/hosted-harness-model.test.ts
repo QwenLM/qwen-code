@@ -2172,6 +2172,40 @@ describe('Hosted Harness model boundary', () => {
     expect(order).toEqual(['initialize', 'inject', 'refresh', 'request']);
   });
 
+  it('injects the pinned user instructions before the Workspace text, before the first request', async () => {
+    const order: string[] = [];
+    const hooks = config([
+      { type: LlmEventType.Content, value: 'answer' },
+      { type: LlmEventType.Finished },
+    ]);
+    hooks.setUserMemory.mockImplementation(() => {
+      order.push('inject');
+    });
+    hooks.refreshSystemInstruction.mockImplementation(async () => {
+      order.push('refresh');
+    });
+    const client = state.config.getLlmClient();
+    const stream = client.sendMessageStream.bind(client);
+    state.config.getLlmClient = () => ({
+      ...client,
+      async *sendMessageStream() {
+        order.push('request');
+        yield* stream();
+      },
+    });
+    await expect(
+      runHostedHarnessTextTurn({
+        ...input,
+        userInstructions: 'Answer briefly.',
+        workspaceContext: { read: () => 'project rules' },
+      }),
+    ).resolves.toMatchObject({ text: 'answer' });
+    expect(hooks.setUserMemory).toHaveBeenCalledWith(
+      '# User instructions\n\nAnswer briefly.\n\nproject rules',
+    );
+    expect(order).toEqual(['inject', 'refresh', 'request']);
+  });
+
   it('picks up the Workspace context a tool batch fetched, on the next request', async () => {
     const order: string[] = [];
     let context: string | undefined;

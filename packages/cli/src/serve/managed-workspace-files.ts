@@ -173,6 +173,89 @@ export async function workspaceFileDirectories(
   };
 }
 
+const INSTRUCTION_FILES = ['QWEN.md', 'AGENTS.md'];
+const INSTRUCTION_FILE_BYTES = 64 * 1024;
+// Both files and the reply envelope must fit the 64 KiB worker output.
+const INSTRUCTION_RESULT_BYTES = 56 * 1024;
+const INSTRUCTIONS_TRUNCATED =
+  '\n[Truncated: the instructions exceed the Hosted context limit.]';
+
+/**
+ * One instruction file at the Workspace root. A symlink may name another file
+ * inside the root (`AGENTS.md -> QWEN.md`) but never a host file, one physical
+ * file is read once, and anything missing or unreadable is simply absent.
+ */
+async function readInstructionFile(
+  base: string,
+  name: string,
+  seen: Set<string>,
+): Promise<string | undefined> {
+  let real: string;
+  try {
+    real = await fs.realpath(path.join(base, name));
+  } catch {
+    return undefined;
+  }
+  const relative = path.relative(base, real);
+  if (
+    relative === '..' ||
+    relative.startsWith(`..${path.sep}`) ||
+    path.isAbsolute(relative) ||
+    seen.has(real)
+  )
+    return undefined;
+  seen.add(real);
+  let handle: Awaited<ReturnType<typeof fs.open>>;
+  try {
+    // O_NONBLOCK keeps a planted FIFO from blocking the open.
+    handle = await fs.open(real, constants.O_RDONLY | constants.O_NONBLOCK);
+  } catch {
+    return undefined;
+  }
+  try {
+    const stat = await handle.stat();
+    if (!stat.isFile()) return undefined;
+    const bytes = Buffer.alloc(INSTRUCTION_FILE_BYTES);
+    let size = 0;
+    while (size < bytes.length) {
+      const read = await handle.read(bytes, size, bytes.length - size, size);
+      if (!read.bytesRead) break;
+      size += read.bytesRead;
+    }
+    const text = new TextDecoder('utf-8').decode(bytes.subarray(0, size));
+    return stat.size > size ? text + INSTRUCTIONS_TRUNCATED : text;
+  } catch {
+    return undefined;
+  } finally {
+    await handle.close();
+  }
+}
+
+function fitInstructionFiles(
+  files: Array<{ name: string; text: string }>,
+): Array<{ name: string; text: string }> {
+  for (;;) {
+    const excess =
+      Buffer.byteLength(JSON.stringify(files)) - INSTRUCTION_RESULT_BYTES;
+    if (excess <= 0) return files;
+    const longest = files.reduce((a, b) =>
+      b.text.length > a.text.length ? b : a,
+    );
+    const chars = Array.from(
+      longest.text.endsWith(INSTRUCTIONS_TRUNCATED)
+        ? longest.text.slice(0, -INSTRUCTIONS_TRUNCATED.length)
+        : longest.text,
+    );
+    longest.text =
+      chars
+        .slice(
+          0,
+          Math.max(0, chars.length - excess - INSTRUCTIONS_TRUNCATED.length),
+        )
+        .join('') + INSTRUCTIONS_TRUNCATED;
+  }
+}
+
 export async function readWorkspaceFiles(
   root: string,
   cwdRelative: string,
@@ -246,6 +329,16 @@ export async function readWorkspaceFiles(
     } finally {
       await handle.close();
     }
+  }
+  if (request['operation'] === 'instructions') {
+    const files: Array<{ name: string; text: string }> = [];
+    const seen = new Set<string>();
+    for (const name of INSTRUCTION_FILES) {
+      const text = await readInstructionFile(base, name, seen);
+      if (text !== undefined) files.push({ name, text });
+    }
+    await verify();
+    return { protocolVersion: 1, files: fitInstructionFiles(files) };
   }
   if (request['operation'] !== 'query') refuse('invalid_request');
   const relative = workspaceFilePath(request['directory'] ?? '.');

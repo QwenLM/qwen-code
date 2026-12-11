@@ -126,6 +126,49 @@ describe('Managed Workspace file snapshots', () => {
     });
   });
 
+  it('reads the root instruction files once, inside the root and within the reply bound', async () => {
+    await expect(request('instructions')).resolves.toEqual({
+      protocolVersion: 1,
+      files: [],
+    });
+    await fs.writeFile(path.join(root, 'QWEN.md'), 'q');
+    await fs.symlink('QWEN.md', path.join(root, 'AGENTS.md'));
+    await expect(request('instructions')).resolves.toEqual({
+      protocolVersion: 1,
+      files: [{ name: 'QWEN.md', text: 'q' }],
+    });
+    const outside = await fs.realpath(
+      await fs.mkdtemp(path.join(os.tmpdir(), 'qwen-reference-outside-')),
+    );
+    try {
+      await fs.writeFile(path.join(outside, 'secret'), 's');
+      await fs.rm(path.join(root, 'AGENTS.md'));
+      await fs.symlink(
+        path.join(outside, 'secret'),
+        path.join(root, 'AGENTS.md'),
+      );
+      await expect(request('instructions')).resolves.toEqual({
+        protocolVersion: 1,
+        files: [{ name: 'QWEN.md', text: 'q' }],
+      });
+    } finally {
+      await fs.rm(outside, { recursive: true, force: true });
+    }
+    await fs.rm(path.join(root, 'AGENTS.md'));
+    await fs.writeFile(path.join(root, 'QWEN.md'), 'x'.repeat(70 * 1024));
+    await fs.writeFile(path.join(root, 'AGENTS.md'), '"'.repeat(20 * 1024));
+    const files = (await request('instructions'))['files'] as Array<{
+      name: string;
+      text: string;
+    }>;
+    expect(files.map((file) => file.name)).toEqual(['QWEN.md', 'AGENTS.md']);
+    expect(Buffer.byteLength(JSON.stringify(files))).toBeLessThanOrEqual(
+      56 * 1024,
+    );
+    expect(files[0]!.text).toMatch(/\n\[Truncated: [^\]]+\]$/);
+    expect(files[1]!.text).toBe('"'.repeat(20 * 1024));
+  });
+
   it('refuses symlink files, symlink ancestors, wrong root identity and special files', async () => {
     await fs.writeFile(path.join(root, 'real'), 'text');
     await fs.symlink(path.join(root, 'real'), path.join(root, 'link'));

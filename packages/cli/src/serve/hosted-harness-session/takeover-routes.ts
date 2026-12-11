@@ -70,7 +70,6 @@ import {
   HOSTED_AGENT_CALL_NOT_REACHED_TEXT,
   hostedRuntimeSessionId,
   HostedToolRecoveryRequiredError,
-  type HostedWorkspaceContextSlot,
   HostedWorkspaceToolTurn,
   isRetryableWorkspaceAcquisition,
 } from '../hosted-workspace-tool-turn.js';
@@ -493,15 +492,7 @@ export function registerHostedTakeoverRoutes({
               parentUuid = message.uuid;
               return message.uuid;
             };
-            const workspaceContext: HostedWorkspaceContextSlot = {
-              read: () => session.workspaceContext,
-              write: (context) => {
-                session.workspaceContext = context;
-              },
-              invalidate: () => {
-                session.workspaceContext = undefined;
-              },
-            };
+            const workspaceContext = { read: () => session.workspaceContext };
             toolTurn = new HostedWorkspaceToolTurn(
               brokerOptions,
               session.managed,
@@ -539,7 +530,6 @@ export function registerHostedTakeoverRoutes({
                 allowedToolNames: session.extensionAgentTools,
                 profile: session.toolProfile,
                 foregroundOnly: session.foregroundOnly,
-                context: workspaceContext,
                 childRuns: session.childRuns,
                 monitors: session.monitors,
                 loops: session.loops,
@@ -865,6 +855,7 @@ export function registerHostedTakeoverRoutes({
                   session.agentDefinition,
                   session.managed.resources,
                 ),
+                userInstructions: session.userInstructions,
                 skills: session.skills,
                 toolTurn,
                 resumeFromToolResults: resumeParts,
