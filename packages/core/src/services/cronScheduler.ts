@@ -796,6 +796,13 @@ export class CronScheduler {
   }
 
   /**
+   * Returns whether at least one self-paced loop wakeup is pending.
+   */
+  get hasPendingWakeups(): boolean {
+    return this.wakeups.size > 0;
+  }
+
+  /**
    * Whether any gate is still running, durable jobs included. A started gate
    * is a fire this process has already consumed — a durable catch-up's stamp
    * is on disk before its gate decides — so headless mode waits for it even

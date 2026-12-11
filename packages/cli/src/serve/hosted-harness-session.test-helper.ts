@@ -1098,10 +1098,6 @@ function runnerApiHistory(input: {
 }
 
 async function setupHostedTextSession() {
-  vi.spyOn(
-    HostedWorkspaceBroker.prototype,
-    'workspaceContext',
-  ).mockResolvedValue([]);
   resetManagedRuntimeDispatchGatesForTest();
   vi.spyOn(HostedWorkspaceBroker.prototype, 'fileHistory').mockResolvedValue({
     ownerSessionId: SESSION_ID,

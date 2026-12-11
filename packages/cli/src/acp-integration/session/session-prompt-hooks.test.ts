@@ -678,7 +678,6 @@ describe('Session', () => {
         );
 
         it('blocks prompt when UserPromptSubmit hook returns blocking decision', async () => {
-          pinLegacyLoop();
           const messageBus = {
             request: vi.fn().mockResolvedValue({
               success: true,
@@ -752,7 +751,6 @@ describe('Session', () => {
         });
 
         it('does not re-append an unchanged UserPromptSubmit context block already delivered in history', async () => {
-          pinLegacyLoop();
           const messageBus = {
             request: vi.fn().mockResolvedValue({
               success: true,
@@ -897,7 +895,6 @@ describe('Session', () => {
         });
 
         it('still appends when an ACP prompt block reproduces the injection shape', async () => {
-          pinLegacyLoop();
           // A client can submit two text blocks whose persisted entry looks
           // exactly like a hook delivery. Without injector-owned provenance
           // that shape is not a receipt, so the fresh hook context is sent.
@@ -2680,7 +2677,6 @@ describe('Session', () => {
         );
 
         it('releases a prepared call the user rejected', async () => {
-          pinLegacyLoop();
           const release = vi.fn().mockResolvedValue(undefined);
           const execute = vi.fn();
           const tool = {
@@ -3360,7 +3356,6 @@ describe('Session', () => {
           });
         });
         it('adds the recovery hint to a legacy Stop-hook continuation failure', async () => {
-          pinLegacyLoop();
           mockConfig.getDisableAllHooks = vi.fn().mockReturnValue(false);
           mockConfig.hasHooksForEvent = vi
             .fn()
@@ -4435,7 +4430,6 @@ describe('Session', () => {
       }
 
       it('ends the turn after cancelled ask_user_question with the follow-up kept', async () => {
-        pinLegacyLoop();
         mockToolRegistry.getTool.mockReturnValue(
           mockConfirmingTool(core.ToolNames.ASK_USER_QUESTION, vi.fn()),
         );
@@ -4484,7 +4478,6 @@ describe('Session', () => {
       });
 
       it('lets cron stop after cancelled ask_user_question', async () => {
-        pinLegacyLoop();
         const scheduler = {
           size: 1,
           hasPendingWork: true,
@@ -4527,7 +4520,6 @@ describe('Session', () => {
       });
 
       it('ends Stop-hook continuation after cancelled ask_user_question', async () => {
-        pinLegacyLoop();
         const execute = vi.fn();
         mockToolRegistry.getTool.mockReturnValue(
           mockConfirmingTool(core.ToolNames.ASK_USER_QUESTION, execute),
@@ -4600,7 +4592,6 @@ describe('Session', () => {
       });
 
       it('preserves parent cancellation during Stop-hook permission', async () => {
-        pinLegacyLoop();
         const execute = vi.fn();
         mockToolRegistry.getTool.mockReturnValue(
           mockConfirmingTool(core.ToolNames.ASK_USER_QUESTION, execute),
@@ -4687,7 +4678,6 @@ describe('Session', () => {
       });
 
       it('ends background notification processing after cancelled ask_user_question', async () => {
-        pinLegacyLoop();
         const execute = vi.fn();
         mockToolRegistry.getTool.mockReturnValue(
           mockConfirmingTool(core.ToolNames.ASK_USER_QUESTION, execute),
@@ -4746,7 +4736,6 @@ describe('Session', () => {
       });
 
       it('reports cancellation while a background notification awaits permission', async () => {
-        pinLegacyLoop();
         const execute = vi.fn();
         mockToolRegistry.getTool.mockReturnValue(
           mockConfirmingTool(core.ToolNames.ASK_USER_QUESTION, execute),
