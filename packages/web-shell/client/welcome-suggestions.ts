@@ -249,6 +249,7 @@ export async function generateWelcomeSuggestions({
     const page = catalog.workspaces[0];
     if (
       !page ||
+      'notModified' in page ||
       'error' in page ||
       page.workspaceId !== workspace.id ||
       page.cwd !== workspace.cwd

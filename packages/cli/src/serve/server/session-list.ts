@@ -91,7 +91,6 @@ const RECENCY_ENRICH_CONCURRENCY = 16;
 const MAX_EMITTED_CURSOR_SESSION_IDS = 64;
 const PERSISTED_SESSION_LIST_CACHE_TTL_MS = 2_000;
 const PERSISTED_SESSION_LIST_WATCHED_TTL_MS = 30_000;
-const PERSISTED_SIDECAR_TTL_MS = PERSISTED_SESSION_LIST_CACHE_TTL_MS;
 const WATCHED_PERSISTED_SIDECAR_TTL_MS = 15_000;
 const snapshotLowerSummaryIndex = new WeakMap<
   PersistedSessionListSnapshot,
@@ -141,9 +140,9 @@ const persistedSessionListCache = new PersistedSessionListCache(
     },
   },
 );
-// Row sidecars (PR, artifact, goal, worktree, continuation) expire on the 2s
-// TTL when unwatched; while a healthy directory watcher is active, individual
-// rows invalidate on write events with a 15s watchdog bound against silent drops.
+// Row sidecars (PR, artifact, goal, worktree, continuation) invalidate on
+// write events while a healthy directory watcher is active, with a 15s
+// watchdog against silent drops. Unwatched or degraded snapshots read through.
 interface PersistedSidecarLoad extends SessionListLoad<BridgeSessionSummary> {
   completedAt?: number;
   worktreeLoad?: SessionListLoad<BridgeSessionSummary>;
@@ -1286,17 +1285,15 @@ function readPersistedSidecars(
 ): Promise<BridgeSessionSummary> {
   signal?.throwIfAborted();
   const cachedLoad = persistedSidecarLoads.get(session);
-  // Check live watcher health at read time: while healthy, onSidecarDirty
-  // evicts changed rows immediately and a 15s watchdog bounds silent misses;
-  // when unwatched or degraded, fall back immediately to the 2s TTL.
-  const sidecarTtlMs = isWatcherHealthy()
-    ? WATCHED_PERSISTED_SIDECAR_TTL_MS
-    : PERSISTED_SIDECAR_TTL_MS;
+  // Healthy watchers evict exact dirty rows; without one, only an in-flight
+  // load may be shared and every settled sidecar projection is read through.
+  const watcherHealthy = isWatcherHealthy();
   const sidecarExpired =
     cachedLoad !== undefined &&
     cachedLoad.settled &&
-    cachedLoad.completedAt !== undefined &&
-    Date.now() - cachedLoad.completedAt >= sidecarTtlMs;
+    (!watcherHealthy ||
+      cachedLoad.completedAt === undefined ||
+      Date.now() - cachedLoad.completedAt >= WATCHED_PERSISTED_SIDECAR_TTL_MS);
   let load = sidecarExpired ? undefined : cachedLoad;
   // A load created or still pending for this call already read the sidecar
   // in this request; revalidating it again would double every page read.

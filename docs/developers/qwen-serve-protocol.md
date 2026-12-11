@@ -3945,8 +3945,13 @@ Read independently paginated session catalogs for several registered workspaces 
 ```json
 {
   "workspaces": [
-    { "workspace": "workspace-a", "cursor": "previous-a-cursor" },
-    { "workspace": "/canonical/workspace-b" }
+    {
+      "workspace": "workspace-a",
+      "cursor": "previous-a-cursor",
+      "etag": "W/\"sl-previous-a\""
+    },
+    { "workspace": "/canonical/workspace-b" },
+    { "workspace": "/canonical/workspace-c" }
   ],
   "options": {
     "size": 20,
@@ -3958,7 +3963,7 @@ Read independently paginated session catalogs for several registered workspaces 
 }
 ```
 
-`workspaces` is an ordered array of 1–20 `{ workspace, cursor? }` entries, or `"all"` to select all public registered workspaces. Selectors resolve as exact ids before canonical absolute paths. `all` excludes internal Conversations and removed entries, includes temporarily unavailable entries, and fails if more than 20 entries would be selected; callers must then split explicit selections. An empty public registry returns an empty result. Explicit internal selectors return an entry error without booting the internal runtime.
+`workspaces` is an ordered array of 1–20 `{ workspace, cursor?, etag? }` entries, or `"all"` to select all public registered workspaces. Selectors resolve as exact ids before canonical absolute paths. `all` excludes internal Conversations and removed entries, includes temporarily unavailable entries, and fails if more than 20 entries would be selected; callers must then split explicit selections. An empty public registry returns an empty result. Explicit internal selectors return an entry error without booting the internal runtime. The optional `etag` is the weak validator returned by the previous full response for the same workspace, cursor, filters, page size, sort, archive state, and `includeGroups` value; it is limited to 256 characters. Omit it when that exact member representation has not been read before. Older daemons reject the additive field, so clients learning validators must not send them speculatively to a daemon that has never returned one.
 
 Shared `options` accept `size` (integer 1–100, default 20), `archiveState`, `view`, `group`, `parentSessionId`, `sourceType`, and `sourceId` with the existing list filters and combinations. `group` and `parentSessionId` are limited to 256 characters. `includeGroups` defaults to false. Each workspace has its own cursor. Batch default pages use activity ordering and opaque cursors, including for live-only sessions; these cursors are not interchangeable with the persisted list cursors described above. Continue with that entry's returned `cwd` and `nextCursor`, preserving the filters. There is no global sort or global pagination cursor.
 
@@ -3969,14 +3974,24 @@ Shared `options` accept `size` (integer 1–100, default 20), `archiveState`, `v
       "workspace": "workspace-a",
       "workspaceId": "workspace-a",
       "cwd": "/canonical/workspace-a",
+      "ok": true,
+      "status": 304,
+      "notModified": true,
+      "etag": "W/\"sl-current-a\""
+    },
+    {
+      "workspace": "/canonical/workspace-b",
+      "workspaceId": "workspace-b",
+      "cwd": "/canonical/workspace-b",
       "sessions": [],
+      "etag": "W/\"sl-current-b\"",
       "groups": {
         "groups": [],
         "colorOptions": ["red", "orange", "yellow", "green", "blue", "purple"]
       }
     },
     {
-      "workspace": "/canonical/workspace-b",
+      "workspace": "/canonical/workspace-c",
       "error": {
         "code": "workspace_not_found",
         "message": "Workspace is not registered with this daemon.",
@@ -3987,7 +4002,7 @@ Shared `options` accept `size` (integer 1–100, default 20), `archiveState`, `v
 }
 ```
 
-The result preserves selection order and the original selector as `workspace`. Successful entries include canonical `cwd`, `workspaceId`, and the existing page fields (`sessions`, optional `nextCursor`, `truncated`, and `liveMergeFailed`). Every returned session's `workspaceCwd` is normalized to its enclosing entry's canonical `cwd`. When requested, `groups` contains the complete group catalog; group identities are scoped to their enclosing workspace. Group reads retain the existing normalization and warn-and-empty fallback for malformed or unreadable organization stores. Failed entries contain `error: { code, message, status }` and resolved identity when available, without a successful empty `sessions` list. Valid batches return HTTP 200 even when some entries fail. Malformed request envelopes return HTTP 400 before storage reads.
+The result preserves selection order and the original selector as `workspace`. Successful full entries include canonical `cwd`, `workspaceId`, the existing page fields (`sessions`, optional `nextCursor`, `truncated`, and `liveMergeFailed`), and an optional `etag` for the exact serialized member. A matching conditional entry instead returns `{ workspace, workspaceId, cwd, ok: true, status: 304, notModified: true, etag }` without `sessions`, `groups`, or `nextCursor`. This member-level `status` is a compact replay instruction, not an HTTP 304: the batch envelope remains HTTP 200 with `Cache-Control: no-store`, and different members can independently return full pages, `notModified`, or errors. Clients must retain the previous full member and its cursor/options to replay it; if that cached representation is unavailable, retry the member without `etag` rather than interpreting `notModified` as an empty page. Every returned session's `workspaceCwd` is normalized to its enclosing entry's canonical `cwd`. When requested, `groups` contains the complete group catalog; group identities are scoped to their enclosing workspace. Group reads retain the existing normalization and warn-and-empty fallback for malformed or unreadable organization stores. Failed entries contain `error: { code, message, status }` and resolved identity when available, without a successful empty `sessions` list. Valid batches return HTTP 200 even when some entries fail. Malformed request envelopes return HTTP 400 before storage reads.
 
 Unknown, internal, and removed workspaces produce `404 workspace_not_found`; unavailable or changed runtime generations produce `503 workspace_runtime_unavailable`; an untrusted primary produces `403 untrusted_workspace`. Untrusted secondaries keep the existing persisted-only catalog policy without live bridge reads, repair writes, or debug-session logging. Thrown cursor and group failures retain their existing codes; other thrown read failures become `500 session_catalog_failed`. Trusted active entries can merge existing live bridge state; archived entries remain storage-only.
 

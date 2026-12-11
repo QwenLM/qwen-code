@@ -754,6 +754,7 @@ export type {
   DaemonSessionCatalogWorkspace,
   DaemonSessionCatalogRequest,
   DaemonSessionCatalogPage,
+  DaemonSessionCatalogNotModified,
   DaemonSessionCatalogError,
   DaemonSessionCatalogResult,
   DaemonSessionListView,

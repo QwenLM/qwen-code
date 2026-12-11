@@ -1,0 +1,123 @@
+# 批量目录条件请求与 Sidecar 读取一致性
+
+- 状态：已实现
+- 日期：2026-12-11
+- [English version](./catalog-batch-etag-sidecars.md)
+
+## 背景
+
+0.29.9 线上访问日志样本中，`POST /sessions/catalog` 与 `GET /workspaces/:workspace/sessions` 合计占 HTTP 服务耗时 52.9%。即使没有工作区变化，批量刷新仍会重建所有选中页面；live 列表指纹又通过序列化整个 summary 对象生成，使空闲 Web Shell 刷新承担了不必要的成本。
+
+当前 `main` 基线已经具备若干关键机制：单工作区列表的有界 ETag 快速记录、持久化目录是否存在的缓存探测、PR/artifact/goal/prompt-ledger 行级读取缓存，以及精确的 `onSidecarDirty` 失效。本设计扩展这些机制，而不是另建平行缓存。新的存在性探测已带缓存，因此不会重新引入旧版 `size: 1` 完整列表探测。
+
+## 目标
+
+1. 允许 `POST /sessions/catalog` 的每个 selector 可选携带上次响应的校验器。未变成员返回精简的 `notModified`，不再重建并序列化页面。
+2. 单工作区与批量读取共用快速记录实现，同时禁止不同分页或 groups 表示互相复用记录。
+3. 只哈希可能影响列表成员、排序或响应内容的公开 live-summary 字段；未公开的运行时字段不能让未变响应失效。
+4. 只在所属 watcher 健康时使用行级 sidecar 快照。精确 dirty 事件淘汰单个会话，watcher 降级时绕过保留读取。
+5. Recent Sessions 在成员 `notModified` 时重放缓存页面；旧 daemon 与非条件调用方保持原行为。
+
+## 非目标
+
+- 修改 recency 存储或 `enrichRecencyTimes`（S1）。
+- 修改 standalone-session service（S3）。
+- 修改 Rust／原生扫描器（S6–S8）。
+- 整个批次使用 HTTP 304。外层始终为 HTTP 200，因为各成员可独立变化或失败。
+- 删除有意出现在列表响应中的 live 字段。`updatedAt`、活跃状态、待处理交互等易变字段只要改变响应，仍必须使校验器失效。
+
+## 现状分析
+
+`session-list-etag.ts` 已记录构造单工作区响应时实际观察到的 live 状态、持久化内容版本和 sidecar 版本。快速路径在页面构造前比较 live 状态、organization 文件戳、持久化版本和 worktree 标记。批量列表已经提供两个 observer，可在同一次读取中捕获这些观察值，无需第二次列表。
+
+`session-list.ts` 已缓存页内各行的 PR、artifact、goal、prompt-ledger 与 worktree 读取。`PersistedSessionListCache` 在 `.pr.json`、`.artifacts.json`、`.goal.json`、`.jsonl` 或 `.ledger.jsonl` 变脏时删除对应会话的缓存项。剩余一致性问题是 watcher 不健康时仍可能复用保留读取。
+
+OpenAPI 文件此前没有收录这条 capability-gated 路由。把它加入受支持的集成文档时，也必须同步 integration guide 行和契约测试 operation 映射；只向 JSON 添加未登记路径会违反仓库文档契约。
+
+## 方案
+
+### 1. 成员级条件目录读取
+
+每个 selector 接受可选 `etag`（最长 256 字符）。成功的完整成员可返回 `etag`。条件命中且未变的成员返回：
+
+```json
+{
+  "workspace": "workspace-a",
+  "workspaceId": "workspace-a",
+  "cwd": "/canonical/workspace-a",
+  "ok": true,
+  "status": 304,
+  "notModified": true,
+  "etag": "W/\"sl-…\""
+}
+```
+
+这是成员表示，不是 HTTP 304。批次继续保持响应顺序、trust 检查、runtime generation 检查、成员错误隔离、并发上限、中止处理和完整成员 512 KiB 限制。
+
+工作区解析后，路由先以 `usePersisted: true`、`paginateMerged: true` 尝试现有快速记录。命中时直接返回，不读取页面或 groups。未命中时捕获读前状态、注册现有 live/catalog observer，构造完全一致的完整成员（含 groups 与规范化 `workspaceCwd`），对不含 `etag` 属性的成员计算哈希，并记录同一次读取的观察值。若最终校验器与请求匹配，则把成员替换成 `notModified`。
+
+未传 `etag` 的调用方执行原有读取，只增加校验器生成。无效、过期或未知的校验器回退到完整成员；失败成员不获得成功校验器。
+
+### 2. 表示隔离与 live 指纹
+
+快速记录键在现有 workspace、cursor、filter、archive、persisted/live 维度之外，加入 `paginateMerged` 与 `includeGroups`。即使 `view` 不是 `organized`，`includeGroups: true` 也必须校验 organization-store 文件戳，因为只修改 groups 也会改变成员正文。
+
+live 指纹使用排序后的 `BridgeSessionSummary` 公开字段显式投影。未列入的运行时簿记字段不参与哈希；当前所有可能影响响应字节、成员归属、活动排序或 cursor 排序的字段仍保留。必须继续使用响应构造实际观察到的 summary，不引入近似的 live-state TTL。
+
+### 3. Sidecar 快照一致性
+
+保留现有精确 dirty 事件删除机制。watcher 健康时，行级 sidecar 读取可沿用现有有界 TTL；没有健康 watcher 时直接绕过保留读取，即使两次读取发生在同一毫秒也不能命中。每个已解析列表快照仍可复用一次已读取的 metadata。该降级只会增加磁盘读取，不改变 transcript 或 artifact 内容。
+
+### 4. Web Shell 重放缓存
+
+Recent Sessions 跨刷新保留成功成员页面与校验器，键覆盖 daemon client、工作区身份、cursor、filters、page size、sort 和 groups 开关。只有服务端曾返回校验器时，后续请求才携带它。缓存最多保留最近写入的 200 个成员页面。
+
+成员 `notModified` 时，缓存页面重新进入现有分页、去重与排序流程。若找不到匹配缓存页，客户端删除该校验器并无条件重读；绝不把 `notModified` 当成空页。scope 变化清空缓存，普通轮询与 live-state 唤醒保留缓存。错误及旧版不支持路由的回退语义不变。
+
+SDK 暴露可选请求校验器与新成员联合类型。Welcome Suggestions 不发送校验器，并显式忽略 `notModified` 成员，避免把它当成页面。
+
+### 5. API 文档
+
+批量协议文档说明请求／响应校验器及混合成员结果。OpenAPI、REST integration guide 与契约测试 operation map 描述相同路由和 schema。外层使用 `Cache-Control: no-store`；成员 `status: 304` 只是紧凑重放指令，不是 HTTP 缓存响应。
+
+## 备选方案
+
+- **整批 ETag：**不采用；任一成员变化或失败都会迫使所有工作区重建。
+- **批量专用版本计数器：**不采用；会重复 live/persisted/organization/worktree 校验规则，并增加错误 304 风险。
+- **从指纹中删除全部易变 live 字段：**不采用；其中许多会返回给客户端。安全优化是排除非公开字段，而不是提供过期可见状态。
+- **仅靠 TTL 缓存 sidecar：**watcher 降级时不采用；绕过保留读取更简单且安全。
+- **新增全局 Web Shell catalog store：**不采用。Recent Sessions 已拥有分页与刷新生命周期，在这里保存小型成员页缓存的消费者更少、重置规则更清晰。
+
+## 验收标准
+
+1. 未携带成员校验器的旧请求保持原有页面字段与错误行为；成功的完整成员可额外返回 `etag`。
+2. 未变条件成员返回 `notModified`，且不调用页面／groups 构造；变化成员返回完整内容与新校验器。
+3. 混合批次中的未变、变化、空页和失败成员互不影响。
+4. 公开 live 字段变化使校验失效，非公开字段抖动不影响；`paginateMerged` 与 `includeGroups` 不交叉命中，groups-only 变化会使校验失效。
+5. 热 sidecar 读取避免重复磁盘读取，精确 dirty 事件淘汰一个会话，不健康 watcher 绕过保留读取。
+6. Recent Sessions 会发送已学习校验器、重放缓存页、对缓存缺失的条件响应无条件重试，并在 scope 变化时重置。
+7. 使用相同 20 工作区语料，对 base 与最终 head 做真实回环 A/B，报告完整／条件请求耗时和字节数，以及单工作区 304 耗时。
+8. 执行 build、typecheck、相关 Vitest、SDK/OpenAPI 契约、格式、lint 与行数棘轮；基线继承失败与本切片回归分开报告。
+
+## 实施清单
+
+- [x] 批量成员 ETag 协议与服务端快速路径
+- [x] live 指纹投影与按表示隔离的快速键
+- [x] watcher 降级 sidecar 旁路及专项测试
+- [x] SDK 与 Recent Sessions 条件重放
+- [x] 协议、OpenAPI 与 integration-guide 契约
+- [x] 真实 A/B 基准与双语最终验证结果
+
+## 验证结果（2026-12-11）
+
+最终回环 A/B 使用 20 个工作区、每个 50 个持久化会话，以及真实 PR/artifact/goal/prompt-ledger sidecar；共 3 轮 daemon 测量并交替两臂启动顺序，runtime 目录完全隔离。base 是 `d891a1c91653f89ce7da67c9e3048bbf37442958` 的干净构建，final bundle 使用与本改动一致的生产代码。计时前的结构门禁要求 base 不含成员 ETag、final 的 20 个成员均含 ETag。每臂获得 9 个完整批量、15 个热刷新和 15 个单工作区样本。
+
+| 测量项（中位数；P95） |                 Base |                Final |          变化 |
+| --------------------- | -------------------: | -------------------: | ------------: |
+| 20 工作区完整批量     | 175.03 ms；305.37 ms | 230.47 ms；305.91 ms |      慢 31.7% |
+| 热刷新批量            | 181.49 ms；278.67 ms |  52.57 ms；137.85 ms |      快 71.0% |
+| 单工作区 304          |    5.45 ms；28.47 ms |     5.22 ms；7.52 ms | 中位数快 4.2% |
+
+热刷新字节数从 628,616 降到 4,776（减少 99.2%），300/300 未变成员成功复用。按假设的 10 秒空闲刷新频率外推，每小时响应量为 226.30 MB → 1.72 MB，中位服务耗时为 65.34 s → 18.92 s。这些是回环实测，不构成远程网络承诺；绝对耗时随语料和机器负载变化。完整响应增加 860 字节（20 个成员校验器），并承担上表所示的记录开销。真实改写一个 PR sidecar 后，一个变化成员返回完整页面，其余 19 个保持 `notModified`。
+
+构建与全仓 typecheck 通过。专项套件通过 200 项 CLI/OpenAPI 测试、651 项 SDK 测试和 50 项 Web Shell 测试。所有改动文件均通过 ESLint 与 Prettier。行数棘轮只报告 base 已有的 `acpAgent.ts` 一行超限（两条仓库断言均因同一基线问题失败）；本改动没有新增棘轮违规。

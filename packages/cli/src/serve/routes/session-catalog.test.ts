@@ -21,6 +21,8 @@ import {
   createWorkspaceRegistry,
   type WorkspaceRuntime,
 } from '../workspace-registry.js';
+import { MAX_MEMBER_BYTES } from '../workspace-route-runtime.js';
+import { computeSessionListBodyEtag } from '../server/session-list-etag.js';
 import {
   InvalidCursorError,
   listWorkspaceSessionsForResponse,
@@ -146,6 +148,7 @@ describe('POST /sessions/catalog', () => {
         workspace: runtime.workspaceCwd,
         workspaceId: runtime.workspaceId,
         cwd: runtime.workspaceCwd,
+        etag: expect.any(String),
         sessions: [],
         nextCursor: `next:${runtime.workspaceCwd}`,
         truncated: true,
@@ -380,6 +383,7 @@ describe('POST /sessions/catalog', () => {
             workspace: 'workspace-1',
             workspaceId: entry.workspaceId,
             cwd: entry.workspaceCwd,
+            etag: expect.any(String),
             sessions: [],
             nextCursor: 'next-page',
             groups,
@@ -578,6 +582,53 @@ describe('POST /sessions/catalog', () => {
     });
     expect(res.body.workspaces[0]).not.toHaveProperty('sessions');
     expect(res.body.workspaces[1].sessions).toEqual([]);
+  });
+
+  it('includes validator bytes in the 512 KiB member boundary', async () => {
+    const h = setup(1);
+    const runtime = h.runtimes[0]!;
+    const baseSession = {
+      sessionId: 'boundary-session',
+      workspaceCwd: runtime.workspaceCwd,
+      createdAt: '2026-12-01T00:00:00.000Z',
+      updatedAt: '2026-12-01T00:00:00.000Z',
+      clientCount: 0,
+      hasActivePrompt: false,
+    };
+    const fullSize = (padding: number): number => {
+      const member = {
+        workspace: runtime.workspaceCwd,
+        workspaceId: runtime.workspaceId,
+        cwd: runtime.workspaceCwd,
+        sessions: [{ ...baseSession, displayName: 'x'.repeat(padding) }],
+      };
+      const etag = computeSessionListBodyEtag(JSON.stringify(member));
+      return (
+        Buffer.byteLength(JSON.stringify(member)) +
+        Buffer.byteLength(`,"etag":${JSON.stringify(etag)}`)
+      );
+    };
+    const exactPadding = MAX_MEMBER_BYTES - fullSize(0);
+    expect(fullSize(exactPadding)).toBe(MAX_MEMBER_BYTES);
+    list.mockResolvedValueOnce({
+      sessions: [{ ...baseSession, displayName: 'x'.repeat(exactPadding) }],
+    });
+    const exact = await request(h.app)
+      .post('/sessions/catalog')
+      .send({ workspaces: 'all' });
+    expect(exact.body.workspaces[0].etag).toEqual(expect.any(String));
+    expect(exact.body.workspaces[0].error).toBeUndefined();
+
+    list.mockResolvedValueOnce({
+      sessions: [{ ...baseSession, displayName: 'x'.repeat(exactPadding + 1) }],
+    });
+    const overflow = await request(h.app)
+      .post('/sessions/catalog')
+      .send({ workspaces: 'all' });
+    expect(overflow.body.workspaces[0].error).toMatchObject({
+      status: 413,
+      code: 'catalog_response_too_large',
+    });
   });
 
   it('limits simultaneous reads to four and keeps request ordering', async () => {

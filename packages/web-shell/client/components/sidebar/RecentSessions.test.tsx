@@ -540,6 +540,118 @@ describe('recent sessions', () => {
     expect(listWorkspaceSessionsPage).not.toHaveBeenCalled();
   });
 
+  it('reuses unchanged member pages and merges changed members on the next conditional refresh', async () => {
+    vi.useFakeTimers();
+    listSessionsCatalog
+      .mockResolvedValueOnce({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/project',
+            workspaceId: 'p',
+            cwd: '/project',
+            etag: 'W/"project-v1"',
+            sessions: [session('p1', '2026-10-20T10:00:00Z')],
+          },
+          {
+            workspace: '/other',
+            workspaceId: 'other',
+            cwd: '/other',
+            etag: 'W/"other-v1"',
+            sessions: [session('o1', '2026-10-20T11:00:00Z')],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/project',
+            workspaceId: 'p',
+            cwd: '/project',
+            ok: true,
+            status: 304,
+            notModified: true,
+            etag: 'W/"project-v1"',
+          },
+          {
+            workspace: '/other',
+            workspaceId: 'other',
+            cwd: '/other',
+            etag: 'W/"other-v2"',
+            sessions: [session('o2', '2026-10-20T12:00:00Z')],
+          },
+        ],
+      });
+
+    await render(undefined, false, undefined, undefined, undefined, {
+      batchCatalogEnabled: true,
+    });
+    await act(async () => vi.advanceTimersByTimeAsync(10_000));
+
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+    expect(listSessionsCatalog.mock.calls[1]![0].workspaces).toEqual([
+      { workspace: '/project', etag: 'W/"project-v1"' },
+      { workspace: '/other', etag: 'W/"other-v1"' },
+    ]);
+    expect(buttons().map((button) => button.title)).toEqual([
+      'o2 · other',
+      'p1 · project',
+    ]);
+  });
+
+  it('retries a notModified member unconditionally when its cached page is missing', async () => {
+    listSessionsCatalog
+      .mockResolvedValueOnce({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/project',
+            workspaceId: 'p',
+            cwd: '/project',
+            ok: true,
+            status: 304,
+            notModified: true,
+            etag: 'W/"missing-cache"',
+          },
+          {
+            workspace: '/other',
+            workspaceId: 'other',
+            cwd: '/other',
+            sessions: [session('o1', '2026-10-20T11:00:00Z')],
+          },
+        ],
+      })
+      .mockResolvedValueOnce({
+        v: 1,
+        workspaces: [
+          {
+            workspace: '/project',
+            workspaceId: 'p',
+            cwd: '/project',
+            sessions: [session('p1', '2026-10-20T10:00:00Z')],
+          },
+        ],
+      });
+
+    await render(undefined, false, undefined, undefined, undefined, {
+      batchCatalogEnabled: true,
+    });
+
+    expect(listSessionsCatalog).toHaveBeenCalledTimes(2);
+    expect(listSessionsCatalog.mock.calls[0]![0].workspaces).toEqual([
+      { workspace: '/project' },
+      { workspace: '/other' },
+    ]);
+    expect(listSessionsCatalog.mock.calls[1]![0].workspaces).toEqual([
+      { workspace: '/project' },
+    ]);
+    expect(buttons().map((button) => button.title)).toEqual([
+      'o1 · other',
+      'p1 · project',
+    ]);
+  });
+
   it('chunks POST /sessions/catalog requests to at most 20 workspaces per call and merges the tail chunk', async () => {
     const manyWorkspaces: DaemonWorkspaceCapability[] = Array.from(
       { length: 25 },

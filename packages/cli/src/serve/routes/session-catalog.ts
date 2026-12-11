@@ -43,6 +43,14 @@ import {
 } from '../workspace-route-runtime.js';
 import { runWithWorkspaceRuntimeStorage } from '../workspace-runtime-storage.js';
 import { resolveRuntimeWorktreeRootSetting } from '../server/worktree-root.js';
+import {
+  captureSessionListEtagBefore,
+  computeSessionListBodyEtag,
+  matchesIfNoneMatch,
+  recordSessionListResponseEtag,
+  tryFastSessionListNotModified,
+  type SessionListEtagContext,
+} from '../server/session-list-etag.js';
 
 const READ_CONCURRENCY = 4;
 
@@ -56,6 +64,7 @@ const catalogRequestSchema = z
             .object({
               workspace: z.string().min(1).max(MAX_SELECTOR_CHARS),
               cursor: z.string().max(16384).optional(),
+              etag: z.string().max(256).optional(),
             })
             .strict(),
         )
@@ -89,7 +98,11 @@ interface CatalogMemberIdentity {
 
 type CatalogMember = CatalogMemberIdentity &
   (
-    | (ListWorkspaceSessionsResult & { groups?: SessionGroupCatalog })
+    | (ListWorkspaceSessionsResult & {
+        groups?: SessionGroupCatalog;
+        etag?: string;
+      })
+    | { ok: true; status: 304; notModified: true; etag: string }
     | { error: { code: string; message: string; status: number } }
   );
 
@@ -259,6 +272,7 @@ export function registerSessionCatalogRoutes(
         ? workspaceRegistry.listEntries().map((entry) => ({
             workspace: entry.workspaceCwd,
             cursor: undefined,
+            etag: undefined,
           }))
         : parsed.data.workspaces;
     if (selections.length > MAX_BATCH_WORKSPACES) {
@@ -319,6 +333,15 @@ export function registerSessionCatalogRoutes(
         );
       }
       try {
+        const notModified = (etag: string): CatalogMember => ({
+          workspace,
+          workspaceId: runtime.workspaceId,
+          cwd: runtime.workspaceCwd,
+          ok: true,
+          status: 304,
+          notModified: true,
+          etag,
+        });
         const read = () =>
           withDaemonSpan(
             'qwen-code.daemon.session_catalog.member',
@@ -329,6 +352,35 @@ export function registerSessionCatalogRoutes(
             },
             () =>
               runWithWorkspaceRuntimeStorage(runtime, async () => {
+                const worktreeRoot = resolveRuntimeWorktreeRootSetting(runtime);
+                const etagContext: SessionListEtagContext = {
+                  bridge: runtime.bridge,
+                  workspaceCwd: runtime.workspaceCwd,
+                  runtimeBaseDir: runtime.sessionRuntimeBaseDir,
+                  worktreeRoot,
+                  usePersisted: true,
+                  liveOnly: false,
+                  mergeLive: runtime.trusted,
+                  allowSidecarWrite: runtime.trusted,
+                  paginateMerged: true,
+                  includeGroups,
+                  options: { ...options, cursor },
+                  signal: controller.signal,
+                };
+                if (selection.etag) {
+                  const etag = await tryFastSessionListNotModified(
+                    selection.etag,
+                    etagContext,
+                  );
+                  if (etag) return notModified(etag);
+                }
+                const capture = await captureSessionListEtagBefore(etagContext);
+                let observedLiveSessions:
+                  | readonly BridgeSessionSummary[]
+                  | undefined;
+                let observedCatalogVersions:
+                  | { contentVersion: number; sidecarVersion: number }
+                  | undefined;
                 const page = await listWorkspaceSessionsForResponse(
                   runtime.bridge,
                   runtime.workspaceCwd,
@@ -339,44 +391,72 @@ export function registerSessionCatalogRoutes(
                     paginateMerged: true,
                     includeGroups,
                     runtimeBaseDir: runtime.sessionRuntimeBaseDir,
-                    worktreeRoot: resolveRuntimeWorktreeRootSetting(runtime),
+                    worktreeRoot,
                     signal: controller.signal,
+                    onLiveSessionsObserved: (sessions) => {
+                      observedLiveSessions = sessions;
+                    },
+                    onCatalogVersionsObserved: (versions) => {
+                      observedCatalogVersions = versions;
+                    },
                   },
                 );
                 controller.signal.throwIfAborted();
-                if (!isCurrent()) return page;
-                const groups = includeGroups
-                  ? (page.groups ??
-                    (await createSessionOrganizationService(
-                      runtime.workspaceCwd,
-                    ).listGroups()))
-                  : undefined;
-                return { ...page, ...(groups ? { groups } : {}) };
+                const groups =
+                  includeGroups && isCurrent()
+                    ? (page.groups ??
+                      (await createSessionOrganizationService(
+                        runtime.workspaceCwd,
+                      ).listGroups()))
+                    : undefined;
+                const result: CatalogMember = {
+                  workspace,
+                  workspaceId: runtime.workspaceId,
+                  cwd: runtime.workspaceCwd,
+                  ...page,
+                  ...(groups ? { groups } : {}),
+                  sessions: page.sessions.map((session) => ({
+                    ...session,
+                    workspaceCwd: runtime.workspaceCwd,
+                  })),
+                };
+                const bodyJson = JSON.stringify(result);
+                const etag = computeSessionListBodyEtag(bodyJson);
+                // The validator hashes the representation without its own
+                // field, but the wire-size cap includes that appended field.
+                const fullBodyBytes =
+                  Buffer.byteLength(bodyJson) +
+                  Buffer.byteLength(`,"etag":${JSON.stringify(etag)}`);
+                if (fullBodyBytes > MAX_MEMBER_BYTES) {
+                  return failedBatchMember(
+                    workspace,
+                    entry,
+                    413,
+                    'catalog_response_too_large',
+                    'Catalog page exceeds 512 KiB; reduce size or omit groups.',
+                  );
+                }
+                await recordSessionListResponseEtag(
+                  etagContext,
+                  capture,
+                  page,
+                  etag,
+                  observedLiveSessions,
+                  observedCatalogVersions,
+                );
+                if (
+                  selection.etag &&
+                  matchesIfNoneMatch(selection.etag, etag)
+                ) {
+                  return notModified(etag);
+                }
+                return { ...result, etag };
               }),
           );
-        const page = await (runtime.trusted
+        const result = await (runtime.trusted
           ? read()
           : runWithoutDebugLogSession(read));
         if (!isCurrent()) return unavailable();
-        const result: CatalogMember = {
-          workspace,
-          workspaceId: runtime.workspaceId,
-          cwd: runtime.workspaceCwd,
-          ...page,
-          sessions: page.sessions.map((session) => ({
-            ...session,
-            workspaceCwd: runtime.workspaceCwd,
-          })),
-        };
-        if (Buffer.byteLength(JSON.stringify(result)) > MAX_MEMBER_BYTES) {
-          return failedBatchMember(
-            workspace,
-            entry,
-            413,
-            'catalog_response_too_large',
-            'Catalog page exceeds 512 KiB; reduce size or omit groups.',
-          );
-        }
         return result;
       } catch (error) {
         if (isGenerationClosedError(error) || !isCurrent())

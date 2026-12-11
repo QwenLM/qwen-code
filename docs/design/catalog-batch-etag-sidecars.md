@@ -1,0 +1,123 @@
+# Conditional Batch Catalogs and Sidecar Read Coherency
+
+- Status: Implemented
+- Date: 2026-12-11
+- [中文版](./catalog-batch-etag-sidecars.zh-CN.md)
+
+## Background
+
+The 0.29.9 production access-log sample attributes 52.9% of HTTP service time to `POST /sessions/catalog` and `GET /workspaces/:workspace/sessions`. Batch refreshes always rebuild every selected page even when none changed, and live-list fingerprints are produced by serializing whole summary objects. These costs make idle Web Shell refreshes needlessly expensive.
+
+The current `main` baseline already contains important parts of the solution: bounded fast ETag records for single-workspace lists, a cached persisted-presence probe, row-level PR/artifact/goal/prompt-ledger read caching, and exact `onSidecarDirty` invalidation. This design extends those mechanisms rather than introducing parallel caches. The newer cached presence probe means the old `size: 1` full-list probe is not reintroduced.
+
+## Goals
+
+1. Let each `POST /sessions/catalog` selector optionally carry the validator from its previous response. Unchanged members return a small `notModified` result instead of rebuilding and serializing their page.
+2. Share the single-workspace and batch fast-record implementation without allowing different pagination or group representations to reuse one another.
+3. Hash only the public live-summary fields that can affect list membership, ordering, or response content; unknown runtime-only fields cannot invalidate an otherwise unchanged response.
+4. Use row-sidecar snapshots only while the owning watcher is healthy. Exact dirty events evict one session; degraded watchers bypass retained reads.
+5. Let Recent Sessions reuse a cached page when its member is `notModified`, while older daemons and non-conditional callers keep their existing behavior.
+
+## Non-goals
+
+- Recency storage or `enrichRecencyTimes` changes (slice S1).
+- Standalone-session service changes (slice S3).
+- Rust/native scanner changes (slices S6–S8).
+- A whole-batch HTTP 304. The envelope remains HTTP 200 because members can change or fail independently.
+- Changing live fields that are intentionally present in list responses. Volatile fields such as `updatedAt`, active state, or pending interactions still invalidate when they change the response.
+
+## Current-state analysis
+
+`session-list-etag.ts` already records the exact live observation and persisted content/sidecar versions used to build a single-workspace response. Its fast path compares live state, organization stamps, persisted versions, and worktree markers before touching page construction. Batch listing already exposes the two observers required to capture the same live and persisted observations in one read.
+
+`session-list.ts` already caches page-row PR, artifact, goal, prompt-ledger, and worktree loads. `PersistedSessionListCache` removes the exact session entry when `.pr.json`, `.artifacts.json`, `.goal.json`, `.jsonl`, or `.ledger.jsonl` becomes dirty. The remaining coherency issue is that the retained read path can still be used with an unhealthy watcher.
+
+The OpenAPI file previously omitted this capability-gated route. Adding it to that supported integration document also requires adding the matching integration-guide row and contract-test operation mapping; merely adding an unlisted JSON path would fail the repository's documentation contract.
+
+## Design
+
+### 1. Per-member conditional catalog reads
+
+Each selector accepts optional `etag` (maximum 256 characters). A successful full member may return `etag`. A conditionally unchanged member returns:
+
+```json
+{
+  "workspace": "workspace-a",
+  "workspaceId": "workspace-a",
+  "cwd": "/canonical/workspace-a",
+  "ok": true,
+  "status": 304,
+  "notModified": true,
+  "etag": "W/\"sl-…\""
+}
+```
+
+This is a member representation, not an HTTP 304. The batch keeps response ordering, trust checks, runtime-generation checks, member error isolation, concurrency limits, abort handling, and the 512 KiB full-member limit.
+
+For a resolved workspace, the route first tries the existing fast record using `usePersisted: true` and `paginateMerged: true`. On a hit it returns immediately without page or group reads. On a miss it captures pre-read state, registers the existing live/catalog observers, builds the identical full member (including groups and canonical `workspaceCwd`), hashes that member without its `etag` property, and records the exact observation. If the resulting validator matches the request validator, the member is replaced by `notModified`.
+
+Callers that omit `etag` execute the same read as before, with only validator generation added. Invalid, stale, or unknown validators fall back to a full member. A member error never gains a success validator.
+
+### 2. Representation isolation and live fingerprinting
+
+Fast-record keys include `paginateMerged` and `includeGroups` in addition to the existing workspace, cursor, filter, archive, and persisted/live dimensions. `includeGroups: true` validates the organization-store stamp even when `view` is not `organized`, because groups-only changes alter the member body.
+
+The live fingerprint uses a sorted, explicit projection of `BridgeSessionSummary` public fields. This removes unlisted runtime bookkeeping from the hash while preserving every field that can currently affect response bytes, membership, activity order, or cursor order. Fingerprinting the same summaries used by the response builder remains mandatory; no approximate live-state TTL is introduced.
+
+### 3. Sidecar snapshot coherency
+
+The existing exact dirty-event deletion remains the primary invalidation mechanism. With a healthy watcher, retained row-sidecar reads may use their existing bounded TTL. With no healthy watcher, that retained read is bypassed rather than reused, including within the same millisecond. Warm metadata may still be refreshed once per resolved list snapshot. This fails closed toward disk reads and does not change transcript or artifact contents.
+
+### 4. Web Shell replay cache
+
+Recent Sessions retains successful member pages and validators across refreshes, keyed by daemon client, workspace identity, cursor, filters, page size, sort, and group inclusion. The next request includes a validator only after a server supplied one. The cache is bounded to the 200 most recently written member pages.
+
+A `notModified` member replays its cached page through the existing pagination, deduplication, and sorting code. If no matching cached page exists, the client discards that validator and retries the member unconditionally; it never treats `notModified` as an empty page. Scope changes clear retained pages. Ordinary polling and live-state wakeups preserve them. Errors and legacy unsupported-route fallbacks retain their current behavior.
+
+The SDK exposes the optional request validator and the new member union. Welcome Suggestions sends no validator and explicitly ignores a `notModified` member rather than treating it as a page.
+
+### 5. API documentation
+
+The batch protocol documents request/response validators and mixed member outcomes. The OpenAPI document, REST integration guide, and contract-test operation map describe the same route and schemas. The envelope is `Cache-Control: no-store`; member `status: 304` is only a compact reuse instruction and is not an HTTP cache response.
+
+## Alternatives considered
+
+- **Whole-batch ETag:** rejected because one changed or failed member would force every workspace to rebuild.
+- **A separate batch-only version counter:** rejected because it would duplicate the existing live/persisted/organization/worktree validation rules and risk false 304s.
+- **Dropping all volatile live fields from fingerprints:** rejected because many are returned to clients. The safe optimization is excluding non-public fields, not serving stale visible state.
+- **Time-only sidecar caching:** rejected for degraded watchers; bypassing retained reads is simpler and safer.
+- **A new global Web Shell catalog store:** rejected. Recent Sessions already owns its pagination and reload lifecycle, so a small member-page cache there has fewer consumers and clearer reset rules.
+
+## Acceptance criteria
+
+1. Existing requests without member validators preserve all prior page fields and error behavior; a successful full member may additionally return `etag`.
+2. An unchanged conditional member returns `notModified` without invoking page/group construction; changed members return full content with a new validator.
+3. Mixed batches preserve unchanged, changed, empty, and failed members independently.
+4. Live public-field changes invalidate; non-public field churn does not. `paginateMerged` and `includeGroups` records cannot cross-hit, and groups-only changes invalidate.
+5. Warm sidecar reads avoid repeated disk reads; exact dirty events evict one session; unhealthy watchers bypass retained reads.
+6. Recent Sessions sends learned validators, replays cached pages, retries missing-cache conditionals, and resets on scope changes.
+7. Real loopback A/B runs compare identical 20-workspace corpora at the base and final heads, reporting full and conditional latency/bytes plus single-workspace 304 latency.
+8. Build, typecheck, focused Vitest suites, SDK/OpenAPI contracts, formatting, lint, and the file-size ratchet are run. Any inherited baseline failure is reported separately from regressions.
+
+## Implementation checklist
+
+- [x] Batch member ETag protocol and server fast path
+- [x] Live fingerprint projection and representation-isolated fast keys
+- [x] Watcher-degraded sidecar bypass and focused tests
+- [x] SDK and Recent Sessions conditional replay
+- [x] Protocol, OpenAPI, and integration-guide contracts
+- [x] Real A/B benchmark and bilingual final verification results
+
+## Validation results (2026-12-11)
+
+The final loopback A/B used 20 workspaces with 50 persisted sessions each, real PR/artifact/goal/prompt-ledger sidecars, three daemon rounds with alternating arm order, and isolated runtime directories. The base was a clean build of `d891a1c91653f89ce7da67c9e3048bbf37442958`; the final bundle used the same production diff as this change. A structural gate required zero member ETags from base and 20 from final before timing. Each arm produced 9 full-batch, 15 warm-refresh, and 15 single-workspace samples.
+
+| Measurement (median; P95) |                 Base |                Final |             Change |
+| ------------------------- | -------------------: | -------------------: | -----------------: |
+| Full 20-workspace batch   | 175.03 ms; 305.37 ms | 230.47 ms; 305.91 ms |       31.7% slower |
+| Warm refresh batch        | 181.49 ms; 278.67 ms |  52.57 ms; 137.85 ms |       71.0% faster |
+| Single-workspace 304      |    5.45 ms; 28.47 ms |     5.22 ms; 7.52 ms | 4.2% faster median |
+
+Warm-refresh bytes fell from 628,616 to 4,776 (99.2% less), with 300/300 unchanged members reused. At a hypothetical 10-second idle cadence, this corresponds to 226.30 MB to 1.72 MB and 65.34 s to 18.92 s of median service time per hour. These are loopback measurements, not remote-network guarantees; absolute timings vary with corpus and machine load. Full responses grew by 860 bytes (20 member validators) and paid the recording cost shown above. A real PR-sidecar mutation returned one full changed member while the other 19 remained `notModified`.
+
+Build and full-repository typecheck passed. Focused suites passed 200 CLI/OpenAPI tests, 651 SDK tests, and 50 Web Shell tests. ESLint and Prettier passed for every changed file. The file-size ratchet reported only the pre-existing `acpAgent.ts` one-line overflow (two repository assertions fail on that same baseline issue); no changed file added a ratchet violation.

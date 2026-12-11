@@ -115,6 +115,7 @@ import type {
   DaemonSessionCatalogWorkspace,
   DaemonSessionCatalogRequest,
   DaemonSessionCatalogPage,
+  DaemonSessionCatalogNotModified,
   DaemonSessionCatalogError,
   DaemonSessionCatalogResult,
   DaemonSessionLiveState,
@@ -726,6 +727,7 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
     expectTypeOf<DaemonSessionCatalogWorkspace>().toEqualTypeOf<{
       workspace: string;
       cursor?: string;
+      etag?: string;
     }>();
     expectTypeOf<DaemonSessionCatalogRequest>().toEqualTypeOf<{
       workspaces: 'all' | DaemonSessionCatalogWorkspace[];
@@ -744,6 +746,16 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       workspaceId: string;
       cwd: string;
       groups?: Public.DaemonSessionGroupCatalog;
+      etag?: string;
+    }>();
+    expectTypeOf<DaemonSessionCatalogNotModified>().toEqualTypeOf<{
+      workspace: string;
+      workspaceId: string;
+      cwd: string;
+      ok: true;
+      status: 304;
+      notModified: true;
+      etag: string;
     }>();
     expectTypeOf<DaemonSessionCatalogError>().toEqualTypeOf<{
       workspace: string;
@@ -752,7 +764,11 @@ describe('public SDK entry — typed daemon event surface (#4217)', () => {
       error: { code: string; message: string; status: number };
     }>();
     expectTypeOf<DaemonSessionCatalogResult>().toEqualTypeOf<{
-      workspaces: Array<DaemonSessionCatalogPage | DaemonSessionCatalogError>;
+      workspaces: Array<
+        | DaemonSessionCatalogPage
+        | DaemonSessionCatalogNotModified
+        | DaemonSessionCatalogError
+      >;
     }>();
     expectTypeOf<DaemonClient['listSessionsCatalog']>().toEqualTypeOf<
       (

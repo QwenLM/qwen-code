@@ -3,6 +3,7 @@ import { ChevronDownIcon, ChevronRightIcon, SquarePenIcon } from 'lucide-react';
 import type {
   DaemonClient,
   DaemonSessionCatalogError,
+  DaemonSessionCatalogNotModified,
   DaemonSessionCatalogPage,
   DaemonSessionListPage,
   DaemonSessionListPageOptions,
@@ -135,11 +136,38 @@ interface BatchWorkspaceState {
   failed: boolean;
 }
 
+interface BatchCatalogCacheEntry {
+  etag: string;
+  page: DaemonSessionCatalogPage;
+}
+
+type BatchCatalogPageCache = Map<string, BatchCatalogCacheEntry>;
+type BatchCatalogMember =
+  | DaemonSessionCatalogPage
+  | DaemonSessionCatalogNotModified
+  | DaemonSessionCatalogError;
+
+const MAX_BATCH_PAGE_CACHE_ENTRIES = 200;
+
+function cacheBatchCatalogPage(
+  cache: BatchCatalogPageCache,
+  key: string,
+  entry: BatchCatalogCacheEntry,
+): void {
+  cache.delete(key);
+  cache.set(key, entry);
+  if (cache.size > MAX_BATCH_PAGE_CACHE_ENTRIES) {
+    const oldest = cache.keys().next().value;
+    if (oldest !== undefined) cache.delete(oldest);
+  }
+}
+
 async function readBatchedWorkspacePages(
   client: DaemonClient,
   cwds: readonly string[],
   workspaceOptions: Omit<DaemonSessionListPageOptions, 'cursor' | 'liveOnly'>,
   sortBy: 'updatedAt' | 'lastUserPromptAt' | 'recencyAt' | undefined,
+  pageCache: BatchCatalogPageCache,
   onBatchUnsupported: () => void,
   readSingleWorkspace: (cwd: string) => Promise<RecentSessionEntry[]>,
   isDisposed: () => boolean,
@@ -171,6 +199,9 @@ async function readBatchedWorkspacePages(
     );
   };
   let batchUnsupported = false;
+  const conditionalRetries = new Set<string>();
+  const cacheKeyFor = (state: BatchWorkspaceState): string =>
+    JSON.stringify([state.cwd, state.cursor ?? '', workspaceOptions]);
 
   while (!batchUnsupported && !isDisposed()) {
     const active = states.filter((state) => !state.done && !state.failed);
@@ -188,16 +219,18 @@ async function readBatchedWorkspacePages(
     await Promise.all(
       chunks.map(async (chunk) => {
         if (isDisposed()) return;
-        let members: Array<
-          DaemonSessionCatalogPage | DaemonSessionCatalogError
-        >;
+        let members: BatchCatalogMember[];
         try {
           const result = await client.listSessionsCatalog(
             {
-              workspaces: chunk.map((state) => ({
-                workspace: state.cwd,
-                ...(state.cursor ? { cursor: state.cursor } : {}),
-              })),
+              workspaces: chunk.map((state) => {
+                const cached = pageCache.get(cacheKeyFor(state));
+                return {
+                  workspace: state.cwd,
+                  ...(state.cursor ? { cursor: state.cursor } : {}),
+                  ...(cached ? { etag: cached.etag } : {}),
+                };
+              }),
               options: workspaceOptions,
             },
             { signal },
@@ -225,14 +258,8 @@ async function readBatchedWorkspacePages(
           return;
         }
 
-        const bySelector = new Map<
-          string,
-          DaemonSessionCatalogPage | DaemonSessionCatalogError
-        >();
-        const byCwd = new Map<
-          string,
-          DaemonSessionCatalogPage | DaemonSessionCatalogError
-        >();
+        const bySelector = new Map<string, BatchCatalogMember>();
+        const byCwd = new Map<string, BatchCatalogMember>();
         for (const member of members) {
           if (!member || typeof member !== 'object') continue;
           if (typeof member.workspace === 'string') {
@@ -245,11 +272,28 @@ async function readBatchedWorkspacePages(
 
         const tooLargeStates: BatchWorkspaceState[] = [];
         for (const state of chunk) {
-          const member = bySelector.get(state.cwd) ?? byCwd.get(state.cwd);
+          const cacheKey = cacheKeyFor(state);
+          let member = bySelector.get(state.cwd) ?? byCwd.get(state.cwd);
           if (!member) {
+            pageCache.delete(cacheKey);
             state.failed = true;
             state.done = true;
             continue;
+          }
+          if ('notModified' in member) {
+            const cached = pageCache.get(cacheKey);
+            if (cached?.etag === member.etag) {
+              member = cached.page;
+            } else {
+              pageCache.delete(cacheKey);
+              if (conditionalRetries.has(cacheKey)) {
+                state.failed = true;
+                state.done = true;
+              } else {
+                conditionalRetries.add(cacheKey);
+              }
+              continue;
+            }
           }
           if ('error' in member) {
             if (isBatchMemberTooLargeError(member.error)) {
@@ -261,9 +305,19 @@ async function readBatchedWorkspacePages(
             continue;
           }
           if (!Array.isArray(member.sessions)) {
+            pageCache.delete(cacheKey);
             state.failed = true;
             state.done = true;
             continue;
+          }
+          conditionalRetries.delete(cacheKey);
+          if (typeof member.etag === 'string') {
+            cacheBatchCatalogPage(pageCache, cacheKey, {
+              etag: member.etag,
+              page: member,
+            });
+          } else {
+            pageCache.delete(cacheKey);
           }
           state.entries.push(
             ...member.sessions.map((session) => ({
@@ -359,6 +413,7 @@ export function RecentSessions({
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const batchUnsupportedClientRef = useRef<DaemonClient | undefined>(undefined);
+  const batchPageCacheRef = useRef<BatchCatalogPageCache>(new Map());
   const reloadRequestRef = useRef<(() => void) | undefined>(undefined);
   const lastLiveStateTokenRef = useRef(liveStateChangeToken);
   if (!batchCatalogEnabled && batchUnsupportedClientRef.current === client) {
@@ -369,6 +424,7 @@ export function RecentSessions({
   );
 
   useEffect(() => {
+    batchPageCacheRef.current.clear();
     setEntries([]);
     setLoading(true);
     setVisibleCount(SIDEBAR_SESSION_PREVIEW_LIMIT);
@@ -509,6 +565,7 @@ export function RecentSessions({
               cwds,
               workspaceOptions,
               sortBy,
+              batchPageCacheRef.current,
               () => {
                 batchUnsupportedClientRef.current = client;
               },

@@ -278,6 +278,7 @@ export {
   type DaemonSessionCatalogWorkspace,
   type DaemonSessionCatalogRequest,
   type DaemonSessionCatalogPage,
+  type DaemonSessionCatalogNotModified,
   type DaemonSessionCatalogError,
   type DaemonSessionCatalogResult,
   type DaemonSessionListView,
