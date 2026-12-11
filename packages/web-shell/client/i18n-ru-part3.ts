@@ -695,6 +695,9 @@ export const RU_PART3: Record<
   'turnOutputs.closeFileTree': 'Закрыть дерево файлов',
   'turnOutputs.artifactMissing': 'Файл не найден в рабочей области',
   'turnOutputs.artifactChanged': 'Изменён после записи',
+  'turnOutputs.artifactReference': 'Ссылка',
+  'turnOutputs.artifactOversized': 'Слишком большой',
+  'turnOutputs.artifactContentUnavailable': 'Недоступно',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path
       ? `Файл не найден в рабочей области · ${v.path}`

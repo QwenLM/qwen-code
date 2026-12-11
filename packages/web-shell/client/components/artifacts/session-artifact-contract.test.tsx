@@ -312,7 +312,7 @@ describe('TurnOutputs pure-data host hooks & non-byte degradation', () => {
       </I18nProvider>,
     );
 
-    expect(screen.getByText(/oversized/)).toBeTruthy();
+    expect(screen.getByText(/oversized/i)).toBeTruthy();
     const openButtons = screen.getAllByRole('button', {
       name: /preview|open/i,
     });
@@ -357,9 +357,61 @@ describe('TurnOutputs pure-data host hooks & non-byte degradation', () => {
     );
 
     expect(screen.getByText(/Reference/)).toBeTruthy();
+    // No opener and no blockedReason: omit the dead Open button and actions container.
+    expect(screen.queryByRole('button', { name: /preview|open/i })).toBeNull();
     const img = container.querySelector('img');
     expect(img).toBeTruthy();
     expect(img?.getAttribute('src')).toBe(ARTIFACT_ICON_URLS.pdf);
+  });
+
+  it('localizes reference and contentStatus metadata labels in zh-CN and omits empty action containers', async () => {
+    const oversizedRef = makeArtifact({
+      id: 'ref-zh-1',
+      title: '超限参考文档',
+      storage: 'managed',
+      workspacePath: undefined,
+      role: 'reference',
+      canReadContent: false,
+      contentStatus: 'oversized',
+    });
+    const unavailableRef = makeArtifact({
+      id: 'ref-zh-2',
+      title: '不可用实体',
+      storage: 'managed',
+      workspacePath: undefined,
+      role: 'reference',
+      canReadContent: false,
+      contentStatus: 'unavailable',
+    });
+
+    const { container } = render(
+      <I18nProvider language="zh-CN">
+        <WebShellCustomizationProvider
+          value={{
+            artifact: {
+              resolveMeta: () => ({ clickable: false }),
+            },
+          }}
+        >
+          <TurnOutputs
+            turnId="ui-u1"
+            changes={[]}
+            artifacts={[oversizedRef, unavailableRef]}
+            scheduledTasks={[]}
+            onOpenRequest={vi.fn()}
+            onReviewChanges={vi.fn()}
+            onOpenScheduledTask={vi.fn()}
+          />
+        </WebShellCustomizationProvider>
+      </I18nProvider>,
+    );
+
+    expect(await screen.findByText(/参考 · 文件过大/)).toBeTruthy();
+    expect(screen.getByText(/参考 · 内容不可用/)).toBeTruthy();
+    expect(screen.queryByRole('button', { name: /打开|预览/ })).toBeNull();
+    expect(
+      container.querySelector('[class*="artifactSummaryNoActions"]'),
+    ).toBeTruthy();
   });
 });
 

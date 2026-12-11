@@ -2649,6 +2649,9 @@ Write the explanation as a self-contained single-file HTML (inline CSS, no exter
   'turnOutputs.closeFileTree': 'Close file tree',
   'turnOutputs.artifactMissing': 'File not found in the workspace',
   'turnOutputs.artifactChanged': 'Modified since recorded',
+  'turnOutputs.artifactReference': 'Reference',
+  'turnOutputs.artifactOversized': 'Oversized',
+  'turnOutputs.artifactContentUnavailable': 'Unavailable',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path
       ? `File not found in the workspace · ${v.path}`

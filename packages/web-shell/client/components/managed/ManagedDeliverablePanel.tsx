@@ -391,13 +391,19 @@ function DeliverableDetail({
         <Badge variant="secondary">{artifact.storage}</Badge>
         <Badge variant="outline">{getArtifactTypeLabel(artifact)}</Badge>
         {artifact.role === 'reference' && (
-          <Badge variant="outline">reference</Badge>
+          <Badge variant="outline">{t('turnOutputs.artifactReference')}</Badge>
         )}
         {artifact.revision !== undefined && (
           <Badge variant="outline">v{artifact.revision}</Badge>
         )}
         {artifact.contentStatus && artifact.contentStatus !== 'available' && (
-          <Badge variant="outline">{artifact.contentStatus}</Badge>
+          <Badge variant="outline">
+            {artifact.contentStatus === 'oversized'
+              ? t('turnOutputs.artifactOversized')
+              : artifact.contentStatus === 'unavailable'
+                ? t('turnOutputs.artifactContentUnavailable')
+                : artifact.contentStatus}
+          </Badge>
         )}
       </div>
 

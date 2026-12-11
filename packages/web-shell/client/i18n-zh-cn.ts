@@ -2568,6 +2568,9 @@ export const ZH: Messages = {
   'turnOutputs.closeFileTree': '关闭文件树',
   'turnOutputs.artifactMissing': '工作区中未找到该文件',
   'turnOutputs.artifactChanged': '登记后已被修改',
+  'turnOutputs.artifactReference': '参考',
+  'turnOutputs.artifactOversized': '文件过大',
+  'turnOutputs.artifactContentUnavailable': '内容不可用',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path ? `工作区中未找到该文件 · ${v.path}` : '工作区中未找到该文件',
   'sidebar.label': '工作区侧边栏',

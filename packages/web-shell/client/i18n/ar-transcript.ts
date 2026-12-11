@@ -430,6 +430,9 @@ export const AR_TRANSCRIPT_MESSAGES: Record<string, ArMessageValue> = {
   'turnOutputs.showMoreArtifacts': (v) => `عرض ${v?.count ?? 0} مخرجات إضافية`,
   'turnOutputs.artifactMissing': 'الملف غير موجود في مساحة العمل',
   'turnOutputs.artifactChanged': 'تم تعديله بعد التسجيل',
+  'turnOutputs.artifactReference': 'مرجع',
+  'turnOutputs.artifactOversized': 'حجم كبير جداً',
+  'turnOutputs.artifactContentUnavailable': 'غير متاح',
   'turnOutputs.artifactUnavailable': (v) =>
     v?.path
       ? `الملف غير موجود في مساحة العمل · ${v.path}`

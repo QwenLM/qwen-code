@@ -638,7 +638,8 @@ const ArtifactCard = memo(function ArtifactCard({
     </button>
   ) : null;
   const defaultOpenAction =
-    hostClickable === false ? null : (
+    hostClickable === false ||
+    (!externalUrl && !canOpenInternal && !blockedReason) ? null : (
       <span
         className={styles.openButtonWrapper}
         title={blockedReason ?? displayName}
@@ -708,12 +709,13 @@ const ArtifactCard = memo(function ArtifactCard({
     actionsContent =
       customActions === undefined ? defaultActions : customActions;
   } else {
-    actionsContent = (
-      <>
-        {defaultDownloadAction}
-        {defaultOpenAction}
-      </>
-    );
+    actionsContent =
+      defaultDownloadAction || defaultOpenAction ? (
+        <>
+          {defaultDownloadAction}
+          {defaultOpenAction}
+        </>
+      ) : null;
   }
   const showActions =
     actionsContent !== null &&
@@ -749,12 +751,14 @@ const ArtifactCard = memo(function ArtifactCard({
                   : getArtifactTypeLabel(artifact)),
               !resolvedMeta?.badge &&
                 artifact.role === 'reference' &&
-                'Reference',
+                t('turnOutputs.artifactReference'),
               resolvedMeta?.subtitle,
               size,
               artifact.status === 'changed' && t('turnOutputs.artifactChanged'),
-              artifact.contentStatus === 'oversized' && 'oversized',
-              artifact.contentStatus === 'unavailable' && 'unavailable',
+              artifact.contentStatus === 'oversized' &&
+                t('turnOutputs.artifactOversized'),
+              artifact.contentStatus === 'unavailable' &&
+                t('turnOutputs.artifactContentUnavailable'),
             ]
               .filter(Boolean)
               .join(' · ')}
