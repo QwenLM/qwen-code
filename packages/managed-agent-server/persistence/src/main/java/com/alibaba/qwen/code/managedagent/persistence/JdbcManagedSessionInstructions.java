@@ -40,19 +40,24 @@ public class JdbcManagedSessionInstructions implements ManagedSessionInstruction
     @Override
     public Pinned pin(String tenantId, String sessionId, String resourceWorkspaceId) {
         Pinned existing = pinned(tenantId, sessionId);
-        if (existing != null) {
+        if (existing != null && existing.user() != null) {
             return existing;
         }
-        String[] texts = resolve(tenantId, sessionId);
+        String[] texts = existing == null ? resolve(tenantId, sessionId) : null;
         return transaction.execute(status -> {
-            jdbc.queryForList("SELECT session_id FROM ma_session WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
-                    tenantId, sessionId);
+            String executionActor = jdbc.queryForObject("SELECT execution_actor_key FROM ma_session"
+                            + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
+                    (row, index) -> ManagedSchemaRows.identity(row, "execution_actor_key"), tenantId, sessionId);
             Pinned raced = pinned(tenantId, sessionId);
-            if (raced != null) {
+            if (raced != null && (raced.user() != null || executionActor == null)) {
                 return raced;
             }
-            return new Pinned(publish(tenantId, resourceWorkspaceId, sessionId, InstructionTexts.WORKSPACE_KIND,
-                    texts[0]), publish(tenantId, resourceWorkspaceId, sessionId, InstructionTexts.USER_KIND, texts[1]));
+            // Handover retains the Workspace pin. Resolve the new actor's user layer under the same row lock.
+            String userText = executionActor == null ? texts[1] : instructions.userTextForSession(tenantId, executionActor);
+            ToolResultResourceRef workspace = raced != null ? raced.workspace()
+                    : publish(tenantId, resourceWorkspaceId, sessionId, InstructionTexts.WORKSPACE_KIND, texts[0]);
+            return new Pinned(workspace, publish(tenantId, resourceWorkspaceId, sessionId,
+                    InstructionTexts.USER_KIND, userText));
         });
     }
 

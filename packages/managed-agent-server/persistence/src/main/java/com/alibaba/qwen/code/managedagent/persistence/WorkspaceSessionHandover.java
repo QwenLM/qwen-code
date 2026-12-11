@@ -89,12 +89,11 @@ final class WorkspaceSessionHandover {
             throw new ManagedAgentException(409, "session_context_busy",
                     "The Session worktree must be ready before handover.");
         }
-        // Either instruction resource freezes both layers for subsequent Harness creates.
         if (!owner.equals(recipientActorId) && !jdbc.queryForList("SELECT 1 FROM ma_resource"
-                + " WHERE tenant_id = ? AND session_id = ? AND kind IN (?, ?) LIMIT 1 FOR UPDATE",
-                tenantId, sessionId, InstructionTexts.WORKSPACE_KIND, InstructionTexts.USER_KIND).isEmpty()) {
+                + " WHERE tenant_id = ? AND session_id = ? AND kind = ? LIMIT 1 FOR UPDATE",
+                tenantId, sessionId, InstructionTexts.USER_KIND).isEmpty()) {
             throw new ManagedAgentException(409, "handover_unsupported",
-                    "Sessions with pinned instructions do not support ownership handover.");
+                    "Sessions with pinned user instructions do not support ownership handover.");
         }
 
         long now = storeRows.lifecycleDatabaseTime();
@@ -135,6 +134,11 @@ final class WorkspaceSessionHandover {
                 || !jdbc.queryForList("SELECT 1 FROM ma_schedule WHERE tenant_id = ? AND session_id = ? LIMIT 1 FOR UPDATE",
                         tenantId, sessionId).isEmpty()) {
             throw handoverUnsupported();
+        }
+        if (!jdbc.queryForList("SELECT 1 FROM ma_request_receipt WHERE tenant_id = ? AND session_id = ?"
+                + " AND namespace = 'AUTOMATION' AND state = 'PENDING' LIMIT 1 FOR UPDATE",
+                tenantId, sessionId).isEmpty()) {
+            throw new ManagedAgentException(409, "session_context_busy", "An automation change is still pending.");
         }
     }
 

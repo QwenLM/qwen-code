@@ -466,17 +466,17 @@ this V1 schema baseline change. See the
 
 The recorded owner can transfer an active, idle, shared local Workspace root
 Session with `POST /v1/agents/sessions/{sessionId}/handover`. Send an
-`Idempotency-Key` and a JSON `recipientActorId` for a Workspace operator in the
+`Idempotency-Key` and a JSON `recipient_actor_id` for a Workspace operator in the
 same tenant. The same authenticated actor can replay the original `204` while
 the Session remains visible. Bound Sessions use the recorded creator when the
 owner is absent. Sessions with both identities missing return `403 owner_unattributable`.
 The private command receipt records the transfer audit event. The Session ID
 and history are preserved. New Turns
-use the recipient's live Workspace grant for execution. Wait for the Hosted
+use the recipient's live Workspace grant for execution. Automation management follows the current Session owner. Wait for the Hosted
 Harness and its runtime attachment to release and settle pending work before
 requesting handover. The first release supports the `qwen-code` agent with the
 local files tool profile and excludes child lineages,
-owner-only Sessions, and Sessions with bound schedules, personal memory, or pinned instructions.
+owner-only Sessions, and Sessions with bound schedules, personal memory, MCP servers, or pinned user instructions.
 
 
 Close, archive and delete are durable `ma_operation` execution units. Each answers

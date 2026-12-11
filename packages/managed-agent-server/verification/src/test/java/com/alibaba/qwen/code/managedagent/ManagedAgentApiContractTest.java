@@ -2241,7 +2241,7 @@ class ManagedAgentApiContractTest {
         assertThat(exchange(drift, "handoverSession", 204,
                 post("/v1/agents/sessions/{id}/handover", session).header(TENANT, tenant)
                         .principal(actor(tenant)).header(IDEMPOTENCY_KEY, "handover"),
-                "{\"recipientActorId\":\"recipient\"}")).isEmpty();
+                "{\"recipient_actor_id\":\"recipient\"}")).isEmpty();
     }
 
     private void exchangeActions(Map<String, String> drift, String tenant) throws Exception {

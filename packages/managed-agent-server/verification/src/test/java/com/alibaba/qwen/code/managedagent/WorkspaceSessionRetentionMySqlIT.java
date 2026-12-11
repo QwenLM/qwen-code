@@ -158,7 +158,7 @@ class WorkspaceSessionRetentionMySqlIT {
                     transfer.run();
                     jdbc.update("UPDATE ma_workspace_access SET role = 'READER'"
                                     + " WHERE tenant_id = ? AND workspace_id = 'workspace' AND actor_id = ?",
-                            tenant, OWNER);
+                            tenant, "recipient");
                 } else {
                     submit.run();
                 }
@@ -177,9 +177,9 @@ class WorkspaceSessionRetentionMySqlIT {
                 assertThrows(TimeoutException.class, () -> pending.get(100, TimeUnit.MILLISECONDS));
                 return pending;
             });
-            assertThat(contender.get(5, TimeUnit.SECONDS)).isEqualTo(handoverFirst ? "admitted" : "turn_active");
+            assertThat(contender.get(5, TimeUnit.SECONDS)).isEqualTo(handoverFirst ? "workspace_unavailable" : "turn_active");
         }
-        assertThat(count("ma_turn", "tenant_id = 'handover-race'")).isEqualTo(1);
+        assertThat(count("ma_turn", "tenant_id = 'handover-race'")).isEqualTo(handoverFirst ? 0 : 1);
         assertThat(jdbc.queryForObject("SELECT owner_actor_key FROM ma_session WHERE tenant_id = ? AND session_id = ?",
                 String.class, tenant, session)).isEqualTo(handoverFirst ? "recipient" : OWNER);
         assertThat(count("ma_request_receipt", "operation = 'HANDOVER_SESSION'")).isEqualTo(handoverFirst ? 1 : 0);

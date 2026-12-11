@@ -85,7 +85,8 @@ public final class ApiModels {
             @JsonProperty("turn_id") String turnId) {
     }
 
-    public record HandoverSessionRequest(@NotBlank @Size(max = 36) String recipientActorId) {
+    public record HandoverSessionRequest(
+            @JsonProperty("recipient_actor_id") @NotBlank @Size(max = 36) String recipientActorId) {
     }
 
     public record UpdateSessionRequest(

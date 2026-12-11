@@ -89,6 +89,23 @@ class JdbcManagedSessionInstructionsTest {
     }
 
     @Test
+    void handedOverWorkspaceOnlyPinKeepsItsWorkspaceAndLoadsTheRecipientUserLayer() {
+        store.setWorkspace("tenant", "alice", "ws", null, "shared rules");
+        store.setUser("tenant", "bob", null, "recipient rules");
+        session("root", "ws", "alice", null);
+        var original = sessions.pin("tenant", "root", "ws");
+        assertThat(original.user()).isNull();
+
+        jdbc.update("UPDATE ma_session SET owner_actor_key = 'bob', execution_actor_key = 'bob'"
+                + " WHERE tenant_id = 'tenant' AND session_id = 'root'");
+        var transferred = sessions.pin("tenant", "root", "ws");
+        assertThat(transferred.workspace()).isEqualTo(original.workspace());
+        assertThat(text("root", transferred.user())).isEqualTo("recipient rules");
+        store.setUser("tenant", "bob", 1L, "changed later");
+        assertThat(sessions.pin("tenant", "root", "ws")).isEqualTo(transferred);
+    }
+
+    @Test
     void sessionsWithoutOwnTextGetTheDefaultAndEmptyLayersPublishNothing() {
         store.setDefaultUser("tenant", null, "house");
         store.setUser("tenant", "bob", null, "");

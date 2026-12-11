@@ -129,7 +129,7 @@ public class ManagedAutomationService {
         if (replay.isPresent()) {
             return replay.get();
         }
-        SessionRecord session = requireCreatorSession(tenantId, actorId,
+        SessionRecord session = requireSessionOwner(tenantId, actorId,
                 request.sessionId());
         requireEnabled();
         // The definition id is derived from the key: a retry of THIS
@@ -198,7 +198,7 @@ public class ManagedAutomationService {
             return replay.get();
         }
         ScheduleRow row = requireReadable(tenantId, actorId, automationId);
-        SessionRecord session = requireCreatorSession(tenantId, actorId,
+        SessionRecord session = requireSessionOwner(tenantId, actorId,
                 row.sessionId());
         requireLive(row);
         if (request.sessionId() != null
@@ -245,7 +245,7 @@ public class ManagedAutomationService {
         ScheduleRow row = requireReadable(tenantId, actorId, automationId);
         SessionRecord session;
         try {
-            session = requireCreatorSession(tenantId, actorId,
+            session = requireSessionOwner(tenantId, actorId,
                     row.sessionId());
         } catch (ManagedAgentException error) {
             // Design decision 9: the Harness commits the terminal
@@ -308,7 +308,7 @@ public class ManagedAutomationService {
      * Session-scoped retire for the internal writer-binding routes. The
      * binding authorized this exact Session, so a definition of any other
      * Session is invisible (404) before any side effect; the actor is the
-     * bound Session's creator. Unlike the public retire this is ungated
+     * bound Session's owner. Unlike the public retire this is ungated
      * (design decision 2): an operator can retire what the gate stopped. The
      * not-ACTIVE local fallback and the claim/replay discipline are inherited.
      */
@@ -338,7 +338,7 @@ public class ManagedAutomationService {
         }
         SessionRecord session;
         try {
-            session = requireCreatorSession(tenantId, actorId, sessionId);
+            session = requireSessionOwner(tenantId, actorId, sessionId);
         } catch (ManagedAgentException error) {
             if (!"session_not_active".equals(error.getCode())) {
                 throw error;
@@ -394,7 +394,7 @@ public class ManagedAutomationService {
         ManagedAgentService.validateIdempotencyKey(idempotencyKey);
         requireScheduleId(automationId);
         ScheduleRow row = requireReadable(tenantId, actorId, automationId);
-        requireCreatorSession(tenantId, actorId, row.sessionId());
+        requireSessionOwner(tenantId, actorId, row.sessionId());
         requireEnabled();
         requireLive(row);
         String occurrenceKey = "manual:" + idempotencyKey;
@@ -850,7 +850,7 @@ public class ManagedAutomationService {
      * rule later Turns and cwd changes apply. Invisibility first: a caller
      * without read access learns only 404.
      */
-    private SessionRecord requireCreatorSession(String tenantId,
+    private SessionRecord requireSessionOwner(String tenantId,
             String actorId, String sessionId) {
         Optional<SessionRecord> found = sessions.findSession(tenantId,
                 sessionId);
@@ -865,11 +865,11 @@ public class ManagedAutomationService {
         SessionRecord session = found.get();
         ManagedWorkspaceRegistry.requireSessionVisibility(session, actorId, workspaces);
         // The owner family's refusal, as lifecycle and cwd answer a
-        // non-creator (SurfaceRegistry rule class OWNER).
-        if (!workspaces.createdSession(tenantId, actorId, sessionId)) {
+        // non-owner (SurfaceRegistry rule class OWNER).
+        if (!workspaces.isSessionOwner(tenantId, actorId, sessionId)) {
             throw new ManagedAgentException(403,
                     "session_operation_forbidden",
-                    "Only the Session's creator manages its automations.");
+                    "Only the Session owner manages its automations.");
         }
         ManagedWorkspaceRegistry.WorkspaceSummary summary = workspaces
                 .findReadable(tenantId, actorId,

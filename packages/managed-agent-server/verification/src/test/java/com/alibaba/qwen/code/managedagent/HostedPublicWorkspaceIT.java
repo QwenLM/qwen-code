@@ -4022,7 +4022,7 @@ class HostedPublicWorkspaceIT {
                         .containsEntry("activation_phase", "released"));
 
         String route = "/v1/agents/sessions/" + session;
-        var handover = Map.of("recipientActorId", "operator2");
+        var handover = Map.of("recipient_actor_id", "operator2");
         request("POST", route + "/handover", handover, "handover", "actor", 204);
         jdbc.update("UPDATE ma_workspace_access SET role = 'READER'"
                 + " WHERE tenant_id = ? AND workspace_id = 'workspace-0' AND actor_id = 'actor'", tenant);

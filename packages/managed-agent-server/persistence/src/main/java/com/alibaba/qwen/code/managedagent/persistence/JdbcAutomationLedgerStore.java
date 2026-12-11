@@ -144,10 +144,10 @@ public class JdbcAutomationLedgerStore
                     "Schedule projection requires the journal transaction.");
         }
         ToolPublicationRetentionStore.lockSessionRoot(jdbc, tenantId, sessionId);
-        String actorId = jdbc.query("SELECT creator_actor_key FROM ma_session"
+        String actorId = jdbc.query("SELECT COALESCE(owner_actor_key, creator_actor_key) AS actor_id FROM ma_session"
                         + " WHERE tenant_id = ? AND session_id = ?",
                 (result, row) -> {
-                    String actor = result.getString("creator_actor_key");
+                    String actor = result.getString("actor_id");
                     return actor == null ? "" : actor;
                 }, tenantId, sessionId).stream().findFirst().orElse("");
         JsonNode limit = record.required("catchUpLimit");
@@ -671,7 +671,7 @@ public class JdbcAutomationLedgerStore
     }
 
     public void recordCommand(CommandRow command, long now) {
-        insertCommand(command, now, command.resultJson());
+        insertCommand(null, command, now, command.resultJson());
     }
 
     /**
@@ -681,8 +681,18 @@ public class JdbcAutomationLedgerStore
      * different request under the same key conflict instead of repeating the side effect.
      */
     public boolean claimCommand(String sessionId, CommandRow command, long now) {
-        return Boolean.TRUE.equals(
-                commands.execute(status -> insertCommand(command, now, "") == 1));
+        return Boolean.TRUE.equals(commands.execute(status -> {
+            // Serialize an automation claim with handover, which fences pending claims under this row lock.
+            var transfers = jdbc.queryForList("SELECT execution_actor_key FROM ma_session"
+                            + " WHERE tenant_id = ? AND session_id = ? FOR UPDATE",
+                    String.class, command.tenantId(), sessionId);
+            if (!transfers.isEmpty() && transfers.getFirst() != null
+                    && !command.actorId().equals(transfers.getFirst())) {
+                throw new ManagedAgentException(403, "session_operation_forbidden",
+                        "Only the Session owner manages its automations.");
+            }
+            return insertCommand(sessionId, command, now, "") == 1;
+        }));
     }
 
     /**
@@ -730,9 +740,12 @@ public class JdbcAutomationLedgerStore
                 ReceiptScope.TENANT, tenantId, idempotencyKey);
     }
 
-    private int insertCommand(CommandRow command, long now, String result) {
+    private int insertCommand(String sessionId, CommandRow command, long now, String result) {
         return jdbc.update(
-                "INSERT IGNORE INTO ma_request_receipt (receipt_key, namespace, tenant_id, scope_kind, scope_ref, scope_id, idempotency_key, idempotency_digest, actor_id, request_digest, schedule_id, state, result_json, gmt_create, gmt_modified) VALUES (?, 'AUTOMATION', ?, 'TENANT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                "INSERT IGNORE INTO ma_request_receipt (receipt_key, namespace, tenant_id, scope_kind, scope_ref, scope_id,"
+                        + " idempotency_key, idempotency_digest, actor_id, request_digest, schedule_id, session_id, state,"
+                        + " result_json, gmt_create, gmt_modified)"
+                        + " VALUES (?, 'AUTOMATION', ?, 'TENANT', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                 receiptKey(command.tenantId(), command.idempotencyKey()),
                 command.tenantId(),
                 ManagedSchemaKeys.identity(ManagedIdentityRefs.receiptScopeRef(command.tenantId(), command.tenantId())),
@@ -742,6 +755,7 @@ public class JdbcAutomationLedgerStore
                 command.actorId(),
                 command.requestDigest(),
                 command.scheduleId(),
+                sessionId,
                 result.isEmpty() ? "PENDING" : "COMPLETED",
                 result,
                 now,
