@@ -103,6 +103,11 @@ export async function evaluateManagedCompatibility(
     ) {
       continue;
     }
+    // `acpChildExtraArgs` only ever emits the joined `--openai-logging-dir=<v>`
+    // token. The split spelling is still classified so a value that starts with
+    // `-` is rejected as unclassifiable here instead of being consumed as the
+    // flag's value, and so an external caller forwarding the split form is not
+    // silently treated as unknown.
     if (
       arg === '--openai-logging-dir' &&
       i + 1 < runtime.forwardedArgs.length

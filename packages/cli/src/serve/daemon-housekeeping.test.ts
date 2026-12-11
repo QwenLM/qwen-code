@@ -1465,6 +1465,37 @@ describe('daemon-housekeeping', () => {
     expect(fs.existsSync(oldHistory)).toBe(true);
   });
 
+  it('excludes a workspace registered after the pass started from the empty-project sweep', async () => {
+    const wsLateCwd = path.join(tempRoot, 'late-ws');
+    fs.mkdirSync(wsLateCwd, { recursive: true });
+    const lateProjectDir = new Storage(wsLateCwd, fakeQwenDir).getProjectDir();
+    fs.mkdirSync(lateProjectDir, { recursive: true });
+    const old = new Date(Date.now() - 100 * MS_PER_DAY);
+    fs.utimesSync(lateProjectDir, old, old);
+    let reads = 0;
+    const wsAWorkspace = {
+      workspaceCwd: wsA,
+      trusted: true,
+      sessionRuntimeBaseDir: fakeQwenDir,
+    };
+    const wsLate = {
+      workspaceCwd: wsLateCwd,
+      trusted: true,
+      sessionRuntimeBaseDir: fakeQwenDir,
+    };
+
+    await runDaemonHousekeepingPass(
+      {
+        getWorkspaces: () =>
+          ++reads <= 1 ? [wsAWorkspace] : [wsAWorkspace, wsLate],
+        loadSettings: () => makeSettings({}),
+      },
+      new AbortController().signal,
+    );
+
+    expect(fs.existsSync(lateProjectDir)).toBe(true);
+  });
+
   it('sweeps the runtime OpenAI logging directory override instead of the unused default directory', async () => {
     const overrideDir = path.join(tempRoot, 'runtime-openai-override');
     const expired = path.join(

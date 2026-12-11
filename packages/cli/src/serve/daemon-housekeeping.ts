@@ -296,11 +296,20 @@ export async function runDaemonHousekeepingPass(
               lockPath: emptyProjectsMarkerPath + '.lock',
             },
             async () => {
+              // Re-read the registry: a workspace registered after the pass
+              // started must not have its project dir reclaimed as empty.
+              const fresh = collectRuntimeGroups(options.getWorkspaces()).get(
+                group.runtimeBaseDir,
+              );
               const r = await cleanupEmptyProjectDirs({
                 projectsDir,
                 cutoffDate: emptyProjectCutoff,
-                excludeProjectDirs: [...group.projectDirs],
-                excludeProjectRoots: [...group.projectRoots],
+                excludeProjectDirs: [
+                  ...(fresh?.projectDirs ?? group.projectDirs),
+                ],
+                excludeProjectRoots: [
+                  ...(fresh?.projectRoots ?? group.projectRoots),
+                ],
                 signal,
               });
               debugLogger.debug(
