@@ -1096,7 +1096,7 @@ button.livePendingSession:hover {
 
 .showAllSessions {
   align-self: flex-start;
-  margin-inline-start: 26px;
+  margin-inline-start: 30px;
   padding: 1px 0;
   border: 0;
   background: transparent;
@@ -1123,7 +1123,7 @@ button.livePendingSession:hover {
   align-items: center;
   gap: 2px;
   padding-block: 2px;
-  padding-inline: 26px 0;
+  padding-inline: 30px 0;
   border-radius: 8px;
   color: color-mix(in srgb, var(--sidebar-foreground) 78%, transparent);
   cursor: pointer;
@@ -1144,12 +1144,13 @@ button.livePendingSession:hover {
   }
 }
 
-/* Parent rows keep the exact left edge of ordinary top-level sessions because
-   their expand/collapse toggle lives inline after the title. Only depth-1 child
-   rows indent further, with an ::after vertical guide rail aligned to the
-   parent title's leading edge and a shifted status slot. */
+/* Parent rows keep the exact 30px leading text axis shared with workspace
+   folder names (8px padding + 16px folder icon + 6px gap) because their
+   expand/collapse toggle lives inline after the title. Only depth-1 child rows
+   indent further, with an ::after vertical guide rail aligned to the parent
+   title's leading edge and a shifted status slot. */
 .sessionRow.sessionTreeRow[data-session-tree-depth='1'] {
-  padding-inline-start: 42px;
+  padding-inline-start: 44px;
   color: color-mix(in srgb, var(--sidebar-foreground) 68%, transparent);
 }
 
@@ -1165,7 +1166,7 @@ button.livePendingSession:hover {
 .sessionRow.sessionTreeRow[data-session-tree-depth='1']::after {
   content: '';
   position: absolute;
-  inset-inline-start: 27px;
+  inset-inline-start: 31px;
   inset-block: 0;
   width: 1px;
   background: color-mix(in srgb, var(--sidebar-foreground) 16%, transparent);
@@ -1177,8 +1178,8 @@ button.livePendingSession:hover {
 }
 
 .sessionRow.sessionTreeRow[data-session-tree-depth='1'] .sessionStatusSlot {
-  inset-inline-start: 28px;
-  width: 14px;
+  inset-inline-start: 32px;
+  width: 12px;
 }
 
 .sessionTreeToggle {
@@ -1715,8 +1716,8 @@ button.livePendingSession:hover {
 .sessionStatusSlot {
   position: absolute;
   top: 50%;
-  inset-inline-start: 7px;
-  width: 18px;
+  inset-inline-start: 8px;
+  width: 16px;
   height: 18px;
   display: inline-flex;
   align-items: center;
@@ -2184,18 +2185,6 @@ button.livePendingSession:hover {
     user-select: none;
   }
 
-  .sidebar:not([data-narrow])
-    .sessionRow:not(.archivedRow):not(.sessionTreeRow) {
-    padding-left: 16px;
-  }
-
-  .sidebar:not([data-narrow])
-    .sessionRow:not(.archivedRow):not(.sessionTreeRow)
-    .sessionStatusSlot {
-    left: 1px;
-    width: 14px;
-  }
-
   .sessionRow .sessionStatusSlot {
     pointer-events: none;
   }
@@ -2208,25 +2197,6 @@ button.livePendingSession:hover {
     font-size: 12px;
   }
 
-  .sidebar:not([data-narrow])
-    .sessionRow:not(.archivedRow).sessionTreeRow[data-session-tree-depth='1'] {
-    padding-inline-start: 34px;
-  }
-
-  .sidebar:not([data-narrow])
-    .sessionRow:not(
-      .archivedRow
-    ).sessionTreeRow[data-session-tree-depth='1']::after {
-    inset-inline-start: 17px;
-  }
-
-  .sidebar:not([data-narrow])
-    .sessionRow:not(.archivedRow).sessionTreeRow[data-session-tree-depth='1']
-    .sessionStatusSlot {
-    inset-inline-start: 19px;
-    width: 14px;
-  }
-
   .sidebar.mobileOpen[data-narrow]
     .sessionRow:not(.archivedRow)
     .sessionTreeToggle {
@@ -2236,21 +2206,14 @@ button.livePendingSession:hover {
 
   .sidebar.mobileOpen[data-narrow]
     .sessionRow:not(.archivedRow).sessionTreeRow[data-session-tree-depth='1'] {
-    padding-inline-start: 40px;
-  }
-
-  .sidebar.mobileOpen[data-narrow]
-    .sessionRow:not(
-      .archivedRow
-    ).sessionTreeRow[data-session-tree-depth='1']::after {
-    inset-inline-start: 27px;
+    padding-inline-start: 42px;
   }
 
   .sidebar.mobileOpen[data-narrow]
     .sessionRow:not(.archivedRow).sessionTreeRow[data-session-tree-depth='1']
     .sessionStatusSlot {
-    inset-inline-start: 28px;
-    width: 12px;
+    inset-inline-start: 32px;
+    width: 10px;
   }
 
   /* In-flow touch actions sit flush at the trailing edge on every row so the
@@ -2330,18 +2293,6 @@ button.livePendingSession:hover {
 }
 
 .sidebar.mobileOpen:not([data-narrow])
-  .sessionRow:not(.archivedRow):not(.sessionTreeRow) {
-  padding-left: 16px;
-}
-
-.sidebar.mobileOpen:not([data-narrow])
-  .sessionRow:not(.archivedRow):not(.sessionTreeRow)
-  .sessionStatusSlot {
-  left: 1px;
-  width: 14px;
-}
-
-.sidebar.mobileOpen:not([data-narrow])
   .sessionRow:not(.archivedRow)
   .sessionTreeToggle {
   min-height: 28px;
@@ -2349,25 +2300,6 @@ button.livePendingSession:hover {
   padding-inline: 8px 6px;
   gap: 4px;
   font-size: 12px;
-}
-
-.sidebar.mobileOpen:not([data-narrow])
-  .sessionRow:not(.archivedRow).sessionTreeRow[data-session-tree-depth='1'] {
-  padding-inline-start: 34px;
-}
-
-.sidebar.mobileOpen:not([data-narrow])
-  .sessionRow:not(
-    .archivedRow
-  ).sessionTreeRow[data-session-tree-depth='1']::after {
-  inset-inline-start: 17px;
-}
-
-.sidebar.mobileOpen:not([data-narrow])
-  .sessionRow:not(.archivedRow).sessionTreeRow[data-session-tree-depth='1']
-  .sessionStatusSlot {
-  inset-inline-start: 19px;
-  width: 14px;
 }
 
 .sidebar.mobileOpen .sessionRow:not(.archivedRow) .sessionMetaSlot {
@@ -2667,7 +2599,7 @@ button.livePendingSession:hover {
 
 .notice {
   padding-block: 4px;
-  padding-inline: 26px 8px;
+  padding-inline: 30px 8px;
 }
 
 .retry {

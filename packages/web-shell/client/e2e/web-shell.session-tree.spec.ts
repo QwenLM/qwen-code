@@ -136,8 +136,14 @@ test('renders collapsed child status badge, unclipped 5th-root expansion, indent
       .filter({ hasText: 'Show 1 more' }),
   ).toBeVisible();
 
-  // Parent rows must share the exact leading edge of ordinary top-level rows,
-  // while children visibly indent further than their parent.
+  // Top-level session titles (both parent and ordinary) must align with the
+  // workspace folder name's leading text edge (30px axis), while children
+  // visibly indent further than their parent.
+  const workspaceNameBox = await page
+    .locator('[class*="headerContent"] [class*="name"]')
+    .filter({ hasText: 'qwen-session-tree-e2e' })
+    .first()
+    .boundingBox();
   const plainTitleBox = await row('Docs Cleanup')
     .locator('[data-web-shell-session-title]')
     .boundingBox();
@@ -147,9 +153,13 @@ test('renders collapsed child status badge, unclipped 5th-root expansion, indent
   const childTitleBox = await row('Approval Sub-task')
     .locator('[data-web-shell-session-title]')
     .boundingBox();
+  expect(workspaceNameBox).not.toBeNull();
   expect(plainTitleBox).not.toBeNull();
   expect(parentTitleBox).not.toBeNull();
   expect(childTitleBox).not.toBeNull();
+  expect(Math.abs(parentTitleBox!.x - workspaceNameBox!.x)).toBeLessThanOrEqual(
+    1,
+  );
   expect(Math.abs(parentTitleBox!.x - plainTitleBox!.x)).toBeLessThanOrEqual(
     0.5,
   );

@@ -101,7 +101,13 @@ test('enlarges session tree touch toggle, indents children, and shows mobile par
   await expect(row('Child Needs Input')).toBeVisible();
   await expect(row('Child Follow-up')).toBeVisible();
 
-  // Parent and ordinary root titles must align on the leading edge; child indents further.
+  // Top-level session titles must align with the workspace folder name's
+  // leading text edge (30px axis), and children visibly indent further.
+  const workspaceNameBox = await page
+    .locator('[class*="headerContent"] [class*="name"]')
+    .filter({ hasText: 'qwen-session-tree-mobile-e2e' })
+    .first()
+    .boundingBox();
   const plainTitleBox = await row('Current Mobile Chat')
     .locator('[data-web-shell-session-title]')
     .boundingBox();
@@ -111,13 +117,17 @@ test('enlarges session tree touch toggle, indents children, and shows mobile par
   const childTitleBox = await row('Child Needs Input')
     .locator('[data-web-shell-session-title]')
     .boundingBox();
+  expect(workspaceNameBox).not.toBeNull();
   expect(plainTitleBox).not.toBeNull();
   expect(parentTitleBox).not.toBeNull();
   expect(childTitleBox).not.toBeNull();
+  expect(Math.abs(parentTitleBox!.x - workspaceNameBox!.x)).toBeLessThanOrEqual(
+    1,
+  );
   expect(Math.abs(parentTitleBox!.x - plainTitleBox!.x)).toBeLessThanOrEqual(
     0.5,
   );
-  expect(childTitleBox!.x - parentTitleBox!.x).toBeGreaterThanOrEqual(14);
+  expect(childTitleBox!.x - parentTitleBox!.x).toBeGreaterThanOrEqual(12);
 
   // Every row's trailing More button must share the exact same horizontal column.
   const moreBoxes = await Promise.all(

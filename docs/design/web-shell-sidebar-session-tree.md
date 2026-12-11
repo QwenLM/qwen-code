@@ -207,17 +207,21 @@ an exact count if the daemon ever exposes a child total per summary.
   expand/collapse chevron into the inline count pill right after the title
   (`[N ▸]` / `[● N ▸]` / `[N ▾]`) instead of placing a separate leading chevron
   before the title. Every top-level session (with or without derived children)
-  now shares the exact same leading edge and status-slot column; parent rows
-  join `reserveActionsWidth` so desktop hover actions never slide the toggle
-  under the pointer, and touch/mobile rows clear `.sessionMetaSlot` trailing
-  padding so the `More` button column aligns across plain, parent, child, and
-  marker-bearing rows. Only depth-1 child rows indent further, with a subtle
-  vertical guide rail painted via `::after` aligned to the parent title's
-  leading edge (so `.currentSession::before` keeps ownership of the 2px primary
-  active-session bar on selected child rows) and trimmed on the last child via
-  `data-session-tree-last-child='true'`, a shifted `.sessionStatusSlot`, and a
-  slightly softer resting text tone that restores on `:hover`, `:focus-visible`,
-  and `.currentSession`. All spacing uses CSS logical properties for RTL parity.
+  and its sibling `Show more` / notice rows share the exact `30px` leading text
+  axis established by workspace folder headers (`8px` padding + `16px` folder
+  icon + `6px` gap) on both desktop and mobile, with `.sessionStatusSlot`
+  centered inside the `8..24px` icon column. Parent rows join
+  `reserveActionsWidth` so desktop hover actions never slide the toggle under
+  the pointer, and touch/mobile rows clear `.sessionMetaSlot` trailing padding
+  so the `More` button column aligns across plain, parent, child, and
+  marker-bearing rows. Only depth-1 child rows indent further (`44px`), with a
+  subtle vertical guide rail painted via `::after` aligned to the parent title's
+  leading edge (`31px`, so `.currentSession::before` keeps ownership of the 2px
+  primary active-session bar on selected child rows) and trimmed on the last
+  child via `data-session-tree-last-child='true'`, a shifted
+  `.sessionStatusSlot`, and a slightly softer resting text tone that restores on
+  `:hover`, `:focus-visible`, and `.currentSession`. All spacing uses CSS
+  logical properties for RTL parity.
 - **Root-based preview slicing and group counts.** Add pure helpers in
   `sessionTree.ts` (`countSessionTreeRoots`, `sliceSessionTreeRows`,
   `findSessionTreeRootIndex`, `resolveSessionTreeVisibleRootCount`,
