@@ -29,6 +29,12 @@ function renderPicker(
   overrides: Partial<SplitViewSessionPickerProps> = {},
   ref?: React.Ref<HTMLDivElement>,
 ) {
+  if (root) {
+    act(() => root!.unmount());
+    container?.remove();
+    root = null;
+    container = null;
+  }
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -102,12 +108,14 @@ describe('SplitViewSessionPicker', () => {
     const search = container!.querySelector<HTMLInputElement>(
       '[data-testid="split-picker-search"]',
     )!;
+    expect(search.getAttribute('role')).toBe('combobox');
+    expect(search.getAttribute('aria-expanded')).toBe('true');
 
     // Workspace filter preserves incoming order (s2 before s3).
     setSearchValue(search, 'beta api');
     const wsMatches = Array.from(
-      container!.querySelectorAll('[role="option"] button'),
-    ).map((btn) => btn.textContent ?? '');
+      container!.querySelectorAll('[role="option"]'),
+    ).map((row) => row.textContent ?? '');
     expect(wsMatches).toHaveLength(2);
     expect(wsMatches[0]).toContain('Refactor billing');
     expect(wsMatches[1]).toContain('Review billing PR');
@@ -115,16 +123,14 @@ describe('SplitViewSessionPicker', () => {
     // Branch filter matches s1.
     setSearchValue(search, 'fix/auth');
     const branchMatches = Array.from(
-      container!.querySelectorAll('[role="option"] button'),
+      container!.querySelectorAll('[role="option"]'),
     );
     expect(branchMatches).toHaveLength(1);
     expect(branchMatches[0]?.textContent).toContain('Fix auth bug');
 
     // Session ID filter matches s3.
     setSearchValue(search, 's3');
-    expect(container!.querySelectorAll('[role="option"] button')).toHaveLength(
-      1,
-    );
+    expect(container!.querySelectorAll('[role="option"]')).toHaveLength(1);
 
     // No match displays dedicated empty state instead of "No other sessions".
     setSearchValue(search, 'nonexistent-query');
@@ -154,7 +160,10 @@ describe('SplitViewSessionPicker', () => {
     // ArrowDown advances to index 1 without snapping back to 0, Enter confirms.
     setSearchValue(search, 'billing');
     const options = () => container!.querySelectorAll('[role="option"]');
-    expect(options()[0]?.getAttribute('aria-selected')).toBe('true');
+    const activeRow = () =>
+      document.getElementById(
+        search.getAttribute('aria-activedescendant') ?? '',
+      );
     expect(search.getAttribute('aria-activedescendant')).toBe(
       options()[0]?.getAttribute('id'),
     );
@@ -164,8 +173,7 @@ describe('SplitViewSessionPicker', () => {
         new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
       );
     });
-    expect(options()[1]?.getAttribute('aria-selected')).toBe('true');
-    expect(options()[0]?.getAttribute('aria-selected')).toBe('false');
+    expect(activeRow()).toBe(options()[1]);
 
     // Wrap with ArrowUp back to index 0, then back to index 1.
     act(() => {
@@ -173,7 +181,7 @@ describe('SplitViewSessionPicker', () => {
         new KeyboardEvent('keydown', { key: 'ArrowUp', bubbles: true }),
       );
     });
-    expect(options()[0]?.getAttribute('aria-selected')).toBe('true');
+    expect(activeRow()).toBe(options()[0]);
 
     act(() => {
       search.dispatchEvent(
@@ -187,6 +195,98 @@ describe('SplitViewSessionPicker', () => {
     });
     expect(onSelectSession).toHaveBeenCalledExactlyOnceWith('s3');
     expect(onOpenChange).toHaveBeenCalledWith(false);
+    // Selecting unmounts the focused search input, so focus must land back on
+    // the trigger — otherwise the next Tab restarts at the top of the shell.
+    expect(document.activeElement).toBe(
+      container!.querySelector('button[aria-haspopup="listbox"]'),
+    );
+  });
+
+  it('leaves modified arrow combos to the search input instead of moving the highlight', () => {
+    const onSelectSession = vi.fn();
+    renderPicker({ onSelectSession });
+    const search = container!.querySelector<HTMLInputElement>(
+      '[data-testid="split-picker-search"]',
+    )!;
+    setSearchValue(search, 'billing');
+    const pinned = search.getAttribute('aria-activedescendant');
+    expect(pinned).toBeTruthy();
+
+    // Shift+ArrowDown extends the text selection; Cmd+ArrowDown moves the caret
+    // to the end on macOS. Neither may drive list navigation.
+    for (const init of [
+      { key: 'ArrowDown', shiftKey: true },
+      { key: 'ArrowUp', shiftKey: true },
+      { key: 'ArrowDown', metaKey: true },
+      { key: 'ArrowDown', ctrlKey: true },
+      { key: 'ArrowDown', altKey: true },
+    ]) {
+      const event = new KeyboardEvent('keydown', {
+        ...init,
+        bubbles: true,
+        cancelable: true,
+      });
+      act(() => {
+        search.dispatchEvent(event);
+      });
+      expect(event.defaultPrevented).toBe(false);
+      expect(search.getAttribute('aria-activedescendant')).toBe(pinned);
+    }
+    expect(onSelectSession).not.toHaveBeenCalled();
+
+    // The closed trigger has the same contract for modified combos.
+    const onOpenChange = vi.fn();
+    renderPicker({ open: false, onOpenChange });
+    const trigger = container!.querySelector<HTMLButtonElement>(
+      'button[aria-haspopup="listbox"]',
+    )!;
+    const modified = new KeyboardEvent('keydown', {
+      key: 'ArrowDown',
+      metaKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    act(() => {
+      trigger.dispatchEvent(modified);
+    });
+    expect(modified.defaultPrevented).toBe(false);
+    expect(onOpenChange).not.toHaveBeenCalled();
+  });
+
+  it('conveys the roving cursor without marking rows as selected, and keeps one highlight source', () => {
+    renderPicker();
+    const search = container!.querySelector<HTMLInputElement>(
+      '[data-testid="split-picker-search"]',
+    )!;
+    const options = () =>
+      Array.from(container!.querySelectorAll<HTMLElement>('[role="option"]'));
+
+    // No persisted choice exists in this picker, so no row may announce as
+    // selected while the user merely arrows through the list.
+    for (const row of options()) {
+      expect(row.hasAttribute('aria-selected')).toBe(false);
+    }
+    expect(
+      container!.querySelectorAll('[role="option"] button, [role="option"] a'),
+    ).toHaveLength(0);
+
+    act(() => {
+      search.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
+      );
+    });
+    const activeClass = options().filter((row) =>
+      Array.from(row.classList).some((name) =>
+        name.includes('pickerItemActive'),
+      ),
+    );
+    expect(activeClass).toHaveLength(1);
+    expect(activeClass[0]?.id).toBe(
+      search.getAttribute('aria-activedescendant'),
+    );
+    for (const row of options()) {
+      expect(row.hasAttribute('aria-selected')).toBe(false);
+    }
   });
 
   it('closes on Escape and restores focus to the trigger button while respecting IME composition', () => {
@@ -228,36 +328,61 @@ describe('SplitViewSessionPicker', () => {
 
   it('renders status dots and recency subtext only when metadata is present', () => {
     renderPicker({ showWorkspaceTag: false });
-    const buttons = Array.from(
-      container!.querySelectorAll<HTMLButtonElement>('[role="option"] button'),
+    const rows = Array.from(
+      container!.querySelectorAll<HTMLElement>('[role="option"]'),
     );
     // Minimal session s1 (no active prompt / waiting / updatedAt): title only.
-    expect(buttons[0]?.textContent?.trim()).toBe('Fix auth bug');
-    expect(buttons[0]?.querySelector('[data-picker-status]')).toBeNull();
+    expect(rows[0]?.textContent?.trim()).toBe('Fix auth bug');
+    expect(rows[0]?.querySelector('[data-picker-status]')).toBeNull();
 
-    // Running session s2 shows running dot + Running + relative time, while
-    // keeping its accessible button name scoped to the session title and
-    // linking the metadata via aria-describedby.
-    expect(buttons[1]?.getAttribute('aria-label')).toBe('Refactor billing');
-    const describedById = buttons[1]?.getAttribute('aria-describedby');
+    // Running session s2 shows running dot + Running + relative time. The
+    // label/description must sit on the option row itself, because that is the
+    // element aria-activedescendant points at — an inner button would never be
+    // announced.
+    expect(rows[1]?.getAttribute('aria-label')).toBe('Refactor billing');
+    const describedById = rows[1]?.getAttribute('aria-describedby');
     expect(describedById).toBeTruthy();
     expect(document.getElementById(describedById!)?.textContent).toContain(
       'Running',
     );
     expect(
-      buttons[1]
+      rows[1]
         ?.querySelector('[data-picker-status]')
         ?.getAttribute('data-picker-status'),
     ).toBe('running');
-    expect(buttons[1]?.textContent).toContain('Running');
+    expect(rows[1]?.textContent).toContain('Running');
 
     // Waiting session s3 shows approval dot + Awaiting input.
     expect(
-      buttons[2]
+      rows[2]
         ?.querySelector('[data-picker-status]')
         ?.getAttribute('data-picker-status'),
     ).toBe('approval');
-    expect(buttons[2]?.textContent).toContain('Awaiting input');
+    expect(rows[2]?.textContent).toContain('Awaiting input');
+
+    // The description resolves from the row the cursor names, end to end.
+    // Two ArrowDown presses move from -1 -> index 0 (s1) -> index 1 (s2).
+    const search = container!.querySelector<HTMLInputElement>(
+      '[data-testid="split-picker-search"]',
+    )!;
+    act(() => {
+      search.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
+      );
+    });
+    act(() => {
+      search.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'ArrowDown', bubbles: true }),
+      );
+    });
+    const cursorRow = document.getElementById(
+      search.getAttribute('aria-activedescendant') ?? '',
+    );
+    expect(cursorRow).toBe(rows[1]);
+    expect(
+      document.getElementById(cursorRow!.getAttribute('aria-describedby') ?? '')
+        ?.textContent,
+    ).toContain('Running');
   });
 
   it('opens on ArrowDown from the closed trigger button', () => {

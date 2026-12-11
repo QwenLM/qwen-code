@@ -2223,13 +2223,19 @@ export function ChatPane({
     ? accentStyles[workspaceAccent]
     : undefined;
   const [reconnecting, setReconnecting] = useState(false);
+  const reconnectingRef = useRef(false);
+  const reconnectAttemptRef = useRef(0);
   useEffect(() => {
-    if (!connection.error) setReconnecting(false);
+    if (!connection.error) {
+      reconnectAttemptRef.current += 1;
+      reconnectingRef.current = false;
+      setReconnecting(false);
+    }
   }, [connection.error, reportedSessionId]);
   const handleReconnect = useCallback(() => {
     if (
       !reportedSessionId ||
-      reconnecting ||
+      reconnectingRef.current ||
       connection.status === 'connecting'
     ) {
       return;
@@ -2239,6 +2245,8 @@ export function ChatPane({
       (paneWorkspaceCwd
         ? { kind: 'workspace' as const, cwd: paneWorkspaceCwd }
         : undefined);
+    const attempt = ++reconnectAttemptRef.current;
+    reconnectingRef.current = true;
     setReconnecting(true);
     void actions
       .loadSession(
@@ -2249,6 +2257,8 @@ export function ChatPane({
         reportError(error, t('splitView.paneConnectionError'));
       })
       .finally(() => {
+        if (reconnectAttemptRef.current !== attempt) return;
+        reconnectingRef.current = false;
         if (mountedRef.current) setReconnecting(false);
       });
   }, [
@@ -2256,7 +2266,6 @@ export function ChatPane({
     connection.sessionContext,
     connection.status,
     paneWorkspaceCwd,
-    reconnecting,
     reportError,
     reportedSessionId,
     t,
@@ -2451,6 +2460,7 @@ export function ChatPane({
           )}
           <PaneHeaderActions
             meta={headerMeta}
+            status={paneStatus}
             trailing={
               onOpenInChat || onToggleMaximize || onClose ? (
                 <>

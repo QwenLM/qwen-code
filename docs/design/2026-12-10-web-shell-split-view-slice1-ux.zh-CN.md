@@ -57,7 +57,7 @@ Web Shell 的 Split View 允许用户并排监控并操作最多 `MAX_SPLIT_PANE
   - 渲染在标题之前且位于 `SessionDetailsTooltip` 锚点之外，带 `data-web-shell-pane-status`、`role="img"` 与本地化 `aria-label` / `title`（不使用 `role="status"`，避免干扰 Split View 工具栏的实时状态播报契约），并遵守 `prefers-reduced-motion: reduce`。
   - 通过可选回调 `onStatusChange(sessionId, status)` 上报给 `SplitView`，驱动最大化标签条实时显示各窗格状态点。
 - **只读分支 / PR 摘要与三阶段窄宽退让（`PaneHeaderActions`）：**
-  - `PaneHeaderActions` 新增可选 `meta?: ReactNode`，宽度测算同时扣减 `[data-web-shell-pane-status]` 与 `[data-web-shell-pane-workspace]`。
+  - `PaneHeaderActions` 新增可选 `meta?: ReactNode` 与 `status?: ChatPaneStatus`，宽度测算同时扣减 `[data-web-shell-pane-status]` 与 `[data-web-shell-pane-workspace]`，并在 `status` 切换时重新测量，确保状态点出现/消失即使没有触发容器尺寸变化也能及时更新宽度预算。
   - 窄宽时按三个确定性阶段依次退让：
     1. 空间充足时，`meta` 与宿主操作按钮全部内联显示，同时保底 `TITLE_MIN_WIDTH_PX`（64px）与尾部固定按钮。
     2. 空间收窄时，优先隐藏只读 `meta`（移入脱离文档流的隐藏测量槽，持续可测量宽度且避免 `ResizeObserver` 抖动），保留宿主操作按钮内联。
@@ -99,17 +99,17 @@ Web Shell 的 Split View 允许用户并排监控并操作最多 `MAX_SPLIT_PANE
 ### 3.6 升级 `+ 添加会话` 选择器（`SplitViewSessionPicker.tsx`）
 
 - 从 `SplitView.tsx` 拆出独立组件 `packages/web-shell/client/components/SplitViewSessionPicker.tsx`，并使用 `React.forwardRef` 满足 React 18/19 ref 透传要求。
-- 保留组件容器内的 `[role="listbox"]` 与 `[role="option"] button` 结构，兼容 Shadow DOM 与单测容器查询；仅在 `.toolbar` 上设置 `container-type: inline-size`（避免设在 `.split` 上影响 `MessageList`/`ChatEditor` 内部的 `position: fixed` 浮层），配合 `.pickerPanel` 的 `max-width: min(560px, calc(100cqi - 28px), calc(100vw - 28px))` 与 `inset-inline-end: 0` 实现宽度有界与 RTL 对齐。
-- 内置即时搜索框（配置 `aria-controls` 与 `aria-activedescendant`），按标题、会话 ID、工作区标签与分支过滤，并严格保留调用方传入的会话排序。
-- 完整键盘导航：`ArrowDown` / `ArrowUp` 在过滤结果中循环高亮并滚动可见；输入非空查询时自动高亮第 0 项，回车即可直接添加首选匹配（空查询且 `activeIndex === -1` 时回车保持安全空操作）；`Escape` 关闭选择器并将焦点还给触发按钮，且不会误退出已最大化窗格。
+- 保留组件容器内的 `[role="listbox"]` 与非交互式 `<li role="option">` 行结构（将 `aria-label` 与 `aria-describedby` 直接挂在 option 行自身，对齐 `dialogs/SessionRow.tsx`），保证 `aria-activedescendant` 指向承载状态/时间描述的元素且不让内层交互元素抢占 Tab 焦点，同时兼容 Shadow DOM 与单测容器查询；仅在 `.toolbar` 上设置 `container-type: inline-size`（避免设在 `.split` 上影响 `MessageList`/`ChatEditor` 内部的 `position: fixed` 浮层），配合 `.pickerPanel` 的 `max-width: min(560px, calc(100cqi - 28px), calc(100vw - 28px))` 与 `inset-inline-end: 0` 实现宽度有界与 RTL 对齐。
+- 内置即时搜索框（配置 `role="combobox"`、`aria-expanded="true"`、`aria-controls` 与 `aria-activedescendant`），按标题、会话 ID、工作区标签与分支过滤，并严格保留调用方传入的会话排序。因该选择器没有持久“已选值”，option 行省略 `aria-selected`，统一由搜索框上的 `aria-activedescendant` 与单一高亮类（由无修饰方向键与 `onMouseMove` 共同驱动，去掉竞争性的 `:hover` 背景规则）表达漫游光标。
+- 完整键盘导航：仅无修饰键的 `ArrowDown` / `ArrowUp` 驱动列表导航，避免吞掉搜索框内的 `Shift+ArrowDown` 或 `Cmd+ArrowDown` 等文本快捷键；输入非空查询时自动高亮第 0 项，回车即可直接添加首选匹配（空查询且 `activeIndex === -1` 时回车保持安全空操作）；`Enter` 选中与 `Escape` 关闭均在焦点位于选择器内部时将焦点还给触发按钮，且不会误退出已最大化窗格。
 - 仅在会话具备运行/等待状态或有效 `updatedAt` 时渲染状态点与副文本（通过 `formatRelativeTime` 格式化），无元信息时不产生多余分隔符或占位噪音。
 
 ## 4. 约束与风险
 
-- **TS 文件行数棘轮（`scripts/ts-file-size-ratchet.json`）：** `packages/web-shell/client/App.tsx` 受严格行数上限约束（`31414`，当前 `31334`）。所有新组件和快捷键 hook 均拆到独立文件，使 `App.tsx` 保持极小甚至接近零净增。
+- **TS 文件行数棘轮（`scripts/ts-file-size-ratchet.json`）：** `packages/web-shell/client/App.tsx` 受严格行数上限约束（`31414`，当前 `31400`，剩余 14 行余量）。所有新组件和快捷键 hook 均拆到独立文件，使 `App.tsx` 仅小幅增长（本切片净增 +23 行）。
 - **`position: fixed` 包含块风险：** 若将 `container-type: inline-size` 加在 `ChatPane` 祖先节点上，会劫持 `MessageList` 和 `ChatEditor` 中的 `position: fixed` 定位。通过将其严格限定在 `.toolbar` 上彻底规避。
 - **键盘焦点与审批安全：** 跳往待审批窗格时只聚焦窗格外层容器（`[data-pane-session-id]`），绝不自动聚焦审批按钮，防止误触 `Enter`/`Escape` 自动确认。
-- **i18n 多语言一致性：** `packages/web-shell/client/i18n.test.ts` 强校验 5 套语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）键完全一致，10 个新增 `splitView.*` 键须在 5 个 locale 文件中同步补齐。
+- **i18n 多语言一致性：** `packages/web-shell/client/i18n.test.ts` 按显式枚举的功能分组做一致性校验，而非全局扫描全部词表键。本切片补充了独立的 `splitView slice 1 catalog parity` 测试，显式校验 10 个新增 `splitView.*` 键在全部 5 套语言（`en`、`zh-CN`、`zh-TW`、`ru`、`ar`）中的完整性及 `zh-TW` 字形规范。
 
 ## 5. 验证计划与验收标准
 

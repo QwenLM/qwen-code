@@ -168,13 +168,20 @@ export const SplitViewSessionPicker = forwardRef<
   const selectSession = useCallback(
     (sessionId: string) => {
       onSelectSession(sessionId);
-      onOpenChange(false);
+      // Both keyboard exits restore the trigger: the focused search input is
+      // about to unmount, which would otherwise drop focus to <body>.
+      closeAndRefocus();
     },
-    [onOpenChange, onSelectSession],
+    [closeAndRefocus, onSelectSession],
   );
 
   const handleSearchKeyDown = (event: KeyboardEvent<HTMLInputElement>) => {
     if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    // Only plain keypresses drive list navigation. Modified combos are OS/text
+    // shortcuts (Cmd+↓ = caret to end, Shift+↑/↓ = extend selection) and must
+    // reach the search input untouched — see useListboxKeyboard.
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)
+      return;
     if (event.key === 'ArrowDown') {
       event.preventDefault();
       if (filteredSessions.length === 0) return;
@@ -206,6 +213,8 @@ export const SplitViewSessionPicker = forwardRef<
 
   const handleTriggerKeyDown = (event: KeyboardEvent<HTMLButtonElement>) => {
     if (disabled) return;
+    if (event.metaKey || event.ctrlKey || event.altKey || event.shiftKey)
+      return;
     if (!open && event.key === 'ArrowDown') {
       event.preventDefault();
       onOpenChange(true);
@@ -244,6 +253,8 @@ export const SplitViewSessionPicker = forwardRef<
             <input
               ref={searchInputRef}
               type="text"
+              role="combobox"
+              aria-expanded={true}
               className={styles.pickerSearchInput}
               value={query}
               onChange={(event) => {
@@ -302,6 +313,13 @@ export const SplitViewSessionPicker = forwardRef<
                 const title = titleFor(session);
 
                 return (
+                  // The option row itself is the accessible target: no
+                  // interactive descendant, so aria-activedescendant resolves
+                  // to the element carrying the label/description and the row
+                  // never steals a tab stop (see dialogs/SessionRow).
+                  // aria-selected marks a chosen value, not the roving cursor,
+                  // and this picker has no persisted choice — the highlight is
+                  // conveyed by aria-activedescendant on the search input.
                   <li
                     key={session.sessionId}
                     id={optionId}
@@ -310,46 +328,38 @@ export const SplitViewSessionPicker = forwardRef<
                       else optionRefs.current.delete(session.sessionId);
                     }}
                     role="option"
-                    aria-selected={highlighted}
+                    aria-label={title}
+                    aria-describedby={describedBy}
+                    className={`${styles.pickerItem} ${
+                      highlighted ? styles.pickerItemActive : ''
+                    }`.trim()}
+                    onMouseMove={() => setActiveIndex(index)}
+                    onClick={() => selectSession(session.sessionId)}
                   >
-                    <button
-                      type="button"
-                      tabIndex={-1}
-                      aria-label={title}
-                      aria-describedby={describedBy}
-                      className={`${styles.pickerItem} ${
-                        highlighted ? styles.pickerItemActive : ''
-                      }`.trim()}
-                      onMouseEnter={() => setActiveIndex(index)}
-                      onClick={() => selectSession(session.sessionId)}
-                    >
-                      <span className={styles.pickerItemMain}>
-                        {(waiting || running) && (
-                          <span
-                            className={`${styles.pickerStatusDot} ${
-                              waiting
-                                ? styles.tabStatusApproval
-                                : styles.tabStatusRunning
-                            }`}
-                            data-picker-status={
-                              waiting ? 'approval' : 'running'
-                            }
-                            aria-hidden="true"
-                          />
-                        )}
-                        <span className={styles.pickerItemTitle}>{title}</span>
-                        {wsLabel && (
-                          <span id={wsId} className={styles.pickerWorkspace}>
-                            {wsLabel}
-                          </span>
-                        )}
-                      </span>
-                      {metaText && (
-                        <span id={metaId} className={styles.pickerItemMeta}>
-                          {metaText}
+                    <span className={styles.pickerItemMain}>
+                      {(waiting || running) && (
+                        <span
+                          className={`${styles.pickerStatusDot} ${
+                            waiting
+                              ? styles.tabStatusApproval
+                              : styles.tabStatusRunning
+                          }`}
+                          data-picker-status={waiting ? 'approval' : 'running'}
+                          aria-hidden="true"
+                        />
+                      )}
+                      <span className={styles.pickerItemTitle}>{title}</span>
+                      {wsLabel && (
+                        <span id={wsId} className={styles.pickerWorkspace}>
+                          {wsLabel}
                         </span>
                       )}
-                    </button>
+                    </span>
+                    {metaText && (
+                      <span id={metaId} className={styles.pickerItemMeta}>
+                        {metaText}
+                      </span>
+                    )}
                   </li>
                 );
               })

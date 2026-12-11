@@ -3787,17 +3787,21 @@ describe('App session callbacks', () => {
       container.querySelector('[data-testid="split-view-page"]'),
     ).not.toBeNull();
 
+    editorFocus.mockClear();
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>('[data-testid="split-back"]')
         ?.click();
       await Promise.resolve();
     });
-    // Split closed; returns directly to chat rather than Session Overview.
+    await flush();
+    // Split closed; returns directly to chat and focuses the composer rather
+    // than detouring through Session Overview.
     expect(
       container.querySelector('[data-testid="split-view-page"]'),
     ).toBeNull();
     expect(container.querySelector('[data-testid="inline-panel"]')).toBeNull();
+    expect(editorFocus).toHaveBeenCalled();
   });
 
   it('returns to chat when leaving split view entered from a sidebar session menu action', async () => {
@@ -3854,18 +3858,46 @@ describe('App session callbacks', () => {
       container.querySelector('[data-testid="split-view-page"]'),
     ).not.toBeNull();
 
+    editorFocus.mockClear();
     await act(async () => {
       container
         .querySelector<HTMLButtonElement>('[data-testid="split-back"]')
         ?.click();
       await Promise.resolve();
     });
+    await flush();
     expect(
       container.querySelector('[data-testid="split-view-page"]'),
     ).toBeNull();
     const panel = container.querySelector('[data-testid="inline-panel"]');
     expect(panel).not.toBeNull();
     expect(panel?.getAttribute('aria-label')).toBe('Session Overview');
+    expect(editorFocus).not.toHaveBeenCalled();
+  });
+
+  it('returns to Session Overview when leaving split view entered from a ?split= URL', async () => {
+    window.history.pushState({}, '', '/?split=s1,s2');
+    const { container } = renderApp();
+    await flush();
+    expect(
+      container.querySelector('[data-testid="split-view-page"]'),
+    ).not.toBeNull();
+
+    editorFocus.mockClear();
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>('[data-testid="split-back"]')
+        ?.click();
+      await Promise.resolve();
+    });
+    await flush();
+    expect(
+      container.querySelector('[data-testid="split-view-page"]'),
+    ).toBeNull();
+    const panel = container.querySelector('[data-testid="inline-panel"]');
+    expect(panel).not.toBeNull();
+    expect(panel?.getAttribute('aria-label')).toBe('Session Overview');
+    expect(editorFocus).not.toHaveBeenCalled();
   });
 
   it('preserves the chat return target across a persisted split reload', async () => {

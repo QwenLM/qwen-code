@@ -38,6 +38,14 @@ function hasOpenModalSurface(portalRoot: HTMLElement | null): boolean {
   );
 }
 
+function deepActiveElement(root: Document | ShadowRoot): Element | null {
+  let active = root.activeElement;
+  while (active?.shadowRoot?.activeElement) {
+    active = active.shadowRoot.activeElement;
+  }
+  return active;
+}
+
 export function shouldIgnoreSplitShortcut(
   event: KeyboardEvent,
   options: {
@@ -54,7 +62,7 @@ export function shouldIgnoreSplitShortcut(
   const target = event.composedPath?.()[0] ?? event.target;
   if (isBlockedElement(target)) return true;
 
-  const docActive = document.activeElement;
+  const docActive = deepActiveElement(document);
   if (docActive && docActive !== target && isBlockedElement(docActive)) {
     return true;
   }

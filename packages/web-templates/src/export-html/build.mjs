@@ -122,11 +122,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // managed-session message projection; third-party input mix unchanged,
 // FORBIDDEN_DOCUMENT_INPUTS passes) measures 2,191,367 injected JS bytes;
 // retain the derived 713 / 1,713 byte warning and ceiling margins below.
-// Split View slice 1 i18n keys (10 `splitView.*` keys across
-// en/zh-CN/zh-TW/ru/ar on origin/main f52a79d5ab5; none of the Split View
-// component code reaches the transcript entry, third-party input mix unchanged,
-// FORBIDDEN_DOCUMENT_INPUTS passes) measures 2,193,140 injected JS bytes;
-// retain the derived 713 / 1,713 byte warning and ceiling margins below.
+// Split View slice 1 i18n keys (10 `splitView.*` keys in the two eager
+// catalogs statically inlined into `transcript.js`, `en` and `zh-CN` — `zh-TW`,
+// `ru`, and `ar` stay lazy-loaded outside the transcript bundle — plus
+// intervening `origin/main` drift from #19560 through `a3a64292978`; none of
+// the Split View component code reaches the transcript entry, third-party
+// input mix unchanged, FORBIDDEN_DOCUMENT_INPUTS passes) measures 2,193,140
+// injected JS bytes; retain the derived 713 / 1,713 byte warning and ceiling
+// margins below.
 const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_193_140;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes

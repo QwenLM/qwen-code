@@ -22,6 +22,7 @@ import {
   DropdownMenuTrigger,
 } from './ui/dropdown-menu';
 import { useI18n } from '../i18n';
+import type { ChatPaneStatus } from './ChatPane';
 import styles from './ChatPane.module.css';
 
 /** Minimum width reserved for the truncating pane title. */
@@ -33,6 +34,12 @@ const INTERACTIVE_SELECTOR =
 export interface PaneHeaderActionsProps {
   /** Compact read-only metadata (e.g. branch / PR chips); hidden before actions collapse. */
   meta?: ReactNode;
+  /**
+   * Live pane status. The header renders a status dot for non-idle states, and
+   * that dot sits outside every box this component observes — passing the
+   * status lets the width budget re-measure when the dot appears or disappears.
+   */
+  status?: ChatPaneStatus;
   /** Host-provided actions for this pane; omit or null when none. */
   children?: ReactNode;
   /** Built-in trailing controls (e.g. open-in-chat, maximize, close) outside overflow. */
@@ -161,6 +168,7 @@ function slotIsActivatable(host: HTMLElement | null, index: number): boolean {
  */
 export function PaneHeaderActions({
   meta,
+  status,
   children,
   trailing,
 }: PaneHeaderActionsProps) {
@@ -257,7 +265,9 @@ export function PaneHeaderActions({
     if (hostRef.current) observer.observe(hostRef.current);
     if (trailingRef.current) observer.observe(trailingRef.current);
     return () => observer.disconnect();
-  }, [hasHostActions, hasMeta]);
+    // The status dot is a sibling outside every observed box, so its
+    // appearance/disappearance changes the budget without resizing any of them.
+  }, [hasHostActions, hasMeta, status]);
 
   return (
     <div

@@ -177,17 +177,88 @@ describe('useSplitViewShortcuts', () => {
       ).toBe(false);
       term.remove();
 
-      // 4. Shadow-DOM modal dialog
-      const modal = document.createElement('div');
-      modal.setAttribute('data-slot', 'dialog-content');
-      modal.setAttribute('data-state', 'open');
-      shadowPortal.appendChild(modal);
+      // 4. Ask-user panel
+      const askPanel = document.createElement('div');
+      askPanel.setAttribute('data-web-shell-ask-panel', '');
+      const askBtn = document.createElement('button');
+      askPanel.appendChild(askBtn);
+      container!.appendChild(askPanel);
       expect(
-        fireKey({ altKey: true, shiftKey: true, code: 'KeyP' })
+        fireKey({ altKey: true, shiftKey: true, code: 'KeyP' }, askBtn)
           .defaultPrevented,
       ).toBe(false);
-      expect(fireKey({ key: 'Escape' }).defaultPrevented).toBe(false);
-      modal.remove();
+      askPanel.remove();
+
+      // 5. Standalone alertdialog role
+      const alertDialog = document.createElement('div');
+      alertDialog.setAttribute('role', 'alertdialog');
+      const alertBtn = document.createElement('button');
+      alertDialog.appendChild(alertBtn);
+      container!.appendChild(alertDialog);
+      expect(
+        fireKey({ altKey: true, shiftKey: true, code: 'KeyP' }, alertBtn)
+          .defaultPrevented,
+      ).toBe(false);
+      alertDialog.remove();
+
+      // 6. Radix dropdown menu
+      const menu = document.createElement('div');
+      menu.setAttribute('role', 'menu');
+      const menuItem = document.createElement('div');
+      menuItem.setAttribute('role', 'menuitem');
+      menu.appendChild(menuItem);
+      container!.appendChild(menu);
+      expect(
+        fireKey(
+          { altKey: true, shiftKey: true, code: 'BracketRight' },
+          menuItem,
+        ).defaultPrevented,
+      ).toBe(false);
+      menu.remove();
+
+      // 7. Open listbox
+      const listbox = document.createElement('ul');
+      listbox.setAttribute('role', 'listbox');
+      const opt = document.createElement('li');
+      opt.setAttribute('role', 'option');
+      listbox.appendChild(opt);
+      container!.appendChild(listbox);
+      expect(
+        fireKey({ altKey: true, shiftKey: true, code: 'BracketLeft' }, opt)
+          .defaultPrevented,
+      ).toBe(false);
+      listbox.remove();
+
+      // 8. Open Radix popover content
+      const popover = document.createElement('div');
+      popover.setAttribute('data-slot', 'popover-content');
+      popover.setAttribute('data-state', 'open');
+      const popoverBtn = document.createElement('button');
+      popover.appendChild(popoverBtn);
+      container!.appendChild(popover);
+      expect(
+        fireKey({ altKey: true, shiftKey: true, code: 'KeyP' }, popoverBtn)
+          .defaultPrevented,
+      ).toBe(false);
+      popover.remove();
+
+      // 9. Shadow-DOM modal surfaces (dialog, alert-dialog, drawer)
+      for (const slot of [
+        'dialog-content',
+        'alert-dialog-content',
+        'drawer-content',
+      ]) {
+        const modal = document.createElement('div');
+        modal.setAttribute('data-slot', slot);
+        modal.setAttribute('data-state', 'open');
+        shadowPortal.appendChild(modal);
+        expect(
+          fireKey({ altKey: true, shiftKey: true, code: 'KeyP' })
+            .defaultPrevented,
+        ).toBe(false);
+        expect(fireKey({ key: 'Escape' }).defaultPrevented).toBe(false);
+        modal.remove();
+      }
 
       expect(props.onGoToPendingPane).not.toHaveBeenCalled();
       expect(props.onCyclePane).not.toHaveBeenCalled();
@@ -205,5 +276,26 @@ describe('useSplitViewShortcuts', () => {
     expect(fireKey({ key: 'Escape' }).defaultPrevented).toBe(false);
     expect(props.onGoToPendingPane).not.toHaveBeenCalled();
     expect(props.onRestoreMaximize).not.toHaveBeenCalled();
+  });
+
+  it('yields when focus is inside a nested ShadowRoot input even without portalRoot', () => {
+    const host = document.createElement('div');
+    const shadow = host.attachShadow({ mode: 'open' });
+    const shadowInput = document.createElement('input');
+    shadow.appendChild(shadowInput);
+    document.body.appendChild(host);
+    try {
+      const props = mount({}, null);
+      shadowInput.focus();
+      expect(
+        fireKey({ altKey: true, shiftKey: true, code: 'KeyP' }, document)
+          .defaultPrevented,
+      ).toBe(false);
+      expect(fireKey({ key: 'Escape' }, document).defaultPrevented).toBe(false);
+      expect(props.onGoToPendingPane).not.toHaveBeenCalled();
+      expect(props.onRestoreMaximize).not.toHaveBeenCalled();
+    } finally {
+      host.remove();
+    }
   });
 });

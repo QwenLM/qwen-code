@@ -3768,27 +3768,94 @@ describe('ChatPane', () => {
     ).toHaveLength(0);
   });
 
-  it('surfaces a connection-loss banner with a working Reconnect button', async () => {
+  it('surfaces a connection-loss banner with a working Reconnect button that guards double-clicks and reports failures', async () => {
+    let settleFirst!: () => void;
+    let rejectFirst!: (err: Error) => void;
+    loadSession.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve, reject) => {
+          settleFirst = resolve;
+          rejectFirst = reject;
+        }),
+    );
+    const onError = vi.fn();
     connectionState.error = 'socket closed';
     connectionState.sessionId = undefined;
     connectionState.sessionContext = undefined;
-    render({ sessionId: 'pane-retry-1', workspaceCwd: '/ws-retry' });
+    render({
+      sessionId: 'pane-retry-1',
+      workspaceCwd: '/ws-retry',
+      onError,
+    });
     expect(container!.textContent).toContain('Connection lost');
     expect(container!.textContent).toContain('socket closed');
 
-    const reconnect = container!.querySelector<HTMLButtonElement>(
-      '[data-testid="pane-reconnect"]',
-    );
-    expect(reconnect).not.toBeNull();
-    expect(reconnect?.disabled).toBe(false);
+    const reconnect = () =>
+      container!.querySelector<HTMLButtonElement>(
+        '[data-testid="pane-reconnect"]',
+      )!;
+    expect(reconnect()).not.toBeNull();
+    expect(reconnect().disabled).toBe(false);
+    expect(reconnect().textContent).toContain('Reconnect');
 
+    // Two synchronous clicks in the same React render tick (before React
+    // commits disabled=true) must still fire only one loadSession request.
     await act(async () => {
-      reconnect!.click();
+      reconnect().click();
+      reconnect().click();
       await Promise.resolve();
     });
+    expect(loadSession).toHaveBeenCalledTimes(1);
     expect(loadSession).toHaveBeenCalledWith('pane-retry-1', {
       sessionContext: { kind: 'workspace', cwd: '/ws-retry' },
     });
+    expect(reconnect().disabled).toBe(true);
+    expect(reconnect().textContent).toContain('Reconnecting…');
+
+    // A second click while in-flight (even dispatched directly bypassing native
+    // disabled filtering) must not race a duplicate loadSession call.
+    await act(async () => {
+      reconnect().dispatchEvent(new MouseEvent('click', { bubbles: true }));
+      await Promise.resolve();
+    });
+    expect(loadSession).toHaveBeenCalledTimes(1);
+
+    // Rejecting surfaces the error through onError and re-enables the button.
+    const failure = new Error('daemon still offline');
+    await act(async () => {
+      rejectFirst(failure);
+      await Promise.resolve();
+    });
+    expect(onError).toHaveBeenCalledWith(failure, 'Connection lost');
+    expect(reconnect().disabled).toBe(false);
+    expect(reconnect().textContent).toContain('Reconnect');
+
+    // Retry succeeds and clearing connection.error dismisses the banner.
+    loadSession.mockImplementationOnce(
+      () =>
+        new Promise<void>((resolve) => {
+          settleFirst = resolve;
+        }),
+    );
+    await act(async () => {
+      reconnect().click();
+      await Promise.resolve();
+    });
+    expect(loadSession).toHaveBeenCalledTimes(2);
+    expect(reconnect().disabled).toBe(true);
+    await act(async () => {
+      settleFirst();
+      await Promise.resolve();
+    });
+    connectionState.error = undefined;
+    rerender({
+      sessionId: 'pane-retry-1',
+      workspaceCwd: '/ws-retry',
+      onError,
+    });
+    expect(
+      container!.querySelector('[data-testid="pane-reconnect"]'),
+    ).toBeNull();
   });
 
   it('shows compact header status dots with error > approval > running precedence and reports live status', () => {

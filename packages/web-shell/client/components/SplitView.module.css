@@ -215,7 +215,9 @@
   background: currentColor;
 }
 
-.pickerItem:hover,
+/* Single highlight source: the roving cursor class. A :hover rule would paint
+   a second row while the keyboard cursor sits elsewhere, leaving two rows
+   looking chosen; pointer movement feeds the same cursor via onMouseMove. */
 .pickerItemActive {
   background: color-mix(in srgb, var(--foreground) 8%, transparent);
 }

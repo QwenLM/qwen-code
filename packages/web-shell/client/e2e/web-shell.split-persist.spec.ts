@@ -398,7 +398,7 @@ test('shows session details without moving focus and preserves drafts across pan
 
   await split.getByRole('button', { name: 'Add session' }).click();
   await split
-    .getByRole('button', { name: 'Main Session', exact: true })
+    .getByRole('option', { name: 'Main Session', exact: true })
     .click();
   const mainPane = page.locator(`[data-pane-session-id="${MAIN_SESSION}"]`);
   await expect(mainPane.getByTestId('chat-pane')).toHaveAttribute(

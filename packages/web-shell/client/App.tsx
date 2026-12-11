@@ -20508,13 +20508,14 @@ export function App({
   );
   const handleOpenSessionFromSplit = useCallback(
     (sessionId: string, workspaceCwd?: string) => {
+      const cwd = workspaceCwd?.trim() || undefined;
       handleOpenSessionFromOverview(
         sessionId,
-        workspaceCwd,
-        workspaceCwd
-          ? isKnownLiveWorkspaceCwd(workspaceCwd)
+        cwd,
+        cwd
+          ? isKnownLiveWorkspaceCwd(cwd)
             ? { kind: 'live' }
-            : { kind: 'workspace', cwd: workspaceCwd }
+            : { kind: 'workspace', cwd }
           : undefined,
       );
     },

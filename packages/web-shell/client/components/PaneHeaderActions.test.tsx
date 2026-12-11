@@ -790,4 +790,64 @@ describe('PaneHeaderActions', () => {
     expect(onToken).toHaveBeenCalledTimes(1);
     expect(onContext).not.toHaveBeenCalled();
   });
+
+  it('reserves width for the status dot at the exact boundary and re-measures when status changes without a resize', () => {
+    function HeaderWithStatus({
+      status,
+    }: {
+      status: 'idle' | 'running' | 'approval' | 'error';
+    }) {
+      return (
+        <header>
+          {status !== 'idle' && <span data-web-shell-pane-status={status} />}
+          <span>Title</span>
+          <PaneHeaderActions
+            status={status}
+            meta={<span data-testid="meta-branch">feat/split</span>}
+            trailing={
+              <button type="button" data-testid="pane-close">
+                x
+              </button>
+            }
+          />
+        </header>
+      );
+    }
+
+    render(<HeaderWithStatus status="running" />);
+    // Exact boundary: header(199) - title(64) - trailing(26) - statusDot(10)
+    // = 99 < meta(100), so meta MUST hide only when the status dot is deducted
+    // (without the deduction available would be 109 >= 100 and stay visible).
+    stubWidths({
+      header: 199,
+      meta: 100,
+      trailing: 26,
+      statusDot: 10,
+    });
+    act(() => {
+      resizeCallback?.([], {} as ResizeObserver);
+    });
+    expect(
+      container!.querySelector('[data-testid="pane-header-meta-hidden"]'),
+    ).not.toBeNull();
+
+    // Turn finishes: status flips to 'idle' and the dot unmounts with NO
+    // ResizeObserver notification. The layout effect must re-measure on status
+    // change and bring meta back inline (available becomes 109 >= 100).
+    act(() => {
+      root!.render(
+        <I18nProvider language="en">
+          <WebShellPortalRootContext.Provider value={portalRoot}>
+            <HeaderWithStatus status="idle" />
+          </WebShellPortalRootContext.Provider>
+        </I18nProvider>,
+      );
+    });
+    expect(
+      container!.querySelector('[data-testid="pane-header-meta"]'),
+    ).not.toBeNull();
+    expect(
+      container!.querySelector('[data-testid="pane-header-meta-hidden"]'),
+    ).toBeNull();
+  });
 });
