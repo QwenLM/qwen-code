@@ -553,17 +553,15 @@ final class AgentTurnExecution {
         }
         var locked = storeRows.requireSessionTurnForUpdate(tenantId, sessionId, turnId,
                 events.stream().anyMatch(event -> event.projection() != null));
-        SessionRecord session = locked.session();
         TurnRecord turn = locked.turn();
-        if (!storeRows.holdsTurnLease(turn, owner)) {
+        if (!owner.equals(turn.dispatchOwner()) || turn.dispatchLeaseUntil() == null) {
             throw new IllegalStateException("Turn dispatch lease was lost");
         }
         if (!eventEpoch.equals(turn.harnessEventEpoch())) {
-            throw new IllegalStateException(
-                    "Hosted Harness event epoch changed");
+            requireLeaseLive(turn, owner);
+            throw new IllegalStateException("Hosted Harness event epoch changed");
         }
-        long lastSourceId = turn.harnessLastEventId() == null ? 0
-                : turn.harnessLastEventId();
+        long lastSourceId = turn.harnessLastEventId() == null ? 0 : turn.harnessLastEventId();
         List<HarnessEvent> accepted = new ArrayList<>();
         for (HarnessEvent event : events) {
             if (event.sourceId() > lastSourceId) {
@@ -572,38 +570,40 @@ final class AgentTurnExecution {
             }
         }
         if (accepted.isEmpty()) {
+            requireLeaseLive(turn, owner);
             return;
         }
         long now = clock.millis();
         HarnessEvent terminal = null;
         for (int index = 0; index < accepted.size(); index++) {
             HarnessEvent event = accepted.get(index);
-            if (event.projection() != null
-                    && event.projection().terminal()) {
+            if (event.projection() != null && event.projection().terminal()) {
                 if (terminal != null || index != accepted.size() - 1) {
-                    throw new IllegalArgumentException(
-                            "Terminal Harness event must end the batch");
+                    requireLeaseLive(turn, owner);
+                    throw new IllegalArgumentException("Terminal Harness event must end the batch");
                 }
                 terminal = event;
             }
         }
         int updated = terminal == null
-                ? updateHarnessCursor(tenantId, sessionId, turnId, owner,
-                        eventEpoch, lastSourceId, now)
-                : completeHarnessTurn(tenantId, sessionId, turnId, owner,
-                        eventEpoch, lastSourceId, terminal.projection(), now);
+                ? updateHarnessCursor(tenantId, sessionId, turnId, owner, eventEpoch, lastSourceId, now)
+                : completeHarnessTurn(tenantId, sessionId, turnId, owner, eventEpoch, lastSourceId, terminal.projection(), now);
         if (updated != 1) {
             throw new IllegalStateException("Turn dispatch lease was lost");
         }
-        List<HarnessEvent> projected = accepted.stream()
-                .filter(event -> event.projection() != null).toList();
-        List<EventRecord> committed = eventJournal.appendEvents(tenantId, sessionId,
-                turnId, eventEpoch, lastSourceId, session.lastSequence(),
-                projected, now);
+        List<HarnessEvent> projected = accepted.stream().filter(event -> event.projection() != null).toList();
+        List<EventRecord> committed = eventJournal.appendEvents(tenantId, sessionId, turnId, eventEpoch,
+                lastSourceId, locked.session().lastSequence(), projected, now);
         if (terminal != null) {
             sessionCommands.settleTurnCommands(tenantId, sessionId, turnId, now);
         }
         eventJournal.publishAfterCommit(committed);
+    }
+
+    private void requireLeaseLive(TurnRecord turn, String owner) {
+        if (!storeRows.holdsTurnLease(turn, owner)) {
+            throw new IllegalStateException("Turn dispatch lease was lost");
+        }
     }
 
     // Only a terminal event recorded from the Harness journal carries a
