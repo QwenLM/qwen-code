@@ -4128,8 +4128,10 @@ export function App({
   );
   // Menu defaults do not restrict page URLs; only explicit host lists do.
   const hostSidebar = typeof sidebar === 'object' ? sidebar : undefined;
-  const resolvedBackendCaps =
-    resolveWebShellBackendCapabilities(backendCapabilities);
+  const resolvedBackendCaps = useMemo(
+    () => resolveWebShellBackendCapabilities(backendCapabilities),
+    [backendCapabilities],
+  );
   const {
     contextUsage: supportsContextUsage,
     plan: supportsPlan,
@@ -24220,9 +24222,7 @@ export function App({
       mainVoiceTarget,
       reloadQualifiedWorkspaceSettings,
       showContextUsage,
-      supportsPlan,
-      supportsContextUsage,
-      supportsApproval,
+      resolvedBackendCaps,
       backendCompressContext,
       t,
       workspaceActions,
@@ -25933,9 +25933,7 @@ export function App({
   }, [
     additionalSlashCommands,
     subscriptionAvailable,
-    supportsPlan,
-    supportsContextUsage,
-    supportsApproval,
+    resolvedBackendCaps,
     modelManagementPolicy.allowAdd,
     connection.commands,
     connection.sessionId,
@@ -26493,9 +26491,7 @@ export function App({
     );
   }, [
     composerToolbarActions,
-    supportsPlan,
-    supportsApproval,
-    supportsContextUsage,
+    resolvedBackendCaps,
     composerToolbarAdditionalActions,
     connection.contextWindow,
     connection.models,
