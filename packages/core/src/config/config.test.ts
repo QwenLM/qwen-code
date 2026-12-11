@@ -333,7 +333,8 @@ vi.mock('../memory/memoryDiscovery.js', () => ({
   }),
 }));
 
-vi.mock('../memory/store.js', () => ({
+vi.mock('../memory/store.js', async (importActual) => ({
+  ...(await importActual<typeof import('../memory/store.js')>()),
   readAutoMemoryIndexWithStats: vi.fn().mockResolvedValue(null),
   readUserAutoMemoryIndexWithStats: vi.fn().mockResolvedValue(null),
 }));
@@ -10248,6 +10249,37 @@ describe('Server Config (config.ts)', () => {
     await config.refreshHierarchicalMemory();
     expect(config.getAutoMemoryPrompt()).toBe(policy);
     expect(config.getAutoMemoryContext()).toBe(emptyCatalog);
+  });
+
+  it('surfaces legacy project memory notices through getWarnings and clears resolved divergence', async () => {
+    const config = makeConfig();
+    loadProjectRules();
+    vi.mocked(readAutoMemoryIndexWithStats).mockImplementationOnce(
+      async (_root, _owner, options) => {
+        options?.onLegacyNotice?.({
+          kind: 'diverged',
+          legacyRoot: '/legacy/memory',
+          currentRoot: '/current/memory',
+          message: 'Legacy project memory diverged.',
+        });
+        return null;
+      },
+    );
+
+    await config.refreshHierarchicalMemory();
+    expect(config.getWarnings()).toContain('Legacy project memory diverged.');
+
+    vi.mocked(readAutoMemoryIndexWithStats).mockImplementationOnce(
+      async (_root, _owner, options) => {
+        options?.onLegacyNotice?.(null);
+        return null;
+      },
+    );
+
+    await config.refreshHierarchicalMemory();
+    expect(config.getWarnings()).not.toContain(
+      'Legacy project memory diverged.',
+    );
   });
 
   /**

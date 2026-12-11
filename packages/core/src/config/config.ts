@@ -453,6 +453,7 @@ import {
 } from '../memory/paths.js';
 import {
   type AutoMemoryIndexRead,
+  createLegacyProjectMemoryNoticeSlot,
   readAutoMemoryIndexWithStats,
   readUserAutoMemoryIndexWithStats,
 } from '../memory/store.js';
@@ -3288,6 +3289,7 @@ export class Config {
    * with the memory load that discovered them; surfaced by `getWarnings()`.
    */
   private ignoredExtensionRules: string[] = [];
+  private readonly legacyNotice = createLegacyProjectMemoryNoticeSlot();
   private readonly allowedHttpHookUrls: string[];
   private readonly allowPrivateNetworkHooks: boolean;
   private readonly onPersistPermissionRuleCallback: ConfigParameters['onPersistPermissionRule'];
@@ -5775,7 +5777,11 @@ export class Config {
       const owner = this.getProjectMemoryOwner();
       const [managedAutoMemoryIndexRead, userAutoMemoryIndexRead] =
         await Promise.all([
-          readAutoMemoryIndexWithStats(projectRoot, owner).catch((error) => {
+          readAutoMemoryIndexWithStats(
+            projectRoot,
+            owner,
+            this.legacyNotice,
+          ).catch((error) => {
             this.debugLogger.warn('Project memory index read failed', error);
             return null;
           }),
@@ -5789,9 +5795,6 @@ export class Config {
         getUserAutoMemoryIndexPath(),
         userAutoMemoryIndexRead,
       );
-      const managedAutoMemoryIndex =
-        managedAutoMemoryIndexRead?.content ?? null;
-      const userAutoMemoryIndex = userAutoMemoryIndexRead?.content ?? null;
       // Always surface the user-level section so the main assistant knows the
       // dir exists and can route ad-hoc "remember this cross-project" saves
       // there. When empty the prompt builder emits a "MEMORY.md is currently
@@ -5801,7 +5804,7 @@ export class Config {
       const memoryDir = getAutoMemoryRoot(projectRoot, owner);
       const userSection = {
         memoryDir: getUserAutoMemoryRoot(),
-        indexContent: userAutoMemoryIndex,
+        indexContent: userAutoMemoryIndexRead?.content ?? null,
       };
       const teamSection = teamMemoryEnabled
         ? {
@@ -5818,7 +5821,7 @@ export class Config {
       } else {
         const catalog = buildAutoMemoryIndexContext(
           memoryDir,
-          managedAutoMemoryIndex,
+          managedAutoMemoryIndexRead?.content ?? null,
           userSection,
           teamSection,
           this.getModelContextWindowSize(),
@@ -6723,6 +6726,7 @@ export class Config {
     );
     const extra = [
       ...ruleWarnings,
+      ...this.legacyNotice.warnings,
       ...(memoryContextWarning ? [memoryContextWarning] : []),
       ...(this.getHookSystem()?.getConfigWarnings() ?? []),
     ];

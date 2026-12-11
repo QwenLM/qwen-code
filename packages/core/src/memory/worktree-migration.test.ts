@@ -13,6 +13,10 @@ import {
   getLegacyWorkspaceProjectMemoryRoot,
   getWorkspaceProjectMemoryRoot,
 } from './paths.js';
+import {
+  detectLegacyProjectMemoryDivergence,
+  readAutoMemoryIndexWithStats,
+} from './store.js';
 import { prepareWorktreeMemoryMigration } from './worktree-migration.js';
 
 const original =
@@ -58,6 +62,7 @@ describe('worktree memory migration', () => {
   });
 
   afterEach(async () => {
+    vi.unstubAllEnvs();
     await fs.rm(base, { recursive: true, force: true });
   });
 
@@ -336,5 +341,50 @@ describe('worktree memory migration', () => {
       prepareWorktreeMemoryMigration(config, source, signal),
     ).rejects.toThrow('too large for a single request');
     expect(generateJson).not.toHaveBeenCalled();
+  });
+
+  it('clears legacy divergence after reconciling the project legacy directory, not an unrelated worktree', async () => {
+    vi.stubEnv('QWEN_CODE_MEMORY_LOCAL', '0');
+    const cwd = config.getWorkingDir();
+    await fs.mkdir(cwd, { recursive: true });
+    const legacy = getLegacyWorkspaceProjectMemoryRoot(cwd, base)!;
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, 'old.md'), original);
+
+    const owner = config.getProjectMemoryOwner();
+    await readAutoMemoryIndexWithStats(owner.cwd, owner);
+
+    // Simulate a rollback write into legacy after the one-time import.
+    const rollbackFile = path.join(legacy, 'rollback.md');
+    await fs.writeFile(rollbackFile, original);
+    const later = new Date(Date.now() + 5_000);
+    await fs.utimes(rollbackFile, later, later);
+    expect(
+      await detectLegacyProjectMemoryDivergence(owner.cwd, owner),
+    ).not.toBeNull();
+
+    // Migrating an unrelated worktree must not silence this project's legacy divergence.
+    const unrelatedPlan = await prepareWorktreeMemoryMigration(
+      config,
+      source,
+      signal,
+    );
+    expect(unrelatedPlan.acknowledgeReconciled).toBeUndefined();
+    await unrelatedPlan.apply();
+    expect(
+      await detectLegacyProjectMemoryDivergence(owner.cwd, owner),
+    ).not.toBeNull();
+
+    // Reconciling the project's legacy directory advances the watermark and clears divergence.
+    const legacyPlan = await prepareWorktreeMemoryMigration(
+      config,
+      legacy,
+      signal,
+    );
+    expect(legacyPlan.acknowledgeReconciled).toBeDefined();
+    await legacyPlan.apply();
+    expect(
+      await detectLegacyProjectMemoryDivergence(owner.cwd, owner),
+    ).toBeNull();
   });
 });

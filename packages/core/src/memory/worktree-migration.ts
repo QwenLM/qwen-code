@@ -29,6 +29,7 @@ import {
   getWorkspaceProjectMemoryRoot,
 } from './paths.js';
 import { commitProjectMemoryWrites } from './project-write.js';
+import { acknowledgeLegacyProjectMemoryReconciled } from './store.js';
 import {
   MEMORY_CATEGORY_SECTION,
   MEMORY_FRONTMATTER_EXAMPLE,
@@ -299,6 +300,7 @@ export async function prepareWorktreeMemoryMigration(
   const realSibling = sibling
     ? resolveLibraryPath(base, realBase, sibling)
     : null;
+  const sourceScanStartedAt = Date.now();
   const sourceTopics = await readSourceLibrary(
     realBase,
     realSource,
@@ -306,6 +308,23 @@ export async function prepareWorktreeMemoryMigration(
     signal,
     budget,
   );
+  const projectLegacy = getLegacyWorkspaceProjectMemoryRoot(owner.cwd, base);
+  const realProjectLegacy = projectLegacy
+    ? realpathNearestExisting(projectLegacy)
+    : null;
+  const reconcilesLegacy =
+    realProjectLegacy !== null &&
+    [realSource, ...(realSibling ? [realSibling] : [])].some(
+      (directory) => path.relative(directory, realProjectLegacy) === '',
+    );
+  const reconciledWatermarkMs = reconcilesLegacy
+    ? sourceTopics.reduce((maxMs, topic) => {
+        const topicMs = Number(
+          (BigInt(topic.version.mtimeNs) + 999_999n) / 1_000_000n,
+        );
+        return topicMs > maxMs ? topicMs : maxMs;
+      }, sourceScanStartedAt)
+    : sourceScanStartedAt;
   const targetTopics = await readLibrary(realBase, realTarget, signal, budget);
   const documents = (topics: LibraryTopic[]) =>
     topics.map(({ filename, content }) => ({ filename, content }));
@@ -376,6 +395,31 @@ export async function prepareWorktreeMemoryMigration(
       content,
     };
   });
+  const assertTarget = () => {
+    signal.throwIfAborted();
+    const current = config.getProjectMemoryOwner();
+    if (
+      current.cwd !== owner.cwd ||
+      current.memoryBaseDir !== owner.memoryBaseDir ||
+      config.getProjectAutoMemoryRoot() !== target ||
+      !config.isTrustedFolder()
+    ) {
+      throw new Error(
+        'The project memory target changed. Prepare the migration again.',
+      );
+    }
+    resolveLibraryPath(base, realBase, target);
+  };
+  const acknowledgeReconciled = reconcilesLegacy
+    ? async () => {
+        assertTarget();
+        await acknowledgeLegacyProjectMemoryReconciled(
+          owner.cwd,
+          owner,
+          reconciledWatermarkMs,
+        );
+      }
+    : undefined;
   return {
     // `source` stays the single contract path; `sources` discloses every
     // directory actually read, including a shared legacy sibling.
@@ -388,25 +432,14 @@ export async function prepareWorktreeMemoryMigration(
       update: expected !== null,
     })),
     conflicts: proposal.conflicts,
-    apply: () =>
-      commitProjectMemoryWrites(target, changes, {
+    acknowledgeReconciled,
+    apply: async () => {
+      await commitProjectMemoryWrites(target, changes, {
         owner,
         signal,
-        assertTarget: () => {
-          signal.throwIfAborted();
-          const current = config.getProjectMemoryOwner();
-          if (
-            current.cwd !== owner.cwd ||
-            current.memoryBaseDir !== owner.memoryBaseDir ||
-            config.getProjectAutoMemoryRoot() !== target ||
-            !config.isTrustedFolder()
-          ) {
-            throw new Error(
-              'The project memory target changed. Prepare the migration again.',
-            );
-          }
-          resolveLibraryPath(base, realBase, target);
-        },
-      }),
+        assertTarget,
+      });
+      await acknowledgeReconciled?.();
+    },
   };
 }

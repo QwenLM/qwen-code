@@ -19,9 +19,13 @@ import {
   clearAutoMemoryRootCache,
 } from './paths.js';
 import {
+  acknowledgeLegacyProjectMemoryReconciled,
   createDefaultAutoMemoryIndex,
   createDefaultAutoMemoryMetadata,
+  createLegacyProjectMemoryNoticeSlot,
+  detectLegacyProjectMemoryDivergence,
   ensureAutoMemoryScaffold,
+  type LegacyProjectMemoryNotice,
   readAutoMemoryIndex,
   readAutoMemoryIndexWithStats,
 } from './store.js';
@@ -861,5 +865,173 @@ describe('auto-memory storage scaffold', () => {
 
   it('returns null when reading auto-memory index with stats before creation', async () => {
     await expect(readAutoMemoryIndexWithStats(projectRoot)).resolves.toBeNull();
+  });
+
+  it('emits an import notice with paths and avoids false-positive divergence on untouched or deleted topics', async () => {
+    const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+    const legacy = legacyRoot(runtimeDir, projectRoot);
+    const current = getAutoMemoryRoot(projectRoot, owner);
+    await seedTopic(path.join(legacy, 'project'), 'deploy', 'Deploy steps.\n');
+    // Future-skewed mtime must still be captured in the import watermark.
+    const future = new Date(Date.now() + 60_000);
+    await fs.utimes(path.join(legacy, 'project', 'deploy.md'), future, future);
+
+    const slot = createLegacyProjectMemoryNoticeSlot();
+    await readAutoMemoryIndexWithStats(projectRoot, owner, slot);
+
+    expect(slot.current?.kind).toBe('imported');
+    expect(slot.current?.message).toContain(legacy);
+    expect(slot.current?.message).toContain(current);
+    expect(slot.current?.message).toContain(
+      `/memory migrate-worktree ${legacy}`,
+    );
+    const metadata = JSON.parse(
+      await fs.readFile(getAutoMemoryMetadataPath(projectRoot), 'utf-8'),
+    );
+    expect(metadata.legacyMemoryImport).toBe('imported');
+    expect(typeof metadata.legacyMemoryImportedAt).toBe('string');
+
+    // Deleting an imported topic in current must not flag the untouched legacy copy as diverged.
+    await fs.unlink(path.join(current, 'project', 'deploy.md'));
+    await expect(
+      detectLegacyProjectMemoryDivergence(projectRoot, owner),
+    ).resolves.toBeNull();
+    // Same-session re-read preserves the one-time 'imported' notice.
+    await readAutoMemoryIndexWithStats(projectRoot, owner, slot);
+    expect(slot.current?.kind).toBe('imported');
+  });
+
+  it('detects post-import rollback writes to legacy memory and clears after acknowledgement', async () => {
+    const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+    const legacy = legacyRoot(runtimeDir, projectRoot);
+    await seedTopic(path.join(legacy, 'user'), 'prefs', 'Original prefs.\n');
+
+    await readAutoMemoryIndexWithStats(projectRoot, owner);
+    expect(
+      await detectLegacyProjectMemoryDivergence(projectRoot, owner),
+    ).toBeNull();
+
+    // Simulate a rolled-back 0.28.7 client writing a new topic into legacy.
+    const rollbackFile = path.join(legacy, 'project', 'rollback_note.md');
+    await seedTopic(
+      path.join(legacy, 'project'),
+      'rollback_note',
+      'Rollback note.\n',
+    );
+    const later = new Date(Date.now() + 5_000);
+    await fs.utimes(rollbackFile, later, later);
+
+    const slot = createLegacyProjectMemoryNoticeSlot();
+    await readAutoMemoryIndexWithStats(projectRoot, owner, slot);
+    expect(slot.current?.kind).toBe('diverged');
+    expect(slot.current?.message).toContain('1 topic file(s)');
+    expect(slot.current?.message).toContain(legacy);
+
+    // Reconciling advances the watermark and clears the divergence notice.
+    await acknowledgeLegacyProjectMemoryReconciled(
+      projectRoot,
+      owner,
+      later.getTime(),
+    );
+    await readAutoMemoryIndexWithStats(projectRoot, owner, slot);
+    expect(slot.current).toBeUndefined();
+  });
+
+  it('detects divergence after an empty legacy directory later receives rollback writes', async () => {
+    const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+    const legacy = legacyRoot(runtimeDir, projectRoot);
+    await fs.mkdir(legacy, { recursive: true });
+    await fs.writeFile(path.join(legacy, 'MEMORY.md'), '# Empty\n', 'utf-8');
+
+    const firstSlot = createLegacyProjectMemoryNoticeSlot();
+    await expect(
+      readAutoMemoryIndexWithStats(projectRoot, owner, firstSlot),
+    ).resolves.toBeNull();
+    expect(firstSlot.current).toBeUndefined();
+
+    // Rollback writes a topic to legacy while current root still has no index.
+    const rollbackFile = path.join(legacy, 'project', 'after_empty.md');
+    await seedTopic(
+      path.join(legacy, 'project'),
+      'after_empty',
+      'Written after empty import.\n',
+    );
+    const later = new Date(Date.now() + 5_000);
+    await fs.utimes(rollbackFile, later, later);
+
+    const secondSlot = createLegacyProjectMemoryNoticeSlot();
+    await expect(
+      readAutoMemoryIndexWithStats(projectRoot, owner, secondSlot),
+    ).resolves.toBeNull();
+    expect(secondSlot.current?.kind).toBe('diverged');
+    expect(secondSlot.current?.message).toContain('1 topic file(s)');
+  });
+
+  it('detects divergence against pre-fix 0.29.8 metadata lacking legacyMemoryImportedAt', async () => {
+    const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+    const legacy = legacyRoot(runtimeDir, projectRoot);
+    const current = getAutoMemoryRoot(projectRoot, owner);
+    await seedTopic(path.join(legacy, 'user'), 'prefs', 'Legacy prefs.\n');
+    await readAutoMemoryIndexWithStats(projectRoot, owner);
+
+    // Rewrite meta.json to the pre-fix 0.29.8 shape (no legacyMemoryImportedAt).
+    const metaPath = getAutoMemoryMetadataPath(projectRoot);
+    const meta = JSON.parse(await fs.readFile(metaPath, 'utf-8'));
+    delete meta.legacyMemoryImportedAt;
+    meta.createdAt = new Date(Date.now() - 10_000).toISOString();
+    await fs.writeFile(metaPath, `${JSON.stringify(meta, null, 2)}\n`, 'utf-8');
+
+    // Untouched legacy file with preserved mtime must not false-positive.
+    await expect(
+      detectLegacyProjectMemoryDivergence(projectRoot, owner),
+    ).resolves.toBeNull();
+
+    // Modifying legacy prefs.md past current's mtime triggers fallback detection.
+    const later = new Date(Date.now() + 5_000);
+    await fs.utimes(path.join(legacy, 'user', 'prefs.md'), later, later);
+    const editedNotice = await detectLegacyProjectMemoryDivergence(
+      projectRoot,
+      owner,
+    );
+    expect(editedNotice?.kind).toBe('diverged');
+    expect(editedNotice?.currentRoot).toBe(current);
+  });
+
+  it('surfaces EEXIST collisions during late import and deduplicates concurrent imports', async () => {
+    const runtimeDir = useRuntimeDir();
+    const owner = { cwd: projectRoot, memoryBaseDir: runtimeDir };
+    const legacy = legacyRoot(runtimeDir, projectRoot);
+    const current = getAutoMemoryRoot(projectRoot, owner);
+
+    // Current root already has a file before legacy appears (no legacyMemoryImport yet).
+    await seedTopic(path.join(current, 'project'), 'shared', 'Current copy.\n');
+    await seedTopic(path.join(legacy, 'project'), 'shared', 'Legacy copy.\n');
+
+    const notices: LegacyProjectMemoryNotice[] = [];
+    const [firstRead, secondRead] = await Promise.all([
+      readAutoMemoryIndexWithStats(projectRoot, owner, {
+        onLegacyNotice: (n) => {
+          if (n) notices.push(n);
+        },
+      }),
+      readAutoMemoryIndexWithStats(projectRoot, owner, {
+        onLegacyNotice: (n) => {
+          if (n) notices.push(n);
+        },
+      }),
+    ]);
+
+    expect(firstRead?.content).toContain('(project/shared.md)');
+    expect(secondRead?.content).toContain('(project/shared.md)');
+    const importNotices = notices.filter((n) => n.kind === 'imported');
+    expect(importNotices).toHaveLength(1);
+    expect(importNotices[0]!.message).toContain('already existed');
+    expect(
+      await fs.readFile(path.join(current, 'project', 'shared.md'), 'utf-8'),
+    ).toContain('Current copy');
   });
 });
