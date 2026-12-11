@@ -1126,6 +1126,7 @@ export default {
     'Extension "{{name}}" has no settings to configure.',
   'Settings for "{{name}}":': 'Settings for "{{name}}":',
   '(workspace)': '(workspace)',
+  '(workspace default)': '(workspace default)',
   '(user)': '(user)',
   '[not set]': '[not set]',
   '[value stored in keychain]': '[value stored in keychain]',
