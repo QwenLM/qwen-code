@@ -35,6 +35,7 @@ export class HostedTextDeltaStream {
   constructor(
     private readonly session: ManagedSession,
     private readonly turnId: string,
+    private readonly onFirstDelta?: () => void,
   ) {}
 
   bindMessageId(messageId: string): void {
@@ -291,8 +292,10 @@ export class HostedTextDeltaStream {
       }),
       { class: 'harness', activation },
     );
+    const isFirst = this.firstSequence === undefined;
     // The first delta's journal sequence keys the retraction range a later
     // restarted attempt publishes through `retract()`.
     this.firstSequence ??= receipt.firstSequence;
+    if (isFirst) this.onFirstDelta?.();
   }
 }
