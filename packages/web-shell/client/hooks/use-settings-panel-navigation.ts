@@ -9,13 +9,115 @@ import {
 } from 'react';
 import { clearInitialConnectionsSettingsCategory } from '../config/remote-connections';
 import type { WebShellSettingsRouteOptions } from '../navigation';
-import { isSettingVisible, type WebShellSettingsOptions } from '../settings';
+import type { ModelManagementProps } from '../components/messages/ModelManagementSection';
+import {
+  isItemVisible,
+  isSettingVisible,
+  type WebShellSettingsOptions,
+} from '../settings';
 import type { SettingsScope, WebShellRoute } from '../utils/navigationUrl';
+
+export function resolveSettingsCrossLinkGates({
+  settingsAvailable,
+  managedMode,
+  hostFooter,
+  settingsPresentation,
+}: {
+  settingsAvailable: boolean;
+  managedMode: boolean;
+  hostFooter: false | { items?: readonly string[] } | undefined;
+  settingsPresentation: WebShellSettingsOptions | undefined;
+}): { canOpenLocalControlSettings: boolean; canOpenDaemonStatus: boolean } {
+  const footerAllowed = (item: string) =>
+    hostFooter !== false && (hostFooter?.items?.includes(item) ?? true);
+  return {
+    canOpenLocalControlSettings:
+      settingsAvailable &&
+      footerAllowed('settings') &&
+      isItemVisible('builtin:local-control', settingsPresentation),
+    canOpenDaemonStatus: !managedMode && footerAllowed('daemonStatus'),
+  };
+}
+
+export function buildSettingsModelManagementProps(args: {
+  enabled: boolean;
+  policy: Pick<ModelManagementProps, 'allowAdd' | 'allowDelete'>;
+  providersState: {
+    providers: ModelManagementProps['providers'];
+    loading: boolean;
+    error: ModelManagementProps['error'];
+  };
+  modelConfigurations: {
+    models: ModelManagementProps['configurations'];
+    loading: boolean;
+    error: ModelManagementProps['error'];
+  };
+  connection: {
+    sessionId?: string;
+    currentModel?: string;
+  };
+  onUpdateContextWindow: ModelManagementProps['onUpdateContextWindow'];
+  currentModel?: string;
+  busy: boolean;
+  onSelectModel: ModelManagementProps['onSelectModel'];
+  onDeleteModel: ModelManagementProps['onDeleteModel'];
+  allowAddRef: MutableRefObject<{ allowAdd?: boolean }>;
+  settingsPresentation: WebShellSettingsOptions | undefined;
+  settingsDialogKeyRef: MutableRefObject<string | undefined>;
+  setShowAuthDialog: (show: boolean) => void;
+}): ModelManagementProps | undefined {
+  if (!args.enabled) return undefined;
+  return {
+    ...args.policy,
+    providers: args.providersState.providers,
+    configurations: args.modelConfigurations.models,
+    onUpdateContextWindow: args.onUpdateContextWindow,
+    currentModelId:
+      (args.connection.sessionId
+        ? args.connection.currentModel
+        : args.currentModel || args.connection.currentModel) ?? undefined,
+    loading: args.providersState.loading || args.modelConfigurations.loading,
+    error: args.providersState.error ?? args.modelConfigurations.error,
+    busy: args.busy,
+    onSelectModel: args.onSelectModel,
+    onDeleteModel: args.onDeleteModel,
+    onAddModel: () => {
+      if (
+        !args.allowAddRef.current.allowAdd ||
+        !isItemVisible('builtin:model-management', args.settingsPresentation)
+      ) {
+        return;
+      }
+      args.settingsDialogKeyRef.current = 'builtin:model-management';
+      args.setShowAuthDialog(true);
+    },
+  };
+}
 
 export interface SettingsNavigationSyncController {
   route: WebShellRoute;
   revision: number;
   replaceSettingsParams: (params: WebShellSettingsRouteOptions) => void;
+  reconcilePage: (page: undefined) => void;
+}
+
+export function reconcileNonUrlPanelNavigation<TPanel>(
+  panel: TPanel,
+  navigation: Pick<
+    SettingsNavigationSyncController,
+    'route' | 'revision' | 'reconcilePage'
+  >,
+  navigationAppliedRevision: number | undefined,
+  pendingPanelRef: MutableRefObject<{ panel: TPanel; revision: number } | null>,
+): void {
+  const leavesPage = navigation.route.page !== 'chat';
+  if (leavesPage || navigationAppliedRevision !== navigation.revision) {
+    pendingPanelRef.current = {
+      panel,
+      revision: navigation.revision + (leavesPage ? 1 : 0),
+    };
+  }
+  if (leavesPage) navigation.reconcilePage(undefined);
 }
 
 export function dispatchSettingsSubDialog(
