@@ -158,6 +158,72 @@ describe('MultiSelect mouse interactions', () => {
     result.unmount();
   });
 
+  it('maps hover and click to full-list indices when the list is scrolled', async () => {
+    const onChange = vi.fn();
+    const onHighlight = vi.fn();
+    const scrolledItems: Array<MultiSelectItem<string>> = [
+      { key: 'a', value: 'a', label: 'Alpha' },
+      { key: 'b', value: 'b', label: 'Beta' },
+      { key: 'c', value: 'c', label: 'Gamma' },
+      { key: 'd', value: 'd', label: 'Delta' },
+      { key: 'e', value: 'e', label: 'Epsilon' },
+      { key: 'f', value: 'f', label: 'Zeta' },
+    ];
+
+    const Harness = () => {
+      const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+      return (
+        <MultiSelect
+          items={scrolledItems}
+          initialIndex={5}
+          maxItemsToShow={3}
+          selectedKeys={selectedKeys}
+          onSelectedKeysChange={setSelectedKeys}
+          onChange={onChange}
+          onHighlight={onHighlight}
+          onConfirm={vi.fn()}
+          showActiveMarker
+        />
+      );
+    };
+
+    const ui = (
+      <SettingsContext.Provider
+        value={makeSettings({ useTerminalBuffer: true, mouseTracking: true })}
+      >
+        <VirtualViewportContext.Provider value={true}>
+          <ContextMenuProvider>
+            <KeypressProvider kittyProtocolEnabled={false}>
+              <Harness />
+            </KeypressProvider>
+          </ContextMenuProvider>
+        </VirtualViewportContext.Provider>
+      </SettingsContext.Provider>
+    );
+
+    const result = render(ui);
+    const sendMouse = enableTty(result);
+    result.rerender(ui);
+    await act(async () => {
+      await new Promise((resolve) => setTimeout(resolve, 20));
+    });
+
+    const frame = lastRenderedFrame(result);
+    expect(frame).not.toContain('Gamma');
+    expect(frame).toContain('4. Delta');
+
+    const deltaRow = findRow(frame, 'Delta');
+    const epsilonRow = findRow(frame, 'Epsilon');
+
+    await sendMouse(5, deltaRow, 'move');
+    expect(onHighlight).toHaveBeenLastCalledWith('d');
+
+    await sendMouse(5, epsilonRow, 'click');
+    expect(onChange).toHaveBeenLastCalledWith(['e']);
+
+    result.unmount();
+  });
+
   it('ignores mouse clicks when useTerminalBuffer or mouseTracking is disabled', async () => {
     for (const uiSettings of [
       { useTerminalBuffer: false, mouseTracking: true },
