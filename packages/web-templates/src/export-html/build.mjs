@@ -133,7 +133,14 @@ const exportTranscriptMaxEnvelopeBytes = 32 * 1024 * 1024;
 // are that merge's own catalog keys, absorbed by the existing margin, so the
 // constant below is deliberately left at this change's own measurement.
 // Retain the derived 713 / 1,713 byte warning and ceiling margins below.
-const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_193_140;
+// Localized Goal budget stop-reason (#17271: 18 `goal.reason.*` keys across
+// the two eager web-shell catalogs inlined into `transcript.js` (`en` and
+// `zh-CN`; `ru` stays in the lazy-loaded part) plus the render-time
+// `goalBudgetReason` composition helper on the transcript entry path;
+// third-party input mix unchanged, FORBIDDEN_DOCUMENT_INPUTS passes) measures
+// 2,196,778 injected JS bytes on this merged tree; retain the derived
+// 713 / 1,713 byte warning and ceiling margins below.
+const MEASURED_DOCUMENT_RUNTIME_BYTES = 2_196_778;
 const DOCUMENT_RUNTIME_WARNING_BYTES = MEASURED_DOCUMENT_RUNTIME_BYTES + 713;
 // Grouped deletion plus main 159f8d0266 measures 2,041,583 JS bytes
 // (CSS is separate). Per-cause loop-stop text (#14828: seven keys across two
