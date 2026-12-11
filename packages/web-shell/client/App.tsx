@@ -228,6 +228,7 @@ import {
   useSessionCatalogController,
   useDaemonSessionActivityBridge,
   useSessionCatalogQuery,
+  useWorkspaceLiveStateCoverage,
 } from './session-catalog/session-catalog-hooks';
 import {
   loadSessionCatalogOnce,
@@ -241,6 +242,7 @@ import {
   type RegisterContextUsageControls,
 } from './hooks/useContextUsageControls';
 import { useWorkspaceSessionLiveState } from './session-catalog/workspace-session-live-state';
+import { resolveAppLiveStateWorkspaceCwds } from './session-catalog/app-live-state-workspaces';
 import { isAbsolutePath } from './components/sidebar/WorkspaceSection';
 import { useLiveVoiceSetup } from './live/useLiveVoiceSetup';
 import { LiveVoiceSettingsCard } from './live/LiveVoiceSettingsCard';
@@ -4721,56 +4723,91 @@ export function App({
     },
     [],
   );
-  // Without the sidebar the app-level poller covers exactly the workspaces
-  // the shell is attached to: the connected session's workspace (every
-  // trusted live workspace for a Live session), the mounted split panes, and
-  // the session overview's displayed set (#16355).
-  const sidebarlessLiveStateWorkspaceCwds = useMemo(() => {
-    if (sidebarOptions.enabled) return [];
-    const targets = new Set<string>([
-      ...splitPaneWorkspaces,
-      ...overviewLiveStateWorkspaceCwds,
-    ]);
-    if (connection.sessionId) {
-      if (connection.sessionContext?.kind === 'live') {
-        for (const entry of trustedLiveWorkspaces) targets.add(entry.cwd);
-      } else if (connection.workspaceCwd) {
-        targets.add(connection.workspaceCwd);
-      }
-    }
-    return workspaces
-      .filter(
-        (entry) =>
-          targets.has(entry.cwd) && entry.trusted && isAbsolutePath(entry.cwd),
-      )
-      .map((entry) => entry.cwd);
-  }, [
-    sidebarOptions.enabled,
-    splitPaneWorkspaces,
-    overviewLiveStateWorkspaceCwds,
-    connection.sessionId,
-    connection.sessionContext?.kind,
-    connection.workspaceCwd,
-    trustedLiveWorkspaces,
-    workspaces,
-  ]);
+  // Declared here: live-state coordination below needs the panel on first commit.
+  const [initialConnectionsSettingsCategory] = useState(() =>
+    standalone ? getInitialConnectionsSettingsCategory() : undefined,
+  );
+  const [activePanel, setActivePanel] = useState<
+    BuiltinActivePanel | CustomSidebarPageKey | null
+  >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
+  const liveStateCoverage = useWorkspaceLiveStateCoverage(workspace.client);
+  const appRetainedLiveStateRef = useRef<{
+    client: typeof workspace.client;
+    cwds: ReadonlySet<string>;
+  }>({ client: workspace.client, cwds: new Set() });
+  const appLiveStateWorkspaceCwds = useMemo(
+    () =>
+      resolveAppLiveStateWorkspaceCwds({
+        sidebarEnabled: sidebarOptions.enabled,
+        workspaces,
+        trustedLiveWorkspaces,
+        splitPaneWorkspaces,
+        overviewLiveStateWorkspaceCwds,
+        connectionSessionId: connection.sessionId,
+        connectionSessionContextKind: connection.sessionContext?.kind,
+        connectionWorkspaceCwd: connection.workspaceCwd,
+        overviewOpen: activePanel === 'sessions',
+        lockedWorkspaceCwd,
+        getLiveStateUserCount: liveStateCoverage.getUserCount,
+        selfRetainedCwds:
+          appRetainedLiveStateRef.current.client === workspace.client
+            ? appRetainedLiveStateRef.current.cwds
+            : undefined,
+        isAbsolutePath,
+      }),
+    [
+      sidebarOptions.enabled,
+      splitPaneWorkspaces,
+      overviewLiveStateWorkspaceCwds,
+      connection.sessionId,
+      connection.sessionContext?.kind,
+      connection.workspaceCwd,
+      activePanel,
+      lockedWorkspaceCwd,
+      trustedLiveWorkspaces,
+      workspaces,
+      workspace.client,
+      liveStateCoverage,
+    ],
+  );
+  const appLiveStateEnabled = Boolean(
+    appLiveStateWorkspaceCwds.length > 0 &&
+      connection.capabilities?.features?.includes(SESSION_LIVE_STATE_FEATURE) &&
+      typeof workspace.client.getWorkspaceSessionLiveState === 'function',
+  );
   useWorkspaceSessionLiveState(workspace.client, {
     pollIntervalMs: workspace.capabilities?.sessionLiveStatePollIntervalMs,
-    enabled: Boolean(
-      sidebarlessLiveStateWorkspaceCwds.length > 0 &&
-        connection.capabilities?.features?.includes(
-          SESSION_LIVE_STATE_FEATURE,
-        ) &&
-        typeof workspace.client.getWorkspaceSessionLiveState === 'function',
-    ),
+    enabled: appLiveStateEnabled,
     batchEnabled: Boolean(
       connection.capabilities?.features?.includes(
         SESSION_LIVE_STATE_BATCH_FEATURE,
       ) && typeof workspace.client.getSessionsLiveState === 'function',
     ),
-    workspaceCwds: sidebarlessLiveStateWorkspaceCwds,
+    workspaceCwds: appLiveStateWorkspaceCwds,
     groupWorkspaceCwds: [],
   });
+  const appLiveStateWorkspaceCwdsKey = JSON.stringify(
+    appLiveStateWorkspaceCwds,
+  );
+  useEffect(() => {
+    if (!appLiveStateEnabled || appLiveStateWorkspaceCwdsKey === '[]') {
+      appRetainedLiveStateRef.current = {
+        client: workspace.client,
+        cwds: new Set(),
+      };
+      return;
+    }
+    appRetainedLiveStateRef.current = {
+      client: workspace.client,
+      cwds: new Set(JSON.parse(appLiveStateWorkspaceCwdsKey) as string[]),
+    };
+    return () => {
+      appRetainedLiveStateRef.current = {
+        client: workspace.client,
+        cwds: new Set(),
+      };
+    };
+  }, [appLiveStateEnabled, appLiveStateWorkspaceCwdsKey, workspace.client]);
   const {
     hasActivePrompt: daemonHasActivePrompt,
     activeWorkState: sessionActiveWorkState,
@@ -10423,6 +10460,7 @@ export function App({
     [footerHostTasks, renderFooter],
   );
   const composerTaskChipsRef = useRef<ComposerTaskChipsHandle>(null);
+  const composerTaskListSlotRef = useRef<HTMLDivElement>(null);
   const messageListRef = useRef<MessageListHandle | null>(null);
   const [runFocusRequest, setRunFocusRequest] = useState<{
     sessionId: string;
@@ -11921,9 +11959,6 @@ export function App({
   ]);
   const [mcpDialogMessage, setMcpDialogMessage] =
     useState<SerializedMcpStatusMessage | null>(null);
-  const [initialConnectionsSettingsCategory] = useState(() =>
-    standalone ? getInitialConnectionsSettingsCategory() : undefined,
-  );
   // Settings and Daemon Status are shown as an in-place panel that replaces the
   // chat view (message list + composer), not as a modal overlay. Only one may be
   // active at a time; null means the normal chat view is shown.
@@ -11940,9 +11975,6 @@ export function App({
     | 'channel-events'
     | 'live'
     | 'workspaces';
-  const [activePanel, setActivePanel] = useState<
-    BuiltinActivePanel | CustomSidebarPageKey | null
-  >(() => (initialConnectionsSettingsCategory ? 'settings' : null));
   const [daemonStatusTabRequest, setDaemonStatusTabRequest] = useState<{
     tab: 'overview' | 'metrics';
     key: number;
@@ -29017,9 +29049,12 @@ export function App({
                         workspaceCwd={lockedWorkspaceCwd}
                         manageLiveState={false}
                         onLiveStateWorkspaceCwdsChange={
-                          sidebarOptions.enabled
-                            ? undefined
-                            : reportOverviewLiveStateWorkspaceCwds
+                          reportOverviewLiveStateWorkspaceCwds
+                        }
+                        hostLiveStateWorkspaceCwds={
+                          appLiveStateEnabled
+                            ? appLiveStateWorkspaceCwds
+                            : undefined
                         }
                       />
                     )}
@@ -30355,113 +30390,125 @@ export function App({
                             gamesEnabled={waitingGamesEnabled}
                           />
                         )}
-                        {streamingState !== 'idle' ||
-                        sessionHasActivePrompt ? (
-                          suppressFailedPromptRetryStreaming ? null : (
-                            <StreamingStatus
-                              showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
-                              startedAt={
-                                failedPromptRetry?.startedAt ??
-                                activeTurnStartedAt
-                              }
-                              hasActivePrompt={sessionHasActivePrompt}
-                              onCancel={() => {
-                                handleCancel();
-                                // The status line unmounts when the turn
-                                // settles; hand focus back to the editor so
-                                // keyboard users do not drop to <body>. Skip
-                                // coarse pointers: focusing would pop the soft
-                                // keyboard the user just dismissed by tapping.
-                                if (!isCoarsePointerDevice()) {
-                                  editorRef.current?.focus();
+                        <div
+                          ref={composerTaskListSlotRef}
+                          className={styles.composerTaskListSlot}
+                        />
+                        <div
+                          className={styles.composerStatusRow}
+                          data-web-shell-composer-status-row=""
+                        >
+                          {streamingState !== 'idle' ||
+                          sessionHasActivePrompt ? (
+                            suppressFailedPromptRetryStreaming ? null : (
+                              <StreamingStatus
+                                showResponseTokensPerSecond={showResponseTokensPerSecond && !approvalOverlayActive}
+                                startedAt={
+                                  failedPromptRetry?.startedAt ??
+                                  activeTurnStartedAt
                                 }
-                              }}
-                              cancelArmed={cancelArmed}
-                              backgroundLabel={
-                                connection.backgroundTurn?.label ??
-                                connection.backgroundTurn?.kind
-                              }
-                              trailing={
-                                <WaitingMinigameButton
-                                  open={waitingMinigameOpen}
-                                  onToggle={() =>
-                                    setWaitingMinigameOpen((value) => !value)
+                                hasActivePrompt={sessionHasActivePrompt}
+                                onCancel={() => {
+                                  handleCancel();
+                                  // The status line unmounts when the turn
+                                  // settles; hand focus back to the editor so
+                                  // keyboard users do not drop to <body>. Skip
+                                  // coarse pointers: focusing would pop the soft
+                                  // keyboard the user just dismissed by tapping.
+                                  if (!isCoarsePointerDevice()) {
+                                    editorRef.current?.focus();
                                   }
-                                />
+                                }}
+                                cancelArmed={cancelArmed}
+                                backgroundLabel={
+                                  connection.backgroundTurn?.label ??
+                                  connection.backgroundTurn?.kind
+                                }
+                                trailing={
+                                  <WaitingMinigameButton
+                                    open={waitingMinigameOpen}
+                                    onToggle={() =>
+                                      setWaitingMinigameOpen((value) => !value)
+                                    }
+                                  />
+                                }
+                              />
+                            )
+                          ) : newSessionSuggestion ? (
+                            <div
+                              className={styles.composerActionTip}
+                              role="status"
+                              data-testid={
+                                newSessionSuggestion.suggestion === 'btw'
+                                  ? 'btw-suggestion'
+                                  : 'new-session-suggestion'
                               }
-                            />
-                          )
-                        ) : newSessionSuggestion ? (
-                          <div
-                            className={styles.composerActionTip}
-                            role="status"
-                            data-testid={
-                              newSessionSuggestion.suggestion === 'btw'
-                                ? 'btw-suggestion'
-                                : 'new-session-suggestion'
-                            }
-                          >
-                            <span
-                              className={styles.composerActionTipIcon}
-                              aria-hidden="true"
                             >
-                              ✦
-                            </span>
-                            <span className={styles.composerActionTipText}>
-                              {newSessionSuggestion.suggestion === 'btw'
-                                ? t('editor.btwSuggestionTitle')
-                                : t('editor.newSessionSuggestionTitle')}
-                            </span>
-                            <div className={styles.composerActionTipActions}>
-                              <button
-                                type="button"
-                                className={`${styles.composerActionTipButton} ${styles.composerActionTipButtonPrimary}`}
-                                data-testid={
-                                  newSessionSuggestion.suggestion === 'btw'
-                                    ? 'btw-suggestion-send'
-                                    : 'new-session-suggestion-start'
-                                }
-                                onMouseDown={(event) => event.preventDefault()}
-                                onClick={
-                                  newSessionSuggestion.suggestion === 'btw'
-                                    ? handleAcceptBtwSuggestion
-                                    : handleAcceptNewSessionSuggestion
-                                }
+                              <span
+                                className={styles.composerActionTipIcon}
+                                aria-hidden="true"
                               >
+                                ✦
+                              </span>
+                              <span className={styles.composerActionTipText}>
                                 {newSessionSuggestion.suggestion === 'btw'
-                                  ? t('editor.btwSuggestionSend')
-                                  : t('editor.newSessionSuggestionStart')}
-                              </button>
+                                  ? t('editor.btwSuggestionTitle')
+                                  : t('editor.newSessionSuggestionTitle')}
+                              </span>
+                              <div className={styles.composerActionTipActions}>
+                                <button
+                                  type="button"
+                                  className={`${styles.composerActionTipButton} ${styles.composerActionTipButtonPrimary}`}
+                                  data-testid={
+                                    newSessionSuggestion.suggestion === 'btw'
+                                      ? 'btw-suggestion-send'
+                                      : 'new-session-suggestion-start'
+                                  }
+                                  onMouseDown={(event) =>
+                                    event.preventDefault()
+                                  }
+                                  onClick={
+                                    newSessionSuggestion.suggestion === 'btw'
+                                      ? handleAcceptBtwSuggestion
+                                      : handleAcceptNewSessionSuggestion
+                                  }
+                                >
+                                  {newSessionSuggestion.suggestion === 'btw'
+                                    ? t('editor.btwSuggestionSend')
+                                    : t('editor.newSessionSuggestionStart')}
+                                </button>
+                              </div>
                             </div>
-                          </div>
-                        ) : escapeHintVisible && streamingState === 'idle' ? (
-                          <div className={styles.escClearStatus} role="status">
-                            {t('editor.escClearHint')}
-                          </div>
-                        ) : null}
-                        {!CustomFooter && (
-                          <ComposerTaskChips
-                            ref={composerTaskChipsRef}
-                            tasks={composerChipTasks}
-                            // Headerless embeds have no environment panel to
-                            // list background agents, and keep them out of
-                            // their task surfaces.
-                            includeAgents={environmentTasksReplacementEnabled}
-                            onSelectTask={openComposerTask}
-                            isTaskOpen={isComposerTaskOpen}
-                            onExplainTask={explainComposerTask}
-                            onReturnToInput={handleReturnToEditor}
-                            activeScheduledCount={
-                              sessionScheduledTasks.activeSessionCount
-                            }
-                            onOpenScheduledTasks={
-                              environmentPanelReachable &&
-                              environmentPanelItems.includes('scheduledTasks')
-                                ? openEnvironmentScheduledTasks
-                                : undefined
-                            }
-                          />
-                        )}
+                          ) : escapeHintVisible && streamingState === 'idle' ? (
+                            <div className={styles.escClearStatus} role="status">
+                              {t('editor.escClearHint')}
+                            </div>
+                          ) : null}
+                          {!CustomFooter && (
+                            <ComposerTaskChips
+                              ref={composerTaskChipsRef}
+                              tasks={composerChipTasks}
+                              // Headerless embeds have no environment panel to
+                              // list background agents, and keep them out of
+                              // their task surfaces.
+                              includeAgents={environmentTasksReplacementEnabled}
+                              onSelectTask={openComposerTask}
+                              isTaskOpen={isComposerTaskOpen}
+                              onExplainTask={explainComposerTask}
+                              onReturnToInput={handleReturnToEditor}
+                              activeScheduledCount={
+                                sessionScheduledTasks.activeSessionCount
+                              }
+                              onOpenScheduledTasks={
+                                environmentPanelReachable &&
+                                environmentPanelItems.includes('scheduledTasks')
+                                  ? openEnvironmentScheduledTasks
+                                  : undefined
+                              }
+                              listContainerRef={composerTaskListSlotRef}
+                            />
+                          )}
+                        </div>
                         {(queuedPrompts.length > 0 ||
                           liveGoalSnapshot?.goal) && (
                           <ComposerStatusStack
