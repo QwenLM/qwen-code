@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: Apache-2.0
  */
 
-import fs from 'node:fs';
+import { promises as fs } from 'node:fs';
 import path from 'node:path';
 import { isWorktreeSnapshotFileForSessionSync } from '@qwen-code/qwen-code-core/services/worktree-snapshot-prune.js';
 import {
@@ -712,28 +712,78 @@ export async function deleteDaemonSessions(params: {
             )
             .map((sidecarPath) => path.dirname(sidecarPath)),
         );
-        const keepAnchor = [...snapshotDirs].some((directory) => {
-          try {
-            return fs
-              .readdirSync(directory)
-              .some((entry) =>
-                isWorktreeSnapshotFileForSessionSync(
-                  path.join(directory, entry),
+        const keepAnchor = (
+          await Promise.all(
+            [...snapshotDirs].map(async (directory) => {
+              try {
+                const entries = await fs.readdir(directory);
+                const candidates = entries.filter((entry) =>
+                  entry.startsWith(`${sessionId}.`),
+                );
+                if (
+                  candidates.some((entry) =>
+                    isWorktreeSnapshotFileForSessionSync(
+                      path.join(directory, entry),
+                      sessionId,
+                    ),
+                  )
+                ) {
+                  return true;
+                }
+                // Restoration accepts older, nonnumeric stems that the
+                // pruner's membership parser deliberately does not delete.
+                // An actual archive can still need the base ref. A lone
+                // misleading metadata file or a non-file entry cannot pin it.
+                for (const entry of candidates) {
+                  if (!entry.endsWith('.worktree-snapshot.tar.gz')) continue;
+                  try {
+                    if (
+                      (await fs.lstat(path.join(directory, entry))).isFile()
+                    ) {
+                      return true;
+                    }
+                  } catch (error) {
+                    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+                      throw error;
+                    }
+                  }
+                }
+                return false;
+              } catch (error) {
+                if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+                  return false;
+                }
+                const code = (error as NodeJS.ErrnoException).code;
+                logWorktreeCleanupPreserve(
                   sessionId,
-                ),
-              );
-          } catch (error) {
-            return (error as NodeJS.ErrnoException).code !== 'ENOENT';
-          }
-        });
+                  'snapshot state is unknown',
+                  'snapshot anchor',
+                  {
+                    directory,
+                    error: `${code ? `${code}: ` : ''}${errorMessage(error)}`,
+                  },
+                );
+                return true;
+              }
+            }),
+          )
+        ).some(Boolean);
         // The explicit runtime has already constrained originalCwd during
         // preclassification. An omitted runtime cannot authorize deleting
         // refs from the repository reported by a persisted sidecar.
-        if (!keepAnchor && runtimeWorkspaceCwd) {
-          await unanchorDetachedSnapshotCommit(
-            cleanupPlan.sidecar.originalCwd,
-            sessionId,
-          );
+        if (!keepAnchor) {
+          if (runtimeWorkspaceCwd) {
+            await unanchorDetachedSnapshotCommit(
+              cleanupPlan.sidecar.originalCwd,
+              sessionId,
+            );
+          } else {
+            logWorktreeCleanupPreserve(
+              sessionId,
+              'runtime workspace cwd is unavailable',
+              'snapshot anchor',
+            );
+          }
         }
       }
       return result;

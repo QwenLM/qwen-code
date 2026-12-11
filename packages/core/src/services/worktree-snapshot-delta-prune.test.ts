@@ -142,6 +142,15 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
     expect(
       isWorktreeSnapshotFileForSessionSync(prefixSiblingPath, sessionId),
     ).toBe(false);
+    const archivePath = path.join(
+      root,
+      `${sessionId}.234.9.worktree-snapshot.tar.gz`,
+    );
+    await fs.writeFile(archivePath, '{}\n');
+    expect(isWorktreeSnapshotFileForSessionSync(archivePath, sessionId)).toBe(
+      true,
+    );
+
     const notePath = path.join(
       root,
       `${sessionId}.notes.worktree-snapshot.json`,
@@ -169,6 +178,24 @@ describe('worktree v3 delta snapshots, disposable subpaths, bounds, and pruning'
       ),
     ).toThrow(/ENOTDIR/);
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'does not follow a snapshot-shaped symlink to a regular file',
+    async () => {
+      const sessionId = 'sess-owner';
+      const target = path.join(
+        root,
+        `${sessionId}.123.9.worktree-snapshot.json`,
+      );
+      await fs.writeFile(target, '{}\n');
+      const link = path.join(root, `${sessionId}.456.9.worktree-snapshot.json`);
+      await fs.symlink(target, link);
+      expect(isWorktreeSnapshotFileForSessionSync(target, sessionId)).toBe(
+        true,
+      );
+      expect(isWorktreeSnapshotFileForSessionSync(link, sessionId)).toBe(false);
+    },
+  );
 
   it('captures a clean checkout as a tiny v3 root-only archive that verifies and restores', async () => {
     const head = git(repo, 'rev-parse', 'HEAD');

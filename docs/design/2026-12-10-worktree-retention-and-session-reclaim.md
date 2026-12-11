@@ -279,3 +279,39 @@ snapshot formats:
    the archived scan, restoring prefix/suffix matching, and dropping the
    explicit-runtime requirement each produce the intended real assertion
    failures. Full build, bundle and root typecheck including integration pass.
+8. **Legacy archive retention, diagnostics and bounded deletion cost:** The
+   pruning grammar still recognizes only its numeric generation stems, but the
+   recovery selector also accepts valid nonnumeric stems such as `older`.
+   Before deleting the session anchor, inspect both active and archived
+   directories asynchronously. Keep the ref for a recognized regular snapshot
+   member, an actual regular archive that cannot be dismissed as meaningless
+   metadata, or unknown snapshot state. A lone misleading notes JSON file and
+   snapshot-shaped directories or symlinks do not by themselves pin the ref;
+   this is not a claim that prefix matching alone proves recoverability.
+   Unknown directory state now records the session, bounded sanitized
+   directory and error through the existing preserve channel with an explicit
+   snapshot-anchor subject. Their independently bounded fields stop either
+   one from erasing the other inside the generic reason limit. On a formed
+   cleanup plan, omitted runtime also logs
+   the runtime-unavailable reason for keeping that ref there. Existing
+   checkout-preservation logs stay unchanged; no unbounded path logging or
+   broadened global log limit is required. A real pre-existing legacy pair is selectable before deletion and
+   remains selectable and byte-restorable after aggressive Git GC; deleting
+   this new preservation check causes the previous real-ref failure instead
+   of testing only a mock invocation.
+
+   The new post-cleanup scan prefilters entries by the exact session prefix and
+   performs directory and archive I/O asynchronously. Its clean-delete
+   regression observes no additional synchronous `readdirSync` after cleanup.
+   The existing core sidecar deletion still performs its own synchronous
+   directory reads; they are not silently claimed away, nor is a stale
+   pre-capture cache used as proof that cleanup generated no new archive.
+   Ordinary archive membership and symlink rejection have independent real
+   filesystem witnesses. The focused CLI suites pass **189/189** and the core
+   snapshot suites pass **106/106**, including a direct real-ref failure
+   before the legacy preservation check. The preservation test creates the
+   pair with the real capture API before deletion and verifies tracked edits,
+   a tracked deletion, and binary untracked content after aggressive GC.
+   The directory-read fault is explicitly injected at the asynchronous fs
+   layer, not described as an operating-system permission failure. Platform
+   execution is Linux only; the filesystem symlink test skips Windows.
