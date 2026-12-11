@@ -117,7 +117,14 @@ export function parseTranscriptStartQuery(
 
 export function parseChapterTimeZoneQuery(
   rawTimeZone: unknown,
+): string | undefined;
+export function parseChapterTimeZoneQuery(
+  rawTimeZone: unknown,
   res: Response,
+): string | undefined | null;
+export function parseChapterTimeZoneQuery(
+  rawTimeZone: unknown,
+  res?: Response,
 ): string | undefined | null {
   if (rawTimeZone === undefined) return undefined;
   if (
@@ -129,9 +136,10 @@ export function parseChapterTimeZoneQuery(
         timeZone: rawTimeZone,
       }).resolvedOptions().timeZone;
     } catch {
-      // Intl rejects unknown zone identifiers.
+      // Browser and daemon time zone data may differ.
     }
   }
+  if (!res) return undefined;
   res.status(400).json({
     error: '`chapterTimeZone` must be a valid IANA time zone',
     code: 'invalid_transcript_cursor',

@@ -1293,6 +1293,18 @@ describe('web-shell zh-TW locale', () => {
     }
   });
 
+  it.each(['zh-CN', 'zh-TW', 'ru', 'ar'] as const)(
+    'localizes the chapter name and turn count in %s',
+    (language) => {
+      const t = getTranslator(language);
+      const en = getTranslator('en');
+      expect(t('timeline.chapter')).not.toBe(en('timeline.chapter'));
+      expect(t('timeline.chapterTurns', { count: 12 })).not.toBe(
+        en('timeline.chapterTurns', { count: 12 }),
+      );
+    },
+  );
+
   it('carries no Simplified-only vocabulary in any entry', () => {
     for (const [key, value] of Object.entries(ZH_TW)) {
       const text = typeof value === 'function' ? value({}) : value;

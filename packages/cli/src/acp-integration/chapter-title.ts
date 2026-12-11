@@ -5,8 +5,27 @@
  */
 
 import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { RequestError } from '@agentclientprotocol/sdk';
 import { sanitizeTitle } from '@qwen-code/qwen-code-core/services/sessionTitle.js';
 import { runSideQuery } from '@qwen-code/qwen-code-core/utils/sideQuery.js';
+
+export async function handleSessionChapterTitle(
+  params: Record<string, unknown>,
+  getSessionConfig: (sessionId: string) => Config,
+): Promise<{ title: string | null }> {
+  const { sessionId, dialogue } = params;
+  if (
+    typeof sessionId !== 'string' ||
+    typeof dialogue !== 'string' ||
+    dialogue.length === 0 ||
+    Buffer.byteLength(dialogue, 'utf8') > 48 * 1024
+  ) {
+    throw RequestError.invalidParams(undefined, 'Invalid chapter excerpt');
+  }
+  return {
+    title: await generateChapterTitle(getSessionConfig(sessionId), dialogue),
+  };
+}
 
 export async function generateChapterTitle(
   config: Config,

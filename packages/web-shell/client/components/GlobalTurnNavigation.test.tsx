@@ -441,20 +441,35 @@ it('renders collapsed chapters as 3-bar stacks with 8px edge spacing and interac
     const stack = firstChapterBtn.firstElementChild;
     expect(stack?.children.length).toBe(3);
 
-    await act(async () => firstChapterBtn.click());
+    await act(async () =>
+      firstChapterBtn.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+      ),
+    );
     expect(select).toHaveBeenLastCalledWith(0);
+    select.mockClear();
 
     await act(async () => {
       firstChapterBtn.focus();
       firstChapterBtn.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }),
+        new KeyboardEvent('keydown', {
+          key: 'Enter',
+          bubbles: true,
+          cancelable: true,
+        }),
       );
     });
     const preview = document.querySelector('[data-turn-chapter-preview]');
     expect(preview).not.toBeNull();
     expect(preview?.textContent).toContain('20 turns');
+    expect(select).not.toHaveBeenCalled();
 
     await act(async () => {
+      firstChapterBtn.dispatchEvent(
+        Object.assign(new MouseEvent('pointerout', { bubbles: true }), {
+          pointerType: 'mouse',
+        }),
+      );
       await vi.advanceTimersByTimeAsync(250);
     });
     expect(getChapterTitle).toHaveBeenCalledExactlyOnceWith(
@@ -470,7 +485,59 @@ it('renders collapsed chapters as 3-bar stacks with 8px edge spacing and interac
     await act(async () => targetTurn.click());
     expect(select).toHaveBeenLastCalledWith(7);
     expect(document.querySelector('[data-turn-chapter-preview]')).toBeNull();
+
+    await act(async () => {
+      firstChapterBtn.dispatchEvent(
+        Object.assign(new MouseEvent('pointerdown', { bubbles: true }), {
+          pointerType: 'touch',
+        }),
+      );
+      firstChapterBtn.dispatchEvent(
+        new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }),
+      );
+    });
+    expect(
+      document.querySelector('[data-turn-chapter-preview]'),
+    ).not.toBeNull();
+    expect(select).toHaveBeenCalledTimes(1);
+
+    await act(async () => firstChapterBtn.focus());
+    await act(async () =>
+      root.render(
+        <GlobalTurnNavigation
+          state={{ ...state, chapters }}
+          store={store}
+          follow={{ start: 0, end: 5, current: 0 }}
+          onSelect={select}
+        />,
+      ),
+    );
+    const firstTurn = container.querySelector('[data-turn-ordinal="0"]');
+    expect(firstTurn).not.toBeNull();
+    expect(document.activeElement).toBe(firstTurn);
   } finally {
     vi.useRealTimers();
   }
+});
+
+it('keeps individual marks when chapter stacks would use more space', async () => {
+  const { state, store, select } = await setup(40);
+  const chapters = Array.from({ length: 40 }, (_, ordinal) => ({
+    start: ordinal,
+    endExclusive: ordinal + 1,
+    firstTurnId: `turn-${ordinal}`,
+    lastTurnId: `turn-${ordinal}`,
+    closed: ordinal < 39,
+  }));
+  await act(async () =>
+    root.render(
+      <GlobalTurnNavigation
+        state={{ ...state, chapters }}
+        store={store}
+        onSelect={select}
+      />,
+    ),
+  );
+  expect(container.querySelector('[data-turn-chapter]')).toBeNull();
+  expect(container.querySelector('ol')?.style.height).toBe('400px');
 });

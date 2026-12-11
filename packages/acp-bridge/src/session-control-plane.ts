@@ -12,6 +12,7 @@ import {
   type SessionStartupConfig,
 } from './session-startup-config.js';
 import { createTranscriptPageReader } from './local-transcript-read.js';
+import { createSessionChapterTitleHandler } from './session-chapter-title.js';
 import {
   createSameHostStagingManager,
   discardStagedLoadReplayState,
@@ -4537,13 +4538,6 @@ export function createSessionControlPlane(
   }
 
   const byId = new Map<string, SessionEntry>();
-  const chapterTitles = new WeakMap<
-    SessionEntry,
-    {
-      cached: Map<string, { title: string | null; expiresAt: number }>;
-      pending?: { key: string; result: Promise<string | null> };
-    }
-  >();
   const forwardRunningPromptCancel = async (
     entry: SessionEntry,
     pending: PendingPromptEntry,
@@ -15992,48 +15986,13 @@ export function createSessionControlPlane(
       }
     },
 
-    async generateSessionChapterTitle(
-      sessionId,
-      { cacheKey, dialogue },
-      context,
-    ) {
-      const entry = byId.get(sessionId);
-      if (!entry || entry.closing) throw new SessionNotFoundError(sessionId);
-      resolveTrustedClientId(entry, context?.clientId);
-      assertSessionResetNotPending(sessionId);
-      let state = chapterTitles.get(entry);
-      if (!state) {
-        state = { cached: new Map() };
-        chapterTitles.set(entry, state);
-      }
-      const { cached, pending } = state;
-      const hit = cached.get(cacheKey);
-      if (hit && hit.expiresAt > Date.now()) return hit.title;
-      if (pending) return pending.key === cacheKey ? pending.result : null;
-
-      const endSideRequest = beginSideRequest(entry);
-      const result = requestSessionStatus<{ title: string | null }>(
-        sessionId,
-        SERVE_CONTROL_EXT_METHODS.sessionChapterTitle,
-        { dialogue },
-        10_000,
-      )
-        .then(({ title }) => {
-          cached.delete(cacheKey);
-          cached.set(cacheKey, {
-            title,
-            expiresAt: Date.now() + (title === null ? 30_000 : 600_000),
-          });
-          if (cached.size > 64) cached.delete(cached.keys().next().value!);
-          return title;
-        })
-        .finally(() => {
-          state.pending = undefined;
-          endSideRequest();
-        });
-      state.pending = { key: cacheKey, result };
-      return result;
-    },
+    generateSessionChapterTitle: createSessionChapterTitleHandler({
+      sessions: byId,
+      resolveTrustedClientId,
+      assertSessionResetNotPending,
+      beginSideRequest,
+      requestSessionStatus,
+    }),
 
     async generateSessionRecap(sessionId, _context) {
       // Thin pass-through to `qwen/control/session/

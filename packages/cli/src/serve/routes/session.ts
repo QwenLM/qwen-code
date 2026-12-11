@@ -146,6 +146,7 @@ import {
   parseTranscriptRecordBoundaryQuery,
   parseTranscriptTurnAnchorQuery,
 } from './session-transcript-query.js';
+import { readClosedChapterTitleInput } from './session-chapter-title.js';
 import {
   parseOptionalApprovalMode,
   parseReplayMode,
@@ -8401,9 +8402,7 @@ export function registerSessionRoutes(
     if (start === null) return;
     const chapterTimeZone = parseChapterTimeZoneQuery(
       req.query['chapterTimeZone'],
-      res,
     );
-    if (chapterTimeZone === null) return;
     if (start !== undefined && snapshot === undefined) {
       res.status(400).json({
         error: '`start` requires `snapshot`',
@@ -8538,9 +8537,7 @@ export function registerSessionRoutes(
     if (start === null) return;
     const chapterTimeZone = parseChapterTimeZoneQuery(
       req.query['chapterTimeZone'],
-      res,
     );
-    if (chapterTimeZone === null) return;
     if (start !== undefined && snapshot === undefined) {
       res.status(400).json({
         error: '`start` requires `snapshot`',
@@ -10708,47 +10705,26 @@ export function registerSessionRoutes(
         assertOpen?.();
         runtime.bridge.getSessionSummary(sessionId);
         const title = await withRequestAbortSignal(req, res, async (signal) => {
-          const dialogue = await runWithWorkspaceRuntimeStorage(runtime, () =>
+          const chapter = await runWithWorkspaceRuntimeStorage(runtime, () =>
             archiveCoordinator.runSharedMany([sessionId], async () => {
               assertOpen?.();
-              const reader = new SessionTranscriptReader(runtime.workspaceCwd);
-              const head = await reader.readTurnIndexPage(sessionId, {
-                limit: 1,
+              return readClosedChapterTitleInput(
+                new SessionTranscriptReader(runtime.workspaceCwd),
+                sessionId,
+                firstTurnId,
+                lastTurnId,
                 chapterTimeZone,
                 signal,
-              });
-              const chapter = head.chapters?.find(
-                (item) =>
-                  item.closed &&
-                  item.firstTurnId === firstTurnId &&
-                  item.lastTurnId === lastTurnId,
-              );
-              if (!chapter) return undefined;
-              const { turns } = await reader.readTurnIndexPage(sessionId, {
-                snapshot: head.snapshot,
-                start: chapter.start,
-                limit: chapter.endExclusive - chapter.start,
-                signal,
-              });
-              return JSON.stringify(
-                turns.map(({ label, detail }) => ({
-                  user: label,
-                  ...(detail ? { reply: detail } : {}),
-                })),
               );
             }),
           );
-          if (!dialogue) return null;
+          if (!chapter) return null;
           signal.throwIfAborted();
           assertOpen?.();
-          const cacheKey = crypto
-            .createHash('sha256')
-            .update(JSON.stringify([firstTurnId, lastTurnId, dialogue]))
-            .digest('hex');
           const generated = await generateTitle.call(
             runtime.bridge,
             sessionId,
-            { cacheKey, dialogue },
+            chapter,
             clientId ? { clientId } : undefined,
           );
           assertOpen?.();

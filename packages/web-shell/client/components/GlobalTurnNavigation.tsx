@@ -101,6 +101,8 @@ export function GlobalTurnNavigation({
   const [triggerWidth, setTriggerWidth] = useState(0);
   const [focus, setFocus] = useState<number>();
   const pendingFocus = useRef(false);
+  const focusedButton = useRef<HTMLButtonElement>(undefined);
+  const previousChapterRows = useRef<readonly RailRow[]>(undefined);
   const [failed, setFailed] = useState(false);
   const [retry, setRetry] = useState(0);
   const count = state.effectiveTurnCount;
@@ -143,7 +145,7 @@ export function GlobalTurnNavigation({
     });
     for (let ordinal = state.totalTurns; ordinal < count; ordinal++)
       appendRow(ordinal);
-    return rows;
+    return offset < count * ROW_HEIGHT ? rows : undefined;
   }, [
     availableHeight,
     count,
@@ -275,7 +277,15 @@ export function GlobalTurnNavigation({
   }, [missingPages, store, retry]);
 
   useLayoutEffect(() => {
-    if (!pendingFocus.current) return;
+    const focused = focusedButton.current;
+    const rowReplaced = focused && !focused.isConnected;
+    const restoreFocus =
+      previousChapterRows.current !== chapterRows &&
+      rowReplaced &&
+      document.activeElement === document.body;
+    previousChapterRows.current = chapterRows;
+    if (rowReplaced) focusedButton.current = undefined;
+    if (!pendingFocus.current && !restoreFocus) return;
     const button = viewport.current?.querySelector<HTMLButtonElement>(
       `[data-turn-rail-row="${focusRow}"] button`,
     );
@@ -283,7 +293,7 @@ export function GlobalTurnNavigation({
       button.focus({ preventScroll: true });
       pendingFocus.current = false;
     }
-  }, [focusRow, start, end]);
+  }, [chapterRows, focusRow, start, end]);
 
   return (
     <TooltipProvider disableHoverableContent>
@@ -329,7 +339,14 @@ export function GlobalTurnNavigation({
                 style: { top: 0, width: '100%', height: itemHeight },
                 'aria-current': isCurrent ? 'location' : undefined,
                 tabIndex: focusRow === row ? 0 : -1,
-                onFocus: () => setFocus(ordinal),
+                onFocus: (event) => {
+                  focusedButton.current = event.currentTarget;
+                  setFocus(ordinal);
+                },
+                onBlur: (event) => {
+                  if (event.currentTarget.isConnected)
+                    focusedButton.current = undefined;
+                },
                 onKeyDown: (event) => {
                   const pageOffset =
                     Math.max(1, Math.floor(height / ROW_HEIGHT)) * ROW_HEIGHT;

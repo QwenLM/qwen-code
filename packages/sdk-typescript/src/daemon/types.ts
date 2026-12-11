@@ -28,6 +28,11 @@ import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
+import type { DaemonSessionTurnChapter } from './session-turn-chapter-types.js';
+export type {
+  DaemonSessionTurnChapter,
+  DaemonSessionTurnChapterTitleRequest,
+} from './session-turn-chapter-types.js';
 
 export type {
   DaemonPendingInteraction,
@@ -2147,22 +2152,6 @@ export interface DaemonSessionTurnIndexPage {
   chapters?: DaemonSessionTurnChapter[];
   startTime?: string;
   lastUpdated?: string;
-}
-
-export interface DaemonSessionTurnChapter {
-  start: number;
-  endExclusive: number;
-  firstTurnId: string;
-  lastTurnId: string;
-  startTime?: string;
-  endTime?: string;
-  closed: boolean;
-}
-
-export interface DaemonSessionTurnChapterTitleRequest {
-  firstTurnId: string;
-  lastTurnId: string;
-  chapterTimeZone: string;
 }
 
 export interface DaemonSubagentSessionResolution {

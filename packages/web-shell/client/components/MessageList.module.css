@@ -290,7 +290,7 @@
   position: relative;
   display: flex;
   flex-direction: column;
-  gap: 8px;
+  gap: 12px;
   margin-block: 0;
   margin-inline: 0 32px;
   padding: 32px 0;
@@ -299,17 +299,17 @@
 
 .sessionTimelineItem {
   position: relative;
-  height: 2px;
+  height: 3px;
 }
 
 .sessionTimelineButton {
   position: relative;
-  top: -4px;
+  top: -6.5px;
   display: flex;
   align-items: center;
   width: 100%;
   pointer-events: auto;
-  height: 10px;
+  height: 16px;
   padding: 0;
   border: 0;
   background: transparent;
@@ -332,14 +332,19 @@
 .sessionTimelineTick {
   display: block;
   pointer-events: none;
-  width: 8px;
-  height: 2px;
+  width: 10px;
+  height: 3px;
   border-radius: 1px;
   background: color-mix(in srgb, var(--muted-foreground) 30%, transparent);
   transform-origin: left center;
   transition:
     background-color 160ms cubic-bezier(0.25, 1, 0.5, 1),
     transform 180ms cubic-bezier(0.25, 1, 0.5, 1);
+}
+
+:global([data-global-turn-navigation]) .sessionTimelineTick {
+  width: 8px;
+  height: 2px;
 }
 
 .sessionTimelineButton:hover .sessionTimelineTick,

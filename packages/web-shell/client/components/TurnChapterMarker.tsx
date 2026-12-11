@@ -41,7 +41,8 @@ export function TurnChapterMarker({
     chapterTitle?.revision === revision ? chapterTitle.title : undefined;
   const { closed, firstTurnId, lastTurnId } = chapter;
   const timer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
-  const openedByKeyboard = useRef(false);
+  const openedByActivation = useRef(false);
+  const pointerType = useRef<string>(undefined);
   const time = new Intl.DateTimeFormat(language, {
     hour: 'numeric',
     minute: '2-digit',
@@ -107,9 +108,9 @@ export function TurnChapterMarker({
     };
   }, [closed, firstTurnId, lastTurnId, open, revision, store, title]);
 
-  const openPreview = (keyboard: boolean) => {
+  const openPreview = (activated: boolean) => {
     clearTimeout(timer.current);
-    openedByKeyboard.current = keyboard;
+    openedByActivation.current = activated;
     setOpen(true);
   };
   const closePreview = () => {
@@ -131,15 +132,37 @@ export function TurnChapterMarker({
             .join(' · ')}
           data-turn-chapter={chapter.firstTurnId}
           onPointerEnter={(event) => {
-            if (event.pointerType === 'mouse') openPreview(false);
+            if (
+              event.pointerType === 'mouse' &&
+              !(open && openedByActivation.current)
+            )
+              openPreview(false);
           }}
-          onPointerLeave={closePreview}
+          onPointerLeave={() => {
+            if (!openedByActivation.current) closePreview();
+          }}
+          onPointerDown={(event) => {
+            pointerType.current = event.pointerType;
+          }}
           onClick={(event) => {
             event.preventDefault();
-            select(chapter.start);
+            if (
+              event.detail === 0 ||
+              pointerType.current === 'touch' ||
+              pointerType.current === 'pen'
+            ) {
+              openPreview(true);
+            } else {
+              select(chapter.start);
+            }
+            pointerType.current = undefined;
           }}
           onKeyDown={(event) => {
-            if (event.key === (isRtl ? 'ArrowLeft' : 'ArrowRight')) {
+            if (
+              event.key === (isRtl ? 'ArrowLeft' : 'ArrowRight') ||
+              event.key === 'Enter' ||
+              event.key === ' '
+            ) {
               event.preventDefault();
               openPreview(true);
             } else buttonProps.onKeyDown?.(event);
@@ -161,13 +184,13 @@ export function TurnChapterMarker({
         data-turn-chapter-preview
         onPointerEnter={() => clearTimeout(timer.current)}
         onPointerLeave={() => {
-          if (!openedByKeyboard.current) closePreview();
+          if (!openedByActivation.current) closePreview();
         }}
         onOpenAutoFocus={(event) => {
-          if (!openedByKeyboard.current) event.preventDefault();
+          if (!openedByActivation.current) event.preventDefault();
         }}
         onCloseAutoFocus={(event) => {
-          if (!openedByKeyboard.current) event.preventDefault();
+          if (!openedByActivation.current) event.preventDefault();
         }}
       >
         <div className="flex items-start justify-between gap-2 border-b border-border/60 pb-2.5">

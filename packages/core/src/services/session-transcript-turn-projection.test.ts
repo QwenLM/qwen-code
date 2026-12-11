@@ -159,6 +159,79 @@ describe('session-transcript-turn-projection', () => {
     });
   }
 
+  it('recovers chapter boundaries from a legacy persisted projection with no navigation times', async () => {
+    const first = '2026-12-07T00:00:00.000Z';
+    const second = '2026-12-08T00:00:00.000Z';
+    await writeLines([
+      makeRecord({
+        uuid: 'u1',
+        parentUuid: null,
+        timestamp: first,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'First' }] },
+      }),
+      makeRecord({
+        uuid: 'u2',
+        parentUuid: 'u1',
+        timestamp: second,
+        type: 'user',
+        message: { role: 'user', parts: [{ text: 'Second' }] },
+      }),
+    ]);
+    const reader = newTrustedReader();
+    await reader.readTurnIndexPage(SESSION_ID);
+    const projectionPath = getSessionTranscriptTurnProjectionCachePathForTest(
+      runtimeDir,
+      filePath,
+    );
+    const projection = parsePersistedTurnHookProjection(
+      await fs.readFile(projectionPath, 'utf8'),
+      filePath,
+    );
+    expect(projection?.navigationTurns.map((turn) => turn.timestamp)).toEqual([
+      first,
+      second,
+    ]);
+    await fs.writeFile(
+      projectionPath,
+      serializePersistedTurnHookProjection({
+        ...projection!,
+        navigationTurns: projection!.navigationTurns.map((turn) => ({
+          ...turn,
+          timestamp: undefined,
+        })),
+      }),
+    );
+    clearSessionTranscriptIndexCacheEntriesForTest();
+    const modes: TurnProjectionModeEvent[] = [];
+    setSessionTranscriptTurnProjectionModeHookForTest((event) =>
+      modes.push(event),
+    );
+
+    const page = await reader.readTurnIndexPage(SESSION_ID, {
+      limit: 1,
+      chapterTimeZone: 'UTC',
+    });
+    expect(modes).toContainEqual(expect.objectContaining({ mode: 'disk_hit' }));
+    expect(page.turns.map((turn) => turn.turnId)).toEqual(['u2']);
+    expect(page.chapters).toMatchObject([
+      {
+        start: 0,
+        endExclusive: 1,
+        firstTurnId: 'u1',
+        startTime: first,
+        closed: true,
+      },
+      {
+        start: 1,
+        endExclusive: 2,
+        firstTurnId: 'u2',
+        startTime: second,
+        closed: false,
+      },
+    ]);
+  });
+
   it('serves turn-index and turn-hooks from .v4.proj.json without hydrating full indexCache and extends append-only across turns, hooks, realtime, scheduled, and turn_result records with exact parity', async () => {
     const prompt1Id = `${SESSION_ID}########1`;
     const prompt3Id = `${SESSION_ID}########3`;

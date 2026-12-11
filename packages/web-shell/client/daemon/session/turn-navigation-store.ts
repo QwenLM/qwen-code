@@ -145,6 +145,7 @@ export interface DaemonTurnNavigationSnapshot {
 
 export interface DaemonTurnNavigationClient {
   owner: object;
+  chapterTimeZone?: string;
   getTurnIndexPage(
     options: DaemonSessionTurnIndexPageOptions,
   ): Promise<DaemonSessionTurnIndexPage>;
@@ -764,6 +765,7 @@ export function createDaemonTurnNavigationStore(
         try {
           const response = await activeClient.getTurnIndexPage({
             limit: indexPageSize,
+            chapterTimeZone: activeClient.chapterTimeZone,
           });
           if (
             capturedSession !== sessionEpoch ||
@@ -1731,6 +1733,7 @@ export function createDaemonTurnNavigationStore(
     try {
       const head = await activeClient.getTurnIndexPage({
         limit: indexPageSize,
+        chapterTimeZone: activeClient.chapterTimeZone,
       });
       if (!current() || generation !== headReadGeneration)
         throw new Error('History view changed');
