@@ -694,6 +694,20 @@ export function loadAllow(root = repoRoot) {
   return validateAllow(JSON.parse(fs.readFileSync(p, 'utf8')));
 }
 
+// The reverse arm's contract is "empty modulo its reasoned exclusions", not
+// "every record is attributable to this branch's diff" — a dropped upstream
+// port is itself a removed line in that diff, so the prose rule excused the
+// very evidence it was meant to catch. Each deliberate divergence is listed
+// once here, in a file a reviewer sees, and anything unlisted is a port slip.
+export function loadReverseAllow(root = repoRoot) {
+  const p = path.join(
+    root,
+    'scripts/session-scan-split-audit.reverse-allow.json',
+  );
+  if (!fs.existsSync(p)) return [];
+  return validateAllow(JSON.parse(fs.readFileSync(p, 'utf8')));
+}
+
 export function validateAllow(allow) {
   if (!Array.isArray(allow))
     throw new Error(`allow list must be an array: ${JSON.stringify(allow)}`);
@@ -834,7 +848,21 @@ export function audit({ monolithLines, moduleMap, allow = [], stats }) {
     // Only net `exempted` against a single-stack baseline (e.g. fn parse_key);
     // for multi-variant items an item exemption cannot excuse dropping a
     // different sibling variant.
-    const netted = upCounts.size === 1 ? exempted : 0;
+    // A deliberate de-duplication keeps one copy whose stack still matches the
+    // baseline, so no drift record exists to carry the exemption. Only consult
+    // the list when there is an actual deficit, so a clean tree still reports
+    // the entry as unused rather than silently consuming it.
+    let dedupExempted = 0;
+    if (totalMissing > exempted && upCounts.size === 1) {
+      for (const e of mine) {
+        const stack = e.attrs.join('|');
+        if (upCounts.has(stack) && allowed('item', key, stack, e.file)) {
+          dedupExempted = 1;
+          break;
+        }
+      }
+    }
+    const netted = upCounts.size === 1 ? exempted + dedupExempted : 0;
     if (
       totalMissing > netted &&
       (upCounts.size > 1 || totalMissing > drifted + exempted)
@@ -979,7 +1007,7 @@ export function runCli(
   // The shipped allow file excuses deliberate post-split rewrites against the
   // pre-split monolith; applying it to a crate-to-crate --monolith-dir reverse
   // run would silently waive an upstream edit on an exempted item.
-  const allow = args.monolithDir ? [] : loadAllow(root);
+  const allow = args.monolithDir ? loadReverseAllow(root) : loadAllow(root);
   const stats = {};
   const findings = audit({ monolithLines: monolith, moduleMap, allow, stats });
   if (args.json) {

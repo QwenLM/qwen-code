@@ -43,6 +43,14 @@ describe('session-scan split audit CLI', () => {
       ],
       { cwd: repoRoot, encoding: 'utf8', maxBuffer: 64 * 1024 * 1024 },
     );
+  const forwardAllow = JSON.parse(
+    fs.readFileSync(
+      path.join(repoRoot, 'scripts/session-scan-split-audit.allow.json'),
+      'utf8',
+    ),
+  );
+  const isForward = (e) =>
+    forwardAllow.some((f) => JSON.stringify(f) === JSON.stringify(e));
   const headJson = () =>
     spawnSync('git', ['show', `HEAD:${MONOLITH_PATH}`], {
       cwd: repoRoot,
@@ -229,12 +237,6 @@ describe('session-scan split audit CLI', () => {
       'fn unrelated_branch_helper() {}',
     ]);
     const cleanCrate = cliCrate(lines);
-    const script = path.join(repoRoot, 'scripts/session-scan-split-audit.mjs');
-    const opts = {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      maxBuffer: 64 * 1024 * 1024,
-    };
     try {
       const upstreamWithInline = [
         ...lines.slice(0, keyIdx),
@@ -245,15 +247,36 @@ describe('session-scan split audit CLI', () => {
         path.join(baseline, 'json.rs'),
         upstreamWithInline.join('\n'),
       );
-      const bad = spawnSync(
-        process.execPath,
-        [script, '--monolith-dir', baseline, '--crate-dir', crate, '--json'],
-        opts,
+      // Pin the invariant directly: a root that carries ONLY the forward
+      // allow file must still report the dropped upstream attribute. Going
+      // through the repo root would instead exercise the reverse list, which
+      // legitimately names parse_key's own deliberate rewrite.
+      const forwardOnlyRoot = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'split-audit-fwd-root-'),
       );
-      expect(bad.status).toBe(1);
-      const report = JSON.parse(bad.stdout);
+      fs.mkdirSync(path.join(forwardOnlyRoot, 'scripts'), { recursive: true });
+      fs.copyFileSync(
+        path.join(repoRoot, 'scripts/session-scan-split-audit.allow.json'),
+        path.join(
+          forwardOnlyRoot,
+          'scripts/session-scan-split-audit.allow.json',
+        ),
+      );
+      let badOut = '';
+      const badCode = runCli(
+        ['--monolith-dir', baseline, '--crate-dir', crate, '--json'],
+        {
+          root: forwardOnlyRoot,
+          stdout: (l) => {
+            badOut += l;
+          },
+          stderr: () => {},
+        },
+      );
+      fs.rmSync(forwardOnlyRoot, { recursive: true, force: true });
+      expect(badCode).toBe(1);
+      const report = JSON.parse(badOut);
       expect(report.used).toEqual([]);
-      expect(report.unused).toEqual([]);
       expect(
         report.findings.some(
           (r) =>
@@ -264,14 +287,23 @@ describe('session-scan split audit CLI', () => {
       ).toBe(true);
 
       // Identical crate-to-crate reverse run is clean with zero unused noise.
+      // An empty root keeps the repo's own reverse list out of the ledger.
       fs.writeFileSync(path.join(baseline, 'json.rs'), lines.join('\n'));
-      const ok = spawnSync(
-        process.execPath,
-        [script, '--monolith-dir', baseline, '--crate-dir', cleanCrate],
-        opts,
+      const emptyRoot = fs.mkdtempSync(
+        path.join(os.tmpdir(), 'split-audit-empty-root-'),
       );
-      expect(ok.status).toBe(0);
-      expect(ok.stderr).not.toContain('unused allow entry');
+      const okErr = [];
+      const okCode = runCli(
+        ['--monolith-dir', baseline, '--crate-dir', cleanCrate],
+        {
+          root: emptyRoot,
+          stdout: () => {},
+          stderr: (l) => okErr.push(l),
+        },
+      );
+      fs.rmSync(emptyRoot, { recursive: true, force: true });
+      expect(okCode).toBe(0);
+      expect(okErr.join('\n')).not.toContain('unused allow entry');
     } finally {
       fs.rmSync(baseline, { recursive: true, force: true });
       fs.rmSync(crate, { recursive: true, force: true });
@@ -428,11 +460,11 @@ describe('session-scan split audit CLI', () => {
         opts,
       );
       expect(genuine.status).toBe(0);
-      expect(JSON.parse(genuine.stdout)).toEqual({
-        findings: [],
-        used: [],
-        unused: [],
-      });
+      const genuineReport = JSON.parse(genuine.stdout);
+      expect(genuineReport.findings).toEqual([]);
+      // The reverse arm has its own exclusion list; what must never appear
+      // here is an entry from the forward (pre-split monolith) allow file.
+      expect(genuineReport.used.filter(isForward)).toEqual([]);
     } finally {
       fs.rmSync(crate, { recursive: true, force: true });
       fs.rmSync(otherCopy, { recursive: true, force: true });
@@ -490,6 +522,126 @@ describe('session-scan split audit CLI', () => {
       expect(JSON.parse(json.stdout).findings).toHaveLength(total);
     } finally {
       fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('lets a listed item exemption cover a deliberate de-duplication', () => {
+    // The surviving copy still matches the baseline stack, so no drift record
+    // exists to carry the exemption; only the lost multiplicity is reported.
+    const baseline = [
+      'const DUP: usize = 1;',
+      'fn a() -> u32 {',
+      '    1',
+      '}',
+      'const DUP: usize = 1;',
+    ];
+    const port = baseline.slice(0, 4);
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'split-audit-dedup-'));
+    const baseDir = path.join(root, 'baseline');
+    fs.mkdirSync(path.join(baseDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(baseDir, 'src', 'json.rs'), baseline.join('\n'));
+    fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'scripts/session-scan-split-audit.reverse-allow.json'),
+      JSON.stringify([
+        {
+          kind: 'line',
+          key: 'const DUP: usize = 1;',
+          reason: 'Declared once instead of twice.',
+        },
+        {
+          kind: 'item',
+          key: 'const DUP',
+          file: 'json.rs',
+          stack: '',
+          reason: 'The surviving declaration keeps the baseline stack.',
+        },
+      ]),
+    );
+    const crate = cliCrate(port);
+    const err = [];
+    try {
+      const code = runCli(
+        ['--monolith-dir', path.join(baseDir, 'src'), '--crate-dir', crate],
+        { root, stdout: () => {}, stderr: (l) => err.push(l) },
+      );
+      expect(err.join('\n')).not.toContain('missing 1x stack');
+      expect(code).toBe(0);
+    } finally {
+      fs.rmSync(crate, { recursive: true, force: true });
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  // R7-2: "every record is attributable to this branch's diff" excused the
+  // dropped port itself, because a dropped port IS a removed line in that diff.
+  // The reverse arm is now empty-modulo-exclusions, and an unlisted deficit is
+  // a port slip.
+  it('treats an unlisted reverse deficit as a port slip, not as an attributable diff line', () => {
+    const baseline = [
+      'fn upstream_only() -> u32 {',
+      '    7',
+      '}',
+      '// deliberate local note',
+      'fn kept() -> u32 {',
+      '    1',
+      '}',
+    ];
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'split-audit-rev-'));
+    const baseDir = path.join(root, 'baseline');
+    fs.mkdirSync(path.join(baseDir, 'src'), { recursive: true });
+    fs.writeFileSync(path.join(baseDir, 'src', 'json.rs'), baseline.join('\n'));
+    fs.mkdirSync(path.join(root, 'scripts'), { recursive: true });
+    fs.writeFileSync(
+      path.join(root, 'scripts/session-scan-split-audit.reverse-allow.json'),
+      JSON.stringify([
+        {
+          kind: 'line',
+          key: '// deliberate local note',
+          reason: 'This branch drops the note on purpose.',
+        },
+      ]),
+    );
+    const run = (portLines) => {
+      const crate = cliCrate(portLines);
+      const err = [];
+      try {
+        const code = runCli(
+          ['--monolith-dir', path.join(baseDir, 'src'), '--crate-dir', crate],
+          { root, stdout: () => {}, stderr: (l) => err.push(l) },
+        );
+        return { code, err };
+      } finally {
+        fs.rmSync(crate, { recursive: true, force: true });
+      }
+    };
+    try {
+      // Only the listed deficit: the reverse contract holds.
+      const listedOnly = run(
+        baseline.filter((l) => l !== '// deliberate local note'),
+      );
+      expect(listedOnly.code).toBe(0);
+
+      // The same listed deficit plus a dropped upstream function: the drop is
+      // unlisted, so it must be reported even though every one of its lines is
+      // a removed line in the branch's own diff.
+      const dropped = run(
+        baseline.filter(
+          (l) =>
+            l !== '// deliberate local note' &&
+            !l.includes('upstream_only') &&
+            l !== '    7',
+        ),
+      );
+      expect(dropped.code).toBe(1);
+      expect(dropped.err.some((l) => l.includes('fn upstream_only'))).toBe(
+        true,
+      );
+      expect(
+        dropped.err.some((l) => l.includes('fn-body: upstream_only absent')),
+      ).toBe(true);
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
     }
   });
 });
