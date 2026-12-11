@@ -87,14 +87,14 @@ export function recordSessionModelUsage(
 
 export function handleSessionModelUsage(
   params: Record<string, unknown>,
-  getSessionConfig: (sessionId: string) => Config,
+  getSession: (sessionId: string) => { getConfig(): Config },
 ): { sessionId: string } {
   const sessionId = params['sessionId'];
   const usage = parseSessionModelUsage(params);
   if (typeof sessionId !== 'string' || !usage) {
     throw RequestError.invalidParams(undefined, 'Invalid model usage');
   }
-  recordSessionModelUsage(getSessionConfig(sessionId), usage);
+  recordSessionModelUsage(getSession(sessionId).getConfig(), usage);
   return { sessionId };
 }
 
