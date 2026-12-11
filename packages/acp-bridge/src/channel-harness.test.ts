@@ -15,6 +15,7 @@ import {
 import { createChannelHarness } from './channel-harness.js';
 import * as channelLifecycle from './channel-lifecycle.js';
 import { createSessionControlPlane } from './session-control-plane.js';
+import { SERVE_CONTROL_EXT_METHODS } from './status.js';
 
 describe('channel harness ownership', () => {
   afterEach(() => {
@@ -553,6 +554,128 @@ describe('channel harness ownership', () => {
     } finally {
       throwOnTermination = false;
       await bridge.shutdown();
+    }
+  });
+
+  it('keeps a reserved overflow shard alive while a cold restore waits on a runtime MCP replay queued behind a sibling add', async () => {
+    // A cold restore reserves the overflow shard, then awaits a runtime MCP
+    // replay queued behind a sibling's in-flight add. Until that replay
+    // dequeues the shard hosts no session and holds no workspace control, so
+    // an idle probe reaching it here would reap the child the restore is
+    // about to land on. Two overlapping guards prevent that (the shard
+    // reservation and the in-flight restore count); this pins the protection
+    // itself, which is what the combined mutation in the PR report reverts.
+    let openAddGate!: () => void;
+    const addGate = new Promise<void>((resolve) => {
+      openAddGate = resolve;
+    });
+    let signalAddEntered!: () => void;
+    const addEntered = new Promise<void>((resolve) => {
+      signalAddEntered = resolve;
+    });
+    const addOk = (params: Record<string, unknown>) => ({
+      name: params['name'],
+      transport: 'stdio' as const,
+      replaced: false,
+      shadowedSettings: false,
+      toolCount: 1,
+      originatorClientId: 't',
+    });
+    let primaryAdds = 0;
+    const primary = makeChannel({
+      newSessionImpl: async () => ({ sessionId: 'm7-primary' }),
+      extMethodImpl: async (method, params) => {
+        if (method !== SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd) {
+          return {};
+        }
+        primaryAdds += 1;
+        if (primaryAdds === 1) {
+          signalAddEntered();
+          await addGate;
+        }
+        return addOk(params);
+      },
+    });
+    const overflow = makeChannel({
+      newSessionImpl: async () => ({ sessionId: 'm7-overflow' }),
+      extMethodImpl: async (method, params) =>
+        method === SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd
+          ? addOk(params)
+          : {},
+    });
+    const channels = [primary, overflow];
+    let next = 0;
+    const infos: channelLifecycle.HarnessChannel[] = [];
+    let harness!: ReturnType<typeof createChannelHarness>;
+    let signalOverflowReady!: () => void;
+    const overflowReady = new Promise<void>((resolve) => {
+      signalOverflowReady = resolve;
+    });
+    const bridge = createSessionControlPlane(
+      {
+        boundWorkspace: WS_A,
+        sessionScope: 'thread',
+        maxSessions: 8,
+        maxSessionsPerChild: 1,
+        channelIdleTimeoutMs: 0,
+        channelFactory: async () => channels[next++]!.channel,
+      },
+      (options) => {
+        harness = createChannelHarness({
+          ...options,
+          constructHarnessChannel(channel, id) {
+            const info = options.constructHarnessChannel(channel, id);
+            infos.push(info);
+            return info;
+          },
+        });
+        const acquire = harness.acquireShardForFreshSession;
+        let acquires = 0;
+        harness.acquireShardForFreshSession = async (engine) => {
+          const acquired = await acquire(engine);
+          acquires += 1;
+          if (acquires === 2) signalOverflowReady();
+          return acquired;
+        };
+        return harness;
+      },
+    );
+
+    try {
+      await bridge.spawnOrAttach({ workspaceCwd: WS_A });
+      const addPromise = bridge.addRuntimeMcpServer(
+        'm7-server',
+        { command: 'x' },
+        't',
+      );
+      await addEntered;
+      const outcome = bridge
+        .loadSession({ sessionId: 'm7-restored', workspaceCwd: WS_A })
+        .then(
+          () => undefined,
+          (error: unknown) => error,
+        );
+      await overflowReady;
+      // Microtask flush, not a timer: sibling cases in this file install
+      // fake timers, and the restore only needs to reach the queued replay
+      // await, which is a promise chain rather than a scheduled callback.
+      for (let i = 0; i < 10; i++) await Promise.resolve();
+      const probe = infos[1]!;
+      expect(probe.shardReservations).toBe(1);
+      expect(probe.workspaceControlInFlight).toBe(0);
+      await harness.startIdleTimer(probe, 'idle probe during queued replay');
+      const killed = overflow.killed;
+      openAddGate();
+      await addPromise;
+      const restoreOutcome = await outcome;
+      expect(killed).toBe(false);
+      expect(restoreOutcome).toBeUndefined();
+      expect(
+        overflow.agent.loadSessionCalls.map((call) => call.sessionId),
+      ).toEqual(['m7-restored']);
+    } finally {
+      openAddGate();
+      await bridge.shutdown().catch(() => undefined);
     }
   });
 });
