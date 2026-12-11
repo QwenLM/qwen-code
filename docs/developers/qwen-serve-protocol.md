@@ -1903,7 +1903,7 @@ Unsupported fields fail closed rather than being silently ignored. Errors includ
 
 Remove one removable secondary runtime. The selector follows the plural workspace routing rules and accepts either a workspace ID or a URL-encoded absolute cwd. The optional JSON body is `{ "force": boolean }`; omitting it requests non-force removal.
 
-Non-force removal returns `409 workspace_busy` with an `activity` snapshot when the frozen runtime has sessions, prompts, pending starts, ACP connections, memory tasks, or workspace channel workers. Sending `{ "force": true }` requests termination of those resources. Persistence removal is the commit point: subsequent cleanup is bounded and best-effort, cleanup failures are logged, and logical removal still converges instead of restoring the runtime. A successful response is:
+Non-force removal returns `409 workspace_busy` with an `activity` snapshot when the frozen runtime has sessions, prompts, pending starts, ACP connections, memory tasks, or workspace channel workers. Sending `{ "force": true }` requests termination of those resources. Persistence removal is the commit point: if runtime shutdown cannot be confirmed, the daemon returns `500 workspace_runtime_removal_failed` and the runtime stays unavailable. Retry the same DELETE to resume cleanup without running persistence removal again. A successful response is:
 
 ```json
 {
@@ -4639,7 +4639,7 @@ curl -X DELETE http://127.0.0.1:4170/session/$SID
 # → 204 No Content
 ```
 
-Idempotent: returns `404` for unknown sessions. The error envelope uses `code: "session_not_found"`; a concurrent close may return `code: "session_closing"`, which clients may treat as the same successful terminal state for this route.
+Returns `404 session_not_found` for unknown sessions. A concurrent close can return `404 session_closing`: the request is already in progress, but the session's termination is not confirmed. The Java SDK accepts this as an idempotent acknowledgement, not proof of exit. If the route already resolved the runtime and the bridge has since started shutting down, the close can return `503 workspace_draining`.
 
 > **`session_closed` event.** SSE subscribers receive a terminal `session_closed` event with `{ sessionId, reason: 'client_close', closedBy?: '<clientId>' }` before the stream ends. SDK reducers treat this identically to `session_died` (sets `alive: false`, clears `pendingPermissions`).
 
