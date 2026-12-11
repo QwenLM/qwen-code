@@ -283,6 +283,12 @@ export {
   requireWorkspaceCwd,
 } from './types.js';
 export type {
+  DaemonHooksStateUpdateRequest,
+  DaemonHooksStateUpdateResult,
+  DaemonHookDeleteRequest,
+  DaemonHookDeleteResult,
+} from './hooks-management-types.js';
+export type {
   DaemonAgentChangedData,
   DaemonAgentChangedEvent,
   DaemonSourceChangedData,
@@ -910,6 +916,7 @@ export type {
   DaemonHookEntry,
   DaemonHookEventMeta,
   DaemonHookEventName,
+  DaemonHookHealthStatus,
   DaemonHookMatcherKind,
   DaemonHookSource,
   DaemonHttpHookConfig,

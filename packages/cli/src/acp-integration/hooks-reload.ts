@@ -1,0 +1,80 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * Live-session hook reload behind the daemon's hooks management writes.
+ * Mirrors the TUI `/hooks` reload (re-read settings, replace the config's
+ * hook maps, re-derive the project-hooks approval gate, reload the registry)
+ * for every live config bound to the workspace root — the same scoping the
+ * projectHooksApprove control uses, so a session/cd into a subdirectory does
+ * not move the write's audience.
+ */
+
+import type { Config } from '@qwen-code/qwen-code-core/config/config.js';
+import { SettingScope, type LoadedSettings } from '../config/settings.js';
+import { resolveHookSettingsForConfig } from '../config/hook-settings.js';
+import {
+  applyProjectHooksApproval,
+  getProjectHooksForApproval,
+} from '../config/hook-approvals.js';
+import { normalizeProjectRoot } from '../config/approval-project-root.js';
+import { sessionWorkspaceRoot } from './workspace-settings.js';
+
+export async function reloadHooks(
+  settings: LoadedSettings,
+  bootstrapConfig: Config,
+  sessions: ReadonlyMap<string, { getConfig(): Config }>,
+  cwd: string,
+): Promise<Record<string, unknown>> {
+  const root = normalizeProjectRoot(cwd);
+  const configs = new Set(
+    [
+      bootstrapConfig,
+      ...[...sessions.values()].map((s) => s.getConfig()),
+    ].filter(
+      (config) => normalizeProjectRoot(sessionWorkspaceRoot(config)) === root,
+    ),
+  );
+  // Keep the startup settings paths and never run corruption recovery while
+  // refreshing live sessions; a broken administrator file must not block the
+  // user's own edit, so system scopes reload separately and best-effort.
+  if (
+    !settings.reloadScopesFromDiskAtomically([
+      SettingScope.User,
+      SettingScope.Workspace,
+    ])
+  ) {
+    throw new Error(
+      'Settings could not be read; the previous hooks are still active.',
+    );
+  }
+  settings.reloadScopesFromDiskAtomically([
+    SettingScope.System,
+    SettingScope.SystemDefaults,
+  ]);
+  for (const config of configs) {
+    config.setHooksFromSettings(
+      resolveHookSettingsForConfig(
+        settings.merged.hooks,
+        {
+          systemHooks: settings.getSystemHooks(),
+          userHooks: settings.getUserHooks(),
+          projectHooks: settings.getProjectHooks(),
+        },
+        config.getBareMode() || config.isSafeMode(),
+        config.getTopTierMcpServers()?.['external-context'],
+      ),
+    );
+    // An edited project block has a new hash and no approval: re-derive the
+    // gate so it stays pending until re-approved instead of running under
+    // the previous block's decision.
+    if (config.isProjectHooksApprovalGated()) {
+      applyProjectHooksApproval(config, getProjectHooksForApproval(settings));
+    }
+    await config.getHookSystem()?.reload();
+  }
+  return { reloaded: true };
+}

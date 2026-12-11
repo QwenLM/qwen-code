@@ -1,0 +1,275 @@
+# Hooks：Daemon 管理 API、热重载广播与 Web Shell 管理界面
+
+[English](hooks-daemon-webshell-management.md)
+
+状态：已在本 PR（hooks 管理系列的 PR 2）中实现。
+
+## 问题
+
+Web Shell 的工作区 hooks 弹窗基本只读：它列出工作区 ACP 子进程上报的 hooks，
+并允许用户对未信任项目的待审批 hooks 批准或拒绝。当用户在
+`~/.qwen/settings.json`（user 作用域）或 `.qwen/settings.json`（workspace
+作用域）中发现报错、噪声或不想要的 hook 时，无法在 Web Shell 里处置：
+
+- 无法禁用单条 hook，也无法一键禁用全部（`disableAllHooks` 作为设置存在，
+  但没有暴露成控制项）；
+- 无法从 settings 中删除 hook 条目；
+- 看不到哪些 hook 静态失效（可执行文件或脚本缺失、跨平台路径、遗留毫秒
+  超时）；
+- 侧栏总览不会提示某工作区存在失效 hooks。
+
+外部工具（例如托管 profile 写入器）还可能在用户移除条目后重新往
+`hooks.<Event>` 注入原条目；只编辑事件数组的禁用机制会被下一次重注入复活。
+
+## 目标
+
+1. 在 primary 与 workspace-qualified 两个面上提供 hooks 的 Daemon HTTP 管理
+   路由，所有权边界与兄弟 settings 路由一致。
+2. 稳定的单 hook 键（`hookKey`）与只读静态健康状态，在 serve 层按与 PR 1
+   （hooks core）和 PR 3（CLI TUI）共享的契约计算。
+3. 持久禁用状态（`hooks.disabled`），在外部工具重注入原条目后依然保持禁用，
+   外加既有的顶层 `disableAllHooks` 开关。
+4. 写盘后 best-effort 热重载活会话，并以工作区事件刷新 Web Shell；冷 daemon
+   （无 ACP 子进程）正常工作并返回 `reloaded: false`。
+5. Web Shell 管理界面：总开关、失效横幅与一键批量禁用、筛选芯片、单 hook
+   健康徽章、启用/禁用开关、带确认的删除；回合级 hook 统计的快捷入口；侧栏
+   总览的失效告警。
+
+## 范围边界
+
+- 本 PR 不修改 `packages/core/src/hooks/*`（PR 1 负责 core hook 系统对
+  `hooks.disabled` 的消费、core `hookKey` 导出与 core 健康检查）；不修改 CLI
+  `commands/hooks.tsx` 与 TUI `/hooks` 弹窗（PR 3）。
+- 本 PR 在当前 `origin/main` 上独立编译并通过门禁。因此 serve 层的 `hookKey`
+  与健康模块本地实现共享契约；PR 1 合入后可直接替换为 core 导出，线上协议
+  不变。
+- 近期单 hook 执行错误摘要（`errorCount` / `lastError` / `lastErrorAt`）在契约
+  中可选。Daemon 目前没有按 hook 聚合执行错误的存储（执行结果在转录的
+  hook-lifecycle 遥测里），本 PR 不新造存储；这些字段保持缺省，UI 不渲染。
+
+## 共享契约（PR 1 / PR 2 / PR 3 完全一致）
+
+### 稳定 hookKey
+
+```
+v1:<eventName>:<matcher || '*'>:<sha256(canonicalJson).slice(0, 16)>
+```
+
+按 hook 类型的 `canonicalJson`：
+
+- 带 `args` 数组的 `command`：
+  `JSON.stringify({ type: 'command', command: config.command, args: config.args })`
+- 不带 `args` 的 `command`：
+  `JSON.stringify({ type: 'command', command: config.command })`
+- `http`：`JSON.stringify({ type: 'http', url: config.url })`
+- `prompt`：`JSON.stringify({ type: 'prompt', prompt: config.prompt })`
+- `function`：`JSON.stringify({ type: 'function', id: config.id ?? config.name ?? 'unknown' })`
+
+键基于 settings 解析后的 config（与 registry 持有的值一致）计算，因此命令中
+含环境占位符的 hook 以解析后的形态取键。删除时把解析态的键按位置映射回原始
+settings 条目（见下）。
+
+### 持久化
+
+- `hooks.disabled?: string[]` —— 被禁用的 `hookKey`，写入时去重保序。列表与
+  事件数组并列而非嵌在其中，外部写入器把原条目重新加回 `hooks.<Event>` 不会
+  复活 hook：键仍在列表里。
+- `disableAllHooks?: boolean` —— 既有顶层键。
+
+### 只读静态健康
+
+```ts
+{ status: 'ok' | 'warning' | 'broken';
+  code?: 'missing_executable' | 'missing_script'
+       | 'platform_path_mismatch' | 'legacy_ms_timeout';
+  message?: string }
+```
+
+## 设计
+
+### Serve 层契约模块
+
+`packages/cli/src/serve/hooks-management-contract.ts` 实现 `hookKey`
+（对上述 canonical JSON 取 sha256）与静态健康检查：
+
+- command exec 形态（有 `args`）：可执行文件路径必须存在且可执行，否则
+  `broken / missing_executable`；
+- command shell 形态：POSIX 上出现 Windows 风格路径（或 Windows 上出现 POSIX
+  路径）→ `broken / platform_path_mismatch`；引用的脚本路径不存在 →
+  `broken / missing_script`；
+- command 超时达到遗留毫秒阈值（按子路径导入 core 的
+  `isLegacyMillisecondHookTimeout`）→ `warning / legacy_ms_timeout`；
+- 其他类型：`ok`（无静态检查）。
+
+检查只读（`fs` 存在性/可访问性探针），相对路径按工作区 cwd 解析，绝不执行
+任何内容。
+
+### GET 增强
+
+`packages/cli/src/serve/workspace-hooks-status.ts` 对 facade 既有返回（活
+ACP 子进程列表或 idle 占位）做增强：
+
+- 每条 entry 附带 `hookKey` 与 `health`；
+- `disabledHookKeys` 为 system、user、workspace 各作用域 `hooks.disabled` 的
+  去重并集（按作用域读原始值，不依赖 merge）；
+- 键在列表中而 runtime 仍报 enabled 的 entry 被覆盖为
+  `enabled: false`、`disabledReason: 'disabled_by_key'`，使 UI 在 PR 1 的 core
+  消费落地前就能反映持久禁用；
+- `allHooksDisabled` / `allHooksDisabledScope` 报告生效的顶层开关及其来源
+  作用域（workspace 优先于 user 优先于 system）；
+- `brokenCount` 统计健康为 `broken` 的 entry。
+
+facade 的 `getWorkspaceHooksStatus` 对 primary 与 qualified 两个 GET 都调用
+增强，两个面不会漂移。
+
+### 写路由
+
+`packages/cli/src/serve/routes/workspace-hooks.ts` 注册：
+
+| 路由                                       | 允许作用域          |
+| ------------------------------------------ | ------------------- |
+| `PATCH /workspace/hooks/state`             | `user`、`workspace` |
+| `DELETE /workspace/hooks`                  | `user`、`workspace` |
+| `PATCH /workspaces/:workspace/hooks/state` | 仅 `workspace`      |
+| `DELETE /workspaces/:workspace/hooks`      | 仅 `workspace`      |
+
+四个路由都在 `mutate({ strict: true })` 之后。qualified 路由用
+`resolveWorkspaceRuntimeFromParam` 解析 runtime，并以
+`requireTrustedWorkspaceRuntime` + generation guard 把关；qualified 上的
+`user` 作用域以 400（`invalid_scope`）明确拒绝，绝不静默回退 primary
+runtime。未信任或 generation 已关闭的 runtime 遵循兄弟 qualified settings
+路由的同一失败语义。
+
+`PATCH …/hooks/state` 接受：
+
+- `disableAllHooks: boolean` + `scope` —— 写顶层键；
+- `disable: string[]` / `enable: string[]` + `scope` —— 在 `hooks.disabled`
+  中增删 `hookKey`（去重保序；启用即移除键）。一键禁用全部失效项就是带全部
+  失效键的同一次调用。
+
+`DELETE …/hooks` 接受 `hookKey` + `scope`（可选 `eventName` 收窄搜索）。精确
+删除单条 hook config，而非其 matcher 组：
+
+1. 在 settings 写锁内读取该作用域解析后的 hooks 块，逐条计算 `hookKey`；
+2. 找到键匹配（给定 event 时亦匹配 event）的条目；
+3. 从原始（`originalSettings`）块的克隆中 splice 掉这一条 config；定义的
+   `hooks` 数组变空时清理该定义，事件的定义数组变空时清理该事件键；
+4. 写回变更的事件子树（`hooks.<Event>`）：数组在合并时整体替换，空子树写为
+   `undefined` 以从磁盘移除该键（整块写 `hooks` 会深合并而保留被删的键）。
+
+读-改-写在与 settings 路由相同的锁内对原始块进行，同组其他 hook、无关配置
+与未脱敏的 `env`/`headers` secrets 均被保留；绝不写入脱敏哨兵。未知键答 404
+（`hook_not_found`）。
+
+### 热重载与刷新
+
+写盘成功后，路由 best-effort 在当前 runtime 的 bridge 上调用新控制扩展方法
+`qwen/control/workspace/hooks/reload`，返回 `reloaded: boolean`（冷 daemon
+或旧子进程为 false）。子进程处理器
+（`packages/cli/src/acp-integration/hooks-reload.ts`，由 `acpAgent.ts` 以两行
+case 委托）对绑定到该工作区根的每个活 config（bootstrap + 活跃会话，按准入
+工作区根限定，与 `projectHooksApprove` 一致）镜像 TUI `/hooks` 重载：
+
+1. 原子重载 user/workspace settings 作用域（system 作用域单独重载，管理员
+   文件损坏不阻塞用户自己的编辑）；
+2. `config.setHooksFromSettings(resolveHookSettingsForConfig(...))`；
+3. 为新块重新推导项目 hooks 审批门（`applyProjectHooksApproval`），被编辑的
+   项目块在重新审批前保持 pending —— fail-closed，绝不运行未经审批的块；
+4. `hookSystem.reload()`。
+
+路由随后发布 `settings_changed` 工作区事件；Web Shell 会话 provider 递增
+`settingsVersion`，触发 hooks 弹窗与总览重新拉取。user 作用域写入仅触达当前
+runtime；兄弟 runtime 在下次重载/重启时收敛（已记录的限制）。
+
+### SDK 与 bridge 类型
+
+- `@qwen-code/acp-bridge`：`ServeHookConfig` command 变体增加 `args`；
+  `ServeWorkspaceHooksStatus` 增加增强字段；新增 `ServeHookHealthStatus`
+  类型与 reload 扩展方法常量。
+- `@qwen-code/sdk/daemon`：对应 `Daemon*` 类型、两个写接口的请求/结果类型，
+  以及 `DaemonClient`（primary）与 `WorkspaceDaemonClient`（qualified）上的
+  类型化客户端方法。
+- 棘轮卫生：SDK 客户端文件与 daemon 类型文件已处体积上限，本 PR 把两块内聚
+  内容抽到兄弟模块（客户端尾部的 abort/turn/prompt 自由函数；daemon hooks
+  类型组）并重新导出，把 pin 降到新尺寸。搬移代码无行为变化。
+
+### Web Shell
+
+`WorkspaceHooksDialog` 升级为管理面：
+
+- 顶部控制区：标明生效作用域的 `disableAllHooks` 总开关；存在失效 hook 时
+  显示警告横幅与「一键禁用全部失效 Hooks」按钮（一次批量 `disable` 调用）；
+- 筛选芯片：全部 / 异常 / 已禁用 / User / Project；
+- 单 hook 卡片：健康徽章（`ok` / `warning` / `broken` 与原因文案）、写
+  `hooks.disabled` 的启用/禁用 Switch（附注对外部重注入免疫）、对
+  `user` / `project` 条目的删除按钮，AlertDialog 二次确认区分「禁用」与
+  「从 settings.json 删除」；
+- user 作用域写入走 primary 路由，workspace 作用域写入走该弹窗工作区的
+  qualified 路由；system、extension、session hooks 保持只读（它们不是
+  settings 条目）；
+- 可选 focus 提示在从统计弹窗打开时高亮匹配 hook 名/事件的卡片。
+
+`HookStatistics` 在弹窗底部增加「管理 Hooks」入口，并在失败执行行提供操作；
+两者都为会话所在工作区打开管理弹窗（失败行动作以 hook 名作为 focus 提示）。
+执行遥测不携带 command/url，统计行无法在不猜测键的情况下直接一键禁用；
+引导式入口是诚实的交互。
+
+`workspaceOverviewModel` 汇总 `brokenCount`，为正时抬高 hooks 芯片的告警
+色调，并配本地化 tooltip。
+
+全部新文案落入 EN、zh-CN、zh-TW 与已携带 hooks 键的 ru 目录分片；其他语言
+保持既有 EN 回退。
+
+## 约束
+
+- 不改 core hooks；不改 TUI；serve 契约模块是 PR 1 落地前唯一的镜像点。
+- qualified 路由绝不写 user 作用域，绝不回退 primary runtime。
+- 写入保留无关配置与原始 secrets；删除在原始块上按位置进行，以解析态键
+  匹配。
+- 文件体积棘轮：新逻辑放新模块；两个到顶的 SDK 文件靠抽取缩量；`App.tsx`、
+  `acpAgent.ts`、`workspace-status.ts`、`workspace-service/index.ts` 至多增加
+  几行委托（acpAgent +4，在其 pin 内）。
+
+## 风险
+
+- 解析态键与原始块删除映射假设 env 解析保持条目结构（它按位置映射值）。
+  registry 跳过的畸形条目不会匹配任何键，无法经此 API 删除（404），这是安全
+  结果。
+- PR 1 落地前，持久化的 `hooks.disabled` 由 serve 覆盖反映到 UI，但 core hook
+  系统尚未消费；活会话执行跟随 PR 1。reload 调用向前兼容。
+- 基线提交 `origin/main` 上已存在的 App.tsx 棘轮违规是继承的，非本 PR 引入；
+  本 PR 不向 App.tsx 增加任何行。
+
+## 验证计划
+
+- 单测：契约向量（键格式、各类型 canonical JSON、健康码）、写构造器（去重
+  保序、批量、按位置删除、空定义清理、secret 保留）、路由测试（primary 与
+  qualified 边界、未信任/关闭 generation、404、冷 daemon `reloaded: false`）、
+  reload 处理器限定、Web Shell 组件测试（开关、批量禁用、删除确认、筛选、
+  总览告警）。
+- 门禁：`npm run build && npm run typecheck`、受影响包单测、`npm run lint`、
+  格式检查、`scripts/tests/ts-file-size-ratchet.test.js`、diff-scoped 测试
+  文件体积 evaluator。
+- E2E：隔离冷 daemon 探针（改前/改后），覆盖 GET 增强、PATCH state、DELETE
+  未知键 404、qualified user 作用域拒绝。
+
+## 验收标准
+
+1. 两个 GET 面返回 `hookKey`、`health`、`disabledHookKeys`、
+   `allHooksDisabled(Scope)`、`brokenCount`。
+2. primary 面的 PATCH/DELETE 写 user 或 workspace 作用域；qualified 面以 400
+   拒绝 user 作用域，绝不触碰全局文件。
+3. 外部写入器把原条目加回事件数组后，被禁用的键依然禁用。
+4. 删除单条 hook 后同组兄弟、其他配置与原始 secrets 完好；空定义被清理。
+5. 写入如实返回 `reloaded` 并发出 `settings_changed`；冷 daemon 返回
+   `reloaded: false` 且仍持久化。
+6. 弹窗渲染全部管理控件且 i18n 完整；统计弹窗可跳转；总览对失效 hooks 告警。
+7. 上述门禁在本分支独立通过。
+
+## 后续
+
+- PR 1：core 消费 `hooks.disabled`、core `hookKey`/health 导出；之后 serve
+  契约模块委托 core。
+- PR 3：CLI TUI 按同一契约对齐。
+- 如需按 hook 聚合执行错误，需要由 hook-lifecycle 遥测喂入的 daemon 侧存储
+  （不在本 PR 范围）。

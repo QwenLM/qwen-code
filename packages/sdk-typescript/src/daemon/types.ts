@@ -28,6 +28,7 @@ import type { DaemonDiskSpaceSnapshot } from './disk-space-types.js';
 import type { DaemonSessionSubSessionTaskStatus } from './sub-session-tasks.js';
 import type { DaemonWorkspaceCapability } from './workspace-capability.js';
 import type { DaemonPendingInteraction } from './pending-interaction-types.js';
+import type { DaemonHookHealthStatus } from './hooks-management-types.js';
 
 export type {
   DaemonPendingInteraction,
@@ -6488,6 +6489,7 @@ export interface DaemonHookEventMeta {
 export interface DaemonCommandHookConfig {
   type: 'command';
   command: string;
+  args?: string[];
   /** Display text for an exec-form hook, with settings placeholders intact. */
   commandText?: string;
   name?: string;
@@ -6566,6 +6568,9 @@ export interface DaemonHookEntry {
   disabledReason?: string;
   hookId?: string;
   skillRoot?: string;
+  /** Stable management key (v1 contract shared with the hooks-core PR). */
+  hookKey?: string;
+  health?: DaemonHookHealthStatus;
 }
 
 export interface DaemonWorkspaceHooksStatus {
@@ -6586,6 +6591,10 @@ export interface DaemonWorkspaceHooksStatus {
    */
   pendingApprovalHash?: string;
   errors?: DaemonStatusCell[];
+  allHooksDisabled?: boolean;
+  allHooksDisabledScope?: 'user' | 'workspace' | 'system';
+  disabledHookKeys?: string[];
+  brokenCount?: number;
 }
 
 export interface DaemonSessionHooksStatus {
@@ -6608,6 +6617,7 @@ export type {
   DaemonExtensionUpdateState,
   DaemonExtensionDetails,
 } from './extension-status-types.js';
+export type { DaemonHookHealthStatus } from './hooks-management-types.js';
 
 export interface DaemonExtensionEntry {
   /** SHA-256 of the last verified local replacement ZIP. */

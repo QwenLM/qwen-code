@@ -1,0 +1,328 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { loadSettings, SettingScope } from '../config/settings.js';
+import { computeHookKey } from './hooks-management-contract.js';
+import {
+  buildHookDeleteWrites,
+  buildHooksStateWrites,
+  WorkspaceHookNotFoundError,
+} from './workspace-hooks-management.js';
+
+const mockedHome = vi.hoisted(() => ({ dir: '' }));
+vi.mock('node:os', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:os')>();
+  const homedir = () => mockedHome.dir || actual.homedir();
+  return { ...actual, default: { ...actual, homedir }, homedir };
+});
+
+let home: string;
+let workspace: string;
+let prevHome: string | undefined;
+
+function writeUserSettings(settings: Record<string, unknown>): void {
+  fs.writeFileSync(
+    path.join(home, 'settings.json'),
+    JSON.stringify(settings, null, 2),
+  );
+}
+
+function writeWorkspaceSettings(settings: Record<string, unknown>): void {
+  fs.mkdirSync(path.join(workspace, '.qwen'), { recursive: true });
+  fs.writeFileSync(
+    path.join(workspace, '.qwen', 'settings.json'),
+    JSON.stringify(settings, null, 2),
+  );
+}
+
+function load() {
+  return loadSettings(workspace, {
+    skipLoadEnvironment: true,
+    workspaceTrusted: true,
+  });
+}
+
+function readWorkspaceSettings(): Record<string, unknown> {
+  return JSON.parse(
+    fs.readFileSync(path.join(workspace, '.qwen', 'settings.json'), 'utf8'),
+  );
+}
+
+beforeEach(() => {
+  home = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-mgmt-home-'));
+  workspace = fs.mkdtempSync(path.join(os.tmpdir(), 'hooks-mgmt-ws-'));
+  prevHome = process.env['QWEN_HOME'];
+  process.env['QWEN_HOME'] = home;
+  mockedHome.dir = home;
+});
+
+afterEach(() => {
+  if (prevHome === undefined) delete process.env['QWEN_HOME'];
+  else process.env['QWEN_HOME'] = prevHome;
+  mockedHome.dir = '';
+  fs.rmSync(home, { recursive: true, force: true });
+  fs.rmSync(workspace, { recursive: true, force: true });
+});
+
+describe('buildHooksStateWrites', () => {
+  it('writes the top-level disableAllHooks toggle', () => {
+    writeWorkspaceSettings({});
+    const writes = buildHooksStateWrites(load(), {
+      scope: SettingScope.Workspace,
+      disableAllHooks: true,
+    });
+    expect(writes).toEqual([
+      { scope: SettingScope.Workspace, key: 'disableAllHooks', value: true },
+    ]);
+  });
+
+  it('adds disable keys deduplicated and order-preserving', () => {
+    writeWorkspaceSettings({ hooks: { disabled: ['k1', 'k2'] } });
+    const writes = buildHooksStateWrites(load(), {
+      scope: SettingScope.Workspace,
+      disable: ['k2', 'k3', 'k3', 'k4'],
+    });
+    expect(writes).toEqual([
+      {
+        scope: SettingScope.Workspace,
+        key: 'hooks.disabled',
+        value: ['k1', 'k2', 'k3', 'k4'],
+      },
+    ]);
+  });
+
+  it('enable removes keys and an empty list removes the setting', () => {
+    writeWorkspaceSettings({ hooks: { disabled: ['k1', 'k2'] } });
+    const writes = buildHooksStateWrites(load(), {
+      scope: SettingScope.Workspace,
+      enable: ['k1', 'k2'],
+    });
+    expect(writes).toEqual([
+      {
+        scope: SettingScope.Workspace,
+        key: 'hooks.disabled',
+        value: undefined,
+      },
+    ]);
+  });
+
+  it('a no-op change produces no write', () => {
+    writeWorkspaceSettings({ hooks: { disabled: ['k1'] } });
+    expect(
+      buildHooksStateWrites(load(), {
+        scope: SettingScope.Workspace,
+        disable: ['k1'],
+      }),
+    ).toEqual([]);
+    expect(
+      buildHooksStateWrites(load(), {
+        scope: SettingScope.Workspace,
+        enable: ['absent'],
+      }),
+    ).toEqual([]);
+  });
+
+  it('combines the toggle with key changes and targets the user scope', () => {
+    writeUserSettings({ hooks: { disabled: ['a'] } });
+    const writes = buildHooksStateWrites(load(), {
+      scope: SettingScope.User,
+      disableAllHooks: false,
+      disable: ['b'],
+      enable: ['a'],
+    });
+    expect(writes).toEqual([
+      { scope: SettingScope.User, key: 'disableAllHooks', value: false },
+      { scope: SettingScope.User, key: 'hooks.disabled', value: ['b'] },
+    ]);
+  });
+
+  it('persists through setValues without touching sibling settings', () => {
+    writeWorkspaceSettings({
+      model: { name: 'keep-me' },
+      hooks: {
+        disabled: ['old'],
+        PreToolUse: [{ hooks: [{ type: 'command', command: 'echo keep' }] }],
+      },
+    });
+    const fresh = load();
+    const writes = buildHooksStateWrites(fresh, {
+      scope: SettingScope.Workspace,
+      disable: ['new'],
+    });
+    fresh.setValues(writes);
+    const onDisk = readWorkspaceSettings();
+    expect(onDisk['model']).toEqual({ name: 'keep-me' });
+    expect((onDisk['hooks'] as Record<string, unknown>)['disabled']).toEqual([
+      'old',
+      'new',
+    ]);
+    expect((onDisk['hooks'] as Record<string, unknown>)['PreToolUse']).toEqual([
+      { hooks: [{ type: 'command', command: 'echo keep' }] },
+    ]);
+  });
+});
+
+describe('buildHookDeleteWrites', () => {
+  const sibling = { type: 'command', command: 'echo sibling', name: 'sib' };
+  const target = { type: 'command', command: 'echo target', name: 'tgt' };
+  const targetKey = computeHookKey('PreToolUse', 'Bash', target);
+
+  function fixture(): void {
+    writeWorkspaceSettings({
+      model: { name: 'keep-me' },
+      hooks: {
+        PreToolUse: [
+          { matcher: 'Bash', hooks: [target, sibling] },
+          { matcher: 'Write', hooks: [{ type: 'command', command: 'echo w' }] },
+        ],
+        Stop: [{ hooks: [{ type: 'prompt', prompt: 'bye' }] }],
+      },
+    });
+  }
+
+  it('removes exactly one hook and keeps its matcher-group sibling', () => {
+    fixture();
+    const fresh = load();
+    const writes = buildHookDeleteWrites(
+      fresh,
+      SettingScope.Workspace,
+      targetKey,
+    );
+    fresh.setValues(writes);
+    const onDisk = readWorkspaceSettings();
+    expect(onDisk['model']).toEqual({ name: 'keep-me' });
+    const hooks = onDisk['hooks'] as Record<string, unknown>;
+    expect(hooks['PreToolUse']).toEqual([
+      { matcher: 'Bash', hooks: [sibling] },
+      { matcher: 'Write', hooks: [{ type: 'command', command: 'echo w' }] },
+    ]);
+    expect(hooks['Stop']).toEqual([
+      { hooks: [{ type: 'prompt', prompt: 'bye' }] },
+    ]);
+  });
+
+  it('drops an emptied definition and an emptied event key', () => {
+    writeWorkspaceSettings({
+      hooks: {
+        PreToolUse: [{ matcher: 'Bash', hooks: [target] }],
+        Stop: [{ hooks: [{ type: 'prompt', prompt: 'bye' }] }],
+      },
+    });
+    const fresh = load();
+    fresh.setValues(
+      buildHookDeleteWrites(fresh, SettingScope.Workspace, targetKey),
+    );
+    const hooks = readWorkspaceSettings()['hooks'] as Record<string, unknown>;
+    expect(hooks['PreToolUse']).toBeUndefined();
+    expect(hooks['Stop']).toBeDefined();
+  });
+
+  it('narrows by eventName when provided', () => {
+    fixture();
+    const fresh = load();
+    expect(() =>
+      buildHookDeleteWrites(
+        fresh,
+        SettingScope.Workspace,
+        targetKey,
+        'PostToolUse',
+      ),
+    ).toThrow(WorkspaceHookNotFoundError);
+    expect(
+      buildHookDeleteWrites(
+        fresh,
+        SettingScope.Workspace,
+        targetKey,
+        'PreToolUse',
+      ),
+    ).toHaveLength(1);
+  });
+
+  it('throws hook_not_found for an unknown key', () => {
+    fixture();
+    expect(() =>
+      buildHookDeleteWrites(
+        load(),
+        SettingScope.Workspace,
+        'v1:PreToolUse:Bash:0000000000000000',
+      ),
+    ).toThrow(WorkspaceHookNotFoundError);
+  });
+
+  it('preserves raw env secrets and placeholders in siblings', () => {
+    const secretSibling = {
+      type: 'http',
+      url: 'https://x.dev',
+      headers: { Authorization: 'Bearer REAL_SECRET' },
+    };
+    const placeholderSibling = {
+      type: 'command',
+      command: '${HOOK_BIN}/run.sh',
+    };
+    writeWorkspaceSettings({
+      hooks: {
+        PreToolUse: [
+          {
+            matcher: 'Bash',
+            hooks: [target, secretSibling, placeholderSibling],
+          },
+        ],
+      },
+    });
+    const fresh = load();
+    fresh.setValues(
+      buildHookDeleteWrites(fresh, SettingScope.Workspace, targetKey),
+    );
+    const hooks = readWorkspaceSettings()['hooks'] as Record<string, unknown>;
+    expect(hooks['PreToolUse']).toEqual([
+      { matcher: 'Bash', hooks: [secretSibling, placeholderSibling] },
+    ]);
+  });
+
+  it('matches a resolved-form key and splices the raw placeholder entry', () => {
+    process.env['HOOK_BIN'] = '/opt/tools';
+    try {
+      const raw = { type: 'command', command: '${HOOK_BIN}/run.sh' };
+      writeWorkspaceSettings({
+        hooks: { PreToolUse: [{ hooks: [raw, sibling] }] },
+      });
+      const resolvedKey = computeHookKey('PreToolUse', undefined, {
+        type: 'command',
+        command: '/opt/tools/run.sh',
+      });
+      const fresh = load();
+      fresh.setValues(
+        buildHookDeleteWrites(fresh, SettingScope.Workspace, resolvedKey),
+      );
+      const hooks = readWorkspaceSettings()['hooks'] as Record<string, unknown>;
+      expect(hooks['PreToolUse']).toEqual([{ hooks: [sibling] }]);
+    } finally {
+      delete process.env['HOOK_BIN'];
+    }
+  });
+
+  it('deletes from the user scope without touching the workspace file', () => {
+    writeUserSettings({
+      hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [target] }] },
+    });
+    writeWorkspaceSettings({ hooks: { PreToolUse: [{ hooks: [sibling] }] } });
+    const fresh = load();
+    fresh.setValues(buildHookDeleteWrites(fresh, SettingScope.User, targetKey));
+    expect(
+      (readWorkspaceSettings()['hooks'] as Record<string, unknown>)[
+        'PreToolUse'
+      ],
+    ).toEqual([{ hooks: [sibling] }]);
+    const userOnDisk = JSON.parse(
+      fs.readFileSync(path.join(home, 'settings.json'), 'utf8'),
+    );
+    expect(userOnDisk['hooks']).toEqual({});
+  });
+});

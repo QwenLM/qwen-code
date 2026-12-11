@@ -23,6 +23,26 @@ import {
   type TrajectoryLiveStore,
 } from '../../trajectory/trajectory-live-store';
 
+const manageMocks = vi.hoisted(() => ({
+  workspaceHooks: vi.fn(),
+  updateWorkspaceHooksState: vi.fn(),
+  deleteWorkspaceHook: vi.fn(),
+}));
+vi.mock('../../daemon-react-sdk', () => {
+  // Stable client identity: WorkspaceHooksDialog's load effect keys on it,
+  // and a fresh object per render would loop the effect forever.
+  const client = {
+    workspaceByCwd: () => ({ workspaceHooks: manageMocks.workspaceHooks }),
+    updateWorkspaceHooksState: manageMocks.updateWorkspaceHooksState,
+    deleteWorkspaceHook: manageMocks.deleteWorkspaceHook,
+  };
+  return {
+    useConnection: () => ({ workspaceCwd: '/work/w' }),
+    useWorkspace: () => ({ client }),
+    useWorkspaceEventSignals: () => undefined,
+  };
+});
+
 let root: Root;
 let container: HTMLDivElement;
 let portal: HTMLDivElement;
@@ -347,4 +367,85 @@ it('refreshes only the affected turn when another turn receives live hook events
   expect(
     read.mock.calls.filter(([promptId]) => promptId === 'history-2'),
   ).toHaveLength(2);
+});
+
+const managedStatus = {
+  v: 1,
+  workspaceCwd: '/work/w',
+  initialized: true,
+  disabled: false,
+  hooks: [
+    {
+      kind: 'hook',
+      eventName: 'UserPromptSubmit',
+      source: 'user',
+      enabled: true,
+      hookKey: 'v1:UserPromptSubmit:*:managed',
+      config: {
+        type: 'command',
+        command: 'echo managed',
+        name: 'Failing hook',
+      },
+    },
+  ],
+  events: {},
+};
+
+function failedPage(): HookTurnPage {
+  const failed: HookExecutionEntry = {
+    ...entries[0],
+    status: 'error',
+    event: {
+      ...entries[0].event,
+      executionId: 'failed-1',
+      name: 'Failing hook',
+      outcome: 'error',
+    },
+  };
+  return {
+    ...page(0, 1),
+    executions: [failed],
+    totalExecutions: 1,
+    summary: summarizeHookExecutions([failed]),
+    nextStart: undefined,
+  };
+}
+
+it('opens the hooks management dialog from the statistics footer', async () => {
+  manageMocks.workspaceHooks.mockResolvedValue(managedStatus);
+  const read = vi.fn<HookStatisticsSource['readPage']>(async () =>
+    failedPage(),
+  );
+  await render(source(read));
+  await click('Hook statistics');
+  const outer = portal.querySelector('[role="dialog"]')!;
+  await click('Manage hooks', outer);
+  await vi.waitFor(() => {
+    expect(manageMocks.workspaceHooks).toHaveBeenCalled();
+    const dialogs = portal.querySelectorAll('[role="dialog"]');
+    expect(dialogs.length).toBe(2);
+    expect(dialogs[1].textContent).toContain('echo managed');
+  });
+});
+
+it('offers a guided disable entry on a failed execution row', async () => {
+  manageMocks.workspaceHooks.mockResolvedValue(managedStatus);
+  const read = vi.fn<HookStatisticsSource['readPage']>(async () =>
+    failedPage(),
+  );
+  await render(source(read));
+  await click('Hook statistics');
+  const outer = portal.querySelector('[role="dialog"]')!;
+  const trigger = outer.querySelector('[data-slot="collapsible-trigger"]')!;
+  await act(async () => {
+    (trigger as HTMLElement).click();
+  });
+  await click('Disable this hook', outer);
+  await vi.waitFor(() => {
+    const dialogs = portal.querySelectorAll('[role="dialog"]');
+    expect(dialogs.length).toBe(2);
+    const focused = dialogs[1].querySelector('[data-hook-focus="true"]');
+    expect(focused).not.toBeNull();
+    expect(focused?.textContent).toContain('echo managed');
+  });
 });

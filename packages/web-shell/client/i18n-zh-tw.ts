@@ -2691,6 +2691,8 @@ export const ZH_TW: Record<string, MessageValue> = {
   'sidebar.overview.hooksDisabled': (v) => `${v?.count ?? 0} 個 hook（已禁用）`,
   'sidebar.overview.hooksUntrusted': (v) =>
     `${v?.count ?? 0} 個 hook，${v?.untrusted ?? 0} 個未載入（目錄未受信任）。請啟用 security.folderTrust.enabled 並信任該目錄，或在互動式終端中執行 qwen 審查。`,
+  'sidebar.overview.hooksBroken': (v) =>
+    `${v?.count ?? 0} 個 hook，${v?.broken ?? 0} 個失效。開啟 Hooks 管理以停用或修復。`,
   'sidebar.overview.openFacet': (v) =>
     `管理 ${v?.workspace ?? ''} 的${v?.facet ?? ''}：${v?.detail ?? ''}`,
   'workspaceHooks.title': 'Hooks',
@@ -2698,6 +2700,36 @@ export const ZH_TW: Record<string, MessageValue> = {
   'workspaceHooks.empty': '此工作區尚未配置任何 hook。',
   'workspaceHooks.enabled': '已啟用',
   'workspaceHooks.disabled': '已禁用',
+  'workspaceHooks.allDisabled': '停用全部 Hooks',
+  'workspaceHooks.masterScope': (v) => `作用域：${v?.scope ?? ''}`,
+  'workspaceHooks.brokenBanner': (v) =>
+    `${v?.count ?? 0} 個 hook 靜態失效（可執行檔或腳本缺失、跨平台路徑、遺留毫秒超時）。`,
+  'workspaceHooks.disableAllBroken': '一鍵停用全部失效 Hooks',
+  'workspaceHooks.actionFailed': 'Hooks 變更儲存失敗。',
+  'workspaceHooks.filter.all': '全部',
+  'workspaceHooks.filter.broken': '異常',
+  'workspaceHooks.filter.disabled': '已停用',
+  'workspaceHooks.filter.user': 'User',
+  'workspaceHooks.filter.project': 'Project',
+  'workspaceHooks.healthOk': '正常',
+  'workspaceHooks.healthWarning': '警告',
+  'workspaceHooks.healthBroken': '失效',
+  'workspaceHooks.health.missing_executable': '可執行檔不存在',
+  'workspaceHooks.health.missing_script': '腳本不存在',
+  'workspaceHooks.health.platform_path_mismatch': '路徑指向其他平台',
+  'workspaceHooks.health.legacy_ms_timeout': '超時疑似遺留毫秒值',
+  'workspaceHooks.disabledByKey': '已按鍵停用',
+  'workspaceHooks.enable': '啟用 hook',
+  'workspaceHooks.disable': '停用 hook',
+  'workspaceHooks.reinjectNote':
+    '停用會寫入 hooks.disabled；即使外部工具重新加入該條目，hook 仍保持停用。',
+  'workspaceHooks.delete': '刪除',
+  'workspaceHooks.deleteTitle': '刪除此 hook？',
+  'workspaceHooks.deleteDescription': (v) =>
+    `此操作將從 ${v?.file ?? 'settings.json'} 中移除該 hook 條目。若只想停止執行但保留條目，請改用停用開關。`,
+  'workspaceHooks.deleteCancel': '取消',
+  'workspaceHooks.deleteConfirm': '從 settings 刪除',
+  'workspaceHooks.emptyFiltered': '沒有符合此篩選條件的 hook。',
   'sidebar.forceRemoveWorkspace': '強制移除',
   'sidebar.removeWorkspaceTitle': '移除工作區',
   'sidebar.removeWorkspaceConfirm': (v) =>

@@ -94,6 +94,7 @@ import {
   installWorkspaceSkill,
   WorkspaceSkillManagementError,
 } from '../workspace-skill-management.js';
+import { enrichWorkspaceHooksStatus } from '../workspace-hooks-status.js';
 
 import {
   WorkspacePermissionRulesSessionRequiredError,
@@ -835,10 +836,17 @@ export function createDaemonWorkspaceService(
     },
 
     async getWorkspaceHooksStatus(_ctx: WorkspaceRequestContext) {
-      const status = await queryWorkspaceStatus(
+      let status = await queryWorkspaceStatus(
         SERVE_STATUS_EXT_METHODS.workspaceHooks,
         () => createIdleWorkspaceHooksStatus(boundWorkspace),
       );
+      // Management enrichment (hookKey, health, persisted disable state) is
+      // best-effort: a settings read failure still answers the base status.
+      try {
+        status = enrichWorkspaceHooksStatus(status, loadBoundSettings(true));
+      } catch {
+        // keep the unenriched status
+      }
       // The approval prompt must appear on a cold daemon too: no live ACP
       // child means the idle placeholder, which knows nothing about the
       // workspace file. Read the same pending-decision truth locally.

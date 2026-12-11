@@ -8257,7 +8257,21 @@ describe('createServeApp', () => {
         .set('Host', `127.0.0.1:${baseOpts.port}`);
 
       expect(res.status).toBe(200);
-      expect(res.body).toEqual(hooks);
+      // The serve layer enriches the bridge listing with the management
+      // contract fields (hookKey, health, persisted disable state).
+      expect(res.body).toEqual({
+        ...hooks,
+        hooks: [
+          {
+            ...hooks.hooks[0],
+            hookKey: 'v1:PreToolUse:Bash:680a506a7592e1fb',
+            health: { status: 'ok' },
+          },
+        ],
+        allHooksDisabled: false,
+        disabledHookKeys: [],
+        brokenCount: 0,
+      });
       expect(bridge.workspaceHooksCalls).toBe(1);
     });
 

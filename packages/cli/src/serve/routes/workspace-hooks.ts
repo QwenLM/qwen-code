@@ -1,0 +1,360 @@
+/**
+ * @license
+ * Copyright 2026 Qwen Team
+ * SPDX-License-Identifier: Apache-2.0
+ */
+
+/**
+ * Hooks management write routes. The primary surface (`/workspace/hooks*`)
+ * may write user or workspace scope; the workspace-qualified surface
+ * (`/workspaces/:workspace/hooks*`) may only write that workspace's scope
+ * and never falls back to the primary runtime — the same ownership boundary
+ * as the sibling settings routes. Every write persists under the daemon
+ * settings lock, then best-effort reloads live sessions and publishes a
+ * `settings_changed` workspace event so observers refresh.
+ */
+
+import type { Application, Request, RequestHandler, Response } from 'express';
+import { SERVE_CONTROL_EXT_METHODS } from '@qwen-code/acp-bridge/status';
+import { SettingScope } from '../../config/settings.js';
+import { writeStderrLine } from '../../utils/stdioHelpers.js';
+import type { AcpSessionBridge } from '../acp-session-bridge.js';
+import { parseAndValidateWorkspaceClientId } from '../server/request-helpers.js';
+import {
+  requireTrustedWorkspaceRuntime,
+  resolveWorkspaceRuntimeFromParam,
+  sendGenerationClosedError,
+} from '../workspace-route-runtime.js';
+import type { WorkspaceRegistry } from '../workspace-registry.js';
+import type { WorkspaceSettingsWrites } from '../workspace-service/types.js';
+import {
+  buildHookDeleteWrites,
+  buildHooksStateWrites,
+  WorkspaceHookNotFoundError,
+} from '../workspace-hooks-management.js';
+
+export interface WorkspaceHooksManagementRouteDeps {
+  boundWorkspace: string;
+  primaryBridge: AcpSessionBridge;
+  workspaceRegistry: WorkspaceRegistry;
+  mutate: (opts?: { strict?: boolean }) => RequestHandler;
+  safeBody: (req: Request) => Record<string, unknown>;
+  persistSettings: (
+    workspace: string,
+    writes: WorkspaceSettingsWrites,
+    assertGenerationOpen?: () => void,
+  ) => Promise<void>;
+  captureGenerationAssertion: () => (() => void) | undefined;
+}
+
+const PRIMARY_SCOPES = new Set(['user', 'workspace']);
+const QUALIFIED_SCOPES = new Set(['workspace']);
+const MAX_HOOK_KEYS = 1000;
+const MAX_HOOK_KEY_CHARS = 512;
+
+interface HooksWriteTarget {
+  workspace: string;
+  bridge: AcpSessionBridge;
+  assertGenerationOpen: () => void;
+  routeLabel: string;
+}
+
+function parseScope(
+  body: Record<string, unknown>,
+  allowed: ReadonlySet<string>,
+  res: Response,
+): SettingScope | null {
+  const scope = body['scope'];
+  if (typeof scope !== 'string' || !allowed.has(scope)) {
+    res.status(400).json({
+      error: `scope must be one of: ${[...allowed].join(', ')}`,
+      code: 'invalid_scope',
+    });
+    return null;
+  }
+  return scope === 'user' ? SettingScope.User : SettingScope.Workspace;
+}
+
+function parseKeyList(
+  value: unknown,
+  field: string,
+  res: Response,
+): string[] | null | undefined {
+  if (value === undefined) return undefined;
+  if (
+    !Array.isArray(value) ||
+    value.length > MAX_HOOK_KEYS ||
+    value.some(
+      (key) =>
+        typeof key !== 'string' ||
+        key.length === 0 ||
+        key.length > MAX_HOOK_KEY_CHARS,
+    )
+  ) {
+    res.status(400).json({
+      error: `${field} must be an array of at most ${MAX_HOOK_KEYS} non-empty hook key strings`,
+      code: 'invalid_hook_keys',
+    });
+    return null;
+  }
+  return value as string[];
+}
+
+/** Best-effort live reload; a cold daemon or older child answers false. */
+async function reloadLiveHooks(
+  bridge: AcpSessionBridge,
+  workspace: string,
+): Promise<boolean> {
+  try {
+    await bridge.invokeWorkspaceCommand(
+      SERVE_CONTROL_EXT_METHODS.workspaceHooksReload,
+      { cwd: workspace },
+    );
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function publishHooksChanged(
+  target: HooksWriteTarget,
+  scope: string,
+  clientId: string | undefined,
+): void {
+  target.bridge.publishWorkspaceEvent({
+    type: 'settings_changed',
+    data: { key: 'hooks', scope },
+    ...(clientId ? { originatorClientId: clientId } : {}),
+  });
+}
+
+async function persistOrRespond(
+  res: Response,
+  target: HooksWriteTarget,
+  persist: () => Promise<void>,
+): Promise<boolean> {
+  try {
+    target.assertGenerationOpen();
+    await persist();
+    return true;
+  } catch (err) {
+    if (sendGenerationClosedError(res, err)) return false;
+    if (err instanceof WorkspaceHookNotFoundError) {
+      res.status(404).json({ error: err.message, code: err.code });
+      return false;
+    }
+    writeStderrLine(
+      `qwen serve: ${target.routeLabel} persist error (workspace=${target.workspace}): ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    );
+    res.status(500).json({
+      error: 'Failed to persist hooks change',
+      code: 'persist_error',
+    });
+    return false;
+  }
+}
+
+export function registerWorkspaceHooksRoutes(
+  app: Application,
+  deps: WorkspaceHooksManagementRouteDeps,
+): void {
+  const {
+    boundWorkspace,
+    primaryBridge,
+    workspaceRegistry,
+    mutate,
+    safeBody,
+    persistSettings,
+    captureGenerationAssertion,
+  } = deps;
+
+  const handleStatePatch = async (
+    req: Request,
+    res: Response,
+    target: HooksWriteTarget,
+    allowedScopes: ReadonlySet<string>,
+  ): Promise<void> => {
+    const body = safeBody(req);
+    const scope = parseScope(body, allowedScopes, res);
+    if (!scope) return;
+    const disableAllHooks = body['disableAllHooks'];
+    if (disableAllHooks !== undefined && typeof disableAllHooks !== 'boolean') {
+      res.status(400).json({
+        error: 'disableAllHooks must be a boolean',
+        code: 'invalid_value',
+      });
+      return;
+    }
+    const disable = parseKeyList(body['disable'], 'disable', res);
+    if (disable === null) return;
+    const enable = parseKeyList(body['enable'], 'enable', res);
+    if (enable === null) return;
+    if (disableAllHooks === undefined && !disable?.length && !enable?.length) {
+      res.status(400).json({
+        error: 'Provide disableAllHooks, disable, or enable',
+        code: 'empty_change',
+      });
+      return;
+    }
+    const clientId = parseAndValidateWorkspaceClientId(req, res, target.bridge);
+    if (clientId === null) return;
+    const ok = await persistOrRespond(res, target, () =>
+      persistSettings(
+        target.workspace,
+        (fresh) =>
+          buildHooksStateWrites(fresh, {
+            scope,
+            ...(disableAllHooks !== undefined ? { disableAllHooks } : {}),
+            ...(disable ? { disable } : {}),
+            ...(enable ? { enable } : {}),
+          }),
+        target.assertGenerationOpen,
+      ),
+    );
+    if (!ok) return;
+    const reloaded = await reloadLiveHooks(target.bridge, target.workspace);
+    publishHooksChanged(
+      target,
+      scope === SettingScope.User ? 'user' : 'workspace',
+      clientId,
+    );
+    res.status(200).json({
+      scope: scope === SettingScope.User ? 'user' : 'workspace',
+      reloaded,
+    });
+  };
+
+  const handleDelete = async (
+    req: Request,
+    res: Response,
+    target: HooksWriteTarget,
+    allowedScopes: ReadonlySet<string>,
+  ): Promise<void> => {
+    const body = safeBody(req);
+    const scope = parseScope(body, allowedScopes, res);
+    if (!scope) return;
+    const hookKey = body['hookKey'];
+    if (
+      typeof hookKey !== 'string' ||
+      hookKey.length === 0 ||
+      hookKey.length > MAX_HOOK_KEY_CHARS
+    ) {
+      res.status(400).json({
+        error: 'hookKey is required and must be a non-empty string',
+        code: 'invalid_hook_key',
+      });
+      return;
+    }
+    const eventName = body['eventName'];
+    if (eventName !== undefined && typeof eventName !== 'string') {
+      res.status(400).json({
+        error: 'eventName must be a string',
+        code: 'invalid_event_name',
+      });
+      return;
+    }
+    const clientId = parseAndValidateWorkspaceClientId(req, res, target.bridge);
+    if (clientId === null) return;
+    const ok = await persistOrRespond(res, target, () =>
+      persistSettings(
+        target.workspace,
+        (fresh) => buildHookDeleteWrites(fresh, scope, hookKey, eventName),
+        target.assertGenerationOpen,
+      ),
+    );
+    if (!ok) return;
+    const reloaded = await reloadLiveHooks(target.bridge, target.workspace);
+    publishHooksChanged(
+      target,
+      scope === SettingScope.User ? 'user' : 'workspace',
+      clientId,
+    );
+    res.status(200).json({
+      scope: scope === SettingScope.User ? 'user' : 'workspace',
+      hookKey,
+      reloaded,
+    });
+  };
+
+  const primaryTarget = (routeLabel: string): HooksWriteTarget => ({
+    workspace: boundWorkspace,
+    bridge: primaryBridge,
+    assertGenerationOpen: captureGenerationAssertion() ?? (() => {}),
+    routeLabel,
+  });
+
+  app.patch(
+    '/workspace/hooks/state',
+    mutate({ strict: true }),
+    async (req: Request, res: Response) => {
+      await handleStatePatch(
+        req,
+        res,
+        primaryTarget('PATCH /workspace/hooks/state'),
+        PRIMARY_SCOPES,
+      );
+    },
+  );
+
+  app.delete(
+    '/workspace/hooks',
+    mutate({ strict: true }),
+    async (req: Request, res: Response) => {
+      await handleDelete(
+        req,
+        res,
+        primaryTarget('DELETE /workspace/hooks'),
+        PRIMARY_SCOPES,
+      );
+    },
+  );
+
+  const qualifiedTarget = (
+    req: Request,
+    res: Response,
+    routeLabel: string,
+  ): HooksWriteTarget | null => {
+    const runtime = resolveWorkspaceRuntimeFromParam(
+      workspaceRegistry,
+      req,
+      res,
+    );
+    if (!runtime || !requireTrustedWorkspaceRuntime(runtime, res)) return null;
+    return {
+      workspace: runtime.workspaceCwd,
+      bridge: runtime.bridge,
+      assertGenerationOpen: () => runtime.generationGuard?.assertOpen(),
+      routeLabel,
+    };
+  };
+
+  app.patch(
+    '/workspaces/:workspace/hooks/state',
+    mutate({ strict: true }),
+    async (req: Request, res: Response) => {
+      const target = qualifiedTarget(
+        req,
+        res,
+        'PATCH /workspaces/:workspace/hooks/state',
+      );
+      if (!target) return;
+      await handleStatePatch(req, res, target, QUALIFIED_SCOPES);
+    },
+  );
+
+  app.delete(
+    '/workspaces/:workspace/hooks',
+    mutate({ strict: true }),
+    async (req: Request, res: Response) => {
+      const target = qualifiedTarget(
+        req,
+        res,
+        'DELETE /workspaces/:workspace/hooks',
+      );
+      if (!target) return;
+      await handleDelete(req, res, target, QUALIFIED_SCOPES);
+    },
+  );
+}

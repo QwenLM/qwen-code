@@ -15,8 +15,10 @@ import type {
   HookTurnPage,
 } from '@qwen-code/sdk/daemon';
 import { useI18n } from '../../i18n';
+import { useConnection } from '../../daemon-react-sdk';
 import { useTrajectoryLiveSnapshot } from '../../trajectory/trajectory-live-context';
 import { DialogShell } from '../dialogs/DialogShell';
+import { WorkspaceHooksDialog } from '../dialogs/WorkspaceHooksDialog';
 import { Button } from '../ui/button';
 import {
   Collapsible,
@@ -306,10 +308,15 @@ function HookStatisticsDialog({
   onClose: () => void;
 }) {
   const { t } = useI18n();
+  const connection = useConnection();
   const [page, setPage] = useState<HookTurnPage>();
   const [rows, setRows] = useState<HookExecutionEntry[]>([]);
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
+  const [manageOpen, setManageOpen] = useState(false);
+  const [manageFocus, setManageFocus] = useState<
+    { name?: string; eventName?: string } | undefined
+  >(undefined);
   const generation = useRef(0);
   useEffect(() => {
     const current = ++generation.current;
@@ -355,55 +362,99 @@ function HookStatisticsDialog({
     }
   };
   return (
-    <DialogShell
-      title={t('hooks.title')}
-      subtitle={t('hooks.thisTurn')}
-      size="md"
-      onClose={onClose}
-      aria-busy={loading}
-    >
-      <div className="flex min-h-0 flex-col gap-2">
-        {page?.summary && (
-          <HookSummary
-            summary={page.summary}
-            partial={page.coverage === 'partial'}
-          />
-        )}
-        {loading && (
-          <p role="status" className="text-xs text-muted-foreground">
-            {t('hooks.loading')}
-          </p>
-        )}
-        {failed && (
-          <p role="alert" className="text-sm text-destructive">
-            {t('hooks.loadFailed')}
-          </p>
-        )}
-        {page && !page.totalExecutions && (
-          <p>{t(`hooks.coverage.${page.coverage}`)}</p>
-        )}
-        <div className="max-h-[70vh] min-h-0 overflow-y-auto">
-          {rows.map((entry) => (
-            <HookExecutionRow key={entry.event.executionId} entry={entry} />
-          ))}
-          {page?.nextStart !== undefined && (
+    <>
+      <DialogShell
+        title={t('hooks.title')}
+        subtitle={t('hooks.thisTurn')}
+        size="md"
+        onClose={onClose}
+        aria-busy={loading}
+      >
+        <div className="flex min-h-0 flex-col gap-2">
+          {page?.summary && (
+            <HookSummary
+              summary={page.summary}
+              partial={page.coverage === 'partial'}
+            />
+          )}
+          {loading && (
+            <p role="status" className="text-xs text-muted-foreground">
+              {t('hooks.loading')}
+            </p>
+          )}
+          {failed && (
+            <p role="alert" className="text-sm text-destructive">
+              {t('hooks.loadFailed')}
+            </p>
+          )}
+          {page && !page.totalExecutions && (
+            <p>{t(`hooks.coverage.${page.coverage}`)}</p>
+          )}
+          <div className="max-h-[70vh] min-h-0 overflow-y-auto">
+            {rows.map((entry) => (
+              <HookExecutionRow
+                key={entry.event.executionId}
+                entry={entry}
+                onManage={
+                  connection.workspaceCwd
+                    ? (focus) => {
+                        setManageFocus(focus);
+                        setManageOpen(true);
+                      }
+                    : undefined
+                }
+              />
+            ))}
+            {page?.nextStart !== undefined && (
+              <Button
+                className="mt-2"
+                variant="outline"
+                size="sm"
+                disabled={loading}
+                onClick={() => void loadMore()}
+              >
+                {t(failed ? 'hooks.retry' : 'hooks.loadMore')}
+              </Button>
+            )}
+          </div>
+          {connection.workspaceCwd && (
             <Button
-              className="mt-2"
               variant="outline"
               size="sm"
-              disabled={loading}
-              onClick={() => void loadMore()}
+              className="self-start"
+              onClick={() => {
+                setManageFocus(undefined);
+                setManageOpen(true);
+              }}
             >
-              {t(failed ? 'hooks.retry' : 'hooks.loadMore')}
+              {t('hooks.manage')}
             </Button>
           )}
         </div>
-      </div>
-    </DialogShell>
+      </DialogShell>
+      {manageOpen && connection.workspaceCwd && (
+        <DialogShell
+          title={t('workspaceHooks.title')}
+          size="md"
+          onClose={() => setManageOpen(false)}
+        >
+          <WorkspaceHooksDialog
+            workspaceCwd={connection.workspaceCwd}
+            focusHook={manageFocus}
+          />
+        </DialogShell>
+      )}
+    </>
   );
 }
 
-function HookExecutionRow({ entry }: { entry: HookExecutionEntry }) {
+function HookExecutionRow({
+  entry,
+  onManage,
+}: {
+  entry: HookExecutionEntry;
+  onManage?: (focus: { name?: string; eventName?: string }) => void;
+}) {
   const { t, language } = useI18n();
   const { event } = entry;
   return (
@@ -459,6 +510,20 @@ function HookExecutionRow({ entry }: { entry: HookExecutionEntry }) {
         {entry.conflicted && (
           <p className="sm:col-span-2">{t('hooks.partial')}</p>
         )}
+        {onManage &&
+          (entry.status === 'error' || entry.status === 'timeout') && (
+            <div className="sm:col-span-2">
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  onManage({ name: event.name, eventName: event.eventName })
+                }
+              >
+                {t('hooks.disableThis')}
+              </Button>
+            </div>
+          )}
       </CollapsibleContent>
     </Collapsible>
   );

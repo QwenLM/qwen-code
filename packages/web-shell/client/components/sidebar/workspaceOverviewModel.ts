@@ -201,6 +201,8 @@ export interface WorkspaceHooksSummary {
   disabled: boolean;
   /** Hooks the trust gate withholds (reason 'untrusted'); older daemons omit the reason. */
   untrusted: number;
+  /** Hooks whose static health is broken; older daemons omit the field. */
+  broken: number;
 }
 
 export function summarizeHooks(
@@ -213,6 +215,9 @@ export function summarizeHooks(
     untrusted: status.hooks.filter(
       (hook) => !hook.enabled && hook.disabledReason === 'untrusted',
     ).length,
+    broken:
+      status.brokenCount ??
+      status.hooks.filter((hook) => hook.health?.status === 'broken').length,
   };
 }
 
@@ -289,7 +294,10 @@ export function overviewFacetHasIssue(
     case 'channels':
       return (snapshot?.channels?.failed ?? 0) > 0;
     case 'hooks':
-      return (snapshot?.hooks?.untrusted ?? 0) > 0;
+      return (
+        (snapshot?.hooks?.untrusted ?? 0) > 0 ||
+        (snapshot?.hooks?.broken ?? 0) > 0
+      );
     default:
       return false;
   }
@@ -421,6 +429,12 @@ export function overviewDetail(
       const hooks = snapshot.hooks!;
       if (hooks.disabled) {
         return t('sidebar.overview.hooksDisabled', { count: hooks.count });
+      }
+      if (hooks.broken > 0) {
+        return t('sidebar.overview.hooksBroken', {
+          count: hooks.count,
+          broken: hooks.broken,
+        });
       }
       return hooks.untrusted > 0
         ? t('sidebar.overview.hooksUntrusted', {
