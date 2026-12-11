@@ -55,7 +55,6 @@
     "packages/cli/src/test-utils/worktree-session-retention-fixtures.ts",
     "packages/cli/src/ui/standalone-update.ts",
     "packages/cli/src/ui/utils/export/index.ts",
-    "packages/cli/src/ui/utils/textUtils.ts",
     "packages/cli/src/ui/utils/updateCheck.ts",
     "packages/cli/src/ui/voice/qwen-asr-realtime-session.ts",
     "packages/cli/src/ui/voice/voice-stream-retry.ts",
