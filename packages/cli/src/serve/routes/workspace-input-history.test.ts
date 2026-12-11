@@ -421,9 +421,10 @@ describe('workspace-input-history routes', () => {
         storage.getProjectTempDir(),
         'input_history.json',
       );
-      expect(JSON.parse(await fs.readFile(historyFile, 'utf8'))).toEqual([
-        entry,
-      ]);
+      expect(JSON.parse(await fs.readFile(historyFile, 'utf8'))).toMatchObject({
+        version: 2,
+        items: [expect.objectContaining({ text: entry, count: 1 })],
+      });
 
       const ambientFile = path.join(
         new Storage(cwd).getProjectTempDir(),
@@ -471,9 +472,12 @@ describe('workspace-input-history routes', () => {
       new Storage(primaryCwd, replacementBase).getProjectTempDir(),
       'input_history.json',
     );
-    expect(JSON.parse(await fs.readFile(replacementFile, 'utf8'))).toEqual([
-      'after-replacement',
-    ]);
+    expect(
+      JSON.parse(await fs.readFile(replacementFile, 'utf8')),
+    ).toMatchObject({
+      version: 2,
+      items: [expect.objectContaining({ text: 'after-replacement', count: 1 })],
+    });
     const oldFile = path.join(
       new Storage(primaryCwd, oldBase).getProjectTempDir(),
       'input_history.json',
@@ -509,5 +513,108 @@ describe('workspace-input-history routes', () => {
       .send({ kind: 'prompt', entry: 'blocked' });
     expect(secondaryPost.status).toBe(503);
     expect(secondaryPost.body.code).toBe('workspace_runtime_unavailable');
+
+    const primaryPatch = await request(app)
+      .patch('/workspace/input-history')
+      .send({ kind: 'prompt', entry: 'blocked', pinned: true });
+    expect(primaryPatch.status).toBe(503);
+    expect(primaryPatch.body.code).toBe('workspace_runtime_unavailable');
+
+    const secondaryDelete = await request(app)
+      .delete('/workspaces/secondary/input-history')
+      .send({ kind: 'prompt', entry: 'blocked' });
+    expect(secondaryDelete.status).toBe(503);
+    expect(secondaryDelete.body.code).toBe('workspace_runtime_unavailable');
+  });
+
+  it('supports PATCH pin/unpin and DELETE on primary and workspace-qualified routes with ETag invalidation', async () => {
+    const app = createApp();
+
+    const first = await request(app)
+      .post('/workspace/input-history')
+      .send({ kind: 'prompt', entry: 'favorite prompt' });
+    expect(first.status).toBe(200);
+    expect(first.body.items).toEqual([
+      expect.objectContaining({ text: 'favorite prompt', count: 1 }),
+    ]);
+
+    const pinned = await request(app)
+      .patch('/workspace/input-history')
+      .send({ kind: 'prompt', entry: 'favorite prompt', pinned: true });
+    expect(pinned.status).toBe(200);
+    expect(pinned.headers['etag']).not.toBe(first.headers['etag']);
+    expect(pinned.body.items).toEqual([
+      expect.objectContaining({
+        text: 'favorite prompt',
+        count: 1,
+        pinned: true,
+      }),
+    ]);
+
+    // Old ETag must now miss 304 and return updated metadata.
+    const refreshed = await request(app)
+      .get('/workspace/input-history?kind=prompt')
+      .set('If-None-Match', first.headers['etag'] as string);
+    expect(refreshed.status).toBe(200);
+    expect(refreshed.body.items[0]?.pinned).toBe(true);
+
+    const deleted = await request(app)
+      .delete('/workspace/input-history')
+      .send({ kind: 'prompt', entry: 'favorite prompt' });
+    expect(deleted.status).toBe(200);
+    expect(deleted.body.entries).toEqual([]);
+    expect(deleted.body.items).toEqual([]);
+
+    // Workspace-qualified routes remain isolated and enforce trust/validation.
+    await request(app)
+      .patch('/workspaces/secondary/input-history')
+      .send({ kind: 'prompt', entry: 'secondary-pin', pinned: true })
+      .expect(200);
+    const secondary = await request(app).get(
+      '/workspaces/secondary/input-history?kind=prompt',
+    );
+    expect(secondary.body.items).toEqual([
+      expect.objectContaining({ text: 'secondary-pin', pinned: true }),
+    ]);
+    const primary = await request(app).get('/workspace/input-history');
+    expect(primary.body.entries).toEqual([]);
+
+    await request(app)
+      .delete('/workspaces/secondary/input-history')
+      .send({ kind: 'prompt', entry: 'secondary-pin' })
+      .expect(200);
+    const secondaryAfterDelete = await request(app).get(
+      '/workspaces/secondary/input-history?kind=prompt',
+    );
+    expect(secondaryAfterDelete.body.entries).toEqual([]);
+
+    const shellPatch = await request(app)
+      .patch('/workspace/input-history')
+      .send({ kind: 'shell', entry: 'ls', pinned: true });
+    expect(shellPatch.status).toBe(400);
+    expect(shellPatch.body.code).toBe('unsupported_input_history_kind');
+
+    const badPinned = await request(app)
+      .patch('/workspace/input-history')
+      .send({ kind: 'prompt', entry: 'foo', pinned: 'yes' });
+    expect(badPinned.status).toBe(400);
+    expect(badPinned.body.code).toBe('invalid_pinned');
+
+    const shellDelete = await request(app)
+      .delete('/workspace/input-history')
+      .send({ kind: 'shell', entry: 'ls' });
+    expect(shellDelete.status).toBe(400);
+    expect(shellDelete.body.code).toBe('unsupported_input_history_kind');
+
+    const untrustedPatch = await request(app)
+      .patch('/workspaces/untrusted/input-history')
+      .send({ kind: 'prompt', entry: 'nope', pinned: true });
+    expect(untrustedPatch.status).toBe(403);
+
+    const unknownDelete = await request(app)
+      .delete('/workspaces/missing-ws/input-history')
+      .send({ kind: 'prompt', entry: 'nope' });
+    expect(unknownDelete.status).toBe(400);
+    expect(unknownDelete.body.code).toBe('workspace_mismatch');
   });
 });

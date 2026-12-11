@@ -23,7 +23,11 @@
   height: var(--chart-height, 140px);
   overflow: visible;
   cursor: crosshair;
-  touch-action: none;
+  /* Allow native vertical page scrolling and pinch-zoom on touch screens while
+     still receiving single-finger tap gestures to pin/unpin a bucket across
+     synced charts. */
+  touch-action: pan-y pinch-zoom;
+  -webkit-tap-highlight-color: transparent;
 }
 
 /* Vertical hover cursor: the time line the tooltip reads from. */
@@ -35,13 +39,15 @@
   pointer-events: none;
 }
 
-/* Hover readout: floats above the plot, centered on the cursor, and never
-   intercepts the pointer so moving along the line stays smooth. */
+/* Hover readout: floats above the plot, centred on the cursor and clamped by
+   measured half-width via inline transform so it stays inside the plot bounds
+   at both left and right edges, and never intercepts the pointer. */
 .tooltip {
   position: absolute;
   bottom: calc(100% + 4px);
-  transform: translateX(-50%);
-  z-index: 2;
+  /* Above neighboring chart cards (auto) while staying beneath the sticky
+     timeline bar (z-index: 5) if a pinned chart scrolls under it. */
+  z-index: 4;
   pointer-events: none;
   padding: 5px 8px;
   border-radius: 6px;
@@ -93,6 +99,39 @@
   stroke-width: 1;
 }
 
+/* Lightweight x-axis time ticks (start — span — end) below the curve.
+   Force LTR so start/end labels always align with the left→right SVG plot
+   even under RTL locales (e.g. Arabic). */
+.timeAxis {
+  display: flex;
+  direction: ltr;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  min-width: 0;
+  font-size: 10px;
+  line-height: 1.3;
+  color: var(--muted-foreground);
+  font-variant-numeric: tabular-nums;
+}
+
+.timeAxisSingle {
+  justify-content: center;
+}
+
+.timeTick {
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.timeSpan {
+  flex: 0 0 auto;
+  white-space: nowrap;
+  opacity: 0.82;
+}
+
 .legend {
   display: flex;
   flex-wrap: wrap;
@@ -125,6 +164,14 @@
   font-variant-numeric: tabular-nums;
   font-weight: 600;
   white-space: nowrap;
+}
+
+/* Distinguish synchronized / hovered bucket values from resting latest values. */
+.legendValueActive {
+  color: var(--primary);
+  background: color-mix(in srgb, var(--primary) 12%, transparent);
+  padding: 0 4px;
+  border-radius: 4px;
 }
 
 /* Peak marker floats to the row's end as a secondary reference. */

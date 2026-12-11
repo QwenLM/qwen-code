@@ -284,6 +284,51 @@ class SessionEventHubTest {
     }
 
     @Test
+    void ignoresAPreExistingTailNoticeAtOrBelowTheCursor() throws Exception {
+        SessionEventHub hub = new SessionEventHub();
+        try (SessionEventHub.Subscription subscription = hub.subscribe(
+                "tenant", "session")) {
+            hub.notifyCommitted(new SessionKey("tenant", "session"), 2);
+            hub.publish(List.of(event(3), event(4)));
+
+            SessionEventHub.Delivery delivery = subscription.await(2, Duration.ofMillis(10));
+            assertThat(delivery.overflowed()).isFalse();
+            assertThat(delivery.events()).extracting(EventRecord::sequence)
+                    .containsExactly(3L, 4L);
+        }
+    }
+
+    @Test
+    void deliversBufferedEventsWhenPublishCoversAnEarlierTailNotice() throws Exception {
+        SessionEventHub hub = new SessionEventHub();
+        try (SessionEventHub.Subscription subscription = hub.subscribe(
+                "tenant", "session")) {
+            // Simulates EventTailPoller observing a local commit before afterCommit publishes it.
+            hub.notifyCommitted(new SessionKey("tenant", "session"), 4);
+            hub.publish(List.of(event(3), event(4)));
+
+            SessionEventHub.Delivery delivery = subscription.await(2, Duration.ofMillis(10));
+            assertThat(delivery.overflowed()).isFalse();
+            assertThat(delivery.events()).extracting(EventRecord::sequence)
+                    .containsExactly(3L, 4L);
+        }
+    }
+
+    @Test
+    void stillReportsOverflowWhenBufferedEventsHaveAGapBelowTheNotice() throws Exception {
+        SessionEventHub hub = new SessionEventHub();
+        try (SessionEventHub.Subscription subscription = hub.subscribe(
+                "tenant", "session")) {
+            hub.notifyCommitted(new SessionKey("tenant", "session"), 4);
+            hub.publish(List.of(event(4)));
+
+            SessionEventHub.Delivery delivery = subscription.await(2, Duration.ofMillis(10));
+            assertThat(delivery.overflowed()).isTrue();
+            assertThat(delivery.events()).isEmpty();
+        }
+    }
+
+    @Test
     void listsOnlySessionsWithAnOpenSubscription() {
         SessionEventHub hub = new SessionEventHub();
         SessionEventHub.Subscription open = hub.subscribe("tenant", "open");
