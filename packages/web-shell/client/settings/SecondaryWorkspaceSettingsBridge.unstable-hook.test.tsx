@@ -20,34 +20,69 @@ const RENDER_CAP = 40;
 const hoisted = vi.hoisted(() => ({
   // 'fresh-array': the hook mints a new `settings` array per render — the shape
   // useDaemonSettings had before the stable-empty fix.
-  // 'fresh-status': the hook mints a new status wrapper per render around a
-  // stable array — the shape a stubbed settings hook commonly has.
-  mode: 'fresh-array' as 'fresh-array' | 'fresh-status',
+  // 'fresh-status': a new status wrapper per render around a stable array.
+  // 'fresh-status-array': a new status wrapper AND a new `status.settings`
+  // array per render — the shape that reopened the loop when the bridge keyed
+  // on array identity.
+  // 'per-cwd': resolves each cwd's own payload, so a prop change can be observed
+  // while the new workspace's load is still pending.
+  mode: 'fresh-array' as
+    | 'fresh-array'
+    | 'fresh-status'
+    | 'fresh-status-array'
+    | 'per-cwd',
   shared: [] as unknown[],
+  pending: new Set<string>(),
+  byCwd: new Map<string, unknown[]>(),
 }));
 
 // The bridge must stay bounded on its own, without relying on the hook handing
-// it stable identities.
-vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
-  useSettings: () =>
-    hoisted.mode === 'fresh-array'
-      ? {
-          settings: [],
-          status: undefined,
-          loading: true,
-          error: undefined,
-          reload: async () => undefined,
-          setValue: async () => undefined,
-        }
-      : {
-          settings: hoisted.shared,
-          status: { v: 1, settings: hoisted.shared },
-          loading: false,
-          error: undefined,
-          reload: async () => undefined,
-          setValue: async () => undefined,
-        },
-}));
+// it stable identities. The 'per-cwd' mode mirrors useDaemonResource: the
+// settled payload is per-mount state that persists while the next load is
+// pending, which is what lets a prop change leak the old workspace's settings.
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', async () => {
+  const React = await import('react');
+  return {
+    useSettings: ({ workspaceCwd }: { workspaceCwd: string }) => {
+      const [settled, setSettled] = React.useState<
+        { v: number; settings: unknown[] } | undefined
+      >(undefined);
+      React.useEffect(() => {
+        if (hoisted.pending.has(workspaceCwd)) return;
+        setSettled({
+          v: 1,
+          settings: hoisted.byCwd.get(workspaceCwd) ?? [],
+        });
+      }, [workspaceCwd]);
+      const base = {
+        loading: false,
+        error: undefined,
+        reload: async () => undefined,
+        setValue: async () => undefined,
+      };
+      if (hoisted.mode === 'fresh-array') {
+        return { ...base, settings: [], status: undefined, loading: true };
+      }
+      if (hoisted.mode === 'fresh-status-array') {
+        const fresh = [...hoisted.shared];
+        return { ...base, settings: fresh, status: { v: 1, settings: fresh } };
+      }
+      if (hoisted.mode === 'per-cwd') {
+        return {
+          ...base,
+          settings: settled?.settings ?? [],
+          status: settled,
+          loading: settled === undefined,
+        };
+      }
+      return {
+        ...base,
+        settings: hoisted.shared,
+        status: { v: 1, settings: hoisted.shared },
+      };
+    },
+  };
+});
 
 let root: Root | undefined;
 let container: HTMLDivElement | undefined;
@@ -57,7 +92,7 @@ let snapshots: Array<SecondarySettingsSnapshot | undefined> = [];
 // The host stores the snapshot in state, exactly as App does with
 // `setSecondarySettingsSnapshot`: that write is what closes the feedback loop
 // when the bridge republishes on a value whose identity changes per render.
-function Host() {
+function Host({ cwd }: { cwd: string }) {
   hostRenders++;
   if (hostRenders > RENDER_CAP) {
     throw new Error(
@@ -74,7 +109,7 @@ function Host() {
   return (
     <>
       <SecondaryWorkspaceSettingsBridge
-        workspaceCwd="/work/secondary"
+        workspaceCwd={cwd}
         reloadRef={{ current: undefined }}
         onSettingsChange={publish}
         render={() => null}
@@ -84,14 +119,26 @@ function Host() {
   );
 }
 
-async function mount() {
+async function mount(cwd = '/work/secondary') {
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
   await act(async () => {
-    root?.render(<Host />);
+    root?.render(<Host cwd={cwd} />);
     await Promise.resolve();
   });
+}
+
+function descriptor(key: string, value: string): DaemonSettingDescriptor {
+  return {
+    key,
+    type: 'string',
+    label: key,
+    category: 'Model',
+    requiresRestart: false,
+    default: '',
+    values: { effective: value, workspace: value },
+  };
 }
 
 afterEach(() => {
@@ -103,6 +150,8 @@ afterEach(() => {
   snapshots = [];
   hoisted.mode = 'fresh-array';
   hoisted.shared = [];
+  hoisted.pending.clear();
+  hoisted.byCwd.clear();
 });
 
 describe('SecondaryWorkspaceSettingsBridge against per-render hook values', () => {
@@ -123,22 +172,52 @@ describe('SecondaryWorkspaceSettingsBridge against per-render hook values', () =
   });
 
   it('stays bounded when the hook mints a fresh status wrapper per render', async () => {
-    const descriptor = {
-      key: 'fastModel',
-      type: 'string',
-      label: 'Fast',
-      category: 'Model',
-      requiresRestart: false,
-      default: '',
-      values: { effective: 'secondary-fast', workspace: 'secondary-fast' },
-    } satisfies DaemonSettingDescriptor;
+    const own = descriptor('fastModel', 'secondary-fast');
     hoisted.mode = 'fresh-status';
-    hoisted.shared = [descriptor];
+    hoisted.shared = [own];
 
     await mount();
 
     expect(hostRenders).toBeLessThanOrEqual(2);
     expect(snapshots).toHaveLength(1);
-    expect(snapshots[0]?.settings).toEqual([descriptor]);
+    expect(snapshots[0]?.settings).toEqual([own]);
+  });
+
+  it('stays bounded when the hook mints a fresh status.settings array per render', async () => {
+    const own = descriptor('fastModel', 'secondary-fast');
+    hoisted.mode = 'fresh-status-array';
+    hoisted.shared = [own];
+
+    await mount();
+
+    expect(hostRenders).toBeLessThanOrEqual(2);
+    expect(snapshots.length).toBeLessThanOrEqual(2);
+    expect(snapshots[0]?.settings).toEqual([own]);
+  });
+});
+
+describe('SecondaryWorkspaceSettingsBridge workspace retargeting', () => {
+  it('never publishes the previous workspace settings under the new cwd', async () => {
+    hoisted.mode = 'per-cwd';
+    hoisted.byCwd.set('/a', [descriptor('fastModel', 'a-only')]);
+    hoisted.pending.add('/b');
+
+    await mount('/a');
+    expect(snapshots.at(-1)?.settings).toEqual([
+      descriptor('fastModel', 'a-only'),
+    ]);
+
+    await act(async () => {
+      root?.render(<Host cwd="/b" />);
+      await Promise.resolve();
+    });
+
+    // Every snapshot labelled /b must carry /b's own (still empty) settings,
+    // never /a's payload.
+    const bSnapshots = snapshots.filter((s) => s?.workspaceCwd === '/b');
+    expect(bSnapshots.length).toBeGreaterThan(0);
+    for (const s of bSnapshots) {
+      expect(s?.settings).toEqual([]);
+    }
   });
 });

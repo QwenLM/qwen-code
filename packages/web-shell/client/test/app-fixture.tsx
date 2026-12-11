@@ -1257,6 +1257,11 @@ const {
         onPendingPanesChange?: (ids: string[]) => void;
         onPaneWorkspacesChange?: (cwds: readonly string[]) => void;
         onOpenGoals?: () => void;
+        onOpenSessionInChat?: (
+          sessionId: string,
+          workspaceCwd?: string,
+        ) => void;
+        toolbarActions?: unknown;
         showSessionDetails?: boolean;
         includeOtherWorkspaces?: boolean;
         workspaceCwd?: string;
@@ -2189,7 +2194,12 @@ vi.mock('../components/dialogs/ModelDialog', async () => {
         'button',
         {
           'data-testid': 'model-select',
-          'data-models': JSON.stringify(props.models ?? []),
+          // Mirror the real dialog: without an explicit list it offers the
+          // session's ACP models, so a scope-gating assertion sees what the
+          // user would actually get.
+          'data-models': JSON.stringify(
+            props.models ?? mockConnection.models ?? [],
+          ),
           type: 'button',
           ...(props.currentModelId !== undefined
             ? { 'data-current-model-id': props.currentModelId }
@@ -3025,6 +3035,8 @@ vi.doMock('../components/SplitView', async () => {
   return {
     SplitView: (props: {
       onExit?: () => void;
+      onOpenSessionInChat?: (sessionId: string, workspaceCwd?: string) => void;
+      toolbarActions?: unknown;
       sessionIds?: string[];
       onPanesChange?: (ids: string[]) => void;
       onPendingPanesChange?: (ids: string[]) => void;
@@ -3327,6 +3339,13 @@ vi.doMock('../components/SplitView', async () => {
           { 'data-testid': 'split-has-header-actions' },
           props.renderPaneHeaderActions ? 'yes' : 'no',
         ),
+        props.toolbarActions
+          ? React.createElement(
+              'div',
+              { 'data-testid': 'split-toolbar-actions' },
+              props.toolbarActions,
+            )
+          : null,
         // Surface the pane header actions so tests can drive them like a real
         // pane header would (the default action opens the token usage panel).
         props.renderPaneHeaderActions

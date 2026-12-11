@@ -383,6 +383,32 @@ describe('SettingsMessage P0 scope policy, bounds, rollback, concurrency, and er
     expect(container.textContent).not.toContain(
       'Workspace can only tighten the user setting, not loosen it.',
     );
+    // The row must still be rendered and togglable at user scope; asserting only
+    // that the hint vanished would stay green if the row were hidden entirely.
+    expect(
+      container.querySelector(
+        'button[role="switch"][aria-label="Named Workflows Only"]',
+      ),
+    ).not.toBeNull();
+  });
+
+  it('keeps the cross-scope modified-in hint for an ordinary setting overridden in both scopes', () => {
+    const ordinary: DaemonSettingDescriptor = {
+      key: 'tools.webSearch.timeoutMs',
+      type: 'integer',
+      label: 'Web Search Timeout',
+      category: 'Tools',
+      requiresRestart: false,
+      default: 30000,
+      values: { effective: 5000, user: 8000, workspace: 5000 },
+    };
+    const container = renderPanel(makeState([ordinary], vi.fn()), {
+      initialCategory: 'Tools',
+    });
+    expect(container.textContent).toContain('Also modified in User');
+
+    clickUserTab(container);
+    expect(container.textContent).toContain('Also modified in Workspace');
   });
 
   it.each([
@@ -412,6 +438,9 @@ describe('SettingsMessage P0 scope policy, bounds, rollback, concurrency, and er
       expect(container.textContent).not.toContain(
         'Workspace can only tighten the user setting, not loosen it.',
       );
+      expect(
+        container.querySelector(`button[role="switch"][aria-label="${label}"]`),
+      ).not.toBeNull();
     },
   );
 

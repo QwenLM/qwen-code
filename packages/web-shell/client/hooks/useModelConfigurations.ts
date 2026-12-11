@@ -26,7 +26,9 @@ export function useModelConfigurations(enabled: boolean, cwd?: string) {
     result.data && result.data.cwd === cwd && result.data.client === client
       ? result.data
       : undefined;
-  return { ...result, data, models: data?.models ?? NO_MODELS };
+  const error =
+    result.data && result.data.cwd !== cwd ? undefined : result.error;
+  return { ...result, data, error, models: data?.models ?? NO_MODELS };
 }
 
 export function useImageModelConfigurations(enabled: boolean, cwd?: string) {
@@ -46,5 +48,7 @@ export function useImageModelConfigurations(enabled: boolean, cwd?: string) {
     result.data && result.data.cwd === cwd && result.data.client === client
       ? result.data
       : undefined;
-  return { ...result, data, models: data?.models ?? NO_MODELS };
+  const error =
+    result.data && result.data.cwd !== cwd ? undefined : result.error;
+  return { ...result, data, error, models: data?.models ?? NO_MODELS };
 }

@@ -109,6 +109,7 @@ export function useVoiceModelPicker(params: {
   const settingsVoiceTarget = useMemo(
     () =>
       resolveSettingsVoiceTarget({
+        scope: modelSettingScope,
         secondarySettingsWorkspaceCwd,
         mainVoiceTarget,
         capabilities,
@@ -119,6 +120,7 @@ export function useVoiceModelPicker(params: {
       capabilities,
       hasWorkspaceCatalog,
       mainVoiceTarget,
+      modelSettingScope,
       ordinaryWorkspaces,
       secondarySettingsWorkspaceCwd,
     ],
@@ -216,10 +218,22 @@ export function useVoiceModelPicker(params: {
 
   const openVoiceModelPicker = useCallback(
     async (scope: 'workspace' | 'user', source: 'command' | 'settings') => {
-      const currentTarget = () =>
+      // Resolve from the scope being opened, not from `modelSettingScope`: that
+      // state is only updated after the catalog load, so reading it here would
+      // serve the previously selected scope's workspace catalog.
+      const targetForScope = (next: 'workspace' | 'user') =>
         source === 'settings'
-          ? settingsVoiceTargetRef.current
+          ? resolveSettingsVoiceTarget({
+              scope: next,
+              secondarySettingsWorkspaceCwd:
+                secondarySettingsWorkspaceCwdRef.current,
+              mainVoiceTarget: mainVoiceTargetRef.current,
+              capabilities,
+              ordinaryWorkspaces,
+              hasWorkspaceCatalog,
+            })
           : mainVoiceTargetRef.current;
+      const currentTarget = () => targetForScope(scope);
       const target = currentTarget();
       if (
         !target ||
@@ -291,11 +305,13 @@ export function useVoiceModelPicker(params: {
     },
     [
       activePanelRef,
-      capabilities?.features,
+      capabilities,
       client,
+      hasWorkspaceCatalog,
       mainViewRef,
       modelDialogModeRef,
       openVoiceDialog,
+      ordinaryWorkspaces,
       pushToast,
       reportError,
       secondarySettingsWorkspaceCwdRef,

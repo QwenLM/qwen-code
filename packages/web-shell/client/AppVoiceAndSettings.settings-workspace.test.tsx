@@ -575,6 +575,76 @@ describe('App Settings workspace routing', () => {
     expect(settingsSetValue).not.toHaveBeenCalled();
   });
 
+  it('closes an open Model Fallbacks dialog without writing when the Settings workspace changes', async () => {
+    mockWorkspace.workspaceCwd = '/work/primary';
+    mockConnection.workspaceCwd = '/work/primary';
+    mockConnection.sessionContext = {
+      kind: 'workspace',
+      cwd: '/work/primary',
+    };
+    mockWorkspace.capabilities = {
+      workspaceCwd: '/work/primary',
+      features: ['workspace_settings', 'workspace_qualified_rest_core'],
+      workspaces: [
+        { id: 'primary', cwd: '/work/primary', primary: true, trusted: true },
+        {
+          id: 'secondary',
+          cwd: '/work/secondary',
+          primary: false,
+          trusted: true,
+        },
+        { id: 'third', cwd: '/work/third', primary: false, trusted: true },
+      ],
+    } as typeof mockWorkspace.capabilities;
+
+    const { container } = renderApp();
+    await flush();
+    testState.prompt = '/settings';
+    await clickSubmit(container);
+    await flush();
+
+    const workspaceSelect = () =>
+      testState.latestSettingsWorkspaceControl as ReactElement<{
+        value: string;
+        onValueChange: (cwd: string) => void;
+      }>;
+    act(() => workspaceSelect().props.onValueChange('/work/secondary'));
+    await flush();
+
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="open-modelFallbacks-workspace"]',
+        )
+        ?.click();
+      await Promise.resolve();
+    });
+    expect(
+      container.querySelector('[data-testid="fallbacks-confirm"]'),
+    ).not.toBeNull();
+
+    const scopedWrite = vi.fn().mockResolvedValue({ requiresRestart: false });
+    const baseByCwd =
+      mockWorkspace.client.workspaceByCwd.getMockImplementation();
+    mockWorkspace.client.workspaceByCwd.mockImplementation((cwd: string) => ({
+      ...(baseByCwd ? baseByCwd(cwd) : {}),
+      setWorkspaceSetting: scopedWrite,
+    }));
+    settingsSetValue.mockClear();
+
+    // Without closing the fallbacks dialog, its mount-time selection would be
+    // confirmed after the switch with targetWorkspaceCwd undefined and overwrite
+    // the primary workspace's modelFallbacks.
+    act(() => workspaceSelect().props.onValueChange('/work/third'));
+    await flush();
+
+    expect(
+      container.querySelector('[data-testid="fallbacks-confirm"]'),
+    ).toBeNull();
+    expect(scopedWrite).not.toHaveBeenCalled();
+    expect(settingsSetValue).not.toHaveBeenCalled();
+  });
+
   it('offers a model only the selected Settings workspace declares', async () => {
     mockWorkspace.workspaceCwd = '/work/primary';
     mockConnection.workspaceCwd = '/work/primary';

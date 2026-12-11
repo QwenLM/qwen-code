@@ -341,3 +341,44 @@ it('retains an unavailable image selection without offering it for selection', (
   expect(onSelect).not.toHaveBeenCalled();
   expect(container!.textContent).not.toContain('API Key');
 });
+
+describe('ModelDialog vision highlight', () => {
+  it('does not auto-highlight row 0 when the stored vision model is absent', () => {
+    const onSelect = vi.fn();
+    mount(
+      <ModelDialog
+        mode="vision"
+        onSelect={onSelect}
+        currentModelId="old-vision(openai)"
+        models={[{ id: 'new-vision(openai)', authType: 'openai' }]}
+      />,
+    );
+    // A stored value the catalog no longer offers must not silently select the
+    // first row: one Enter would overwrite a value the user never chose.
+    expect(container!.querySelector('[aria-selected="true"]')).toBeNull();
+    act(() => {
+      container!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    expect(onSelect).not.toHaveBeenCalled();
+  });
+
+  it('still highlights the stored vision model when the catalog offers it', () => {
+    mount(
+      <ModelDialog
+        mode="vision"
+        onSelect={vi.fn()}
+        currentModelId="kept-vision(openai)"
+        models={[
+          { id: 'other(openai)', authType: 'openai' },
+          { id: 'kept-vision(openai)', authType: 'openai' },
+        ]}
+      />,
+    );
+    const current = container!.querySelector<HTMLElement>(
+      '[aria-selected="true"]',
+    );
+    expect(current?.dataset.modelId).toBe('kept-vision(openai)');
+  });
+});

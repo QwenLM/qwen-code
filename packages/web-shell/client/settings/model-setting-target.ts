@@ -135,8 +135,10 @@ export function readCurrentModelSettings(params: {
   );
   const currentImageModel =
     readScopedModelSetting(targetedSource, scope, 'imageModel') ??
-    targetedSource.find((setting) => setting.key === 'imageModel')?.values
-      .effective;
+    (scope === 'workspace'
+      ? targetedSource.find((setting) => setting.key === 'imageModel')?.values
+          .effective
+      : undefined);
 
   const fallbacksRaw = readScopedModelSetting(
     baseSource,
@@ -253,6 +255,7 @@ export async function reloadVoiceSettingsAfterWrite(params: {
 }
 
 export function resolveSettingsVoiceTarget(params: {
+  scope: 'workspace' | 'user';
   secondarySettingsWorkspaceCwd: string | undefined;
   mainVoiceTarget: VoiceWorkspaceTarget | undefined;
   capabilities: DaemonCapabilities | undefined;
@@ -260,13 +263,15 @@ export function resolveSettingsVoiceTarget(params: {
   hasWorkspaceCatalog: boolean;
 }): VoiceWorkspaceTarget | undefined {
   const {
+    scope,
     secondarySettingsWorkspaceCwd,
     mainVoiceTarget,
     capabilities,
     ordinaryWorkspaces,
     hasWorkspaceCatalog,
   } = params;
-  if (!secondarySettingsWorkspaceCwd) return mainVoiceTarget;
+  if (scope === 'user' || !secondarySettingsWorkspaceCwd)
+    return mainVoiceTarget;
   return resolveVoiceWorkspaceTarget({
     capabilities,
     intendedCwd: secondarySettingsWorkspaceCwd,

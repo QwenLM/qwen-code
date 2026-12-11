@@ -132,7 +132,11 @@ export function ModelDialog({
   const initialIndex =
     currentIdx >= 0
       ? currentIdx
-      : (isFastMode || isVoiceMode || mode === 'advisor' || mode === 'image') &&
+      : (isFastMode ||
+            isVoiceMode ||
+            isVisionMode ||
+            mode === 'advisor' ||
+            mode === 'image') &&
           currentModel
         ? -1
         : 0;

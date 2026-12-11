@@ -2161,6 +2161,36 @@ describe('daemon status rich diagnostics catalog parity', () => {
   });
 });
 
+const SPLIT_VIEW_SLICE1_KEYS = [
+  'splitView.openInChat',
+  'splitView.paneReconnect',
+  'splitView.paneReconnecting',
+  'splitView.paneStatusRunning',
+  'splitView.paneStatusApproval',
+  'splitView.paneStatusError',
+  'splitView.paneTabs',
+  'splitView.pickerSearchPlaceholder',
+  'splitView.pickerSearchLabel',
+  'splitView.pickerNoMatches',
+] as const;
+
+describe('splitView slice 1 catalog parity', () => {
+  it('carries all 10 split-view slice 1 keys in every shipped catalog without simplified-only glyphs in zh-TW', () => {
+    for (const key of SPLIT_VIEW_SLICE1_KEYS) {
+      const en = getTranslator('en')(key);
+      expect(en).not.toBe(key);
+      for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
+        const translated = getTranslator(language)(key);
+        expect(translated).not.toBe(key);
+        expect(translated).not.toBe(en);
+        if (language === 'zh-TW') {
+          expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);
+        }
+      }
+    }
+  });
+});
+
 describe('settings validation and scope-policy catalog parity', () => {
   it('ships all settings validation and tighten-only copy across every language', () => {
     const entries: Array<
@@ -2180,6 +2210,13 @@ describe('settings validation and scope-policy catalog parity', () => {
       // The source catalog must interpolate too, not only the translations.
       if (vars?.min !== undefined) expect(en).toContain(String(vars.min));
       if (vars?.max !== undefined) expect(en).toContain(String(vars.max));
+      // A range must read low→high; `toContain` alone would let a locale ship
+      // "between 42 and 7" for every bounded numeric setting.
+      if (vars?.min !== undefined && vars?.max !== undefined) {
+        expect(en.indexOf(String(vars.min))).toBeLessThan(
+          en.indexOf(String(vars.max)),
+        );
+      }
       for (const language of ['zh-CN', 'zh-TW', 'ru', 'ar'] as const) {
         const translated = getTranslator(language)(key, vars);
         expect(translated).not.toBe(key);
@@ -2189,6 +2226,11 @@ describe('settings validation and scope-policy catalog parity', () => {
         }
         if (vars?.max !== undefined) {
           expect(translated).toContain(String(vars.max));
+        }
+        if (vars?.min !== undefined && vars?.max !== undefined) {
+          expect(translated.indexOf(String(vars.min))).toBeLessThan(
+            translated.indexOf(String(vars.max)),
+          );
         }
         if (language === 'zh-TW') {
           expect(`${key}: ${translated}`).not.toMatch(SIMPLIFIED_ONLY_GLYPHS);

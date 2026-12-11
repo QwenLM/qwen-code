@@ -1,13 +1,38 @@
-import { useEffect, useMemo, type ReactNode } from 'react';
-import type { DaemonSettingDescriptor } from '@qwen-code/sdk/daemon';
+import { useEffect, useRef, type ReactNode } from 'react';
 import { useSettings } from '@qwen-code/web-shell/daemon-react-sdk';
 import type { SettingsMessageSettingsState } from '../components/messages/SettingsMessage';
 import type { UseLiveVoiceSetupResult } from '../live/useLiveVoiceSetup';
 import type { SecondarySettingsSnapshot } from './model-setting-target';
 
-const NO_SETTINGS: DaemonSettingDescriptor[] = [];
-
 export function SecondaryWorkspaceSettingsBridge({
+  workspaceCwd,
+  reloadRef,
+  liveSetup,
+  onSettingsChange,
+  render,
+}: {
+  workspaceCwd: string;
+  reloadRef: { current: (() => Promise<unknown>) | undefined };
+  liveSetup?: UseLiveVoiceSetupResult;
+  onSettingsChange: (snapshot: SecondarySettingsSnapshot | undefined) => void;
+  render: (state: SettingsMessageSettingsState) => ReactNode;
+}) {
+  // Key the inner component on workspaceCwd so a prop change unmounts the old
+  // resource instead of publishing the previous workspace's settings under the
+  // new cwd while the new load is still pending.
+  return (
+    <SecondaryWorkspaceSettingsBridgeInner
+      key={workspaceCwd}
+      workspaceCwd={workspaceCwd}
+      reloadRef={reloadRef}
+      liveSetup={liveSetup}
+      onSettingsChange={onSettingsChange}
+      render={render}
+    />
+  );
+}
+
+function SecondaryWorkspaceSettingsBridgeInner({
   workspaceCwd,
   reloadRef,
   liveSetup,
@@ -27,16 +52,20 @@ export function SecondaryWorkspaceSettingsBridge({
       reloadRef.current = undefined;
     };
   }, [reloadRef, state.reload]);
-  // Key on the payload's own array, not on a value the hook derives per render:
-  // a fresh array (or a fresh status wrapper) while loading would republish the
-  // snapshot, re-render the host, and mint another one — an unbounded loop.
-  // Memoizing the snapshot also makes a republish idempotent, so a host that
-  // passes an inline callback cannot loop either.
-  const settings = state.status?.settings ?? NO_SETTINGS;
-  const snapshot = useMemo(
-    () => ({ workspaceCwd, settings }),
-    [settings, workspaceCwd],
-  );
+  const settings = state.status?.settings ?? [];
+  // Compare contents, not array identity: a hook that derives a fresh
+  // status.settings array per render must not drive an unbounded publish loop.
+  const signature = JSON.stringify(settings);
+  const snapshotRef = useRef<SecondarySettingsSnapshot | undefined>(undefined);
+  const signatureRef = useRef<string | undefined>(undefined);
+  if (
+    signatureRef.current !== signature ||
+    snapshotRef.current?.workspaceCwd !== workspaceCwd
+  ) {
+    signatureRef.current = signature;
+    snapshotRef.current = { workspaceCwd, settings };
+  }
+  const snapshot = snapshotRef.current;
   useEffect(() => {
     onSettingsChange(snapshot);
   }, [onSettingsChange, snapshot]);

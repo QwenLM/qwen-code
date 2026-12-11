@@ -2398,4 +2398,39 @@ describe('tighten-only workspace writes', () => {
     expect(res.body).toMatchObject({ code: 'workspace_tighten_only_setting' });
     expect(persistSetting).not.toHaveBeenCalled();
   });
+
+  it('uses the SystemDefaults baseline when no user value is set', async () => {
+    const { app, persistSetting } = makeApp();
+    seedScopes({ systemDefaults: { tools: { workflowNameOnly: true } } });
+
+    const res = await request(app).post('/workspace/settings').send({
+      scope: 'workspace',
+      key: 'tools.workflowNameOnly',
+      value: false,
+    });
+
+    expect(res.status).toBe(400);
+    expect(res.body).toMatchObject({ code: 'workspace_tighten_only_setting' });
+    expect(res.body.error).toContain('SystemDefaults');
+    expect(persistSetting).not.toHaveBeenCalled();
+  });
+
+  it('still accepts a workspace tightening above the SystemDefaults baseline', async () => {
+    const { app, persistSetting } = makeApp();
+    seedScopes({ systemDefaults: { tools: { workflowNameOnly: false } } });
+
+    const res = await request(app).post('/workspace/settings').send({
+      scope: 'workspace',
+      key: 'tools.workflowNameOnly',
+      value: true,
+    });
+
+    expect(res.status).toBe(200);
+    expect(persistSetting).toHaveBeenCalledWith(
+      '/workspace',
+      SettingScope.Workspace,
+      'tools.workflowNameOnly',
+      true,
+    );
+  });
 });
