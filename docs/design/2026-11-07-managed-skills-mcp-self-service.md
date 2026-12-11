@@ -16,7 +16,9 @@ A Skill bundled into the original static Session snapshot remains immutable. Ins
 
 ## Package model and normalization
 
-A standalone Skill archive contains exactly one `SKILL.md`, either at its root or inside one wrapper directory. Normalize it into `qwen-extension.json` and `skills/<name>/...`, preserving supported metadata, scripts and resources. A multi-Skill distribution uses an ordinary extension archive. Preserve qualified names and conflict rules; never silently replace a same-named static Skill.
+A standalone Skill archive contains one root `SKILL.md`, either at its root or inside one wrapper directory; nested `SKILL.md` files under subdirectories are preserved as passive bundled assets rather than registered as additional Skills. Normalize it into `qwen-extension.json` and `skills/<name>/...`, preserving supported metadata, scripts and resources. A multi-Skill distribution uses an ordinary extension archive. Preserve qualified names and conflict rules; never silently replace a same-named static Skill.
+
+A configured `skills` root that contains its own `SKILL.md` is a single Skill directory: that manifest is the only Skill the compiler registers and every `SKILL.md` below it stays a passive asset. A root without one is a container, and only its direct `<root>/<name>/SKILL.md` children register. Both shapes look identical on disk, so the root manifest decides: a multi-Skill container must not carry a top-level `SKILL.md`, or that file registers in place of the container's Skills.
 
 Use the shared Skill compatibility parser and MCP recipe validator during preparation and execution. Reject unsupported hooks, permission declarations, argument processing, model overrides, unknown MCP fields, mixed transports and invalid parameters rather than dropping them. Support stdio, Streamable HTTP and SSE. Enter the executable and arguments separately; a command string is not implicitly a Shell program.
 

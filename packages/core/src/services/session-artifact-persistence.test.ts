@@ -914,4 +914,132 @@ describe('journal authority and restorable-set predicates', () => {
       }),
     ).toBe(false);
   });
+
+  it('roundtrips, bounds, sanitizes, and fork-remaps turnId, revision, and turnAttributions', () => {
+    const sessionId = 'session-turn-1';
+    const artifactId = stableSessionArtifactId(
+      sessionId,
+      'workspace:report.md',
+    );
+    const createdAt = '2026-04-01T00:00:00.000Z';
+    const updatedAt = '2026-04-01T00:01:00.000Z';
+    const snapshot = rebuildSessionArtifactSnapshot([
+      {
+        type: 'system',
+        subtype: 'session_artifact_event',
+        sessionId,
+        systemPayload: {
+          v: 2,
+          sessionId,
+          sequence: 1,
+          recordedAt: updatedAt,
+          changes: [
+            {
+              action: 'updated',
+              artifactId,
+              artifact: {
+                id: artifactId,
+                kind: 'file',
+                storage: 'workspace',
+                source: 'tool',
+                status: 'available',
+                title: 'Report',
+                workspacePath: 'report.md',
+                retention: 'restorable',
+                clientRetained: false,
+                createdAt,
+                updatedAt,
+                turnId: `${sessionId}########2`,
+                revision: 2,
+                turnAttributions: [
+                  {
+                    turnId: 'turn-1',
+                    action: 'created',
+                    revision: 1,
+                    updatedAt: createdAt,
+                    toolCallId: 'call-1',
+                    toolName: 'write_file',
+                    source: 'tool',
+                  },
+                  {
+                    turnId: `${sessionId}########2`,
+                    action: 'updated',
+                    revision: 2,
+                    updatedAt,
+                    toolCallId: 'call-2',
+                    toolName: 'edit',
+                    source: 'tool',
+                  },
+                  {
+                    turnId: 'bad\u0000turn',
+                    action: 'updated',
+                    revision: 3,
+                    updatedAt,
+                  },
+                  {
+                    turnId: 'turn-bad-rev',
+                    action: 'updated',
+                    revision: 0,
+                    updatedAt,
+                  },
+                ],
+                toolCallId: 'call-2',
+                toolName: 'edit',
+              },
+            },
+          ],
+        },
+      },
+    ]);
+
+    expect(snapshot?.artifacts).toHaveLength(1);
+    expect(snapshot?.artifacts[0]).toMatchObject({
+      turnId: `${sessionId}########2`,
+      revision: 2,
+      turnAttributions: [
+        {
+          turnId: 'turn-1',
+          action: 'created',
+          revision: 1,
+          updatedAt: createdAt,
+          toolCallId: 'call-1',
+          toolName: 'write_file',
+          source: 'tool',
+        },
+        {
+          turnId: `${sessionId}########2`,
+          action: 'updated',
+          revision: 2,
+          updatedAt,
+          toolCallId: 'call-2',
+          toolName: 'edit',
+          source: 'tool',
+        },
+      ],
+    });
+
+    const remapped = remapSessionArtifactPayloadForFork(
+      {
+        v: 2,
+        sessionId,
+        sequence: 1,
+        recordedAt: updatedAt,
+        artifacts: snapshot!.artifacts,
+      },
+      sessionId,
+      'session-turn-fork',
+    ) as { artifacts: PersistedSessionArtifact[] };
+    expect(remapped.artifacts[0]?.turnId).toBe('session-turn-fork########2');
+    expect(remapped.artifacts[0]?.revision).toBe(2);
+    expect(remapped.artifacts[0]?.turnAttributions).toEqual([
+      snapshot!.artifacts[0]!.turnAttributions![0],
+      {
+        ...snapshot!.artifacts[0]!.turnAttributions![1],
+        turnId: 'session-turn-fork########2',
+      },
+    ]);
+    expect(remapped.artifacts[0]?.turnAttributions).not.toBe(
+      snapshot!.artifacts[0]!.turnAttributions,
+    );
+  });
 });
