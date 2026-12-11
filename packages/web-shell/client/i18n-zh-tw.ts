@@ -6205,6 +6205,9 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.localControl.maySleep': '這臺 Mac 可能進入睡眠',
   'settings.localControl.urlRedacted':
     '由於該守護程序未配置 bearer token，配對 URL 不在此顯示。它已列印到執行守護程序的終端，請到該終端獲取配對 URL 完成配對。',
+  'settings.localControl.openDaemonStatus': '守護程序狀態',
+  'settings.localControl.openConnections': '遠端訪問與連線',
+  'settings.localControl.openInSettings': '在設定中開啟本地控制',
   'settings.models.title': '模型',
   'settings.models.context': (v) => `上下文：${v?.tokens ?? ''} Token`,
   'settings.models.credentialEnv': '金鑰環境變數',
@@ -6245,6 +6248,7 @@ export const ZH_TW: Record<string, MessageValue> = {
   'settings.option.ui.chatWidth.1000': '常規',
   'settings.option.ui.chatWidth.wide': '超寬',
   'settings.category.General': '通用',
+  'settings.category.Review': '程式碼評審',
   'settings.category.UI': '介面',
   'settings.category.Privacy': '隱私',
   'settings.category.Model': '模型',
