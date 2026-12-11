@@ -66,7 +66,7 @@
 
 ## 兼容性与失败行为
 
-新增原生输出字段和 `SessionListItem.recencyAt` 都是可选且增量的。在 S6 中，`SessionListItem.recencyAt` 有意仅由原生 catalog 路径填充（JavaScript 列表路径保持不变，留待 S1 消费）。Annotated 条目会使原生 stdout JSON 负载按原始 `displayText` 与 `inputAnnotations` 大小同比例增长，受既有头部扫描窗口约束，且在 `SessionListItem.prompt` 上仍截断回 200 code point。缺失或畸形 recency 元数据等价于当前没有 sidecar。合法 UTF-8 数组中可被现有 TypeScript helper 忽略的畸形 annotation 元素不再强迫转录回退；含非 UTF-8 字节的 annotations、全空白 annotated prompt 以及超出 64 KiB 初始窗口的记录保留既有回退行为。recency sidecar 打开或解析失败绝不使本来合法的 catalog 行失效。
+新增原生输出字段和 `SessionListItem.recencyAt` 都是可选且增量的。在 S6 中，`SessionListItem.recencyAt` 有意仅由原生 catalog 路径填充（JavaScript 列表路径保持不变，留待 S1 消费）。Annotated 条目会使原生 stdout JSON 负载按原始 `displayText` 与 `inputAnnotations` 大小同比例增长，且 `SessionListItem.prompt` 仍截断回 200 code point。每个 annotated 头部的原始 `displayText` + `inputAnnotations` 字节受 64 KiB 预算（`MAX_ANNOTATED_PROMPT_BYTES`）约束，整个目录的原始 annotated 携带总量还受一个跨原生 worker 线程共享的 16 MiB 预算（`MAX_TOTAL_ANNOTATED_BYTES`）约束。任一预算即将超出时只让该条回退，因此 annotated 携带量既不会把 catalog 推过 TypeScript 扫描器的 64 MiB stdout 聚合 `maxBuffer`（`MAX_SCAN_STDOUT_BYTES`，否则整个目录都会退回 JavaScript reader），也不会让 helper 的常驻内存随目录规模增长。未能在初始 64 KiB 头窗内结束的单条记录保留既有回退行为。缺失或畸形 recency 元数据等价于当前没有 sidecar。合法 UTF-8 数组中可被现有 TypeScript helper 忽略的畸形 annotation 元素不再强迫转录回退；含非 UTF-8 字节的 annotations、全空白 annotated prompt 以及超出 64 KiB 初始窗口的记录保留既有回退行为。recency sidecar 打开或解析失败绝不使本来合法的 catalog 行失效。
 
 ## 验证计划
 
@@ -78,7 +78,7 @@
 
 ## 验收标准
 
-- 不再因 `inputAnnotations` 发生原生 catalog 回退；真实语料上的 annotation 回退数降为零，无关回退原因保持原行为。
+- 不再整体因 `inputAnnotations` 发生原生 catalog 回退，真实语料上的 annotation 回退数降为零，无关回退原因保持原行为；annotated 头部默认原生携带，仅在超出单条或目录携带预算时让该条单独回退。
 - 真实语料所有稳定行与 JavaScript 路径逐字段一致，包括 annotation 投影和截断后的 prompt。
 - 合法 recency sidecar 产生规范的 `recencyAt`，不需要额外 TypeScript 文件系统查询；非法与软链 sidecar 被忽略。
 - 既有测试与原生二进制 freshness 检查通过，且不修改 S1 或 S7/S8 文件。

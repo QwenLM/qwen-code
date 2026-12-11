@@ -5,6 +5,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{self, BufWriter, Read, Write};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::thread;
 
 use crate::json::{trim_ascii, write_json_str, write_opt_json_str, JsonParser};
@@ -19,6 +20,46 @@ const MAX_CATALOG_HEAD_BYTES: usize = 1024 * 1024;
 const MAX_PROMPT_SCAN_LINES: usize = 10;
 pub(crate) const DEFAULT_MAX_FILES: usize = 10_000;
 const PROMPT_CODE_POINT_CAP: usize = 201;
+const MAX_ANNOTATED_PROMPT_BYTES: usize = LITE_READ_BUF_SIZE;
+const MAX_TOTAL_ANNOTATED_BYTES: usize = 16 * 1024 * 1024;
+
+struct AnnotatedCarriageBudget {
+    limit: usize,
+    reserved: AtomicUsize,
+}
+
+impl Default for AnnotatedCarriageBudget {
+    fn default() -> Self {
+        Self::with_limit(MAX_TOTAL_ANNOTATED_BYTES)
+    }
+}
+
+impl AnnotatedCarriageBudget {
+    fn with_limit(limit: usize) -> Self {
+        Self {
+            limit,
+            reserved: AtomicUsize::new(0),
+        }
+    }
+
+    fn reserve(&self, bytes: usize) -> bool {
+        let mut used = self.reserved.load(Ordering::Relaxed);
+        loop {
+            let Some(total) = used.checked_add(bytes).filter(|total| *total <= self.limit) else {
+                return false;
+            };
+            match self.reserved.compare_exchange_weak(
+                used,
+                total,
+                Ordering::Relaxed,
+                Ordering::Relaxed,
+            ) {
+                Ok(_) => return true,
+                Err(current) => used = current,
+            }
+        }
+    }
+}
 
 // ---------- Transcript record parsing ----------
 
@@ -523,6 +564,10 @@ fn read_title_sidecar(path: &Path) -> Option<TitleSidecar> {
 
 const MAX_RECENCY_BYTES: usize = 4096;
 
+/// Mirrors `isRecencyTimestamp` in `packages/core/src/services/session-recency.ts`:
+/// the exact `Date.parse` -> `toISOString` round trip for a 24-character UTC ISO
+/// timestamp. Year `0000` is a proleptic-Gregorian leap year, so `0000-02-29` is
+/// deliberately accepted.
 fn is_recency_timestamp(value: &str) -> bool {
     let b = value.as_bytes();
     if b.len() != 24
@@ -583,6 +628,8 @@ fn is_json_number_one(raw: &[u8]) -> bool {
             == Some(1.0)
 }
 
+/// Skips one JSON value without `JsonParser::skip_value`'s 256-level depth cap,
+/// matching `JSON.parse`'s unbounded nesting within the sidecar's 4 KiB limit.
 fn skip_json_value_iterative(p: &mut JsonParser<'_>) -> Result<(), ()> {
     let mut stack: Vec<u8> = Vec::new();
     'value: loop {
@@ -797,19 +844,25 @@ fn extract_first_prompt(records: &[ParsedRecord]) -> Result<(Option<String>, Opt
         if rec.system_payload.has_display_text {
             if let Some(ref dt) = rec.system_payload.display_text {
                 if !dt.is_empty() {
-                    let annotations = rec.system_payload.input_annotations.clone();
-                    let text = if annotations.is_some() {
+                    if let Some(annotations) = &rec.system_payload.input_annotations {
+                        // One oversized annotated head must not push the whole directory
+                        // past the TypeScript scanner's aggregate stdout maxBuffer, which
+                        // would demote every entry to the JavaScript reader.
+                        if dt.len() + annotations.len() > MAX_ANNOTATED_PROMPT_BYTES {
+                            return Err(());
+                        }
                         // A whitespace-only annotated prompt can project to "" in
                         // TypeScript, which advances to a later user record or title
                         // sidecar; fall back so the JS authority decides.
                         if dt.chars().all(|c| c.is_whitespace() || c == '\u{FEFF}') {
                             return Err(());
                         }
-                        dt.clone()
-                    } else {
-                        cap_prompt_code_points(dt, PROMPT_CODE_POINT_CAP)
-                    };
-                    return Ok((Some(text), annotations));
+                        return Ok((Some(dt.clone()), Some(annotations.clone())));
+                    }
+                    return Ok((
+                        Some(cap_prompt_code_points(dt, PROMPT_CODE_POINT_CAP)),
+                        None,
+                    ));
                 }
             }
             continue;
@@ -901,6 +954,7 @@ fn scan_one_catalog_entry(
     mtime_ms: f64,
     title_sidecars: &HashSet<String>,
     recency_sidecars: &HashSet<String>,
+    carriage_budget: &AnnotatedCarriageBudget,
     buf: &mut Vec<u8>,
 ) -> CatalogEntry {
     let file_path = chats_dir.join(&name);
@@ -1154,6 +1208,14 @@ fn scan_one_catalog_entry(
             (None, None)
         };
 
+    // The budget is shared across worker threads so neither the helper's retained raw
+    // carriage nor the serialized catalog can grow with directory size.
+    if let (Some(text), Some(annotations)) = (&prompt_text, &prompt_input_annotations) {
+        if !carriage_budget.reserve(text.len() + annotations.len()) {
+            return CatalogEntry::status_only(name, mtime_ms, "fallback");
+        }
+    }
+
     CatalogEntry {
         name,
         mtime_ms,
@@ -1173,6 +1235,52 @@ fn scan_one_catalog_entry(
         sidecar_display_name,
         sidecar_source,
     }
+}
+
+fn scan_catalog_entries(
+    chats_dir: &Path,
+    candidates: Vec<(String, f64)>,
+    threads: usize,
+    title_sidecars: &HashSet<String>,
+    recency_sidecars: &HashSet<String>,
+    carriage_budget: &AnnotatedCarriageBudget,
+) -> Vec<CatalogEntry> {
+    let total = candidates.len();
+    let worker_count = threads.max(1).min(total.max(1));
+    let chunk_size = (total + worker_count - 1) / worker_count;
+
+    let mut entries: Vec<CatalogEntry> = Vec::with_capacity(total);
+    thread::scope(|s| {
+        let mut handles = Vec::with_capacity(worker_count);
+        for chunk in candidates.chunks(chunk_size.max(1)) {
+            let dir_ref = chats_dir;
+            let sidecars_ref = title_sidecars;
+            let recency_ref = recency_sidecars;
+            let carriage_ref = carriage_budget;
+            handles.push(s.spawn(move || {
+                let mut local = Vec::with_capacity(chunk.len());
+                let mut buf = Vec::with_capacity(LITE_READ_BUF_SIZE * 2);
+                for (name, mtime_ms) in chunk {
+                    local.push(scan_one_catalog_entry(
+                        dir_ref,
+                        name.clone(),
+                        *mtime_ms,
+                        sidecars_ref,
+                        recency_ref,
+                        carriage_ref,
+                        &mut buf,
+                    ));
+                }
+                local
+            }));
+        }
+        for h in handles {
+            if let Ok(local) = h.join() {
+                entries.extend(local);
+            }
+        }
+    });
+    entries
 }
 
 pub(crate) fn cmd_scan_catalog(
@@ -1246,39 +1354,14 @@ pub(crate) fn cmd_scan_catalog(
         candidates.truncate(max_files);
     }
 
-    let total = candidates.len();
-    let worker_count = threads.max(1).min(total.max(1));
-    let chunk_size = (total + worker_count - 1) / worker_count;
-
-    let mut entries: Vec<CatalogEntry> = Vec::with_capacity(total);
-    thread::scope(|s| {
-        let mut handles = Vec::with_capacity(worker_count);
-        for chunk in candidates.chunks(chunk_size.max(1)) {
-            let dir_ref = &chats_dir;
-            let sidecars_ref = &title_sidecars;
-            let recency_ref = &recency_sidecars;
-            handles.push(s.spawn(move || {
-                let mut local = Vec::with_capacity(chunk.len());
-                let mut buf = Vec::with_capacity(LITE_READ_BUF_SIZE * 2);
-                for (name, mtime_ms) in chunk {
-                    local.push(scan_one_catalog_entry(
-                        dir_ref,
-                        name.clone(),
-                        *mtime_ms,
-                        sidecars_ref,
-                        recency_ref,
-                        &mut buf,
-                    ));
-                }
-                local
-            }));
-        }
-        for h in handles {
-            if let Ok(local) = h.join() {
-                entries.extend(local);
-            }
-        }
-    });
+    let entries = scan_catalog_entries(
+        &chats_dir,
+        candidates,
+        threads,
+        &title_sidecars,
+        &recency_sidecars,
+        &AnnotatedCarriageBudget::default(),
+    );
 
     let stdout = io::stdout();
     let mut out = BufWriter::with_capacity(256 * 1024, stdout.lock());
@@ -1613,7 +1696,15 @@ mod tests {
         .unwrap();
         let titles = HashSet::new();
         let recencies = HashSet::from([format!("{session_id}.recency.json")]);
-        let entry = scan_one_catalog_entry(&dir.0, name, 1.0, &titles, &recencies, &mut Vec::new());
+        let entry = scan_one_catalog_entry(
+            &dir.0,
+            name,
+            1.0,
+            &titles,
+            &recencies,
+            &AnnotatedCarriageBudget::default(),
+            &mut Vec::new(),
+        );
         assert_eq!(entry.status, "ok");
         assert_eq!(entry.prompt_text.as_deref(), Some("raw prompt"));
         assert_eq!(
@@ -1682,6 +1773,108 @@ mod tests {
     }
 
     #[test]
+    fn annotated_prompt_budget_falls_back_only_past_the_boundary() {
+        let annotations =
+            r#"[{"type":"reference","start":0,"end":1,"text":"a","reference":{"id":"a"}}]"#;
+        let at_budget = "a".repeat(MAX_ANNOTATED_PROMPT_BYTES - annotations.len());
+        let line = |text: &str| {
+            format!(
+                r#"{{"type":"user","systemPayload":{{"displayText":"{text}","inputAnnotations":{annotations}}}}}"#,
+            )
+        };
+        let records = vec![parse_record_line(line(&at_budget).as_bytes()).unwrap()];
+        assert_eq!(
+            extract_first_prompt(&records).unwrap().0.as_deref(),
+            Some(at_budget.as_str())
+        );
+        let over_budget = format!("{at_budget}a");
+        let records = vec![parse_record_line(line(&over_budget).as_bytes()).unwrap()];
+        assert!(extract_first_prompt(&records).is_err());
+    }
+
+    #[test]
+    fn annotated_carriage_budget_is_shared_across_reservations() {
+        let budget = AnnotatedCarriageBudget::default();
+        assert!(budget.reserve(MAX_TOTAL_ANNOTATED_BYTES / 2));
+        assert!(budget.reserve(MAX_TOTAL_ANNOTATED_BYTES / 2));
+        assert!(!budget.reserve(1));
+    }
+
+    #[test]
+    fn carriage_budget_is_shared_across_catalog_workers() {
+        let dir = TestDir::new("carriage-workers");
+        let entry_bytes = 1006;
+        let mut candidates = Vec::new();
+        for idx in 0..4 {
+            let session_id = format!("{idx:08}-cccc-4ccc-8ccc-cccccccccccc");
+            let name = format!("{session_id}.jsonl");
+            let line = format!(
+                r#"{{"sessionId":"{session_id}","cwd":"/work","timestamp":"2026-12-11T00:00:00.000Z","type":"user","systemPayload":{{"displayText":"{}","inputAnnotations":[null]}}}}"#,
+                "p".repeat(1000)
+            );
+            fs::write(dir.join(&name), line).unwrap();
+            candidates.push((name, idx as f64));
+        }
+        let titles = HashSet::new();
+        let recencies = HashSet::new();
+        let entries = scan_catalog_entries(
+            &dir.0,
+            candidates.clone(),
+            2,
+            &titles,
+            &recencies,
+            &AnnotatedCarriageBudget::with_limit(entry_bytes * 3),
+        );
+        assert_eq!(entries.iter().filter(|e| e.status == "ok").count(), 3);
+        assert_eq!(entries.iter().filter(|e| e.status == "fallback").count(), 1);
+        let entries = scan_catalog_entries(
+            &dir.0,
+            candidates,
+            2,
+            &titles,
+            &recencies,
+            &AnnotatedCarriageBudget::default(),
+        );
+        assert_eq!(entries.iter().filter(|e| e.status == "ok").count(), 4);
+    }
+
+    #[test]
+    fn exhausted_carriage_budget_falls_back_only_that_entry() {
+        let dir = TestDir::new("carriage-budget");
+        let session_id = "11111111-1111-4111-8111-111111111112";
+        let name = format!("{session_id}.jsonl");
+        let line = format!(
+            r#"{{"sessionId":"{session_id}","cwd":"/work","timestamp":"2026-12-11T00:00:00.000Z","type":"user","systemPayload":{{"displayText":"raw prompt","inputAnnotations":[null]}}}}"#,
+        );
+        fs::write(dir.join(&name), line).unwrap();
+        let titles = HashSet::new();
+        let recencies = HashSet::new();
+        let fresh = AnnotatedCarriageBudget::default();
+        let entry = scan_one_catalog_entry(
+            &dir.0,
+            name.clone(),
+            1.0,
+            &titles,
+            &recencies,
+            &fresh,
+            &mut Vec::new(),
+        );
+        assert_eq!(entry.status, "ok");
+        let exhausted = AnnotatedCarriageBudget::default();
+        assert!(exhausted.reserve(MAX_TOTAL_ANNOTATED_BYTES));
+        let entry = scan_one_catalog_entry(
+            &dir.0,
+            name,
+            1.0,
+            &titles,
+            &recencies,
+            &exhausted,
+            &mut Vec::new(),
+        );
+        assert_eq!(entry.status, "fallback");
+    }
+
+    #[test]
     fn invalid_utf8_in_input_annotations_falls_back() {
         let mut line = Vec::new();
         line.extend_from_slice(
@@ -1711,6 +1904,8 @@ mod tests {
             format!(r#"{{"version":1,"recencyAt":"{ts}","turnId":"\uD800"}}"#),
             format!(r#"{{"\uD800":1,"version":1,"recencyAt":"{ts}"}}"#),
             format!(r#"{{"version":1,"recencyAt":"\uD800","recencyAt":"{ts}"}}"#),
+            format!(r#"{{"version":2,"version":1,"recencyAt":"{ts}"}}"#),
+            format!(r#"{{"version":1,"recencyAt":"{ts}","turnId":1,"turnId":"turn"}}"#),
         ] {
             fs::write(&path, &valid).unwrap();
             assert_eq!(read_recency_sidecar(&path).as_deref(), Some(ts), "{valid}");
@@ -1722,6 +1917,8 @@ mod tests {
             format!(r#"{{"version":1,"recencyAt":"{ts}","x":{{"a":1,}}}}"#),
             format!(r#"{{"version":1,"recencyAt":"{ts}","x":[1}}"#),
             format!(r#"{{"version":1,"recencyAt":"{ts}","recencyAt":"\uD800"}}"#),
+            format!(r#"{{"version":1,"version":2,"recencyAt":"{ts}"}}"#),
+            format!(r#"{{"version":1,"recencyAt":"{ts}","turnId":"turn","turnId":1}}"#),
         ] {
             fs::write(&path, &invalid).unwrap();
             assert_eq!(read_recency_sidecar(&path), None, "{invalid}");

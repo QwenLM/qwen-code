@@ -246,6 +246,14 @@ describe.skipIf(!hasLocalScanner)(
         'oversized',
         `${JSON.stringify({ version: 1, recencyAt: RECENCY_AT })}${' '.repeat(4096)}`,
       ],
+      [
+        'duplicate version keys 1 then 2',
+        `{"version":1,"version":2,"recencyAt":"${RECENCY_AT}"}`,
+      ],
+      [
+        'duplicate turnId keys string then number',
+        `{"version":1,"recencyAt":"${RECENCY_AT}","turnId":"turn","turnId":1}`,
+      ],
       ['symlink', undefined],
     ])(
       'omits recencyAt for a %s sidecar without falling back',
@@ -384,6 +392,70 @@ describe.skipIf(!hasLocalScanner)(
       expect(rust.catalogReadFallbacks).toBe(1);
     });
 
+    it('keeps annotated heads within the per-entry budget native and falls back only past it', async () => {
+      const chatsDir = service.getChatsDirForArchiveState('active');
+      fs.mkdirSync(chatsDir, { recursive: true });
+      const annotations = [null];
+      const annotationBytes = Buffer.byteLength(JSON.stringify(annotations));
+      const atBudgetBytes = 64 * 1024;
+      const atBudgetId = '66666666-1111-4111-8111-111111111111';
+      const overBudgetId = '77777777-1111-4111-8111-111111111111';
+      const writeBudgetSession = (sessionId: string, textBytes: number) => {
+        const metadata = {
+          cwd: root,
+          sessionId,
+          timestamp: '2026-12-03T00:00:00.000Z',
+        };
+        fs.writeFileSync(
+          path.join(chatsDir, `${sessionId}.jsonl`),
+          [
+            {
+              type: 'assistant',
+              uuid: 'a0',
+              parentUuid: null,
+              ...metadata,
+              message: { role: 'model', parts: [] },
+            },
+            {
+              type: 'user',
+              uuid: 'u1',
+              parentUuid: 'a0',
+              ...metadata,
+              systemPayload: {
+                displayText: 'x'.repeat(textBytes - annotationBytes),
+                inputAnnotations: annotations,
+              },
+            },
+          ]
+            .map((record) => JSON.stringify(record))
+            .join('\n') + '\n',
+        );
+      };
+      writeBudgetSession(atBudgetId, atBudgetBytes);
+      writeBudgetSession(overBudgetId, atBudgetBytes + 1);
+
+      const native = await scanCatalogWithRust(chatsDir, { maxFiles: 100 });
+      const nativeByName = new Map(
+        native?.entries.map((entry) => [entry.name, entry]),
+      );
+      expect(nativeByName.get(`${atBudgetId}.jsonl`)).toMatchObject({
+        status: 'ok',
+      });
+      expect(nativeByName.get(`${overBudgetId}.jsonl`)).toMatchObject({
+        status: 'fallback',
+      });
+
+      const js = await listWithMode(false);
+      const rust = await listWithMode(true);
+      expectExistingFieldsToMatch(js, rust);
+      expect(rust.items).toHaveLength(2);
+      expect(rust.catalogReadFallbacks).toBe(1);
+      expect(js.items.map((item) => item.prompt)).toEqual(
+        rust.items.map((item) => item.prompt),
+      );
+      expect(rust.items[0]?.prompt).toBe(`${'x'.repeat(200)}...`);
+    });
+
     it.each([
       ['numeric 1.0', `{"version":1.0,"recencyAt":"${RECENCY_AT}"}`],
       ['numeric 1e0', `{"version":1e0,"recencyAt":"${RECENCY_AT}"}`],
@@ -403,6 +475,14 @@ describe.skipIf(!hasLocalScanner)(
       [
         'overwritten lone-surrogate recencyAt',
         `{"version":1,"recencyAt":"\\uD800","recencyAt":"${RECENCY_AT}"}`,
+      ],
+      [
+        'duplicate version keys 2 then 1',
+        `{"version":2,"version":1,"recencyAt":"${RECENCY_AT}"}`,
+      ],
+      [
+        'duplicate turnId keys number then string',
+        `{"version":1,"recencyAt":"${RECENCY_AT}","turnId":1,"turnId":"turn"}`,
       ],
     ])(
       'matches JS JSON.parse recency acceptance for %s',
