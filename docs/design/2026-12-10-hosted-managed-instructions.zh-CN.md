@@ -112,12 +112,14 @@ Session admission 时，如果其 Workspace 的 `instructions_revision` 为 `NUL
    （`--- Context from: <name> --- … --- End of Context from: <name> ---`）。
    合并后上限为 64 KiB，超出时以截断说明结尾。现有 `read` 操作单个文件上限 24 KiB、
    stdout 上限 64 KiB，所以导入需要一个专用的 worker 操作，在这个预算内返回两个文件。
+   两个文件放不下时，每个文件截到同一个长度：短文件保持完整，任何一个文件都不会因为另一个而丢光全部文本。
 3. **写入。** 用条件更新（`… WHERE instructions_revision IS NULL`）写入 revision 1，
    来源为 `IMPORTED`。两个 admission 并发时，失败的一方重读胜出者写入的记录。
    读取在任何事务之外进行。
 4. **没有文件访问能力的存储类型。** 对 `EXTERNAL`、`CSI`、`EPHEMERAL` 存储，
    服务端读不到文件。如果 admission 时记录仍未设置，导入记录 revision 1，文本为 `''`，
    之后不再重试。`EXTERNAL` Workspace 通常在 materialize 时就已经有了记录（见下文）。
+   文本被 store 拒绝的文件（例如含 NUL 字符）同样只记录一次 `''`，不会在每次 admission 时重新读取。
 5. **临时性失败。** reader 繁忙、超时或进程失败时，什么都不记录。
    本次 admission 的 Session 没有 Workspace 指令，下一次 admission 会再试。
    admission 本身永远不会因为导入而失败。
@@ -263,7 +265,8 @@ OpenAPI 契约在同一变更中更新。
   definition 中读取，与 `agentDefinition.instructionsRef` 的模式相同。
 - **读取。** Session 打开时，Harness 读取两个资源，校验字节长度和 sha256，
   并在任何 Turn 开始前填好两个 slot。由于 slot 在打开时就已填好，第一次请求就带上了文本，
-  并且文本在 Session 内不会改变。
+  并且文本在 Session 内不会改变。workflow launch Turn 按同样的顺序，把这两层设为其 `agent()`
+  调用所用 config 的 memory。
 - **诊断。** 上下文用量报告两个 `instructionFiles` 条目：`User instructions`
   和已有的 `Workspace instructions`。
 
@@ -317,8 +320,9 @@ context revision，与本设计无关，保留。model recovery 记录中的 `wo
 - **导入延迟。** 在 `LOCAL` 或 `SSH_LOCAL` 上，每个 Workspace 的第一次 admission 要付出一次文件读取。
   在 `LOCAL` 上它受 15 秒进程超时约束。之后的 admission 不再有这项开销。
 - **版本偏差。** Managed Agent 尚无正式发布（V1 baseline 政策），因此 Server 和 Harness 一起发布。
-  能力门控让旧版 Harness 继续使用其 Runtime 读取。新版 Harness 配旧版 Server 时收不到 ref，
-  也就什么都不注入。不提供回退。
+  在新旧版本混跑期间，旧版 Harness 配新版 Server 时拿不到 Workspace 指令：它没有声明
+  `managed-instructions/1`，所以收不到 ref，而 Server 会拒绝它的 `workspace-context` control。
+  新版 Harness 配旧版 Server 时收不到 ref，也就什么都不注入。不提供回退。
 - **大小。** 每层上限 64 KiB，因此两层合计最多给 system instruction 增加 128 KiB。
   导入时与现在一样，截断并附说明。
 
@@ -327,7 +331,7 @@ context revision，与本设计无关，保留。model recovery 记录中的 `wo
 Java（含 MySQL IT）：
 
 - 并发 admission 只导入一次。
-- 不支持的存储类型只记录一次 `''`。
+- 不支持的存储类型，以及文本被 store 拒绝的文件，只记录一次 `''`。
 - 临时性读取失败什么都不记录，admission 仍然成功。
 - Workspace API（设置、导入、过期 `expectedRevision`）的行为符合规定，且对 `EXTERNAL`
   调用 `importFromWorkspace` 返回 `workspace_files_unsupported`。
@@ -353,7 +357,7 @@ TypeScript：
 - 模型测试：第一次请求前两层就已存在，顺序符合 §3.1，且不会因它们在 turn 中途调用
   `refreshSystemInstruction`。这取代现有的"两次请求之间 `inject`"顺序测试。
 - Session 测试：重开和 takeover 使用保存的 ref；digest 不匹配时拒绝打开。
-- no-tool、memory-only、confined 和 workflow Session 都能收到文本。
+- no-tool、memory-only、confined、workflow Session，以及不属于 Workspace shell profile 的 MCP Session，都能收到文本。
 
 E2E：
 

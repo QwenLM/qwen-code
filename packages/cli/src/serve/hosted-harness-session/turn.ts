@@ -975,6 +975,8 @@ export async function executeHostedTurn(
                   signal: abort.signal,
                   agentDefinition: session.agentDefinition,
                   modelConfig: session.modelConfig,
+                  userInstructions: session.userInstructions,
+                  workspaceInstructions: session.workspaceContext,
                 })
               : await runHostedHarnessTextTurn({
                   sessionId,

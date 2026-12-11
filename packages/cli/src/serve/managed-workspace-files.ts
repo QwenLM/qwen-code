@@ -231,29 +231,42 @@ async function readInstructionFile(
   }
 }
 
+/**
+ * Caps every file at one shared length, the largest that fits the reply
+ * bound, so a file under the cap stays whole and no file loses all of its
+ * text to another.
+ */
 function fitInstructionFiles(
   files: Array<{ name: string; text: string }>,
 ): Array<{ name: string; text: string }> {
-  for (;;) {
-    const excess =
-      Buffer.byteLength(JSON.stringify(files)) - INSTRUCTION_RESULT_BYTES;
-    if (excess <= 0) return files;
-    const longest = files.reduce((a, b) =>
-      b.text.length > a.text.length ? b : a,
+  const fits = (candidate: Array<{ name: string; text: string }>) =>
+    Buffer.byteLength(JSON.stringify(candidate)) <= INSTRUCTION_RESULT_BYTES;
+  if (fits(files)) return files;
+  const bodies = files.map(({ text }) =>
+    Array.from(
+      text.endsWith(INSTRUCTIONS_TRUNCATED)
+        ? text.slice(0, -INSTRUCTIONS_TRUNCATED.length)
+        : text,
+    ),
+  );
+  const capped = (cap: number) =>
+    files.map(({ name, text }, index) =>
+      bodies[index]!.length > cap
+        ? {
+            name,
+            text:
+              bodies[index]!.slice(0, cap).join('') + INSTRUCTIONS_TRUNCATED,
+          }
+        : { name, text },
     );
-    const chars = Array.from(
-      longest.text.endsWith(INSTRUCTIONS_TRUNCATED)
-        ? longest.text.slice(0, -INSTRUCTIONS_TRUNCATED.length)
-        : longest.text,
-    );
-    longest.text =
-      chars
-        .slice(
-          0,
-          Math.max(0, chars.length - excess - INSTRUCTIONS_TRUNCATED.length),
-        )
-        .join('') + INSTRUCTIONS_TRUNCATED;
+  let low = 0;
+  let high = Math.max(...bodies.map((chars) => chars.length));
+  while (low < high) {
+    const cap = Math.ceil((low + high) / 2);
+    if (fits(capped(cap))) low = cap;
+    else high = cap - 1;
   }
+  return capped(low);
 }
 
 export async function readWorkspaceFiles(

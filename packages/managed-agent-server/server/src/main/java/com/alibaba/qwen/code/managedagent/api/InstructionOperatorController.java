@@ -86,7 +86,7 @@ public final class InstructionOperatorController {
     private <T> T read(HttpServletRequest request, Class<T> type) throws IOException {
         byte[] bytes = request.getInputStream().readNBytes(BODY_LIMIT + 1);
         if (bytes.length > BODY_LIMIT) {
-            throw new ManagedAgentException(413, "instructions_too_large", "Instructions exceed 64 KiB.");
+            throw new ManagedAgentException(413, "instructions_too_large", "The request body exceeds 160 KiB.");
         }
         try {
             T value = json.readValue(bytes, type);

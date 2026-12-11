@@ -1,6 +1,8 @@
 package com.alibaba.qwen.code.managedagent.persistence;
 
 import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.InstructionTexts.InstructionFile;
+import com.alibaba.qwen.code.managedagent.contracts.instructions.ManagedSessionInstructions.Pinned;
 import com.alibaba.qwen.code.managedagent.contracts.persistence.ManagedSessionStoreModels.ToolResultResourceRef;
 import com.alibaba.qwen.code.managedagent.repository.ManagedSessionStore;
 import com.alibaba.qwen.code.runtimebroker.managedschema.ManagedSchema;
@@ -10,8 +12,18 @@ import org.junit.jupiter.api.Test;
 import org.springframework.jdbc.datasource.DataSourceTransactionManager;
 import org.springframework.jdbc.datasource.DriverManagerDataSource;
 
+import javax.sql.DataSource;
+
 import java.nio.charset.StandardCharsets;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.mockito.ArgumentMatchers.anyString;
@@ -25,10 +37,14 @@ class JdbcManagedSessionInstructionsTest {
     private WorkspaceFileStore files;
     private JdbcManagedSessionInstructions sessions;
 
+    protected DataSource dataSource() {
+        return new DriverManagerDataSource("jdbc:h2:mem:session-instructions-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+    }
+
     @BeforeEach
     void setUp() {
-        var source = new DriverManagerDataSource("jdbc:h2:mem:session-instructions-" + UUID.randomUUID()
-                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        var source = dataSource();
         ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         files = mock(WorkspaceFileStore.class);
@@ -88,6 +104,35 @@ class JdbcManagedSessionInstructionsTest {
         var bob = sessions.pin("tenant", "bob-session", "ws");
         assertThat(bob.workspace()).isNull();
         assertThat(bob.user()).isNull();
+    }
+
+    @Test
+    void concurrentPinsOfOneSessionPublishEachLayerOnce() throws Exception {
+        store.setUser("tenant", "alice", null, "brief");
+        session("root", "ws", "alice", null);
+        int pins = 3;
+        var resolving = new CountDownLatch(pins);
+        when(files.instructionFiles("tenant", "ws")).thenAnswer(call -> {
+            resolving.countDown();
+            assertThat(resolving.await(10, TimeUnit.SECONDS)).isTrue();
+            return List.of(new InstructionFile("QWEN.md", "q"));
+        });
+        List<Callable<Pinned>> pin = Collections.nCopies(pins, () -> sessions.pin("tenant", "root", "ws"));
+        var pool = Executors.newFixedThreadPool(pins);
+        Set<Pinned> answers = new HashSet<>();
+        try {
+            for (var answer : pool.invokeAll(pin)) {
+                answers.add(answer.get());
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(answers).hasSize(1);
+        var pinned = answers.iterator().next();
+        assertThat(text("root", pinned.workspace())).contains("q");
+        assertThat(text("root", pinned.user())).isEqualTo("brief");
+        assertThat(jdbc.queryForObject("SELECT COUNT(*) FROM ma_resource WHERE session_id = 'root'", Integer.class))
+                .isEqualTo(2);
     }
 
     private void session(String id, String workspace, String owner, String parent) {

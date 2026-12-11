@@ -75,22 +75,30 @@ public class ManagedInstructionStore {
     /**
      * The Workspace text a new Session pins: the stored record, imported once
      * from the Workspace files when it was never set. Storage this server
-     * cannot read records an empty import; a failed read records nothing, so
-     * the next Session tries again, and this one pins no Workspace text.
+     * cannot read, and files whose content the store refuses, record an empty
+     * import; a failed read records nothing, so the next Session tries again,
+     * and this one pins no Workspace text.
      */
     public String workspaceTextForSession(String tenant, String workspaceId) {
         WorkspaceInstructions stored = readWorkspace(tenant, workspaceId);
         if (stored.revision() != null) {
             return stored.text();
         }
-        String imported;
+        List<InstructionTexts.InstructionFile> read;
         try {
-            var read = files.instructionFiles(tenant, workspaceId);
-            imported = read == null ? "" : InstructionTexts.assemble(read);
+            read = files.instructionFiles(tenant, workspaceId);
         } catch (RuntimeException failed) {
             LOG.warn("Workspace instruction import failed for tenant={} workspace={}: {}", tenant, workspaceId,
                     failed.toString());
             return "";
+        }
+        String imported;
+        try {
+            imported = read == null ? "" : InstructionTexts.assemble(read);
+        } catch (ManagedAgentException refused) {
+            LOG.warn("Workspace instruction files refused for tenant={} workspace={}: {}", tenant, workspaceId,
+                    refused.getCode());
+            imported = "";
         }
         try {
             return writeWorkspace(tenant, workspaceId, null, SOURCE_IMPORTED, imported, true).text();

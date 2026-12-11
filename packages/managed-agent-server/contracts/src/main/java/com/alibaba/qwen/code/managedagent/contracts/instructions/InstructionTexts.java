@@ -42,7 +42,7 @@ public final class InstructionTexts {
         StringBuilder out = new StringBuilder();
         int next = 0;
         for (InstructionFile file : files) {
-            int index = file == null ? -1 : FILE_NAMES.indexOf(file.name());
+            int index = file == null || file.name() == null ? -1 : FILE_NAMES.indexOf(file.name());
             if (index < next || file.text() == null || file.text().indexOf('\0') >= 0) {
                 throw invalid();
             }

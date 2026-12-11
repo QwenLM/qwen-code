@@ -133,7 +133,9 @@ When a Session is admitted and its Workspace's `instructions_revision` is
    The combined text is capped at 64 KiB, and an overflow ends with the
    truncation note. The existing `read` operation caps a single file at
    24 KiB and its stdout at 64 KiB, so the import needs its own worker
-   operation that returns both files inside that budget.
+   operation that returns both files inside that budget. When the two files
+   do not fit together, each is cut to one shared length: a short file stays
+   whole, and neither file loses all of its text to the other.
 3. **Write.** It writes revision 1 with source `IMPORTED` using a conditional
    update (`… WHERE instructions_revision IS NULL`). When two admissions race,
    the loser re-reads the row the winner wrote. The read runs outside any
@@ -142,7 +144,9 @@ When a Session is admitted and its Workspace's `instructions_revision` is
    `EPHEMERAL` storage, the server cannot read the files. If the record is
    still unset at admission, the import records revision 1 with `''` and is
    never retried there. An `EXTERNAL` Workspace normally already has its
-   record from materialization (below).
+   record from materialization (below). Files whose text the store refuses,
+   such as text with a NUL character, also record `''` once instead of being
+   read again at every admission.
 5. **Transient failures.** A busy reader, a timeout or a process failure
    records nothing. The admitted Session gets no Workspace instructions, and
    the next admission tries again. Admission itself never fails because of the
@@ -325,7 +329,9 @@ layers are both empty publishes nothing and resolves again on its next create.
 - **Read.** At Session open, the Harness reads both resources, checks byte
   length and sha256, and fills both slots before any Turn starts. With the
   slots filled at open, the first request already carries the text, and the
-  text never changes inside the Session.
+  text never changes inside the Session. A workflow launch Turn sets the same
+  two layers, in the same order, as the memory of the config its `agent()`
+  dispatches run with.
 - **Diagnostics.** Context usage reports two `instructionFiles` entries:
   `User instructions` and the existing `Workspace instructions`.
 
@@ -387,9 +393,11 @@ record keeps its `workspaceContext` field unchanged.
   `SSH_LOCAL` pays one file read. On `LOCAL` it is bounded by the 15 s
   process timeout. Later admissions pay nothing.
 - **Version skew.** Managed Agent has no formal release yet (V1 baseline
-  policy), so Server and Harness ship together. The capability gate keeps an
-  older Harness on its Runtime read. A newer Harness behind an older Server
-  receives no refs and injects nothing. There is no fallback.
+  policy), so Server and Harness ship together. In a mixed-version window an
+  older Harness behind a newer Server gets no Workspace instructions: it does
+  not advertise `managed-instructions/1`, so it receives no refs, and the
+  Server refuses its `workspace-context` control. A newer Harness behind an
+  older Server receives no refs and injects nothing. There is no fallback.
 - **Size.** Each layer is capped at 64 KiB, so the two together add at most
   128 KiB to the system instruction. An import truncates with a note, as today.
 
@@ -398,7 +406,8 @@ record keeps its `workspaceContext` field unchanged.
 Java, MySQL IT included:
 
 - Concurrent admissions import exactly once.
-- Unsupported storage records `''` once.
+- Unsupported storage, and files whose text the store refuses, record `''`
+  once.
 - A transient read failure records nothing, and admission still succeeds.
 - The Workspace API (set, import, stale `expectedRevision`) behaves as
   specified, and `importFromWorkspace` on `EXTERNAL` returns
@@ -431,7 +440,8 @@ TypeScript:
   them. This replaces the current `inject`-between-requests ordering test.
 - Session tests: reopen and takeover use the saved refs, and a digest mismatch
   refuses to open.
-- No-tool, memory-only, confined and workflow Sessions receive the text.
+- No-tool, memory-only, confined, workflow Sessions, and MCP Sessions
+  outside the Workspace shell profiles receive the text.
 
 E2E:
 

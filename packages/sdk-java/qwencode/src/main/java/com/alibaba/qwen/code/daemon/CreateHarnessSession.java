@@ -295,13 +295,13 @@ public final class CreateHarnessSession {
             return this;
         }
 
-        /** The Workspace instruction layer the Session pins; omitted when empty. */
+        /** The Workspace instruction layer the Session pins; null for an empty layer, which is omitted. */
         public Builder workspaceInstructionsRef(Map<String, Object> value) {
             this.workspaceInstructionsRef = value == null ? null : Map.copyOf(value);
             return this;
         }
 
-        /** The user instruction layer the Session pins; omitted when empty. */
+        /** The user instruction layer the Session pins; null for an empty layer, which is omitted. */
         public Builder userInstructionsRef(Map<String, Object> value) {
             this.userInstructionsRef = value == null ? null : Map.copyOf(value);
             return this;

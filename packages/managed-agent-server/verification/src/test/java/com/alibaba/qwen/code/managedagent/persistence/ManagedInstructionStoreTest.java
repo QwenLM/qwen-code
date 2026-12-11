@@ -20,9 +20,16 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 
+import javax.sql.DataSource;
+
 import java.net.InetAddress;
+import java.util.Collections;
 import java.util.List;
 import java.util.UUID;
+import java.util.concurrent.Callable;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.Executors;
+import java.util.concurrent.TimeUnit;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -43,10 +50,14 @@ class ManagedInstructionStoreTest {
     private WorkspaceFileStore files;
     private MockMvc mvc;
 
+    protected DataSource dataSource() {
+        return new DriverManagerDataSource("jdbc:h2:mem:instructions-" + UUID.randomUUID()
+                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+    }
+
     @BeforeEach
     void setUp() throws Exception {
-        var source = new DriverManagerDataSource("jdbc:h2:mem:instructions-" + UUID.randomUUID()
-                + ";MODE=MySQL;DB_CLOSE_DELAY=-1;DATABASE_TO_LOWER=TRUE", "sa", "");
+        var source = dataSource();
         ManagedSchema.initialize(source);
         jdbc = new ManagedSchemaJdbcTemplate(source);
         files = mock(WorkspaceFileStore.class);
@@ -135,6 +146,49 @@ class ManagedInstructionStoreTest {
     }
 
     @Test
+    void concurrentFirstAdmissionsRecordOneImport() throws Exception {
+        int admissions = 4;
+        var reading = new CountDownLatch(admissions);
+        when(files.instructionFiles("tenant", "ws")).thenAnswer(call -> {
+            reading.countDown();
+            assertThat(reading.await(10, TimeUnit.SECONDS)).isTrue();
+            return List.of(new InstructionFile("QWEN.md", "q"));
+        });
+        String imported = "--- Context from: QWEN.md ---\nq\n--- End of Context from: QWEN.md ---";
+        List<Callable<String>> admit = Collections.nCopies(admissions,
+                () -> store.workspaceTextForSession("tenant", "ws"));
+        var pool = Executors.newFixedThreadPool(admissions);
+        try {
+            for (var text : pool.invokeAll(admit)) {
+                assertThat(text.get()).isEqualTo(imported);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+        assertThat(store.workspace("tenant", "reader", "ws")).isEqualTo(new WorkspaceInstructions(1L, "IMPORTED", imported));
+    }
+
+    @Test
+    void anAdmissionThatLosesTheFirstWriteAdoptsTheWinner() {
+        String synced = "--- Context from: AGENTS.md ---\nsynced\n--- End of Context from: AGENTS.md ---";
+        when(files.instructionFiles("tenant", "ws")).thenAnswer(call -> {
+            store.syncWorkspace("tenant", "ws", null, List.of(new InstructionFile("AGENTS.md", "synced")));
+            return List.of(new InstructionFile("QWEN.md", "q"));
+        });
+        assertThat(store.workspaceTextForSession("tenant", "ws")).isEqualTo(synced);
+        assertThat(store.workspace("tenant", "reader", "ws")).isEqualTo(new WorkspaceInstructions(1L, "IMPORTED", synced));
+    }
+
+    @Test
+    void refusedFileContentRecordsAnEmptyImportOnce() {
+        when(files.instructionFiles("tenant", "ws")).thenReturn(List.of(new InstructionFile("QWEN.md", "a\0b")));
+        assertThat(store.workspaceTextForSession("tenant", "ws")).isEmpty();
+        assertThat(store.workspaceTextForSession("tenant", "ws")).isEmpty();
+        verify(files, times(1)).instructionFiles("tenant", "ws");
+        assertThat(store.workspace("tenant", "reader", "ws")).isEqualTo(new WorkspaceInstructions(1L, "IMPORTED", ""));
+    }
+
+    @Test
     void unreadableStorageImportsNothingButTheExplicitImportRefusesIt() {
         when(files.instructionFiles("tenant", "ws")).thenReturn(null);
         refused(() -> store.importWorkspace("tenant", "operator", "ws", null), 409, "workspace_files_unsupported");
@@ -175,6 +229,9 @@ class ManagedInstructionStoreTest {
                 .andExpect(status().isOk()).andExpect(jsonPath("$.revision").value(1));
         mvc.perform(operator(post(BASE + "/workspaces/ws/instructions"))
                 .content("{\"expectedRevision\":1,\"instructionFiles\":[],\"extra\":true}"))
+                .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("invalid_request"));
+        mvc.perform(operator(post(BASE + "/workspaces/ws/instructions"))
+                .content("{\"expectedRevision\":1,\"instructionFiles\":[{\"text\":\"q\"}]}"))
                 .andExpect(status().isBadRequest()).andExpect(jsonPath("$.error.code").value("invalid_request"));
     }
 
