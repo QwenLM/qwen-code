@@ -290,6 +290,7 @@ interface DaemonStatusLimits {
   channelIdleTimeoutMs: number;
   sessionIdleTimeoutMs: number;
   sessionPromptSettledCloseGraceMs: number;
+  maxSessionsPerChild?: number | null;
   acpConnectionCap: number | null;
   acpPreAttachMaxFramesPerStream: number | null;
   acpPreAttachMaxFramesPerConnection: number | null;
@@ -1165,6 +1166,9 @@ export async function buildDaemonStatusResponse(
       sessionIdleTimeoutMs: bridgeSnapshot.limits.sessionIdleTimeoutMs,
       sessionPromptSettledCloseGraceMs:
         bridgeSnapshot.limits.sessionPromptSettledCloseGraceMs,
+      ...(bridgeSnapshot.limits.maxSessionsPerChild !== undefined
+        ? { maxSessionsPerChild: bridgeSnapshot.limits.maxSessionsPerChild }
+        : {}),
       acpConnectionCap: acpSnapshot?.connectionCap ?? null,
       acpPreAttachMaxFramesPerStream:
         acpSnapshot !== undefined ? ACP_PRE_ATTACH_MAX_FRAMES_PER_STREAM : null,
@@ -1359,9 +1363,22 @@ async function buildFullStatus(
       ),
     ]);
 
+  const managedRuntimes = input.workspaceRegistry?.listManaged?.();
+  const acpMounts = (acpSnapshot?.mounts ?? []).map((mount) => {
+    if (!managedRuntimes) return mount;
+    const runtime = mount.primary
+      ? managedRuntimes.find((r) => r.primary)
+      : managedRuntimes.find((r) => r.workspaceId === mount.workspaceId);
+    if (!runtime) return mount;
+    const activeAcpChildren =
+      runtime.bridge.liveChannelCount ??
+      (runtime.bridge.isChannelLive() ? 1 : 0);
+    return { ...mount, activeAcpChildren };
+  });
+
   return {
     sessions,
-    acpMounts: acpSnapshot?.mounts ?? [],
+    acpMounts,
     acpConnections: acpSnapshot?.connections ?? [],
     workspace: {
       mcp,

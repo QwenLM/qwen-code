@@ -1,0 +1,116 @@
+# ACP Child Session Sharding
+
+[English](acp-child-session-sharding.md) | [简体中文](acp-child-session-sharding.zh-CN.md)
+
+Status: Proposed & Implemented (Slice S9)  
+Date: 2026-12-11
+
+## Problem Statement
+
+In production `qwen serve` (`0.29.9`, 7.6h observation window), all 41 active sessions in the primary workspace (`/home/shaojin.wensj/git/qwen-code`) shared a single Node.js ACP child process (`PID 3006953`):
+
+- The single child process held **3.03 GiB RSS** (`peakOldGenerationBytes = 2.67 GiB`, `peakLiveSetBytes = 2.45 GiB`), sustained **51.3% CPU**, and ran **691 major GCs** totaling **110.5 s** of stop-the-world pauses.
+- `POST /session/:id/load` P95 latency regressed from `7.9 s` (`0.29.8`) to **`39.1 s`**, causing **10** 60 s `504` timeouts; `POST /session/:id/resume` hit **3** 60 s `504` timeouts; `GET /session/:id/context` hit **10** 10 s `500` timeouts.
+- When one slow or wedged session timed out on that single child, channel quarantine fired **63** `BridgeChannelQuarantinedError` (`503`) rejections, blocking every subsequent session create/load across the entire workspace.
+
+## Goals
+
+1. Bound the number of live sessions hosted inside any single ACP child process for a workspace via configurable sharding (`maxSessionsPerChild`, default `8` in `qwen serve`).
+2. Route fresh session creation and cold restore (`loadSession` / `resumeSession`) to the least-loaded healthy shard, automatically overflowing to a new ACP child shard when existing shards are full, above memory high-water mark, draining, or quarantined.
+3. Isolate single-shard stalls and quarantines so a wedged or quarantined shard stops accepting fresh sessions while new requests succeed immediately on a healthy shard.
+4. Preserve strict session affinity (all session-scoped operations route to the owning shard), fan out workspace-level reloads to every live shard, automatically reap empty overflow shards, and expose accurate multi-shard counts in `/daemon/status`.
+5. Respect global capacity constraints (`maxSessions`, `maxTotalSessions`, `acpConnectionCap`, and `childHeapPolicy` / `ProcessRegistry` concurrency limits).
+
+## Scope and Orthogonal Boundaries
+
+- **Single-factory mode only**: Sharding applies when `executionEngines` is not configured (the default `qwen serve` path). Paired execution engines (`experimentalPairedEngines`) keep their existing per-engine single-channel quarantine fence (`#12737 Q3`).
+- **Orthogonal to `#19944` and `#19967`**: This change does not rewrite the internal quarantine settlement or drain state machine (`syncChannelQuarantine`, `armRestoreSettlementGrace`, `armNewSessionSettlementGrace`). It only changes shard selection and multi-channel lifecycle routing so quarantined shards stop admitting fresh work without taking down sibling shards.
+- **Direct embedder compatibility**: `BridgeOptions.maxSessionsPerChild` defaults to `undefined` (sharding disabled / single-channel mode) so direct `@qwen-code/acp-bridge` embedders and existing single-channel contract tests keep unchanged behavior unless opted in. `qwen serve` defaults to `DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD = 8` and accepts `--max-sessions-per-child 0` for immediate rollback.
+
+## Architecture and Design
+
+### 1. Configuration and Layered Defaults
+
+- `BridgeOptions.maxSessionsPerChild?: number` (`packages/acp-bridge/src/bridgeOptions.ts`):
+  - Positive integer `>= 1`: enables sharding with that per-child session cap.
+  - `undefined`, `0`, or `Infinity`: disables sharding (single-channel mode).
+  - Negative, `NaN`, or non-integer finite values: fail-closed `TypeError`.
+- `BridgeOptions.shardMemoryHighWaterBytes?: number`:
+  - Optional per-child RSS high-water mark in bytes. When a live shard already hosts at least one session and its sampled RSS reaches or exceeds this mark, fresh sessions overflow to a new shard.
+  - `qwen serve` derives a default high-water mark from `childHeapPolicy.perChildCeilingMb` (`85%` of the per-child ceiling when modeled, or `1536 MiB` when no ceiling is modeled) when sharding is enabled.
+- `ServeOptions.maxSessionsPerChild?: number` and CLI flag `--max-sessions-per-child <n>`:
+  - Defaults to `8` in `qwen serve` (omitted when `experimentalPairedEngines` is enabled).
+  - Exposed in `BridgeDaemonStatusLimits.maxSessionsPerChild` and `/daemon/status` `limits.maxSessionsPerChild` (both runtime and bootstrap status builders).
+
+### 2. Multi-Shard Lifecycle (`channel-lifecycle.ts`, `channel-harness.ts`, `channel-startup.ts`)
+
+- `aliveChannels` remains the authoritative set of all non-exited physical ACP children for `killAllSync`, `shutdown`, `stopWorkspaceRuntime`, and resource sampling.
+- `channels` maps each engine to its current **primary workspace-control channel**. When `publish(info)` runs for an overflow shard while a live primary already exists, the existing primary stays anchored; when the primary exits or is reaped, `remove(info)` promotes the earliest remaining live healthy shard so workspace-level control operations stay uninterrupted.
+- **Per-shard idle timers and liveness monitors**:
+  - `channel-harness.ts` runs `startIdleTimer` / `cancelIdleTimer` for _every_ live shard (not only `currentFor(engine)`), ensuring overflow shards whose sessions all close are reaped immediately when `channelIdleTimeoutMs === 0` or after `channelIdleTimeoutMs` when positive.
+  - `channel-startup.ts` keeps `channelLiveness` active for every live shard in `channelLifecycle.has(info)` rather than only `currentFor(engine)`.
+  - The channel leak warning threshold in `channel-startup.ts` counts dying/overlapping channels rather than falsely warning on healthy live shards.
+
+### 3. Slot Selection and Concurrency Coalescing (`channel-sharding.ts`)
+
+For a fresh session (`doSpawn`) or cold restore (`restoreSessionWithReplay`) under single-factory sharding:
+
+1. Compute each live shard's load:
+   `slotLoad(ci) = ci.sessionIds.size + ci.sessionSpawnsInFlight + ci.pendingRestoreIds.size`.
+2. Filter eligible shards:
+   - `handshakeComplete && !isDying && !retireWhenSessionsDrain && !emptyReapPending`
+   - Healthy: `channelUnavailableReason(ci) === undefined`, `unsettledAbandonedRestores.size === 0`, `unsettledAbandonedNewSessions.size === 0`
+   - Below session cap: `slotLoad(ci) < maxSessionsPerChild`
+   - Below RSS high-water mark: either `slotLoad(ci) === 0` or `childRssBytes < shardMemoryHighWaterBytes` (when configured and sampled)
+3. Pick the eligible shard with the smallest `slotLoad` (tie-breaking by primary first, then earliest created).
+4. If no eligible live shard exists:
+   - Check `ShardStartupCoordinator` for an in-flight shard startup whose `reserved < maxSessionsPerChild`. If found, coalesce onto it and hold a reservation until the caller increments `sessionSpawnsInFlight` or `pendingRestoreIds`. This prevents a burst of `N <= maxSessionsPerChild` concurrent requests from spawning `N` children (thundering herd).
+   - Otherwise spawn a new shard and register it with `ShardStartupCoordinator` (`reserved = 1`).
+
+### 4. Fault Isolation and Quarantine Behavior
+
+- When shard 1 experiences a restore/new-session timeout (`unsettledAbandonedRestores` / `unsettledAbandonedNewSessions`) or enters quarantine (`isQuarantined` / `overdueAbandonedRestores` / `newSessionCleanupFailed` / `overdueAbandonedNewSessions`), shard 1 becomes ineligible for fresh sessions immediately.
+- Under single-factory sharding, `assertFreshSessionsAvailable` does **not** reject workspace-wide fresh sessions solely because one shard is quarantined; new requests route to another healthy shard or spawn a fresh shard.
+- Bridge-level `inFlightRestores` and `byId` remain shared across all shards, so retrying the _same_ wedged `sessionId` still hits `RestoreInProgressError(awaiting_abandoned_cleanup)` and never double-loads the session onto shard 2.
+- Shard 1 continues serving its already-attached sessions and is automatically reaped once its visible sessions drain (`channelShouldReapWhenIdle`).
+
+### 5. Memory Budget and Global Capacity Enforcement
+
+- Every new shard spawn goes through the shared `createSpawnChannelFactory` and `ProcessRegistry` + `childHeapPolicy`.
+- When `childHeapPolicy` refuses an additional child (`AcpChildCapacityExceededError`, after `reclaimIdleChild` has already attempted to free an idle child):
+  - If the workspace has at least one **healthy, non-dying, non-retiring** live shard (even if at soft `maxSessionsPerChild` or RSS high-water mark), the bridge degrades gracefully by reusing the least-loaded healthy shard instead of failing the user request, while keeping `committedProcessCount <= maxConcurrentChildren`.
+  - If the workspace has **no** healthy live shard (e.g., all existing shards are quarantined), the error is propagated so fresh work is never placed onto a quarantined child.
+- `getIdleChannelCandidate` and `reclaimIdleChannel` allow reclaiming an individual completely idle overflow shard even while sibling shards in the same workspace still host active sessions, and `idle-acp-reclamation.ts` can reclaim such an idle overflow shard before rejecting new spawns.
+
+### 6. Session Routing and Workspace-Level Broadcast Fan-Out
+
+- **Session affinity**: Every `SessionEntry` holds its owning `entry.channel` and `entry.connection`. All session-scoped operations (`sendPrompt`, `cancelSession`, `getSessionContext`, `setSessionModel`, `setSessionApprovalMode`, `closeSession`, `detachClient`, SSE subscription, etc.) resolve through `entry.connection` / `channelInfoForEntry(entry)`.
+- **Workspace reload fan-out**:
+  - `setUserLanguage` and `refreshExtensionsForAllSessions` already fan out across all live channels / connections.
+  - `workspaceCommand` fans out `workspaceReload`, `workspaceModelProvidersReload`, `workspaceSkillsRefresh`, `workspaceSessionWorkflow`, and `workspaceMcpRestart` to all sibling live shards alongside the primary shard; for `qwen/permissions/setRules`, the primary persists to disk first and siblings receive a non-cancelling `workspaceChange` (`kind: 'permissions'`, `tightening: false`) to reload rules from disk without concurrent file writes.
+  - `reloadWorkspaceMcp` fans out `workspaceMcpReload` to every sibling live shard.
+  - `addRuntimeMcpServer` / `removeRuntimeMcpServer` propagate runtime MCP mutations to live sibling shards when sharding is active.
+
+### 7. Observability (`/daemon/status`)
+
+- `runtime.memory.activeAcpChildren` sums `bridge.liveChannelCount` across all managed workspaces, accurately reflecting multiple shards per workspace.
+- `runtime.memory.children` (`rssBytes`, `sampled`, `heap`) aggregates `getChildResourceSnapshot()` across every live shard.
+- `limits.maxSessionsPerChild` reports the active per-child shard cap (`number | null`).
+- `BridgeDaemonStatusSnapshot` exposes `liveChannelCount` and `limits.maxSessionsPerChild`; `full.acpMounts` continues reporting per-workspace HTTP ACP mounts without breaking existing consumers, while `runtime.memory.activeAcpChildren` and `runtime.channel` reflect live child shards.
+
+## Risks and Mitigations
+
+- **Extra baseline RSS per shard**: Spawning more ACP children increases fixed V8/runtime overhead (~120–180 MiB per child). Mitigated by `DEFAULT_SERVE_MAX_SESSIONS_PER_CHILD = 8` (41 sessions → 6 shards instead of 41), automatic empty-shard reaping, and hard enforcement via `childHeapPolicy.maxConcurrentChildren`.
+- **Concurrent startup burst**: Mitigated by `ShardStartupCoordinator` reservation coalescing.
+- **Workspace reload consistency**: Mitigated by explicit fan-out for reload/MCP/permission methods and disk-authoritative reload on newly spawned shards.
+- **Rollback**: Pass `--max-sessions-per-child 0` to `qwen serve` (or omit `maxSessionsPerChild` in `BridgeOptions`) to immediately revert to single-channel behavior with zero data migration.
+
+## Validation Plan
+
+1. **Unit tests (`packages/acp-bridge`, `packages/cli`)**:
+   - `channel-sharding.test.ts`: parameter validation, least-loaded selection, quarantine/retiring/RSS-high-water overflow, fallback reuse under capacity cap, startup reservation coalescing.
+   - `bridge-sharding.test.ts`: spawning past `maxSessionsPerChild` creates shard 2; strict per-session routing across shards; shard 1 quarantine/stall isolation lets shard 2 serve new create/load immediately; same-`sessionId` abandoned restore fence still blocks duplicate load; workspace reload / MCP / permissions fan-out to all live shards; empty overflow shard auto-reaping on idle; `childHeapPolicy` cap compliance + graceful fallback; `/daemon/status` multi-shard reporting.
+   - `cli/serve` tests: `--max-sessions-per-child` parsing, validation, default `8` wiring, `0` rollback, bootstrap + runtime `/daemon/status` limits parity, and idle overflow shard reclamation.
+2. **Real `--acp` child process integration & A/B benchmark**:
+   - Isolated harness spawning real `packages/cli/dist/index.js --acp` children comparing single-child (`maxSessionsPerChild: 0`) vs sharded (`maxSessionsPerChild: 2` / `8`) under concurrent session creation/load and simulated shard-1 stall/quarantine.
+3. **Gates**: `npm run build && npm run typecheck`, vitest suites, eslint/prettier, and `scripts/tests/ts-file-size-ratchet.test.js`.

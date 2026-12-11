@@ -132,7 +132,6 @@ import {
   type ServeWorkspaceSkillsRefreshResult,
 } from './status.js';
 import { SessionStatsCache } from './session-stats-cache.js';
-import { maxChildHeap } from './child-heap-report.js';
 import {
   BranchWhilePromptActiveError,
   CdWhilePromptActiveError,
@@ -242,6 +241,19 @@ import type {
   createChannelHarness,
 } from './channel-harness.js';
 import {
+  resolveMaxSessionsPerChild,
+  resolveShardMemoryHighWaterBytes,
+  selectIdleChannelCandidate,
+} from './channel-sharding.js';
+import {
+  fanOutExtMethodToSiblingShards,
+  fanOutWorkspaceCommandToShards,
+} from './channel-broadcast.js';
+import {
+  createChannelResourceTracker,
+  getFreshChildRssBytes,
+} from './channel-resource-snapshot.js';
+import {
   channelUnavailableReject,
   raceChannelUnavailable,
 } from './channel-transport.js';
@@ -289,7 +301,6 @@ import type {
   BridgeWorkspaceGenerationStreamEvent,
   BridgePromptContentBlock,
   BridgePromptRequest,
-  ChildHeapReport,
   RuntimeMcpServerAddResult,
   RuntimeMcpServerRemoveResult,
 } from './bridgeTypes.js';
@@ -2573,16 +2584,6 @@ const WORKFLOW_ACTIONS_STARTING_WORK: ReadonlySet<string> = new Set([
   'run-script',
 ]);
 
-/** The fresh resource readings of a Bridge's live children, combined. */
-interface ChildResourceTotals {
-  rssBytes: number;
-  cpuPercent: number;
-  ageMs: number;
-  heap?: ChildHeapReport;
-  children: number;
-  heapReported: number;
-}
-
 const RETIREMENT_ADMISSION_WAIT_MS = 10_000;
 const RETIREMENT_NATIVE_RECEIPT_WAIT_MS = 120_000;
 
@@ -2635,6 +2636,14 @@ export function createSessionControlPlane(
     return receipt;
   }
 
+  const maxSessionsPerChild = executionEngines
+    ? Infinity
+    : resolveMaxSessionsPerChild(opts.maxSessionsPerChild);
+  const shardMemoryHighWaterBytes = resolveShardMemoryHighWaterBytes(
+    opts.shardMemoryHighWaterBytes,
+  );
+  const shardingEnabled =
+    !executionEngines && Number.isFinite(maxSessionsPerChild);
   const defaultSessionScope = opts.sessionScope ?? 'single';
   // Resolved once beside the other option defaults: this default is
   // load-bearing for every non-daemon consumer, and reading `?? true` inline
@@ -2728,6 +2737,7 @@ export function createSessionControlPlane(
     engine: BridgeExecutionEngine | undefined,
   ): void => {
     assertRuntimeNotStopping();
+    if (shardingEnabled && engine === undefined) return;
     const blocker = freshSessionBlocker(engine);
     if (blocker) {
       throw new BridgeChannelQuarantinedError(
@@ -5463,6 +5473,25 @@ export function createSessionControlPlane(
     channelShouldReapWhenIdle: (channel) =>
       channelShouldReapWhenIdle(getChannelInfo(channel)),
     getChannelIdleTimeoutMs: () => opts.channelIdleTimeoutMs,
+    maxSessionsPerChild,
+    shardMemoryHighWaterBytes,
+    describeShardCandidate: (channel) => {
+      const info = getChannelInfo(channel);
+      const healthy =
+        channelUnavailableReason(info) === undefined &&
+        info.unsettledAbandonedRestores.size === 0 &&
+        info.unsettledAbandonedNewSessions.size === 0;
+      const rssBytes = getFreshChildRssBytes(channel);
+      return {
+        load:
+          info.sessionIds.size +
+          info.sessionSpawnsInFlight +
+          info.pendingRestoreIds.size,
+        healthy,
+        retiring: channel.retireWhenSessionsDrain || channel.emptyReapPending,
+        ...(rssBytes !== undefined ? { rssBytes } : {}),
+      };
+    },
   });
 
   function recordNewSessionPublicTimeout(
@@ -5767,6 +5796,7 @@ export function createSessionControlPlane(
     let engine: BridgeExecutionEngine | undefined;
     let ci: ChannelInfo;
     let channelPath: 'reused' | 'joined' | 'spawned_on_request';
+    let releaseShardReservation: (() => void) | undefined;
     unboundSessionSpawns++;
     try {
       engine = selection ? await selectExecutionEngine(selection) : undefined;
@@ -5777,16 +5807,16 @@ export function createSessionControlPlane(
           : harness.startingFor(engine)
             ? 'joined'
             : 'spawned_on_request';
-      ci = getChannelInfo(
-        await telemetry.withSpan(
-          'channel.wait',
-          {
-            'qwen-code.daemon.bridge.operation': 'channel.wait',
-            'qwen-code.daemon.channel.path': channelPath,
-          },
-          () => harness.ensure(engine),
-        ),
+      const acquired = await telemetry.withSpan(
+        'channel.wait',
+        {
+          'qwen-code.daemon.bridge.operation': 'channel.wait',
+          'qwen-code.daemon.channel.path': channelPath,
+        },
+        () => harness.acquireShardForFreshSession(engine),
       );
+      releaseShardReservation = acquired.releaseReservation;
+      ci = getChannelInfo(acquired.channel);
       if (ci.harness.isDying) {
         throw new BridgeChannelClosedError('before newSession');
       }
@@ -5794,7 +5824,10 @@ export function createSessionControlPlane(
       // that began during it must still keep this session out.
       if (engine !== undefined) assertFreshSessionsAvailable(engine);
       ci.sessionSpawnsInFlight++;
+      releaseShardReservation();
+      releaseShardReservation = undefined;
     } finally {
+      releaseShardReservation?.();
       unboundSessionSpawns--;
       void harness.settleReleasedRuntimeWork('session spawn owner selected');
     }
@@ -6660,10 +6693,45 @@ export function createSessionControlPlane(
     return workspaceKey;
   };
 
+  const isShardHealthy = (info: ChannelInfo): boolean =>
+    channelUnavailableReason(info) === undefined &&
+    info.unsettledAbandonedRestores.size === 0 &&
+    info.unsettledAbandonedNewSessions.size === 0;
+
+  const shardBroadcastContext = () => ({
+    boundWorkspace,
+    liveChannels: liveChannelInfos,
+    withWorkspaceControl: harness.withWorkspaceControl,
+    invokeChannel: async (
+      target: ChannelInfo,
+      method: string,
+      params: Record<string, unknown>,
+      timeoutMs: number,
+    ) => {
+      const pending = raceLongLived(
+        target.connection.extMethod(method, params),
+        getChannelClosedReject(target),
+      );
+      return await withTimeout(
+        method === SERVE_CONTROL_EXT_METHODS.workspaceReload &&
+          params['generatedUiOnly'] !== true
+          ? trackApprovalModeReload(target, pending)
+          : pending,
+        timeoutMs,
+        method,
+      );
+    },
+    onWarning: writeStderrLine,
+  });
+
   const liveChannelInfo = (): ChannelInfo | undefined => {
-    if (!currentChannelInfo() || currentChannelInfo()!.harness.isDying)
-      return undefined;
-    return currentChannelInfo();
+    const current = currentChannelInfo();
+    if (current && !current.harness.isDying) {
+      if (!shardingEnabled || isShardHealthy(current)) return current;
+      const healthy = liveChannelInfos().find(isShardHealthy);
+      return healthy ?? current;
+    }
+    return shardingEnabled ? liveChannelInfos()[0] : undefined;
   };
 
   const channelInfoForEntry = (
@@ -6982,200 +7050,16 @@ export function createSessionControlPlane(
     );
   };
 
-  /**
-   * Caps on the one variable-length field a child controls in its heap
-   * report. V8 exposes 11 spaces on Node 22 and 13 on Node 24, all named well
-   * under 64 characters, so a legitimate report never approaches either.
-   */
-  const MAX_CHILD_HEAP_UNCLASSIFIED_NAMES = 64;
-  const MAX_CHILD_HEAP_SPACE_NAME_LENGTH = 64;
-
-  /**
-   * Validate a child's self-reported heap block at the trust boundary.
-   *
-   * Returns `undefined` for anything malformed rather than a partially filled
-   * report: these figures exist to decide whether a child fits a heap ceiling,
-   * and a report with some fields defaulted would understate a peak while
-   * looking complete. Rejecting the whole block leaves the channel's last good
-   * report in place, which is the honest fallback.
-   *
-   * `Number.isFinite` and not just `typeof`, because `typeof NaN === 'number'`
-   * — the same reason the rss and cpu checks above are written this way.
-   */
-  const parseChildHeapReport = (
-    value: unknown,
-  ): ChildHeapReport | undefined => {
-    if (typeof value !== 'object' || value === null) return undefined;
-    const raw = value as Record<string, unknown>;
-    const counts: Array<keyof ChildHeapReport> = [
-      'peakOldGenerationBytes',
-      'peakLiveSetBytes',
-      'peakTotalHeapBytes',
-      'majorGcCount',
-      'majorGcMs',
-    ];
-    const parsed: Record<string, number> = {};
-    for (const key of counts) {
-      const n = raw[key];
-      // Negative bytes or pause times are not a degraded reading, they are a
-      // broken sender; treat them like any other malformed field.
-      if (typeof n !== 'number' || !Number.isFinite(n) || n < 0) {
-        return undefined;
-      }
-      parsed[key] = n;
-    }
-    // Bounded because the daemon caches this array on the channel for the
-    // child's lifetime, and the child chooses its contents. It is the one
-    // variable-length field in the report, and a workstream about bounding
-    // daemon memory should not add an unbounded retained container. Real
-    // values come from V8's heap-space list: around a dozen entries with
-    // short names, so these caps are far above anything legitimate.
-    const names = raw['unclassifiedSpaceNames'];
-    if (
-      !Array.isArray(names) ||
-      names.length > MAX_CHILD_HEAP_UNCLASSIFIED_NAMES ||
-      names.some(
-        (name) =>
-          typeof name !== 'string' ||
-          name.length > MAX_CHILD_HEAP_SPACE_NAME_LENGTH,
-      )
-    ) {
-      return undefined;
-    }
-    return {
-      peakOldGenerationBytes: parsed['peakOldGenerationBytes'],
-      peakLiveSetBytes: parsed['peakLiveSetBytes'],
-      peakTotalHeapBytes: parsed['peakTotalHeapBytes'],
-      majorGcCount: parsed['majorGcCount'],
-      majorGcMs: parsed['majorGcMs'],
-      unclassifiedSpaceNames: names as string[],
-    };
-  };
-
-  // Daemon Status child-resource: poll each live child's `workspaceResource`
-  // extMethod and cache rss/cpu on its channel. The daemon's metrics sampler
-  // fires this fire-and-forget, then reads the cache synchronously — keeping the
-  // async round-trip off the sampler's hot path.
-  const STALE_CHILD_RESOURCE_MS = 30_000;
-  // In-flight guard, per child: a status request waits up to `initTimeoutMs`
-  // (10s), longer than the 5s sample cadence — so without this a degraded child
-  // (the exact case the chart should surface) would accumulate concurrent polls
-  // and pile more load onto an already-struggling pipe. At most one outstanding
-  // poll per child, so one wedged engine does not stop the other's readings.
-  const childResourceRefreshing = new WeakSet<HarnessChannel>();
-  const refreshChannelResource = async (info: ChannelInfo): Promise<void> => {
-    if (childResourceRefreshing.has(info.harness)) return;
-    childResourceRefreshing.add(info.harness);
-    try {
-      const request = () =>
-        withTimeout(
-          raceLongLived(
-            info.connection.extMethod(
-              SERVE_STATUS_EXT_METHODS.workspaceResource,
-              { cwd: boundWorkspace },
-            ),
-            getChannelClosedReject(info),
-          ),
-          initTimeoutMs,
-          SERVE_STATUS_EXT_METHODS.workspaceResource,
-        );
-      // The workspace-control channel keeps reading as workspace control, as
-      // it always has. A Managed child is only observed: sampling must neither
-      // re-arm its idle timer nor retire it on a slow answer, or an open
-      // dashboard would decide how long it lives.
-      const res: {
-        rssBytes?: unknown;
-        cpuPercent?: unknown;
-        heap?: unknown;
-      } =
-        info.harness.executionEngine === 'managed'
-          ? await request()
-          : await withWorkspaceStatusRead(info, request);
-      // A channel that started dying during the await is no longer read; only
-      // stamp a child that is still live.
-      if (!liveChannelInfos().includes(info)) return;
-      // `typeof NaN === 'number'` is true, so also require finiteness at this
-      // trust boundary — a misbehaving child returning NaN would otherwise be
-      // cached and read as NaN before the sampler's finiteGauge() catches it.
-      if (typeof res.rssBytes === 'number' && Number.isFinite(res.rssBytes)) {
-        info.harness.childRssBytes = res.rssBytes;
-      }
-      if (
-        typeof res.cpuPercent === 'number' &&
-        Number.isFinite(res.cpuPercent)
-      ) {
-        // Clamp on receive too — enforce the [0,100] JSDoc invariant here, not
-        // only on the child's send side.
-        info.harness.childCpuPercent = Math.min(
-          100,
-          Math.max(0, res.cpuPercent),
-        );
-      }
-      // Only overwrite on a well-formed report. A child that stops sending the
-      // block keeps its last good marks rather than having them cleared: these
-      // are lifetime high-water values, so dropping them would lose history the
-      // child cannot resend.
-      const heap = parseChildHeapReport(res.heap);
-      if (heap) info.harness.childHeap = heap;
-      info.harness.childResourceAt = Date.now();
-    } catch (err) {
-      // Child unreachable / mid-swap — keep the last good cache (or nothing
-      // before the first success). The staleness guard in the reader drops it
-      // once it ages out, so a stuck child reads 0 rather than a frozen value.
-      // Log at debug so an operator watching child rss/cpu flatline to 0 can
-      // tell "the poll is failing" apart from "the child is genuinely idle".
-      teeServeDebugLine(
-        `child-resource refresh failed for channel ${info.id}: ${
-          err instanceof Error ? err.message : String(err)
-        }`,
-      );
-    } finally {
-      childResourceRefreshing.delete(info.harness);
-    }
-  };
-  const refreshChildResource = async (): Promise<void> => {
-    await Promise.all(liveChannelInfos().map(refreshChannelResource));
-  };
-  const getChildResourceSnapshot = (): ChildResourceTotals | undefined => {
-    // One reading per engine of a paired Bridge, combined the way the daemon
-    // combines workspaces: rss and cpu add up (cpu is already a share of the
-    // whole machine), the age is the oldest, heap marks keep their maxima.
-    const totals: ChildResourceTotals = {
-      rssBytes: 0,
-      cpuPercent: 0,
-      ageMs: 0,
-      children: 0,
-      heapReported: 0,
-    };
-    const now = Date.now();
-    for (const info of liveChannelInfos()) {
-      if (info.harness.childResourceAt === undefined) continue;
-      // Staleness: a child that goes unresponsive without a channel swap would
-      // otherwise show its last-good rss/cpu forever (a zombie looking
-      // healthy). Drop the reading once it ages past the window so it reads 0.
-      const ageMs = now - info.harness.childResourceAt;
-      if (ageMs > STALE_CHILD_RESOURCE_MS) continue;
-      totals.rssBytes += info.harness.childRssBytes ?? 0;
-      totals.cpuPercent = Math.min(
-        100,
-        totals.cpuPercent + (info.harness.childCpuPercent ?? 0),
-      );
-      // Bounded by the guard above, so a caller summing several children's
-      // readings can say how far apart they were taken. Without it a sum of
-      // readings up to `STALE_CHILD_RESOURCE_MS` apart looks instantaneous.
-      totals.ageMs = Math.max(totals.ageMs, ageMs);
-      totals.children += 1;
-      // Deliberately not defaulted. Unlike rss/cpu, where 0 is a plausible
-      // reading, a zeroed heap report would assert the child needed no old
-      // generation — the one conclusion that must never be manufactured.
-      const heap = info.harness.childHeap;
-      if (heap) {
-        totals.heapReported += 1;
-        totals.heap = totals.heap ? maxChildHeap(totals.heap, heap) : heap;
-      }
-    }
-    return totals.children > 0 ? totals : undefined;
-  };
+  const { refreshChildResource, getChildResourceSnapshot } =
+    createChannelResourceTracker({
+      boundWorkspace,
+      initTimeoutMs,
+      liveChannelInfos,
+      primaryChannel: () => harness.current,
+      getChannelClosedReject,
+      withWorkspaceStatusRead,
+      onDebugLine: teeServeDebugLine,
+    });
 
   // The last sessionless language change on a paired Bridge. A Legacy child
   // re-reads the persisted settings when it starts; a Managed channel that
@@ -9437,15 +9321,23 @@ export function createSessionControlPlane(
         : undefined;
       assertExpectedEngine(engine);
       pendingRestoreEvents.set(req.sessionId, restoreEvents);
-      const restoreChannel = getChannelInfo(await harness.ensure(engine));
-      restoreLifecycle.channel = restoreChannel;
-      void harness.settleReleasedRuntimeWork('session restore owner selected');
-      if (restoreChannel.harness.isDying) {
-        throw new BridgeChannelClosedError(`before session/${action}`);
+      const acquired = await harness.acquireShardForFreshSession(engine);
+      let restoreChannel: ChannelInfo;
+      try {
+        restoreChannel = getChannelInfo(acquired.channel);
+        restoreLifecycle.channel = restoreChannel;
+        if (restoreChannel.harness.isDying) {
+          throw new BridgeChannelClosedError(`before session/${action}`);
+        }
+        if (engine !== undefined) assertFreshSessionsAvailable(engine);
+        ci = restoreChannel;
+        restoreChannel.pendingRestoreIds.add(req.sessionId);
+      } finally {
+        acquired.releaseReservation();
+        void harness.settleReleasedRuntimeWork(
+          'session restore owner selected',
+        );
       }
-      if (engine !== undefined) assertFreshSessionsAvailable(engine);
-      ci = restoreChannel;
-      restoreChannel.pendingRestoreIds.add(req.sessionId);
       // Mark this id as in-flight restore BEFORE the ACP
       // `loadSession`/`unstable_resumeSession` call. Restore-time
       // guardrail events arriving during that ACP call hit
@@ -11022,10 +10914,13 @@ export function createSessionControlPlane(
           channelIdleTimeoutMs: harness.configuredChannelIdleTimeoutMs(),
           sessionIdleTimeoutMs,
           sessionPromptSettledCloseGraceMs,
+          maxSessionsPerChild:
+            maxSessionsPerChild === Infinity ? null : maxSessionsPerChild,
         },
         sessionCount: byId.size,
         pendingPermissionCount: permissionMediator.pendingCount,
         channelLive: liveChannelInfos().length > 0,
+        liveChannelCount: liveChannelInfos().length,
         permissionPolicy: permissionMediator.policy,
         sessions: [...byId.values()].map((entry) => {
           const journalLimits = entry.events.journalLimits();
@@ -11248,23 +11143,15 @@ export function createSessionControlPlane(
     stopWorkspaceRuntime,
 
     getIdleChannelCandidate() {
-      const info = liveChannelInfos().sort(
-        (a, b) => a.harness.lastUsedAt - b.harness.lastUsedAt,
-      )[0];
-      if (
-        shuttingDown ||
-        !info ||
-        byId.size > 0 ||
-        channelShouldReapWhenIdle(info) ||
-        bridgeApi.getWorkspaceRuntimeLifecycleSnapshot!().activeWork
-      ) {
-        return undefined;
-      }
-      return {
-        channelId: info.id,
-        runtimeEpoch: info.harness.runtimeEpoch,
-        lastUsedAt: info.harness.lastUsedAt,
-      };
+      return selectIdleChannelCandidate(liveChannelInfos(), {
+        shuttingDown,
+        shardingEnabled,
+        totalSessions: byId.size,
+        workspaceActiveWork: () =>
+          bridgeApi.getWorkspaceRuntimeLifecycleSnapshot!().activeWork,
+        shouldReapWhenIdle: channelShouldReapWhenIdle,
+        hasNoChannelWork: (ci) => harness.hasNoChannelWork(ci.harness),
+      });
     },
 
     async reclaimIdleChannel(candidate, signal) {
@@ -13364,7 +13251,9 @@ export function createSessionControlPlane(
             };
           }
 
-          const ci = getChannelInfo(await harness.ensure());
+          const ci = shardingEnabled
+            ? liveChannelInfo()
+            : getChannelInfo(await harness.ensure());
           let restored;
           try {
             const hideInheritedHistory = req.replayInheritedHistory === false;
@@ -13397,7 +13286,7 @@ export function createSessionControlPlane(
               `qwen serve: branchSession load failed for ${result.newSessionId}; closing partial live state while preserving the committed session...`,
             );
             try {
-              if (!ci.harness.isDying) {
+              if (ci && !ci.harness.isDying) {
                 await harness.withWorkspaceControl(ci.harness, () =>
                   withTimeout(
                     raceChannelUnavailable(
@@ -14798,7 +14687,20 @@ export function createSessionControlPlane(
         return response as T;
       };
       if (startsWorkspaceChannel) {
-        return await withEnsuredWorkspaceControl(invoke);
+        return await withEnsuredWorkspaceControl(async (primary) => {
+          const primaryResult = await invoke(primary);
+          if (shardingEnabled) {
+            return (await fanOutWorkspaceCommandToShards(
+              shardBroadcastContext(),
+              primary,
+              primaryResult,
+              method,
+              params,
+              invokeOpts?.timeoutMs ?? initTimeoutMs,
+            )) as T;
+          }
+          return primaryResult;
+        });
       }
       const info = liveChannelInfo();
       // A stopping runtime refuses workspace control as before, so nothing is
@@ -14811,9 +14713,21 @@ export function createSessionControlPlane(
         if (!info) {
           throw new SessionNotFoundError(`workspace-command:${method}`);
         }
-        return await harness.withWorkspaceControl(info.harness, () =>
-          invoke(info),
+        const primaryResult = await harness.withWorkspaceControl(
+          info.harness,
+          () => invoke(info),
         );
+        if (shardingEnabled) {
+          return (await fanOutWorkspaceCommandToShards(
+            shardBroadcastContext(),
+            info,
+            primaryResult,
+            method,
+            params,
+            invokeOpts?.timeoutMs ?? initTimeoutMs,
+          )) as T;
+        }
+        return primaryResult;
       }
       // Other engines still need a change already on disk when workspace
       // control failed or is not live.
@@ -17683,6 +17597,15 @@ export function createSessionControlPlane(
         if (result.accepted) {
           beginWorkspaceMcpDiscovery(info);
         }
+        if (shardingEnabled) {
+          await fanOutExtMethodToSiblingShards(
+            shardBroadcastContext(),
+            info,
+            SERVE_CONTROL_EXT_METHODS.workspaceMcpReload,
+            { cwd: boundWorkspace, ...options },
+            initTimeoutMs,
+          );
+        }
         return result;
       });
     },
@@ -17870,6 +17793,15 @@ export function createSessionControlPlane(
             runtimeMcpServerChannelId = info.id;
           }
           runtimeMcpServerNames.add(ok.name);
+          if (shardingEnabled) {
+            await fanOutExtMethodToSiblingShards(
+              shardBroadcastContext(),
+              info,
+              SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeAdd,
+              { name, config, originatorClientId },
+              MCP_RESTART_SERVER_DEADLINE_MS,
+            );
+          }
           broadcastWorkspaceEvent({
             type: 'mcp_server_added',
             data: {
@@ -17924,6 +17856,15 @@ export function createSessionControlPlane(
           runtimeMcpServerNames.delete(ok.name);
           if (runtimeMcpServerNames.size === 0) {
             runtimeMcpServerChannelId = undefined;
+          }
+          if (shardingEnabled) {
+            await fanOutExtMethodToSiblingShards(
+              shardBroadcastContext(),
+              info,
+              SERVE_CONTROL_EXT_METHODS.workspaceMcpRuntimeRemove,
+              { name, originatorClientId },
+              MCP_RESTART_SERVER_DEADLINE_MS,
+            );
           }
           broadcastWorkspaceEvent({
             type: 'mcp_server_removed',
