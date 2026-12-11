@@ -423,7 +423,10 @@ import {
   USER_CANCEL_ABORT_REASON,
   INTERRUPTED_PROMPT_ABORT_REASON,
 } from '@qwen-code/acp-bridge/bridgeTypes';
-import { readPermissionRejectionReason } from '@qwen-code/acp-bridge/permission';
+import {
+  PERMISSION_REJECTION_REASON_META_KEY,
+  readPermissionRejectionReason,
+} from '@qwen-code/acp-bridge/permission';
 import { isReservedStandaloneSessionSourceType } from '@qwen-code/acp-bridge/sessionSource';
 import { AGENT_HOST_SESSION_SOURCE_TYPE } from '../../runtime/agent-session-source.js';
 import {
@@ -3509,6 +3512,7 @@ export class Session implements SessionContext {
       await this.#finishWorkflowApprovalToolCall(
         params.toolCall,
         resolved && outcome === ToolConfirmationOutcome.ProceedOnce,
+        rejectionReason,
       );
     } catch (error) {
       debugLogger.error('Workflow permission request failed:', error);
@@ -3524,6 +3528,7 @@ export class Session implements SessionContext {
   async #finishWorkflowApprovalToolCall(
     toolCall: RequestPermissionRequest['toolCall'],
     success: boolean,
+    rejectionReason?: string,
   ): Promise<void> {
     try {
       await this.sendUpdate({
@@ -3534,6 +3539,9 @@ export class Session implements SessionContext {
         _meta: {
           ...toolCall._meta,
           approvalOutcome: success ? 'approved' : 'denied',
+          ...(rejectionReason !== undefined
+            ? { [PERMISSION_REJECTION_REASON_META_KEY]: rejectionReason }
+            : {}),
         },
       });
     } catch (error) {

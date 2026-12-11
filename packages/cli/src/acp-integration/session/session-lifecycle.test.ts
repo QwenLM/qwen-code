@@ -2257,6 +2257,15 @@ describe('Session', () => {
       [{ cancelMessage: 'Keep the workflow read-only.' }],
     ],
     [
+      'cancelled with a blank reason',
+      () =>
+        vi.mocked(mockClient.requestPermission).mockResolvedValueOnce({
+          outcome: { outcome: 'cancelled' },
+          _meta: { 'qwen-code/rejectionReason': '   ' },
+        }),
+      [undefined],
+    ],
+    [
       'failed',
       () =>
         vi
@@ -2287,6 +2296,7 @@ describe('Session', () => {
         core.ToolConfirmationOutcome.Cancel,
         ...expectedPayload,
       );
+      const expectedReason = expectedPayload[0]?.cancelMessage;
       expect(mockClient.sessionUpdate).toHaveBeenCalledWith({
         sessionId: 'test-session-id',
         update: {
@@ -2299,6 +2309,9 @@ describe('Session', () => {
             workflowApproval: true,
             backgroundWorkflowApproval: true,
             approvalOutcome: 'denied',
+            ...(expectedReason !== undefined
+              ? { 'qwen-code/rejectionReason': expectedReason }
+              : {}),
           },
         },
       });
