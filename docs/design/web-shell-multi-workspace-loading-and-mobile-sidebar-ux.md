@@ -220,10 +220,12 @@ Furthermore:
        single-button headers (`No-workspace +`) stay on one row.
      - `.showAllSessions`: full-width (`width: 100%; align-self: stretch`),
        `min-height: 40px`, comfortable padding and 13px text.
-     - `.sessionTreeToggle`: expanded hit area (`width: 36px; height: 36px`,
-       `inset-inline-start: 14px` preserving the exact 32px icon center, with
-       `::after` inset `-4px 0 -4px -4px` reaching a 40×44px tap target) via
-       minimal CSS rules.
+     - `.sessionTreeToggle`: the chevron keeps its 14px box and position; a
+       `::after` inset of `-13px 0 -13px -22px` grows the tap target to 36×40px
+       **into the indent gutter only**. Widening the box itself was measured to
+       push its right edge 10px past the title on both 390px and 320px, so a tap
+       on the first pixels of the title toggled the tree instead of opening the
+       session.
      - Workspace header row & toggle button (`.headerRow`, `.header`):
        `min-height: 44px`; workspace action button `40×40px`.
      - `SessionDetailsTooltip` sheet variant (`isSheet`): add dedicated sheet

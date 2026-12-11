@@ -91,7 +91,7 @@
    - 在 `@media (pointer: coarse)` / `.sidebar.mobileOpen` 下：
      - `Workspaces` 工具栏按钮（`.projectsHeaderAction`）与 `No-workspace` / `Recent` 的 `+` 按钮（`.projectsHeaderActions .workspaceHeaderAction`）统一放大至 `40×40px`（`flex: 0 0 40px`）、间距 `4px`；`.projectsHeader` 设为 `height: auto; flex-wrap: wrap` 且 `.projectsHeaderToggle` 设 `flex: 1 0 auto; white-space: nowrap`，使 4 个工具栏按钮在 320px/390px 下优雅换至第二行零重叠零溢出，而单个 `+` 按钮（如 `No-workspace +`）仍保持单行。
      - `.showAllSessions` 改为占满整行（`width: 100%; align-self: stretch`）、`min-height: 40px`、13px 字体与舒适内边距。
-     - `.sessionTreeToggle` 通过最小化 CSS 规则放大点击热区（`width: 36px; height: 36px; inset-inline-start: 14px` 保持原 32px 视觉中心不变，配合 `::after` `inset: -4px 0 -4px -4px` 达到 40×44px 热区）。
+     - `.sessionTreeToggle` 保持 14px 盒子与原位不变，由 `::after` 的 `inset: -13px 0 -13px -22px` **只向缩进槽方向**把热区扩到 36×40px。实测表明直接加宽盒子会让右缘在 390px 与 320px 下都越过标题左缘 10px，导致点击标题最左侧几个像素变成展开/折叠而不是打开会话。
      - Workspace 标题行与标题按钮（`.headerRow`、`.header`）统一 `min-height: 44px`，右侧操作按钮 `40×40px`。
      - `SessionDetailsTooltip` 的 sheet 变体（`isSheet`）增加外层样式类 `styles.sessionDetailsSheet`，向 `AutofixPrActionButton` 传入 `compact={!isSheet}`，并将 sheet 内 PR/Issue 链接与行内操作按钮（Autofix / 刷新，排除方形复制按钮）放大至 `min-height: 40px`，保持桌面 hover tooltip 尺寸不变。
 3. **长列表 Sticky Workspace Header（`WorkspaceSection.tsx`、`WorkspaceSection.module.css`）**：

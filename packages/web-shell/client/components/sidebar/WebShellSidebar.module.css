@@ -3495,14 +3495,11 @@ button.livePendingSession:hover {
   align-items: center;
 }
 
+/* Grow the tap target into the indent gutter only. Widening the box itself
+   would push its right edge past the title and swallow taps meant to open the
+   session, so the chevron keeps its 14px box and position. */
 .sidebar.mobileOpen .sessionRow .sessionTreeToggle,
 .sidebar.mobileOpen[data-narrow] .sessionRow .sessionTreeToggle {
-  inset-inline-start: 14px;
-  width: 36px;
-  height: 36px;
-  min-width: 36px;
-  min-height: 36px;
-  border-radius: 8px;
   z-index: 1;
 }
 
@@ -3510,7 +3507,7 @@ button.livePendingSession:hover {
 .sidebar.mobileOpen[data-narrow] .sessionRow .sessionTreeToggle::after {
   content: '';
   position: absolute;
-  inset: -4px 0 -4px -4px;
+  inset: -13px 0 -13px -22px;
 }
 
 @media (pointer: coarse) {
@@ -3565,19 +3562,13 @@ button.livePendingSession:hover {
   }
 
   .sessionTreeToggle {
-    inset-inline-start: 14px;
-    width: 36px;
-    height: 36px;
-    min-width: 36px;
-    min-height: 36px;
-    border-radius: 8px;
     z-index: 1;
   }
 
   .sessionTreeToggle::after {
     content: '';
     position: absolute;
-    inset: -4px 0 -4px -4px;
+    inset: -13px 0 -13px -22px;
   }
 }
 
