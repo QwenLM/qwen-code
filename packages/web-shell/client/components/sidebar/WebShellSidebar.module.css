@@ -23,6 +23,29 @@
     min-width 180ms ease;
 }
 
+/* On tablet container widths (761px–1024px) the docked rail sidebar shares the
+   shell with the chat pane. Capping the dock to 38% of the container (with a
+   310px floor so the 56px rail + brand header stay untruncated) keeps the
+   sidebar from taking nearly half the tablet shell while preserving full
+   desktop widths and honoring smaller drag-resized widths. Keyed on the
+   container-derived `data-docked-tablet` marker so embedded 761–1024px shells
+   inside wider viewports behave identically to tablet viewports, matching the
+   drag clamp in `getSidebarDragMaxWidth`. */
+.sidebar.railLayout[data-docked-tablet]:not(.collapsed):not(.mobileOpen):not(
+    .homePopover
+  ) {
+  width: min(
+    var(--web-shell-sidebar-width, 300px),
+    max(310px, calc(var(--web-shell-sidebar-container-width, 100vw) * 0.38)),
+    calc(var(--web-shell-sidebar-container-width, 100vw) / 2)
+  );
+  min-width: min(
+    var(--web-shell-sidebar-width, 300px),
+    max(310px, calc(var(--web-shell-sidebar-container-width, 100vw) * 0.38)),
+    calc(var(--web-shell-sidebar-container-width, 100vw) / 2)
+  );
+}
+
 .resizing {
   transition: none;
 }
@@ -3292,6 +3315,7 @@ button.livePendingSession:hover {
 .railLayout .rail .pluginButton,
 .railLayout .rail .footerButton,
 .railLayout .rail .collapseButton {
+  position: relative;
   flex: 0 0 auto;
   width: 40px;
   height: 40px;
@@ -3330,6 +3354,36 @@ button.livePendingSession:hover {
     var(--sidebar-background)
   );
   color: var(--sidebar-accent-foreground);
+}
+
+.railLayout
+  .rail
+  :is(.pluginButton, .footerButton, .collapseButton)[aria-current='page'] {
+  background: color-mix(
+    in srgb,
+    var(--sidebar-foreground) 12%,
+    var(--sidebar-background)
+  );
+  color: var(--sidebar-foreground);
+}
+
+.railLayout
+  .rail
+  :is(
+    .pluginButton,
+    .footerButton,
+    .collapseButton
+  )[aria-current='page']::before {
+  content: '';
+  position: absolute;
+  inset-inline-start: -6px;
+  top: 9px;
+  bottom: 9px;
+  width: 3px;
+  border-start-end-radius: 3px;
+  border-end-end-radius: 3px;
+  background: var(--agent-blue-500, var(--sidebar-foreground));
+  pointer-events: none;
 }
 
 .rail .navIcon svg,
@@ -3515,6 +3569,10 @@ button.livePendingSession:hover {
   height: var(--radix-popover-content-available-height);
   gap: 0;
   border: 0;
+  border-radius: 12px;
+  box-shadow:
+    0 0 0 1px color-mix(in srgb, var(--sidebar-border) 90%, transparent),
+    0 12px 32px rgb(0 0 0 / 28%);
   transition: none;
 }
 

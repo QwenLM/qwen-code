@@ -305,6 +305,9 @@ export const SIDEBAR_RAIL_WIDTH = 56;
 const SIDEBAR_MIN_WIDTH = 220;
 const SIDEBAR_MAX_WIDTH = 420;
 const SIDEBAR_MAX_WIDTH_WINDOW_RATIO = 0.5;
+const SIDEBAR_DOCKED_TABLET_MAX_CONTAINER_WIDTH = 1024;
+const SIDEBAR_DOCKED_TABLET_WIDTH_RATIO = 0.38;
+const SIDEBAR_DOCKED_TABLET_MIN_WIDTH = 310;
 const SIDEBAR_FOOTER_COMPACT_WIDTH = 344;
 const SIDEBAR_DRAG_VISUAL_MIN_WIDTH = 200;
 const SIDEBAR_COLLAPSE_DRAG_THRESHOLD = 56;
@@ -1048,28 +1051,55 @@ function clampSidebarWidth(width: number, minWidth: number): number {
 }
 
 // The sidebar never renders wider than half its container (the CSS width
-// cap), so the drag paths clamp to the container-aware cap: persisting a width
+// cap), and docked rail sidebars in the tablet band (761px–1024px) are
+// capped at 38% of the container (floor 310px so the rail + brand header stay
+// untruncated). Keep the drag paths aligned with that cap: persisting a width
 // beyond it would store a value the user never saw. The stored preference
 // keeps the window-derived cap (`clampSidebarWidth`), so a temporarily narrow
 // host cannot shrink it.
-function getSidebarDragMaxWidth(containerWidth?: number): number {
+function isDockedTabletContainer(
+  containerWidth: number | undefined,
+  railLayout: boolean,
+): boolean {
+  return (
+    railLayout &&
+    containerWidth !== undefined &&
+    containerWidth > 760 &&
+    containerWidth <= SIDEBAR_DOCKED_TABLET_MAX_CONTAINER_WIDTH
+  );
+}
+
+function getSidebarDragMaxWidth(
+  containerWidth?: number,
+  railLayout = false,
+): number {
   const windowMax = getSidebarMaxWidth();
   if (typeof window === 'undefined') return windowMax;
-  return Math.min(
-    windowMax,
-    Math.floor(
-      Math.min(window.innerWidth, containerWidth ?? window.innerWidth) / 2,
-    ),
+  const effectiveWidth = Math.min(
+    window.innerWidth,
+    containerWidth ?? window.innerWidth,
   );
+  const halfContainer = Math.floor(effectiveWidth / 2);
+  const containerCap = isDockedTabletContainer(containerWidth, railLayout)
+    ? Math.min(
+        halfContainer,
+        Math.max(
+          SIDEBAR_DOCKED_TABLET_MIN_WIDTH,
+          Math.floor(effectiveWidth * SIDEBAR_DOCKED_TABLET_WIDTH_RATIO),
+        ),
+      )
+    : halfContainer;
+  return Math.min(windowMax, containerCap);
 }
 
 function clampSidebarVisualWidth(
   width: number,
   minWidth: number,
   containerWidth?: number,
+  railLayout = false,
 ): number {
   return Math.min(
-    getSidebarDragMaxWidth(containerWidth),
+    getSidebarDragMaxWidth(containerWidth, railLayout),
     Math.max(minWidth, width),
   );
 }
@@ -1582,12 +1612,21 @@ export function WebShellSidebar({
   const [localFilesSlot, setLocalFilesSlot] = useState<HTMLDivElement | null>(
     null,
   );
-  // The rail subtree owns the More popover; a layout change unmounts that
-  // owner, so reset alongside mobileOpen/collapsed/activePage — or the rail
-  // returns with a phantom menu the user never reopened.
+  // The rail subtree owns the More popover and tooltip hint; a layout or
+  // drawer transition unmounts or reveals that owner under the pointer, so
+  // reset alongside mobileOpen/collapsed/activePage — otherwise a newly opened
+  // compact drawer immediately fires a stray rail tooltip over the header.
+  // Opening the compact drawer slides the rail directly under the hamburger
+  // button's resting pointer (x=12..52, y=12..52). Suppress synthetic mouse
+  // pointerover tooltips until the user moves the pointer after opening.
+  const railHintRequiresMoveRef = useRef(Boolean(mobileOpen));
+  useLayoutEffect(() => {
+    railHintRequiresMoveRef.current = Boolean(mobileOpen);
+  }, [mobileOpen]);
   useEffect(() => {
     setMoreOpen(false);
     setHomePreviewOpen(false);
+    setNavigationHint(null);
   }, [mobileOpen, collapsed, activePage, layout]);
   const railLayout = layout === 'rail';
   useLayoutEffect(() => {
@@ -2457,11 +2496,43 @@ export function WebShellSidebar({
   useEffect(() => {
     if (!selectionMode || bulkWorking || bulkDeleteCandidate) return;
     const onKeyDown = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') exitSelection();
+      if (event.key !== 'Escape') return;
+      if (event.defaultPrevented || event.isComposing || event.keyCode === 229)
+        return;
+      const target = (event.composedPath()[0] ?? event.target) as Node | null;
+      if (
+        target instanceof Element &&
+        target.closest('[data-web-terminal]') !== null
+      )
+        return;
+      // When the sidebar is docked alongside the chat/terminal/panels, only
+      // intercept Escape originating inside the sidebar (or unfocused body) so
+      // Escape inside the composer, web terminal, or modal dialogs keeps
+      // reaching its owner. Inside an open compact drawer, the drawer is modal
+      // and App's drawer Escape handler yields on
+      // [data-web-shell-sidebar-selection-mode] so the first Escape exits
+      // selection without closing the drawer.
+      const insideSidebar =
+        target instanceof Element &&
+        (sidebarRef.current?.contains(target) ||
+          target.closest('[data-sidebar-shell]') !== null);
+      const onDocumentRoot =
+        target === null ||
+        target === document ||
+        target === document.body ||
+        target === document.documentElement;
+      if (!mobileOpen && !insideSidebar && !onDocumentRoot) return;
+      exitSelection();
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [selectionMode, bulkWorking, bulkDeleteCandidate, exitSelection]);
+  }, [
+    selectionMode,
+    bulkWorking,
+    bulkDeleteCandidate,
+    mobileOpen,
+    exitSelection,
+  ]);
   const [actionSheetTarget, setActionSheetTarget] =
     useState<ActionSheetTarget | null>(null);
   const [actionSheetGroupsLoading, setActionSheetGroupsLoading] =
@@ -6671,7 +6742,12 @@ export function WebShellSidebar({
           return;
         }
         setSidebarWidth(
-          clampSidebarVisualWidth(rawWidth, sidebarMinWidth, containerWidth),
+          clampSidebarVisualWidth(
+            rawWidth,
+            sidebarMinWidth,
+            containerWidth,
+            railLayout,
+          ),
         );
       }
       teardown = function resizeTeardown(updateState: boolean) {
@@ -6704,24 +6780,28 @@ export function WebShellSidebar({
           rawWidth,
           sidebarMinWidth,
           containerWidth,
+          railLayout,
         );
         // A drag that ends past the container cap while the cap already
         // bound the start width could never move the visible edge. Storing
         // the capped width would let a temporarily narrow host shrink the
         // user's preference, so keep the pre-drag (window-capped) width.
+        const dragMax = getSidebarDragMaxWidth(containerWidth, railLayout);
         const cappedByContainer =
-          rawWidth >= getSidebarDragMaxWidth(containerWidth) &&
-          startStateWidth > nextWidth;
+          rawWidth >= dragMax && startStateWidth > nextWidth;
         // While the cap binds, the rendered edge cannot follow the pointer,
         // so the rect-based delta is container-scoped in *both* directions:
         // persisting it would overwrite the window-scoped preference with a
-        // narrow value on an ordinary leftward jitter. Map the pointer delta
-        // onto the state width instead; the visible width still renders under
-        // the cap, the same snap the past-cap branch already accepts.
+        // narrow value on an ordinary leftward jitter. Only remap tiny
+        // pointer jitter (no intentional drag past the cap edge) onto the
+        // stored preference; once the user drags meaningfully below the
+        // container cap, persist the visible width they actually dragged to.
         const capBoundAtStart = startStateWidth > startWidth;
+        const smallCapJitter =
+          capBoundAtStart && Math.abs(rawWidth - startWidth) <= 8;
         const finalWidth = cappedByContainer
           ? clampSidebarWidth(startStateWidth, sidebarMinWidth)
-          : capBoundAtStart
+          : smallCapJitter
             ? clampSidebarWidth(
                 startStateWidth + (rawWidth - startWidth),
                 sidebarMinWidth,
@@ -6746,6 +6826,7 @@ export function WebShellSidebar({
       isRtl,
       mobileOpen,
       onCollapsedChange,
+      railLayout,
       sidebarWidth,
       sidebarMinWidth,
       containerWidth,
@@ -9930,7 +10011,16 @@ export function WebShellSidebar({
         data-compact={
           containerWidth !== undefined && containerWidth <= 760 ? '' : undefined
         }
+        data-docked-tablet={
+          containerWidth !== undefined &&
+          isDockedTabletContainer(containerWidth, railLayout)
+            ? ''
+            : undefined
+        }
         data-narrow={isNarrowSidebar ? '' : undefined}
+        data-web-shell-sidebar-selection-mode={
+          selectionMode && !bulkWorking && !bulkDeleteCandidate ? '' : undefined
+        }
         style={sidebarStyle}
       >
         {groupMenu && (
@@ -10372,6 +10462,32 @@ export function WebShellSidebar({
               ref={railNavRef}
               onPointerOver={(event) => {
                 if (event.pointerType !== 'mouse') return;
+                // Opening the compact drawer slides the rail directly under the
+                // hamburger button's resting cursor (x=12..52, y=12..52), firing
+                // a synthetic mouse pointerover on Home before the user moves.
+                // Require an explicit pointer move after mobileOpen before
+                // showing hover hints so the drawer opens cleanly.
+                if (railHintRequiresMoveRef.current) return;
+                const button = (event.target as Element).closest('button');
+                setNavigationHint(
+                  !moreOpen &&
+                    !button?.hasAttribute('data-web-shell-overload-strip') &&
+                    !(
+                      homePreviewAvailable &&
+                      button?.hasAttribute('data-web-shell-home-trigger')
+                    ) &&
+                    event.currentTarget.contains(button)
+                    ? button
+                    : null,
+                );
+              }}
+              onPointerMove={(event) => {
+                if (
+                  event.pointerType !== 'mouse' ||
+                  !railHintRequiresMoveRef.current
+                )
+                  return;
+                railHintRequiresMoveRef.current = false;
                 const button = (event.target as Element).closest('button');
                 setNavigationHint(
                   !moreOpen &&
@@ -10397,8 +10513,23 @@ export function WebShellSidebar({
               }}
               onFocusCapture={(event) => {
                 const button = event.target.closest('button');
+                // Only show keyboard-focus hints for focus-visible navigation
+                // (Tab/arrow traversal), not mouse-click focus such as
+                // clicking the compact drawer trigger or rail buttons —
+                // otherwise a floating "Home"/"Expand" tooltip paints over the
+                // opened drawer or composer. Treat unsupported `:focus-visible`
+                // selectors (e.g. jsdom) as keyboard-visible when focused.
+                let focusVisible = true;
+                try {
+                  if (button && typeof button.matches === 'function') {
+                    focusVisible = button.matches(':focus-visible');
+                  }
+                } catch {
+                  focusVisible = true;
+                }
                 setNavigationHint(
-                  !moreOpen &&
+                  focusVisible &&
+                    !moreOpen &&
                     !(
                       homePreviewAvailable &&
                       button?.hasAttribute('data-web-shell-home-trigger')
@@ -10410,6 +10541,11 @@ export function WebShellSidebar({
               }}
               onBlurCapture={() => setNavigationHint(null)}
               onClickCapture={() => setNavigationHint(null)}
+              onKeyDownCapture={(event) => {
+                if (event.key === 'Escape' && navigationHint !== null) {
+                  setNavigationHint(null);
+                }
+              }}
               className={styles.rail}
               aria-label={t('sidebar.navigation')}
               data-web-shell-navigation-rail

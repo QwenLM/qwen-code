@@ -348,3 +348,23 @@ it('scopes custom active styles and excludes disabled rail buttons from hover', 
     /\.railLayout\s+\.rail\s+:is\(\.pluginButton, \.footerButton, \.collapseButton\):is\(\s*:hover:where\(:not\(:disabled\)\),/,
   );
 });
+
+describe('WebShellSidebar rail & tablet navigation stylesheet', () => {
+  it('caps docked rail sidebar width via container-derived data-docked-tablet marker with min(width, max(310px, 38%), container/2)', () => {
+    expect(sidebarCss).not.toMatch(
+      /@media\s*\(max-width:\s*1024px\)\s*\{\s*\.sidebar\.railLayout/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.sidebar\.railLayout\[data-docked-tablet\]:not\(\.collapsed\):not\(\.mobileOpen\):not\(\s*\.homePopover\s*\)\s*\{\s*width:\s*min\(\s*var\(--web-shell-sidebar-width, 300px\),\s*max\(310px, calc\(var\(--web-shell-sidebar-container-width, 100vw\) \* 0\.38\)\),\s*calc\(var\(--web-shell-sidebar-container-width, 100vw\) \/ 2\)\s*\);/,
+    );
+  });
+
+  it('renders an active left accent bar on the current rail navigation item and elevates the collapsed Home popover', () => {
+    expect(sidebarCss).toMatch(
+      /\.railLayout\s+\.rail\s+:is\(\s*\.pluginButton,\s*\.footerButton,\s*\.collapseButton\s*\)\[aria-current='page'\]::before\s*\{[^}]*inset-inline-start:\s*-6px;[^}]*width:\s*3px;/,
+    );
+    expect(sidebarCss).toMatch(
+      /\.homePopover\s*\{[^}]*border-radius:\s*12px;[^}]*box-shadow:/,
+    );
+  });
+});

@@ -3538,7 +3538,7 @@ describe('App session callbacks', () => {
 
   it('allows touch scrolling and preserves the sidebar drawer on Escape while a session action sheet or dropdown menu is open', async () => {
     const shellRef = createRef<WebShellApi>();
-    const { container } = renderApp({ sidebar: true, shellRef });
+    const { container, rerender } = renderApp({ sidebar: true, shellRef });
     await flush();
 
     await act(async () => {
@@ -3605,6 +3605,36 @@ describe('App session callbacks', () => {
 
       // Once every overlay is gone, Escape closes the sidebar drawer itself.
       menu.remove();
+      const selectionMarker = document.createElement('div');
+      selectionMarker.setAttribute('data-web-shell-sidebar-selection-mode', '');
+      document.body.appendChild(selectionMarker);
+      try {
+        // Even while a turn is streaming, App's global Escape listener must
+        // yield to active selection mode rather than arming stream cancel and
+        // setting defaultPrevented before the sidebar's own bubble listener.
+        testState.streamingState = 'responding';
+        rerender();
+        await flush();
+        const selectionEscape = new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        });
+        act(() => {
+          drawer!.dispatchEvent(selectionEscape);
+        });
+        await flush();
+        expect(selectionEscape.defaultPrevented).toBe(false);
+        expect(testState.latestChatEditorProps?.cancelArmed).toBe(false);
+        expect(
+          container.querySelector('[data-sidebar-shell][role="dialog"]'),
+        ).not.toBeNull();
+      } finally {
+        testState.streamingState = 'idle';
+        rerender();
+        selectionMarker.remove();
+      }
+
       act(() => {
         drawer!.dispatchEvent(
           new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
@@ -3614,6 +3644,52 @@ describe('App session callbacks', () => {
       expect(
         container.querySelector('[data-sidebar-shell][role="dialog"]'),
       ).toBeNull();
+
+      // With the drawer closed (docked mode) and selection active during
+      // streaming, Escape from inside the sidebar yields without arming stream
+      // cancel, while Escape from the composer outside the sidebar still arms
+      // stream cancel.
+      const dockedMarker = document.createElement('div');
+      dockedMarker.setAttribute('data-web-shell-sidebar-selection-mode', '');
+      const dockedSidebar = document.createElement('div');
+      dockedSidebar.setAttribute('data-sidebar-shell', '');
+      dockedSidebar.appendChild(dockedMarker);
+      const composerTextarea = document.createElement('textarea');
+      document.body.append(dockedSidebar, composerTextarea);
+      try {
+        testState.streamingState = 'responding';
+        rerender();
+        await flush();
+
+        const dockedSidebarEscape = new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        });
+        act(() => {
+          dockedSidebar.dispatchEvent(dockedSidebarEscape);
+        });
+        await flush();
+        expect(dockedSidebarEscape.defaultPrevented).toBe(false);
+        expect(testState.latestChatEditorProps?.cancelArmed).toBe(false);
+
+        const composerEscape = new KeyboardEvent('keydown', {
+          key: 'Escape',
+          bubbles: true,
+          cancelable: true,
+        });
+        act(() => {
+          composerTextarea.dispatchEvent(composerEscape);
+        });
+        await flush();
+        expect(composerEscape.defaultPrevented).toBe(true);
+        expect(testState.latestChatEditorProps?.cancelArmed).toBe(true);
+      } finally {
+        testState.streamingState = 'idle';
+        rerender();
+        dockedSidebar.remove();
+        composerTextarea.remove();
+      }
     } finally {
       sheet.remove();
       menu.remove();
