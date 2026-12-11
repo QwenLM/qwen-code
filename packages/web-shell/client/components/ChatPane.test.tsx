@@ -3532,52 +3532,29 @@ describe('ChatPane', () => {
 
   it('gates pane reorder controls on multi-pane non-maximized headers', () => {
     const onMovePane = vi.fn();
-    render({
+    const order = (count: number, maximized = false) => ({
       paneOrderIndex: 0,
-      paneOrderCount: 2,
+      paneOrderCount: count,
       onMovePane,
-      isMaximized: false,
+      isMaximized: maximized,
     });
-    expect(
-      container!.querySelector('[data-testid="pane-drag-handle"]'),
-    ).not.toBeNull();
-    expect(
-      container!.querySelector('[data-testid="pane-move-earlier"]'),
-    ).not.toBeNull();
-    const moveLater = container!.querySelector<HTMLButtonElement>(
-      '[data-testid="pane-move-later"]',
-    )!;
-    expect(moveLater).not.toBeNull();
-    act(() => moveLater.click());
+    const controls = () =>
+      ['pane-drag-handle', 'pane-move-earlier', 'pane-move-later'].map((id) =>
+        container!.querySelector(`[data-testid="${id}"]`),
+      );
+    render(order(2));
+    expect(controls().every(Boolean)).toBe(true);
+    act(() =>
+      container!
+        .querySelector<HTMLButtonElement>('[data-testid="pane-move-later"]')!
+        .click(),
+    );
     expect(onMovePane).toHaveBeenCalledExactlyOnceWith(1);
-
-    // Single pane hides reorder controls.
-    rerender({
-      paneOrderIndex: 0,
-      paneOrderCount: 1,
-      onMovePane,
-      isMaximized: false,
-    });
-    expect(
-      container!.querySelector('[data-testid="pane-drag-handle"]'),
-    ).toBeNull();
-    expect(
-      container!.querySelector('[data-testid="pane-move-later"]'),
-    ).toBeNull();
-
-    // Maximized multi-pane hides reorder controls.
-    rerender({
-      paneOrderIndex: 0,
-      paneOrderCount: 2,
-      onMovePane,
-      isMaximized: true,
-    });
-    expect(
-      container!.querySelector('[data-testid="pane-drag-handle"]'),
-    ).toBeNull();
-    expect(
-      container!.querySelector('[data-testid="pane-move-later"]'),
-    ).toBeNull();
+    // A lone pane, and a maximized pane, both hide the reorder controls.
+    rerender(order(1));
+    expect(controls().some(Boolean)).toBe(false);
+    rerender(order(2, true));
+    expect(controls().some(Boolean)).toBe(false);
   });
 
   it('renders host header actions scoped to the pane session', () => {

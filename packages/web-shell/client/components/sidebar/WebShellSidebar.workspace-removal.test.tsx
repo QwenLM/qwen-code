@@ -1019,123 +1019,28 @@ describe('WebShellSidebar session split action', () => {
     expect(onAddSessionToSplitView).not.toHaveBeenCalled();
   });
 
-  it('renders numbered pane badges and one-click add actions in Split View without hijacking row click', async () => {
+  it('hides quick-add while a row is busy archiving', async () => {
+    let done!: (v: unknown) => void;
+    active.archiveSession.mockReturnValueOnce(new Promise((r) => (done = r)));
     active.sessions.push(
-      {
-        sessionId: 'current',
-        workspaceCwd: '/tmp/project',
-        displayName: 'Current session',
-      },
-      {
-        sessionId: 'pane-two',
-        workspaceCwd: '/tmp/project',
-        displayName: 'Second pane',
-      },
-      {
-        sessionId: 'candidate',
-        workspaceCwd: '/tmp/project',
-        displayName: 'Candidate session',
-      },
-    );
-    const onLoadSession = vi.fn();
-    const onFocusSplitPane = vi.fn();
-    const onAddSessionToSplitView = vi.fn();
-    renderSidebar({
-      canOpenSplitView: true,
-      splitSessionIds: ['current', 'pane-two'],
-      onLoadSession,
-      onFocusSplitPane,
-      onAddSessionToSplitView,
-    });
-    await ensureWorkspaceExpanded('project');
-
-    const badges = Array.from(
-      container!.querySelectorAll<HTMLButtonElement>(
-        '[data-testid="sidebar-split-badge"]',
-      ),
-    );
-    expect(
-      badges.map((b) => b.getAttribute('data-web-shell-split-pane-index')),
-    ).toEqual(['1', '2']);
-
-    // Clicking a pane badge focuses that split pane instead of loading single chat.
-    await act(async () => click(badges[1]!));
-    expect(onFocusSplitPane).toHaveBeenCalledExactlyOnceWith('pane-two');
-    expect(onLoadSession).not.toHaveBeenCalled();
-
-    // Non-split session exposes a one-click add-to-split action.
-    const quickAdd = container!.querySelector<HTMLButtonElement>(
-      '[data-testid="sidebar-split-quick-add"]',
-    )!;
-    await act(async () => click(quickAdd));
-    expect(onAddSessionToSplitView).toHaveBeenCalledExactlyOnceWith(
-      'candidate',
-    );
-    expect(onLoadSession).not.toHaveBeenCalled();
-
-    // Clicking the row body itself still opens single-session chat as before.
-    const candidateText = Array.from(
-      container!.querySelectorAll('[data-web-shell-session-title]'),
-    ).find((el) => el.textContent?.includes('Candidate session'))!;
-    await act(async () => click(candidateText as HTMLElement));
-    expect(onLoadSession).toHaveBeenCalledWith('candidate', '/tmp/project');
-  });
-
-  it('hides the in-row quick-add split button while a session row is busy archiving', async () => {
-    let resolveArchive!: (v: unknown) => void;
-    active.archiveSession.mockReturnValueOnce(
-      new Promise((resolve) => {
-        resolveArchive = resolve;
-      }),
-    );
-    active.sessions.push(
-      {
-        sessionId: 'current',
-        workspaceCwd: '/tmp/project',
-        displayName: 'Current session',
-      },
+      { sessionId: 'current', workspaceCwd: '/tmp/project' },
       {
         sessionId: 'departing',
         workspaceCwd: '/tmp/project',
         displayName: 'Departing session',
       },
     );
-    const onAddSessionToSplitView = vi.fn();
     renderSidebar({
       canOpenSplitView: true,
       splitSessionIds: ['current'],
-      onAddSessionToSplitView,
+      onAddSessionToSplitView: vi.fn(),
     });
     await ensureWorkspaceExpanded('project');
-
-    expect(
-      container!.querySelector('[data-testid="sidebar-split-quick-add"]'),
-    ).not.toBeNull();
-
-    // Start archiving 'departing' so the row enters busy state.
-    const departingRow = Array.from(
-      container!.querySelectorAll('[data-web-shell-session-title]'),
-    )
-      .find((el) => el.textContent?.includes('Departing session'))!
-      .closest('li, [role="listitem"], div')!;
-    const moreBtn = departingRow.querySelector<HTMLButtonElement>(
-      'button[aria-label="More actions"]',
-    )!;
-    await act(async () => click(moreBtn));
-    const archiveItem = Array.from(
-      document.querySelectorAll<HTMLElement>('[role="menuitem"]'),
-    ).find((el) => el.textContent?.includes('Archive'))!;
-    await act(async () => click(archiveItem));
-
-    // While archive is in flight, quick-add is suppressed for the busy row.
-    expect(
-      container!.querySelector('[data-testid="sidebar-split-quick-add"]'),
-    ).toBeNull();
-
-    await act(async () => {
-      resolveArchive(undefined);
-      await Promise.resolve();
-    });
+    const q = '[data-testid="sidebar-split-quick-add"]';
+    expect(container!.querySelector(q)).not.toBeNull();
+    await selectSessionMenuItem('Departing session', 'Archive');
+    expect(container!.querySelector(q)).toBeNull();
+    await act(async () => void done(undefined));
   });
 
   it('allows sessions from a trusted secondary workspace', async () => {

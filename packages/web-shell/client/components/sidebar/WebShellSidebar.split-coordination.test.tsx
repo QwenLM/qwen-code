@@ -1,0 +1,209 @@
+// @vitest-environment jsdom
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react';
+import { createRoot, type Root } from 'react-dom/client';
+import {
+  clickSidebarElement as click,
+  createSidebarMocks,
+  DAEMON_APPROVAL_MODES,
+  flushSidebar,
+  installSidebarDomShims,
+  sidebarSessionPage,
+  useResolvedWebShellSessions,
+  useSidebarSessionCatalogQuery,
+} from '../../test/sidebarHarness';
+
+const mocks = createSidebarMocks({
+  connection: { capabilities: undefined },
+});
+const {
+  active,
+  refreshSessionCatalogQueries,
+  useSessionCatalogQueries,
+  loadSession,
+} = mocks;
+
+vi.mock('@qwen-code/web-shell/daemon-react-sdk', () => ({
+  DAEMON_APPROVAL_MODES,
+  useConnection: () => mocks.connection,
+  useActions: () => mocks.actions,
+  useWorkspace: () => mocks.workspace,
+  useWorkspaceActions: () => mocks.workspaceActions,
+  useChannels: () => mocks.channels,
+  useStreamingState: () => 'idle',
+  useSessions: (options?: { archiveState?: string; group?: string }) =>
+    sidebarSessionPage(mocks, options),
+}));
+
+vi.mock('../../session-catalog/session-catalog-hooks', () => ({
+  useWebShellSessions: (options?: {
+    enabled?: boolean;
+    archiveState?: string;
+    group?: string;
+  }) => useResolvedWebShellSessions(mocks, options),
+  useSessionCatalogController: () => ({
+    refreshQueries: refreshSessionCatalogQueries,
+    invalidateWorkspace: vi.fn(),
+    refreshWorkspace: vi.fn(),
+    renamed: vi.fn(),
+    toggleSessionPinned: vi.fn(),
+  }),
+  useSessionCatalogPolling: () => undefined,
+  useSessionCatalogQuery: (
+    client: typeof mocks.workspace.client,
+    query: { workspaceCwd: string; options?: Record<string, unknown> },
+    options: { autoLoad?: boolean; enabled?: boolean },
+  ) => useSidebarSessionCatalogQuery(client, query, options),
+  useSessionCatalogQueries,
+}));
+
+vi.mock('../../live/live-presence', () => ({
+  useLivePresence: () => null,
+}));
+
+const { I18nProvider } = await import('../../i18n');
+const { WebShellPortalRootContext } = await import('../../portalRoot');
+const { WebShellSidebar } = await import('./WebShellSidebar');
+
+installSidebarDomShims();
+
+let root: Root | undefined;
+let container: HTMLDivElement;
+let portalRoot: HTMLDivElement;
+
+function renderSidebar(
+  props: Partial<React.ComponentProps<typeof WebShellSidebar>> = {},
+): void {
+  act(() => {
+    root?.render(
+      <I18nProvider language="en">
+        <WebShellPortalRootContext.Provider value={portalRoot}>
+          <WebShellSidebar
+            collapsed={false}
+            onCollapsedChange={() => {}}
+            onOpenSettings={() => {}}
+            onOpenDaemonStatus={() => {}}
+            onOpenScheduledTasks={() => {}}
+            onOpenGoals={() => {}}
+            onOpenSessions={() => {}}
+            onOpenSplitView={() => {}}
+            onNewSession={() => false}
+            onLoadSession={loadSession}
+            onError={() => {}}
+            {...props}
+          />
+        </WebShellPortalRootContext.Provider>
+      </I18nProvider>,
+    );
+  });
+}
+
+async function expandWorkspace(name: string): Promise<void> {
+  const button = Array.from(
+    container.querySelectorAll<HTMLButtonElement>('button'),
+  ).find((candidate) => candidate.textContent?.includes(name));
+  expect(button).toBeDefined();
+  await act(async () => {
+    if (button?.getAttribute('aria-expanded') !== 'true') click(button);
+    await Promise.resolve();
+    await Promise.resolve();
+  });
+}
+
+describe('WebShellSidebar split coordination', () => {
+  beforeEach(async () => {
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    portalRoot = document.createElement('div');
+    document.body.appendChild(portalRoot);
+    root = createRoot(container);
+    const capabilities = {
+      qwenCodeVersion: '1.2.3',
+      features: [
+        'session_organization',
+        'session_export',
+        'session_archive',
+        'workspace_session_metadata',
+      ],
+    };
+    mocks.connection.capabilities = capabilities;
+    mocks.connection.sessionId = null;
+    mocks.connection.workspaceCwd = '/tmp/project';
+    mocks.workspace.capabilities = capabilities;
+    mocks.workspace.workspaceCwd = '/tmp/project';
+    mocks.workspace.baseUrl = '';
+    mocks.workspace.refreshCapabilities.mockResolvedValue(capabilities);
+    active.sessions.length = 0;
+    await flushSidebar();
+  });
+
+  afterEach(() => {
+    act(() => root?.unmount());
+    root = undefined;
+    container.remove();
+    portalRoot.remove();
+    vi.clearAllMocks();
+  });
+
+  it('renders numbered pane badges and one-click add actions without hijacking row click', async () => {
+    active.sessions.push(
+      {
+        sessionId: 'current',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Current session',
+      },
+      {
+        sessionId: 'pane-two',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Second pane',
+      },
+      {
+        sessionId: 'candidate',
+        workspaceCwd: '/tmp/project',
+        displayName: 'Candidate session',
+      },
+    );
+    const onLoadSession = vi.fn();
+    const onFocusSplitPane = vi.fn();
+    const onAddSessionToSplitView = vi.fn();
+    renderSidebar({
+      canOpenSplitView: true,
+      splitSessionIds: ['current', 'pane-two'],
+      onLoadSession,
+      onFocusSplitPane,
+      onAddSessionToSplitView,
+    });
+    await expandWorkspace('project');
+
+    const badges = Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[data-testid="sidebar-split-badge"]',
+      ),
+    );
+    expect(
+      badges.map((b) => b.getAttribute('data-web-shell-split-pane-index')),
+    ).toEqual(['1', '2']);
+
+    // Clicking a pane badge focuses that split pane instead of loading single chat.
+    await act(async () => click(badges[1]!));
+    expect(onFocusSplitPane).toHaveBeenCalledExactlyOnceWith('pane-two');
+    expect(onLoadSession).not.toHaveBeenCalled();
+
+    // Non-split session exposes a one-click add-to-split action.
+    const quickAdd = container.querySelector<HTMLButtonElement>(
+      '[data-testid="sidebar-split-quick-add"]',
+    )!;
+    await act(async () => click(quickAdd));
+    expect(onAddSessionToSplitView).toHaveBeenCalledExactlyOnceWith(
+      'candidate',
+    );
+    expect(onLoadSession).not.toHaveBeenCalled();
+
+    // Clicking the row body itself still opens single-session chat as before.
+    const candidateText = Array.from(
+      container.querySelectorAll('[data-web-shell-session-title]'),
+    ).find((el) => el.textContent?.includes('Candidate session'))!;
+    await act(async () => click(candidateText as HTMLElement));
+    expect(onLoadSession).toHaveBeenCalledWith('candidate', '/tmp/project');
+  });
+});
