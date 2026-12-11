@@ -11,6 +11,10 @@ import {
   useContextUsageControls,
   type ContextUsageControls,
 } from './useContextUsageControls';
+import {
+  WebShellCustomizationProvider,
+  type WebShellBackendCapabilities,
+} from '../customization';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 const roots: Root[] = [];
@@ -55,7 +59,10 @@ function usage(sessionId = 'session-a'): DaemonSessionContextUsageStatus {
   };
 }
 
-function mount() {
+function mount(options?: {
+  backendCapabilities?: WebShellBackendCapabilities;
+  viaContext?: boolean;
+}) {
   const command = deferred<{ stopReason: 'end_turn' | 'cancelled' }>();
   const read = deferred<DaemonSessionContextUsageStatus>();
   const onBeforeCompress = vi.fn();
@@ -97,6 +104,9 @@ function mount() {
       busy,
       writeBlocked,
       onBeforeCompress,
+      ...(options?.viaContext
+        ? {}
+        : { backendCapabilities: options?.backendCapabilities }),
     });
     return null;
   }
@@ -106,7 +116,15 @@ function mount() {
     act(() =>
       root.render(
         <StrictMode>
-          <Probe />
+          {options?.viaContext ? (
+            <WebShellCustomizationProvider
+              value={{ backendCapabilities: options.backendCapabilities }}
+            >
+              <Probe />
+            </WebShellCustomizationProvider>
+          ) : (
+            <Probe />
+          )}
         </StrictMode>,
       ),
     );
@@ -519,5 +537,57 @@ describe('useContextUsageControls', () => {
       expect(h.controls.canCompress).toBe(true);
       expect(h.sendPrompt).toHaveBeenCalledTimes(1);
     }
+  });
+
+  it('hides context usage controls when backendCapabilities.contextUsage is false', () => {
+    const h = mount({
+      backendCapabilities: { contextUsage: false },
+      viaContext: true,
+    });
+    expect(h.controls).toBeUndefined();
+  });
+
+  it('delegates compression to backendCapabilities.compressContext and handles completed and noop outcomes', async () => {
+    const compressContext = vi
+      .fn<
+        (
+          sessionId: string,
+          signal?: AbortSignal,
+        ) => Promise<{ outcome: 'compressed' | 'noop' }>
+      >()
+      .mockResolvedValueOnce({ outcome: 'compressed' })
+      .mockResolvedValueOnce({ outcome: 'noop' });
+    const h = mount({
+      backendCapabilities: { contextUsage: true, compressContext },
+    });
+    h.update({ commands: [] });
+    expect(h.controls.canCompress).toBe(true);
+
+    let first!: Promise<void>;
+    act(() => {
+      first = h.controls.compress();
+    });
+    await act(async () => {
+      await Promise.resolve();
+      h.read.resolve(usage('session-a'));
+      await first;
+    });
+    expect(compressContext).toHaveBeenCalledWith('session-a');
+    expect(h.sendPrompt).not.toHaveBeenCalled();
+    expect(h.getContextUsage).toHaveBeenCalledWith({
+      detail: true,
+      silent: true,
+      syncCounters: true,
+      syncContextWindow: true,
+    });
+    expect(h.controls.result).toEqual({
+      kind: 'completed',
+      usage: usage('session-a'),
+    });
+
+    await act(async () => {
+      await h.controls.compress();
+    });
+    expect(h.controls.result).toEqual({ kind: 'noop' });
   });
 });

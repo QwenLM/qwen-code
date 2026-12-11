@@ -789,12 +789,48 @@ export type LoadingPhrasesResolver = (
   language: string,
 ) => readonly string[] | undefined | null;
 
+export interface WebShellBackendCapabilities {
+  /** Whether the session backend supports context usage queries and `/context`. Defaults to `true`. */
+  contextUsage?: boolean;
+  /** Whether the session backend supports plan mode and `/plan`. Defaults to `true`. */
+  plan?: boolean;
+  /** Whether the session backend supports approval mode changes and `/approval-mode`. Defaults to `true`. */
+  approval?: boolean;
+  /** Optional backend-specific context compression handler replacing `/compress` prompt dispatch. */
+  compressContext?: (
+    sessionId: string,
+    signal?: AbortSignal,
+  ) => Promise<{ outcome: 'compressed' | 'noop' }>;
+}
+
+export interface ResolvedWebShellBackendCapabilities {
+  contextUsage: boolean;
+  plan: boolean;
+  approval: boolean;
+  compressContext?: WebShellBackendCapabilities['compressContext'];
+}
+
+export function resolveWebShellBackendCapabilities(
+  capabilities?: WebShellBackendCapabilities,
+): ResolvedWebShellBackendCapabilities {
+  return {
+    contextUsage: capabilities?.contextUsage ?? true,
+    plan: capabilities?.plan ?? true,
+    approval: capabilities?.approval ?? true,
+    ...(capabilities?.compressContext
+      ? { compressContext: capabilities.compressContext }
+      : {}),
+  };
+}
+
 export interface WebShellCustomization {
   modelPicker?: WebShellModelPickerOptions;
   onRefreshModels?: Parameters<DaemonSessionActions['refreshModels']>[0];
   allowedApprovalModes?: readonly WebShellApprovalMode[];
   filterArtifact?: ArtifactFilter;
   artifact?: WebShellArtifactCustomization;
+  /** Optional backend capability gates and compression override for custom session adapters. */
+  backendCapabilities?: WebShellBackendCapabilities;
   /** Host-specific label for the Ask User Question free-text choice. */
   askUserFreeTextLabel?: string;
   renderToolHeaderExtra?: ToolHeaderExtraRenderer;
