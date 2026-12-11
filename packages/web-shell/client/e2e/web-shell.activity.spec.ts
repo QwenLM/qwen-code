@@ -1045,3 +1045,83 @@ for (const theme of ['light', 'dark'] as const) {
     });
   });
 }
+
+test('activity numbers every section type 3/3/3 while the modifier is held and navigates by number', async ({
+  page,
+}, testInfo) => {
+  await page.setViewportSize({ width: 1280, height: 1000 });
+  await activityFixture(page, testInfo, { noPreview: true });
+  await openActivity(page);
+  // Enable the Pinned section: the catalog gains a second section type.
+  await openOptions(page);
+  await page
+    .getByRole('menuitemcheckbox', { name: 'Pinned', exact: true })
+    .click();
+  await page.keyboard.press('Escape');
+
+  const activity = page.locator('[data-web-shell-activity]');
+  const catalogRow = (sessionId: string) =>
+    row(page, sessionId).locator('div[role="button"]');
+
+  await page.keyboard.down('Control');
+  // Number preview: at most three rows per section type, numbered
+  // globally in DOM order — priority 1..3, then pinned, then recent. A
+  // long Priority list must not starve the other types of numbers.
+  await expect(catalogRow('input-needed')).toHaveAttribute(
+    'data-web-shell-nav-preview',
+    '1',
+  );
+  await expect(catalogRow('failed-task')).toHaveAttribute(
+    'data-web-shell-nav-preview',
+    '2',
+  );
+  await expect(catalogRow('approval-needed')).toHaveAttribute(
+    'data-web-shell-nav-preview',
+    '3',
+  );
+  // The 4th priority row stays unnumbered...
+  await expect(catalogRow('unread-result')).not.toHaveAttribute(
+    'data-web-shell-nav-preview',
+  );
+  // ...while the pinned and the recent types keep their numbers.
+  await expect(catalogRow('pinned-result')).toHaveAttribute(
+    'data-web-shell-nav-preview',
+    '4',
+  );
+  // The first recent row keeps a number too (the display budget renders
+  // at least one recent row after the seven priority and one pinned row).
+  const recentRows = activity.locator(
+    '[data-activity-section="recent"] div[role="button"]',
+  );
+  await expect(recentRows.first()).toHaveAttribute(
+    'data-web-shell-nav-preview',
+    '5',
+  );
+  // The released modifier tears the preview down.
+  await page.keyboard.up('Control');
+  await expect(activity.locator('[data-web-shell-nav-preview]')).toHaveCount(0);
+
+  // Digit 1 opens the first priority row.
+  await page.keyboard.down('Control');
+  await expect(catalogRow('input-needed')).toHaveAttribute(
+    'data-web-shell-nav-preview',
+    '1',
+  );
+  await page.keyboard.press('Digit1');
+  await page.keyboard.up('Control');
+  await page.waitForURL('**/session/input-needed**');
+
+  // Back to the catalog: digit 4 opens the pinned row, not a priority row.
+  await page
+    .getByRole('button', { name: 'View activity', exact: true })
+    .click();
+  await expect(activity).toBeVisible();
+  await page.keyboard.down('Control');
+  await expect(catalogRow('pinned-result')).toHaveAttribute(
+    'data-web-shell-nav-preview',
+    '4',
+  );
+  await page.keyboard.press('Digit4');
+  await page.keyboard.up('Control');
+  await page.waitForURL('**/session/pinned-result**');
+});

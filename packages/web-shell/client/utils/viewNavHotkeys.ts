@@ -1,10 +1,10 @@
 // The remaining view navigation hotkeys for the Web Shell, paired with the
 // Session Overview / Split View chords in App's `onViewShortcut` listener
 // (#13175). These chords navigate the rendered surface (approval cards,
-// Session Overview, the Pinned section, split panes, composer controls),
-// so this module touches only the DOM; App applies the covering-surface
-// guards (modals, the fullscreen artifact panel, the web terminal,
-// editable targets) before delegating here.
+// Session Overview, the activity catalog, the Pinned section, split panes,
+// composer controls), so this module touches only the DOM; App applies the
+// covering-surface guards (modals, the fullscreen artifact panel, the web
+// terminal, editable targets) before delegating here.
 //
 // A chord consumes the event (preventDefault + stopPropagation) only when
 // it acted, or when it deliberately swallows the key (for example Cmd+4
@@ -238,7 +238,47 @@ type DigitStage =
   | { kind: 'overview'; rows: HTMLElement[] }
   // rows: null while the section is collapsed (the press expands it).
   | { kind: 'pinned'; header: HTMLButtonElement; rows: HTMLElement[] | null }
+  | { kind: 'activity'; rows: HTMLElement[] }
   | { kind: 'panes'; panes: HTMLElement[] };
+
+/**
+ * How many rows one activity section type may number. The catalog's section
+ * types are priority / pinned / recent (every date group is "recent"), so
+ * 3/3/3 fits the 1..9 digit set and guarantees every non-empty visible type
+ * at least one number — a long Priority list cannot starve Pinned and
+ * Recent of numbers.
+ */
+const ACTIVITY_SECTION_CAP = 3;
+
+/**
+ * The activity catalog's numbered rows: every visible session row, in DOM
+ * order, at most ACTIVITY_SECTION_CAP per `data-activity-section` (the
+ * cap is shared across the recent date groups). The catalog root is
+ * display:contents, so its visibility is judged by its rows, not by the
+ * element. The rows are the same session rows the normal list renders
+ * (the row's own click opens the session).
+ */
+function activityCatalogRows(scope: Element): HTMLElement[] {
+  const catalog = scope.querySelector('[data-web-shell-activity]');
+  if (!catalog) return [];
+  const rows = Array.from(
+    catalog.querySelectorAll<HTMLElement>('div[role="button"]'),
+  );
+  const counted: Partial<Record<string, number>> = {};
+  const numbered: HTMLElement[] = [];
+  for (const row of rows) {
+    if (!isVisible(row)) continue;
+    const section = row.closest('[data-activity-section]');
+    const type = section?.getAttribute('data-activity-section') ?? 'recent';
+    if ((counted[type] ?? 0) >= ACTIVITY_SECTION_CAP) continue;
+    counted[type] = (counted[type] ?? 0) + 1;
+    numbered.push(row);
+    // The digit set is 1..9: the cap keeps it, the clamp guards a future
+    // fourth section type.
+    if (numbered.length >= 9) break;
+  }
+  return numbered;
+}
 
 /**
  * Resolves the digit chord's priority chain once, for both consumers:
@@ -292,7 +332,10 @@ function resolveDigitStage(shift: boolean, scope: Element): DigitStage | null {
     return { kind: 'overview', rows: overviewRows(viewport) };
   }
 
-  // 3. Pinned section (without Shift).
+  // 3. Pinned section (without Shift). The plain sidebar's Pinned header
+  // wins over the catalog when both are somehow present; in the real UI
+  // the two surfaces are mutually exclusive (the catalog replaces the
+  // normal list).
   if (!shift) {
     const header = findPinnedHeader(scope);
     if (header) {
@@ -305,9 +348,17 @@ function resolveDigitStage(shift: boolean, scope: Element): DigitStage | null {
         : [];
       return { kind: 'pinned', header, rows };
     }
+
+    // 4. Activity catalog (without Shift): number the rows of every
+    // visible section type (per-type cap), not just the first surface —
+    // a long Priority list must not starve Pinned and Recent of numbers.
+    // With Shift the chain skips to the panes, as with every other
+    // surface.
+    const rows = activityCatalogRows(scope);
+    if (rows.length > 0) return { kind: 'activity', rows };
   }
 
-  // 4. Split panes. SplitView keeps the panes hidden by a maximized
+  // 5. Split panes. SplitView keeps the panes hidden by a maximized
   // sibling mounted (their sessions keep streaming), so only the visible
   // ones are numbered.
   const panes = Array.from(
@@ -330,7 +381,12 @@ function resolveDigitStage(shift: boolean, scope: Element): DigitStage | null {
  *    collapsed section; the Nth pinned row is clicked. When the section
  *    is present but nothing matches, the key stays unconsumed and the
  *    panes are not touched.
- * 4. Split panes: focuses the Nth visible pane and its composer (the key
+ * 4. Activity catalog (without Shift): clicks the numbered row the
+ *    digit names. The per-section cap can leave a digit unnumbered
+ *    (9 priority rows: digits 4..9 name nothing) — then the key stays
+ *    unconsumed and the panes are not touched either (the panes are not
+ *    this surface's fallback).
+ * 5. Split panes: focuses the Nth visible pane and its composer (the key
  *    is consumed even with fewer than N panes).
  *
  * Returns whether the event was consumed.
@@ -378,6 +434,16 @@ export function pressNavigationDigit(
       const row = badged ?? stage.rows[n - 1];
       // The section is present but nothing matches: leave the key
       // unconsumed and do not touch the panes.
+      if (!row) return false;
+      row.click();
+      consume(e);
+      return true;
+    }
+    case 'activity': {
+      const row = badged ?? stage.rows[n - 1];
+      // The per-section cap left this digit unnumbered: the key stays
+      // unconsumed, and — like the Pinned stage — the panes are not the
+      // catalog's fallback.
       if (!row) return false;
       row.click();
       consume(e);
@@ -440,7 +506,9 @@ function ensureNavPreviewStyle(scope: Element): void {
  * the same resolver as pressNavigationDigit, so the claim semantics match:
  * the approval card wins even with no options, the Overview table even
  * with no rows, the Pinned section even when collapsed (the first press
- * would expand it, not navigate, so it numbers nothing). A `null` keeps a
+ * would expand it, not navigate, so it numbers nothing), the activity
+ * catalog only when it has visible rows (its stage is the already
+ * per-section-capped list, so no `null` positions). A `null` keeps a
  * position that the press would not act on (a disabled approval option)
  * unnumbered without renumbering the ones after it.
  */
@@ -463,6 +531,8 @@ function navPreviewTargets(
       );
     case 'pinned':
       return stage.rows ?? [];
+    case 'activity':
+      return stage.rows;
     case 'panes':
       return stage.panes;
   }

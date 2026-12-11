@@ -354,6 +354,55 @@ function makeAskPanel(options: number, parent?: Element): Element {
   return panel;
 }
 
+// The activity catalog (View activity / ⌥⌘U): a
+// section[data-web-shell-activity] root (display:contents in production)
+// holding section[data-activity-section=…] groups; each group is a header
+// button plus, while expanded, div[role=button] session rows — the same
+// rows the normal list renders. visible: false reproduces a section whose
+// rows are not laid out (collapsed, or the catalog behind a closed
+// drawer).
+function makeActivityCatalog(opts: {
+  sections?: Array<{ type?: string; rows?: number; visible?: boolean }>;
+  inHiddenDrawer?: boolean;
+  parent?: Element;
+}): { rowClicks: number[]; catalog: Element; rows: Element[] } {
+  const rowClicks: number[] = [];
+  const rows: Element[] = [];
+  const catalog = document.createElement('section');
+  catalog.setAttribute('data-web-shell-activity', '');
+  (opts.sections ?? [{ type: 'recent', rows: 2 }]).forEach((section) => {
+    const group = document.createElement('section');
+    group.setAttribute('data-activity-section', section.type ?? 'recent');
+    const header = document.createElement('button');
+    header.setAttribute('aria-expanded', 'true');
+    group.appendChild(header);
+    const list = document.createElement('div');
+    for (let i = 0; i < (section.rows ?? 0); i++) {
+      const row = document.createElement('div');
+      row.setAttribute('role', 'button');
+      row.tabIndex = 0;
+      // 1-based position among the catalog's rows, in DOM order.
+      row.addEventListener('click', () =>
+        rowClicks.push(rows.indexOf(row) + 1),
+      );
+      list.appendChild(row);
+      rows.push(row);
+      setWidth(row, section.visible === false ? 0 : 200);
+    }
+    group.appendChild(list);
+    catalog.appendChild(group);
+  });
+  if (opts.inHiddenDrawer) {
+    const drawer = document.createElement('div');
+    drawer.style.visibility = 'hidden';
+    drawer.appendChild(catalog);
+    (opts.parent ?? document.body).appendChild(drawer);
+  } else {
+    (opts.parent ?? document.body).appendChild(catalog);
+  }
+  return { rowClicks, catalog, rows };
+}
+
 describe('modifierDigit / isOverviewCheckboxChord', () => {
   it('reads the main number row by code, not key', () => {
     for (let n = 1; n <= 9; n++) {
@@ -1352,6 +1401,155 @@ describe('pressNavigationDigit (Cmd/Ctrl+1..9)', () => {
       expect(event.defaultPrevented).toBe(false);
     });
   });
+
+  describe('activity catalog (View activity / ⌥⌘U)', () => {
+    it('numbers each section type 3/3/3 and clicks the named row', () => {
+      // 5 priority + 2 pinned + 4 recent rows: the numbered rows are
+      // priority 1..3 (digits 1..3), pinned 1..2 (4..5), recent 1 (6).
+      const { rowClicks } = makeActivityCatalog({
+        sections: [
+          { type: 'priority', rows: 5 },
+          { type: 'pinned', rows: 2 },
+          { type: 'recent', rows: 4 },
+        ],
+      });
+      const event = press({ code: 'Digit4', key: '4', metaKey: true });
+      expect(pressNavigationDigit(event)).toBe(true);
+      expect(event.defaultPrevented).toBe(true);
+      // Digit 4 names the first pinned row: row 6 in DOM order.
+      expect(rowClicks).toEqual([6]);
+    });
+
+    it('follows the badge, not the position, when a preview is live', () => {
+      const { rowClicks, rows } = makeActivityCatalog({
+        sections: [
+          { type: 'priority', rows: 4 },
+          { type: 'pinned', rows: 1 },
+          { type: 'recent', rows: 1 },
+        ],
+      });
+      showNavDigitPreview();
+      // Numbered: priority 1..3 (1..3), pinned 1 (4), recent 1 (5); the
+      // 4th priority row stays unnumbered.
+      expect(rows[3].hasAttribute('data-web-shell-nav-preview')).toBe(false);
+      // The catalog re-sorts while the modifier is held (unread changes):
+      // the pinned row moves to the top and keeps its badge.
+      const catalog = rows[4].closest('[data-web-shell-activity]')!;
+      catalog.insertBefore(rows[4], catalog.firstElementChild);
+      const event = press({ code: 'Digit4', key: '4', metaKey: true });
+      expect(pressNavigationDigit(event)).toBe(true);
+      // The digit follows the row the badge names (row 5 in DOM order),
+      // not position 4 of the new order.
+      expect(rowClicks).toEqual([5]);
+    });
+
+    it('leaves the digit unconsumed past the numbered rows, without pane focus', () => {
+      makePanes(4);
+      makeActivityCatalog({
+        sections: [
+          { type: 'priority', rows: 9 },
+          { type: 'recent', rows: 4 },
+        ],
+      });
+      // Numbered: priority 1..3, recent 1..3 (digits 1..6). Digit 7 names
+      // nothing: no row click, no pane focus (the panes are not the
+      // catalog's fallback).
+      const event = press({ code: 'Digit7', key: '7', metaKey: true });
+      expect(pressNavigationDigit(event)).toBe(false);
+      expect(event.defaultPrevented).toBe(false);
+      expect(
+        document.activeElement?.closest('[data-pane-session-id]'),
+      ).toBeNull();
+    });
+
+    it('is skipped by Shift: the panes stay the Shift surface', () => {
+      const panes = makePanes(2);
+      const { rows } = makeActivityCatalog({
+        sections: [{ type: 'recent', rows: 3 }],
+      });
+      const event = press({
+        code: 'Digit2',
+        key: '2',
+        metaKey: true,
+        shiftKey: true,
+      });
+      expect(pressNavigationDigit(event)).toBe(true);
+      expect(event.defaultPrevented).toBe(true);
+      expect(rows[1].hasAttribute('data-web-shell-nav-preview')).toBe(false);
+      expect(document.activeElement?.closest('[data-pane-session-id]')).toBe(
+        panes[1],
+      );
+    });
+
+    it('yields to the approval card', () => {
+      const { rows } = makeActivityCatalog({
+        sections: [{ type: 'recent', rows: 2 }],
+      });
+      makeApprovalPanels([{ buttons: 2 }]);
+      const event = press({ code: 'Digit1', key: '1', metaKey: true });
+      expect(pressNavigationDigit(event)).toBe(true);
+      expect(rows[0].hasAttribute('data-web-shell-nav-preview')).toBe(false);
+      expect(
+        document.activeElement?.hasAttribute(
+          'data-web-shell-permission-option',
+        ),
+      ).toBe(true);
+    });
+
+    it('yields to the Session Overview table', () => {
+      const { clicks } = makeOverviewRows(3);
+      const { rows } = makeActivityCatalog({
+        sections: [{ type: 'recent', rows: 2 }],
+      });
+      const event = press({ code: 'Digit2', key: '2', metaKey: true });
+      expect(pressNavigationDigit(event)).toBe(true);
+      expect(clicks).toEqual([2]);
+      expect(rows[0].hasAttribute('data-web-shell-nav-preview')).toBe(false);
+    });
+
+    it('keeps the plain Pinned header winning over the catalog', () => {
+      const { rowClicks } = makePinned({
+        label: 'Pinned',
+        expanded: true,
+        rows: 2,
+      });
+      const catalog = makeActivityCatalog({
+        sections: [{ type: 'recent', rows: 2 }],
+      });
+      const event = press({ code: 'Digit1', key: '1', metaKey: true });
+      expect(pressNavigationDigit(event)).toBe(true);
+      expect(rowClicks).toEqual([1]);
+      expect(catalog.rowClicks).toEqual([]);
+    });
+
+    it('falls through to the panes when the catalog has no visible rows', () => {
+      const panes = makePanes(2);
+      makeActivityCatalog({
+        sections: [
+          { type: 'priority', rows: 0 },
+          { type: 'pinned', rows: 2, visible: false },
+        ],
+      });
+      const event = press({ code: 'Digit2', key: '2', metaKey: true });
+      expect(pressNavigationDigit(event)).toBe(true);
+      expect(document.activeElement?.closest('[data-pane-session-id]')).toBe(
+        panes[1],
+      );
+    });
+
+    it('ignores a catalog kept laid out behind a closed drawer', () => {
+      const panes = makePanes(2);
+      makeActivityCatalog({
+        sections: [{ type: 'recent', rows: 3 }],
+        inHiddenDrawer: true,
+      });
+      const event = press({ code: 'Digit1', key: '1', metaKey: true });
+      expect(pressNavigationDigit(event)).toBe(true);
+      expect(document.activeElement?.closest('[data-pane-session-id]')).toBe(
+        panes[0],
+      );
+    });
+  });
 });
 
 describe('nav digit preview (Cmd/Ctrl hold)', () => {
@@ -1457,6 +1655,91 @@ describe('nav digit preview (Cmd/Ctrl hold)', () => {
     );
     panes.forEach((p) =>
       expect(p.hasAttribute('data-web-shell-nav-preview')).toBe(false),
+    );
+  });
+
+  it('numbers the activity catalog 3/3/3 across section types', () => {
+    // The two "recent" date groups share one cap: the catalog shows
+    // 5 priority, 4 pinned and 3+3 recent rows.
+    const { rows } = makeActivityCatalog({
+      sections: [
+        { type: 'priority', rows: 5 },
+        { type: 'pinned', rows: 4 },
+        { type: 'recent', rows: 3 },
+        { type: 'recent', rows: 3 },
+      ],
+    });
+    showNavDigitPreview();
+    // Numbered globally in DOM order: priority 1..3, pinned 1..3, recent
+    // 1..3 (all in the first date group).
+    expect(badges().map((b) => b.el)).toEqual([
+      rows[0],
+      rows[1],
+      rows[2],
+      rows[5],
+      rows[6],
+      rows[7],
+      rows[9],
+      rows[10],
+      rows[11],
+    ]);
+    expect(badges().map((b) => b.n)).toEqual([
+      '1',
+      '2',
+      '3',
+      '4',
+      '5',
+      '6',
+      '7',
+      '8',
+      '9',
+    ]);
+  });
+
+  it('keeps a number alive for every non-empty catalog type', () => {
+    // A long Priority list must not starve Pinned and Recent: 9 priority,
+    // 1 pinned, 1 recent → the pinned and recent rows keep digits 4 and 5.
+    const { rows } = makeActivityCatalog({
+      sections: [
+        { type: 'priority', rows: 9 },
+        { type: 'pinned', rows: 1 },
+        { type: 'recent', rows: 1 },
+      ],
+    });
+    showNavDigitPreview();
+    expect(badges().map((b) => b.el)).toEqual([
+      rows[0],
+      rows[1],
+      rows[2],
+      rows[9],
+      rows[10],
+    ]);
+    expect(badges().map((b) => b.n)).toEqual(['1', '2', '3', '4', '5']);
+  });
+
+  it('numbers the panes when the catalog has no visible rows', () => {
+    // A catalog with no live rows is not a navigation surface: the chain
+    // falls through to the panes (a catalog with numbered rows does not).
+    const panes = makePanes(2);
+    makeActivityCatalog({
+      sections: [
+        { type: 'priority', rows: 0 },
+        { type: 'pinned', rows: 2, visible: false },
+      ],
+    });
+    showNavDigitPreview();
+    expect(badges().map((b) => b.el)).toEqual(panes);
+  });
+
+  it('numbers the panes, not the catalog, while Shift is held', () => {
+    const panes = makePanes(3);
+    const { rows } = makeActivityCatalog({
+      sections: [{ type: 'recent', rows: 3 }],
+    });
+    showNavDigitPreview({ shift: true });
+    expect(badges().map((b) => b.el)).toEqual(panes);
+    rows.forEach((row) =>
+      expect(row.hasAttribute('data-web-shell-nav-preview')).toBe(false),
     );
   });
 
